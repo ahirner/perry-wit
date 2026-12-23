@@ -64,8 +64,8 @@ impl FunctionLowering<'_, '_> {
                 Diagnostic::internal("optional descriptor without absence states")
             })?;
             let address = self.layout_descriptor(ctx, inner)?
-                | (u32::from(absence.admits_undefined()) * UNDEFINED_ALLOWED)
-                | (u32::from(absence.admits_null()) * NULL_ALLOWED);
+                | (u32::from(absence.admits(perry_mir::Absent::Undefined)) * UNDEFINED_ALLOWED)
+                | (u32::from(absence.admits(perry_mir::Absent::Null)) * NULL_ALLOWED);
             self.state.layout_descriptors.insert(ty, address);
             return Ok(address);
         }
@@ -214,13 +214,14 @@ impl FunctionLowering<'_, '_> {
     pub(super) fn json_stringify(&mut self, ctx: &mut Context, op: Ptr<Operation>) -> Result<()> {
         let input = op.deref(ctx).get_operand(0);
         let ty = input.get_type(ctx);
-        if Operation::get_op::<perry_mir::JsonBoxOp>(op, ctx).is_some_and(|b| b.boxes_string(ctx)) {
-            // A string header is its JSON string node.
-            let value = self.mapped(ctx, input)?;
-            self.define(ctx, op, value);
+        let value = self.mapped_value(ctx, input)?;
+        if let Some(boxing) = Operation::get_op::<perry_mir::JsonBoxOp>(op, ctx)
+            && boxing.boxing(ctx) == perry_mir::JsonBoxing::Reference
+        {
+            let value = self.read_slot(ctx, ty, value)?;
+            self.define_value(ctx, op, value);
             return Ok(());
         }
-        let value = self.mapped_value(ctx, input)?;
         let schema = self.layout_descriptor(ctx, ty)?;
         let schema = self.i32_const(ctx, schema as i32);
         let (bits, tag) = self.json_carrier_bits(ctx, ty, value);

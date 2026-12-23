@@ -53,6 +53,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if !self.collapsed_closures.insert(tid.index()) {
             return;
         }
+        self.facts.subscriptions.changed = true;
         for &lidx in self.index.template_captures(tid) {
             let local = self.index.locals.rows[lidx];
             let cloc =
@@ -143,6 +144,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         match kind {
             kind if kind.is_promise() => &[Home::PromisePrototype],
             TyKind::Regex(_) => &[Home::RegExpPrototype],
+            TyKind::Symbol => &[Home::SymbolPrototype],
             kind if kind.is_array() || matches!(kind, TyKind::Tuple(_)) => &[Home::ArrayPrototype],
             _ => match kind.scalar() {
                 Some(ValueKind::String) => &[Home::StringPrototype],
@@ -168,31 +170,108 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// Record the runtime protocols and boxing requirements of a type. Object
     /// exposure and later writes are tracked at their projected slots.
     pub(super) fn make_dynamic(&mut self, ty: Ty) {
-        let mut pending = vec![ty];
-        let mut visited = Vec::new();
-        let mut dated = false;
-        while let Some(ty) = pending.pop() {
-            for i in 0..self.types.alternatives(&ty).len() {
-                let alternative = self.types.alternatives(&ty)[i];
+        match self.types.kind(ty) {
+            TyKind::Bottom
+            | TyKind::Open
+            | TyKind::Dynamic
+            | TyKind::Never
+            | TyKind::Void
+            | TyKind::Null
+            | TyKind::Timer
+            | TyKind::BoxedReason
+            | TyKind::TypeVar(_)
+            | TyKind::WitCarrier(_)
+            | TyKind::Variant(_)
+            | TyKind::Signature { .. } => return,
+            TyKind::String | TyKind::Literal(_) => {
+                debug_assert!(
+                    self.facts
+                        .flags
+                        .homes
+                        .intersects(Homes::of(&[Home::StringPrototype]))
+                );
+                return;
+            }
+            TyKind::Boolean | TyKind::BooleanLiteral(_) => {
+                self.facts
+                    .flags
+                    .homes
+                    .insert(Homes::of(&[Home::BooleanPrototype]));
+                return;
+            }
+            TyKind::Number | TyKind::Int32 | TyKind::NumberLiteral(_) => {
+                self.facts
+                    .flags
+                    .homes
+                    .insert(Homes::of(&[Home::NumberPrototype]));
+                return;
+            }
+            TyKind::BigInt => {
+                self.facts
+                    .flags
+                    .homes
+                    .insert(Homes::of(&[Home::BigIntPrototype]));
+                return;
+            }
+            TyKind::Symbol => {
+                self.facts
+                    .flags
+                    .homes
+                    .insert(Homes::of(&[Home::SymbolPrototype]));
+                return;
+            }
+            TyKind::Regex(_) => {
+                self.facts
+                    .flags
+                    .homes
+                    .insert(Homes::of(&[Home::RegExpPrototype]));
+                self.facts.add_source(DynamicSource::PrototypeConversion);
+                return;
+            }
+            _ => {}
+        }
+        if self.dynamic_types.contains(ty.index()) {
+            return;
+        }
+        debug_assert!(self.dynamic_pending.is_empty());
+        let mut pending = std::mem::take(&mut self.dynamic_pending);
+        let mut visited = std::mem::take(&mut self.dynamic_visited);
+        pending.push(ty);
+        let mut converts = false;
+        let mut cell_free = true;
+        while let Some(item) = pending.pop() {
+            if self.dynamic_types.contains(item.index()) {
+                continue;
+            }
+            for i in 0..self.types.alternatives(&item).len() {
+                let alternative = self.types.alternatives(&item)[i];
+                if self.dynamic_types.contains(alternative.index()) {
+                    continue;
+                }
                 let kind = self.types.kind(alternative);
                 let homes = self.direct_homes(kind);
-                dated |= homes.intersects(Homes::of(&[Home::DatePrototype]));
+                converts |= homes.intersects(Homes::of(&[
+                    Home::DatePrototype,
+                    Home::RegExpPrototype,
+                    Home::URLPrototype,
+                ]));
                 self.facts.flags.homes.insert(homes);
                 let template = match kind {
                     // A dynamic read reaches every field, index value, element, tuple item and
                     // type argument.
                     TyKind::Caught(reason) => {
-                        self.observe_exception(reason);
+                        cell_free &= self.observe_exception(reason);
                         continue;
                     }
                     TyKind::Promise(value, reason) => {
-                        self.observe_exception(reason);
+                        cell_free &= self.observe_exception(reason);
                         pending.push(value);
                         continue;
                     }
                     kind if let Some((name, _)) = kind.nominal()
                         && let Some(class) = self.decls.symbol(name).and_then(|s| s.class_id()) =>
                     {
+                        cell_free = false;
                         if let Some((reader, _)) = self.facts.subscriptions.active_site {
                             self.facts
                                 .subscriptions
@@ -213,13 +292,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                             self.mark_exception_observed(alternative);
                         }
                         if matches!(kind, TyKind::Array(_)) {
-                            self.facts
-                                .observe_dynamic_source(DynamicSource::DynamicArray);
+                            self.facts.add_source(DynamicSource::DynamicArray);
                         }
                         pending.extend(self.types.children(kind));
                         continue;
                     }
                     TyKind::Cell { loc, kind } => {
+                        cell_free = false;
                         if !visited.contains(&loc) {
                             visited.push(loc);
                             let (_, stored) = self.facts.read_layout(loc);
@@ -229,8 +308,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 self.observe_exception(reason);
                             }
                             if kind.is_array() {
-                                self.facts
-                                    .observe_dynamic_source(DynamicSource::DynamicArray);
+                                self.facts.add_source(DynamicSource::DynamicArray);
                             }
                             pending.push(stored);
                         }
@@ -241,6 +319,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         Some(identity.template)
                     }
                     TyKind::ClassInst(id) => {
+                        cell_free = false;
                         let instance = &self.class_insts[id];
                         let class = instance.class;
                         let parent = instance.parent;
@@ -268,10 +347,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.facts.mark_dynamic(template);
             }
         }
-        // A dynamic date converts to a string only through its `builtins.ts` `toString`.
-        if dated {
-            self.facts.observe_dynamic_source(DynamicSource::DateValue);
+        if converts {
+            self.facts.add_source(DynamicSource::PrototypeConversion);
         }
+        if cell_free {
+            self.dynamic_types.insert(ty.index());
+        }
+        visited.clear();
+        self.dynamic_pending = pending;
+        self.dynamic_visited = visited;
     }
 
     /// Makes the functions that the fields of a plain object `ty` hold dynamic, so the object
@@ -417,15 +501,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         let TyKind::Array(elem_ty) = self.types.kind(array) else {
             return;
         };
-        if self
-            .types
-            .is_zero_sized_func(elem_ty, &self.index.capture_free_templates)
+        for (expr, &ty) in args.iter().zip(arg_tys) {
+            self.store_element(inst_id, expr, ty, elem_ty);
+        }
+    }
+
+    pub(super) fn store_element(&mut self, inst: InstanceId, expr: &Expr, ty: Ty, stored: Ty) {
+        if let Some(id) = self.types.kind(stored).function()
+            && id.zero_sized(&self.index.capture_free_templates)
         {
-            for a in args {
-                self.record_conversion(inst_id, a, ValueCoercion::Zero);
-            }
+            self.record_conversion(inst, expr, ValueCoercion::Tag(id, stored));
         } else {
-            self.coerce_arguments(inst_id, args, arg_tys, elem_ty);
+            self.record_coercion(inst, expr, ty, stored);
         }
     }
 
@@ -588,12 +675,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             // Refresh field conversions even when the shapes now agree. An earlier pass
             // may have seen only the nullish branch of a field initializer.
             for (i, (name, value)) in fields.enumerate() {
-                if let Some(from) = self
-                    .types
-                    .matching_field(source, i, |id| self.types.name_str(id) == name)
-                    && let Some(to) = self
-                        .types
-                        .matching_field(destination, i, |id| id == from.name)
+                if let Some((_, from)) = self.types.named_field(source, i, name)
+                    && let Some((_, to)) = self.types.matching_field(destination, i, from.name)
                 {
                     self.record_coercion(inst_id, value, from.ty, to.ty);
                 }
@@ -718,8 +801,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 impl Facts {
     fn escape(&mut self, index: &ModuleIndex<'_>, identity: FuncIdentity) {
         let template = identity.template;
-        if identity.capture_owner.is_none()
-            && index.capture_free_templates.contains(template.index())
+        if identity.zero_sized(&index.capture_free_templates)
             || !self.escaping.insert(template.index())
         {
             return;

@@ -11,7 +11,6 @@ use pliron::{
     context::{Context, Ptr},
     linked_list::ContainsLinkedList,
     operation::Operation,
-    value::Value,
 };
 use std::collections::HashMap;
 
@@ -33,65 +32,61 @@ impl FunctionEmitter<'_> {
     /// Decide which single-use values are evaluated in place at their user.
     pub(super) fn schedule(&mut self, block: Ptr<BasicBlock>) {
         let ctx = self.ctx;
-        let ops: Vec<_> = block.deref(ctx).iter(ctx).collect();
-        let index: HashMap<_, _> = ops.iter().enumerate().map(|(i, op)| (*op, i)).collect();
-        // Whether an op's evaluation tree has an effect, and the earliest op in that tree.
-        let mut anchored: Vec<bool> = ops.iter().map(|op| !movable(ctx, *op)).collect();
-        let mut start: Vec<usize> = (0..ops.len()).collect();
-        for (user_index, &user) in ops.iter().enumerate() {
-            // Branch arguments are evaluated on the edge, after the condition and only on the
-            // taken edge, so only effect-free trees fold into them.
-            let is_cond_br = Operation::get_op::<CondBrOp>(user, ctx).is_some();
-            let is_branch = is_cond_br || Operation::get_op::<BrOp>(user, ctx).is_some();
-            let operands: Vec<Value> = user.deref(ctx).operands().collect();
-            let mut barrier = user_index;
-            let mut cursor = operands.len();
+        let mut roots = HashMap::new();
+        let mut effects = Vec::new();
+        for user in block.deref(ctx).iter(ctx) {
+            // Branch arguments run only on the selected edge.
+            let first_edge = if Operation::is_op::<CondBrOp>(user, ctx) {
+                1
+            } else if Operation::is_op::<BrOp>(user, ctx) {
+                0
+            } else {
+                usize::MAX
+            };
+            let op = user.deref(ctx);
+            let mut anchored = !movable(ctx, user);
+            let mut cursor = op.get_num_operands();
             while cursor > 0 {
-                let position = cursor - 1;
-                let operand = operands[position];
-                let edge_argument = is_branch && !(position == 0 && is_cond_br);
-                let Some(def) = operand.defining_op() else {
-                    cursor -= 1;
+                cursor -= 1;
+                let Some(def) = op.get_operand(cursor).defining_op() else {
                     continue;
                 };
-                let Some(&def_index) = index.get(&def) else {
-                    cursor -= 1;
+                let Some(&effectful) = roots.get(&def) else {
                     continue;
                 };
-                let results: Vec<Value> = def.deref(ctx).results().collect();
-                let arity = results.len();
-                if arity == 0
-                    || arity > cursor
-                    || operands[cursor - arity..cursor] != results[..]
-                    || def_index >= user_index
-                    || results.iter().any(|res| res.num_uses(ctx) != 1)
-                    || self.folded.contains(&def)
-                    || is_constant(ctx, def)
-                    || (edge_argument && anchored[def_index])
+                let tree = def.deref(ctx);
+                let Some(offset) = (cursor + 1).checked_sub(tree.get_num_results()) else {
+                    continue;
+                };
+                if !tree
+                    .results()
+                    .enumerate()
+                    .all(|(j, v)| op.get_operand(offset + j) == v && v.num_uses(ctx) == 1)
                 {
-                    cursor -= 1;
                     continue;
                 }
-                if anchored[def_index] {
-                    // An effectful tree may only move past pure statements.
-                    let crosses_effect = (def_index + 1..barrier)
-                        .any(|between| anchored[between] && !self.folded.contains(&ops[between]));
-                    if crosses_effect {
-                        cursor -= 1;
+                if effectful {
+                    // The operands fold right to left, so their effects must form a suffix.
+                    if cursor >= first_edge || effects.last() != Some(&def) {
                         continue;
                     }
-                    barrier = start[def_index];
+                    effects.pop();
+                    anchored = true;
                 }
-                self.folded.insert(def);
-                anchored[user_index] |= anchored[def_index];
-                start[user_index] = start[user_index].min(start[def_index]);
-                cursor -= arity;
+                self.folded.insert(def, user);
+                cursor = offset;
+            }
+            if op.get_num_results() > 0 && !is_constant(ctx, user) {
+                roots.insert(user, anchored);
+            }
+            if anchored {
+                effects.push(user);
             }
         }
     }
 
     /// Whether `op` is evaluated in place at its user on the operand stack.
     pub(super) fn in_place(&self, op: Ptr<Operation>) -> bool {
-        self.folded.contains(&op) || is_constant(self.ctx, op)
+        self.folded.contains_key(&op) || is_constant(self.ctx, op)
     }
 }

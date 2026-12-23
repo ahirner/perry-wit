@@ -20,10 +20,7 @@ use pliron::{
 use pliron_wasm::attrs::MemKind;
 
 pub(super) fn export_checks(ctx: &mut Context, state: &mut crate::module::ModuleState) {
-    use pliron::{
-        builtin::{op_interfaces::SingleBlockRegionInterface, ops::FuncOp, types::FunctionType},
-        op::Op,
-    };
+    use pliron::builtin::{ops::FuncOp, types::FunctionType};
     use pliron_wasm::ops::set_export;
     for runtime in [Runtime::GcDebug, Runtime::GcCounter] {
         let (params, results) = runtime.signature(ctx);
@@ -31,12 +28,8 @@ pub(super) fn export_checks(ctx: &mut Context, state: &mut crate::module::Module
         let export = crate::host::symbol(pliron::ident!("__"), runtime.name());
         let function = FuncOp::new(ctx, export.clone(), ty);
         set_export(ctx, &function, export.as_ref());
-        let mut args: Vec<_> = function
-            .get_entry_block(ctx)
-            .deref(ctx)
-            .arguments()
-            .collect();
         let mut b = FunctionLowering::glue(state, ctx, &function);
+        let mut args = b.parameters(ctx);
         let value = if runtime == Runtime::GcCounter {
             // Counter 7 counts root slots reserved so far, kept in a data cell.
             let seven = b.i32_const(ctx, 7);
@@ -55,10 +48,7 @@ pub(super) fn export_checks(ctx: &mut Context, state: &mut crate::module::Module
             b.runtime_void(ctx, runtime, args);
             vec![]
         };
-        b.ret(ctx, value);
-        b.state
-            .wasm
-            .append_operation(ctx, function.get_operation(), 0);
+        b.finish(ctx, value);
     }
 }
 
@@ -70,17 +60,18 @@ pub(crate) fn needs_collector(
     summaries: &perry_mir::ProgramFacts,
 ) -> Result<bool> {
     use pliron::builtin::op_interfaces::SymbolOpInterface;
+    let initialized = summaries.effects(&crate::module::INITIALIZER).is_some();
     for function in functions {
         let name = function.get_symbol_name(ctx);
         let effects = &summaries
             .function_summary(ctx, function)
             .to_diag(ctx)?
             .effects;
-        if name.as_ref() == perry_mir::INITIALIZER
+        let init = name.as_ref() == perry_mir::INITIALIZER;
+        if initialized && !effects.fixed_state(init)
             || effects.repeated_allocations
             || effects.unknown_helper_bound
-            || effects.may_suspend
-            || effects.may_reenter
+            || effects.yields_control()
         {
             return Ok(true);
         }
@@ -100,6 +91,8 @@ pub(super) fn explain_tiers(
     use std::fmt::Write;
     let tier = if state.collectible {
         "instance (precise collection)"
+    } else if state.initializer.is_some() {
+        "fixed instance state, task (bounded calls)"
     } else {
         "task (bounded calls)"
     };
@@ -160,37 +153,83 @@ enum Collection {
     Check,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum RecordStorage {
+    Frame(u32),
+    Combined { size: u32, shape: u32 },
+    Interior { owner: Value, offset: u32 },
+}
+
 impl FunctionLowering<'_, '_> {
-    pub(super) fn prepare_frame_storage(
+    pub(super) fn prepare_record_storage(
         &mut self,
         ctx: &mut Context,
         function: &pliron::builtin::ops::FuncOp,
     ) -> Result<()> {
+        use perry_mir::{AllocOp, Tier};
         use pliron::builtin::op_interfaces::OneResultInterface;
         let mut bytes = 0;
-        for (_, op) in perry_mir::block_operations(ctx, function) {
-            if let Some(allocation) = Operation::get_op::<perry_mir::AllocOp>(op, ctx)
-                && allocation.tier(ctx) == perry_mir::Tier::Frame
-            {
-                let record = TypedHandle::<RecordType>::from_handle(
-                    allocation.get_result(ctx).get_type(ctx),
-                    ctx,
-                )
-                .to_diag(ctx)?;
-                self.frame_slots.insert(op, bytes);
+        let mut cells = indexmap::IndexMap::<_, Vec<_>>::new();
+        for (block, op) in perry_mir::block_operations(ctx, function) {
+            let Some(allocation) = Operation::get_op::<AllocOp>(op, ctx) else {
+                continue;
+            };
+            let value = allocation.get_result(ctx);
+            if allocation.tier(ctx) == Tier::Frame {
+                let record = TypedHandle::<RecordType>::from_handle(value.get_type(ctx), ctx)
+                    .to_diag(ctx)?;
+                self.record_slots.insert(op, RecordStorage::Frame(bytes));
                 bytes += self.state.record_layouts.get(ctx, record)?.size;
+            } else if self.state.collectible
+                && allocation.get_attr_perry_capture_cell(ctx).is_some()
+                && let [usage] = value.uses(ctx).as_slice()
+                && usage.user_op().deref(ctx).get_parent_block() == Some(block)
+                && let Some(env) = Operation::get_op::<AllocOp>(usage.user_op(), ctx)
+                && env.tier(ctx) != Tier::Frame
+                && env.get_attr_perry_capture_cell(ctx).is_none()
+            {
+                cells
+                    .entry((usage.user_op(), env.get_result(ctx)))
+                    .or_default()
+                    .push((op, value));
             }
         }
+        // The first cell is live up to the environment allocation. The collector
+        // zeroes the whole payload and marks the owner of any interior root.
+        for (environment, mut members) in cells {
+            members.push(environment);
+            let (first, owner) = members[0];
+            let mut size = 0u32;
+            let mut offsets = Vec::new();
+            for (member, value) in members {
+                let record = TypedHandle::<RecordType>::from_handle(value.get_type(ctx), ctx)
+                    .to_diag(ctx)?;
+                let layout = self.state.record_layouts.get(ctx, record)?;
+                let offset = size.next_multiple_of(8);
+                offsets.extend(
+                    layout
+                        .pointer_offsets(self.state.retains_json)
+                        .map(|p| offset + p),
+                );
+                size = offset + layout.size;
+                if member != first {
+                    self.record_slots
+                        .insert(member, RecordStorage::Interior { owner, offset });
+                }
+            }
+            let shape = self.state.data.pointer_shape(&offsets);
+            self.record_slots
+                .insert(first, RecordStorage::Combined { size, shape });
+        }
         if bytes != 0 {
-            let size = self.i32_const(ctx, bytes as i32);
             let frame = if self.state.collectible {
-                let shape = self.i32_const(ctx, 0);
-                let frame = self.runtime(ctx, Runtime::GcAlloc, vec![size, shape]);
+                let frame = self.managed_record(ctx, bytes, 0);
                 if !self.atomic_construction {
                     self.publish_root(ctx, frame);
                 }
                 frame
             } else {
+                let size = self.i32_const(ctx, bytes as i32);
                 self.alloc(ctx, size)
             };
             self.local_frame = Some(frame);
@@ -211,11 +250,29 @@ impl FunctionLowering<'_, '_> {
 
     /// Initialize once, retaining a failed exception as an instance root for later callers.
     pub(super) fn initialization_status(&mut self, ctx: &mut Context) -> Option<Value> {
+        use crate::module::Initializer;
         use pliron_wasm::{attrs::NumOpcode, ops::CallOp};
-        let Some(crate::module::Initializer::Sync(address)) = self.state.initializer else {
-            return None;
-        };
         let function = crate::module::INITIALIZER;
+        let address = match self.state.initializer? {
+            Initializer::Async(_) => return None,
+            Initializer::Sync(address) => address,
+            Initializer::Fixed { flag, allocate } => {
+                let cell = self.i32_const(ctx, flag as i32);
+                let state = self.load(ctx, MemKind::I32, cell, 0);
+                let fresh = self.num(ctx, NumOpcode::I32Eqz, vec![state]);
+                let done = self.enter_if(ctx, fresh);
+                let caller = allocate.then(|| self.runtime(ctx, Runtime::InstanceEnter, vec![]));
+                self.call_void(ctx, function, vec![]);
+                if let Some(caller) = caller {
+                    self.runtime_void(ctx, Runtime::TaskResume, vec![caller]);
+                }
+                let one = self.i32_const(ctx, 1);
+                self.store(ctx, MemKind::I32, cell, 0, one);
+                self.br(ctx, done, vec![]);
+                self.block = done;
+                return None;
+            }
+        };
         let cell = self.i32_const(ctx, address as i32);
         let error_cell = self.i32_const(ctx, (address + 16) as i32);
         let state = self.load(ctx, MemKind::I32, cell, 0);
@@ -223,20 +280,13 @@ impl FunctionLowering<'_, '_> {
         let ready = self.num(ctx, NumOpcode::I32Eq, vec![state, two]);
         let i32 = i32_type(ctx);
         let done = self.new_block(ctx, vec![i32]);
-        let check = self.new_block(ctx, vec![]);
-        let start = self.new_block(ctx, vec![]);
-        let failed = self.new_block(ctx, vec![]);
         let zero = self.i32_const(ctx, 0);
-        self.cond_br(ctx, ready, (done, vec![zero]), (check, vec![]));
-        self.block = check;
-        self.cond_br(ctx, state, (failed, vec![]), (start, vec![]));
-        self.block = failed;
+        self.br_if(ctx, ready, (done, vec![zero]));
+        let start = self.enter_if(ctx, state);
         let exception = self.load(ctx, MemKind::I32, error_cell, 0);
         let existing = self.new_block(ctx, vec![]);
-        let reentrant = self.new_block(ctx, vec![]);
         let raised = self.new_block(ctx, vec![i32]);
-        self.cond_br(ctx, exception, (existing, vec![]), (reentrant, vec![]));
-        self.block = reentrant;
+        self.br_if(ctx, exception, (existing, vec![]));
         let kind = self.i32_const(ctx, 6);
         let tag = self.i32_const(ctx, 3);
         let message = self
@@ -259,10 +309,7 @@ impl FunctionLowering<'_, '_> {
         self.insert(ctx, call);
         if throws {
             let status = call.deref(ctx).get_result(0);
-            let initialized = self.new_block(ctx, vec![]);
-            let rejected = self.new_block(ctx, vec![]);
-            self.cond_br(ctx, status, (rejected, vec![]), (initialized, vec![]));
-            self.block = rejected;
+            let initialized = self.enter_if(ctx, status);
             let exception = self.runtime(ctx, Runtime::ExceptionCatch, vec![status]);
             self.runtime_void(ctx, Runtime::GcStoreGlobal, vec![error_cell, exception]);
             let three = self.i32_const(ctx, 3);
@@ -285,10 +332,8 @@ impl FunctionLowering<'_, '_> {
         let cell = self.i32_const(ctx, address as i32);
         let previous = self.load(ctx, MemKind::I32, cell, 0);
         let i32 = i32_type(ctx);
-        let start = self.new_block(ctx, vec![]);
         let done = self.new_block(ctx, vec![i32]);
-        self.cond_br(ctx, previous, (done, vec![previous]), (start, vec![]));
-        self.block = start;
+        self.br_if(ctx, previous, (done, vec![previous]));
         let call = CallOp::new(ctx, function, vec![], vec![i32]).get_operation();
         self.insert(ctx, call);
         let promise = call.deref(ctx).get_result(0);
@@ -344,9 +389,7 @@ impl FunctionLowering<'_, '_> {
         let i32 = i32_type(ctx);
         let reserved = self.new_block(ctx, vec![i32]);
         let bump = self.new_block(ctx, vec![]);
-        let chunk = self.new_block(ctx, vec![]);
-        self.cond_br(ctx, fits, (bump, vec![]), (chunk, vec![]));
-        self.block = chunk;
+        self.br_if(ctx, fits, (bump, vec![]));
         let base = self.runtime(ctx, Runtime::RootsFrame, vec![slots]);
         self.br(ctx, reserved, vec![base]);
         self.block = bump;
@@ -509,7 +552,13 @@ impl FunctionLowering<'_, '_> {
 
     /// Whether and how `op` can collect. References live before it are rooted either way.
     fn collection(&self, ctx: &Context, op: Ptr<Operation>) -> Collection {
-        if !self.state.collectible || self.atomic_construction {
+        if !self.state.collectible
+            || self.atomic_construction
+            || matches!(
+                self.record_slots.get(&op),
+                Some(RecordStorage::Interior { .. })
+            )
+        {
             return Collection::None;
         }
         if perry_mir::allocates(ctx, op) || Operation::get_op::<AsyncCallOp>(op, ctx).is_some() {
@@ -520,7 +569,7 @@ impl FunctionLowering<'_, '_> {
         };
         match self.state.program_facts.effects(&call.callee(ctx)) {
             None => Collection::Check,
-            Some(effect) if !(effect.effects.may_collect || effect.effects.allocates) => {
+            Some(effect) if !(effect.effects.may_collect() || effect.effects.allocates) => {
                 Collection::None
             }
             Some(effect) if effect.effects.atomic_construction => Collection::Check,
@@ -597,21 +646,53 @@ impl FunctionLowering<'_, '_> {
         promise
     }
 
+    pub(super) fn allocate_record(
+        &mut self,
+        ctx: &mut Context,
+        op: Ptr<Operation>,
+        layout: &crate::aggregates::RecordLayout,
+    ) -> Result<Value> {
+        let (base, offset) = match self.record_slots.get(&op).copied() {
+            None => return self.record_storage(ctx, layout),
+            Some(RecordStorage::Combined { size, shape }) => {
+                return Ok(self.managed_record(ctx, size, shape));
+            }
+            Some(RecordStorage::Frame(offset)) => {
+                let Some(base) = self.local_frame else {
+                    bail_internal!("frame-resident record without frame storage")
+                };
+                (base, offset)
+            }
+            Some(RecordStorage::Interior { owner, offset }) => (self.mapped(ctx, owner)?, offset),
+        };
+        let offset = self.i32_const(ctx, offset as i32);
+        Ok(self.num(
+            ctx,
+            pliron_wasm::attrs::NumOpcode::I32Add,
+            vec![base, offset],
+        ))
+    }
+
     pub(super) fn record_storage(
         &mut self,
         ctx: &mut Context,
         layout: &crate::aggregates::RecordLayout,
     ) -> Result<Value> {
-        let size = self.i32_const(ctx, layout.size as i32);
         if !self.state.collectible {
+            let size = self.i32_const(ctx, layout.size as i32);
             return Ok(self.alloc(ctx, size));
         }
         let shape = self.state.static_table(
             ctx,
             StaticTable::PointerShape(layout.record, self.state.retains_json),
         )?;
+        Ok(self.managed_record(ctx, layout.size, shape))
+    }
+
+    fn managed_record(&mut self, ctx: &mut Context, size: u32, shape: u32) -> Value {
+        let size = self.i32_const(ctx, size as i32);
         let shape = self.i32_const(ctx, shape as i32);
-        Ok(self.runtime(ctx, Runtime::GcAlloc, vec![size, shape]))
+        self.runtime(ctx, Runtime::GcAlloc, vec![size, shape])
     }
 
     pub(super) fn new_array(
@@ -620,19 +701,15 @@ impl FunctionLowering<'_, '_> {
         capacity: Value,
         element: TypeHandle,
     ) -> Result<Value> {
-        let elem_kind = repr(ctx, element)?.elements();
-        if self.state.collectible {
-            let references = self.i32_const(ctx, elem_kind as i32);
-            Ok(self.runtime(
-                ctx,
-                Runtime::ArrayNewCollectible,
-                vec![capacity, references],
-            ))
-        } else if elem_kind == array::Elements::Numeric {
-            let references = self.i32_const(ctx, elem_kind as i32);
-            Ok(self.runtime(ctx, Runtime::ArrayNewTyped, vec![capacity, references]))
+        let elements = repr(ctx, element)?.elements();
+        let allocator = if self.state.collectible {
+            Runtime::ArrayNewCollectible
+        } else if elements == array::Elements::Numeric {
+            Runtime::ArrayNewTyped
         } else {
-            Ok(self.runtime(ctx, Runtime::ArrayNew, vec![capacity]))
-        }
+            return Ok(self.runtime(ctx, Runtime::ArrayNew, vec![capacity]));
+        };
+        let kind = self.i32_const(ctx, elements as i32);
+        Ok(self.runtime(ctx, allocator, vec![capacity, kind]))
     }
 }

@@ -135,17 +135,27 @@ fn scalar_replacement_removes_iteration_local_records() -> Result<()> {
 }
 
 #[test]
-fn append_ownership_follows_each_arm_into_the_same_block() -> Result<()> {
-    for (other, exclusive) in [("suffix", true), ("fresh", false)] {
+fn append_ownership_requires_a_fresh_return_and_exclusive_branch_arguments() -> Result<()> {
+    let concat = "perry.concat s, s";
+    for (source, other, exclusive) in [
+        (concat, "suffix", true),
+        (concat, "fresh", false),
+        ("perry.call make (s)", "suffix", false),
+    ] {
         let ctx = &mut Context::new();
         let module = parse(
             ctx,
             &format!(
                 r#"
 builtin.module @m {{ ^module():
+    builtin.func @make: builtin.function <(perry.string) -> (perry.string)> {{
+      ^entry(s: perry.string):
+        x = {source} : perry.string;
+        perry.return x
+    }};
     builtin.func @run: builtin.function <(builtin.integer i1, perry.string) -> (perry.string)> {{
       ^entry(flag: builtin.integer i1, suffix: perry.string):
-        fresh = perry.concat suffix, suffix : perry.string;
+        fresh = perry.call make (suffix) : perry.string;
         perry.cond_br if flag ^join(fresh, suffix) else ^join(fresh, {other})
       ^join(a: perry.string, b: perry.string):
         result = perry.concat a, b : perry.string;
@@ -262,10 +272,11 @@ fn local_folds_revisit_users_and_keep_caught_unwraps() -> Result<()> {
         status = perry.caught : builtin.integer i32;
         omitted = perry.omitted : perry.optional <builtin.fp64,Both>;
         nullish = perry.null : perry.optional <builtin.fp64,Both>;
-        missing = perry.is_undefined omitted : builtin.integer i1;
-        isnull = perry.is_null nullish : builtin.integer i1;
-        distinct = perry.is_undefined nullish : builtin.integer i1;
-        present = perry.is_null alias : builtin.integer i1;
+        missing = perry.is_absent Undefined omitted : builtin.integer i1;
+        isnull = perry.is_absent Null nullish : builtin.integer i1;
+        distinct = perry.is_absent Undefined nullish : builtin.integer i1;
+        present = perry.is_absent Null alias : builtin.integer i1;
+        either = perry.is_absent Both omitted : builtin.integer i1;
         sum = perry.binary Add value, checked : builtin.fp64;
         "#,
         ),
@@ -292,7 +303,7 @@ fn local_folds_revisit_users_and_keep_caught_unwraps() -> Result<()> {
             Some(attr.downcast_ref::<IntegerAttr>()?.value().to_u64())
         })
         .collect();
-    assert_eq!(predicates, [1, 1, 0, 0], "{ir}");
+    assert_eq!(predicates, [1, 1, 0, 0, 1], "{ir}");
     assert_eq!(
         apply_match_rewrite(ctx, &mut CanonicalizeRewrite, Default::default(), module)?,
         IRStatus::Unchanged
@@ -358,8 +369,17 @@ builtin.module @unwraps {
     );
     verify_operation(module, ctx)?;
     let mut analyses = AnalysisManager::default();
-    let result = crate::unwraps::reuse_unwraps(module, ctx, &mut analyses)?;
-    assert_eq!(result.ir_changed, IRStatus::Changed);
+    let mut pending = crate::pipeline::Pending::default();
+    let mut edits = crate::pipeline::Edits::new(ctx, &mut pending);
+    crate::unwraps::reuse_unwraps(module, &mut edits, &mut analyses)?;
+    assert_eq!(edits.result.ir_changed, IRStatus::Changed);
+    assert!(
+        pending
+            .local
+            .iter()
+            .copied()
+            .eq(crate::functions(module, ctx))
+    );
     verify_operation(module, ctx)?;
     let printed = print(ctx, module);
     assert_eq!(printed.matches("perry.unwrap").count(), 3, "{printed}");
@@ -367,10 +387,9 @@ builtin.module @unwraps {
         normalized(&printed).contains("perry.return first"),
         "{printed}"
     );
-    assert_eq!(
-        crate::unwraps::reuse_unwraps(module, ctx, &mut analyses)?.ir_changed,
-        IRStatus::Unchanged
-    );
+    let mut edits = crate::pipeline::Edits::new(ctx, &mut pending);
+    crate::unwraps::reuse_unwraps(module, &mut edits, &mut analyses)?;
+    assert_eq!(edits.result.ir_changed, IRStatus::Unchanged);
     Ok(())
 }
 
@@ -464,8 +483,33 @@ builtin.module @loop {
 /// special values, and ordered or equality comparisons with `NaN` other than `!=` fold to false.
 #[test]
 fn sccp_folds_scalar_constants() {
+    use crate::attrs::{Integral, NumericConstant as N};
     let ctx = &mut Context::new();
-    for width in [8, 16, 32, 64] {
+    let number = |x: f64| N::Float(x.to_bits());
+    let limit = -(i128::MIN as f64);
+    for value in [limit, f64::MAX, -f64::MAX, f64::NAN, f64::INFINITY, 0.5] {
+        assert!(
+            number(value).integral().is_none(),
+            "spurious interval for {value}"
+        );
+    }
+    assert!(matches!(
+        number(-limit).integral(),
+        Some(Integral::Bound(i128::MIN))
+    ));
+    assert!(matches!(number(-0.0).integral(), Some(Integral::Bound(0))));
+    let wide = 9007199254740994.0;
+    assert!(matches!(
+        number(wide).integral(),
+        Some(Integral::Literal(9007199254740994))
+    ));
+    for value in [-0.0, wide] {
+        assert_eq!(
+            N::from_scalar(ctx, &FPDoubleAttr::from(value)),
+            Some(number(value))
+        );
+    }
+    for width in [1, 8, 16, 32, 64] {
         for signedness in [Signedness::Signed, Signedness::Unsigned] {
             let ty = IntegerType::get(ctx, width, signedness);
             let max = if width == 64 {
@@ -474,6 +518,28 @@ fn sccp_folds_scalar_constants() {
                 (1u64 << width) - 1
             };
             let int = |value| IntegerAttr::new(ty, APInt::from_u64(value, bw(width as usize)));
+            let low = if width > 1 && signedness == Signedness::Signed {
+                1 << (width - 1)
+            } else {
+                0
+            };
+            let high = max ^ low;
+            for (a, b, expected) in [
+                (None, Some(low), Some(false)),
+                (Some(high), None, Some(false)),
+                (Some(low), None, None),
+                (Some(low), Some(high), Some(true)),
+            ] {
+                let [lhs, rhs] = [a, b]
+                    .map(|x| ConstantOp::new(ctx, Box::new(int(x.unwrap_or(0)))).get_result(ctx));
+                let less = CompareOp::new(ctx, CompareKind::Lt, lhs, rhs);
+                let operands = [a, b].map(|x| x.map(|n| Box::new(int(n)) as AttrObj));
+                let result = less.check_fold(ctx, &operands);
+                let actual = result[0]
+                    .as_ref()
+                    .map(|a| !a.downcast_ref::<IntegerAttr>().unwrap().value().is_zero());
+                assert_eq!(actual, expected, "{signedness:?}{width}: {a:?} < {b:?}");
+            }
             for (kind, lhs, rhs, expected) in [
                 (BinaryKind::Add, max, 1, 0),
                 (BinaryKind::Sub, 0, 1, max),
@@ -613,11 +679,62 @@ fn fixpoint_rejects_non_monotonic_pass() {
     let ctx = &mut Context::new();
     let root = parse(ctx, &single_block(""));
     let mut passes = Passes::default();
-    passes.add_pass(FnPass("claims-change", |_, _, _| {
+    passes.add_pass(pass("claims-change", |_, _, _| {
         let mut result = PassResult::default();
         result.ir_changed = IRStatus::Changed;
         Ok(result)
     }));
-    let _ =
-        crate::pipeline::run_to_fixpoint(&mut passes, root, ctx, &mut AnalysisManager::default());
+    let _ = crate::pipeline::run_to_fixpoint(
+        &mut passes,
+        &mut crate::pipeline::Pending::all(root, ctx),
+        root,
+        ctx,
+        &mut AnalysisManager::default(),
+    );
+}
+
+#[test]
+fn cleanup_reopens_only_the_inlined_caller() -> Result<()> {
+    let ctx = &mut Context::new();
+    let root = parse(
+        ctx,
+        r#"
+builtin.module @local {
+  ^module():
+    builtin.func @id: builtin.function <(builtin.fp64) -> (builtin.fp64)> {
+      ^entry(v: builtin.fp64):
+        perry.return v
+    };
+    builtin.func @run: builtin.function <(builtin.fp64) -> (builtin.fp64)> {
+      ^entry(v: builtin.fp64):
+        result = perry.call id (v) : builtin.fp64;
+        perry.return result
+    };
+    builtin.func @idle: builtin.function <() -> ()> {
+      ^entry():
+        perry.return
+    }
+}
+"#,
+    );
+    let mut passes = Passes::default();
+    passes.add_pass(pliron::opts::simplify_cfg::SimplifyCFGPass);
+    let mut analyses = AnalysisManager::default();
+    let rounds = crate::pipeline::run_to_fixpoint(
+        &mut passes,
+        &mut crate::pipeline::Pending::all(root, ctx),
+        root,
+        ctx,
+        &mut analyses,
+    )?;
+    assert_eq!(
+        function(ctx, root, "run").get_region(ctx).iter(ctx).count(),
+        1
+    );
+    // Three initial visits, then only the rewritten caller, plus one inline pass per round.
+    assert_eq!(
+        analyses.pm_data().state().pass_run_count,
+        3 + rounds as usize - 1 + rounds as usize
+    );
+    verify_operation(root, ctx)
 }

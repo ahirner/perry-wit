@@ -1,8 +1,9 @@
 mod inference;
+use crate::world::{program, wit as package};
 use anyhow::Context as _;
 use perry_wit::{
     CompileOptions, ErrorKind, SdkOptions,
-    api::{self, Module, Options, Program, Source, Wit},
+    api::{self, Module, Options, Program, Source},
     codes, generate_sdk_files,
 };
 
@@ -226,10 +227,9 @@ fn imported_helpers_report_the_call_chain_across_compiler_phases() {
             "export function helper(n:number):number { return n | 2n; }",
         )],
     );
-    let wit = Wit {
-        application: b"package test:origins; world app { export helper: func(n:f64) -> f64; export run: func(n:f64) -> f64; }".as_slice().into(),
-        dependencies: vec![],
-    };
+    let wit = package(
+        "package test:origins; world app { export helper: func(n:f64) -> f64; export run: func(n:f64) -> f64; }",
+    );
     for error in [
         api::compile(&exported, &wit, &Options::default()).unwrap_err(),
         api::compile_core(&exported).unwrap_err(),
@@ -270,10 +270,9 @@ fn imported_helpers_report_the_call_chain_across_compiler_phases() {
 
 #[test]
 fn nullable_property_access_requires_narrowing() {
-    let wit = Wit {
-        application: b"package example:nullable; world demo { export count: func(values: option<list<u32>>) -> u32; }".as_slice().into(),
-        dependencies: vec![],
-    };
+    let wit = package(
+        "package example:nullable; world demo { export count: func(values: option<list<u32>>) -> u32; }",
+    );
     let source = "export function count(values: number[] | null): number {\n  if (values !== null) { const count = values.length; } return values.length;\n}";
     let error = api::compile(
         &program_with("main.ts", source, &[]),
@@ -296,6 +295,14 @@ fn nullable_property_access_requires_narrowing() {
     assert_eq!(span.file.to_string_lossy(), "main.ts");
     assert_eq!(span.start_byte, source.rfind("values.length").unwrap());
     assert_eq!(&source[span.start_byte..span.end_byte], "values.length");
+
+    let source = r#"export function run(s: string) { return /b/.exec(s).index; }"#;
+    let error = perry_wit::compile_core(source, "match.ts").unwrap_err();
+    assert_eq!(
+        error.primary().code(),
+        codes::POSSIBLY_NULL_RECEIVER,
+        "{error}"
+    );
 }
 
 #[test]
@@ -516,14 +523,12 @@ fn unsupported_forms_have_exact_diagnostics() {
         ("import timers from 'timers';\ntimers.setImmediate(() => {});".into(), "case.ts:2:1: error[unsupported-construct]: timer import 'timers.setImmediate' is not supported".into()),
         (iteration("new Headers()"), "case.ts:1:8: error[unsupported-construct]: synchronous for...of requires a dense typed array or string; this receiver has no supported iterator".into()),
         (iteration("new URLSearchParams()"), "case.ts:1:8: error[unsupported-construct]: synchronous for...of requires a dense typed array or string; URLSearchParams iteration is unsupported".into()),
-        ("function match(s: string) { return s.match(/x/g); } export function run(s: string) { const hit = match(s); return hit ? hit.index : 0; }".into(), "case.ts:1:121: error[unsupported-construct]: regex result metadata requires an exec result or a non-global match result".into()),
-        ("export function run(s: string) { let hit = /x/.exec(s); if (!hit) return 0; let copy = hit; let n = 0; for (let i = 0; i < 2; i++) { n += copy.index; copy = copy.slice(); } return n; }".into(), "case.ts:1:139: error[unsupported-construct]: regex result metadata requires an exec result or a non-global match result".into()),
         (regex("/\\u{61}/"), format!("{REGEX_CONST}Braced Unicode regex escapes require the u flag")),
         (regex("/(?=a)/"), format!("{REGEX_CONST}Regex lookaround and inline flags are unsupported")),
         ("export function run(input: string): string { return input.replace(/(?=x)/, () => 'x'); }".into(), format!("{REGEX_CONST}Regex lookaround and inline flags are unsupported")),
         (regex("/(a)\\1/"), format!("{REGEX_CONST}Unsupported regex escape: \\1")),
         (regex("/(a)(b)(c)(d)(e)(f)(g)(h)(i)/"), format!("{REGEX_CONST}Regex has 9 capture groups; at most 8 are supported")),
-        (regex("/(a{300})/"), format!("{REGEX_CONST}Regex capture program exceeds 256 states")),
+        (regex("/(a{300})b/"), format!("{REGEX_CONST}Regex capture program exceeds 256 states")),
         (regex("/\\uD800/u"), format!("{REGEX_CONST}Unpaired surrogate in regex escape")),
         ("export function run(x: number): number { const d: WeakRef<object> = null as any; return x; }".into(), "case.ts:1:48: error[unsupported-type]: unresolved generic type WeakRef is not supported yet".into()),
         ("export function run(s: string): number {\n  return (s as any).byteLength;\n}".into(), "case.ts:2:10: error[unsupported-construct]: property byteLength is not supported on string yet".into()),
@@ -584,30 +589,15 @@ fn unsupported_forms_have_exact_diagnostics() {
 #[test]
 fn throwing_exports_require_a_declared_channel_but_catches_and_stderr_succeed() -> anyhow::Result<()>
 {
-    let bare_wit = Wit {
-        application: b"package test:diagnostics; world app { export run: async func() -> f64; }"
-            .as_slice()
-            .into(),
-        dependencies: vec![],
-    };
-    let stderr_wit = Wit {
-        application: b"package test:stderr; world app {import wasi:cli/stderr@0.3.0; export run:async func()->f64;}"
-            .as_slice()
-            .into(),
-        dependencies: vec![],
-    };
-    let program = |source: &str| Program {
-        source: source.as_bytes().into(),
-        modules: vec![],
-    };
+    let bare_wit =
+        package("package test:diagnostics; world app { export run: async func() -> f64; }");
+    let stderr_wit = package(
+        "package test:stderr; world app {import wasi:cli/stderr@0.3.0; export run:async func()->f64;}",
+    );
     let throwing =
         program("export async function run():Promise<number> {throw new Error('broken');}");
-    let resource_stderr = Wit {
-        application: b"package test:stderr; world app { import wasi:cli/stderr@0.2.0; export run: async func() -> f64; }
-            package wasi:cli@0.2.0 { interface stderr { resource output-stream; get-stderr: func() -> output-stream; } }"
-            .as_slice().into(),
-        dependencies: vec![],
-    };
+    let resource_stderr = package("package test:stderr; world app { import wasi:cli/stderr@0.2.0; export run: async func() -> f64; }
+            package wasi:cli@0.2.0 { interface stderr { resource output-stream; get-stderr: func() -> output-stream; } }");
     for wit in [&bare_wit, &resource_stderr] {
         let Err(error) = api::compile(&throwing, wit, &Options::default()) else {
             panic!("throwing export compiled without a P3 error channel");
@@ -641,10 +631,9 @@ fn throwing_exports_require_a_declared_channel_but_catches_and_stderr_succeed() 
 #[test]
 fn guarded_callback_reads_preserve_raw_status_and_only_require_a_wit_channel_for_real_failures()
 -> anyhow::Result<()> {
-    let optional = Wit {
-        application: b"package test:guard; world app { export run: async func(input: option<string>) -> string; }".as_slice().into(),
-        dependencies: vec![],
-    };
+    let optional = package(
+        "package test:guard; world app { export run: async func(input: option<string>) -> string; }",
+    );
     let compile = |body: &str| {
         let source = format!(
             "function invoke(f) {{ return f(); }} export async function run(input: string | undefined):Promise<string> {{ {body} }}"
@@ -699,20 +688,46 @@ export async function run(){
 }
 
 #[test]
+fn variant_payloads_must_agree_after_narrowing() {
+    let wit = package("package repro:case@0.1.0;
+            interface types { variant token { word(string), alias(string), flag(bool), count(u32), empty } }
+            world repro { use types.{token}; export run: func(t: token) -> string; }");
+    let compile = |guard: &str| {
+        let source = format!(
+            "import type {{ Token }} from 'repro:case/types@0.1.0';
+             export function run(t: Token): string {{
+               if (t.tag === 'count') return '';
+               {guard}
+               return String(t.val);
+             }}"
+        );
+        api::compile(&program(&source), &wit, &Options::default())
+    };
+    for guard in ["", "if (t.tag === 'empty') return '';"] {
+        let error = compile(guard).unwrap_err();
+        let diag = error.primary();
+        assert_eq!(diag.code(), codes::TYPE_MISMATCH, "{diag}");
+        assert_eq!(diag.span().unwrap().start_line, 5, "{diag}");
+        assert!(
+            diag.to_string().contains("narrow a heterogeneous variant"),
+            "{diag}"
+        );
+    }
+    compile("if (t.tag === 'flag') return String(t.val);").unwrap();
+}
+
+#[test]
 fn export_and_import_mismatches_report_spans_and_actionable_help() {
-    let wit = Wit {
-        application: b"package test:mismatch;
+    let wit = package(
+        "package test:mismatch;
 interface host {
     ping: func(a: u32, b: u32) -> u32;
 }
 world app {
     import host;
     export run: async func(id: u64) -> u64;
-}"
-        .as_slice()
-        .into(),
-        dependencies: vec![],
-    };
+}",
+    );
     let check = |source: &str, code, line, needle: &str| {
         let err = api::compile(
             &program_with("src/main.ts", source, &[]),
@@ -761,16 +776,7 @@ world app {
 #[test]
 fn every_kind_has_a_fixture() {
     let temp = tempfile::tempdir().unwrap();
-    let wit = Wit {
-        application: b"package test:kinds; world app { export run: func() -> f64; }"
-            .as_slice()
-            .into(),
-        dependencies: vec![],
-    };
-    let program = |source: &str| Program {
-        source: source.as_bytes().into(),
-        modules: vec![],
-    };
+    let wit = package("package test:kinds; world app { export run: func() -> f64; }");
 
     let kinds: std::collections::HashSet<_> = codes::ALL.iter().map(|code| code.kind()).collect();
     for kind in kinds {
@@ -791,10 +797,7 @@ fn every_kind_has_a_fixture() {
             }
             ErrorKind::Wit => api::compile(
                 &program("export function run(): number { return 1; }"),
-                &Wit {
-                    application: b"not valid wit".as_slice().into(),
-                    dependencies: vec![],
-                },
+                &package("not valid wit"),
                 &Options::default(),
             )
             .unwrap_err(),

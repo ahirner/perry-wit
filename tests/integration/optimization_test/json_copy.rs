@@ -29,11 +29,18 @@ export function run(x: number) {
     const entries: Record<string, number | undefined> = { keep: x, drop: undefined };
     const dictionary = JSON.parse<Record<string, number | undefined>>(JSON.stringify(entries));
     if (Object.keys(dictionary).length !== 1 || ("drop" in dictionary) || dictionary.keep !== x) return -2;
+    const rich = { x: 7, y: "hi" };
+    const renamed = JSON.parse<{x:number; z?:string}>(JSON.stringify(rich));
+    if (!("y" in renamed) || "z" in renamed) return -5;
+    const open = JSON.parse<{x:number}>('{"x":7,"extra":{"z":1}}');
+    const detached = JSON.parse<{x:number}>(JSON.stringify(open));
+    (detached as any).extra.z = 5;
+    if ((open as any).extra.z !== 1 || (detached as any).extra.z !== 5) return -6;
     let threw = false;
     try {
         JSON.parse<Item>(JSON.stringify({ a: NaN, tags: ["bad"], nil: null, missing: undefined }));
-    } catch (_e) {
-        threw = true;
+    } catch (e) {
+        threw = e instanceof TypeError && e.message === "JSON value is not a number";
     }
     return negZeroFixed && threw && !("b" in copy) && preserved.a === 10 && second.tags.length === 2 ? copy.tags.length : -1;
 }
@@ -52,12 +59,28 @@ export function run(x: number) {
 }
 
 #[test]
-fn native_copy_materializes_holes_and_undefined_as_null() -> Result<()> {
+fn native_copy_aligns_fields_and_materializes_array_holes() -> Result<()> {
     let compiled = compile(
         r#"
 export function run(x: number) {
     const sparse: (number | undefined)[] = [1, , undefined, x];
-    const dense = JSON.parse<(number | null)[]>(JSON.stringify(sparse));
+    const source = { items: sparse, name: "items" };
+    const copy = JSON.parse<{name:string; extra?:number; items:(number | null)[]}>(JSON.stringify(source));
+    if (copy.name !== "items" || "extra" in copy) return -1;
+    try {
+        JSON.parse<{a:number}>(JSON.stringify({a: NaN}));
+        return -2;
+    } catch (e) {
+        if (!(e instanceof TypeError) || e.message !== "JSON value does not match the declared schema") return -3;
+    }
+    const graph: Record<string,number> = { n: NaN };
+    try {
+        JSON.parse<Record<string,number>>(JSON.stringify(graph));
+        return -4;
+    } catch (e) {
+        if (!(e instanceof TypeError) || e.message !== "JSON value is not a number") return -5;
+    }
+    const dense = copy.items;
     return dense.length === 4 && dense[0] === 1 && (1 in dense) && dense[1] === null && dense[2] === null && dense[3] === x ? 1 : 0;
 }
 "#,

@@ -1,6 +1,7 @@
 //! Project specialized storage types into MIR carriers.
 use super::*;
 use crate::engine::types::{CellKind, Idx, LocId, Ty, TyKind};
+use perry_mir::ValueKind as Kind;
 
 impl Shapes<'_, Preparing<'_>> {
     pub(in crate::lower) fn resolved_binding(
@@ -69,17 +70,6 @@ impl Shapes<'_, Preparing<'_>> {
         visiting: &mut Vec<LocId>,
     ) -> Result<BindingType> {
         let facts = self.specialization;
-        let slot = |this: &mut Self, ty, visiting: &mut Vec<LocId>| {
-            if this
-                .types
-                .source
-                .is_zero_sized_func(ty, &facts.capture_free)
-            {
-                Ok(BindingType::plain(FP64Type::get(ctx).into()))
-            } else {
-                this.project_type(ctx, ty, visiting)
-            }
-        };
         let promise = |this: &mut Self, inner, visiting: &mut Vec<LocId>| -> Result<TypeHandle> {
             let inner = if inner == Ty::BOTTOM { Ty::VOID } else { inner };
             Ok(PromiseType::get(
@@ -97,7 +87,18 @@ impl Shapes<'_, Preparing<'_>> {
             )?;
             Ok(ArrayType::get(ctx, entry.into()).into())
         };
-        let kind = self.types.source.kind(ty);
+        let source = &self.types.source;
+        let kind = source.kind(ty);
+        let kind = if let Some(loc) = source.list_layout(ty)
+            && (!matches!(kind, TyKind::Tuple(_)) || facts.locations[loc] != Ty::BOTTOM)
+        {
+            TyKind::Cell {
+                loc,
+                kind: CellKind::Array,
+            }
+        } else {
+            kind
+        };
         let carrier = match kind {
             TyKind::Open | TyKind::Bottom => return Err(missing_type_annotation()),
             TyKind::Never => perry_mir::NeverType::get(ctx).into(),
@@ -108,12 +109,6 @@ impl Shapes<'_, Preparing<'_>> {
                 perry_mir::Absence::Null,
             )
             .into(),
-            TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 => FP64Type::get(ctx).into(),
-            TyKind::BigInt => perry_mir::BigIntType::get(ctx).into(),
-            TyKind::String | TyKind::Literal(_) => StringType::get(ctx).into(),
-            TyKind::Boolean | TyKind::BooleanLiteral(_) => {
-                IntegerType::get(ctx, 1, Signedness::Signless).into()
-            }
             TyKind::BoxedReason => {
                 return Err(perry_wit_diagnostics::Diagnostic::internal(
                     "an exception reason summary reached a value layout",
@@ -173,30 +168,15 @@ impl Shapes<'_, Preparing<'_>> {
                 ctx,
                 TypeName::new(ctx, facts.bodies.classes[id].name.to_owned()),
             )?,
-            TyKind::Array(_) | TyKind::Tuple(_)
-                if let Some(loc) = self.types.source.tracked_array(ty).or_else(|| {
-                    self.types
-                        .source
-                        .tuple_layout(ty)
-                        .filter(|&loc| facts.locations[loc] != Ty::BOTTOM)
-                }) =>
-            {
-                if visiting.contains(&loc) {
-                    return Err(missing_type_annotation());
-                }
-                visiting.push(loc);
-                let resolved = facts.locations[loc];
-                let carrier = ArrayType::get(ctx, slot(self, resolved, visiting)?.carrier).into();
-                visiting.pop();
-                carrier
+            TyKind::Array(elem) => {
+                ArrayType::get(ctx, self.project_type(ctx, elem, visiting)?.carrier).into()
             }
-            TyKind::Array(elem) => ArrayType::get(ctx, slot(self, elem, visiting)?.carrier).into(),
             TyKind::Promise(inner, _) => promise(self, inner, visiting)?,
             TyKind::Tuple(span) => {
                 let elements = self.types.source.ty_slice(span).to_vec();
                 let fields = elements
                     .into_iter()
-                    .map(|elem| Ok(slot(self, elem, visiting)?.expected_type(ctx)))
+                    .map(|elem| Ok(self.project_type(ctx, elem, visiting)?.expected_type(ctx)))
                     .collect::<Result<Vec<_>>>()?;
                 self.positional_record(ctx, RecordKind::Tuple, fields)?
                     .into()
@@ -239,18 +219,14 @@ impl Shapes<'_, Preparing<'_>> {
                 let elem = facts.locations[loc];
                 let carrier = match kind {
                     CellKind::Array | CellKind::LocalArray => {
-                        ArrayType::get(ctx, slot(self, elem, visiting)?.carrier).into()
+                        ArrayType::get(ctx, self.project_type(ctx, elem, visiting)?.carrier).into()
                     }
                     CellKind::Promise => promise(self, elem, visiting)?,
                 };
                 visiting.pop();
                 carrier
             }
-            TyKind::Func(_) | TyKind::Union(_)
-                if let Some(callable) = self.callable_type(ctx, ty)? =>
-            {
-                callable
-            }
+            TyKind::Union(_) if let Some(callable) = self.callable_type(ctx, ty)? => callable,
             TyKind::Caught(_) => perry_mir::ExceptionType::get(ctx).into(),
             TyKind::Generic { base, args } => {
                 let name = base.get(ctx);
@@ -267,12 +243,20 @@ impl Shapes<'_, Preparing<'_>> {
                 let members = self.types.source.ty_slice(span).to_vec();
                 self.solved_union(ctx, &members, visiting)?
             }
-            TyKind::Func(_) => {
-                perry_wit_diagnostics::bail_internal!("missing function value layout")
-            }
+            _ => match kind.direct() {
+                Some(Kind::Number) => FP64Type::get(ctx).into(),
+                Some(Kind::BigInt) => perry_mir::BigIntType::get(ctx).into(),
+                Some(Kind::String) => StringType::get(ctx).into(),
+                Some(Kind::Boolean) => IntegerType::get(ctx, 1, Signedness::Signless).into(),
+                Some(Kind::Callable) => self.callable_type(ctx, ty)?.ok_or_else(|| {
+                    perry_wit_diagnostics::Diagnostic::internal("missing function value layout")
+                })?,
+                _ => perry_wit_diagnostics::bail_internal!("missing value layout"),
+            },
         };
         let carrier = if self.types.wit_input
-            && perry_mir::absence(ctx, carrier).is_some_and(|states| states.admits_null())
+            && perry_mir::absence(ctx, carrier)
+                .is_some_and(|states| states.admits(perry_mir::Absent::Null))
         {
             super::super::coerce::admitting(ctx, carrier, perry_mir::Absence::Undefined)
         } else if self.types.wit_input && carrier.deref(ctx).is::<perry_mir::BytesType>() {

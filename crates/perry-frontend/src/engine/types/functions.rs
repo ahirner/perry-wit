@@ -13,13 +13,6 @@ struct Structure<'a, 'h> {
 }
 
 impl Structure<'_, '_> {
-    fn storage(&self, loc: LocId) -> Option<Ty> {
-        match self.usage {
-            Use::Result(read) => read(loc),
-            Use::Storage => None,
-        }
-    }
-
     fn resolve(&self, types: &mut TypeTable, ty: Ty) -> Ty {
         shapes::generics::Resolver::new(self.ctx, self.decls, types)
             .plain(ty)
@@ -27,12 +20,17 @@ impl Structure<'_, '_> {
     }
 }
 
+impl FuncIdentity {
+    pub(in crate::engine) fn zero_sized(self, capture_free: &BitSet) -> bool {
+        self.capture_owner.is_none() && capture_free.contains(self.template.index())
+    }
+}
+
 impl TypeTable {
     pub(crate) fn is_zero_sized_func(&self, ty: Ty, capture_free: &BitSet) -> bool {
-        matches!(
-            self.kind(ty),
-            TyKind::Func(id) if id.capture_owner.is_none() && capture_free.contains(id.template.index())
-        )
+        self.kind(ty)
+            .function()
+            .is_some_and(|id| id.zero_sized(capture_free))
     }
 
     pub(crate) fn runtime_arguments<'a>(
@@ -58,53 +56,43 @@ impl TypeTable {
         }
     }
 
+    /// Every present arm must be callable. Absence alone supplies no callee.
+    pub(crate) fn functions<T, R: FromIterator<T>>(
+        &self,
+        ty: Ty,
+        project: impl Fn(FuncIdentity) -> Option<T>,
+    ) -> Option<(R, Option<Absence>)> {
+        let mut absent = None;
+        let mut present = self
+            .alternatives(&ty)
+            .iter()
+            .copied()
+            .filter(Ty::excluding(Absence::Both, &mut absent))
+            .peekable();
+        present.peek()?;
+        let choices = present
+            .map(|member| project(self.kind(member).function()?))
+            .collect::<Option<_>>()?;
+        Some((choices, absent))
+    }
+
     pub(crate) fn is_tagged_func_union(
         &self,
         ty: Ty,
         capture_free: &BitSet,
         escaping_env: &BitSet,
     ) -> bool {
-        let TyKind::Union(span) = self.kind(ty) else {
-            return false;
-        };
-        let members = self.ty_slice(span);
-        let mut func_count = 0usize;
-        for &m in members {
-            if matches!(m, Ty::NULL | Ty::VOID) {
-                continue;
-            }
-            if self.is_zero_sized_func(m, capture_free)
-                || matches!(self.kind(m), TyKind::Func(id) if escaping_env.contains(id.template.index()))
-            {
-                func_count += 1;
-            } else {
-                return false;
-            }
-        }
-        func_count >= 1
+        matches!(self.kind(ty), TyKind::Union(_))
+            && self
+                .functions::<_, ()>(ty, |id| {
+                    (id.zero_sized(capture_free) || escaping_env.contains(id.template.index()))
+                        .then_some(())
+                })
+                .is_some()
     }
 
-    pub(crate) fn func_dispatch_members(
-        &self,
-        ty: Ty,
-        allow_nullish_single: bool,
-    ) -> Option<Vec<FuncIdentity>> {
-        let TyKind::Union(span) = self.kind(ty) else {
-            return None;
-        };
-        let members = self.ty_slice(span);
-        let mut out = Vec::with_capacity(members.len());
-        let mut has_nullish = false;
-        for &m in members {
-            if matches!(m, Ty::NULL | Ty::VOID) {
-                has_nullish = true;
-            } else if let TyKind::Func(id) = self.kind(m) {
-                out.push(id);
-            } else {
-                return None;
-            }
-        }
-        (out.len() >= 2 || (allow_nullish_single && has_nullish && out.len() == 1)).then_some(out)
+    pub(in crate::engine) fn function_choices(&self, ty: Ty) -> Option<Vec<FuncIdentity>> {
+        self.functions(ty, Some).map(|(choices, _)| choices)
     }
 
     pub(crate) fn alternatives<'t>(&'t self, ty: &'t Ty) -> &'t [Ty] {
@@ -114,23 +102,17 @@ impl TypeTable {
         }
     }
 
-    pub(crate) fn covers_alternatives(&self, wide: Ty, narrow: Ty) -> bool {
-        let options = self.alternatives(&wide);
-        self.alternatives(&narrow)
-            .iter()
-            .all(|ty| options.contains(ty) || options.contains(&self.widened(*ty)))
-    }
-
-    pub(in crate::engine) fn common<T: PartialEq>(
+    pub(in crate::engine) fn common<T: Copy + Eq>(
         &self,
         ty: Ty,
-        mut project: impl FnMut(TyKind) -> Option<T>,
+        project: impl Fn(TyKind) -> Option<T>,
     ) -> Option<T> {
-        let (&first, rest) = self.alternatives(&ty).split_first()?;
-        let answer = project(self.kind(first))?;
-        rest.iter()
-            .all(|&item| project(self.kind(item)).as_ref() == Some(&answer))
-            .then_some(answer)
+        known(
+            &mut self
+                .alternatives(&ty)
+                .iter()
+                .map(|&t| project(self.kind(t))),
+        )
     }
 
     pub(crate) fn func_members<'t>(
@@ -139,10 +121,7 @@ impl TypeTable {
     ) -> impl Iterator<Item = FuncIdentity> + Clone + 't {
         self.alternatives(ty)
             .iter()
-            .filter_map(|&member| match self.kind(member) {
-                TyKind::Func(identity) => Some(identity),
-                _ => None,
-            })
+            .filter_map(|&member| self.kind(member).function())
     }
 
     pub(crate) fn has_func(&self, ty: Ty) -> bool {
@@ -171,21 +150,9 @@ impl TypeTable {
             || self.any_child(ty, &mut |child| self.annotates_function(child))
     }
 
-    /// Whether the annotation `ty` fixes the layout of what it binds. Values decide the layout
-    /// under an open annotation, such as `any`, `object` or `{}`, and one that admits a function.
-    pub(in crate::engine) fn fixes_layout(&self, ty: Ty) -> bool {
-        !self.is_open(ty) && !self.annotates_function(ty)
-    }
-
     /// Whether `ty` is a set of function identities, possibly absent.
     pub(crate) fn is_function_set(&self, ty: Ty) -> bool {
-        self.has_func(ty)
-            && self.alternatives(&ty).iter().all(|&member| {
-                matches!(
-                    self.kind(member),
-                    TyKind::Func(_) | TyKind::Null | TyKind::Void
-                )
-            })
+        self.functions::<_, ()>(ty, |_| Some(())).is_some()
     }
 
     pub(in crate::engine) fn accepts(&mut self, expected: Ty, actual: Ty) -> bool {
@@ -247,13 +214,16 @@ impl TypeTable {
         context: Option<&Structure<'_, '_>>,
         visiting: &mut Vec<(Ty, Ty)>,
     ) -> bool {
-        if expected == actual || actual == Ty::NEVER {
-            return true;
+        let (usage, read) = match context.map(|c| &c.usage) {
+            Some(Use::Result(read)) => (algebra::Context::Result, Some(*read)),
+            Some(Use::Storage) => (algebra::Context::Storage, None),
+            None => (algebra::Context::Inferred, None),
+        };
+        let storage = |loc| read.and_then(|get| get(loc));
+        if let Some(accepted) = algebra::accepts(self, expected, actual, usage) {
+            return accepted;
         }
-        let shared = context.is_some_and(|c| matches!(c.usage, Use::Storage));
-        if expected == Ty::DYNAMIC {
-            return !shared;
-        }
+        let shared = usage == algebra::Context::Storage;
         if shared && (self.has_layout(expected) || self.has_layout(actual)) {
             return false;
         }
@@ -319,13 +289,13 @@ impl TypeTable {
                 let mut fields = ChildPairs::fields(required, props);
                 while let Some((field, value)) = fields.next_left(self) {
                     let fits = match value {
-                        Some(value) if shared => {
-                            field.optional == value.optional
-                                && field.readonly == value.readonly
-                                && accepts(self, field.ty, value.ty)
-                        }
                         Some(value) => {
-                            (field.optional || !value.optional) && accepts(self, field.ty, value.ty)
+                            let compatible = if shared {
+                                field.optional == value.optional && field.readonly == value.readonly
+                            } else {
+                                field.optional || !value.optional
+                            };
+                            compatible && accepts(self, field.ty, value.ty)
                         }
                         None => !shared && field.optional,
                     };
@@ -338,23 +308,23 @@ impl TypeTable {
             (TyKind::Array(wanted), TyKind::Array(element)) => {
                 let actual = self
                     .tracked_array(actual)
-                    .and_then(|loc| context.and_then(|c| c.storage(loc)))
+                    .and_then(storage)
                     .unwrap_or(element);
                 accepts(self, wanted, actual)
             }
             (TyKind::Promise(wanted, _), TyKind::Promise(element, _)) if !shared => {
                 accepts(self, wanted, element)
             }
-            (TyKind::Array(wanted), TyKind::Cell { loc, kind }) if kind.is_array() => context
-                .and_then(|c| c.storage(loc))
-                .is_some_and(|value| accepts(self, wanted, value)),
+            (TyKind::Array(wanted), TyKind::Cell { loc, kind }) if kind.is_array() => {
+                storage(loc).is_some_and(|value| accepts(self, wanted, value))
+            }
             (
                 TyKind::Promise(wanted, _),
                 TyKind::Cell {
                     loc,
                     kind: CellKind::Promise,
                 },
-            ) => context.and_then(|c| c.storage(loc)).is_some_and(|element| {
+            ) => storage(loc).is_some_and(|element| {
                 accepts(
                     self,
                     wanted,
@@ -365,10 +335,6 @@ impl TypeTable {
                     },
                 )
             }),
-            _ if shared => false,
-            (TyKind::Number, TyKind::Int32) | (TyKind::String, TyKind::Literal(_)) => true,
-            (TyKind::Number, TyKind::NumberLiteral(_))
-            | (TyKind::Boolean, TyKind::BooleanLiteral(_)) => context.is_some(),
             _ => false,
         }
     }

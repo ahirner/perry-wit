@@ -42,7 +42,7 @@ declare function data_view_set_u32(view: DataView, offset: number, value: number
 declare function data_view_set_f64(view: DataView, offset: number, value: number, little: boolean, outside: string): void;
 declare function json_typed_array_bytes(value: unknown): Uint8Array | undefined;
 declare function nativeTypedArray(value: unknown): boolean;
-declare function nativeTypedArrayIterator(value: unknown): boolean;
+declare function nativeArrayIterator(value: unknown): boolean;
 declare function json_typed_array_subarray<A>(view: A, start: number, end: number): A;
 declare function json_typed_array_copy<A>(view: A): A;
 declare function json_typed_array_fill(view: unknown, value: number, start: number, end: number): void;
@@ -495,27 +495,25 @@ export function viewSetFloat64<O, V, L>(this: unknown, offset: O, value: V, litt
   data_view_set_f64(view, viewIndex(offset, value), toNumber(value), !!little, "Offset is outside the bounds of the DataView");
 }
 
+function primitiveThis(receiver: unknown, type: string, method: string): any {
+  const value = json_primitive_value(receiver);
+  if ((type === "Boolean" && typeof value === "boolean") ||
+      (type === "Number" && typeof value === "number") ||
+      (type === "String" && typeof value === "string") ||
+      (type === "BigInt" && typeof value === "bigint") ||
+      (type === "Symbol" && typeof value === "symbol")) return value;
+  return wrongReceiver(type, method);
+}
+
 function wrongReceiver(type: string, method: string): never {
   throw new TypeError(type + ".prototype." + method + " requires that 'this' be a " + type);
 }
 
-function booleanThis(receiver: unknown, name: string): boolean {
-  const value = json_primitive_value(receiver);
-  if (typeof value === "boolean") return value;
-  return wrongReceiver("Boolean", name);
-}
-
-export function booleanValueOf(this: unknown): boolean { return booleanThis(this, "valueOf"); }
-export function booleanToString(this: unknown): string { return booleanThis(this, "toString") ? "true" : "false"; }
+export function booleanValueOf(this: unknown): boolean { return primitiveThis(this, "Boolean", "valueOf"); }
+export function booleanToString(this: unknown): string { return primitiveThis(this, "Boolean", "toString") ? "true" : "false"; }
 
 export function numberValueOf(this: unknown): number {
-  return numberThis(this, "valueOf");
-}
-
-function numberThis<T>(receiver: T, name: string): number {
-  const value = json_primitive_value(receiver);
-  if (typeof value === "number") return value;
-  return wrongReceiver("Number", name);
+  return primitiveThis(this, "Number", "valueOf");
 }
 
 /** The radix of a `toString` call: an integer from 2 to 36. */
@@ -526,24 +524,22 @@ function radixOf<R>(radix: R): number {
 }
 
 export function numberToString<R>(this: unknown, radix: R): string {
-  const value = numberThis(this, "toString");
+  const value = primitiveThis(this, "Number", "toString");
   return radix === undefined ? number_to_string(value) : number_to_string_radix(value, radixOf(radix));
 }
 
 export function numberToFixed<D>(this: unknown, digits: D): string {
-  return number_to_fixed(numberThis(this, "toFixed"), toNumber(digits));
+  return number_to_fixed(primitiveThis(this, "Number", "toFixed"), toNumber(digits));
 }
 
-function bigintThis(receiver: unknown, name: string): bigint {
-  const value = json_primitive_value(receiver);
-  if (typeof value === "bigint") return value;
-  return wrongReceiver("BigInt", name);
-}
+export function symbolValueOf(this: unknown): symbol { return primitiveThis(this, "Symbol", "valueOf"); }
+export function symbolToPrimitive(this: unknown): symbol { return primitiveThis(this, "Symbol", "[Symbol.toPrimitive]"); }
+export function symbolToString(this: unknown): string { return String(primitiveThis(this, "Symbol", "toString")); }
 
-export function bigintValueOf(this: unknown): bigint { return bigintThis(this, "valueOf"); }
+export function bigintValueOf(this: unknown): bigint { return primitiveThis(this, "BigInt", "valueOf"); }
 
 export function bigintToString<R>(this: unknown, radix: R): string {
-  const value = bigintThis(this, "toString");
+  const value = primitiveThis(this, "BigInt", "toString");
   return radix === undefined ? bigint_display(value) : bigint_to_string(value, radixOf(radix));
 }
 
@@ -722,14 +718,8 @@ export function concat<T = string>(this: unknown, ...values: T[]): string {
   return result;
 }
 
-function stringPrimitive(receiver: unknown, name: string): string {
-  const value = json_primitive_value(receiver);
-  if (typeof value === "string") return value;
-  return wrongReceiver("String", name);
-}
-
-export function stringValueOf(this: unknown): string { return stringPrimitive(this, "valueOf"); }
-export function stringToString(this: unknown): string { return stringPrimitive(this, "toString"); }
+export function stringValueOf(this: unknown): string { return primitiveThis(this, "String", "valueOf"); }
+export function stringToString(this: unknown): string { return primitiveThis(this, "String", "toString"); }
 
 // Temporal in the ISO calendar. Parts, units and overflow are the codes of
 // `perry_abi::layout::time`: overflow reject 0 and constrain 1, units day 0 to year 3.

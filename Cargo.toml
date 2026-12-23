@@ -50,6 +50,7 @@ pliron-control = { path = "crates/pliron-control" }
 serde = "1.0"
 serde_json = "1.0"
 sha2 = "0.10"
+smallvec = { version = "1", features = ["union"] }
 tempfile = "3.27.0"
 tokio = "1"
 wasm-encoder = "0.264"

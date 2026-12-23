@@ -51,7 +51,7 @@ pub(super) struct FunctionEmitter<'a> {
     pub(super) loop_headers: HashSet<Ptr<BasicBlock>>,
     pub(super) merge_nodes: HashSet<Ptr<BasicBlock>>,
     /// Single-use definitions evaluated in place at their user.
-    pub(super) folded: HashSet<Ptr<Operation>>,
+    pub(super) folded: HashMap<Ptr<Operation>, Ptr<Operation>>,
     pub(super) locals: HashMap<Value, u32>,
     pub(super) local_types: Vec<ValType>,
     params: usize,
@@ -71,10 +71,10 @@ impl<'a> FunctionEmitter<'a> {
         let region = function.get_region(ctx);
         let entry = function.get_entry_block(ctx);
 
-        let postorder: Vec<_> = DFSTraversal::new(ctx, &region).post_order().collect();
-        let order: HashMap<_, _> = postorder
+        let mut blocks: Vec<_> = DFSTraversal::new(ctx, &region).post_order().collect();
+        blocks.reverse();
+        let order: HashMap<_, _> = blocks
             .iter()
-            .rev()
             .enumerate()
             .map(|(index, block)| (*block, index))
             .collect();
@@ -85,7 +85,7 @@ impl<'a> FunctionEmitter<'a> {
         // A `br_table` reaches its targets by label, so its forward targets are merge nodes
         // even with a single predecessor.
         let mut table_targets = HashSet::new();
-        for &block in &postorder {
+        for &block in &blocks {
             let is_table = block
                 .deref(ctx)
                 .get_terminator(ctx)
@@ -124,7 +124,7 @@ impl<'a> FunctionEmitter<'a> {
             dom,
             loop_headers,
             merge_nodes,
-            folded: HashSet::new(),
+            folded: HashMap::new(),
             locals: entry
                 .deref(ctx)
                 .arguments()
@@ -136,10 +136,10 @@ impl<'a> FunctionEmitter<'a> {
             frames: Vec::new(),
             code: Vec::new(),
         };
-        for &block in &postorder {
+        for &block in &blocks {
             emitter.schedule(block);
         }
-        emitter.assign_locals(&postorder)?;
+        emitter.assign_locals(&blocks)?;
         Ok(emitter)
     }
 

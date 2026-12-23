@@ -176,12 +176,9 @@ impl FunctionLowering<'_, '_> {
             let state = self.num(ctx, NumOpcode::I32And, vec![status, mask]);
             let two = self.i32_const(ctx, 2);
             let returned = self.num(ctx, NumOpcode::I32Eq, vec![state, two]);
-            let now = self.new_block(ctx, vec![]);
-            let later = self.new_block(ctx, vec![]);
-            let done = self.new_block(ctx, vec![]);
             let bits = self.slot_bits(ctx, transfer);
-            self.cond_br(ctx, returned, (now, vec![]), (later, vec![]));
-            self.block = now;
+            let later = self.enter_if(ctx, returned);
+            let done = self.new_block(ctx, vec![]);
             self.runtime_void(ctx, Runtime::PromiseResolve, vec![promise, bits]);
             self.br(ctx, done, vec![]);
             self.block = later;
@@ -303,13 +300,10 @@ impl FunctionLowering<'_, '_> {
             return Ok(());
         }
         let next = self.new_block(ctx, vec![]);
-        let dispose = self.new_block(ctx, vec![]);
-        let done = self.new_block(ctx, vec![]);
         self.br(ctx, next, vec![]);
         self.block = next;
         let transfer = self.runtime(ctx, Runtime::ForeignCancelled, vec![]);
-        self.cond_br(ctx, transfer, (dispose, vec![]), (done, vec![]));
-        self.block = dispose;
+        let done = self.enter_if(ctx, transfer);
         let returned = self.load(ctx, MemKind::I32, transfer, transfer::RETURNED);
         let clear = self.enter_if(ctx, returned);
         let kind = self.load(ctx, MemKind::I32, transfer, transfer::KIND);

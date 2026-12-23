@@ -16,6 +16,11 @@ pub mod record {
     }
 }
 
+pub fn typed_array_bytes(length: impl TryInto<u32>, width: u32) -> Option<u32> {
+    let bytes = length.try_into().ok()?.checked_mul(width)?;
+    (bytes <= 1 << 30).then_some(bytes)
+}
+
 pub mod array {
     #[repr(C)]
     pub struct Header {
@@ -31,8 +36,8 @@ pub mod array {
     pub const DATA: u32 = 8;
     /// Nullable hole bitset: bit `index % 8` of byte `index / 8` marks a missing element.
     pub const HOLES: u32 = 12;
-    pub const SLOT: u32 = 8;
-    pub const NUMERIC_SLOT: u32 = size_of::<super::descriptor::NativeValue>() as u32;
+    pub use super::native::{ArrayExtent, Elements, NUMERIC_SLOT, SLOT};
+    const _: () = assert!(size_of::<super::descriptor::NativeValue>() as u32 == NUMERIC_SLOT);
     /// Bytes of a hole bitset covering `capacity` elements.
     pub const fn hole_bytes(capacity: u32) -> u32 {
         capacity.div_ceil(8)
@@ -46,22 +51,9 @@ pub mod array {
         !holes.is_null() && unsafe { *holes.add((index / 8) as usize) } & (1 << (index % 8)) != 0
     }
 
-    const SCALAR_ELEMENTS: u32 = 0;
-    const REFERENCE_ELEMENTS: u32 = 1;
-    pub const NUMERIC_ELEMENTS: u32 = 2;
-
-    /// The element representation of an array, decoded from the `references` flag compiled code
-    /// passes (`*_ELEMENTS`).
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    #[repr(u32)]
-    pub enum Elements {
-        /// Opaque 8-byte slots: `f64`, booleans or fixed-width integers.
-        Scalar = SCALAR_ELEMENTS,
-        /// 8-byte slots holding a reference in the low half, traced precisely.
-        References = REFERENCE_ELEMENTS,
-        /// Opaque 16-byte slots holding a numeric tag and payload.
-        Numeric = NUMERIC_ELEMENTS,
-    }
+    const SCALAR_ELEMENTS: u32 = Elements::Scalar as u32;
+    const REFERENCE_ELEMENTS: u32 = Elements::References as u32;
+    pub const NUMERIC_ELEMENTS: u32 = Elements::Numeric as u32;
 
     impl Elements {
         /// Decode the element kind supplied by generated code.
@@ -71,14 +63,6 @@ pub mod array {
                 REFERENCE_ELEMENTS => Self::References,
                 NUMERIC_ELEMENTS => Self::Numeric,
                 _ => panic!("invalid array element kind"),
-            }
-        }
-
-        /// Bytes per element slot.
-        pub fn stride(self) -> u32 {
-            match self {
-                Self::Scalar | Self::References => SLOT,
-                Self::Numeric => NUMERIC_SLOT,
             }
         }
 
@@ -102,6 +86,7 @@ pub mod variant {
 /// the JSON `STRING` node of its value: it starts with that kind, and its data, length and
 /// scalar count sit where JSON nodes keep them, so boxing and unboxing a string are the identity.
 pub mod string {
+    pub use super::native::{MAX_STRING_UNITS, StringUnit};
     pub const KIND: u32 = 0;
     pub const FLAGS: u32 = 4;
     pub const DATA: u32 = 8;
@@ -331,20 +316,18 @@ pub mod roots {
     pub const LIMIT: u32 = 8;
 }
 
+mod native;
+pub use native::{ALLOCATION_HEADER, ALLOCATION_PAGE};
+
 /// Native storage descriptors shared by cause reflection and JSON.
 /// Descriptor references carry absence flags in their low bits.
 pub mod descriptor {
+    pub use super::native::{
+        COPY_ELEMENT, COPY_FIELD, COPY_ROOT, Repr, Sentinel, UNDEFINED_BITS, UNDEFINED_BOOL,
+        json_float,
+    };
     use super::{array::Elements, numeric::Integer};
-
-    /// A native value occupies one word, or a numeric tag and its payload.
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    pub enum Repr {
-        F64,
-        Bool,
-        Ref,
-        Integer(Integer),
-        Numeric,
-    }
+    pub use crate::json::Absent;
 
     #[derive(Copy, Clone)]
     pub enum Codec {
@@ -455,22 +438,6 @@ pub mod descriptor {
         (kind, Repr::decode(kind, detail))
     }
 
-    pub enum Sentinel {
-        FloatBits(u64),
-        Word(i32),
-        Tag(i32),
-    }
-
-    impl Sentinel {
-        pub fn payload(self) -> u64 {
-            match self {
-                Self::FloatBits(bits) => bits,
-                Self::Word(word) => word as u64,
-                Self::Tag(_) => 0,
-            }
-        }
-    }
-
     /// Tagged numeric slots and decoder results share this layout.
     /// Other slots contain just the payload.
     #[repr(C)]
@@ -530,7 +497,7 @@ pub mod descriptor {
             use super::numeric::Tag;
             let tag = match repr {
                 Repr::F64 => Tag::Float,
-                Repr::Integer(domain) => Tag::try_from(domain.tag()).ok()?,
+                Repr::Integer(domain) => domain.kind(),
                 Repr::Numeric => Tag::try_from(self.tag).ok()?,
                 Repr::Ref | Repr::Bool => return None,
             };
@@ -542,21 +509,14 @@ pub mod descriptor {
     pub const NULL_ALLOWED: u32 = 2;
     pub const ABSENCE_MASK: u32 = UNDEFINED_ALLOWED | NULL_ALLOWED;
     pub const SCHEMA_MASK: i32 = !(ABSENCE_MASK as i32);
-    pub const UNDEFINED_BITS: u64 = 0x7ff0_0000_0000_0001;
-    pub const UNDEFINED_BOOL: i32 = 2;
     pub const NULL_REF: i32 = Absent::Null as i32;
 
-    /// A native slot distinguishes a present `undefined` from a deleted property.
-    #[derive(Copy, Clone, PartialEq, Eq)]
-    pub enum Absent {
-        Undefined,
-        Null,
-        Omitted,
-    }
-
     impl Absent {
-        pub const fn tag(self) -> i32 {
-            super::numeric::UNDEFINED + self as i32
+        pub fn number(self) -> f64 {
+            match self.class() {
+                crate::json::ValueClass::Null => 0.0,
+                _ => f64::NAN,
+            }
         }
 
         fn flag(self) -> u32 {
@@ -569,58 +529,26 @@ pub mod descriptor {
         pub fn allowed(self, descriptor: u32) -> bool {
             descriptor & self.flag() != 0
         }
-
-        pub fn from_tag(tag: i32) -> Option<Self> {
-            Self::from_offset(tag.wrapping_sub(super::numeric::UNDEFINED) as u64)
-        }
-
-        fn from_offset(offset: u64) -> Option<Self> {
-            match offset {
-                0 => Some(Self::Undefined),
-                1 => Some(Self::Null),
-                2 => Some(Self::Omitted),
-                _ => None,
-            }
-        }
-
-        fn decode(repr: Repr, bits: u64, tag: i32) -> Option<Self> {
-            match Self::Undefined.bits(repr)? {
-                Sentinel::Tag(_) => Self::from_tag(tag),
-                base => Self::from_offset(bits.wrapping_sub(base.payload())),
-            }
-        }
-
-        pub fn bits(self, repr: Repr) -> Option<Sentinel> {
-            Some(match repr {
-                Repr::F64 => Sentinel::FloatBits(UNDEFINED_BITS + self as u64),
-                Repr::Bool => Sentinel::Word(UNDEFINED_BOOL + self as i32),
-                Repr::Ref => Sentinel::Word(self as i32),
-                Repr::Numeric => Sentinel::Tag(self.tag()),
-                Repr::Integer(_) => return None,
-            })
-        }
     }
 
-    macro_rules! failures {
-        ($($code:ident => $text:literal,)+) => {
-            #[allow(non_camel_case_types)]
-            enum Failure { $($code,)+ }
-            $(pub const $code: i32 = -1 - Failure::$code as i32;)+
-            pub const FAILURE_MESSAGES: &[&str] = &[$($text,)+];
-        }
-    }
-    failures! {
-        COPY_UNDEFINED => "undefined value is not valid in JSON at this position",
-        COPY_ABSENT => "unexpected absent value in JSON copy",
-        COPY_NONFINITE => "non-finite number is not valid for non-nullable target schema",
-        VARIANT_TAG => "JSON tag is not a case of the declared variant",
-        TYPE_MISMATCH => "value does not match the declared JSON type",
+    pub const VARIANT_TAG: i32 = -1;
+    pub const TYPE_MISMATCH: i32 = -2;
+    pub const COPY_MISMATCH: i32 = -3;
+    pub const SCHEMA_MISMATCH: &str = "JSON value does not match the declared schema";
+    pub const NOT_NUMBER: &str = "JSON value is not a number";
+    pub const fn failure_messages(graph_numbers: bool) -> [&'static str; 3] {
+        let mismatch = if graph_numbers {
+            NOT_NUMBER
+        } else {
+            SCHEMA_MISMATCH
+        };
+        [
+            "JSON tag is not a case of the declared variant",
+            "value does not match the declared JSON type",
+            mismatch,
+        ]
     }
     pub const COPY_CHILDREN: i32 = 1;
-
-    pub const COPY_ROOT: i32 = 0;
-    pub const COPY_FIELD: i32 = 1;
-    pub const COPY_ELEMENT: i32 = 2;
 
     pub const FIELDS: u32 = 8;
     pub const FIELD_SIZE: u32 = 12;
@@ -638,119 +566,7 @@ pub mod descriptor {
 #[path = "layout/regex.rs"]
 pub mod regex;
 
-pub mod numeric {
-    macro_rules! tags {
-        ($($name:ident = $value:literal as $raw:ident),+ $(,)?) => {
-            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-            #[repr(i32)]
-            pub enum Tag { $($name = $value),+ }
-            $(pub const $raw: i32 = Tag::$name as i32;)+
-            impl TryFrom<i32> for Tag {
-                type Error = i32;
-                fn try_from(tag: i32) -> Result<Self, i32> {
-                    match tag { $($value => Ok(Self::$name),)+ other => Err(other) }
-                }
-            }
-        }
-    }
-    tags! {
-        Float = 0 as FLOAT, Signed = 1 as SIGNED, Unsigned = 2 as UNSIGNED,
-        Undefined = 3 as UNDEFINED, Null = 4 as NULL, Omitted = 5 as OMITTED,
-        U8 = 6 as U8, S8 = 7 as S8, U16 = 8 as U16, S16 = 9 as S16,
-        U32 = 10 as U32, S32 = 11 as S32, U64 = 12 as U64, S64 = 13 as S64,
-    }
-
-    impl Tag {
-        pub fn fixed(self) -> Option<Integer> {
-            ((self as i32) >= U8).then_some(Integer(self as u8))
-        }
-
-        pub fn integer_signed(self) -> Option<bool> {
-            match self {
-                Self::Signed => Some(true),
-                Self::Unsigned => Some(false),
-                _ => self.fixed().map(Integer::signed),
-            }
-        }
-    }
-
-    /// The eight fixed-width integer carriers, in ABI tag order.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-    pub struct Integer(u8);
-
-    impl Integer {
-        pub const U8: Self = Self(U8 as u8);
-        pub const I8: Self = Self(S8 as u8);
-        pub const U16: Self = Self(U16 as u8);
-        pub const I16: Self = Self(S16 as u8);
-        pub const U32: Self = Self(U32 as u8);
-        pub const I32: Self = Self(S32 as u8);
-        pub const U64: Self = Self(U64 as u8);
-        pub const I64: Self = Self(S64 as u8);
-
-        pub fn new(bits: u32, signed: bool) -> Option<Self> {
-            let unsigned = match bits {
-                8 => U8,
-                16 => U16,
-                32 => U32,
-                64 => U64,
-                _ => return None,
-            };
-            Some(Self(unsigned as u8 + u8::from(signed)))
-        }
-
-        pub fn tag(self) -> i32 {
-            i32::from(self.0)
-        }
-        pub fn bits(self) -> u32 {
-            8 << ((self.0 - U8 as u8) / 2)
-        }
-        pub fn signed(self) -> bool {
-            self.0 & 1 != 0
-        }
-
-        pub fn normalize(self, bits: u64) -> u64 {
-            let shift = 64 - self.bits();
-            let high = bits << shift;
-            if self.signed() {
-                ((high as i64) >> shift) as u64
-            } else {
-                high >> shift
-            }
-        }
-
-        pub fn limits(self) -> (i128, i128) {
-            let end = 1i128 << (self.bits() - u32::from(self.signed()));
-            (if self.signed() { -end } else { 0 }, end - 1)
-        }
-
-        pub fn covers(self, (lower, upper): (i128, i128)) -> bool {
-            let (min, max) = self.limits();
-            lower >= min && upper <= max
-        }
-
-        pub fn common(self, other: Self) -> Self {
-            let wider = self.max(other);
-            if self.signed() == other.signed() {
-                return wider;
-            }
-            let unsigned = if self.signed() { other } else { self };
-            if unsigned == Self::U64 {
-                return unsigned;
-            }
-            // The next wider signed tag follows the unsigned tag by three.
-            wider.max(Self(unsigned.0 + 3))
-        }
-
-        pub fn register(self) -> Self {
-            self.max(if self.signed() { Self::I32 } else { Self::U32 })
-        }
-
-        pub fn unconstrained(self) -> Self {
-            if self.signed() { Self::I64 } else { Self::U64 }
-        }
-    }
-}
+pub mod numeric;
 
 /// Signed magnitude with higher little-endian words following the inline magnitude.
 #[repr(C)]

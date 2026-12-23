@@ -42,6 +42,7 @@ pub(crate) const INITIALIZER: Identifier = Identifier::new(perry_mir::INITIALIZE
 /// Module initialization mode and the address of its state cell in static data.
 #[derive(Clone, Copy)]
 pub(crate) enum Initializer {
+    Fixed { flag: u32, allocate: bool },
     Sync(u32),
     Async(u32),
 }
@@ -193,7 +194,7 @@ pub(crate) struct ModuleState<'e> {
     pub(crate) record_layouts: &'e RecordLayouts,
     pub(crate) wit_slots: crate::boundary::WitSlots,
     pub(crate) json_copy_plans: HashMap<(TypeHandle, TypeHandle), u32>,
-    pub(crate) json_result: Option<u32>,
+    pub(crate) json_results: [Option<u32>; 2],
     pub(crate) retains_json: bool,
     /// Whether allocations use precise collectible storage.
     pub(crate) collectible: bool,
@@ -231,7 +232,7 @@ impl ModuleState<'_> {
                 let bytes = literal.compile(ctx, |alphabet| self.data.constant(1, alphabet))?;
                 let program = self.data.append(4, &bytes);
                 let source = self.data.string(&literal.source(ctx));
-                let flags = self.data.string(&literal.flags(ctx));
+                let flags = self.data.string(&literal.parsed(ctx)?.flags());
                 let words = [program, source, flags, 0, 0, 0];
                 self.data.append(
                     8,
@@ -248,13 +249,7 @@ impl ModuleState<'_> {
             }
             StaticTable::PointerShape(record, retains_json) => {
                 let layout = self.record_layouts.get(ctx, record)?;
-                let offsets: Vec<_> = layout
-                    .fields
-                    .values()
-                    .filter(|field| repr(ctx, field.ty).is_ok_and(|kind| kind == Repr::Ref))
-                    .map(|field| field.offset)
-                    .chain(retains_json.then_some(perry_abi::layout::record::JSON))
-                    .collect();
+                let offsets: Vec<_> = layout.pointer_offsets(retains_json).collect();
                 self.data.pointer_shape(&offsets)
             }
         };
@@ -280,7 +275,7 @@ pub(crate) fn lower(
     ctx: &mut Context,
     mir: &ModuleOp,
     exports: &Exports,
-    analyses: &mut AnalysisManager,
+    mut analyses: AnalysisManager,
     allocation_report: Option<&mut String>,
 ) -> Result<(ModuleOp, Vec<u8>, bool)> {
     let name = mir.get_symbol_name(ctx);
@@ -369,7 +364,7 @@ pub(crate) fn lower(
         layout_descriptors: HashMap::new(),
         exception_sites: HashMap::new(),
         json_copy_plans: HashMap::new(),
-        json_result: None,
+        json_results: [None; 2],
         retains_json: functions.iter().any(|function| {
             perry_mir::block_operations(ctx, function).any(|(_, op)| {
                 if Operation::get_op::<perry_mir::FieldSetOp>(op, ctx)
@@ -403,15 +398,16 @@ pub(crate) fn lower(
         initializer: None,
         numeric_result: None,
     };
-    if functions
-        .iter()
-        .any(|f| f.get_symbol_name(ctx) == INITIALIZER)
-    {
-        let address = state.data.append(8, &[0; 32]);
-        state.initializer = Some(if state.async_functions.contains(&INITIALIZER) {
-            Initializer::Async(address)
+    if let Some(init) = state.program_facts.effects(&INITIALIZER) {
+        state.initializer = Some(if !state.collectible {
+            Initializer::Fixed {
+                flag: state.data.append(4, &[0; 4]),
+                allocate: init.effects.allocates,
+            }
+        } else if state.async_functions.contains(&INITIALIZER) {
+            Initializer::Async(state.data.append(8, &[0; 32]))
         } else {
-            Initializer::Sync(address)
+            Initializer::Sync(state.data.append(8, &[0; 32]))
         });
     }
     for function in &functions {
@@ -849,9 +845,8 @@ fn export_wrapper(
     let (params, results) = (ty.deref(ctx).arg_types(), ty.deref(ctx).res_types());
     let wrapper = FuncOp::new(ctx, ident!("export_") + name.clone(), ty);
     set_export(ctx, &wrapper, name.as_ref());
-    let entry = wrapper.get_entry_block(ctx);
-    let args: Vec<_> = entry.deref(ctx).arguments().collect();
     let mut b = FunctionLowering::glue(state, ctx, &wrapper);
+    let args = b.parameters(ctx);
     let scope = boundary::Scope::for_function(b.state, name);
     if scope == boundary::Scope::Task {
         b.task_enter(ctx);
@@ -895,12 +890,8 @@ fn async_export_wrapper(
     let fn_ty = FunctionType::get(ctx, wasm_params, vec![value_wasm, i32]);
     let wrapper = FuncOp::new(ctx, ident!("export_") + name.clone(), fn_ty);
     set_export(ctx, &wrapper, name.as_ref());
-    let args: Vec<_> = wrapper
-        .get_entry_block(ctx)
-        .deref(ctx)
-        .arguments()
-        .collect();
     let mut b = FunctionLowering::glue(state, ctx, &wrapper);
+    let args = b.parameters(ctx);
     b.task_enter(ctx);
     b.initialize_module(ctx);
     let call = CallOp::new(ctx, name.clone(), args, vec![i32]).get_operation();

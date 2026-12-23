@@ -19,10 +19,7 @@ pub(crate) unsafe extern "C" fn perry_absent_bits(schema: u32, tag: i32) -> u64 
 pub(crate) unsafe extern "C" fn perry_field_present(schema: u32, at: *const u8) -> bool {
     let (_, repr) = unsafe { d::header(schema) };
     let value = unsafe { NativeValue::read(at, repr.elements()) }.normalized(repr);
-    !matches!(
-        value.absence(repr, schema),
-        Some(Absent::Undefined | Absent::Omitted)
-    )
+    !Absent::reads_undefined(value.absence(repr, schema))
 }
 
 #[unsafe(no_mangle)]
@@ -50,43 +47,29 @@ pub(crate) unsafe extern "C" fn perry_copy_value(
         unsafe { out.write(value) };
         value.absence(repr, source)
     } else {
-        Some(Absent::Null)
+        Some(Absent::Omitted)
     };
     let (target, target_repr) = unsafe { d::header(schema) };
-    let mut failure = d::COPY_ABSENT;
     let missing = match absent {
-        Some(Absent::Undefined | Absent::Omitted) => {
-            if schema & d::UNDEFINED_ALLOWED != 0 {
-                failure = d::COPY_UNDEFINED;
-            }
-            if position == d::COPY_FIELD {
-                Absent::Omitted
-            } else if position == d::COPY_ELEMENT {
-                Absent::Null
-            } else {
-                return failure;
-            }
-        }
-        Some(Absent::Null) => Absent::Null,
+        Some(a) => a.serialized(position),
         None => match Codec::of(target) {
             Codec::Number => {
                 let Some(number) = value.and_then(|v| v.number(repr)) else {
                     return d::TYPE_MISMATCH;
                 };
-                let number = number.as_f64();
-                if number.is_finite() {
-                    unsafe { out.write(NativeValue::word((number + 0.0).to_bits())) };
+                if let Some(bits) = d::json_float(number.as_f64().to_bits()) {
+                    unsafe { out.write(NativeValue::word(bits)) };
                     return 0;
                 }
-                failure = d::COPY_NONFINITE;
-                Absent::Null
+                Some(Absent::Null)
             }
             Codec::Signed | Codec::Unsigned | Codec::Boolean | Codec::String => return 0,
             Codec::Aggregate => return d::COPY_CHILDREN,
             Codec::Value | Codec::Opaque | Codec::Empty => return d::TYPE_MISMATCH,
         },
     };
-    if missing.allowed(schema)
+    if let Some(missing) = missing
+        && missing.allowed(schema)
         && let Some(sentinel) = missing.bits(target_repr)
     {
         unsafe {
@@ -97,6 +80,6 @@ pub(crate) unsafe extern "C" fn perry_copy_value(
         };
         0
     } else {
-        failure
+        d::COPY_MISMATCH
     }
 }

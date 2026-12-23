@@ -1,40 +1,27 @@
 use super::*;
 
-fn inspect<R>(source: &str, check: impl FnOnce(&mut Solver<'_, '_>, InstanceId) -> R) -> R {
+pub(super) fn inspect<R>(
+    source: &str,
+    check: impl FnOnce(&mut Solver<'_, '_>, InstanceId) -> R,
+) -> R {
     let ctx = Context::new();
     let world = crate::wit::WorldTypes::default();
     let files = Default::default();
     let loaded = crate::modules::load(source, "origins.ts", &files, world.foreign()).unwrap();
     let (mut source, exports) = hir_compat::lower(loaded, "origins.ts", None).unwrap();
     let mut types = TypeTable::new();
-    let decls = Declarations::new(
-        &ctx,
-        &source.declarations.interfaces,
-        &source.declarations.type_aliases,
-        &source.declarations.imports,
-        &source.bodies.classes,
-        &world,
-        &source.locations,
-    )
-    .unwrap();
-    types.bind_imports(&ctx, &decls);
-    let mut index = ModuleIndex::build(
+    let (index, decls) = ModuleIndex::build(
         &ctx,
         &source.bodies,
         &source.declarations,
         &source.locations,
-        &decls,
+        &world,
         &mut types,
-    );
-    let locations = std::mem::take(&mut index.location_types);
+    )
+    .unwrap();
     let resources = std::mem::take(&mut source.resources);
-    let mut solver = Solver::new(&ctx, &source, &index, locations, &decls, &mut types);
-    let (init, _) = solver.seed_roots(exports, resources).unwrap();
-    solver.run_worklist().unwrap();
-    while solver.settle_empty_storage() {
-        solver.run_worklist().unwrap();
-    }
-    solver.verify_fixed_point().unwrap();
+    let mut solver = Solver::new(&ctx, &source, &index, &decls, &mut types);
+    let (init, _) = solver.infer(exports, resources).unwrap();
     check(&mut solver, init)
 }
 
@@ -53,6 +40,14 @@ fn binding(solver: &Solver<'_, '_>, owner: InstanceId, name: &str) -> Value {
     solver.facts.values[solver.local_location(owner, local).unwrap()]
 }
 
+pub(super) fn call_edge(s: &mut Solver<'_, '_>, owner: InstanceId, index: usize) -> EdgeId {
+    s.facts.origins.edges.insert(Edge {
+        caller: owner,
+        operation: Operation::Recursive,
+        role: Role::Call(index),
+    })
+}
+
 fn single(origin: Provenance) -> OriginId {
     let Provenance::Known(Members::One(id)) = origin else {
         panic!("expected one origin, got {origin:?}");
@@ -62,7 +57,7 @@ fn single(origin: Provenance) -> OriginId {
 
 #[test]
 fn overlapping_sets_have_one_key_across_sparse_word_boundaries() {
-    let mut facts = Facts::new(IdxVec::default());
+    let mut facts = Facts::new();
     let owner = facts.origins.scopes.push(Scope::default());
     for i in 0..=4096 {
         facts.input(owner, Port::Parameter(i));
@@ -75,6 +70,210 @@ fn overlapping_sets_have_one_key_across_sparse_word_boundaries() {
     assert_eq!(all, g.union(&[d, b, e, c, a, b]));
     assert!(g.ids(all).eq([a, b, c, d, e].map(single)));
     assert_eq!(g.union(&[b, c, d]), right);
+
+    // Structural Patricia merge matches flattened union across Fork/Fork and Fork/Words shapes.
+    let low_fork: Vec<_> = (0..20)
+        .map(|w| facts.input(owner, Port::Parameter(w * 32)))
+        .collect();
+    let mid_fork: Vec<_> = (10..30)
+        .map(|w| facts.input(owner, Port::Parameter(w * 32 + 1)))
+        .collect();
+    let high_fork: Vec<_> = (100..120)
+        .map(|w| facts.input(owner, Port::Parameter(w * 32)))
+        .collect();
+    let straddle: Vec<_> = [0, 15, 128]
+        .map(|w| facts.input(owner, Port::Parameter(w * 32 + 2)))
+        .to_vec();
+    let g = &mut facts.origins;
+    let [fl, fm, fh, sw] = [&low_fork, &mid_fork, &high_fork, &straddle].map(|v| g.union(v));
+    for (x, vx, y, vy) in [
+        (fl, &low_fork, fm, &mid_fork),
+        (fl, &low_fork, fh, &high_fork),
+        (fm, &mid_fork, sw, &straddle),
+        (sw, &straddle, fh, &high_fork),
+    ] {
+        let combined: Vec<_> = vx.iter().chain(vy).copied().collect();
+        let expected = g.union(&combined);
+        assert_eq!(g.join(x, y), expected);
+        assert_eq!(g.join(y, x), expected);
+        assert_eq!(g.join(expected, x), expected);
+    }
+}
+
+#[test]
+fn a_missing_member_wakes_the_reader_and_changes_the_current_lookup() {
+    inspect(
+        "const box = {}, other = {}, item = [1]; const alias = box; console.log(alias, other, item)",
+        |s, owner| {
+            let [receiver, alias, other, item] =
+                ["box", "alias", "other", "item"].map(|name| binding(s, owner, name));
+            let site = Site::new(owner, Operation::Recursive);
+            let reader = Reader::Body(owner);
+            let key = Member(Data, Property::Field(s.types.intern_name("child")));
+            s.facts.subscriptions.active_site = Some((owner, None));
+            s.facts.pending.cancel(reader);
+            let missing = s.load(site, receiver.origin, key);
+            let paired = s.facts.origins.join(receiver.origin, other.origin);
+            s.load(site, paired, Selector::Enumerated(Data, Property::Any));
+            assert_eq!(s.load(site, paired, key), missing);
+            s.mutate(owner, other, key, item);
+            assert_eq!(s.load(site, paired, key), item.origin);
+            assert_eq!(s.load(site, receiver.origin, key), missing);
+            s.mutate(owner, alias, key, item);
+            assert!(reader.pending(&s.facts.pending), "no wakeup");
+            assert_eq!(
+                s.load(site, receiver.origin, key),
+                item.origin,
+                "stale lookup"
+            );
+            s.facts.pending.cancel(reader);
+            s.mutate(owner, alias, key, item);
+            assert!(!reader.pending(&s.facts.pending));
+            s.mutate(owner, alias, key, other);
+            let replaced = s.load(site, receiver.origin, key);
+            let expected = s.facts.origins.join(item.origin, other.origin);
+            assert_eq!(replaced, expected, "stale payload in an existing slot");
+        },
+    );
+}
+
+fn assert_accessors(
+    s: &mut Solver<'_, '_>,
+    owner: InstanceId,
+    bases: Provenance,
+    expected: &[(Part, Property)],
+) {
+    let accessors = s.inspect_properties(owner, bases, Inventory::Accessors);
+    assert_eq!(accessors.keys, expected, "{bases:?}");
+}
+
+#[test]
+fn a_late_inspection_slot_cannot_detach_an_earlier_alias() {
+    inspect("", |s, owner| {
+        let [a, b, child] = [100, 101, 102].map(|i| s.facts.input(owner, Port::Parameter(i)));
+        s.facts.subscriptions.active_site = Some((owner, None));
+        let both = s.facts.origins.join(a, b);
+        let reader = Reader::Body(owner);
+        assert_eq!(s.lookup_chain(owner, child), child);
+        s.facts.pending.cancel(reader);
+        s.store(owner, child, Selector::Prototype, Value::dynamic(b));
+        assert!(reader.pending(&s.facts.pending), "first prototype");
+        assert_eq!(s.lookup_chain(owner, child), s.facts.origins.join(child, b));
+        assert_accessors(s, owner, a, &[]);
+        assert_accessors(s, owner, both, &[]);
+        let name = Property::Field(s.types.intern_name("late"));
+        let target = Target::Named(single(a));
+        s.facts.slot(target, Member(Getter, name));
+        let getter = (Getter, name);
+        assert_accessors(s, owner, both, &[getter]);
+        s.store(owner, child, Selector::Prototype, Value::dynamic(a));
+        assert_accessors(s, owner, child, &[getter]);
+
+        let [x, y] = [0, 1].map(Property::Argument);
+        s.facts.slot(target, Member(Setter, x));
+        assert_accessors(s, owner, a, &[getter, (Setter, x)]);
+        s.facts.publish_property(single(a), Setter, y);
+        assert_accessors(s, owner, a, &[getter, (Setter, x), (Setter, y)]);
+    });
+}
+
+#[test]
+fn accessor_connections_follow_growth_on_the_same_call_edge() {
+    inspect("", |s, _| {
+        let owner = s.facts.origins.scopes.push(Scope::default());
+        let site = Site::new(owner, Operation::Recursive);
+        let receiver = s.facts.allocation(site);
+        let [prior, other, added] =
+            [100, 101, 102].map(|i| s.facts.input(owner, Port::Parameter(i)));
+        s.facts.subscriptions.active_site = Some((owner, None));
+        let edge = call_edge(s, owner, 0);
+        let name = Property::Field(s.types.intern_name("existing"));
+        let target = Target::Named(single(prior));
+        s.facts.slot(target, Member(Data, Property::Any));
+        s.facts.slot(target, Member(Getter, name));
+        let own = s.inspect_properties(owner, prior, Inventory::Own);
+        assert!(own.keys.contains(&(Data, Property::Any)));
+        assert_accessors(s, owner, prior, &[(Getter, name)]);
+
+        let initial = s.facts.origins.join(prior, other);
+        let larger = s.facts.origins.join(initial, added);
+        s.facts
+            .slot(Target::Named(single(added)), Member(Setter, name));
+        let mixed = s.facts.origins.join(other, receiver);
+        let deferred = |s: &mut Solver<'_, '_>, part| {
+            let input = single(s.load(site, mixed, Selector::Own(part, name)));
+            let Origin::Load(_, _, bases) = s.facts.origins.objects[input].name else {
+                panic!("missing caller read")
+            };
+            Provenance::Known(bases)
+        };
+        assert_eq!(deferred(s, Data), other);
+        assert_eq!(deferred(s, Getter), other);
+        s.defer_effects(|s| s.record_timing(Fact::Origin(single(receiver))));
+        assert_eq!(deferred(s, Setter), mixed, "stale receiver set");
+        let subscriber = s.facts.origins.scopes.push(Scope::default());
+        let target = single(receiver);
+        s.facts.subscriptions.read(subscriber, Fact::Origin(target));
+        assert_accessors(s, owner, receiver, &[]);
+        assert!(Reader::Body(subscriber).pending(&s.facts.pending));
+        s.connect_demands(edge, target, initial);
+        assert_accessors(s, owner, receiver, &[(Getter, name)]);
+        s.facts.subscriptions.read_cache(owner).clear();
+        s.connect_demands(edge, target, larger);
+        assert_accessors(s, owner, receiver, &[(Getter, name), (Setter, name)]);
+    });
+}
+
+#[test]
+fn descriptor_derivations_survive_late_consumers_cycles_and_evictions() {
+    for count in [8, 16, 32] {
+        inspect("const obj = {}; console.log(obj)", |s, owner| {
+            let source = binding(s, owner, "obj").origin;
+            let [early, late] = [100, 101].map(|i| s.facts.input(owner, Port::Parameter(i)));
+            s.facts.subscriptions.active_site = Some((owner, None));
+            let kind = Inventory::Own;
+            for base in [early, late] {
+                s.inspect_properties(owner, base, kind);
+            }
+            let edge = call_edge(s, owner, 0);
+            let target = single(early);
+            let before = s.facts.origins.inventories.contributions;
+            s.connect_demands(edge, target, source);
+            let mut keys = Vec::new();
+            for index in 0..count {
+                if index == count / 2 {
+                    s.connect_demands(edge, single(late), early);
+                    s.connect_demands(edge, single(early), late);
+                }
+                let key = Property::Field(s.types.intern_name(&format!("p{index}")));
+                keys.push((Data, key));
+                s.facts
+                    .slot(Target::Named(single(source)), Member(Data, key));
+                let inspected = s.inspect_properties(owner, early, kind);
+                assert_eq!(inspected.keys, keys, "publish #{index}");
+                s.facts.subscriptions.read_cache(owner).clear();
+                s.connect_demands(edge, target, source);
+            }
+            assert_eq!(s.inspect_properties(owner, late, kind).keys, keys);
+            assert_eq!(
+                s.facts.origins.inventories.contributions - before,
+                3 * count
+            );
+            for i in [0, 1] {
+                s.facts.slot(
+                    Target::Named(single(source)),
+                    Member(Data, Property::Argument(i)),
+                );
+            }
+            assert!(
+                s.inspect_properties(owner, source, kind)
+                    .keys
+                    .ends_with(&[(Data, Property::Argument(0)), (Data, Property::Argument(1))])
+            );
+            keys.push((Data, Property::Any));
+            assert_eq!(s.inspect_properties(owner, late, kind).keys, keys);
+        });
+    }
 }
 
 #[test]
@@ -117,18 +316,17 @@ console.log(beforeJob, afterJob, stable)
 console.log(first, second, old, current, joined, conditional, after)
 "#,
         |s, owner| {
-            let a = binding(s, owner, "a").origin;
-            let b = binding(s, owner, "b").origin;
+            let [a, b] = ["a", "b"].map(|name| binding(s, owner, name).origin);
             assert_ne!(a, b);
-            assert_eq!(binding(s, owner, "first").origin, a);
-            assert_eq!(binding(s, owner, "second").origin, b);
-            assert_eq!(binding(s, owner, "old").origin, a);
-            assert_eq!(binding(s, owner, "current").origin, b);
             let both = s.facts.origins.join(a, b);
-            assert_eq!(binding(s, owner, "beforeJob").origin, a);
-            assert_eq!(binding(s, owner, "stable").origin, a);
-            for name in ["joined", "conditional", "after", "afterJob"] {
-                assert_eq!(binding(s, owner, name).origin, both, "{name}");
+            for (origin, names) in [
+                (a, &["first", "old", "beforeJob", "stable"][..]),
+                (b, &["second", "current"]),
+                (both, &["joined", "conditional", "after", "afterJob"]),
+            ] {
+                for &name in names {
+                    assert_eq!(binding(s, owner, name).origin, origin, "{name}");
+                }
             }
             assert_eq!(s.facts.origins.join(b, a), both);
             assert_eq!(s.facts.origins.join(both, a), both);
@@ -347,7 +545,7 @@ fn check_growth(mut compile: impl FnMut(usize) -> Work) {
     {
         let [small, medium, large] = counts.map(|row| row[index]);
         assert!(
-            small > 0 && large.saturating_sub(medium) <= 3 * medium.saturating_sub(small),
+            small > 0 && large.saturating_sub(medium) <= 2 * medium.saturating_sub(small),
             "{metric} at 4, 8 and 16: {small}, {medium}, {large}"
         );
     }
@@ -407,7 +605,7 @@ console.log(first, second, alias);
         .replace(" FIELDS", &fields);
         inspect(&source, |s, owner| {
             let origin = |name| binding(s, owner, name).origin;
-            assert_eq!(origin("alias"), origin("a"));
+            assert_eq!(origin("alias"), origin("a"), "lost copied method");
             assert_eq!(origin("second"), origin("b"));
             let mapped = |value| {
                 s.facts
@@ -484,6 +682,12 @@ for (let key of ["x", "y"]) {
   changed[key] = b;
 }
 const other = changed.other;
+const original: any = {plain: a};
+Object.defineProperty(original, "computed", {get: () => b});
+const plain = Object.getOwnPropertyDescriptor(original, "plain");
+const computed = Object.getOwnPropertyDescriptor(original, "computed");
+const restored = Object.defineProperties({}, Object.getOwnPropertyDescriptors(original));
+console.log(plain.value, computed.get, restored.plain, restored.computed);
 console.log(first, second, left, right, missing, saved, request, response, other, eitherX, eitherY);
 "#,
         |s, owner| {
@@ -509,6 +713,26 @@ console.log(first, second, left, right, missing, saved, request, response, other
                     assert_eq!(actual, expected, "{name}");
                 }
             }
+            s.facts.subscriptions.active_site = Some((owner, None));
+            let [value, get, set, plain, computed] = ["value", "get", "set", "plain", "computed"]
+                .map(|n| Property::Field(s.types.intern_name(n)));
+            for (name, expected) in [("plain", &[value][..]), ("computed", &[get, set])] {
+                let base = binding(s, owner, name).origin;
+                let keys = s.inspect_properties(owner, base, Inventory::Own).keys;
+                for key in [value, get, set] {
+                    assert_eq!(
+                        keys.contains(&(Data, key)),
+                        expected.contains(&key),
+                        "{name}.{key:?}"
+                    );
+                }
+            }
+            let base = binding(s, owner, "restored").origin;
+            let keys = s.inspect_properties(owner, base, Inventory::Own).keys;
+            assert!(keys.contains(&(Data, plain)));
+            assert!(keys.contains(&(Getter, computed)));
+            assert!(!keys.contains(&(Getter, plain)));
+            assert!(!keys.contains(&(Setter, plain)));
         },
     );
 }
@@ -799,6 +1023,40 @@ console.log(result);
 }
 
 #[test]
+fn implicit_step_writes_reach_only_the_aliased_property() {
+    let source = r#"
+const initial = [1], replacement = [2];
+const box = {item: initial}, other = {item: initial};
+const alias = box;
+const source = new Int32Array([1]);
+Object.assign(source, {
+    [key]() {
+        return { next() { alias.item = replacement; return {value: 7, done: false}; } };
+    }
+});
+let seen = initial;
+for (const n of source) { seen = box.item; break; }
+const untouched = other.item;
+console.log(seen === replacement, untouched === initial);
+"#;
+    for key in [
+        "Symbol.iterator",
+        r#"(JSON.parse("true") ? Symbol.iterator : "unused")"#,
+    ] {
+        inspect(&source.replace("[key]", &format!("[{key}]")), |s, owner| {
+            let initial = binding(s, owner, "initial").origin;
+            let replacement = single(binding(s, owner, "replacement").origin);
+            let seen = binding(s, owner, "seen").origin;
+            assert_eq!(binding(s, owner, "untouched").origin, initial);
+            assert!(
+                s.facts.origins.ids(seen).any(|id| id == replacement),
+                "next write missing from later read"
+            );
+        });
+    }
+}
+
+#[test]
 fn substituted_writes_invalidate_later_reads_and_preserve_shared_storage() {
     inspect(
         r#"
@@ -827,23 +1085,79 @@ fn inherited_setter_and_mutual_recursion_share_the_receiver_and_argument() {
     inspect(
         r#"
 class Base {
+    static shared: number[] = [9];
     list: number[] = [];
     set value(v: number[]) { this.list = v; }
+    read() { return this.list; }
 }
-class Child extends Base {}
+class Child extends Base {
+    readViaSuper() { return super.read(); }
+}
+function getChild() { return Child; }
+function readStatic() { return Child.shared; }
 function odd(v:number[],n:number):number[] {return n>0 ? even(v,n-1):v}
 function even(v:number[],n:number):number[] {return n>0 ? odd(v,n-1):v}
 const a=[1], box=new Child(), other=new Child();
 box.value=odd(a,5);
-const result=box.list, untouched=other.list;
-console.log(result,untouched);
+const result=box.list, viaSuper=box.readViaSuper(), untouched=other.list;
+const inheritedStatic = readStatic(), proto = Object.getPrototypeOf(getChild());
+console.log(result, viaSuper, untouched, inheritedStatic, proto);
 "#,
         |s, owner| {
             let origin = |name| binding(s, owner, name).origin;
             let graph = &s.facts.origins;
             let a = single(origin("a"));
             assert!(graph.ids(origin("result")).any(|id| id == a));
+            assert!(graph.ids(origin("viaSuper")).any(|id| id == a));
             assert!(graph.ids(origin("untouched")).all(|id| id != a));
+            // Static class inheritance resolves without storing Selector::Prototype or cascading outputs.
+            let base_class = s
+                .index
+                .classes
+                .iter()
+                .find_map(|(&id, info)| (info.declaration.name == "Base").then_some(id))
+                .unwrap();
+            let base_ctor = s
+                .facts
+                .origins
+                .find(Origin::Input(
+                    owner,
+                    Port::Class(base_class, ClassHome::Constructor),
+                ))
+                .unwrap();
+            let proto = origin("proto");
+            assert!(graph.ids(proto).any(|id| id == base_ctor));
+            let inherited = origin("inheritedStatic");
+            assert!(graph.ids(inherited).next().is_some());
+            assert!(
+                s.facts.subscriptions.delivery(Fact::Prototypes(owner)) == Delivery::Never,
+                "static class inheritance must not announce dynamic Prototypes"
+            );
+            let get_child = s
+                .instances
+                .iter_enumerated()
+                .find_map(|(id, inst)| {
+                    (s.index.view(inst.template).name == "getChild").then_some(id)
+                })
+                .unwrap();
+            assert!(
+                s.facts.origins.scopes[get_child].outputs.is_empty(),
+                "referencing a derived class must not cascade Port::Class into outputs"
+            );
+            let read_static = s
+                .instances
+                .iter_enumerated()
+                .find_map(|(id, inst)| {
+                    (s.index.view(inst.template).name == "readStatic").then_some(id)
+                })
+                .unwrap();
+            assert!(
+                s.facts.origins.scopes[read_static]
+                    .outputs
+                    .iter()
+                    .all(|&id| s.facts.origins.lookup(id, Selector::Prototype).is_none()),
+                "static class inheritance must not store Selector::Prototype slots"
+            );
         },
     )
 }
@@ -894,4 +1208,216 @@ console.log(text, num, before, after)
             );
         },
     );
+}
+
+fn slots() -> (TypeTable, Facts, InstanceId) {
+    let mut facts = Facts::new();
+    let reader = facts.origins.scopes.push(Scope::default());
+    (TypeTable::new(), facts, reader)
+}
+
+fn check_probes<T>(rows: usize, keys: usize, read: impl FnOnce() -> T) -> T {
+    SLOT_PROBES.set((0, 0));
+    let result = read();
+    let (visited, indexed) = SLOT_PROBES.get();
+    assert!(
+        visited <= rows && indexed <= keys,
+        "used {visited} slot visits and {indexed} lookups, expected at most {rows} and {keys}"
+    );
+    result
+}
+
+#[test]
+fn named_field_layout_only_visits_applicable_slots() {
+    for (width, mixed) in [8, 16, 32, 64, 128, 256]
+        .into_iter()
+        .flat_map(|n| [(n, false), (n, true)])
+    {
+        let (mut types, mut facts, reader) = slots();
+        let base = single(facts.input(reader, Port::Receiver));
+        let target = Target::Named(base);
+        let fields: Vec<_> = (0..3 * width)
+            .map(|i| {
+                let name = types.intern_name(&format!("field_{i}"));
+                if i < 2 * width {
+                    Property::Field(name)
+                } else {
+                    Property::Symbol(name)
+                }
+            })
+            .collect();
+        for &field in &fields[..width] {
+            let slot = facts.slot(target, Member(Data, field));
+            facts.write(&mut types, slot, Ty::INT32);
+            assert_eq!(facts.origins.exclusive(&types, target, field), Some(slot));
+        }
+        if mixed {
+            facts.slot(target, Member(Data, Property::Item(0)));
+        }
+        for i in 0..width {
+            let removed = types.intern_name(&format!("deleted_{i}"));
+            facts.slot(target, Selector::Absent(Property::Field(removed)));
+        }
+        for (i, &field) in fields.iter().enumerate() {
+            let key = Member(Data, field);
+            let expected = if i < width { Ty::INT32 } else { Ty::BOTTOM };
+            // Head, exact match and at most one computed write. Probe the key and its deletion.
+            let rows = 1 + usize::from(i < width) + usize::from(mixed);
+            let layout = check_probes(rows, 2, || {
+                facts.field_layout(&mut types, reader, base, key, Ty::BOTTOM)
+            });
+            assert_eq!(layout, expected);
+            let missing = (width..2 * width).contains(&i);
+            let selected = check_probes(if missing { 1 } else { rows }, 2 + 4, || {
+                facts.origins.exclusive(&types, target, field)
+            });
+            assert_eq!(selected, facts.origins.lookup(base, key));
+            check_probes(rows, 2, || {
+                let (_, found) = facts.projections(&types, reader, target, key);
+                assert!(
+                    found
+                        .map(|(k, v)| (k, v.ty))
+                        .eq((i < width).then_some((key, expected)))
+                );
+            });
+        }
+
+        let field = fields[0];
+        let name = Member(Data, field);
+        facts.slot(target, Selector::Absent(Property::Index));
+        assert_eq!(
+            facts.origins.exclusive(&types, target, field),
+            None,
+            "stale slot after deletion"
+        );
+        let computed = Member(Data, Property::Any);
+        let write = facts.slot(target, computed);
+        facts.subscriptions.active_site = Some((reader, None));
+        let layout = |facts: &mut Facts, types: &mut TypeTable| {
+            facts.field_layout(types, reader, base, name, Ty::INT32)
+        };
+        assert_eq!(layout(&mut facts, &mut types), Ty::INT32);
+        facts.pending.cancel(Reader::Body(reader));
+        facts.write(&mut types, write, Ty::STRING);
+        assert!(Reader::Body(reader).pending(&facts.pending));
+        assert_ne!(layout(&mut facts, &mut types), Ty::INT32);
+        let (_, mut found) = facts.projections(&types, reader, target, name);
+        assert!(found.any(|(k, v)| k == computed && v.ty == Ty::STRING));
+    }
+}
+
+#[test]
+fn matching_deletions_keep_their_place_among_computed_writes() {
+    let (mut types, mut facts, reader) = slots();
+    let [x, y] = ["x", "y"].map(|name| Property::Field(types.intern_name(name)));
+    let value = Member(Data, x);
+    let unknown = Member(Data, Property::Any);
+    let absent = Selector::Absent(x);
+    for (i, events) in (0..).zip([
+        [value, unknown, absent],
+        [value, absent, unknown],
+        [absent, value, unknown],
+        [absent, unknown, value],
+        [unknown, value, absent],
+        [unknown, absent, value],
+    ]) {
+        let target = Target::Named(single(facts.input(reader, Port::Parameter(i))));
+        for field in events {
+            facts.slot(target, field);
+        }
+        facts.slot(target, Selector::Absent(y));
+        let (_, read) = facts.projections(&types, reader, target, value);
+        assert!(
+            read.map(|(key, _)| key).eq(events.into_iter().rev()),
+            "{events:?}"
+        );
+    }
+}
+
+#[test]
+fn growing_source_sets_deliver_only_changed_members() {
+    use crate::engine::types::LEAF_WORDS;
+    for width in [8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096] {
+        inspect("", |s, owner| {
+            let origins: Vec<_> = (0..width)
+                .map(|i| s.facts.input(owner, Port::Parameter(i)))
+                .collect();
+            let receiver = s.facts.input(owner, Port::Receiver);
+            let edge = call_edge(s, owner, 0);
+            s.facts.subscriptions.active_site = Some((owner, None));
+            let kind = Inventory::Own;
+            let target = single(receiver);
+            s.inspect_properties(owner, receiver, kind);
+            let n = origins.len();
+            let keys: Vec<_> = (0..n).map(|i| (Data, Property::item(i))).collect();
+            let graph = &s.facts.origins.inventories;
+            assert_eq!((graph.origins_examined, graph.contributions), (0, 0));
+            let (mut bases, mut submissions) = (Provenance::EMPTY, 0);
+            for (i, &(part, key)) in keys.iter().enumerate() {
+                let source = origins[(i * 17) % n];
+                let id = single(source);
+                s.facts.slot(Target::Named(id), Member(part, key));
+                bases = s.facts.origins.join(bases, source);
+                let offers = if i == 0 { n } else { 2 };
+                for _ in 0..offers {
+                    s.connect_demands(edge, target, bases);
+                }
+                submissions += offers;
+                if i == 0 {
+                    let one = s.facts.origins.sets.intern(&[OriginWord::one(id)]);
+                    let same = [Provenance::Known(Members::Set(one)), source];
+                    let graph = &s.facts.origins.inventories;
+                    let before = (graph.origins_examined, graph.words_examined);
+                    let start = s.facts.origins.sets.pool_reads.get();
+                    for base in same.into_iter().cycle().take(n) {
+                        s.connect_demands(edge, target, base);
+                    }
+                    submissions += n;
+                    let graph = &s.facts.origins.inventories;
+                    assert_eq!((graph.origins_examined, graph.words_examined), before);
+                    assert_eq!(s.facts.origins.sets.pool_reads.get() - start, n);
+                }
+            }
+            assert_eq!(s.facts.origins.union(&origins), bases);
+            assert_eq!(s.inspect_properties(owner, receiver, kind).keys, keys);
+            let graph = &s.facts.origins.inventories;
+            let (current, prior) = graph.words_examined;
+            let height = (u32::BITS - u32::BITS.ilog2()) as usize;
+            let scan = (LEAF_WORDS + 1) * n;
+            assert_eq!(graph.origins_examined, n);
+            assert_eq!(graph.contributions, n);
+            assert!(current <= scan + n && prior <= scan);
+            assert!(graph.partitions <= submissions + 2 * height * n);
+            let batch = call_edge(s, owner, 1);
+            s.connect_demands(batch, target, bases);
+            let graph = &s.facts.origins.inventories;
+            let words = origins
+                .iter()
+                .map(|&r| single(r).index() / u32::BITS as usize)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len();
+            assert_eq!(graph.words_examined, (current + words + 1, prior));
+            assert_eq!(graph.origins_examined, 2 * n);
+            assert_eq!(graph.contributions, n, "replayed prior deliveries");
+            let late = (Data, Property::item(n));
+            let first = Target::Named(single(origins[0]));
+            s.facts.slot(first, Member(late.0, late.1));
+            let updated = s.inspect_properties(owner, receiver, kind);
+            assert_eq!(updated.keys.last(), Some(&late));
+
+            let mut exposed = Provenance::EMPTY;
+            for &source in &origins {
+                exposed = s.facts.origins.join(exposed, source);
+                s.expose(exposed);
+                assert!(s.facts.origins.objects[single(source)].visibility.exposed());
+                if let Members::Set(id) = exposed.members() {
+                    assert!(s.facts.origins.exposed_sets.contains(id.index()));
+                }
+            }
+            assert!(!s.facts.origins.objects[target].visibility.exposed());
+            let key = Member(late.0, late.1);
+            s.store(owner, origins[0], key, Value::dynamic(receiver));
+            assert!(s.facts.origins.objects[target].visibility.exposed());
+        });
+    }
 }

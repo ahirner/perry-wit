@@ -27,10 +27,6 @@ macro_rules! value_types {
             pub struct $internal;
         )*
 
-        /// Language-level value family of a concrete MIR type.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub enum ValueKind { Number, Boolean, $($variant,)* $($family,)* }
-
         impl ValueKind {
             pub fn of(ctx: &Context, ty: TypeHandle) -> Option<Self> {
                 let ty = ty.deref(ctx);
@@ -42,6 +38,9 @@ macro_rules! value_types {
                         _ => None,
                     };
                 }
+                if ty.downcast_ref::<RecordType>().is_some_and(|r| r.kind() == crate::RecordKind::Callable) {
+                    return Some(Self::Callable);
+                }
                 $(if ty.is::<$ty>() { return Some(Self::$variant); })*
                 $(if ty.is::<$structure>() { return Some(Self::$family); })*
                 None
@@ -51,6 +50,7 @@ macro_rules! value_types {
                 match self {
                     Self::Number => "number",
                     Self::Boolean => "boolean",
+                    Self::Callable => "function",
                     $(Self::$variant => value_types!(@label [$($label)?] [$($home),*]),)*
                     $(Self::$family => $description,)*
                 }
@@ -91,86 +91,6 @@ macro_rules! value_types {
     (@descriptor [] [$home:ident]) => { Home::$home.descriptor() };
 }
 
-value_types! {
-    opaque {
-        /// An immutable, validated UTF-8 string indexed by Unicode scalar values.
-        String "string" => StringType("perry.string", []) => STRING;
-        WeakCollection "weak collection" => WeakCollectionType("perry.weak_collection", [WeakMapPrototype, WeakSetPrototype]) => JSON_WEAK_COLLECTION;
-        /// Immutable arbitrary-precision signed integer, preserving every WIT s64/u64 value.
-        BigInt "bigint" => BigIntType("perry.bigint", []) => JSON_BIGINT;
-        /// A `Uint8Array` view `{ length, data }` over bytes in the task region. Views created
-        /// with `subarray` share the underlying byte buffer.
-        Bytes => BytesType("perry.bytes", [Uint8ArrayPrototype]);
-
-        Int32Array => Int32ArrayType("perry.int32_array", [Int32ArrayPrototype]);
-
-        Url => UrlType("perry.url", [URLPrototype]);
-
-        SearchParams => SearchParamsType("perry.search_params", [URLSearchParamsPrototype]);
-        /// A parsed JSON value (`JSON.parse`): a node of the JSON codec's graph, or `undefined`.
-        Json "JSON value" => JsonType("perry.json", []) => JSON_VALUE;
-        /// A mutable Date object containing epoch milliseconds or NaN.
-        Date => DateType("perry.date", [DatePrototype]);
-        /// `fs.Stats` of `stat()`: the entry type and size, read through `perry.intrinsic`.
-        Stats => StatsType("perry.stats", [StatsPrototype]);
-        /// A Fetch `Headers` list.
-        Headers => HeadersType("perry.headers", [HeadersPrototype]);
-        /// A Fetch `Response`.
-        Response => ResponseType("perry.response", [ResponsePrototype]);
-        /// A Fetch `Request`.
-        Request => RequestType("perry.request", [RequestPrototype]);
-        /// A Web `WritableStream` over a console output (`Writable.toWeb(process.stdout)`).
-        Writable => WritableType("perry.writable", [WritableStreamPrototype]);
-        /// A `WritableStreamDefaultWriter`.
-        Writer => WriterType("perry.writer", [WritableStreamDefaultWriterPrototype]);
-        /// A `ReadableStream<Uint8Array>` over a WIT `stream<u8>`.
-        Readable => ReadableType("perry.readable", [ReadableStreamPrototype]);
-        /// A detachable `ArrayBuffer` backing mutable byte views.
-        ByteBuffer => ByteBufferType("perry.byte_buffer", [ArrayBufferPrototype]);
-        /// An offset and extent over a detachable byte buffer.
-        DataView => DataViewType("perry.data_view", [DataViewPrototype]);
-        /// A `ReadableStreamBYOBReader`.
-        ByobReader => ByobReaderType("perry.byob_reader", [ReadableStreamBYOBReaderPrototype]);
-        /// A `ReadableStreamDefaultReader`.
-        Reader => ReaderType("perry.reader", [ReadableStreamDefaultReaderPrototype]);
-        /// A reader's `{ done, value }`.
-        ReadResult => ReadResultType("perry.read_result", [ReadableStreamReadResultPrototype]) => JSON_READ_RESULT;
-        /// A `Temporal.Instant`: 16 opaque bytes, little-endian `i128` epoch nanoseconds
-        /// (the `perry-time` codec).
-        Instant => InstantType("perry.instant", [InstantPrototype]);
-        /// A `Temporal.PlainDate`: 16 opaque bytes, an `i32` epoch day and zero nanoseconds.
-        PlainDate => PlainDateType("perry.plain_date", [PlainDatePrototype]);
-        /// A `Temporal.PlainDateTime`: 16 opaque bytes, an `i32` epoch day and the `u64`
-        /// nanosecond of that day.
-        PlainDateTime => PlainDateTimeType("perry.plain_date_time", [PlainDateTimePrototype]);
-        AbortController => AbortControllerType("perry.abort_controller", [AbortControllerPrototype]);
-        AbortSignal => AbortSignalType("perry.abort_signal", [AbortSignalPrototype]);
-        /// A caught exception (`catch (e)`): an `Error` object or a boxed thrown value.
-        Exception => ExceptionType("perry.exception", [ErrorPrototype]) => EXCEPTION;
-        /// A `TextEncoder`: stateless, so every instance is the same static UTF-8 encoder.
-        Encoder => EncoderType("perry.encoder", [TextEncoderPrototype]);
-        /// Stateful UTF-8 decoder with at most three pending bytes.
-        Decoder => DecoderType("perry.decoder", [TextDecoderPrototype]);
-        /// Immutable, statically compiled regular expression program.
-        Regex => RegexType("perry.regex", [RegExpPrototype]);
-    }
-    internal {
-        /// The uninhabited payload of a call that cannot return or a promise that cannot fulfill.
-        NeverType => "perry.never";
-        /// A numeric value retaining an exact signed/unsigned 64-bit integer or IEEE double.
-        /// Converting a narrower integer into this type explicitly widens its domain.
-        NumericType => "perry.numeric";
-        /// Read-only outbound WIT byte storage, accepting either UTF-8 strings or mutable bytes.
-        ByteInputType => "perry.byte_input";
-        /// Canonical result area and argument owners of a suspended host call.
-        TransferType => "perry.transfer";
-    }
-    structural {
-        Array "array" => ArrayType;
-        Record "record" => RecordType;
-        Variant "variant" => VariantType;
-        ValueUnion "finite value union" => ValueUnionType;
-        Resource "WIT resource" => ResourceType;
-        Promise "Promise" => PromiseType;
-    }
-}
+mod catalog;
+pub use catalog::ValueKind;
+catalog::catalog!(value_types);

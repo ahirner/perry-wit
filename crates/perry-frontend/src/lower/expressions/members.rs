@@ -84,7 +84,7 @@ impl<'a> Member<'a> {
             }
             Self::Accessors { call, .. } => match call.getter() {
                 Some(get) => b.read_accessor(ctx, object, get)?,
-                None => b.absent_literal(ctx, false, None)?,
+                None => b.absent_literal(ctx, Absent::Undefined, None)?,
             },
             Self::Dictionary(key, v) => b.kv_get(ctx, object, key, v)?,
             Self::Element(index, _) => {
@@ -150,11 +150,11 @@ impl<'a> Member<'a> {
             Self::Length => b.set_array_length(ctx, object, value)?,
             Self::UrlPathname => {
                 let stored = b.display(ctx, value)?;
-                b.intrinsic_void(ctx, Intrinsic::UrlSetPathname, vec![object, stored])
+                b.intrinsic_void(ctx, VoidIntrinsic::UrlSetPathname, vec![object, stored])
             }
             Self::LastIndex => {
                 let stored = b.require_number(ctx, value)?;
-                b.intrinsic_void(ctx, Intrinsic::RegexSetLastIndex, vec![object, stored])
+                b.intrinsic_void(ctx, VoidIntrinsic::RegexSetLastIndex, vec![object, stored])
             }
             Self::Private(key, _) | Self::Dynamic(key) => {
                 b.dynamic_property(ctx, object, key, Some(value))?;
@@ -271,7 +271,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             std::iter::once(object),
         )? {
             Some(value) => Ok(value),
-            None => self.absent_literal(ctx, false, None),
+            None => self.absent_literal(ctx, Absent::Undefined, None),
         }
     }
 
@@ -331,7 +331,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             ty = JsonType::get(ctx).into();
         }
         let value = match access {
-            Access::Read => return self.read_member(ctx, site, receiver, key, resolution),
+            Access::Read => {
+                return self
+                    .read_member(ctx, site, receiver, key, resolution)
+                    .map(|(v, _)| v);
+            }
             Access::Assign(expr) => {
                 if let Some(SiteResolution::Accessor(MemberCall::Set(id))) = resolution {
                     let signature = self.signatures.solved.instance(id)?;
@@ -414,11 +418,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
         key: MemberKey<'s>,
         resolution: Option<SiteResolution>,
-    ) -> Result<Option<Value>> {
+    ) -> Result<(Option<Value>, Value)> {
+        let mut receiver = value;
         let result = match resolution {
             Some(SiteResolution::MissingProperty) => {
                 self.receiver(ctx, site, value, key.offset())?;
-                self.absent_literal(ctx, false, None).map(Some)
+                self.absent_literal(ctx, Absent::Undefined, None).map(Some)
             }
             Some(SiteResolution::Accessor(MemberCall::Get(getter))) => {
                 let object = self.defined(ctx, value)?;
@@ -430,8 +435,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Some(SiteResolution::DynamicMember(_)) => {
                 let slot = self.member_slot(ctx, site, JsonType::get(ctx).into(), key)?;
-                let object = self.defined(ctx, value)?;
-                slot.read(self, ctx, object).map(Some)
+                let object = self.receiver(ctx, site, value, key.offset())?;
+                receiver = self.box_json(ctx, object)?;
+                slot.read(self, ctx, receiver).map(Some)
             }
             _ => match key {
                 MemberKey::Named(name, offset) => {
@@ -452,7 +458,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             .map(Some),
         };
-        result.map_err(|e| self.shapes.annotate_member(e, key.offset()))
+        result
+            .map(|read| (read, receiver))
+            .map_err(|e| self.shapes.annotate_member(e, key.offset()))
     }
 
     pub(in crate::lower) fn dynamic_property(
@@ -463,10 +471,20 @@ impl<'s> FunctionBuilder<'s, '_> {
         assigned: Option<Value>,
     ) -> Result<Value> {
         let object = self.box_json(ctx, object)?;
-        // ToPropertyKey: a dynamic object key converts with its `toString`.
+        if key.get_type(ctx).deref(ctx).is::<JsonType>() {
+            let write = self.boolean(ctx, assigned.is_some());
+            self.intrinsic_void(
+                ctx,
+                VoidIntrinsic::JsonCheckKeyBase,
+                vec![object, key, write],
+            );
+        }
         let key = self.primitive_operand(ctx, key, "string")?;
         let key = self.box_json(ctx, key)?;
-        let assigned = assigned.map(|v| self.box_json(ctx, v)).transpose()?;
+        let assigned = match assigned {
+            Some(v) => Some(self.box_json(ctx, v)?),
+            None => None,
+        };
         use crate::engine::solve::Runtime;
         let (op, argument) = match assigned {
             Some(value) => (Runtime::AssignProperty, value),
@@ -555,8 +573,11 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(crate) fn field_read(&mut self, ctx: &mut Context, op: FieldGetOp) -> Result<Value> {
         let loaded = self.emit_value(op, ctx);
         let ty = loaded.get_type(ctx);
-        let loaded = if optional_value(ctx, ty).is_some() && admits_undefined(ctx, ty) {
-            let is_undef = self.emit_value(IsUndefinedOp::new(ctx, loaded), ctx);
+        let loaded = if admits_undefined(ctx, ty) {
+            let is_undef = self.emit_value(
+                IsAbsentOp::new(ctx, perry_mir::Absence::Undefined, loaded),
+                ctx,
+            );
             let undef = self.emit_value(UndefinedOp::with_type(ctx, ty), ctx);
             self.choose(ctx, ty, is_undef, |_, _| Ok(undef), |_, _| Ok(loaded))?
         } else {

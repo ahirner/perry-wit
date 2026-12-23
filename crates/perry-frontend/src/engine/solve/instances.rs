@@ -115,7 +115,13 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn specialized_argument(&mut self, ty: Ty, declared: Option<Ty>) -> bool {
         match self.types.kind(ty) {
-            _ if self.types.view_properties(ty).is_some() => true,
+            _ if self.native_sequence(ty)
+                && declared
+                    .and_then(|d| builtins::iterable_parameter(self.ctx, self.decls, self.types, d))
+                    .is_some() =>
+            {
+                true
+            }
             TyKind::Object { index: None, .. }
             | TyKind::ClassInst(_)
             | TyKind::Generic { .. }
@@ -236,12 +242,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             _ => receiver,
         };
         let argc = match view.arguments {
-            Some(ArgumentsUse::Count(_))
-                if invocation == Invocation::VariableArity || invocation.boxed() =>
-            {
-                Ty::NUMBER
+            Some(ArgumentsUse::Count(_)) => {
+                given.map_or(Ty::NUMBER, |n| self.types.number_literal(n as f64))
             }
-            Some(ArgumentsUse::Count(_)) => self.types.number_literal(given as f64),
             Some(ArgumentsUse::Object(_)) => {
                 self.require_shared(Runtime::ArgumentObject)?;
                 for &ty in args {
@@ -485,7 +488,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             } else if matches!(view.kind, TemplateKind::ClassConstructor(_)) {
                 // The receiver supplies type arguments. Each construction writes its values
                 // into the same parameter slots and the same rest element cell.
-                if self.types.fixes_layout(declared)
+                if view.class_capture(p_idx).is_some() && self.array_annotation(declared) {
+                    Ty::DYNAMIC
+                } else if self.types.fixes_layout(declared)
                     && (!param.is_rest || matches!(self.types.kind(declared), TyKind::Array(_)))
                 {
                     declared
@@ -619,10 +624,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             name.to_owned()
         } else if !pliron::identifier::Identifier::is_valid(&view.name)
             || view.kind.is_class_member()
-            || matches!(
-                view.kind,
-                TemplateKind::ClassConstructor(_) | TemplateKind::FieldInitializers(_)
-            )
+            || view.kind.constructs_instance()
         {
             format!("{}{emitted_func_id}", self.hir.member_prefix)
         } else if template == TemplateId::INIT || keep_original {
@@ -659,7 +661,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.type_bindings.push(type_bindings.into_boxed_slice());
         self.instance_index.insert(key, inst_id);
         self.inst_sites.push(InstanceSites::default());
-        self.generated_calls.push(GeneratedCalls::default());
+        self.generated_calls.register_body();
         self.facts.origins.scopes.push(Default::default());
         self.enqueue(inst_id);
         Ok(inst_id)

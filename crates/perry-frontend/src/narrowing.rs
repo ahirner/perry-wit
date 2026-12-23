@@ -1,10 +1,16 @@
 //! Facts a branch condition proves about the values read in each arm, recovered from source
 //! guards because Perry HIR carries no flow-sensitive types.
-use crate::{Absence, engine::types::ExprIdx};
+mod execution;
+use crate::{
+    Absence,
+    engine::types::{ExprIdx, comparison},
+};
+pub(crate) use execution::{Delivery, Execution};
 use perry_hir::{
     ir::{ClassField, CompareOp, Expr, LogicalOp, SwitchCase, UnaryOp},
     types::LocalId,
 };
+use perry_mir::join::Monotone;
 
 /// Access path rooted at a local through property reads, such as `x` or `x.a.b`.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
@@ -58,7 +64,14 @@ pub(crate) enum Discriminant<'s> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IndexBound {
+    Dense,
+    Length(ExprIdx),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Fact<'s> {
+    Index(IndexBound),
     Tag(Discriminant<'s>, &'s str, bool),
     Array(bool),
     Present(LocalId, Presence),
@@ -96,32 +109,22 @@ fn absence_test<'a>(
     left: &'a Expr,
     right: &'a Expr,
 ) -> Option<(&'a Expr, Absence, bool)> {
+    use perry_mir::{Absent, CompareKind};
     let (value, state) = match (left, right) {
-        (value, Expr::Null) | (Expr::Null, value) => (value, Absence::Null),
-        (value, Expr::Undefined) | (Expr::Undefined, value) => (value, Absence::Undefined),
+        (value, Expr::Null) | (Expr::Null, value) => (value, Absent::Null),
+        (value, Expr::Undefined) | (Expr::Undefined, value) => (value, Absent::Undefined),
         _ => return None,
     };
-    Some(match op {
-        CompareOp::Eq => (value, state, false),
-        CompareOp::Ne => (value, state, true),
-        CompareOp::LooseEq => (value, Absence::Both, false),
-        CompareOp::LooseNe => (value, Absence::Both, true),
-        _ => return None,
-    })
+    let (kind, loose) = comparison(op);
+    kind.is_equality().then_some((
+        value,
+        Absence::matching(state, loose),
+        kind == CompareKind::Ne,
+    ))
 }
 
 /// The `undefined` a destructuring default's test, [Expr::IsUndefinedOrBareNan], compares with.
 static UNDEFINED: Expr = Expr::Undefined;
-
-/// A suspended body sees its own later writes. An importer still needs
-/// their storage constraints even when they cannot execute during a call.
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum Execution {
-    #[default]
-    Initial,
-    Resumed,
-    Deferred,
-}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Branch {
@@ -205,10 +208,10 @@ impl<'s> Guards<'s> {
     // Branch joins intersect individual facts. For example, both
     // `if (x)` and `if (x !== null)` rule out null.
     pub(crate) fn exclude(&mut self, path: Path<'s>, states: Absence) {
-        if states.admits_null() {
+        if states.admits(perry_mir::Absent::Null) {
             self.push(path.clone(), Fact::NotNull);
         }
-        if states.admits_undefined() {
+        if states.admits(perry_mir::Absent::Undefined) {
             self.push(path, Fact::Defined);
         }
     }
@@ -403,6 +406,22 @@ impl<'s> Guards<'s> {
             })
     }
 
+    pub(crate) fn bound_index(&mut self, local: LocalId, bound: IndexBound) {
+        self.push(Path::local(local), Fact::Index(bound));
+    }
+
+    pub(crate) fn index_bound(&self, expr: &Expr) -> Option<IndexBound> {
+        let Expr::LocalGet(local) = expr else {
+            return None;
+        };
+        self.facts(&Path::local(*local))
+            .rev()
+            .find_map(|fact| match fact {
+                Fact::Index(limit) => Some(limit),
+                _ => None,
+            })
+    }
+
     pub(crate) fn mark_assigned(&mut self, local: LocalId) {
         if !self.was_assigned(local) {
             self.push(Path::local(local), Fact::Assigned);
@@ -414,11 +433,16 @@ impl<'s> Guards<'s> {
             .any(|fact| matches!(fact, Fact::Assigned))
     }
 
-    /// End the guards on `local`, which is assigned or bound again.
-    pub(crate) fn invalidate_binding(&mut self, local: LocalId) {
+    /// A numeric decrement preserves an upper bound from `i < array.length`.
+    pub(crate) fn invalidate_binding(&mut self, local: LocalId, decrement: bool) {
         self.invalidate(|guard| {
-            (guard.path.root() == local && !matches!(guard.fact, Fact::Assigned))
-                || matches!(guard.fact,Fact::Present(key,_) if key==local)
+            (guard.path.root() == local
+                && match guard.fact {
+                    Fact::Assigned => false,
+                    Fact::Index(IndexBound::Length(_)) => !decrement,
+                    _ => true,
+                })
+                || matches!(guard.fact, Fact::Present(key, _) if key == local)
         });
     }
 

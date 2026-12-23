@@ -374,7 +374,7 @@ function setFrom(target: Uint8Array, source: any, offset: number): void {
     if (bytes.byteLength + offset > target.byteLength) {
       throw new RangeError("offset is out of bounds");
     }
-    target.set(bytes, offset);
+    Uint8Array.prototype.set.call(target, bytes, offset);
     return;
   }
   const length = Math.min(Math.max(Math.trunc(+source.length) || 0, 0), MAX_LENGTH);
@@ -558,7 +558,7 @@ function fillBytes(view: Uint8Array, value: unknown, encoding: unknown): void {
       return;
     }
     if (value === "") {
-      view.fill(0);
+      Uint8Array.prototype.fill.call(view, 0);
       return;
     }
     bytes = encode(value, name);
@@ -574,7 +574,7 @@ function fillBytes(view: Uint8Array, value: unknown, encoding: unknown): void {
       bytes = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
     }
     if (bytes.buffer === view.buffer) {
-      bytes = bytes.slice();
+      bytes = Uint8Array.prototype.slice.call(bytes);
     }
   } else {
     if (typeof value === "bigint") {
@@ -583,7 +583,7 @@ function fillBytes(view: Uint8Array, value: unknown, encoding: unknown): void {
     if (typeof value === "symbol") {
       throw new TypeError("Cannot convert a Symbol value to a number");
     }
-    view.fill(+(value as any));
+    Uint8Array.prototype.fill.call(view, +(value as any));
     return;
   }
   if (bytes.length === 0) {
@@ -679,15 +679,16 @@ export class Buffer extends Uint8Array {
       const bytes: Uint8Array = list[i];
       const count = bytes.byteLength;
       if (totalLength !== undefined && offset + count > length) {
-        target.set(bytes.subarray(0, length - offset), offset);
+        const prefix = Uint8Array.prototype.subarray.call(bytes, 0, length - offset);
+        Uint8Array.prototype.set.call(target, prefix, offset);
         offset = length;
         break;
       }
-      target.set(bytes, offset);
+      Uint8Array.prototype.set.call(target, bytes, offset);
       offset += count;
     }
     if (offset < length) {
-      target.fill(0, offset, length);
+      Uint8Array.prototype.fill.call(target, 0, offset, length);
     }
     return buffer;
   }
@@ -753,7 +754,7 @@ export class Buffer extends Uint8Array {
         throw new RangeError("Attempt to write outside buffer bounds");
       }
       const stop = +rawEnd;
-      view.fill(+fillVal, start, stop);
+      Uint8Array.prototype.fill.call(view, +fillVal, start, stop);
       return this;
     }
     const rawStop = +rawEnd;
@@ -761,7 +762,7 @@ export class Buffer extends Uint8Array {
     if (start > stop || stop < 0 || stop > view.byteLength) {
       throw new RangeError("Attempt to write outside buffer bounds");
     }
-    fillBytes(view.subarray(start, stop), fillVal, enc);
+    fillBytes(Uint8Array.prototype.subarray.call(view, start, stop), fillVal, enc);
     return this;
   }
 
@@ -780,7 +781,8 @@ export class Buffer extends Uint8Array {
     if (to <= from) {
       return "";
     }
-    return decode(view.subarray(from, to), encoding === undefined ? "utf8" : encodingOf(encoding));
+    const bytes = Uint8Array.prototype.subarray.call(view, from, to);
+    return decode(bytes, encoding === undefined ? "utf8" : encodingOf(encoding));
   }
 
   toJSON(): { type: "Buffer"; data: number[] } {

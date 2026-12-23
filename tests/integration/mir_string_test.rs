@@ -425,6 +425,13 @@ export function named(n: number) {
   if (splitBy('ax', /x/)[0].toUpperCase() !== 'A') return -25;
   const many = splitBy('x'.repeat(32), skipped);
   if (many.length !== 97 || many[1] !== undefined || many[94] !== undefined || many[95] !== 'x' || many[96] !== '') return -26;
+  const absent = /(?<absent>y){0}x/;
+  if (absent.exec("x")?.groups?.absent !== undefined || "x".replace(absent, "[$1]") !== "[]") return -37;
+  const repeated = /(?:a(?<last>b)?)+/;
+  if (repeated.exec("aba")?.groups?.last !== undefined || "aba".split(repeated).join("|") !== "||") return -38;
+  if ("ab".replace(/((a)|(b))+/, "$1:$2:$3") !== "b::b") return -39;
+  const whole = /((((((((((ab))))))))))/;
+  if ("ab".replace(whole, "$10") !== "ab" || splitBy("xabz", whole).length !== 12) return -40;
   const fixed = /aé|猫/u.exec('é猫');
   if (fixed === null || fixed.index !== 1 || fixed[0] !== '猫') return -27;
   const variable = /[a猫]/u.exec('é猫');
@@ -450,6 +457,25 @@ export function named(n: number) {
     assert_eq!(program.throwing("replace", 17.0), (17.0, 0));
     assert_eq!(program.throwing("replace", -1.0), (-1.0, 0));
     assert_eq!(program.throwing("named", 23.0), (23.0, 0));
+}
+
+#[test]
+fn regexp_flags_observe_properties_without_changing_execution() -> anyhow::Result<()> {
+    crate::node_oracle::assert_numbers(
+        r#"
+export function run() {
+    const pattern = /a/ig;
+    if (String(pattern) !== "/a/gi") return 1;
+    Object.defineProperty(pattern, "global", { value: false });
+    if (pattern.flags !== "i" || String(pattern) !== "/a/i") return 2;
+    if (!pattern.test("Aa") || pattern.lastIndex !== 1) return 3;
+    Object.defineProperty(pattern, "ignoreCase", { get() { throw 7; } });
+    try { String(pattern); } catch (e) { return e === 7 ? 0 : 4; }
+    return 5;
+}
+"#,
+        &[("run", &[], 0.0)],
+    )
 }
 
 #[test]

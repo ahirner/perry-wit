@@ -6,7 +6,10 @@ use crate::operation_schema::op_schema;
 use crate::signatures::{OutputContract, ResultType, Signature, Ty};
 use crate::types::PromiseType;
 use pliron::{
-    builtin::{attributes::IdentifierAttr, ops::FuncOp, type_interfaces::FunctionTypeInterface},
+    builtin::{
+        attributes::IdentifierAttr, op_interfaces::SymbolOpInterface, ops::FuncOp,
+        type_interfaces::FunctionTypeInterface,
+    },
     common_traits::Verify,
     context::{Context, Ptr},
     identifier::Identifier,
@@ -55,6 +58,39 @@ pub(crate) fn callee(ctx: &Context, op: Ptr<Operation>) -> Option<Identifier> {
     Operation::get_op::<CallOp>(op, ctx)
         .map(|call| call.callee(ctx))
         .or_else(|| Operation::get_op::<AsyncCallOp>(op, ctx).map(|call| call.callee(ctx)))
+}
+
+/// Dense indices are shared by the call graph and the pass's per-function rows.
+pub(crate) struct CallGraph {
+    symbols: pliron::utils::table::HMap<Identifier, usize>,
+    pub callees: Vec<Vec<usize>>,
+}
+
+impl CallGraph {
+    pub(crate) fn new(ctx: &Context, functions: &[FuncOp]) -> Self {
+        Self {
+            symbols: functions
+                .iter()
+                .enumerate()
+                .map(|(i, f)| (f.get_symbol_name(ctx), i))
+                .collect(),
+            callees: vec![Vec::new(); functions.len()],
+        }
+    }
+
+    pub(crate) fn connect(&mut self, from: usize, callee: &Identifier) -> Option<usize> {
+        let &to = self.symbols.get(callee)?;
+        self.callees[from].push(to);
+        Some(to)
+    }
+
+    pub(crate) fn callees_first(
+        &self,
+    ) -> impl Iterator<Item = pliron::graph::traversals::region::Scc<usize>> {
+        pliron_control::graph::components(&self.callees)
+            .into_iter()
+            .rev()
+    }
 }
 
 op_schema! {
@@ -115,7 +151,7 @@ op_schema! {
 }
 
 op_schema! {
-    /// Pass a private resolution job directly to the async return without a second reaction.
+    /// Forward the promise outcome to the async return without scheduling another reaction.
     pub ForwardOp(promise) -> fallible;
     name = "perry.forward";
     format = "$0 ` : ` type($0)";

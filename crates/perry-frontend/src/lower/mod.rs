@@ -37,16 +37,17 @@ use perry_hir::{
     types::{FuncId, LocalId, Type as HirType},
 };
 use perry_mir::{
-    AllocOp, ArrayGetOp, ArrayLenOp, ArrayNewOp, ArrayPushOp, ArraySetOp, ArrayTruncateOp,
-    ArrayType, AsyncCallOp, AwaitOp, BigIntType, BinaryKind, BinaryOp as MirBinary, BrOp,
-    BytesType, CallOp, CatchOp, CompareKind, CompareOp as MirCompare, ConcatOp, CondBrOp,
-    ErrorKind, ErrorNewOp, ExceptionType, ExitOp, FieldGetOp, FieldPresentOp, FieldSetOp,
-    Intrinsic, IsNullOp, IsUndefinedOp, JsonStringifyOp, JsonType, LoadOp, NeverType, NullOp,
-    NumericCastOp, OmittedOp, OptionalCastOp, PlironResultExt as _, PromiseCombinatorOp,
-    PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp, PromiseSettleOp, PromiseType, RaiseOp,
-    RecordKind, RecordType, RethrowOp, ReturnOp, StoreOp, StringLenOp, StringType, TimerOp,
-    ToNumberOp, ToStringOp, UndefOp, UndefinedOp, UnwrapOp, WrapOp, absence, admits_undefined,
-    may_throw, optional_parts, optional_value, present_type, property_flags::ENUMERABLE, set_async,
+    Absence, Absent, AllocOp, ArrayGetOp, ArrayLenOp, ArrayNewOp, ArrayPushOp, ArraySetOp,
+    ArrayTruncateOp, ArrayType, AsyncCallOp, AwaitOp, BigIntType, BinaryKind,
+    BinaryOp as MirBinary, BrOp, BytesType, CallOp, CatchOp, CompareKind, CompareOp as MirCompare,
+    ConcatOp, CondBrOp, ErrorKind, ErrorNewOp, ExceptionType, ExitOp, FieldGetOp, FieldPresentOp,
+    FieldSetOp, IsAbsentOp, JsonStringifyOp, JsonType, LoadOp, NeverType, NumericCastOp, OmittedOp,
+    OptionalCastOp, PlironResultExt as _, PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp,
+    PromiseResolvedOp, PromiseSettleOp, PromiseType, RaiseOp, RecordKind, RecordType, RethrowOp,
+    ReturnOp, StoreOp, StringLenOp, StringType, TimerOp, ToNumberOp, ToStringOp, UndefOp,
+    UndefinedOp, UnwrapOp, ValueIntrinsic as Intrinsic, VoidIntrinsic, WrapOp, absence,
+    admits_undefined, may_throw, optional_parts, optional_value, present_type,
+    property_flags::ENUMERABLE, set_async,
 };
 use perry_wit_diagnostics::{
     Diagnostic, Result, bail_diag, bail_internal, bail_unsupported, codes, diag, ensure_diag,

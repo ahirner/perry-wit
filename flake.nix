@@ -556,8 +556,15 @@
           WASI_WIT_PATH = wasiP3Wit;
 
           shellHook = ''
-            export CARGO_TARGET_DIR="$PWD/target"
-            export PERRY_RUNTIME_TARGET_DIR="$CARGO_TARGET_DIR/embedded-runtime"
+            if [ -z "''${CARGO_TARGET_DIR:-}" ]; then
+              common_git_dir=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+              case "$common_git_dir" in
+                */.git) export CARGO_TARGET_DIR="''${common_git_dir%/.git}/target" ;;
+                *) export CARGO_TARGET_DIR="$PWD/target" ;;
+              esac
+              unset common_git_dir
+            fi
+            export PERRY_RUNTIME_TARGET_DIR="''${PERRY_RUNTIME_TARGET_DIR:-$CARGO_TARGET_DIR/embedded-runtime}"
             if [ -d wit ] && [ ! -e wit/deps ]; then
               ln -sfn "${wasiP3Wit}" wit/deps
             fi

@@ -155,7 +155,7 @@ impl FunctionLowering<'_, '_> {
         if ty.deref(ctx).is::<perry_mir::JsonType>() {
             return Ok(self.runtime(ctx, Runtime::StdJsonToException, vec![value]));
         }
-        let inner = crate::repr::optional_inner(ctx, ty).unwrap_or(ty);
+        let inner = perry_mir::present_type(ctx, ty);
         let tag = match repr(ctx, inner)? {
             Repr::F64 => TAG_NUMBER,
             Repr::Bool => TAG_BOOLEAN,
@@ -178,8 +178,8 @@ impl FunctionLowering<'_, '_> {
         let kind = self.i32_const(ctx, status_code(ErrorKind::Value));
         let mut tag = self.i32_const(ctx, tag as i32);
         if inner != ty {
-            let null = self.absence_test(ctx, value, ty, true)?;
-            let undefined = self.absence_test(ctx, value, ty, false)?;
+            let null = self.absence_test(ctx, value, ty, perry_mir::Absence::Null)?;
+            let undefined = self.absence_test(ctx, value, ty, perry_mir::Absence::Undefined)?;
             let null_tag = self.i32_const(ctx, perry_abi::layout::exception::TAG_NULL as i32);
             let undefined_tag =
                 self.i32_const(ctx, perry_abi::layout::exception::TAG_UNDEFINED as i32);
@@ -257,8 +257,6 @@ impl FunctionLowering<'_, '_> {
     /// Throw with `status` if `failed` is non-zero.
     pub(crate) fn throw_status_if(&mut self, ctx: &mut Context, failed: Value, status: Value) {
         let throw = self.throw_target(ctx, status);
-        let next = self.new_block(ctx, vec![]);
-        self.cond_br(ctx, failed, throw, (next, vec![]));
-        self.block = next;
+        self.br_if(ctx, failed, throw);
     }
 }

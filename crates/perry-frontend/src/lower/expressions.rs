@@ -1,6 +1,7 @@
 //! Expressions: the dispatch over HIR expressions, and locals, literals and member reads.
 use super::*;
 use crate::lower::classes::StaticField;
+use perry_mir::join::Monotone;
 
 mod instances;
 mod members;
@@ -26,7 +27,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         match self.instance_operand(ctx, expr, expected, true)? {
             Some(value) => Ok(value),
-            None => self.absent_literal(ctx, false, expected),
+            None => self.absent_literal(ctx, Absent::Undefined, expected),
         }
     }
 
@@ -109,7 +110,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 hir_compat::RecordExpr::RequireObject(value) => {
                     let v = self.defined_operand(ctx, value)?;
                     if v.get_type(ctx).deref(ctx).is::<JsonType>() {
-                        self.intrinsic_void(ctx, Intrinsic::JsonRequireCoercible, vec![v]);
+                        self.intrinsic_void(ctx, VoidIntrinsic::JsonRequireCoercible, vec![v]);
                     }
                     Ok(v)
                 }
@@ -147,7 +148,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         self.jump(ctx, after);
                         self.switch_to(after);
                     }
-                    self.absent_literal(ctx, false, expected)
+                    self.absent_literal(ctx, Absent::Undefined, expected)
                 }
                 hir_compat::RecordExpr::RestAppend(array, item) => {
                     let array = self.defined_operand(ctx, array)?;
@@ -298,7 +299,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Expr::Void(operand) => {
                 self.effect(ctx, operand)?;
-                self.absent_literal(ctx, false, expected)?
+                self.absent_literal(ctx, Absent::Undefined, expected)?
             }
             Expr::Sequence(parts) => {
                 let Some((last, effects)) = parts.split_last() else {
@@ -346,9 +347,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::LocalGet(id) => self
                 .load_local(ctx, *id)
                 .map_err(|error| self.shapes.annotate_local(error, *id))?,
-            Expr::Null | Expr::Undefined => {
-                self.absent_literal(ctx, matches!(expr, Expr::Null), expected)?
-            }
+            Expr::Null => self.absent_literal(ctx, Absent::Null, expected)?,
+            Expr::Undefined => self.absent_literal(ctx, Absent::Undefined, expected)?,
             Expr::LocalSet(id, value) => {
                 return self
                     .assign_binding(ctx, *id, value)
@@ -376,7 +376,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             } => self.comparison(ctx, op, [left, right], [None; 2])?,
             Expr::IsUndefinedOrBareNan(value) => {
                 let value = self.expression(ctx, value)?;
-                self.is_undefined(ctx, value)?
+                self.absence_match(ctx, value, Absence::Undefined)?
             }
             Expr::Logical {
                 op, left, right, ..
@@ -414,10 +414,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .map(|(arg, _)| self.expression(ctx, arg))
                     .collect::<Result<_>>()?;
                 self.numeric_values(ctx, op, values)?
-            }
-            Expr::StructuredClone { value, .. } => {
-                let val = self.expression_with(ctx, value, expected)?;
-                self.clone_structured_value(ctx, val)?
             }
             Expr::TextDecoderNew {
                 label,
@@ -635,7 +631,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     /// Raises the integrity level of `value` to the one the node flag `level` records.
     pub(super) fn set_integrity(&mut self, ctx: &mut Context, value: Value, level: u32) {
         let level = self.i32(ctx, u64::from(level));
-        self.intrinsic_void(ctx, Intrinsic::JsonSetIntegrity, vec![value, level]);
+        self.intrinsic_void(ctx, VoidIntrinsic::JsonSetIntegrity, vec![value, level]);
     }
 
     fn intern_symbol(&mut self, ctx: &mut Context, name: Value, registered: bool) -> Result<Value> {
@@ -695,46 +691,29 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn absent_literal(
         &mut self,
         ctx: &mut Context,
-        null: bool,
+        marker: Absent,
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
         if expected.is_some_and(|ty| ty.deref(ctx).is::<JsonType>()) {
-            let intrinsic = if null {
-                Intrinsic::JsonNull
-            } else {
-                Intrinsic::JsonUndefined
+            let literal = match marker {
+                Absent::Null => Intrinsic::JsonNull,
+                Absent::Undefined | Absent::Omitted => Intrinsic::JsonUndefined,
             };
-            return Ok(self.intrinsic(ctx, intrinsic, vec![]));
+            return Ok(self.intrinsic(ctx, literal, vec![]));
         }
-        let ty = match expected {
-            Some(ty) => ty,
-            None => {
-                let kind = if null {
-                    perry_mir::Absence::Null
-                } else {
-                    perry_mir::Absence::Undefined
-                };
-                perry_mir::OptionalType::get_with(ctx, NeverType::get(ctx).into(), kind).into()
-            }
-        };
-        let allowed = absence(ctx, ty).is_some_and(|a| {
-            if null {
-                a.admits_null()
-            } else {
-                a.admits_undefined()
-            }
+        let state = Absence::matching(marker, false);
+        let ty = expected.unwrap_or_else(|| {
+            perry_mir::OptionalType::get_with(ctx, NeverType::get(ctx).into(), state).into()
         });
         ensure_diag!(
-            allowed,
+            absence(ctx, ty).is_some_and(|states| state.is_subset_of(states)),
             codes::TYPE_MISMATCH,
             "{} is not admitted by the declared type",
-            if null { "null" } else { "undefined" }
+            marker.text()
         );
-        Ok(if null {
-            self.emit_value(NullOp::new(ctx, ty), ctx)
-        } else {
-            self.emit_value(UndefinedOp::with_type(ctx, ty), ctx)
-        })
+        let op = perry_mir::new_absent(ctx, marker, ty);
+        self.append_operation(ctx, op);
+        Ok(op.deref(ctx).get_result(0))
     }
 
     fn assign_binding(

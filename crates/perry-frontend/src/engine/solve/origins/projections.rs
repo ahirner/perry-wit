@@ -1,10 +1,20 @@
 //! Reads follow explicit prototype links. Copies and writes use only the receiver's slots.
 use super::*;
 
-impl Write {
-    fn overlaps(self, base: OriginId, field: Property, types: &TypeTable) -> bool {
-        matches!(self, Self::Property(target, key) if (target.is_none() || target == Some(base))
-            && key.overlaps(field, types))
+fn member_part(kind: MemberKind) -> Part {
+    match kind {
+        MemberKind::Method => Data,
+        MemberKind::Getter => Getter,
+        MemberKind::Setter => Setter,
+    }
+}
+
+impl Property {
+    pub(in crate::engine::solve) fn symbol(types: &mut TypeTable, expr: &Expr) -> Self {
+        match expr.known_symbol() {
+            Some(name) => Property::Symbol(types.intern_name(&name)),
+            None => Property::AnySymbol,
+        }
     }
 }
 
@@ -22,33 +32,73 @@ impl Solver<'_, '_> {
         self.load(Site::new(owner, Operation::Expression(index)), bases, key)
     }
 
-    fn lookup_chain(&mut self, reader: InstanceId, bases: Provenance) -> Provenance {
+    fn static_prototype_class(&self, id: OriginId) -> Option<(ClassId, ClassHome)> {
+        let Origin::Input(_, Port::Class(class, home)) = self.facts.origins.objects[id].name else {
+            return None;
+        };
+        Some((self.index.class(class).parent?, home))
+    }
+
+    fn static_prototype(&mut self, reader: InstanceId, id: OriginId) -> Option<Provenance> {
+        let (parent, home) = self.static_prototype_class(id)?;
+        Some(self.facts.input(reader, Port::Class(parent, home)))
+    }
+
+    pub(super) fn lookup_chain(&mut self, reader: InstanceId, bases: Provenance) -> Provenance {
+        let active = self.facts.subscriptions.reader(reader);
+        let eval = self.facts.subscriptions.evaluation;
+        let dynamic = match self.facts.origins.prototypes_checked {
+            Some((r, e, d)) if r == active && e == eval => d,
+            _ => {
+                let d = self
+                    .facts
+                    .subscriptions
+                    .project(reader, Fact::Prototypes(reader))
+                    != Delivery::Never;
+                self.facts.origins.prototypes_checked = Some((active, eval, d));
+                d
+            }
+        };
+        if !dynamic {
+            if !self.index.has_class_inheritance {
+                return bases;
+            }
+            match bases.members() {
+                Members::Empty => return bases,
+                Members::One(id) if self.static_prototype_class(id).is_none() => return bases,
+                _ => {}
+            }
+        }
         if let Some(chain) = self
             .facts
+            .subscriptions
             .read_cache(reader)
-            .shapes
             .get(&bases)
             .and_then(|s| s.chain)
         {
             return chain;
         }
-        let origins = &self.facts.origins;
         let mut parents = Vec::new();
         let mut next = 0;
         let mut current = bases;
         loop {
-            for target in origins.targets(reader, current) {
-                let (_, values) = self.facts.origins.projections(
-                    &self.facts.values,
-                    self.types,
-                    &mut self.facts.subscriptions,
-                    reader,
-                    target,
-                    Selector::Prototype,
-                );
-                for (_, parent) in values {
-                    if parent.origin != bases && !parents.contains(&parent.origin) {
-                        parents.push(parent.origin);
+            let mut targets = current.targets(reader);
+            while let Some(target) = targets.next(&self.facts.origins) {
+                if let Target::Named(id) = target
+                    && let Some(parent) = self.static_prototype(reader, id)
+                    && parent != bases
+                    && !parents.contains(&parent)
+                {
+                    parents.push(parent);
+                }
+                if dynamic {
+                    let (_, values) =
+                        self.facts
+                            .projections(self.types, reader, target, Selector::Prototype);
+                    for (_, parent) in values {
+                        if parent.origin != bases && !parents.contains(&parent.origin) {
+                            parents.push(parent.origin);
+                        }
                     }
                 }
             }
@@ -64,143 +114,191 @@ impl Solver<'_, '_> {
             parents.push(bases);
             self.facts.origins.union(&parents)
         };
-        self.facts.cache.shapes.entry(bases).or_default().chain = Some(chain);
+        self.facts
+            .subscriptions
+            .cache
+            .entry(bases)
+            .or_default()
+            .chain = Some(chain);
         chain
+    }
+
+    pub(super) fn load_site_override(&self, reader: InstanceId, bases: Members) -> Option<Site> {
+        let Members::One(id) = bases else {
+            return None;
+        };
+        match self.facts.origins.objects[id].name {
+            // A single property copy can call several getters.
+            Origin::Invoke(call) => Some(Site::new(reader, Operation::Invocation(call))),
+            // Repeated reads share the binding until substitution supplies its call context.
+            Origin::Input(_, Port::Binding(local)) => {
+                Some(Site::new(reader, Operation::Binding(local)))
+            }
+            Origin::Load(source, Selector::Capture(local), _)
+                if source == Site::new(reader, Operation::Binding(local)) =>
+            {
+                Some(source)
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn load(&mut self, site: Site, bases: Provenance, key: Selector) -> Provenance {
         let reader = site.owner;
-        let (data, bases) = match self.facts.read_cache(reader).projections.get(&(bases, key)) {
-            Some(&read) => read,
-            None => {
-                let read = self.read_projection(reader, bases, key);
-                self.facts.cache.projections.insert((bases, key), read);
-                read
-            }
-        };
-        if bases == Provenance::Pending {
+        let (data, bases) = self.read_projection(reader, bases, key);
+        if bases == Members::Empty {
             return data;
         }
-        let site = if let Members::One(id) = bases.members() {
-            match self.facts.origins.objects[id].name {
-                // A single property copy can call several getters.
-                Origin::Invoke(call) => Site::new(reader, Operation::Invocation(call)),
-                // Repeated reads share the binding until substitution supplies its call context.
-                Origin::Input(_, Port::Binding(local)) => {
-                    Site::new(reader, Operation::Binding(local))
-                }
-                Origin::Load(source, Selector::Capture(local), _)
-                    if source == Site::new(reader, Operation::Binding(local)) =>
-                {
-                    source
-                }
-                _ => site,
-            }
-        } else {
-            site
-        };
+        let site = self.load_site_override(reader, bases).unwrap_or(site);
         let load = self.facts.intern(Origin::Load(site, key, bases));
         self.facts.origins.join(data, Provenance::one(load))
     }
 
-    fn read_projection(
+    pub(super) fn read_projection(
         &mut self,
         reader: InstanceId,
         bases: Provenance,
         key: Selector,
-    ) -> (Provenance, Provenance) {
+    ) -> (Provenance, Members) {
+        let receiver = bases;
+        let cache = self.facts.subscriptions.read_cache(reader);
+        if let Some(&read) = cache.get(&bases).and_then(|row| row.projections.get(&key)) {
+            return read;
+        }
         let bases = if matches!(key, Member(..)) {
             self.lookup_chain(reader, bases)
         } else {
             bases
         };
-        if matches!(key, Selector::Enumerated(..))
-            && let Some(missing) = self.facts.cache.shapes.get(&bases).and_then(|s| s.missing)
+        let enumerate = matches!(key, Selector::Enumerated(..));
+        let property = matches!(
+            key,
+            Member(..)
+                | Selector::Own(..)
+                | Selector::Enumerated(..)
+                | Selector::Prototype
+                | Selector::CollectionKey
+                | Selector::CollectionValue
+        );
+        let cached = if property {
+            self.facts
+                .subscriptions
+                .cache
+                .get(&bases)
+                .and_then(|s| s.reads)
+        } else {
+            None
+        };
+        if enumerate
+            && let Some(inventory::PropertyReads {
+                deferred,
+                missing: Some(origin),
+                ..
+            }) = cached
         {
-            return missing;
+            return (origin, deferred);
         }
-        let mut sources = Vec::new();
-        let mut pending = Vec::new();
+        let mut sources = smallvec::SmallVec::<[Provenance; 3]>::new();
+        let mut pending = smallvec::SmallVec::<[Provenance; 3]>::new();
         let mut fields = FxHashMap::<_, Vec<Provenance>>::default();
         // Only a caller can supply a deferred projection. The module has none.
-        let defer = self.facts.origins.module != Some(reader);
+        let defer = self.facts.origins.module != Some(reader) && cached.is_none();
         if bases.is_open() {
             sources.push(Provenance::UNKNOWN);
         }
-        for target in self.facts.origins.targets(reader, bases) {
-            let (delivery, rows) = self.facts.origins.projections(
-                &self.facts.values,
-                self.types,
-                &mut self.facts.subscriptions,
-                reader,
-                target,
-                key,
-            );
+        let mut full = defer;
+        let mut empty = property;
+        let mut targets = if cached.is_some_and(|r| r.empty) {
+            Provenance::Pending
+        } else {
+            bases
+        }
+        .targets(reader);
+        while let Some(target) = targets.next(&self.facts.origins) {
+            empty = empty && self.facts.origins.head(target).is_none();
+            let (delivery, rows) = self.facts.projections(self.types, reader, target, key);
             for (field, value) in rows {
-                if let Selector::Enumerated(part, name) = field {
-                    fields.entry(field).or_default().push(value.origin);
-                    // A symbolic key also contributes to the caller's unknown keys.
-                    if matches!(name, Property::Argument(_)) {
+                if enumerate && let Member(part, name) = field {
+                    let mut include = |k| {
                         fields
-                            .entry(Selector::Enumerated(part, Property::Any))
+                            .entry(Selector::Enumerated(part, k))
                             .or_default()
-                            .push(value.origin);
+                            .push(value.origin)
+                    };
+                    include(name);
+                    let fallback = name.unresolved();
+                    if fallback != name {
+                        include(fallback);
                     }
                 } else {
                     sources.push(value.origin);
                 }
             }
-            // A caller can send a value into a frame allocated in this body.
-            if defer
-                && let Target::Named(id) = target
-                && (key == Selector::Sent
-                    || match self.facts.origins.objects[id].name {
-                        Origin::Alloc(_) => match key {
-                            Selector::Capture(local) => {
-                                self.index.locals.rows[local].rebinding == Rebinding::External
-                            }
-                            Member(..)
-                            | Selector::Own(..)
-                            | Selector::Enumerated(..)
-                            | Selector::Prototype
-                            | Selector::CollectionKey
-                            | Selector::CollectionValue => delivery != Delivery::Never,
-                            _ => false,
-                        },
-                        Origin::Invoke(call) => {
-                            let loc = self.facts.origins.calls[call].deferred;
-                            self.facts.subscriptions.read(reader, Fact::Storage(loc));
-                            self.facts.values[loc].origin.members() != Members::Empty
-                        }
-                        _ => true,
-                    })
-            {
-                pending.push(Provenance::one(id));
+            let Target::Named(id) = target else { continue };
+            if !defer {
+                continue;
             }
-        }
-        let later = self.facts.origins.union(&pending);
-        if matches!(key, Selector::Enumerated(..)) {
-            // Enumeration reads the whole shape once, including absence and residual writes.
-            let missing = (self.facts.origins.union(&sources), later);
-            self.facts.cache.shapes.entry(bases).or_default().missing = Some(missing);
-            let mut selected = missing;
-            for (name, mut values) in fields {
-                values.extend_from_slice(&sources);
-                let read = (self.facts.origins.union(&values), later);
-                if name == key {
-                    selected = read;
-                } else {
-                    self.facts.cache.projections.insert((bases, name), read);
+            let object = &self.facts.origins.objects[id];
+            let needs_caller = match (key, object.name) {
+                (Selector::Sent, _) => true,
+                (_, Origin::Invoke(call)) => {
+                    let loc = self.facts.origins.calls.row_at(call).1.deferred;
+                    self.facts.subscriptions.project(reader, Fact::Storage(loc));
+                    self.facts.values[loc].origin.members() != Members::Empty
                 }
+                _ if property => object.accepts_caller_properties(delivery),
+                (Selector::Capture(local), Origin::Alloc(_)) => {
+                    self.index.locals.rows[local].rebinding == Rebinding::External
+                }
+                (_, Origin::Alloc(_)) => false,
+                _ => true,
+            };
+            if needs_caller {
+                pending.push(Provenance::one(id));
+            } else {
+                full = false;
             }
-            return selected;
         }
         if let Member(..) = key {
             self.inherited_methods(reader, bases, key, |solver, arm| {
                 sources.push(solver.facts.input(reader, Port::Function(arm)));
             });
+        } else if key == Selector::Prototype && self.index.has_class_inheritance {
+            self.for_origins(bases, |solver, id| {
+                if let Some(parent) = solver.static_prototype(reader, id) {
+                    sources.push(parent);
+                }
+            });
         }
-        (self.facts.origins.union(&sources), later)
+        let later = cached.map_or_else(
+            || {
+                if full {
+                    bases.members()
+                } else {
+                    self.facts.origins.union(&pending).members()
+                }
+            },
+            |r| r.deferred,
+        );
+        let read = (self.facts.origins.union(&sources), later);
+        let cache = &mut self.facts.subscriptions.cache;
+        if enumerate || (property && defer && matches!(bases.members(), Members::Set(_))) {
+            cache.entry(bases).or_default().reads = Some(inventory::PropertyReads {
+                empty,
+                deferred: later,
+                missing: enumerate.then_some(read.0),
+            });
+        }
+        let projections = &mut cache.entry(receiver).or_default().projections;
+        if enumerate {
+            for (name, values) in fields {
+                let origin = self.facts.origins.union(values.iter().chain(&sources));
+                projections.insert(name, (origin, later));
+            }
+            return projections.get(&key).copied().unwrap_or(read);
+        }
+        projections.insert(key, read);
+        read
     }
 
     pub(super) fn class_origin(
@@ -209,14 +307,7 @@ impl Solver<'_, '_> {
         class: ClassId,
         home: ClassHome,
     ) -> Provenance {
-        let base = self.facts.input(reader, Port::Class(class, home));
-        let mut current = base;
-        for parent in self.index.ancestry(class).skip(1) {
-            let next = self.facts.input(reader, Port::Class(parent, home));
-            self.store(reader, current, Selector::Prototype, Value::dynamic(next));
-            current = next;
-        }
-        base
+        self.facts.input(reader, Port::Class(class, home))
     }
 
     pub(super) fn static_key(&mut self, class: ClassId, key: hir_compat::FieldKey<'_>) -> Property {
@@ -245,73 +336,7 @@ impl Solver<'_, '_> {
         })
     }
 
-    pub(super) fn inspect_properties(
-        &mut self,
-        reader: InstanceId,
-        bases: Provenance,
-        inventory: Inventory,
-    ) -> PropertySpan {
-        let key = bases;
-        if let Some(properties) = *self
-            .facts
-            .read_cache(reader)
-            .shapes
-            .entry(key)
-            .or_default()
-            .inventory(inventory)
-        {
-            return properties;
-        }
-        let mut properties = PropertySet::default();
-        let own = inventory == Inventory::Own;
-        let bases = if own {
-            if bases.is_open() {
-                properties.insert((Data, Property::Any));
-            }
-            bases
-        } else {
-            self.lookup_chain(reader, bases)
-        };
-        self.for_origins(bases, |solver, base| {
-            let delivery = solver.facts.subscriptions.read(reader, Fact::Origin(base));
-            let object = &solver.facts.origins.objects[base];
-            let rows = object.slots;
-            if object.accepts_caller_properties(delivery) {
-                let slot = solver
-                    .facts
-                    .slot(Target::Named(base), Selector::Inspect(inventory));
-                solver.facts.subscriptions.read(reader, Fact::Storage(slot));
-                if let Some(keys) = solver.facts.origins.candidates.get(&slot) {
-                    properties.extend(keys.iter().copied());
-                }
-            }
-            for (key, _) in solver.facts.origins.entries(rows) {
-                if let Member(part, k) = key
-                    && (own || part != Data)
-                {
-                    properties.insert((part, k));
-                }
-            }
-            if !own {
-                solver.class_properties(base, |_, part, k, _| {
-                    if part != Data {
-                        properties.insert((part, k));
-                    }
-                });
-            }
-        });
-        let properties = self.observations.properties.extend(properties);
-        *self
-            .facts
-            .cache
-            .shapes
-            .entry(key)
-            .or_default()
-            .inventory(inventory) = Some(properties);
-        properties
-    }
-
-    fn class_properties(
+    pub(super) fn class_properties(
         &mut self,
         base: OriginId,
         mut visit: impl FnMut(&mut Self, Part, Property, TemplateId),
@@ -319,24 +344,138 @@ impl Solver<'_, '_> {
         let Some((class, home)) = self.origin_class(base) else {
             return;
         };
-        let index = self.index;
-        for cls in index.ancestry(class) {
-            for &(member, template) in &index.class(cls).members {
+        let mut owners = FxHashMap::default();
+        for owner in self.index.ancestry(class) {
+            for &(member, template) in &self.index.class(owner).members {
                 if member.home != home || member.private() {
                     continue;
                 }
-                let part = match member.kind {
-                    MemberKind::Method => Data,
-                    MemberKind::Getter => Getter,
-                    MemberKind::Setter => Setter,
-                };
-                let k = Property::Field(self.types.intern_name(member.name));
-                if cls == class
-                    || index
-                        .class_members(class, home, member.name)
-                        .any(|(_, t)| t == template)
+                if self.index.class(class).parent.is_some()
+                    && *owners.entry(member.name).or_insert(owner) != owner
                 {
-                    visit(self, part, k, template);
+                    continue;
+                }
+                let key = Property::Field(self.types.intern_name(member.name));
+                visit(self, member_part(member.kind), key, template);
+            }
+        }
+    }
+
+    fn inherited_class_methods(
+        &mut self,
+        reader: InstanceId,
+        base: OriginId,
+        part_filter: Option<Part>,
+        prop: Property,
+        visit: &mut impl FnMut(&mut Self, BoxedId),
+    ) {
+        let mut report = |solver: &mut Self, part: Part, template: TemplateId| {
+            if part_filter.is_none_or(|wanted| wanted == part) {
+                solver
+                    .facts
+                    .subscriptions
+                    .project(reader, Fact::Flag(Flag::Dynamic(template)));
+                if let Some(arm) = solver.template_uses[template].arm {
+                    visit(solver, arm);
+                }
+            }
+        };
+        match prop {
+            Property::Field(name) => {
+                let Some((class, home)) = self.origin_class(base) else {
+                    return;
+                };
+                for (kind, template) in
+                    self.index
+                        .class_members(class, home, self.types.name_str(name))
+                {
+                    report(self, member_part(kind), template);
+                }
+            }
+            Property::Symbol(_) | Property::AnySymbol => {}
+            _ => self.class_properties(base, |solver, part, key, template| {
+                if prop.overlaps(key, solver.types) {
+                    report(solver, part, template);
+                }
+            }),
+        }
+    }
+
+    fn inherited_builtin_methods(
+        &mut self,
+        reader: InstanceId,
+        homes: Homes,
+        prop: Property,
+        visit: &mut impl FnMut(&mut Self, BoxedId),
+    ) {
+        let mut observe = |solver: &mut Self, entry: crate::engine::boundary::BuiltinEntry| {
+            if !entry.is_data && homes.intersects(Homes::of(&[entry.home])) {
+                solver
+                    .facts
+                    .flags
+                    .homes
+                    .insert(Homes::of(entry.home.chain()));
+                solver
+                    .facts
+                    .subscriptions
+                    .project(reader, Fact::Flag(Flag::Dynamic(entry.template)));
+                if let Some(arm) = solver.template_uses[entry.template].arm {
+                    visit(solver, arm);
+                }
+            }
+        };
+        match prop {
+            Property::Field(name) => {
+                if let Some(entries) = self.index.builtins_by_name.get(self.types.name_str(name)) {
+                    for &entry in entries {
+                        if matches!(entry.key, BuiltinKey::Name(_)) {
+                            observe(self, entry);
+                        }
+                    }
+                }
+            }
+            Property::Symbol(sym_id) => {
+                for &(id, entry) in &self.index.symbol_builtins {
+                    if id == Some(sym_id) && matches!(entry.key, BuiltinKey::Symbol(_)) {
+                        observe(self, entry);
+                    }
+                }
+            }
+            Property::AnySymbol => {
+                for &(_, entry) in &self.index.symbol_builtins {
+                    if matches!(entry.key, BuiltinKey::Symbol(_)) {
+                        observe(self, entry);
+                    }
+                }
+            }
+            Property::Item(pos) => {
+                for &(item, entry) in &self.index.numeric_builtins {
+                    if item == Some(pos) {
+                        observe(self, entry);
+                    }
+                }
+            }
+            Property::Element => {
+                for &(_, entry) in &self.index.numeric_builtins {
+                    observe(self, entry);
+                }
+            }
+            Property::Index => {
+                for home in homes.iter() {
+                    for &entry in &self.index.builtins_by_home[home as usize] {
+                        if matches!(entry.key, BuiltinKey::Name(_)) {
+                            observe(self, entry);
+                        }
+                    }
+                }
+            }
+            Property::Any | Property::Argument(_) => {
+                for home in homes.iter() {
+                    for &entry in &self.index.builtins_by_home[home as usize] {
+                        if matches!(entry.key, BuiltinKey::Name(_) | BuiltinKey::Symbol(_)) {
+                            observe(self, entry);
+                        }
+                    }
                 }
             }
         }
@@ -349,23 +488,26 @@ impl Solver<'_, '_> {
         key: Selector,
         mut visit: impl FnMut(&mut Self, BoxedId),
     ) {
+        let (part_filter, prop) = match key {
+            Member(part, prop) => (Some(part), prop),
+            Selector::Has(prop) => (None, prop),
+            _ => return,
+        };
         let mut homes = Homes::default();
         self.for_origins(objects, |solver, base| {
-            solver.class_properties(base, |solver, part, k, template| {
-                if key.overlaps(Member(part, k), solver.types) {
-                    solver
-                        .facts
-                        .subscriptions
-                        .read(reader, Fact::Flag(Flag::Dynamic(template)));
-                    if let Some(arm) = solver.template_uses[template].arm {
-                        visit(solver, arm);
-                    }
-                }
-            });
-            if !matches!(key, Member(Data, _)) {
+            solver.inherited_class_methods(reader, base, part_filter, prop, &mut visit);
+            if !matches!(key, Member(Data, _) | Selector::Has(_)) {
                 return;
             }
             let chain = match solver.facts.origins.objects[base].name {
+                Origin::Load(_, Member(Data, Property::Field(name)), Members::One(id))
+                    if matches!(
+                        solver.facts.origins.objects[id].name,
+                        Origin::Input(_, Port::Global)
+                    ) =>
+                {
+                    Home::statics(solver.types.name_str(name))
+                }
                 Origin::Input(_, Port::Function(code)) => solver
                     .builtin_row(code)
                     .filter(|row| row.home == Home::Global)
@@ -378,45 +520,18 @@ impl Solver<'_, '_> {
             };
             homes.insert(Homes::of(chain));
         });
-        if homes == Homes::default() {
-            return;
-        }
-        for (template, row) in self.index.builtins() {
-            if row.data().is_some() {
-                continue;
-            }
-            for (home, member) in row.properties() {
-                if !homes.intersects(Homes::of(&[home])) {
-                    continue;
-                }
-                let selector = match member {
-                    BuiltinKey::Name(name) => {
-                        Member(Data, Property::Field(self.types.intern_name(name)))
-                    }
-                    BuiltinKey::Symbol(name) => {
-                        Member(Data, self.symbol_key(&Expr::WellKnownSymbol(name)))
-                    }
-                    _ => continue,
-                };
-                if !key.overlaps(selector, self.types) {
-                    continue;
-                }
-                self.facts.flags.homes.insert(Homes::of(home.chain()));
-                self.facts
-                    .subscriptions
-                    .read(reader, Fact::Flag(Flag::Dynamic(template)));
-                if let Some(arm) = self.template_uses[template].arm {
-                    visit(self, arm);
-                }
-            }
+        if homes != Homes::default() {
+            self.inherited_builtin_methods(reader, homes, prop, &mut visit);
         }
     }
 
-    fn symbol_key(&mut self, expr: &Expr) -> Property {
-        Property::Symbol(
-            expr.known_symbol()
-                .map(|name| self.types.intern_name(&name)),
-        )
+    pub(in crate::engine::solve) fn scalar_key(&mut self, ty: Ty) -> Option<Property> {
+        use activation::Key;
+        match self.key(ty) {
+            Key::Name(name) => Some(Property::Field(self.types.intern_name(name.get(self.ctx)))),
+            _ if ty == Ty::SYMBOL => Some(Property::AnySymbol),
+            _ => None,
+        }
     }
 
     pub(super) fn property_key(
@@ -424,151 +539,142 @@ impl Solver<'_, '_> {
         site: Site,
         receiver: Ty,
         key: hir_compat::MemberKey<'_>,
-    ) -> Property {
-        if let hir_compat::MemberKey::Computed(expr, _) = key {
-            if matches!(expr, Expr::WellKnownSymbol(_) | Expr::SymbolFor(_)) {
-                return self.symbol_key(expr);
-            }
-            let value = self.input_at(site, expr);
-            if let Provenance::Parameter(i) = value.origin
-                && value.ty == Ty::STRING
-            {
-                return Property::Argument(i);
-            }
-            let ty = value.ty;
-            if ty == Ty::SYMBOL {
-                return Property::Symbol(None);
-            }
-            if let activation::Key::Name(name) = self.key(ty) {
-                return Property::Field(self.types.intern_name(name.get(self.ctx)));
-            }
-        }
-        let ty = self.types.strip_nullish(receiver).0;
-        let kind = self.types.kind(ty);
-        if matches!(kind, TyKind::Object { index: Some(_), .. }) {
-            return Property::Index;
-        }
+    ) -> Option<Property> {
+        use hir_compat::MemberKey::*;
+        let receiver = self.types.strip_nullish(receiver).0;
+        let kind = self.types.kind(receiver);
+        let indexed = matches!(kind, TyKind::Object { index: Some(_), .. });
+        let named = matches!(kind, TyKind::Object { .. } | TyKind::ClassInst(_));
+        let sequence = matches!(kind, TyKind::Array(_) | TyKind::Cell { .. });
         let position = match key {
-            hir_compat::MemberKey::Named(name, _) => {
-                perry_mir::array_index(name.as_bytes()).map(|i| i as usize)
-            }
-            hir_compat::MemberKey::Computed(expr, _) => hir_compat::tuple_position(expr),
-        };
-        if let Some(i) = position {
-            return match kind {
-                TyKind::Array(_) | TyKind::Cell { .. } => Property::Element,
-                TyKind::ClassInst(_) | TyKind::Object { .. } => {
-                    Property::Field(self.types.intern_name(&i.to_string()))
+            Named(name, _) => {
+                if indexed {
+                    return Some(Property::Index);
                 }
-                _ => Property::Item(i),
-            };
-        }
-        match key {
-            hir_compat::MemberKey::Named(name, _) => Property::Field(self.types.intern_name(name)),
-            hir_compat::MemberKey::Computed(expr, _)
-                if self.is_index(self.input_at(site, expr).ty) =>
-            {
-                Property::Element
+                match perry_mir::array_index(name.as_bytes()) {
+                    Some(i) => i as usize,
+                    None => return Some(Property::Field(self.types.intern_name(name))),
+                }
             }
-            hir_compat::MemberKey::Computed(..)
-                if matches!(kind, TyKind::Object { .. } | TyKind::ClassInst(_)) =>
-            {
-                Property::Index
+            Computed(expr, _) => {
+                if matches!(expr, Expr::WellKnownSymbol(_) | Expr::SymbolFor(_)) {
+                    return Some(Property::symbol(self.types, expr));
+                }
+                let value = self.input_at(site, expr);
+                if let Some(key) = self.scalar_key(value.ty) {
+                    return Some(key);
+                }
+                match hir_compat::tuple_position(expr) {
+                    Some(i) if !indexed => i,
+                    _ => return value.computed_key(kind, self.is_index(value.ty)),
+                }
             }
-            hir_compat::MemberKey::Computed(..) => Property::Any,
-        }
+        };
+        Some(if sequence {
+            Property::Element
+        } else if named {
+            Property::Field(self.types.intern_name(&position.to_string()))
+        } else {
+            Property::item(position)
+        })
     }
 
-    pub(in crate::engine::solve) fn has_property(
+    pub(super) fn presence(
         &mut self,
         reader: InstanceId,
         objects: Provenance,
         probe: Probe,
-    ) -> bool {
+    ) -> Option<CallProbe> {
+        use CallProbe::*;
         // A field read needs proof of absence. An implicit call only needs
         // substitution when a known method can contribute a reference.
         let (key, opaque) = match probe {
-            Probe::Call(probe) => {
-                let mut possible = probe == CallProbe::Opaque
-                    && (objects.is_open() || objects == Provenance::EMPTY);
-                self.for_origins(objects, |solver, id| {
-                    possible = possible || solver.call_target(reader, id, probe)
-                });
-                return possible;
-            }
-            Probe::Field(name) => (Member(Data, Property::Field(name)), true),
-            Probe::Iterator => (
-                Member(Data, self.symbol_key(&Expr::WellKnownSymbol("iterator"))),
-                false,
-            ),
-            Probe::Holes => (Selector::Absent(Property::Element), true),
+            Probe::Field(name) => (Selector::Has(Property::Field(name)), true),
+            Probe::Method(key) => (Selector::Has(key), false),
+            Probe::Prototype(_) => (Selector::Prototype, false),
+            Probe::Holes => (Selector::Holes, true),
         };
-        let objects = if probe == Probe::Holes {
+        let objects = if matches!(probe, Probe::Holes | Probe::Prototype(_)) {
             objects
         } else {
             self.lookup_chain(reader, objects)
         };
-        let mut present = opaque && (objects.is_open() || objects == Provenance::EMPTY);
-        self.for_origins(objects, |solver, base| {
-            if present {
-                return;
+        let mut residual = objects.is_open();
+        if opaque && objects.may_be_opaque() {
+            return Some(Known);
+        }
+        let mut answer = None;
+        let mut ids = objects.members().walk();
+        while let Some(base) = ids.next(&self.facts.origins.sets) {
+            if let Probe::Prototype(name) = probe
+                && let Some((class, home)) = self.origin_class(base)
+                && self
+                    .index
+                    .class_members(class, home, self.types.name_str(name))
+                    .next()
+                    .is_some()
+            {
+                return Some(Known);
             }
-            let object = &solver.facts.origins.objects[base];
-            let delivery = solver.facts.subscriptions.read(reader, Fact::Origin(base));
-            present = opaque && object.visibility.exposed()
-                || solver
-                    .facts
-                    .origins
-                    .entries(object.slots)
-                    .any(|(candidate, _)| match (key, candidate) {
-                        (Selector::Absent(k), Selector::Absent(other)) => {
-                            k.overlaps(other, solver.types)
-                        }
-                        (Member(..), Member(_, k)) => {
-                            key.overlaps(Member(Data, k), solver.types)
-                                && (opaque || k != Property::Any)
-                        }
-                        _ => false,
-                    });
-            if !present && object.accepts_caller_properties(delivery) {
-                let slot = solver
+            let (delivery, found) =
+                self.facts
+                    .presence(self.types, reader, Target::Named(base), key);
+            let object = &self.facts.origins.objects[base];
+            residual |= object.visibility.exposed();
+            if found.is_some() || opaque && residual {
+                return Some(Known);
+            }
+            if object.accepts_caller_properties(delivery) {
+                let slot = self
                     .facts
                     .slot(Target::Named(base), Selector::Lookup(probe));
-                present = solver.facts.read_storage(reader, slot).1 != Ty::BOTTOM;
+                answer = CallProbe::observed(self.facts.read_storage(reader, slot).1).or(answer);
+                if answer == Some(Known) {
+                    return answer;
+                }
             }
-        });
-        if !present && probe != Probe::Holes {
-            self.inherited_methods(reader, objects, key, |_, _| present = true);
         }
-        present
+        if residual {
+            let (_, found) = self
+                .facts
+                .presence(self.types, reader, Target::Residual(reader), key);
+            answer = found.or(answer);
+        }
+        if matches!(key, Selector::Has(_)) && answer != Some(Known) {
+            self.inherited_methods(reader, objects, key, |_, _| answer = Some(Known));
+        }
+        answer
     }
 
-    pub(super) fn field_layout(
+    pub(in crate::engine::solve) fn collection_view(
+        &mut self,
+        reader: InstanceId,
+        base: OriginId,
+        key: Selector,
+        declared: Ty,
+    ) -> Ty {
+        if !self.array_annotation(declared) {
+            return declared;
+        }
+        self.facts.subscriptions.read(reader, Fact::Origin(base));
+        if let Some(slot) = self.facts.origins.lookup(base, key) {
+            let item = self.subscribed_value(reader, slot).0;
+            if self.facts.property_array(reader, item.origin) {
+                return Ty::DYNAMIC;
+            }
+        }
+        declared
+    }
+
+    pub(in crate::engine::solve) fn field_layout(
         &mut self,
         reader: InstanceId,
         base: OriginId,
         key: Selector,
         initial: Ty,
     ) -> Ty {
-        self.facts.subscriptions.read(reader, Fact::Origin(base));
         self.facts
-            .origins
-            .entries(self.facts.origins.objects[base].slots)
-            .fold(initial, |layout, (field, slot)| {
-                if field == Member(Data, Property::Any) || !key.overlaps(field, self.types) {
-                    return layout;
-                }
-                self.facts.subscriptions.read(reader, Fact::Storage(slot));
-                let value = self.facts.values[slot];
-                if Selector::COLLECTION.contains(&key)
-                    && self.types.may_reference(layout)
-                    && !self.types.same_shape(layout, value.ty, true)
-                {
-                    Ty::DYNAMIC
-                } else {
-                    self.types.field_storage(layout, value.ty)
-                }
-            })
+            .field_layout(self.types, reader, base, key, initial)
     }
 
     pub(in crate::engine::solve) fn projected_fields<'a>(
@@ -576,16 +682,17 @@ impl Solver<'_, '_> {
         reader: InstanceId,
         expr: &Expr,
         fields: impl IntoIterator<Item = (Selector, &'a mut Ty)>,
+        project: fn(&mut Self, InstanceId, OriginId, Selector, Ty) -> Ty,
     ) -> Provenance {
         let Some(index) = self.index.expressions.index(expr) else {
             return Provenance::EMPTY;
         };
         let bases = self.at_expression(reader, index, expr, |solver, site| {
-            solver.facts.allocation(site)
+            Value::dynamic(solver.facts.allocation(site))
         });
         for (key, ty) in fields {
             self.for_origins(bases, |solver, base| {
-                *ty = solver.field_layout(reader, base, key, *ty);
+                *ty = project(solver, reader, base, key, *ty);
             });
         }
         bases
@@ -599,12 +706,43 @@ impl Solver<'_, '_> {
         ty: Ty,
     ) -> Option<Vec<ObjectProp>> {
         let fields = self.object_props_of(ty)?;
-        let keys = self.inspect_properties(reader, self.operand(source).origin, Inventory::Own);
-        let closed = self.observations.properties[keys].iter().all(|&(part, k)| {
+        let inspected =
+            self.inspect_properties(reader, self.operand(source).origin, Inventory::Own);
+        let closed = inspected.keys.iter().all(|&(part, k)| {
             part == Data
                 && matches!(k,Property::Field(field) if fields.iter().any(|p|p.name==field))
         });
         closed.then_some(fields)
+    }
+
+    fn array_origin(&mut self, owner: InstanceId, expr: &Expr) -> Option<OriginId> {
+        let index = self.index.expressions.index(expr)?;
+        Some(self.facts.intern(Origin::Alloc(Site::new(
+            owner,
+            Operation::Expression(index),
+        ))))
+    }
+
+    pub(in crate::engine::solve) fn array_object(&mut self, inst: InstanceId, expr: &Expr) -> Ty {
+        if let Some(base) = self.array_origin(inst, expr) {
+            self.facts.require_properties(base);
+        }
+        self.record_site(inst, expr, SiteResolution::ResultType(Ty::DYNAMIC));
+        Ty::DYNAMIC
+    }
+
+    pub(in crate::engine::solve) fn array_reconfigured(
+        &mut self,
+        reader: InstanceId,
+        expr: &Expr,
+    ) -> bool {
+        self.array_origin(reader, expr).is_some_and(|id| {
+            self.facts.property_array(reader, Provenance::one(id))
+                || self.facts.origins.objects[id].visibility.exposed()
+                    && self
+                        .facts
+                        .has_source(reader, DynamicSource::ReconfiguredArray)
+        })
     }
 
     pub(in crate::engine::solve) fn closed_object(
@@ -619,23 +757,24 @@ impl Solver<'_, '_> {
             props
                 .iter_mut()
                 .map(|field| (Member(Data, Property::Field(field.name)), &mut field.ty)),
+            Self::field_layout,
         );
         if !props.is_empty() {
             let origins = &self.facts.origins;
             if origins
                 .ids(bases)
-                .any(|base| origins.reconfigured.contains(base.index()))
+                .any(|base| origins.objects[base].properties == Interest::Ready)
                 || origins
                     .ids(bases)
                     .any(|base| origins.objects[base].visibility.exposed())
-                    && std::iter::once(None)
-                        .chain(props.iter().map(|p| Some(p.name)))
-                        .any(|key| {
-                            self.facts
-                                .subscriptions
-                                .read(reader, Fact::EscapedAccessor(key));
-                            origins.escaped_accessors.contains(&key)
-                        })
+                    && props.iter().any(|p| {
+                        self.facts.modified_at(
+                            self.types,
+                            reader,
+                            Change::Descriptor,
+                            Property::Field(p.name),
+                        )
+                    })
             {
                 for field in props {
                     self.make_dynamic(field.ty);
@@ -700,8 +839,8 @@ impl Solver<'_, '_> {
         base: OriginId,
         field: Property,
     ) -> Option<LocId> {
-        let object = &self.facts.origins.objects[base];
         let delivery = self.facts.subscriptions.read(reader, Fact::Origin(base));
+        let object = &self.facts.origins.objects[base];
         if !matches!(object.name, Origin::Alloc(_))
             || delivery.can_change(self.guards.execution)
             || object.visibility.exposed()
@@ -709,18 +848,9 @@ impl Solver<'_, '_> {
         {
             return None;
         }
-        let mut slot = None;
-        for (key, candidate) in self.facts.origins.entries(object.slots) {
-            match key {
-                Member(Data, k) if k == field => slot = Some(candidate),
-                Member(_, k) | Selector::Absent(k) if k.overlaps(field, self.types) => {
-                    return None;
-                }
-                Selector::Prototype | Selector::Integrity => return None,
-                _ => {}
-            }
-        }
-        slot
+        self.facts
+            .origins
+            .exclusive(self.types, Target::Named(base), field)
     }
 
     pub(super) fn reaching_value(&mut self, site: Site, expr: &Expr, ty: Ty) -> Option<Value> {
@@ -732,7 +862,7 @@ impl Solver<'_, '_> {
                 if let Some(i) = hir_compat::tuple_position(pos)
                     && let Provenance::Known(Members::One(base)) =
                         self.input_at(site, object).origin
-                    && let Some(slot) = self.own_data_slot(site.owner, base, Property::Item(i))
+                    && let Some(slot) = self.own_data_slot(site.owner, base, Property::item(i))
                     && let (value, Delivery::Never) = self.subscribed_value(site.owner, slot)
                 {
                     return Some(value);
@@ -741,7 +871,7 @@ impl Solver<'_, '_> {
                     return None;
                 }
                 let base = self.input_at(site, object);
-                let key = self.property_key(site, base.ty, key);
+                let key = self.property_key(site, base.ty, key)?;
                 return Some(Value {
                     ty,
                     origin: self.property_access(site, base.origin, base, key, PropertyOp::Own),
@@ -755,10 +885,21 @@ impl Solver<'_, '_> {
         };
         let field = Property::Field(self.types.intern_name(name));
         self.own_data_slot(site.owner, base, field)?;
-        self.observations
-            .operands
-            .get(&Operation::Expression(source))
-            .copied()
+        self.observations.operand(source)
+    }
+
+    fn bounded_index(&self, base: Provenance, index: &Expr) -> bool {
+        match self.guards.index_bound(index) {
+            Some(IndexBound::Dense) => true,
+            Some(IndexBound::Length(source)) => {
+                self.observations.operand(source).is_some_and(|array| {
+                    self.types.kind(array.ty).is_array()
+                        && matches!(array.origin, Provenance::Known(Members::One(_)))
+                        && array.origin == base
+                })
+            }
+            None => false,
+        }
     }
 
     pub(super) fn member_effect(
@@ -768,6 +909,7 @@ impl Solver<'_, '_> {
         key: Property,
         access: hir_compat::Access,
         ty: Ty,
+        index: Option<&Expr>,
     ) -> Provenance {
         let value = match access {
             hir_compat::Access::Read => {
@@ -783,13 +925,41 @@ impl Solver<'_, '_> {
                 return Provenance::EMPTY;
             }
         };
-        if self.type_may_be_array(base.ty)
-            && (key.overlaps(Property::Element, self.types)
-                || matches!(key, Property::Field(name) if self.types.name_str(name) == "length"))
-        {
+        if (self.type_may_be_array(base.ty) || base.ty == Ty::DYNAMIC) && self.affects_array(key) {
             self.record_holes(site.owner, base.origin);
+            let runtime = self.index.in_runtime(self.instances[site.owner].template);
+            let sparse = match key {
+                Property::Field(name) if self.types.name_str(name) == "length" => {
+                    self.may_be_object(value.ty)
+                        || self.types.widened(value.ty) == Ty::STRING
+                        || !runtime
+                            && matches!(access, hir_compat::Access::Assign(expr) if self.sparse_length(expr, value.ty))
+                }
+                _ => {
+                    let bound = index
+                        .and_then(|expr| self.array_position(expr, self.input_at(site, expr).ty));
+                    !index.is_some_and(|expr| self.bounded_index(base.origin, expr))
+                        && (bound.is_some() || !runtime)
+                        && !perry_mir::ArrayExtent::Index(bound).dense()
+                }
+            };
+            if sparse {
+                if base.origin.is_open() && !runtime {
+                    self.facts.add_source(DynamicSource::ReconfiguredArray);
+                }
+                self.sparse_array(site.owner, base.origin);
+            }
         }
         self.property_access(site, base.origin, base, key, PropertyOp::Set(value))
+    }
+
+    pub(super) fn sparse_array(&mut self, owner: InstanceId, array: Provenance) {
+        self.store(
+            owner,
+            array,
+            Selector::Reconfigured(Property::Element),
+            Value::scalar(Ty::VOID),
+        );
     }
 
     pub(super) fn record_holes(&mut self, owner: InstanceId, array: Provenance) {

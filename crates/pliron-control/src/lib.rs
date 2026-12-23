@@ -19,26 +19,34 @@ use pliron::{
     linked_list::ContainsLinkedList,
     op::op_cast,
     operation::Operation,
+    utils::table::ISet,
     value::Value,
 };
-use std::{
-    collections::{HashMap, HashSet},
-    ops::Range,
-};
+use std::{collections::HashMap, hash::Hash, ops::Range};
 
 /// The destination and operand segment of each branch arm, in successor order.
 fn branch_segments(
     ctx: &Context,
     op: Ptr<Operation>,
 ) -> impl Iterator<Item = (Ptr<BasicBlock>, Range<usize>)> + '_ {
-    (0..op.deref(ctx).get_num_successors()).filter_map(move |index| {
+    let count = op.deref(ctx).get_num_successors();
+    let segments = if count == 0 {
+        Vec::new()
+    } else {
         let dynamic = Operation::get_op_dyn(op, ctx);
-        let branch = op_cast::<dyn BranchOpInterface>(dynamic.as_ref())?;
-        Some((
-            op.deref(ctx).get_successor(index),
-            branch.successor_operand_range(ctx, index),
-        ))
-    })
+        op_cast::<dyn BranchOpInterface>(dynamic.as_ref()).map_or_else(Vec::new, |branch| {
+            let op_ref = op.deref(ctx);
+            (0..count)
+                .map(|index| {
+                    (
+                        op_ref.get_successor(index),
+                        branch.successor_operand_range(ctx, index),
+                    )
+                })
+                .collect()
+        })
+    };
+    segments.into_iter()
 }
 
 /// Pair each forwarded operand position with the block argument it defines.
@@ -65,44 +73,66 @@ pub fn forwarded_operand(
     op: Ptr<Operation>,
     position: usize,
 ) -> Option<ForwardedOperand> {
-    let (block, arm_operands) =
-        branch_segments(ctx, op).find(|(_, range)| range.contains(&position))?;
-    let argument = block.deref(ctx).get_argument(position - arm_operands.start);
-    Some(ForwardedOperand {
-        block,
-        argument,
-        arm_operands,
-    })
+    let count = op.deref(ctx).get_num_successors();
+    if count == 0 {
+        return None;
+    }
+    let dynamic = Operation::get_op_dyn(op, ctx);
+    let branch = op_cast::<dyn BranchOpInterface>(dynamic.as_ref())?;
+    let op_ref = op.deref(ctx);
+    for index in 0..count {
+        let arm_operands = branch.successor_operand_range(ctx, index);
+        if arm_operands.contains(&position) {
+            let block = op_ref.get_successor(index);
+            let argument = block.deref(ctx).get_argument(position - arm_operands.start);
+            return Some(ForwardedOperand {
+                block,
+                argument,
+                arm_operands,
+            });
+        }
+    }
+    None
+}
+
+/// Expand each distinct node once. A step appends its successors to the same set.
+pub fn reachable<T: Clone + Eq + Hash>(
+    mut nodes: ISet<T>,
+    mut expand: impl FnMut(T, &mut dyn FnMut(T)),
+) -> ISet<T> {
+    let mut i = 0;
+    while let Some(node) = nodes.get_index(i).cloned() {
+        i += 1;
+        expand(node, &mut |next| {
+            nodes.insert(next);
+        });
+    }
+    nodes
 }
 
 /// Transitive symbol uses of module functions, including imported callees.
 pub fn reachable_symbols(
     ctx: &Context,
     functions: &[FuncOp],
-    mut pending: Vec<Identifier>,
-) -> HashSet<Identifier> {
+    roots: ISet<Identifier>,
+) -> ISet<Identifier> {
     let by_name: HashMap<_, _> = functions
         .iter()
         .map(|f| (f.get_symbol_name(ctx), f))
         .collect();
-    let mut reachable = HashSet::new();
-    while let Some(name) = pending.pop() {
-        let function = by_name.get(&name);
-        if reachable.insert(name)
-            && let Some(function) = function
-        {
+    reachable(roots, |name, visit| {
+        if let Some(function) = by_name.get(&name) {
             for block in function.get_region(ctx).iter(ctx) {
                 for op in block.iter(ctx) {
                     if let Some(user) = op_cast::<dyn SymbolUserOpInterface>(
                         Operation::get_op_dyn(op, ctx).as_ref(),
                     ) {
-                        pending.extend(user.used_symbols(ctx));
+                        user.used_symbols(ctx).into_iter().for_each(&mut *visit);
                     }
                 }
             }
         }
-    }
-    reachable
+    })
 }
 
 /// Direct function declarations of a module in source order.

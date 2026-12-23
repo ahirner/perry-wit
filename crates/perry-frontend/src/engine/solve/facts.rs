@@ -1,105 +1,25 @@
+use super::origins::{Property, ShapeReads};
+use super::property::Changes;
 use super::*;
-use crate::engine::types::{NameId, OriginId};
-use perry_mir::ValueKind;
 use std::ops::Index;
-
-/// Dynamic values and writes that can change the protocol used by reflective reads.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum DynamicSource {
-    CallableProperty,
-    DateValue,
-    IteratorProtocol,
-    ThenWrite,
-    BoxedCall,
-    DynamicArray,
-    DynamicElementWrite,
-    SparseArrays,
-    /// Includes writes through known allocations, for readers without an origin.
-    IteratorWrite(ValueKind),
-    /// A write whose receiver could be any allocation of this kind.
-    UnknownIteratorWrite(ValueKind),
-}
-
-impl DynamicSource {
-    fn index(self) -> usize {
-        match self {
-            Self::CallableProperty => 0,
-            Self::DateValue => 1,
-            Self::IteratorProtocol => 2,
-            Self::ThenWrite => 3,
-            Self::BoxedCall => 4,
-            Self::DynamicArray => 5,
-            Self::DynamicElementWrite => 6,
-            Self::SparseArrays => 7,
-            Self::IteratorWrite(kind) => 8 + 2 * kind as usize,
-            Self::UnknownIteratorWrite(kind) => 9 + 2 * kind as usize,
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Fact {
-    Flag(Flag),
-    Storage(LocId),
-    Origin(OriginId),
-    Effects(InstanceId),
-    EscapedAccessor(Option<NameId>),
-    ClassInstances(ClassId),
-    Exception(Ty),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Flag {
-    Escape(TemplateId),
-    /// The template's function values are dynamic objects from their creation.
-    Dynamic(TemplateId),
-    /// The class constructor itself escaped as a dynamic value.
-    EscapedConstructor(ClassId),
-    /// The closure template's values are compared with each other, so each evaluation allocates
-    /// an environment that identifies it, even without captures.
-    Identity(TemplateId),
-    Source(DynamicSource),
-}
-
-/// The number of [Fact] kinds.
-const KINDS: usize = 11;
-
-impl Fact {
-    fn key(self) -> (usize, usize) {
-        match self {
-            Self::Flag(Flag::Escape(id)) => (0, id.index()),
-            Self::Storage(id) => (1, id.index()),
-            Self::Flag(Flag::Dynamic(id)) => (2, id.index()),
-            Self::Flag(Flag::EscapedConstructor(id)) => (3, id.0 as usize),
-            Self::Flag(Flag::Identity(id)) => (4, id.index()),
-            Self::Flag(Flag::Source(source)) => (5, source.index()),
-            Self::Exception(ty) => (6, ty.index()),
-            Self::Origin(id) => (7, id.index()),
-            Self::Effects(id) => (8, id.index()),
-            Self::EscapedAccessor(None) => (9, 0),
-            Self::EscapedAccessor(Some(id)) => (9, id.index() + 1),
-            Self::ClassInstances(id) => (10, id.0 as usize),
-        }
-    }
-}
 
 #[derive(Default)]
 pub(super) struct Facts {
     pub(super) values: IdxVec<LocId, Value>,
     pub(super) origins: Origins,
-    pub(super) cache: origins::ReadCache,
     parents: IdxVec<LocId, LocId>,
     pub(super) subscriptions: Subscriptions,
     pub(super) pending: Worklist,
-    pub(super) changed: bool,
     pub(super) escaping: BitSet,
     pub(super) dynamic: BitSet,
     pub(super) escaped_constructors: BitSet,
+    pub(super) dynamic_epoch: u32,
     pub(super) identified: BitSet,
     declared: BitSet,
     pub(super) self_nested: BitSet,
     pub(super) declared_arrays: BitSet,
     pub(super) flags: ProgramFlags,
+    pub(super) changes: Changes,
     pub(super) reads_constructor: bool,
 }
 
@@ -113,7 +33,9 @@ pub(super) struct ResolvedFacts {
 /// Facts shared by all reachable functions and their module initializer.
 #[derive(Debug, Default)]
 pub(crate) struct ProgramFlags {
-    sources: BitSet,
+    /// Inline scalar bitmask (following `cranelift-bitset`'s `ScalarBitSet` pattern) for the
+    /// fixed `DynamicSource` flags without heap allocation.
+    sources: u64,
     pub(crate) homes: Homes,
     pub(crate) reads_function_name: bool,
     pub(crate) reads_function_length: bool,
@@ -123,12 +45,13 @@ pub(crate) struct ProgramFlags {
     pub(crate) reads_to_string_tag: bool,
     pub(super) mutates_dynamic: bool,
     pub(super) shows_descriptors: bool,
+    pub(super) coerces_array_length: bool,
     pub(super) tests_integrity: bool,
 }
 
 impl ProgramFlags {
     pub(super) fn observes(&self, source: DynamicSource) -> bool {
-        self.sources.contains(source.index())
+        (self.sources & (1u64 << source.index())) != 0
     }
     pub(crate) fn sparse_arrays(&self) -> bool {
         self.observes(DynamicSource::SparseArrays)
@@ -142,14 +65,8 @@ impl ProgramFlags {
 }
 
 impl Facts {
-    pub(super) fn new(values: IdxVec<LocId, Ty>) -> Self {
-        let mut parents = IdxVec::default();
-        for id in values.ids() {
-            parents.push(id);
-        }
+    pub(super) fn new() -> Self {
         Self {
-            values: values.map(|&ty| Value::pending(ty)),
-            parents,
             // Every object reaches `Object.prototype`, and the runtime makes arrays and strings
             // from dynamic values, as `JSON.parse` and string concatenation do.
             flags: ProgramFlags {
@@ -164,49 +81,54 @@ impl Facts {
         }
     }
 
-    pub(super) fn observe_dynamic_source(&mut self, source: DynamicSource) {
+    pub(super) fn has_source(&mut self, reader: InstanceId, source: DynamicSource) -> bool {
+        self.subscriptions.read(reader, Fact::Source(source));
+        self.flags.observes(source)
+    }
+
+    pub(super) fn modified(&mut self, kind: Change, key: Property) {
+        self.changes
+            .record(kind, key, &mut self.subscriptions, &mut self.pending);
+    }
+
+    pub(super) fn modified_at(
+        &mut self,
+        types: &TypeTable,
+        reader: InstanceId,
+        kind: Change,
+        key: Property,
+    ) -> bool {
+        self.changes
+            .observes(types, kind, key, &mut self.subscriptions, reader)
+    }
+
+    pub(super) fn add_source(&mut self, source: DynamicSource) {
         use DynamicSource::*;
-        if !self.flags.sources.insert(source.index()) {
+        let mask = 1u64 << source.index();
+        if (self.flags.sources & mask) != 0 {
             return;
         }
+        self.flags.sources |= mask;
         // A dynamic write can leave a hole only if a compiled array also escaped.
-        match source {
-            DynamicArray if self.flags.observes(DynamicElementWrite) => {
-                self.observe_dynamic_source(SparseArrays)
+        if matches!(source, DynamicArray | DynamicElementWrite) {
+            if self.flags.observes(DynamicArray) && self.flags.observes(DynamicElementWrite) {
+                self.add_source(SparseArrays);
             }
-            DynamicElementWrite if self.flags.observes(DynamicArray) => {
-                self.observe_dynamic_source(SparseArrays)
-            }
-            DynamicArray | DynamicElementWrite => (),
-            _ => self.mark(Fact::Flag(Flag::Source(source))),
+        } else {
+            self.mark(Fact::Source(source));
         }
     }
 
     pub(super) fn mark(&mut self, fact: Fact) {
-        if cfg!(any(test, debug_assertions)) {
-            self.changed = true;
-        }
-        let active = match self.subscriptions.active_site {
-            Some((owner, _)) => Some(self.subscriptions.reader(owner)),
-            None => None,
-        };
-        let (kind, id) = fact.key();
-        if let Some(row) = self.subscriptions.rows[kind].get_mut(id) {
-            for &reader in &row.readers {
-                self.pending.insert(reader);
-            }
-            // A slot can wake its own reader before the scan finishes.
-            row.readers.retain(|&reader| active == Some(reader));
-            if !row.readers.is_empty() {
-                self.cache.clear();
-            }
-        }
+        self.bump_origin_rev(fact);
+        self.subscriptions.announce(&mut self.pending, fact, None);
     }
 
     pub(super) fn mark_dynamic(&mut self, template: Option<TemplateId>) {
         if let Some(template) = template
             && self.dynamic.insert(template.index())
         {
+            self.dynamic_epoch = self.dynamic_epoch.wrapping_add(1);
             self.mark(Fact::Flag(Flag::Dynamic(template)));
         }
     }
@@ -214,6 +136,7 @@ impl Facts {
     pub(super) fn escape_constructor(&mut self, index: &ModuleIndex<'_>, id: ClassId) {
         for ancestor in index.ancestry(id) {
             if self.escaped_constructors.insert(ancestor.0 as usize) {
+                self.dynamic_epoch = self.dynamic_epoch.wrapping_add(1);
                 self.mark(Fact::Flag(Flag::EscapedConstructor(ancestor)));
             }
             self.mark_dynamic(index.class(ancestor).identity_template());
@@ -272,7 +195,6 @@ impl Facts {
             Flag::Dynamic(id) => self.dynamic.contains(id.index()),
             Flag::Identity(id) => self.identified.contains(id.index()),
             Flag::EscapedConstructor(id) => self.escaped_constructors.contains(id.0 as usize),
-            Flag::Source(source) => self.flags.observes(source),
         }
     }
 
@@ -396,7 +318,7 @@ impl Facts {
     }
 
     fn can_widen(&self, root: LocId, incoming: Ty) -> bool {
-        incoming != Ty::DYNAMIC || !self.declared_arrays.contains(root.index())
+        incoming.widens_array(self.declared_arrays.contains(root.index()))
     }
 
     fn accepts_context(
@@ -439,14 +361,8 @@ impl Facts {
     /// Merge compatible mutable array storages that meet in a union (directly or inside tuples,
     /// records, or nested containers) so every alias observes writes through the shared layout.
     pub(super) fn join_layouts(&mut self, types: &mut TypeTable, ty: Ty) -> Ty {
-        match types.kind(ty) {
-            TyKind::Union(_)
-            | TyKind::Tuple(_)
-            | TyKind::Array(_)
-            | TyKind::Object { .. }
-            | TyKind::Promise(..)
-            | TyKind::Generic { .. } => {}
-            _ => return ty,
+        if !types.has_layout(ty) {
+            return ty;
         }
         let rebuilt = types.map_children(ty, |types, child| self.join_layouts(types, child));
         let TyKind::Union(span) = types.kind(rebuilt) else {
@@ -601,65 +517,50 @@ impl Index<LocId> for Facts {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Subscriptions {
-    pub(super) active_site: Option<(InstanceId, Option<Point>)>,
-    rows: [Vec<Dependency>; KINDS],
-}
-
-#[derive(Default, Clone)]
-pub(super) struct Dependency {
-    readers: Vec<Reader>,
-    pub(super) delivery: Delivery,
-}
+pub(super) type Subscriptions = subscriptions::Subscriptions<ShapeReads, rustc_hash::FxBuildHasher>;
 
 impl Subscriptions {
     pub(super) fn check_reader(&self, reader: InstanceId) {
-        assert_eq!(self.active_site.map(|(owner, _)| owner), Some(reader));
+        assert!(matches!(self.active_site,Some((owner,_)) if owner==reader));
     }
 
-    fn reader(&self, owner: InstanceId) -> Reader {
-        match self.active_site {
-            Some((active, Some(Point::Invocation(call)))) if active == owner => {
-                Reader::Callback(call)
-            }
-            _ => Reader::Body(owner),
-        }
+    pub(super) fn read_cache(
+        &mut self,
+        reader: InstanceId,
+    ) -> &mut rustc_hash::FxHashMap<Provenance, ShapeReads> {
+        self.check_reader(reader);
+        &mut self.cache
     }
 
-    pub(super) fn row(&mut self, fact: Fact) -> &mut Dependency {
+    pub(super) fn delivery(&self, fact: Fact) -> Delivery {
         let (kind, id) = fact.key();
-        let column = &mut self.rows[kind];
-        if column.len() <= id {
-            column.resize(id + 1, Dependency::default());
+        match self.rows[kind].get(id) {
+            Some(row) => row.delivery,
+            None => Delivery::Never,
         }
-        &mut column[id]
     }
 
+    #[inline]
     pub(super) fn read(&mut self, reader: InstanceId, fact: Fact) -> Delivery {
-        let reader = self.reader(reader);
-        let row = self.row(fact);
-        let readers = &mut row.readers;
-        if readers.last().is_none_or(|&last| last < reader) {
-            readers.push(reader);
-        } else if readers.last() != Some(&reader)
-            && let Err(i) = readers.binary_search(&reader)
-        {
-            readers.insert(i, reader);
-        }
-        row.delivery
+        self.subscribe(reader, fact, false)
+    }
+
+    #[inline]
+    pub(super) fn project(&mut self, reader: InstanceId, fact: Fact) -> Delivery {
+        self.subscribe(reader, fact, true)
     }
 
     pub(super) fn observed(&self, fact: Fact) -> bool {
         let (kind, id) = fact.key();
-        self.rows[kind]
-            .get(id)
-            .is_some_and(|row| !row.readers.is_empty())
+        match self.rows[kind].get(id) {
+            Some(row) => !row.readers.is_empty(),
+            None => false,
+        }
     }
 
     pub(super) fn retain(&mut self, mut live: impl FnMut(Reader) -> bool) {
         for row in self.rows.iter_mut().flatten() {
-            row.readers.retain(|&reader| live(reader));
+            row.readers.retain(|reader| live(*reader));
         }
     }
 
@@ -671,7 +572,7 @@ impl Subscriptions {
 #[test]
 fn incompatible_array_alternatives_leave_storage_unchanged() {
     let mut types = TypeTable::new();
-    let mut facts = Facts::new(IdxVec::default());
+    let mut facts = Facts::new();
     let numbers = facts.alloc(Ty::NUMBER);
     facts.declared_arrays.insert(numbers.index());
     let array = types.tracked_array_ty(Ty::NUMBER, numbers);
@@ -691,7 +592,7 @@ fn incompatible_array_alternatives_leave_storage_unchanged() {
 #[test]
 fn merging_equal_layouts_resubscribes_readers_of_the_retired_location() {
     let mut types = TypeTable::new();
-    let mut facts = Facts::new(IdxVec::default());
+    let mut facts = Facts::new();
     let earlier = facts.alloc(Ty::NUMBER);
     let left = facts.alloc(Ty::NUMBER);
     let right = facts.alloc(Ty::NUMBER);
@@ -703,10 +604,13 @@ fn merging_equal_layouts_resubscribes_readers_of_the_retired_location() {
     let b = types.tracked_array_ty(Ty::NUMBER, right);
     let choices = types.union(&[a, b]);
     let view = facts.join_layouts(&mut types, choices);
-    assert_eq!(facts.pending.drain().next(), Some(Reader::Body(reader)));
+    let mut wave = std::collections::VecDeque::new();
+    facts.pending.drain(&mut wave);
+    assert_eq!(wave, [Reader::Body(reader)]);
     facts.read_storage(reader, right);
     facts.write(&mut types, left, Ty::VOID);
-    assert_eq!(facts.pending.drain().next(), Some(Reader::Body(reader)));
+    facts.pending.drain(&mut wave);
+    assert_eq!(wave, [Reader::Body(reader)]);
     assert!(types.may_be_undefined(facts[right]));
 
     let call = IdxVec::<InvocationId, ()>::default().next_id();
@@ -714,7 +618,8 @@ fn merging_equal_layouts_resubscribes_readers_of_the_retired_location() {
     assert_eq!(facts.join_layouts(&mut types, choices), view);
     facts.subscriptions.active_site = None;
     facts.merge_layouts(&mut types, earlier, left);
-    assert_eq!(facts.pending.drain().next(), Some(Reader::Callback(call)));
+    facts.pending.drain(&mut wave);
+    assert_eq!(wave, [Reader::Callback(call)]);
     assert_eq!(facts.resolve(right).0, earlier);
     assert_eq!(facts.join_layouts(&mut types, choices), view);
 }
@@ -722,12 +627,16 @@ fn merging_equal_layouts_resubscribes_readers_of_the_retired_location() {
 #[test]
 fn nested_array_joins_reach_a_fixed_point_in_one_pass() {
     let mut types = TypeTable::new();
-    let mut facts = Facts::new(IdxVec::default());
+    let mut facts = Facts::new();
     let [a, b] = [(); 2].map(|_| {
         let row = types.tracked_array_ty(Ty::NUMBER, facts.alloc(Ty::NUMBER));
         types.tracked_array_ty(row, facts.alloc(row))
     });
-    let slot = facts.alloc(a);
+    let slot = facts.alloc(Ty::BOTTOM);
+    facts.write(&mut types, slot, Ty::NEVER);
+    assert_eq!(facts[slot], Ty::NEVER, "empty cell stayed pending");
+    assert!(!facts.join(&mut types, slot, Ty::NEVER));
+    facts.write(&mut types, slot, a);
     facts.write(&mut types, slot, b);
     for input in [a, b] {
         assert!(!facts.join(&mut types, slot, input));

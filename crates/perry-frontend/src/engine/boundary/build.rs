@@ -7,9 +7,19 @@ impl<'h> ModuleIndex<'h> {
         bodies: &'h crate::source::Bodies,
         declarations: &'h crate::source::ModuleDeclarations,
         locations: &crate::hir_compat::Locations<'_>,
-        decls: &crate::shapes::Declarations<'h>,
+        world: &'h crate::wit::WorldTypes<'h>,
         types: &mut TypeTable,
-    ) -> Self {
+    ) -> perry_wit_diagnostics::Result<(Self, crate::shapes::Declarations<'h>)> {
+        let decls = crate::shapes::Declarations::new(
+            ctx,
+            &declarations.interfaces,
+            &declarations.type_aliases,
+            &declarations.imports,
+            &bodies.classes,
+            world,
+            locations,
+        )?;
+        types.bind_imports(ctx, &decls);
         let local_ids = declarations.locals.len().max(1);
         let mut idx = Self {
             functions: Vec::with_capacity(bodies.functions.len() + 1),
@@ -23,18 +33,65 @@ impl<'h> ModuleIndex<'h> {
             ..TemplateView::synthetic(TemplateKind::ModuleInit, "<init>")
         });
         debug_assert_eq!(init_tid, TemplateId::INIT);
+        idx.builtins_by_home = vec![Vec::new(); Home::ALL.len()];
         for builtin in BUILTINS
             .iter()
             .filter(|row| !matches!(row.key, BuiltinKey::Field(_)))
         {
-            idx.add_template(TemplateView {
+            let template = idx.add_template(TemplateView {
                 result: Ty::DYNAMIC,
                 ..TemplateView::synthetic(TemplateKind::Builtin(builtin), builtin.key.name())
             });
+            if builtin.home == Home::Global
+                && let BuiltinKey::Name(name) = builtin.key
+            {
+                idx.global_builtins.entry(name).or_insert(template);
+            }
+            let is_data = builtin.data().is_some();
+            let mut has_named = false;
+            for (home, key) in builtin.properties() {
+                let entry = BuiltinEntry {
+                    template,
+                    home,
+                    key,
+                    is_data,
+                    primary: home == builtin.home && key == builtin.key,
+                };
+                idx.builtins_by_home[home as usize].push(entry);
+                match key {
+                    BuiltinKey::Name(name) => {
+                        has_named = true;
+                        idx.builtins_by_name.entry(name).or_default().push(entry);
+                        if !is_data && crate::engine::types::numeric_name(name) {
+                            idx.numeric_builtins
+                                .push((perry_mir::array_index(name.as_bytes()), entry));
+                        }
+                    }
+                    BuiltinKey::Getter(name) => {
+                        has_named = true;
+                        idx.builtins_by_name.entry(name).or_default().push(entry);
+                        idx.getter_builtins.push(entry);
+                    }
+                    BuiltinKey::Symbol(name) | BuiltinKey::SymbolGetter(name) => {
+                        if name == "toStringTag" {
+                            has_named = true;
+                        }
+                        idx.builtins_by_symbol.entry(name).or_default().push(entry);
+                        let symbol_id = Expr::WellKnownSymbol(name)
+                            .known_symbol()
+                            .map(|s| types.intern_name(&s));
+                        idx.symbol_builtins.push((symbol_id, entry));
+                    }
+                    BuiltinKey::Field(_) => {}
+                }
+            }
+            if has_named {
+                idx.named_builtin_templates.push(template);
+            }
         }
         let mut scan = ScanCtx {
             locations,
-            decls,
+            decls: &decls,
             static_uses: Vec::new(),
             static_home: None,
             per_evaluation: Vec::new(),
@@ -71,6 +128,24 @@ impl<'h> ModuleIndex<'h> {
             };
             idx.views[tid].js_name = js_name.into();
         }
+        for builtin in BUILTINS {
+            let (BuiltinKey::Name(key), BoxedBuiltin::Script(body)) = (builtin.key, builtin.action)
+            else {
+                continue;
+            };
+            let call = match (builtin.home, key) {
+                (Home::ObjectConstructor, "assign") => PropertyCall::Assign,
+                (Home::Reflect, "set") => PropertyCall::Set,
+                (Home::Reflect, "get") => PropertyCall::Get,
+                (Home::MapPrototype | Home::WeakMapPrototype, "get") => PropertyCall::MapGet,
+                (Home::MapPrototype | Home::WeakMapPrototype, "set") => PropertyCall::MapSet,
+                (Home::SetPrototype, "add") => PropertyCall::SetAdd,
+                _ => continue,
+            };
+            if let Some(&id) = idx.runtime_functions.get(body) {
+                idx.views[id].property_call = Some(call);
+            }
+        }
 
         for class in &bodies.classes {
             let Some(cid) = ClassId::of(class) else {
@@ -92,6 +167,7 @@ impl<'h> ModuleIndex<'h> {
                         .map(|f| (f, scan.types.intern_hir(ctx, &f.ty, true)))
                         .collect(),
                     members: Vec::new(),
+                    descriptors: Default::default(),
                     static_fields: Default::default(),
                     per_evaluation: false,
                 },
@@ -233,6 +309,32 @@ impl<'h> ModuleIndex<'h> {
                 if let Some(parent) = parent.filter(|p| idx.classes.contains_key(p)) {
                     idx.classes[&id].parent = Some(parent);
                     idx.classes[&parent].hierarchy = true;
+                    idx.has_class_inheritance = true;
+                }
+            }
+        }
+        for (&cid, class) in &mut idx.classes {
+            for &(member, template) in &class.members {
+                if member.private() || member.kind == MemberKind::Method {
+                    idx.class_member_activation
+                        .insert(template, (cid, member.home));
+                }
+                if member.private() {
+                    continue;
+                }
+                class.descriptors[member.home as usize]
+                    .entry(member.name)
+                    .or_default()
+                    .push((member.kind, template));
+                if member.kind == MemberKind::Method {
+                    idx.class_methods_by_name
+                        .entry(member.name)
+                        .or_default()
+                        .push(template);
+                    idx.all_public_class_methods.push(template);
+                    if crate::engine::types::numeric_name(member.name) {
+                        idx.numeric_class_methods.push(template);
+                    }
                 }
             }
         }
@@ -244,8 +346,8 @@ impl<'h> ModuleIndex<'h> {
                 .iter()
                 .filter(|f| f.key_expr.is_none());
             class.static_fields = idx
-                .location_types
-                .append_locations(std::iter::repeat_n(Ty::BOTTOM, fields.clone().count()));
+                .locations
+                .append_locations(std::iter::repeat_n((), fields.clone().count()));
             for (field, loc) in fields.zip(class.static_fields.locations()) {
                 let declared = scan.types.intern_hir(scan.ctx, &field.ty, true);
                 let id = idx.locals.next_id();
@@ -323,6 +425,6 @@ impl<'h> ModuleIndex<'h> {
         for local in idx.locals.rows.as_mut_slice() {
             local.span = declarations.local(local.id).map(|d| d.span);
         }
-        idx
+        Ok((idx, decls))
     }
 }

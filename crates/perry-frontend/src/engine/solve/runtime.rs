@@ -2,86 +2,17 @@
 //! value can reach guest code: a getter, a `toJSON` method or a conversion method. The Rust
 //! runtime cannot make such calls, since the collector runs only at guest safe points.
 use super::*;
-use crate::engine::types::ExprIdx;
-
-/// Declares [Runtime], each function by its name in `runtime.ts`.
-macro_rules! runtime_functions {
-    ($($(#[doc = $doc:literal])* $function:ident = $name:literal,)*) => {
-        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-        pub(crate) enum Runtime {
-            $($(#[doc = $doc])* $function,)*
-        }
-
-        impl Runtime {
-            pub(super) fn name(self) -> &'static str {
-                match self {
-                    $(Self::$function => $name,)*
-                }
-            }
-        }
-    };
-}
-
-runtime_functions! {
-    Stringify = "stringify",
-    GlobalBinding = "globalBinding",
-    AssignGlobal = "assignGlobal",
-    ReassignGlobal = "reassignGlobal",
-    UpdateGlobal = "updateGlobal",
-    /// `toPrimitive(value, hint)`, ToPrimitive with hint `"default"`, `"number"` or `"string"`.
-    ToPrimitive = "toPrimitive",
-    AssimilateThenable = "assimilateThenable",
-    ReadPromise = "readPromise",
-    PromiseResolve = "promiseResolve",
-    PromiseAll = "promiseAll",
-    PromiseRace = "promiseRace",
-    AsyncGenerator = "asyncGenerator",
-    /// `join(array, separator)`, Array.prototype.join.
-    Join = "join",
-    /// `defineProperty(target, key, attributes)`.
-    DefineProperty = "defineProperty",
-    /// `defineProperties(target, properties)`.
-    DefineProperties = "defineProperties",
-    /// `create(prototype, properties)`, Object.create.
-    Create = "create",
-    /// `assign(target, sources)`, Object.assign with its sources in an array.
-    Assign = "assign",
-    CopyProperties = "copyProperties",
-    /// `argumentList(target, list)`, the callable check and CreateListFromArrayLike of
-    /// `Function.prototype.apply`.
-    ArgumentObject = "argumentObject",
-    /// `openIterator(source, arrayLike)`, open a dynamic iterable or array-like.
-    OpenIterator = "openIterator",
-    /// `stepIterator(state, position)`, advance a dynamic iterator opened by `openIterator`.
-    StepIterator = "stepIterator",
-    /// `iteratorValue(state)`, read the current element from a dynamic iterator state.
-    IteratorValue = "iteratorValue",
-    /// `closeIterator(state, abrupt)`, close a dynamic iterator on early loop exit.
-    CloseIterator = "closeIterator",
-    /// `errorToString(error)`, Error.prototype.toString.
-    ErrorToString = "errorToString",
-    /// `stackAccessors()`, the getter and setter of an error's `stack`. The initializer calls it.
-    StackAccessors = "stackAccessors",
-    /// `overrides(members)`, the getters and setters `node --frozen-intrinsics` shows for the
-    /// built-in prototypes' configurable data properties, which `members` lists. The initializer
-    /// calls it, not guest code.
-    Overrides = "overrides",
-    /// `heritage(parent, constructor)`, the prototype that a class whose `extends` clause gives
-    /// `parent` inherits, after ClassDefinitionEvaluation's checks.
-    Heritage = "heritage",
-    HasProperty = "hasProperty",
-    GetOwnPropertyDescriptor = "objectGetOwnPropertyDescriptor",
-    OrdinaryGet = "ordinaryGet",
-    OrdinaryInstanceOf = "ordinaryInstanceOf",
-    AssignProperty = "assignProperty",
-    SetSuper = "setSuper",
-}
 
 impl Runtime {
-    fn needs_date_conversion(self) -> bool {
+    fn uses_primitive_conversion(self) -> bool {
         matches!(
             self,
-            Self::ToPrimitive | Self::Join | Self::DefineProperty | Self::ErrorToString
+            Self::ToPrimitive
+                | Self::Join
+                | Self::DefineProperty
+                | Self::ReflectDefineProperty
+                | Self::DefineProperties
+                | Self::ErrorToString
         )
     }
 
@@ -91,6 +22,7 @@ impl Runtime {
             JsonHasProperty => Some(Self::HasProperty),
             JsonDescriptor => Some(Self::GetOwnPropertyDescriptor),
             JsonDefineProperty => Some(Self::DefineProperty),
+            JsonReflectDefineProperty => Some(Self::ReflectDefineProperty),
             JsonDefineProperties => Some(Self::DefineProperties),
             JsonCreateWith => Some(Self::Create),
             JsonArrayJoin => Some(Self::Join),
@@ -108,28 +40,63 @@ impl Runtime {
     }
 }
 
-/// Calls generated for a source expression or directly in a synthesized body.
-pub(crate) type GeneratedCalls = std::collections::BTreeMap<(Option<ExprIdx>, Runtime), InstanceId>;
+use super::protocol::{CallSite, Sites, at};
+use crate::engine::types::ExprIdx;
+use std::collections::BTreeMap;
 
-impl Runtime {
-    pub(in crate::engine) fn generated(
-        self,
-        calls: &GeneratedCalls,
+#[derive(Default)]
+pub(crate) struct GeneratedCalls {
+    pub(super) by_body: IdxVec<InstanceId, Sites<InstanceId>>,
+    pub(super) iterations: Sites<IteratorTargets>,
+    pub(in crate::engine) shared: BTreeMap<Runtime, InstanceId>,
+}
+
+impl GeneratedCalls {
+    pub(super) fn register_body(&mut self) {
+        self.by_body.push(BTreeMap::new());
+    }
+
+    pub(crate) fn iteration(
+        &self,
+        caller: InstanceId,
         site: Option<ExprIdx>,
+    ) -> Option<IteratorTargets> {
+        at(&self.iterations, site, caller.raw())
+    }
+
+    pub(crate) fn target(
+        &self,
+        caller: Option<InstanceId>,
+        site: Option<ExprIdx>,
+        function: Runtime,
     ) -> Option<InstanceId> {
-        calls
-            .get(&(site, self))
-            .or_else(|| calls.get(&(None, self)))
-            .copied()
+        if let Some(&target) = self.shared.get(&function) {
+            return Some(target);
+        }
+        at(&self.by_body[caller?], site, function as u32)
     }
 }
 
 impl<'h> Solver<'h, '_> {
+    pub(super) fn plan_runtime_call(
+        &mut self,
+        caller: InstanceId,
+        function: Runtime,
+    ) -> Result<(CallSite, InstanceId)> {
+        let site = self.generated_site(caller);
+        let target = self.resolve_runtime(caller, function)?;
+        self.generated_calls.by_body[caller]
+            .insert((super::protocol::position(site.1), function as u32), target);
+        Ok((site, target))
+    }
+
     /// Whether `caller` runs with native operations in place of runtime calls: a function of the
     /// runtime module other than a built-in member, which runs as source code does.
     pub(super) fn runs_natively(&self, caller: InstanceId) -> bool {
         let instance = &self.instances[caller];
-        self.index.in_runtime(instance.template) && !instance.invocation.guest_member()
+        instance
+            .invocation
+            .runs_natively(self.index.in_runtime(instance.template))
     }
 
     pub(super) fn demand_runtime(&mut self, caller: InstanceId, function: Runtime) -> Result<()> {
@@ -146,59 +113,44 @@ impl<'h> Solver<'h, '_> {
             return Ok(());
         }
         let (site, target) = self.plan_runtime_call(caller, function)?;
-        self.apply_generated(caller, site, function, target, operands);
+        self.apply_generated(site, function, target, operands);
         Ok(())
     }
 
-    pub(super) fn generated_site(&self, caller: InstanceId) -> Option<ExprIdx> {
-        match self.facts.subscriptions.active_site {
-            Some((owner, Some(Point::Expression(expr)))) if owner == caller => Some(expr),
-            _ => None,
+    pub(super) fn plan_property_calls(&mut self) -> Result<()> {
+        let boxed = self.facts.flags.observes(DynamicSource::BoxedCall);
+        if boxed && self.facts.flags.reads_prototype {
+            self.require_shared(Runtime::InstallObjectAccessors)?;
         }
-    }
-
-    pub(super) fn plan_runtime_call(
-        &mut self,
-        caller: InstanceId,
-        function: Runtime,
-    ) -> Result<(Option<ExprIdx>, InstanceId)> {
-        let site = self.generated_site(caller);
-        let target = self.runtime_instance(function, Some(caller))?;
-        let reason = self.callee_throws(caller, target);
-        self.raise_type(reason);
-        self.generated_calls[caller].insert((site, function), target);
-        Ok((site, target))
+        if boxed {
+            self.require_shared(Runtime::OrdinaryGet)?;
+        }
+        if self.facts.flags.coerces_array_length {
+            let target = self.runtime_instance(Runtime::AssignPropertyWithLength, None)?;
+            self.generated_calls
+                .shared
+                .insert(Runtime::AssignProperty, target);
+        } else if boxed {
+            self.require_shared(Runtime::AssignProperty)?;
+        }
+        if self.facts.flags.shows_descriptors && self.facts.flags.reads_prototype {
+            // A descriptor of a built-in prototype's configurable data property shows the getter
+            // and setter that `runtime.ts` makes before the built-ins are frozen.
+            self.require_shared(Runtime::Overrides)?;
+        }
+        Ok(())
     }
 
     pub(super) fn require_shared(&mut self, function: Runtime) -> Result<()> {
-        if !self.shared_calls.contains_key(&function) {
+        if !self.generated_calls.shared.contains_key(&function) {
             let target = self.runtime_instance(function, None)?;
-            self.shared_calls.insert(function, target);
+            self.generated_calls.shared.insert(function, target);
         }
         Ok(())
     }
 
-    pub(super) fn runtime_instance(
-        &mut self,
-        function: Runtime,
-        caller: Option<InstanceId>,
-    ) -> Result<InstanceId> {
-        let template = self.index.runtime_template(function.name())?;
-        let mut args = self.declared_arguments(template)?;
-        for ty in &mut args {
-            if *ty == Ty::OPEN {
-                *ty = Ty::DYNAMIC;
-            }
-        }
-        self.request_instance(InstanceReq::new(template, &args, caller))
-    }
-
     pub(super) fn plan_copy(&mut self, caller: InstanceId, excludes: bool) -> Result<()> {
-        if excludes
-            || self
-                .facts
-                .query(caller, Flag::Source(DynamicSource::BoxedCall))
-        {
+        if excludes || self.facts.has_source(caller, DynamicSource::BoxedCall) {
             self.plan_runtime_call(caller, Runtime::CopyProperties)?;
         }
         Ok(())
@@ -213,7 +165,7 @@ impl<'h> Solver<'h, '_> {
         if self.runs_natively(caller) {
             return Ok(());
         }
-        let date = function.needs_date_conversion();
+        let converts = function.uses_primitive_conversion();
         let hooks = match (function, operands) {
             (
                 Runtime::HasProperty | Runtime::GetOwnPropertyDescriptor,
@@ -226,8 +178,8 @@ impl<'h> Solver<'h, '_> {
             }
             (_, Some(operands)) => operands
                 .iter()
-                .any(|&(expr, ty)| self.operand_may_call(caller, expr, ty, date)),
-            (_, None) => self.reflective_sources(caller, date),
+                .any(|&(expr, ty)| self.operand_may_call(caller, expr, ty, converts)),
+            (_, None) => self.reflective_sources(caller, converts),
         };
         if !hooks {
             return Ok(());
@@ -235,10 +187,15 @@ impl<'h> Solver<'h, '_> {
         let operands = operands.unwrap_or_default();
         if matches!(
             function,
-            Runtime::DefineProperty | Runtime::DefineProperties | Runtime::Create
+            Runtime::DefineProperty
+                | Runtime::ReflectDefineProperty
+                | Runtime::DefineProperties
+                | Runtime::Create
         ) {
             self.plan_runtime_call(caller, function)?;
-            if let (Runtime::DefineProperty, [_, key, ..]) = (function, operands) {
+            if let (Runtime::DefineProperty | Runtime::ReflectDefineProperty, [_, key, ..]) =
+                (function, operands)
+            {
                 self.reflective_call(
                     caller,
                     Runtime::ToPrimitive,
@@ -258,27 +215,28 @@ impl<'h> Solver<'h, '_> {
         self.record_runtime_call(caller, function, &args)
     }
 
-    pub(super) fn iterator_overridden(&mut self, caller: InstanceId, source: Ty) -> bool {
-        self.types.alternatives(&source).iter().any(|&ty| {
-            let Some(kind) = builtins::typed_array(self.ctx, self.decls, self.types.kind(ty))
-            else {
-                return false;
-            };
-            let write = if let Some(properties) = self.types.view_properties(ty) {
-                if self.facts.read_storage(caller, properties).1 != Ty::NEVER {
-                    return true;
-                }
-                DynamicSource::UnknownIteratorWrite(kind)
-            } else {
-                DynamicSource::IteratorWrite(kind)
-            };
-            [
-                write,
-                DynamicSource::UnknownIteratorWrite(perry_mir::ValueKind::Json),
-            ]
-            .into_iter()
-            .any(|write| self.facts.query(caller, Flag::Source(write)))
-        })
+    pub(super) fn native_sequence(&self, ty: Ty) -> bool {
+        let kind = self.types.kind(ty);
+        kind.is_array()
+            || matches!(kind, TyKind::Tuple(_))
+            || builtins::typed_array(self.ctx, self.decls, kind).is_some()
+    }
+
+    pub(super) fn iterator_overridden(
+        &mut self,
+        caller: InstanceId,
+        source: Ty,
+        operand: &Expr,
+    ) -> bool {
+        self.types
+            .alternatives(&source)
+            .iter()
+            .any(|&ty| self.native_sequence(ty))
+            && self.has_property(
+                caller,
+                self.operand(operand).origin,
+                origins::Probe::Method(self.iterator_key),
+            )
     }
 
     /// Infer the yielded element and register the guest protocol where iteration can call it.
@@ -292,7 +250,7 @@ impl<'h> Solver<'h, '_> {
             return Ok(Some(source));
         }
         let element = builtins::iterated_element(self.ctx, self.decls, self.types, source);
-        let mut overridden = self.iterator_overridden(caller, source);
+        let mut overridden = self.iterator_overridden(caller, source, operand);
         if let TyKind::Union(arms) = self.types.kind(source) {
             for id in self.types.items(arms) {
                 if let Some(view) = self.types.kind(self.types[id]).iterator_view(self.ctx) {
@@ -310,22 +268,21 @@ impl<'h> Solver<'h, '_> {
             || matches!(source, Ty::DYNAMIC | Ty::OPEN)
                 && (self
                     .facts
-                    .query(caller, Flag::Source(DynamicSource::CallableProperty))
+                    .has_source(caller, DynamicSource::CallableProperty)
                     || self
                         .facts
-                        .query(caller, Flag::Source(DynamicSource::IteratorProtocol)))
+                        .has_source(caller, DynamicSource::DynamicIterable)
+                    || self.facts.modified_at(
+                        self.types,
+                        caller,
+                        Change::Protocol,
+                        self.iterator_key,
+                    ))
         {
-            for function in [
-                Runtime::OpenIterator,
-                Runtime::StepIterator,
-                Runtime::IteratorValue,
-                Runtime::CloseIterator,
-            ] {
-                // The next operation receives the state returned by the opener.
-                self.plan_runtime_call(caller, function)?;
-            }
+            self.plan_iteration(caller)?;
         }
         if overridden {
+            self.reach_homes(source);
             self.record_conversion(
                 caller,
                 operand,
@@ -371,13 +328,14 @@ impl<'h> Solver<'h, '_> {
             .filter(|&element| !self.types.may_reference(element))
     }
 
-    fn reflective_sources(&mut self, caller: InstanceId, date: bool) -> bool {
+    fn reflective_sources(&mut self, caller: InstanceId, converts: bool) -> bool {
         self.facts
-            .query(caller, Flag::Source(DynamicSource::CallableProperty))
-            || date
-                && self
+            .has_source(caller, DynamicSource::CallableProperty)
+            || converts
+                && (self
                     .facts
-                    .query(caller, Flag::Source(DynamicSource::DateValue))
+                    .has_source(caller, DynamicSource::PrototypeConversion)
+                    || self.conversion_changed(caller))
     }
 
     pub(super) fn may_be_object(&self, ty: Ty) -> bool {
@@ -392,7 +350,7 @@ impl<'h> Solver<'h, '_> {
         caller: InstanceId,
         expr: &Expr,
         ty: Ty,
-        date: bool,
+        converts: bool,
     ) -> bool {
         if !self.may_be_object(ty) {
             return false;
@@ -402,14 +360,12 @@ impl<'h> Solver<'h, '_> {
         {
             return fields.any(|(name, value)| {
                 self.types
-                    .object_slice(props)
-                    .iter()
-                    .find(|p| self.types.name_str(p.name) == name)
-                    .map(|p| p.ty)
-                    .is_none_or(|ty| self.operand_may_call(caller, value, ty, date))
+                    .named_field(props, 0, name)
+                    .map(|(_, p)| p.ty)
+                    .is_none_or(|ty| self.operand_may_call(caller, value, ty, converts))
             });
         }
-        self.reflective_sources(caller, date)
+        self.reflective_sources(caller, converts)
     }
 
     /// The intrinsic `op` that `runtime.ts` calls as an ambient function with `args`, analyzed
@@ -505,6 +461,23 @@ impl<'h> Solver<'h, '_> {
         Ok(result)
     }
 
+    pub(super) fn conversion_may_change(&mut self, reader: InstanceId, ty: Ty) -> bool {
+        // Temporal values have no dynamic form on which to install a conversion hook.
+        let temporal = builtins::native_kind(self.ctx, self.decls, self.types.kind(ty))
+            .is_some_and(perry_mir::ValueKind::is_temporal);
+        !temporal && self.conversion_changed(reader)
+    }
+
+    fn conversion_changed(&mut self, reader: InstanceId) -> bool {
+        let primitive =
+            origins::Property::symbol(self.types, &Expr::WellKnownSymbol("toPrimitive"));
+        self.facts
+            .modified_at(self.types, reader, Change::Protocol, primitive)
+            || events::CONVERSION_KEYS
+                .into_iter()
+                .any(|key| self.protocol_write(reader, key))
+    }
+
     /// The instance that converts a built-in object of type `ty` with ToPrimitive and `hint`:
     /// the `valueOf` of its prototype where it has one and the hint is not "string", else its
     /// `toString`, which frozen intrinsics keep. `Date.prototype[Symbol.toPrimitive]` takes
@@ -516,7 +489,10 @@ impl<'h> Solver<'h, '_> {
         ty: Ty,
         hint: &str,
     ) -> Result<Option<InstanceId>> {
-        if !self.may_be_object(ty) || self.native_error(ty) {
+        if !self.may_be_object(ty)
+            || self.native_error(ty)
+            || self.conversion_may_change(reader, ty)
+        {
             return Ok(None);
         }
         let date = self.types.instance_test(self.ctx, ty, "Date") == Some(true);
@@ -567,9 +543,42 @@ impl<'h> Solver<'h, '_> {
         }
         self.places_dynamic = true;
         if !self.boxed.is_empty() {
-            self.facts
-                .observe_dynamic_source(DynamicSource::CallableProperty);
+            self.facts.add_source(DynamicSource::CallableProperty);
         }
         Ok(())
+    }
+}
+
+impl Planner for Solver<'_, '_> {
+    type Error = Diagnostic;
+
+    fn iterations(&mut self) -> &mut Sites<IteratorTargets> {
+        &mut self.generated_calls.iterations
+    }
+    fn active(&self) -> Option<(InstanceId, Option<Point>)> {
+        self.facts.subscriptions.active_site
+    }
+    fn resolve_runtime(&mut self, caller: InstanceId, function: Runtime) -> Result<InstanceId> {
+        let target = self.runtime_instance(function, Some(caller))?;
+        let reason = self.callee_throws(caller, target);
+        self.raise_type(reason);
+        Ok(target)
+    }
+}
+
+impl Solver<'_, '_> {
+    pub(super) fn runtime_instance(
+        &mut self,
+        function: Runtime,
+        caller: Option<InstanceId>,
+    ) -> Result<InstanceId> {
+        let template = self.index.runtime_template(function.name())?;
+        let mut args = self.declared_arguments(template)?;
+        for ty in &mut args {
+            if *ty == Ty::OPEN {
+                *ty = Ty::DYNAMIC;
+            }
+        }
+        self.request_instance(InstanceReq::new(template, &args, caller))
     }
 }

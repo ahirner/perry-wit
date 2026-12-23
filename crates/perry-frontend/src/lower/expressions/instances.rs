@@ -15,7 +15,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         if Kind::of(ctx, value.get_type(ctx)) == Some(Kind::String) {
             return Ok(value);
         }
-        let undefined = self.is_undefined(ctx, value)?;
+        let undefined = self.absence_match(ctx, value, Absence::Undefined)?;
         self.choose_string(
             ctx,
             undefined,
@@ -114,6 +114,14 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.closure_value(ctx, value, expected).map(Some);
         }
         use SiteResolution::*;
+        if let Some([source]) = hir_compat::clone_arguments(expr) {
+            let value = if matches!(site, Some(ResultType(Ty::DYNAMIC))) {
+                self.dynamic_operand(ctx, source)?
+            } else {
+                self.expression_with(ctx, source, expected)?
+            };
+            return self.clone_structured_value(ctx, value).map(Some);
+        }
         if let Expr::ObjectHasOwn(left, right)
         | Expr::In {
             property: left,
@@ -153,6 +161,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             None
             | Some(
                 Accessor(_)
+                | VariantTags(_)
                 | Cell(_)
                 | MissingProperty
                 | DynamicMember(_)
@@ -271,7 +280,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let instance =
                     self.dispatch_packed(ctx, base, packed, Invocation::Super(allocation))?;
                 let current = self.load(ctx, slot)?;
-                let missing = self.is_undefined(ctx, current)?;
+                let missing = self.absence_match(ctx, current, Absence::Undefined)?;
                 let duplicate = self.not(ctx, missing);
                 let next = self.enter_case(ctx, duplicate);
                 self.raise_error(
@@ -328,18 +337,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return self.bridged_intrinsic(ctx, op, args);
             }
             (Generator { driver }, Expr::LinkGeneratorPrototype { obj, .. }) => {
-                use crate::engine::builtins::GeneratorKind;
-                let step = self.dynamic_operand(ctx, obj)?;
-                let (resume, kind) = match driver {
-                    Some(target) => {
-                        let resume = self
-                            .call_instance(ctx, target, &[step])?
-                            .ok_or_else(|| internal!("missing generator resume function"))?;
-                        (resume, GeneratorKind::Async)
-                    }
-                    None => (step, GeneratorKind::Sync),
-                };
-                self.generator_object(ctx, resume, kind)?
+                self.generator_object(ctx, obj, driver)?
             }
             (Literal(value), _) => return self.source_operand(ctx, value, expected, required),
             (Regex(None), _) => {
@@ -378,10 +376,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                 for arg in args.into_iter().flat_map(|args| args.operands()) {
                     self.effect(ctx, arg)?;
                 }
-                literal.parsed(ctx)?;
+                let global = literal.parsed(ctx)?.global();
                 let template =
                     self.emit_value(perry_mir::RegexConstOp::from_literal(ctx, literal), ctx);
-                if literal.flags(ctx).contains(['g', 'y']) {
+                if global {
                     self.intrinsic(ctx, Intrinsic::RegexClone, vec![template])
                 } else {
                     template
@@ -483,6 +481,14 @@ impl<'s> FunctionBuilder<'s, '_> {
             (Boxed { arm, env }, _) => self.boxed_function(ctx, arm, env)?,
             (ResultType(ty) | TypedArray(ty), _) => {
                 let spread = matches!(expr, Expr::ObjectSpread { .. });
+                let dynamic_aggregate = ty == Ty::DYNAMIC
+                    && matches!(
+                        expr,
+                        Expr::ObjectSpread { .. }
+                            | Expr::Array(..)
+                            | Expr::ArraySpread(_)
+                            | Expr::New { .. }
+                    );
                 let ty = match expected {
                     Some(context)
                         if spread && collections::iterable_record(ctx, context).is_some() =>
@@ -493,11 +499,16 @@ impl<'s> FunctionBuilder<'s, '_> {
                         )
                     }
                     Some(context)
-                        if !(spread && ty == crate::engine::types::Ty::DYNAMIC
-                            || self.shapes.types.source.is_promise_ty(ty))
+                        if !(dynamic_aggregate || self.shapes.types.source.is_promise_ty(ty))
                             && matches!(
                                 Kind::of(ctx, present_type(ctx, context)),
-                                Some(Kind::Record | Kind::Variant | Kind::ValueUnion | Kind::Array)
+                                Some(
+                                    Kind::Record
+                                        | Kind::Callable
+                                        | Kind::Variant
+                                        | Kind::ValueUnion
+                                        | Kind::Array
+                                )
                             ) =>
                     {
                         context
@@ -564,7 +575,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let value = self.expression(ctx, operand)?;
                 let value = self.box_json(ctx, value)?;
                 let input = self.intrinsic(ctx, Intrinsic::JsonPromiseOrigin, vec![value]);
-                let plain = self.is_nullish(ctx, input)?;
+                let plain = self.absence_match(ctx, input, Absence::Both)?;
                 let ty = JsonType::get(ctx).into();
                 self.choose(
                     ctx,
@@ -627,15 +638,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 args,
             )?,
             (TimerClear { arg_ty }, Expr::Call { args, .. }) => {
-                self.clear_timer_args(
-                    ctx,
-                    arg_ty.is_some_and(|t| !matches!(t, Ty::VOID | Ty::NULL)),
-                    args,
-                )?;
+                self.clear_timer_args(ctx, arg_ty.is_some_and(|t| t.absence().is_none()), args)?;
                 if !required {
                     return Ok(None);
                 }
-                self.absent_literal(ctx, false, expected)?
+                self.absent_literal(ctx, Absent::Undefined, expected)?
             }
             (Static(method), Expr::Call { args, .. }) => {
                 self.static_call(ctx, method, args, expected)?
@@ -663,7 +670,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                     )));
                 }
                 return if required {
-                    self.absent_literal(ctx, false, expected).map(Some)
+                    self.absent_literal(ctx, Absent::Undefined, expected)
+                        .map(Some)
                 } else {
                     Ok(None)
                 };
@@ -711,24 +719,24 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 self.boolean(ctx, value)
             }
-            (FoldBool(value), Expr::Compare { left, right, .. }) => {
+            (FoldBool(value), Expr::Compare { left, right, .. } | Expr::ObjectIs(left, right)) => {
                 self.discard_function_operand(ctx, left)?;
                 self.discard_function_operand(ctx, right)?;
                 self.boolean(ctx, value)
             }
-            (FuncTypeOf(ty), Expr::TypeOf(operand)) => match ty {
-                Some(ty) => self.callable_typeof(ctx, operand, ty)?,
-                None => {
-                    self.discard_function_operand(ctx, operand)?;
-                    self.string(ctx, "function")
-                }
-            },
+            (FixedTypeOf(tag), Expr::TypeOf(operand)) => {
+                self.discard_function_operand(ctx, operand)?;
+                self.string(ctx, tag.name())
+            }
             (
                 FunctionEquality { ty, shared },
                 Expr::Compare {
                     op, left, right, ..
                 },
             ) => self.function_comparison(ctx, op, [left, right], [ty, shared])?,
+            (FunctionEquality { ty, shared }, Expr::ObjectIs(left, right)) => {
+                self.function_comparison(ctx, &CompareOp::Eq, [left, right], [ty, shared])?
+            }
             (
                 Primitive {
                     conversions,

@@ -1,6 +1,8 @@
 //! Comparisons and type tests: `typeof`, `Array.isArray`, `instanceof` and equality.
 use super::*;
+use crate::engine::types::{comparison, scalar_equality};
 use crate::narrowing::{Discriminant, Path};
+use perry_mir::CompareKind;
 
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_typeof(
@@ -27,13 +29,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_site(s.inst, operand, SiteResolution::DynamicMember(None));
             return Ok(Ty::STRING);
         }
-        if op_ty != Ty::BOTTOM && self.types.has_func(op_ty) {
-            let has_nullish = self.types.strip_nullish(op_ty).1.is_some();
-            self.record_site(
-                s.inst,
-                expr,
-                SiteResolution::FuncTypeOf(has_nullish.then_some(op_ty)),
-            );
+        if let Some(tag @ perry_mir::TypeOf::Function) = self
+            .types
+            .common(op_ty, |kind| Some(kind.direct()?.class()?.type_of()))
+        {
+            self.record_site(s.inst, expr, SiteResolution::FixedTypeOf(tag));
+            return Ok(self.types.literal(self.ctx, tag.name()));
         }
         let mut resolver = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
         let mut result = Ty::BOTTOM;
@@ -80,6 +81,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
+    pub(super) fn fold_bool(&mut self, inst: InstanceId, expr: &Expr, value: bool) -> Ty {
+        self.record_site(inst, expr, SiteResolution::FoldBool(value));
+        self.types.boolean_literal(value)
+    }
+
     /// `Array.isArray(value)`, `isUint8Array(value)` or `value instanceof class` at `expr` for
     /// the built-in `class`, folded where the types decide it.
     pub(super) fn eval_brand_test(
@@ -92,10 +98,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.clear_site(s.inst, expr);
         let ty = self.eval_expr(s, value)?;
         Ok(match self.types.instance_test(self.ctx, ty, class) {
-            Some(known) => {
-                self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
-                self.types.boolean_literal(known)
-            }
+            Some(known) => self.fold_bool(s.inst, expr, known),
             None => Ty::BOOLEAN,
         })
     }
@@ -137,11 +140,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .find(|&(guard, _)| guard == class)
         {
             Some((_, true)) => present,
-            Some((_, false)) => match absent {
-                Absence::Null => Ty::NULL,
-                Absence::Undefined => Ty::VOID,
-                Absence::Both => self.types.join(Ty::NULL, Ty::VOID),
-            },
+            Some((_, false)) => self.types.with_absences(Ty::NEVER, absent),
             None => ty,
         }
     }
@@ -199,8 +198,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let Some(known) = self.types.instance_test(self.ctx, value, class) else {
                 return Ok(Ty::BOOLEAN);
             };
-            self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
-            return Ok(self.types.boolean_literal(known));
+            return Ok(self.fold_bool(s.inst, expr, known));
         }
         let (present, _) = self.types.strip_nullish(value);
         if self.types.closed_record(present).is_some()
@@ -208,8 +206,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .optional_native_class(s.inst, value)
                 .is_some_and(|(_, name, _)| name != class)
         {
-            self.record_site(s.inst, expr, SiteResolution::FoldBool(false));
-            return Ok(self.types.boolean_literal(false));
+            return Ok(self.fold_bool(s.inst, expr, false));
         }
         Ok(match self.types.kind(value) {
             TyKind::ClassInst(id) => {
@@ -246,8 +243,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             && !self.reflective_instance(s.inst, instance)
         {
             if check && (!name.field() || info.direct_constructor) {
-                self.record_site(s.inst, expr, SiteResolution::FoldBool(true));
-                return Ok(self.types.boolean_literal(true));
+                return Ok(self.fold_bool(s.inst, expr, true));
             }
             if name.field() {
                 self.record_site(s.inst, expr, SiteResolution::NativeSlot);
@@ -262,7 +258,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             };
             for &(member, template) in &info.members {
                 if member.name == name.text {
-                    self.template_uses[template].observe(s.inst, read);
+                    self.observe_template(template, s.inst, read);
                 }
             }
         }
@@ -284,10 +280,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         let Some([l, r]) = self.eval_operator_inputs(s, expr, [left, right])? else {
             return Ok(Ty::NEVER);
         };
-        if matches!(
-            op,
-            CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge
-        ) {
+        let (kind, loose) = comparison(op);
+        if !kind.is_equality() {
             return self.eval_operator(s.inst, expr, [l, r], "number", |solver, [l, r]| {
                 solver
                     .types
@@ -296,6 +290,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             });
         }
         self.clear_site(s.inst, expr);
+        let functions = l != Ty::BOTTOM
+            && r != Ty::BOTTOM
+            && (self.types.has_func(l) || self.types.has_func(r));
+        if matches!(expr, Expr::ObjectIs(..)) && !functions {
+            return Ok(Ty::BOOLEAN);
+        }
         // A parameter has passed through its binding conversion. An unchecked
         // property read can still yield undefined outside its inferred type.
         let comparison = match (left, right) {
@@ -311,11 +311,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .row(id)
                 .is_some_and(|local| local.flags.contains(LocalFlags::PARAM))
         {
-            let state = if matches!(op, CompareOp::LooseEq | CompareOp::LooseNe) {
-                Absence::Both
-            } else {
-                state
-            };
+            let state = if loose { Absence::Both } else { state };
             let mut resolver =
                 crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
             let alternatives = resolver.flatten(&[ty], 0);
@@ -327,59 +323,46 @@ impl<'h, 'a> Solver<'h, 'a> {
             false
         };
         if decided {
-            let unequal = matches!(op, CompareOp::Ne | CompareOp::LooseNe);
-            self.record_site(s.inst, expr, SiteResolution::FoldBool(unequal));
-            return Ok(self.types.boolean_literal(unequal));
+            return Ok(self.fold_bool(s.inst, expr, kind == CompareKind::Ne));
         }
         if let Some(truth) = self.types.compare_literals(op, l, r) {
             return Ok(self.types.boolean_literal(truth));
         }
-        if l != Ty::BOTTOM && r != Ty::BOTTOM && (self.types.has_func(l) || self.types.has_func(r))
-        {
+        let callables = functions && self.types.is_function_set(l) && self.types.is_function_set(r);
+        if loose && !callables && ![l, r].into_iter().any(Ty::is_nullish_or_never) {
+            let [a, b] = [l, r].map(|ty| {
+                let present = self.types.strip_nullish(ty).0;
+                self.types.common(present, TyKind::direct)
+            });
+            if scalar_equality(a, b, true).is_none() {
+                self.read_dynamic(s.inst, left, l);
+                self.read_dynamic(s.inst, right, r);
+                let args = [left, right].map(|expr| Value::dynamic(self.operand(expr).origin));
+                self.record_runtime_call(s.inst, Runtime::LooseEqual, &args)?;
+                return Ok(Ty::BOOLEAN);
+            }
+        }
+        if functions {
             if let (TyKind::Func(a), TyKind::Func(b)) = (self.types.kind(l), self.types.kind(r))
                 && (a.template != b.template
                     || !matches!(self.index.view(a.template).kind, TemplateKind::Closure(_)))
             {
-                self.record_site(
-                    s.inst,
-                    expr,
-                    SiteResolution::FoldBool(
-                        (a == b) == matches!(op, CompareOp::Eq | CompareOp::LooseEq),
-                    ),
-                );
-            } else if self.types.is_function_set(l) && self.types.is_function_set(r) {
-                // After identification no value holds the identity without environment.
-                let mut unidentified = self.unidentified_closures(l, r);
-                unidentified
-                    .retain(|&template| !self.facts.query(s.inst, Flag::Identity(template)));
-                if unidentified.is_empty() {
-                    // Lowering compares the functions and their environments, so both
-                    // operands need runtime values in one tagged set.
+                let result = (a == b) == (kind == CompareKind::Eq);
+                self.record_site(s.inst, expr, SiteResolution::FoldBool(result));
+            } else if callables {
+                if let Some(shared) = self.shared_functions(s.inst, l, r) {
                     self.mark_escaping_env(l);
                     self.mark_escaping_env(r);
-                    let joined = self.types.union(&[l, r]);
-                    self.record_coercion(s.inst, left, l, joined);
-                    self.record_coercion(s.inst, right, r, joined);
-                    let held: Vec<_> = self.types.func_members(&r).collect();
-                    let shared: Vec<Ty> = (self.types.alternatives(&l).iter().copied())
-                        .filter(|&member| {
-                            matches!(self.types.kind(member),
-                                TyKind::Func(identity) if held.contains(&identity))
-                        })
-                        .collect();
-                    let shared = self.types.union(&shared);
+                    let ty = self.types.union(&[l, r]);
+                    self.record_coercion(s.inst, left, l, ty);
+                    self.record_coercion(s.inst, right, r, ty);
                     self.record_site(
                         s.inst,
                         expr,
-                        SiteResolution::FunctionEquality { ty: joined, shared },
+                        SiteResolution::FunctionEquality { ty, shared },
                     );
-                } else {
-                    // The operands change once each evaluation has an environment.
-                    for template in unidentified {
-                        self.identify(template);
-                    }
                 }
-            } else if !matches!(l, Ty::NULL | Ty::VOID) && !matches!(r, Ty::NULL | Ty::VOID) {
+            } else if l.absence().is_none() && r.absence().is_none() {
                 self.read_dynamic(s.inst, left, l);
                 self.read_dynamic(s.inst, right, r);
             }
@@ -387,26 +370,31 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(Ty::BOOLEAN)
     }
 
-    /// The closure templates that strict equality between the function sets `l` and `r` cannot
-    /// tell apart: an identity without an environment on both sides.
-    fn unidentified_closures(&self, l: Ty, r: Ty) -> Vec<TemplateId> {
-        self.types
-            .alternatives(&l)
-            .iter()
-            .filter_map(|&member| match self.types.kind(member) {
-                TyKind::Func(identity)
-                    if matches!(
-                        self.index.view(identity.template).kind,
-                        TemplateKind::Closure(_)
-                    ) && self
-                        .types
-                        .is_zero_sized_func(member, &self.index.capture_free_templates)
-                        && self.types.func_members(&r).any(|other| other == identity) =>
+    /// A shared closure needs an identity for each evaluation, even without captures.
+    /// Wait for both operands to acquire that identity before choosing their layout.
+    fn shared_functions(&mut self, inst: InstanceId, l: Ty, r: Ty) -> Option<Ty> {
+        let mut shared = Vec::new();
+        let mut unidentified = Vec::new();
+        for &member in self.types.alternatives(&l) {
+            let Some(id) = self.types.kind(member).function() else {
+                continue;
+            };
+            if self.types.func_members(&r).any(|right| right == id) {
+                shared.push(member);
+                if id.zero_sized(&self.index.capture_free_templates)
+                    && matches!(self.index.view(id.template).kind, TemplateKind::Closure(_))
+                    && !self.facts.query(inst, Flag::Identity(id.template))
                 {
-                    Some(identity.template)
+                    unidentified.push(id.template);
                 }
-                _ => None,
-            })
-            .collect()
+            }
+        }
+        if unidentified.is_empty() {
+            return Some(self.types.union(&shared));
+        }
+        for template in unidentified {
+            self.identify(template);
+        }
+        None
     }
 }

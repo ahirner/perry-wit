@@ -1,26 +1,20 @@
 //! Optional-value and exact-conversion canonicalization.
 use crate::{
-    attrs::Absence,
     collections::{ConcatOp, StringConstOp},
     exceptions::caught,
-    optional::{
-        IsNullOp, IsUndefinedOp, ToNumberOp, ToStringOp, UnwrapOp, WrapOp, literal_absence,
-    },
+    optional::{IsAbsentOp, ToNumberOp, ToStringOp, UnwrapOp, WrapOp},
     scalar::{CompareOp, NumericCastOp},
     types::{BigIntType, NumericType, StringType},
 };
 use pliron::{
     basic_block::BasicBlock,
     builtin::{
-        op_interfaces::{
-            BranchOpInterface, OneOpdInterface, OneRegionInterface, OneResultInterface,
-        },
+        op_interfaces::{BranchOpInterface, OneOpdInterface, OneResultInterface},
         types::{FP64Type, IntegerType},
     },
     context::{Context, Ptr},
     derive::op_interface_impl,
     irbuild::{IRStatus, rewriter::Rewriter},
-    linked_list::ContainsLinkedList,
     op::{Op, op_cast},
     operation::Operation,
     opts::canonicalize::CanonicalizeInterface,
@@ -35,30 +29,23 @@ fn wrapped(ctx: &Context, value: Value) -> Option<Value> {
 /// Simplify arguments at control-flow joins, preserving entry-block function parameters.
 pub(crate) fn simplify_block_arguments(root: Ptr<Operation>, ctx: &mut Context) -> IRStatus {
     let mut status = IRStatus::Unchanged;
-    for function in crate::aggregates::functions(root, ctx) {
-        let blocks: Vec<_> = function
-            .get_region(ctx)
-            .deref(ctx)
-            .iter(ctx)
-            .skip(1)
-            .collect();
-        for block in blocks {
-            let arguments: Vec<_> = block.deref(ctx).arguments().collect();
-            for (index, argument) in arguments.into_iter().enumerate().rev() {
-                if argument.is_used(ctx) {
-                    status |= narrow_wrapped_argument(ctx, block, index, argument);
-                    continue;
-                }
-                for predecessor in block.uses(ctx) {
-                    let successor = predecessor.find_index(ctx);
-                    let branch = Operation::get_op_dyn(predecessor.user_op(), ctx);
-                    op_cast::<dyn BranchOpInterface>(&*branch)
-                        .expect("MIR branch")
-                        .remove_successor_operand(ctx, successor, index);
-                }
-                BasicBlock::remove_argument(block, ctx, index);
-                status = IRStatus::Changed;
+    let blocks: Vec<_> = root.deref(ctx).get_region(0).iter(ctx).skip(1).collect();
+    for block in blocks {
+        let arguments: Vec<_> = block.deref(ctx).arguments().collect();
+        for (index, argument) in arguments.into_iter().enumerate().rev() {
+            if argument.is_used(ctx) {
+                status |= narrow_wrapped_argument(ctx, block, index, argument);
+                continue;
             }
+            for predecessor in block.uses(ctx) {
+                let successor = predecessor.find_index(ctx);
+                let branch = Operation::get_op_dyn(predecessor.user_op(), ctx);
+                op_cast::<dyn BranchOpInterface>(&*branch)
+                    .expect("MIR branch")
+                    .remove_successor_operand(ctx, successor, index);
+            }
+            BasicBlock::remove_argument(block, ctx, index);
+            status = IRStatus::Changed;
         }
     }
     status
@@ -121,40 +108,23 @@ fn forward(
     IRStatus::Changed
 }
 
-fn fold_test(
-    ctx: &mut Context,
-    rewriter: &mut dyn Rewriter,
-    test: &dyn OneOpdInterface,
-    expected: Absence,
-) -> IRStatus {
-    let Some(def) = test.get_operand(ctx).defining_op() else {
-        return IRStatus::Unchanged;
-    };
-    let def = Operation::get_op_dyn(def, ctx);
-    let matches = if let Some(absence) = literal_absence(&*def) {
-        absence == expected
-    } else if def.is::<WrapOp>() {
-        false
-    } else {
-        return IRStatus::Unchanged;
-    };
-    let constant = crate::constants::integer_constant(ctx, 1, u64::from(matches));
-    rewriter.insert_op(ctx, &constant);
-    rewriter.replace_operation(ctx, test.get_operation(), constant.get_operation());
-    IRStatus::Changed
-}
-
 #[op_interface_impl]
-impl CanonicalizeInterface for IsNullOp {
+impl CanonicalizeInterface for IsAbsentOp {
     fn canonicalize(&self, ctx: &mut Context, rewriter: &mut dyn Rewriter) -> IRStatus {
-        fold_test(ctx, rewriter, self, Absence::Null)
-    }
-}
-
-#[op_interface_impl]
-impl CanonicalizeInterface for IsUndefinedOp {
-    fn canonicalize(&self, ctx: &mut Context, rewriter: &mut dyn Rewriter) -> IRStatus {
-        fold_test(ctx, rewriter, self, Absence::Undefined)
+        let Some(def) = self.get_operand(ctx).defining_op() else {
+            return IRStatus::Unchanged;
+        };
+        let matches = if let Some(marker) = crate::stored_absence(ctx, def) {
+            self.states(ctx).admits(marker)
+        } else if Operation::is_op::<WrapOp>(def, ctx) {
+            false
+        } else {
+            return IRStatus::Unchanged;
+        };
+        let constant = crate::constants::integer_constant(ctx, 1, u64::from(matches));
+        rewriter.insert_op(ctx, &constant);
+        rewriter.replace_operation(ctx, self.get_operation(), constant.get_operation());
+        IRStatus::Changed
     }
 }
 
@@ -250,10 +220,41 @@ impl NumericCastOp {
     }
 }
 
+impl CompareOp {
+    fn type_test(&self, ctx: &Context) -> Option<(Value, perry_abi::json::TypeOf)> {
+        if !self.kind(ctx).is_equality() {
+            return None;
+        }
+        let op = self.get_operation().deref(ctx);
+        let lhs = op.get_operand(0).defining_op()?;
+        let rhs = op.get_operand(1).defining_op()?;
+        for (call, literal) in [(lhs, rhs), (rhs, lhs)] {
+            if crate::intrinsics::intrinsic_of(ctx, call) == Some(crate::Intrinsic::JsonTypeOf) {
+                let string = Operation::get_op::<StringConstOp>(literal, ctx)?;
+                let text = string.get_attr_perry_string_value(ctx)?;
+                let tag = perry_abi::json::TypeOf::from_text(text.as_str())?;
+                return Some((call.deref(ctx).get_operand(0), tag));
+            }
+        }
+        None
+    }
+}
+
 #[op_interface_impl]
 impl CanonicalizeInterface for CompareOp {
     fn canonicalize(&self, ctx: &mut Context, rewriter: &mut dyn Rewriter) -> IRStatus {
         let op = self.get_operation();
+        if let Some((input, tag)) = self.type_test(ctx) {
+            let (query, value) = crate::ValueIntrinsic::JsonTypeTag.build(ctx, vec![input]);
+            let constant = crate::integer_constant(ctx, 32, tag as u64);
+            rewriter.set_insertion_point_before_operation(op);
+            rewriter.insert_operation(ctx, query.get_operation());
+            rewriter.insert_operation(ctx, constant.get_operation());
+            Operation::replace_operand(op, ctx, 0, value);
+            Operation::replace_operand(op, ctx, 1, constant.get_result(ctx));
+            rewriter.notify_operation_modified(ctx, op);
+            return IRStatus::Changed;
+        }
         let integer = |index| {
             let def = op.deref(ctx).get_operand(index).defining_op()?;
             Operation::get_op::<NumericCastOp>(def, ctx)?.exact_integer(ctx)

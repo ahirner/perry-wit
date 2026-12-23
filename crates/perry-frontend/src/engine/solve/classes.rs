@@ -88,6 +88,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(self.instance_type(s.inst, class_inst));
         }
         if class_name == "Array" {
+            if self.array_reconfigured(s.inst, expr)
+                || matches!((args, arg_tys.as_slice()), ([expr], [ty]) if self.sparse_length(expr, *ty))
+            {
+                return Ok(self.dynamic_array_site(s.inst, expr, args, &arg_tys));
+            }
             let array = self.alloc_expr_cell(s.inst, expr, CellKind::Array)?;
             if let [element] = self.eval_type_args(s.inst, type_args).as_slice() {
                 self.infer_element_write(array, &[*element]);
@@ -108,7 +113,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if let Some((op, _)) = builtins::hir_intrinsic(expr, true) {
             for (i, (arg, &ty)) in args.iter().zip(&arg_tys).enumerate() {
-                if op.takes_json(i) {
+                if op.kind().takes_json(i) {
                     self.record_coercion(s.inst, arg, ty, Ty::DYNAMIC);
                 }
             }
@@ -185,7 +190,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         } else {
                             MemberRead::Exact
                         };
-                        self.template_uses[template].observe(reader, read);
+                        self.observe_template(template, reader, read);
                     }
                 } else if member.kind != MemberKind::Method
                     || member.home == ClassHome::Prototype
@@ -239,13 +244,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         let instance = &self.instances[ctor];
         let slots = instance.activation.locations();
         let view = self.index.view(instance.template);
-        let expanded = match call {
-            Construction::Super(_, Some(start)) => {
-                Some(self.spread_parameters(reader, args, start, view))
-            }
-            _ => None,
+        let args = match call {
+            Construction::Super(_, spread) => self.call_parameters(reader, view, (args, spread)).0,
+            _ => args.into(),
         };
-        let args = expanded.as_deref().unwrap_or(args);
         for (i, (slot, param)) in slots.zip(view.source_params()).enumerate() {
             if param.is_rest {
                 let rest = self.facts[slot];
@@ -390,7 +392,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.request_instance(
                 InstanceReq::new(template, &[], caller)
                     .receiver(Some(Receiver::Class(cinst_id)))
-                    .variable_arity(self.index.view(template).arguments.is_some())
+                    .given(None)
                     .at(byte_offset),
             )
         };

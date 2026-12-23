@@ -1,13 +1,6 @@
 //! Retyping one cloned implementation: value types, scalar replacements and operand casts.
 use super::*;
-use crate::{
-    collections::{
-        ArrayExtendOp, ArrayLenOp, ArrayPushOp, ArraySetOp, ArrayTruncateOp, ConcatOp,
-        ConcatReuseOp, ConcatSegmentsOp,
-    },
-    heap::FieldPresentOp,
-    optional::{IsNullOp, IsUndefinedOp},
-};
+use crate::{effects::Mutation, intrinsics::Intrinsic};
 
 /// Rewrites the clone of `implementation` from the facts of its primary context.
 pub(super) fn rewrite_implementation(
@@ -21,7 +14,7 @@ pub(super) fn rewrite_implementation(
     let id = implementation.primary_context;
     let mapping = &implementation.mapping;
     let state = &analysis.states[id];
-    let body = &analysis.bodies[&analysis.keys[id].function];
+    let body = analysis.body(id);
     for value in &plan.body.values {
         if !body.parameters.contains(&value.value) {
             mapping
@@ -32,12 +25,15 @@ pub(super) fn rewrite_implementation(
     }
     let mut expected = Vec::new();
     for &constraint in &body.constraints {
-        let Constraint::Op { op: original, kind } = constraint else {
+        let Constraint::Op {
+            op: original, kind, ..
+        } = constraint
+        else {
             continue;
         };
         let op = mapping.lookup_op(original).expect("cloned operation");
         rewriter.set_insertion_point(OpInsertionPoint::BeforeOperation(op));
-        if replace_with_scalar(ctx, rewriter, state, original, op) {
+        if replace_with_scalar(ctx, rewriter, state, (original, kind), op) {
             continue;
         }
         expected.clear();
@@ -47,7 +43,6 @@ pub(super) fn rewrite_implementation(
                 .operands()
                 .map(|value| value.get_type(ctx)),
         );
-        intrinsic_operand_types(ctx, original, op, &mut expected);
         operand_types(
             ctx,
             state,
@@ -58,6 +53,28 @@ pub(super) fn rewrite_implementation(
             &mut expected,
         )?;
         coerce_operands(ctx, rewriter, analysis, state, original, op, &expected);
+        match kind {
+            OperationKind::VariantNew(_) | OperationKind::Alias => {
+                use pliron::common_traits::Verify;
+                op.deref(ctx).verify(ctx)?;
+            }
+            OperationKind::VariantPayload => {
+                let projection = |op: Ptr<Operation>| {
+                    let op = op.deref(ctx);
+                    crate::projected_cases(
+                        ctx,
+                        op.get_operand(0).get_type(ctx),
+                        op.get_result(0).get_type(ctx),
+                    )
+                };
+                if projection(original)? != projection(op)? {
+                    return pliron::verify_err_noloc!(LosslessRepresentationErr(
+                        "specialization changed the accepted variant tags".into()
+                    ));
+                }
+            }
+            _ => {}
+        }
     }
     Ok(())
 }
@@ -67,13 +84,19 @@ fn replace_with_scalar(
     ctx: &mut Context,
     rewriter: &mut IRRewriter<DummyListener>,
     state: &super::super::State,
-    original: Ptr<Operation>,
+    (original, kind): (Ptr<Operation>, OperationKind),
     op: Ptr<Operation>,
 ) -> bool {
-    let result = original.deref(ctx).results().next();
-    if let Some(value) = result
-        && can_specialize_value(ctx, state, value)
-        && let Some(domain) = state.representation(value)
+    let Some(result) = op.deref(ctx).results().next() else {
+        return false;
+    };
+    let ty = result.get_type(ctx);
+    let integer = Integer::from_type(ctx, ty);
+    if let Some(domain) = integer
+        && matches!(
+            kind,
+            OperationKind::Unknown | OperationKind::Intrinsic(Intrinsic::ParseInt)
+        )
         && let Some(bits) = literal(ctx, original)
     {
         let constant = domain.constant(ctx, bits).get_operation();
@@ -81,7 +104,7 @@ fn replace_with_scalar(
         rewriter.replace_operation(ctx, op, constant);
         return true;
     }
-    let Some(intrinsic) = crate::intrinsics::intrinsic_of(ctx, original) else {
+    let OperationKind::Intrinsic(intrinsic) = kind else {
         return false;
     };
     let first_arg = op.deref(ctx).operands().next();
@@ -89,23 +112,19 @@ fn replace_with_scalar(
     if let Some((value, orig_arg)) = first_arg.zip(orig_arg)
         && (Integer::from_type(ctx, value.get_type(ctx)).is_some()
             || state.representation(orig_arg).is_some())
-        && (intrinsic == crate::intrinsics::Intrinsic::BigIntToNumber
-            || intrinsic.policy().numeric == Some(crate::intrinsics::BuiltinContract::Round))
-        && (intrinsic == crate::intrinsics::Intrinsic::BigIntToNumber
-            || Integer::from_type(ctx, op.deref(ctx).get_result(0).get_type(ctx)).is_some())
+        && (intrinsic == Intrinsic::BigIntToNumber
+            || (integer.is_some()
+                && intrinsic.policy().numeric == Some(crate::intrinsics::BuiltinContract::Round)))
     {
-        let ty = op.deref(ctx).get_result(0).get_type(ctx);
         let cast = NumericCastOp::new(ctx, value, ty).get_operation();
         rewriter.insert_operation(ctx, cast);
         rewriter.replace_operation(ctx, op, cast);
         return true;
     }
-    if intrinsic == crate::intrinsics::Intrinsic::BigIntNegate
+    if intrinsic == Intrinsic::BigIntNegate
         && let Some(value) = first_arg
-        && let Some(res) = result
-        && let Some(domain) = state.representation(res)
+        && let Some(domain) = integer
     {
-        let ty = domain.ty(ctx);
         let zero = domain.constant(ctx, 0);
         rewriter.insert_operation(ctx, zero.get_operation());
         let value = if value.get_type(ctx) == ty {
@@ -121,11 +140,10 @@ fn replace_with_scalar(
         rewriter.replace_operation(ctx, op, negated);
         return true;
     }
-    if intrinsic == crate::intrinsics::Intrinsic::ParseInt
+    if intrinsic == Intrinsic::ParseInt
         && let Some(parsed) = super::super::domains::const_parsed_int(ctx, original)
     {
-        let res_ty = op.deref(ctx).get_result(0).get_type(ctx);
-        let constant = ConstantOp::new(ctx, parsed_constant(ctx, res_ty, parsed)).get_operation();
+        let constant = ConstantOp::new(ctx, parsed_constant(ctx, ty, parsed)).get_operation();
         rewriter.insert_operation(ctx, constant);
         rewriter.replace_operation(ctx, op, constant);
         return true;
@@ -157,13 +175,10 @@ fn parsed_constant(
 /// Operand types an intrinsic keeps from its retyped arguments or result.
 fn intrinsic_operand_types(
     ctx: &Context,
-    original: Ptr<Operation>,
+    intrinsic: Intrinsic,
     op: Ptr<Operation>,
     expected: &mut [TypeHandle],
 ) {
-    let Some(intrinsic) = crate::intrinsics::intrinsic_of(ctx, original) else {
-        return;
-    };
     let res_ty = || op.deref(ctx).get_result(0).get_type(ctx);
     match intrinsic {
         _ if intrinsic.int32_operands() => {
@@ -182,17 +197,17 @@ fn intrinsic_operand_types(
                 expected.fill(res_ty);
             }
         }
-        crate::intrinsics::Intrinsic::ParseInt => {
+        Intrinsic::ParseInt => {
             if res_ty().deref(ctx).is::<crate::types::NumericType>() {
                 expected[1] = crate::types::NumericType::get(ctx).into();
             }
         }
-        crate::intrinsics::Intrinsic::NumberToString
-        | crate::intrinsics::Intrinsic::NumberToStringRadix
-        | crate::intrinsics::Intrinsic::NumberIsNaN
-        | crate::intrinsics::Intrinsic::NumberIsFinite
-        | crate::intrinsics::Intrinsic::NumberIsInteger
-        | crate::intrinsics::Intrinsic::NumberIsSafeInteger => {
+        Intrinsic::NumberToString
+        | Intrinsic::NumberToStringRadix
+        | Intrinsic::NumberIsNaN
+        | Intrinsic::NumberIsFinite
+        | Intrinsic::NumberIsInteger
+        | Intrinsic::NumberIsSafeInteger => {
             let arg_ty = op.deref(ctx).get_operand(0).get_type(ctx);
             if arg_ty.deref(ctx).is::<crate::types::NumericType>()
                 || Integer::from_type(ctx, arg_ty).is_some()
@@ -211,187 +226,178 @@ fn operand_types(
     state: &super::super::State,
     implementations: &Implementations,
     implementation: &Implementation,
-    (original, kind): (Ptr<Operation>, crate::semantics::OperationKind),
+    (original, kind): (Ptr<Operation>, OperationKind),
     op: Ptr<Operation>,
     expected: &mut Vec<TypeHandle>,
 ) -> Result<()> {
     let operand_ty = |ctx: &Context, index: usize| op.deref(ctx).get_operand(index).get_type(ctx);
     let result_ty = |ctx: &Context| op.deref(ctx).get_result(0).get_type(ctx);
-    if let Some(&child) = state.calls.get(&original) {
-        let callee = implementations.of(child);
-        let name = IdentifierAttr::new(callee.function.get_symbol_name(ctx));
-        let asynchronous = if let Some(call) = Operation::get_op::<AsyncCallOp>(op, ctx) {
-            call.set_attr_perry_async_callee(ctx, name);
-            true
-        } else {
-            Operation::get_op::<CallOp>(op, ctx)
-                .expect("call")
-                .set_attr_perry_callee(ctx, name);
-            false
-        };
-        expected.clone_from(&callee.arguments);
-        let results = op.deref(ctx).get_num_results();
-        for (index, ty) in (0..results).zip(&callee.results) {
-            let value = op.deref(ctx).get_result(index);
-            let ty = if asynchronous {
-                PromiseType::get(ctx, *ty).into()
+    match kind {
+        OperationKind::Intrinsic(i) => intrinsic_operand_types(ctx, i, op, expected),
+        OperationKind::Call { asynchronous } if let Some(child) = state.child(original) => {
+            let callee = implementations.of(child);
+            let name = IdentifierAttr::new(callee.function.get_symbol_name(ctx));
+            if asynchronous {
+                Operation::get_op::<AsyncCallOp>(op, ctx)
+                    .expect("async call")
+                    .set_attr_perry_async_callee(ctx, name);
             } else {
-                *ty
-            };
-            value.set_type(ctx, ty);
+                Operation::get_op::<CallOp>(op, ctx)
+                    .expect("call")
+                    .set_attr_perry_callee(ctx, name);
+            }
+            expected.clone_from(&callee.arguments);
+            let results = op.deref(ctx).get_num_results();
+            for (index, ty) in (0..results).zip(&callee.results) {
+                let value = op.deref(ctx).get_result(index);
+                let ty = if asynchronous {
+                    PromiseType::get(ctx, *ty).into()
+                } else {
+                    *ty
+                };
+                value.set_type(ctx, ty);
+            }
         }
-    } else if crate::is_any::<(crate::GlobalLoadOp, crate::StoreOp)>(ctx, original) {
-        let slot = operand_ty(ctx, 0);
-        expected[0] = slot;
-        if let Some(stored) = expected.get_mut(1) {
-            *stored = TypedHandle::<crate::SlotType>::from_handle(slot, ctx)?
+        OperationKind::GlobalLoad | OperationKind::Mutate(Mutation::Local) => {
+            let slot = operand_ty(ctx, 0);
+            expected[0] = slot;
+            if let Some(stored) = expected.get_mut(1) {
+                *stored = TypedHandle::<crate::SlotType>::from_handle(slot, ctx)?
+                    .deref(ctx)
+                    .value();
+            }
+        }
+        OperationKind::Await => {
+            let promise = operand_ty(ctx, 0);
+            let payload = TypedHandle::<PromiseType>::from_handle(promise, ctx)?
+                .deref(ctx)
+                .value();
+            let result = op.deref(ctx).get_result(0);
+            result.set_type(ctx, payload);
+            expected[0] = promise;
+        }
+        _ if let Some(index) = kind.promise_payload() => {
+            expected[index] = TypedHandle::<PromiseType>::from_handle(result_ty(ctx), ctx)?
                 .deref(ctx)
                 .value();
         }
-    } else if kind == crate::semantics::OperationKind::Await {
-        let promise = operand_ty(ctx, 0);
-        let payload = TypedHandle::<PromiseType>::from_handle(promise, ctx)?
-            .deref(ctx)
-            .value();
-        let result = op.deref(ctx).get_result(0);
-        result.set_type(ctx, payload);
-        expected[0] = promise;
-    } else if let Some(index) = kind.promise_payload() {
-        expected[index] = TypedHandle::<PromiseType>::from_handle(result_ty(ctx), ctx)?
-            .deref(ctx)
-            .value();
-    } else if Operation::get_op::<crate::heap::AllocOp>(original, ctx).is_some() {
-        if let Some(fields) = result_ty(ctx)
-            .deref(ctx)
-            .downcast_ref::<crate::types::RecordType>()
-            .and_then(|r| r.fields().ok())
-        {
-            for (slot, &(_, fty)) in expected.iter_mut().zip(fields) {
-                *slot = fty;
+        OperationKind::Allocate { array: false } => {
+            if let Some(fields) = result_ty(ctx)
+                .deref(ctx)
+                .downcast_ref::<crate::types::RecordType>()
+                .and_then(|r| r.fields().ok())
+            {
+                for (slot, &(_, fty)) in expected.iter_mut().zip(fields) {
+                    *slot = fty;
+                }
             }
         }
-    } else if crate::is_any::<(
-        FieldGetOp,
-        FieldPresentOp,
-        ArrayGetOp,
-        ArrayAtOp,
-        ArrayLenOp,
-        crate::collections::ArrayPresentOp,
-        crate::collections::ArrayIsDenseOp,
-        crate::collections::ArrayHoleOp,
-    )>(ctx, original)
-        || crate::is_any::<(ArrayTruncateOp, IsUndefinedOp, IsNullOp, NumericCastOp)>(ctx, original)
-        || Operation::is_op::<crate::intrinsics::JsonStringifyOp>(original, ctx)
-    {
-        // The first operand keeps its retyped type.
-        expected[0] = operand_ty(ctx, 0);
-    } else if crate::is_any::<(UnwrapOp, ToNumberOp)>(ctx, original) {
-        let orig_arg_ty = original.deref(ctx).get_operand(0).get_type(ctx);
-        expected[0] = if let Some(absence) = crate::optional::absence(ctx, orig_arg_ty) {
-            crate::types::OptionalType::get_with(ctx, result_ty(ctx), absence).into()
-        } else {
-            operand_ty(ctx, 0)
-        };
-    } else if Operation::get_op::<crate::optional::OptionalCastOp>(original, ctx).is_some() {
-        let orig_arg_ty = original.deref(ctx).get_operand(0).get_type(ctx);
-        expected[0] = if let (Some(inner), Some(absence)) = (
-            crate::optional::optional_value(ctx, result_ty(ctx)),
-            crate::optional::absence(ctx, orig_arg_ty),
-        ) {
-            crate::types::OptionalType::get_with(ctx, inner, absence).into()
-        } else {
-            operand_ty(ctx, 0)
-        };
-    } else if let Some(fs) = Operation::get_op::<crate::heap::FieldSetOp>(original, ctx) {
-        let base_ty = operand_ty(ctx, 0);
-        expected[0] = base_ty;
-        let field_name = fs.field(ctx);
-        if let Some(&(_, fty)) = base_ty
-            .deref(ctx)
-            .downcast_ref::<crate::types::RecordType>()
-            .and_then(|r| r.fields().ok())
-            .and_then(|f| f.iter().find(|(n, _)| *n == field_name))
-        {
-            expected[1] = fty;
+        OperationKind::Project(Projection::Field(_) | Projection::Element { .. })
+        | OperationKind::PresenceTest
+        | OperationKind::Mutate(Mutation::Truncate | Mutation::Hole)
+        | OperationKind::NumericCast
+        | OperationKind::Stringify
+        | OperationKind::VariantTag
+        | OperationKind::VariantPayload
+        | OperationKind::ArrayLength => {
+            // The first operand keeps its retyped type.
+            expected[0] = operand_ty(ctx, 0);
         }
-    } else if Operation::get_op::<crate::collections::ArrayNewOp>(original, ctx).is_some() {
-        if let Some(elem_ty) = array_element(ctx, result_ty(ctx)) {
-            expected.fill(elem_ty);
-        }
-    } else if crate::is_any::<(ArrayPushOp, ArraySetOp)>(ctx, original) {
-        // The stored element is the last operand: `push(array, value)`, `set(array, index, value)`.
-        let base_ty = operand_ty(ctx, 0);
-        expected[0] = base_ty;
-        if let Some(elem_ty) = array_element(ctx, base_ty)
-            && let Some(value) = expected.last_mut()
-        {
-            *value = elem_ty;
-        }
-    } else if crate::is_any::<(ArrayExtendOp, ConcatOp, ConcatReuseOp, ConcatSegmentsOp)>(
-        ctx, original,
-    ) {
-        for (index, slot) in expected.iter_mut().enumerate() {
-            *slot = operand_ty(ctx, index);
-        }
-    } else if Operation::get_op::<crate::optional::WrapOp>(original, ctx).is_some() {
-        if let Some(inner_ty) = crate::optional::optional_value(ctx, result_ty(ctx)) {
-            expected[0] = inner_ty;
-        }
-    } else if Operation::get_op::<BinaryOp>(original, ctx).is_some() {
-        let res_ty = result_ty(ctx);
-        expected.fill(res_ty);
-        if res_ty.deref(ctx).is::<crate::types::NumericType>()
-            && let Some(cloned_bin) = Operation::get_op::<BinaryOp>(op, ctx)
-            && matches!(
-                cloned_bin.kind(ctx),
-                BinaryKind::Add | BinaryKind::Sub | BinaryKind::Mul
-            )
-        {
-            let orig_res = original.deref(ctx).get_result(0);
-            cloned_bin.set_unconstrained(ctx, !state.is_constrained(orig_res));
-        }
-    } else if Operation::get_op::<CompareOp>(original, ctx).is_some() {
-        let inputs = [
-            original.deref(ctx).get_operand(0),
-            original.deref(ctx).get_operand(1),
-        ];
-        if let Some(domain) = comparison_domain(ctx, state, &inputs) {
-            expected.fill(domain.ty(ctx));
-        } else if inputs[0]
-            .get_type(ctx)
-            .deref(ctx)
-            .is::<crate::types::BigIntType>()
-        {
-            expected.fill(inputs[0].get_type(ctx));
-        } else {
-            let (l_ty, r_ty) = (operand_ty(ctx, 0), operand_ty(ctx, 1));
-            let is_num = |t: TypeHandle| {
-                let inner = crate::optional::present_type(ctx, t);
-                inner.deref(ctx).is::<crate::types::NumericType>()
-                    || Integer::from_type(ctx, inner).is_some_and(|int| int.bits() == 64)
+        OperationKind::Project(
+            read @ (Projection::Present | Projection::ToNumber | Projection::Cast),
+        ) => {
+            let source = original.deref(ctx).get_operand(0).get_type(ctx);
+            let payload = if read == Projection::Cast {
+                crate::optional::optional_value(ctx, result_ty(ctx))
+            } else {
+                Some(result_ty(ctx))
             };
-            if is_num(l_ty) || is_num(r_ty) {
-                let numeric = crate::types::NumericType::get(ctx).into();
-                let target = match crate::optional::absence(ctx, l_ty)
-                    .or_else(|| crate::optional::absence(ctx, r_ty))
-                {
-                    Some(absence) => {
-                        crate::types::OptionalType::get_with(ctx, numeric, absence).into()
-                    }
-                    None => numeric,
-                };
-                expected.fill(target);
-            } else if super::super::heap::aggregate(ctx, l_ty) {
-                expected.fill(l_ty);
-            } else if super::super::heap::aggregate(ctx, r_ty) {
-                expected.fill(r_ty);
+            expected[0] = match (payload, crate::optional::absence(ctx, source)) {
+                (Some(inner), Some(absence)) => OptionalType::get_with(ctx, inner, absence).into(),
+                _ => operand_ty(ctx, 0),
+            };
+        }
+        OperationKind::Mutate(Mutation::Field { slot }) => {
+            let base_ty = operand_ty(ctx, 0);
+            expected[0] = base_ty;
+            if let Some(fty) = slot.field_type(ctx, base_ty) {
+                expected[1] = fty;
             }
         }
-    } else if Operation::get_op::<ReturnOp>(original, ctx).is_some() {
-        expected.clone_from(&implementation.results);
-    } else {
-        for (position, argument) in pliron_control::forwarded_arguments(ctx, op) {
-            expected[position] = argument.get_type(ctx);
+        OperationKind::Allocate { array: true } => {
+            if let Some(elem_ty) = array_element(ctx, result_ty(ctx)) {
+                expected.fill(elem_ty);
+            }
+        }
+        OperationKind::Mutate(Mutation::Element { .. }) => {
+            // The stored element is the last operand: `push(array, value)`, `set(array, index, value)`.
+            let base_ty = operand_ty(ctx, 0);
+            expected[0] = base_ty;
+            if let Some(elem_ty) = array_element(ctx, base_ty)
+                && let Some(value) = expected.last_mut()
+            {
+                *value = elem_ty;
+            }
+        }
+        OperationKind::Mutate(Mutation::Extend) | OperationKind::Concat { .. } => {
+            for (index, slot) in expected.iter_mut().enumerate() {
+                *slot = operand_ty(ctx, index);
+            }
+        }
+        OperationKind::Project(Projection::Wrap) => {
+            if let Some(inner_ty) = crate::optional::optional_value(ctx, result_ty(ctx)) {
+                expected[0] = inner_ty;
+            }
+        }
+        OperationKind::Binary { op: binary, .. } => {
+            let res_ty = result_ty(ctx);
+            expected.fill(res_ty);
+            if res_ty.deref(ctx).is::<crate::types::NumericType>()
+                && let Some(cloned_bin) = Operation::get_op::<BinaryOp>(op, ctx)
+                && binary.is_ring_operation()
+            {
+                let orig_res = original.deref(ctx).get_result(0);
+                cloned_bin.set_unconstrained(ctx, !state.is_constrained(orig_res));
+            }
+        }
+        OperationKind::Compare => {
+            let inputs = [
+                original.deref(ctx).get_operand(0),
+                original.deref(ctx).get_operand(1),
+            ];
+            if let Some(domain) = comparison_domain(ctx, state, &inputs) {
+                expected.fill(domain.ty(ctx));
+            } else if inputs[0]
+                .get_type(ctx)
+                .deref(ctx)
+                .is::<crate::types::BigIntType>()
+            {
+                expected.fill(inputs[0].get_type(ctx));
+            } else {
+                let (l_ty, r_ty) = (operand_ty(ctx, 0), operand_ty(ctx, 1));
+                if is_lossless_type(ctx, l_ty) || is_lossless_type(ctx, r_ty) {
+                    let numeric = crate::types::NumericType::get(ctx).into();
+                    let target = match crate::optional::absence(ctx, l_ty)
+                        .or_else(|| crate::optional::absence(ctx, r_ty))
+                    {
+                        Some(absence) => {
+                            crate::types::OptionalType::get_with(ctx, numeric, absence).into()
+                        }
+                        None => numeric,
+                    };
+                    expected.fill(target);
+                } else if super::super::heap::aggregate(ctx, l_ty) {
+                    expected.fill(l_ty);
+                } else if super::super::heap::aggregate(ctx, r_ty) {
+                    expected.fill(r_ty);
+                }
+            }
+        }
+        OperationKind::Return => expected.clone_from(&implementation.results),
+        _ => {
+            for (position, argument) in pliron_control::forwarded_arguments(ctx, op) {
+                expected[position] = argument.get_type(ctx);
+            }
         }
     }
     Ok(())
@@ -420,31 +426,24 @@ fn coerce_operands(
         if value.get_type(ctx) == ty {
             continue;
         }
-        if let Some(def_op) = value.defining_op() {
-            let absent = if Operation::get_op::<crate::optional::UndefinedOp>(def_op, ctx).is_some()
-            {
-                Some(crate::optional::UndefinedOp::with_type(ctx, ty).get_operation())
-            } else if Operation::get_op::<crate::optional::OmittedOp>(def_op, ctx).is_some() {
-                Some(crate::optional::OmittedOp::with_type(ctx, ty).get_operation())
-            } else if Operation::get_op::<crate::optional::NullOp>(def_op, ctx).is_some() {
-                Some(crate::optional::NullOp::new(ctx, ty).get_operation())
-            } else {
-                None
-            };
-            if let Some(absent) = absent {
-                rewriter.insert_operation(ctx, absent);
-                let replacement = absent.deref(ctx).get_result(0);
-                Operation::replace_operand(op, ctx, index, replacement);
-                continue;
-            }
+        if let Some(kind) = value
+            .defining_op()
+            .and_then(|op| crate::stored_absence(ctx, op))
+        {
+            let absent = crate::optional::new_absent(ctx, kind, ty);
+            rewriter.insert_operation(ctx, absent);
+            let replacement = absent.deref(ctx).get_result(0);
+            Operation::replace_operand(op, ctx, index, replacement);
+            continue;
         }
         let mut value = value;
         if ty.deref(ctx).is::<crate::types::NumericType>()
-            && let Some(&child) = state.calls.get(&original)
+            && let Some(child) = state.child(original)
             && let Some(val_int) = Integer::from_type(ctx, value.get_type(ctx))
-            && analysis.bodies[&analysis.keys[child].function]
+            && analysis
+                .body(child)
                 .parameters
-                .get(index)
+                .get_index(index)
                 .is_some_and(|&p| analysis.states[child].is_constrained(p))
             && let Some(orig_res) = result
         {
@@ -454,12 +453,9 @@ fn coerce_operands(
                 .width(orig_res)
                 .or_else(|| state.representation(orig_res))
             {
-                let common = val_int.common(req_int);
-                if val_int.signed() && !common.signed() {
-                    val_int.unconstrained()
-                } else {
-                    common
-                }
+                val_int
+                    .exact_common(req_int)
+                    .unwrap_or_else(|| val_int.unconstrained())
             } else {
                 val_int
             };

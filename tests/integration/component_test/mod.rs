@@ -456,6 +456,38 @@ fn record_fields_survive_inheritance_and_intersections() -> Result<()> {
 }
 
 #[test]
+fn list_elements_widen_required_fields_at_the_wit_boundary() -> Result<()> {
+    boundary!(
+        r#"package test:projection;
+interface types { record entry { name: option<string> } }
+world boundary { use types.{entry}; export entries: func() -> list<entry>; }"#
+    );
+    for declaration in [
+        "interface Entry { name?: string }",
+        "import type { Entry } from 'test:projection/types';",
+    ] {
+        for expression in [r#"[make("x")]"#, r#"["x"].map(make)"#] {
+            let source = format!(
+                r#"
+                {declaration}
+                function make(name: string): {{ name: string }} {{ return {{ name }} }}
+                export function entries(): Entry[] {{ return {expression} }}
+            "#
+            );
+            let mut guest = Instance::compile(WIT, &source)?;
+            guest.check(
+                "entries",
+                (),
+                &vec![Entry {
+                    name: Some("x".into()),
+                }],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn named_list_callbacks_preserve_wit_record_fields() -> Result<()> {
     boundary!(
         r#"package test:tracks;
@@ -488,6 +520,10 @@ export function replace() {
     const saved = lookup.index.get("x");
     lookup.index.set("x", other[0]);
     if (saved !== rows[0] || lookup.index.get("x") !== other[0]) return "wrong identity";
+    const table = index(rows);
+    table.set("y", {key: "added"});
+    const ordered: Row[] = [...table.values()].toSorted((a, b) => a.key.localeCompare(b.key));
+    if (ordered[0].key !== "added" || ordered[1] !== saved) return "wrong entry";
     return before + ":" + read(lookup) + ":" + saved?.key;
 }
 
@@ -495,9 +531,16 @@ interface Song { title: string; artist: string }
 interface Present { name: string; tracks: Song[] }
 function make(name: string): Present { return { name, tracks: [{title: name, artist: 'quartet'}] }; }
 export function entries(): Entry[] { return ['dawn'].map(make); }
+function byTitle<T extends {title: string}>(rows: T[]): Map<string, T> {
+  return new Map(rows.map(row => [row.title, row] as const));
+}
 export function describe(tracks: Playlist, rename: boolean): string {
   const first = tracks.find(track => track.title.length > 0);
   if (first === undefined) return "";
+  const table = byTitle(tracks);
+  table.set("added", { title: "added", artist: first.artist });
+  const ordered: Playlist = [...table.values()].toSorted((a, b) => a.title.localeCompare(b.title));
+  if (ordered[0].title !== "added" || ordered[1] !== first) return "wrong track";
   const result = rename ? { ...first, title: "remix" } : first;
   return result.title + "/" + result.artist;
 }"#;
@@ -1071,13 +1114,54 @@ fn recursive_json_schemas_produce_independent_checked_native_graphs() -> Result<
 }
 
 #[test]
+fn variant_payloads_share_numeric_storage_across_tags() -> Result<()> {
+    boundary!(
+        r#"package test:series;
+        world boundary {
+            record series { values: list<f64> }
+            variant sample { empty, data(series), mirror(series) }
+            variant wider { annotation(string), empty, data(series), mirror(series) }
+            export parsed: func(text: string) -> sample;
+            export adjust: func(input: sample, text: string) -> string;
+        }"#
+    );
+    let mut component = Instance::compile(
+        WIT,
+        r#"
+        import type { Sample, Wider } from './types/world';
+        export function parsed(text: string): Sample {
+            return { tag: "data", val: { values: [parseInt(text)] } };
+        }
+        function show(s: Sample) { return s.tag === "empty" ? "-" : s.val.values.join(","); }
+        export function adjust(input: Sample, text: string): string {
+            const view: Wider = input;
+            if (view.tag !== "data") return show(parsed(text));
+            const values = view.val.values;
+            values.push(parseInt(text));
+            const out: Sample = { tag: "mirror", val: { values } };
+            return show(out);
+        }
+        "#,
+    )?;
+    let data = Sample::Data(Series { values: vec![3.25] });
+    let wide = "9007199254740993";
+    component.check("adjust", (&data, wide), &format!("3.25,{wide}"))?;
+    component.check("adjust", (&Sample::Empty, wide), &wide.to_owned())?;
+    component.check(
+        "parsed",
+        ("1",),
+        &Sample::Data(Series { values: vec![1.0] }),
+    )
+}
+
+#[test]
 fn heterogeneous_variants_keep_only_the_active_payload() -> Result<()> {
     boundary!(
         r#"
         package test:variant-values;
         world boundary {
             record point { x: f64, label: string }
-            variant value { empty, number(f64), text(string), point(point), bytes(list<u8>) }
+            variant value { empty, number(f64), text(string), alias(string), maybe(option<string>), point(point), bytes(list<u8>) }
             type fallback-value = value;
             record packet { values: list<value>, optional: option<value>, current: value }
             variant only { wide(tuple<u64, s64>) }
@@ -1089,6 +1173,7 @@ fn heterogeneous_variants_keep_only_the_active_payload() -> Result<()> {
             export inspect: func(value: packet) -> packet;
             export choose: func(packet: packet, fallback: fallback-value, use-current: bool) -> value;
             export make: func(which: u32) -> value;
+            export project: func(points: list<point>, value: value, rename: bool) -> list<value>;
             export describe: func(value: value) -> result<string>;
         }
         "#
@@ -1096,7 +1181,7 @@ fn heterogeneous_variants_keep_only_the_active_payload() -> Result<()> {
     let mut component = Instance::compile(
         WIT,
         r#"
-        import type { FallbackValue, Only, Outer, Packet, Value, WitInput } from './types/world';
+        import type { FallbackValue, Only, Outer, Packet, Point, Value, WitInput } from './types/world';
         export function single(v: Only | null) { return v; }
         export function joined(value: Outer) { return value; }
         export function echo(values: Value[]) { return values; }
@@ -1112,13 +1197,31 @@ fn heterogeneous_variants_keep_only_the_active_payload() -> Result<()> {
             if (which === 3) return { tag: 'point', val: { x: 7, label: 'seven' } };
             return { tag: 'bytes', val: 'byte text' };
         }
+        export function project(points: Point[], value: Value, rename: boolean): Value[] {
+            class Label {
+                constructor(xs: any) { xs[Symbol.toStringTag] = "Coordinates"; }
+            }
+            function install(xs: any) { xs[Symbol.iterator] = () => [7].values(); }
+            const other: any = [1];
+            new Label(other);
+            install(other);
+            if ([...other][0] !== 7) return [];
+            const visit = rename ? (xs: Point[]) => { xs[0].label = "fresh"; } : JSON.parse("null");
+            if (visit) visit(points);
+            const out: Value[] = [];
+            for (const p of points) {
+                if (value.tag !== "point") break;
+                const label = value.val.label + ":" + p.label;
+                out.push({ tag: "point", val: { label, x: value.val.x } });
+            }
+            return out;
+        }
         export function describe(value: Value) {
             switch (value.tag) {
-                case 'empty': return 'none';
                 case 'number': return String(value.val + 1);
-                case 'text': return value.val + '!';
                 case 'point': return value.val.label + ':' + value.val.x;
-                default: return new TextDecoder().decode(value.val);
+                case 'bytes': return new TextDecoder().decode(value.val);
+                default: return value.val === undefined ? 'none' : value.val === null ? 'nil' : value.val + '!';
             }
         }
         "#,
@@ -1144,11 +1247,32 @@ fn heterogeneous_variants_keep_only_the_active_payload() -> Result<()> {
         component.check("make", (index as u32,), value)?;
         component.check("describe", (value,), &Ok::<_, ()>(expected.to_owned()))?;
     }
+    for (value, expected) in [
+        (Value::Alias("alias".into()), "alias!"),
+        (Value::Maybe(Some("word".into())), "word!"),
+        (Value::Maybe(None), "nil"),
+    ] {
+        component.check("describe", (value,), &Ok::<_, ()>(expected.to_owned()))?;
+    }
     let packet = Packet {
         optional: Some(values[2].clone()),
         current: values[3].clone(),
         values,
     };
+    let points = vec![Point {
+        x: 2.0,
+        label: "old".into(),
+    }];
+    for (rename, label) in [(false, "seven:old"), (true, "seven:fresh")] {
+        component.check(
+            "project",
+            (&points, &packet.current, rename),
+            &vec![Value::Point(Point {
+                x: 7.0,
+                label: label.into(),
+            })],
+        )?;
+    }
     for (use_current, expected) in [(true, &packet.current), (false, &Value::Empty)] {
         component.check("choose", (&packet, &Value::Empty, use_current), expected)?;
     }

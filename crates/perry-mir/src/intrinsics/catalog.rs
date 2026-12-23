@@ -115,6 +115,7 @@ macro_rules! intrinsic_catalog {
                 NumberExtremum = "perry_number_extremum" (I32, I64, I32, I64, I32, I32) -> I32;
                 NumberRelation = "perry_number_relation" (I32, I64, I32, I64) -> I32;
                 F64Rem = "perry_f64_rem" (F64, F64) -> F64;
+                InstanceEnter = "perry_instance_enter" () -> I32;
                 TaskEnter = "perry_task_enter" () -> I32;
                 TaskResume = "perry_task_resume" (I32);
                 TaskSuspend = "perry_task_suspend" () -> I32;
@@ -223,8 +224,10 @@ macro_rules! intrinsic_catalog {
                 JsonHasPrivate = "std_json_has_private" [JsonHasPrivate = "json_has_private" (Json, Json, String, Index) -> (Bool), Throws, Conservative;];
                 JsonHasProperty = "std_json_has_property" [JsonHasProperty = "json_has_property" (Json, Json, Bool) -> (Bool), Throws, Conservative;];
                 JsonPropertyWrite = "std_json_property_write" [JsonPropertyWrite = "json_property_write" (Json, Json, Json, Bool) -> (Json), Throws, Conservative;];
+                JsonOwnData = "std_json_own_data" [JsonOwnData = "json_own_data" (Json, Json) -> (Json), Effectful, None;];
                 JsonPropertyRead = "std_json_property_read" [JsonPropertyRead = "json_property_read" (Json, Json, Bool) -> (Json), Throws, Conservative;];
                 JsonCopyKeys = "std_json_copy_keys" [JsonCopyKeys = "json_copy_keys" (Json) -> (JsonArray), Throws, Conservative;];
+                JsonCheckKeyBase = "std_json_check_key_base" [JsonCheckKeyBase = "json_check_key_base" (Json, Json, Bool) -> (), Throws, None;];
                 JsonRequireCoercible = "std_json_require_coercible" [JsonRequireCoercible = "json_require_coercible" (Json) -> (), Throws, None;];
                 JsonCheckObject = "std_json_check_object" [JsonCheckObject = "json_check_object" (Json) -> (), Throws, None;];
                 JsonOwnKeys = "std_json_own_keys" [JsonOwnKeys = "json_own_keys" (Json) -> (JsonArray), Throws, Conservative;];
@@ -449,8 +452,10 @@ macro_rules! intrinsic_catalog {
                 SetCollectionSlot = "std_set_collection_slot" [SetCollectionSlot = "set_collection_slot" (Json, Number, Json) -> (), Throws, None;];
                 JsonHasBrand = "std_json_has_brand" [JsonHasBrand = "json_has_brand" (Json, String) -> (Bool), Pure, None;];
                 JsonInstanceOf = "std_json_instanceof" [JsonInstanceOf = "json_instanceof" (Json, String) -> (Bool), Pure, Conservative;];
-                JsonGenerator = "std_json_generator" [JsonGenerator = "json_generator" (WeakCollection, Json, Json, String) -> (Json), Effectful, Conservative;];
-                JsonGeneratorProperties = "std_json_generator_properties" [JsonGeneratorProperties = "json_generator_properties" (Index, String) -> (Json), Effectful, Atomic;];
+                JsonGenerator = "std_json_generator" [JsonGenerator = "json_generator" (Reference, Json, Index) -> (Json), Effectful, Conservative;];
+                JsonGeneratorFrame = "std_json_generator_frame" [JsonGeneratorFrame = "json_generator_frame" (Json) -> (Json), Pure, None;];
+                JsonGeneratorIndex = "std_json_generator_index" [JsonGeneratorIndex = "json_generator_index" (Json) -> (Number), Pure, None;];
+                JsonGeneratorProperties = "std_json_generator_properties" [JsonGeneratorProperties = "json_generator_properties" (Index, Bool) -> (Json), Effectful, Atomic;];
                 JsonIterNew = "std_json_iter_new" [JsonIterNew = "json_iter_new" (Json, Index) -> (Json), Effectful, Conservative;];
                 JsonIterBegin = "std_json_iter_begin" [JsonIterBegin = "json_iter_begin" (Json) -> (Json), Throws, Conservative;];
                 JsonIterAdvance = "std_json_iter_advance" [JsonIterAdvance = "json_iter_advance" (Json, Number) -> (Number), Effectful, None;];
@@ -462,6 +467,7 @@ macro_rules! intrinsic_catalog {
                 JsonArrayJoin = "std_json_array_join" [JsonArrayJoin = "json_array_join" (Json, Json) -> (String), Throws, Conservative;];
                 JsonIterationBound = "std_json_iteration_bound" [JsonIterationBound = "json_iteration_bound" (Json, Bool) -> (Number), Throws, Conservative;];
                 JsonIteratorNext = "std_json_iterator_next" [JsonIteratorNext = "json_iterator_next" (Json, Number, JsonArray, Number) -> (Number), Throws, Conservative;];
+                JsonIteratorResult = "std_json_iterator_result" [JsonIteratorResult = "json_iterator_result" (Json, Bool) -> (Json), Effectful, Atomic;];
                 StdJsonObject = "std_json_object" [JsonObject = "json_object" () -> (Json), Effectful, Atomic;];
                 StdJsonSet = "std_json_set" [JsonSet = "json_set" (Json, Json, Json) -> (), Effectful, Conservative;];
                 StdJsonToNumber = "std_json_to_number" [JsonToNumber = "json_to_number" (Json) -> (Number), Throws, Conservative;];
@@ -471,6 +477,7 @@ macro_rules! intrinsic_catalog {
                 StdJsonPrimitiveDisplay = "std_json_primitive_display" [JsonPrimitiveDisplay = "json_primitive_display" (Json) -> (String), Throws, Conservative;];
                 StdJsonPrimitiveString = "std_json_primitive_string" [JsonPrimitiveString = "json_primitive_string" (Json, Json) -> (String), Throws, Conservative;];
                 StdJsonString = "std_json_string" [JsonString = "json_string" (Json, Json) -> (String), Throws, Conservative;];
+                StdJsonTypeTag = "std_json_type_tag" [JsonTypeTag = "json_type_tag" (Json) -> (Index), Pure, None;];
                 StdJsonTypeOf = "std_json_type_of" [JsonTypeOf = "json_type_of" (Json) -> (String), Pure, Atomic;];
                 StdMathRandom = "std_math_random" [MathRandom = "math_random" () -> (Number), Effectful, None;];
                 StdMathExp = "std_math_exp" [MathExp = "math_exp" (Number) -> (Number), Pure, None;];
@@ -513,13 +520,10 @@ macro_rules! intrinsic_catalog {
                 RegexSetLastIndex = "std_regex_set_last_index" [RegexSetLastIndex = "regex_set_last_index" (Regex, Number) -> (), Effectful, None;];
                 RegexTest = "std_regex_test" [RegexTest = "regex_test" (String, Regex) -> (Bool), Effectful, None;];
                 StdRegexExecFrom = "std_regex_exec_from" [RegexExecFrom = "regex_exec_from" (String, Regex, Number) -> (NullOptStringArray), Pure, Atomic;];
-                StdRegexGroups = "std_regex_groups" [RegexGroups = "regex_groups" (MatchArray) -> (Json), Pure, None;];
-                StdRegexIndex = "std_regex_index" [RegexIndex = "regex_index" (MatchArray) -> (Number), Pure, None;];
-                StdRegexInput = "std_regex_input" [RegexInput = "regex_input" (MatchArray) -> (String), Pure, None;];
                 StdRegexExec = "std_regex_exec" [RegexExec = "regex_exec" (String, Regex) -> (NullOptStringArray), Effectful, Atomic;];
                 StdRegexMatch = "std_regex_match" [RegexMatch = "regex_match" (String, Regex) -> (NullOptStringArray), Effectful, Atomic;];
                 StdRegexMatchGlobal = "std_regex_match_global" [RegexMatchGlobal = "regex_match_global" (String, Regex) -> (NullOptStringArray), Effectful, Atomic;];
-                StdRegexReplace = "std_regex_replace" [RegexReplace = "regex_replace" (String, Regex, String) -> (String), Effectful, Atomic;];
+                StdRegexReplace = "std_regex_replace" [RegexReplace = "regex_replace" (String, Regex, String) -> (String), Throws, Atomic;];
                 StdRegexSearch = "std_regex_search" [RegexSearch = "regex_search" (String, Regex) -> (Number), Pure, None;];
                 StdRegexSplit = "std_regex_split" [
                     RegexSplit = "regex_split" (String, Regex) -> (OptStringArray), Pure, Atomic;
@@ -536,12 +540,12 @@ macro_rules! intrinsic_catalog {
                 StdStringIndex = "std_string_index" [StringIndex = "string_index" (String, Number) -> (OptString), Pure, Atomic;];
                 StdStringIndexOf = "std_string_index_of" [StringIndexOf = "string_index_of" (String, String, Number) -> (Number), Pure, None;];
                 StdStringLastIndexOf = "std_string_last_index_of" [StringLastIndexOf = "string_last_index_of" (String, String, Number) -> (Number), Pure, None;];
-                StdStringPadEnd = "std_string_pad_end" [StringPadEnd = "string_pad_end" (String, Number, String) -> (String), Pure, Atomic;];
-                StdStringPadStart = "std_string_pad_start" [StringPadStart = "string_pad_start" (String, Number, String) -> (String), Pure, Atomic;];
+                StdStringPadEnd = "std_string_pad_end" [StringPadEnd = "string_pad_end" (String, Number, String) -> (String), Throws, Atomic;];
+                StdStringPadStart = "std_string_pad_start" [StringPadStart = "string_pad_start" (String, Number, String) -> (String), Throws, Atomic;];
                 StdStringNormalize = "std_string_normalize" [StringNormalize = "string_normalize" (String, String) -> (String), Throws, Atomic;];
                 StdStringRepeat = "std_string_repeat" [StringRepeat = "string_repeat" (String, Number) -> (String), Throws, Atomic;];
-                StdStringReplace = "std_string_replace" [StringReplace = "string_replace" (String, String, String) -> (String), Pure, Atomic;];
-                StdStringReplaceAll = "std_string_replace_all" [StringReplaceAll = "string_replace_all" (String, String, String) -> (String), Pure, Atomic;];
+                StdStringReplace = "std_string_replace" [StringReplace = "string_replace" (String, String, String) -> (String), Throws, Atomic;];
+                StdStringReplaceAll = "std_string_replace_all" [StringReplaceAll = "string_replace_all" (String, String, String) -> (String), Throws, Atomic;];
                 StdStringSlice = "std_string_slice" [StringSlice = "string_slice" (String, Number, Number) -> (String), Pure, Atomic;];
                 StringArrayJoin = "std_string_array_join" [StringArrayJoin = "string_array_join" (StringArray, String) -> (String), Effectful, Atomic;];
                 StdStringSplit = "std_string_split" [StringSplit = "string_split" (String, String) -> (StringArray), Pure, Atomic;];

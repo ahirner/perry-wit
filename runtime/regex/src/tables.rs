@@ -1,9 +1,9 @@
 //! Bounded literal regexes compiled into immutable forward and reverse DFA tables.
-use super::{Error, ParsedRegex, Result};
+use super::{Error, ParsedRegex, Ranges, Result};
 use alloc::{collections::BTreeMap, format, vec, vec::Vec};
 use perry_abi::layout::regex::{
-    CAPTURE_PROGRAM, GLOBAL, GROUP_COUNT, LookCode, MAX_STATES, NAMES_OFFSET, NFA_HEADER, NfaOp,
-    PROGRAM_HEADER, REVERSE_OFFSET,
+    CAPTURE_PROGRAM, GLOBAL, GROUP_COUNT, LookCode, MAX_CAPTURES, MAX_STATES, NAMES_OFFSET,
+    NFA_HEADER, NfaOp, PROGRAM_HEADER, REVERSE_OFFSET,
 };
 use regex_automata::{
     Anchored, MatchKind,
@@ -15,7 +15,6 @@ use regex_automata::{
 /// The alphabet callback receives the address field offset and its 256 byte classes.
 pub fn compile(
     parsed: &ParsedRegex,
-    global: bool,
     mut alphabet: impl FnMut(usize, Vec<u8>) -> u32,
 ) -> Result<Vec<u8>> {
     let group_count = table_len::<u16>(1 + parsed.captures.count as usize)?;
@@ -28,7 +27,10 @@ pub fn compile(
     };
     let mut bytes = vec![0; PROGRAM_HEADER];
     bytes[GROUP_COUNT..GROUP_COUNT + 2].copy_from_slice(&group_count.to_le_bytes());
-    let forward = nfa(config.clone())?;
+    let forward = nfa(match parsed.ranges {
+        Ranges::Whole => config.clone().which_captures(thompson::WhichCaptures::None),
+        Ranges::Program => config.clone(),
+    })?;
     write_dfa(&mut alphabet, &mut bytes, &forward, Anchored::No)?;
     let props = parsed.hir.properties();
     let reverse = if let Some(width) = props
@@ -46,8 +48,8 @@ pub fn compile(
         offset
     };
     bytes[REVERSE_OFFSET..REVERSE_OFFSET + 4].copy_from_slice(&reverse.to_le_bytes());
-    bytes[GLOBAL] = u8::from(global);
-    if group_count > 1 {
+    bytes[GLOBAL] = u8::from(parsed.global());
+    if matches!(parsed.ranges, Ranges::Program) {
         let offset = table_len::<u32>(bytes.len())?;
         bytes[CAPTURE_PROGRAM..CAPTURE_PROGRAM + 4].copy_from_slice(&offset.to_le_bytes());
         write_nfa(&mut bytes, &forward)?;
@@ -207,9 +209,23 @@ fn write_nfa(body: &mut Vec<u8>, nfa: &thompson::NFA) -> Result<()> {
                 body.extend(table_len::<u16>(alt1.as_usize())?.to_le_bytes());
                 body.extend(table_len::<u16>(alt2.as_usize())?.to_le_bytes());
             }
-            State::Capture { next, slot, .. } => {
-                body.push(NfaOp::Capture as u8);
-                body.push(table_len::<u8>(slot.as_usize())?);
+            State::Capture {
+                next,
+                slot,
+                group_index,
+                ..
+            } => {
+                let group = group_index.as_usize();
+                if group > MAX_CAPTURES {
+                    let mask = if slot.as_usize().is_multiple_of(2) {
+                        table_len::<u8>(group - MAX_CAPTURES)?
+                    } else {
+                        0
+                    };
+                    body.extend([NfaOp::Reset as u8, mask]);
+                } else {
+                    body.extend([NfaOp::Capture as u8, table_len::<u8>(slot.as_usize())?]);
+                }
                 body.extend(table_len::<u16>(next.as_usize())?.to_le_bytes());
             }
             State::Match { .. } => body.push(NfaOp::Match as u8),

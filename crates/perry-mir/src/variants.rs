@@ -1,10 +1,7 @@
 //! Construction and checked payload access for closed tagged unions.
 use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract, Signature, Ty};
-use crate::{
-    optional::{absence, optional_value},
-    types::{StringType, VariantType},
-};
+use crate::{OptionalType, ValueKind, join::NoConsensus, optional::Carrier, types::VariantType};
 use pliron::{
     builtin::{attributes::StringAttr, op_interfaces::OneResultInterface},
     common_traits::Verify,
@@ -15,6 +12,7 @@ use pliron::{
     r#type::{TypeHandle, Typed},
     value::Value,
 };
+use std::{collections::HashSet, hash::Hash};
 
 impl VariantType {
     /// The case layout shared by tagged variants and JavaScript value unions.
@@ -25,6 +23,21 @@ impl VariantType {
             .map_or(ty, |union| union.variants());
         std::cell::Ref::filter_map(variants.deref(ctx), |ty| ty.downcast_ref::<Self>())
             .map_err(|_| pliron::verify_error_noloc!(InvalidVariant))
+    }
+
+    pub(crate) fn payloads(&self) -> impl Iterator<Item = (&str, TypeHandle)> {
+        self.cases()
+            .iter()
+            .filter_map(|(name, ty)| ty.map(|t| (name.as_str(), t)))
+    }
+
+    pub fn payload_type(
+        &self,
+        ctx: &Context,
+        tags: Option<&HashSet<&str>>,
+    ) -> std::result::Result<TypeHandle, NoConsensus> {
+        let cases = self.cases().iter().map(|(name, ty)| (name.as_str(), *ty));
+        select_carrier(ctx, tags, cases)
     }
 
     /// A known tag can have an empty payload.
@@ -42,32 +55,21 @@ pub fn variant_cases(ctx: &Context, ty: TypeHandle) -> Result<Vec<(String, Optio
 }
 
 pub fn value_tag(ctx: &Context, ty: TypeHandle) -> Option<&'static str> {
-    let ty = ty.deref(ctx);
-    if ty.is::<pliron::builtin::types::FP64Type>() {
-        Some("number")
-    } else if ty.is::<crate::BigIntType>() {
-        Some("bigint")
-    } else if ty.is::<StringType>() {
-        Some("string")
-    } else if ty
-        .downcast_ref::<pliron::builtin::types::IntegerType>()
-        .is_some_and(|ty| ty.width() == 1)
-    {
-        Some("boolean")
-    } else if ty.is::<crate::BytesType>()
-        || ty
-            .downcast_ref::<crate::RecordType>()
-            .is_some_and(|ty| ty.kind() == crate::RecordKind::Object)
-    {
-        Some("object")
-    } else {
-        None
-    }
+    let kind = ValueKind::of(ctx, ty)?;
+    let class = kind.class()?;
+    let supported = match kind {
+        ValueKind::Record => {
+            ty.deref(ctx).downcast_ref::<crate::RecordType>()?.kind() == crate::RecordKind::Object
+        }
+        ValueKind::Bytes => true,
+        _ => class.constant_truth().is_none() && crate::integer_domain(ctx, ty).is_none(),
+    };
+    supported.then_some(class.type_of().name())
 }
 
 #[derive(Debug, thiserror::Error)]
 #[error("variant operation has an invalid tag or payload type")]
-struct InvalidVariant;
+pub(crate) struct InvalidVariant;
 
 op_schema! {
     pub VariantNewOp(..operands) -> infallible;
@@ -102,11 +104,49 @@ op_schema! {
     check_before VariantType::of(ctx, value.get_type(ctx)).is_ok() => InvalidVariant;
 }
 
+fn select_carrier<K: Eq + Hash>(
+    ctx: &Context,
+    tags: Option<&HashSet<K>>,
+    cases: impl Iterator<Item = (K, Option<TypeHandle>)>,
+) -> std::result::Result<TypeHandle, NoConsensus> {
+    let cases = cases.map(|(tag, ty)| (tag, ty.map(|t| Carrier::of(ctx, t))));
+    let result = Carrier::select(tags, cases).ok_or(NoConsensus::Mixed)?;
+    let inner = result.present.ok_or(NoConsensus::Empty)?;
+    Ok(result.absent.map_or(inner, |states| {
+        OptionalType::get_with(ctx, inner, states).into()
+    }))
+}
+
+pub fn common_carrier(
+    ctx: &Context,
+    values: &[Value],
+) -> std::result::Result<TypeHandle, NoConsensus> {
+    select_carrier(
+        ctx,
+        None,
+        values.iter().map(|v| ((), Some(v.get_type(ctx)))),
+    )
+}
+
 pub fn admits_payload(ctx: &Context, result: TypeHandle, payload: Option<TypeHandle>) -> bool {
-    match payload {
-        Some(payload) => result == payload || optional_value(ctx, result) == Some(payload),
-        None => absence(ctx, result).is_some_and(|a| a.admits_undefined()),
+    Carrier::of(ctx, result).admits_payload(payload.map(|ty| Carrier::of(ctx, ty)))
+}
+
+pub fn projected_cases(
+    ctx: &Context,
+    source: TypeHandle,
+    result: TypeHandle,
+) -> Result<Vec<(String, bool)>> {
+    let source = VariantType::of(ctx, source)?;
+    let cases = source
+        .cases()
+        .iter()
+        .map(|(tag, ty)| (tag.clone(), ty.map(|p| Carrier::of(ctx, p))));
+    let tags = Carrier::of(ctx, result).project(cases);
+    if tags.is_empty() {
+        return pliron::verify_err_noloc!(InvalidVariant);
     }
+    Ok(tags)
 }
 
 op_schema! {
@@ -114,12 +154,8 @@ op_schema! {
     name = "perry.variant_payload";
     format = "$0 ` : ` type($0)";
     constructors { pub new(value: Value, result: TypeHandle) => explicit(result); }
-    prepare(_this) { let cases = variant_cases(ctx, value.get_type(ctx))?; }
-    result(ctx, cases: Vec<(String, Option<TypeHandle>)>): impl OutputContract =
-        Accepts(move |ctx: &Context, result| {
-            cases
-                .iter()
-                .any(|(_, payload)| admits_payload(ctx, result, *payload))
-        });
+    prepare(_this) { let source = value.get_type(ctx); }
+    result(ctx, source: TypeHandle): impl OutputContract =
+        Accepts(move |ctx: &Context, result| projected_cases(ctx, source, result).is_ok());
     error = InvalidVariant;
 }

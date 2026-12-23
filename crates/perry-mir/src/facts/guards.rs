@@ -1,4 +1,5 @@
 use super::{Integer, Interval, MirInteger, Presence, ProgramFacts, Range, arithmetic_range};
+use crate::join::Monotone;
 use crate::{
     attrs::CompareKind,
     control::CondBrOp,
@@ -18,29 +19,9 @@ use pliron::{
     operation::Operation,
     region::Region,
     r#type::Typed,
+    utils::table::{HMap, HSet},
     value::Value,
 };
-use pliron::{pass::AnalysisManager, result::Result};
-use std::{
-    cell::{Ref, RefMut},
-    collections::HashMap,
-};
-
-pub(crate) fn analyses<'a>(
-    root: Ptr<Operation>,
-    ctx: &Context,
-    manager: &'a mut AnalysisManager,
-) -> Result<(Ref<'a, ProgramFacts>, RefMut<'a, DomInfo>)> {
-    manager.compute_analysis::<ProgramFacts>(root, ctx)?;
-    manager.compute_analysis::<DomInfo>(root, ctx)?;
-    let (Some(facts), Some(dominance)) = (
-        manager.try_get_analysis(root),
-        manager.try_get_analysis_mut(root),
-    ) else {
-        panic!("analyses computed above");
-    };
-    Ok((facts, dominance))
-}
 
 /// `smaller < larger` (`strict`) or `smaller <= larger` in `target`, a branch successor
 /// without other predecessors. False edges hold only for operands that are not NaN.
@@ -120,20 +101,20 @@ enum Requirement {
 pub(crate) struct GuardedFacts<'a> {
     ctx: &'a Context,
     facts: &'a ProgramFacts,
-    cache: HashMap<(Ptr<BasicBlock>, Value), Range>,
-    orders: HashMap<Value, Vec<Order>>,
+    cache: HMap<(Ptr<BasicBlock>, Value), Range>,
+    orders: HMap<Value, Vec<Order>>,
     /// The function body, whose dominator tree orders the branch edges.
     region: Ptr<Region>,
     /// The condition and the truth holding in each branch successor with a single predecessor.
-    branches: HashMap<Ptr<BasicBlock>, (Value, bool)>,
-    states: HashMap<(Ptr<BasicBlock>, Value, u8), Presence>,
-    restrictions: HashMap<(Value, Requirement, Value, u8), Presence>,
+    branches: HMap<Ptr<BasicBlock>, (Value, bool)>,
+    states: HMap<(Ptr<BasicBlock>, Value, u8), Presence>,
+    restrictions: HMap<(Value, Requirement, Value, u8), Presence>,
 }
 
 impl<'a> GuardedFacts<'a> {
     pub(crate) fn new(ctx: &'a Context, facts: &'a ProgramFacts, function: &FuncOp) -> Self {
-        let mut by_operand: HashMap<_, Vec<_>> = HashMap::new();
-        let mut branches = HashMap::new();
+        let mut by_operand: HMap<_, Vec<_>> = HMap::new();
+        let mut branches = HMap::new();
         let region = function.get_region(ctx);
         for block in region.deref(ctx).iter(ctx) {
             let Some(branch) = block
@@ -160,11 +141,11 @@ impl<'a> GuardedFacts<'a> {
             ctx,
             facts,
             orders: by_operand,
-            cache: HashMap::new(),
+            cache: HMap::new(),
             region,
             branches,
-            states: HashMap::new(),
-            restrictions: HashMap::new(),
+            states: HMap::new(),
+            restrictions: HMap::new(),
         }
     }
 
@@ -355,14 +336,11 @@ impl<'a> GuardedFacts<'a> {
             } else {
                 Presence::default()
             }
-        } else if let Some((tested, absence)) = absence_test(ctx, condition) {
-            let absent = Presence::absent(absence);
-            let holds = if truth {
-                absent
-            } else {
-                Presence::ANY.without(absent)
-            };
-            self.test(dominance, tested, holds, value, depth - 1)
+        } else if let Some(op) = condition.defining_op()
+            && let Some(test) = Operation::get_op::<crate::IsAbsentOp>(op, ctx)
+        {
+            let holds = Presence::test(test.states(ctx), truth);
+            self.test(dominance, test.get_operand(ctx), holds, value, depth - 1)
         } else {
             // A boolean block argument (`&&`, `||`): join what each feasible incoming edge allows.
             self.through_argument(
@@ -380,12 +358,9 @@ impl<'a> GuardedFacts<'a> {
         dominance: &mut DomInfo,
         consumer: Ptr<Operation>,
         value: Value,
-    ) -> Option<(i128, i128)> {
+    ) -> Option<Interval> {
         let block = consumer.deref(self.ctx).get_parent_block()?;
-        match self.range(dominance, block, value, 32) {
-            Range::Bounds(Interval { lower, upper }) => Some((lower, upper)),
-            Range::Bottom | Range::Unknown => None,
-        }
+        self.range(dominance, block, value, 32).interval()
     }
 
     fn range(
@@ -418,7 +393,7 @@ impl<'a> GuardedFacts<'a> {
                 derived.fits_exact_number()
             } else {
                 Integer::from_type(ctx, ty).is_some_and(
-                    |domain| matches!(derived, Range::Bounds(interval) if interval.fits(domain)),
+                    |domain| matches!(derived, Range::Bounds(interval) if interval.is_subset_of(domain.limits())),
                 )
             };
             if fits {
@@ -516,16 +491,6 @@ fn through_unwraps(ctx: &Context, mut value: Value) -> Value {
     value
 }
 
-/// The operand and absence state an `is_null`/`is_undefined` test checks.
-fn absence_test(ctx: &Context, condition: Value) -> Option<(Value, crate::Absence)> {
-    let op = condition.defining_op()?;
-    if let Some(test) = Operation::get_op::<crate::IsNullOp>(op, ctx) {
-        return Some((test.get_operand(ctx), crate::Absence::Null));
-    }
-    Operation::get_op::<crate::IsUndefinedOp>(op, ctx)
-        .map(|test| (test.get_operand(ctx), crate::Absence::Undefined))
-}
-
 /// An edge into a block: predecessor, its terminator, the successor index, and the operand.
 type Edge = (Ptr<BasicBlock>, Ptr<Operation>, usize, Value);
 
@@ -561,7 +526,7 @@ pub(crate) fn join_origins<T>(
     leaf: impl Fn(Ptr<Operation>) -> Option<T>,
     join: impl Fn(T, T) -> Option<T>,
 ) -> Option<T> {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HSet::new();
     let mut pending = vec![value];
     let mut common = None;
     while let Some(value) = pending.pop() {

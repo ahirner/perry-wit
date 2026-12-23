@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::engine::types::{ClassInstId, ObjectProp, PropertiesId};
+use crate::engine::types::{ClassInstId, ObjectProp, PropertiesId, TypeStore};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UnionFamily {
@@ -447,7 +447,7 @@ impl<'a, 'h> Resolver<'a, 'h> {
             ("NonNullable", [target]) => self
                 .flatten(std::slice::from_ref(target), depth + 1)
                 .into_iter()
-                .filter(|m| !matches!(*m, Ty::NULL | Ty::VOID))
+                .filter(|m| m.absence().is_none())
                 .collect(),
             ("Exclude" | "Extract", [target, selected]) => {
                 let selected = self.flatten(std::slice::from_ref(selected), depth + 1);
@@ -607,7 +607,7 @@ impl<'a, 'h> Resolver<'a, 'h> {
         let mut result = Ty::BOTTOM;
         let mut optional = false;
         for arm in self.flatten(&arms, depth) {
-            if matches!(arm, Ty::NULL | Ty::VOID) {
+            if arm.absence().is_some() {
                 continue;
             }
             let (shape, _) = self.resolve(arm, Query::Record, depth)?;
@@ -630,10 +630,8 @@ impl<'a, 'h> Resolver<'a, 'h> {
         };
         let layout = self.types.record_layout(props).unwrap_or(props);
         self.types
-            .object_slice(layout)
-            .iter()
-            .find(|p| self.types.name_str(p.name) == property)
-            .map(|p| (p.ty, p.optional))
+            .named_field(layout, 0, property)
+            .map(|(_, p)| (p.ty, p.optional))
             .or_else(|| index.map(|ty| (ty, true)))
     }
 

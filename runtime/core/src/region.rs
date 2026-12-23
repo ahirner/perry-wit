@@ -38,6 +38,8 @@ struct Chunk {
 }
 
 const HEADER: usize = core::mem::size_of::<Chunk>().next_multiple_of(ALIGN);
+#[cfg(target_arch = "wasm32")]
+const _: () = assert!(HEADER == crate::layout::ALLOCATION_HEADER as usize);
 
 /// A host subtask whose completion settles a promise.
 #[repr(C)]
@@ -308,6 +310,15 @@ pub extern "C" fn perry_task_enter() -> *mut Task {
         runtime.current = new_task();
     }
     runtime.current
+}
+
+/// Run a non-reentrant initializer in its own region. Its chunks stay live for the
+/// instance lifetime. The caller resumes its own region before lifting arguments.
+#[cfg(not(feature = "collectible"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn perry_instance_enter() -> *mut Task {
+    let instance = new_task();
+    core::mem::replace(&mut runtime().current, instance)
 }
 
 /// The current task, as an identity for libraries that keep per-task state.

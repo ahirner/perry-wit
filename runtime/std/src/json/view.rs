@@ -77,12 +77,7 @@ fn slot_bits(desc: u32, value: Json) -> Option<(d::Repr, d::NativeValue)> {
     let schema = node(desc & d::SCHEMA_MASK as u32);
     // SAFETY: a schema descriptor names a live schema node.
     let (kind, repr) = unsafe { d::header(desc) };
-    let absent = match tag(value) {
-        NULL => Some(d::Absent::Null),
-        UNDEFINED => Some(d::Absent::Undefined),
-        ABSENT => Some(d::Absent::Omitted),
-        _ => None,
-    };
+    let absent = d::Absent::from_json(tag(value));
     if repr == d::Repr::Numeric {
         let (tag, bits) = match absent {
             Some(missing) => (missing.tag(), 0),
@@ -216,6 +211,31 @@ impl ArrayValue {
         }
     }
 
+    pub(super) fn dense_present(self, index: u32) -> bool {
+        if index >= self.length() {
+            return false;
+        }
+        // SAFETY: `index < self.length()` on a live JSON array or compiled array.
+        unsafe {
+            match self {
+                Self::Json(array) => tag(data(object::element(array, index))) != ABSENT,
+                Self::Compiled { origin, .. } => array_present(origin, index),
+            }
+        }
+    }
+
+    pub(super) fn hole(self, index: u32) {
+        // SAFETY: a live JSON array or compiled array.
+        unsafe {
+            match self {
+                Self::Json(array) => object::make_hole(array, index),
+                Self::Compiled {
+                    origin, elements, ..
+                } => perry_rt_sys::array_hole(origin, index, elements),
+            }
+        }
+    }
+
     /// Sets the length, as ArraySetLength does past its checks: a longer one adds holes.
     pub(super) fn set_length(self, length: u32) {
         // SAFETY: a live JSON array, or a live compiled array of the representation `elements`.
@@ -234,17 +254,20 @@ impl ArrayValue {
         }
     }
 
-    /// Stores `value` as element `index` of a compiled array, as a compiled write does, after
-    /// holes that extend the array to it. False when its elements cannot hold `value`.
-    pub(super) fn store_compiled(self, index: u32, value: Json) -> bool {
-        let Self::Compiled {
-            origin,
-            elements,
-            element,
-            ..
-        } = self
-        else {
-            return false;
+    /// Whether the dense buffer accepted the element. A distant index or incompatible
+    /// compiled element can still be defined in the property object.
+    pub(super) fn store_dense(self, index: u32, value: Json) -> bool {
+        let (origin, elements, element) = match self {
+            Self::Json(array) => {
+                // SAFETY: a live ARRAY, an array index and an element node.
+                return unsafe { object::store_element(array, index, element_value(value)) };
+            }
+            Self::Compiled {
+                origin,
+                elements,
+                element,
+                ..
+            } => (origin, elements, element),
         };
         let Some((_, bits)) = slot_bits(element, value) else {
             return false;
@@ -323,22 +346,15 @@ pub(super) fn array_length(value: Json) -> Option<u32> {
     }
 }
 
-#[inline(always)]
-fn to_length_with(value: Json, inherited: bool) -> u64 {
-    indexed_length(value).map(u64::from).unwrap_or_else(|| {
-        let name = Name::from_bytes(b"length");
-        let length = if inherited {
-            properties::read(value, name, false)
-        } else {
-            properties::read_own(value, name)
-        };
-        let n = json_to_number(length, inherited);
-        (n as u64).min((1 << 53) - 1)
-    })
-}
+const MAX_LENGTH: u64 = (1 << 53) - 1;
 
-pub(super) fn to_length(value: Json) -> u64 {
-    to_length_with(value, true)
+pub(super) fn to_length(value: Json, inherited: bool) -> Option<u64> {
+    if let Some(len) = indexed_length(value) {
+        return Some(u64::from(len));
+    }
+    let name = Name::from_bytes(b"length");
+    let length = properties::read(value, name, Read::data(inherited));
+    Some((json_to_number(length, inherited)? as u64).min(MAX_LENGTH))
 }
 
 #[unsafe(no_mangle)]
@@ -383,18 +399,29 @@ pub(crate) unsafe extern "C" fn std_json_array_push(array: *mut u8, args: &array
     if !checked(array, Access::Read(Name::from_bytes(b"push"))) {
         return 0.0;
     }
-    // Without items, push only sets the length, which only freezing fixes.
-    let level = crate::weak::integrity(array);
-    if args.len == 0 && level == Integrity::Frozen {
-        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::AssignReadOnly));
-        return 0.0;
-    }
-    if args.len > 0 && level != Integrity::Extensible {
-        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::AddProperty));
-        return 0.0;
-    }
     let schema = native_schema(array, &[d::ARRAY]);
-    let mut length = to_length(array) as f64;
+    let Some(length) = to_length(array, true) else {
+        return 0.0;
+    };
+    if length + u64::from(args.len) > MAX_LENGTH {
+        perry_rt_sys::raise_static!(
+            TYPE_ERROR,
+            "Array-like length exceeds the maximum safe integer"
+        );
+        return 0.0;
+    }
+    // Only the compiled append bypasses ordinary property writes.
+    if schema.is_some() {
+        if !properties::array_length_writable(array) {
+            perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::AssignReadOnly));
+            return 0.0;
+        }
+        if args.len > 0 && crate::weak::integrity(array) != Integrity::Extensible {
+            perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::AddProperty));
+            return 0.0;
+        }
+    }
+    let mut length = length as f64;
     unsafe {
         for item in super::arguments(args) {
             if let Some(schema) = schema {
@@ -402,19 +429,14 @@ pub(crate) unsafe extern "C" fn std_json_array_push(array: *mut u8, args: &array
                     perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid array element");
                     return length;
                 }
-            } else if word(array, 0) == ARRAY {
-                append(array, item, null_mut());
-            } else {
-                properties::std_json_property_write(
-                    array,
-                    std_json_from_number(length),
-                    item,
-                    false,
-                );
+            } else if properties::write_property(array, std_json_from_number(length), item, false)
+                .is_none()
+            {
+                return length;
             }
             length += 1.0;
         }
-        if schema.is_none() && word(array, 0) != ARRAY {
+        if schema.is_none() {
             properties::std_json_property_write(
                 array,
                 keys::LENGTH.node(),
@@ -431,6 +453,9 @@ fn json_array_join(array: *mut u8, separator: *mut u8, inherited: bool) -> *mut 
     if !checked(array, Access::Read(Name::from_bytes(b"join"))) {
         return null_mut();
     }
+    let Some(length) = to_length(array, inherited) else {
+        return null_mut();
+    };
     let separator = if separator.is_null() {
         crate::runtime::from_static(perry_rt_sys::static_text!(","))
     } else {
@@ -441,7 +466,7 @@ fn json_array_join(array: *mut u8, separator: *mut u8, inherited: bool) -> *mut 
         text
     };
     let mut text = perry_rt_sys::StringBuffer::default();
-    for index in 0..to_length_with(array, inherited) {
+    for index in 0..length {
         if index > 0 {
             unsafe { text.append(separator) };
         }
@@ -552,9 +577,10 @@ pub(super) fn own_element(value: Json, index: u32) -> Option<Json> {
             return elements.get(index).map(std_json_from_number);
         }
         let len = array_length(value)?;
-        (index < len)
-            .then(|| indexed_slot(origin, schema, index))
-            .flatten()
+        if index >= len {
+            return None;
+        }
+        indexed_slot(origin, schema, index).or_else(|| properties::stored_element(value, index))
     }
 }
 
@@ -664,7 +690,7 @@ pub(crate) extern "C" fn std_json_iteration_bound(value: Json, array_like: bool)
         return -1.0;
     }
     match nullish(value) {
-        None if array_like => return to_length(value) as f64,
+        None if array_like => return to_length(value, true).unwrap_or_default() as f64,
         // `Array.from` reads the iterator method of a nullish value first.
         Some(_) if array_like => raise_not_iterable(value),
         _ => perry_rt_sys::raise_static!(TYPE_ERROR, "value is not iterable"),
@@ -828,15 +854,11 @@ pub(super) fn property(value: Json, name: &[u8]) -> Option<*mut u8> {
                 (index < count && order::field_present(origin, count, index, name))
                     .then(|| field(origin, schema, index))
             }
-            kind @ (d::JSON_BYTES | d::JSON_INT32_ARRAY) => elements(origin, kind)?
-                .get(array_index(name)?)
-                .map(std_json_from_number),
-            d::ARRAY | d::JSON_TUPLE => {
-                let length = array_length(value)?;
-                if name == b"length" {
-                    return Some(std_json_from_number(f64::from(length)));
-                }
-                indexed_slot(origin, schema, array_index(name).filter(|&i| i < length)?)
+            d::ARRAY | d::JSON_TUPLE if name == b"length" => {
+                Some(std_json_from_number(f64::from(array_length(value)?)))
+            }
+            d::JSON_BYTES | d::JSON_INT32_ARRAY | d::ARRAY | d::JSON_TUPLE => {
+                own_element(value, array_index(name)?)
             }
             d::JSON_DICTIONARY => {
                 let schema = node(count);
@@ -916,37 +938,64 @@ pub(super) fn array_present(origin: *mut u8, index: u32) -> bool {
     unsafe { !array::is_hole(pointer(origin, array::HOLES as usize), index) }
 }
 
-/// Throw when the integrity level of the compiled `array` refuses a method's shortening of it to
-/// `length`, as Node words the first refused step: deleting an element it holds there, which a
-/// sealed array refuses, or else setting `length`, which a frozen one refuses.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_check_truncate(array: *mut u8, length: u32) {
-    let level = crate::weak::closed(array);
-    // SAFETY: a live compiled array.
-    let current = unsafe { word(array, array::LEN as usize) };
-    if kept_length(level, current, length, |index| array_present(array, index)) != length {
-        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::DeleteProperty));
-    } else if level == Integrity::Frozen && length < current {
-        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::AssignReadOnly));
-    }
-}
-
-/// The length ArraySetLength leaves an array of `current` elements at integrity `level` when it
-/// sets `length`: a sealed array deletes elements from the end only down to the last one it
-/// holds (`present`), so a result above `length` means the change failed.
-pub(super) fn kept_length(
+/// Truncate sparse override entries in `graph` above `length`, stopping above the highest
+/// non-configurable element (or any present element when `level >= Sealed`).
+fn kept_length_with(
+    graph: Json,
     level: Integrity,
     current: u32,
     length: u32,
     present: impl Fn(u32) -> bool,
+    delete_sparse: bool,
 ) -> u32 {
-    if level < Integrity::Sealed {
+    if level < Integrity::Sealed && graph.is_null() {
         return length;
     }
-    (length..current)
-        .rev()
-        .find(|&index| present(index))
-        .map_or(length, |index| index + 1)
+    let mut i = current;
+    while i > length {
+        i -= 1;
+        if !graph.is_null() {
+            let mut buf = [0u8; 10];
+            let name = Name::from_bytes(properties::index_bytes(i, &mut buf));
+            if let Some(member) = properties::own(graph, name) {
+                let flags = unsafe { object::attributes(graph, member) };
+                if level >= Integrity::Sealed || flags & member::PERMANENT != 0 {
+                    return i + 1;
+                }
+                if delete_sparse {
+                    unsafe { object::remove(graph, member) };
+                }
+                continue;
+            }
+        }
+        if level >= Integrity::Sealed && present(i) {
+            return i + 1;
+        }
+    }
+    length
+}
+
+/// Throw when the integrity level or per-element/length descriptors of the compiled `array`
+/// refuse a method's shortening of it to `length`.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_check_truncate(array: *mut u8, length: u32) {
+    let graph = crate::weak::graph(array);
+    let level = crate::weak::closed(array);
+    // SAFETY: a live compiled array.
+    let current = unsafe { word(array, array::LEN as usize) };
+    if kept_length_with(
+        graph,
+        level,
+        current,
+        length,
+        |index| array_present(array, index),
+        false,
+    ) != length
+    {
+        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::DeleteProperty));
+    } else if !properties::graph_length_writable(graph, level) && length < current {
+        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::AssignReadOnly));
+    }
 }
 
 /// The array length `number` converts to; None after Node's RangeError for another number.
@@ -959,19 +1008,31 @@ pub(super) fn valid_length(number: f64) -> Option<u32> {
     Some(length)
 }
 
-/// `array.length = length` of a compiled array past its frozen check: shortens the array, then
-/// raises where a sealed one keeps an element, and returns the length compiled code extends it
-/// to with holes.
+/// `array.length = length` of a compiled array: checks read-only `length`, shortens down to any
+/// non-configurable element, then raises on failure and returns the length compiled code extends
+/// it to with holes.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_array_set_length(array: *mut u8, length: f64) -> f64 {
+    let graph = crate::weak::graph(array);
+    let level = crate::weak::closed(array);
+    // SAFETY: a live compiled array.
+    let current = unsafe { word(array, array::LEN as usize) };
+    if !properties::graph_length_writable(graph, level) {
+        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::AssignReadOnly));
+        return f64::from(current);
+    }
     let Some(length) = valid_length(length) else {
         return 0.0;
     };
-    // SAFETY: a live compiled array.
-    let current = unsafe { word(array, array::LEN as usize) };
     if length < current {
-        let level = crate::weak::closed(array);
-        let kept = kept_length(level, current, length, |index| array_present(array, index));
+        let kept = kept_length_with(
+            graph,
+            level,
+            current,
+            length,
+            |index| array_present(array, index),
+            true,
+        );
         // SAFETY: a shorter length of a live compiled array.
         unsafe { set_word(array, array::LEN as usize, kept) };
         if kept != length {
@@ -1047,10 +1108,20 @@ pub(crate) extern "C" fn std_json_snapshot(value: Json) -> *mut u8 {
             return dictionary_graph(origin, pointer(schema, 4), true);
         }
         if let Some(length) = array_length(value) {
+            let graph = properties::existing_storage(value);
             return snapshot(
                 ARRAY,
                 (0..length).map(|i| {
-                    let item = indexed_slot(origin, schema, i).unwrap_or_else(object::hole);
+                    let item = indexed_slot(origin, schema, i)
+                        .or_else(|| {
+                            if graph.is_null() {
+                                return None;
+                            }
+                            let mut buf = [0u8; 10];
+                            let name = Name::from_bytes(properties::index_bytes(i, &mut buf));
+                            properties::own(graph, name).map(|m| Entry::member(graph, m).value())
+                        })
+                        .unwrap_or_else(object::hole);
                     (item, null_mut())
                 }),
             );
@@ -1060,7 +1131,7 @@ pub(crate) extern "C" fn std_json_snapshot(value: Json) -> *mut u8 {
             OBJECT,
             own_keys(value, Keys::Enumerable)
                 .values()
-                .map(|name| (properties::read_own(value, Name::of(name)), name)),
+                .map(|name| (properties::read(value, Name::of(name), Read::Own), name)),
         )
     }
 }

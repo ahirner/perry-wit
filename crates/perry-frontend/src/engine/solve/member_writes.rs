@@ -30,6 +30,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                 && self.builtin_member(receiver, name).is_none())
             .then_some(Ty::DYNAMIC),
         };
+        if self.may_be_object(ty)
+            && self.may_name(key_type, |name| name == "length")
+            && (receiver == Ty::DYNAMIC || self.type_may_be_array(receiver))
+            && !self.runs_natively(s.inst)
+        {
+            self.facts.flags.coerces_array_length = true;
+            self.make_dynamic(ty);
+        }
         if builtins::typed_array(self.ctx, self.decls, self.types.kind(receiver)).is_some()
             && self.is_index(key_type)
             && property.is_none()
@@ -39,7 +47,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.note_element_write(receiver);
             return Ok(ty);
         }
-        self.write_member(s.inst, receiver, key_type, ty)?;
+        self.write_member(s.inst, receiver, (key, key_type), ty)?;
         // A class value is its constructor object, which holds the static members and inherits
         // from the constructor of the class it extends.
         let mut constructor = false;
@@ -139,16 +147,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && !self.types.accepts(declared, val_ty)
                 {
                     Ty::DYNAMIC
+                } else if self.types.has_func(declared) || self.types.has_func(val_ty) {
+                    field_storage(self.types, declared, val_ty)
                 } else {
-                    if (self.types.has_func(val_ty) || self.types.has_func(declared))
-                        && val_ty != Ty::BOTTOM
-                        && !self.types.accepts(declared, val_ty)
-                    {
-                        let err = Diagnostic::unsupported(format!(
-                            "reassigning function property '{property}' on an object literal is not supported yet"
-                        ));
-                        return Err(self.annotate_expr_error(s, err, 0));
-                    }
                     declared
                 }
             }
@@ -218,7 +219,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         self.constrain_slot_layout(inst_id, loc, ty);
-        if !self.types.is_open(storage) || self.types.is_open(existing) {
+        if self.needs_array_properties(inst_id, existing, self.operand(value).origin) {
+            self.facts.set(loc, Ty::DYNAMIC);
+        } else if !self.types.is_open(storage) || self.types.is_open(existing) {
             self.write_joined(inst_id, loc, storage);
         }
         if self
@@ -264,17 +267,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         reader: InstanceId,
         receiver: Ty,
-        key: Ty,
+        (field, key): (hir_compat::MemberKey<'_>, Ty),
         value: Ty,
     ) -> Result<()> {
-        if !self.runs_natively(reader) && self.may_name(key, &["then"]) {
-            self.facts.observe_dynamic_source(DynamicSource::ThenWrite);
-        }
         let indexed = self.may_index(key);
         if indexed {
             self.infer_element_write(receiver, &[value]);
         }
-        if indexed || self.may_name(key, &["length"]) {
+        if indexed || self.may_name(key, |name| name == "length") {
             self.note_element_write(receiver);
         }
         if receiver == Ty::DYNAMIC || self.types.kind(receiver).is_array() && !self.is_index(key) {
@@ -283,9 +283,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.is_index(key) {
             return Ok(());
         }
-        self.note_symbol_key(reader, receiver, None, key);
-        if !matches!(self.types.kind(key), TyKind::Literal(name) if !matches!(name.get(self.ctx).as_str(), "__proto__" | "toString" | "valueOf"))
-            && matches!(self.types.kind(receiver), TyKind::Object { .. })
+        self.note_protocol_write(reader, field.expression(), key);
+        if matches!(self.types.kind(receiver), TyKind::Object { .. })
+            && (!matches!(self.types.kind(key), TyKind::Literal(_))
+                || self.may_name(key, events::conversion_key))
         {
             self.observe_exception(receiver);
         }

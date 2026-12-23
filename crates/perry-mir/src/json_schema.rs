@@ -13,6 +13,7 @@ use crate::{ArrayType, JsonType, OptionalType, RecordKind, RecordType, StringTyp
 #[derive(Clone, Copy)]
 pub enum JsonSchema {
     Value,
+    Empty,
     Number,
     Integer(Integer),
     Boolean,
@@ -48,7 +49,9 @@ impl JsonSchema {
         use perry_abi::layout::descriptor as d;
         let kind = match Self::of(ctx, ty) {
             Some(Self::Boolean) => d::BOOLEAN,
+            Some(Self::Number) if ty.deref(ctx).is::<crate::NumericType>() => d::JSON_NUMERIC,
             Some(Self::Number) => d::NUMBER,
+            Some(Self::Empty) => d::JSON_NEVER,
             Some(Self::Integer(domain)) => {
                 return Some((
                     if domain.signed() {
@@ -59,8 +62,6 @@ impl JsonSchema {
                     domain.bits(),
                 ));
             }
-            _ if ty.deref(ctx).is::<crate::NeverType>() => d::JSON_NEVER,
-            _ if ty.deref(ctx).is::<crate::NumericType>() => d::JSON_NUMERIC,
             _ if ty.deref(ctx).is::<crate::PromiseType>() => {
                 crate::BuiltinHome::PromisePrototype.descriptor()
             }
@@ -81,9 +82,6 @@ impl JsonSchema {
             {
                 return true;
             }
-            if ty.deref(ctx).is::<crate::NumericType>() {
-                return true;
-            }
             let schema = if usage == Usage::Box {
                 crate::typed::<RecordType>(ctx, ty)
                     .map(Self::Record)
@@ -100,6 +98,7 @@ impl JsonSchema {
                     | Self::Optional(_),
                 ) => true,
                 Some(Self::Value) => true,
+                Some(Self::Empty) => usage != Usage::Cursor,
                 Some(Self::Integer(domain)) => usage == Usage::Box || domain.bits() == 64,
                 Some(Self::Dictionary { .. }) => usage != Usage::Cursor,
                 Some(Self::Record(record)) => {
@@ -137,7 +136,9 @@ impl JsonSchema {
         let definition = ty.deref(ctx);
         Some(if definition.is::<JsonType>() {
             Self::Value
-        } else if definition.is::<FP64Type>() {
+        } else if definition.is::<crate::NeverType>() {
+            Self::Empty
+        } else if definition.is::<FP64Type>() || definition.is::<crate::NumericType>() {
             Self::Number
         } else if Ty::Bool.matches(ctx, ty) {
             Self::Boolean

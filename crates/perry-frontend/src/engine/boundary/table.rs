@@ -1,11 +1,11 @@
 //! The built-in members a dynamic value can reach, by the object that holds them.
 
-use crate::engine::builtins::GeneratorKind;
+use crate::engine::builtins::{GeneratorKind, GeneratorRequest};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BoxedBuiltin {
-    Resume(GeneratorKind, u8),
-    Numeric(perry_mir::Intrinsic),
+    Resume(GeneratorKind, GeneratorRequest),
+    Numeric(perry_mir::ValueIntrinsic),
     StringIterator,
     /// `Object.preventExtensions`, `Object.seal` or `Object.freeze`, by the node flag of its
     /// integrity level.
@@ -21,9 +21,6 @@ pub(crate) enum BoxedBuiltin {
 }
 
 pub(crate) const FUNCTION_BIND: &str = "functionBind";
-pub(crate) const MAP_SET: &str = "mapSet";
-pub(crate) const MAP_GET: &str = "mapGet";
-pub(crate) const SET_ADD: &str = "setAdd";
 
 /// The value of a built-in data property.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +141,18 @@ impl Homes {
 
     pub(crate) fn intersects(self, other: Self) -> bool {
         self.0 & other.0 != 0
+    }
+
+    pub(crate) fn iter(self) -> impl Iterator<Item = Home> {
+        let mut bits = self.0;
+        std::iter::from_fn(move || {
+            if bits == 0 {
+                return None;
+            }
+            let idx = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            Home::ALL.get(idx).copied()
+        })
     }
 
     /// The prototype homes reachable through a built-in value and its own fields.
@@ -360,16 +369,16 @@ macro_rules! builtins {
         $($rows:tt)*
     ) => {
         pub(super) const BUILTINS: &[Builtin] = builtins! {
-            $(Math, Name($method), perry_mir::Intrinsic::$op.arity(), BoxedBuiltin::Numeric(perry_mir::Intrinsic::$op);)*
-            $(Math, Name($name), 2, BoxedBuiltin::Numeric(perry_mir::Intrinsic::$fold);)*
+            $(Math, Name($method), perry_mir::ValueIntrinsic::$op.kind().arity(), BoxedBuiltin::Numeric(perry_mir::ValueIntrinsic::$op);)*
+            $(Math, Name($name), 2, BoxedBuiltin::Numeric(perry_mir::ValueIntrinsic::$fold);)*
             $($rows)*
         };
 
         /// A direct call supplies HIR operands to the operation its boxed row runs.
         pub(crate) fn numeric_call(expr: &perry_hir::ir::Expr)
-            -> Option<(perry_mir::Intrinsic, crate::source::Arguments<'_>)> {
+            -> Option<(perry_mir::ValueIntrinsic, crate::source::Arguments<'_>)> {
             use crate::source::Arguments;
-            use perry_mir::Intrinsic;
+            use perry_mir::ValueIntrinsic as Intrinsic;
             use perry_hir::ir::Expr;
             Some(match expr {
                 Expr::ParseFloat(input) => (Intrinsic::ParseFloat, builtins!(@args input)),
@@ -529,8 +538,8 @@ builtins! {
     NumberConstructor, Name("isInteger"), 1, Script("numberIsInteger");
     NumberConstructor, Name("isNaN"), 1, Script("numberIsNaN");
     NumberConstructor, Name("isSafeInteger"), 1, Script("numberIsSafeInteger");
-    NumberConstructor, Name("parseFloat"), 1, BoxedBuiltin::Numeric(perry_mir::Intrinsic::ParseFloat), also Global;
-    NumberConstructor, Name("parseInt"), 2, BoxedBuiltin::Numeric(perry_mir::Intrinsic::ParseInt), also Global;
+    NumberConstructor, Name("parseFloat"), 1, BoxedBuiltin::Numeric(perry_mir::ValueIntrinsic::ParseFloat), also Global;
+    NumberConstructor, Name("parseInt"), 2, BoxedBuiltin::Numeric(perry_mir::ValueIntrinsic::ParseInt), also Global;
     NumberConstructor, Name("MAX_VALUE"), 0, number(f64::MAX);
     NumberConstructor, Name("MIN_VALUE"), 0, number(f64::from_bits(1));
     NumberConstructor, Name("NaN"), 0, number(f64::NAN);
@@ -626,6 +635,9 @@ builtins! {
     NumberPrototype, Name("valueOf"), 0, Script("numberValueOf");
     NumberPrototype, Name("toString"), 1, Script("numberToString");
     NumberPrototype, Name("toFixed"), 1, Script("numberToFixed");
+    SymbolPrototype, Name("valueOf"), 0, Script("symbolValueOf");
+    SymbolPrototype, Symbol("toPrimitive"), 1, Script("symbolToPrimitive");
+    SymbolPrototype, Name("toString"), 0, Script("symbolToString");
     BigIntPrototype, Name("valueOf"), 0, Script("bigintValueOf");
     BigIntPrototype, Name("toString"), 0, Script("bigintToString");
     DatePrototype, Name("toJSON"), 1, Script("dateToJSON");
@@ -699,9 +711,6 @@ builtins! {
     ObjectConstructor, Name("fromEntries"), 1, Script("fromEntries");
     ObjectConstructor, Name("values"), 1, Script("values");
     ObjectConstructor, Name("groupBy"), 2, Script("groupBy");
-    ArrayPrototype, Field("index"), 0, Script("matchIndex");
-    ArrayPrototype, Field("input"), 0, Script("matchInput");
-    ArrayPrototype, Field("groups"), 0, Script("matchGroups");
     ArrayPrototype, Name("concat"), 1, Script("arrayConcat");
     ArrayPrototype, Name("reduce"), 1, Script("arrayReduce");
     ArrayPrototype, Name("reduceRight"), 1, Script("arrayReduceRight");
@@ -741,6 +750,15 @@ builtins! {
     RegExpPrototype, Name("exec"), 1, Script("regexExec");
     RegExpPrototype, Getter("source"), 0, Script("regexSource");
     RegExpPrototype, Getter("flags"), 0, Script("regexFlags");
+    RegExpPrototype, Getter("hasIndices"), 0, Script("regexHasIndices");
+    RegExpPrototype, Getter("global"), 0, Script("regexGlobal");
+    RegExpPrototype, Getter("ignoreCase"), 0, Script("regexIgnoreCase");
+    RegExpPrototype, Getter("multiline"), 0, Script("regexMultiline");
+    RegExpPrototype, Getter("dotAll"), 0, Script("regexDotAll");
+    RegExpPrototype, Getter("unicode"), 0, Script("regexUnicode");
+    RegExpPrototype, Getter("unicodeSets"), 0, Script("regexUnicodeSets");
+    RegExpPrototype, Getter("sticky"), 0, Script("regexSticky");
+    RegExpPrototype, Name("toString"), 0, Script("regexToString");
     StringPrototype, Name("charAt"), 1, Script("charAt");
     StringPrototype, Name("charCodeAt"), 1, Script("charCodeAt");
     StringPrototype, Name("codePointAt"), 1, Script("codePointAt");
@@ -783,13 +801,13 @@ builtins! {
     WeakSetPrototype, Name("has"), 1, Script("weakSetHas");
     MapPrototype, Getter("size"), 0, Script("mapSize");
     SetPrototype, Getter("size"), 0, Script("setSize");
-    MapPrototype, Name("set"), 2, Script(MAP_SET);
-    SetPrototype, Name("add"), 1, Script(SET_ADD);
+    MapPrototype, Name("set"), 2, Script("mapSet");
+    SetPrototype, Name("add"), 1, Script("setAdd");
     MapPrototype, Name("delete"), 1, Script("mapDelete");
     SetPrototype, Name("delete"), 1, Script("setDelete");
     MapPrototype, Name("clear"), 0, Script("mapClear");
     SetPrototype, Name("clear"), 0, Script("setClear");
-    MapPrototype, Name("get"), 1, Script(MAP_GET);
+    MapPrototype, Name("get"), 1, Script("mapGet");
     MapPrototype, Name("has"), 1, Script("mapHas");
     SetPrototype, Name("difference"), 1, Script("setDifference");
     SetPrototype, Name("intersection"), 1, Script("setIntersection");
@@ -844,12 +862,12 @@ builtins! {
     PromisePrototype, Name("catch"), 1, Script("promiseCatch");
     PromisePrototype, Name("finally"), 1, Script("promiseFinally");
     AsyncIteratorPrototype, Symbol("asyncIterator"), 0, Script("receiverOf");
-    AsyncGeneratorPrototype, Name("next"), 1, BoxedBuiltin::Resume(GeneratorKind::Async, 0);
-    AsyncGeneratorPrototype, Name("throw"), 1, BoxedBuiltin::Resume(GeneratorKind::Async, 2);
-    AsyncGeneratorPrototype, Name("return"), 1, BoxedBuiltin::Resume(GeneratorKind::Async, 1);
-    GeneratorPrototype, Name("next"), 1, BoxedBuiltin::Resume(GeneratorKind::Sync, 0);
-    GeneratorPrototype, Name("return"), 1, BoxedBuiltin::Resume(GeneratorKind::Sync, 1);
-    GeneratorPrototype, Name("throw"), 1, BoxedBuiltin::Resume(GeneratorKind::Sync, 2);
+    AsyncGeneratorPrototype, Name("next"), 1, BoxedBuiltin::Resume(GeneratorKind::Async, GeneratorRequest::Next);
+    AsyncGeneratorPrototype, Name("throw"), 1, BoxedBuiltin::Resume(GeneratorKind::Async, GeneratorRequest::Throw);
+    AsyncGeneratorPrototype, Name("return"), 1, BoxedBuiltin::Resume(GeneratorKind::Async, GeneratorRequest::Return);
+    GeneratorPrototype, Name("next"), 1, BoxedBuiltin::Resume(GeneratorKind::Sync, GeneratorRequest::Next);
+    GeneratorPrototype, Name("return"), 1, BoxedBuiltin::Resume(GeneratorKind::Sync, GeneratorRequest::Return);
+    GeneratorPrototype, Name("throw"), 1, BoxedBuiltin::Resume(GeneratorKind::Sync, GeneratorRequest::Throw);
     FunctionPrototype, Name("bind"), 1, Script(FUNCTION_BIND);
     FunctionPrototype, Name("call"), 1, Script("functionCall");
     FunctionPrototype, Name("apply"), 2, Script("functionApply");

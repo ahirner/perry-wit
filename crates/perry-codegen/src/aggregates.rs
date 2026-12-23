@@ -1,14 +1,14 @@
 //! Records, arrays and variants: allocation, field and element access.
 use crate::{
     function::FunctionLowering,
-    repr::{Carriers, optional_inner, repr, slot_kind},
+    repr::{Carriers, Repr, optional_inner, repr, slot_kind},
     runtime::Runtime,
     values::is_numeric_type,
 };
 use indexmap::IndexMap;
 use perry_abi::layout::{array as layout, descriptor, record, variant};
 use perry_mir::{
-    AllocOp, ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayLenOp, ArrayNewOp,
+    Absent, AllocOp, ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayLenOp, ArrayNewOp,
     ArrayPresentOp, ArrayPushOp, ArraySetOp, ArrayStoreOp, ArrayTruncateOp, ArrayType,
     ConcatSegmentsOp, ErrorKind, FieldGetOp, FieldPresentOp, FieldSetOp, PlironResultExt as _,
     RecordType, VariantNewOp, VariantPayloadOp, VariantTagOp,
@@ -29,6 +29,7 @@ pub(crate) struct RecordField {
     pub(crate) index: u32,
     pub(crate) offset: u32,
     pub(crate) ty: TypeHandle,
+    repr: Repr,
 }
 
 pub(crate) struct RecordLayout {
@@ -38,6 +39,14 @@ pub(crate) struct RecordLayout {
 }
 
 impl RecordLayout {
+    pub(crate) fn pointer_offsets(&self, retains_json: bool) -> impl Iterator<Item = u32> + '_ {
+        self.fields
+            .values()
+            .filter(|field| field.repr == Repr::Ref)
+            .map(|field| field.offset)
+            .chain(retains_json.then_some(record::JSON))
+    }
+
     pub(crate) fn field(&self, ctx: &Context, name: &str) -> Result<RecordField> {
         self.fields.get(name).copied().ok_or_else(|| {
             diag!(
@@ -94,8 +103,9 @@ impl RecordLayouts {
                         index: index as u32,
                         offset: size,
                         ty: *ty,
+                        repr: repr(ctx, *ty)?,
                     };
-                    size += repr(ctx, *ty)?.elements().stride();
+                    size += field.repr.elements().stride();
                     Ok((name.clone(), field))
                 })
                 .collect::<Result<_>>()?;
@@ -184,12 +194,16 @@ impl FunctionLowering<'_, '_> {
         }
     }
 
-    pub(crate) fn array_concat(&mut self, ctx: &mut Context, op: Ptr<Operation>) -> Result<()> {
+    pub(crate) fn array_concat(
+        &mut self,
+        ctx: &mut Context,
+        op: Ptr<Operation>,
+        reuse: Option<perry_mir::ConcatReuseOp>,
+    ) -> Result<()> {
         let element = Self::element_type(ctx, op.deref(ctx).get_result(0))?;
         let operands = self.operands(ctx, op)?;
         let references = self.i32_const(ctx, repr(ctx, element)?.elements() as i32);
-        let reuse = Operation::get_op::<perry_mir::ConcatReuseOp>(op, ctx)
-            .map_or_else(Vec::new, |concat| concat.candidates(ctx).0);
+        let reuse = reuse.map_or_else(Vec::new, |concat| concat.candidates(ctx).0);
         let value = if operands.len() == 2 {
             let mask = reuse.iter().fold(0, |mask, index| mask | (1 << index));
             let reuse = self.i32_const(ctx, mask);
@@ -264,15 +278,7 @@ impl FunctionLowering<'_, '_> {
             let record = TypedHandle::<RecordType>::from_handle(record_ty, ctx)
                 .map_err(|_| Diagnostic::internal("expected a record"))?;
             let layout = self.state.record_layouts.get(ctx, record)?;
-            let object = if let Some(&offset) = self.frame_slots.get(&op) {
-                let base = self.local_frame.ok_or_else(|| {
-                    Diagnostic::internal("frame-resident record without frame storage")
-                })?;
-                let offset = self.i32_const(ctx, offset as i32);
-                self.num(ctx, NumOpcode::I32Add, vec![base, offset])
-            } else {
-                self.record_storage(ctx, layout)?
-            };
+            let object = self.allocate_record(ctx, op, layout)?;
             let order = {
                 let order = allocation.get_attr_perry_field_order(ctx);
                 self.record_order(
@@ -293,12 +299,8 @@ impl FunctionLowering<'_, '_> {
             let record = op.deref(ctx).get_operand(0);
             let RecordField { offset, ty, .. } = self.field_slot(ctx, record, &get.field(ctx))?;
             let object = self.mapped(ctx, record)?;
-            let mut value = self.load_slot_value(ctx, object, offset, ty)?;
-            if perry_mir::absence(ctx, ty).is_some_and(|a| a.admits_undefined()) {
-                let omitted = self.is_omitted(ctx, value, ty)?;
-                let undef = self.undefined_value(ctx, ty)?;
-                value = self.select_carriers(ctx, omitted, undef, value)?;
-            }
+            let value = self.load_slot_value(ctx, object, offset, ty)?;
+            let value = self.read_slot(ctx, ty, value)?;
             self.define_value(ctx, op, value);
             return Ok(true);
         }
@@ -306,10 +308,10 @@ impl FunctionLowering<'_, '_> {
             let record = op.deref(ctx).get_operand(0);
             let RecordField { offset, ty, .. } =
                 self.field_slot(ctx, record, &present.field(ctx))?;
-            let value = if perry_mir::absence(ctx, ty).is_some_and(|a| a.admits_undefined()) {
+            let value = if perry_mir::admits_undefined(ctx, ty) {
                 let object = self.mapped(ctx, record)?;
                 let unpacked = self.load_slot_value(ctx, object, offset, ty)?;
-                let omitted = self.is_omitted(ctx, unpacked, ty)?;
+                let omitted = self.is_sentinel(ctx, unpacked, ty, Absent::Omitted)?;
                 self.num(ctx, NumOpcode::I32Eqz, vec![omitted])
             } else {
                 self.i32_const(ctx, 1)
@@ -330,7 +332,7 @@ impl FunctionLowering<'_, '_> {
                 let key = self.state.data.string(&set.field(ctx));
                 let key = self.i32_const(ctx, key as i32);
                 let present = if perry_mir::admits_undefined(ctx, ty) {
-                    let omitted = self.is_omitted(ctx, value, ty)?;
+                    let omitted = self.is_sentinel(ctx, value, ty, Absent::Omitted)?;
                     self.num(ctx, NumOpcode::I32Eqz, vec![omitted])
                 } else {
                     self.i32_const(ctx, 1)
@@ -481,7 +483,7 @@ impl FunctionLowering<'_, '_> {
             if optional_inner(ctx, element).is_some() {
                 self.check_optional_cast(ctx, loaded, element, target)?;
             }
-            let undefined = self.undefined_value(ctx, target)?;
+            let undefined = self.absent_value(ctx, target, Absent::Undefined)?;
             let value = self.select_carriers(ctx, ok, loaded, undefined)?;
             self.define_value(ctx, op, value);
             return Ok(true);
@@ -531,7 +533,7 @@ impl FunctionLowering<'_, '_> {
         Ok(false)
     }
 
-    fn select_carriers(
+    pub(super) fn select_carriers(
         &mut self,
         ctx: &mut Context,
         cond: Value,

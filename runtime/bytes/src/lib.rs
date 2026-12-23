@@ -16,9 +16,6 @@ use perry_rt_sys::{
 
 use perry_rt_sys::{Buffer, Bytes};
 
-/// Largest supported typed-array length.
-const MAX: u64 = 1 << 30;
-
 fn zeroed(len: u32) -> *mut u8 {
     let data = alloc(len);
     // SAFETY: fresh block of `len` bytes.
@@ -476,12 +473,11 @@ pub extern "C" fn std_bytes_new(length: f64) -> *mut u8 {
 }
 
 fn allocate_elements(length: f64, width: u32) -> *mut u8 {
-    let length = integer(length);
-    if !(0..=(MAX / u64::from(width)) as i64).contains(&length) {
-        perry_rt_sys::raise_static!(RANGE_ERROR, "Invalid typed array length");
+    let Some(bytes) = runtime::layout::typed_array_bytes(integer(length), width) else {
+        runtime::raise_static!(RANGE_ERROR, "Invalid typed array length");
         return zeroed(0);
-    }
-    zeroed(length as u32 * width)
+    };
+    zeroed(bytes)
 }
 
 #[unsafe(no_mangle)]

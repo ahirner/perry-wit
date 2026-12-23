@@ -37,6 +37,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.is_shaped_as(inferred, present) {
             return present;
         }
+        // A computed key can choose between a symbol and a specific name. Widening
+        // the name to string would make the write reach every numeric index.
+        if present == Ty::SYMBOL
+            && let Expr::String(name) = expr
+        {
+            return self.types.literal(self.ctx, name);
+        }
         self.contextual_array(expr, inferred, present)
             .unwrap_or(inferred)
     }
@@ -464,6 +471,27 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.eval_local_get(s, local, None)?;
             return Ok(result);
         }
+        if let Some(args) = hir_compat::clone_arguments(expr) {
+            let [source] = args else {
+                return Err(Diagnostic::new(
+                    codes::TYPE_MISMATCH,
+                    "structuredClone requires one argument",
+                ));
+            };
+            let input = self.eval_operand(s, source, None)?;
+            let native = self.types.kind(input.ty).is_array();
+            if native && !self.array_reconfigured(s.inst, expr) {
+                self.record_site(s.inst, expr, SiteResolution::TypedArray(input.ty));
+                return Ok(input.ty);
+            }
+            self.plan_runtime_call(s.inst, Runtime::CloneData)?;
+            if native || input.ty == Ty::DYNAMIC && self.facts.array_boundary(s.inst, input.origin)
+            {
+                self.record_coercion(s.inst, source, input.ty, Ty::DYNAMIC);
+                return Ok(self.array_object(s.inst, expr));
+            }
+            return Ok(input.ty);
+        }
         if let Some(call) = SourceCall::of(expr)
             && !(matches!(expr, Expr::New { .. }) && self.referenced_class(expr).is_some())
         {
@@ -735,16 +763,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Ok(Ty::BOOLEAN)
             }
             Expr::Sequence(parts) if let Some(items) = hir_compat::const_tuple(parts) => {
-                let slots = self.eval_args(s, items)?;
-                if slots.contains(&Ty::BOTTOM) {
-                    return Ok(Ty::BOTTOM);
-                }
-                for &slot in &slots {
-                    self.mark_escaping_env(slot);
-                }
-                let tuple = self.types.tuple(&slots);
-                self.record_site(s.inst, expr, SiteResolution::ResultType(tuple));
-                Ok(tuple)
+                self.tuple_literal(s, expr, items, None)
             }
             Expr::Sequence(parts) => {
                 let mut last = Ty::VOID;
@@ -770,7 +789,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Diagnostic::unsupported("process.nextTick is not supported"),
                 0,
             )),
-            Expr::StructuredClone { value, .. } => self.eval_expr(s, value),
             Expr::Array(elements, _) => self.array_literal(s, expr, elements, expected),
             Expr::ArraySpread(items) => self.eval_array_spread(s, expr, items),
             Expr::Object(_) | Expr::ObjectSpread { .. } | Expr::New { .. }
@@ -912,8 +930,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .and_then(|class| self.class_insts[class].parent)
                 {
                     let mut inputs = (Vec::new(), None);
-                    for (argument, spread) in Arguments::expand(args) {
-                        let ty = self.push_input(s, &mut inputs, argument, spread, None)?;
+                    for (argument, mode) in args.inputs() {
+                        let ty = self.push_input(s, &mut inputs, argument, mode, None)?;
                         self.record_coercion(s.inst, argument, ty, Ty::DYNAMIC);
                     }
                     self.bind_constructor(
@@ -922,7 +940,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         classes::Construction::Super(s.inst, inputs.1),
                     );
                 } else {
-                    for (argument, _) in Arguments::expand(args) {
+                    for (argument, _) in args.inputs() {
                         self.eval_coerced(s, argument, Ty::DYNAMIC)?;
                     }
                 }
@@ -940,7 +958,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return self.eval_brand_test(s, expr, value, "Uint8Array");
                 }
                 if let Some((op, inputs)) = builtins::hir_intrinsic(expr, false) {
-                    self.eval_intrinsic(s, op, inputs)?;
+                    self.eval_intrinsic(s, op.kind(), inputs)?;
                     return Ok(builtins::leaf_expr_type(self.ctx, self.types, expr));
                 }
                 let arg_tys = self.eval_args(s, args)?;
@@ -967,7 +985,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                         _ => function,
                     };
                     if let Some(template) = function {
-                        return self.member_call(s.inst, expr, template, Some(stripped), arg_tys);
+                        return self.member_call(
+                            s.inst,
+                            expr,
+                            template,
+                            Some(stripped),
+                            (arg_tys, None),
+                        );
                     }
                     if hir_compat::is_array_insertion(method)
                         && self.push_values(s.inst, stripped, args, &arg_tys)
@@ -994,6 +1018,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             | Expr::ObjectSeal(value)
             | Expr::ObjectPreventExtensions(value) => {
                 if matches!(value.as_ref(), Expr::Array(items, _) if items.is_empty()) {
+                    if self.array_reconfigured(s.inst, value) {
+                        self.record_site(s.inst, value, SiteResolution::ResultType(Ty::DYNAMIC));
+                        return Ok(Ty::DYNAMIC);
+                    }
                     let array = self.types.array(Ty::DYNAMIC);
                     self.record_site(s.inst, value, SiteResolution::TypedArray(array));
                     return Ok(array);
@@ -1008,12 +1036,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.note_dynamic_mutation(s.inst);
                 // The target is dynamic where the sources' keys are written.
                 self.note_element_write(Ty::DYNAMIC);
-                let receiver = self.eval_coerced(s, target, Ty::DYNAMIC)?;
+                self.eval_coerced(s, target, Ty::DYNAMIC)?;
                 for expr in sources {
-                    let ty = self.eval_coerced(s, expr, Ty::DYNAMIC)?;
-                    if !self.runs_natively(s.inst) {
-                        self.note_assigned_keys(receiver, expr, ty);
-                    }
+                    self.eval_coerced(s, expr, Ty::DYNAMIC)?;
                 }
                 self.plan_runtime_call(s.inst, Runtime::Assign)?;
                 Ok(Ty::DYNAMIC)
@@ -1021,6 +1046,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::Compare {
                 op, left, right, ..
             } => self.eval_compare(s, expr, *op, left, right),
+            Expr::ObjectIs(a, b) => self.eval_compare(s, expr, CompareOp::Eq, a, b),
             Expr::ArrayPush {
                 array_id, value, ..
             }
@@ -1072,7 +1098,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(Ty::NUMBER);
                 }
                 if let Some((op, inputs)) = builtins::hir_intrinsic(expr, false) {
-                    self.eval_intrinsic(s, op, inputs)?;
+                    self.eval_intrinsic(s, op.kind(), inputs)?;
                 } else {
                     self.eval_children(s, expr, &[])?;
                 }

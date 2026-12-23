@@ -133,6 +133,13 @@ impl<'h> MemberKey<'h> {
             Self::Named(_, offset) | Self::Computed(_, offset) => offset,
         }
     }
+    pub(crate) fn expression(self) -> Option<&'h Expr> {
+        match self {
+            Self::Computed(index, _) => Some(index),
+            Self::Named(..) => None,
+        }
+    }
+
     pub(crate) fn name(self) -> Option<&'h str> {
         match self {
             Self::Named(name, _) => Some(name),
@@ -277,15 +284,23 @@ impl<'h> Reference<'h> {
     }
 
     pub(crate) fn operands(self) -> impl Iterator<Item = &'h Expr> {
-        let index = match self.key {
-            MemberKey::Computed(index, _) => Some(index),
-            MemberKey::Named(..) => None,
-        };
         let rhs = match self.access {
             Access::Assign(value) => Some(value),
             _ => None,
         };
-        std::iter::once(self.object).chain(index).chain(rhs)
+        std::iter::once(self.object)
+            .chain(self.key.expression())
+            .chain(rhs)
+    }
+}
+
+pub(crate) fn clone_arguments(expr: &Expr) -> Option<&[Expr]> {
+    match expr {
+        Expr::StructuredClone { value, .. } => Some(std::slice::from_ref(value)),
+        Expr::Call { callee, args, .. } if matches!(&**callee, Expr::ExternFuncRef { name, .. } if name == "structuredClone") => {
+            Some(args)
+        }
+        _ => None,
     }
 }
 
@@ -344,9 +359,8 @@ pub(crate) enum RuntimeCall<'a> {
     CaptureFree,
     /// Whether a value already uses the representation of the supplied type argument.
     RepresentedAs,
-    NativeTypedArray {
-        iterator: bool,
-    },
+    NativeTypedArray,
+    NativeArrayIterator,
     MatchingArrays,
     AppendArraySlot(&'a Expr, &'a Expr),
     CopyArraySlots(&'a Expr, &'a [Expr]),
@@ -394,8 +408,8 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
                 RuntimeCall::Iterator(source, perry_mir::iteration::IteratorView::from_name(view)?)
             }
             ("appendArraySlot", [array, value]) => RuntimeCall::AppendArraySlot(array, value),
-            ("nativeTypedArray", [_]) => RuntimeCall::NativeTypedArray { iterator: false },
-            ("nativeTypedArrayIterator", [_]) => RuntimeCall::NativeTypedArray { iterator: true },
+            ("nativeTypedArray", [_]) => RuntimeCall::NativeTypedArray,
+            ("nativeArrayIterator", [_]) => RuntimeCall::NativeArrayIterator,
             ("matchingArrayLayouts", [_, ..]) => RuntimeCall::MatchingArrays,
             ("copyArraySlots", [first, rest @ ..]) => RuntimeCall::CopyArraySlots(first, rest),
             ("captureFree", [_]) => RuntimeCall::CaptureFree,

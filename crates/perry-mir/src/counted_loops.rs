@@ -14,16 +14,17 @@ use pliron::{
     },
     context::{Context, Ptr},
     irbuild::{
+        IRStatus,
         inserter::Inserter,
-        match_rewrite::{MatchRewrite, MatchRewriter},
-        rewriter::Rewriter,
+        listener::DummyListener,
+        rewriter::{IRRewriter, Rewriter},
     },
     linked_list::ContainsLinkedList,
     op::Op,
     operation::Operation,
     opts::dce::has_side_effects,
-    result::Result,
     r#type::Typed,
+    utils::table::HSet,
     value::Value,
 };
 
@@ -184,22 +185,29 @@ impl CountedLoop {
     }
 }
 
-pub(super) struct Fold;
-
-impl MatchRewrite for Fold {
-    fn r#match(&mut self, ctx: &Context, op: Ptr<Operation>) -> bool {
-        Operation::is_op::<CondBrOp>(op, ctx)
+pub(super) fn fold(root: Ptr<Operation>, ctx: &mut Context) -> IRStatus {
+    let mut candidates = Vec::new();
+    for block in root.deref(ctx).get_region(0).iter(ctx) {
+        if let Some(term) = block.deref(ctx).get_terminator(ctx)
+            && Operation::is_op::<CondBrOp>(term, ctx)
+        {
+            candidates.push((block, term));
+        }
     }
-
-    fn rewrite(
-        &mut self,
-        ctx: &mut Context,
-        rewriter: &mut MatchRewriter,
-        op: Ptr<Operation>,
-    ) -> Result<()> {
+    if candidates.is_empty() {
+        return IRStatus::Unchanged;
+    }
+    let mut erased = HSet::new();
+    let mut rewriter = IRRewriter::<DummyListener>::default();
+    let mut status = IRStatus::Unchanged;
+    for (block, op) in candidates {
+        if erased.contains(&block) {
+            continue;
+        }
         let Some(count) = CountedLoop::recognize(ctx, op) else {
-            return Ok(());
+            continue;
         };
+        status = IRStatus::Changed;
         let count = match count {
             CountedLoop::Append(store) => {
                 let (array, value) = (
@@ -211,7 +219,7 @@ impl MatchRewrite for Fold {
                 rewriter.insert_op(ctx, &push);
                 crate::exceptions::clear_caught(ctx, store);
                 rewriter.replace_operation(ctx, store, push.get_operation());
-                return Ok(());
+                continue;
             }
             CountedLoop::Empty(count) => count,
         };
@@ -241,7 +249,8 @@ impl MatchRewrite for Fold {
         rewriter.set_insertion_point_before_operation(op);
         rewriter.insert_op(ctx, &branch);
         rewriter.replace_operation(ctx, op, branch.get_operation());
+        erased.insert(body);
         rewriter.erase_block(ctx, body);
-        Ok(())
     }
+    status
 }

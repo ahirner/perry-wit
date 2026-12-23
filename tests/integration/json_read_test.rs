@@ -260,6 +260,8 @@ export function tuples() {
  if(JSON.stringify(tuple)!=='[1,"added"]')return 2;
  const extra:[number]=JSON.parse('[1,{"2":2,"1":1},-0]');
  if(JSON.stringify(extra)!=='[1,{"1":1,"2":2},0]')return 3;
+ const copied = JSON.parse<[number]>(JSON.stringify(extra));
+ if(JSON.stringify(copied)!==JSON.stringify(extra))return 10;
  const result:Result<number>=JSON.parse('{"extra":true,"val":7,"tag":"ok"}');
  if(JSON.stringify(result)!=='{"tag":"ok","val":7,"extra":true}')return 4;
  const empty:{tag:'empty'}|{tag:'value';val:number}=JSON.parse('{"val":{"n":2},"tag":"empty","extra":7}');
@@ -757,6 +759,7 @@ export function run() {
  });
  if(replaced!=='{"x":1,"y":7}') return 20;
  const cycle:Link = {n:1}; cycle.next=cycle;
+ try { JSON.parse<Link>(JSON.stringify(cycle)); return 31; } catch(e) { if(!(e instanceof TypeError)) return 32; }
  try { JSON.stringify(cycle,(key,value) => value); return 21; } catch(e) { if(!(e instanceof TypeError)) return 22; }
  const choice:Choice = {tag:"ok",val:{n:1}};
  if(JSON.stringify(choice,(key,value) => value)!=='{"tag":"ok","val":{"n":1}}') return 23;

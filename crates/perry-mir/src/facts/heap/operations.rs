@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     effects::Mutation,
     intrinsics::Intrinsic,
-    semantics::{OperationKind, Slot},
+    semantics::{OperationKind, Projection, Slot},
 };
 
 impl Shared {
@@ -54,11 +54,9 @@ impl Solver {
         reader: Work,
         slots: &mut Vec<CellId>,
     ) -> bool {
-        self.analysis.heap[cell].readers.insert(reader);
+        let mut aliases = self.aliases(cell, reader);
         let mut sparse = false;
-        let mut previous = None;
-        while let Some(object) = self.next_object(cell, previous) {
-            previous = Some(object);
+        while let Some(object) = aliases.next(&self.analysis.heap) {
             let slot = self.analysis.heap[object].contents.slots().start;
             if depth > 1 {
                 sparse |= self.array_elements(slot, depth - 1, reader, slots);
@@ -78,10 +76,12 @@ impl Solver {
 
     /// A read keeps its allocation facts and the numeric representation shared by its layout.
     fn slot_facts(&mut self, slot: CellId, reader: Work) -> ValueFacts {
-        let layout = self.analysis.heap.layout_root(slot);
+        let layout = self.analysis.heap.layout_root_mut(slot);
         let heap = &mut self.analysis.heap;
         heap[slot].readers.insert(reader);
-        heap[layout].readers.insert(reader);
+        if layout != slot {
+            heap[layout].readers.insert(reader);
+        }
         let mut facts = heap[slot].facts;
         if heap[layout].layout == Layout::Numeric && !facts.domain.needs_lossless_64() {
             facts.domain = Fact::Numeric;
@@ -91,7 +91,7 @@ impl Solver {
 
     fn copy_slot(&mut self, ctx: &Context, from: CellId, to: CellId, reader: Work) -> Result<()> {
         let facts = self.slot_facts(from, reader);
-        self.update_slot(ctx, to, facts);
+        self.update_slot(to, facts)?;
         self.copy_aliases(ctx, from, to, reader)
     }
 
@@ -108,25 +108,19 @@ impl Solver {
         result: Option<CellId>,
         reader: Work,
     ) -> Result<ValueFacts> {
-        self.analysis.heap[base].readers.insert(reader);
+        let mut aliases = self.aliases(base, reader);
         let mut facts = ValueFacts::default();
         if let Some(result) = result {
             let slot = self.projected_slots(ctx, base)?.at(position);
-            self.share_layout(slot, result);
+            self.share_layout(slot, result)?;
         }
-        let mut previous = None;
-        while let Some(object) = self.next_object(base, previous) {
-            previous = Some(object);
+        while let Some(object) = aliases.next(&self.analysis.heap) {
             let slot = self.analysis.heap[object].contents.slots().at(position);
             if let Some(result) = result {
                 self.copy_aliases(ctx, slot, result, reader)?;
             }
             let value = self.slot_facts(slot, reader);
-            let ty = self.analysis.heap[slot].ty;
-            facts.join(
-                value,
-                Representation::Storage(Integer::from_type(ctx, payload(ctx, ty))),
-            );
+            facts.join(value, Representation::Storage);
         }
         if result.is_some() {
             facts.domain = Fact::Original;
@@ -134,7 +128,7 @@ impl Solver {
         Ok(facts)
     }
 
-    pub(in crate::facts) fn heap_call(
+    pub(in crate::facts) fn heap_call_results(
         &mut self,
         ctx: &Context,
         id: usize,
@@ -143,14 +137,6 @@ impl Solver {
         op: Ptr<Operation>,
     ) -> Result<()> {
         let reader = Work::Operation(id, index);
-        for (position, input) in op.deref(ctx).operands().enumerate() {
-            let parameter =
-                self.analysis.bodies[&self.analysis.keys[child].function].parameters[position];
-            let mut facts = self.analysis.states[id].value(input);
-            facts.domain = Fact::Bottom;
-            self.update(child, parameter, facts);
-            self.heap_alias(ctx, id, input, child, parameter, reader)?;
-        }
         for (position, result) in op.deref(ctx).results().enumerate() {
             if let Some(to) = self.heap_value(ctx, id, result)
                 && let Some(from) = self.analysis.states[child].results[position].heap
@@ -173,15 +159,23 @@ impl Solver {
         index: usize,
         op: Ptr<Operation>,
         kind: OperationKind,
+        has_aggregate: bool,
     ) -> Result<Option<ValueFacts>> {
         let reader = Work::Operation(id, index);
         let operation = op.deref(ctx);
+        self.analysis.has_array_holes |= matches!(
+            kind,
+            OperationKind::Mutate(Mutation::Hole)
+                | OperationKind::Intrinsic(Intrinsic::JsonDelete | Intrinsic::JsonReflectDelete)
+        );
         if let Some(input) = kind.aliased_operand() {
             let input = operation.get_operand(input);
-            if let (Some(from), Some(to)) = (
-                self.heap_value(ctx, id, input),
-                self.heap_value(ctx, id, operation.get_result(0)),
-            ) {
+            if has_aggregate
+                && let (Some(from), Some(to)) = (
+                    self.heap_value(ctx, id, input),
+                    self.heap_value(ctx, id, operation.get_result(0)),
+                )
+            {
                 if matches!(kind, OperationKind::Await | OperationKind::PromiseValue) {
                     self.read_projection(ctx, from, Slot::FIRST, Some(to), reader)?;
                 } else {
@@ -195,22 +189,12 @@ impl Solver {
             }
             return Ok(Some(self.analysis.states[id].value(input)));
         }
-        if let OperationKind::Call { .. } = kind
-            && crate::calls::callee(ctx, op)
-                .is_some_and(|callee| self.analysis.bodies.contains_key(&callee))
-        {
-            return Ok(None);
-        }
-        if !operation
-            .operands()
-            .chain(operation.results())
-            .any(|value| aggregate(ctx, value.get_type(ctx)))
-        {
+        if !has_aggregate {
             return Ok(None);
         }
         if let Some((name, value)) = Shared::stored(ctx, op, kind) {
             if let Some(from) = self.heap_value(ctx, id, value) {
-                self.escape(id, value);
+                self.retained.insert(value);
                 let to = self.shared_cell(name, value.get_type(ctx));
                 self.copy_aliases(ctx, from, to, reader)?;
             }
@@ -232,6 +216,49 @@ impl Solver {
             return Ok(None);
         }
         match kind {
+            OperationKind::VariantNew(slot) => {
+                let value = operation.get_result(0);
+                if let Some(object) = self.heap_allocation(ctx, id, value)?
+                    && let Some(slot) = slot
+                    && let Some(input) = operation.operands().next()
+                    && let Some(from) = self.heap_value(ctx, id, input)
+                {
+                    let to = self.analysis.heap[object].contents.slots().at(slot);
+                    self.copy_aliases(ctx, from, to, reader)?;
+                }
+            }
+            OperationKind::VariantPayload => {
+                let base = operation.get_operand(0);
+                let result = operation.get_result(0);
+                if let Some(from) = self.heap_value(ctx, id, base)
+                    && let Some(to) = self.heap_value(ctx, id, result)
+                {
+                    let view = VariantType::of(ctx, base.get_type(ctx))?;
+                    let ty = result.get_type(ctx);
+                    for (tag, payload) in view.payloads() {
+                        if crate::admits_payload(ctx, ty, Some(payload)) {
+                            self.bind_case(from, tag, to)?;
+                        }
+                    }
+                    let mut aliases = self.aliases(from, reader);
+                    while let Some(object) = aliases.next(&self.analysis.heap) {
+                        let Contents::Fields(allocated, fields) =
+                            self.analysis.heap[object].contents
+                        else {
+                            return pliron::verify_err_noloc!(crate::variants::InvalidVariant);
+                        };
+                        let storage = VariantType::of(ctx, allocated)?;
+                        for ((tag, _), slot) in storage.payloads().zip(fields.iter()) {
+                            if view
+                                .case(tag)
+                                .is_some_and(|payload| crate::admits_payload(ctx, ty, payload))
+                            {
+                                self.copy_aliases(ctx, slot, to, reader)?;
+                            }
+                        }
+                    }
+                }
+            }
             OperationKind::Allocate { array } => {
                 let value = operation.get_result(0);
                 let Some(object) = self.heap_allocation(ctx, id, value)? else {
@@ -256,7 +283,12 @@ impl Solver {
                     }
                 }
             }
-            OperationKind::Read { slot } => {
+            OperationKind::Project(read @ (Projection::Field(_) | Projection::Element { .. })) => {
+                let slot = if let Projection::Field(slot) = read {
+                    slot
+                } else {
+                    Slot::FIRST
+                };
                 let Some(base) = self.heap_value(ctx, id, operation.get_operand(0)) else {
                     return Ok(None);
                 };
@@ -268,21 +300,23 @@ impl Solver {
             OperationKind::Mutate(
                 mutation @ (Mutation::Field { .. }
                 | Mutation::Element { .. }
+                | Mutation::Truncate
                 | Mutation::Hole
                 | Mutation::InBoundsElement),
             ) => {
                 let Some(base) = self.heap_value(ctx, id, operation.get_operand(0)) else {
                     return Ok(None);
                 };
-                self.analysis.heap[base].readers.insert(reader);
-                let mut previous = None;
-                while let Some(object) = self.next_object(base, previous) {
-                    previous = Some(object);
+                let mut aliases = self.aliases(base, reader);
+                while let Some(object) = aliases.next(&self.analysis.heap) {
                     if let Mutation::Element { index } = mutation {
                         let range = index.map(|index| {
                             self.analysis.states[id].range(operation.get_operand(index))
                         });
                         self.grow_array(object, range, reader);
+                    }
+                    if mutation == Mutation::Truncate {
+                        self.widen_length(object, Range::of(Some(Integer::U32)));
                     }
                     if mutation == Mutation::Hole {
                         self.mark_array_holes(object);
@@ -312,7 +346,7 @@ impl Solver {
                 let Some(target) = self.heap_value(ctx, id, target) else {
                     return Ok(None);
                 };
-                self.analysis.heap[target].readers.insert(reader);
+                let mut aliases = self.aliases(target, reader);
                 let depth = match kind {
                     OperationKind::Concat { depth } => depth,
                     _ => 1,
@@ -324,9 +358,7 @@ impl Solver {
                         sparse |= self.array_elements(source, depth, reader, &mut slots);
                     }
                 }
-                let mut previous = None;
-                while let Some(object) = self.next_object(target, previous) {
-                    previous = Some(object);
+                while let Some(object) = aliases.next(&self.analysis.heap) {
                     if sparse {
                         self.mark_array_holes(object);
                     }
@@ -344,25 +376,12 @@ impl Solver {
                     }
                 }
             }
-            OperationKind::Mutate(Mutation::Truncate) => {
+            OperationKind::ArrayLength | OperationKind::StringLength => {
                 let Some(base) = self.heap_value(ctx, id, operation.get_operand(0)) else {
                     return Ok(None);
                 };
-                self.analysis.heap[base].readers.insert(reader);
-                let mut previous = None;
-                while let Some(object) = self.next_object(base, previous) {
-                    previous = Some(object);
-                    self.widen_length(object, Range::of(Some(Integer::U32)));
-                }
-            }
-            OperationKind::Length => {
-                let Some(base) = self.heap_value(ctx, id, operation.get_operand(0)) else {
-                    return Ok(None);
-                };
-                self.analysis.heap[base].readers.insert(reader);
-                let mut previous = None;
-                while let Some(object) = self.next_object(base, previous) {
-                    previous = Some(object);
+                let mut aliases = self.aliases(base, reader);
+                while let Some(object) = aliases.next(&self.analysis.heap) {
                     if let Contents::Array { readers, .. } =
                         &mut self.analysis.heap[object].contents
                     {
@@ -378,7 +397,7 @@ impl Solver {
                 let Some(input) = self.heap_value(ctx, id, operation.get_operand(0)) else {
                     return Ok(None);
                 };
-                self.analysis.heap[input].readers.insert(reader);
+                let mut aliases = self.aliases(input, reader);
                 let result = self
                     .heap_value(ctx, id, operation.get_result(0))
                     .map(|cell| self.fulfillment(ctx, cell))
@@ -391,9 +410,7 @@ impl Solver {
                 if kind != Combinator::Race {
                     facts.outcome = Outcomes::FULFILLED;
                 }
-                let mut previous = None;
-                while let Some(object) = self.next_object(input, previous) {
-                    previous = Some(object);
+                while let Some(object) = aliases.next(&self.analysis.heap) {
                     let Contents::Array {
                         element,
                         length,
@@ -411,12 +428,12 @@ impl Solver {
                         let slot = self.analysis.heap[object].contents.slots().start;
                         let mut facts = element_facts;
                         facts.outcome = Outcomes::unknown(ctx, self.analysis.heap[slot].ty);
-                        self.update_slot(ctx, slot, facts);
+                        self.update_slot(slot, facts)?;
                         if aggregate(ctx, self.analysis.heap[slot].ty) {
                             self.read_projection(ctx, element, Slot::FIRST, Some(slot), reader)?;
                         }
                     } else {
-                        facts.join(element_facts, Representation::Storage(None));
+                        facts.join(element_facts, Representation::Storage);
                         if let Some(result) = result {
                             self.read_projection(ctx, element, Slot::FIRST, Some(result), reader)?;
                         }
@@ -432,11 +449,11 @@ impl Solver {
                 return Ok(Some(facts));
             }
             OperationKind::Return => {
-                let is_external = self.analysis.bodies[&self.analysis.keys[id].function].external;
+                let is_external = self.analysis.body(id).external;
                 for (position, value) in operation.operands().enumerate() {
                     if let Some(from) = self.heap_value(ctx, id, value) {
                         if is_external {
-                            self.open_aliases(from, reader);
+                            self.open_aliases(from);
                         }
                         let to = if let Some(to) = self.analysis.states[id].results[position].heap {
                             to
@@ -457,13 +474,12 @@ impl Solver {
                 ) {
                     self.analysis.heap[to].readers.insert(reader);
                     self.analysis.heap[from].readers.insert(reader);
-                    let src_open = self.analysis.heap[from].summarized
-                        || self.analysis.heap[from]
-                            .objects
-                            .iter()
-                            .any(|&obj| self.analysis.heap[obj].open);
+                    let src_open = self.analysis.heap[from]
+                        .objects
+                        .iter()
+                        .any(|&obj| self.analysis.heap[obj].open);
                     if src_open {
-                        self.open_aliases(to, reader);
+                        self.open_aliases(to);
                     }
                 }
             }
@@ -477,10 +493,8 @@ impl Solver {
                     self.heap_value(ctx, id, dest),
                     self.heap_value(ctx, id, value),
                 ) {
-                    self.analysis.heap[promise].readers.insert(reader);
-                    let mut previous = None;
-                    while let Some(object) = self.next_object(promise, previous) {
-                        previous = Some(object);
+                    let mut aliases = self.aliases(promise, reader);
+                    while let Some(object) = aliases.next(&self.analysis.heap) {
                         let slot = self.analysis.heap[object].contents.slots().start;
                         if dest.get_type(ctx) == value.get_type(ctx) {
                             self.read_projection(ctx, from, Slot::FIRST, Some(slot), reader)?;
@@ -490,7 +504,10 @@ impl Solver {
                     }
                 }
             }
-            OperationKind::None
+            OperationKind::Branch
+            | OperationKind::VariantTag
+            | OperationKind::PresenceTest
+            | OperationKind::Absent(_)
             | OperationKind::Stringify
             | OperationKind::Rejected
             | OperationKind::PromiseSettle(crate::SettleKind::Reject)
@@ -499,7 +516,7 @@ impl Solver {
                 // Unmodelled storage may retain aliases or mutate reachable objects.
                 for value in operation.operands() {
                     if let Some(cell) = self.heap_value(ctx, id, value) {
-                        self.open_aliases(cell, reader);
+                        self.open_aliases(cell);
                     }
                 }
                 for value in operation.results() {

@@ -13,7 +13,7 @@ use core::{
     ptr::{self, NonNull},
 };
 
-const PAGE: usize = 1024;
+const PAGE: usize = crate::layout::ALLOCATION_PAGE as usize;
 // Leave room for talc's boundary metadata before the next aligned page. A full aligned
 // payload would force the allocator to skip almost another page for every small page.
 const PAYLOAD: usize = PAGE - 64;
@@ -70,6 +70,8 @@ struct Header {
     size: usize,
 }
 const HEADER: usize = core::mem::size_of::<Header>();
+#[cfg(target_arch = "wasm32")]
+const _: () = assert!(HEADER == crate::layout::ALLOCATION_HEADER as usize);
 
 /// Occupancy bitmap with one bit per slot for small pages holding at most 64 slots.
 const fn bit(index: usize) -> u64 {

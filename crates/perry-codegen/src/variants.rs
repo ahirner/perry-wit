@@ -1,16 +1,46 @@
 //! Compact finite variants: tag string, traced payload owner, and one eight-byte value slot.
 use crate::{
     function::FunctionLowering,
-    repr::{Repr, i32_type, optional_inner, repr, slot_kind},
+    repr::{Repr, i32_type, repr, slot_kind},
     runtime::Runtime,
 };
 use perry_abi::layout::variant;
-use perry_mir::{PlironResultExt as _, admits_payload};
+use perry_mir::{CompareKind, PlironResultExt as _};
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{context::Context, r#type::TypeHandle, value::Value};
 use pliron_wasm::attrs::{MemKind, NumOpcode};
 
+/// A native variant stores an interned case name. A WIT enum accepts any string with that text.
+pub(crate) enum Tag {
+    Interned(Value),
+    Text(Value),
+}
+
 impl FunctionLowering<'_, '_> {
+    /// Discriminant for a matching case name, or -1 if the tag is unknown.
+    pub(crate) fn case_index<'n>(
+        &mut self,
+        ctx: &mut Context,
+        names: impl Iterator<Item = (usize, &'n str)>,
+        source: Tag,
+    ) -> Value {
+        let mut tag = self.i32_const(ctx, -1);
+        for (index, name) in names {
+            let text = self.state.data.string(name);
+            let text = self.i32_const(ctx, text as i32);
+            let matches = match source {
+                Tag::Interned(value) => self.num(ctx, NumOpcode::I32Eq, vec![value, text]),
+                Tag::Text(value) => {
+                    let comparison = self.runtime(ctx, Runtime::StringCompare, vec![value, text]);
+                    self.num(ctx, NumOpcode::I32Eqz, vec![comparison])
+                }
+            };
+            let index = self.i32_const(ctx, index as i32);
+            tag = self.select(ctx, matches, index, tag);
+        }
+        tag
+    }
+
     pub(super) fn value_union_equal(
         &mut self,
         ctx: &mut Context,
@@ -20,50 +50,24 @@ impl FunctionLowering<'_, '_> {
     ) -> Result<Value> {
         let result_type = i32_type(ctx);
         let done = self.new_block(ctx, vec![result_type]);
-        if optional_inner(ctx, ty).is_some() {
-            let absent_a = self.is_absent(ctx, a, ty)?;
-            let absent_b = self.is_absent(ctx, b, ty)?;
-            let either = self.num(ctx, NumOpcode::I32Or, vec![absent_a, absent_b]);
-            let same = self.num(ctx, NumOpcode::I32Eq, vec![a, b]);
-            let present = self.new_block(ctx, vec![]);
-            self.cond_br(ctx, either, (done, vec![same]), (present, vec![]));
-            self.block = present;
-        }
         let tag_a = self.load(ctx, MemKind::I32, a, variant::TAG);
         let tag_b = self.load(ctx, MemKind::I32, b, variant::TAG);
         let same_tag = self.num(ctx, NumOpcode::I32Eq, vec![tag_a, tag_b]);
-        let same = self.new_block(ctx, vec![]);
         let no = self.i32_const(ctx, 0);
-        self.cond_br(ctx, same_tag, (same, vec![]), (done, vec![no]));
-        self.block = same;
-        let inner = optional_inner(ctx, ty).unwrap_or(ty);
-        let cases = perry_mir::variant_cases(ctx, inner).to_diag(ctx)?;
+        self.br_unless(ctx, same_tag, (done, vec![no]));
+        let cases = perry_mir::variant_cases(ctx, ty).to_diag(ctx)?;
         for (index, (tag, payload)) in cases.iter().enumerate() {
             let payload =
                 payload.ok_or_else(|| Diagnostic::internal("value union without a payload"))?;
-            let next = if index + 1 < cases.len() {
+            let next = (index + 1 < cases.len()).then(|| {
                 let tag = self.state.data.string(tag);
                 let tag = self.i32_const(ctx, tag as i32);
                 let matches = self.num(ctx, NumOpcode::I32Eq, vec![tag_a, tag]);
-                let next = self.enter_if(ctx, matches);
-                Some(next)
-            } else {
-                None
-            };
+                self.enter_if(ctx, matches)
+            });
             let kind = slot_kind(ctx, payload)?;
-            let a = self.load(ctx, kind, a, variant::VALUE);
-            let b = self.load(ctx, kind, b, variant::VALUE);
-            let equal = if payload.deref(ctx).is::<perry_mir::StringType>() {
-                let order = self.runtime(ctx, Runtime::StringCompare, vec![a, b]);
-                self.num(ctx, NumOpcode::I32Eqz, vec![order])
-            } else {
-                let opcode = if repr(ctx, payload)? == Repr::F64 {
-                    NumOpcode::F64Eq
-                } else {
-                    NumOpcode::I32Eq
-                };
-                self.num(ctx, opcode, vec![a, b])
-            };
+            let values = [a, b].map(|v| self.load(ctx, kind, v, variant::VALUE));
+            let equal = self.compare_payload(ctx, payload, CompareKind::Eq, values, None)?;
             self.br(ctx, done, vec![equal]);
             if let Some(next) = next {
                 self.block = next;
@@ -119,28 +123,18 @@ impl FunctionLowering<'_, '_> {
         object: Value,
         result: TypeHandle,
     ) -> Result<Value> {
-        let cases = perry_mir::variant_cases(ctx, ty).to_diag(ctx)?;
+        let cases = perry_mir::projected_cases(ctx, ty, result).to_diag(ctx)?;
         let tag = self.load(ctx, MemKind::I32, object, variant::TAG);
-        let mut admitted = self.i32_const(ctx, 0);
-        let mut present = self.i32_const(ctx, 0);
-        for (name, payload) in cases {
-            if !admits_payload(ctx, result, payload) {
-                continue;
-            }
-            let text = self.state.data.string(&name);
-            let text = self.i32_const(ctx, text as i32);
-            let comparison = self.runtime(ctx, Runtime::StringCompare, vec![tag, text]);
-            let matches = self.num(ctx, NumOpcode::I32Eqz, vec![comparison]);
-            admitted = self.num(ctx, NumOpcode::I32Or, vec![admitted, matches]);
-            if payload.is_some() {
-                present = self.num(ctx, NumOpcode::I32Or, vec![present, matches]);
-            }
-        }
-        let invalid = self.num(ctx, NumOpcode::I32Eqz, vec![admitted]);
+        let names = cases
+            .iter()
+            .map(|(name, present)| (usize::from(*present), name.as_str()));
+        let present = self.case_index(ctx, names, Tag::Interned(tag));
+        let invalid = self.i32_const(ctx, -1);
+        let invalid = self.num(ctx, NumOpcode::I32Eq, vec![present, invalid]);
         self.throw_if(ctx, invalid, perry_mir::ErrorKind::TypeError);
         let kind = slot_kind(ctx, result)?;
         let value = self.load(ctx, kind, object, variant::VALUE);
-        if perry_mir::absence(ctx, result).is_some_and(|a| a.admits_undefined()) {
+        if perry_mir::admits_undefined(ctx, result) {
             let undefined = self.undefined(ctx, result)?;
             Ok(self.select(ctx, present, value, undefined))
         } else {

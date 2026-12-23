@@ -357,9 +357,9 @@ pub(crate) unsafe extern "C" fn json_cursor_finish(value: u32, failed: u32) {
     if let Some(error) = c.error {
         pool::raise_error(c.text, error);
     } else if failed != 0 {
-        perry_rt_sys::raise_static!(
+        runtime::raise(
             runtime::TYPE_ERROR,
-            "JSON value does not match the declared schema"
+            runtime::static_text!(runtime::layout::descriptor::SCHEMA_MISMATCH),
         );
     }
 }

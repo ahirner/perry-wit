@@ -5,9 +5,9 @@ impl<'h> Solver<'h, '_> {
     fn operands_for(&mut self, site: Site, args: Arguments<'h>) -> (Vec<Value>, Option<usize>) {
         let mut values = Vec::new();
         let mut spread = None;
-        for (expr, expand) in Arguments::expand(args) {
+        for (expr, mode) in args.inputs() {
             let value = self.input_at(site, expr);
-            if !expand {
+            if mode == ArgumentMode::Single {
                 values.push(value);
             } else if let TyKind::Tuple(items) = self.types.kind(value.ty) {
                 let start = values.len();
@@ -19,14 +19,14 @@ impl<'h> Solver<'h, '_> {
                         .map(Value::scalar),
                 );
                 for (i, item) in values.iter_mut().skip(start).enumerate() {
-                    item.origin = self.load(site, value.origin, Member(Data, Property::Item(i)));
+                    item.origin = self.load(site, value.origin, Member(Data, Property::item(i)));
                 }
             } else {
                 spread.get_or_insert(values.len());
                 let element = self.types.listed(value.ty);
-                let origin = match args {
-                    Arguments::Spread(_) => self.iterator_item(site, value, None),
-                    Arguments::OneSpread(_) if element.is_none() => {
+                let origin = match mode {
+                    ArgumentMode::Spread => self.iterator_item(site, value, None),
+                    ArgumentMode::Indexed if element.is_none() => {
                         self.load(site, value.origin, Member(Data, Property::Any))
                     }
                     _ => self.load(site, value.origin, Member(Data, Property::Element)),
@@ -51,10 +51,10 @@ impl<'h> Solver<'h, '_> {
         if (parent.is_none() || constructor.is_none())
             && let Some(init) = initializer
         {
-            self.apply_instance(actuals, 0, init);
+            self.apply_instance(actuals, Role::Call(0), init);
         }
         if let Some(target) = constructor {
-            let returned = self.apply_instance(actuals, 1, target);
+            let returned = self.apply_instance(actuals, Role::Call(1), target);
             self.facts.origins.join(actuals.receiver, returned)
         } else {
             actuals.receiver
@@ -84,7 +84,7 @@ impl<'h> Solver<'h, '_> {
                 reject: Some(frame),
                 ..actuals
             };
-            let result = solver.apply_instance(request, 0, solver.boxed[arm].target);
+            let result = solver.apply_instance(request, Role::Call(0), solver.boxed[arm].target);
             solver.store(site.owner, frame, Selector::Step, Value::dynamic(result));
         });
     }
@@ -104,7 +104,7 @@ impl<'h> Solver<'h, '_> {
         if self
             .builtin_row(arm)
             .is_some_and(|row| row.home == Home::FunctionPrototype)
-            && !self.has_property(site.owner, bases, Probe::Call(CallProbe::Known))
+            && !self.can_call(site.owner, bases, CallProbe::Known)
         {
             return own;
         }
@@ -123,32 +123,18 @@ impl<'h> Solver<'h, '_> {
         use crate::source::{Callee, Settlement, StaticMethod};
         use SiteResolution::*;
         let owner = site.owner;
-        let mut actuals = Actuals {
-            site,
-            receiver: Provenance::EMPTY,
-            function: Provenance::EMPTY,
-            reject: None,
-            args: &[],
-            spread: None,
-        };
+        let mut actuals = Actuals::plain(site, &[]);
         if let Some(args) = hir_compat::super_arguments(expr)
             && let Some(class) = self.instances[owner].receiver.and_then(Receiver::class)
             && let Some(parent) = self.class_insts[class].parent
         {
             let (args, spread) = self.operands_for(site, args);
             actuals.receiver = self.facts.input(owner, Port::Receiver);
-            actuals.receiver = self.apply_constructor(
-                parent,
-                Actuals {
-                    args: &args,
-                    spread,
-                    ..actuals
-                },
-            );
+            actuals.receiver = self.apply_constructor(parent, actuals.arguments(&args, spread));
             self.facts
                 .write_origin(self.instances[owner].return_loc, actuals.receiver);
             if let Some(init) = self.class_insts[class].initializer {
-                self.apply_instance(actuals, 0, init);
+                self.apply_instance(actuals, Role::Call(0), init);
             }
             return Some(actuals.receiver);
         }
@@ -211,11 +197,8 @@ impl<'h> Solver<'h, '_> {
                     StaticMethod::Resolve(Settlement::Native(_)) => return Some(value.origin),
                     StaticMethod::Resolve(Settlement::Thenable(target)) => {
                         return Some(self.apply_instance(
-                            Actuals {
-                                args: &[value],
-                                ..actuals
-                            },
-                            0,
+                            actuals.arguments(&[value], None),
+                            Role::Call(0),
                             target,
                         ));
                     }
@@ -255,7 +238,7 @@ impl<'h> Solver<'h, '_> {
                             args: &[self.input_at(site, input)],
                             ..actuals
                         },
-                        0,
+                        Role::Call(0),
                         target,
                     );
                 }
@@ -265,14 +248,7 @@ impl<'h> Solver<'h, '_> {
                 let args = crate::source::constructors::arguments(expr).ok()?.0;
                 let (args, spread) = self.operands_for(site, Arguments::Plain(args));
                 actuals.receiver = self.facts.allocation(site);
-                Some(self.apply_constructor(
-                    class,
-                    Actuals {
-                        args: &args,
-                        spread,
-                        ..actuals
-                    },
-                ))
+                Some(self.apply_constructor(class, actuals.arguments(&args, spread)))
             }
             Primitive { conversions, .. } => {
                 let operands = match expr {
@@ -286,7 +262,7 @@ impl<'h> Solver<'h, '_> {
                     if let Some(target) = target {
                         actuals.receiver = operand
                             .map_or(Provenance::UNKNOWN, |op| self.input_at(site, op).origin);
-                        self.apply_instance(actuals, i, target);
+                        self.apply_instance(actuals, Role::Call(i), target);
                     }
                 }
                 Some(Provenance::EMPTY)
@@ -304,14 +280,7 @@ impl<'h> Solver<'h, '_> {
                     .collect();
                 actuals.function = self.input_at(site, callback).origin;
                 self.defer_effects(|solver| {
-                    solver.apply_target(
-                        Actuals {
-                            args: &args,
-                            ..actuals
-                        },
-                        0,
-                        cb_call,
-                    )
+                    solver.apply_target(actuals.arguments(&args, None), cb_call)
                 });
                 Some(Provenance::EMPTY)
             }
@@ -329,11 +298,8 @@ impl<'h> Solver<'h, '_> {
                 let frame = self.facts.builtin(owner, index, home);
                 if let Some(target) = driver {
                     let requests = self.apply_instance(
-                        Actuals {
-                            args: &[step],
-                            ..actuals
-                        },
-                        0,
+                        actuals.arguments(&[step], None),
+                        Role::Call(0),
                         target,
                     );
                     self.drive_frame(actuals, frame, requests);
@@ -348,14 +314,8 @@ impl<'h> Solver<'h, '_> {
                     return None;
                 };
                 let value = self.input_at(site, inner);
-                let promise = self.apply_instance(
-                    Actuals {
-                        args: &[value],
-                        ..actuals
-                    },
-                    0,
-                    target,
-                );
+                let promise =
+                    self.apply_instance(actuals.arguments(&[value], None), Role::Call(0), target);
                 Some(self.resume_value(site, promise, None))
             }
             Promise { executor, .. } => {
@@ -381,20 +341,16 @@ impl<'h> Solver<'h, '_> {
                         reject: Some(dest),
                         ..actuals
                     },
-                    0,
                     executor.call,
                 );
                 Some(dest)
             }
             NullishReceiver => Some(Provenance::EMPTY),
             DynamicMember(inherited) => {
-                let reference = hir_compat::Reference::of(expr)?;
+                let reference = hir_compat::Reference::of(expr).filter(|r| !r.writes())?;
                 let receiver = self.input_at(site, reference.object);
-                let key = self.property_key(site, receiver.ty, reference.key);
-                if matches!(reference.access, hir_compat::Access::Read) {
-                    return Some(self.member_origin(site, receiver, key, inherited));
-                }
-                Some(self.member_effect(site, receiver, key, reference.access, result))
+                let key = self.property_key(site, receiver.ty, reference.key)?;
+                Some(self.member_origin(site, receiver, key, inherited))
             }
             Accessor(call) => {
                 let (base, access) = match expr {
@@ -409,21 +365,14 @@ impl<'h> Solver<'h, '_> {
                 actuals.receiver = self.input_at(site, base).origin;
                 let origin = call
                     .getter()
-                    .map(|get| self.apply_instance(actuals, 0, get));
+                    .map(|get| self.apply_instance(actuals, Role::Call(0), get));
                 let arg = match access {
                     hir_compat::Access::Assign(value) => self.input_at(site, value),
                     hir_compat::Access::Update { .. } => Value::scalar(result),
                     _ => return origin,
                 };
                 if let Some(set) = call.setter() {
-                    self.apply_instance(
-                        Actuals {
-                            args: &[arg],
-                            ..actuals
-                        },
-                        1,
-                        set,
-                    );
+                    self.apply_instance(actuals.arguments(&[arg], None), Role::Call(1), set);
                 }
                 Some(arg.origin)
             }
@@ -455,7 +404,7 @@ impl<'h> Solver<'h, '_> {
                     }
                 };
                 let base = self.load(site, lookup, Selector::Prototype);
-                let key = self.property_key(site, Ty::DYNAMIC, member.key);
+                let key = self.property_key(site, Ty::DYNAMIC, member.key)?;
                 if let SuperAccess::Set(rhs) = member.access {
                     let value = self.input_at(site, rhs);
                     return Some(self.property_access(
@@ -473,15 +422,7 @@ impl<'h> Solver<'h, '_> {
                 }
                 let (args, spread) =
                     self.operands_for(site, Arguments::Plain(member.access.arguments()));
-                Some(self.apply_boxed(
-                    Actuals {
-                        args: &args,
-                        spread,
-                        ..actuals
-                    },
-                    0,
-                    false,
-                ))
+                Some(self.invoke(actuals.arguments(&args, spread), Role::Call(0)))
             }
             Call(target) | Forward { target, .. } => {
                 let args = if let Some(call) = resolution.source_call(expr) {
@@ -491,7 +432,7 @@ impl<'h> Solver<'h, '_> {
                             let receiver = self.input_at(site, base);
                             actuals.receiver = receiver.origin;
                             if actuals.function == Provenance::Pending && target.needs_value() {
-                                let key = self.property_key(site, receiver.ty, key);
+                                let key = self.property_key(site, receiver.ty, key)?;
                                 let plan = self
                                     .index
                                     .expressions
@@ -532,15 +473,7 @@ impl<'h> Solver<'h, '_> {
                     Arguments::Plain(&[])
                 };
                 let (args, spread) = self.operands_for(site, args);
-                let origin = self.apply_target(
-                    Actuals {
-                        args: &args,
-                        spread,
-                        ..actuals
-                    },
-                    0,
-                    target,
-                );
+                let origin = self.apply_target(actuals.arguments(&args, spread), target);
                 Some(origin)
             }
             _ => None,

@@ -1,5 +1,15 @@
 //! Shared final-use analysis for owned strings and mutable dense arrays.
-use crate::aggregates::{functions, operations};
+use crate::{
+    aggregates::functions,
+    collections::{ConcatOp, StringConstOp},
+    control::ReturnOp,
+    effects::Mutation,
+    intrinsics::Intrinsic,
+    semantics::{OperationKind, Projection},
+    types::{ArrayType, StringType},
+    views::AggregateViewOp,
+};
+
 use pliron::{
     context::{Context, Ptr},
     irbuild::{
@@ -12,253 +22,202 @@ use pliron::{
     pass::{AnalysisManager, PassResult},
     result::Result,
     r#type::Typed,
-    utils::union_find::UnionFind,
+    utils::{
+        table::{HMap, ISet},
+        union_find::UnionFind,
+    },
     value::Value,
 };
-use std::collections::{HashMap, HashSet};
 
-struct FunctionCfg {
-    name: pliron::identifier::Identifier,
-    ops: Vec<Ptr<Operation>>,
-    returns: Vec<Ptr<Operation>>,
-    incoming: HashMap<Value, Vec<Value>>,
-    aliases: UnionFind<Value>,
-    owned: HashSet<Value>,
+fn sequence(ctx: &Context, v: Value) -> bool {
+    let ty = v.get_type(ctx).deref(ctx);
+    ty.is::<StringType>() || ty.is::<ArrayType>()
 }
 
-/// Analyze exclusive sequence headers and their final observations across the module.
-/// Direct return summaries start unresolved and converge monotonically as fresh allocations prove exclusivity.
+impl OperationKind {
+    fn copies_sequence(self) -> bool {
+        matches!(
+            self,
+            Self::Concat { depth: 1 }
+                | Self::Intrinsic(
+                    Intrinsic::StringCharAt
+                        | Intrinsic::StringCharAtIndex
+                        | Intrinsic::StringSlice
+                        | Intrinsic::StringSubstring
+                )
+        )
+    }
+
+    fn borrows_sequence(self, ctx: &Context, user: Ptr<Operation>, value: Value) -> bool {
+        match self {
+            Self::ArrayLength
+            | Self::Project(Projection::Element { .. })
+            | Self::Mutate(Mutation::Element { .. } | Mutation::InBoundsElement) => {
+                let op = user.deref(ctx);
+                op.get_operand(0) == value && !op.operands().skip(1).any(|v| v == value)
+            }
+            Self::Alias
+            | Self::Mutate(Mutation::Extend)
+            | Self::StringLength
+            | Self::Compare
+            | Self::Return
+            | Self::Intrinsic(
+                Intrinsic::StringCharCodeAt
+                | Intrinsic::StringIndex
+                | Intrinsic::StringCodePointAt
+                | Intrinsic::StringIndexOf
+                | Intrinsic::StringLastIndexOf
+                | Intrinsic::StringStartsWith
+                | Intrinsic::StringEndsWith,
+            ) => true,
+            _ => self.copies_sequence(),
+        }
+    }
+}
+
+/// A reusable header needs a fresh definition and no later observation of any alias.
 fn reuse_candidates(
     root: Ptr<Operation>,
     ctx: &Context,
     live: &crate::liveness::LiveValues,
 ) -> Vec<(Ptr<Operation>, crate::attrs::ReuseOperands)> {
-    use crate::{calls::CallOp, views::AggregateViewOp};
-    use crate::{
-        collections::{
-            ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayLenOp, ArrayNewOp, ArrayPushOp, ArraySetOp,
-            ArrayStoreOp, ConcatOp, ConcatReuseOp, StringConstOp, StringLenOp,
-        },
-        control::ReturnOp,
-        intrinsics::Intrinsic,
-        scalar::CompareOp,
-        types::{ArrayType, StringType},
-    };
-    use pliron::builtin::op_interfaces::SymbolOpInterface;
-    let is_sequence = |ctx: &Context, v: Value| {
-        let ty = v.get_type(ctx).deref(ctx);
-        ty.is::<StringType>() || ty.is::<ArrayType>()
-    };
-    let is_concat = |ctx: &Context, op: Ptr<Operation>| {
-        Operation::get_op::<ConcatOp>(op, ctx).is_some()
-            || Operation::get_op::<ConcatReuseOp>(op, ctx).is_some()
-    };
-    let is_constant = |ctx: &Context, v: Value| {
-        v.defining_op()
-            .is_some_and(|op| Operation::get_op::<StringConstOp>(op, ctx).is_some())
-    };
-    let reads = |ctx: &Context, op: Ptr<Operation>, value: Value| {
-        is_concat(ctx, op)
-            || Operation::get_op::<AggregateViewOp>(op, ctx).is_some()
-            || Operation::get_op::<ArrayExtendOp>(op, ctx).is_some()
-            || (crate::is_any::<(
-                ArrayLenOp,
-                ArrayGetOp,
-                ArrayAtOp,
-                ArrayPushOp,
-                ArraySetOp,
-                ArrayStoreOp,
-            )>(ctx, op)
-                && op.deref(ctx).get_operand(0) == value
-                && !op.deref(ctx).operands().skip(1).any(|v| v == value))
-            || Operation::get_op::<StringLenOp>(op, ctx).is_some()
-            || Operation::get_op::<CompareOp>(op, ctx).is_some()
-            || Operation::get_op::<ReturnOp>(op, ctx).is_some()
-            || matches!(
-                crate::intrinsics::intrinsic_of(ctx, op),
-                Some(
-                    Intrinsic::StringCharAt
-                        | Intrinsic::StringCharCodeAt
-                        | Intrinsic::StringCharAtIndex
-                        | Intrinsic::StringIndex
-                        | Intrinsic::StringCodePointAt
-                        | Intrinsic::StringSlice
-                        | Intrinsic::StringSubstring
-                        | Intrinsic::StringIndexOf
-                        | Intrinsic::StringLastIndexOf
-                        | Intrinsic::StringStartsWith
-                        | Intrinsic::StringEndsWith
-                )
-            )
-    };
-    let mut cfgs: Vec<FunctionCfg> = functions(root, ctx)
-        .into_iter()
-        .map(|function| {
-            let ops = operations(ctx, &function);
-            let mut incoming: HashMap<Value, Vec<Value>> = HashMap::new();
-            let mut aliases = UnionFind::default();
-            let mut returns = Vec::new();
-            for &op in &ops {
-                for (position, argument) in pliron_control::forwarded_arguments(ctx, op) {
-                    let input = op.deref(ctx).get_operand(position);
-                    incoming.entry(argument).or_default().push(input);
+    let functions = functions(root, ctx);
+    let mut graph = crate::calls::CallGraph::new(ctx, &functions);
+    let mut incoming = HMap::<Value, Vec<Value>>::default();
+    let mut aliases = UnionFind::default();
+    let mut sites = Vec::new();
+    let mut values = ISet::<Value>::default();
+    let mut valid = vec![true; functions.len()];
+    let node = |values: &mut ISet<Value>, v| functions.len() + values.insert_full(v).0;
+    for (id, f) in functions.iter().enumerate() {
+        for (_, op) in crate::block_operations(ctx, f) {
+            for (position, arg) in pliron_control::forwarded_arguments(ctx, op) {
+                if !sequence(ctx, arg) {
+                    continue;
                 }
-                if Operation::get_op::<AggregateViewOp>(op, ctx).is_some() {
-                    let (source, view) =
-                        (op.deref(ctx).get_operand(0), op.deref(ctx).get_result(0));
-                    if is_sequence(ctx, view) {
-                        aliases.union(source, view);
-                    }
-                } else if Operation::get_op::<ReturnOp>(op, ctx).is_some() {
-                    returns.push(op);
-                }
-            }
-            FunctionCfg {
-                name: function.get_symbol_name(ctx),
-                ops,
-                returns,
-                incoming,
-                owned: HashSet::new(),
-                aliases,
-            }
-        })
-        .collect();
-    let mut fresh_returns = HashSet::new();
-    loop {
-        let mut gained = false;
-        for cfg in &mut cfgs {
-            let owned = &mut cfg.owned;
-            owned.clear();
-            let fresh_header = |ctx: &Context, op: Ptr<Operation>| {
-                Operation::get_op::<CallOp>(op, ctx)
-                    .is_some_and(|call| fresh_returns.contains(&call.callee(ctx)))
-                    || is_concat(ctx, op)
-                    || Operation::get_op::<ArrayNewOp>(op, ctx).is_some()
-                    || Operation::get_op::<crate::collections::ConcatSegmentsOp>(op, ctx).is_some()
-                    || matches!(
-                        crate::intrinsics::intrinsic_of(ctx, op),
-                        Some(
-                            Intrinsic::StringCharAt
-                                | Intrinsic::StringCharAtIndex
-                                | Intrinsic::StringSlice
-                                | Intrinsic::StringSubstring
-                        )
-                    )
-            };
-            owned.extend(
-                cfg.incoming
-                    .keys()
-                    .copied()
-                    .filter(|&arg| is_sequence(ctx, arg)),
-            );
-            for &op in &cfg.ops {
-                if fresh_header(ctx, op)
-                    || (Operation::get_op::<AggregateViewOp>(op, ctx).is_some()
-                        && is_sequence(ctx, op.deref(ctx).get_result(0)))
+                let source = op.deref(ctx).get_operand(position);
+                let deps = incoming.entry(arg).or_default();
+                if !source
+                    .defining_op()
+                    .is_some_and(|op| Operation::is_op::<StringConstOp>(op, ctx))
                 {
-                    owned.insert(op.deref(ctx).get_result(0));
+                    deps.push(source);
                 }
             }
-            loop {
-                let removed: Vec<Value> = owned
-                    .iter()
-                    .copied()
-                    .filter(|&value| {
-                        if value.defining_op().is_none()
-                            && cfg.incoming.get(&value).is_none_or(|values| {
-                                !values
-                                    .iter()
-                                    .all(|v| owned.contains(v) || is_constant(ctx, *v))
-                            })
-                        {
-                            return true;
-                        }
-                        if let Some(op) = value.defining_op()
-                            && Operation::get_op::<AggregateViewOp>(op, ctx).is_some()
-                            && !owned.contains(&op.deref(ctx).get_operand(0))
-                        {
-                            return true;
-                        }
-                        let uses = value.uses(ctx);
-                        !uses.iter().all(|use_| {
-                            let user = use_.user_op();
-                            if reads(ctx, user, value) {
-                                return true;
-                            }
-                            // Transfer the header only after its final direct observation.
-                            let aliases = cfg.aliases.set_members(value);
-                            let Some(edge) =
-                                pliron_control::forwarded_operand(ctx, user, use_.find_index(ctx))
-                            else {
-                                return !aliases
-                                    .iter()
-                                    .any(|alias| live.after(user).contains(alias));
-                            };
-                            owned.contains(&edge.argument)
-                                && edge
-                                    .arm_operands
-                                    .filter(|&i| aliases.contains(&user.deref(ctx).get_operand(i)))
-                                    .count()
-                                    == 1
-                                && !aliases
-                                    .iter()
-                                    .any(|&alias| live.on_entry(edge.block, alias))
-                        })
-                    })
-                    .collect();
-                if removed.is_empty() {
-                    break;
+            if Operation::is_op::<AggregateViewOp>(op, ctx) {
+                let view = op.deref(ctx).get_result(0);
+                if sequence(ctx, view) {
+                    aliases.union(op.deref(ctx).get_operand(0), view);
                 }
-                for value in removed {
-                    for alias in cfg.aliases.set_members(value) {
-                        owned.remove(alias);
-                    }
+            } else if Operation::is_op::<ReturnOp>(op, ctx) {
+                let ret = op.deref(ctx);
+                if ret.get_num_operands() == 1 && sequence(ctx, ret.get_operand(0)) {
+                    graph.callees[id].push(node(&mut values, ret.get_operand(0)));
+                } else {
+                    valid[id] = false;
                 }
-            }
-            if !cfg.returns.is_empty()
-                && cfg.returns.iter().all(|&op| {
-                    op.deref(ctx).get_num_operands() == 1
-                        && owned.contains(&op.deref(ctx).get_operand(0))
-                })
-            {
-                gained |= fresh_returns.insert(cfg.name.clone());
+            } else if Operation::is_op::<ConcatOp>(op, ctx) {
+                sites.push(op);
+                values.extend(op.deref(ctx).operands());
             }
         }
-        if !gained {
-            break;
+        valid[id] &= !graph.callees[id].is_empty();
+    }
+    // A view shares the header. A branch transfers it only on a final, unique use.
+    while let Some(&value) = values.get_index(valid.len() - functions.len()) {
+        let id = valid.len();
+        graph.callees.push(Vec::new());
+        let aliases = aliases.set_members(value);
+        let fresh = if let Some(op) = value.defining_op() {
+            if let Some(call) = Operation::get_op::<crate::calls::CallOp>(op, ctx) {
+                op.deref(ctx).get_result(0) == value
+                    && graph.connect(id, &call.callee(ctx)).is_some()
+            } else {
+                match OperationKind::classify(ctx, op) {
+                    OperationKind::Alias => sequence(ctx, value),
+                    OperationKind::Allocate { array: true } | OperationKind::Concat { .. } => true,
+                    kind => kind.copies_sequence(),
+                }
+            }
+        } else if let Some(deps) = incoming.get(&value) {
+            graph.callees[id].extend(deps.iter().map(|&v| node(&mut values, v)));
+            true
+        } else {
+            false
+        };
+        if aliases.len() > 1 {
+            let adjacent = if aliases[0] == value {
+                &aliases[1..]
+            } else {
+                &aliases[..1]
+            };
+            graph.callees[id].extend(adjacent.iter().map(|&v| node(&mut values, v)));
+        }
+        let usable = fresh
+            && value.uses(ctx).iter().all(|use_| {
+                let user = use_.user_op();
+                if OperationKind::classify(ctx, user).borrows_sequence(ctx, user, value) {
+                    return true;
+                }
+                let Some(edge) = pliron_control::forwarded_operand(ctx, user, use_.find_index(ctx))
+                else {
+                    return !aliases.iter().any(|alias| live.after(user).contains(alias));
+                };
+                graph.callees[id].push(node(&mut values, edge.argument));
+                edge.arm_operands
+                    .filter(|&i| aliases.contains(&user.deref(ctx).get_operand(i)))
+                    .count()
+                    == 1
+                    && !aliases
+                        .iter()
+                        .any(|&alias| live.on_entry(edge.block, alias))
+            });
+        valid.push(usable);
+    }
+    // A local loop can carry an owned header. A function cannot certify its own return.
+    let mut owned = valid;
+    for group in graph.callees_first() {
+        let proven = group.nodes.iter().all(|&id| {
+            (!group.is_cyclic || id >= functions.len())
+                && owned[id]
+                && graph.callees[id].iter().all(|&input| owned[input])
+        });
+        for id in group.nodes {
+            owned[id] = proven;
         }
     }
     let mut candidates = Vec::new();
-    for cfg in &mut cfgs {
-        for &op in &cfg.ops {
-            if Operation::get_op::<ConcatOp>(op, ctx).is_none() {
-                continue;
-            }
-            let operands: Vec<_> = op.deref(ctx).operands().collect();
-            let array = operands[0].get_type(ctx).deref(ctx).is::<ArrayType>();
-            let indices = operands
-                .iter()
-                .enumerate()
-                .filter_map(|(index, &value)| {
-                    if !(array || index == 0) || !cfg.owned.contains(&value) {
-                        return None;
-                    }
-                    let aliases = cfg.aliases.set_members(value);
-                    (operands
-                        .iter()
-                        .filter(|&&other| aliases.contains(&other))
-                        .count()
-                        == 1
-                        && !aliases.iter().any(|&alias| live.after(op).contains(&alias)))
-                    .then_some(index as u32)
-                })
-                .collect::<Vec<_>>();
-            if indices.is_empty() {
-                continue;
-            }
-            let reuse = crate::attrs::ReuseOperands(indices);
-            candidates.push((op, reuse));
+    for op in sites {
+        let operation = op.deref(ctx);
+        let array = operation
+            .get_operand(0)
+            .get_type(ctx)
+            .deref(ctx)
+            .is::<ArrayType>();
+        let indices = operation
+            .operands()
+            .enumerate()
+            .filter_map(|(index, value)| {
+                if !(array || index == 0)
+                    || !owned[functions.len() + values.get_index_of(&value).unwrap()]
+                {
+                    return None;
+                }
+                let aliases = aliases.set_members(value);
+                (operation
+                    .operands()
+                    .filter(|other| aliases.contains(other))
+                    .count()
+                    == 1
+                    && !aliases.iter().any(|&alias| live.after(op).contains(&alias)))
+                .then_some(index as u32)
+            })
+            .collect::<Vec<_>>();
+        if indices.is_empty() {
+            continue;
         }
+        let reuse = crate::attrs::ReuseOperands(indices);
+        candidates.push((op, reuse));
     }
     candidates
 }
@@ -268,16 +227,24 @@ pub(crate) fn fuse_arrays(root: Ptr<Operation>, ctx: &mut Context) -> bool {
     use crate::{collections::ConcatOp, types::ArrayType};
     use pliron::opts::dce::has_side_effects;
     let mut changed = false;
+    let mut concats = Vec::new();
     for function in functions(root, ctx) {
-        for op in operations(ctx, &function) {
-            if Operation::get_op::<ConcatOp>(op, ctx).is_none()
-                || !op
+        concats.clear();
+        for (_, op) in crate::block_operations(ctx, &function) {
+            if Operation::get_op::<ConcatOp>(op, ctx).is_some()
+                && op
                     .deref(ctx)
                     .get_result(0)
                     .get_type(ctx)
                     .deref(ctx)
                     .is::<ArrayType>()
             {
+                concats.push(op);
+            }
+        }
+        let mut erased_set = pliron::utils::table::HSet::new();
+        for &op in &concats {
+            if erased_set.contains(&op) {
                 continue;
             }
             let mut sources = Vec::new();
@@ -324,6 +291,7 @@ pub(crate) fn fuse_arrays(root: Ptr<Operation>, ctx: &mut Context) -> bool {
             old.replace_all_uses_with(ctx, &new);
             Operation::erase(op, ctx);
             for prior in erased {
+                erased_set.insert(prior);
                 Operation::erase(prior, ctx);
             }
         }

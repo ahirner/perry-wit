@@ -37,10 +37,8 @@ impl FunctionLowering<'_, '_> {
         ] {
             let present = self.i32_const(ctx, width);
             let present = self.num(ctx, NumOpcode::I32And, vec![length, present]);
-            let read = self.new_block(ctx, vec![]);
             let next = self.new_block(ctx, vec![word]);
-            self.cond_br(ctx, present, (read, vec![]), (next, vec![prefix]));
-            self.block = read;
+            self.br_unless(ctx, present, (next, vec![prefix]));
             let mask = self.i32_const(ctx, 8 - width * 2);
             let offset = self.num(ctx, NumOpcode::I32And, vec![length, mask]);
             let address = self.num(ctx, NumOpcode::I32Add, vec![data, offset]);
@@ -64,29 +62,21 @@ impl FunctionLowering<'_, '_> {
     pub(super) fn string_equality(&mut self, ctx: &mut Context, a: Value, b: Value) -> Value {
         let boolean = i32_type(ctx);
         let done = self.new_block(ctx, vec![boolean]);
-        let distinct = self.new_block(ctx, vec![]);
-        let measured = self.new_block(ctx, vec![]);
-        let prefixed = self.new_block(ctx, vec![]);
-        let long = self.new_block(ctx, vec![]);
         let yes = self.i32_const(ctx, 1);
         let no = self.i32_const(ctx, 0);
         let same = self.num(ctx, NumOpcode::I32Eq, vec![a, b]);
-        self.cond_br(ctx, same, (done, vec![yes]), (distinct, vec![]));
-        self.block = distinct;
+        self.br_if(ctx, same, (done, vec![yes]));
         let length = self.load(ctx, MemKind::I32, a, LEN);
         let other = self.load(ctx, MemKind::I32, b, LEN);
         let same = self.num(ctx, NumOpcode::I32Eq, vec![length, other]);
-        self.cond_br(ctx, same, (measured, vec![]), (done, vec![no]));
-        self.block = measured;
+        self.br_unless(ctx, same, (done, vec![no]));
         let left = self.string_prefix(ctx, a, length);
         let right = self.string_prefix(ctx, b, length);
         let same = self.num(ctx, NumOpcode::I64Eq, vec![left, right]);
-        self.cond_br(ctx, same, (prefixed, vec![]), (done, vec![no]));
-        self.block = prefixed;
+        self.br_unless(ctx, same, (done, vec![no]));
         let eight = self.i32_const(ctx, 8);
         let short = self.num(ctx, NumOpcode::I32LeU, vec![length, eight]);
-        self.cond_br(ctx, short, (done, vec![yes]), (long, vec![]));
-        self.block = long;
+        self.br_if(ctx, short, (done, vec![yes]));
         let order = self.runtime(ctx, Runtime::StringCompare, vec![a, b]);
         let equal = self.num(ctx, NumOpcode::I32Eqz, vec![order]);
         self.join_value(ctx, done, equal)
@@ -108,20 +98,12 @@ impl FunctionLowering<'_, '_> {
             let Some(literal) = Operation::get_op::<StringConstOp>(definition, ctx) else {
                 continue;
             };
-            // How `order` (variable minus literal) compares with zero; `None` for (in)equality.
-            let ordering = match (kind, constant == 0) {
-                (CompareKind::Eq | CompareKind::Ne, _) => None,
-                (CompareKind::Lt, false) | (CompareKind::Gt, true) => Some(NumOpcode::I32LtS),
-                (CompareKind::Le, false) | (CompareKind::Ge, true) => Some(NumOpcode::I32LeS),
-                (CompareKind::Gt, false) | (CompareKind::Lt, true) => Some(NumOpcode::I32GtS),
-                (CompareKind::Ge, false) | (CompareKind::Le, true) => Some(NumOpcode::I32GeS),
-            };
-            let equality = ordering.is_none();
             let (bytes, length) = {
                 let text = literal.get_attr_perry_string_value(ctx)?;
                 let text: &str = text.as_ref();
                 if text.contains(char::REPLACEMENT_CHARACTER)
-                    || !(equality && text.len() <= 8 || text.len() == 1 && text.is_ascii())
+                    || !(kind.is_equality() && text.len() <= 8
+                        || text.len() == 1 && text.is_ascii())
                 {
                     continue;
                 }
@@ -132,17 +114,15 @@ impl FunctionLowering<'_, '_> {
             let string = operands[1 - constant];
             let size = self.load(ctx, MemKind::I32, string, LEN);
             let expected = self.i32_const(ctx, length as i32);
-            let Some(opcode) = ordering else {
+            if kind.is_equality() {
                 let same_length = self.num(ctx, NumOpcode::I32Eq, vec![size, expected]);
                 let equal = if length == 0 {
                     same_length
                 } else {
                     let ty = i32_type(ctx);
                     let join = self.new_block(ctx, vec![ty]);
-                    let compare = self.new_block(ctx, vec![]);
                     let no = self.i32_const(ctx, 0);
-                    self.cond_br(ctx, same_length, (compare, vec![]), (join, vec![no]));
-                    self.block = compare;
+                    self.br_unless(ctx, same_length, (join, vec![no]));
                     let data = self.load(ctx, MemKind::I32, string, DATA);
                     let mut offset = 0;
                     let mut equal = self.i32_const(ctx, 1);
@@ -175,15 +155,13 @@ impl FunctionLowering<'_, '_> {
                 } else {
                     equal
                 });
-            };
+            }
             // For a one-byte ASCII literal, UTF-8 byte ordering decides the first scalar.
             // A matching first byte is equal only when the variable also ends there.
             let ty = i32_type(ctx);
             let join = self.new_block(ctx, vec![ty]);
-            let compare = self.new_block(ctx, vec![]);
             let less = self.i32_const(ctx, -1);
-            self.cond_br(ctx, size, (compare, vec![]), (join, vec![less]));
-            self.block = compare;
+            self.br_unless(ctx, size, (join, vec![less]));
             let data = self.load(ctx, MemKind::I32, string, DATA);
             let first = self.load(ctx, MemKind::I32U8, data, 0);
             let byte = self.i32_const(ctx, i32::from(bytes[0]));
@@ -191,8 +169,7 @@ impl FunctionLowering<'_, '_> {
             let tail = self.num(ctx, NumOpcode::I32Ne, vec![size, expected]);
             let order = self.select(ctx, difference, difference, tail);
             let order = self.join_value(ctx, join, order);
-            let zero = self.i32_const(ctx, 0);
-            return Some(self.num(ctx, opcode, vec![order, zero]));
+            return Some(self.compare_order(ctx, kind, order, constant == 0));
         }
         None
     }
@@ -243,17 +220,13 @@ impl FunctionLowering<'_, '_> {
     ) -> Value {
         let i32 = i32_type(ctx);
         let join = self.new_block(ctx, vec![i32]);
-        let inline = self.new_block(ctx, vec![]);
         let call = self.new_block(ctx, vec![]);
         let length = self.load(ctx, MemKind::I32, string, LEN);
         let scalars = self.load(ctx, MemKind::I32, string, SCALARS);
         let ascii = self.num(ctx, NumOpcode::I32Eq, vec![length, scalars]);
-        let mixed = self.new_block(ctx, vec![]);
-        let sequential = self.new_block(ctx, vec![]);
         let scanned = self.new_block(ctx, vec![]);
         let ascii_valid = self.num(ctx, NumOpcode::I32And, vec![ascii, valid]);
-        self.cond_br(ctx, ascii_valid, (inline, vec![]), (mixed, vec![]));
-        self.block = inline;
+        let mixed = self.enter_if(ctx, ascii_valid);
         let data = self.load(ctx, MemKind::I32, string, DATA);
         let address = self.num(ctx, NumOpcode::I32Add, vec![data, index]);
         let byte = self.load(ctx, MemKind::I32U8, address, 0);
@@ -268,8 +241,7 @@ impl FunctionLowering<'_, '_> {
         let after = self.num(ctx, NumOpcode::I32Eq, vec![index, next]);
         let near = self.num(ctx, NumOpcode::I32Or, vec![at_cursor, after]);
         let near = self.num(ctx, NumOpcode::I32And, vec![near, valid]);
-        self.cond_br(ctx, near, (sequential, vec![]), (call, vec![]));
-        self.block = sequential;
+        self.br_unless(ctx, near, (call, vec![]));
         let data = self.load(ctx, MemKind::I32, string, DATA);
         let start = self.load(ctx, MemKind::I32, string, CURSOR_BYTE);
         let address = self.num(ctx, NumOpcode::I32Add, vec![data, start]);
@@ -324,11 +296,9 @@ impl FunctionLowering<'_, '_> {
     fn scalar_at_byte(&mut self, ctx: &mut Context, address: Value, first: Value) -> Value {
         let ty = i32_type(ctx);
         let join = self.new_block(ctx, vec![ty]);
-        let multibyte = self.new_block(ctx, vec![]);
         let limit = self.i32_const(ctx, 0x80);
         let ascii = self.num(ctx, NumOpcode::I32LtU, vec![first, limit]);
-        self.cond_br(ctx, ascii, (join, vec![first]), (multibyte, vec![]));
-        self.block = multibyte;
+        self.br_if(ctx, ascii, (join, vec![first]));
         let e0 = self.i32_const(ctx, 0xe0);
         let f0 = self.i32_const(ctx, 0xf0);
         let two_bytes = self.num(ctx, NumOpcode::I32LtU, vec![first, e0]);
@@ -347,10 +317,8 @@ impl FunctionLowering<'_, '_> {
             let high = self.num(ctx, NumOpcode::I32Shl, vec![scalar, six]);
             scalar = self.num(ctx, NumOpcode::I32Or, vec![high, bits]);
             if offset < 3 {
-                let next = self.new_block(ctx, vec![]);
                 let complete = if offset == 1 { two_bytes } else { three_bytes };
-                self.cond_br(ctx, complete, (join, vec![scalar]), (next, vec![]));
-                self.block = next;
+                self.br_if(ctx, complete, (join, vec![scalar]));
             }
         }
         self.join_value(ctx, join, scalar)
@@ -367,8 +335,6 @@ impl FunctionLowering<'_, '_> {
     ) -> Value {
         let i32 = i32_type(ctx);
         let join = self.new_block(ctx, vec![i32]);
-        let buffered = self.new_block(ctx, vec![]);
-        let inline = self.new_block(ctx, vec![]);
         let fail = self.new_block(ctx, vec![]);
         let buffer = self.load(ctx, MemKind::I32, a, BUFFER);
         let one = self.i32_const(ctx, 1);
@@ -385,8 +351,7 @@ impl FunctionLowering<'_, '_> {
         };
         let owned = self.num(ctx, NumOpcode::I32Ne, vec![buffer, zero]);
         let candidate = self.num(ctx, NumOpcode::I32And, vec![single, owned]);
-        self.cond_br(ctx, candidate, (buffered, vec![]), (fail, vec![]));
-        self.block = buffered;
+        self.br_unless(ctx, candidate, (fail, vec![]));
         // Buffer header: capacity, then bytes used; the bytes follow it.
         let capacity = self.load(ctx, MemKind::I32, buffer, 0);
         let used = self.load(ctx, MemKind::I32, buffer, 4);
@@ -399,8 +364,7 @@ impl FunctionLowering<'_, '_> {
         let at_end = self.num(ctx, NumOpcode::I32Eq, vec![end, tail]);
         let room = self.num(ctx, NumOpcode::I32LtU, vec![used, capacity]);
         let fits = self.num(ctx, NumOpcode::I32And, vec![at_end, room]);
-        self.cond_br(ctx, fits, (inline, vec![]), (fail, vec![]));
-        self.block = inline;
+        self.br_unless(ctx, fits, (fail, vec![]));
         let byte = match representation {
             Character::String => {
                 let source = self.load(ctx, MemKind::I32, b, DATA);

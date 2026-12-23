@@ -1,34 +1,21 @@
 //! Maps the supported ECMAScript literal syntax to Rust regex syntax.
 
-use super::{Captures, Error, ParsedRegex, Result};
-use alloc::{format, string::String};
+use super::{Captures, Error, ParsedRegex, Ranges, Result};
+use alloc::{boxed::Box, format, string::String};
+use perry_abi::layout::regex::MAX_CAPTURES;
 use regex_syntax::{
     ast::{self, Ast, GroupKind},
-    hir::translate::Translator,
+    hir::{HirKind, translate::Translator},
 };
 
 const SPACE: &str =
     r"\x09-\x0D\x20\u{A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}";
 
 pub fn parse(pattern: &str, flags: &str) -> Result<ParsedRegex> {
-    let mut seen = 0u8;
-    for flag in flags.chars() {
-        let bit = match flag {
-            'u' => 1,
-            's' => 2,
-            'g' => 4,
-            'i' => 8,
-            _ => {
-                return Err(Error::Unsupported(
-                    "Regex search supports only the u, s, g, and i flags".into(),
-                ));
-            }
-        };
-        require!(seen & bit == 0, "Duplicate regex flags");
-        seen |= bit;
-    }
+    let options =
+        super::flags::parse(flags.as_bytes()).map_err(|why| Error::Unsupported(why.into()))?;
     let mut output = String::new();
-    if seen & 8 != 0 {
+    if options.ignore_case {
         output.push_str("(?i)");
     }
     let mut chars = pattern.chars();
@@ -78,7 +65,7 @@ pub fn parse(pattern: &str, flags: &str) -> Result<ParsedRegex> {
                     ));
                 }
             }
-            '.' if !in_class => output.push_str(if flags.contains('s') {
+            '.' if !in_class => output.push_str(if options.dot_all {
                 r"[\s\S]"
             } else {
                 r"[^\n\r\u{2028}\u{2029}]"
@@ -119,7 +106,7 @@ pub fn parse(pattern: &str, flags: &str) -> Result<ParsedRegex> {
                         let braced = chars.as_str().strip_prefix('{');
                         let mut code = if let Some(digits) = braced {
                             require!(
-                                flags.contains('u'),
+                                options.unicode,
                                 "Braced Unicode regex escapes require the u flag"
                             );
                             let (hex, rest) = digits.split_once('}').ok_or_else(|| {
@@ -140,7 +127,7 @@ pub fn parse(pattern: &str, flags: &str) -> Result<ParsedRegex> {
                             {
                                 chars = tail;
                                 code = 0x10000 + ((code - 0xD800) << 10) + low - 0xDC00;
-                            } else if in_class && !flags.contains('u') {
+                            } else if in_class && !options.unicode {
                                 // An isolated lead unit selects a block of 1024 scalars.
                                 let mut end = code;
                                 if let Some(rest) = chars.as_str().strip_prefix(r"-\u") {
@@ -186,40 +173,86 @@ pub fn parse(pattern: &str, flags: &str) -> Result<ParsedRegex> {
             _ => output.push(character),
         }
     }
-    let ast = ast::parse::Parser::new()
+    let mut ast = ast::parse::Parser::new()
         .parse(&output)
         .map_err(Error::build)?;
-    let captures = ast::visit(&ast, Captures::default())?;
+    let mut captures = Captures::default();
+    captures.collect(&mut ast)?;
     let hir = Translator::new()
         .translate(&output, &ast)
         .map_err(Error::build)?;
-    Ok(ParsedRegex { hir, captures })
+    let mut body = &hir;
+    let mut outer = 0;
+    while let HirKind::Capture(group) = body.kind() {
+        outer += 1;
+        body = &group.sub;
+    }
+    // When every group encloses the whole pattern, the DFA already gives all ranges.
+    let ranges = if outer == captures.count {
+        Ranges::Whole
+    } else {
+        require!(
+            usize::from(captures.count) <= MAX_CAPTURES,
+            "Regex has {} capture groups; at most {MAX_CAPTURES} are supported",
+            captures.count
+        );
+        Ranges::Program
+    };
+    Ok(ParsedRegex {
+        options,
+        hir,
+        ranges,
+        captures,
+    })
 }
 
-impl ast::Visitor for Captures {
-    type Output = Self;
-    type Err = Error;
-
-    fn visit_pre(&mut self, ast: &Ast) -> Result<()> {
-        if let Ast::Group(group) = ast
-            && let Some(slot) = group.capture_index()
-        {
-            self.count = self.count.max(slot);
-            if let GroupKind::CaptureName { name, .. } = &group.kind {
-                self.names.push((slot as usize, name.name.clone()));
+impl Captures {
+    fn collect(&mut self, ast: &mut Ast) -> Result<()> {
+        use ast::{RepetitionKind::*, RepetitionRange::*};
+        let children = match ast {
+            Ast::Group(group) => {
+                if let Some(slot) = group.capture_index() {
+                    self.count = u8::try_from(slot).map_err(|_| {
+                        Error::Unsupported("Regex has more than 255 capture groups".into())
+                    })?;
+                    if let GroupKind::CaptureName { name, .. } = &group.kind {
+                        self.names.push((slot as usize, name.name.clone()));
+                    }
+                }
+                return self.collect(&mut group.ast);
             }
+            Ast::Repetition(rep) => {
+                let first = self.count;
+                self.collect(&mut rep.ast)?;
+                // RepeatMatcher clears all enclosed groups on entry, even for (?:...).
+                // A synthetic capture carries the bit mask through Thompson compilation.
+                if !matches!(
+                    rep.op.kind,
+                    ZeroOrOne | Range(Exactly(0..=1) | Bounded(_, 0..=1))
+                ) && first < self.count
+                    && usize::from(self.count) <= MAX_CAPTURES
+                    && !(first + 1 == self.count
+                        && matches!(&*rep.ast, Ast::Group(g) if g.is_capturing()))
+                {
+                    let mask = (1u32 << self.count) - (1u32 << first);
+                    let span = *rep.ast.span();
+                    let body = core::mem::replace(&mut *rep.ast, Ast::empty(span));
+                    *rep.ast = Ast::group(ast::Group {
+                        span,
+                        kind: GroupKind::CaptureIndex(MAX_CAPTURES as u32 + mask),
+                        ast: Box::new(body),
+                    });
+                }
+                return Ok(());
+            }
+            Ast::Alternation(alt) => &mut alt.asts,
+            Ast::Concat(seq) => &mut seq.asts,
+            _ => return Ok(()),
+        };
+        for child in children {
+            self.collect(child)?;
         }
         Ok(())
-    }
-
-    fn finish(self) -> Result<Self> {
-        let limit = perry_abi::layout::regex::MAX_CAPTURES;
-        require!(
-            self.count as usize <= limit,
-            "Regex has {} capture groups; at most {limit} are supported",
-            self.count
-        );
-        Ok(self)
     }
 }
 

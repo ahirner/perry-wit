@@ -1,6 +1,6 @@
 //! Optional, scalar, and discriminated union layouts shared by declarations and solver types.
 use super::*;
-use crate::engine::types::{LocId, Ty, TyKind, VariantCase};
+use crate::engine::types::{LocId, Ty, TyKind, VariantCase, known};
 use crate::shapes::generics::{Resolver, UnionFamily};
 
 impl Shapes<'_, Preparing<'_>> {
@@ -22,13 +22,7 @@ impl Shapes<'_, Preparing<'_>> {
     ) -> Result<TypeHandle> {
         let mut members = Resolver::new(ctx, self.decls, self.types.source).flatten(types, 0);
         let mut absence = None;
-        members.retain(|ty| {
-            let Some(state) = ty.absence() else {
-                return true;
-            };
-            absence = perry_mir::Absence::join_optional(absence, Some(state));
-            false
-        });
+        members.retain(Ty::excluding(perry_mir::Absence::Both, &mut absence));
         let classes = &self.specialization.bodies.classes;
         let family = Resolver::new(ctx, self.decls, self.types.source)
             .union_family(&members, |id| classes[id].mode.reflective());
@@ -139,8 +133,8 @@ impl Shapes<'_, Preparing<'_>> {
             let record = self.types.source.result_record(payloads);
             return Ok(self.project_type(ctx, record, visiting)?.carrier);
         }
-        if let Some(props) = common_layout(
-            records
+        if let Some(props) = known(
+            &mut records
                 .iter()
                 .map(|&id| self.types.source.record_layout(id)),
         ) {
@@ -164,7 +158,7 @@ impl Shapes<'_, Preparing<'_>> {
         members: &[Ty],
     ) -> Option<PropertiesId> {
         let mut resolver = Resolver::new(ctx, self.decls, self.types.source);
-        common_layout(members.iter().map(|&arm| {
+        known(&mut members.iter().map(|&arm| {
             let record = resolver.record(arm, 0)?;
             resolver.types.record_layout(record)
         }))
@@ -179,7 +173,7 @@ impl Shapes<'_, Preparing<'_>> {
             let mut resolver = Resolver::new(ctx, self.decls, self.types.source);
             records.clear();
             for member in resolver.flatten(&[ty], 0) {
-                if matches!(member, Ty::VOID | Ty::NULL) {
+                if member.absence().is_some() {
                     continue;
                 }
                 let Some(record) = resolver.record(member, 0) else {
@@ -234,12 +228,10 @@ impl Shapes<'_, Preparing<'_>> {
             labels.clear();
             labels.insert(label);
             rest.iter().all(|&props| {
-                let field = types
-                    .object_slice(props)
-                    .iter()
-                    .find(|f| f.name == candidate.name);
-                field.is_some_and(|field| !field.optional &&
-                    matches!(types.kind(field.ty), TyKind::Literal(label) if labels.insert(label)))
+                let Some((_, field)) = types.matching_field(props, 0, candidate.name) else {
+                    return false;
+                };
+                !field.optional && matches!(types.kind(field.ty), TyKind::Literal(label) if labels.insert(label))
             })
         })
     }
@@ -324,9 +316,4 @@ impl Shapes<'_, Preparing<'_>> {
             .collect::<Result<_>>()?;
         Ok(perry_mir::VariantType::get(ctx, cases).into())
     }
-}
-
-fn common_layout(mut layouts: impl Iterator<Item = Option<PropertiesId>>) -> Option<PropertiesId> {
-    let first = layouts.next()??;
-    layouts.all(|layout| layout == Some(first)).then_some(first)
 }

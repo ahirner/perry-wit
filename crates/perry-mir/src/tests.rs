@@ -15,7 +15,7 @@ use crate::{
     heap::FieldGetOp,
     intrinsics::{Combinator, IntrinsicOp, PromiseCombinatorOp},
     liveness::LiveValues,
-    pipeline::{FnPass, canonicalize},
+    pipeline::{canonicalize, pass},
     scalar::{BinaryOp, CompareOp},
 };
 use pliron::{
@@ -674,7 +674,7 @@ fn optional_reads_coerce_and_unwrap() {
     );
     verify_text(&single_block(&format!(
         "{read} n = perry.to_number m : builtin.fp64; s = perry.binary Add n, v : builtin.fp64; \
-         u = perry.is_undefined m : builtin.integer i1; w = perry.wrap v : {maybe}; \
+         u = perry.is_absent Undefined m : builtin.integer i1; w = perry.wrap v : {maybe}; \
          e = perry.compare Eq m, w : builtin.integer i1; d = perry.unwrap m : builtin.fp64; \
          x = perry.undefined : {maybe}; perry.array_set a[v] = d;"
     )))
@@ -728,8 +728,8 @@ fn optional_reads_coerce_and_unwrap() {
         for (operation, valid) in [
             ("perry.array_len a", width == 32),
             ("perry.string_len text", width == 32),
-            ("perry.is_undefined m", width == 1 && signless),
-            ("perry.is_null m", width == 1 && signless),
+            ("perry.is_absent Undefined m", width == 1 && signless),
+            ("perry.is_absent Null m", width == 1 && signless),
             ("perry.intrinsic NumberIsNaN (v)", width == 1),
             ("perry.raise v", width == 32 && signless),
         ] {

@@ -1,23 +1,16 @@
 //! Allocation-free JSON conventions shared by compiler passes and linked standard libraries.
-pub mod kind {
-    pub const ABSENT: u32 = 0;
-    pub const NULL: u32 = 1;
-    pub const BOOLEAN: u32 = 2;
-    pub const NUMBER: u32 = 3;
-    pub const STRING: u32 = 4;
-    pub const ARRAY: u32 = 5;
-    pub const OBJECT: u32 = 6;
-    pub const EXCEPTION: u32 = 7;
-    pub const INT64: u32 = 9;
-    pub const UINT64: u32 = 10;
-    pub const VIEW: u32 = 11;
-    pub const BIGINT: u32 = 12;
-    pub const UNDEFINED: u32 = 13;
-    pub const FUNCTION: u32 = 14;
-    pub const SYMBOL: u32 = 15;
-    pub const MEMBER: u32 = 16;
-    pub const ITERATOR: u32 = 17;
+mod tags;
+pub use tags::{Absent, TypeOf, ValueClass, kind, member};
+
+pub const SHARED_INTEGERS: usize = 256;
+
+/// Negative zero must keep its own payload.
+pub fn shared_integer(value: f64) -> Option<usize> {
+    let index = value as u32;
+    ((index as usize) < SHARED_INTEGERS && f64::from(index).to_bits() == value.to_bits())
+        .then_some(index as usize)
 }
+
 pub mod function {
     /// Function.prototype is callable, has no environment and returns undefined.
     pub const PROTOTYPE: u32 = 0;
@@ -35,7 +28,8 @@ pub mod function {
     /// The least `CONSTRUCTIBLE` word of a built-in constructor whose call without `new` runs
     /// another arm, the word less this one: `Date()` gives a string.
     pub const BUILTIN_CALL: u32 = 8;
-    pub const ENVIRONMENT: usize = 16;
+    /// A function and a synchronous generator both own their environment here.
+    pub const ENVIRONMENT: usize = super::METADATA;
     pub const PROPERTIES: usize = 20;
     /// The shared layout of the last instance `new` finished, which the next one follows.
     pub const ARCHETYPE: usize = 24;
@@ -51,6 +45,21 @@ pub const SEALED: u32 = 8;
 pub const NON_EXTENSIBLE: u32 = 16;
 /// An ordinary object with the `[[ParameterMap]]` slot of unmapped arguments.
 pub const ARGUMENTS: u32 = 32;
+/// The private pointer of an ordinary object is separate from all own properties.
+#[derive(Clone, Copy)]
+#[repr(u32)]
+pub enum ObjectSlot {
+    Primitive = 1 << 6,
+    Generator = 2 << 6,
+    AsyncGenerator = 3 << 6,
+}
+
+impl ObjectSlot {
+    pub fn matches(self, flags: u32) -> bool {
+        flags & (3 << 6) == self as u32
+    }
+}
+
 /// Node flag of a built-in prototype. `node --frozen-intrinsics` shows each of its configurable
 /// data properties as a getter and a setter, which defines an own property on an inheriting
 /// object.
@@ -65,18 +74,6 @@ pub enum PrivateAccess {
     Write,
 }
 
-pub mod member {
-    pub const VALUE: usize = 8;
-    pub const SETTER: usize = 16;
-    pub const ENUMERABLE: u32 = 1;
-    pub const ACCESSOR: u32 = 2;
-    pub const SYMBOL_KEY: u32 = 4;
-    pub const NATIVE_FIELD: u32 = 8;
-    pub const READ_ONLY: u32 = 16;
-    pub const PERMANENT: u32 = 32;
-    /// A private name of a class, which no reflection lists.
-    pub const PRIVATE: u32 = 64;
-}
 pub const MAX_DEPTH: u32 = 128;
 pub const MEMBER_COUNT: usize = 20;
 /// A `STRING` node's flags word.
@@ -84,7 +81,9 @@ pub const STRING_FLAGS: usize = crate::layout::string::FLAGS as usize;
 /// String flag of a compiled property name: one node per name and module, so two atoms with
 /// different addresses name different keys.
 pub const ATOM: u32 = 1;
-/// Wrapped primitive pointer on objects, tuple tail offset on arrays.
+/// A synchronous generator stores its arm here and keeps all properties out of line.
+pub const RESUME_INDEX: usize = 24;
+/// Private slot on objects, tuple tail offset on arrays.
 pub const METADATA: usize = 28;
 pub const NODE_BYTES: u32 = 32;
 pub use crate::layout::record::PACKED_FIELDS;
@@ -134,20 +133,8 @@ pub fn numeric_index(value: f64) -> Option<u32> {
     (index < u32::MAX && f64::from(index) == value).then_some(index)
 }
 
-/// The array index a key names (a canonical decimal below 2³² − 1), if any.
-pub fn array_index(key: &[u8]) -> Option<u32> {
-    if key.is_empty() || key.len() > 10 || (key[0] == b'0' && key.len() > 1) {
-        return None;
-    }
-    let mut value = 0u64;
-    for &digit in key {
-        if !digit.is_ascii_digit() {
-            return None;
-        }
-        value = value * 10 + u64::from(digit - b'0');
-    }
-    (value < u64::from(u32::MAX)).then_some(value as u32)
-}
+mod index;
+pub use index::array_index;
 
 /// The length of the leading run of `bytes` that needs no escape, eight bytes at a time.
 pub fn unescaped_prefix(bytes: &[u8]) -> usize {

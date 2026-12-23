@@ -3,9 +3,11 @@ use super::super::BitSet;
 use super::super::plans::ExprIdx;
 use super::super::types::{
     ArmsId, CaptureOwner, ClassId, ClassInstId, DispatcherId, FuncIdentity, Idx, IdxVec,
-    InstanceId, Interned, LocId, LocationSpan, TemplateId, TimerId, Ty, TyKind, TypeTable,
+    InstanceId, Interned, LocId, LocationSpan, TemplateId, TimerId, Ty, TyKind, TypeListId,
+    TypeTable,
 };
 use super::super::types::{LocalInfo, LocalStorage};
+use super::Invocation;
 use crate::hir_compat;
 use perry_wit_diagnostics::{Diagnostic, Result};
 
@@ -55,29 +57,6 @@ impl Receiver {
             Self::Class(id) => Some(id),
             Self::Object(_) => None,
         }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum Invocation {
-    VariableArity,
-    Boxed,
-    /// A `runtime.ts` function boxed as a built-in member, whose body runs as source code does:
-    /// it calls guest hooks, and its reflective reads are observed.
-    Builtin,
-    /// A directly called built-in member specialized to its source arguments.
-    Member,
-    Function,
-}
-
-impl Invocation {
-    pub(crate) fn guest_member(self) -> bool {
-        matches!(self, Self::Builtin | Self::Member)
-    }
-
-    /// Whether the instance is called through the boxed dispatcher, with dynamic arguments.
-    pub(crate) fn boxed(self) -> bool {
-        matches!(self, Self::Boxed | Self::Builtin)
     }
 }
 
@@ -229,6 +208,7 @@ pub(crate) enum Settler {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum HelperId {
     Boxed,
+    Resume,
     Dispatcher(DispatcherId),
     Timer(TimerId),
 }
@@ -262,7 +242,6 @@ pub(crate) type DispatchArms = Interned<ArmsId, Box<[DispatchArm]>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ValueCoercion {
-    Zero,
     Tag(FuncIdentity, Ty),
     Widen {
         from: Ty,
@@ -284,9 +263,7 @@ impl ValueCoercion {
             return None;
         }
         match types.kind(from) {
-            TyKind::Func(id) if types.is_zero_sized_func(from, capture_free) => {
-                Some(Self::Tag(id, to))
-            }
+            TyKind::Func(id) if id.zero_sized(capture_free) => Some(Self::Tag(id, to)),
             TyKind::Func(id) if escaping.contains(id.template.index()) => {
                 Some(Self::Widen { from, to })
             }
@@ -372,7 +349,7 @@ pub(crate) enum SiteResolution {
         target: CallTarget,
         apply: bool,
     },
-    FuncTypeOf(Option<Ty>),
+    FixedTypeOf(perry_mir::TypeOf),
     /// Strict equality between function sets: both operands as callables of the joined set
     /// `ty`, equal when they hold the same function with the same environment. `shared` is the
     /// set of functions both operands can hold.
@@ -403,6 +380,7 @@ pub(crate) enum SiteResolution {
         env: Option<super::super::ClosureValue>,
     },
     ResultType(Ty),
+    VariantTags(TypeListId),
     /// A property lookup may fall through to a known built-in.
     DynamicMember(Option<super::BoxedId>),
     Super(SuperPlan),
@@ -440,6 +418,10 @@ pub(crate) enum SiteResolution {
 }
 
 impl SiteResolution {
+    pub(crate) fn requires_member_read(self) -> bool {
+        matches!(self, Self::Accessor(_) | Self::DynamicMember(_))
+    }
+
     pub(crate) fn source_call(
         self,
         expr: &perry_hir::ir::Expr,
@@ -557,6 +539,5 @@ pub(crate) struct Solved {
     pub(crate) flags: super::ProgramFlags,
     pub(in crate::engine) builtins: Vec<super::super::InstalledBuiltin>,
     /// Per instance, the [super::Runtime] functions its code calls, a bit each.
-    pub(crate) generated_calls: IdxVec<InstanceId, super::GeneratedCalls>,
-    pub(crate) shared_calls: std::collections::BTreeMap<super::Runtime, InstanceId>,
+    pub(crate) generated_calls: super::GeneratedCalls,
 }

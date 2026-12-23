@@ -143,7 +143,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let template = self
                     .index
                     .runtime_template(Runtime::PromiseResolve.name())?;
-                return self.member_call(s.inst, expr, template, None, args_ty);
+                return self.member_call(s.inst, expr, template, None, (args_ty, None));
             }
             Resolve(_) => {
                 let (plan, reason) = self.adoption(s.inst, first, 0, Adoption::Observe)?;
@@ -172,7 +172,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         Combinator::Race => Runtime::PromiseRace,
                     };
                     let template = self.index.runtime_template(helper.name())?;
-                    return self.member_call(s.inst, expr, template, None, args_ty);
+                    return self.member_call(s.inst, expr, template, None, (args_ty, None));
                 };
                 if settlement.value() == Ty::BOTTOM {
                     return Ok(Ty::BOTTOM);
@@ -213,7 +213,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             TyKind::Array(_) | TyKind::Tuple(_) | TyKind::String | TyKind::Literal(_)
         ) || collection
             || builtins::typed_array(self.ctx, self.decls, kind).is_some())
-            || self.iterator_overridden(reader, source)
+            || self.iterator_overridden(reader, source, operand)
         {
             return Ok(None);
         }
@@ -371,9 +371,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return Ok(true);
         }
-        let written = self
-            .facts
-            .query(reader, Flag::Source(DynamicSource::ThenWrite));
+        let written = self.protocol_write(reader, "then");
         let field = if let Some(class) = self.resolve_class_inst(reader, ty, offset)? {
             let cid = self.class_insts[class].class;
             if [MemberKind::Getter, MemberKind::Method]
@@ -453,7 +451,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         offset: u32,
     ) -> Result<(Ty, Provenance)> {
         let site = self.index.expressions.index(expr);
-        let key = (site, Runtime::AssimilateThenable);
+        let key = (
+            super::protocol::position(site),
+            Runtime::AssimilateThenable as u32,
+        );
         let primitive = matches!(
             site.and_then(|index| self.inst_sites[reader].get(index)?.resolution),
             Some(SiteResolution::Primitive { .. })
@@ -468,11 +469,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let promise = match plan {
             Settlement::Thenable(target) => {
-                self.generated_calls[reader].insert(key, target);
-                self.apply_generated(reader, site, Runtime::AssimilateThenable, target, &[input])
+                self.generated_calls.by_body[reader].insert(key, target);
+                self.apply_generated(
+                    (reader, site),
+                    Runtime::AssimilateThenable,
+                    target,
+                    &[input],
+                )
             }
             _ => {
-                self.generated_calls[reader].remove(&key);
+                self.generated_calls.by_body[reader].remove(&key);
                 if matches!(plan, Settlement::Direct(_)) {
                     return Ok((input.ty, input.origin));
                 }

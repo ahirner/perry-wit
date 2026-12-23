@@ -6,7 +6,7 @@ use core::cmp::Ordering;
 use core::ptr::null_mut;
 use perry_rt_sys::static_text;
 use perry_rt_sys::{
-    json::{METADATA, function, keys, kind::*},
+    json::{function, keys, kind::*},
     layout::{descriptor, exception::*},
     number::Number,
 };
@@ -126,13 +126,8 @@ pub(crate) extern "C" fn std_json_is_error(value: Json) -> bool {
 /// The primitive stored in a wrapper, or the original value for other receivers.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_primitive_value(value: Json) -> Json {
-    if tag(value) == OBJECT {
-        let wrapped = unsafe { pointer(value, METADATA) };
-        if !wrapped.is_null() {
-            return wrapped;
-        }
-    }
-    value
+    let wrapped = private_slot(value, ObjectSlot::Primitive);
+    if wrapped.is_null() { value } else { wrapped }
 }
 
 #[unsafe(no_mangle)]
@@ -140,10 +135,10 @@ pub(crate) extern "C" fn std_json_to_object(value: Json) -> Json {
     if is_object(value) {
         return value;
     }
-    let object = new_node(OBJECT);
-    if !matches!(tag(value), NULL | UNDEFINED | ABSENT) {
-        unsafe { set_word(object, METADATA, address(value)) };
+    if matches!(tag(value), NULL | UNDEFINED | ABSENT) {
+        return new_node(OBJECT);
     }
+    let object = with_slot(null_mut(), ObjectSlot::Primitive, value);
     if tag(value) == STRING {
         let mut len = 0;
         for element in string_elements(value) {
@@ -204,7 +199,10 @@ pub(crate) extern "C" fn std_json_bytes_new(value: Json, offset: Json, length: J
 /// The elements of an array-like object, converted as typed array elements.
 fn array_like_bytes(value: Json) -> *mut u8 {
     use crate::bytes::*;
-    let result = std_bytes_new(view::to_length(value) as f64);
+    let Some(len) = view::to_length(value, true) else {
+        return null_mut();
+    };
+    let result = std_bytes_new(len as f64);
     for i in 0..std_bytes_length(result) as u32 {
         let Some(element) = to_number(std_json_index(value, f64::from(i))) else {
             return result;
@@ -846,31 +844,31 @@ pub(crate) extern "C" fn std_json_order_numeric(left: Json, right: Json) -> f64 
 /// Strict equality preserves scalar values and identity of live cause references.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_strict_equal(left: Json, right: Json) -> u32 {
-    if tag(left) == UNDEFINED || tag(right) == UNDEFINED {
-        return u32::from(tag(left) == tag(right));
-    }
-    if let (Some(left), Some(right)) = (json_number(left), json_number(right)) {
-        return u32::from(left.order(right) == Some(Ordering::Equal));
+    let class = value_class(left);
+    if class != value_class(right) {
+        return 0;
     }
     unsafe {
-        let (left_kind, right_kind) = (word(left, 0), word(right, 0));
-        if is_object(left) && is_object(right) || left_kind == SYMBOL && right_kind == SYMBOL {
-            return u32::from(identity(left) == identity(right));
-        }
-        if left_kind != right_kind {
-            return 0;
-        }
-        u32::from(match left_kind {
-            NULL => true,
-            BOOLEAN => word(left, 8) == word(right, 8),
-            STRING => perry_rt_sys::string_order(left, right).is_eq(),
-            BIGINT => {
+        u32::from(match class {
+            Some(ValueClass::Null | ValueClass::Undefined) => true,
+            Some(ValueClass::Number) => {
+                json_number(left)
+                    .unwrap()
+                    .order(json_number(right).unwrap())
+                    == Some(Ordering::Equal)
+            }
+            Some(ValueClass::Boolean) => word(left, 8) == word(right, 8),
+            Some(ValueClass::String) => perry_rt_sys::string_order(left, right).is_eq(),
+            Some(ValueClass::BigInt) => {
                 crate::integers::std_bigint_compare(
                     &*pointer(left, 8).cast(),
                     &*pointer(right, 8).cast(),
                 ) == 0
             }
-            _ => left == right,
+            Some(ValueClass::Object | ValueClass::Function | ValueClass::Symbol) => {
+                identity(left) == identity(right)
+            }
+            None => left == right,
         })
     }
 }
@@ -1016,10 +1014,7 @@ pub(super) extern "C" fn box_slot(bits: u64, tag: i32, desc: *mut u8) -> Json {
                     } else {
                         native_view(address(read.value), word(desc, 4))
                     };
-                    read.boxed = object::literal([
-                        (keys::VALUE.node(), value),
-                        (keys::DONE.node(), object::boolean(read.done != 0)),
-                    ]);
+                    read.boxed = object::iterator_result(value, read.done != 0);
                 }
                 read.boxed
             }

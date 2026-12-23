@@ -23,22 +23,14 @@ use perry_mir::AwaitOp;
 use perry_wit_diagnostics::{Result, bail_internal};
 use pliron::{
     basic_block::BasicBlock,
-    builtin::{
-        op_interfaces::{SingleBlockRegionInterface, SymbolOpInterface},
-        ops::FuncOp,
-        types::FunctionType,
-    },
+    builtin::{op_interfaces::SymbolOpInterface, ops::FuncOp, types::FunctionType},
     context::{Context, Ptr},
     identifier::Identifier,
-    op::Op,
     operation::Operation,
     r#type::{TypeHandle, Typed},
     value::Value,
 };
-use pliron_wasm::{
-    attrs::{MemKind, NumOpcode},
-    ops::CallOp,
-};
+use pliron_wasm::attrs::{MemKind, NumOpcode};
 use std::collections::{HashMap, HashSet};
 
 /// Frame header: dispatch kind, resume state, result promise, awaited promise.
@@ -139,9 +131,9 @@ pub(crate) fn lower(
     let ramp_ty = FunctionType::get(ctx, wasm_params, vec![i32]);
     let ramp = FuncOp::new(ctx, name.clone(), ramp_ty);
     {
-        let args: Vec<_> = ramp.get_entry_block(ctx).deref(ctx).arguments().collect();
-        debug_assert_eq!(args.len(), param_slots.len());
         let mut b = FunctionLowering::glue(state, ctx, &ramp);
+        let args = b.parameters(ctx);
+        debug_assert_eq!(args.len(), param_slots.len());
         let size = b.i32_const(ctx, frame_size as i32);
         let frame = if let Some(offsets) = pointers {
             let shape = b.state.data.pointer_shape(&offsets);
@@ -162,10 +154,8 @@ pub(crate) fn lower(
         for (&(at, access), arg) in param_slots.iter().zip(args) {
             b.store(ctx, access, frame, at, arg);
         }
-        let call = CallOp::new(ctx, step_name(&name), vec![frame], vec![]).get_operation();
-        b.insert(ctx, call);
-        b.ret(ctx, vec![promise]);
-        b.state.wasm.append_operation(ctx, ramp.get_operation(), 0);
+        b.call_void(ctx, step_name(&name), vec![frame]);
+        b.finish(ctx, vec![promise]);
     }
 
     // Step: the body, entered through a dispatch on the frame's state.
@@ -220,7 +210,7 @@ pub(crate) fn lower(
     b.br_table(ctx, current, targets, invalid);
     b.block = invalid;
     b.trap(ctx);
-    b.state.wasm.append_operation(ctx, step.get_operation(), 0);
+    b.attach(ctx);
     Ok(ramp)
 }
 
@@ -233,16 +223,7 @@ pub(crate) fn emit_jobs(ctx: &mut Context, state: &mut ModuleState) {
     let ty = FunctionType::get(ctx, vec![], vec![]);
     let function = FuncOp::new(ctx, DRAIN, ty);
     let mut b = FunctionLowering::glue(state, ctx, &function);
-    let next = b.new_block(ctx, vec![]);
-    let dispatch = b.new_block(ctx, vec![]);
-    let done = b.new_block(ctx, vec![]);
-    b.br(ctx, next, vec![]);
-    b.block = next;
-    let job = b.runtime(ctx, Runtime::PromiseNext, vec![]);
-    b.cond_br(ctx, job, (dispatch, vec![]), (done, vec![]));
-    b.block = done;
-    b.ret(ctx, vec![]);
-    b.block = dispatch;
+    let (next, job) = b.drain_loop(ctx, Runtime::PromiseNext, vec![]);
     let frame = b.load(ctx, MemKind::I32, job, promises::OBSERVER_FRAME);
     let kind = b.load(ctx, MemKind::I32, frame, KIND);
     if native {
@@ -258,8 +239,7 @@ pub(crate) fn emit_jobs(ctx: &mut Context, state: &mut ModuleState) {
         let step = step_name(&b.state.async_functions[index]);
         let call_block = b.new_block(ctx, vec![]);
         b.in_block(call_block, |b| {
-            let call = CallOp::new(ctx, step, vec![frame], vec![]).get_operation();
-            b.insert(ctx, call);
+            b.call_void(ctx, step, vec![frame]);
             b.br(ctx, next, vec![]);
         });
         calls.push(call_block);
@@ -268,16 +248,13 @@ pub(crate) fn emit_jobs(ctx: &mut Context, state: &mut ModuleState) {
     b.br_table(ctx, kind, calls, invalid);
     b.block = invalid;
     b.trap(ctx);
-    b.state
-        .wasm
-        .append_operation(ctx, function.get_operation(), 0);
+    b.attach(ctx);
 }
 
 impl FunctionLowering<'_, '_> {
     pub(crate) fn drain_jobs(&mut self, ctx: &mut Context) {
         self.state.drains_jobs = true;
-        let call = CallOp::new(ctx, DRAIN, vec![], vec![]);
-        self.insert(ctx, call.get_operation());
+        self.call_void(ctx, DRAIN, vec![]);
     }
 
     pub(crate) fn finish_sync_jobs(&mut self, ctx: &mut Context, name: &Identifier) {

@@ -246,16 +246,17 @@ pub(crate) fn emit_futures(ctx: &mut Context, state: &mut ModuleState) -> Result
     Ok(())
 }
 
-fn i32_function<const N: usize>(
+fn i32_function<'s, 'e, const N: usize>(
     ctx: &mut Context,
+    state: &'s mut ModuleState<'e>,
     name: Identifier,
     results: Vec<TypeHandle>,
-) -> (FuncOp, [Value; N]) {
+) -> (FunctionLowering<'s, 'e>, [Value; N]) {
     let ty = FunctionType::get(ctx, vec![i32_type(ctx); N], results);
     let function = FuncOp::new(ctx, name, ty);
-    let entry = function.get_entry_block(ctx);
-    let args = std::array::from_fn(|i| entry.deref(ctx).get_argument(i));
-    (function, args)
+    let b = FunctionLowering::glue(state, ctx, &function);
+    let args = std::array::from_fn(|i| b.entry.deref(ctx).get_argument(i));
+    (b, args)
 }
 
 /// Complete a pinned `FutureRead` entry, dropping its readable handle, settling `promise`,
@@ -266,8 +267,7 @@ fn emit_read_complete(
     id: usize,
     spec: &FutureSpec,
 ) -> Result<()> {
-    let (function, [entry, code]) = i32_function(ctx, read_complete_name(id), vec![]);
-    let mut b = FunctionLowering::glue(state, ctx, &function);
+    let (mut b, [entry, code]) = i32_function(ctx, state, read_complete_name(id), vec![]);
     let handle = b.load(ctx, MemKind::I32, entry, future_read::HANDLE);
     let promise = b.load(ctx, MemKind::I32, entry, future_read::PROMISE);
     let area = b.load(ctx, MemKind::I32, entry, future_read::AREA);
@@ -277,12 +277,9 @@ fn emit_read_complete(
     let status = b.num(ctx, NumOpcode::I32And, vec![code, mask]);
     let completed = b.i32_const(ctx, COPY_COMPLETED);
     let ok = b.num(ctx, NumOpcode::I32Eq, vec![status, completed]);
-    let fulfilled = b.new_block(ctx, vec![]);
-    let dropped = b.new_block(ctx, vec![]);
-    let done = b.new_block(ctx, vec![]);
-    b.cond_br(ctx, ok, (fulfilled, vec![]), (dropped, vec![]));
 
-    b.block = fulfilled;
+    let dropped = b.enter_if(ctx, ok);
+    let done = b.new_block(ctx, vec![]);
     let carriers = if let Some(abi) = &spec.payload {
         let lift_mir = scalar_mir_type(ctx, spec.source);
         let value = b.lift_abi(ctx, abi, lift_mir, Canonical::Memory(area, 0))?;
@@ -301,10 +298,7 @@ fn emit_read_complete(
 
     b.block = done;
     b.runtime_void(ctx, Runtime::FutureReadRelease, vec![entry]);
-    b.ret(ctx, vec![]);
-    b.state
-        .wasm
-        .append_operation(ctx, function.get_operation(), 0);
+    b.finish(ctx, vec![]);
     Ok(())
 }
 
@@ -315,8 +309,7 @@ fn emit_lift(
     spec: &FutureSpec,
 ) -> Result<()> {
     let i32 = i32_type(ctx);
-    let (function, [handle]) = i32_function(ctx, lift_name(id), vec![i32]);
-    let mut b = FunctionLowering::glue(state, ctx, &function);
+    let (mut b, [handle]) = i32_function(ctx, state, lift_name(id), vec![i32]);
     let promise = b.new_promise(ctx, spec.source)?;
     let size = spec.payload.as_ref().map_or(0, |abi| abi.size);
     let area = if size > 0 {
@@ -336,32 +329,24 @@ fn emit_lift(
     let code = b.preserving_task(ctx, |b, ctx| b.host(ctx, read, vec![handle, area]));
     let blocked = b.i32_const(ctx, BLOCKED);
     let is_blocked = b.num(ctx, NumOpcode::I32Eq, vec![code, blocked]);
-    let pending = b.new_block(ctx, vec![]);
-    let ready = b.new_block(ctx, vec![]);
-    let done = b.new_block(ctx, vec![]);
-    b.cond_br(ctx, is_blocked, (pending, vec![]), (ready, vec![]));
 
-    b.block = pending;
+    let ready = b.enter_if(ctx, is_blocked);
+    let done = b.new_block(ctx, vec![]);
     b.runtime_void(ctx, Runtime::FutureReadRegister, vec![entry]);
     b.br(ctx, done, vec![]);
 
     b.block = ready;
-    let call = CallOp::new(ctx, read_complete_name(id), vec![entry, code], vec![]);
-    b.insert(ctx, call.get_operation());
+    b.call_void(ctx, read_complete_name(id), vec![entry, code]);
     b.br(ctx, done, vec![]);
 
     b.block = done;
-    b.ret(ctx, vec![promise]);
-    b.state
-        .wasm
-        .append_operation(ctx, function.get_operation(), 0);
+    b.finish(ctx, vec![promise]);
     Ok(())
 }
 
 fn emit_read_event(ctx: &mut Context, state: &mut ModuleState, readers: &[FutureSpec]) {
     let i32 = i32_type(ctx);
-    let (function, [event, handle, code]) = i32_function(ctx, READ_EVENT, vec![i32]);
-    let mut b = FunctionLowering::glue(state, ctx, &function);
+    let (mut b, [event, handle, code]) = i32_function(ctx, state, READ_EVENT, vec![i32]);
     let entry = b.runtime(ctx, Runtime::FutureReadTake, vec![event, handle]);
     let handled = b.new_block(ctx, vec![]);
     let miss = b.new_block(ctx, vec![]);
@@ -374,33 +359,20 @@ fn emit_read_event(ctx: &mut Context, state: &mut ModuleState, readers: &[Future
     b.block = handled;
     let done = b.new_block(ctx, vec![]);
     b.dispatch_future(ctx, entry, future_read::KIND, readers, |b, ctx, id, _| {
-        let call = CallOp::new(ctx, read_complete_name(id), vec![entry, code], vec![]);
-        b.insert(ctx, call.get_operation());
+        b.call_void(ctx, read_complete_name(id), vec![entry, code]);
         b.br(ctx, done, vec![]);
     });
 
     b.block = done;
     let one = b.i32_const(ctx, 1);
-    b.ret(ctx, vec![one]);
-    b.state
-        .wasm
-        .append_operation(ctx, function.get_operation(), 0);
+    b.finish(ctx, vec![one]);
 }
 
 fn emit_read_close(ctx: &mut Context, state: &mut ModuleState, readers: &[FutureSpec]) {
     let ty = FunctionType::get(ctx, vec![], vec![]);
     let function = FuncOp::new(ctx, READ_CLOSE, ty);
     let mut b = FunctionLowering::glue(state, ctx, &function);
-    let next = b.new_block(ctx, vec![]);
-    let body = b.new_block(ctx, vec![]);
-    let done = b.new_block(ctx, vec![]);
-    b.br(ctx, next, vec![]);
-
-    b.block = next;
-    let entry = b.runtime(ctx, Runtime::FutureReadPop, vec![]);
-    b.cond_br(ctx, entry, (body, vec![]), (done, vec![]));
-
-    b.block = body;
+    let (next, entry) = b.drain_loop(ctx, Runtime::FutureReadPop, vec![]);
     let handle = b.load(ctx, MemKind::I32, entry, future_read::HANDLE);
     b.dispatch_future(
         ctx,
@@ -413,17 +385,12 @@ fn emit_read_close(ctx: &mut Context, state: &mut ModuleState, readers: &[Future
             let code = b.preserving_task(ctx, |b, ctx| b.host(ctx, cancel, vec![handle]));
             // `read_complete` drops `handle`, settles `promise` (fulfilling if completion won the
             // race or rejecting on cancellation), and releases the pin.
-            let call = CallOp::new(ctx, read_complete_name(id), vec![entry, code], vec![]);
-            b.insert(ctx, call.get_operation());
+            b.call_void(ctx, read_complete_name(id), vec![entry, code]);
             b.br(ctx, next, vec![]);
         },
     );
 
-    b.block = done;
-    b.ret(ctx, vec![]);
-    b.state
-        .wasm
-        .append_operation(ctx, function.get_operation(), 0);
+    b.attach(ctx);
 }
 
 /// Complete a pinned `FutureWrite` after `future.write` or `future.cancel-write` returns `code`.
@@ -435,8 +402,7 @@ fn emit_write_done(
     id: usize,
     spec: &FutureSpec<FutureSource>,
 ) -> Result<()> {
-    let (function, [frame, code]) = i32_function(ctx, write_done_name(id), vec![]);
-    let mut b = FunctionLowering::glue(state, ctx, &function);
+    let (mut b, [frame, code]) = i32_function(ctx, state, write_done_name(id), vec![]);
     let writable = b.load(ctx, MemKind::I32, frame, future_write::WRITABLE);
     let area = b.load(ctx, MemKind::I32, frame, future_write::AREA);
     let mask = b.i32_const(ctx, 0xF);
@@ -461,10 +427,7 @@ fn emit_write_done(
     b.br(ctx, after_drop, vec![]);
     b.block = after_drop;
     b.runtime_void(ctx, Runtime::FutureWriteRelease, vec![frame]);
-    b.ret(ctx, vec![]);
-    b.state
-        .wasm
-        .append_operation(ctx, function.get_operation(), 0);
+    b.finish(ctx, vec![]);
     Ok(())
 }
 
@@ -569,12 +532,8 @@ fn emit_write_start(
     b.ret(ctx, vec![]);
     b.block = done;
     b.runtime(ctx, Runtime::FutureWriteTake, vec![writable]);
-    let call = CallOp::new(ctx, write_done_name(id), vec![frame, code], vec![]);
-    b.insert(ctx, call.get_operation());
-    b.ret(ctx, vec![]);
-    b.state
-        .wasm
-        .append_operation(ctx, function.get_operation(), 0);
+    b.call_void(ctx, write_done_name(id), vec![frame, code]);
+    b.finish(ctx, vec![]);
     Ok(())
 }
 
@@ -591,12 +550,8 @@ fn emit_lower(
     };
     let ty = FunctionType::get(ctx, params, vec![i32]);
     let function = FuncOp::new(ctx, lower_name(id), ty);
-    let args: Vec<_> = function
-        .get_entry_block(ctx)
-        .deref(ctx)
-        .arguments()
-        .collect();
     let mut b = FunctionLowering::glue(state, ctx, &function);
+    let args = b.parameters(ctx);
     let new = ValueHost::Foreign(spec.anchor.future(FutureBuiltin::New), WasmType::I64);
     let ends = b.preserving_task(ctx, |b, ctx| b.host(ctx, new, vec![]));
     let readable = b.num(ctx, NumOpcode::I32WrapI64, vec![ends]);
@@ -626,12 +581,8 @@ fn emit_lower(
     if !spec.source.observes_promise() {
         start.extend(args);
     }
-    let call = CallOp::new(ctx, write_start_name(id), start, vec![]);
-    b.insert(ctx, call.get_operation());
-    b.ret(ctx, vec![readable]);
-    b.state
-        .wasm
-        .append_operation(ctx, function.get_operation(), 0);
+    b.call_void(ctx, write_start_name(id), start);
+    b.finish(ctx, vec![readable]);
     Ok(())
 }
 
@@ -641,11 +592,9 @@ fn emit_write_event(
     writers: &[FutureSpec<FutureSource>],
 ) {
     let i32 = i32_type(ctx);
-    let (function, [event, handle, code]) = i32_function(ctx, WRITE_EVENT, vec![i32]);
-    let mut b = FunctionLowering::glue(state, ctx, &function);
+    let (mut b, [event, handle, code]) = i32_function(ctx, state, WRITE_EVENT, vec![i32]);
     let lookup = b.new_block(ctx, vec![i32]);
     let handled = b.new_block(ctx, vec![]);
-    let miss = b.new_block(ctx, vec![]);
     if writers.iter().any(|spec| spec.source.observes_promise()) {
         let read = b.i32_const(ctx, perry_abi::EVENT_FUTURE_READ as i32);
         let is_read = b.num(ctx, NumOpcode::I32Eq, vec![event, read]);
@@ -656,9 +605,7 @@ fn emit_write_event(
     }
     let write = b.i32_const(ctx, perry_abi::EVENT_FUTURE_WRITE as i32);
     let is_write = b.num(ctx, NumOpcode::I32Eq, vec![event, write]);
-    let take = b.new_block(ctx, vec![]);
-    b.cond_br(ctx, is_write, (take, vec![]), (miss, vec![]));
-    b.block = take;
+    let miss = b.enter_if(ctx, is_write);
     let frame = b.runtime(ctx, Runtime::FutureWriteTake, vec![handle]);
     b.br(ctx, lookup, vec![frame]);
     b.block = lookup;
@@ -686,8 +633,7 @@ fn emit_write_event(
                 let read = b.i32_const(ctx, perry_abi::EVENT_FUTURE_READ as i32);
                 let woke = b.num(ctx, NumOpcode::I32Eq, vec![event, read]);
                 let dropped = b.enter_if(ctx, woke);
-                let call = CallOp::new(ctx, write_start_name(id), vec![frame], vec![]);
-                b.insert(ctx, call.get_operation());
+                b.call_void(ctx, write_start_name(id), vec![frame]);
                 b.br(ctx, done, vec![]);
                 b.block = dropped;
                 b.runtime_void(ctx, Runtime::FutureWriteUnobserve, vec![frame]);
@@ -697,18 +643,14 @@ fn emit_write_event(
                 b.br(ctx, done, vec![]);
                 b.block = transfer;
             }
-            let call = CallOp::new(ctx, write_done_name(id), vec![frame, code], vec![]);
-            b.insert(ctx, call.get_operation());
+            b.call_void(ctx, write_done_name(id), vec![frame, code]);
             b.br(ctx, done, vec![]);
         },
     );
 
     b.block = done;
     let one = b.i32_const(ctx, 1);
-    b.ret(ctx, vec![one]);
-    b.state
-        .wasm
-        .append_operation(ctx, function.get_operation(), 0);
+    b.finish(ctx, vec![one]);
 }
 
 enum WriteCleanup {
@@ -731,17 +673,8 @@ fn emit_write_cleanup(
     let function = FuncOp::new(ctx, name, ty);
     let mark = function.get_entry_block(ctx).deref(ctx).arguments().next();
     let mut b = FunctionLowering::glue(state, ctx, &function);
-    let next = b.new_block(ctx, vec![]);
-    let body = b.new_block(ctx, vec![]);
-    let done = b.new_block(ctx, vec![]);
-    b.br(ctx, next, vec![]);
-
-    b.block = next;
     let limit = mark.unwrap_or_else(|| b.i32_const(ctx, 0));
-    let frame = b.runtime(ctx, Runtime::FutureWritePopUntil, vec![limit]);
-    b.cond_br(ctx, frame, (body, vec![]), (done, vec![]));
-
-    b.block = body;
+    let (next, frame) = b.drain_loop(ctx, Runtime::FutureWritePopUntil, vec![limit]);
     let state_val = b.load(ctx, MemKind::I32, frame, future_write::STATE);
     let writable = b.load(ctx, MemKind::I32, frame, future_write::WRITABLE);
     b.dispatch_future(
@@ -774,15 +707,10 @@ fn emit_write_cleanup(
                 WasmType::I32,
             );
             let code = b.preserving_task(ctx, |b, ctx| b.host(ctx, cancel, vec![writable]));
-            let call = CallOp::new(ctx, write_done_name(id), vec![frame, code], vec![]);
-            b.insert(ctx, call.get_operation());
+            b.call_void(ctx, write_done_name(id), vec![frame, code]);
             b.br(ctx, next, vec![]);
         },
     );
 
-    b.block = done;
-    b.ret(ctx, vec![]);
-    b.state
-        .wasm
-        .append_operation(ctx, function.get_operation(), 0);
+    b.attach(ctx);
 }

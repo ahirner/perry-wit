@@ -1,7 +1,8 @@
 //! Native record construction and projection.
 use super::*;
 use crate::engine::builtins::GeneratorKind;
-use crate::engine::types::{BoxedId, FuncIdentity, Idx, TemplateId};
+use crate::engine::solve::SiteResolution;
+use crate::engine::types::{BoxedId, FuncIdentity, Idx, InstanceId, TemplateId};
 
 impl<'s> FunctionBuilder<'s, '_> {
     /// A function object of `kind` for a boxed arm (`std_json_closure`); a generator function's
@@ -14,7 +15,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         kind: u64,
         prototype: Option<Value>,
     ) -> Result<Value> {
-        let (pos, dispatch) = self.shapes.specialization.instances.boxed_arm(arm)?;
+        let (index, dispatch) = self.shapes.specialization.instances.boxed_arm(arm)?;
         let view = &self.shapes.specialization.templates[dispatch.identity.template];
         let (kind, shared) = if let Some(generator) = view.generator {
             (
@@ -24,7 +25,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             (kind, prototype)
         };
-        let index = self.i32(ctx, perry_mir::function::arm(pos));
+        let index = self.i32(ctx, index);
         let kind = self.i32(ctx, kind);
         let shared =
             shared.unwrap_or_else(|| self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]));
@@ -33,7 +34,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         if prototype != "Function" && self.shapes.specialization.initializes_builtins() {
             let name = self.string(ctx, prototype);
             let parent = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
-            self.intrinsic_void(ctx, Intrinsic::JsonLinkPrototype, vec![function, parent]);
+            self.intrinsic_void(
+                ctx,
+                VoidIntrinsic::JsonLinkPrototype,
+                vec![function, parent],
+            );
         }
         Ok(function)
     }
@@ -68,15 +73,30 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.capture_field(ctx, env, slot)
     }
 
-    /// A generator object of a call of the generator function whose body is being lowered, which
-    /// `resume` runs: it inherits from the function's `prototype`.
     pub(in crate::lower) fn generator_object(
         &mut self,
         ctx: &mut Context,
-        resume: Value,
-        kind: GeneratorKind,
+        obj: &'s Expr,
+        driver: Option<InstanceId>,
     ) -> Result<Value> {
-        let table = self.weak_table(ctx, kind.name())?;
+        let (kind, resume, arm) = if let Some(target) = driver {
+            let step = self.dynamic_operand(ctx, obj)?;
+            let resume = self
+                .call_instance(ctx, target, &[step])?
+                .ok_or_else(|| internal!("missing generator resume function"))?;
+            (GeneratorKind::Async, resume, 0)
+        } else {
+            let Some(SiteResolution::Boxed {
+                arm,
+                env: Some(closure),
+            }) = self.site(obj)?.resolution
+            else {
+                bail_internal!("missing generator frame")
+            };
+            let env = self.with_runtime_site(obj, |b| b.closure_environment(ctx, closure))?;
+            let (index, _) = self.shapes.specialization.instances.boxed_arm(arm)?;
+            (GeneratorKind::Sync, env, index)
+        };
         let properties = match self.frame.generator_properties {
             Some(properties) => properties,
             None => {
@@ -88,11 +108,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.global_generator_properties(ctx, function.template, kind)?
             }
         };
-        let name = self.string(ctx, kind.name());
+        let index = self.i32(ctx, arm);
         Ok(self.intrinsic(
             ctx,
             Intrinsic::JsonGenerator,
-            vec![table, resume, properties, name],
+            vec![resume, properties, index],
         ))
     }
 
@@ -123,8 +143,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             .position(|(_, arm)| arm.identity.template == template)
             .map_or(u64::from(u32::MAX), perry_mir::function::arm);
         let index = self.i32(ctx, index);
-        let name = self.string(ctx, kind.name());
-        self.intrinsic(ctx, Intrinsic::JsonGeneratorProperties, vec![index, name])
+        let asynchronous = self.boolean(ctx, kind == GeneratorKind::Async);
+        self.intrinsic(
+            ctx,
+            Intrinsic::JsonGeneratorProperties,
+            vec![index, asynchronous],
+        )
     }
 
     pub(in crate::lower) fn closure_value(
@@ -379,7 +403,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let value = self.emit_value(AllocOp::ordered(ctx, record, values, Vec::new()), ctx);
         // An object's dynamic properties carry over; a decoded tuple's extra word is its source.
         if record.deref(ctx).kind() == RecordKind::Object {
-            self.intrinsic_void(ctx, Intrinsic::JsonSpread, vec![value, source]);
+            self.intrinsic_void(ctx, VoidIntrinsic::JsonSpread, vec![value, source]);
         }
         Ok(value)
     }

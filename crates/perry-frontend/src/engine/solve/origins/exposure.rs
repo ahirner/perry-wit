@@ -2,30 +2,68 @@
 //! those names before a retained operation can reach the caller's objects.
 use super::*;
 
-impl Solver<'_, '_> {
-    pub(in crate::engine::solve) fn expose(&mut self, bases: Provenance) {
-        let mut pending = self.facts.origins.ids(bases).collect::<Vec<_>>();
-        while let Some(id) = pending.pop() {
-            let object = &self.facts.origins.objects[id];
-            if object.visibility.exposed() {
-                continue;
-            }
-            self.facts.publish(id);
-            let object = &mut self.facts.origins.objects[id];
-            object.visibility = Visibility::Exposed(object.visibility.next());
-            self.facts.mark(Fact::Origin(id));
-            if let Some(array) = self.allocation_layout(id) {
-                self.facts
-                    .observe_dynamic_source(DynamicSource::DynamicArray);
-                self.make_dynamic(array);
-            }
-            let mut rows = self.facts.origins.objects[id].slots;
-            while let Some((key, slot)) = self.facts.origins.next_entry(&mut rows) {
-                let value = self.facts.values[slot];
-                pending.extend(self.facts.origins.ids(value.origin));
-                self.observe_exposed_slot(key, value.ty);
-            }
+mod closure;
+
+impl closure::ExposeTarget for Solver<'_, '_> {
+    fn is_exposed(&self, id: OriginId) -> bool {
+        self.facts.origins.objects[id].visibility.exposed()
+    }
+
+    fn expose_object(&mut self, id: OriginId, outgoing: &mut Vec<Members>) {
+        self.facts.publish(id);
+        self.facts.origins.objects[id].visibility = Visibility::Exposed;
+        self.facts.mark(Fact::Origin(id));
+        if let Some(array) = self.allocation_layout(id) {
+            self.facts.add_source(DynamicSource::DynamicArray);
+            self.make_dynamic(array);
         }
+        if self.index.has_class_inheritance
+            && let Origin::Input(owner, Port::Class(class, home)) =
+                self.facts.origins.objects[id].name
+            && let Some(parent) = self.index.class(class).parent
+        {
+            outgoing.push(self.facts.input(owner, Port::Class(parent, home)).members());
+        }
+        let mut rows = Cursor::All(self.facts.origins.objects[id].slots);
+        while let Some((key, slot)) = rows.entry(&self.facts.origins.slots) {
+            let value = self.facts.values[slot];
+            let members = value.origin.members();
+            if members != Members::Empty {
+                outgoing.push(members);
+            }
+            self.observe_exposed_slot(key, value.ty);
+        }
+    }
+}
+
+impl Solver<'_, '_> {
+    fn with_exposure_dag<R>(
+        &mut self,
+        f: impl FnOnce(&closure::OriginDag<'_>, &mut Bitmap, &mut Self) -> R,
+    ) -> R {
+        let sets = std::mem::take(&mut self.facts.origins.sets);
+        let mut marks = std::mem::take(&mut self.facts.origins.exposed_sets);
+        let (nodes, words) = sets.view();
+        let dag = closure::OriginDag { nodes, words };
+        let out = f(&dag, &mut marks, self);
+        debug_assert_eq!(self.facts.origins.sets.len(), 0);
+        self.facts.origins.sets = sets;
+        self.facts.origins.exposed_sets = marks;
+        out
+    }
+
+    #[inline]
+    pub(in crate::engine::solve) fn expose(&mut self, bases: Provenance) {
+        let root = bases.members();
+        match root {
+            Members::Empty => return,
+            Members::One(id) if self.facts.origins.objects[id].visibility.exposed() => return,
+            Members::Set(id) if self.facts.origins.exposed_sets.contains(id.index()) => return,
+            _ => {}
+        }
+        self.with_exposure_dag(|dag, marks, solver| {
+            closure::close(dag, marks, solver, root);
+        });
     }
 
     fn observe_exposed_slot(&mut self, key: Selector, ty: Ty) {
@@ -36,36 +74,51 @@ impl Solver<'_, '_> {
         }
     }
 
-    fn require_accessor(&mut self, base: OriginId, key: Property) {
+    pub(super) fn affects_array(&self, key: Property) -> bool {
+        key.overlaps(Property::Element, self.types)
+            || matches!(key, Property::Field(name) if self.types.name_str(name) == "length")
+    }
+
+    fn reconfigure(&mut self, base: OriginId, key: Property) {
         match self.facts.origins.objects[base].name {
-            // Callers share the instruction that allocates the record, including its layout.
-            Origin::Alloc(site) => {
-                if let Some(SiteResolution::ResultType(ty)) = self.allocation_site(base)
-                    && let Some(fields) = self.types.closed_record(ty)
-                    && self
-                        .types
-                        .object_slice(fields)
-                        .iter()
-                        .any(|f| key.overlaps(Property::Field(f.name), self.types))
-                {
-                    let allocation = self
-                        .facts
-                        .intern(Origin::Alloc(Site::new(site.owner, site.operation)));
-                    if self.facts.origins.reconfigured.insert(allocation.index()) {
-                        self.facts.mark(Fact::Origin(allocation));
+            Origin::Alloc(Site {
+                operation: Operation::External(_),
+                ..
+            }) if self.affects_array(key) => self.facts.require_properties(base),
+            Origin::Alloc(_) => {
+                let affects = match self.allocation_site(base) {
+                    Some(SiteResolution::ResultType(ty))
+                        if matches!(self.types.kind(ty), TyKind::Tuple(_)) =>
+                    {
+                        self.affects_array(key)
                     }
+                    Some(SiteResolution::ResultType(ty)) => {
+                        self.types.closed_record(ty).is_some_and(|fields| {
+                            self.types
+                                .object_slice(fields)
+                                .iter()
+                                .any(|f| key.overlaps(Property::Field(f.name), self.types))
+                        })
+                    }
+                    Some(SiteResolution::TypedArray(_)) => self.affects_array(key),
+                    _ => false,
+                };
+                if affects {
+                    self.facts.require_properties(base);
                 }
             }
-            // A boxed callback can be reached without a direct edge to its caller.
-            Origin::Input(owner, Port::Parameter(_) | Port::Receiver)
-                if self.instances[owner].invocation == Invocation::Boxed =>
-            {
-                let name = match key {
-                    Property::Field(name) => Some(name),
-                    _ => None,
-                };
-                if self.facts.origins.escaped_accessors.insert(name) {
-                    self.facts.mark(Fact::EscapedAccessor(name));
+            Origin::Input(owner, Port::Parameter(_) | Port::Receiver) => {
+                let array = self.affects_array(key);
+                if array {
+                    self.facts.require_properties(base);
+                }
+                // Boxed callbacks can be reached without a direct edge to their caller.
+                if !self.instances[owner].invocation.boxed() {
+                    return;
+                }
+                self.facts.modified(Change::Descriptor, key);
+                if array {
+                    self.facts.add_source(DynamicSource::ReconfiguredArray);
                 }
             }
             _ => {}
@@ -99,14 +152,43 @@ impl Solver<'_, '_> {
             }
             _ => None,
         };
-        let write = match key {
+        let inst = &self.instances[owner];
+        let site = property::Writer {
+            invocation: inst.invocation,
+            runtime: self.index.in_runtime(inst.template),
+            constructor: self.index.view(inst.template).kind.constructs_instance(),
+        };
+        self.facts.changes.install(
+            site,
+            origin,
+            target,
+            key,
+            &mut self.facts.subscriptions,
+            &mut self.facts.pending,
+        );
+        let write = self.write_effect(origin, target, key);
+        self.update_storage(owner, origin, key, value, write);
+    }
+
+    pub(super) fn apply_residual(&mut self, owner: InstanceId, key: Selector, value: Value) {
+        let write = self.write_effect(Provenance::UNKNOWN, None, key);
+        self.update_storage(owner, Provenance::UNKNOWN, key, value, write);
+    }
+
+    fn write_effect(
+        &self,
+        origin: Provenance,
+        target: Option<OriginId>,
+        key: Selector,
+    ) -> Option<Write> {
+        match key {
             Selector::Capture(local) => Some(Write::Local(self.index.locals.rows[local].id)),
+            Selector::Reentry => Some(Write::Reentry),
             Member(Data, Property::Any) if origin.is_open() => Some(Write::Reentry),
             Member(_, prop) | Selector::Absent(prop) => Some(Write::Property(target, prop)),
             Selector::Prototype => Some(Write::Property(target, Property::Any)),
             _ => None,
-        };
-        self.update_storage(owner, origin, key, value, write);
+        }
     }
 
     pub(in crate::engine::solve) fn store(
@@ -156,24 +238,31 @@ impl Solver<'_, '_> {
                     }
                 });
             }
-            if let Member(Getter | Setter, property) = key
-                && !matches!(property, Property::Symbol(_))
+            if let Member(Getter | Setter, property) | Selector::Reconfigured(property) = key
+                && !matches!(property, Property::AnySymbol | Property::Symbol(_))
             {
-                solver.require_accessor(base, property);
+                solver.reconfigure(base, property);
             }
-            if !solver.facts.write_slot(solver.types, slot, value) {
-                return;
-            }
+            let changed = solver.facts.write_slot(solver.types, slot, value);
             // An erased key and payload invalidate a proof without supplying a layout.
-            if key.overlaps(Member(Data, Property::Element), solver.types)
+            if (changed || solver.types.may_reference(value.ty))
+                && key.overlaps(Member(Data, Property::Element), solver.types)
                 && (key != Member(Data, Property::Any) || value.ty != Ty::DYNAMIC)
                 && let Some(array) = solver.allocation_layout(base)
                 && let Some(loc) = solver.types.array_storage_loc(array)
             {
-                let recursive = matches!(solver.types.kind(array), TyKind::Cell { .. })
-                    && solver.types.kind(value.ty).is_array_cell()
-                    && value.origin == Provenance::one(base);
-                solver.write_cell(loc, if recursive { array } else { value.ty });
+                let (root, stored) = solver.facts.read_layout(loc);
+                if solver.needs_array_properties(owner, stored, value.origin) {
+                    solver.facts.set(root, Ty::DYNAMIC);
+                } else if changed {
+                    let recursive = matches!(solver.types.kind(array), TyKind::Cell { .. })
+                        && solver.types.kind(value.ty).is_array_cell()
+                        && value.origin == Provenance::one(base);
+                    solver.write_cell(loc, if recursive { array } else { value.ty });
+                }
+            }
+            if !changed {
+                return;
             }
             let aliases_field = match key {
                 Member(Data, Property::Index)
@@ -195,12 +284,14 @@ impl Solver<'_, '_> {
                     {
                         continue;
                     }
-                    let needed = solver.types.field_storage(solver.facts[loc], value.ty);
+                    let needed = field_storage(solver.types, solver.facts[loc], value.ty);
                     solver.facts.write(solver.types, loc, needed);
                 }
             }
-            if solver.facts.origins.objects[base].visibility.exposed() {
-                solver.expose(value.origin);
+            let exposed = solver.with_exposure_dag(|dag, marks, solver| {
+                closure::expose_written(dag, marks, solver, base, value.origin.members())
+            });
+            if exposed {
                 solver.observe_exposed_slot(key, value.ty);
             }
         });
@@ -217,13 +308,9 @@ impl Solver<'_, '_> {
         origin: Provenance,
         mut visit: impl FnMut(&mut Self, OriginId),
     ) {
-        for i in 0.. {
-            let Some(word) = origin.members().words(&self.facts.origins.sets).nth(i) else {
-                break;
-            };
-            for id in word.ids() {
-                visit(self, id);
-            }
+        let mut ids = origin.members().walk();
+        while let Some(id) = ids.next(&self.facts.origins.sets) {
+            visit(self, id);
         }
     }
 }

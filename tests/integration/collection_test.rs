@@ -2,6 +2,14 @@
 use crate::node_oracle::assert_numbers;
 
 #[test]
+fn handler_lookup_precedes_arguments_and_delegation_saves_only_next() -> anyhow::Result<()> {
+    assert_numbers(
+        include_str!("../fixtures/observations/delegation.ts"),
+        &[("run", &[1.], 52.), ("run", &[0.], 3.)],
+    )
+}
+
+#[test]
 fn generator_callback_yields_through_its_declared_type() -> anyhow::Result<()> {
     assert_numbers(
         r#"
@@ -42,6 +50,23 @@ function sum(input: number, make: (n: number) => Generator<number, void, undefin
     let total = 0;
     for (const n of make(input)) total += n;
     return total;
+}
+export function forwarded(install: number) {
+    const cursor = [1, 2].values();
+    function* relay() {
+        return yield* {
+            [Symbol.iterator]() { return this; },
+            next() { return cursor.next(); },
+            throw(value: number) { return cursor.throw(value); }
+        };
+    }
+    const outer = relay();
+    if (outer.next().value !== 1) return -1;
+    if (install) {
+        cursor.throw = function(value) { return { done: true, value: this === cursor ? value : -2 }; };
+    }
+    try { return Number(outer.throw(7).value); }
+    catch (e) { return e instanceof TypeError ? Number(cursor.next().value) : -3; }
 }
 export function delegated() {
     let closed = 0;
@@ -95,8 +120,15 @@ export function captured() {
         value = 2;
         yield value;
     }
-    const it = sequence();
-    return it.next().value === undefined && it.next().value === null && it.next().value === 2 ? 1 : 0;
+    const it: any = sequence();
+    const next = it.next;
+    try { next.call(Object.create(it)); return -1; }
+    catch (error) { if (!(error instanceof TypeError)) return -2; }
+    if (it.next().value !== undefined) return -3;
+    for (let i = 0; i < 16; i++) it["field" + i] = i;
+    delete it.field4;
+    Object.freeze(it);
+    return next.call(it).value === null && it.next().value === 2 && it.field12 === 12 ? 1 : 0;
 }
 
 export function pattern() {
@@ -136,6 +168,8 @@ export function recursive(n: number) { return sum(n, x => countdown(x)); }
             ("recursive", &[7.0], 30.0),
             ("depth", &[], 10.0),
             ("parameters", &[7.0], 11.0),
+            ("forwarded", &[0.0], 2.0),
+            ("forwarded", &[1.0], 7.0),
             ("delegated", &[], 1.0),
             ("checkBrand", &[], 1.0),
             ("storage", &[], 1.0),
@@ -297,6 +331,31 @@ export function iteratorBrands() {
   return 0;
 }
 
+export function changeParent(): number {
+  const values = [1];
+  const alias: any = values;
+  const parent = { [Symbol.iterator]() { return [7].values(); }, pop() { return 9; } };
+  alias.__proto__ = parent;
+  if (Object.hasOwn(values, "__proto__") || values.pop() !== 9) return 1;
+  let seen = 0;
+  for (const n of values) seen = n;
+  if (seen !== 7) return 2;
+  Object.setPrototypeOf(alias, null);
+  try { for (const n of values) return 4; } catch { return 0; }
+  return 3;
+}
+
+export function borrowedMethod(): number {
+  class Bytes extends Uint8Array {
+    fill(n: number) { return Uint8Array.prototype.fill.call(this, n + 1); }
+  }
+  const bytes: Uint8Array = new Bytes(2);
+  if (bytes.fill(6) !== bytes || bytes[0] !== 7) return 1;
+  Object.setPrototypeOf(bytes, null);
+  const filled = Uint8Array.prototype.fill.call(bytes, 9);
+  return filled === bytes && bytes[0] === 9 ? 0 : 2;
+}
+
 export function changeView() {
   const source = new Set([8, 9]);
   let current = source.values();
@@ -309,7 +368,12 @@ export function changeView() {
   return current.next().value === 8 && saved.next().value === 9 ? 0 : 3;
 }
 "#,
-        &[("iteratorBrands", &[], 0.0), ("changeView", &[], 0.0)],
+        &[
+            ("iteratorBrands", &[], 0.0),
+            ("changeView", &[], 0.0),
+            ("changeParent", &[], 0.0),
+            ("borrowedMethod", &[], 0.0),
+        ],
     )
 }
 
@@ -839,6 +903,23 @@ export function tupleJoinAliases() {
 fn iteration_binds_each_value_after_reading_the_live_source() -> anyhow::Result<()> {
     assert_numbers(
         r#"
+export function modes(flag: number) {
+    const source = [1], alias: any = source;
+    const key: any = flag ? Symbol.iterator : "extra";
+    alias[key] = () => [7].values();
+    function first(...args: number[]) { return args[0]; }
+    function read(items: number[]) {
+        for (const n of items) return n;
+        return -1;
+    }
+    function* relay() { yield* source; }
+    const iterated = read(source);
+    if (source[Symbol.iterator]().next().value !== iterated) return -1;
+    if (Array.from(source)[0] !== iterated) return -2;
+    return first.apply(null, source) * 1000 + first(...source) * 100
+        + iterated * 10 + Number(relay().next().value);
+}
+
 export function run() {
     const values = [1, 2];
     const alias = values;
@@ -901,6 +982,8 @@ export function saved() {
 "#,
         &[
             ("run", &[], 314.0),
+            ("modes", &[1.], 1777.),
+            ("modes", &[0.], 1111.),
             ("closed", &[], 1.0),
             ("saved", &[], 7.0),
             ("projected", &[], 1.0),

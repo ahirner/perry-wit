@@ -56,10 +56,10 @@ impl TypePattern for Operand {
 
 /// Native operations on a typed array's numeric elements.
 pub struct TypedArrayOps {
-    pub get: Intrinsic,
-    pub set: Intrinsic,
-    pub length: Intrinsic,
-    pub iter_length: Intrinsic,
+    pub get: ValueIntrinsic,
+    pub set: VoidIntrinsic,
+    pub length: ValueIntrinsic,
+    pub iter_length: ValueIntrinsic,
     subarray: Intrinsic,
     copy: Intrinsic,
     fill: Intrinsic,
@@ -73,8 +73,8 @@ impl TypedArrayOps {
         use Intrinsic::*;
         Some(match boxed {
             JsonTypedArrayBytes => |_| TypedArrayBytes,
-            JsonTypedArrayLength => |ops| ops.length,
-            JsonTypedArrayCheckedLength => |ops| ops.iter_length,
+            JsonTypedArrayLength => |ops| ops.length.kind(),
+            JsonTypedArrayCheckedLength => |ops| ops.iter_length.kind(),
             JsonTypedArraySubarray => |ops| ops.subarray,
             JsonTypedArrayCopy => |ops| ops.copy,
             JsonTypedArrayFill => |ops| ops.fill,
@@ -90,10 +90,10 @@ impl crate::ValueKind {
         use Intrinsic::*;
         Some(match self {
             Self::Bytes => &TypedArrayOps {
-                get: BytesGet,
-                set: BytesSet,
-                length: BytesLength,
-                iter_length: BytesCheckedLength,
+                get: ValueIntrinsic::BytesGet,
+                set: VoidIntrinsic::BytesSet,
+                length: ValueIntrinsic::BytesLength,
+                iter_length: ValueIntrinsic::BytesCheckedLength,
                 subarray: BytesSubarray,
                 copy: BytesCopy,
                 fill: BytesFill,
@@ -101,10 +101,10 @@ impl crate::ValueKind {
                 join: BytesJoin,
             },
             Self::Int32Array => &TypedArrayOps {
-                get: Int32ArrayGet,
-                set: Int32ArraySet,
-                length: Int32ArrayLength,
-                iter_length: Int32ArrayCheckedLength,
+                get: ValueIntrinsic::Int32ArrayGet,
+                set: VoidIntrinsic::Int32ArraySet,
+                length: ValueIntrinsic::Int32ArrayLength,
+                iter_length: ValueIntrinsic::Int32ArrayCheckedLength,
                 subarray: Int32ArraySubarray,
                 copy: Int32ArrayCopy,
                 fill: Int32ArrayFill,
@@ -145,6 +145,35 @@ pub(crate) struct IntrinsicPolicy {
     pub numeric: Option<BuiltinContract>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub struct ValueIntrinsic(Intrinsic);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub struct VoidIntrinsic(Intrinsic);
+
+pub enum IntrinsicCall {
+    Value(ValueIntrinsic),
+    Void(VoidIntrinsic),
+}
+
+impl ValueIntrinsic {
+    pub const fn kind(self) -> Intrinsic {
+        self.0
+    }
+
+    pub fn build(self, ctx: &mut Context, args: Vec<Value>) -> (IntrinsicOp, Value) {
+        let op = IntrinsicOp::new(ctx, self.0, args);
+        let value = op.get_operation().deref(ctx).get_result(0);
+        (op, value)
+    }
+}
+
+impl VoidIntrinsic {
+    pub const fn kind(self) -> Intrinsic {
+        self.0
+    }
+}
+
 /// Derive MIR declarations from the shared catalog, ignoring explicit runtime ABI rows.
 macro_rules! intrinsics {
     (
@@ -164,7 +193,15 @@ macro_rules! intrinsics {
             $($variant,)*
         }
 
+        $(intrinsics!(@handle $variant $($result),*);)*
+
         impl Intrinsic {
+            pub fn call(self) -> IntrinsicCall {
+                match self {
+                    $(Self::$variant => intrinsics!(@call $variant $($result),*),)*
+                }
+            }
+
             pub fn name(self) -> &'static str {
                 match self {
                     $(Intrinsic::$variant => $name,)*
@@ -198,6 +235,20 @@ macro_rules! intrinsics {
 
         }
     };
+    (@handle $variant:ident) => {
+        #[allow(non_upper_case_globals)]
+        impl VoidIntrinsic {
+            pub const $variant: Self = Self(Intrinsic::$variant);
+        }
+    };
+    (@handle $variant:ident $result:ident) => {
+        #[allow(non_upper_case_globals)]
+        impl ValueIntrinsic {
+            pub const $variant: Self = Self(Intrinsic::$variant);
+        }
+    };
+    (@call $variant:ident) => { IntrinsicCall::Void(VoidIntrinsic::$variant) };
+    (@call $variant:ident $result:ident) => { IntrinsicCall::Value(ValueIntrinsic::$variant) };
 }
 
 crate::intrinsic_catalog!(intrinsics);
@@ -252,6 +303,30 @@ impl Intrinsic {
 
     pub fn result_types(self, ctx: &Context) -> impl Iterator<Item = TypeHandle> + '_ {
         self.result_kinds().iter().map(|ty| ty.get(ctx))
+    }
+
+    pub(crate) fn bounded_buffer(self, ctx: &Context, op: Ptr<Operation>) -> bool {
+        use perry_abi::layout::string::StringUnit;
+        let length = |index| {
+            op.deref(ctx)
+                .get_operand(index)
+                .defining_op()
+                .and_then(|length| crate::facts::literal(ctx, length))
+        };
+        match self {
+            Self::BytesNew => length(0)
+                .and_then(|n| perry_abi::layout::typed_array_bytes(n, 1))
+                .is_some(),
+            Self::StringPadStart | Self::StringPadEnd => length(1).is_some_and(|n| {
+                StringUnit::Bytes.extend(0, n, 4).is_some()
+                    && StringUnit::Utf16.extend(0, n, 2).is_some()
+            }),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn throws_at(self, ctx: &Context, op: Ptr<Operation>) -> bool {
+        self.throws() && !self.bounded_buffer(ctx, op)
     }
 
     /// Whether the service may throw (as an ECMAScript exception).
@@ -311,7 +386,7 @@ pub(crate) fn intrinsic_of(ctx: &Context, op: Ptr<Operation>) -> Option<Intrinsi
 /// Whether the operation contract permits throwing, including the selected intrinsic.
 pub fn may_throw(ctx: &Context, op: Ptr<Operation>) -> bool {
     if let Some(intrinsic) = intrinsic_of(ctx, op) {
-        return intrinsic.throws();
+        return intrinsic.throws_at(ctx, op);
     }
     crate::semantics::exception(ctx, op).is_some()
 }

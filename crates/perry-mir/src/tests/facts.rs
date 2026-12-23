@@ -1,11 +1,18 @@
 use super::*;
-use crate::{ArraySetOp, RecordType, heap::AllocOp};
+use crate::{ArraySetOp, RecordType, heap::AllocOp, integer_type};
+use perry_abi::layout::numeric::Integer as I;
 
 /// The returned value of a single-return function.
 fn returned(ctx: &Context, function: &FuncOp, index: usize) -> Value {
     first::<ReturnOp>(ctx, function)
         .deref(ctx)
         .get_operand(index)
+}
+
+fn checked_run(ctx: &mut Context, text: &str) -> Result<(Ptr<Operation>, FuncOp)> {
+    let module = parse(ctx, text);
+    verify_operation(module, ctx)?;
+    Ok((module, function(ctx, module, "run")))
 }
 
 #[test]
@@ -26,7 +33,7 @@ fn string_only_split_rejects_an_optimized_away_capture() -> Result<()> {
     )?;
     let ctx = destination;
     verify_operation(module, ctx)?;
-    let error = crate::receivers::prove_receivers(module, ctx, &mut AnalysisManager::default())
+    let error = crate::facts::specialize(module, ctx, &mut AnalysisManager::default())
         .err()
         .expect("capturing split accepted as string[]");
     assert!(
@@ -59,13 +66,10 @@ fn program_facts_share_queries_and_scale_with_call_sites() -> Result<()> {
             writeln!(
                 text,
                 "value{index} = perry.call count (cell, text) : builtin.integer i32;"
-            )
-            .unwrap();
+            )?;
         }
         text.push_str(&format!("perry.return value{} }} }}", calls - 1));
-        let root = parse(ctx, &text);
-        verify_operation(root, ctx)?;
-        let run = function(ctx, root, "run");
+        let (root, run) = checked_run(ctx, &text)?;
         let returned = returned(ctx, &run, 0);
         let mut analyses = AnalysisManager::default();
         let identity = {
@@ -155,9 +159,7 @@ builtin.module @aggregate_facts {
                  items = perry.array_new Unassigned (unwrapped)"
             ));
             }
-            let module = parse(ctx, &input);
-            verify_operation(module, ctx)?;
-            let run = function(ctx, module, "run");
+            let (module, run) = checked_run(ctx, &input)?;
             set_exported(ctx, &run);
             let facts = facts(ctx, module)?;
             let returned = first::<ReturnOp>(ctx, &run);
@@ -219,7 +221,8 @@ builtin.module @lengths { ^module():
     ^entry(flag: builtin.integer i1, index: builtin.fp64):
       one = builtin.constant <builtin.double 1.0> : builtin.fp64;
       zero = builtin.constant <builtin.double 0.0> : builtin.fp64;
-      items = perry.array_new Unassigned (one, one) : perry.array <builtin.fp64>;
+      two = builtin.constant <builtin.double 2.0> : builtin.fp64;
+      items = perry.array_new Unassigned (one, two) : perry.array <builtin.fp64>;
       sparse = perry.array_new Unassigned (one) : perry.array <builtin.fp64>;
       perry.array_hole sparse[zero];
       record = perry.alloc Unassigned (items) : perry.record <Holder { items: perry.array <builtin.fp64> }>;
@@ -273,6 +276,18 @@ builtin.module @lengths { ^module():
                     !sparse_write && !mutation.contains("json_native"),
                     "{mutation}"
                 );
+                if mutation.is_empty() {
+                    let range = facts
+                        .integral_interval(ctx, returned(ctx, &run, 1))
+                        .unwrap();
+                    assert!(
+                        range.lower <= 1
+                            && range.upper >= 2
+                            && range.lower >= 0
+                            && range.upper <= 127,
+                        "widening lost a common carrier for [1, 2]: {range:?}"
+                    );
+                }
                 assert_eq!(
                     facts.array_length(&run, array),
                     Some(expected),
@@ -383,13 +398,18 @@ builtin.module @bounds { ^module():
                 "^entry(record: perry.record <Holder>):\n      items = perry.field_get record.\"items\" : perry.array <builtin.fp64>;\n      empty = perry.array_new",
             );
         }
-        let module = parse(ctx, &input);
-        verify_operation(module, ctx)?;
-        let run = function(ctx, module, "run");
+        let (module, run) = checked_run(ctx, &input)?;
         set_exported(ctx, &run);
         let numeric = facts(ctx, module)?;
         let mut dominance = DomInfo::default();
-        crate::ranges::prove_bounds(module, ctx, &numeric, &mut dominance)?.apply(ctx)?;
+        let before = print(ctx, run.get_operation());
+        let mut pending = crate::pipeline::Pending::default();
+        crate::ranges::prove_bounds(module, ctx, &numeric, &mut dominance)?
+            .apply(&mut crate::pipeline::Edits::new(ctx, &mut pending))?;
+        assert_eq!(
+            pending.local.contains(&run),
+            before != print(ctx, run.get_operation())
+        );
         let operations = crate::aggregates::operations(ctx, &run);
         for checked_op in [ArrayGetOp::get_opid_static(), ArraySetOp::get_opid_static()] {
             let retained = operations
@@ -470,15 +490,13 @@ builtin.module @paths { ^module():
                 "perry.cond_br if flag ^consume() else ^done()\n    ^done(): perry.return number",
             );
         }
-        let module = parse(ctx, &input);
-        verify_operation(module, ctx)?;
-        let run = function(ctx, module, "run");
+        let (module, run) = checked_run(ctx, &input)?;
         let site = crate::operations(ctx, &run)
             .into_iter()
             .find_map(|op| crate::json_copy::ParseStringifySite::at(ctx, op))
             .expect("parse of stringify");
         assert_eq!(
-            facts(ctx, module)?.may_prevent_json_copy_between(ctx, &run, &site),
+            facts(ctx, module)?.may_prevent_json_copy_between(ctx, &run, &site, false),
             blocks,
             "{position}: {operation}"
         );
@@ -717,8 +735,7 @@ fn combinator_outcomes_join_inputs_without_mutating_them() -> Result<()> {
 
 #[test]
 fn aggregate_summary_bounds_preserve_existing_alias_soundness() -> Result<()> {
-    let mut visits = Vec::new();
-    for size in [8, 32, 128, 512] {
+    for size in [8, 32, 33, 128, 512] {
         let ctx = &mut Context::new();
         let mut text = String::from(
             r#"builtin.module @origins { ^module():
@@ -734,9 +751,7 @@ fn aggregate_summary_bounds_preserve_existing_alias_soundness() -> Result<()> {
         text.push_str(
             r#"result = perry.field_get first."value" : builtin.fp64; perry.return result } }"#,
         );
-        let module = parse(ctx, &text);
-        verify_operation(module, ctx)?;
-        let run = function(ctx, module, "run");
+        let (module, run) = checked_run(ctx, &text)?;
         let facts = facts(ctx, module)?;
         let array = first::<ArrayNewOp>(ctx, &run).deref(ctx).get_result(0);
         assert_eq!(facts.array_length(&run, array), Some((1, u32::MAX)));
@@ -745,68 +760,79 @@ fn aggregate_summary_bounds_preserve_existing_alias_soundness() -> Result<()> {
             size <= 32
         );
         assert_eq!(facts.summarized_heap_sets > 0, size > 32);
-        visits.push(facts.constraint_visits);
-    }
-    for pair in visits.windows(2) {
-        assert!(pair[1] < 5 * pair[0], "{visits:?}");
+        // Each op runs once. Overflow opens every alias and its summary, then
+        // changes the field read and the return that uses it.
+        let extra = if size > 32 { size + 1 + 2 } else { 0 };
+        assert_eq!(
+            facts.constraint_visits,
+            crate::block_operations(ctx, &run).count() + extra
+        );
     }
     Ok(())
 }
 
-/// Verify precise per-arity context accounting while integration tests check that summarized
-/// compilation remains sound.
-#[test]
-fn context_summarization_bounds_mixed_integer_and_float_arguments() -> Result<()> {
-    // Every u8/f64 mix of two parameters: 4 distinct contexts, twice the precise budget of 2.
-    let arity = 2;
-    let ctx = &mut Context::new();
-    let mut text = String::from(
-        r#"builtin.module @test { ^module():
-              builtin.func @helper: builtin.function <(builtin.fp64, builtin.fp64) -> (builtin.fp64)> {
-              ^entry(p0: builtin.fp64, p1: builtin.fp64):
-                acc = perry.binary Add p0, p1 : builtin.fp64;
-                perry.return acc
-              }"#,
+const TWO_CONTEXTS: FactLimits = FactLimits {
+    max_origins: 2,
+    max_precise_contexts: 2,
+};
+
+// All callers use the same source types. Only their WIT parameter domains differ.
+fn call_family<const N: usize>(
+    ctx: &mut Context,
+    inputs: &[[TypeHandle; N]],
+    result: &str,
+    body: &str,
+) -> Result<Ptr<Operation>> {
+    let names = std::array::from_fn::<_, N, _>(|i| format!("p{i}"));
+    let types = ["builtin.fp64"; N].join(", ");
+    let args = names.join(", ");
+    let params = names.map(|n| format!("{n}: builtin.fp64")).join(", ");
+    let header = format!("builtin.function <({types}) -> ({result})> {{\n^entry({params}):");
+    let mut text = format!(
+        "builtin.module @contexts {{ ^module():\n builtin.func @helper: {header}\n {body} }}"
     );
-    let combos = 1usize << arity;
-    for mask in 0..combos {
+    for i in 0..inputs.len() {
         writeln!(
             text,
-            r#"; builtin.func @e{mask}: builtin.function <(builtin.fp64, builtin.fp64) -> (builtin.fp64)> {{
-                  ^entry(p0: builtin.fp64, p1: builtin.fp64):
-                    res = perry.call helper (p0, p1) : builtin.fp64;
-                    perry.return res
-                }}"#
-        )
-        .unwrap();
+            "; builtin.func @e{i}: {header}
+            value = perry.call helper ({args}) : {result};
+            perry.return value }}"
+        )?;
     }
     text.push('}');
     let module = parse(ctx, &text);
     verify_operation(module, ctx)?;
-    for mask in 0..combos {
-        let entry = function(ctx, module, &format!("e{mask}"));
+    for (i, input) in inputs.iter().enumerate() {
+        let entry = function(ctx, module, &format!("e{i}"));
+        let results = entry.get_type(ctx).deref(ctx).res_types();
+        constrain_signature(ctx, &entry, input.to_vec(), results);
         set_exported(ctx, &entry);
-        let args = (0..arity)
-            .map(|bit| {
-                if (mask & (1 << bit)) != 0 {
-                    IntegerType::get(ctx, 8, Signedness::Unsigned).into()
-                } else {
-                    FP64Type::get(ctx).into()
-                }
-            })
-            .collect();
-        let results = vec![FP64Type::get(ctx).into()];
-        constrain_signature(ctx, &entry, args, results);
     }
-    FactLimits {
-        max_origins: 2,
-        max_precise_contexts: 2,
-    }
-    .set(ctx, module);
-    let facts = facts(ctx, module)?;
-    // One generic context, 2 precise ones and one shared summary.
-    assert_eq!(facts.context_counts(&pliron::ident!("helper")), (1, 3));
-    assert_eq!(facts.summarized_contexts, combos - 2);
+    Ok(module)
+}
+
+#[test]
+fn context_summarization_bounds_mixed_integer_and_float_arguments() -> Result<()> {
+    let ctx = &mut Context::new();
+    let byte = integer_type(ctx, I::U8).into();
+    let float = FP64Type::get(ctx).into();
+    let domains = [[float, float], [byte, float], [float, byte], [byte, byte]];
+    let module = call_family(
+        ctx,
+        &domains,
+        "builtin.fp64",
+        "acc = perry.binary Add p0, p1 : builtin.fp64; perry.return acc",
+    )?;
+    TWO_CONTEXTS.set(ctx, module);
+    let plan =
+        crate::facts::Specializations::compute(module, ctx, &mut AnalysisManager::default())?;
+    let facts = plan.facts;
+    let precise = TWO_CONTEXTS.max_precise_contexts;
+    assert_eq!(
+        facts.context_counts(&pliron::ident!("helper")),
+        (1, precise + 1)
+    );
+    assert_eq!(facts.summarized_contexts, domains.len() - precise);
     Ok(())
 }
 
@@ -871,7 +897,7 @@ fn empty_array_projection_shares_the_fallback_layout_across_calls() -> Result<()
         r#"builtin.module @empty_projection { ^module():
             builtin.func @missing: builtin.function <(perry.optional <perry.record <Row { notes: perry.array <builtin.fp64> }>,Undefined>) -> (builtin.integer i1)> {
               ^entry(row: perry.optional <perry.record <Row>,Undefined>):
-                absent = perry.is_undefined row : builtin.integer i1;
+                absent = perry.is_absent Undefined row : builtin.integer i1;
                 perry.return absent
             };
             builtin.func @run: builtin.function <(perry.string) -> (perry.array <builtin.fp64>)> {
@@ -917,7 +943,10 @@ builtin.module @lossless_check { ^module():
       ten = builtin.constant <builtin.double 10.0> : builtin.fp64;
       parsed = perry.intrinsic ParseInt (input, ten) : builtin.fp64;
       none = perry.undefined : perry.optional <perry.record <Node>,Undefined>;
-      node = perry.alloc Unassigned (parsed, none) : perry.record <Node>;
+      marked = perry.wrap parsed : perry.optional <builtin.fp64,Undefined>;
+      broadened = perry.optional_cast marked : perry.optional <builtin.fp64,Both>;
+      value = perry.to_number broadened : builtin.fp64;
+      node = perry.alloc Unassigned (value, none) : perry.record <Node>;
       loaded = perry.field_get node."x" : builtin.fp64;
       copy = perry.alloc Unassigned (loaded, none) : perry.record <Node>;
       linked = perry.wrap node : perry.optional <perry.record <Node>,Undefined>;
@@ -937,7 +966,7 @@ builtin.module @lossless_check { ^module():
     let mut analyses = AnalysisManager::default();
     specialize(module, ctx, &mut analyses)?;
     verify_operation(module, ctx)?;
-    let facts = analyses.get_analysis::<ProgramFacts>(module, ctx)?;
+    let facts = analyses.get_analysis::<crate::facts::Specializations>(module, ctx)?;
     verify_lossless_module(module, ctx, &facts)?;
 
     let spec_fn = function(ctx, module, "run");
@@ -954,16 +983,24 @@ builtin.module @lossless_check { ^module():
     assert_eq!(crate::optional_value(ctx, next), Some(layout));
     let fp64: TypeHandle = FP64Type::get(ctx).into();
 
-    // 1. A ParseInt result and 2. a FieldGetOp of a Fact::Numeric field degraded back to f64
-    // must fail lossless verification.
     for degraded in [
         first::<IntrinsicOp>(ctx, &spec_fn),
         first::<FieldGetOp>(ctx, &spec_fn),
+        first::<crate::ToNumberOp>(ctx, &spec_fn),
+        first::<crate::OptionalCastOp>(ctx, &spec_fn),
     ] {
         let result = degraded.deref(ctx).get_result(0);
         let saved = result.get_type(ctx);
-        result.set_type(ctx, fp64);
-        assert!(verify_lossless_module(module, ctx, &facts).is_err());
+        let lossy = crate::optional::absence(ctx, saved).map_or(fp64, |absence| {
+            crate::OptionalType::get_with(ctx, fp64, absence).into()
+        });
+        assert_ne!(saved, lossy);
+        result.set_type(ctx, lossy);
+        assert!(
+            verify_lossless_module(module, ctx, &facts).is_err(),
+            "lossy {}",
+            Operation::get_opid(degraded, ctx)
+        );
         result.set_type(ctx, saved);
         verify_lossless_module(module, ctx, &facts)?;
     }
@@ -1054,5 +1091,261 @@ fn thrown_aggregates_and_their_recovered_receivers_share_numeric_storage() -> Re
             print(ctx, module)
         );
     }
+    Ok(())
+}
+
+fn measure_calls(
+    inputs: &[I],
+    text: &str,
+    limits: Option<FactLimits>,
+) -> Result<crate::facts::CallWork> {
+    let ctx = &mut Context::new();
+    let (module, run) = checked_run(ctx, text)?;
+    let mut args: Vec<TypeHandle> = inputs
+        .iter()
+        .map(|&i| integer_type(ctx, i).into())
+        .collect();
+    args.push(IntegerType::get(ctx, 1, Signedness::Signless).into());
+    let output = FP64Type::get(ctx).into();
+    constrain_signature(ctx, &run, args, vec![output]);
+    set_exported(ctx, &run);
+    if let Some(limits) = limits {
+        limits.set(ctx, module);
+    }
+    let mut analyses = AnalysisManager::default();
+    let work = analyses
+        .get_analysis::<crate::facts::Specializations>(module, ctx)?
+        .facts
+        .call_work;
+    specialize(module, ctx, &mut analyses)?;
+    verify_operation(module, ctx)?;
+    Ok(work)
+}
+
+fn return_branches(
+    values: impl ExactSizeIterator<Item = i32>,
+    add_to: Option<&str>,
+) -> Result<String> {
+    let count = values.len();
+    let mut body = String::new();
+    for (i, value) in values.enumerate() {
+        let more = i + 1 < count;
+        if more {
+            writeln!(body, "perry.cond_br if flag ^p{i}() else ^q{i}()\n^p{i}():")?;
+        }
+        let constant = format!("builtin.constant <builtin.double {value}.0> : builtin.fp64");
+        if let Some(x) = add_to {
+            writeln!(
+                body,
+                "k{i} = {constant}; a{i} = perry.binary Add {x}, k{i} : builtin.fp64;"
+            )?;
+        } else {
+            writeln!(body, "a{i} = {constant};")?;
+        }
+        writeln!(body, "perry.return a{i}")?;
+        if more {
+            writeln!(body, "^q{i}():")?;
+        }
+    }
+    Ok(body)
+}
+
+#[test]
+fn call_selection_and_return_demand_ratchet() -> Result<()> {
+    for size in [8, 16, 32, 64, 128, 256] {
+        let mut text = String::from(
+            r#"builtin.module @pressure { ^module():
+               builtin.func @id: builtin.function <(builtin.fp64, builtin.integer i1) -> (builtin.fp64)> {
+                 ^entry(x: builtin.fp64, flag: builtin.integer i1):
+            "#,
+        );
+        text.push_str(&return_branches(0..size as i32, Some("x"))?);
+        text.push_str(r#"};
+            builtin.func @run: builtin.function <(builtin.fp64, builtin.integer i1) -> (builtin.fp64)> {
+                ^entry(n: builtin.fp64, b: builtin.integer i1):
+        "#);
+        for i in 0..size {
+            writeln!(
+                text,
+                "v{i} = perry.call id (n, b) : builtin.fp64; o{i} = perry.binary Add v{i}, n : builtin.fp64;"
+            )?;
+        }
+        writeln!(text, "perry.return o{} }} }}", size - 1)?;
+        let work = measure_calls(&[I::U8], &text, None)?;
+        assert_eq!(work.returns, size);
+        assert_eq!(work.decisions, size, "reselected without new evidence");
+    }
+    Ok(())
+}
+
+#[test]
+fn staggered_loop_arguments_only_revisit_changed_positions() -> Result<()> {
+    for size in [8, 64, 512] {
+        let fields = |f: fn(usize) -> String| (0..size).map(f).collect::<Vec<_>>().join(", ");
+        let types = fields(|_| "builtin.fp64".into());
+        let params = fields(|i| format!("a{i}: builtin.fp64"));
+        let header = fields(|i| format!("v{i}: builtin.fp64"));
+        let start = fields(|_| "n".into());
+        let vars: Vec<_> = (0..size).map(|i| format!("v{i}")).collect();
+        let values = vars.join(", ");
+        for step in [
+            format!("y, {}", vars[..size - 1].join(", ")),
+            format!("{}, y", vars[1..].join(", ")),
+        ] {
+            let text = format!(
+                r#"builtin.module @pressure {{ ^module():
+           builtin.func @id: builtin.function <({types}) -> (builtin.fp64)> {{
+              ^entry({params}): perry.return a0
+           }};
+           builtin.func @run: builtin.function <(builtin.fp64, builtin.fp64, builtin.integer i1) -> (builtin.fp64)> {{
+               ^entry(n: builtin.fp64, y: builtin.fp64, b: builtin.integer i1):
+                  perry.br ^lookup({start})
+               ^lookup({header}):
+                  ret = perry.call id ({values}) : builtin.fp64;
+                  perry.cond_br if b ^lookup({step}) else ^done()
+               ^done(): perry.return ret
+           }}
+        }}"#
+            );
+            let specialized = TWO_CONTEXTS.max_precise_contexts + 1;
+            let work = measure_calls(&[I::U8, I::I16], &text, Some(TWO_CONTEXTS))?;
+            assert!(work.slots <= specialized * (size + 1));
+            assert!(work.returns <= specialized);
+            // One argument scan per activation plus one change at each position.
+            assert!(work.arguments <= (1 + specialized) * size + size);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn share_contexts_with_the_narrowest_compatible_parameter() -> Result<()> {
+    for (domains, expected) in [
+        ([I::U64, I::U32, I::I64], [I::U64, I::U64, I::I64]),
+        ([I::U64, I::I16, I::U8], [I::U64, I::I16, I::I16]),
+        ([I::I16, I::U64, I::U8], [I::I16, I::U64, I::I16]),
+        ([I::U64, I::I16, I::U32], [I::U64, I::I16, I::U64]),
+        ([I::I16, I::U64, I::U32], [I::I16, I::U64, I::U64]),
+        ([I::U8, I::I16, I::U32], [I::I64, I::I64, I::I64]),
+    ] {
+        let ctx = &mut Context::new();
+        let inputs = domains.map(|domain| [integer_type(ctx, domain).into()]);
+        let module = call_family(
+            ctx,
+            &inputs,
+            "builtin.integer si32",
+            "value = perry.numeric_cast p0 : builtin.integer si32; perry.return value",
+        )?;
+        specialize(module, ctx, &mut AnalysisManager::default())?;
+        verify_operation(module, ctx)?;
+        let mut representatives = std::collections::BTreeMap::new();
+        for (i, &integer) in expected.iter().enumerate() {
+            let root = function(ctx, module, &format!("e{i}"));
+            let specialized =
+                function(ctx, module, specialized_implementation(ctx, &root).as_ref());
+            let call = first::<crate::CallOp>(ctx, &specialized);
+            let name = crate::calls::callee(ctx, call).unwrap();
+            let target = function(ctx, module, name.as_ref());
+            let signature = target.get_type(ctx).deref(ctx).arg_types();
+            let parameter = TypeHandle::from(integer_type(ctx, integer));
+            assert_eq!(signature, [parameter], "caller {i} of {domains:?}");
+            let first = representatives
+                .entry(integer)
+                .or_insert_with(|| name.clone());
+            assert_eq!(*first, name);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn return_ranges_include_each_converted_branch() -> Result<()> {
+    let cases: &[&[i32]] = &[
+        &[255, 256],
+        &[999, 1000],
+        &[-1, 0],
+        &[-999, -1000],
+        &[1, 2],
+        &[0, 1, 2],
+    ];
+    for &values in cases {
+        let reversed: Vec<_> = values.iter().copied().rev().collect();
+        for order in [values, &reversed] {
+            let ctx = &mut Context::new();
+            let branches = return_branches(order.iter().copied(), None)?;
+            let text = format!(
+                r#"builtin.module @conversions {{ ^module():
+                builtin.func @pick: builtin.function <(builtin.integer i1) -> (builtin.fp64)> {{
+                    ^entry(flag: builtin.integer i1):
+                        {branches}
+                }};
+                builtin.func @run: builtin.function <(builtin.integer i1) -> (builtin.fp64)> {{
+                    ^entry(flag: builtin.integer i1):
+                        result = perry.call pick (flag) : builtin.fp64;
+                        perry.return result
+                }} }}"#
+            );
+            let (module, run) = checked_run(ctx, &text)?;
+            let pick = function(ctx, module, "pick");
+            let byte = integer_type(ctx, I::U8).into();
+            let boolean = IntegerType::get(ctx, 1, Signedness::Signless).into();
+            constrain_signature(ctx, &pick, vec![boolean], vec![byte]);
+            set_exported(ctx, &run);
+            let analysis = facts(ctx, module)?;
+            let result = returned(ctx, &run, 0);
+            let range = analysis.integral_interval(ctx, result).unwrap();
+            let actual = range.lower..=range.upper;
+            assert!(range.lower >= 0 && range.upper <= 255);
+            for &value in values {
+                let byte = i128::from(value as u8);
+                assert!(actual.contains(&byte), "{value} as u8 in {actual:?}");
+            }
+            match values {
+                [1, 2] => assert_eq!(actual, 1..=2),
+                [0, 1, 2] => assert!(range.upper <= 127, "{order:?} lost signed byte: {actual:?}"),
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_integer_storage_preserves_wide_values() -> Result<()> {
+    let ctx = &mut Context::new();
+    let module = parse(
+        ctx,
+        r#"builtin.module @mixed { ^module():
+            builtin.func @run: builtin.function <(builtin.fp64, builtin.fp64) -> (perry.record <Cell { early: builtin.fp64, late: builtin.fp64, narrow: builtin.fp64 }>)> {
+              ^entry(x: builtin.fp64, value: builtin.fp64):
+                factor = builtin.constant <builtin.double 1000000001.0> : builtin.fp64;
+                full = perry.binary Mul x, factor : builtin.fp64;
+                cell = perry.alloc Unassigned (full, value, value) : perry.record <Cell>;
+                perry.field_set cell."early" = value;
+                perry.field_set cell."late" = full;
+                perry.field_set cell."narrow" = x;
+                perry.return cell
+            }
+        }"#,
+    );
+    let run = function(ctx, module, "run");
+    set_exported(ctx, &run);
+    let signed = IntegerType::get(ctx, 32, Signedness::Signed).into();
+    let float = FP64Type::get(ctx).into();
+    let results = run.get_type(ctx).deref(ctx).res_types();
+    constrain_signature(ctx, &run, vec![signed, float], results);
+    verify_operation(module, ctx)?;
+    specialize(module, ctx, &mut AnalysisManager::default())?;
+    verify_operation(module, ctx)?;
+    let implementation = function(ctx, module, specialized_implementation(ctx, &run).as_ref());
+    let layout = returned(ctx, &implementation, 0).get_type(ctx);
+    let numeric: TypeHandle = crate::NumericType::get(ctx).into();
+    let cell = TypedHandle::<RecordType>::from_handle(layout, ctx)?;
+    let field = |key| cell.deref(ctx).field(key).unwrap().1;
+    assert_eq!(
+        [field("early"), field("late"), field("narrow")],
+        [numeric, numeric, float],
+        "lost signed integer precision"
+    );
     Ok(())
 }

@@ -1,4 +1,5 @@
 //! Alias-preserving widening of closed aggregates with identical storage layouts.
+use crate::join::Monotone;
 use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract};
 use crate::types::{ArrayType, ByteInputType, BytesType, OptionalType, RecordType, VariantType};
@@ -9,9 +10,9 @@ use pliron::{
     operation::Operation,
     result::Result,
     r#type::{TypeHandle, Typed},
+    utils::table::HSet,
     value::Value,
 };
-use std::collections::HashSet;
 
 /// Only matching record fields, array elements, and variant cases may widen their admitted states.
 /// No field is added, removed, reordered or converted to another representation.
@@ -22,11 +23,11 @@ pub fn can_widen(ctx: &Context, source: TypeHandle, target: TypeHandle) -> bool 
         || present.deref(ctx).is::<crate::PromiseType>()
         || present.deref(ctx).is::<VariantType>()
         || present.deref(ctx).is::<crate::ValueUnionType>();
-    aggregate && Relation::Widen.accepts(ctx, source, target, &mut HashSet::new())
+    aggregate && Relation::Widen.accepts(ctx, source, target, &mut HSet::new())
 }
 /// Whether the import ABI can consume a value through its existing MIR representation.
 pub fn accepts_import_input(ctx: &Context, source: TypeHandle, target: TypeHandle) -> bool {
-    Relation::Import.accepts(ctx, source, target, &mut HashSet::new())
+    Relation::Import.accepts(ctx, source, target, &mut HSet::new())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -41,7 +42,7 @@ impl Relation {
         ctx: &Context,
         source: TypeHandle,
         target: TypeHandle,
-        seen: &mut HashSet<(TypeHandle, TypeHandle)>,
+        seen: &mut HSet<(TypeHandle, TypeHandle)>,
     ) -> bool {
         if source == target || !seen.insert((source, target)) {
             return true;
@@ -69,9 +70,7 @@ impl Relation {
             b.downcast_ref::<OptionalType>(),
         ) {
             let (from, to) = (a.absence(), b.absence());
-            return (!from.admits_null() || to.admits_null())
-                && (!from.admits_undefined() || to.admits_undefined())
-                && self.accepts(ctx, a.value(), b.value(), seen);
+            return from.is_subset_of(to) && self.accepts(ctx, a.value(), b.value(), seen);
         }
         if let (Some(a), Some(b)) = (a.downcast_ref::<ArrayType>(), b.downcast_ref::<ArrayType>()) {
             return self.accepts(ctx, a.element(), b.element(), seen);
@@ -105,8 +104,7 @@ impl Relation {
                         .find(|(bn, _)| bn == an)
                         .is_some_and(|(_, bt)| self.accepts(ctx, *at, *bt, seen))
                 }) && b.iter().all(|(bn, bt)| {
-                    a.iter().any(|(an, _)| an == bn)
-                        || crate::absence(ctx, *bt).is_some_and(|abs| abs.admits_undefined())
+                    a.iter().any(|(an, _)| an == bn) || crate::admits_undefined(ctx, *bt)
                 });
             }
             return false;

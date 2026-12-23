@@ -7,8 +7,11 @@ use crate::{
     runtime::Runtime,
     values::is_numeric_type,
 };
-use perry_abi::layout::numeric::{FLOAT, Integer, NULL, OMITTED, UNDEFINED};
-use perry_mir::{BinaryKind, CompareKind, NumericType, integer_domain, integer_type};
+use perry_abi::join::Monotone;
+use perry_abi::layout::numeric::{FLOAT, Integer, Interval};
+use perry_mir::{
+    BinaryKind, CompareKind, NumericCastOp, NumericType, integer_domain, integer_type,
+};
 use perry_wit_diagnostics::{Result, bail_internal, ensure_internal};
 use pliron::{
     builtin::{attributes::IntegerAttr, ops::ConstantOp, types::FP64Type},
@@ -21,8 +24,27 @@ use pliron::{
 use pliron_wasm::attrs::{MemKind, NumOpcode};
 use pliron_wasm::ops::{LoadOp, NumOp};
 
+fn comparison_opcode(kind: CompareKind, integer: Option<Integer>) -> NumOpcode {
+    use NumOpcode::*;
+    let [lt, le, gt, ge, eq, ne] = match integer.map(|i| (i.bits(), i.signed())) {
+        None => [F64Lt, F64Le, F64Gt, F64Ge, F64Eq, F64Ne],
+        Some((64, true)) => [I64LtS, I64LeS, I64GtS, I64GeS, I64Eq, I64Ne],
+        Some((64, false)) => [I64LtU, I64LeU, I64GtU, I64GeU, I64Eq, I64Ne],
+        Some((_, true)) => [I32LtS, I32LeS, I32GtS, I32GeS, I32Eq, I32Ne],
+        Some((_, false)) => [I32LtU, I32LeU, I32GtU, I32GeU, I32Eq, I32Ne],
+    };
+    match kind {
+        CompareKind::Lt => lt,
+        CompareKind::Le => le,
+        CompareKind::Gt => gt,
+        CompareKind::Ge => ge,
+        CompareKind::Eq => eq,
+        CompareKind::Ne => ne,
+    }
+}
+
 /// Bounds guaranteed by the producing instruction, independent of source-level types.
-fn produced_range(ctx: &Context, value: Value) -> Option<(i128, i128)> {
+fn produced_range(ctx: &Context, value: Value) -> Option<Interval> {
     let constant = |value: Value| {
         let op = Operation::get_op::<ConstantOp>(value.defining_op()?, ctx)?;
         let attr = op.get_attr_builtin_constant_value(ctx)?;
@@ -31,7 +53,7 @@ fn produced_range(ctx: &Context, value: Value) -> Option<(i128, i128)> {
         ))
     };
     if let Some(value) = constant(value) {
-        return Some((value, value));
+        return Some(Interval::point(value));
     }
     let op = value.defining_op()?;
     if let Some(load) = Operation::get_op::<LoadOp>(op, ctx) {
@@ -49,7 +71,10 @@ fn produced_range(ctx: &Context, value: Value) -> Option<(i128, i128)> {
         NumOpcode::I32Extend16S => Some(Integer::I16.limits()),
         NumOpcode::I32And => op.deref(ctx).operands().find_map(|value| {
             let mask = constant(value)?;
-            (mask >= 0).then_some((0, mask))
+            (mask >= 0).then_some(Interval {
+                lower: 0,
+                upper: mask,
+            })
         }),
         _ => None,
     }
@@ -64,10 +89,10 @@ impl FunctionLowering<'_, '_> {
         ctx: &mut Context,
         x: Value,
         target: Integer,
-        bounds: Option<(i128, i128)>,
+        bounds: Option<Interval>,
     ) -> Value {
         let x = match bounds {
-            Some(range) if target.register().covers(range) => {
+            Some(range) if range.is_subset_of(target.register().limits()) => {
                 let truncate = if target.signed() {
                     NumOpcode::I32TruncSatF64S
                 } else {
@@ -75,7 +100,7 @@ impl FunctionLowering<'_, '_> {
                 };
                 return self.num(ctx, truncate, vec![x]);
             }
-            Some((lower, upper)) if lower >= -(1 << 62) && upper <= 1 << 62 => x,
+            Some(Interval { lower, upper }) if lower >= -(1 << 62) && upper <= 1 << 62 => x,
             _ => {
                 let scale_down = self.f64_const(ctx, 1.0 / 4_294_967_296.0);
                 let scale_up = self.f64_const(ctx, 4_294_967_296.0);
@@ -98,7 +123,7 @@ impl FunctionLowering<'_, '_> {
         if target.bits() >= 32 {
             return value;
         }
-        if produced_range(ctx, value).is_some_and(|range| target.covers(range)) {
+        if produced_range(ctx, value).is_some_and(|range| range.is_subset_of(target.limits())) {
             return value;
         }
         if target.signed() {
@@ -109,7 +134,7 @@ impl FunctionLowering<'_, '_> {
             };
             self.num(ctx, extend, vec![value])
         } else {
-            let mask = self.i32_const(ctx, target.limits().1 as i32);
+            let mask = self.i32_const(ctx, target.limits().upper as i32);
             self.num(ctx, NumOpcode::I32And, vec![value, mask])
         }
     }
@@ -136,7 +161,7 @@ impl FunctionLowering<'_, '_> {
         ctx: &mut Context,
         value: Value,
         target: Integer,
-        bounds: Option<(i128, i128)>,
+        bounds: Option<Interval>,
     ) -> Value {
         if target.bits() == 64 {
             let truncate = if target.signed() {
@@ -153,15 +178,22 @@ impl FunctionLowering<'_, '_> {
     pub(super) fn cast_operand(
         &mut self,
         ctx: &mut Context,
-        operand: Value,
+        op: Ptr<Operation>,
+        index: usize,
         target: TypeHandle,
     ) -> Result<Carriers<Value>> {
+        let operand = op.deref(ctx).get_operand(index);
         let source = operand.get_type(ctx);
         let value = self.mapped_value(ctx, operand)?;
         if source.deref(ctx).is::<FP64Type>()
             && let Some(domain) = integer_domain(ctx, target)
         {
-            let bounds = self.state.program_facts.integral_interval(ctx, operand);
+            let bounds = match Operation::get_op::<NumericCastOp>(op, ctx) {
+                Some(cast) if cast.get_attr_perry_proven_index(ctx).is_some() => {
+                    Some(Integer::U32.limits())
+                }
+                _ => self.state.program_facts.integral_interval(ctx, operand),
+            };
             return Ok(Carriers::Scalar(self.number_to_integer(
                 ctx,
                 value.scalar()?,
@@ -193,7 +225,7 @@ impl FunctionLowering<'_, '_> {
         match (integer_domain(ctx, source), integer_domain(ctx, target)) {
             (Some(from), Some(to)) if to.bits() == 64 => Ok(self.integer_payload(ctx, value, from)),
             (Some(from), Some(to)) => {
-                if to.covers(from.limits()) {
+                if Repr::Integer(to).holds(from) {
                     return Ok(value);
                 }
                 let bits = if from.bits() == 64 {
@@ -273,19 +305,15 @@ impl FunctionLowering<'_, '_> {
         value: Value,
         source: TypeHandle,
     ) -> Result<(Value, Value)> {
-        if crate::repr::optional_inner(ctx, source).is_some() {
-            let undef = self.absence_test(ctx, value, source, false)?;
-            let null = self.absence_test(ctx, value, source, true)?;
-            let omit = self.is_omitted(ctx, value, source)?;
-            let tag_float = self.i32_const(ctx, FLOAT);
-            let tag_null = self.i32_const(ctx, NULL);
-            let tag_undef = self.i32_const(ctx, UNDEFINED);
-            let tag_omit = self.i32_const(ctx, OMITTED);
-            let tag = self.select(ctx, null, tag_null, tag_float);
-            let tag = self.select(ctx, undef, tag_undef, tag);
-            let tag = self.select(ctx, omit, tag_omit, tag);
-            // `undefined` already covers omission.
-            let absent = self.num(ctx, NumOpcode::I32Or, vec![undef, null]);
+        if let Some(states) = perry_mir::absence(ctx, source) {
+            let float = self.i32_const(ctx, FLOAT);
+            let mut tag = float;
+            for &marker in states.sentinels() {
+                let matches = self.is_sentinel(ctx, value.into(), source, marker)?;
+                let marker = self.i32_const(ctx, marker.tag());
+                tag = self.select(ctx, matches, marker, tag);
+            }
+            let absent = self.num(ctx, NumOpcode::I32Ne, vec![tag, float]);
             let float_bits = self.num(ctx, NumOpcode::I64ReinterpretF64, vec![value]);
             let zero = self.i64_const(ctx, 0);
             let payload = self.select(ctx, absent, zero, float_bits);
@@ -449,11 +477,9 @@ impl FunctionLowering<'_, '_> {
             }
         };
         let f64 = FP64Type::get(ctx).into();
-        let integer = self.new_block(ctx, vec![]);
-        let general = self.new_block(ctx, vec![]);
+
+        let general = self.enter_if(ctx, fast);
         let join = self.new_block(ctx, vec![f64]);
-        self.cond_br(ctx, fast, (integer, vec![]), (general, vec![]));
-        self.block = integer;
         let rem = self.num(ctx, NumOpcode::I32RemS, vec![a, b]);
         let rem = self.num(ctx, NumOpcode::F64ConvertI32S, vec![rem]);
         let rem = self.num(ctx, NumOpcode::F64Copysign, vec![rem, dividend]);
@@ -473,54 +499,36 @@ impl FunctionLowering<'_, '_> {
         left: Value,
         right: Value,
     ) -> Result<Value> {
-        Ok(if left.get_type(ctx).deref(ctx).is::<FP64Type>() {
-            let opcode = match kind {
-                CompareKind::Lt => NumOpcode::F64Lt,
-                CompareKind::Le => NumOpcode::F64Le,
-                CompareKind::Gt => NumOpcode::F64Gt,
-                CompareKind::Ge => NumOpcode::F64Ge,
-                CompareKind::Eq => NumOpcode::F64Eq,
-                CompareKind::Ne => NumOpcode::F64Ne,
-            };
-            self.num(ctx, opcode, vec![left, right])
+        let scalar = perry_mir::present_type(ctx, ty);
+        let integer = if left.get_type(ctx).deref(ctx).is::<FP64Type>() {
+            None
+        } else if let Some(domain) = integer_domain(ctx, scalar) {
+            Some(domain)
         } else {
-            let scalar = crate::repr::optional_inner(ctx, ty).unwrap_or(ty);
-            let domain = match integer_domain(ctx, scalar) {
-                Some(integer) => integer,
-                None => {
-                    ensure_internal!(
-                        matches!(repr(ctx, scalar)?, Repr::Ref | Repr::Bool)
-                            && matches!(kind, CompareKind::Eq | CompareKind::Ne),
-                        "comparison {kind:?} is not supported on {}",
-                        ty.disp(ctx)
-                    );
-                    Integer::U32
-                }
-            };
-            let opcode = match (kind, domain.bits() == 64, domain.signed()) {
-                (CompareKind::Lt, false, true) => NumOpcode::I32LtS,
-                (CompareKind::Le, false, true) => NumOpcode::I32LeS,
-                (CompareKind::Gt, false, true) => NumOpcode::I32GtS,
-                (CompareKind::Ge, false, true) => NumOpcode::I32GeS,
-                (CompareKind::Lt, false, false) => NumOpcode::I32LtU,
-                (CompareKind::Le, false, false) => NumOpcode::I32LeU,
-                (CompareKind::Gt, false, false) => NumOpcode::I32GtU,
-                (CompareKind::Ge, false, false) => NumOpcode::I32GeU,
-                (CompareKind::Eq, false, _) => NumOpcode::I32Eq,
-                (CompareKind::Ne, false, _) => NumOpcode::I32Ne,
-                (CompareKind::Lt, true, true) => NumOpcode::I64LtS,
-                (CompareKind::Le, true, true) => NumOpcode::I64LeS,
-                (CompareKind::Gt, true, true) => NumOpcode::I64GtS,
-                (CompareKind::Ge, true, true) => NumOpcode::I64GeS,
-                (CompareKind::Lt, true, false) => NumOpcode::I64LtU,
-                (CompareKind::Le, true, false) => NumOpcode::I64LeU,
-                (CompareKind::Gt, true, false) => NumOpcode::I64GtU,
-                (CompareKind::Ge, true, false) => NumOpcode::I64GeU,
-                (CompareKind::Eq, true, _) => NumOpcode::I64Eq,
-                (CompareKind::Ne, true, _) => NumOpcode::I64Ne,
-            };
-            self.num(ctx, opcode, vec![left, right])
-        })
+            ensure_internal!(
+                matches!(repr(ctx, scalar)?, Repr::Ref | Repr::Bool) && kind.is_equality(),
+                "comparison {kind:?} is not supported on {}",
+                ty.disp(ctx)
+            );
+            Some(Integer::U32)
+        };
+        Ok(self.num(ctx, comparison_opcode(kind, integer), vec![left, right]))
+    }
+
+    pub(super) fn compare_order(
+        &mut self,
+        ctx: &mut Context,
+        kind: CompareKind,
+        order: Value,
+        reversed: bool,
+    ) -> Value {
+        let zero = self.i32_const(ctx, 0);
+        let values = if reversed {
+            vec![zero, order]
+        } else {
+            vec![order, zero]
+        };
+        self.num(ctx, comparison_opcode(kind, Some(Integer::I32)), values)
     }
 
     pub(super) fn numeric_comparison(

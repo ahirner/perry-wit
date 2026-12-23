@@ -11,11 +11,13 @@ pub(super) enum PayloadUse {
 }
 
 impl<'h> Solver<'h, '_> {
-    pub(super) fn observe_exception(&mut self, reason: Ty) {
+    pub(super) fn observe_exception(&mut self, reason: Ty) -> bool {
+        let mut cell_free = true;
         for i in 0..self.types.alternatives(&reason).len() {
             let ty = self.types.alternatives(&reason)[i];
             match self.types.kind(ty) {
                 TyKind::Cell { loc, kind } if kind.is_array() => {
+                    cell_free = false;
                     self.mark_exception_observed(ty);
                     let (_, element) = self.facts.read_layout(loc);
                     let receiver = self.types.array(element);
@@ -28,6 +30,7 @@ impl<'h> Solver<'h, '_> {
                 _ => {}
             }
         }
+        cell_free
     }
 
     pub(super) fn mark_exception_observed(&mut self, ty: Ty) {
@@ -128,19 +131,13 @@ impl<'h> Solver<'h, '_> {
                     Some(CallTarget::Method(FunctionTarget::Direct(target)))
                 }
                 TyKind::Object { props, .. } => {
-                    let hook = self
-                        .types
-                        .object_slice(props)
-                        .iter()
-                        .find(|f| self.types.name_str(f.name) == "toString")
-                        .map(|f| f.ty);
-                    if let Some(hook) = hook {
+                    if let Some((_, hook)) = self.types.named_field(props, 0, "toString") {
                         let origin = calls::CallOrigin::Callback(
                             expr.byte_offset().unwrap_or_default(),
                             &[],
                         );
                         let (result, target) =
-                            self.resolve_invocation(s, hook, Some(receiver), &[], origin)?;
+                            self.resolve_invocation(s, hook.ty, Some(receiver), &[], origin)?;
                         if target.is_none()
                             || self.may_be_object(result)
                             || self.types.alternatives(&result).contains(&Ty::SYMBOL)

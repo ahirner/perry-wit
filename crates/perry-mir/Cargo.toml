@@ -12,6 +12,7 @@ perry-abi.workspace = true
 perry-wit-diagnostics.workspace = true
 pliron.workspace = true
 pliron-control.workspace = true
+smallvec.workspace = true
 
 [dev-dependencies]
 regex = "1"

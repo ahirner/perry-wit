@@ -2,7 +2,7 @@
 mod normalize;
 pub(crate) mod pattern;
 use crate::runtime::{bytes, from_static, scalars_length};
-
+use perry_rt_sys::layout::string::{MAX_STRING_UNITS, StringUnit};
 use perry_rt_sys::number::{integer, relative};
 
 fn clamp(value: f64, len: u64) -> u64 {
@@ -116,7 +116,7 @@ pub(crate) unsafe extern "C" fn std_string_array_join(
 fn literal_matches<'a>(
     text: &'a [u8],
     needle: &'a [u8],
-) -> impl Iterator<Item = (usize, usize)> + 'a {
+) -> impl Iterator<Item = (usize, usize)> + Clone + 'a {
     pattern::matches(text, move |from| {
         let start = from + find(&text[from..], needle)?;
         Some((start, start + needle.len()))
@@ -345,6 +345,37 @@ macro_rules! string_wrappers {
     )*};
 }
 
+fn invalid_length() -> *mut u8 {
+    perry_rt_sys::raise_static!(crate::runtime::RANGE_ERROR, "Invalid string length");
+    from_static(perry_rt_sys::static_text!(""))
+}
+
+/// UTF-8 bytes bound the UTF-16 length. Only the overlap of the two limits needs counting.
+fn byte_length(ascii: bool, measure: impl Fn(StringUnit) -> Option<u32>) -> Option<u32> {
+    let bytes = measure(StringUnit::Bytes)?;
+    if bytes > MAX_STRING_UNITS {
+        if ascii {
+            return None;
+        }
+        measure(StringUnit::Utf16)?;
+    }
+    Some(bytes)
+}
+
+fn width(unit: StringUnit, text: &[u8]) -> usize {
+    match unit {
+        StringUnit::Bytes => text.len(),
+        StringUnit::Utf16 => text
+            .iter()
+            .map(|b| match b {
+                0x80..=0xbf => 0,
+                0xf0.. => 2,
+                _ => 1,
+            })
+            .sum(),
+    }
+}
+
 fn pad_string(string: *mut u8, max_length: f64, fill: *mut u8, is_end: bool) -> *mut u8 {
     let view = view(string);
     let target = integer(max_length);
@@ -359,14 +390,13 @@ fn pad_string(string: *mut u8, max_length: f64, fill: *mut u8, is_end: bool) -> 
     let full = pad_scalars / fill_view.scalars;
     let rem = pad_scalars % fill_view.scalars;
     let rem_bytes = fill_view.offset(rem);
-    let pad_bytes = full
-        .saturating_mul(fill_view.text.len() as u64)
-        .saturating_add(rem_bytes as u64);
-    let total = pad_bytes.saturating_add(view.text.len() as u64);
-    if total > u64::from(u32::MAX >> 2) {
-        perry_rt_sys::raise_static!(crate::runtime::RANGE_ERROR, "Invalid string length");
-        return from_static(perry_rt_sys::static_text!(""));
-    }
+    let fill_bytes = fill_view.text.as_bytes();
+    let Some(total) = byte_length(view.ascii && fill_view.ascii, |unit| {
+        let base = width(unit, view.text.as_bytes()) + width(unit, &fill_bytes[..rem_bytes]);
+        unit.extend(base, full, width(unit, fill_bytes))
+    }) else {
+        return invalid_length();
+    };
     let mut result = crate::runtime::StringBuffer::with_capacity(total as usize);
     unsafe {
         if is_end {
@@ -398,13 +428,9 @@ fn replace_string(
     let text = view.text.as_bytes();
     let needle = unsafe { bytes(needle) };
     let rep = unsafe { bytes(replacement) };
-    view.replace(
-        literal_matches(text, needle),
-        replace_all,
-        |out, start, end| {
-            crate::regex::push_substitution(out, text, start, end, rep);
-        },
-    )
+    view.replace(literal_matches(text, needle), replace_all, rep, |_, _| {
+        Default::default()
+    })
 }
 
 string_wrappers! {
@@ -430,16 +456,20 @@ pub(crate) extern "C" fn std_string_at(string: *mut u8, index: f64) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_string_repeat(string: *mut u8, count: f64) -> *mut u8 {
     let view = view(string);
-    let count = integer(count);
-    let total = (view.text.len() as u64).saturating_mul(count.max(0) as u64);
-    if count < 0 || count == i64::MAX || total > u64::from(u32::MAX >> 2) {
+    if count.is_infinite() || count <= -1.0 {
         perry_rt_sys::raise_static!(crate::runtime::RANGE_ERROR, "Invalid count value");
         return from_static(perry_rt_sys::static_text!(""));
     }
+    let count = count as u64;
+    let Some(total) = byte_length(view.ascii, |unit| {
+        unit.extend(0, count, width(unit, view.text.as_bytes()))
+    }) else {
+        return invalid_length();
+    };
     if total == 0 {
         return from_static(perry_rt_sys::static_text!(""));
     }
-    let data = crate::runtime::alloc(total as u32);
+    let data = crate::runtime::alloc(total);
     let mut written = view.text.len();
     unsafe {
         core::ptr::copy_nonoverlapping(view.text.as_ptr(), data, written);
@@ -448,7 +478,7 @@ pub(crate) extern "C" fn std_string_repeat(string: *mut u8, count: f64) -> *mut 
             core::ptr::copy_nonoverlapping(data, data.add(written), copy);
             written += copy;
         }
-        crate::runtime::adopt_counted(data, total as u32, (view.scalars * count as u64) as u32)
+        crate::runtime::adopt_counted(data, total, (view.scalars * count) as u32)
     }
 }
 

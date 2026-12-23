@@ -1,4 +1,5 @@
 //! Types of the `perry` dialect.
+use crate::join::Monotone;
 use pliron::{
     builtin::attributes::StringAttr,
     combine::{Parser, between, optional, token},
@@ -35,7 +36,7 @@ pub fn nested_types(
     ctx: &Context,
     roots: impl IntoIterator<Item = TypeHandle>,
 ) -> impl Iterator<Item = TypeHandle> + '_ {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = pliron::utils::table::HSet::new();
     let mut pending: Vec<_> = roots.into_iter().filter(|ty| seen.insert(*ty)).collect();
     std::iter::from_fn(move || {
         let ty = pending.pop()?;
@@ -69,36 +70,6 @@ pub(crate) fn type_children(ty: &dyn Type) -> Option<impl Iterator<Item = TypeHa
             .chain(cases.iter().filter_map(|(_, payload)| *payload))
             .chain(payload),
     )
-}
-
-/// Whether a type reachable from `ty` reaches itself or has unknown children. `leaf` normalizes
-/// a type and, for one whose children are not searched, says whether it counts as a cycle.
-/// `acyclic` holds types already searched without finding one.
-pub(crate) fn reaches_cycle(
-    ctx: &Context,
-    ty: TypeHandle,
-    leaf: &impl Fn(TypeHandle) -> (TypeHandle, Option<bool>),
-    path: &mut Vec<TypeHandle>,
-    acyclic: &mut std::collections::HashSet<TypeHandle>,
-) -> bool {
-    let (ty, cyclic) = leaf(ty);
-    if let Some(cyclic) = cyclic {
-        return cyclic;
-    }
-    if path.contains(&ty) {
-        return true;
-    }
-    if acyclic.contains(&ty) {
-        return false;
-    }
-    path.push(ty);
-    let cyclic = type_children(&*ty.deref(ctx))
-        .is_none_or(|mut children| children.any(|c| reaches_cycle(ctx, c, leaf, path, acyclic)));
-    path.pop();
-    if !cyclic {
-        acyclic.insert(ty);
-    }
-    cyclic
 }
 
 use crate::iteration::IterableRecord;
@@ -457,22 +428,7 @@ pub struct OptionalType {
 
 impl OptionalType {
     pub fn get(ctx: &Context, value: TypeHandle) -> TypedHandle<Self> {
-        let existing = value
-            .deref(ctx)
-            .downcast_ref::<Self>()
-            .map(|v| (v.value, v.absence));
-        let (value, absence) = match existing {
-            Some((inner, kind)) => (
-                inner,
-                if kind.admits_null() {
-                    crate::attrs::Absence::Both
-                } else {
-                    kind
-                },
-            ),
-            None => (value, crate::attrs::Absence::Undefined),
-        };
-        Self::get_with(ctx, value, absence)
+        Self::get_with(ctx, value, crate::Absence::Undefined)
     }
 
     pub fn get_with(
@@ -480,6 +436,10 @@ impl OptionalType {
         value: TypeHandle,
         absence: crate::attrs::Absence,
     ) -> TypedHandle<Self> {
+        let (value, absence) = match crate::optional_parts(ctx, value) {
+            Some((inner, states)) => (inner, states.join(absence)),
+            None => (value, absence),
+        };
         Type::instantiate(Self { value, absence }, ctx)
     }
 
@@ -525,17 +485,75 @@ impl Verify for ValueUnionType {
     }
 }
 
+pub(crate) fn fulfilled(ctx: &Context, mut ty: TypeHandle) -> TypeHandle {
+    loop {
+        let view = ty.deref(ctx);
+        ty = if let Some(optional) = view.downcast_ref::<OptionalType>() {
+            optional.value()
+        } else if let Some(promise) = view.downcast_ref::<PromiseType>() {
+            promise.value()
+        } else {
+            return ty;
+        };
+    }
+}
+
+/// Promise contents have tracked positions but cannot be mutated through the promise.
+/// A JSON object exposes mutable contents without a static field layout.
+#[derive(Clone, Copy, Default, Hash, PartialEq, Eq, Debug)]
+pub(crate) struct References {
+    pub tracked: bool,
+    pub exposed: bool,
+}
+
+pub(crate) fn references(ctx: &Context, ty: TypeHandle) -> References {
+    let ty = crate::present_type(ctx, ty);
+    let view = ty.deref(ctx);
+    if let Some(union) = view.downcast_ref::<ValueUnionType>() {
+        return references(ctx, union.variants());
+    }
+    if let Some(variant) = view.downcast_ref::<VariantType>() {
+        return variant.references;
+    }
+    if view.is::<PromiseType>() {
+        return References {
+            exposed: false,
+            ..references(ctx, fulfilled(ctx, ty))
+        };
+    }
+    let tracked = view.is::<RecordType>() || view.is::<ArrayType>();
+    References {
+        tracked,
+        exposed: tracked || view.is::<JsonType>(),
+    }
+}
+
 /// A closed tagged union. Only its active payload owns storage.
 #[pliron_type(name = "perry.variant")]
 #[derive(Hash, PartialEq, Eq, Debug)]
 pub struct VariantType {
     cases: Vec<(String, Option<TypeHandle>)>,
+    references: References,
 }
 
 impl VariantType {
     pub fn get(ctx: &Context, mut cases: Vec<(String, Option<TypeHandle>)>) -> TypedHandle<Self> {
         cases.sort_by(|a, b| a.0.cmp(&b.0));
-        Type::instantiate(Self { cases }, ctx)
+        let mut refs = References::default();
+        for &(_, payload) in &cases {
+            if let Some(ty) = payload {
+                let child = references(ctx, ty);
+                refs.tracked |= child.tracked;
+                refs.exposed |= child.exposed;
+            }
+        }
+        Type::instantiate(
+            Self {
+                cases,
+                references: refs,
+            },
+            ctx,
+        )
     }
 
     pub fn cases(&self) -> &[(String, Option<TypeHandle>)] {

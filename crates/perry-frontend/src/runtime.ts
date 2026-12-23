@@ -244,11 +244,24 @@ async function callThen(then: any, value: any, target: any, fulfill, reject) {
 }
 
 export function toPrimitive(value, hint: string): any {
-  return primitive(value, hint, []);
+  return primitive(value, hint);
+}
+
+declare function json_order(a: unknown, b: unknown): number;
+
+export function looseEqual(left: unknown, right: unknown): boolean {
+  if (left == null || right == null) return left == null && right == null;
+  const a = isObject(left);
+  const b = isObject(right);
+  if (a && b) return left === right;
+  const x = a ? primitive(left, "default") : left;
+  const y = b ? primitive(right, "default") : right;
+  if (typeof x === typeof y) return x === y;
+  return x != null && y != null && typeof x !== "symbol" && typeof y !== "symbol" && json_order(x, y) === 0;
 }
 
 /** ToPrimitive, while the arrays of `joining` are being joined. */
-function primitive(value: unknown, hint: unknown, joining: unknown[]): any {
+function primitive(value: unknown, hint: unknown, joining?: unknown[]): any {
   if (!isObject(value)) {
     return value;
   }
@@ -267,7 +280,7 @@ function primitive(value: unknown, hint: unknown, joining: unknown[]): any {
     if (typeof method === "function") {
       const result: any =
         method === Array.prototype.toString
-          ? arrayString(value, joining)
+          ? arrayString(value, joining ?? [])
           : Reflect.apply(method, value, []);
       if (!isObject(result)) {
         return result;
@@ -333,7 +346,7 @@ function joinElements<A>(array: A, length: number, between: string, joining: unk
 /** ToNumber of `value`, which rejects a BigInt. */
 function toNumber<T>(value: T): number {
   return +(typeof value === "object" || typeof value === "function"
-    ? primitive(value, "number", [])
+    ? primitive(value, "number")
     : value);
 }
 
@@ -376,14 +389,23 @@ export function delegateThrow(iterator: any, value: any) {
   throw new TypeError("Missing iterator method");
 }
 
-/** Open an iterator by calling `method` on `source` and snapshotting its `next`. */
-function openWithMethod(source: unknown, method: unknown): any {
-  const iterator = requireIterator(Reflect.apply(method, source, []));
-  const state: unknown = Object.create(null);
-  state.i = iterator;
-  state.n = iterator.next;
-  state.l = -1;
+type IteratorState = {
+  source: any;
+  next: any;
+  current: any;
+  limit: number | undefined;
+  sync: boolean;
+};
+
+function iteratorState(source: any, next: any, limit: number | undefined): IteratorState {
+  const state: IteratorState = { source, next, current: undefined, limit, sync: false };
   return state;
+}
+
+/** Open an iterator by calling `method` on `source` and snapshotting its `next`. */
+function openWithMethod(source: unknown, method: unknown): IteratorState {
+  const iterator = requireIterator(Reflect.apply(method, source, []));
+  return iteratorState(iterator, iterator.next, undefined);
 }
 
 /**
@@ -391,7 +413,7 @@ function openWithMethod(source: unknown, method: unknown): any {
  * a present method opens the iterator protocol, while a nullish method snapshots `length` in
  * array-like mode or throws `TypeError`.
  */
-export function openIterator(source: unknown, arrayLike: boolean): any {
+export function openIterator(source: unknown, arrayLike: boolean): IteratorState {
   const method: any = source[Symbol.iterator];
   if (method !== undefined && method !== null) {
     return openWithMethod(source, method);
@@ -415,7 +437,7 @@ export function nextAsyncIterator<S>(state: S) {
   return protocolStep(state, 0, undefined, false);
 }
 
-async function fromSyncResult(state: any, result: any, closeOnRejection: boolean) {
+async function fromSyncResult(state: IteratorState, result: any, closeOnRejection: boolean) {
   const step = iteratorResult(result);
   const done = !!step.done;
   const value = step.value;
@@ -441,7 +463,7 @@ export function closeAsyncIterator<S>(state: S, abrupt: boolean) {
   return closeProtocolIterator(state, abrupt);
 }
 
-async function closeProtocolIterator(state: any, abrupt: boolean) {
+async function closeProtocolIterator(state: IteratorState, abrupt: boolean) {
   try {
     await protocolStep(state, 1, undefined, false);
   } catch (error) {
@@ -459,8 +481,8 @@ export function protocolIterator(source: any) {
 }
 
 /** A loop calls next and return with no arguments. Delegation forwards even undefined. */
-async function protocolStep(state: any, op: number, value: any, supplied: boolean) {
-  const method = op === 0 ? state.n : op === 1 ? state.i.return : state.i.throw;
+async function protocolStep(state: IteratorState, op: number, value: any, supplied: boolean) {
+  const method = op === 0 ? state.next : op === 1 ? state.source.return : state.source.throw;
   if (method === undefined || method === null) {
     if (op === 1) return { done: true, value };
     if (op === 2) {
@@ -469,7 +491,7 @@ async function protocolStep(state: any, op: number, value: any, supplied: boolea
     }
     throw new TypeError("Missing iterator method");
   }
-  const result = supplied ? Reflect.apply(method, state.i, [value]) : Reflect.apply(method, state.i, []);
+  const result = supplied ? Reflect.apply(method, state.source, [value]) : Reflect.apply(method, state.source, []);
   if (state.sync) return await fromSyncResult(state, result, op !== 1);
   return iteratorResult(await result);
 }
@@ -534,36 +556,30 @@ export function asyncGenerator(step: any): any {
 }
 
 /** The iterator state of the array-like `source`, which reads its length. */
-function arrayLikeState(source: unknown): any {
-  const state: unknown = Object.create(null);
-  state.i = source;
-  state.l = lengthOf(source);
-  return state;
+function arrayLikeState(source: unknown): IteratorState {
+  return iteratorState(source, undefined, lengthOf(source));
 }
 
-/**
- * Advance an iterator state from `openIterator`, storing the yielded value in `state.v` and
- * returning `position`, or `Infinity` once exhausted.
- */
-export function stepIterator(state: unknown, position: number): number {
-  if (state.l < 0) {
-    const step = iteratorResult(Reflect.apply(state.n, state.i, []));
+/** Save the step without touching its value getter. Infinity signals exhaustion. */
+export function stepIterator(state: IteratorState, position: number): number {
+  if (state.limit === undefined) {
+    const step = iteratorResult(Reflect.apply(state.next, state.source, []));
     if (step.done) {
       return Infinity;
     }
-    state.v = step;
+    state.current = step;
     return +position;
   }
-  if (position >= state.l) {
+  if (position >= state.limit) {
     return Infinity;
   }
-  state.v = state.i[position];
+  state.current = state.source[position];
   return position;
 }
 
 /** Read the current element from a dynamic iterator state (honoring step.value getters lazily). */
-export function iteratorValue(state: unknown): unknown {
-  return state.l < 0 ? state.v.value : state.v;
+export function iteratorValue(state: IteratorState): unknown {
+  return state.limit === undefined ? state.current.value : state.current;
 }
 
 function closeSync(iterator: any) {
@@ -571,11 +587,11 @@ function closeSync(iterator: any) {
   if (close !== undefined && close !== null) iteratorResult(Reflect.apply(close, iterator, []));
 }
 
-export function closeIterator(state: unknown, abrupt: boolean): number {
-  if (state.l < 0) {
+export function closeIterator(state: IteratorState, abrupt: boolean): number {
+  if (state.limit === undefined) {
     if (abrupt) {
-      try { closeSync(state.i); } catch {}
-    } else closeSync(state.i);
+      try { closeSync(state.source); } catch {}
+    } else closeSync(state.source);
   }
   return 0;
 }
@@ -671,7 +687,7 @@ export function hasProperty(target: unknown, key: unknown, inherited: boolean): 
 
 /** ToPropertyKey of `key`. */
 export function propertyKey(key: unknown): any {
-  const value: any = primitive(key, "string", []);
+  const value: any = primitive(key, "string");
   return typeof value === "symbol" ? value : "" + value;
 }
 
@@ -683,15 +699,29 @@ function numericKey(holder: unknown, key: unknown): boolean {
   return isUint8Array(holder) && typeof key === "string" && (key === "-0" || "" + +key === key);
 }
 
+declare function json_own_data(target: unknown, key: unknown): any;
 declare function json_property_read(target: unknown, key: unknown, resolve: boolean): any;
 declare function json_property_write(target: unknown, key: unknown, value: unknown, resolve: boolean): any;
 declare function json_accessor(slot: unknown, setter: boolean): any;
 
 /** The native lookup returns either a value or the getter and setter for guest dispatch. */
 export function ordinaryGet(target: unknown, name: unknown, receiver: unknown): any {
+  const data = json_own_data(target, name);
+  if (data !== undefined) return data;
   const slot = json_property_read(target, name, true);
   const getter = json_accessor(slot, false);
   return getter === undefined ? slot : Reflect.apply(getter, receiver, []);
+}
+
+export function installObjectAccessors(holder: any): void {
+  Object.defineProperty(holder, "__proto__", {
+    get: function(this: any) { return Object.getPrototypeOf(this); },
+    set: function(this: any, next: any) {
+      if (this === null || this === undefined) throw new TypeError("Invalid prototype receiver");
+      if (isObject(this) && (next === null || isObject(next))) Object.setPrototypeOf(this, next);
+    },
+    configurable: true
+  });
 }
 
 export function assignProperty(target: unknown, name: unknown, value: unknown): any {
@@ -699,6 +729,18 @@ export function assignProperty(target: unknown, name: unknown, value: unknown): 
   const setter = json_accessor(slot, true);
   if (setter !== undefined) Reflect.apply(setter, target, [value]);
   return value;
+}
+
+export function assignPropertyWithLength(target: unknown, name: unknown, value: unknown): any {
+  if (Array.isArray(target) && name === "length" && isObject(value)) {
+    const own: any = Object.getOwnPropertyDescriptor(target, "length");
+    if (own !== undefined && own.writable) {
+      // Coercion can freeze length. Finish the original Set with its value-only descriptor.
+      Object.defineProperty(target, name, { value: arrayLength(value) });
+      return value;
+    }
+  }
+  return assignProperty(target, name, value);
 }
 
 export function ordinarySet(target: unknown, key: unknown, value: unknown, self: any): boolean {
@@ -737,7 +779,7 @@ export function ordinarySet(target: unknown, key: unknown, value: unknown, self:
   if (!("value" in existing) || !existing.writable) {
     return false;
   }
-  return Reflect.defineProperty(self, name, { value: value });
+  return Reflect.defineProperty(self, name, arrayDescriptor(self, name, { value: value }));
 }
 
 export function setSuper(target: unknown, key: unknown, value: unknown, receiver: unknown): any {
@@ -784,13 +826,38 @@ export function descriptor(attributes: unknown): any {
   return fields;
 }
 
+/** ArraySetLength steps 3–5: ToUint32(value) then ToNumber(value), throwing RangeError on mismatch. */
+function arrayLength(value: unknown): number {
+  const next = toNumber(value) >>> 0;
+  const number = toNumber(value);
+  if (next !== number) {
+    throw new RangeError("Invalid array length");
+  }
+  return next;
+}
+
+/** Coerce `fields.value` in ArraySetLength's order before the native definition runs. */
+export function arrayDescriptor(target: unknown, name: unknown, fields: any): any {
+  if (
+    Array.isArray(target) &&
+    name === "length" &&
+    isObject(fields) &&
+    "value" in fields &&
+    !("get" in fields) &&
+    !("set" in fields)
+  ) {
+    fields.value = arrayLength(fields.value);
+  }
+  return fields;
+}
+
 /** Object.defineProperty. */
 export function defineProperty(target, key, attributes): any {
   if (!isObject(target)) {
     return Object.defineProperty(target, key, attributes);
   }
   const name: any = propertyKey(key);
-  return Object.defineProperty(target, name, descriptor(attributes));
+  return Object.defineProperty(target, name, arrayDescriptor(target, name, descriptor(attributes)));
 }
 
 /**
@@ -802,16 +869,20 @@ export function defineProperties(target, properties): any {
     return Object.defineProperties(target, properties);
   }
   const keys: any = Reflect.ownKeys(properties);
-  const fields: unknown = {};
+  const pairs: unknown[] = [];
   for (let i = 0; i < keys.length; i++) {
     const key: any = keys[i];
     if (json_enumerable_property(properties, key)) {
       const read: any = descriptor(properties[key]);
       Object.defineProperty({}, key, read);
-      Object.defineProperty(fields, key, { value: read, enumerable: true });
+      pairs.push(key, read);
     }
   }
-  return Object.defineProperties(target, fields);
+  for (let i = 0; i < pairs.length; i += 2) {
+    const key: any = pairs[i];
+    Object.defineProperty(target, key, arrayDescriptor(target, key, pairs[i + 1]));
+  }
+  return target;
 }
 
 /**
@@ -910,6 +981,27 @@ export function copyProperties(target: unknown, source: unknown, excluded: any):
     if (excluded === undefined) target[key] = value;
     else json_set(target, key, value);
   }
+}
+
+export function cloneData(source: any): any {
+  const copies: Map<unknown, unknown> = new Map();
+  return cloneValue(source, copies);
+}
+
+function cloneValue(source: any, copies: Map<unknown, unknown>): any {
+  if (source === null || typeof source !== "object") return source;
+  const cached = copies.get(source);
+  if (cached !== undefined) return cached;
+  const target: any = Array.isArray(source) ? new Array(source.length) : {};
+  copies.set(source, target);
+  const keys = Object.keys(source);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    if (!json_enumerable_property(source, key)) continue;
+    const value = cloneValue(source[key], copies);
+    Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+  }
+  return target;
 }
 
 export function assign(target: unknown, sources: unknown): any {
@@ -1039,7 +1131,7 @@ function shown(value: unknown): string {
  * `self`. With `groups`, each value joins the group under the property key `callback` returns;
  * without, the result lists what `callback` returns. A throwing `callback` closes the iterator.
  */
-function collect(state: any, callback: unknown, self: unknown, groups: unknown): unknown[] {
+function collect(state: IteratorState, callback: unknown, self: unknown, groups: unknown): unknown[] {
   const result: unknown[] = [];
   for (let k = 0; stepIterator(state, k) !== Infinity; k++) {
     const value = iteratorValue(state);
@@ -1087,7 +1179,7 @@ function notFunction<T>(value: T): TypeError {
  * `map` on `self` and defined at its index before the next is read, then `length` set, as
  * Array.from and Array.of do. A failing `map` or definition closes the iterator.
  */
-function defined(result: any, state: any, map: unknown, self: unknown): unknown {
+function defined(result: any, state: IteratorState, map: unknown, self: unknown): unknown {
   let k = 0;
   for (; stepIterator(state, k) !== Infinity; k++) {
     const value = iteratorValue(state);
@@ -1106,7 +1198,7 @@ function defined(result: any, state: any, map: unknown, self: unknown): unknown 
 /** Array.from with the ordinary Array constructor. Native iterables keep their element type. */
 export function arrayFromItems(items, map, self) {
   checkFrom(map);
-  if (instanceOf(items, "Array") || typeof items === "string" || nativeTypedArrayIterator(items) ||
+  if (nativeArrayIterator(items) || typeof items === "string" ||
       instanceOf(items, "Set") || instanceOf(items, "Map") || instanceOf(items, "NativeCursor")) {
     if (typeof map === "undefined") { return [...items]; }
     const result = [];
@@ -1131,7 +1223,7 @@ export function arrayFrom(receiver: unknown, constructor: unknown, items: unknow
   const method: any = items[Symbol.iterator];
   if (method === undefined || method === null) {
     const state = arrayLikeState(items);
-    return defined(new receiver(state.l), state, map, self);
+    return defined(new receiver(state.limit), state, map, self);
   }
   const result: any = new receiver();
   return defined(result, openWithMethod(items, method), map, self);

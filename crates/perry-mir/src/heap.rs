@@ -57,6 +57,16 @@ fn record<'a>(
 }
 
 impl AllocOp {
+    pub fn capture_cell(
+        ctx: &mut Context,
+        record: TypedHandle<RecordType>,
+        fields: Vec<Value>,
+    ) -> Self {
+        let alloc = Self::new(ctx, record, fields);
+        alloc.set_attr_perry_capture_cell(ctx, UnitAttr::new());
+        alloc
+    }
+
     pub fn ordered(
         ctx: &mut Context,
         record: TypedHandle<RecordType>,
@@ -73,8 +83,8 @@ op_schema! {
     /// Allocate a record whose fields are initialized from the operands in declaration order.
     pub AllocOp(..operands) -> fallible;
     name = "perry.alloc";
-    format = "attr($perry_tier, $Tier) ` (` operands(CharSpace(`,`)) `) ` opt_attr($perry_field_order, $FieldOrder, label($order)) ` : ` type($0)";
-    attributes = (perry_tier: Tier, perry_field_order: FieldOrder);
+    format = "attr($perry_tier, $Tier) ` (` operands(CharSpace(`,`)) `) ` opt_attr($perry_field_order, $FieldOrder, label($order)) opt_attr($perry_capture_cell, $UnitAttr, label($cell)) ` : ` type($0)";
+    attributes = (perry_tier: Tier, perry_field_order: FieldOrder, perry_capture_cell: UnitAttr);
     constructors {
         pub new(record: TypedHandle<RecordType>, fields: Vec<Value>) operands(fields)
             -> infallible => explicit(record.into());

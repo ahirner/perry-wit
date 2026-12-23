@@ -35,7 +35,6 @@ fn scalar_signatures_do_not_hide_runtime_effects() -> Result<()> {
     for source in [
         "export function run(a:number) { return String(a).length; }",
         "function check(a:number) { if(a<0)throw new Error('negative'); return a; } export function run(a:number) { try { return check(a); } catch { return -1; } }",
-        "let count=0; export function run(a:number) { try { count+=a; return count; } catch { return -1; } }",
     ] {
         let compiled = compile(source, "func(a:f64)->f64")?;
         let wasm = inspect_wasm(&compiled.core)?;
@@ -58,6 +57,86 @@ fn scalar_signatures_do_not_hide_runtime_effects() -> Result<()> {
 }
 
 #[test]
+fn fixed_globals_survive_post_return_and_alias_replacement_keeps_collection() -> Result<()> {
+    let counter = compile(
+        "let count=0; export function run(a:number) { try { count+=a; return count; } catch { return -1; } }",
+        "func(a:f64)->f64",
+    )?;
+    let mut report = counter.allocation_report.lines();
+    assert!(report.any(|line| line == "Linked helper functions: 0"));
+    let wasm = inspect_wasm(&counter.core)?;
+    assert!(!wasm.exports.contains(&"cabi_post_run"));
+    let mut program = Program::from_wasm(counter.core);
+    for n in 1..=128 {
+        assert_eq!(program.number("run", 1.), n as f64);
+    }
+
+    let state = compile(
+        r#"const state = {child: {n: 1}};
+           const alias = state;
+           export function run(a: number) {
+               alias.child = {n: state.child.n + a};
+               return state.child.n;
+           }"#,
+        "func(a:f64)->f64",
+    )?;
+    let report = &state.allocation_report;
+    assert!(report.contains("instance (precise collection)"));
+    let engine = wasmtime::Engine::default();
+    let (mut store, instance) =
+        crate::world::instantiate(&engine, &state.component.unwrap().stripped)?;
+    let run = instance.get_typed_func::<(f64,), (f64,)>(&mut store, "run")?;
+    for n in 2..=128 {
+        assert_eq!(run.call(&mut store, (1.,))?, (n as f64,));
+    }
+    Ok(())
+}
+
+#[test]
+fn fixed_byte_view_keeps_its_address_and_observes_every_step() -> Result<()> {
+    let buffer = Standard.compile(
+        "package test:buffer; world buffer { export view: func() -> list<u8>; export step: func(); }",
+        "buffer",
+        "buffer.ts",
+        r#"const data = new Uint8Array(65536);
+           export function view(): Uint8Array { return data; }
+           export function step(): void {
+               for (let i=0; i<data.length; i++) data[i] = (data[i]+i) & 255;
+           }"#,
+    )?;
+    assert!(buffer.allocation_report.contains("fixed instance state"));
+    let program = Program::from_wasm(buffer.core);
+    let (guest, mut store) = (program.instance, program.store);
+    let memory = guest
+        .get_memory(&mut store, "memory")
+        .context("missing memory")?;
+    let view = guest.get_typed_func::<(), u32>(&mut store, "view")?;
+    let step = guest.get_typed_func::<(), ()>(&mut store, "step")?;
+    let post_view = guest.get_typed_func::<u32, ()>(&mut store, "cabi_post_view")?;
+    let post_step = guest.get_typed_func::<(), ()>(&mut store, "cabi_post_step")?;
+    let mut first = None;
+    for n in 0..=32u8 {
+        if n != 0 {
+            step.call(&mut store, ())?;
+            post_step.call(&mut store, ())?;
+        }
+        let result = view.call(&mut store, ())?;
+        let mut bytes = [0; 8];
+        memory.read(&store, result as usize, &mut bytes)?;
+        let ptr = u32::from_le_bytes(bytes[..4].try_into()?) as usize;
+        assert_eq!(u32::from_le_bytes(bytes[4..].try_into()?), 65536);
+        post_view.call(&mut store, result)?;
+        let region = (ptr, memory.data_size(&store));
+        assert_eq!(*first.get_or_insert(region), region);
+        let data = &memory.data(&store)[ptr..ptr + 65536];
+        for (i, &byte) in data.iter().enumerate() {
+            assert_eq!(byte, n.wrapping_mul(i as u8), "step {n}, byte {i}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn unused_host_imports_do_not_root_the_allocator() -> Result<()> {
     let compiled = Standard.compile(
         "package test:unused; world test { import label: func() -> string; export run: func(a:f64)->f64; }",
@@ -72,6 +151,40 @@ fn unused_host_imports_do_not_root_the_allocator() -> Result<()> {
     );
     // Component encoding validates the reachable import and export ABI without realloc.
     assert!(compiled.component.is_some());
+    Ok(())
+}
+
+#[test]
+fn fetching_a_url_keeps_only_the_href_path() -> Result<()> {
+    let wit = "package test:client;
+        world client {
+            import wasi:http/types@0.3.0;
+            import wasi:http/client@0.3.0;
+            export status: async func(input: string) -> result<u32, string>;
+        }";
+    let source = "export async function status(input: string): Promise<number> {
+        const url = new URL(input);
+        return (await fetch(url)).status;
+    }";
+    let compiled = Standard.compile(wit, "client", "fetch.ts", source)?;
+    let href = Standard.component(
+        wit,
+        "client",
+        "fetch.ts",
+        &source.replace("fetch(url)", "fetch(url.href)"),
+    )?;
+    assert!(compiled.component.unwrap().stripped == href);
+    let names = crate::world::function_names(&compiled.core)?;
+    for helper in [
+        "fetchRequest",
+        "primitive",
+        "joinElements",
+        "std_json_to_number",
+        "std_json_to_object",
+        "std_json_display",
+    ] {
+        assert!(!names.contains(&helper), "{helper}");
+    }
     Ok(())
 }
 
@@ -288,10 +401,7 @@ export function run(n: number) {{ let sum = 0; {calls} return sum; }}
     );
 }
 
-/// Projections through resolved generic shapes, in-bounds character loops and typed String and
-/// Date methods, whose `builtins.ts` functions reduce to their standard library calls once their
-/// receiver test folds, cannot throw, so their exports carry no exception status result.
-/// `repeat` raises a RangeError and keeps it.
+/// Only calls that can still throw after specialization need a status result.
 #[test]
 fn proven_non_throwing_exports_have_no_status_result() -> Result<()> {
     let mut program = Program::from_wasm(perry_wit::compile_core(
@@ -321,10 +431,11 @@ export function charLoop(s: string) {
 }
 
 export function typedText(s: string, n: number) {
- return s.padStart(n, '*') + s.charAt(n) + s.slice(1, n) + s.trim().toUpperCase() + s.concat(s, 'x') + s.indexOf('-', n);
+ return s.padStart(8, '*') + s.charAt(n) + s.slice(1, n) + s.trim().toUpperCase() + s.concat(s, 'x') + s.indexOf('-', n);
 }
 
 export function repeated(s: string, n: number) { return s.repeat(n); }
+export function padded(s: string, n: number) { return s.padStart(n, '*'); }
 
 export function dated(ms: number) {
  const date = new Date(ms);
@@ -340,6 +451,7 @@ export function dated(ms: number) {
         ("charLoop", 1),
         ("typedText", 1),
         ("repeated", 2),
+        ("padded", 2),
         ("dated", 1),
     ] {
         let function = program
@@ -356,31 +468,54 @@ export function dated(ms: number) {
 }
 
 #[test]
+fn guarded_index_preserves_wrapping_at_loop_exit() -> Result<()> {
+    use wasmparser::Operator::{I32Add, I32Load8U, I32TruncSatF64U};
+
+    let source = r#"
+export function run(n: number) {
+    const bytes = new Uint8Array(n);
+    let sum = 0;
+    let i = 0;
+    for (; i < bytes.length; i += 4294967297) sum += bytes[i];
+    return sum + Math.clz32(i);
+}"#;
+    let core = perry_wit::compile_core(source, "guarded.ts")?;
+    assert!(inspect_wasm(&core)?.bodies.iter().any(|body| {
+        body.windows(3)
+            .any(|ops| matches!(ops, [I32TruncSatF64U, I32Add, I32Load8U { .. }]))
+    }));
+    let mut program = Program::from_wasm(core);
+    assert_eq!(program.number("run", 0.0), 32.0);
+    assert_eq!(program.number("run", 1.0), 31.0);
+    Ok(())
+}
+
+#[test]
 fn byte_extents_preserve_subview_and_index_semantics() -> Result<()> {
-    for (view, start, limit, step, index, expected, checked) in [
-        ("bytes", "0", "8", "1", "i", 36.0, false),
-        ("bytes", "-1", "2", "1", "i + 1", 6.0, false),
-        ("bytes", "-1", "3", "2", "i + 1", 4.0, false),
-        ("bytes.subarray(2, 6)", "0", "4", "1", "i", 18.0, false),
-        ("bytes.subarray(-6, -2)", "0", "4", "1", "i", 18.0, false),
+    for (view, bounds, step, index, expected, checked) in [
+        ("bytes", 0..8, 1, "i", 36.0, false),
+        ("bytes", -1..2, 1, "i + 1", 6.0, false),
+        ("bytes", -1..3, 2, "i + 1", 4.0, false),
+        ("bytes.subarray(2, 6)", 0..4, 1, "i", 18.0, false),
+        ("bytes.subarray(-6, -2)", 0..4, 1, "i", 18.0, false),
         (
             "bytes.subarray(1, 7).subarray(1, 5)",
-            "0",
-            "4",
-            "1",
+            0..4,
+            1,
             "i",
             18.0,
             false,
         ),
-        ("bytes.subarray(4, 4)", "0", "1", "1", "i", 1000.0, true),
-        ("bytes", "0", "4", "1", "i * 2", 16.0, false),
-        ("bytes", "0", "5", "1", "i * 2", 1016.0, true),
-        ("bytes", "0", "8", "1", "i / 2", 4010.0, true),
-        ("bytes", "0", "2", "1", "i + 7", 1008.0, true),
-        ("bytes", "0", "2", "1", "i - 1", 1001.0, true),
-        ("new Uint8Array(0)", "0", "1", "1", "i", 1000.0, true),
-        ("new Uint8Array(3.5)", "0", "4", "1", "i", 1000.0, true),
+        ("bytes.subarray(4, 4)", 0..1, 1, "i", 1000.0, true),
+        ("bytes", 0..4, 1, "i * 2", 16.0, false),
+        ("bytes", 0..5, 1, "i * 2", 1016.0, true),
+        ("bytes", 0..8, 1, "i / 2", 4010.0, true),
+        ("bytes", 0..2, 1, "i + 7", 1008.0, true),
+        ("bytes", 0..2, 1, "i - 1", 1001.0, true),
+        ("new Uint8Array(0)", 0..1, 1, "i", 1000.0, true),
+        ("new Uint8Array(3.5)", 0..4, 1, "i", 1000.0, true),
     ] {
+        let (start, limit) = (bounds.start, bounds.end);
         let source = format!(
             r#"
 export function run() {{

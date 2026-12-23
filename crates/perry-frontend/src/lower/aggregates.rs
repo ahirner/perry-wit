@@ -2,6 +2,7 @@
 mod records;
 
 use super::*;
+use perry_mir::join::NoConsensus;
 
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn literal_operation(
@@ -23,12 +24,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let set_prefix = self.i32(ctx, 2);
                     self.intrinsic_void(
                         ctx,
-                        Intrinsic::JsonSetFunctionName,
+                        VoidIntrinsic::JsonSetFunctionName,
                         vec![*get, *key, get_prefix],
                     );
                     self.intrinsic_void(
                         ctx,
-                        Intrinsic::JsonSetFunctionName,
+                        VoidIntrinsic::JsonSetFunctionName,
                         vec![*set, *key, set_prefix],
                     );
                 }
@@ -43,7 +44,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let zero = self.i32(ctx, 0);
                     self.intrinsic_void(
                         ctx,
-                        Intrinsic::JsonSetFunctionName,
+                        VoidIntrinsic::JsonSetFunctionName,
                         vec![*value, *key, zero],
                     );
                 }
@@ -69,7 +70,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let flags = self.i32(ctx, flags.into());
         self.intrinsic_void(
             ctx,
-            Intrinsic::JsonDefine,
+            VoidIntrinsic::JsonDefine,
             vec![object, key, value, setter, flags],
         );
     }
@@ -110,6 +111,15 @@ impl<'s> FunctionBuilder<'s, '_> {
         args: &'s [Expr],
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
+        if expected.is_some_and(|ty| present_type(ctx, ty).deref(ctx).is::<JsonType>()) {
+            let json: TypeHandle = JsonType::get(ctx).into();
+            let mut values = Vec::with_capacity(args.len());
+            for arg in args {
+                values.push(self.dynamic_operand(ctx, arg)?);
+            }
+            let packed = self.emit_value(ArrayNewOp::new(ctx, json, values), ctx);
+            return Ok(self.intrinsic(ctx, Intrinsic::JsonArrayConstruct, vec![packed]));
+        }
         let [arg] = args else {
             return self.array_literal(ctx, args, expected);
         };
@@ -143,14 +153,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.jump(ctx, done);
                 self.switch_to(done);
             }
-            self.iterate(
-                ctx,
-                super::control_flow::Input::UndefinedCount(length),
-                |b, ctx, _, index, _, _| {
-                    b.emit(perry_mir::ArrayHoleOp::new(ctx, array, index), ctx);
-                    Ok(())
-                },
-            )?;
+            self.extend_with_holes(ctx, array, length);
         } else {
             single(self, ctx)?;
         }
@@ -163,6 +166,22 @@ impl<'s> FunctionBuilder<'s, '_> {
         items: &'s [Expr],
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
+        if expected.is_some_and(|ty| present_type(ctx, ty).deref(ctx).is::<JsonType>()) {
+            let json: TypeHandle = JsonType::get(ctx).into();
+            let mut values = Vec::with_capacity(items.len());
+            for item in items {
+                values.push(self.dynamic_operand(ctx, item)?);
+            }
+            if values.len() == 1 {
+                let empty = self.emit_value(ArrayNewOp::new(ctx, json, vec![]), ctx);
+                let array = self.intrinsic(ctx, Intrinsic::JsonArrayConstruct, vec![empty]);
+                let packed = self.emit_value(ArrayNewOp::new(ctx, json, values), ctx);
+                self.intrinsic(ctx, Intrinsic::JsonArrayPush, vec![array, packed]);
+                return Ok(array);
+            }
+            let packed = self.emit_value(ArrayNewOp::new(ctx, json, values), ctx);
+            return Ok(self.intrinsic(ctx, Intrinsic::JsonArrayConstruct, vec![packed]));
+        }
         let element = expected
             .and_then(|ty| perry_mir::typed::<ArrayType>(ctx, present_type(ctx, ty)))
             .map(|array| array.deref(ctx).element());
@@ -175,41 +194,28 @@ impl<'s> FunctionBuilder<'s, '_> {
             };
             values.push(value);
         }
-        let element = match (element, values.split_first()) {
-            (Some(element), _) => element,
-            (None, Some((first, rest))) => {
-                let first = first.get_type(ctx);
-                let inner = present_type(ctx, first);
-                let mut states = absence(ctx, first);
-                let mut uniform = true;
-                for value in rest {
-                    let ty = value.get_type(ctx);
-                    if present_type(ctx, ty) != inner {
-                        uniform = false;
-                        break;
-                    }
-                    states = perry_mir::Absence::join_optional(states, absence(ctx, ty));
-                }
-                if !uniform {
+        let element = if let Some(declared) = element {
+            declared
+        } else {
+            let inferred = match perry_mir::common_carrier(ctx, &values) {
+                Ok(ty) => ty,
+                Err(NoConsensus::Mixed) => {
                     let fields = values.iter().map(|v| v.get_type(ctx));
                     let record = self
                         .shapes
                         .positional_record(ctx, RecordKind::Tuple, fields)?;
                     return Ok(self.emit_value(AllocOp::new(ctx, record, values), ctx));
                 }
-                states.map_or(inner, |states| {
-                    perry_mir::OptionalType::get_with(ctx, inner, states).into()
-                })
+                Err(NoConsensus::Empty) => bail_diag!(
+                    codes::MISSING_TYPE_ANNOTATION,
+                    "an empty array literal needs a declared element type"
+                ),
+            };
+            for value in &mut values {
+                *value = self.fit(ctx, *value, inferred)?;
             }
-            (None, None) => bail_diag!(
-                codes::MISSING_TYPE_ANNOTATION,
-                "an empty array literal needs a declared element type"
-            ),
+            inferred
         };
-        let values = values
-            .into_iter()
-            .map(|v| self.fit(ctx, v, element))
-            .collect::<Result<_>>()?;
         Ok(self.emit_value(ArrayNewOp::new(ctx, element, values), ctx))
     }
 
@@ -225,39 +231,28 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(())
     }
 
-    /// `array.length = value`, as ArraySetLength runs it once a frozen array's read-only
-    /// length let the write through: the runtime shortens the array, and holes extend it.
     pub(super) fn set_array_length(
         &mut self,
         ctx: &mut Context,
         array: Value,
         assigned: Value,
     ) -> Result<()> {
-        if self.shapes.specialization.freezes_objects {
-            let (yes, no) = (self.boolean(ctx, true), self.boolean(ctx, false));
-            self.intrinsic_void(ctx, Intrinsic::CheckMutable, vec![array, yes, no]);
+        // A guest conversion can change the length descriptor between Set and DefineOwnProperty.
+        if !matches!(
+            Kind::of(ctx, assigned.get_type(ctx)),
+            Some(Kind::Number | Kind::Boolean | Kind::String)
+        ) {
+            let key = self.string(ctx, "length");
+            self.dynamic_property(ctx, array, key, Some(assigned))?;
+            return Ok(());
         }
-        // ArraySetLength asks for ToUint32 and then ToNumber. A guest valueOf
-        // can return different values on those calls.
-        let first = self.primitive_operand(ctx, assigned, "number")?;
-        let number = self.convert_number(ctx, first, Intrinsic::JsonToNumber)?;
-        let number = if first == assigned {
-            number
-        } else {
-            let zero = self.number(ctx, 0.0);
-            let length = self.intrinsic(ctx, Intrinsic::ShiftRightUnsigned, vec![number, zero]);
-            let second = self.primitive_operand(ctx, assigned, "number")?;
-            let again = self.convert_number(ctx, second, Intrinsic::JsonToNumber)?;
-            let valid = self.compare(ctx, CompareKind::Eq, length, again);
-            self.choose(
-                ctx,
-                number.get_type(ctx),
-                valid,
-                |_, _| Ok(length),
-                |b, ctx| Ok(b.number(ctx, f64::NAN)),
-            )?
-        };
+        let number = self.convert_number(ctx, assigned, Intrinsic::JsonToNumber)?;
         let length = self.intrinsic(ctx, Intrinsic::ArraySetLength, vec![array, number]);
+        self.extend_with_holes(ctx, array, length);
+        Ok(())
+    }
+
+    fn extend_with_holes(&mut self, ctx: &mut Context, array: Value, length: Value) {
         let current = self.array_length(ctx, array);
         let grows = self.compare(ctx, CompareKind::Gt, length, current);
         let done = self.enter_case(ctx, grows);
@@ -266,7 +261,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.emit(perry_mir::ArrayHoleOp::new(ctx, array, last), ctx);
         self.jump(ctx, done);
         self.switch_to(done);
-        Ok(())
     }
 
     /// `array.length` as a number.

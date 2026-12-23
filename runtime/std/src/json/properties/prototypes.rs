@@ -78,10 +78,8 @@ pub(in crate::json) fn object_to_string(value: Json, check_proto: bool) -> *mut 
             let mut found = None;
             for holder in ancestors(value) {
                 let storage = existing_storage(holder);
-                if let Some(member) = own(storage, name) {
-                    let entry = Entry::member(storage, member);
-                    if entry.attributes & ACCESSOR == 0 {
-                        let tag_val = entry.value();
+                if let Some(entry) = Store.stored_entry(storage, name) {
+                    if let Some(tag_val) = Store.data_value(entry) {
                         found = (tag(tag_val) == STRING).then_some(tag_val);
                     } else {
                         let getter = TYPED_ARRAY_TAG_GETTER.load(Relaxed);
@@ -200,7 +198,7 @@ fn prototype_chain(registry: Json, mut name: &[u8]) -> (Json, bool) {
         name = base.as_bytes();
         let (parent, new) = prototype_entry(registry, name);
         // Only a newly registered prototype gets its default parent.
-        unsafe { set_word(storage(child), PROTOTYPE_OFFSET, address(parent)) };
+        install_parent(child, parent);
         child = parent;
         created = new;
     }
@@ -226,7 +224,7 @@ fn prototype_entry(registry: Json, name: &[u8]) -> (Json, bool) {
         _ => INTRINSIC,
     };
     // SAFETY: an `OBJECT` or `FUNCTION` has a flags word.
-    unsafe { set_word(result, NODE_FLAGS, flags) };
+    unsafe { set_word(result, NODE_FLAGS, word(result, NODE_FLAGS) | flags) };
     // The name may live in a temporary buffer, so the key is a copy.
     // SAFETY: a copy of UTF-8 bytes.
     let key = unsafe { crate::runtime::Buffer::join([name], b"").into_string() };
@@ -250,9 +248,7 @@ pub(crate) unsafe extern "C" fn std_json_builtin_prototype(name: *mut u8) -> Jso
 pub(crate) extern "C" fn std_json_install_prototypes(registry: Json) -> Json {
     REGISTRY.store(registry, Relaxed);
     let object = builtin_prototype(b"Object");
-    unsafe {
-        set_word(object, PROTOTYPE_OFFSET, address(new_node(NULL)));
-    }
+    install_parent(object, new_node(NULL));
     let global = new_node(OBJECT);
     // As under `node --frozen-intrinsics`, `globalThis` is read-only and permanent.
     put_member(
@@ -268,11 +264,19 @@ pub(crate) extern "C" fn std_json_install_prototypes(registry: Json) -> Json {
 /// null: a class's prototype or constructor, or a built-in prototype.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_link_prototype(object: Json, parent: Json) {
-    let target = storage(object);
-    if prototype_value(parent) && !target.is_null() {
-        // SAFETY: `target` is the live property storage of `object`.
-        unsafe { set_word(target, PROTOTYPE_OFFSET, address(parent)) };
+    if prototype_value(parent) {
+        install_parent(object, parent);
     }
+}
+
+fn install_parent(value: Json, parent: Json) -> bool {
+    let target = storage(value);
+    if target.is_null() {
+        return false;
+    }
+    // SAFETY: `target` is the live property storage of `value`.
+    unsafe { set_word(target, PROTOTYPE_OFFSET, address(parent)) };
+    true
 }
 
 /// A top-level construction supplies its `new.target`. A call to `super` borrows
@@ -372,13 +376,6 @@ pub(super) fn freeze_members(holder: Json, global: Json, depth: u32) {
     }
 }
 
-pub(super) fn prototype(value: Json) -> Json {
-    if matches!(tag(value), NULL | UNDEFINED | ABSENT) {
-        return null_mut();
-    }
-    explicit_prototype(value).unwrap_or_else(|| default_prototype(value))
-}
-
 /// Inspecting the prototype of an error must not materialize its own properties.
 pub(super) fn explicit_prototype(value: Json) -> Option<Json> {
     let properties = if tag(value) == EXCEPTION {
@@ -392,7 +389,7 @@ pub(super) fn explicit_prototype(value: Json) -> Option<Json> {
 }
 
 /// The prototype of `value` that no change replaced: its class's, and for an error its kind's.
-fn default_prototype(value: Json) -> Json {
+pub(super) fn default_prototype(value: Json) -> Json {
     if tag(value) != EXCEPTION {
         return builtin_prototype(brand(value));
     }
@@ -421,46 +418,32 @@ fn seed_error_prototype(object: Json, name: Json, dom: bool) {
     }
 }
 
-/// What the prototype chain of `array` holds at `index`, which the array itself lacks, as
-/// [[Get]] reads it without calling a getter. Keys compare with the index's digits, so the walk
-/// parses no key.
 pub(in crate::json) fn inherited_element(array: Json, index: u32) -> Json {
     if view::typed_array_length(array).is_some() {
         return null_mut();
     }
-    let mut digits = [0; 66];
-    let name = Name::from_bytes(index_digits(index, &mut digits));
-    for holder in ancestors(prototype(array)) {
-        if view::typed_array_length(holder).is_some() {
-            return view::own_element(holder, index).unwrap_or(null_mut());
-        }
-        if tag(holder) == ARRAY || view::array_length(holder).is_some() {
-            if let Some(value) = view::own_element(holder, index) {
-                return value;
-            }
-            continue;
-        }
-        let storage = existing_storage(holder);
-        if let Some(member) = own(storage, name) {
-            let entry = Entry::member(storage, member);
-            return if entry.attributes & ACCESSOR == 0 {
-                entry.value()
-            } else {
-                null_mut()
-            };
-        }
+    let start = Store.prototype(array);
+    if read::nullish(tag(start)).is_some() {
+        return null_mut();
     }
-    null_mut()
+    let mut digits = [0; 66];
+    read(
+        start,
+        Name::from_bytes(index_digits(index, &mut digits)),
+        Read::Data,
+    )
 }
 
 pub(in crate::json) fn ancestors(value: Json) -> impl Iterator<Item = Json> {
-    core::iter::successors(NonNull::new(value), |p| NonNull::new(prototype(p.as_ptr())))
-        .map(NonNull::as_ptr)
+    core::iter::successors(NonNull::new(value), |p| {
+        NonNull::new(Store.prototype(p.as_ptr()))
+    })
+    .map(NonNull::as_ptr)
 }
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_has_prototype(value: Json, target: Json) -> bool {
-    is_object(value) && ancestors(prototype(value)).any(|p| identity(p) == identity(target))
+    is_object(value) && ancestors(Store.prototype(value)).any(|p| identity(p) == identity(target))
 }
 
 #[unsafe(no_mangle)]
@@ -492,7 +475,7 @@ pub(crate) extern "C" fn std_json_get_prototype(value: Json) -> Json {
     if !checked(value, Access::Object) {
         return null_mut();
     }
-    NonNull::new(prototype(value)).map_or_else(|| new_node(NULL), NonNull::as_ptr)
+    NonNull::new(Store.prototype(value)).map_or_else(|| new_node(NULL), NonNull::as_ptr)
 }
 
 #[unsafe(no_mangle)]
@@ -520,7 +503,7 @@ fn set_prototype(value: Json, parent: Json, throw: bool) -> bool {
     if !prototype_value(parent) {
         return false;
     }
-    let current = prototype(value);
+    let current = Store.prototype(value);
     if identity(current) == identity(parent) || tag(current) == NULL && tag(parent) == NULL {
         return true;
     }
@@ -536,27 +519,15 @@ fn set_prototype(value: Json, parent: Json, throw: bool) -> bool {
         }
         return false;
     }
-    // Compiled array methods dispatch through the intrinsic prototype.
-    let target = if view::native_schema(value, &[descriptor::ARRAY]).is_some() {
-        null_mut()
-    } else {
-        storage(value)
-    };
-    if target.is_null() {
-        if !is_object(value) {
-            return true;
-        }
-        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::FixedValue));
-        return false;
-    }
     if ancestors(parent).any(|p| identity(p) == identity(value)) {
         if throw {
             perry_rt_sys::raise_static!(TYPE_ERROR, "Cyclic __proto__ value");
         }
         return false;
     }
-    unsafe {
-        set_word(target, PROTOTYPE_OFFSET, address(parent));
+    if !is_object(value) || install_parent(value, parent) {
+        return true;
     }
-    true
+    perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::FixedValue));
+    false
 }

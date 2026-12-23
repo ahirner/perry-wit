@@ -149,11 +149,7 @@ impl FunctionLowering<'_, '_> {
         let value = match intrinsic {
             Intrinsic::RegexMatch => {
                 let pattern = op.deref(ctx).get_operand(1);
-                let global = self
-                    .state
-                    .program_facts
-                    .regex_shape(ctx, pattern)
-                    .and_then(|shape| shape.global);
+                let global = self.state.program_facts.regex_shape(ctx, pattern).global;
                 let helper = match global {
                     Some(true) => Runtime::StdRegexMatchGlobal,
                     Some(false) => Runtime::StdRegexExec,
@@ -238,11 +234,9 @@ impl FunctionLowering<'_, '_> {
                 let measured =
                     self.runtime(ctx, Runtime::StrCaseConvert, vec![data, len, zero, upper]);
                 let bytes = self.num(ctx, NumOpcode::I32WrapI64, vec![measured]);
-                let changed = self.new_block(ctx, vec![]);
                 let i32 = crate::repr::i32_type(ctx);
                 let done = self.new_block(ctx, vec![i32]);
-                self.cond_br(ctx, bytes, (changed, vec![]), (done, vec![string]));
-                self.block = changed;
+                self.br_unless(ctx, bytes, (done, vec![string]));
                 let out = self.alloc(ctx, bytes);
                 self.runtime(ctx, Runtime::StrCaseConvert, vec![data, len, out, upper]);
                 let shift = self.i64_const(ctx, 32);
@@ -444,7 +438,7 @@ impl FunctionLowering<'_, '_> {
                 })
             }
         };
-        if intrinsic.throws() && intrinsic != Intrinsic::JsonParse {
+        if intrinsic != Intrinsic::JsonParse && perry_mir::may_throw(ctx, op) {
             let status = self.runtime(ctx, Runtime::Status, vec![]);
             self.throw_status_if(ctx, status, status);
         }
@@ -453,7 +447,9 @@ impl FunctionLowering<'_, '_> {
             if absence(ctx, ty) == Some(perry_mir::Absence::Null) && repr(ctx, ty)? == Repr::Ref {
                 // Helpers use C null pointers; compiled null has a stable distinct sentinel.
                 let absent = self.num(ctx, NumOpcode::I32Eqz, vec![value]);
-                let null = self.null(ctx, ty)?;
+                let null = self
+                    .absent_value(ctx, ty, perry_mir::Absent::Null)?
+                    .scalar()?;
                 value = self.select(ctx, absent, null, value);
             }
             self.define(ctx, op, value);

@@ -1,7 +1,50 @@
 //! Numeric layout specialization of aggregate types from converged slot domains.
+use super::super::rewrite::Retyping;
 use super::*;
+use crate::semantics::Projection;
 use pliron::identifier::Legaliser;
 use std::fmt::Write;
+
+/// Per-rewrite memoization of converged cell layouts, projected value retypings, and lossless checks.
+#[derive(Default)]
+pub(in crate::facts) struct LayoutCache {
+    cell_types: HMap<(TypeHandle, CellId), Option<TypeHandle>>,
+    value_types: HMap<Value, Option<TypeHandle>>,
+    verified_lossless: HSet<(TypeHandle, CellId)>,
+}
+
+impl LayoutCache {
+    pub(in crate::facts) fn clear_values(&mut self) {
+        self.value_types.clear();
+    }
+}
+
+impl HeapFacts {
+    fn is_affected(&self, root: CellId) -> bool {
+        let changed = self.affected.get_or_init(|| {
+            if !self
+                .cells
+                .iter()
+                .any(|entry| entry.layout == Layout::Numeric)
+            {
+                return ISet::default();
+            }
+            affected(&self.cells, |entry, add| {
+                match &entry.layout {
+                    Layout::Slots(slots) => slots
+                        .iter()
+                        .for_each(|field| add(self.layout_root(field).0)),
+                    Layout::Cases(cases) => cases
+                        .values()
+                        .for_each(|field| add(self.layout_root(*field).0)),
+                    _ => {}
+                }
+                entry.layout == Layout::Numeric
+            })
+        });
+        !changed.is_empty() && changed.contains(&root.0)
+    }
+}
 
 impl ProgramFacts {
     /// The specialized type of `value` in context `id`, if its layout or domain changes.
@@ -10,6 +53,28 @@ impl ProgramFacts {
         ctx: &Context,
         id: usize,
         value: Value,
+        source: &Retyping,
+        cache: &mut LayoutCache,
+    ) -> Result<Option<TypeHandle>> {
+        if matches!(source, Retyping::Project(..))
+            && let Some(&cached) = cache.value_types.get(&value)
+        {
+            return Ok(cached);
+        }
+        let result = self.compute_specialized_value_type(ctx, id, value, source, cache)?;
+        if matches!(source, Retyping::Project(..)) {
+            cache.value_types.insert(value, result);
+        }
+        Ok(result)
+    }
+
+    fn compute_specialized_value_type(
+        &self,
+        ctx: &Context,
+        id: usize,
+        value: Value,
+        source: &Retyping,
+        cache: &mut LayoutCache,
     ) -> Result<Option<TypeHandle>> {
         let ty = value.get_type(ctx);
         if ty.deref(ctx).is::<crate::SlotType>()
@@ -18,59 +83,30 @@ impl ProgramFacts {
         {
             let inner = self.heap[cell].ty;
             return Ok(self
-                .specialized_cell_type(ctx, inner, cell)?
+                .specialized_cell_type(ctx, inner, cell, cache)?
                 .map(|layout| crate::SlotType::get(ctx, layout).into()));
         }
         if aggregate(ctx, ty)
             && let Some(&cell) = self.states[id].heap_values.get(&value)
-            && let Some(spec) = self.specialized_cell_type(ctx, ty, cell)?
+            && let Some(spec) = self.specialized_cell_type(ctx, ty, cell, cache)?
         {
             return Ok(Some(spec));
         }
-        let state = &self.states[id];
-        if let Some(op) = value.defining_op() {
-            // A projection of a specialized base takes the projected specialized type.
-            let changed = |projected: TypeHandle| (projected != ty).then_some(projected);
-            if crate::is_any::<(
-                FieldGetOp,
-                ArrayAtOp,
-                ArrayGetOp,
-                UnwrapOp,
-                crate::optional::ToNumberOp,
-                WrapOp,
-                OptionalCastOp,
-            )>(ctx, op)
-            {
-                let base = self.specialized_value_type(ctx, id, op.deref(ctx).get_operand(0))?;
-                if let Some(base) = base {
-                    return Ok(projected_type(ctx, op, base, ty).and_then(changed));
+        match source {
+            Retyping::Keep => return Ok(None),
+            Retyping::Project(base, read) => {
+                let rule = Retyping::of(ctx, &self.states[id], *base);
+                if let Some(base) = self.specialized_value_type(ctx, id, *base, &rule, cache)? {
+                    return Ok(read.project(ctx, base, ty).filter(|new| *new != ty));
                 }
-                if crate::is_any::<(FieldGetOp, ArrayAtOp, ArrayGetOp)>(ctx, op) {
+                if matches!(read, Projection::Field(_) | Projection::Element { .. }) {
                     return Ok(None);
                 }
             }
-            if crate::is_any::<(crate::locals::LoadOp, AwaitOp, crate::ForwardOp)>(ctx, op) {
-                return Ok(None);
-            }
-            if let Some(intrinsic) = crate::intrinsics::intrinsic_of(ctx, op) {
-                let integral = super::super::rewrite::integral_intrinsic(ctx, op, intrinsic, |v| {
-                    state.representation(v).is_some()
-                });
-                let numeric = intrinsic.preserves_integers()
-                    && op
-                        .deref(ctx)
-                        .operands()
-                        .any(|v| state.fact(v) == Fact::Numeric);
-                if !integral && !numeric {
-                    return Ok(None);
-                }
-            }
+            Retyping::Scalar | Retyping::Numeric => (),
         }
         let domain = self.definition_domain(ctx, id, value);
-        if domain == Fact::Numeric
-            || (domain.needs_lossless_64()
-                && !super::super::rewrite::can_specialize_value(ctx, state, value))
-        {
+        if domain.needs_numeric(matches!(source, Retyping::Scalar)) {
             if let Some(promise) = ty.deref(ctx).downcast_ref::<PromiseType>() {
                 return Ok(numeric_type_for(ctx, promise.value())
                     .map(|payload| PromiseType::get(ctx, payload).into()));
@@ -87,18 +123,20 @@ impl ProgramFacts {
         id: usize,
         pos: usize,
         ty: TypeHandle,
+        cache: &mut LayoutCache,
     ) -> Result<Option<TypeHandle>> {
         let res = &self.states[id].results[pos];
         if aggregate(ctx, ty) {
             return res
                 .heap
-                .map(|cell| self.specialized_cell_type(ctx, ty, cell))
+                .map(|cell| self.specialized_cell_type(ctx, ty, cell, cache))
                 .transpose()
                 .map(Option::flatten);
         }
-        if res.facts.domain == Fact::Numeric
-            || (res.facts.domain.needs_lossless_64()
-                && ty.deref(ctx).is::<crate::types::OptionalType>())
+        if res
+            .facts
+            .domain
+            .needs_numeric(!ty.deref(ctx).is::<crate::types::OptionalType>())
         {
             return Ok(numeric_type_for(ctx, ty));
         }
@@ -110,11 +148,21 @@ impl ProgramFacts {
         ctx: &Context,
         ty: TypeHandle,
         cell: CellId,
+        cache: &mut LayoutCache,
     ) -> Result<Option<TypeHandle>> {
-        let nodes = LayoutPlanner::nodes(ctx, &self.heap, ty, cell);
-        LayoutPlan::new(nodes)
-            .map(|plan| plan.materialize(ctx, 0, &mut HashMap::new()))
-            .transpose()
+        let root = self.heap.layout_root(cell);
+        if !self.heap.is_affected(root) {
+            return Ok(None);
+        }
+        if let Some(&cached) = cache.cell_types.get(&(ty, root)) {
+            return Ok(cached);
+        }
+        let nodes = LayoutPlanner::nodes(ctx, &self.heap, ty, root);
+        let specialized = LayoutPlan::new(nodes)
+            .map(|plan| plan.materialize(ctx, 0, &mut HMap::new()))
+            .transpose()?;
+        cache.cell_types.insert((ty, root), specialized);
+        Ok(specialized)
     }
 
     pub(in crate::facts) fn verify_cell_layout_lossless(
@@ -123,18 +171,26 @@ impl ProgramFacts {
         loc: &pliron::location::Location,
         ty: TypeHandle,
         cell: CellId,
+        cache: &mut LayoutCache,
     ) -> pliron::result::Result<()> {
-        let nodes = LayoutPlanner::nodes(ctx, &self.heap, ty, cell);
+        let root = self.heap.layout_root(cell);
+        if !self.heap.is_affected(root) || cache.verified_lossless.contains(&(ty, root)) {
+            return Ok(());
+        }
+        let nodes = LayoutPlanner::nodes(ctx, &self.heap, ty, root);
         for node in &nodes {
-            for (index, &child) in node.children().iter().enumerate() {
+            for (index, child) in node.children() {
                 if !matches!(nodes[child], LayoutNode::Numeric(_)) {
                     continue;
                 }
                 let message = match node {
-                    LayoutNode::Record { ty, .. } => format!(
-                        "record field `{}` with Fact::Numeric has f64 carrier",
-                        ty.deref(ctx).fields()?[index].0
-                    ),
+                    LayoutNode::Fields { ty, .. } => {
+                        let name = match crate::typed::<RecordType>(ctx, *ty) {
+                            Some(r) => r.deref(ctx).fields()?[index].0.clone(),
+                            None => VariantType::of(ctx, *ty)?.cases()[index].0.clone(),
+                        };
+                        format!("field `{name}` with Fact::Numeric has f64 carrier")
+                    }
                     _ => "array element with Fact::Numeric has f64 carrier".to_string(),
                 };
                 return pliron::verify_err!(
@@ -143,48 +199,15 @@ impl ProgramFacts {
                 );
             }
         }
+        cache.verified_lossless.insert((ty, root));
         Ok(())
     }
-}
-
-/// Projects a specialized base through the access or optional conversion that produced `ty`.
-fn projected_type(
-    ctx: &Context,
-    op: Ptr<Operation>,
-    base: TypeHandle,
-    ty: TypeHandle,
-) -> Option<TypeHandle> {
-    if let Some(get) = Operation::get_op::<FieldGetOp>(op, ctx) {
-        return base
-            .deref(ctx)
-            .downcast_ref::<RecordType>()?
-            .field(&get.field(ctx))
-            .map(|(_, ty)| ty);
-    }
-    if crate::is_any::<(ArrayAtOp, ArrayGetOp)>(ctx, op) {
-        let element = base.deref(ctx).downcast_ref::<ArrayType>()?.element();
-        return Some(if Operation::is_op::<ArrayGetOp>(op, ctx) {
-            crate::types::OptionalType::get(ctx, element).into()
-        } else {
-            element
-        });
-    }
-    if crate::is_any::<(UnwrapOp, crate::optional::ToNumberOp)>(ctx, op) {
-        return crate::optional::optional_value(ctx, base);
-    }
-    let payload = if Operation::is_op::<OptionalCastOp>(op, ctx) {
-        crate::optional::optional_value(ctx, base)?
-    } else {
-        base
-    };
-    let absence = crate::optional::absence(ctx, ty)?;
-    Some(crate::types::OptionalType::get_with(ctx, payload, absence).into())
 }
 
 /// One heap walk supplies both the specialization graph and the lossless verifier.
 struct LayoutPlan {
     nodes: Vec<LayoutNode>,
-    changed: Vec<bool>,
+    changed: ISet<usize>,
 }
 
 enum LayoutNode {
@@ -196,61 +219,46 @@ enum LayoutNode {
     },
     Array(usize),
     Promise(usize),
-    Record {
-        ty: TypedHandle<RecordType>,
-        fields: Vec<usize>,
+    Fields {
+        ty: TypeHandle,
+        fields: Vec<(usize, usize)>,
     },
 }
 
 impl LayoutNode {
-    fn children(&self) -> &[usize] {
-        match self {
+    fn children(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let (one, many): (_, &[_]) = match self {
             Self::Optional { inner, .. } | Self::Array(inner) | Self::Promise(inner) => {
-                std::slice::from_ref(inner)
+                (Some((0, *inner)), &[])
             }
-            Self::Record { fields, .. } => fields,
-            Self::Keep(_) | Self::Numeric(_) => &[],
-        }
+            Self::Fields { fields, .. } => (None, fields),
+            Self::Keep(_) | Self::Numeric(_) => (None, &[]),
+        };
+        one.into_iter().chain(many.iter().copied())
     }
 }
 
 struct LayoutPlanner<'a> {
     ctx: &'a Context,
     heap: &'a HeapFacts,
-    visiting: HashMap<TypeHandle, usize>,
+    visiting: HMap<TypeHandle, usize>,
     nodes: Vec<LayoutNode>,
 }
 
 impl LayoutPlan {
     fn new(nodes: Vec<LayoutNode>) -> Option<Self> {
-        let mut pending: Vec<_> = nodes
-            .iter()
-            .enumerate()
-            .filter_map(|(id, node)| matches!(node, LayoutNode::Numeric(_)).then_some(id))
-            .collect();
-        if pending.is_empty() {
-            return None;
-        }
-        let mut changed = vec![false; nodes.len()];
-        let mut dependents = vec![Vec::new(); nodes.len()];
-        for (parent, node) in nodes.iter().enumerate() {
-            for &child in node.children() {
-                dependents[child].push(parent);
-            }
-        }
-        while let Some(node) = pending.pop() {
-            if !std::mem::replace(&mut changed[node], true) {
-                pending.extend(dependents[node].iter().copied());
-            }
-        }
-        Some(Self { nodes, changed })
+        let changed = affected(&nodes, |node, add| {
+            node.children().for_each(|(_, child)| add(child));
+            matches!(node, LayoutNode::Numeric(_))
+        });
+        changed.contains(&0).then_some(Self { nodes, changed })
     }
 
     fn materialize(
         &self,
         ctx: &Context,
         node: usize,
-        constructed: &mut HashMap<usize, TypeHandle>,
+        constructed: &mut HMap<usize, TypeHandle>,
     ) -> Result<TypeHandle> {
         if let Some(&ty) = constructed.get(&node) {
             return Ok(ty);
@@ -269,23 +277,35 @@ impl LayoutPlan {
                 let element = self.materialize(ctx, *element, constructed)?;
                 Ok(ArrayType::get(ctx, element).into())
             }
-            LayoutNode::Record {
+            LayoutNode::Fields {
                 ty,
                 fields: children,
             } => {
-                if !self.changed[node] {
-                    return Ok((*ty).into());
+                if !self.changed.contains(&node) {
+                    return Ok(*ty);
                 }
+                let Some(record) = crate::typed::<RecordType>(ctx, *ty) else {
+                    let mut cases = crate::variant_cases(ctx, *ty)?;
+                    for &(i, child) in children {
+                        cases[i].1 = Some(self.materialize(ctx, child, constructed)?);
+                    }
+                    let variant = VariantType::get(ctx, cases).into();
+                    return Ok(if ty.deref(ctx).is::<ValueUnionType>() {
+                        ValueUnionType::get(ctx, variant).into()
+                    } else {
+                        variant
+                    });
+                };
                 let mut encoded = String::from("perry_layout_");
                 self.write_key(ctx, node, &mut Vec::new(), &mut encoded);
                 let name = Legaliser::default().legalise(&encoded);
-                let kind = ty.deref(ctx).kind();
+                let kind = record.deref(ctx).kind();
                 let reserved: TypeHandle =
                     RecordType::get_kind(ctx, name.clone(), None, kind)?.into();
                 constructed.insert(node, reserved);
-                let mut fields = ty.deref(ctx).fields()?.to_vec();
-                for ((_, ty), &child) in fields.iter_mut().zip(children) {
-                    *ty = self.materialize(ctx, child, constructed)?;
+                let mut fields = record.deref(ctx).fields()?.to_vec();
+                for &(i, child) in children {
+                    fields[i].1 = self.materialize(ctx, child, constructed)?;
                 }
                 Ok(RecordType::get_kind(ctx, name, Some(fields), kind)?.into())
             }
@@ -311,18 +331,25 @@ impl LayoutPlan {
                 out.push('A');
                 self.write_key(ctx, *element, path, out);
             }
-            LayoutNode::Record { ty, fields } => {
-                let record = ty.deref(ctx);
-                out.push(if record.is_tuple() { 'T' } else { 'R' });
-                write_ident(out, record.name().as_ref());
+            LayoutNode::Fields { ty, fields } => {
+                if let Some(record) = crate::typed::<RecordType>(ctx, *ty) {
+                    let record = record.deref(ctx);
+                    out.push(if record.is_tuple() { 'T' } else { 'R' });
+                    write_ident(out, record.name().as_ref());
+                } else {
+                    out.push('V');
+                }
                 let _ = write!(
                     out,
                     "{}_",
-                    fields.iter().filter(|&&c| self.changed[c]).count()
+                    fields
+                        .iter()
+                        .filter(|&&(_, c)| self.changed.contains(&c))
+                        .count()
                 );
                 path.push(node);
-                for (index, &child) in fields.iter().enumerate() {
-                    if self.changed[child] {
+                for &(index, child) in fields {
+                    if self.changed.contains(&child) {
                         let _ = write!(out, "F{index}_");
                         self.write_key(ctx, child, path, out);
                     }
@@ -334,15 +361,26 @@ impl LayoutPlan {
     }
 }
 
+fn affected<T>(rows: &[T], edges: impl Fn(&T, &mut dyn FnMut(usize)) -> bool) -> ISet<usize> {
+    let mut parents = vec![Vec::new(); rows.len()];
+    let mut seeds = ISet::default();
+    for (i, row) in rows.iter().enumerate() {
+        if edges(row, &mut |child| parents[child].push(i)) {
+            seeds.insert(i);
+        }
+    }
+    crate::reachable(seeds, |i, visit| parents[i].iter().copied().for_each(visit))
+}
+
 impl LayoutPlanner<'_> {
-    fn nodes(ctx: &Context, heap: &HeapFacts, ty: TypeHandle, cell: CellId) -> Vec<LayoutNode> {
+    fn nodes(ctx: &Context, heap: &HeapFacts, ty: TypeHandle, root: CellId) -> Vec<LayoutNode> {
         let mut planner = LayoutPlanner {
             ctx,
             heap,
-            visiting: HashMap::new(),
+            visiting: HMap::new(),
             nodes: Vec::new(),
         };
-        planner.visit(ty, cell);
+        planner.visit(ty, root);
         planner.nodes
     }
 
@@ -353,35 +391,37 @@ impl LayoutPlanner<'_> {
         let node = self.nodes.len();
         self.nodes.push(LayoutNode::Keep(ty));
         let root = self.heap.layout_root(cell);
-        let Layout::Slots(slots) = self.heap[root].layout else {
-            return node;
-        };
+        let layout = &self.heap[root].layout;
         self.visiting.insert(ty, node);
         let layout = if let Some((inner, absence)) = crate::optional::optional_parts(self.ctx, ty) {
             Some(LayoutNode::Optional {
                 absence,
                 inner: self.visit(inner, cell),
             })
-        } else if let Some(promise) = crate::typed::<PromiseType>(self.ctx, ty) {
-            Some(LayoutNode::Promise(
-                self.visit(promise.deref(self.ctx).value(), slots.start),
-            ))
-        } else if let Some(array) = crate::typed::<ArrayType>(self.ctx, ty) {
-            let element = array.deref(self.ctx).element();
-            Some(LayoutNode::Array(self.child(slots.start, element)))
-        } else if let Some(record) = crate::typed::<RecordType>(self.ctx, ty) {
-            record
-                .deref(self.ctx)
-                .fields()
-                .ok()
-                .map(|fields| LayoutNode::Record {
-                    ty: record,
-                    fields: fields
+        } else if let Layout::Cases(cases) = layout {
+            VariantType::of(self.ctx, ty).ok().map(|variant| {
+                self.fields(ty, crate::optional::payload_layouts(variant.cases(), cases))
+            })
+        } else if let Layout::Slots(slots) = layout {
+            if let Some(promise) = crate::typed::<PromiseType>(self.ctx, ty) {
+                Some(LayoutNode::Promise(
+                    self.visit(promise.deref(self.ctx).value(), slots.start),
+                ))
+            } else if let Some(array) = crate::typed::<ArrayType>(self.ctx, ty) {
+                let element = array.deref(self.ctx).element();
+                Some(LayoutNode::Array(self.child(slots.start, element)))
+            } else if let Some(record) = crate::typed::<RecordType>(self.ctx, ty) {
+                record.deref(self.ctx).fields().ok().map(|fields| {
+                    let bindings = fields
                         .iter()
                         .zip(slots.iter())
-                        .map(|((_, ty), slot)| self.child(slot, *ty))
-                        .collect(),
+                        .enumerate()
+                        .map(|(i, ((_, ty), slot))| (i, *ty, slot));
+                    self.fields(ty, bindings)
                 })
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -390,6 +430,18 @@ impl LayoutPlanner<'_> {
             self.nodes[node] = layout;
         }
         node
+    }
+
+    fn fields(
+        &mut self,
+        ty: TypeHandle,
+        bindings: impl IntoIterator<Item = (usize, TypeHandle, CellId)>,
+    ) -> LayoutNode {
+        let fields = bindings
+            .into_iter()
+            .map(|(i, t, slot)| (i, self.child(slot, t)))
+            .collect();
+        LayoutNode::Fields { ty, fields }
     }
 
     fn child(&mut self, slot: CellId, ty: TypeHandle) -> usize {

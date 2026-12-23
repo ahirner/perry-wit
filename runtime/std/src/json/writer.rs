@@ -6,9 +6,12 @@ use perry_rt_sys::{json::MAX_DEPTH, number::format_integer};
 pub(super) fn append_number(text: &mut Buffer, number: Number) {
     let (magnitude, negative) = match number {
         Number::Float(number) => {
-            if number.is_finite() {
+            if let Some(bits) = descriptor::json_float(number.to_bits()) {
                 let mut digits = [0; 40];
-                text.extend_from_slice(crate::runtime::number_format(number, &mut digits));
+                text.extend_from_slice(crate::runtime::number_format(
+                    f64::from_bits(bits),
+                    &mut digits,
+                ));
             } else {
                 text.extend_from_slice(b"null");
             }
@@ -74,21 +77,22 @@ pub(super) unsafe fn write_scalar(text: &mut Buffer, value: *mut u8) -> Option<b
 }
 
 pub(super) fn omitted(entry: Json) -> bool {
-    matches!(tag(data(entry)), ABSENT | UNDEFINED | FUNCTION | SYMBOL)
+    let kind = tag(data(entry));
+    matches!(kind, FUNCTION | SYMBOL)
+        || descriptor::Absent::reads_undefined(descriptor::Absent::from_json(kind))
 }
 
-/// Traverse containers on a bounded stack shared by native and graph values. False for a
-/// container inside itself, a cycle; true once written or after a raise, such as for a
-/// structure deeper than the stack.
+/// A native value can produce a fresh snapshot at each visit. Detect cycles by source identity.
 fn value_text(text: &mut Buffer, value: Json) -> bool {
     #[derive(Clone, Copy)]
     struct Open {
         node: *mut u8,
         next: u32,
-        written: bool,
+        origin: Json,
     }
     let mut stack = arrayvec::ArrayVec::<Open, { MAX_DEPTH as usize }>::new();
-    let mut current = data(value);
+    let mut input = data(value);
+    let mut current = input;
     unsafe {
         loop {
             if let Some(ok) = write_scalar(text, current) {
@@ -106,19 +110,20 @@ fn value_text(text: &mut Buffer, value: Json) -> bool {
                         current = properties::existing_storage(current);
                         continue;
                     }
-                    ARRAY | OBJECT if stack.iter().any(|open| open.node == current) => {
-                        return false;
-                    }
-                    ARRAY | OBJECT if stack.is_full() => {
-                        view::stack_exceeded();
-                        return true;
-                    }
                     kind @ (ARRAY | OBJECT) => {
+                        let origin = identity(input);
+                        if stack.iter().any(|open| open.origin == origin) {
+                            return false;
+                        }
+                        if stack.is_full() {
+                            view::stack_exceeded();
+                            return true;
+                        }
                         text.push(if kind == ARRAY { b'[' } else { b'{' });
                         stack.push(Open {
                             node: current,
                             next: 0,
-                            written: false,
+                            origin,
                         });
                     }
                     _ => return false,
@@ -150,7 +155,7 @@ fn value_text(text: &mut Buffer, value: Json) -> bool {
                     stack.pop();
                     continue;
                 };
-                if container.written {
+                if container.next != 0 {
                     text.push(b',');
                 }
                 current = if let Some((member, entry)) = member {
@@ -159,10 +164,10 @@ fn value_text(text: &mut Buffer, value: Json) -> bool {
                     text.push(b':');
                     entry.data()
                 } else {
-                    data(perry_rt_sys::json::object::element(node, next))
+                    own_array_element(node, next).unwrap_or(null_mut())
                 };
                 container.next = next + 1;
-                container.written = true;
+                input = current;
                 break;
             }
         }

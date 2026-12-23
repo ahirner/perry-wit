@@ -107,16 +107,7 @@ pub(crate) fn emit_drain(ctx: &mut Context, state: &mut ModuleState) {
     let ty = FunctionType::get(ctx, vec![], vec![]);
     let function = FuncOp::new(ctx, pliron::ident!("perry_resources_drain"), ty);
     let mut b = FunctionLowering::glue(state, ctx, &function);
-    let next = b.new_block(ctx, vec![]);
-    let dispatch = b.new_block(ctx, vec![]);
-    let done = b.new_block(ctx, vec![]);
-    b.br(ctx, next, vec![]);
-    b.block = next;
-    let drop = b.runtime(ctx, Runtime::ResourceDropNext, vec![]);
-    let zero = b.i64_const(ctx, 0);
-    let present = b.num(ctx, NumOpcode::I64Ne, vec![drop, zero]);
-    b.cond_br(ctx, present, (dispatch, vec![]), (done, vec![]));
-    b.block = dispatch;
+    let (next, drop) = b.drain_loop(ctx, Runtime::ResourceDropNext, vec![]);
     let handle = b.num(ctx, NumOpcode::I32WrapI64, vec![drop]);
     let shift = b.i64_const(ctx, 32);
     let kind = b.num(ctx, NumOpcode::I64ShrU, vec![drop, shift]);
@@ -130,18 +121,13 @@ pub(crate) fn emit_drain(ctx: &mut Context, state: &mut ModuleState) {
         b.block = other;
     }
     b.trap(ctx);
-    b.block = done;
-    b.ret(ctx, vec![]);
-    b.state
-        .wasm
-        .append_operation(ctx, function.get_operation(), 0);
+    b.attach(ctx);
     if state.uses_gc_poll {
         let poll = FuncOp::new(ctx, pliron::ident!("perry_gc_poll"), ty);
         let mut b = FunctionLowering::glue(state, ctx, &poll);
         b.runtime_void(ctx, Runtime::GcCheck, vec![]);
         b.drain_resources(ctx);
-        b.ret(ctx, vec![]);
-        b.state.wasm.append_operation(ctx, poll.get_operation(), 0);
+        b.finish(ctx, vec![]);
     }
 }
 
@@ -169,9 +155,7 @@ impl FunctionLowering<'_, '_> {
             return;
         }
         // This is a generated function, not a runtime helper import.
-        let call = CallOp::new(ctx, pliron::ident!("perry_resources_drain"), vec![], vec![])
-            .get_operation();
-        self.insert(ctx, call);
+        self.call_void(ctx, pliron::ident!("perry_resources_drain"), vec![]);
     }
 
     /// Call `[resource-new]` or `[resource-rep]` of resource `key`.
@@ -265,8 +249,7 @@ impl FunctionLowering<'_, '_> {
             self.runtime_void(ctx, Runtime::WebStreamLowerRollback, vec![mark]);
         }
         if let Some(mark) = self.boundary_tx.future_mark {
-            let call = CallOp::new(ctx, WRITE_ROLLBACK, vec![mark], vec![]).get_operation();
-            self.insert(ctx, call);
+            self.call_void(ctx, WRITE_ROLLBACK, vec![mark]);
         }
         if let Some(roots) = self.boundary_tx.roots {
             self.reset_roots(ctx, roots);
@@ -401,11 +384,9 @@ impl FunctionLowering<'_, '_> {
         let handle = self.runtime(ctx, Runtime::ResourceHandle, vec![value]);
         self.resource_status(ctx);
         let rep = self.runtime(ctx, Runtime::ResourceIsRep, vec![value]);
-        let lookup = self.new_block(ctx, vec![]);
         let i32 = i32_type(ctx);
         let done = self.new_block(ctx, vec![i32]);
-        self.cond_br(ctx, rep, (done, vec![handle]), (lookup, vec![]));
-        self.block = lookup;
+        self.br_if(ctx, rep, (done, vec![handle]));
         let representation = self.resource_value(ctx, key, "rep", handle);
         self.join_value(ctx, done, representation)
     }

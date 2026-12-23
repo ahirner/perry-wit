@@ -27,7 +27,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             {
                 let value = self.dynamic_operand(ctx, value)?;
                 let done = self.boolean(ctx, done);
-                let result = self.iterator_result(ctx, value, done)?;
+                let result = self.intrinsic(ctx, Intrinsic::JsonIteratorResult, vec![value, done]);
                 self.run_finallies(ctx, 0)?;
                 if !self.terminated(ctx) {
                     self.emit(ReturnOp::new(ctx, vec![result]), ctx);
@@ -67,7 +67,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                             }
                             Ok(value)
                         },
-                        |b, ctx| b.absent_literal(ctx, false, Some(element_ty)),
+                        |b, ctx| b.absent_literal(ctx, Absent::Undefined, Some(element_ty)),
                     )?;
                     let binding = self.initialized_local(ctx, value);
                     self.shapes.bindings.insert(element.id, binding)?;
@@ -442,9 +442,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         let payload = present_type(ctx, ty);
         match (Kind::of(ctx, payload), source) {
             (None, _) if payload.deref(ctx).is::<NeverType>() => Ok(value),
-            (Some(Kind::Number | Kind::Boolean | Kind::String | Kind::BigInt), _) => Ok(value),
+            (Some(kind), _) if kind.scalar().is_some() => Ok(value),
             (Some(Kind::Exception | Kind::Json), _) if absence(ctx, ty).is_none() => Ok(value),
-            (Some(Kind::Array | Kind::Record), Some(source)) if absence(ctx, ty).is_none() => {
+            (Some(Kind::Array | Kind::Record | Kind::Callable), Some(source))
+                if absence(ctx, ty).is_none() =>
+            {
                 let tag = source.index() as u32;
                 Ok(self.emit_value(perry_mir::TypedExceptionOp::new(ctx, value, tag), ctx))
             }
@@ -491,7 +493,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             vec![value]
         };
-        self.emit_value(AllocOp::new(ctx, layout.record, fields), ctx)
+        self.emit_value(AllocOp::capture_cell(ctx, layout.record, fields), ctx)
     }
 
     pub(super) fn declare_cell(
@@ -528,7 +530,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .local(id)?
                     .starts_undefined() =>
                 {
-                    self.absent_literal(ctx, false, Some(payload))?
+                    self.absent_literal(ctx, Absent::Undefined, Some(payload))?
                 }
                 // The lexical declaration supplies the first observable value.
                 None => self.emit_value(UndefOp::new(ctx, payload), ctx),
@@ -618,7 +620,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let value = self.fit_binding(ctx, value, binding)?;
             self.store(ctx, slot, value);
         } else if starts_undefined {
-            let undef = self.absent_literal(ctx, false, Some(storage))?;
+            let undef = self.absent_literal(ctx, Absent::Undefined, Some(storage))?;
             self.store(ctx, slot, undef);
         } else if is_never {
             let value = self.never_value(ctx);
@@ -643,16 +645,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         expr: &'s Expr,
     ) -> Result<()> {
         let resolution = self.site(expr)?.resolution;
+        let instances = &self.shapes.specialization.instances;
         match expr {
-            Expr::LocalGet(id)
-                if self
-                    .shapes
-                    .specialization
-                    .instances
-                    .local(*id)?
-                    .cell_guard()
-                    .is_some() =>
-            {
+            Expr::LocalGet(id) if instances.local(*id)?.cell_guard().is_some() => {
                 self.load_local(ctx, *id)?;
                 Ok(())
             }
@@ -661,19 +656,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             | Expr::LocalGet(_)
             | Expr::StaticFieldGet { .. }
             | Expr::This
-            | Expr::ClassRef(_) => Ok(()),
+            | Expr::ClassRef(_)
+            | Expr::ExternFuncRef { .. } => Ok(()),
             Expr::PropertyGet {
                 object,
                 byte_offset,
                 ..
-            } if !matches!(
-                resolution,
-                Some(
-                    crate::engine::solve::SiteResolution::Accessor(_)
-                        | crate::engine::solve::SiteResolution::DynamicMember(_)
-                )
-            ) =>
-            {
+            } if !resolution.is_some_and(|site| site.requires_member_read()) => {
                 // Reading a built-in global has no effect.
                 if hir_compat::class_receiver(object).is_none()
                     && !crate::engine::boundary::inert(object)
@@ -688,7 +677,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             {
                 self.effect(ctx, index).map(drop)
             }
-            Expr::ExternFuncRef { .. } => Ok(()),
             _ => {
                 self.instance_value(ctx, expr, None, resolution, false)?;
                 Ok(())

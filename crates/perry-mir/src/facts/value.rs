@@ -1,86 +1,74 @@
-use super::{Fact, Integer, Outcomes, Range};
-use crate::Absence;
-use pliron::{context::Context, r#type::TypeHandle};
+use super::{Demand, Fact, Integer, Range};
+use crate::{Absence, join::Monotone};
 
-/// Possible present, null and undefined states; the empty set is an unreachable value.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) struct Presence(u8);
+/// Promise states possible now or after settlement. No bits means no producer reached the value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Outcomes(u8);
 
-impl Presence {
-    pub(super) const PRESENT: Self = Self(1);
+impl Outcomes {
+    pub(super) const PENDING: Self = Self(1);
+    pub(super) const FULFILLED: Self = Self(2);
+    pub(super) const REJECTED: Self = Self(4);
     pub(super) const ANY: Self = Self(7);
-
-    pub(super) fn absent(absence: Absence) -> Self {
-        Self(match absence {
-            Absence::Null => 2,
-            Absence::Undefined => 4,
-            Absence::Both => 6,
-        })
-    }
-
-    pub(super) fn declared(ctx: &Context, ty: TypeHandle) -> Self {
-        let absent = crate::absence(ctx, ty).map_or(Self::default(), Self::absent);
-        if crate::present_type(ctx, ty)
-            .deref(ctx)
-            .is::<crate::NeverType>()
-        {
-            absent
-        } else {
-            Self::PRESENT.join(absent)
-        }
-    }
 
     pub(super) fn join(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
-    pub(super) fn intersect(self, other: Self) -> Self {
-        Self(self.0 & other.0)
-    }
-    pub(super) fn without(self, other: Self) -> Self {
-        Self(self.0 & !other.0)
-    }
-    pub(super) fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-    pub(crate) fn admits(self, absence: Absence) -> bool {
-        self.0 & Self::absent(absence).0 != 0
+
+    pub(super) fn may_reject(self) -> bool {
+        self.0 & Self::REJECTED.0 != 0
     }
 }
 
-/// Requirements join by width and observation strength. Retaining the source carrier is
-/// terminal: later integer consumers convert at their uses instead of retyping the value.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Demand {
-    #[default]
-    None,
-    Truncated(Option<Integer>),
-    Observed(Option<Integer>),
-    Original,
-}
+/// Possible present, null and undefined states; the empty set is an unreachable value.
+pub(crate) type Presence = crate::optional::Carrier<bool>;
 
-impl Demand {
-    pub(super) fn width(self) -> Option<Integer> {
-        match self {
-            Self::Truncated(integer) | Self::Observed(integer) => integer,
-            Self::None | Self::Original => None,
-        }
-    }
-
+impl Monotone for Presence {
     fn join(self, other: Self) -> Self {
-        let width = match (self.width(), other.width()) {
-            (Some(a), Some(b)) => Some(a.common(b)),
-            (a, b) => a.or(b),
-        };
-        match (self, other) {
-            (Self::Original, _) | (_, Self::Original) => Self::Original,
-            (Self::Observed(_), _) | (_, Self::Observed(_)) => Self::Observed(width),
-            (Self::Truncated(_), _) | (_, Self::Truncated(_)) => Self::Truncated(width),
-            (Self::None, Self::None) => Self::None,
+        Self {
+            present: self.present || other.present,
+            absent: self.absent.join(other.absent),
         }
     }
 }
 
-#[derive(Clone, Copy, Default)]
+impl Presence {
+    pub(super) const PRESENT: Self = Self {
+        present: true,
+        absent: None,
+    };
+    pub(super) const ANY: Self = Self {
+        present: true,
+        absent: Some(Absence::Both),
+    };
+
+    pub(super) fn test(absence: Absence, truth: bool) -> Self {
+        Self {
+            present: !truth,
+            absent: Absence::Both.refine(absence, truth),
+        }
+    }
+
+    pub(super) fn intersect(self, other: Self) -> Self {
+        Self {
+            present: self.present && other.present,
+            absent: match (self.absent, other.absent) {
+                (Some(a), Some(b)) => a.refine(b, true),
+                _ => None,
+            },
+        }
+    }
+
+    pub(super) fn is_empty(self) -> bool {
+        !self.present && self.absent.is_none()
+    }
+
+    pub(crate) fn admits(self, absence: Absence) -> bool {
+        !self.intersect(Self::test(absence, true)).is_empty()
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct ValueState {
     facts: ValueFacts,
     demand: Demand,
@@ -95,52 +83,27 @@ impl ValueState {
     }
 
     pub(super) fn facts(&self) -> ValueFacts {
-        self.facts
+        match self.demand {
+            Demand::Original => ValueFacts {
+                domain: Fact::Original,
+                ..self.facts
+            },
+            _ => self.facts,
+        }
     }
 
     pub(super) fn demand(&self) -> Demand {
         self.demand
     }
 
-    pub(super) fn require(&mut self, incoming: Demand) -> bool {
-        let demand = self.demand.join(incoming);
-        if demand == self.demand {
-            return false;
-        }
-        self.demand = demand;
-        if demand == Demand::Original {
-            self.facts.domain = Fact::Original;
-        }
-        true
+    pub(super) fn require(&mut self, d: Demand) -> bool {
+        self.demand.advance(d)
     }
 
-    pub(super) fn update(&mut self, incoming: ValueFacts, specialize: bool) -> (bool, bool) {
-        let representation = Representation::value(
-            specialize && self.demand != Demand::Original,
-            self.demand.width().map(Integer::register),
-        );
-        self.facts.join(incoming, representation)
-    }
-}
-
-/// Layout of present regex values. Null and undefined contribute no layout.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum RegexOrigin {
-    #[default]
-    Bottom,
-    Pattern(crate::RegexShape),
-    MatchArray,
-    Other,
-}
-
-impl RegexOrigin {
-    fn join(self, rhs: Self) -> Self {
-        match (self, rhs) {
-            (Self::Bottom, x) | (x, Self::Bottom) => x,
-            (Self::Pattern(a), Self::Pattern(b)) => Self::Pattern(a.join(b)),
-            (a, b) if a == b => a,
-            _ => Self::Other,
-        }
+    pub(super) fn update(&mut self, input: ValueFacts, specialize: bool) -> (bool, bool) {
+        let before = self.facts();
+        let (_, widened) = self.facts.join(input, Representation::Value { specialize });
+        (before != self.facts(), widened)
     }
 }
 
@@ -151,47 +114,33 @@ pub(super) struct ValueFacts {
     pub(super) range: Range,
     pub(super) outcome: Outcomes,
     pub(super) presence: Presence,
-    pub(super) regex: RegexOrigin,
-    expanded: bool,
-    /// An integer literal outside the demanded width reached this value on an exact (not
-    /// widening) join, so narrowing it would change the value rather than wrap an overflow.
-    pub(super) inexact: bool,
+    /// Absence contributes no pattern. An unknown present pattern can lose both refinements.
+    pub(super) regex: Option<crate::RegexShape>,
+    pub(super) expanded: bool,
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum Representation {
-    Original(Option<Integer>),
-    Specialized(Option<Integer>),
-    Storage(Option<Integer>),
-}
-
-impl Representation {
-    pub(super) fn value(specialize: bool, required: Option<Integer>) -> Self {
-        if specialize {
-            Self::Specialized(required)
-        } else {
-            Self::Original(required)
-        }
-    }
-
-    fn resolve(self, domain: Fact) -> (Fact, Option<Integer>) {
-        let domain = if matches!(self, Self::Original(_)) && domain == Fact::Numeric {
-            Fact::Original
-        } else {
-            domain
-        };
-        let bounds = match self {
-            Self::Storage(declared) => declared.or(domain.integer()),
-            Self::Original(required) | Self::Specialized(required) => match domain {
-                Fact::Literal { .. } => required,
-                _ => domain.integer(),
-            },
-        };
-        (domain, bounds)
-    }
+    Value { specialize: bool },
+    Storage,
 }
 
 impl ValueFacts {
+    pub(super) fn comparison(self, other: Self, optional: bool) -> Option<Integer> {
+        if optional || self.domain == Fact::Bottom || other.domain == Fact::Bottom {
+            return None;
+        }
+        self.joined_domain(other).integer()
+    }
+
+    pub(super) fn parameter(self) -> Self {
+        Self {
+            domain: Fact::Bottom,
+            expanded: false,
+            ..self
+        }
+    }
+
     pub(super) fn numeric(domain: Fact, range: Range) -> Self {
         Self {
             domain,
@@ -200,28 +149,71 @@ impl ValueFacts {
         }
     }
 
+    pub(super) fn joined_domain(self, other: Self) -> Fact {
+        let (integer, extra) = match (self.domain, other.domain) {
+            (Fact::Bottom, fact) | (fact, Fact::Bottom) => return fact,
+            (Fact::Numeric, _) | (_, Fact::Numeric) => return Fact::Numeric,
+            (Fact::Original, fact) | (fact, Fact::Original) => {
+                return if fact.needs_lossless_64() {
+                    Fact::Numeric
+                } else {
+                    Fact::Original
+                };
+            }
+            (Fact::Literal, Fact::Literal) => return Fact::Literal,
+            (Fact::Literal, Fact::Integer(i)) => (i, self.range),
+            (Fact::Integer(i), Fact::Literal) => (i, other.range),
+            (Fact::Integer(a), Fact::Integer(b)) => (a, Range::Bounds(b.limits())),
+        };
+        match extra {
+            Range::Bottom => Fact::Integer(integer),
+            Range::Unknown => Fact::Numeric,
+            Range::Bounds(interval) => match interval.include(integer) {
+                Some(domain) => Fact::Integer(domain),
+                None => Fact::Numeric,
+            },
+        }
+    }
+
     /// Returns whether facts changed and whether an interval widened. Storage joins widen
     /// immediately, while SSA values and return summaries allow one exact expansion first.
     pub(super) fn join(&mut self, other: Self, representation: Representation) -> (bool, bool) {
-        let (domain, bounds) = representation.resolve(self.domain.join(other.domain));
-        let step = self.range.join_step(
-            other.range,
-            bounds,
-            self.expanded || matches!(representation, Representation::Storage(_)),
-        );
-        let joined = Self {
-            domain,
-            range: step.range,
-            presence: self.presence.join(other.presence),
-            regex: self.regex.join(other.regex),
-            outcome: self.outcome.join(other.outcome),
-            expanded: self.expanded || step.expanded,
-            inexact: self.inexact
-                || other.inexact
-                || (step.clamped && matches!(domain, Fact::Literal { .. })),
+        let common = self.joined_domain(other);
+        let (use_original, widen) = match representation {
+            Representation::Value { specialize } => {
+                (!specialize && common == Fact::Numeric, self.expanded)
+            }
+            // A common integer can be wider than every input (e.g. I32 and U32).
+            Representation::Storage => (
+                common.needs_lossless_64()
+                    && !self.domain.needs_lossless_64()
+                    && !other.domain.needs_lossless_64(),
+                true,
+            ),
         };
-        let changed = *self != joined;
-        *self = joined;
-        (changed, step.widened)
+        let before = *self;
+        self.domain = if use_original { Fact::Original } else { common };
+        self.presence = self.presence.join(other.presence);
+        self.regex = self.regex.join(other.regex);
+        self.outcome = self.outcome.join(other.outcome);
+
+        let hull = self.range.join(other.range);
+        self.range = match (self.range, hull) {
+            (Range::Bounds(old), Range::Bounds(mut next)) if old != next => {
+                if widen {
+                    let (_, limits) = next.coverage();
+                    if next.lower < old.lower {
+                        next.lower = limits.lower;
+                    }
+                    if next.upper > old.upper {
+                        next.upper = limits.upper;
+                    }
+                }
+                self.expanded = true;
+                Range::Bounds(next)
+            }
+            _ => hull,
+        };
+        (*self != before, self.range != hull)
     }
 }

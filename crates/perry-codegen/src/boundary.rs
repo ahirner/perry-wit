@@ -21,7 +21,7 @@ use perry_wit_diagnostics::{
 };
 use pliron::{
     builtin::{
-        op_interfaces::{SingleBlockRegionInterface, SymbolOpInterface},
+        op_interfaces::SymbolOpInterface,
         ops::FuncOp,
         types::{FP32Type, FP64Type, FunctionType, IntegerType, Signedness},
     },
@@ -375,12 +375,10 @@ impl AbiType {
 impl FunctionLowering<'_, '_> {
     pub(super) fn close_web_handles(&mut self, ctx: &mut Context, cancel_outbound: bool) {
         if self.state.uses_future_readers {
-            let call = CallOp::new(ctx, READ_CLOSE, vec![], vec![]).get_operation();
-            self.insert(ctx, call);
+            self.call_void(ctx, READ_CLOSE, vec![]);
         }
         if cancel_outbound && self.state.uses_future_writers {
-            let call = CallOp::new(ctx, WRITE_CLOSE, vec![], vec![]).get_operation();
-            self.insert(ctx, call);
+            self.call_void(ctx, WRITE_CLOSE, vec![]);
         }
         if cancel_outbound && self.state.uses_outbound_streams {
             self.runtime_void(ctx, Runtime::WebStreamWriteClose, vec![]);
@@ -694,10 +692,8 @@ impl FunctionLowering<'_, '_> {
                 let present = b.array_slot_present(ctx, value, i);
                 if matches!(element.kind, AbiKind::Sum(SumLayout::Option(_))) {
                     let existing = b.new_block(ctx, vec![]);
-                    let missing = b.new_block(ctx, vec![]);
                     let next = b.new_block(ctx, vec![]);
-                    b.cond_br(ctx, present, (existing, vec![]), (missing, vec![]));
-                    b.block = missing;
+                    b.br_if(ctx, present, (existing, vec![]));
                     let none = b.i32_const(ctx, 0);
                     b.store(ctx, MemKind::I32U8, target, 0, none);
                     b.br(ctx, next, vec![]);

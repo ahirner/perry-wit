@@ -203,12 +203,12 @@ impl Number {
     /// The number a tagged payload carries. Fixed-width payloads arrive sign- or zero-extended
     /// to 64 bits, so they share the exact 64-bit representations.
     pub fn from_numeric(tag: Tag, bits: u64) -> Self {
-        match tag {
-            Tag::Signed | Tag::S8 | Tag::S16 | Tag::S32 | Tag::S64 => Self::Signed(bits as i64),
-            Tag::Unsigned | Tag::U8 | Tag::U16 | Tag::U32 | Tag::U64 => Self::Unsigned(bits),
-            Tag::Null => Self::Float(0.0),
-            Tag::Undefined | Tag::Omitted => Self::Float(f64::NAN),
-            Tag::Float => Self::Float(f64::from_bits(bits)),
+        match (tag.integer_signed(), tag) {
+            (Some(true), _) => Self::Signed(bits as i64),
+            (Some(false), _) => Self::Unsigned(bits),
+            (_, Tag::Null) => Self::Float(0.0),
+            (_, Tag::Undefined | Tag::Omitted) => Self::Float(f64::NAN),
+            _ => Self::Float(f64::from_bits(bits)),
         }
     }
 

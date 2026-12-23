@@ -22,9 +22,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         site: &'h Expr,
         template: TemplateId,
         receiver: Option<Ty>,
-        inputs: Vec<Ty>,
+        inputs: (Vec<Ty>, Option<usize>),
     ) -> Result<Ty> {
-        if inputs.contains(&Ty::BOTTOM) {
+        if inputs.0.contains(&Ty::BOTTOM) {
             return Ok(Ty::BOTTOM);
         }
         let (target, ret) = self.request_member(inst_id, site, template, receiver, inputs)?;
@@ -39,15 +39,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         site: &'h Expr,
         template: TemplateId,
         receiver: Option<Ty>,
-        mut inputs: Vec<Ty>,
+        inputs: (Vec<Ty>, Option<usize>),
     ) -> Result<(InstanceId, Ty)> {
         let view = self.index.view(template);
-        let given = view.accepted_inputs(&inputs).len();
-        inputs.truncate(given);
-        inputs.resize(given.max(view.fixed_params()), Ty::VOID);
+        let (args, given) = self.call_parameters(inst_id, view, inputs);
         self.request_call(InstanceReq {
             invocation: Invocation::Member,
-            ..InstanceReq::new(template, &inputs, Some(inst_id))
+            ..InstanceReq::new(template, view.accepted_inputs(&args), Some(inst_id))
                 .given(given)
                 .receiver(receiver.map(|ty| Receiver::Object(self.types.widened(ty))))
                 .at(site.byte_offset().unwrap_or(0))
@@ -96,9 +94,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let mut non_sequence_apply = false;
         let mut inputs = (Vec::new(), None);
-        for (expr, spread) in Arguments::expand(args) {
-            let ty = self.push_input(s, &mut inputs, expr, spread, None)?;
-            if spread
+        for (expr, mode) in args.inputs() {
+            let ty = self.push_input(s, &mut inputs, expr, mode, None)?;
+            if mode != ArgumentMode::Single
                 && (matches!(expr, Expr::IndexGet { .. })
                     || self.types.strip_nullish(ty).1.is_some()
                     || (self.types.instance_test(self.ctx, ty, "Array") != Some(true)
@@ -262,7 +260,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
 
-        if matches!(obj_ty, Ty::NULL | Ty::VOID | Ty::NEVER) {
+        if obj_ty.is_nullish_or_never() {
             self.record_site(s.inst, callee, SiteResolution::DynamicMember(None));
             return self.eval_callable(s, call, Ty::NEVER, Some(obj_ty), &[], None);
         }
@@ -272,20 +270,25 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         self.check_timer_member(stripped, byte_offset)?;
 
-        if let Some(template) = self.member_function(stripped, BuiltinKey::Name(name))? {
-            if self.native_error(stripped) {
+        if self.native_sequence(stripped) && !self.runs_natively(s.inst) {
+            let probe = origins::Probe::Prototype(self.types.intern_name(name));
+            if self.has_property(s.inst, self.operand(object).origin, probe) {
                 return self.eval_dynamic_method(s, call, object, stripped, name);
             }
-            let Some((arg_tys, spread)) =
-                self.reachable_call_inputs(s, call, Some((template, stripped)))?
+        }
+        if let Some(template) = self.member_function(stripped, BuiltinKey::Name(name))? {
+            if self.native_error(stripped)
+                || events::conversion_key(name)
+                    && self.may_be_object(stripped)
+                    && self.conversion_may_change(s.inst, stripped)
+            {
+                return self.eval_dynamic_method(s, call, object, stripped, name);
+            }
+            let Some(inputs) = self.reachable_call_inputs(s, call, Some((template, stripped)))?
             else {
                 return Ok(Ty::NEVER);
             };
-            if call.args.plain().is_none() {
-                let callee = self.types.func(template.uncaptured());
-                return self.eval_callable(s, call, callee, Some(stripped), &arg_tys, spread);
-            }
-            return self.member_call(s.inst, call.site, template, Some(stripped), arg_tys);
+            return self.member_call(s.inst, call.site, template, Some(stripped), inputs);
         }
         if !self.types.may_reference(stripped) && crate::engine::boundary::prototype_method(name) {
             return self.eval_dynamic_method(s, call, object, stripped, name);

@@ -524,19 +524,19 @@ fn raw_module(workload: String, source: &str) -> Result<(Vec<u8>, Row)> {
     use pliron::{context::Context, op::Op, printable::Printable};
     let wasm = compile_core(source, "bench.ts")?;
     // Inspect the same raw pipeline separately.
-    let ctx = &mut Context::new();
+    let mut ctx = Context::new();
     let mir = perry_frontend::lower_sources(
-        ctx,
+        &mut ctx,
         source,
         "bench.ts",
         &Default::default(),
         &Default::default(),
     )?;
-    let mut analyses = perry_mir::canonicalize(mir.get_operation(), ctx)
-        .map_err(|error| anyhow::anyhow!("{}", error.disp(ctx)))?;
+    let analyses = perry_mir::canonicalize(mir.get_operation(), &mut ctx)
+        .map_err(|error| anyhow::anyhow!("{}", error.disp(&ctx)))?;
     let exports = perry_codegen::Exports::Raw;
     let mut report = String::new();
-    let emitted = perry_codegen::compile(ctx, &mir, &exports, &mut analyses, Some(&mut report))?;
+    let emitted = perry_codegen::compile(ctx, mir, &exports, analyses, Some(&mut report))?;
     let optimization = optimization_statistics(&report)?;
     let bytes = stripped_core_size(&wasm)?;
     let row = Row {

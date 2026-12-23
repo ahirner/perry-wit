@@ -1,6 +1,6 @@
-//! Runtime capabilities and local effect constraints for ProgramFacts.
+//! Runtime capabilities and transitive effects shared by optimization and ProgramFacts.
 use crate::{
-    calls::{callee, is_async},
+    calls::{CallGraph, is_async},
     collections::StringConstOp,
     semantics::{OperationKind, PrimitiveSemantics},
 };
@@ -16,7 +16,12 @@ use pliron::{
     result::Result,
     r#type::{TypeHandle, Typed},
 };
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
+
+mod summary;
+pub(crate) use summary::Observed;
+use summary::Retention;
+pub use summary::{Effects, Failure};
 
 #[derive(Debug, thiserror::Error)]
 #[error("{function} contains {operation} outside its atomic construction group")]
@@ -25,74 +30,11 @@ struct AtomicConstructionError {
     operation: String,
 }
 
-/// Failure outcome of a function: synchronous status return (`Throws`) or async promise
-/// rejection (`Rejects`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Failure {
-    #[default]
-    None,
-    Throws {
-        escapes: bool,
-    },
-    Rejects {
-        escapes: bool,
-    },
-}
-
-impl Failure {
-    pub fn throws(self) -> bool {
-        matches!(self, Self::Throws { .. })
-    }
-
-    pub fn escapes(self) -> bool {
-        matches!(
-            self,
-            Self::Throws { escapes: true } | Self::Rejects { escapes: true }
-        )
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Effects {
-    pub allocates: bool,
-    pub atomic_construction: bool,
-    /// A safepoint is required when this module uses collection, including in callees.
-    pub may_collect: bool,
-    pub may_suspend: bool,
-    pub may_reenter: bool,
-    /// A host operation can remain pending when the source function returns.
-    pub host_work: bool,
-    pub writes_record: bool,
-    pub writes_state: bool,
-    pub(crate) shrinks_arrays: bool,
-    /// An operation without a [Mutation] may write heap state its operands reach.
-    pub(crate) writes_operands: bool,
-    pub failure: Failure,
-    /// Runtime-managed values or effectful services whose task independence is unproven.
-    pub task_state: bool,
-    /// An allocation site or allocating call can execute repeatedly within one task.
-    pub repeated_allocations: bool,
-    pub unknown_helper_bound: bool,
-}
-
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Summary {
     pub effects: Effects,
     /// Parameters returned, captured by an async call, or stored through an aggregate.
     pub escapes: BTreeSet<usize>,
-}
-
-/// The heap state a client reads from the objects it tracks.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum Observed {
-    /// Record fields.
-    Fields,
-    /// Array lengths, which only a truncation lowers.
-    Length,
-    /// Any reachable state.
-    Contents,
-    /// A module binding.
-    Binding,
 }
 
 impl Observed {
@@ -107,74 +49,33 @@ impl Observed {
 }
 
 impl Effects {
-    /// Whether a function with these effects, callees included, may change `observed` state.
-    /// Other tasks and host code run while it suspends or calls out.
-    pub(crate) fn may_change(&self, observed: Observed) -> bool {
-        self.may_suspend
-            || self.may_reenter
-            || self.writes_operands
-            || match observed {
-                Observed::Fields => self.writes_record,
-                Observed::Length => self.shrinks_arrays,
-                Observed::Contents => self.writes_state || self.writes_record,
-                Observed::Binding => self.writes_state,
-            }
+    pub fn fixed_state(&self, initializer: bool) -> bool {
+        match self.retention {
+            Retention::Unknown => false,
+            Retention::StoresReference if !initializer => false,
+            _ => !initializer || self.failure == Failure::None && !self.host_work,
+        }
     }
 
     pub fn requires_task(&self) -> bool {
-        self.task_state
-            || self.allocates
-            || self.may_collect
-            || self.may_suspend
-            || self.may_reenter
-            || self.failure != Failure::None
+        self.task_state || self.allocates || self.yields_control() || self.failure != Failure::None
     }
 }
 
-pub(crate) struct LocalEffects {
-    pub(crate) effects: Effects,
-    asynchronous: bool,
-    recursive: bool,
-    loop_calls: HashSet<Ptr<Operation>>,
-    handled: HashSet<Ptr<Operation>>,
-}
-
-impl LocalEffects {
-    pub(crate) fn fail(&self, current: Failure, op: Ptr<Operation>, escapes: bool) -> Failure {
-        let escapes = current.escapes() || escapes && !self.handled.contains(&op);
-        if self.asynchronous {
+impl Failure {
+    pub(crate) fn raised(
+        self,
+        ctx: &Context,
+        owner: &FuncOp,
+        op: Ptr<Operation>,
+        escapes: bool,
+    ) -> Self {
+        let escapes = self.escapes() || escapes && !crate::exceptions::is_handled(ctx, op);
+        if is_async(ctx, owner) {
             Failure::Rejects { escapes }
         } else {
             Failure::Throws { escapes }
         }
-    }
-
-    pub(crate) fn inherit(
-        &self,
-        mut current: Effects,
-        callee: Effects,
-        call: Ptr<Operation>,
-        synchronous: bool,
-    ) -> Effects {
-        current.allocates |= callee.allocates;
-        current.may_collect |=
-            !current.atomic_construction && (callee.may_collect || callee.allocates);
-        current.may_suspend |= callee.may_suspend;
-        current.may_reenter |= callee.may_reenter;
-        current.host_work |= callee.host_work;
-        current.writes_record |= callee.writes_record;
-        current.writes_state |= callee.writes_state;
-        current.shrinks_arrays |= callee.shrinks_arrays;
-        current.writes_operands |= callee.writes_operands;
-        current.task_state |= callee.task_state;
-        if synchronous && callee.failure.throws() {
-            current.failure = self.fail(current.failure, call, callee.failure.escapes());
-        }
-        current.repeated_allocations |= callee.repeated_allocations
-            || (self.recursive || self.loop_calls.contains(&call)) && callee.allocates;
-        current.unknown_helper_bound |= callee.unknown_helper_bound;
-        current.may_collect |= current.may_suspend || current.may_reenter;
-        current
     }
 }
 
@@ -223,25 +124,7 @@ pub fn allocates(ctx: &Context, op: Ptr<Operation>) -> bool {
 
 /// Whether a `ty` value may refer to a record, array or JSON object.
 pub(crate) fn may_hold_heap(ctx: &Context, ty: TypeHandle) -> bool {
-    let inner = crate::optional::present_type(ctx, ty);
-    let inner_ref = inner.deref(ctx);
-    if let Some(union) = inner_ref.downcast_ref::<crate::ValueUnionType>() {
-        return may_hold_heap(ctx, union.variants());
-    }
-    if inner_ref.is::<crate::types::RecordType>()
-        || inner_ref.is::<crate::types::ArrayType>()
-        || inner_ref.is::<crate::types::JsonType>()
-    {
-        return true;
-    }
-    if let Some(variant) = inner_ref.downcast_ref::<crate::types::VariantType>() {
-        return variant
-            .cases()
-            .iter()
-            .filter_map(|(_, payload)| *payload)
-            .any(|payload| may_hold_heap(ctx, payload));
-    }
-    false
+    crate::types::references(ctx, ty).exposed
 }
 
 /// Whether running `op` is observable beyond its results: it may throw or has another side
@@ -251,7 +134,10 @@ pub(crate) fn observable(ctx: &Context, op: Ptr<Operation>) -> bool {
     let dynamic = Operation::get_op_dyn(op, ctx);
     match op_cast::<dyn pliron::opts::dce::SideEffects>(dynamic.as_ref()) {
         Some(effects) => effects.has_self_side_effects(ctx),
-        None => OperationKind::classify(ctx, op) != OperationKind::None,
+        None => !matches!(
+            OperationKind::classify(ctx, op),
+            OperationKind::Absent(_) | OperationKind::Branch | OperationKind::PresenceTest
+        ),
     }
 }
 
@@ -259,46 +145,189 @@ pub(crate) fn observable(ctx: &Context, op: Ptr<Operation>) -> bool {
 /// its operands: an effectful intrinsic, or an observable operation of unknown kind whose
 /// effects go beyond its exception.
 pub(crate) fn writes_operands(ctx: &Context, op: Ptr<Operation>, kind: OperationKind) -> bool {
+    let operation = op.deref(ctx);
+    if operation.get_num_operands() == 0 {
+        return false;
+    }
+    let dynamic = (kind == OperationKind::Unknown).then(|| Operation::get_op_dyn(op, ctx));
+    let has_exception = dynamic
+        .as_deref()
+        .and_then(op_cast::<dyn PrimitiveSemantics>)
+        .is_some_and(|semantics| semantics.exception(ctx).is_some());
+    writes_operands_with(ctx, dynamic.as_deref(), &operation, kind, has_exception)
+}
+
+fn writes_operands_with(
+    ctx: &Context,
+    dynamic: Option<&dyn pliron::op::Op>,
+    operation: &Operation,
+    kind: OperationKind,
+    has_exception: bool,
+) -> bool {
+    if operation.get_num_operands() == 0 {
+        return false;
+    }
     let unmodelled = match kind {
         OperationKind::Intrinsic(intrinsic) => {
             intrinsic.policy().effect != crate::intrinsics::ServiceEffect::Pure
         }
         OperationKind::Unknown => {
-            crate::semantics::exception(ctx, op).is_none() && observable(ctx, op)
+            !has_exception
+                && dynamic
+                    .and_then(op_cast::<dyn pliron::opts::dce::SideEffects>)
+                    .is_none_or(|effects| effects.has_self_side_effects(ctx))
         }
         _ => false,
     };
     unmodelled
-        && op
-            .deref(ctx)
+        && operation
             .operands()
             .any(|value| may_hold_heap(ctx, value.get_type(ctx)))
 }
 
-/// Classify each operation once. Caller-dependent propagation runs in `ProgramFacts`.
-pub(crate) fn prepare(ctx: &Context, functions: &[FuncOp]) -> Result<Vec<LocalEffects>> {
-    let indices: HashMap<_, _> = functions
-        .iter()
-        .enumerate()
-        .map(|(i, f)| (f.get_symbol_name(ctx), i))
-        .collect();
-    let mut local: Vec<_> = functions
-        .iter()
-        .map(|f| LocalEffects {
-            effects: Effects {
-                atomic_construction: crate::calls::is_atomic_construction(ctx, f),
-                ..Effects::default()
-            },
-            asynchronous: is_async(ctx, f),
-            recursive: false,
-            loop_calls: HashSet::new(),
-            handled: HashSet::new(),
-        })
-        .collect();
-    let mut callees = vec![Vec::new(); functions.len()];
+fn classify_op(
+    ctx: &Context,
+    dynamic: &dyn pliron::op::Op,
+) -> (OperationKind, Allocation, Option<crate::attrs::ErrorKind>) {
+    if let Some(semantics) = op_cast::<dyn PrimitiveSemantics>(dynamic) {
+        (
+            semantics.kind(ctx),
+            semantics.allocation(ctx),
+            semantics.exception(ctx),
+        )
+    } else if op_cast::<dyn pliron::builtin::op_interfaces::BranchOpInterface>(dynamic).is_some() {
+        (OperationKind::Branch, Allocation::None, None)
+    } else {
+        (OperationKind::Unknown, Allocation::None, None)
+    }
+}
+
+fn call_callee(
+    ctx: &Context,
+    op: Ptr<Operation>,
+    asynchronous: bool,
+) -> Option<pliron::identifier::Identifier> {
+    if asynchronous {
+        Operation::get_op::<crate::AsyncCallOp>(op, ctx).map(|call| call.callee(ctx))
+    } else {
+        Operation::get_op::<crate::CallOp>(op, ctx).map(|call| call.callee(ctx))
+    }
+}
+
+/// Fast transitive check for `Effects::may_change(Observed::Fields)` used by argument promotion,
+/// avoiding SCC region analysis and unrelated effect bits.
+pub(crate) fn may_change_fields(
+    ctx: &Context,
+    functions: &[FuncOp],
+    mut visit_call: impl FnMut(usize, Ptr<Operation>, usize),
+) -> Vec<bool> {
+    let mut graph = CallGraph::new(ctx, functions);
+    let mut changes = vec![false; functions.len()];
     for (index, function) in functions.iter().enumerate() {
-        let atomic = local[index].effects.atomic_construction;
-        if atomic && local[index].asynchronous {
+        let mut writes = is_async(ctx, function);
+        for (_, op) in crate::block_operations(ctx, function) {
+            if let Some(call) = Operation::get_op::<crate::CallOp>(op, ctx) {
+                if let Some(target) = graph.connect(index, &call.callee(ctx)) {
+                    visit_call(index, op, target);
+                } else {
+                    writes = true;
+                }
+                continue;
+            }
+            if let Some(call) = Operation::get_op::<crate::AsyncCallOp>(op, ctx) {
+                if let Some(target) = graph.connect(index, &call.callee(ctx)) {
+                    visit_call(index, op, target);
+                }
+                writes = true;
+                continue;
+            }
+            if writes {
+                continue;
+            }
+            if Operation::is_op::<crate::FieldSetOp>(op, ctx)
+                || crate::is_any::<(
+                    crate::AwaitOp,
+                    crate::ForwardOp,
+                    crate::ForeignOp,
+                    crate::ResourceOp,
+                    crate::PromiseCombinatorOp,
+                )>(ctx, op)
+            {
+                writes = true;
+                continue;
+            }
+            let operation = op.deref(ctx);
+            if operation.get_num_operands() == 0 {
+                continue;
+            }
+            if let Some(intr) = Operation::get_op::<crate::IntrinsicOp>(op, ctx) {
+                if intr.intrinsic(ctx).policy().effect != crate::intrinsics::ServiceEffect::Pure
+                    && operation
+                        .operands()
+                        .any(|value| may_hold_heap(ctx, value.get_type(ctx)))
+                {
+                    writes = true;
+                }
+                continue;
+            }
+            let dynamic = Operation::get_op_dyn(op, ctx);
+            let (kind, _, exc) = classify_op(ctx, dynamic.as_ref());
+            if writes_operands_with(ctx, Some(dynamic.as_ref()), &operation, kind, exc.is_some()) {
+                writes = true;
+            }
+        }
+        changes[index] = writes;
+    }
+    for group in graph.callees_first() {
+        let writes = group
+            .nodes
+            .iter()
+            .any(|&i| changes[i] || graph.callees[i].iter().any(|&j| changes[j]));
+        for i in group.nodes {
+            changes[i] = writes;
+        }
+    }
+    changes
+}
+
+fn cyclic_blocks(
+    ctx: &Context,
+    function: &FuncOp,
+) -> pliron::utils::table::HSet<Ptr<pliron::basic_block::BasicBlock>> {
+    use pliron::linked_list::ContainsLinkedList;
+    let region = function.get_region(ctx);
+    let mut blocks = region.deref(ctx).iter(ctx);
+    if let (Some(only), None) = (blocks.next(), blocks.next()) {
+        let self_loop = only
+            .deref(ctx)
+            .get_terminator(ctx)
+            .is_some_and(|term| term.deref(ctx).successors().any(|succ| succ == only));
+        let mut set = pliron::utils::table::HSet::new();
+        if self_loop {
+            set.insert(only);
+        }
+        return set;
+    }
+    sccs_in_topological_order(ctx, &region)
+        .into_iter()
+        .filter(|component| component.is_cyclic)
+        .flat_map(|component| component.nodes)
+        .collect()
+}
+
+/// Resolve context-independent effects once. Failure still depends on handlers and promise outcomes.
+pub(crate) fn prepare(
+    ctx: &Context,
+    functions: &[FuncOp],
+    mut visit: impl FnMut(usize, Ptr<Operation>, OperationKind, Option<usize>),
+) -> Result<Vec<Effects>> {
+    let mut graph = CallGraph::new(ctx, functions);
+    let mut local = Vec::with_capacity(functions.len());
+    let mut loop_calls = vec![Vec::new(); functions.len()];
+    for (index, function) in functions.iter().enumerate() {
+        let meta = crate::calls::function_meta(ctx, function);
+        let atomic = meta.atomic_construction;
+        if atomic && meta.asynchronous {
             return pliron::verify_err!(
                 function.loc(ctx),
                 AtomicConstructionError {
@@ -307,34 +336,37 @@ pub(crate) fn prepare(ctx: &Context, functions: &[FuncOp]) -> Result<Vec<LocalEf
                 }
             );
         }
-        let mut effects = local[index].effects;
-        let cyclic_blocks: HashSet<_> = sccs_in_topological_order(ctx, &function.get_region(ctx))
-            .into_iter()
-            .filter(|component| component.is_cyclic)
-            .flat_map(|component| component.nodes)
-            .collect();
+        let mut effects = Effects {
+            atomic_construction: atomic,
+            allocates: meta.asynchronous,
+            may_suspend: meta.asynchronous,
+            ..Effects::default()
+        };
+        let cyclic_blocks = cyclic_blocks(ctx, function);
+        let has_cycles = !cyclic_blocks.is_empty();
         for (block, op) in crate::block_operations(ctx, function) {
-            let callee = callee(ctx, op);
-            let target = callee.as_ref().and_then(|name| indices.get(name)).copied();
-            if crate::exceptions::is_handled(ctx, op) {
-                local[index].handled.insert(op);
-            }
-            let kind = OperationKind::classify(ctx, op);
-            let allocation = allocation(ctx, op);
+            let dynamic = Operation::get_op_dyn(op, ctx);
+            let (kind, allocation, exc) = classify_op(ctx, dynamic.as_ref());
+            let (call, async_call) = match kind {
+                OperationKind::Call { asynchronous } => (true, asynchronous),
+                _ => (false, false),
+            };
+            let target = if call {
+                call_callee(ctx, op, async_call).and_then(|name| graph.connect(index, &name))
+            } else {
+                None
+            };
+            visit(index, op, kind, target);
             let intrinsic = match kind {
                 OperationKind::Intrinsic(i) => Some(i),
                 _ => None,
             };
-            let call = kind
-                == OperationKind::Call {
-                    asynchronous: false,
-                };
-            let async_call = kind == OperationKind::Call { asynchronous: true };
             let wait = kind == OperationKind::Await;
             let foreign = matches!(kind, OperationKind::Foreign(_));
             if atomic {
-                let closed = callee.is_none()
-                    || target.is_some_and(|i| local[i].effects.atomic_construction);
+                let closed = !call
+                    || target
+                        .is_some_and(|i| crate::calls::is_atomic_construction(ctx, &functions[i]));
                 let unsafe_effect =
                     allocation == Allocation::Conservative || async_call || wait || foreign;
                 if !closed || unsafe_effect {
@@ -343,7 +375,7 @@ pub(crate) fn prepare(ctx: &Context, functions: &[FuncOp]) -> Result<Vec<LocalEf
                         |i| i.name().to_owned(),
                     );
                     return pliron::verify_err!(
-                        Operation::get_op_dyn(op, ctx).loc(ctx),
+                        dynamic.loc(ctx),
                         AtomicConstructionError {
                             function: function.get_symbol_name(ctx).to_string(),
                             operation
@@ -351,12 +383,52 @@ pub(crate) fn prepare(ctx: &Context, functions: &[FuncOp]) -> Result<Vec<LocalEf
                     );
                 }
             }
-            let writes_record = matches!(kind, OperationKind::Mutate(Mutation::Field { .. }));
-            effects.writes_record |= writes_record;
+            effects.writes_record |= matches!(kind, OperationKind::Mutate(Mutation::Field { .. }));
             effects.writes_state |= matches!(kind, OperationKind::Mutate(_)) || foreign;
             effects.shrinks_arrays |= kind == OperationKind::Mutate(Mutation::Truncate);
-            effects.writes_operands |= writes_operands(ctx, op, kind);
             let operation = op.deref(ctx);
+            let opaque_write =
+                writes_operands_with(ctx, Some(dynamic.as_ref()), &operation, kind, exc.is_some());
+            effects.writes_operands |= opaque_write;
+            // The destination may be an alias of any retained child. Extension
+            // can replace the backing allocation even for scalar arrays.
+            let retention = match kind {
+                OperationKind::Mutate(
+                    m @ (Mutation::Local | Mutation::Field { .. } | Mutation::InBoundsElement),
+                ) if m.stored_operand().is_some_and(|i| {
+                    !crate::types::is_reference(ctx, operation.get_operand(i).get_type(ctx))
+                }) && allocation == Allocation::None =>
+                {
+                    Retention::Stable
+                }
+                OperationKind::Mutate(_) => Retention::StoresReference,
+                OperationKind::Intrinsic(
+                    crate::Intrinsic::BytesSet
+                    | crate::Intrinsic::BytesLength
+                    | crate::Intrinsic::BytesGet
+                    | crate::Intrinsic::BytesNew,
+                ) => Retention::Stable,
+                OperationKind::Intrinsic(i)
+                    if i.policy().effect != crate::intrinsics::ServiceEffect::Pure
+                        || operation
+                            .operands()
+                            .any(|v| crate::types::is_reference(ctx, v.get_type(ctx))) =>
+                {
+                    Retention::Unknown
+                }
+                OperationKind::PromiseSettle(_) | OperationKind::Foreign(_) => Retention::Unknown,
+                _ if opaque_write
+                    || crate::is_any::<(
+                        crate::NativeJsonOp,
+                        crate::JsonBoxOp,
+                        crate::InstallCallableMetaOp,
+                    )>(ctx, op) =>
+                {
+                    Retention::Unknown
+                }
+                _ => Retention::Stable,
+            };
+            effects.retention = effects.retention.max(retention);
             effects.task_state |= intrinsic
                 .is_some_and(|i| i.policy().effect != crate::intrinsics::ServiceEffect::Pure)
                 || operation
@@ -364,27 +436,29 @@ pub(crate) fn prepare(ctx: &Context, functions: &[FuncOp]) -> Result<Vec<LocalEf
                     .chain(operation.results())
                     .any(|value| {
                         crate::types::is_reference(ctx, value.get_type(ctx))
-                            && value
-                                .defining_op()
-                                .is_none_or(|def| !Operation::is_op::<StringConstOp>(def, ctx))
+                            && value.defining_op().is_none_or(|def| {
+                                !crate::is_any::<(StringConstOp, crate::GlobalOp)>(ctx, def)
+                            })
                     });
-            if !call && !wait {
-                let throws = crate::intrinsics::may_throw(ctx, op);
+            if !wait && (!call || async_call) {
+                let throws = match intrinsic {
+                    Some(i) => i.throws_at(ctx, op),
+                    None => exc.is_some(),
+                };
                 // The raw ABI keeps the unwrap status even when a presence
                 // proof removes the check and the need for a WIT error channel.
                 if throws || Operation::is_op::<crate::UnwrapOp>(op, ctx) {
-                    effects.failure = local[index].fail(effects.failure, op, throws);
+                    effects.failure = effects.failure.raised(ctx, function, op, throws);
                 }
             }
             let allocates = allocation != Allocation::None || async_call;
             effects.allocates |= allocates;
-            if cyclic_blocks.contains(&block) {
+            if has_cycles && cyclic_blocks.contains(&block) {
                 effects.repeated_allocations |= allocates;
-                if callee.is_some() {
-                    local[index].loop_calls.insert(op);
+                if let Some(target) = target {
+                    loop_calls[index].push(target);
                 }
             }
-            effects.may_collect |= !atomic && allocation != Allocation::None;
             effects.may_suspend |= wait || async_call || matches!(kind, OperationKind::Combine(_));
             effects.may_reenter |= foreign;
             // The caller can detach a function even when it awaits the host operation itself.
@@ -400,15 +474,14 @@ pub(crate) fn prepare(ctx: &Context, functions: &[FuncOp]) -> Result<Vec<LocalEf
                         .is::<crate::types::PromiseType>()
                 });
             effects.unknown_helper_bound |= foreign
-                || intrinsic.is_some_and(|i| i.policy().allocation == Allocation::Conservative)
+                || intrinsic.is_some_and(|i| {
+                    i.policy().allocation == Allocation::Conservative && !i.bounded_buffer(ctx, op)
+                })
                 || matches!(kind, OperationKind::Stringify | OperationKind::JsonDecode);
-            if let Some(target) = target {
-                callees[index].push(target);
-            } else if callee.is_some() {
+            if call && target.is_none() {
                 // An unknown callee may do anything but break atomic construction.
                 effects = Effects {
                     allocates: true,
-                    may_collect: true,
                     may_suspend: true,
                     may_reenter: true,
                     host_work: true,
@@ -417,26 +490,30 @@ pub(crate) fn prepare(ctx: &Context, functions: &[FuncOp]) -> Result<Vec<LocalEf
                     shrinks_arrays: true,
                     writes_operands: true,
                     task_state: true,
+                    retention: Retention::Unknown,
                     unknown_helper_bound: true,
                     ..effects
                 };
-                if call {
-                    effects.failure = local[index].fail(effects.failure, op, true);
+                if !async_call {
+                    effects.failure = effects.failure.raised(ctx, function, op, true);
                 }
             }
         }
-        effects.allocates |= local[index].asynchronous;
-        effects.may_suspend |= local[index].asynchronous;
-        effects.may_collect |= effects.may_suspend || effects.may_reenter;
-        local[index].effects = effects;
+        local.push(effects);
     }
-    for index in pliron_control::graph::components(&callees)
-        .into_iter()
-        .filter(|scc| scc.is_cyclic)
-        .flat_map(|scc| scc.nodes)
-    {
-        local[index].recursive = true;
-        local[index].effects.repeated_allocations |= local[index].effects.allocates;
+    for group in graph.callees_first() {
+        let mut summary = Effects::default();
+        for &i in &group.nodes {
+            summary.include(local[i]);
+            for &j in &graph.callees[i] {
+                summary.include(local[j]);
+            }
+            summary.repeated_allocations |= loop_calls[i].iter().any(|&j| local[j].allocates);
+        }
+        summary.repeated_allocations |= group.is_cyclic && summary.allocates;
+        for i in group.nodes {
+            local[i].include(summary);
+        }
     }
     Ok(local)
 }

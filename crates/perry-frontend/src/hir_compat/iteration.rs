@@ -75,7 +75,8 @@ pub(crate) fn selected_operand(expr: &Expr, arm: usize) -> Option<(Option<&Expr>
         )),
         Expr::Logical { left, right, .. }
         | Expr::Binary { left, right, .. }
-        | Expr::Compare { left, right, .. } => Some(if arm == 1 {
+        | Expr::Compare { left, right, .. }
+        | Expr::ObjectIs(left, right) => Some(if arm == 1 {
             (Some(left), right)
         } else {
             (None, left)
@@ -141,6 +142,37 @@ fn definition(stmt: &Stmt) -> Option<(LocalId, &Expr)> {
         Stmt::Expr(Expr::LocalSet(id, value)) => Some((*id, value)),
         _ => None,
     }
+}
+
+/// A single write at each step from zero cannot skip ahead of the initialized prefix.
+pub(crate) fn is_dense_fill(
+    counter: LocalId,
+    init: Option<&Stmt>,
+    step: Option<&Expr>,
+    body: &[Stmt],
+) -> bool {
+    let [Stmt::Expr(write)] = body else {
+        return false;
+    };
+    let Some(Reference {
+        object: Expr::LocalGet(_),
+        key: MemberKey::Computed(Expr::LocalGet(index), _),
+        access: Access::Assign(value),
+    }) = Reference::of(write)
+    else {
+        return false;
+    };
+    *index == counter
+        && matches!(init.and_then(definition), Some((id, Expr::Integer(0))) if id == counter)
+        && matches!(step, Some(Expr::Update { id, op: perry_hir::ir::UpdateOp::Increment, .. }) if *id == counter)
+        && matches!(
+            value,
+            Expr::LocalGet(_)
+                | Expr::Integer(_)
+                | Expr::Number(_)
+                | Expr::String(_)
+                | Expr::Bool(_)
+        )
 }
 
 pub(crate) struct Iteration<'a> {

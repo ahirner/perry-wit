@@ -1,6 +1,72 @@
 use crate::node_oracle::assert_numbers;
 
 #[test]
+fn property_reads_preserve_identity_effects_and_absence() -> anyhow::Result<()> {
+    let lookup = include_str!("../fixtures/observations/lookup.js");
+    let storage = include_str!("../fixtures/observations/storage.js");
+    let tools = include_str!("../fixtures/observations/tools.js");
+    for (name, source, expected) in [
+        ("lookup.js", lookup, 9.),
+        ("storage.js", storage, 23.),
+        ("tools.js", tools, 5.),
+    ] {
+        // The raw Core export must have a numeric ABI even when run() reads a dynamic field.
+        let probe = format!(
+            "{source}\nexport function probe() {{ const value = run(); return typeof value === 'number' ? +value : NaN }}"
+        );
+        crate::node_oracle::assert_exports(name, &probe, &[("probe", &[], expected)])?;
+    }
+    assert_numbers(
+        r#"
+        function position(match: any) { return match.index; }
+        export function run(found: number) {
+            try { return +position(/b/.exec(found ? "ab" : "a")); }
+            catch (e) { return e instanceof TypeError ? -1 : -2; }
+        }
+        function read(this: Counter) { return this.count }
+        class Counter {
+            count = 0
+            get next() { this.count++; return read }
+        }
+        export function calls() {
+            const cell = new Counter()
+            return 10 * cell.next() + cell.next.call(cell)
+        }
+        "#,
+        &[("run", &[1.], 1.), ("run", &[0.], -1.), ("calls", &[], 12.)],
+    )?;
+    for source in [
+        include_str!("../fixtures/observations/iterator.ts"),
+        include_str!("../fixtures/observations/reentry.ts"),
+    ] {
+        assert_numbers(
+            source,
+            &[("run", &[1.], 1.), ("run", &[0.], 7.), ("run", &[-1.], 7.)],
+        )?;
+    }
+    assert_numbers(
+        r#"
+        export function indirect(): number {
+            const items = [1];
+            const row: any = { value: { x: 1 } };
+            function install(xs: any, target: any) {
+                target.value = 6;
+                xs[Symbol.iterator] = () => [7].values();
+            }
+            const callbacks: any = new WeakMap();
+            const key = {};
+            callbacks.set(key, install);
+            callbacks.get(key)(items, row);
+            if (row.value !== 6) return -2;
+            for (const n of items) return n;
+            return -1;
+        }
+        "#,
+        &[("indirect", &[], 7.)],
+    )
+}
+
+#[test]
 fn recursive_union_stabilizes_a_fold_accumulator() -> anyhow::Result<()> {
     assert_numbers(
         r#"
@@ -38,6 +104,136 @@ export function run(n: number) {
 "#,
         &[("run", &[0.0], 1.0), ("run", &[5.0], 5.0)],
     )
+}
+
+#[test]
+fn mixed_equality_coerces_only_present_values_of_different_kinds() -> anyhow::Result<()> {
+    let source = r#"
+export function run(x: number) {
+    const text = x ? '0' : '';
+    if (text != 0 || (text == '0') !== (x !== 0)) return 1;
+    if ((x == true) !== (x === 1) || false == NaN || true === 1) return 2;
+    const n: number | null = x ? 0 : null;
+    const b: boolean | undefined = x ? false : undefined;
+    if (n != b || n === b || (n == false) !== (x !== 0)) return 3;
+    if (9007199254740993n == 9007199254740992 || 9007199254740993n != "9007199254740993") return 4;
+    function item(x: number): bigint | string { return x ? BigInt("9007199254740993") : "0"; }
+    if (item(x) !== item(x)) return 6;
+    const raw = JSON.parse(x ? '"4"' : '3');
+    if ((raw % 2 == 0) !== (x === 1) || raw + "2" != (x ? 42 : 32)) return 5;
+    return 0;
+}
+"#;
+    assert_numbers(source, &[("run", &[0.], 0.), ("run", &[1.], 0.)])
+}
+
+#[test]
+fn loose_equality_observes_conversions_after_both_operands() -> anyhow::Result<()> {
+    let source = r#"
+export function run(x: number) {
+    let trace = "";
+    const s = Symbol("n");
+    function left() {
+        trace += "l";
+        return { [Symbol.toPrimitive](hint: string) { trace += hint; return x ? s : "1"; } };
+    }
+    function right() { trace += "r"; return x ? s : true; }
+    if (left() != right() || trace !== "lrdefault") return 1;
+    const a = left();
+    if (a == null || a != a || a == {} || trace !== "lrdefaultl") return 2;
+    if (s == 0 || 1n == s || { valueOf: () => null } == false) return 3;
+    if (s.valueOf() !== s || Object(s).valueOf() !== s || s == Symbol("n")) return 4;
+    if (Object(s)[Symbol.toPrimitive]("number") !== s || Object(s) != s) return 9;
+    const value = { valueOf: () => "1", toString: () => "0" };
+    if (value + "" !== "1" || value + 0 !== "10") return 5;
+    try { if ({ valueOf() { throw a; } } == 1) return 6; }
+    catch (e) { return e === a ? 0 : 7; }
+    return 8;
+}
+"#;
+    assert_numbers(source, &[("run", &[0.], 0.), ("run", &[1.], 0.)])
+}
+
+#[test]
+fn indexed_functions_preserve_truth_and_identity() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+export function run() {
+    const values = [() => 7];
+    let i = 0;
+    function next() { return !!values[i++]; }
+    if (!next() || next() || i !== 2) return 1;
+    if (typeof values[0] !== "function" || typeof values[1] !== "undefined") return 2;
+    if (Object.is([() => 7][0], 0)) return 3;
+    const f = () => 1;
+    const aliases = [f, f];
+    function make() { return () => 1; }
+    const fresh = [make(), make()];
+    return Object.is(aliases[0], aliases[1]) && !Object.is(fresh[0], fresh[1]) ? 0 : 4;
+}
+"#,
+        &[("run", &[], 0.0)],
+    )
+}
+
+#[test]
+fn boxed_url_uses_its_prototype_conversion() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+export function run() {
+    const url = new URL("https://a.example/path");
+    const input = Object(url);
+    url.pathname = "/changed";
+    return new URL(input).href === "https://a.example/changed" ? 0 : 1;
+}
+"#,
+        &[("run", &[], 0.0)],
+    )
+}
+
+#[test]
+fn reflective_writes_survive_url_conversion() -> anyhow::Result<()> {
+    for body in [
+        r#"
+    const { assign } = Object;
+    let calls = 0;
+    assign(url, { toString() { calls++; return "https://b.com/"; } });
+    if (new URL(url).hostname !== "b.com" || calls !== 1) return 1;
+    return url.toString() === "https://b.com/" && calls === 2 ? 0 : 2;
+"#,
+        r#"
+    const put = Object.assign.bind(Object, url);
+    function copy(source: { a: number }) { put(source); }
+    const source = { a: 1, [Symbol.toPrimitive]() { throw 7; } };
+    copy(source);
+    try { new URL(url); } catch (e) { return e === 7 ? 0 : 1; }
+    return 2;
+"#,
+        r#"
+    const put = Reflect.get(Reflect, "set");
+    put(url, Symbol.toPrimitive, () => "https://b.com/");
+    return new URL(url).hostname === "b.com" ? 0 : 1;
+"#,
+        r#"
+    const put = Reflect.set;
+    if (!put({}, "toString", () => "https://b.com/", url)) return 1;
+    if (new URL(url).hostname !== "b.com") return 2;
+    put(url, Symbol.toPrimitive, () => { throw 12; });
+    try { new URL(url); } catch (e) { return e === 12 ? 0 : 3; }
+    return 4;
+"#,
+    ] {
+        let source = format!(
+            r#"
+export function run() {{
+    const url = new URL("https://a.com/");
+{body}
+}}
+"#
+        );
+        assert_numbers(&source, &[("run", &[], 0.0)])?;
+    }
+    Ok(())
 }
 
 #[test]

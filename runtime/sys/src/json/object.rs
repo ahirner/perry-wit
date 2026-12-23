@@ -8,19 +8,20 @@
 //! once, so lookup stops at the first match. An `ARRAY` node points to its element array, where
 //! a hole is the static `ABSENT` node. Parents hold children only through these traced arrays,
 //! which start inline after the node and move out when they outgrow it.
-use super::{NODE_BYTES, address, kind::*, member, pointer, set_word, word};
+use super::{NODE_BYTES, SHARED_INTEGERS, address, kind::*, member, pointer, set_word, word};
+use crate::layout::array::ArrayExtent;
 
-/// `OBJECT`: its layout. `ARRAY`: the capacity of its element array.
+/// An object's own layout.
 const LAYOUT: usize = 8;
 /// `OBJECT`: its slots. `ARRAY`: its elements.
 const SLOTS: usize = 16;
 /// `OBJECT`: its member count. `ARRAY`: its length.
 const COUNT: usize = super::MEMBER_COUNT;
-/// An `ARRAY`'s element capacity.
-const ARRAY_CAPACITY: usize = 8;
-/// The capacity of the slots or elements stored inline after the node.
-const INLINE: usize = 24;
-/// The wrapped primitive pointer immediately precedes the inline slots.
+/// Number of initialized slots in an array, including explicit holes.
+const DENSE_END: usize = 8;
+/// Objects keep their inline capacity here, arrays their current buffer capacity.
+const CAPACITY: usize = super::RESUME_INDEX;
+/// The private slot immediately precedes the inline slots. Both are traced.
 static OBJECT_SHAPE: [u32; 5] = [
     crate::TAIL | super::METADATA as u32,
     3,
@@ -65,22 +66,16 @@ pub fn hole() -> *mut u8 {
     (&raw const HOLE).cast::<u8>().cast_mut()
 }
 
-/// Shared nodes of the integers below 256, zeroed (so they take no data) until first used.
-static mut INTEGERS: [Static; 256] = [const { Static([0; 8]) }; 256];
+/// Shared integer nodes take no data until first used.
+static mut INTEGERS: [Static; SHARED_INTEGERS] = [const { Static([0; 8]) }; SHARED_INTEGERS];
 
 /// The shared node of a small non-negative integer, which nothing writes.
 pub fn small_integer(value: f64) -> Option<*mut u8> {
-    let index = value as u32;
-    if index >= 256 || f64::from(index).to_bits() != value.to_bits() {
-        return None;
-    }
+    let index = super::shared_integer(value)?;
     // SAFETY: the index is in bounds, and the single guest thread fills a node before sharing
     // it, with the value its position fixes.
     unsafe {
-        let node = (&raw mut INTEGERS)
-            .cast::<Static>()
-            .add(index as usize)
-            .cast::<u8>();
+        let node = (&raw mut INTEGERS).cast::<Static>().add(index).cast::<u8>();
         if word(node, 0) == 0 {
             node.add(8).cast::<u64>().write(value.to_bits());
             set_word(node, 0, NUMBER);
@@ -252,6 +247,34 @@ pub unsafe fn find(object: *mut u8, name: Name) -> Option<Member> {
     }
 }
 
+/// The numeric index of an indexed property.
+///
+/// # Safety
+/// As [key].
+pub unsafe fn member_index(object: *mut u8, member: Member) -> Option<u32> {
+    unsafe {
+        if word(pointer(object, LAYOUT), HEADER + 8 * member.0 as usize) & INDEX == 0 {
+            return None;
+        }
+        super::array_index(crate::bytes(key(object, member)))
+    }
+}
+
+/// Last array-index key before `end`. Index keys are the sorted prefix of the layout.
+///
+/// # Safety
+/// `object` is null or a live, finished `OBJECT`.
+pub unsafe fn last_index(object: *mut u8, end: u32) -> Option<(u32, Member)> {
+    if object.is_null() {
+        return None;
+    }
+    unsafe {
+        let rank = position(pointer(object, LAYOUT), word(object, COUNT), Some(end));
+        let member = Member(rank.checked_sub(1)?);
+        Some((member_index(object, member)?, member))
+    }
+}
+
 /// Give `object` a layout of its own with room for `extra` more members.
 ///
 /// # Safety
@@ -274,7 +297,9 @@ unsafe fn own_layout(object: *mut u8, extra: u32) -> *mut u8 {
                 8 * count as usize,
             );
         }
-        let slots = if word(object, INLINE) >= capacity {
+        let slots = if word(object, CAPACITY) >= capacity
+            && !super::ObjectSlot::Generator.matches(word(object, super::NODE_FLAGS))
+        {
             inline(object)
         } else {
             new_pointers(capacity)
@@ -666,7 +691,7 @@ fn container(kind: u32, capacity: u32) -> *mut u8 {
         set_word(node, 0, kind);
         if capacity != 0 {
             set_word(node, SLOTS, address(inline(node)));
-            set_word(node, INLINE, capacity);
+            set_word(node, CAPACITY, capacity);
         }
     }
     node
@@ -685,7 +710,7 @@ fn inline(node: *mut u8) -> *mut u8 {
 unsafe fn move_slots(node: *mut u8, slots: *mut u8, count: u32) {
     unsafe {
         let old = pointer(node, SLOTS);
-        if slots != old {
+        if slots != old && count != 0 {
             core::ptr::copy_nonoverlapping(old, slots, 4 * count as usize);
             if old == inline(node) {
                 core::ptr::write_bytes(old, 0, 4 * count as usize);
@@ -697,7 +722,11 @@ unsafe fn move_slots(node: *mut u8, slots: *mut u8, count: u32) {
 
 /// A fresh object with the given prototype and no members yet, with inline room for four.
 pub fn new_object(prototype: *mut u8) -> *mut u8 {
-    let object = container(OBJECT, 4);
+    new_with_capacity(prototype, 4)
+}
+
+pub fn new_with_capacity(prototype: *mut u8, capacity: u32) -> *mut u8 {
+    let object = container(OBJECT, capacity);
     unsafe { set_word(object, super::PROTOTYPE_OFFSET, address(prototype)) };
     object
 }
@@ -709,18 +738,51 @@ pub fn new_object(prototype: *mut u8) -> *mut u8 {
 /// The keys are distinct live `STRING` nodes that name no array index, so their order is
 /// property order; the values are live nodes or null.
 pub unsafe fn literal<const N: usize>(members: [(*mut u8, *mut u8); N]) -> *mut u8 {
+    unsafe { from_layout(new_layout(N as u32), members) }
+}
+
+/// Each result owns its two slots. Key and attribute changes detach the shared layout.
+pub fn iterator_result(value: *mut u8, done: bool) -> *mut u8 {
+    use super::keys;
+
+    static mut RESULT: [u32; HEADER / 4 + 4] = [0; HEADER / 4 + 4];
+    // SAFETY: the single guest thread initializes the layout with static keys
+    // before sharing it. SHARED forces a private copy on the first change.
+    unsafe {
+        let layout = (&raw mut RESULT).cast::<u8>();
+        set_word(layout, 8, SHARED | 2);
+        from_layout(
+            layout,
+            [
+                (keys::VALUE.node(), value),
+                (keys::DONE.node(), boolean(done)),
+            ],
+        )
+    }
+}
+
+/// # Safety
+/// The layout has space for the given keys and starts empty or already describes
+/// the same keys in the same order. The members meet the requirements of [literal].
+unsafe fn from_layout<const N: usize>(
+    layout: *mut u8,
+    members: [(*mut u8, *mut u8); N],
+) -> *mut u8 {
     let count = N as u32;
     let object = container(OBJECT, count);
-    let layout = new_layout(count);
     let slots = inline(object);
     unsafe {
-        for (i, (key, value)) in members.into_iter().enumerate() {
-            let meta = Name::from_bytes(crate::bytes(key)).meta | member::ENUMERABLE;
-            set_word(layout, HEADER + 8 * i, meta);
-            set_word(layout, HEADER + 8 * i + 4, address(key));
+        if word(layout, 0) == 0 {
+            for (i, &(key, _)) in members.iter().enumerate() {
+                let meta = Name::from_bytes(crate::bytes(key)).meta | member::ENUMERABLE;
+                set_word(layout, HEADER + 8 * i, meta);
+                set_word(layout, HEADER + 8 * i + 4, address(key));
+            }
+            set_word(layout, 0, count);
+        }
+        for (i, (_, value)) in members.into_iter().enumerate() {
             set_word(slots, 4 * i, address(value));
         }
-        set_word(layout, 0, count);
         set_word(object, LAYOUT, address(layout));
         set_word(object, COUNT, count);
     }
@@ -769,69 +831,88 @@ pub unsafe fn copy(object: *mut u8) -> *mut u8 {
 
 /// An empty array with room for `capacity` elements.
 pub fn with_capacity(capacity: u32) -> *mut u8 {
-    let array = container(ARRAY, capacity);
-    unsafe { set_word(array, ARRAY_CAPACITY, capacity) };
-    array
+    container(ARRAY, capacity)
 }
 
-/// An array's element at `index`, a hole being the `ABSENT` node; null past the end.
+/// Materialized prefix of a live `ARRAY`. Higher indices can only occur in its property object.
+///
+/// # Safety
+/// `array` is a live `ARRAY` node.
+pub unsafe fn dense_length(array: *mut u8) -> u32 {
+    unsafe { word(array, DENSE_END) }
+}
+
+/// Dense element, or a hole for every index outside the materialized prefix.
 ///
 /// # Safety
 /// `array` is a live `ARRAY` node.
 pub unsafe fn element(array: *mut u8, index: u32) -> *mut u8 {
     unsafe {
-        if index >= word(array, COUNT) {
-            return core::ptr::null_mut();
+        if index >= dense_length(array) {
+            return hole();
         }
         pointer(pointer(array, SLOTS), 4 * index as usize)
     }
 }
 
-/// Set element `index`, growing the array with holes; `value` is a live node, null for
-/// `undefined`, or [hole] to delete.
+/// Overwrite or append one slot. A write across a gap goes to the ordered property object.
 ///
 /// # Safety
-/// `array` is a live `ARRAY` node; `index` is an array index, below `u32::MAX`.
-pub unsafe fn set_element(array: *mut u8, index: u32, value: *mut u8) {
+/// `array` is a live `ARRAY`, `index` is below `u32::MAX`, and `value` is a live node or null.
+pub unsafe fn store_element(array: *mut u8, index: u32, value: *mut u8) -> bool {
     unsafe {
-        let length = word(array, COUNT);
-        if index >= length {
-            let needed = index + 1;
-            let capacity = word(array, ARRAY_CAPACITY);
-            if needed > capacity {
-                let grown = needed.max(capacity.saturating_mul(2)).max(4);
-                move_slots(array, new_pointers(grown), length);
-                set_word(array, ARRAY_CAPACITY, grown);
+        let end = dense_length(array);
+        let Some(next) = ArrayExtent::after_write(end, index) else {
+            return false;
+        };
+        if next > end {
+            let capacity = word(array, CAPACITY);
+            if end == capacity {
+                let grown = capacity.saturating_mul(2).max(4);
+                move_slots(array, new_pointers(grown), end);
+                set_word(array, CAPACITY, grown);
             }
-            let elements = pointer(array, SLOTS);
-            for i in length..index {
-                set_word(elements, 4 * i as usize, address(hole()));
+            set_word(array, DENSE_END, next);
+            if end == length(array) {
+                set_word(array, COUNT, next);
             }
-            set_word(array, COUNT, needed);
         }
         set_word(pointer(array, SLOTS), 4 * index as usize, address(value));
+        true
     }
 }
 
-/// Truncate the array to `length` elements, or grow it with holes.
+/// Make an index absent in the dense prefix. Extend the logical length if needed.
 ///
 /// # Safety
-/// `array` is a live `ARRAY` node.
-pub unsafe fn set_length(array: *mut u8, length: u32) {
+/// `array` is a live `ARRAY`; `index` is below `u32::MAX`.
+pub unsafe fn make_hole(array: *mut u8, index: u32) {
     unsafe {
-        match length.checked_sub(1) {
-            Some(last) if length > word(array, COUNT) => set_element(array, last, hole()),
-            _ => set_word(array, COUNT, length.min(word(array, COUNT))),
+        if index >= length(array) {
+            set_length(array, index + 1);
+        } else if index < dense_length(array) {
+            set_word(pointer(array, SLOTS), 4 * index as usize, address(hole()));
         }
     }
 }
 
-/// Append an element.
+/// Resize without allocating storage for holes outside the dense prefix.
 ///
 /// # Safety
-/// As [set_element].
+/// `array` is a live `ARRAY`; any truncated properties have already been removed.
+pub unsafe fn set_length(array: *mut u8, len: u32) {
+    unsafe {
+        set_word(array, DENSE_END, dense_length(array).min(len));
+        set_word(array, COUNT, len);
+    }
+}
+
+/// Append to an array under construction.
+///
+/// # Safety
+/// The live `ARRAY` has only dense elements, and room in its length for one more.
 pub unsafe fn push(array: *mut u8, value: *mut u8) {
-    unsafe { set_element(array, word(array, COUNT), value) }
+    unsafe { assert!(store_element(array, length(array), value)) }
 }
 
 /// The array's length.
@@ -843,7 +924,7 @@ pub unsafe fn length(array: *mut u8) -> u32 {
 }
 
 /// Lazy ordinary-property object attached to an `ARRAY` node at offset 12 (traced by
-/// `ARRAY_SHAPE`), holding non-index own properties and any overridden prototype.
+/// `ARRAY_SHAPE`), holding sparse and reconfigured indices, named properties and any overridden prototype.
 ///
 /// # Safety
 /// `array` is a live `ARRAY` node.

@@ -1,13 +1,50 @@
 //! Built-in function reading, reflective observation, and activation.
 use super::*;
 
-pub(super) fn numeric_name(name: &str) -> bool {
-    name.parse::<f64>().is_ok()
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct ActivationState {
+    homes: Homes,
+    boxed_call: bool,
+    reads_constructor: bool,
+    mutates_dynamic: bool,
+    dynamic_epoch: u32,
+    observed_epoch: u32,
+}
+
+#[derive(Clone, Copy)]
+enum KeyQuery<'a> {
+    Name(&'a str),
+    Symbol(&'a str),
+    AllSymbols,
+    AllNames,
+    Getter(&'a str),
+    AllGetters,
+    Any,
+}
+
+impl KeyQuery<'_> {
+    fn matches_name(self, name: &str) -> bool {
+        match self {
+            Self::Name(wanted) => name == wanted,
+            Self::AllNames | Self::Any => true,
+            Self::Getter(wanted) => name == "__proto__" && wanted == "__proto__",
+            Self::AllGetters => name == "__proto__",
+            Self::Symbol(_) | Self::AllSymbols => false,
+        }
+    }
+
+    fn matches_symbol(self, name: &str) -> bool {
+        match self {
+            Self::Symbol(wanted) => name == wanted,
+            Self::AllSymbols | Self::Any => true,
+            _ => false,
+        }
+    }
 }
 
 pub(super) enum Key {
-    Number,
-    IndexName,
+    Number(Option<u32>),
+    IndexName(u32),
     Name(shapes::TypeName),
     BigInt,
     Other,
@@ -17,18 +54,11 @@ pub(super) enum Key {
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn key(&self, ty: Ty) -> Key {
         match self.types.kind(ty) {
-            TyKind::Literal(name)
-                if perry_mir::array_index(name.get(self.ctx).as_bytes()).is_none() =>
-            {
-                Key::Name(name)
-            }
-            TyKind::NumberLiteral(bits)
-                if perry_mir::numeric_index(f64::from_bits(bits)).is_none() =>
-            {
-                Key::Other
-            }
-            TyKind::Literal(_) => Key::IndexName,
-            TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 => Key::Number,
+            TyKind::Literal(name) => perry_mir::array_index(name.get(self.ctx).as_bytes())
+                .map_or(Key::Name(name), Key::IndexName),
+            TyKind::NumberLiteral(bits) => perry_mir::numeric_index(f64::from_bits(bits))
+                .map_or(Key::Other, |i| Key::Number(Some(i))),
+            TyKind::Number | TyKind::Int32 => Key::Number(None),
             TyKind::BigInt => Key::BigInt,
             TyKind::Symbol
             | TyKind::Void
@@ -42,12 +72,12 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     /// Whether ToPropertyKey can produce one of these non-indexed built-in names.
-    pub(super) fn may_name(&self, key: Ty, names: &[&str]) -> bool {
+    pub(super) fn may_name(&self, key: Ty, matches: impl Fn(&str) -> bool) -> bool {
         self.types
             .alternatives(&key)
             .iter()
             .any(|&ty| match self.key(ty) {
-                Key::Name(name) => names.contains(&name.get(self.ctx).as_str()),
+                Key::Name(name) => matches(name.get(self.ctx)),
                 Key::Unknown => true,
                 _ => false,
             })
@@ -71,7 +101,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.eval_exact(s, key)?,
             )
         };
-        if self.types.kind(receiver).is_array() && matches!(self.key(name), Key::Number) {
+        if self.types.kind(receiver).is_array() && matches!(self.key(name), Key::Number(_)) {
             self.record_site(s.inst, site, SiteResolution::NativeSlot);
             return Ok(Ty::BOOLEAN);
         }
@@ -114,34 +144,45 @@ impl<'h, 'a> Solver<'h, 'a> {
             || builtins::typed_array(self.ctx, self.decls, kind).is_some();
         ((string || self.native_properties(receiver))
             && key != Ty::BOTTOM
-            && (!sequence || position.is_none() && !matches!(self.key(key), Key::Number)))
+            && (!sequence || position.is_none() && !matches!(self.key(key), Key::Number(_))))
         .then_some(Ty::DYNAMIC)
     }
 
-    /// Effects of copying all enumerable own keys from a source to the target of Object.assign.
-    pub(super) fn note_assigned_keys(&mut self, target: Ty, expr: &'h Expr, source: Ty) {
-        if let Some(mut fields) = self.index.expressions.object_fields(expr) {
-            if fields.any(|(name, _)| name == "then") {
-                self.facts.observe_dynamic_source(DynamicSource::ThenWrite);
-            }
-        } else if self.may_be_object(source) {
-            self.facts.observe_dynamic_source(DynamicSource::ThenWrite);
-            self.note_iterator_write(target);
+    pub(super) fn observe_template(
+        &mut self,
+        template: TemplateId,
+        reader: InstanceId,
+        observed: MemberRead,
+    ) {
+        let usage = &mut self.template_uses[template];
+        let first = usage.reader.is_none();
+        if !usage.observe(reader, observed) {
+            return;
         }
-    }
-
-    /// Records that `reader` reads the built-in functions and static methods whose keys `read`
-    /// selects. [Self::activate_builtins] boxes those whose holder dynamic values reach.
-    pub(super) fn read_builtins(&mut self, reader: InstanceId, read: impl Fn(BuiltinKey) -> bool) {
-        self.record_builtin_reads(reader, MemberRead::Exact, true, Homes::ALL, read);
+        self.observed_epoch = self.observed_epoch.wrapping_add(1);
+        if first {
+            match self.index.view(template).kind {
+                TemplateKind::Builtin(row) if row.data().is_none() => {
+                    if usage.arm.is_none()
+                        || row.action == crate::engine::boundary::BoxedBuiltin::StringIterator
+                    {
+                        self.pending_builtins.push(template);
+                    }
+                }
+                TemplateKind::ClassMember(..) if usage.arm.is_none() => {
+                    if let Some(&(cid, home)) = self.index.class_member_activation.get(&template) {
+                        self.pending_class_methods.push((template, cid, home));
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     /// Records that `reader` reads the member `name` of a value whose prototype chain reaches
     /// `homes`: the built-in functions under that key there, and the static methods of that name.
     pub(super) fn read_builtins_at(&mut self, reader: InstanceId, homes: Homes, name: &str) {
-        self.record_builtin_reads(reader, MemberRead::Exact, true, homes, |key| {
-            key.named(name)
-        });
+        self.record_builtin_reads(reader, MemberRead::Exact, true, homes, KeyQuery::Name(name));
     }
 
     pub(super) fn member_homes(&mut self, ty: Ty) -> Homes {
@@ -174,7 +215,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// Records that `reader` observes `observed` of the members at `homes` whose keys `read`
+    /// Records that `reader` observes `observed` of the members at `homes` whose keys `query`
     /// selects, under keys it names when `named`.
     fn record_builtin_reads(
         &mut self,
@@ -182,48 +223,134 @@ impl<'h, 'a> Solver<'h, 'a> {
         observed: MemberRead,
         named: bool,
         homes: Homes,
-        read: impl Fn(BuiltinKey) -> bool,
+        query: KeyQuery<'_>,
     ) {
         if homes.intersects(Homes::of(&[Home::FunctionPrototype])) {
-            self.facts.flags.reads_function_name |= read(BuiltinKey::Name("name"));
-            self.facts.flags.reads_function_length |= read(BuiltinKey::Name("length"));
+            self.facts.flags.reads_function_name |= query.matches_name("name");
+            self.facts.flags.reads_function_length |= query.matches_name("length");
         }
-        if read(BuiltinKey::Name("constructor")) {
+        if query.matches_name("constructor") {
             self.facts.reads_constructor = true;
         }
         // A computed key alone must not allocate the prototype registry. A wildcard
         // call that reaches a built-in installs its home with the method.
         if observed == MemberRead::Exact
             && !self.runs_natively(reader)
-            && (read(BuiltinKey::Name("prototype")) || read(BuiltinKey::Name("__proto__")))
+            && (query.matches_name("prototype") || query.matches_name("__proto__"))
         {
             self.facts.flags.reads_prototype = true;
         }
-        if named && !self.runs_natively(reader) && read(BuiltinKey::Symbol("toStringTag")) {
+        if named && !self.runs_natively(reader) && query.matches_symbol("toStringTag") {
             self.facts.flags.reads_to_string_tag = true;
         }
-        let reads_to_string = read(BuiltinKey::Name("toString"));
-        for (template, builtin) in self.index.builtins() {
-            if builtin
-                .keys_at(homes)
-                .any(|key| read(key) || reads_to_string && key.symbol_named("toStringTag"))
-            {
-                self.template_uses[template].observe(reader, observed);
+        let observe_at_homes =
+            |solver: &mut Self, entries: &[crate::engine::boundary::BuiltinEntry]| {
+                for &entry in entries {
+                    if homes.intersects(Homes::of(&[entry.home])) {
+                        solver.observe_template(entry.template, reader, observed);
+                    }
+                }
+            };
+        match query {
+            KeyQuery::Name(name) => {
+                if let Some(entries) = self.index.builtins_by_name.get(name) {
+                    observe_at_homes(self, entries);
+                }
+                if name == "toString"
+                    && let Some(entries) = self.index.builtins_by_symbol.get("toStringTag")
+                {
+                    observe_at_homes(self, entries);
+                }
+                if let Some(methods) = self.index.class_methods_by_name.get(name) {
+                    for &template in methods {
+                        self.observe_template(template, reader, observed);
+                    }
+                }
             }
-        }
-        self.record_class_reads(reader, observed, |name| read(BuiltinKey::Name(name)));
-    }
-
-    fn record_class_reads(
-        &mut self,
-        reader: InstanceId,
-        observed: MemberRead,
-        matches: impl Fn(&str) -> bool,
-    ) {
-        for class in self.index.classes.values() {
-            for &(member, template) in &class.members {
-                if !member.private() && member.kind == MemberKind::Method && matches(member.name) {
-                    self.template_uses[template].observe(reader, observed);
+            KeyQuery::Symbol(symbol) => {
+                if let Some(entries) = self.index.builtins_by_symbol.get(symbol) {
+                    observe_at_homes(self, entries);
+                }
+            }
+            KeyQuery::AllSymbols => {
+                for &(_, entry) in &self.index.symbol_builtins {
+                    if homes.intersects(Homes::of(&[entry.home])) {
+                        self.observe_template(entry.template, reader, observed);
+                    }
+                }
+            }
+            KeyQuery::Getter(name) => {
+                if let Some(entries) = self.index.builtins_by_name.get(name) {
+                    for &entry in entries {
+                        if homes.intersects(Homes::of(&[entry.home]))
+                            && (matches!(entry.key, BuiltinKey::Getter(_))
+                                || name == "__proto__" && matches!(entry.key, BuiltinKey::Name(_)))
+                        {
+                            self.observe_template(entry.template, reader, observed);
+                        }
+                    }
+                }
+                if name == "__proto__"
+                    && let Some(methods) = self.index.class_methods_by_name.get("__proto__")
+                {
+                    for &template in methods {
+                        self.observe_template(template, reader, observed);
+                    }
+                }
+            }
+            KeyQuery::AllGetters => {
+                for &entry in &self.index.getter_builtins {
+                    if homes.intersects(Homes::of(&[entry.home])) {
+                        self.observe_template(entry.template, reader, observed);
+                    }
+                }
+                if let Some(entries) = self.index.builtins_by_name.get("__proto__") {
+                    for &entry in entries {
+                        if homes.intersects(Homes::of(&[entry.home]))
+                            && matches!(entry.key, BuiltinKey::Name(_))
+                        {
+                            self.observe_template(entry.template, reader, observed);
+                        }
+                    }
+                }
+                if let Some(methods) = self.index.class_methods_by_name.get("__proto__") {
+                    for &template in methods {
+                        self.observe_template(template, reader, observed);
+                    }
+                }
+            }
+            KeyQuery::AllNames => {
+                if homes == Homes::ALL {
+                    for &template in &self.index.named_builtin_templates {
+                        self.observe_template(template, reader, observed);
+                    }
+                } else {
+                    for home in homes.iter() {
+                        for &entry in &self.index.builtins_by_home[home as usize] {
+                            if !entry.key.is_symbol() || entry.key.symbol_named("toStringTag") {
+                                self.observe_template(entry.template, reader, observed);
+                            }
+                        }
+                    }
+                }
+                for &template in &self.index.all_public_class_methods {
+                    self.observe_template(template, reader, observed);
+                }
+            }
+            KeyQuery::Any => {
+                if homes == Homes::ALL {
+                    for (template, _) in self.index.builtins() {
+                        self.observe_template(template, reader, observed);
+                    }
+                } else {
+                    for home in homes.iter() {
+                        for &entry in &self.index.builtins_by_home[home as usize] {
+                            self.observe_template(entry.template, reader, observed);
+                        }
+                    }
+                }
+                for &template in &self.index.all_public_class_methods {
+                    self.observe_template(template, reader, observed);
                 }
             }
         }
@@ -240,59 +367,85 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) {
         let homes = self.member_homes(receiver);
         if let hir_compat::MemberKey::Computed(Expr::WellKnownSymbol(symbol), _) = member {
-            return self.record_builtin_reads(reader, observed, true, homes, |key| {
-                key.symbol_named(symbol)
-            });
+            return self.record_builtin_reads(
+                reader,
+                observed,
+                true,
+                homes,
+                KeyQuery::Symbol(symbol),
+            );
         }
         // A literal key's value is a widened string (see [Self::literal_type]).
         if let hir_compat::MemberKey::Named(name, _) = member {
-            return self.record_builtin_reads(reader, observed, true, homes, |key| key.named(name));
+            return self.record_builtin_reads(reader, observed, true, homes, KeyQuery::Name(name));
         }
+        self.record_typed_key(reader, homes, key, observed);
+    }
+
+    pub(super) fn record_typed_key(
+        &mut self,
+        reader: InstanceId,
+        homes: Homes,
+        key: Ty,
+        observed: MemberRead,
+    ) {
         if self.is_index(key) {
-            self.record_class_reads(reader, observed, numeric_name);
+            for &template in &self.index.numeric_class_methods {
+                self.observe_template(template, reader, observed);
+            }
             return;
         }
-        if let Some(names) = self.literal_names(key) {
-            let ctx = self.ctx;
-            self.record_builtin_reads(reader, observed, true, homes, |key| {
-                names.iter().any(|&name| key.named(name.get(ctx).as_str()))
-            });
+        if let TyKind::Literal(name) = self.types.kind(key) {
+            self.record_builtin_reads(
+                reader,
+                observed,
+                true,
+                homes,
+                KeyQuery::Name(name.get(self.ctx)),
+            );
+        } else if let Some(names) = self
+            .types
+            .literal_names(self.ctx, self.types.alternatives(&key))
+        {
+            for name in names {
+                self.record_builtin_reads(reader, observed, true, homes, KeyQuery::Name(name));
+            }
         } else if key == Ty::SYMBOL {
-            self.record_builtin_reads(reader, observed, true, homes, |key| key.is_symbol());
+            self.record_builtin_reads(reader, observed, true, homes, KeyQuery::AllSymbols);
         } else if !self.runs_natively(reader) {
             self.read_any_key(reader, observed, homes);
         }
-    }
-
-    /// The names a key of type `key` can be, if each alternative is a string literal.
-    fn literal_names(&self, key: Ty) -> Option<Vec<shapes::TypeName>> {
-        (self.types.alternatives(&key).iter())
-            .map(|&alternative| match self.types.kind(alternative) {
-                TyKind::Literal(name) => Some(name),
-                _ => None,
-            })
-            .collect()
     }
 
     /// Records that `reader` serializes the properties that a replacer list of names of type
     /// `names` selects. The serializer reads no key of a function, and skips a function value as
     /// it skips an absent key, so the list observes built-in getters and `__proto__` only.
     pub(super) fn read_listed_keys(&mut self, reader: InstanceId, names: Ty) {
-        let ctx = self.ctx;
-        let listed = self.literal_names(names);
-        let selected = |name: &str| {
-            (listed.as_ref()).is_none_or(|names| names.iter().any(|listed| listed.get(ctx) == name))
-        };
-        let observed = if listed.is_some() {
-            MemberRead::Exact
-        } else {
-            MemberRead::Wildcard
-        };
-        self.record_builtin_reads(reader, observed, false, Homes::ALL, |key| match key {
-            BuiltinKey::Getter(name) => selected(name),
-            BuiltinKey::Name(name) => name == "__proto__" && selected(name),
-            BuiltinKey::Field(_) | BuiltinKey::Symbol(_) | BuiltinKey::SymbolGetter(_) => false,
-        });
+        match self
+            .types
+            .literal_names(self.ctx, self.types.alternatives(&names))
+        {
+            Some(listed) => {
+                for name in listed {
+                    self.record_builtin_reads(
+                        reader,
+                        MemberRead::Exact,
+                        false,
+                        Homes::ALL,
+                        KeyQuery::Getter(name),
+                    );
+                }
+            }
+            None => {
+                self.record_builtin_reads(
+                    reader,
+                    MemberRead::Wildcard,
+                    false,
+                    Homes::ALL,
+                    KeyQuery::AllGetters,
+                );
+            }
+        }
     }
 
     /// Records that `reader` observes, as `observed` caps, every built-in member under a key it
@@ -303,7 +456,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             observed
         };
-        self.record_builtin_reads(reader, read, false, homes, |_| true);
+        self.record_builtin_reads(reader, read, false, homes, KeyQuery::Any);
     }
 
     /// Whether a value of type `ty` may be an error: a dynamic value, a native error or an
@@ -322,64 +475,38 @@ impl<'h, 'a> Solver<'h, 'a> {
             .intersects(Homes::of(&[Home::ErrorPrototype]))
     }
 
-    /// Guest operations summarize writes before their runtime implementations erase operands.
-    /// A receiver with known storage still carries that write back to its caller.
-    fn observes_property_write(&self, reader: InstanceId, target: Ty) -> bool {
-        !self.runs_natively(reader)
-            || self
-                .types
-                .alternatives(&target)
-                .iter()
-                .any(|&ty| self.types.view_properties(ty).is_some())
-    }
-
-    /// Records that `reader` writes, defines or deletes a key of type `key`, written as `index`
-    /// when known. Changing a user object's own `Symbol.iterator` replaces or exposes the
-    /// iterator that only the iterator protocol of `runtime.ts` follows.
-    pub(super) fn note_symbol_key(
+    pub(super) fn note_protocol_write(
         &mut self,
         reader: InstanceId,
-        target: Ty,
         index: Option<&Expr>,
         key: Ty,
     ) {
-        if !self.observes_property_write(reader, target) {
+        if self.runs_natively(reader) {
             return;
         }
-        let iterator_key = match index {
-            Some(Expr::WellKnownSymbol(name)) => *name == "iterator",
-            _ => self.types.alternatives(&key).iter().any(|&a| {
-                matches!(
-                    self.types.kind(a),
-                    TyKind::Symbol | TyKind::Dynamic | TyKind::Open
-                )
-            }),
-        };
-        if iterator_key {
-            self.note_iterator_write(target);
+        if let Some(expr @ (Expr::WellKnownSymbol(_) | Expr::SymbolFor(_))) = index {
+            self.facts
+                .modified(Change::Protocol, Property::symbol(self.types, expr));
+            return;
+        }
+        for ty in self.types.alternatives(&key).to_vec() {
+            let name = if let Some(field) = self.scalar_key(ty) {
+                field
+            } else if matches!(ty, Ty::DYNAMIC | Ty::OPEN) {
+                Property::Any
+            } else if matches!(self.key(ty), Key::Unknown) {
+                Property::Index
+            } else {
+                continue;
+            };
+            self.facts.modified(Change::Protocol, name);
         }
     }
 
-    fn note_iterator_write(&mut self, target: Ty) {
+    pub(super) fn protocol_write(&mut self, reader: InstanceId, name: &str) -> bool {
+        let key = origins::Property::Field(self.types.intern_name(name));
         self.facts
-            .observe_dynamic_source(DynamicSource::IteratorProtocol);
-        for &ty in self.types.alternatives(&target) {
-            let kind = if matches!(ty, Ty::OPEN | Ty::DYNAMIC) {
-                Some(perry_mir::ValueKind::Json)
-            } else {
-                builtins::typed_array(self.ctx, self.decls, self.types.kind(ty))
-            };
-            if let Some(kind) = kind {
-                self.facts
-                    .observe_dynamic_source(DynamicSource::IteratorWrite(kind));
-                if let Some(properties) = self.types.view_properties(ty) {
-                    self.facts.set(properties, Ty::SYMBOL);
-                } else {
-                    self.facts
-                        .observe_dynamic_source(DynamicSource::UnknownIteratorWrite(kind));
-                }
-            }
-        }
+            .modified_at(self.types, reader, Change::Protocol, key)
     }
 
     /// Records that `reader` mutates a dynamic object, unless it is a `runtime.ts` function.
@@ -394,13 +521,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.types.alternatives(&key).iter().any(|&item| {
             matches!(
                 self.key(item),
-                Key::Number | Key::IndexName | Key::BigInt | Key::Unknown
+                Key::Number(_) | Key::IndexName(_) | Key::BigInt | Key::Unknown
             )
         })
     }
 
     pub(super) fn is_index(&self, key: Ty) -> bool {
-        matches!(self.key(key), Key::Number | Key::IndexName)
+        matches!(self.key(key), Key::Number(_) | Key::IndexName(_))
     }
 
     /// Records that a value reaches `home` and that the runtime reads each of its built-in
@@ -411,9 +538,11 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn record_home_read(&mut self, reader: InstanceId, observed: MemberRead, home: Home) {
         self.facts.flags.homes.insert(Homes::of(home.chain()));
-        for (template, builtin) in self.index.builtins() {
-            if home.chain().contains(&builtin.home) {
-                self.template_uses[template].observe(reader, observed);
+        for &target in home.chain() {
+            for &entry in &self.index.builtins_by_home[target as usize] {
+                if entry.primary {
+                    self.observe_template(entry.template, reader, observed);
+                }
             }
         }
     }
@@ -471,17 +600,35 @@ impl<'h, 'a> Solver<'h, 'a> {
                     MemberRead::Wildcard,
                     false,
                     Homes::ALL,
-                    |_| true,
+                    KeyQuery::Any,
                 ),
             },
             JsonNames if lists => {
-                self.read_builtins(reader, |key| !key.is_symbol());
+                self.record_builtin_reads(
+                    reader,
+                    MemberRead::Exact,
+                    true,
+                    Homes::ALL,
+                    KeyQuery::AllNames,
+                );
             }
             JsonSymbols if lists => {
-                self.read_builtins(reader, |key| key.is_symbol());
+                self.record_builtin_reads(
+                    reader,
+                    MemberRead::Exact,
+                    true,
+                    Homes::ALL,
+                    KeyQuery::AllSymbols,
+                );
             }
             JsonOwnKeys | JsonDescriptors if lists => {
-                self.read_builtins(reader, |_| true);
+                self.record_builtin_reads(
+                    reader,
+                    MemberRead::Exact,
+                    true,
+                    Homes::ALL,
+                    KeyQuery::Any,
+                );
             }
             _ => {}
         }
@@ -514,22 +661,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         if op == JsonGetPrototype {
             self.facts.flags.reads_prototype = true;
         }
-        let receiver = target.unwrap_or(Ty::DYNAMIC);
-        if op == JsonSetPrototype && self.observes_property_write(reader, receiver) {
-            self.facts.observe_dynamic_source(DynamicSource::ThenWrite);
-            self.note_iterator_write(receiver);
-        }
-        if matches!(
-            op,
-            JsonDefineProperty | JsonDefineProperties | JsonReflectDelete
-        ) && self.observes_property_write(reader, receiver)
-        {
-            let (index, key) = second.flatten().unzip();
-            let key = key.unwrap_or(Ty::DYNAMIC);
-            if self.may_name(key, &["then"]) {
-                self.facts.observe_dynamic_source(DynamicSource::ThenWrite);
+        match op {
+            JsonSetPrototype | JsonDefineProperties => {
+                self.note_protocol_write(reader, None, Ty::DYNAMIC)
             }
-            self.note_symbol_key(reader, receiver, index, key);
+            JsonDefineProperty | JsonReflectDelete => {
+                let (index, key) = second.flatten().unzip();
+                self.note_protocol_write(reader, index, key.unwrap_or(Ty::DYNAMIC));
+            }
+            _ => {}
         }
         // A deletion can leave a hole in an array, and a definition holes before an element or
         // a longer length.
@@ -565,15 +705,20 @@ impl<'h, 'a> Solver<'h, 'a> {
         let stripped = self.types.strip_nullish(object).0;
         match self.object_props_of(stripped) {
             Some(props) => {
-                let names: Vec<String> = props
-                    .iter()
-                    .map(|prop| self.types.name_str(prop.name).to_string())
-                    .collect();
-                self.read_builtins(reader, |key| names.iter().any(|name| key.named(name)));
+                for prop in props {
+                    let name = self.types.name_str(prop.name).to_owned();
+                    self.read_builtins_at(reader, Homes::ALL, &name);
+                }
             }
             None if self.runs_natively(reader) => {}
             None => {
-                self.read_builtins(reader, |_| true);
+                self.record_builtin_reads(
+                    reader,
+                    MemberRead::Exact,
+                    true,
+                    Homes::ALL,
+                    KeyQuery::Any,
+                );
             }
         }
     }
@@ -614,74 +759,115 @@ impl<'h, 'a> Solver<'h, 'a> {
         (observed > MemberRead::Presence).then_some((template, reader, MemberRead::Exact))
     }
 
+    fn current_activation_state(&self) -> ActivationState {
+        ActivationState {
+            homes: self.facts.flags.homes,
+            boxed_call: self.facts.flags.observes(DynamicSource::BoxedCall),
+            reads_constructor: self.facts.reads_constructor,
+            mutates_dynamic: self.facts.flags.mutates_dynamic,
+            dynamic_epoch: self.facts.dynamic_epoch,
+            observed_epoch: self.observed_epoch,
+        }
+    }
+
     /// Boxes each built-in function whose name a dynamic value reads and whose home dynamic
     /// values reach, and each such static method of a class whose constructor is a dynamic
     /// value. These facts only grow, so the order in which they arrive does not matter.
     pub(super) fn activate_builtins(&mut self) -> Result<()> {
-        if self.facts.flags.observes(DynamicSource::BoxedCall) {
-            self.require_shared(Runtime::OrdinaryGet)?;
-            self.require_shared(Runtime::AssignProperty)?;
-        }
-        if self.facts.flags.shows_descriptors && self.facts.flags.reads_prototype {
-            // A descriptor of a built-in prototype's configurable data property shows the getter
-            // and setter that `runtime.ts` makes before the built-ins are frozen.
-            self.require_shared(Runtime::Overrides)?;
-        }
+        self.plan_property_calls()?;
         loop {
-            if self.facts.reads_constructor && self.facts.flags.mutates_dynamic {
+            let current = self.current_activation_state();
+            if current == self.activation_state {
+                break;
+            }
+            let prev = self.activation_state;
+            self.activation_state = current;
+            if self.facts.reads_constructor
+                && self.facts.flags.mutates_dynamic
+                && (!prev.reads_constructor
+                    || !prev.mutates_dynamic
+                    || current.dynamic_epoch != prev.dynamic_epoch)
+            {
                 for (&cid, class) in &self.index.classes {
-                    if class
-                        .identity_template()
-                        .is_some_and(|template| self.facts.dynamic.contains(template.index()))
+                    if !self.facts.escaped_constructors.contains(cid.0 as usize)
+                        && class
+                            .identity_template()
+                            .is_some_and(|template| self.facts.dynamic.contains(template.index()))
                     {
                         self.facts.escape_constructor(self.index, cid);
                     }
                 }
+                self.activation_state.dynamic_epoch = self.facts.dynamic_epoch;
             }
             let homes = self.facts.flags.homes;
-            let mut rows: Vec<_> = self
-                .index
-                .builtins()
-                .filter(|(_, row)| row.data().is_none() && row.keys_at(homes).next().is_some())
-                .filter_map(|(template, _)| {
-                    let (reader, observed) = self.template_uses[template].reader?;
-                    // A wildcard reaches a method body through a boxed call. Evaluating it
-                    // earlier would let its own callback calls activate the whole dispatcher.
-                    let callable = observed == MemberRead::Exact
-                        || (observed == MemberRead::Wildcard
-                            && self.facts.flags.observes(DynamicSource::BoxedCall));
-                    callable.then_some((template, reader, observed))
-                })
-                .collect();
-            for (&cid, class) in &self.index.classes {
-                let dynamic = class
-                    .identity_template()
-                    .is_some_and(|template| self.facts.dynamic.contains(template.index()));
-                let constructor = self.facts.escaped_constructors.contains(cid.0 as usize)
-                    || self.facts.reads_constructor && dynamic;
-                for &(member, template) in &class.members {
-                    let reachable = match member.home {
-                        ClassHome::Constructor => constructor,
-                        ClassHome::Prototype => dynamic,
-                    };
-                    if reachable && (member.private() || member.kind == MemberKind::Method) {
-                        rows.extend(self.method_row(template));
+            let boxed_call = self.facts.flags.observes(DynamicSource::BoxedCall);
+            let mut rows = Vec::new();
+            let mut string_iter = None;
+            let mut i = 0;
+            while i < self.pending_builtins.len() {
+                let template = self.pending_builtins[i];
+                let TemplateKind::Builtin(row) = self.index.view(template).kind else {
+                    self.pending_builtins.swap_remove(i);
+                    continue;
+                };
+                let is_string_iter =
+                    row.action == crate::engine::boundary::BoxedBuiltin::StringIterator;
+                let usage = self.template_uses[template];
+                if usage.arm.is_some()
+                    && (!is_string_iter || self.string_iterator_home == Some(MemberRead::Exact))
+                {
+                    self.pending_builtins.swap_remove(i);
+                    continue;
+                }
+                if row.keys_at(homes).next().is_some()
+                    && let Some((reader, observed)) = usage.reader
+                    && (observed == MemberRead::Exact
+                        || (observed == MemberRead::Wildcard && boxed_call))
+                {
+                    if is_string_iter && self.string_iterator_home < Some(observed) {
+                        string_iter = Some((reader, observed));
+                    }
+                    if usage.arm.is_none() {
+                        rows.push((template, reader));
+                    }
+                    if !is_string_iter || observed == MemberRead::Exact {
+                        self.pending_builtins.swap_remove(i);
+                        continue;
                     }
                 }
+                i += 1;
             }
-            let before = self.facts.flags.homes;
-            for &(template, reader, observed) in &rows {
-                if let TemplateKind::Builtin(builtin) = self.index.view(template).kind
-                    && builtin.action == crate::engine::boundary::BoxedBuiltin::StringIterator
-                {
-                    self.record_home_read(reader, observed, Home::StringIteratorPrototype);
+            let mut j = 0;
+            while j < self.pending_class_methods.len() {
+                let (template, cid, home) = self.pending_class_methods[j];
+                if self.template_uses[template].arm.is_some() {
+                    self.pending_class_methods.swap_remove(j);
+                    continue;
                 }
+                let class = self.index.class(cid);
+                let dynamic = class
+                    .identity_template()
+                    .is_some_and(|id| self.facts.dynamic.contains(id.index()));
+                let reachable = match home {
+                    ClassHome::Constructor => {
+                        self.facts.escaped_constructors.contains(cid.0 as usize)
+                            || self.facts.reads_constructor && dynamic
+                    }
+                    ClassHome::Prototype => dynamic,
+                };
+                if reachable && let Some((template, reader, _)) = self.method_row(template) {
+                    rows.push((template, reader));
+                    self.pending_class_methods.swap_remove(j);
+                    continue;
+                }
+                j += 1;
             }
-            for (template, reader, _) in rows {
+            if let Some((reader, observed)) = string_iter {
+                self.string_iterator_home = Some(observed);
+                self.record_home_read(reader, observed, Home::StringIteratorPrototype);
+            }
+            for (template, reader) in rows {
                 self.boxed_arm(template.uncaptured(), reader)?;
-            }
-            if self.facts.flags.homes == before {
-                break;
             }
         }
         Ok(())

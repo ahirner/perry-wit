@@ -1,5 +1,5 @@
 //! Non-overlapping match ranges consumed by string and regex methods.
-use super::{View, ascii_character};
+use super::{StringUnit, View, ascii_character, byte_length, invalid_length, width};
 use crate::runtime;
 
 pub(crate) fn next_boundary(text: &[u8], pos: usize) -> usize {
@@ -15,8 +15,8 @@ pub(crate) fn next_boundary(text: &[u8], pos: usize) -> usize {
 
 pub(crate) fn matches<'a>(
     text: &'a [u8],
-    find: impl Fn(usize) -> Option<(usize, usize)> + 'a,
-) -> impl Iterator<Item = (usize, usize)> + 'a {
+    find: impl Fn(usize) -> Option<(usize, usize)> + Clone + 'a,
+) -> impl Iterator<Item = (usize, usize)> + Clone + 'a {
     let mut from = 0;
     core::iter::from_fn(move || {
         if from > text.len() {
@@ -70,27 +70,84 @@ impl View {
         pieces.finish()
     }
 
-    pub(crate) fn replace(
+    pub(crate) fn replace<'a>(
         &self,
-        mut matches: impl Iterator<Item = (usize, usize)>,
+        mut matches: impl Iterator<Item = (usize, usize)> + Clone,
         global: bool,
-        mut substitute: impl FnMut(&mut runtime::Buffer, usize, usize),
+        replacement: &'a [u8],
+        groups: impl Fn(usize, usize) -> crate::regex::Groups,
     ) -> *mut u8 {
         let Some(first) = matches.next() else {
             return self.string;
         };
-        let mut out = runtime::Buffer::new();
+        let template = replacement.contains(&b'$');
         let text = self.text.as_bytes();
-        let mut previous = 0;
-        for (start, end) in core::iter::once(first).chain(matches) {
-            out.extend_from_slice(&text[previous..start]);
-            substitute(&mut out, start, end);
-            previous = end;
-            if !global {
-                break;
-            }
+        let count = if global { text.len() as u64 + 1 } else { 1 };
+
+        enum Output<'a> {
+            Measure(StringUnit),
+            Write(&'a mut runtime::Buffer),
         }
-        out.extend_from_slice(&text[previous..]);
+        let render = |mut out: Output| {
+            let mut size = 0;
+            let mut last: (&[u8], usize) = (&[], 0);
+            let mut append = |piece: &'a [u8]| {
+                match &mut out {
+                    Output::Write(buffer) => buffer.extend_from_slice(piece),
+                    Output::Measure(unit) => {
+                        if !core::ptr::eq(last.0, piece) {
+                            last = (piece, width(*unit, piece));
+                        }
+                        size = unit.extend(size as usize, 1, last.1)?
+                    }
+                }
+                Some(())
+            };
+            let mut previous = 0;
+            for (start, end) in core::iter::once(first).chain(matches.clone()) {
+                if start > previous {
+                    append(&text[previous..start])?;
+                }
+                if template {
+                    groups(start, end).substitute(text, start, end, replacement, &mut append)?;
+                } else if !replacement.is_empty() {
+                    append(replacement)?;
+                }
+                previous = end;
+                if !global {
+                    break;
+                }
+            }
+            if previous < text.len() {
+                append(&text[previous..])?;
+            }
+            Some(size)
+        };
+        // Captures lie in disjoint matches. Only prefix and suffix tokens can copy
+        // bytes outside the match, potentially the whole input at every position.
+        let copies = if !template {
+            count
+        } else if replacement.windows(2).any(|s| matches!(s, b"$`" | b"$'")) {
+            count.saturating_mul(text.len().max(1) as u64)
+        } else {
+            count + text.len() as u64
+        };
+        let mut out = runtime::Buffer::new();
+        if StringUnit::Utf16
+            .extend(text.len(), copies, replacement.len())
+            .is_none()
+        {
+            let Some(size) = byte_length(self.ascii && replacement.is_ascii(), |unit| {
+                render(Output::Measure(unit))
+            }) else {
+                return invalid_length();
+            };
+            if size == 0 {
+                return self.piece(0, 0);
+            }
+            out.reserve(size as usize);
+        }
+        render(Output::Write(&mut out));
         unsafe { out.into_string() }
     }
 }

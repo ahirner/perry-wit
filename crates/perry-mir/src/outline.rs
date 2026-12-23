@@ -52,11 +52,11 @@ use pliron::{
     result::Result,
     symbol_table::SymbolTableCollection,
     r#type::{TypeHandle, Typed},
+    utils::table::{HMap, HSet},
     value::Value,
 };
 use std::{
     cmp::Reverse,
-    collections::{HashMap, HashSet},
     ops::{Index, IndexMut},
 };
 
@@ -100,7 +100,7 @@ struct Id(usize);
 /// the blocks it dominates, is the `span` of blocks from it.
 struct Tree {
     nodes: Vec<Node>,
-    ids_by_block: HashMap<Ptr<BasicBlock>, Id>,
+    ids_by_block: HMap<Ptr<BasicBlock>, Id>,
     exits: ExitPool,
 }
 
@@ -652,9 +652,9 @@ struct Target<'a> {
 /// await nor call asynchronously and take at most [ARGUMENTS] values other than constants
 /// and memory locals.
 fn arguments_of(ctx: &Context, blocks: &[Ptr<BasicBlock>]) -> Option<Vec<Value>> {
-    let inside: HashSet<_> = blocks.iter().copied().collect();
+    let inside: HSet<_> = blocks.iter().copied().collect();
     let mut crossing = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = HSet::new();
     for &block in blocks {
         for op in block.deref(ctx).iter(ctx) {
             if matches!(
@@ -917,7 +917,7 @@ fn outline(
         }
         return call_part(ctx, function, tree, root, parameters, target);
     };
-    let copies: Option<HashMap<_, _>> = part
+    let copies: Option<HMap<_, _>> = part
         .roots()
         .map(|id| {
             let arm = tree[id].block;

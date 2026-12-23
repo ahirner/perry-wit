@@ -1,11 +1,10 @@
 use super::*;
-use pliron::value::Value;
 
 /// The emitted body and the facts that affect operand conversion and scalar replacement.
 #[derive(PartialEq, Eq, Hash)]
 pub(super) struct BodyPlan {
-    function: Identifier,
-    arguments: Vec<(Option<bool>, Option<TypeHandle>)>,
+    body: usize,
+    parameter_layouts: Vec<Option<TypeHandle>>,
     pub(super) results: Vec<TypeHandle>,
     pub(super) values: Vec<ValuePlan>,
     result_facts: Vec<(Option<Integer>, Option<TypeHandle>)>,
@@ -34,9 +33,11 @@ impl ContextPlan {
         analysis: &ProgramFacts,
         id: usize,
         is_root: bool,
+        cache: &mut super::super::heap::LayoutCache,
     ) -> Result<Self> {
+        cache.clear_values();
         let key = &analysis.keys[id];
-        let body = &analysis.bodies[&key.function];
+        let body = &analysis.bodies[key.body];
         let state = &analysis.states[id];
         let mut changed = false;
         let mut values = Vec::new();
@@ -49,14 +50,17 @@ impl ContextPlan {
                 Constraint::Edge { .. } => 1,
             };
             for position in 0..count {
-                let value = match constraint {
-                    Constraint::Op { op, .. } => op.deref(ctx).get_result(position),
-                    Constraint::Edge { to, .. } => to,
+                let (value, known_kind) = match constraint {
+                    Constraint::Op { op, kind, .. } => {
+                        (op.deref(ctx).get_result(position), Some(kind))
+                    }
+                    Constraint::Edge { to, .. } => (to, None),
                 };
                 let original = value.get_type(ctx);
                 let integer = state.representation(value);
-                let can_specialize = can_specialize_value(ctx, state, value);
-                let layout = analysis.specialized_value_type(ctx, id, value)?;
+                let source = Retyping::of_kind(ctx, state, value, known_kind);
+                let can_specialize = matches!(source, Retyping::Scalar);
+                let layout = analysis.specialized_value_type(ctx, id, value, &source, cache)?;
                 let ty = if can_specialize && let Some(integer) = integer {
                     let scalar = integer.ty(ctx);
                     if original.deref(ctx).is::<PromiseType>() {
@@ -78,13 +82,13 @@ impl ContextPlan {
                     layout,
                 });
             }
-            let Constraint::Op { op, .. } = constraint else {
+            let Constraint::Op { op, kind, .. } = constraint else {
                 continue;
             };
-            if super::super::integer_arithmetic(ctx, op).is_some() {
+            if kind.integer_arithmetic().is_some() {
                 constrained_bins.push(state.is_constrained(op.deref(ctx).get_result(0)));
             }
-            if Operation::get_op::<CompareOp>(op, ctx).is_some() {
+            if kind == OperationKind::Compare {
                 let inputs = [op.deref(ctx).get_operand(0), op.deref(ctx).get_operand(1)];
                 let domain = comparison_domain(ctx, state, &inputs);
                 compares.push((
@@ -96,8 +100,9 @@ impl ContextPlan {
                 changed |= domain.is_some_and(|domain| domain.ty(ctx) != inputs[0].get_type(ctx))
                     || inputs.iter().any(|&v| state.fact(v).needs_lossless_64());
             }
-            changed |= super::super::domains::const_parsed_int(ctx, op).is_some();
-            if let Some(&child) = state.calls.get(&op) {
+            changed |= kind == OperationKind::Intrinsic(crate::Intrinsic::ParseInt)
+                && super::super::domains::const_parsed_int(ctx, op).is_some();
+            if let Some(child) = state.child(op) {
                 let call_res = op.deref(ctx).results().next();
                 calls.push((
                     child,
@@ -107,11 +112,18 @@ impl ContextPlan {
             }
         }
         let mut arguments = body.signature.deref(ctx).arg_types();
-        let mut argument_keys = Vec::new();
+        let mut parameter_layouts = Vec::new();
         for (pos, ty) in arguments.iter_mut().enumerate() {
-            let integer = key.args[pos].integer();
-            let layout = analysis.specialized_value_type(ctx, id, body.parameters[pos])?;
-            argument_keys.push((integer.map(|i| i.bits() == 64 && !i.signed()), layout));
+            let integer = key.signature.args[pos].integer();
+            let param = body.parameters[pos];
+            let layout = analysis.specialized_value_type(
+                ctx,
+                id,
+                param,
+                &Retyping::of(ctx, state, param),
+                cache,
+            )?;
+            parameter_layouts.push(layout);
             let new = integer
                 .map(|integer| integer.ty(ctx))
                 .or(layout)
@@ -126,7 +138,7 @@ impl ContextPlan {
             let integer = (!promise && !ty.deref(ctx).is::<crate::types::OptionalType>())
                 .then(|| state.results[pos].facts.domain.integer())
                 .flatten();
-            let layout = analysis.specialized_result_type(ctx, id, pos, *ty)?;
+            let layout = analysis.specialized_result_type(ctx, id, pos, *ty, cache)?;
             result_facts.push((integer, layout));
             let new = match integer {
                 Some(integer) => Some(integer.ty(ctx)),
@@ -139,8 +151,8 @@ impl ContextPlan {
         }
         Ok(Self {
             body: BodyPlan {
-                function: key.function.clone(),
-                arguments: argument_keys,
+                body: key.body,
+                parameter_layouts,
                 results,
                 result_facts,
                 values,

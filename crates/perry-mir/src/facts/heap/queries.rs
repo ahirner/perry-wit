@@ -2,7 +2,6 @@
 use super::*;
 use crate::effects::{Mutation, Observed};
 use pliron::builtin::op_interfaces::OneOpdInterface;
-use std::collections::HashSet;
 
 /// The allocations reachable through value aliases, and whether they may hold unmodelled contents.
 fn reachable_heap(
@@ -10,8 +9,8 @@ fn reachable_heap(
     heap: &HeapFacts,
     state: &State,
     mut value: Value,
-) -> (BTreeSet<ObjectId>, bool) {
-    let mut visited = HashSet::new();
+) -> (ISet<ObjectId>, bool) {
+    let mut visited = HSet::new();
     let root = loop {
         if let Some(&cell) = state.heap_values.get(&value) {
             break cell;
@@ -24,33 +23,27 @@ fn reachable_heap(
         });
         let Some(operand) = aliased else {
             return (
-                BTreeSet::new(),
+                ISet::default(),
                 crate::effects::may_hold_heap(ctx, value.get_type(ctx)),
             );
         };
         value = operand;
     };
     let mut open = heap[root].objects.is_empty();
-    let mut objects = BTreeSet::new();
-    let mut pending = vec![root];
-    while let Some(cell) = pending.pop() {
-        let cell = &heap[cell];
-        open |= cell.summarized;
-        for &object in &cell.objects {
-            if objects.insert(object) {
-                let object = &heap[object];
-                open |= object.open;
-                pending.extend(object.contents.slots().iter());
-            }
+    let objects = crate::reachable(heap[root].objects.iter().copied().collect(), |id, visit| {
+        let object = &heap[id];
+        open |= object.open;
+        for slot in object.contents.slots().iter() {
+            heap[slot].objects.iter().copied().for_each(&mut *visit);
         }
-    }
+    });
     (objects, open)
 }
 
 struct Aliases<'a> {
     ctx: &'a Context,
     heap: &'a HeapFacts,
-    objects: BTreeSet<ObjectId>,
+    objects: ISet<ObjectId>,
     open: bool,
 }
 
@@ -113,7 +106,7 @@ struct Interference<'a> {
     ctx: &'a Context,
     observed: Observed,
     tracked: Tracked<'a>,
-    calls: HashMap<usize, bool>,
+    calls: HMap<usize, bool>,
 }
 
 impl Interference<'_> {
@@ -151,9 +144,7 @@ impl Interference<'_> {
         if let Some(&changes) = self.calls.get(&callee) {
             return changes;
         }
-        let changes = self
-            .facts
-            .call_changes(self.ctx, callee, aliases, self.observed);
+        let changes = self.facts.call_changes(callee, aliases, self.observed);
         self.calls.insert(callee, changes);
         changes
     }
@@ -182,35 +173,32 @@ impl ProgramFacts {
             ctx,
             observed,
             tracked,
-            calls: HashMap::new(),
+            calls: HMap::new(),
         }
     }
 
     /// Whether calling the function of context `root` may change the `observed` state of
     /// `aliases`, through its own operations or its callees'.
-    fn call_changes(
-        &self,
-        ctx: &Context,
-        root: usize,
-        aliases: &Aliases<'_>,
-        observed: Observed,
-    ) -> bool {
+    fn call_changes(&self, root: usize, aliases: &Aliases<'_>, observed: Observed) -> bool {
         let mut pending = vec![root];
-        let mut seen = HashSet::new();
+        let mut seen = HSet::new();
         while let Some(id) = pending.pop() {
             if !seen.insert(id) {
                 continue;
             }
             let state = &self.states[id];
             let effects = state.summary.effects;
-            if effects.may_suspend || effects.may_reenter {
+            if effects.yields_control() {
                 return true;
             }
             if !effects.may_change(observed) {
                 continue;
             }
-            for constraint in &self.bodies[&self.keys[id].function].constraints {
-                let Constraint::Op { op, kind } = *constraint else {
+            for constraint in &self.body(id).constraints {
+                let Constraint::Op {
+                    op, kind, target, ..
+                } = *constraint
+                else {
                     continue;
                 };
                 if !matches!(kind, OperationKind::Call { .. }) {
@@ -219,11 +207,10 @@ impl ProgramFacts {
                     }
                     continue;
                 }
-                let Some(child) =
-                    crate::calls::callee(ctx, op).and_then(|name| self.generic_context(&name))
-                else {
+                let Some(index) = target else {
                     return true;
                 };
+                let child = self.generic[index];
                 pending.push(child);
             }
         }
@@ -276,29 +263,14 @@ impl ProgramFacts {
         move |op| interference.invalidates(op)
     }
 
-    /// Whether `value` in `function` may originate from an open/unmodelled JSON source
-    /// that could carry extra unvalidated JSON fields beyond its static MIR type.
-    pub(crate) fn may_have_json_residue(
-        &self,
-        ctx: &Context,
-        function: &FuncOp,
-        value: Value,
-    ) -> bool {
-        let Some(&id) = self.generic.get(&function.get_operation()) else {
-            return true;
-        };
-        let state = &self.states[id];
-        let (_, open_or_summarized) = reachable_heap(ctx, &self.heap, state, value);
-        open_or_summarized
-    }
-
     /// Whether any operation on a path from the stringify to the consumer of `site` may change
-    /// state reachable from its source, or is observable before an exception the rewrite moves.
+    /// the source or move a parse exception past an observable effect.
     pub(crate) fn may_prevent_json_copy_between(
         &self,
         ctx: &Context,
         function: &FuncOp,
         site: &crate::json_copy::ParseStringifySite,
+        records: bool,
     ) -> bool {
         let parse = site.intermediate_parse_op;
         let mut interference = self.interference(
@@ -307,6 +279,11 @@ impl ProgramFacts {
             site.source(ctx),
             Observed::Contents,
         );
+        if records
+            && !matches!(&interference.tracked, Tracked::Objects(_, aliases) if !aliases.open)
+        {
+            return true;
+        }
         // Walking backwards, the state is whether `op` runs after a parse that may throw.
         !super::super::paths::preserves(
             ctx,
@@ -325,8 +302,7 @@ impl ProgramFacts {
                     return Some(parse_throws);
                 }
                 // An exception the rewrite moves to the consumer would follow these effects.
-                let reorders =
-                    (site.text_may_throw || parse_throws) && crate::effects::observable(ctx, op);
+                let reorders = parse_throws && crate::effects::observable(ctx, op);
                 (!reorders && !interference.invalidates(op)).then_some(parse_throws)
             },
         )

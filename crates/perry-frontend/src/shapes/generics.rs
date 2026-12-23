@@ -1,6 +1,6 @@
 //! Instantiation of generic interfaces, type aliases, and classes.
 use super::*;
-use crate::engine::types::{Ty, TyKind, TypeListId, TypeTable};
+use crate::engine::types::{Ty, TyKind, TypeListId, TypeStore, TypeTable};
 use perry_hir::ir::{Interface, TypeAlias};
 use perry_wit_diagnostics::{codes, diag, ensure_diag, ensure_unsupported};
 use pliron::utils::vec_exns::VecExtns;

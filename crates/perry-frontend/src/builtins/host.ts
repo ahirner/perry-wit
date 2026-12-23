@@ -73,11 +73,11 @@ export function decoderDecode<I, O>(this: unknown, input: I, options: O) { retur
 
 export function urlNew<I, B>(input: I, base: B): URL {
   if (arguments.length === 0) throw new TypeError("URL requires an input");
-  return url_new(text(input, []), base === undefined ? undefined : text(base, []));
+  return url_new(`${input}`, base === undefined ? undefined : `${base}`);
 }
 export function urlCall(): never { throw new TypeError("Class constructor URL cannot be invoked without 'new'"); }
 export function fetchRequest<I, O>(input: I, init: O) {
-  const url = text(input, []);
+  const url = `${input}`;
   const method = textOr(init?.method, "GET");
   const source = init?.headers;
   let headers: Headers;

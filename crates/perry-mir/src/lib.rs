@@ -3,6 +3,7 @@
 //! Dialect `perry` is built on [pliron]. Values of [RecordType] are references to
 //! closed-shape records, and every allocation carries a memory [Tier] that passes refine
 //! from `Unassigned`. Control-flow ops use shared dialect definitions from `pliron-control`.
+
 mod aggregates;
 mod append;
 mod attrs;
@@ -38,11 +39,13 @@ mod regex;
 mod scalar;
 mod semantics;
 mod signatures;
+pub use perry_abi::join;
 pub use signatures::Ty as SignatureType;
 mod types;
 mod unwraps;
 mod variants;
 mod views;
+pub mod worklist;
 
 #[cfg(test)]
 mod tests;
@@ -52,7 +55,7 @@ use pliron::{
     op::Op,
     operation::Operation,
 };
-use std::{collections::HashSet, hash::Hash};
+use pliron_control::reachable;
 
 /// A tuple of op types, so one [is_any] replaces a chain of `get_op` tests.
 pub trait OpSet {
@@ -79,25 +82,6 @@ pub fn is_any<S: OpSet>(ctx: &Context, op: Ptr<Operation>) -> bool {
     S::contains(ctx, op)
 }
 
-/// Every node reachable from `roots` (included) along `successors`, in no particular order.
-fn reachable<T, I>(
-    roots: impl IntoIterator<Item = T>,
-    mut successors: impl FnMut(T) -> I,
-) -> HashSet<T>
-where
-    T: Copy + Eq + Hash,
-    I: IntoIterator<Item = T>,
-{
-    let mut pending: Vec<T> = roots.into_iter().collect();
-    let mut seen = HashSet::new();
-    while let Some(node) = pending.pop() {
-        if seen.insert(node) {
-            pending.extend(successors(node));
-        }
-    }
-    seen
-}
-
 pub use aggregates::{
     block_operations, function_values, functions, operations, reachable_functions,
 };
@@ -112,8 +96,8 @@ pub use calls::{
 pub use collections::{
     ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayIsDenseOp, ArrayLenOp, ArrayNewOp,
     ArrayPresentOp, ArrayPushOp, ArraySetOp, ArrayStoreOp, ArrayTruncateOp, CallableEnvironmentOp,
-    ConcatOp, ConcatReuseOp, ConcatSegmentsOp, InstallCallableMetaOp, JsonBoxOp, NativeJsonOp,
-    StringConstOp, StringLenOp,
+    ConcatOp, ConcatReuseOp, ConcatSegmentsOp, InstallCallableMetaOp, JsonBoxOp, JsonBoxing,
+    NativeJsonOp, StringConstOp, StringLenOp,
 };
 pub use constants::{integer_constant, is_constant};
 pub use control::{BrOp, BrTableOp, CondBrOp, ReturnOp};
@@ -134,23 +118,27 @@ pub use globals::{GlobalInitializedOp, GlobalLoadOp, GlobalOp, INITIALIZER};
 pub use heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp};
 pub use integers::{BigIntConstOp, integer_domain, integer_type};
 pub use intrinsics::{
-    AsyncResultOp, Combinator, Intrinsic, IntrinsicOp, JsonCopyOp, JsonDecodeOp, JsonStringifyOp,
-    MONOTONIC_CLOCK, PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp,
-    PromiseSettleOp, PromiseValueOp, SYSTEM_CLOCK, SettleKind, TypedArrayOps, may_throw,
+    AsyncResultOp, Combinator, Intrinsic, IntrinsicCall, IntrinsicOp, JsonCopyOp, JsonDecodeOp,
+    JsonStringifyOp, MONOTONIC_CLOCK, PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp,
+    PromiseResolvedOp, PromiseSettleOp, PromiseValueOp, SYSTEM_CLOCK, SettleKind, TypedArrayOps,
+    ValueIntrinsic, VoidIntrinsic, may_throw,
 };
 pub use json_copy::{CopySlot, JsonCopyPlan};
 pub use json_schema::JsonSchema;
 pub use liveness::{LiveSet, LiveValues};
 pub use locals::{LoadOp, LocalOp, StoreOp, UndefOp};
 pub use optional::{
-    IsNullOp, IsUndefinedOp, NullOp, OmittedOp, OptionalCastOp, ToNumberOp, ToStringOp,
-    UndefinedOp, UnwrapOp, WrapOp, absence, admits_undefined, field_order_may_change,
-    optional_parts, optional_value, present_type, void_type,
+    IsAbsentOp, NullOp, OmittedOp, OptionalCastOp, ToNumberOp, ToStringOp, UndefinedOp, UnwrapOp,
+    WrapOp, absence, admits_undefined, field_order_may_change, new_absent, optional_parts,
+    optional_value, present_type, stored_absence, void_type,
 };
 pub use perry_abi::builtin::Home as BuiltinHome;
 pub use perry_abi::collections as iteration;
 pub use perry_abi::json::function;
-pub use perry_abi::json::{PrivateAccess, array_index, member as property_flags, numeric_index};
+pub use perry_abi::json::{
+    Absent, PrivateAccess, TypeOf, ValueClass, array_index, member as property_flags, numeric_index,
+};
+pub use perry_abi::layout::array::ArrayExtent;
 pub use perry_abi::layout::exception::error_statuses;
 /// The node flags of the integrity levels `Object.preventExtensions`, `Object.seal` and
 /// `Object.freeze` raise an object to.
@@ -163,6 +151,7 @@ pub use regex::{RegexConstOp, RegexLiteral, RegexShape};
 pub use scalar::{BinaryOp, CompareOp, NumericCastOp};
 pub use types::*;
 pub use variants::{
-    VariantNewOp, VariantPayloadOp, VariantTagOp, admits_payload, value_tag, variant_cases,
+    VariantNewOp, VariantPayloadOp, VariantTagOp, admits_payload, common_carrier, projected_cases,
+    value_tag, variant_cases,
 };
 pub use views::{AggregateViewOp, accepts_import_input, can_widen};

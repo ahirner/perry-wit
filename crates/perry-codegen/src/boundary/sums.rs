@@ -1,6 +1,7 @@
 //! Canonical discriminants and payloads for closed WIT sums.
 use super::*;
-use perry_mir::{absence, optional_value, present_type};
+use crate::variants::Tag;
+use perry_mir::{Absence, Absent, optional_parts, present_type};
 
 type AbiCase = (String, Option<AbiField>);
 type IndexedCase<'a> = (usize, (&'a str, Option<&'a AbiField>));
@@ -144,7 +145,11 @@ impl<'a> TaggedResult<'a> {
 }
 
 enum NativeSum<'a> {
-    Optional { mir: TypeHandle, inner: TypeHandle },
+    Optional {
+        mir: TypeHandle,
+        inner: TypeHandle,
+        missing: Absent,
+    },
     Enum,
     Variant(TypedHandle<perry_mir::VariantType>),
     Result(TaggedResult<'a>),
@@ -293,15 +298,19 @@ impl<'e> FunctionLowering<'_, 'e> {
         mir: TypeHandle,
     ) -> Result<NativeSum<'e>> {
         Ok(match wit {
-            SumLayout::Option(_) => NativeSum::Optional {
-                mir,
-                inner: optional_value(ctx, mir).ok_or_else(|| {
+            SumLayout::Option(_) => {
+                let (inner, states) = optional_parts(ctx, mir).ok_or_else(|| {
                     diag!(
                         codes::CONTRACT_MISMATCH,
                         "WIT option needs a nullable TypeScript value"
                     )
-                })?,
-            },
+                })?;
+                NativeSum::Optional {
+                    mir,
+                    inner,
+                    missing: states.prefer_null(),
+                }
+            }
             SumLayout::Enum(..) => {
                 ensure_diag!(
                     mir.deref(ctx).is::<perry_mir::StringType>(),
@@ -352,16 +361,10 @@ impl<'e> FunctionLowering<'_, 'e> {
         match sum {
             NativeSum::Variant(_) => self.variant_new(ctx, name, payload),
             NativeSum::Enum => unreachable!("enums lift directly from the tag table"),
-            NativeSum::Optional { mir, .. } => {
-                let mir = *mir;
-                match payload {
-                    Some((_, value)) => Ok(value),
-                    None if absence(ctx, mir).is_some_and(|a| a.admits_null()) => {
-                        self.null(ctx, mir)
-                    }
-                    None => self.undefined(ctx, mir),
-                }
-            }
+            NativeSum::Optional { mir, missing, .. } => match payload {
+                Some((_, value)) => Ok(value),
+                None => self.absent_value(ctx, *mir, *missing)?.scalar(),
+            },
             NativeSum::Result(fields) => {
                 let layout = fields.layout;
                 let mut values = Vec::with_capacity(layout.fields.len());
@@ -379,7 +382,7 @@ impl<'e> FunctionLowering<'_, 'e> {
                             .1
                     } else {
                         ensure_diag!(
-                            absence(ctx, field.ty).is_some_and(|a| a.admits_undefined()),
+                            perry_mir::admits_undefined(ctx, field.ty),
                             codes::CONTRACT_MISMATCH,
                             "inactive result field {name} must admit undefined"
                         );
@@ -458,10 +461,7 @@ impl<'e> FunctionLowering<'_, 'e> {
                     vec![]
                 }
             };
-            sub.ret(ctx, output);
-            sub.state
-                .wasm
-                .append_operation(ctx, function.get_operation(), 0);
+            sub.finish(ctx, output);
         }
         let addr = if offset == 0 {
             base
@@ -532,7 +532,7 @@ impl<'e> FunctionLowering<'_, 'e> {
     ) -> Result<Value> {
         Ok(match sum {
             NativeSum::Optional { mir, .. } => {
-                let absent = self.is_absent(ctx, value, *mir)?;
+                let absent = self.absence_test(ctx, value, *mir, Absence::Both)?;
                 self.num(ctx, NumOpcode::I32Eqz, vec![absent])
             }
             NativeSum::Result(layout) => {
@@ -540,43 +540,20 @@ impl<'e> FunctionLowering<'_, 'e> {
                 let ok = self.load(ctx, MemKind::I32, value.scalar()?, field.offset);
                 self.num(ctx, NumOpcode::I32Eqz, vec![ok])
             }
-            NativeSum::Variant(variant) => {
-                let tag = self.load(ctx, MemKind::I32, value.scalar()?, 0);
-                let live: Vec<(usize, &str)> = wit
-                    .cases()
-                    .enumerate()
-                    .filter(|(_, (name, _))| variant.deref(ctx).case(name).is_some())
-                    .map(|(index, (name, _))| (index, name))
-                    .collect();
-                self.string_tag(ctx, live.into_iter(), tag)
-            }
-            NativeSum::Enum => {
-                let names = wit
-                    .cases()
-                    .enumerate()
-                    .map(|(index, (name, _))| (index, name));
-                self.string_tag(ctx, names, value.scalar()?)
+            NativeSum::Variant(_) | NativeSum::Enum => {
+                let names = wit.cases().map(|(name, _)| name).enumerate();
+                let value = value.scalar()?;
+                if let NativeSum::Variant(variant) = sum {
+                    let live: Vec<_> = names
+                        .filter(|(_, name)| variant.deref(ctx).case(name).is_some())
+                        .collect();
+                    let tag = self.load(ctx, MemKind::I32, value, perry_abi::layout::variant::TAG);
+                    self.case_index(ctx, live.into_iter(), Tag::Interned(tag))
+                } else {
+                    self.case_index(ctx, names, Tag::Text(value))
+                }
             }
         })
-    }
-
-    /// Index of the first of `names` equal to the string `value`, or -1.
-    fn string_tag<'n>(
-        &mut self,
-        ctx: &mut Context,
-        names: impl Iterator<Item = (usize, &'n str)>,
-        value: Value,
-    ) -> Value {
-        let mut tag = self.i32_const(ctx, -1);
-        for (index, name) in names {
-            let text = self.state.data.string(name);
-            let text = self.i32_const(ctx, text as i32);
-            let comparison = self.runtime(ctx, Runtime::StringCompare, vec![value, text]);
-            let matches = self.num(ctx, NumOpcode::I32Eqz, vec![comparison]);
-            let index = self.i32_const(ctx, index as i32);
-            tag = self.select(ctx, matches, index, tag);
-        }
-        tag
     }
 
     fn read_native_payload(
@@ -590,7 +567,7 @@ impl<'e> FunctionLowering<'_, 'e> {
         };
         let value = self.load_slot_value(ctx, value.scalar()?, offset, field)?;
         if payload.mir != field {
-            let absent = self.is_absent(ctx, value, field)?;
+            let absent = self.absence_test(ctx, value, field, Absence::Both)?;
             self.trap_if(ctx, absent);
         }
         Ok((payload.mir, value))

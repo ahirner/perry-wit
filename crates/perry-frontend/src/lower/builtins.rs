@@ -2,6 +2,7 @@
 //! bytes, text coding and `console`.
 use super::*;
 use crate::engine::boundary::{BoxedBuiltin, Builtin};
+use crate::engine::builtins::{GeneratorKind, GeneratorRequest};
 
 impl<'s> FunctionBuilder<'s, '_> {
     /// Construct an Error with a supported scalar or reference cause.
@@ -15,7 +16,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let message = self.error_message(ctx, message)?;
         let error = self.emit_value(ErrorNewOp::new(ctx, kind, message), ctx);
         let cause = self.expression(ctx, cause)?;
-        self.intrinsic_void(ctx, Intrinsic::ExceptionSetCause, vec![error, cause]);
+        self.intrinsic_void(ctx, VoidIntrinsic::ExceptionSetCause, vec![error, cause]);
         Ok(error)
     }
 
@@ -41,18 +42,22 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Some(ty) if !perry_mir::admits_undefined(ctx, ty) => {
                         let cause = FieldGetOp::new(ctx, options, "cause".into()).to_diag(ctx)?;
                         let cause = self.emit_value(cause, ctx);
-                        self.intrinsic_void(ctx, Intrinsic::ExceptionSetCause, vec![error, cause]);
+                        self.intrinsic_void(
+                            ctx,
+                            VoidIntrinsic::ExceptionSetCause,
+                            vec![error, cause],
+                        );
                     }
                     Some(_) => self.intrinsic_void(
                         ctx,
-                        Intrinsic::ExceptionCauseFrom,
+                        VoidIntrinsic::ExceptionCauseFrom,
                         vec![error, options],
                     ),
                     None => {}
                 }
             }
             Kind::Json => {
-                self.intrinsic_void(ctx, Intrinsic::ExceptionCauseFrom, vec![error, options])
+                self.intrinsic_void(ctx, VoidIntrinsic::ExceptionCauseFrom, vec![error, options])
             }
             _ => {}
         }
@@ -82,11 +87,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 )?
                 .ok_or_else(|| internal!("missing instanceof runtime"));
         }
-        let boolean = IntegerType::get(ctx, 1, Signedness::Signless).into();
-        let absent = |b: &mut Self, ctx: &mut Context| Ok(b.boolean(ctx, false));
-        self.map_present(ctx, value, boolean, absent, absent, |b, ctx, v| {
-            b.instance_of_class(ctx, v, ty)
-        })
+        self.test_present(ctx, value, |b, ctx, v| b.instance_of_class(ctx, v, ty))
     }
 
     fn instance_of_class(&mut self, ctx: &mut Context, value: Value, ty: &str) -> Result<Value> {
@@ -168,8 +169,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             ctx,
             value,
             number,
-            |b, ctx| Ok(b.number(ctx, f64::NAN)),
-            |b, ctx| Ok(b.number(ctx, 0.0)),
+            |b, ctx, state| Ok(b.number(ctx, state.number())),
             |b, ctx, value| match Kind::of(ctx, value.get_type(ctx)) {
                 Some(Kind::Number) => Ok(value),
                 Some(Kind::Boolean) => b.choose(
@@ -220,7 +220,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             ignore_bom => self.condition(ctx, ignore_bom)?,
         };
         if let Some(label) = label {
-            self.intrinsic_void(ctx, Intrinsic::DecoderValidateLabel, vec![label]);
+            self.intrinsic_void(ctx, VoidIntrinsic::DecoderValidateLabel, vec![label]);
         }
         Ok(self.intrinsic(ctx, Intrinsic::DecoderNew, vec![fatal, ignore_bom]))
     }
@@ -256,7 +256,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         mut args: Vec<Value>,
     ) -> Result<Value> {
         for (index, arg) in args.iter_mut().enumerate() {
-            *arg = if index == 0 && op.operand_type(ctx, index) == Some(StringType::get(ctx).into())
+            *arg = if index == 0
+                && op.kind().operand_type(ctx, index) == Some(StringType::get(ctx).into())
             {
                 self.display(ctx, *arg)?
             } else {
@@ -325,12 +326,44 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Ok(self.intrinsic(ctx, op, vec![numbers]))
             }
             _ => {
-                let args = (0..op.arity())
-                    .map(|i| self.packed_argument(ctx, array, i as f64))
+                let args = (0..op.kind().arity())
+                    .map(|i| self.packed_argument(ctx, array, i))
                     .collect::<Result<_>>()?;
                 self.numeric_values(ctx, op, args)
             }
         }
+    }
+
+    pub(super) fn resume_generator(
+        &mut self,
+        ctx: &mut Context,
+        kind: GeneratorKind,
+        mode: GeneratorRequest,
+        receiver: Value,
+        first: Value,
+    ) -> Result<Value> {
+        let mode = self.number(ctx, f64::from(mode as i32));
+        if kind == GeneratorKind::Sync {
+            let Some(signature) = self.signatures.solved.generator_resume() else {
+                return Ok(self.raise_non_callable(ctx));
+            };
+            let index = self.intrinsic(ctx, Intrinsic::JsonGeneratorIndex, vec![receiver]);
+            return self.call_resume(ctx, signature, receiver, index, mode, first);
+        }
+        let frame = self.intrinsic(ctx, Intrinsic::JsonGeneratorFrame, vec![receiver]);
+        let missing = self.absence_match(ctx, frame, Absence::Undefined)?;
+        let valid = self.enter_case(ctx, missing);
+        let message = self.string(ctx, "AsyncGenerator method called on incompatible receiver");
+        let error = self.emit_value(ErrorNewOp::new(ctx, ErrorKind::TypeError, message), ctx);
+        let rejected = self.emit_value(
+            PromiseRejectedOp::new(ctx, error, JsonType::get(ctx).into()),
+            ctx,
+        );
+        let value = self.box_json(ctx, rejected)?;
+        self.emit(ReturnOp::new(ctx, vec![value]), ctx);
+        self.switch_to(valid);
+        let args = self.packed_values(ctx, &[mode, first])?;
+        self.dispatch_packed(ctx, frame, args, Invocation::Call(None))
     }
 
     pub(super) fn boxed_builtin(
@@ -356,31 +389,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.intrinsic(ctx, Intrinsic::JsonIterNew, vec![text, subkind])
             }
             BoxedBuiltin::Resume(kind, mode) => {
-                use crate::engine::builtins::GeneratorKind;
-                let table = self.weak_table(ctx, kind.name())?;
-                let frame = self.intrinsic(ctx, Intrinsic::WeakGet, vec![table, receiver]);
-                if kind == GeneratorKind::Async {
-                    let missing = self.is_undefined(ctx, frame)?;
-                    let valid = self.enter_case(ctx, missing);
-                    let message =
-                        self.string(ctx, "AsyncGenerator method called on incompatible receiver");
-                    let error =
-                        self.emit_value(ErrorNewOp::new(ctx, ErrorKind::TypeError, message), ctx);
-                    let rejected = self.emit_value(
-                        PromiseRejectedOp::new(ctx, error, JsonType::get(ctx).into()),
-                        ctx,
-                    );
-                    let value = self.box_json(ctx, rejected)?;
-                    self.emit(ReturnOp::new(ctx, vec![value]), ctx);
-                    self.switch_to(valid);
-                }
-                let first = self.packed_argument(ctx, packed, 0.0)?;
-                let mode = self.number(ctx, f64::from(mode));
-                let args = self.packed_values(ctx, &[mode, first])?;
-                self.dispatch_packed(ctx, frame, args, Invocation::Call(None))?
+                let first = self.packed_argument(ctx, packed, 0)?;
+                self.resume_generator(ctx, kind, mode, receiver, first)?
             }
             BoxedBuiltin::SetIntegrity(level) => {
-                let first = self.packed_argument(ctx, packed, 0.0)?;
+                let first = self.packed_argument(ctx, packed, 0)?;
                 self.set_integrity(ctx, first, level);
                 first
             }

@@ -1,6 +1,5 @@
 //! Statically checked forward and anchored-reverse DFA execution with optional NFA captures.
 use crate::runtime;
-use perry_rt_sys::layout::array;
 use perry_rt_sys::layout::regex::{
     CAPTURE_PROGRAM, DFA_CLASSES, DFA_ROWS, GLOBAL, GROUP_COUNT, LookCode, MAX_CAPTURES,
     MAX_PENDING, MAX_STATES, MAX_THREADS, NAMES_OFFSET, NfaState, NfaTable, PROGRAM_HEADER,
@@ -9,6 +8,7 @@ use perry_rt_sys::layout::regex::{
 
 #[cfg_attr(target_arch = "wasm32", link(wasm_import_module = "__perry_helper"))]
 unsafe extern "C" {
+    fn std_regex_properties(array: *mut u8, index: f64, input: *mut u8, groups: *mut u8);
     fn std_json_object() -> *mut u8;
     fn std_json_set(object: *mut u8, key: *mut u8, value: *mut u8);
 }
@@ -72,15 +72,27 @@ fn look_matches(code: LookCode, text: &[u8], cursor: usize) -> bool {
     }
 }
 
-type Slots = [u32; 2 * MAX_CAPTURES];
-const MAX_SLOTS: usize = 2 * MAX_CAPTURES;
+#[derive(Clone, Copy, Default)]
+struct Slots {
+    bounds: [[u32; 2]; MAX_CAPTURES],
+    present: u8,
+}
+
+#[derive(Clone, Copy)]
+enum Pending {
+    Visit(u16),
+    Restore {
+        slot: u8,
+        previous: u32,
+        present: u8,
+    },
+    RestoreMask(u8),
+}
 
 /// # Safety
 /// `program` must be a compiler-generated regex table.
 unsafe fn group_count(program: *const u8) -> usize {
-    let count = unsafe { read_u16(program.add(GROUP_COUNT)) } as usize;
-    assert!((1..=1 + MAX_CAPTURES).contains(&count), "regex group count");
-    count
+    usize::from(unsafe { read_u16(program.add(GROUP_COUNT)) })
 }
 
 struct Threads<'a> {
@@ -91,7 +103,7 @@ struct Threads<'a> {
 impl Default for Threads<'_> {
     fn default() -> Self {
         Self {
-            entries: [(&[], [0; MAX_SLOTS]); MAX_THREADS],
+            entries: [(&[], Slots::default()); MAX_THREADS],
             len: 0,
         }
     }
@@ -108,17 +120,27 @@ struct Nfa<'a> {
 
 impl<'a> Nfa<'a> {
     fn closure(&mut self, cursor: usize, seed: u16, next: &mut Threads<'a>) -> bool {
-        let mut stack = [(0u32, 0u32); MAX_PENDING];
+        use Pending::*;
+        let mut stack = [Visit(seed); MAX_PENDING];
         let mut len = 1;
-        stack[0] = (u32::from(seed), 0);
         while len > 0 {
             len -= 1;
-            let (tag, previous) = stack[len];
-            if tag & 0x8000_0000 != 0 {
-                self.slots[(tag & 0x7fff_ffff) as usize] = previous;
-                continue;
-            }
-            let state = tag as u16;
+            let state = match stack[len] {
+                Visit(state) => state,
+                Restore {
+                    slot,
+                    previous,
+                    present,
+                } => {
+                    self.slots.bounds[usize::from(slot / 2)][usize::from(slot % 2)] = previous;
+                    self.slots.present = present;
+                    continue;
+                }
+                RestoreMask(mask) => {
+                    self.slots.present = mask;
+                    continue;
+                }
+            };
             let word = (state >> 6) as usize;
             let bit = 1u64 << (state & 63);
             if self.visited[word] & bit != 0 {
@@ -132,25 +154,43 @@ impl<'a> Nfa<'a> {
                 }
                 NfaState::Look(code, target) => {
                     if look_matches(code, self.text, cursor) {
-                        stack[len] = (u32::from(target), 0);
+                        stack[len] = Visit(target);
                         len += 1;
                     }
                 }
                 NfaState::Union(alternates) => {
                     for &target in alternates.iter().rev() {
-                        stack[len] = (u32::from(u16::from_le_bytes(target)), 0);
+                        stack[len] = Visit(u16::from_le_bytes(target));
                         len += 1;
                     }
                 }
                 NfaState::Capture(slot, target) => {
-                    // The DFA supplies whole-match bounds; only explicit groups need slots.
+                    // The DFA supplies the whole match.
                     if let Some(slot) = slot.checked_sub(2) {
-                        let previous = self.slots[usize::from(slot)];
-                        self.slots[usize::from(slot)] = cursor as u32 + 1;
-                        stack[len] = (u32::from(slot) | 0x8000_0000, previous);
+                        let group = slot / 2;
+                        let bound =
+                            &mut self.slots.bounds[usize::from(group)][usize::from(slot % 2)];
+                        let previous = core::mem::replace(bound, cursor as u32);
+                        stack[len] = Restore {
+                            slot,
+                            previous,
+                            present: self.slots.present,
+                        };
                         len += 1;
+                        if slot % 2 == 1 {
+                            self.slots.present |= 1 << group;
+                        }
                     }
-                    stack[len] = (u32::from(target), 0);
+                    stack[len] = Visit(target);
+                    len += 1;
+                }
+                NfaState::Reset(mask, target) => {
+                    if self.slots.present & mask != 0 {
+                        stack[len] = RestoreMask(self.slots.present);
+                        len += 1;
+                        self.slots.present &= !mask;
+                    }
+                    stack[len] = Visit(target);
                     len += 1;
                 }
                 NfaState::Match if cursor == self.end => {
@@ -164,19 +204,13 @@ impl<'a> Nfa<'a> {
     }
 }
 
-unsafe fn extract_captures(program: *const u8, text: &[u8], start: usize, end: usize) -> Slots {
-    let nfa_offset = unsafe { read_u32(program.add(CAPTURE_PROGRAM)) } as usize;
-    assert!(nfa_offset != 0, "missing regex capture program");
-    let bytes = unsafe {
-        let end = read_u32(program.add(NAMES_OFFSET)) as usize;
-        core::slice::from_raw_parts(program.add(nfa_offset), end - nfa_offset)
-    };
+fn extract_captures(bytes: &[u8], text: &[u8], start: usize, end: usize) -> Slots {
     let mut nfa = Nfa {
         table: NfaTable::read(bytes),
         text,
         end,
-        slots: [0; MAX_SLOTS],
-        matched: [0; MAX_SLOTS],
+        slots: Slots::default(),
+        matched: Slots::default(),
         visited: [0; MAX_STATES / 64],
     };
     let mut current = Threads::default();
@@ -319,24 +353,66 @@ unsafe fn next_match(text: &[u8], mut pos: usize, program: *const u8) -> Option<
     None
 }
 
-unsafe fn matches(text: &[u8], program: *const u8) -> impl Iterator<Item = (usize, usize)> {
+unsafe fn matches(text: &[u8], program: *const u8) -> impl Iterator<Item = (usize, usize)> + Clone {
     crate::text::pattern::matches(text, move |from| unsafe { next_match(text, from, program) })
 }
 
-/// Return the byte range of 1-based capture `group`. Slots store `offset + 1` so `0` represents an unset group.
-fn capture(slots: &[u32], group: usize) -> Option<core::ops::Range<usize>> {
-    let (s, e) = (slots[2 * group - 2], slots[2 * group - 1]);
-    (s != 0 && e != 0 && s <= e).then(|| s as usize - 1..e as usize - 1)
+#[derive(Default)]
+enum Captures {
+    #[default]
+    None,
+    Whole {
+        count: usize,
+        range: core::ops::Range<usize>,
+    },
+    Groups {
+        count: usize,
+        slots: Slots,
+    },
 }
 
-pub(crate) fn push_substitution(
-    out: &mut runtime::Buffer,
-    text: &[u8],
-    start: usize,
-    end: usize,
-    replacement: &[u8],
-) {
-    substitute(out, text, start, end, replacement, &[], None);
+impl Captures {
+    unsafe fn for_match(program: *const u8, text: &[u8], start: usize, end: usize) -> Self {
+        let count = unsafe { group_count(program) } - 1;
+        if count == 0 {
+            return Self::None;
+        }
+        let offset = unsafe { read_u32(program.add(CAPTURE_PROGRAM)) } as usize;
+        if offset == 0 {
+            Self::Whole {
+                count,
+                range: start..end,
+            }
+        } else {
+            let bytes = unsafe {
+                let names = read_u32(program.add(NAMES_OFFSET)) as usize;
+                core::slice::from_raw_parts(program.add(offset), names - offset)
+            };
+            Self::Groups {
+                count,
+                slots: extract_captures(bytes, text, start, end),
+            }
+        }
+    }
+
+    fn count(&self) -> usize {
+        match self {
+            Self::None => 0,
+            Self::Whole { count, .. } | Self::Groups { count, .. } => *count,
+        }
+    }
+
+    fn range(&self, group: usize) -> Option<core::ops::Range<usize>> {
+        match self {
+            Self::None => None,
+            Self::Whole { range, .. } => Some(range.clone()),
+            Self::Groups { slots, .. } => {
+                let index = group - 1;
+                let &[start, end] = slots.bounds.get(index)?;
+                (slots.present & (1 << index) != 0).then_some(start as usize..end as usize)
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -365,84 +441,66 @@ unsafe fn names(program: *const u8) -> Option<Names> {
     (unsafe { read_u16(table) } != 0).then_some(Names(table))
 }
 
-fn substitute(
-    out: &mut runtime::Buffer,
-    text: &[u8],
-    start: usize,
-    end: usize,
-    replacement: &[u8],
-    captures: &[u32],
+#[derive(Default)]
+pub(crate) struct Groups {
+    captures: Captures,
     names: Option<Names>,
-) {
-    if !replacement.contains(&b'$') {
-        out.extend_from_slice(replacement);
-        return;
-    }
-    let group_count = captures.len() / 2;
-    let mut index = 0;
-    while let Some(&ch) = replacement.get(index) {
-        if ch == b'$'
-            && let Some(&next) = replacement.get(index + 1)
-        {
-            match next {
-                b'$' => {
-                    out.push(b'$');
-                    index += 2;
-                }
-                b'&' => {
-                    out.extend_from_slice(&text[start..end]);
-                    index += 2;
-                }
-                b'`' => {
-                    out.extend_from_slice(&text[..start]);
-                    index += 2;
-                }
-                b'\'' => {
-                    out.extend_from_slice(&text[end..]);
-                    index += 2;
-                }
-                b'<' if let Some(mut names) = names
-                    && let Some(close) =
-                        replacement[index + 2..].iter().position(|&b| b == b'>') =>
+}
+
+impl Groups {
+    pub(crate) fn substitute<'a>(
+        &self,
+        text: &'a [u8],
+        start: usize,
+        end: usize,
+        mut replacement: &'a [u8],
+        mut append: impl FnMut(&'a [u8]) -> Option<()>,
+    ) -> Option<()> {
+        let count = self.captures.count();
+        let capture = |group| {
+            self.captures
+                .range(group)
+                .map_or(&[][..], |range| &text[range])
+        };
+        loop {
+            let (used, part) = match replacement {
+                [] => return Some(()),
+                [b'$', b'$', ..] => (2, &replacement[..1]),
+                [b'$', b'&', ..] => (2, &text[start..end]),
+                [b'$', b'`', ..] => (2, &text[..start]),
+                [b'$', b'\'', ..] => (2, &text[end..]),
+                [b'$', b'<', tail @ ..]
+                    if let Some(mut names) = self.names
+                        && let Some(close) = tail.iter().position(|&b| b == b'>') =>
                 {
-                    let name = &replacement[index + 2..index + 2 + close];
-                    if let Some((group, _)) = names.find(|(_, candidate)| *candidate == name)
-                        && let Some(range) = capture(captures, group)
+                    let found = names.find(|(_, name)| *name == &tail[..close]);
+                    (
+                        close + 3,
+                        found.map_or(&[][..], |(group, _)| capture(group)),
+                    )
+                }
+                [b'$', first @ b'0'..=b'9', tail @ ..] if count > 0 => {
+                    let first = (first - b'0') as usize;
+                    if let Some(second @ b'0'..=b'9') = tail.first()
+                        && let group = first * 10 + (second - b'0') as usize
+                        && (1..=count).contains(&group)
                     {
-                        out.extend_from_slice(&text[range]);
-                    }
-                    index += close + 3;
-                }
-                b'0'..=b'9' if group_count > 0 => {
-                    let d1 = (next - b'0') as usize;
-                    if let Some(&d2_ch @ b'0'..=b'9') = replacement.get(index + 2) {
-                        let two = d1 * 10 + (d2_ch - b'0') as usize;
-                        if two >= 1 && two <= group_count {
-                            if let Some(range) = capture(captures, two) {
-                                out.extend_from_slice(&text[range]);
-                            }
-                            index += 3;
-                            continue;
-                        }
-                    }
-                    if d1 >= 1 && d1 <= group_count {
-                        if let Some(range) = capture(captures, d1) {
-                            out.extend_from_slice(&text[range]);
-                        }
-                        index += 2;
+                        (3, capture(group))
+                    } else if (1..=count).contains(&first) {
+                        (2, capture(first))
                     } else {
-                        out.push(b'$');
-                        index += 1;
+                        (1, &replacement[..1])
                     }
                 }
-                _ => {
-                    out.push(b'$');
-                    index += 1;
+                [_, tail @ ..] => {
+                    let len = 1 + tail.iter().position(|&b| b == b'$').unwrap_or(tail.len());
+                    (len, &replacement[..len])
                 }
+            };
+            replacement = &replacement[used..];
+            if !part.is_empty() {
+                append(part)?;
             }
-        } else {
-            out.push(ch);
-            index += 1;
         }
     }
 }
@@ -475,24 +533,14 @@ pub(crate) unsafe extern "C" fn std_regex_replace(
     let view = crate::text::view(string);
     let text = view.text.as_bytes();
     let rep = unsafe { runtime::bytes(replacement) };
-    let capture_count = if rep.contains(&b'$') {
-        unsafe { group_count(program) - 1 }
-    } else {
-        0
-    };
     let names = unsafe { names(program) };
     view.replace(
         unsafe { matches(text, program) },
         global,
-        |out, start, end| {
-            let slots;
-            let captures = if capture_count == 0 {
-                &[]
-            } else {
-                slots = unsafe { extract_captures(program, text, start, end) };
-                &slots[..2 * capture_count]
-            };
-            substitute(out, text, start, end, rep, captures, names);
+        rep,
+        |start, end| Groups {
+            captures: unsafe { Captures::for_match(program, text, start, end) },
+            names,
         },
     )
 }
@@ -502,26 +550,15 @@ unsafe fn capture_values(
     program: *const u8,
     start: usize,
     end: usize,
-    count: usize,
 ) -> impl Iterator<Item = *mut u8> {
-    let slots = if count == 0 {
-        [0; MAX_SLOTS]
-    } else {
-        unsafe { extract_captures(program, view.text.as_bytes(), start, end) }
-    };
-    (1..=count).map(move |group| {
-        capture(&slots, group).map_or(core::ptr::null_mut(), |range| {
-            view.piece(range.start, range.end)
-        })
+    let captures = unsafe { Captures::for_match(program, view.text.as_bytes(), start, end) };
+    (1..=captures.count()).map(move |group| {
+        captures
+            .range(group)
+            .map_or(core::ptr::null_mut(), |range| {
+                view.piece(range.start, range.end)
+            })
     })
-}
-
-#[repr(C)]
-struct MatchArray {
-    array: array::Header,
-    index: f64,
-    input: *mut u8,
-    groups: *mut u8,
 }
 
 /// `regex.exec(s)`.
@@ -587,58 +624,24 @@ unsafe fn match_array(
     string: *mut u8,
 ) -> *mut u8 {
     let group_count = unsafe { group_count(program) };
-    let cap = (group_count as u32).max(array::MIN_CAPACITY);
-    let data =
-        unsafe { runtime::alloc_zeroed(cap * array::SLOT, &[array::SLOT, 1, 0]) }.cast::<u64>();
-    let result = runtime::object!(MatchArray; array.data, array.holes, input, groups);
-    unsafe {
-        result.write(MatchArray {
-            array: array::Header {
-                len: group_count as u32,
-                cap,
-                data,
-                holes: core::ptr::null_mut(),
-            },
-            index: f64::from(view.position(start)),
-            input: string,
-            groups: core::ptr::null_mut(),
-        });
-    }
-    let slots = unsafe { core::slice::from_raw_parts_mut(data, group_count) };
-    slots[0] = view.piece(start, end) as u64;
-    for (slot, value) in slots[1..]
-        .iter_mut()
-        .zip(unsafe { capture_values(view, program, start, end, group_count - 1) })
-    {
-        *slot = value as u64;
-    }
-    let mut groups = core::ptr::null_mut();
-    if let Some(names) = unsafe { names(program) } {
-        groups = unsafe { std_json_object() };
-        for (index, bytes) in names {
+    let mut result = runtime::ReferenceArray::with_capacity(group_count as u32);
+    result.push(view.piece(start, end));
+    let mut names = unsafe { names(program) }.into_iter().flatten().peekable();
+    let groups = if names.peek().is_some() {
+        unsafe { std_json_object() }
+    } else {
+        core::ptr::null_mut()
+    };
+    for (index, capture) in unsafe { capture_values(view, program, start, end) }.enumerate() {
+        result.push(capture);
+        if let Some((_, bytes)) = names.next_if(|&(slot, _)| slot == index + 1) {
             let key = unsafe { runtime::adopt(bytes.as_ptr() as *mut u8, bytes.len() as u32) };
-            unsafe { std_json_set(groups, key, slots[index] as *mut u8) };
+            unsafe { std_json_set(groups, key, capture) };
         }
     }
-    unsafe {
-        (*result).groups = groups;
-    }
-    result.cast()
-}
-
-macro_rules! regex_result_fields {
-    ($($name:ident => $field:ident: $ty:ty;)*) => {$(
-        #[unsafe(no_mangle)]
-        unsafe extern "C" fn $name(result: *const MatchArray) -> $ty {
-            unsafe { (*result).$field }
-        }
-    )*};
-}
-
-regex_result_fields! {
-    std_regex_groups => groups: *mut u8;
-    std_regex_index => index: f64;
-    std_regex_input => input: *mut u8;
+    let array = result.finish();
+    unsafe { std_regex_properties(array, f64::from(view.position(start)), string, groups) };
+    array
 }
 
 /// `s.match(regex)`.
@@ -680,8 +683,7 @@ pub(crate) unsafe extern "C" fn std_regex_split(string: *mut u8, regex: &Regex) 
     let program = regex.program;
     let view = crate::text::view(string);
     let ranges = unsafe { matches(view.text.as_bytes(), program) };
-    let count = unsafe { group_count(program) - 1 };
     view.split(ranges, 0, |start, end| unsafe {
-        capture_values(&view, program, start, end, count)
+        capture_values(&view, program, start, end)
     })
 }

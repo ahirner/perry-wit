@@ -16,8 +16,7 @@
 //!
 //! Unproven operations allocate fresh objects on each call.
 use perry_mir::{
-    AwaitOp, CompareOp, Intrinsic, IntrinsicOp, IsNullOp, IsUndefinedOp, OptionalCastOp, UnwrapOp,
-    WrapOp,
+    AwaitOp, CompareOp, Intrinsic, IntrinsicOp, IsAbsentOp, OptionalCastOp, UnwrapOp, WrapOp,
 };
 use pliron::{
     builtin::ops::FuncOp,
@@ -96,7 +95,7 @@ fn derived(ctx: &Context, members: &[Ptr<Operation>]) -> Option<HashSet<Value>> 
             let result = || operation.get_result(0);
             if perry_mir::is_any::<(AwaitOp, UnwrapOp, WrapOp, OptionalCastOp)>(ctx, user) {
                 work.push(result());
-            } else if perry_mir::is_any::<(IsUndefinedOp, IsNullOp, CompareOp)>(ctx, user) {
+            } else if perry_mir::is_any::<(IsAbsentOp, CompareOp)>(ctx, user) {
                 // Tests read the value.
             } else if let Some(builtin) = intrinsic(ctx, user) {
                 match builtin {

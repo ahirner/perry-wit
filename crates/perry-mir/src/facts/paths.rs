@@ -2,8 +2,9 @@ use pliron::{
     context::{Context, Ptr},
     linked_list::{ContainsLinkedList, LinkedList},
     operation::Operation,
+    utils::table::HSet,
 };
-use std::{collections::HashSet, hash::Hash};
+use std::hash::Hash;
 
 /// Walk every path backwards from `consumer` to its last `origin` execution.
 /// A transition returning `None` invalidates the path, and control-flow joins retain each distinct state.
@@ -21,7 +22,7 @@ pub(crate) fn preserves<S: Copy + Eq + Hash>(
         return false;
     };
     let mut pending = vec![(block, Some(consumer), state)];
-    let mut seen = HashSet::new();
+    let mut seen = HSet::new();
     let mut reached_origin = false;
     while let Some((block, before, mut state)) = pending.pop() {
         if before.is_none() && !seen.insert((block, state)) {
