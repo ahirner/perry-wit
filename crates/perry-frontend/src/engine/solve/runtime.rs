@@ -314,10 +314,11 @@ impl<'h> Solver<'h, '_> {
         if !overridden && source != Ty::DYNAMIC {
             return Ok(Iteration::Native(element));
         }
-        // Boxing the iterator protocol preserves the declared element contract.
+        let declared = self.declared_element(caller, operand);
+        let element = declared.unwrap_or(Ty::DYNAMIC);
+        let reference = self.types.may_reference(element);
         Ok(Iteration::Protocol(
-            self.declared_element(caller, operand)
-                .unwrap_or(Ty::DYNAMIC),
+            element.yielded(declared.is_some(), reference),
         ))
     }
 
@@ -344,7 +345,6 @@ impl<'h> Solver<'h, '_> {
             _ => declared,
         };
         builtins::iterated_element(self.ctx, self.decls, self.types, iterable)
-            .filter(|&element| !self.types.may_reference(element))
     }
 
     fn reflective_sources(&mut self, caller: InstanceId, converts: bool) -> bool {

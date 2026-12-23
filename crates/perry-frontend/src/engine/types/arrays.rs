@@ -14,4 +14,14 @@ impl Ty {
             self
         }
     }
+
+    /// The type of an element that a replaced iterator yields for an array of `self`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures keyed(self, declared, out)))]
+    pub(in crate::engine) fn yielded(self, declared: bool, reference: bool) -> Ty {
+        if declared && !reference {
+            self
+        } else {
+            Self::DYNAMIC
+        }
+    }
 }
