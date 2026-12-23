@@ -10,11 +10,15 @@ function copyTypedArray<S, A>(source: S, result: A): A {
   return result;
 }
 
-function typedArrayNew<S, O, L, M>(source: S, offset: O, length: L, make: M) {
+function typedArrayNew<S, O, L, M>(source: S, offset: O, length: L, width: number, make: M) {
   if (representedAs<number>(source)) return make(undefined, 0, source);
   if (!isObject(source)) return make(undefined, 0, toNumber(source));
-  if (source instanceof ArrayBuffer) {
-    return make(source, numberOr(offset, 0), length === undefined ? undefined : toNumber(length));
+  if (json_has_brand(source, "ArrayBuffer")) {
+    const start = integerOf(offset);
+    if (start < 0 || start > 9007199254740991 || start % width !== 0) {
+      throw new RangeError("offset is out of bounds");
+    }
+    return make(source, start, length === undefined ? undefined : toNumber(length));
   }
   if (json_is_typed_array(source)) {
     return copyTypedArray(source, make(undefined, 0, json_typed_array_checked_length(source)));

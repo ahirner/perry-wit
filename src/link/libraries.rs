@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{parsed::ParsedModule, wasm_err};
+use perry_codegen::{BoxedElements, RuntimeFeatures};
 use perry_wit_diagnostics::{Diagnostic, Result, bail_internal, ensure_internal, internal};
 use wasm_encoder::Instruction;
 use wasm_encoder::reencode::{self, Reencode};
@@ -570,17 +571,35 @@ impl<'a> Library<'a> {
     }
 
     /// Select bodies before tracing calls so internal calls and stack bounds use the same implementation.
-    pub(super) fn specialize_exports(&mut self, suffix: &str) -> Result<()> {
+    pub(super) fn specialize_exports(&mut self, features: &RuntimeFeatures) -> Result<()> {
+        // User prototypes can hold indexed properties and conversion methods.
+        // Object rendering also observes installed Symbol.toStringTag members.
+        let json_variants = [
+            (!features.user_prototypes).then_some("_own"),
+            (!features.user_prototypes && !features.builtin_tags).then_some("_plain"),
+            match features.boxed_elements {
+                BoxedElements::Bytes => Some("_byte_views"),
+                BoxedElements::Numbers => Some("_number_views"),
+                BoxedElements::All => None,
+            },
+        ];
         let imported = self.module.imports.len() as u32;
         let variants: Vec<_> = self
             .exports
             .iter()
             .filter_map(|(&name, &variant)| {
-                Some((
-                    name,
-                    variant,
-                    *self.exports.get(name.strip_suffix(suffix)?)?,
-                ))
+                let original = if let Some(base) = name.strip_suffix("_utf8")
+                    && !features.unpaired_surrogates
+                {
+                    base
+                } else {
+                    name.strip_prefix("std_json_")?;
+                    json_variants
+                        .into_iter()
+                        .flatten()
+                        .find_map(|s| name.strip_suffix(s))?
+                };
+                Some((name, variant, *self.exports.get(original)?))
             })
             .collect();
         for (name, variant, original) in variants {

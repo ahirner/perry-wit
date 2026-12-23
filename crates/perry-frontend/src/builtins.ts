@@ -7,7 +7,7 @@ declare function js_throw_reference_error_tdz(name: string): never;
 declare function json_new_error(message: unknown, options: unknown, name: string): unknown;
 declare function json_error_to_string(error: unknown): string;
 declare function json_primitive_value(value: unknown): any;
-declare function json_bytes_new(source: unknown, offset: unknown, length: unknown): Uint8Array;
+declare function uint8_array_new(buffer: ArrayBuffer | undefined, offset: number, length: number | undefined): Uint8Array;
 declare function bytes_new(length: number): Uint8Array;
 declare function matchingArrayLayouts(...sources: unknown[]): boolean;
 declare function appendArraySlot<T, V>(array: T, value: V): void;
@@ -31,6 +31,7 @@ declare function bytes_from_base64(text: string, url: boolean, tail: string): Ui
 declare function bytes_set_from_base64(bytes: Uint8Array, text: string, url: boolean, tail: string, counts: number[]): void;
 declare function buffer_new(length: number): ArrayBuffer;
 declare function json_is_view(value: unknown): boolean;
+declare function json_has_brand(value: unknown, name: string): boolean;
 declare function buffer_transfer(buffer: ArrayBuffer, size: number): ArrayBuffer;
 declare function buffer_detached(buffer: ArrayBuffer): boolean;
 declare function buffer_length(buffer: ArrayBuffer): number;
@@ -41,11 +42,10 @@ declare function data_view_length(view: DataView): number;
 declare function json_typed_array_bytes(value: unknown): Uint8Array | undefined;
 declare function nativeTypedArray(value: unknown): boolean;
 declare function nativeArrayIterator(value: unknown): boolean;
-declare function json_typed_array_subarray<A>(view: A, start: number, end: number): A;
-declare function json_typed_array_copy<A>(view: A): A;
+declare function json_typed_array_range<A>(view: A, start: number, end: number, copyLength: number | undefined): A;
 declare function json_typed_array_fill(view: unknown, value: number, start: number, end: number): void;
 declare function json_typed_array_set_from(target: unknown, source: unknown, offset: number): void;
-declare function json_typed_array_join(view: unknown, separator: string): string;
+declare function json_typed_array_join(view: unknown, length: number, separator: string): string;
 declare function json_typed_array_checked_length(view: unknown): number;
 declare function json_is_typed_array(view: unknown): boolean;
 declare function json_is_bigint_array(view: unknown): boolean;
@@ -150,19 +150,12 @@ export function objectCall(value: unknown): unknown { return Object(value); }
 export function arrayCall(...items: unknown[]): unknown { return json_array_construct(items); }
 export function uint8ArrayNew<T, O, L>(source: T, offset: O, length: L): Uint8Array {
   if (representedAs<number>(source)) { return bytes_new(source); }
-  if (typeof source !== "object" && typeof source !== "function" || source === null) {
-    return bytes_new(toNumber(source));
-  }
-  if (isUint8Array(source)) { return bytes_copy(source); }
+  if (representedAs<Uint8Array>(source)) { return bytes_copy(source); }
   if (representedAs<number[]>(source)) { return bytes_from_array(source); }
-  if (instanceOf(source, "ArrayBuffer") || source instanceof ArrayBuffer) {
-    if (offset === undefined && length === undefined) { return bytes_from_buffer(source); }
-    return json_bytes_new(source, toNumber(offset), length === undefined ? undefined : toNumber(length));
+  if (representedAs<ArrayBuffer>(source) && offset === undefined && length === undefined) {
+    return bytes_from_buffer(source);
   }
-  if (json_is_typed_array(source)) {
-    return copyTypedArray(source, bytes_new(json_typed_array_checked_length(source)));
-  }
-  return typedFrom(source, undefined, undefined, size => bytes_new(size));
+  return typedArrayNew(source, offset, length, 1, (b, o, n) => uint8_array_new(b, o, n));
 }
 export function bytesOfItems(...items: unknown[]): Uint8Array {
   return written(bytes_new(items.length), items, items.length, undefined, undefined);
@@ -329,16 +322,17 @@ function requireTypedArray<A>(view: A, member?: string): void {
   if (member !== undefined) { return incompatibleCollection(view, member); }
   throw new TypeError("this is not a typed array.");
 }
-function typedRange<A, S, E>(array: A, start: S, end: E, copy: boolean): A {
-  requireTypedArray(array, copy ? "%TypedArray%.prototype.slice" : "%TypedArray%.prototype.subarray");
-  const view = json_typed_array_subarray(array, numberOr(start, 0), numberOr(end, Infinity));
-  return copy ? json_typed_array_copy(view) : view;
+export function bytesSlice<S, E>(this: unknown, start: S, end: E) {
+  const count = checkedTypedLength(this, "%TypedArray%.prototype.slice");
+  return json_typed_array_range(this, numberOr(start, 0), numberOr(end, Infinity), count);
 }
-export function bytesSlice<S, E>(this: unknown, start: S, end: E) { return typedRange(this, start, end, true); }
-export function bytesSubarray<S, E>(this: unknown, start: S, end: E) { return typedRange(this, start, end, false); }
+export function bytesSubarray<S, E>(this: unknown, start: S, end: E) {
+  requireTypedArray(this, "%TypedArray%.prototype.subarray");
+  return json_typed_array_range(this, numberOr(start, 0), numberOr(end, Infinity), undefined);
+}
 
 export function bytesFill<V, S, E>(this: unknown, value: V, start: S, end: E) {
-  requireTypedArray(this);
+  checkedTypedLength(this);
   if (json_is_bigint_array(this)) {
     json_typed_array_bigint_fill(this, elementBigInt(value), numberOr(start, 0), numberOr(end, Infinity));
   } else {
@@ -352,9 +346,9 @@ export function bytesSet<S, O>(this: unknown, source: S, offset: O): void {
     json_typed_array_set_from(this, source, numberOr(offset, 0));
     return;
   }
-  const capacity = json_typed_array_checked_length(this);
   const at = integerOf(offset);
   if (at < 0) { throw new RangeError("offset is out of bounds"); }
+  const capacity = json_typed_array_checked_length(this);
   const {} = source;
   const length = lengthOf(source);
   if (at + length > capacity) { throw new RangeError("offset is out of bounds"); }
@@ -366,8 +360,8 @@ function checkedTypedLength<T>(array: T, member?: string): number {
   return json_typed_array_checked_length(array);
 }
 export function bytesJoin<S>(this: unknown, separator: S): string {
-  requireTypedArray(this, "%TypedArray%.prototype.join");
-  return json_typed_array_join(this, textOr(separator, ","));
+  const count = checkedTypedLength(this, "%TypedArray%.prototype.join");
+  return json_typed_array_join(this, count, textOr(separator, ","));
 }
 export function bytesToStringTag(this: unknown): unknown { return json_bytes_to_string_tag(this); }
 
@@ -441,10 +435,7 @@ export function bufferCall(): never { throw new TypeError("Constructor ArrayBuff
 export function bufferIsView(value: unknown): boolean { return json_is_view(value); }
 
 function bufferThis<T>(receiver: T, member: string): ArrayBuffer {
-  if (!(receiver instanceof ArrayBuffer)) {
-    throw new TypeError("Method " + member + " called on incompatible receiver " + shown(receiver));
-  }
-  return receiver;
+  return json_has_brand(receiver, "ArrayBuffer") ? receiver : incompatibleCollection(receiver, member);
 }
 
 export function bufferByteLength(this: unknown): number {
@@ -464,22 +455,29 @@ export function bufferTransfer(this: unknown, length): ArrayBuffer {
 }
 export function bufferSlice<S, E>(this: unknown, start: S, end: E): ArrayBuffer {
   const bytes = bytes_from_buffer(bufferThis(this, "ArrayBuffer.prototype.slice"));
-  return bytes_buffer(typedRange(bytes, start, end, true));
+  const first = numberOr(start, 0);
+  const last = numberOr(end, Infinity);
+  return bytes_buffer(json_typed_array_range(bytes, first, last, json_typed_array_checked_length(bytes)));
 }
 
 export function dataViewNew<B, O, L>(buffer: B, offset: O, length: L): DataView {
-  if (!(buffer instanceof ArrayBuffer)) throw new TypeError("First argument to DataView constructor must be an ArrayBuffer");
-  return data_view_new(buffer, numberOr(offset, 0), length === undefined ? undefined : toNumber(length));
+  if (!json_has_brand(buffer, "ArrayBuffer")) throw new TypeError("First argument to DataView constructor must be an ArrayBuffer");
+  const start = viewIndex(offset);
+  if (length === undefined) return data_view_new(buffer, start, undefined);
+  if (representedAs<number>(length)) return data_view_new(buffer, start, length);
+  if (buffer_detached(buffer)) throw new TypeError("Cannot use a detached ArrayBuffer");
+  const remaining = buffer_length(buffer) - integerOf(start);
+  if (remaining < 0) throw new RangeError(viewBoundsError());
+  const size = integerOf(length);
+  if (size < 0 || size > remaining) throw new RangeError(viewBoundsError());
+  return data_view_new(buffer, start, size);
 }
 export function dataViewCall(): never { throw new TypeError("Constructor DataView requires 'new'"); }
 
 function viewBoundsError(): string { return "Offset is outside the bounds of the DataView"; }
 
 function viewThis<T>(receiver: T, name: string): DataView {
-  if (!(receiver instanceof DataView)) {
-    throw new TypeError("Method " + name + " called on incompatible receiver " + shown(receiver));
-  }
-  return receiver;
+  return json_has_brand(receiver, "DataView") ? receiver : incompatibleCollection(receiver, name);
 }
 
 export function viewBuffer(this: unknown): ArrayBuffer { return data_view_buffer(viewThis(this, "get DataView.prototype.buffer")); }

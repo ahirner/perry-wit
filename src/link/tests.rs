@@ -4,6 +4,19 @@ mod json;
 mod memory;
 mod time;
 
+pub(super) fn unlinked(wasm: Vec<u8>) -> perry_codegen::Unlinked {
+    perry_codegen::Unlinked {
+        wasm,
+        features: perry_codegen::RuntimeFeatures {
+            error_views: true,
+            boxed_elements: perry_codegen::BoxedElements::All,
+            user_prototypes: true,
+            builtin_tags: true,
+            unpaired_surrogates: true,
+        },
+    }
+}
+
 #[test]
 fn linked_sections_keep_references_initialization_and_passive_segments() -> anyhow::Result<()> {
     let core = wat::parse_str(
@@ -34,9 +47,10 @@ fn linked_sections_keep_references_initialization_and_passive_segments() -> anyh
             global.get $started i32.add i32.const 8 i32.load8_u i32.add)
         (export "normalize" (func $normalize)))"#,
     )?;
-    let (linked, _) = super::link_helpers_with(core, None, &Default::default(), |module, name| {
-        module == perry_codegen::HELPER_MODULE && name == "perry_alloc"
-    })?;
+    let (linked, _) =
+        super::link_helpers_with(unlinked(core), None, &Default::default(), |module, name| {
+            module == perry_codegen::HELPER_MODULE && name == "perry_alloc"
+        })?;
     let engine = wasmtime::Engine::default();
     let module = wasmtime::Module::new(&engine, &linked)?;
     let mut linker = wasmtime::Linker::new(&engine);

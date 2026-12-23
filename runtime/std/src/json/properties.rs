@@ -13,12 +13,15 @@ use perry_rt_sys::json::{
     member::{self, ACCESSOR, ENUMERABLE, NATIVE_FIELD, PERMANENT, PRIVATE, READ_ONLY},
     object::{self, Member},
 };
-pub(super) use prototypes::{ancestors, has_null_prototype, inherited_element, object_to_string};
+pub(super) use prototypes::{
+    ancestors, has_null_prototype, inherit_typed_array_prototype, inherited_element,
+    object_to_string,
+};
 use prototypes::{builtin_prototype, prototype_value};
 use view::ArrayValue;
 
-use read::Memory;
 pub(crate) use read::{ERROR_STACK, Entry, Json, Read};
+use read::{Lookup, Memory};
 
 struct Store;
 
@@ -48,9 +51,9 @@ impl<'a> Memory<Name<'a>> for Store {
     fn builtin(&self, value: Json, name: Name) -> Option<Json> {
         builtin_property(value, name.bytes()?)
     }
+    #[inline(never)]
     fn indexed(&self, value: Json, name: Name) -> bool {
-        view::typed_array_length(value)
-            .is_some_and(|length| !matches!(element_key(name, length), ElementKey::Property))
+        view::typed_elements(value).is_some() && !matches!(element_key(name), ElementKey::Property)
     }
     fn link(&self, value: Json) -> Option<Json> {
         prototypes::explicit_prototype(value)
@@ -445,29 +448,22 @@ pub(crate) extern "C" fn std_json_define(
     );
 }
 
-/// How a byte view resolves a property key, per CanonicalNumericIndexString.
+/// CanonicalNumericIndexString, independent of the current view bounds.
 #[derive(Clone, Copy)]
 enum ElementKey {
-    /// An element below the view's length.
-    Element(u32),
-    /// A numeric key that names no element, such as "-1", "-0", "1.5" or an index past the end:
-    /// a write is ignored and a definition is rejected.
+    Index(u32),
+    /// A canonical numeric key that can never be an element, such as "-1", "-0" or "1.5".
     Invalid,
     /// An ordinary property name.
     Property,
 }
 
-/// The element `key` names on a byte view of `length` elements.
-fn element_key(key: Name, length: u32) -> ElementKey {
+fn element_key(key: Name) -> ElementKey {
     let Some(name) = key.bytes() else {
         return ElementKey::Property;
     };
     if let Some(index) = array_index(name) {
-        return if index < length {
-            ElementKey::Element(index)
-        } else {
-            ElementKey::Invalid
-        };
+        return ElementKey::Index(index);
     }
     // Only a digit, a minus sign, "Infinity" or "NaN" starts a number's string form.
     if !matches!(name.first(), Some(b'0'..=b'9' | b'-' | b'I' | b'N')) {
@@ -661,9 +657,7 @@ fn write_array(array: ArrayValue, key: ArrayKey, value: Json, frozen: Option<Mes
 /// The property `name` of `value` or of its nearest prototype that has one.
 /// A present property can hold the null pointer used to represent undefined.
 pub(super) fn lookup(value: Json, name: Name) -> Option<Entry> {
-    Store
-        .lookup_holder(value, name, true)
-        .map(|(_, entry)| entry)
+    Store.lookup_holder(value, name, true).entry()
 }
 
 #[unsafe(no_mangle)]
@@ -672,9 +666,7 @@ pub(crate) extern "C" fn std_json_own_data(value: Json, key: Json) -> Json {
 }
 
 pub(super) fn own_entry(value: Json, name: Name) -> Option<Entry> {
-    Store
-        .lookup_holder(value, name, false)
-        .map(|(_, entry)| entry)
+    Store.lookup_holder(value, name, false).entry()
 }
 
 /// A reconfigured element replaces its dense slot. An accessor shadows the prototype
@@ -703,6 +695,11 @@ pub(super) fn key_from(value: Json) -> Name<'static> {
 }
 
 #[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_is_element_key(object: Json, key: Json) -> bool {
+    Store.indexed(object, key_from(key))
+}
+
+#[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_property_write(
     object: Json,
     key: Json,
@@ -719,7 +716,12 @@ pub(super) fn write_property(object: Json, key: Json, value: Json, resolve: bool
     if !settable(object, name) {
         return None;
     }
-    let found = Store.lookup_holder(object, name, true);
+    let found = match Store.lookup_holder(object, name, true) {
+        Lookup::Found(holder, entry) => Some((holder, entry)),
+        // An invalid index stops Set at a typed array prototype without creating a property.
+        Lookup::InvalidIndex(holder) if holder != object => return Some(value),
+        _ => None,
+    };
     let private =
         found.is_some_and(|(holder, entry)| holder == object && entry.attributes & PRIVATE != 0);
     if let Some((_, entry)) = found
@@ -768,11 +770,10 @@ pub(super) fn write_property(object: Json, key: Json, value: Json, resolve: bool
     {
         return write_array(array, element, value, Some(Message::AddProperty)).then_some(value);
     } else if let Some(elements) = view::typed_elements(object)
-        && let element @ (ElementKey::Element(_) | ElementKey::Invalid) =
-            element_key(name, elements.length())
+        && let element @ (ElementKey::Index(_) | ElementKey::Invalid) = element_key(name)
     {
         let index = match element {
-            ElementKey::Element(index) => index,
+            ElementKey::Index(index) => index,
             _ => u32::MAX,
         };
         view::store_element(elements, index, value)?;
@@ -972,8 +973,7 @@ fn test_integrity(value: Json, frozen: bool) -> bool {
         // SAFETY: an own key is a live `STRING` or `SYMBOL` node.
         let name = unsafe { Name::of(key) };
         if array && matches!(name.bytes(), Some(b"length"))
-            || elements
-                .is_some_and(|length| !matches!(element_key(name, length), ElementKey::Property))
+            || elements.is_some() && !matches!(element_key(name), ElementKey::Property)
         {
             return true;
         }
@@ -1092,7 +1092,8 @@ fn delete(value: Json, key: Json, throw: bool) -> bool {
         return own_entry(value, key).is_none() || undeletable();
     }
     if let Some(length) = view::typed_array_length(value)
-        && let ElementKey::Element(_) = element_key(key, length)
+        && let ElementKey::Index(index) = element_key(key)
+        && index < length
     {
         return undeletable();
     }

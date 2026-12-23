@@ -164,40 +164,9 @@ pub(crate) extern "C" fn std_json_to_object(value: Json) -> Json {
     object
 }
 
+/// Convert a dynamic array to a WIT byte list.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_bytes_new(value: Json, offset: Json, length: Json) -> *mut u8 {
-    use crate::bytes::*;
-    unsafe {
-        if let Some(schema) =
-            view::native_schema(value, &[descriptor::JSON_BYTES, descriptor::JSON_BUFFER])
-        {
-            let origin = pointer(value, 8);
-            return if word(schema, 0) == descriptor::JSON_BYTES {
-                std_bytes_copy(origin)
-            } else {
-                let start = if offset.is_null() {
-                    0.0
-                } else {
-                    std_json_to_number(offset)
-                };
-                let len = if length.is_null() {
-                    f64::from_bits(crate::runtime::UNDEFINED_BITS)
-                } else {
-                    std_json_to_number(length)
-                };
-                std_data_view_new(origin.cast(), start, len)
-            };
-        }
-        if is_object(value) {
-            array_like_bytes(value)
-        } else {
-            std_bytes_new(std_json_to_number(value))
-        }
-    }
-}
-
-/// The elements of an array-like object, converted as typed array elements.
-fn array_like_bytes(value: Json) -> *mut u8 {
+pub(crate) extern "C" fn std_json_array_bytes(value: Json) -> *mut u8 {
     use crate::bytes::*;
     let Some(len) = view::to_length(value, true) else {
         return null_mut();

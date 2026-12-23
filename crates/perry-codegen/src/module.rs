@@ -1,7 +1,7 @@
 //! Module lowering: the state shared by all functions of a module, the order in which
 //! functions, drivers and boundary glue are emitted, and the raw (test) export wrappers.
 use crate::{
-    DATA_BASE, Exports, HELPER_MODULE,
+    BoxedElements, DATA_BASE, Exports, HELPER_MODULE, RuntimeFeatures,
     aggregates::RecordLayouts,
     analysis::reachable_functions,
     async_split, boundary,
@@ -171,11 +171,10 @@ pub(crate) struct ModuleState<'e> {
     pub(crate) uses_fetch: bool,
     /// `json()` of a body: events also settle the bodies read to their end.
     pub(crate) uses_json_bodies: bool,
-    /// Boxing or throwing a BigInt, or boxing a view of BigInt elements,
-    /// enables the JSON operators with BigInt support.
+    /// Whether a BigInt can enter dynamic code directly through boxing or throwing.
     pub(crate) bigint_values: bool,
-    /// Whether an error can become a dynamic value ([perry_mir::error_views]).
     pub(crate) error_views: bool,
+    pub(crate) boxed_elements: BoxedElements,
     pub(crate) thrown_numbers: ThrownNumber,
     pub(crate) thrown_bigints: bool,
     /// Whether any safe point called the combined `perry_gc_poll` helper (`GcCheck` + `drain`).
@@ -212,6 +211,28 @@ pub(crate) struct ModuleState<'e> {
 }
 
 impl ModuleState<'_> {
+    fn runtime_features(&self) -> RuntimeFeatures {
+        let user_prototypes = self.runtime.iter().any(|entry| {
+            matches!(
+                entry,
+                Runtime::JsonSetPrototype
+                    | Runtime::JsonReflectSetPrototype
+                    | Runtime::JsonCreate
+                    | Runtime::JsonCreateWith
+                    | Runtime::JsonLinkPrototype
+                    | Runtime::JsonConstructResult
+                    | Runtime::JsonConstructReceiver
+            )
+        });
+        RuntimeFeatures {
+            error_views: self.error_views,
+            boxed_elements: self.boxed_elements,
+            user_prototypes,
+            builtin_tags: self.runtime.contains(&Runtime::JsonInstallToStringTag),
+            unpaired_surrogates: self.runtime.contains(&Runtime::StringSurrogate),
+        }
+    }
+
     pub(crate) fn exception_tag(&mut self, site: u32, layout: TypeHandle) -> u32 {
         let count = self.exception_sites.len();
         *self
@@ -277,7 +298,7 @@ pub(crate) fn lower(
     exports: &Exports,
     mut analyses: AnalysisManager,
     allocation_report: Option<&mut String>,
-) -> Result<(ModuleOp, Vec<u8>, bool)> {
+) -> Result<(ModuleOp, Vec<u8>, bool, RuntimeFeatures)> {
     let name = mir.get_symbol_name(ctx);
     let functions = reachable_functions(ctx, mir, exports);
     let async_functions: Vec<Identifier> = functions
@@ -355,6 +376,7 @@ pub(crate) fn lower(
         uses_json_bodies: false,
         bigint_values: false,
         error_views: perry_mir::error_views(ctx, root),
+        boxed_elements: BoxedElements::Bytes,
         thrown_numbers: ThrownNumber::None,
         thrown_bigints: false,
         uses_gc_poll: false,
@@ -486,10 +508,12 @@ pub(crate) fn lower(
     // The imports come last: every function above may still add to them.
     let scalar_throws = (!state.runtime.contains(&Runtime::StdJsonToException))
         .then_some((state.thrown_numbers, state.thrown_bigints));
+    let features = state.runtime_features();
+    let bigint_values = state.bigint_values || features.boxed_elements == BoxedElements::All;
     for runtime in std::mem::take(&mut state.runtime) {
         let (params, results) = runtime.signature(ctx);
         let ty = FunctionType::get(ctx, params, results);
-        let name = runtime.export(state.bigint_values, scalar_throws);
+        let name = runtime.export(bigint_values, scalar_throws);
         let import = ImportFuncOp::new(ctx, runtime.symbol(), ty, HELPER_MODULE, name);
         state.wasm.append_operation(ctx, import.get_operation(), 0);
     }
@@ -501,7 +525,7 @@ pub(crate) fn lower(
         let import = ImportFuncOp::new(ctx, symbol, ty, &module, &field);
         state.wasm.append_operation(ctx, import.get_operation(), 0);
     }
-    Ok((state.wasm, state.data.bytes, memory))
+    Ok((state.wasm, state.data.bytes, memory, features))
 }
 
 /// Record which `RecordType` fields are read by `FieldGetOp` and which `RecordType`s escape to

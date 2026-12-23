@@ -45,7 +45,7 @@ pub(crate) struct ProgramFlags {
     pub(crate) reads_to_string_tag: bool,
     pub(super) mutates_dynamic: bool,
     pub(super) shows_descriptors: bool,
-    pub(super) coerces_array_length: bool,
+    pub(super) coerces_indexed_property: bool,
     pub(super) tests_integrity: bool,
 }
 

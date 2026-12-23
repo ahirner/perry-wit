@@ -62,8 +62,7 @@ pub struct TypedArrayOps {
     pub set: VoidIntrinsic,
     pub length: ValueIntrinsic,
     pub iter_length: ValueIntrinsic,
-    subarray: Intrinsic,
-    copy: Intrinsic,
+    range: Intrinsic,
     fill: Intrinsic,
     set_from: Intrinsic,
     join: Intrinsic,
@@ -73,7 +72,7 @@ impl TypedArrayOps {
     pub fn bigint(&self) -> bool {
         self.element.bigint()
     }
-    const fn new(home: crate::BuiltinHome, subarray: Intrinsic, copy: Intrinsic) -> Self {
+    const fn new(home: crate::BuiltinHome, range: Intrinsic) -> Self {
         let element = ElementKind::from_descriptor(home.descriptor()).unwrap();
         Self {
             element,
@@ -89,8 +88,7 @@ impl TypedArrayOps {
             },
             length: ValueIntrinsic::TypedArrayLength,
             iter_length: ValueIntrinsic::TypedArrayCheckedLength,
-            subarray,
-            copy,
+            range,
             fill: Intrinsic::TypedArrayFill,
             set_from: Intrinsic::TypedArraySetFrom,
             join: Intrinsic::TypedArrayJoin,
@@ -104,8 +102,7 @@ impl TypedArrayOps {
             JsonTypedArrayBytes => |_| TypedArrayBytes,
             JsonTypedArrayLength => |ops| ops.length.kind(),
             JsonTypedArrayCheckedLength => |ops| ops.iter_length.kind(),
-            JsonTypedArraySubarray => |ops| ops.subarray,
-            JsonTypedArrayCopy => |ops| ops.copy,
+            JsonTypedArrayRange => |ops| ops.range,
             JsonTypedArrayFill => |ops| ops.fill,
             JsonTypedArrayBigIntFill => |_| TypedArrayBigIntFill,
             JsonTypedArraySetFrom => |ops| ops.set_from,
@@ -116,7 +113,7 @@ impl TypedArrayOps {
 }
 
 macro_rules! typed_arrays {
-    ($($kind:ident => $prototype:ident, $subarray:ident, $copy:ident;)*) => {
+    ($($kind:ident => $prototype:ident, $range:ident;)*) => {
         impl crate::ValueKind {
             pub fn typed_array(self) -> Option<&'static TypedArrayOps> {
                 use Intrinsic::*;
@@ -127,14 +124,13 @@ macro_rules! typed_arrays {
                         set: VoidIntrinsic::BytesSet,
                         length: ValueIntrinsic::BytesLength,
                         iter_length: ValueIntrinsic::BytesCheckedLength,
-                        subarray: BytesSubarray,
-                        copy: BytesCopy,
+                        range: BytesRange,
                         fill: BytesFill,
                         set_from: BytesSetFrom,
                         join: BytesJoin,
                     },
                     $(Self::$kind => &const {
-                        TypedArrayOps::new(crate::BuiltinHome::$prototype, $subarray, $copy)
+                        TypedArrayOps::new(crate::BuiltinHome::$prototype, $range)
                     },)*
                     _ => return None,
                 })
@@ -150,17 +146,17 @@ macro_rules! typed_arrays {
 }
 
 typed_arrays! {
-    Uint8ClampedArray => Uint8ClampedArrayPrototype, Uint8ClampedArraySubarray, Uint8ClampedArrayCopy;
-    Int8Array => Int8ArrayPrototype, Int8ArraySubarray, Int8ArrayCopy;
-    Uint16Array => Uint16ArrayPrototype, Uint16ArraySubarray, Uint16ArrayCopy;
-    Int16Array => Int16ArrayPrototype, Int16ArraySubarray, Int16ArrayCopy;
-    Uint32Array => Uint32ArrayPrototype, Uint32ArraySubarray, Uint32ArrayCopy;
-    Int32Array => Int32ArrayPrototype, Int32ArraySubarray, Int32ArrayCopy;
-    Float16Array => Float16ArrayPrototype, Float16ArraySubarray, Float16ArrayCopy;
-    Float32Array => Float32ArrayPrototype, Float32ArraySubarray, Float32ArrayCopy;
-    Float64Array => Float64ArrayPrototype, Float64ArraySubarray, Float64ArrayCopy;
-    BigInt64Array => BigInt64ArrayPrototype, BigInt64ArraySubarray, BigInt64ArrayCopy;
-    BigUint64Array => BigUint64ArrayPrototype, BigUint64ArraySubarray, BigUint64ArrayCopy;
+    Uint8ClampedArray => Uint8ClampedArrayPrototype, Uint8ClampedArrayRange;
+    Int8Array => Int8ArrayPrototype, Int8ArrayRange;
+    Uint16Array => Uint16ArrayPrototype, Uint16ArrayRange;
+    Int16Array => Int16ArrayPrototype, Int16ArrayRange;
+    Uint32Array => Uint32ArrayPrototype, Uint32ArrayRange;
+    Int32Array => Int32ArrayPrototype, Int32ArrayRange;
+    Float16Array => Float16ArrayPrototype, Float16ArrayRange;
+    Float32Array => Float32ArrayPrototype, Float32ArrayRange;
+    Float64Array => Float64ArrayPrototype, Float64ArrayRange;
+    BigInt64Array => BigInt64ArrayPrototype, BigInt64ArrayRange;
+    BigUint64Array => BigUint64ArrayPrototype, BigUint64ArrayRange;
 }
 
 /// The [Operand] an `intrinsics!` operand name denotes.

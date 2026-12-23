@@ -279,6 +279,19 @@ fn install_parent(value: Json, parent: Json) -> bool {
     true
 }
 
+/// A subclass shares its prototype with the result of slice and subarray.
+/// An intervening ordinary prototype need not be the constructor's prototype.
+pub(in crate::json) fn inherit_typed_array_prototype(source: Json, result: Json) {
+    let mut current = source;
+    while let Some(parent) = explicit_prototype(current) {
+        if tag(parent) == OBJECT && tag(object_member(parent, b"constructor")) == FUNCTION {
+            install_parent(result, parent);
+            break;
+        }
+        current = parent;
+    }
+}
+
 /// A top-level construction supplies its `new.target`. A call to `super` borrows
 /// its receiver and leaves the outer constructor to finish the shared layout.
 #[unsafe(no_mangle)]

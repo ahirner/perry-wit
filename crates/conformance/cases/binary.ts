@@ -32,12 +32,29 @@ a.set(tail);
 tail.fill(9, -1);
 console.log("alias", a.join(), copy.join());
 
+class Samples extends Int16Array {}
+const samples = new Samples([1, 2]);
+console.log("subclass", samples.slice() instanceof Samples, samples.subarray() instanceof Samples);
+Object.setPrototypeOf(samples, Object.create(Int16Array.prototype));
+console.log("prototype", Object.getPrototypeOf(samples.slice()) === Int16Array.prototype);
+
 const raw = new Uint8Array(storage);
 raw.set([1, 2, 3, 4]);
 words.set(raw.subarray(0, 4));
 console.log("overlap", words.join());
-try { new Uint32Array(storage, 2); } catch (e) { console.log("alignment", e instanceof RangeError); }
+const invalidLength: any = { valueOf() { throw new Error("length read before alignment"); } };
+try { new Uint32Array(storage, 2, invalidLength); } catch (e) { console.log("alignment", e instanceof RangeError); }
 try { view.getFloat64(9); } catch (e) { console.log("offset", e instanceof RangeError); }
+const short = new ArrayBuffer(4);
+const detach: any = { valueOf() { short.transfer(); return 4; } };
+try { new DataView(short, 1, detach); } catch (e) { console.log("extent", e instanceof RangeError); }
+const buffers: any[] = [new ArrayBuffer(4), Object.create(ArrayBuffer.prototype)];
+Object.setPrototypeOf(buffers[0], null);
+for (const buffer of buffers) {
+  console.log("brand", new Uint16Array(buffer).length);
+  try { console.log("view length", new DataView(buffer).byteLength); }
+  catch (e) { console.log("view error", e instanceof TypeError); }
+}
 
 const mapped = Uint16Array.from([1, 2, 3], value => value * 5);
 console.log("statics", mapped.at(-1), Float32Array.of(1, 2, -3).join());
@@ -45,6 +62,16 @@ let conversions = 0;
 const objects: any[] = [{ valueOf() { conversions++; return "257"; } }];
 raw.set(objects);
 console.log("coercion", raw[0], BigUint64Array.from(objects).join(), conversions);
+words[-1] = objects[0];
+console.log("index", Reflect.set(words, "-0", objects[0]), Reflect.defineProperty(words, "1.5", { value: objects[0] }), conversions);
+console.log("define", Reflect.defineProperty(unsigned, "1", { value: objects[0] }), String(unsigned[1]), conversions);
+const child = Object.create(words);
+child[9] = objects[0];
+console.log("inherited index", Object.hasOwn(child, "9"), conversions);
+const separated = new Uint16Array(3);
+const separator: any = { toString() { separated.buffer.transfer(); return "-"; } };
+console.log("separator", separated.join(separator));
+try { separated.toString(); } catch (e) { console.log("detached string", e instanceof TypeError); }
 const visits = Uint32Array.of(1, 2);
 visits.forEach((value, i, array) => {
   if (i === 0) array.buffer.transfer();

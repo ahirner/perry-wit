@@ -267,8 +267,12 @@ pub extern "C" fn std_bytes_get(bytes: *mut u8, position: f64) -> u64 {
 /// # Safety
 /// `bytes` is a live byte view and `separator` is a live string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn std_bytes_join(bytes: *mut u8, separator: *mut u8) -> *mut u8 {
-    Elements::bytes(bytes).join(unsafe { string_bytes(separator) })
+pub unsafe extern "C" fn std_bytes_join(
+    bytes: *mut u8,
+    length: f64,
+    separator: *mut u8,
+) -> *mut u8 {
+    Elements::bytes(bytes).join(length as u32, unsafe { string_bytes(separator) })
 }
 
 /// Write `bytes[index] = value`, ignoring out-of-bounds indices per typed-array semantics.
@@ -298,8 +302,13 @@ fn range(length: usize, start: f64, end: f64) -> (usize, usize) {
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_bytes_subarray(view: *mut u8, start: f64, end: f64) -> *mut u8 {
-    Elements::bytes(view).subarray(start, end)
+pub(crate) extern "C" fn std_bytes_range(
+    view: *mut u8,
+    start: f64,
+    end: f64,
+    copy_length: f64,
+) -> *mut u8 {
+    Elements::bytes(view).range(start, end, copy_length)
 }
 
 #[unsafe(no_mangle)]

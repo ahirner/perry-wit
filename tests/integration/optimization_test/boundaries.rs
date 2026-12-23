@@ -311,7 +311,7 @@ export function run(x: number) {
 "#;
     let core = perry_wit::compile_core(named, "named-global.ts")?;
     let names = crate::world::function_names(&core)?;
-    assert!(!names.contains(&"std_bigint_array_new"));
+    assert!(!names.contains(&"std_bigint_parse"));
     assert_eq!(Program::from_wasm(core).number("run", -5.0), 65531.0);
 
     let called = r#"

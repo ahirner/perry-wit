@@ -37,6 +37,21 @@ impl Entry {
     }
 }
 
+pub(super) enum Lookup {
+    Found(Json, Entry),
+    InvalidIndex(Json),
+    Missing,
+}
+
+impl Lookup {
+    pub(super) fn entry(self) -> Option<Entry> {
+        match self {
+            Self::Found(_, entry) => Some(entry),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Read {
     Own,
@@ -122,21 +137,24 @@ pub(super) trait Memory<N: Copy> {
     }
 
     #[inline(always)]
-    fn lookup_holder(&mut self, value: Json, name: N, inherited: bool) -> Option<(Json, Entry)> {
+    fn lookup_holder(&mut self, value: Json, name: N, inherited: bool) -> Lookup {
         if !self.checked(value, name) {
-            return None;
+            return Lookup::Missing;
         }
         let mut holder = value;
         while nullish(self.tag(holder)).is_none() {
             if let Some(entry) = self.local(holder, name) {
-                return Some((holder, entry));
+                return Lookup::Found(holder, entry);
             }
-            if !inherited || self.indexed(holder, name) {
-                return None;
+            if !inherited {
+                break;
+            }
+            if self.indexed(holder, name) {
+                return Lookup::InvalidIndex(holder);
             }
             holder = self.prototype(holder);
         }
-        None
+        Lookup::Missing
     }
 
     fn part(&self, slot: Json, write: bool) -> Json {
@@ -190,7 +208,8 @@ pub(super) trait Memory<N: Copy> {
         if self.tag(value) == SYMBOL && self.named(name, b"description") {
             return self.description(value);
         }
-        let Some((holder, entry)) = self.lookup_holder(value, name, !matches!(mode, Read::Own))
+        let Lookup::Found(holder, entry) =
+            self.lookup_holder(value, name, !matches!(mode, Read::Own))
         else {
             return null_mut();
         };

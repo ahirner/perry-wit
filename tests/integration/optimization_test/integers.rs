@@ -717,12 +717,25 @@ fn dynamic_operators_link_bigint_support_when_a_json_value_can_be_one() -> Resul
 
 #[test]
 fn indexed_writes_link_only_reachable_bigint_conversions() -> Result<()> {
+    let parameter = perry_wit::compile_core(
+        "export function set(a: BigInt64Array) { Object.defineProperty(a, '0', {value: '12'}); }",
+        "view-parameter.ts",
+    )?;
+    assert!(crate::world::function_names(&parameter)?.contains(&"std_bigint_parse"));
+
     for (setup, write, read, expected, bigint) in [
         (
             "const a: number[] = []; a.push(x);",
             "Object.defineProperty(a, '0', {value: x + 65536});",
             "a[0]",
             65548.0,
+            false,
+        ),
+        (
+            "const b = new BigUint64Array(1); const a: number[] = [x];",
+            "Object.defineProperty(a, '0', {value: b.length + x});",
+            "a[0]",
+            13.0,
             false,
         ),
         (

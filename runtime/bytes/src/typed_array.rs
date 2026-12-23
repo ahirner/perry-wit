@@ -34,16 +34,25 @@ impl Elements {
         }
     }
 
-    pub fn subarray(self, start: f64, end: f64) -> *mut u8 {
-        if !attached(self.raw) {
+    /// `slice` captures the length before converting its arguments. Only a
+    /// non-empty copy needs the source to stay attached after conversion.
+    #[inline(always)]
+    pub fn range(self, start: f64, end: f64, copy_length: f64) -> *mut u8 {
+        let copy = copy_length.to_bits() != runtime::UNDEFINED_BITS;
+        let length = if copy {
+            copy_length as usize
+        } else {
+            self.length() as usize
+        };
+        let (start, end) = range(length, start, end);
+        if (!copy || end > start) && !attached(self.raw) {
             return ptr::null_mut();
         }
-        let (start, end) = range(self.length() as usize, start, end);
         let width = self.kind.width();
-        // SAFETY: element bounds lie inside the attached source view.
-        unsafe {
-            runtime::bytes_subview(self.raw, start as u32 * width, (end - start) as u32 * width)
-        }
+        let offset = start as u32 * width;
+        let len = (end - start) as u32 * width;
+        // SAFETY: the fixed buffer retains the captured bounds while attached.
+        unsafe { runtime::bytes_range(self.raw, offset, len, copy) }
     }
 
     pub fn fill_bits(self, bits: u64, start: f64, end: f64) {
@@ -60,16 +69,20 @@ impl Elements {
 
     #[inline(always)]
     pub fn set_from(self, source: Self, offset: f64) {
+        let offset = integer(offset);
+        if offset < 0 {
+            offset_out_of_bounds();
+            return;
+        }
         let Some(target) = (unsafe { Bytes::attached_view(self.raw) }) else {
             return;
         };
         let Some(from) = (unsafe { Bytes::attached_view(source.raw) }) else {
             return;
         };
-        let offset = integer(offset);
         let length = from.len / source.kind.width();
         let capacity = target.len / self.kind.width();
-        if offset < 0 || offset as u64 + u64::from(length) > u64::from(capacity) {
+        if offset as u64 + u64::from(length) > u64::from(capacity) {
             offset_out_of_bounds();
             return;
         }
@@ -100,16 +113,14 @@ impl Elements {
         }
     }
 
-    pub fn join(self, separator: &[u8]) -> *mut u8 {
-        if !attached(self.raw) {
-            return ptr::null_mut();
-        }
+    /// Converting the separator can detach the array after its length was captured.
+    pub fn join(self, length: u32, separator: &[u8]) -> *mut u8 {
         let mut text = Buffer::new();
-        for i in 0..self.length() {
+        for i in 0..length {
             if i > 0 {
                 text.extend_from_slice(separator);
             }
-            let Some(bits) = self.bits(i) else { break };
+            let Some(bits) = self.bits(i) else { continue };
             if self.kind.bigint() {
                 let value = self.kind.integer(bits);
                 text.extend_from_slice(runtime::number::format_integer(
@@ -183,24 +194,14 @@ pub(crate) unsafe extern "C" fn std_typed_array_new(
     length: f64,
     kind: ElementKind,
 ) -> *mut u8 {
-    unsafe { new_view(buffer, offset, length, kind.width()) }
-}
-
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn std_bigint_array_new(
-    buffer: *mut ByteBuffer,
-    offset: f64,
-    length: f64,
-) -> *mut u8 {
-    unsafe { new_view(buffer, offset, length, ElementKind::BigInt64.width()) }
-}
-
-unsafe fn new_view(buffer: *mut ByteBuffer, offset: f64, length: f64, width: u32) -> *mut u8 {
+    let width = kind.width();
     if buffer.is_null() {
         return allocate_elements(length, width);
     }
     let offset = integer(offset);
-    if offset < 0 || offset % i64::from(width) != 0 {
+    let count = integer(length);
+    if offset < 0 || offset % i64::from(width) != 0 || !(0..=9_007_199_254_740_991).contains(&count)
+    {
         offset_out_of_bounds();
         return ptr::null_mut();
     }
@@ -212,7 +213,7 @@ unsafe fn new_view(buffer: *mut ByteBuffer, offset: f64, length: f64, width: u32
     let size = if length.to_bits() == runtime::UNDEFINED_BITS {
         remaining
     } else {
-        integer(length).saturating_mul(i64::from(width))
+        count * i64::from(width)
     };
     if size < 0 || size > remaining || size % i64::from(width) != 0 {
         offset_out_of_bounds();
@@ -222,13 +223,14 @@ unsafe fn new_view(buffer: *mut ByteBuffer, offset: f64, length: f64, width: u32
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_typed_array_subarray(
+pub(crate) extern "C" fn std_typed_array_range(
     view: *mut u8,
     start: f64,
     end: f64,
+    copy_length: f64,
     kind: ElementKind,
 ) -> *mut u8 {
-    kind.view(view).subarray(start, end)
+    kind.view(view).range(start, end, copy_length)
 }
 
 #[unsafe(no_mangle)]
@@ -320,8 +322,10 @@ pub(crate) extern "C" fn std_typed_array_set_from(
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_typed_array_join(
     view: *mut u8,
+    length: f64,
     separator: *mut u8,
     kind: ElementKind,
 ) -> *mut u8 {
-    kind.view(view).join(unsafe { runtime::bytes(separator) })
+    kind.view(view)
+        .join(length as u32, unsafe { runtime::bytes(separator) })
 }

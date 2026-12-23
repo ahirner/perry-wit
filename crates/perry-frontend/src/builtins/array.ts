@@ -20,7 +20,7 @@ function joinArray<A, S>(array: A, separator: S): string {
 }
 export function arrayJoin<S>(this: unknown, separator: S): string { return joinArray(this, separator); }
 export function arrayToString(this: unknown): string {
-  return nativeTypedArray(this) ? json_typed_array_join(this, ",") : joinArray(this, undefined);
+  return json_is_typed_array(this) ? json_typed_array_join(this, json_typed_array_checked_length(this), ",") : joinArray(this, undefined);
 }
 /** The receiver of the `Array.prototype` method `name`, which ToObject rejects when absent. */
 function objectThis<T>(receiver: T, name: string) {

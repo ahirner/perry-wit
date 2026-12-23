@@ -30,17 +30,18 @@ impl<'h, 'a> Solver<'h, 'a> {
                 && self.builtin_member(receiver, name).is_none())
             .then_some(Ty::DYNAMIC),
         };
+        let typed =
+            builtins::typed_array(self.ctx, self.decls, self.types.kind(receiver)).is_some();
         if self.may_be_object(ty)
-            && self.may_name(key_type, |name| name == "length")
-            && (receiver == Ty::DYNAMIC || self.type_may_be_array(receiver))
             && !self.runs_natively(s.inst)
+            && (typed && property.is_some()
+                || self.may_name(key_type, |name| name == "length")
+                    && (receiver == Ty::DYNAMIC || self.type_may_be_array(receiver)))
         {
-            self.facts.flags.coerces_array_length = true;
+            self.facts.flags.coerces_indexed_property = true;
             self.make_dynamic(ty);
         }
-        if builtins::typed_array(self.ctx, self.decls, self.types.kind(receiver)).is_some()
-            && self.is_index(key_type)
-            && property.is_none()
+        if typed && self.is_index(key_type) && property.is_none()
             || key.name() == Some("length") && self.type_may_be_array(receiver)
         {
             self.convert_to_primitive(s.inst, ty)?;

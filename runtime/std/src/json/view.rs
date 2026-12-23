@@ -608,15 +608,18 @@ fn read_element(elements: Elements, index: u32) -> Option<Json> {
             .get_bigint(index)
             .map(|integer| scalar_node(BIGINT, address(integer.cast())))
     } else {
-        elements.get(index).map(std_json_from_number)
+        read_number(elements, index)
     }
+}
+
+#[unsafe(export_name = "std_json_read_typed_element_number_views")]
+fn read_number(elements: Elements, index: u32) -> Option<Json> {
+    elements.get(index).map(std_json_from_number)
 }
 
 #[unsafe(export_name = "std_json_read_typed_element_byte_views")]
 fn read_byte(elements: Elements, index: u32) -> Option<Json> {
-    Elements::bytes(elements.raw)
-        .get(index)
-        .map(std_json_from_number)
+    read_number(Elements::bytes(elements.raw), index)
 }
 
 #[inline(never)]
@@ -671,25 +674,23 @@ pub(crate) extern "C" fn std_json_typed_array_checked_length(value: Json) -> f64
 }
 
 /// New views and copies keep the original element descriptor.
-fn boxed_view(value: Json, make: impl FnOnce(Elements) -> *mut u8) -> Json {
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_typed_array_range(
+    value: Json,
+    start: f64,
+    end: f64,
+    copy_length: f64,
+) -> Json {
     let Some(elements) = typed_elements(value) else {
         return null_mut();
     };
-    let origin = make(elements);
+    let origin = elements.range(start, end, copy_length);
     if origin.is_null() {
         return null_mut();
     }
-    native_view(address(origin), unsafe { word(value, 12) })
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_typed_array_subarray(value: Json, start: f64, end: f64) -> Json {
-    boxed_view(value, |elements| elements.subarray(start, end))
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_typed_array_copy(value: Json) -> Json {
-    boxed_view(value, |elements| crate::bytes::std_bytes_copy(elements.raw))
+    let result = native_view(address(origin), unsafe { word(value, 12) });
+    properties::inherit_typed_array_prototype(value, result);
+    result
 }
 
 #[unsafe(no_mangle)]
@@ -729,9 +730,13 @@ pub(crate) extern "C" fn std_json_typed_array_set_from(receiver: Json, source: J
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_typed_array_join(value: Json, separator: *mut u8) -> *mut u8 {
+pub(crate) extern "C" fn std_json_typed_array_join(
+    value: Json,
+    length: f64,
+    separator: *mut u8,
+) -> *mut u8 {
     typed_elements(value).map_or(null_mut(), |elements| {
-        elements.join(unsafe { bytes(separator) })
+        elements.join(length as u32, unsafe { bytes(separator) })
     })
 }
 
@@ -755,9 +760,13 @@ extern "C" fn std_json_typed_array_set_from_byte_views(receiver: Json, source: J
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn std_json_typed_array_join_byte_views(value: Json, separator: *mut u8) -> *mut u8 {
+extern "C" fn std_json_typed_array_join_byte_views(
+    value: Json,
+    length: f64,
+    separator: *mut u8,
+) -> *mut u8 {
     typed_elements(value).map_or(null_mut(), |elements| unsafe {
-        crate::bytes::std_bytes_join(elements.raw, separator)
+        crate::bytes::std_bytes_join(elements.raw, length, separator)
     })
 }
 

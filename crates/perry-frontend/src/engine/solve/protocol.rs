@@ -83,7 +83,7 @@ runtime_functions! {
     OrdinaryGet = "ordinaryGet",
     OrdinaryInstanceOf = "ordinaryInstanceOf",
     AssignProperty = "assignProperty",
-    AssignPropertyWithLength = "assignPropertyWithLength",
+    AssignIndexedProperty = "assignIndexedProperty",
     SetSuper = "setSuper",
 }
 

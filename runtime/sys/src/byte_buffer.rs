@@ -93,23 +93,20 @@ pub unsafe fn buffer_view(owner: *mut ByteBuffer, offset: u32, len: u32) -> *mut
     view.cast()
 }
 
-/// A view retaining its source's owner.
-///
 /// # Safety
-/// `source` is attached and `offset + len` is within its length.
-pub unsafe fn bytes_subview(source: *mut u8, offset: u32, len: u32) -> *mut u8 {
+/// Except for an empty copy, `source` is attached and contains the requested range.
+pub unsafe fn bytes_range(source: *mut u8, offset: u32, len: u32, copy: bool) -> *mut u8 {
     unsafe {
         let source = &*source.cast::<Bytes>();
-        let view = buffer_view(source.owner, source.offset() + offset, len);
-        // A subclass instance's view shares its prototype, as `subarray` creates one through
-        // the receiver's constructor. That constructor itself does not run.
-        if !source.properties.is_null() {
-            let prototype = crate::json::pointer(source.properties, crate::json::PROTOTYPE_OFFSET);
-            if !prototype.is_null() {
-                (*view.cast::<Bytes>()).properties = crate::json::object::new_object(prototype);
+        if copy {
+            let data = crate::alloc(len);
+            if len != 0 {
+                ptr::copy_nonoverlapping(source.data.add(offset as usize), data, len as usize);
             }
+            bytes_view(len, data)
+        } else {
+            buffer_view(source.owner, source.offset() + offset, len)
         }
-        view
     }
 }
 

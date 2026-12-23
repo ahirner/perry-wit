@@ -408,7 +408,7 @@ macro_rules! builtins {
                     $(
                         "declare function ", stringify!($native), "(buffer: ArrayBuffer | undefined, offset: number, length: number | undefined): ", stringify!($array), ";\n",
                         "export function new", stringify!($array), "(source, offset, length): ", stringify!($array), " {",
-                        "return typedArrayNew(source, offset, length, (b, o, n) => ", stringify!($native), "(b, o, n)); }\n",
+                        "return typedArrayNew(source, offset, length, ", stringify!($width), ", (b, o, n) => ", stringify!($native), "(b, o, n)); }\n",
                         "export function from", stringify!($array), "(source, map, self): ", stringify!($array), " {",
                         "return typedFrom(source, map, self, n => ", stringify!($native), "(undefined, 0, n)); }\n",
                         "export function of", stringify!($array), "(...items: unknown[]): ", stringify!($array), " {",

@@ -199,6 +199,7 @@ macro_rules! intrinsic_catalog {
                 JsonLinkPrototype = "std_json_link_prototype" [JsonLinkPrototype = "json_link_prototype" (Json, Json) -> (), Throws, None;];
                 JsonReflectSetPrototype = "std_json_reflect_set_prototype" [JsonReflectSetPrototype = "json_reflect_set_prototype" (Json, Json) -> (Bool), Throws, None;];
                 JsonPropertyKey = "std_json_property_key" [JsonPropertyKey = "json_property_key" (Json) -> (Json), Throws, Conservative;];
+                JsonIsElementKey = "std_json_is_element_key" [JsonIsElementKey = "json_is_element_key" (Json, Json) -> (Bool), Effectful, None;];
                 JsonSetIntegrity = "std_json_set_integrity" [JsonSetIntegrity = "json_set_integrity" (Json, Index) -> (), Throws, Conservative;];
                 CheckMutable = "std_check_mutable" [CheckMutable = "check_mutable" (Reference, Bool, Bool) -> (), Throws, Conservative;];
                 CheckTruncate = "std_check_truncate" [CheckTruncate = "check_truncate" (Reference, Index) -> (), Throws, Conservative;];
@@ -334,18 +335,7 @@ macro_rules! intrinsic_catalog {
                 StdBytesBoundary = "std_bytes_boundary" (I32) -> I32;
                 StdBytesBuffer = "std_bytes_buffer" [BytesBuffer = "bytes_buffer" (Bytes) -> (ByteBuffer), Pure, None;
                     DataViewBuffer = "data_view_buffer" (DataView) -> (ByteBuffer), Pure, None;];
-                StdBytesCopy = "std_bytes_copy" [BytesCopy = "bytes_copy" (Bytes) -> (Bytes), Throws, Conservative;
-                    Uint8ClampedArrayCopy = "uint8_clamped_array_copy" (Uint8ClampedArray) -> (Uint8ClampedArray), Throws, Conservative;
-                    Int8ArrayCopy = "int8_array_copy" (Int8Array) -> (Int8Array), Throws, Conservative;
-                    Uint16ArrayCopy = "uint16_array_copy" (Uint16Array) -> (Uint16Array), Throws, Conservative;
-                    Int16ArrayCopy = "int16_array_copy" (Int16Array) -> (Int16Array), Throws, Conservative;
-                    Uint32ArrayCopy = "uint32_array_copy" (Uint32Array) -> (Uint32Array), Throws, Conservative;
-                    Int32ArrayCopy = "int32_array_copy" (Int32Array) -> (Int32Array), Throws, Conservative;
-                    Float16ArrayCopy = "float16_array_copy" (Float16Array) -> (Float16Array), Throws, Conservative;
-                    Float32ArrayCopy = "float32_array_copy" (Float32Array) -> (Float32Array), Throws, Conservative;
-                    Float64ArrayCopy = "float64_array_copy" (Float64Array) -> (Float64Array), Throws, Conservative;
-                    BigInt64ArrayCopy = "bigint64_array_copy" (BigInt64Array) -> (BigInt64Array), Throws, Conservative;
-                    BigUint64ArrayCopy = "biguint64_array_copy" (BigUint64Array) -> (BigUint64Array), Throws, Conservative;];
+                StdBytesCopy = "std_bytes_copy" [BytesCopy = "bytes_copy" (Bytes) -> (Bytes), Throws, Conservative;];
                 StdBytesFill = "std_bytes_fill" [BytesFill = "bytes_fill" (Bytes, Number, Number, Number) -> (), Throws, Conservative;];
                 StdBytesFillRandom = "std_bytes_fill_random" [BytesFillRandom = "bytes_fill_random" (Bytes) -> (Bytes), Effectful, None;];
                 StdBytesFromArray = "std_bytes_from_array" [BytesFromArray = "bytes_from_array" (NumericArray) -> (Bytes), Effectful, Conservative;];
@@ -353,15 +343,16 @@ macro_rules! intrinsic_catalog {
                     BytesFromBuffer = "bytes_from_buffer" (ByteBuffer) -> (Bytes), Throws, Conservative;
                 ];
                 StdBytesGet = "std_bytes_get" [BytesGet = "bytes_get" (Bytes, Number) -> (OptNumber), Effectful, None => ByteValue;] -> F64Bits;
-                StdBytesJoin = "std_bytes_join" [BytesJoin = "bytes_join" (Bytes, String) -> (String), Throws, Conservative;];
+                StdBytesJoin = "std_bytes_join" [BytesJoin = "bytes_join" (Bytes, Number, String) -> (String), Effectful, Conservative;];
                 StdBytesCheckedLength = "std_bytes_checked_length" [BytesCheckedLength = "bytes_checked_length" (Bytes) -> (Number), Throws, None => UnsignedCount;];
                 StdBytesLength = "std_bytes_length" [BytesLength = "bytes_length" (Bytes) -> (Number), Effectful, None => UnsignedCount;];
                 StdBytesNew = "std_bytes_new" [BytesNew = "bytes_new" (Number) -> (Bytes), Throws, Conservative;];
                 StdBytesOffset = "std_bytes_offset" [BytesOffset = "bytes_offset" (Bytes) -> (Number), Effectful, None => UnsignedCount;];
                 StdBytesSet = "std_bytes_set" [BytesSet = "bytes_set" (Bytes, Number, Number) -> (), Effectful, None;];
                 StdBytesSetFrom = "std_bytes_set_from" [BytesSetFrom = "bytes_set_from" (Bytes, Bytes, Number) -> (), Throws, Conservative;];
-                StdBytesSubarray = "std_bytes_subarray" [BytesSubarray = "bytes_subarray" (Bytes, Number, Number) -> (Bytes), Throws, Conservative;];
+                StdBytesRange = "std_bytes_range" [BytesRange = "bytes_range" (Bytes, Number, Number, OptNumber) -> (Bytes), Throws, Conservative;];
                 StdTypedArrayNew = "std_typed_array_new" (I32, F64, F64, ElementKind) [
+                    Uint8ArrayNew = "uint8_array_new" (OptByteBuffer, Number, OptNumber) -> (Bytes), Throws, Conservative;
                     Uint8ClampedArrayNew = "uint8_clamped_array_new" (OptByteBuffer, Number, OptNumber) -> (Uint8ClampedArray), Throws, Conservative;
                     Int8ArrayNew = "int8_array_new" (OptByteBuffer, Number, OptNumber) -> (Int8Array), Throws, Conservative;
                     Uint16ArrayNew = "uint16_array_new" (OptByteBuffer, Number, OptNumber) -> (Uint16Array), Throws, Conservative;
@@ -371,23 +362,21 @@ macro_rules! intrinsic_catalog {
                     Float16ArrayNew = "float16_array_new" (OptByteBuffer, Number, OptNumber) -> (Float16Array), Throws, Conservative;
                     Float32ArrayNew = "float32_array_new" (OptByteBuffer, Number, OptNumber) -> (Float32Array), Throws, Conservative;
                     Float64ArrayNew = "float64_array_new" (OptByteBuffer, Number, OptNumber) -> (Float64Array), Throws, Conservative;
-                ];
-                StdBigIntArrayNew = "std_bigint_array_new" (I32, F64, F64) [
                     BigInt64ArrayNew = "bigint64_array_new" (OptByteBuffer, Number, OptNumber) -> (BigInt64Array), Throws, Conservative;
                     BigUint64ArrayNew = "biguint64_array_new" (OptByteBuffer, Number, OptNumber) -> (BigUint64Array), Throws, Conservative;
                 ];
-                StdTypedArraySubarray = "std_typed_array_subarray" (I32, F64, F64, ElementKind) [
-                    Uint8ClampedArraySubarray = "uint8_clamped_array_subarray" (Uint8ClampedArray, Number, Number) -> (Uint8ClampedArray), Throws, Conservative;
-                    Int8ArraySubarray = "int8_array_subarray" (Int8Array, Number, Number) -> (Int8Array), Throws, Conservative;
-                    Uint16ArraySubarray = "uint16_array_subarray" (Uint16Array, Number, Number) -> (Uint16Array), Throws, Conservative;
-                    Int16ArraySubarray = "int16_array_subarray" (Int16Array, Number, Number) -> (Int16Array), Throws, Conservative;
-                    Uint32ArraySubarray = "uint32_array_subarray" (Uint32Array, Number, Number) -> (Uint32Array), Throws, Conservative;
-                    Int32ArraySubarray = "int32_array_subarray" (Int32Array, Number, Number) -> (Int32Array), Throws, Conservative;
-                    Float16ArraySubarray = "float16_array_subarray" (Float16Array, Number, Number) -> (Float16Array), Throws, Conservative;
-                    Float32ArraySubarray = "float32_array_subarray" (Float32Array, Number, Number) -> (Float32Array), Throws, Conservative;
-                    Float64ArraySubarray = "float64_array_subarray" (Float64Array, Number, Number) -> (Float64Array), Throws, Conservative;
-                    BigInt64ArraySubarray = "bigint64_array_subarray" (BigInt64Array, Number, Number) -> (BigInt64Array), Throws, Conservative;
-                    BigUint64ArraySubarray = "biguint64_array_subarray" (BigUint64Array, Number, Number) -> (BigUint64Array), Throws, Conservative;
+                StdTypedArrayRange = "std_typed_array_range" (I32, F64, F64, F64, ElementKind) [
+                    Uint8ClampedArrayRange = "uint8_clamped_array_range" (Uint8ClampedArray, Number, Number, OptNumber) -> (Uint8ClampedArray), Throws, Conservative;
+                    Int8ArrayRange = "int8_array_range" (Int8Array, Number, Number, OptNumber) -> (Int8Array), Throws, Conservative;
+                    Uint16ArrayRange = "uint16_array_range" (Uint16Array, Number, Number, OptNumber) -> (Uint16Array), Throws, Conservative;
+                    Int16ArrayRange = "int16_array_range" (Int16Array, Number, Number, OptNumber) -> (Int16Array), Throws, Conservative;
+                    Uint32ArrayRange = "uint32_array_range" (Uint32Array, Number, Number, OptNumber) -> (Uint32Array), Throws, Conservative;
+                    Int32ArrayRange = "int32_array_range" (Int32Array, Number, Number, OptNumber) -> (Int32Array), Throws, Conservative;
+                    Float16ArrayRange = "float16_array_range" (Float16Array, Number, Number, OptNumber) -> (Float16Array), Throws, Conservative;
+                    Float32ArrayRange = "float32_array_range" (Float32Array, Number, Number, OptNumber) -> (Float32Array), Throws, Conservative;
+                    Float64ArrayRange = "float64_array_range" (Float64Array, Number, Number, OptNumber) -> (Float64Array), Throws, Conservative;
+                    BigInt64ArrayRange = "bigint64_array_range" (BigInt64Array, Number, Number, OptNumber) -> (BigInt64Array), Throws, Conservative;
+                    BigUint64ArrayRange = "biguint64_array_range" (BigUint64Array, Number, Number, OptNumber) -> (BigUint64Array), Throws, Conservative;
                 ];
                 StdTypedArrayFill = "std_typed_array_fill" (I32, F64, F64, F64, ElementKind) [TypedArrayFill = "typed_array_fill" (TypedArray, Number, Number, Number) -> (), Throws, None;];
                 StdTypedArrayBigIntFill = "std_typed_array_bigint_fill" (I32, I32, F64, F64, ElementKind) [TypedArrayBigIntFill = "typed_array_bigint_fill" (TypedArray, BigInt, Number, Number) -> (), Throws, None;];
@@ -398,7 +387,7 @@ macro_rules! intrinsic_catalog {
                 StdTypedArrayBigIntSet = "std_typed_array_bigint_set" (I32, F64, I32, ElementKind) [TypedArrayBigIntSet = "typed_array_bigint_set" (TypedArray, Number, BigInt) -> (), Effectful, None;];
                 StdTypedArrayCheckedLength = "std_typed_array_checked_length" (I32, ElementKind) [TypedArrayCheckedLength = "typed_array_checked_length" (TypedArray) -> (Number), Throws, None => UnsignedCount;];
                 StdTypedArrayLength = "std_typed_array_length" (I32, ElementKind) [TypedArrayLength = "typed_array_length" (TypedArray) -> (Number), Effectful, None => UnsignedCount;];
-                StdTypedArrayJoin = "std_typed_array_join" (I32, I32, ElementKind) [TypedArrayJoin = "typed_array_join" (TypedArray, String) -> (String), Throws, Conservative;];
+                StdTypedArrayJoin = "std_typed_array_join" (I32, F64, I32, ElementKind) [TypedArrayJoin = "typed_array_join" (TypedArray, Number, String) -> (String), Effectful, Conservative;];
                 StdDataViewNew = "std_data_view_new" [DataViewNew = "data_view_new" (ByteBuffer, Number, OptNumber) -> (DataView), Throws, Conservative;];
                 StdDataViewOffset = "std_data_view_offset" [DataViewOffset = "data_view_offset" (DataView) -> (Number), Throws, None => UnsignedCount;];
                 StdDataViewLength = "std_data_view_length" [DataViewLength = "data_view_length" (DataView) -> (Number), Throws, None => UnsignedCount;];
@@ -488,7 +477,7 @@ macro_rules! intrinsic_catalog {
                 JsonIsNaN = "std_json_is_nan" [JsonIsNaN = "json_is_nan" (Json) -> (Bool), Pure, None;];
                 JsonIsSafeInteger = "std_json_is_safe_integer" [JsonIsSafeInteger = "json_is_safe_integer" (Json) -> (Bool), Pure, None;];
                 JsonIsError = "std_json_is_error" [JsonIsError = "json_is_error" (Json) -> (Bool), Pure, None;];
-                JsonBytesNew = "std_json_bytes_new" [JsonBytesNew = "json_bytes_new" (Json, Json, Json) -> (Bytes), Throws, Conservative;];
+                JsonArrayBytes = "std_json_array_bytes" [JsonArrayBytes = "json_array_bytes" (Json) -> (Bytes), Throws, Conservative;];
                 JsonInstallPrototypes = "std_json_install_prototypes" [JsonInstallPrototypes = "json_install_prototypes" (Json) -> (Json), Effectful, Conservative;];
                 JsonBuiltinPrototype = "std_json_builtin_prototype" [JsonBuiltinPrototype = "json_builtin_prototype" (String) -> (Json), Effectful, Conservative;];
                 JsonFreezeIntrinsics = "std_json_freeze_intrinsics" [JsonFreezeIntrinsics = "json_freeze_intrinsics" (Json, Json) -> (), Effectful, Conservative;];
@@ -496,11 +485,10 @@ macro_rules! intrinsic_catalog {
                 JsonInstallToStringTag = "std_json_install_to_string_tag" [JsonInstallToStringTag = "json_install_to_string_tag" (Json, Json) -> (), Effectful, Atomic;];
                 JsonIsTypedArray = "std_json_is_typed_array" [JsonIsTypedArray = "json_is_typed_array" (Json) -> (Bool), Pure, None;];
                 JsonTypedArrayCheckedLength = "std_json_typed_array_checked_length" [JsonTypedArrayCheckedLength = "json_typed_array_checked_length" (Json) -> (Number), Throws, None;];
-                JsonTypedArraySubarray = "std_json_typed_array_subarray" [JsonTypedArraySubarray = "json_typed_array_subarray" (Json, Number, Number) -> (Json), Throws, Conservative;];
-                JsonTypedArrayCopy = "std_json_typed_array_copy" [JsonTypedArrayCopy = "json_typed_array_copy" (Json) -> (Json), Throws, Conservative;];
+                JsonTypedArrayRange = "std_json_typed_array_range" [JsonTypedArrayRange = "json_typed_array_range" (Json, Number, Number, OptNumber) -> (Json), Throws, Conservative;];
                 JsonTypedArrayFill = "std_json_typed_array_fill" [JsonTypedArrayFill = "json_typed_array_fill" (Json, Number, Number, Number) -> (), Throws, None;];
                 JsonTypedArraySetFrom = "std_json_typed_array_set_from" [JsonTypedArraySetFrom = "json_typed_array_set_from" (Json, Json, Number) -> (), Throws, Conservative;];
-                JsonTypedArrayJoin = "std_json_typed_array_join" [JsonTypedArrayJoin = "json_typed_array_join" (Json, String) -> (String), Throws, Conservative;];
+                JsonTypedArrayJoin = "std_json_typed_array_join" [JsonTypedArrayJoin = "json_typed_array_join" (Json, Number, String) -> (String), Effectful, Conservative;];
                 JsonTypedArrayBigIntFill = "std_json_typed_array_bigint_fill" [JsonTypedArrayBigIntFill = "json_typed_array_bigint_fill" (Json, BigInt, Number, Number) -> (), Throws, None;];
                 JsonIsBigIntArray = "std_json_is_bigint_array" [JsonIsBigIntArray = "json_is_bigint_array" (Json) -> (Bool), Pure, None;];
                 JsonToElementBigInt = "std_json_to_element_bigint" [JsonToElementBigInt = "json_to_element_bigint" (Json) -> (BigInt), Throws, Conservative;];
