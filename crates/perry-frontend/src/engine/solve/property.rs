@@ -133,10 +133,16 @@ pub(super) struct Body {
 }
 
 impl Body {
+    /// Boxed functions, constructors and host entries can run without a call edge.
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns detached(*self)))]
+    fn detached(&self) -> bool {
+        self.invocation.boxed() || self.constructor || self.hosted
+    }
+
     /// Whether an object can change without a caller that reports it to this body.
     #[cfg_attr(verus_keep_ghost, verus_spec(returns unreported(*self, exposed, symbolic)))]
     pub(super) fn misses_changes(&self, exposed: bool, symbolic: bool) -> bool {
-        exposed || symbolic && self.hosted
+        exposed || symbolic && self.detached()
     }
 }
 
@@ -194,12 +200,10 @@ impl Changes {
         if site.invocation.runs_natively(site.runtime) {
             return;
         }
-        // A direct call substitutes the actual receiver. A boxed function, a
-        // constructor or an export can also run without an edge back to this object.
         let escaped = match base {
             Provenance::Open(_) => true,
             Provenance::Known(Members::One(_) | Members::Set(_)) => {
-                local.is_none() && (site.invocation.boxed() || site.constructor || site.hosted)
+                local.is_none() && site.detached()
             }
             _ => false,
         };

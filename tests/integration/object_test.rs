@@ -174,8 +174,11 @@ const text = { v: 1 };
 const target = { n: 5 };
 const weak = new WeakRef(target);
 const given: any = {};
-const functions: any = { give: () => given };
+class Reader { value: number; constructor() { this.value = field.extra ?? 0; } }
+const functions: any = { give: () => given, see: () => field.extra ?? 0, Reader };
+const called = (name: string): any => functions[[name, ""].join("")];
 function fix(object: any) { object.extra = 7; }
+export function indirect(): number { return called("see")() + new (called("Reader"))().value; }
 export function read(): number {
     let sum = 0;
     for (const item of looped) sum += item;
@@ -188,7 +191,7 @@ export function change(): number {
     parent.extra = 200;
     Object.defineProperty(accessor, "extra", { get() { return 300; } });
     Object.setPrototypeOf(prototyped, { extra: 400 });
-    fix(functions[["gi", "ve"].join("")]());
+    fix(called("give")());
     (looped as any)[Symbol.iterator] = function* () { yield 500; };
     (text as any).toJSON = () => "abc";
     (weak as any).deref = () => ({ n: 6 });
@@ -197,8 +200,10 @@ export function change(): number {
 "#,
         &[
             ("read", &[], 15.0),
+            ("indirect", &[], 0.0),
             ("change", &[], 0.0),
             ("read", &[], 1518.0),
+            ("indirect", &[], 200.0),
         ],
     )?;
     assert_numbers(

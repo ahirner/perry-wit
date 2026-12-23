@@ -164,9 +164,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     _ => Export::Wit(result),
                 });
             }
-            let id = self.request_instance(request)?;
-            self.instances[id].hosted = true;
-            Ok(id)
+            self.request_instance(request)
         })?;
         let mut params = || {
             args.clear();

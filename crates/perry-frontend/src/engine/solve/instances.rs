@@ -417,6 +417,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.require_layout(actual, original);
             }
             self.instances[id].is_witness |= witness.is_some();
+            if caller.is_none() && !std::mem::replace(&mut self.instances[id].hosted, true) {
+                self.enqueue(id);
+            }
             return Ok(id);
         }
 
@@ -643,7 +646,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let inst_id = self.instances.push(Instance {
             activation,
             is_witness: witness.is_some(),
-            hosted: false,
+            hosted: caller.is_none(),
             list_result,
             template,
             receiver: param_receiver,
