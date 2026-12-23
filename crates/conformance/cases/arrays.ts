@@ -299,6 +299,19 @@ console.log("group-by", grouped.get("low")?.length, grouped.get("high")?.length,
     ref instanceof WeakRef, Object.prototype.toString.call(ref));
   ref.deref = () => undefined;
   console.log("weak-ref-override", ref.deref(), deref.call(ref) === target);
+  const ctor = function() {}.bind(null);
+  let reads = 0;
+  Object.defineProperty(ctor, "prototype", { get() {
+    if (++reads === 2) throw new RangeError();
+    return Array.prototype;
+  } });
+  const derived = Reflect.construct(WeakRef, [target], ctor);
+  console.log("weak-ref-prototype", Object.getPrototypeOf(derived) === Array.prototype,
+    deref.call(derived) === target, reads);
+  for (const value of [0, target]) {
+    try { Reflect.construct(WeakRef, [value], ctor); }
+    catch (error) { console.log("weak-ref-construction", (error as Error).name, reads); }
+  }
   for (const invalid of [() => (WeakRef as any)(target), () => new WeakRef(1 as any),
     () => new WeakRef(Symbol.for("registered")),
     () => deref.call(Object.create(WeakRef.prototype))]) {

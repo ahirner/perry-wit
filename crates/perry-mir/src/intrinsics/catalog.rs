@@ -221,6 +221,7 @@ macro_rules! intrinsic_catalog {
                 JsonInstallFunctionMeta = "std_json_install_function_meta" (I32);
                 JsonSetFunctionName = "std_json_set_function_name" [JsonSetFunctionName = "json_set_function_name" (Json, Json, Index) -> (), Effectful, Conservative;];
                 JsonIsConstructor = "std_json_is_constructor" [JsonIsConstructor = "json_is_constructor" (Json) -> (Bool), Pure, None;];
+                JsonIsBuiltinConstructor = "std_json_is_builtin_constructor" [JsonIsBuiltinConstructor = "json_is_builtin_constructor" (Json) -> (Bool), Pure, None;];
                 JsonConstructReceiver = "std_json_construct_receiver" [JsonConstructReceiver = "json_construct_receiver" (Json, Json) -> (Json), Throws, Conservative;];
                 JsonConstructResult = "std_json_construct_result" [JsonConstructResult = "json_construct_result" (Json, Json, Json, Json) -> (Json), Throws, Conservative;];
                 JsonHasPrivate = "std_json_has_private" [JsonHasPrivate = "json_has_private" (Json, Json, String, Index) -> (Bool), Throws, Conservative;];

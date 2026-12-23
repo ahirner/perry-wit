@@ -296,8 +296,7 @@ pub(crate) extern "C" fn std_json_construct_result(
             set_word(target, function::ARCHETYPE, address(archetype));
         }
     }
-    // SAFETY: dispatch only calls constructors.
-    if unsafe { word(target, function::CONSTRUCTIBLE) } < function::BUILTIN_CONSTRUCTOR {
+    if !reflection::std_json_is_builtin_constructor(target) {
         return if is_object(result) { result } else { receiver };
     }
     // A built-in returns the new object or the primitive the new object wraps.
