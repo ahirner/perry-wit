@@ -6,26 +6,28 @@ description: Develop, simplify and review Verus proofs for Perry's
 
 # Develop Verus proofs
 
-- Read proofs/README.md and identify the intended guarantee,
-  refinement boundary and trusted adapters.
-- State the semantic obligation independently of its implementation.
-  Identify a production mutation that should violate it.
-- Simplify production representations before expanding proofs.
-  Prefer types that exclude invalid states and shared operations
-  that inherit existing guarantees.
-- Search the pinned vstd sources for applicable lemmas before
-  introducing mathematical machinery.
-- Prefer type invariants for private representation constraints,
-  scoped broadcast lemmas for repeated deductions and shared
-  trait contracts for genuinely common behavior.
-- Verify the executable bodies used by Cargo. Preserve existing
-  preconditions, guarantees and trusted boundaries.
-- Diagnose failures using native Verus diagnostics.
-- After verification, remove redundant predicates, assertions,
-  lemmas and annotations. Reverify after simplification.
-- Demonstrate that relevant production mutations fail their
-  intended obligations. Preserve independent execution witnesses.
-- Measure combined production, proof and test changes.
+1. Choose an R0 row or boundary in proofs/README.md whose failure
+   programs can observe, preferably connecting proved operations.
+   Take expected results from an independent oracle.
+2. Derive the law from semantics, never from the function it checks.
+   Constrain every result and changed state. Bound work by distinct
+   inputs and storage independently of history. For new laws, have a
+   separate agent withhold defects.
+3. Simplify production before proving. Give each decision one owner.
+   Prefer types that exclude invalid states. If proofs outgrow
+   guarantees, change the representation.
+4. Prove few general laws over bodies Cargo runs, from producer to
+   consumer. Search pinned vstd first. Prefer type invariants, scoped
+   broadcast lemmas and shared trait contracts. Preserve existing
+   guarantees and trusted boundaries.
+5. Production mutations must fail their intended obligations in native
+   diagnostics. Report withheld defects that escape before revising.
+   Keep execution witnesses.
+6. A violation needs a program contradicting the law. Repair only when
+   asked.
+7. Remove redundant proof code and reverify. Update README levels and
+   boundaries. Report production, proof, test and compiler cost, lost
+   guarantees and added trust.
 
 ## Verus references
 
