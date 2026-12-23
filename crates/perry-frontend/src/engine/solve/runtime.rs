@@ -228,10 +228,15 @@ impl<'h> Solver<'h, '_> {
         source: Ty,
         operand: &Expr,
     ) -> bool {
-        self.types
+        let sequence = self
+            .types
             .alternatives(&source)
             .iter()
-            .any(|&ty| self.native_sequence(ty))
+            .any(|&ty| self.native_sequence(ty));
+        let replaceable = sequence
+            || self.may_be_object(source)
+                && builtins::iterated_element(self.ctx, self.decls, self.types, source).is_none();
+        replaceable
             && self.has_property(
                 caller,
                 self.operand(operand).origin,

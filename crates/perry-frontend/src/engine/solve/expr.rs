@@ -350,9 +350,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 hir_compat::RecordExpr::Payload(_, inner) => {
                     let ty = self.eval_expr(s, inner)?;
                     let resolved = self.resolve_cell_read(s.inst, ty);
-                    if self.iterated_element_of(s.inst, resolved, inner)?.is_none()
-                        && resolved != Ty::OPEN
-                    {
+                    let element = self.iterated_element_of(s.inst, resolved, inner)?;
+                    if self.iterator_overridden(s.inst, resolved, inner) {
+                        return Ok(Ty::DYNAMIC);
+                    }
+                    if element.is_none() && resolved != Ty::OPEN {
                         self.record_coercion(s.inst, inner, ty, Ty::DYNAMIC);
                         return Ok(Ty::DYNAMIC);
                     }

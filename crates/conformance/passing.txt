@@ -35,6 +35,7 @@ ecma.command.temporal
 ecma.command.web
 ecma.command.narrowing
 ecma.command.accumulator
+ecma.command.destructuring
 ecma.iteration.async
 ecma.promise.all
 ecma.date.clock
