@@ -545,7 +545,8 @@ console.log("byte-subclass", pair instanceof Uint8Array, pair instanceof Bytes, 
   const native = [1, 2];
   delete native[1];
   Reflect.setPrototypeOf(native, new Uint16Array([5, 6, 7]));
-  console.log("inherited-indices", native[1], native[2], Array.prototype.join.call(native));
+  console.log("inherited-indices", native[1], native[2], Array.prototype.join.call(native),
+    1 in native, 2 in native, 3 in native, Object.hasOwn(native, 1));
 }
 // A class value is its constructor object: it holds the static methods and fields, so a write
 // through an alias is what the class name reads.

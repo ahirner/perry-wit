@@ -101,7 +101,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.eval_exact(s, key)?,
             )
         };
-        if self.types.kind(receiver).is_array() && matches!(self.key(name), Key::Number(_)) {
+        if self.types.kind(receiver).is_array()
+            && matches!(self.key(name), Key::Number(_))
+            && (!inherited || !self.may_inherit_elements(s.inst, object))
+        {
             self.record_site(s.inst, site, SiteResolution::NativeSlot);
             return Ok(Ty::BOOLEAN);
         }

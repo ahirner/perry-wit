@@ -393,6 +393,15 @@ impl<'h, 'a> Solver<'h, 'a> {
             })
     }
 
+    pub(super) fn may_inherit_elements(&mut self, reader: InstanceId, object: &Expr) -> bool {
+        !self.runs_natively(reader)
+            && self.has_property(
+                reader,
+                self.operand(object).origin,
+                origins::Probe::Prototype(Property::Element),
+            )
+    }
+
     pub(super) fn eval_index(
         &mut self,
         s: &mut EvalState,
@@ -437,12 +446,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let indexed = builtins::index_type(self.ctx, self.decls, self.types, receiver, position);
         let inherited = self.types.kind(receiver).is_array()
             && self.is_index(idx_ty)
-            && !self.runs_natively(s.inst)
-            && self.has_property(
-                s.inst,
-                self.operand(object).origin,
-                origins::Probe::Prototype(Property::Element),
-            );
+            && self.may_inherit_elements(s.inst, object);
         if property.is_some()
             || inherited
             || self.native_error(receiver)
