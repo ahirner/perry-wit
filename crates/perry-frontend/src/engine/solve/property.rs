@@ -117,13 +117,22 @@ pub(super) enum Selector {
 pub(super) enum Change {
     /// A guest write may shadow a built-in property.
     Protocol,
-    /// A callback can install this key without a direct edge to the receiver.
+    /// A guest write can reach any object that another body reads.
     Indirect,
+    /// A replaced prototype also changes every inherited key.
+    Prototype,
     /// A descriptor change can require dynamic storage on an escaped input.
     Descriptor,
 }
 
 type Edit = (Change, Property);
+
+impl Change {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns covers(self, asked)))]
+    fn covers(self, asked: Self) -> bool {
+        self == asked || matches!((self, asked), (Self::Prototype, Self::Indirect))
+    }
+}
 
 pub(super) struct Body {
     pub invocation: Invocation,
@@ -182,7 +191,7 @@ impl Changes {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).valid(), old(subs).ready(), ensures old(self).installed(*final(self), site, base, local, field, *old(subs), *final(subs), old(jobs)@, final(jobs)@)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).valid(), old(subs).ready(), ensures old(self).installed(*final(self), site, base, field, *old(subs), *final(subs), old(jobs)@, final(jobs)@)))]
     pub(super) fn install(
         &mut self,
         site: Body,
@@ -192,9 +201,9 @@ impl Changes {
         subs: &mut Subscriptions,
         jobs: &mut Worklist,
     ) {
-        let key = match field {
-            Selector::Member(_, key) => key,
-            Selector::Prototype => Property::Any,
+        let (kind, key) = match field {
+            Selector::Member(_, key) => (Change::Indirect, key),
+            Selector::Prototype => (Change::Prototype, Property::Any),
             _ => return,
         };
         if site.invocation.runs_natively(site.runtime) {
@@ -208,7 +217,7 @@ impl Changes {
             _ => false,
         };
         if escaped {
-            self.record(Change::Indirect, key, subs, jobs);
+            self.record(kind, key, subs, jobs);
         }
     }
 
@@ -238,15 +247,16 @@ impl Changes {
         subs: &mut Subscriptions,
         owner: InstanceId,
     ) -> bool {
-        let Some(id) = key.bucket() else {
+        let row = key.bucket();
+        if row.is_none() && kind != Change::Prototype {
             return true;
-        };
+        }
         subs.subscribe(owner, Fact::Property(None), false);
         if self.touches(types, kind, key, None) {
             return true;
         }
-        subs.subscribe(owner, Fact::Property(Some(id)), false);
-        self.touches(types, kind, key, Some(id))
+        subs.subscribe(owner, Fact::Property(row), false);
+        self.touches(types, kind, key, row)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == self.known(types, kind, key, name)))]
@@ -262,7 +272,7 @@ impl Changes {
         };
         #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant !matched(types, row@.take(it.index@), kind, key)))]
         for &(change, stored) in row {
-            if kind == change && stored.overlaps(key, types) {
+            if change.covers(kind) && stored.overlaps(key, types) {
                 return true;
             }
         }

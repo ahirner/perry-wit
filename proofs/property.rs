@@ -106,19 +106,21 @@ spec fn scanned(t: &TypeTable, residual: bool, key: Selector, rows: Seq<Row>, op
     opaque == seen(t, key, rows) && !named(t, residual, key, rows)
 }
 
-spec fn conflict(t: &TypeTable, kind: Change, q: Property) -> spec_fn(Edit) -> bool { |e: Edit| kind == e.0 && overlap(t, e.1, q) }
+pub(super) open spec fn covers(change: Change, asked: Change) -> bool { change == asked || change is Prototype && asked is Indirect }
+spec fn conflict(t: &TypeTable, kind: Change, q: Property) -> spec_fn(Edit) -> bool { |e: Edit| covers(e.0, kind) && overlap(t, e.1, q) }
 spec fn matched(t: &TypeTable, row: Seq<Edit>, kind: Change, q: Property) -> bool { row.any(conflict(t, kind, q)) }
 
-spec fn written(field: Selector) -> Option<Property> {
-    match field { Selector::Member(_, k) => Some(k), Selector::Prototype => Some(Property::Any), _ => None }
+spec fn written(field: Selector) -> Option<Edit> {
+    match field { Selector::Member(_, k) => Some((Change::Indirect, k)), Selector::Prototype => Some((Change::Prototype, Property::Any)), _ => None }
 }
+spec fn asked(key: Selector) -> Option<Edit> {
+    match key { Selector::Has(k) => Some((Change::Indirect, k)), Selector::Prototype => Some((Change::Prototype, Property::Any)), _ => None }
+}
+spec fn answerable(q: Edit) -> bool { q.1 is Field || q.1 is Symbol || q.0 is Prototype }
 /// The body can run without a call edge.
 spec fn detached(body: Body) -> bool { body.invocation.dispatched() || body.constructor || body.hosted }
-/// No call edge carries the write to every body that can hold the object.
-spec fn unlinked(site: Body, base: Provenance, local: Option<OriginId>) -> bool {
-    &&& !site.invocation.native(site.runtime)
-    &&& base is Open || (base matches Provenance::Known(m) && !(m is Empty) && local.is_none() && detached(site))
-}
+/// Whether another body can read what this body writes.
+spec fn shared(site: Body, base: Provenance) -> bool { !site.invocation.native(site.runtime) && !(base matches Provenance::Known(m) && m is Empty) }
 /// No call edge carries the changes of an object to the body that reads it.
 pub(super) closed spec fn unreported(reader: Body, exposed: bool, symbolic: bool) -> bool { exposed || symbolic && detached(reader) }
 
@@ -140,7 +142,7 @@ impl Changes {
     pub(super) closed spec fn observed(self, t: &TypeTable, kind: Change, q: Property, a: Subscriptions, b: Subscriptions, owner: InstanceId, out: bool) -> bool {
         &&& b.ready() && b.active_site == a.active_site && b.cache == a.cache
         &&& forall |f: Fact, r: Reader| #[trigger] a.readers(f).contains(r) ==> b.readers(f).contains(r)
-        &&& if q is Field || q is Symbol {
+        &&& if answerable((kind, q)) {
             &&& out == (self.known(t, kind, q, None) || self.known(t, kind, q, q.bucket()))
             &&& !out ==> self.awaits(q, b, a.current(owner))
         } else { out }
@@ -153,17 +155,17 @@ impl Changes {
         &&& z.valid() && a.published(b, f, self.stored(key.bucket()), z.stored(key.bucket()), (kind, canonical(key)), p, q)
         &&& forall |n: Option<NameId>| n != key.bucket() ==> #[trigger] z.stored(n) == self.stored(n)
     }
-    pub(super) closed spec fn installed(self, z: Self, site: Body, base: Provenance, local: Option<OriginId>, field: Selector,
+    pub(super) closed spec fn installed(self, z: Self, site: Body, base: Provenance, field: Selector,
         a: Subscriptions, b: Subscriptions, p: Set<Reader>, q: Set<Reader>) -> bool {
-        if written(field).is_some() && unlinked(site, base, local) {
-            self.recorded(z, Change::Indirect, written(field).unwrap(), a, b, p, q)
+        if written(field).is_some() && shared(site, base) {
+            self.recorded(z, written(field).unwrap().0, written(field).unwrap().1, a, b, p, q)
         } else { z == self && a == b && p == q }
     }
     pub(super) closed spec fn probed(self, t: &TypeTable, reader: InstanceId, residual: bool, key: Selector, rows: Seq<Row>,
         a: Subscriptions, b: Subscriptions, out: Option<CallProbe>) -> bool {
         &&& (out == Some(CallProbe::Known)) == named(t, residual, key, rows)
-        &&& match key {
-            Selector::Has(name) if residual && !seen(t, key, rows) => self.observed(t, Change::Indirect, name, a, b, reader, out.is_some()),
+        &&& match asked(key) {
+            Some((kind, name)) if residual && !seen(t, key, rows) => self.observed(t, kind, name, a, b, reader, out.is_some()),
             _ => a == b && out.is_some() == seen(t, key, rows),
         }
     }
@@ -179,29 +181,29 @@ proof fn records_publish(c: Changes, z: Changes, kind: Change, key: Property, a:
     assert(m.publishes(n, f, (kind, canonical(key))));
 }
 
-/// A reader told that no body changed `q` runs again once any unlinked body writes it, whatever happened in between.
-proof fn denials_last(t: &TypeTable, body: Body, exposed: bool, symbolic: bool, c: Changes, d: Changes, z: Changes, h: Seq<Moment<Edit>>, rows: Seq<Row>, q: Property, owner: InstanceId,
-    site: Body, base: Provenance, local: Option<OriginId>, field: Selector, a: Subscriptions, s: Subscriptions, b: Subscriptions, p: Set<Reader>, w: Set<Reader>)
+/// A reader that was denied a question runs again once any guest write answers it, whatever happened in between.
+proof fn denials_last(t: &TypeTable, body: Body, exposed: bool, symbolic: bool, c: Changes, d: Changes, z: Changes, h: Seq<Moment<Edit>>, rows: Seq<Row>, key: Selector, owner: InstanceId,
+    site: Body, base: Provenance, field: Selector, a: Subscriptions, s: Subscriptions, b: Subscriptions, p: Set<Reader>, w: Set<Reader>)
     requires
-        q is Field || q is Symbol, unreported(body, exposed, symbolic), c.probed(t, owner, unreported(body, exposed, symbolic), Selector::Has(q), rows, a, h[0].subs, None),
+        asked(key) matches Some(q) && answerable(q), unreported(body, exposed, symbolic), c.probed(t, owner, unreported(body, exposed, symbolic), key, rows, a, h[0].subs, None),
         history(h), h[0] == c.moment(h[0].subs, h[0].jobs), h.last() == d.moment(s, p),
-        d.installed(z, site, base, local, field, s, b, p, w), unlinked(site, base, local),
-        written(field) matches Some(k) && overlap(t, canonical(k), q),
+        d.installed(z, site, base, field, s, b, p, w), shared(site, base),
+        written(field) matches Some(k) && covers(k.0, asked(key).unwrap().0) && overlap(t, canonical(k.1), asked(key).unwrap().1),
     ensures w.contains(a.current(owner)),
 {
-    let k = written(field).unwrap();
-    let (r, e) = (a.current(owner), (Change::Indirect, canonical(k)));
+    let ((kind, q), (change, k)) = (asked(key).unwrap(), written(field).unwrap());
+    let (r, e) = (a.current(owner), (change, canonical(k)));
     let facts = set![Fact::Property(None), Fact::Property(q.bucket())];
-    records_publish(d, z, Change::Indirect, k, s, b, p, w);
+    records_publish(d, z, change, k, s, b, p, w);
     let g = h.push(z.moment(b, w));
     assert forall |i: int| 0 <= i < g.len() - 1 implies #[trigger] g[i].precedes(g[i + 1]) by { if i < h.len() - 1 { assert(h[i].precedes(h[i + 1])); } }
     reads_stay_current(g, r, facts);
     let row = z.stored(k.bucket());
-    assert(conflict(t, Change::Indirect, q)(row[row.index_of(e)]));
+    assert(conflict(t, kind, q)(row[row.index_of(e)]));
     if !w.contains(r) {
         assert(facts.contains(Fact::Property(k.bucket())));
         assert((g.last().rows)(Fact::Property(k.bucket())) == (h[0].rows)(Fact::Property(k.bucket())));
-        assert(c.known(t, Change::Indirect, q, k.bucket()));
+        assert(c.known(t, kind, q, k.bucket()));
     }
 }
 }
