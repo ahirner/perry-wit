@@ -157,6 +157,7 @@ pub(crate) enum Global {
 pub(crate) struct Library<'a> {
     pub(super) module: ParsedModule<'a>,
     pub(crate) exports: BTreeMap<&'a str, u32>,
+    pub(super) specializations: BTreeMap<u32, u32>,
     pub(crate) globals: Vec<Global>,
     pub(crate) data: Vec<(u32, &'a [u8])>,
     pub(crate) data_size: u32,
@@ -220,7 +221,7 @@ impl<'a> Library<'a> {
                 match op {
                     Op::Call { function_index } if (*function_index as usize) < imported => {}
                     Op::Call { function_index } => {
-                        let callee = *function_index as usize - imported;
+                        let callee = self.implementation(*function_index) as usize - imported;
                         if callee >= self.module.bodies.len() {
                             return None;
                         }
@@ -362,6 +363,7 @@ impl<'a> Library<'a> {
         let mut library = Self {
             module: ParsedModule::parse(bytes)?,
             exports: BTreeMap::new(),
+            specializations: BTreeMap::new(),
             globals: vec![],
             data: vec![],
             data_size: 0,
@@ -570,7 +572,11 @@ impl<'a> Library<'a> {
         Ok(library)
     }
 
-    /// Select bodies before tracing calls so internal calls and stack bounds use the same implementation.
+    fn implementation(&self, index: u32) -> u32 {
+        self.specializations.get(&index).copied().unwrap_or(index)
+    }
+
+    /// Calls to a generic helper and its selected variant share a function index.
     pub(super) fn specialize_exports(&mut self, features: &RuntimeFeatures) -> Result<()> {
         // User prototypes can hold indexed properties and conversion methods.
         // Object rendering also observes installed Symbol.toStringTag members.
@@ -584,46 +590,36 @@ impl<'a> Library<'a> {
             },
         ];
         let imported = self.module.imports.len() as u32;
-        let variants: Vec<_> = self
-            .exports
-            .iter()
-            .filter_map(|(&name, &variant)| {
-                let original = if let Some(base) = name.strip_suffix("_utf8")
-                    && !features.unpaired_surrogates
-                {
-                    base
-                } else {
+        for (&name, &variant) in &self.exports {
+            let base = name
+                .strip_suffix("_utf8")
+                .filter(|_| !features.unpaired_surrogates)
+                .or_else(|| {
                     name.strip_prefix("std_json_")?;
                     json_variants
-                        .into_iter()
+                        .iter()
                         .flatten()
-                        .find_map(|s| name.strip_suffix(s))?
-                };
-                Some((name, variant, *self.exports.get(original)?))
-            })
-            .collect();
-        for (name, variant, original) in variants {
+                        .find_map(|s| name.strip_suffix(s))
+                });
+            let Some(&original) = base.and_then(|base| self.exports.get(base)) else {
+                continue;
+            };
             if original == variant {
                 continue;
             }
-            let missing = || internal!("invalid function definition for {name}");
-            let defined = |index: u32| {
-                let i = index.checked_sub(imported)? as usize;
-                Some((i, *self.module.function_types.get(i)?))
+            let signature = |index: u32| {
+                index
+                    .checked_sub(imported)
+                    .and_then(|i| self.module.function_types.get(i as usize))
+                    .ok_or_else(|| internal!("invalid function definition for {name}"))
             };
-            let (target_body, ty) = defined(original).ok_or_else(missing)?;
-            let (variant, variant_ty) = defined(variant).ok_or_else(missing)?;
             ensure_internal!(
-                ty == variant_ty,
+                signature(original)? == signature(variant)?,
                 "specialization {name} has a different signature"
             );
-            let [target, source] = self
-                .module
-                .bodies
-                .get_disjoint_mut([target_body, variant])
-                .map_err(|_| missing())?;
-            target.clone_from(source);
-            self.exports.insert(name, original);
+            if let Some(previous) = self.specializations.insert(original, variant) {
+                ensure_internal!(previous == variant, "conflicting specialization {name}");
+            }
         }
         Ok(())
     }
@@ -649,6 +645,7 @@ impl<'a> Library<'a> {
         );
         let mut reachable = BTreeSet::new();
         while let Some(function) = pending.pop() {
+            let function = self.implementation(function);
             if selected.contains(&function) || !reachable.insert(function) {
                 continue;
             }
@@ -877,6 +874,36 @@ mod tests {
                 library.fixed_stack_bound(None)
             );
         }
+    }
+
+    #[test]
+    fn specialized_calls_share_one_body_and_count_its_stack_frame() -> anyhow::Result<()> {
+        let bytes = wat::parse_str(
+            r#"(module
+                (import "env" "__stack_pointer" (global (mut i32)))
+                (func $generic (export "std_json_read") unreachable)
+                (func $bytes (export "std_json_read_byte_views") (local i32)
+                    global.get 0 i32.const 32 i32.sub local.tee 0 global.set 0
+                    local.get 0 i32.const 32 i32.add global.set 0)
+                (func (export "direct") call $bytes)
+                (func (export "via_generic") (local i32)
+                    global.get 0 i32.const 16 i32.sub local.tee 0 global.set 0
+                    call $generic
+                    local.get 0 i32.const 16 i32.add global.set 0))"#,
+        )?;
+        let mut library = Library::parse(&bytes)?;
+        library.specialize_exports(&RuntimeFeatures {
+            boxed_elements: BoxedElements::Bytes,
+            ..crate::link::tests::FULL_RUNTIME
+        })?;
+        let reachable = library.reachable(
+            ["direct", "via_generic", "std_json_read"],
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )?;
+        assert_eq!(reachable.len(), 3);
+        assert_eq!(library.fixed_stack_bound(Some(&reachable)), Some(48));
+        Ok(())
     }
 
     fn bound_for(body: &str) -> Option<u32> {

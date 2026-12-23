@@ -387,6 +387,7 @@ enum ElementKey {
     Property,
 }
 
+#[inline(never)]
 fn names_view_element(value: Json, name: Name) -> bool {
     view::typed_elements(value).is_some() && !matches!(element_key(name), ElementKey::Property)
 }

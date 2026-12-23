@@ -3,7 +3,7 @@ use super::*;
 use crate::bytes::Elements;
 use crate::runtime::{Buffer, bytes};
 use crate::weak::Integrity;
-use core::ptr::null_mut;
+use core::ptr::{NonNull, null_mut};
 use perry_rt_sys::json::{ARRAY_PROTOTYPE, METADATA, NODE_FLAGS, keys};
 use perry_rt_sys::layout::{ElementKind, array, descriptor as d, record, variant};
 
@@ -575,7 +575,7 @@ pub(super) fn own_element(value: Json, index: u32) -> Option<Json> {
     unsafe {
         let (origin, schema) = (pointer(value, 8), pointer(value, 12));
         if let Some(elements) = elements(origin, word(schema, 0)) {
-            return read_element(elements, index);
+            return read_element(elements, index).map(NonNull::as_ptr);
         }
         let len = array_length(value)?;
         if index >= len {
@@ -602,23 +602,22 @@ fn elements(origin: *mut u8, schema: u32) -> Option<Elements> {
 // all callers, including indexed assignment and DefineOwnProperty.
 #[inline(never)]
 #[unsafe(export_name = "std_json_read_typed_element")]
-fn read_element(elements: Elements, index: u32) -> Option<Json> {
+fn read_element(elements: Elements, index: u32) -> Option<NonNull<u8>> {
     if elements.kind.bigint() {
-        elements
-            .get_bigint(index)
-            .map(|integer| scalar_node(BIGINT, address(integer.cast())))
+        let integer = elements.get_bigint(index)?;
+        NonNull::new(scalar_node(BIGINT, address(integer.cast())))
     } else {
         read_number(elements, index)
     }
 }
 
 #[unsafe(export_name = "std_json_read_typed_element_number_views")]
-fn read_number(elements: Elements, index: u32) -> Option<Json> {
-    elements.get(index).map(std_json_from_number)
+fn read_number(elements: Elements, index: u32) -> Option<NonNull<u8>> {
+    NonNull::new(std_json_from_number(elements.get(index)?))
 }
 
 #[unsafe(export_name = "std_json_read_typed_element_byte_views")]
-fn read_byte(elements: Elements, index: u32) -> Option<Json> {
+fn read_byte(elements: Elements, index: u32) -> Option<NonNull<u8>> {
     read_number(Elements::bytes(elements.raw), index)
 }
 
