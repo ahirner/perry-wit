@@ -1,9 +1,7 @@
-use super::{Integer, value::ValueState};
-use crate::{
-    join::Monotone,
-    worklist::{Change, Transfer, Worklist},
-};
-use std::hash::{BuildHasher, Hash};
+use super::{Integer, heap::ObjectId, value::ValueState};
+use crate::join::Monotone;
+use pliron::utils::table::HSet;
+use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Width {
@@ -92,27 +90,35 @@ pub(super) struct Dependency {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) enum Job<O> {
+pub(super) enum Job {
     Body(usize),
     Operation(usize, usize),
     Argument(usize, usize, usize),
     ResultDemand(usize, usize),
-    OpenObject(O),
+    OpenObject(ObjectId),
 }
 
-impl<O> Transfer<Job<O>, (usize, usize, Demand)> for Demand {
-    fn accept(&mut self, (child, position, incoming): (usize, usize, Demand)) -> Change<Job<O>> {
-        if self.advance(incoming) {
-            Change::Forward(Job::ResultDemand(child, position))
-        } else {
-            Change::Unchanged
+/// A FIFO queue that holds each job at most once.
+#[derive(Default)]
+pub(super) struct Queue {
+    pending: VecDeque<Job>,
+    queued: HSet<Job>,
+}
+
+impl Queue {
+    pub(super) fn insert(&mut self, job: Job) {
+        if self.queued.insert(job) {
+            self.pending.push_back(job);
         }
     }
-}
 
-pub(super) type Queue<O, S> = Worklist<Job<O>, S, 1>;
+    /// Release the job before it runs, so that it can be scheduled again.
+    pub(super) fn pop(&mut self) -> Option<Job> {
+        let job = self.pending.pop_front()?;
+        self.queued.remove(&job);
+        Some(job)
+    }
 
-impl<O: Copy + Eq + Hash, S: BuildHasher + Default> Queue<O, S> {
     pub(super) fn revisit(
         &mut self,
         id: usize,
@@ -151,8 +157,8 @@ impl<O: Copy + Eq + Hash, S: BuildHasher + Default> Queue<O, S> {
         demand: &mut Demand,
         incoming: Demand,
     ) {
-        if declared(domains, position).is_none() {
-            self.submit(demand, (child, position, incoming));
+        if declared(domains, position).is_none() && demand.advance(incoming) {
+            self.insert(Job::ResultDemand(child, position));
         }
     }
 }

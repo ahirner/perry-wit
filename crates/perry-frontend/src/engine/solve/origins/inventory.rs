@@ -4,8 +4,9 @@ use crate::engine::types::InventoryId;
 
 mod graph;
 mod transfer;
-use perry_mir::worklist::Transfer;
-use transfer::{Input, Key, Row};
+use transfer::{Row, Transfer};
+
+type Key = (Part, Property);
 
 pub(super) use graph::Inventories;
 #[derive(Clone, Copy)]
@@ -86,9 +87,7 @@ impl Solver<'_, '_> {
                 self.facts
                     .subscriptions
                     .project(reader, Fact::Inventory(id));
-                if let Some(fields) = &self.facts.origins.inventories.rows[id].keys {
-                    keys.extend(fields.local.iter().copied());
-                }
+                keys.extend(&self.facts.origins.inventories.transfer.rows[id].keys);
             }
             let entry = self.facts.subscriptions.cache.entry(bases).or_default();
             entry.inventory[i] = Some(keys.into_iter().collect());
@@ -122,20 +121,16 @@ impl Solver<'_, '_> {
             return id;
         }
         self.facts.bump_origin_rev(Fact::Origin(source));
-        let seed = |row: &mut Row, part, key| {
-            if kind.includes(part) {
-                row.accept((id, Input::Descriptor((part, key))));
-            }
-        };
         let delivery = self.facts.subscriptions.delivery(Fact::Origin(source));
-        let object = &self.facts.origins.objects[source];
-        let mut cursor = Cursor::All(object.slots);
-        let row = &mut self.facts.origins.inventories.rows[id];
+        let mut cursor = Cursor::All(self.facts.origins.objects[source].slots);
         while let Some((selector, _)) = cursor.entry(&self.facts.origins.slots) {
-            if let Selector::Member(part, name) = selector {
-                seed(row, part, name);
+            if let Selector::Member(part, name) = selector
+                && kind.includes(part)
+            {
+                self.facts.publish_key(id, (part, name));
             }
         }
+        let object = &self.facts.origins.objects[source];
         if object.accepts_caller_properties(delivery) {
             if !matches!(object.name, Origin::Invoke(_)) {
                 self.facts.publish(source);
@@ -144,7 +139,9 @@ impl Solver<'_, '_> {
         }
         if kind == Inventory::Accessors {
             self.class_properties(source, |s, part, name, _| {
-                seed(&mut s.facts.origins.inventories.rows[id], part, name);
+                if kind.includes(part) {
+                    s.facts.publish_key(id, (part, name));
+                }
             });
         }
         id
