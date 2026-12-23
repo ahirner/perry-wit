@@ -918,6 +918,12 @@ impl<'h> Solver<'h, '_> {
             | Int32ArrayFromBuffer | BytesFromArray | JsonBytesNew | BytesSubarray
             | Int32ArraySubarray | TextEncode | BytesFromBase64 => self.facts.allocation(site),
             TypedArrayBytes | BytesFillRandom => object,
+            WeakRefNew => {
+                let reference = self.facts.allocation(site);
+                self.store(reader, reference, Selector::WeakTarget, source);
+                reference
+            }
+            WeakRefDeref => self.load(site, object, Selector::WeakTarget),
             JsonArrayPush => {
                 let item = self.spread_element(site, args.next()?);
                 self.mutate(reader, source, Member(Data, Property::Element), item);

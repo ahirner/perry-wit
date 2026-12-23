@@ -152,6 +152,7 @@ objects! {
     Global "Set" | "ReadonlySet" => SetPrototype [tag] = JSON_SET;
     Global "WeakMap" => WeakMapPrototype [tag];
     Global "WeakSet" => WeakSetPrototype [tag];
+    Global "WeakRef" => WeakRefPrototype [tag];
     Global "Uint8Array" => Uint8ArrayPrototype: TypedArrayPrototype, Uint8ArrayConstructor: TypedArrayConstructor = JSON_BYTES;
     Global "Int32Array" => Int32ArrayPrototype: TypedArrayPrototype = JSON_INT32_ARRAY;
     Global "ArrayBuffer" => ArrayBufferPrototype [tag] = JSON_BUFFER;

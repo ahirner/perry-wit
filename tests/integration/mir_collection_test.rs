@@ -5,6 +5,32 @@ use crate::core_program::{Counter, Program};
 mod arrays;
 
 #[test]
+fn weak_ref_targets_survive_the_checkpoint_then_clear_without_a_strong_owner() {
+    let mut program = Program::checked(
+        r#"
+interface Cell { id: number }
+let owner: Cell | undefined = { id: 41 };
+const retained = new WeakRef(owner);
+const transient = new WeakRef({ id: 1 });
+function read(ref: WeakRef<Cell>): number { return ref.deref()?.id ?? 0; }
+export async function run(step: number): Promise<number> {
+    if (step === 1) {
+        if (retained.deref() !== owner || transient.deref() !== undefined) return -1;
+        owner = undefined;
+    }
+    await 0;
+    return read(retained) + read(transient);
+}
+"#,
+        "weak-ref.ts",
+    );
+    program.stress_collection(true);
+    assert_eq!(program.throwing("run", 0.0), (42.0, 0));
+    assert_eq!(program.throwing("run", 1.0), (41.0, 0));
+    assert_eq!(program.throwing("run", 2.0), (0.0, 0));
+}
+
+#[test]
 fn missing_destructured_fields_apply_defaults_on_closed_records() {
     let mut program = Program::new(
         "export function run(n: number) { const item = {n}; const {a = 3} = item; const {b = 5, ...rest} = item; return a + b + rest.n; }",

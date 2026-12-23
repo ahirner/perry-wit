@@ -68,6 +68,8 @@ pub struct Task {
     class: usize,
     pub(crate) wake: crate::future::Wake,
     pub(crate) rejections: Option<alloc::vec::Vec<*mut u8>>,
+    #[cfg(feature = "ephemerons")]
+    kept: alloc::collections::BTreeSet<*mut u8>,
     spare_subtasks: *mut Subtask,
     pub(crate) subtasks: *mut Subtask,
     cancelled: *mut Subtask,
@@ -96,6 +98,8 @@ impl Task {
     /// Active observer and host-operation roots.
     pub(crate) unsafe fn trace_roots(&self, roots: &mut alloc::vec::Vec<*mut u8>) {
         roots.extend([self.result, self.exception]);
+        #[cfg(feature = "ephemerons")]
+        roots.extend(self.kept.iter().copied());
         if let Some(rejections) = &self.rejections {
             roots.extend(rejections.iter().copied());
         }
@@ -208,6 +212,8 @@ fn new_task() -> *mut Task {
         futures: crate::future::Futures::new(),
         wake: crate::future::Wake::default(),
         rejections: None,
+        #[cfg(feature = "ephemerons")]
+        kept: Default::default(),
         spare_subtasks: ptr::null_mut(),
         subtasks: ptr::null_mut(),
         cancelled: ptr::null_mut(),
@@ -340,6 +346,9 @@ pub unsafe extern "C" fn perry_task_resume(task: *mut Task) {
 /// set (0 if it has no pending subtask, which would wait forever).
 #[unsafe(no_mangle)]
 pub extern "C" fn perry_task_suspend() -> u32 {
+    // The ready queue has drained. A host event starts a new job on this task.
+    #[cfg(feature = "ephemerons")]
+    current().kept.clear();
     if !current().observers.is_empty() && !current().wake.armed() {
         current().wake = crate::future::Wake::arm();
     }
@@ -604,6 +613,15 @@ pub extern "C" fn perry_ephemeron() -> *mut perry_abi::ephemeron::Entry {
     use perry_abi::ephemeron::{Entry, SHAPE};
     // SAFETY: the allocating helper initializes all three pointers before the next safe point.
     unsafe { perry_alloc_shaped(size_of::<Entry>() as u32, SHAPE.as_ptr()).cast() }
+}
+
+/// Keep a WeakRef target through this task's microtask checkpoint.
+#[unsafe(no_mangle)]
+pub extern "C" fn perry_keep_alive(target: *mut u8) {
+    #[cfg(feature = "ephemerons")]
+    current().kept.insert(target);
+    #[cfg(not(feature = "ephemerons"))]
+    let _ = target;
 }
 
 /// The weak property table lives as long as the objects it indexes.

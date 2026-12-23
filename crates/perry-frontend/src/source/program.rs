@@ -96,7 +96,8 @@ impl<'s> Callee<'s> {
     fn of(expr: &'s Expr, types: &[perry_hir::types::Type]) -> Self {
         use crate::hir_compat::MemberKey::Named;
         if super::constructors::by_value(types) {
-            if let Some(name @ ("URL" | "DataView")) = crate::hir_compat::global_name(expr)
+            if let Some(name @ ("URL" | "DataView" | "WeakRef")) =
+                crate::hir_compat::global_name(expr)
                 && let Some(function) = crate::engine::boundary::script_member(
                     &[crate::engine::boundary::Home::Global],
                     crate::engine::boundary::BuiltinKey::Name(name),

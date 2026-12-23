@@ -388,7 +388,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.decls.unshadowed(name)
                     && matches!(
                         perry_mir::ValueKind::builtin(name.get(self.ctx)),
-                        Some(Bytes | Int32Array | Date | ByteBuffer | DataView | WeakCollection)
+                        Some(
+                            Bytes
+                                | Int32Array
+                                | Date
+                                | ByteBuffer
+                                | DataView
+                                | WeakCollection
+                                | WeakRef
+                        )
                     )
             })
     }

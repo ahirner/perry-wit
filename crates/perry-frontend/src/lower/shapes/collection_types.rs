@@ -102,6 +102,7 @@ impl Shapes<'_, Preparing<'_>> {
             }
             ("WitInput", &[arg]) => self.project_view(ctx, arg, visiting, true)?,
             ("PromiseSettledResult", &[_]) => perry_mir::JsonType::get(ctx).into(),
+            ("WeakRef", &[_]) => perry_mir::WeakRefType::get(ctx).into(),
             ("ReadonlyArray" | "Array", &[arg]) => ArrayType::get(ctx, carrier(self, arg)?).into(),
             ("Readonly", &[arg]) => carrier(self, arg)?,
             ("Record", &[key, _]) if self.types.source.widened(key) != Ty::STRING => {
@@ -118,7 +119,7 @@ impl Shapes<'_, Preparing<'_>> {
                 codes::TYPE_MISMATCH,
                 "{name} needs key and value type arguments"
             ),
-            ("WitInput" | "PromiseSettledResult", _) => {
+            ("WitInput" | "PromiseSettledResult" | "WeakRef", _) => {
                 bail_diag!(codes::TYPE_MISMATCH, "{name} needs one type argument")
             }
             ("ReadonlyArray" | "Array", _) => bail_diag!(

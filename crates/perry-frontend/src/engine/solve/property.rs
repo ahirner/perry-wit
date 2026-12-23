@@ -95,6 +95,7 @@ pub(super) enum Selector {
     Step,
     CollectionKey,
     CollectionValue,
+    WeakTarget,
     Fulfilled,
     Rejected,
     Capture(LocalIdx),

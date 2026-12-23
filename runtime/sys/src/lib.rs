@@ -29,6 +29,7 @@ mod imports {
         fn perry_task_current() -> *mut u8;
         fn perry_property_table() -> *mut *mut u8;
         fn perry_ephemeron() -> *mut crate::ephemeron::Entry;
+        fn perry_keep_alive(target: *mut u8);
     );
     crate::wasm_imports!("__perry_helper" => perry_runtime::string;
         fn perry_string_adopt_counted(data: *mut u8, len: u32, scalars: u32) -> *mut u8;
@@ -403,6 +404,12 @@ pub fn weak_entry(entry: ephemeron::Entry) -> *mut ephemeron::Entry {
         slot.write(entry);
         slot
     }
+}
+
+#[allow(unused_unsafe)]
+pub fn keep_alive(target: *mut u8) {
+    // SAFETY: the target is a live identity in the current instance.
+    unsafe { imports::perry_keep_alive(target) }
 }
 
 /// The runtime's root for the weak table of native object properties.

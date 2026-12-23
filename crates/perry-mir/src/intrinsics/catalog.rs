@@ -190,6 +190,8 @@ macro_rules! intrinsic_catalog {
                 WeakGet = "std_weak_get" [WeakGet = "weak_get" (WeakCollection, Json) -> (Json), Effectful, None;];
                 WeakSet = "std_weak_set" [WeakSet = "weak_set" (WeakCollection, Json, Json) -> (WeakCollection), Throws, Conservative;];
                 WeakDelete = "std_weak_delete" [WeakDelete = "weak_delete" (WeakCollection, Json) -> (Bool), Effectful, None;];
+                WeakRefNew = "std_weak_ref_new" [WeakRefNew = "weak_ref_new" (Json) -> (WeakRef), Throws, Conservative;];
+                WeakRefDeref = "std_weak_ref_deref" [WeakRefDeref = "weak_ref_deref" (WeakRef) -> (Json), Effectful, None;];
                 JsonCreate = "std_json_create" [JsonCreate = "json_create" (Json) -> (Json), Throws, Conservative;];
                 JsonCreateWith = "std_json_create_with" [JsonCreateWith = "json_create_with" (Json, Json) -> (Json), Throws, Conservative;];
                 JsonDefineProperties = "std_json_define_properties" [JsonDefineProperties = "json_define_properties" (Json, Json) -> (Json), Throws, Conservative;];

@@ -11,6 +11,10 @@ const REGISTERED: u32 = 1;
 /// The kind word of a well-known symbol such as `Symbol.iterator`.
 const WELL_KNOWN: u32 = 2;
 
+pub(crate) fn unregistered_symbol(value: Json) -> bool {
+    tag(value) == SYMBOL && unsafe { word(value, 12) } != REGISTERED
+}
+
 fn symbol(description: *mut u8, kind: u32) -> Json {
     let value = new_node(SYMBOL);
     unsafe {

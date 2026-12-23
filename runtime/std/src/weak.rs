@@ -5,7 +5,7 @@ use perry_rt_sys::{
     ephemeron::Entry,
     json::{
         FROZEN, NODE_FLAGS, NON_EXTENSIBLE, SEALED,
-        kind::{FUNCTION, OBJECT, SYMBOL},
+        kind::{FUNCTION, OBJECT},
         new_node, set_word, word,
     },
     messages::{self, Message},
@@ -21,9 +21,31 @@ pub(crate) struct Collection {
 }
 
 fn identity(key: *mut u8) -> Option<*mut u8> {
-    (crate::json::is_object(key)
-        || !key.is_null() && unsafe { word(key, 0) == SYMBOL && word(key, 12) == 0 })
-    .then(|| crate::json::identity(key))
+    (crate::json::is_object(key) || crate::json::unregistered_symbol(key))
+        .then(|| crate::json::identity(key))
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_weak_ref_new(target: *mut u8) -> *mut Entry {
+    let Some(key) = identity(target) else {
+        raise_static!(TYPE_ERROR, "WeakRef: invalid target");
+        return ptr::null_mut();
+    };
+    perry_rt_sys::keep_alive(key);
+    // A native value can outlive the particular JSON view passed to the constructor.
+    perry_rt_sys::weak_entry(Entry {
+        key,
+        value: target,
+        next: ptr::null_mut(),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_weak_ref_deref(reference: &Entry) -> *mut u8 {
+    if !reference.key.is_null() {
+        perry_rt_sys::keep_alive(reference.key);
+    }
+    reference.value
 }
 
 #[unsafe(no_mangle)]
