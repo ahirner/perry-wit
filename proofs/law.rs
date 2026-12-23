@@ -42,6 +42,8 @@ pub broadcast proof fn total_update<T>(s: Seq<T>, i: int, x: T, f: spec_fn(T) ->
 pub type Cases<T> = spec_fn(T) -> bool;
 pub open spec fn covers<T>(fact: Cases<T>, cases: Cases<T>) -> bool { forall |x: T| #[trigger] cases(x) ==> fact(x) }
 pub open spec fn raises<T>(cases: Cases<T>, question: Cases<T>) -> bool { exists |x: T| #[trigger] cases(x) && question(x) }
+/// An inferred fact raises a question only if a case that it stands for does.
+pub open spec fn warranted<T>(fact: Cases<T>, cases: Cases<T>, question: Cases<T>) -> bool { raises(fact, question) ==> raises(cases, question) }
 
 pub trait Order: Sized + Structural {
     spec fn le(self, rhs: Self) -> bool;

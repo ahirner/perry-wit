@@ -10,7 +10,9 @@ pub(crate) enum IndexBound {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl IndexBound {
     /// A `fill` has written every index below its counter.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures covers(admitted(out), counted(limit, fill))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        covers(admitted(out), counted(limit, fill)),
+        warranted(admitted(out), counted(limit, fill), needs_property())))]
     pub(crate) fn of_counter(limit: Option<u32>, fill: bool) -> Option<Self> {
         match (limit, fill) {
             (_, true) => Some(Self::Dense),

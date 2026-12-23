@@ -1,7 +1,7 @@
-use crate::law::{covers, raises};
+use crate::law::{covers, raises, warranted};
 pub(crate) use writes::*;
 verus! {
-broadcast use writes::reaches;
+broadcast use { writes::reaches, writes::counts };
 mod writes {
     use super::*;
     use crate::{law::Cases, native::allocatable};
@@ -29,5 +29,13 @@ mod writes {
     pub(crate) broadcast proof fn reaches(bound: Option<IndexBound>, position: Option<u32>)
         ensures #![trigger written(bound, position)] admitted(bound)(farthest(position)) ==> written(bound, position)(farthest(position)),
     {}
+    pub(crate) broadcast proof fn counts(limit: Option<u32>, fill: bool)
+        ensures #![trigger counted(limit, fill)] !fill && limit != Some(0u32) ==> counted(limit, fill)(farthest(match limit { Some(n) => Some((n - 1) as u32), None => None })),
+    {}
+    proof fn dropping_a_limit_is_unwarranted()
+        ensures !warranted(admitted(None), counted(Some(250_000), false), needs_property()),
+    {
+        assert(admitted(None)(farthest(None)));
+    }
 }
 }
