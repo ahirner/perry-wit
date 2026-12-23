@@ -26,26 +26,17 @@ fn identity(key: *mut u8) -> Option<*mut u8> {
 }
 
 fn keep_alive(key: *mut u8) {
-    // SAFETY: the slot belongs to this task. Bounded regions need no extra roots.
-    let Some(slot) = (unsafe {
-        perry_rt_sys::kept_objects()
-            .cast::<*mut Collection>()
-            .as_mut()
-    }) else {
+    let slot = perry_rt_sys::kept_objects();
+    if slot.is_null() {
         return;
-    };
-    let kept = unsafe { rooted_table(slot) };
+    }
+    // SAFETY: only this task uses the slot. No guest code runs during insertion.
+    let kept = unsafe { &mut *rooted_table(slot) };
     if kept.entry(key).is_none() {
-        kept.insert_with(key, |next| {
+        kept.insert(key, ptr::null_mut(), |entry| {
             // Trace the key unconditionally until the task drops this table.
             let link = object!(Entry; key, next);
-            unsafe {
-                link.write(Entry {
-                    key,
-                    value: ptr::null_mut(),
-                    next,
-                })
-            };
+            unsafe { link.write(entry) };
             link
         });
     }
@@ -97,12 +88,15 @@ fn new_collection(is_set: bool) -> *mut Collection {
     result
 }
 
-unsafe fn rooted_table(slot: &mut *mut Collection) -> &mut Collection {
-    if slot.is_null() {
-        *slot = std_weak_new();
+unsafe fn rooted_table(slot: *mut *mut u8) -> *mut Collection {
+    let slot = slot.cast::<*mut Collection>();
+    // SAFETY: the runtime slot is reserved for a table in the current allocation domain.
+    unsafe {
+        if (*slot).is_null() {
+            *slot = std_weak_new();
+        }
+        *slot
     }
-    // SAFETY: the runtime slot holds a live, exclusively borrowed table.
-    unsafe { &mut **slot }
 }
 
 impl Collection {
@@ -135,18 +129,18 @@ impl Collection {
             .map_or(ptr::null_mut(), |entry| unsafe { (**entry).value })
     }
 
-    fn insert(&mut self, key: *mut u8, value: *mut u8) {
-        self.insert_with(key, |next| {
-            perry_rt_sys::weak_entry(Entry { key, value, next })
-        });
-    }
-
-    fn insert_with(&mut self, key: *mut u8, allocate: impl FnOnce(*mut Entry) -> *mut Entry) {
+    fn insert(&mut self, key: *mut u8, value: *mut u8, allocate: impl FnOnce(Entry) -> *mut Entry) {
         if self.count >= self.capacity {
             self.resize((self.capacity * 2).max(8));
         }
         let bucket = self.bucket(key);
-        unsafe { *bucket = allocate(*bucket) };
+        unsafe {
+            *bucket = allocate(Entry {
+                key,
+                value,
+                next: *bucket,
+            });
+        }
         self.count += 1;
     }
 
@@ -235,9 +229,9 @@ pub(crate) fn native_properties<const CREATE: bool>(key: *mut u8) -> *mut u8 {
     }
     // SAFETY: no guest code runs between the lookup and insertion.
     unsafe {
-        let table = rooted_table(&mut *perry_rt_sys::property_table().cast::<*mut Collection>());
+        let table = rooted_table(perry_rt_sys::property_table());
         let graph = new_node(OBJECT);
-        table.insert(key, graph);
+        (*table).insert(key, graph, perry_rt_sys::weak_entry);
         graph
     }
 }
@@ -355,7 +349,7 @@ pub(crate) extern "C" fn std_weak_set(
             (**slot).value = value;
         }
     } else {
-        collection.insert(key, value);
+        collection.insert(key, value, perry_rt_sys::weak_entry);
     }
     collection
 }

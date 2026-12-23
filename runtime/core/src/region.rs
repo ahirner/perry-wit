@@ -97,9 +97,12 @@ pub struct Task {
 impl Task {
     /// Active observer and host-operation roots.
     pub(crate) unsafe fn trace_roots(&self, roots: &mut alloc::vec::Vec<*mut u8>) {
-        roots.extend([self.result, self.exception]);
-        #[cfg(feature = "ephemerons")]
-        roots.push(self.kept_objects);
+        roots.extend([
+            self.result,
+            self.exception,
+            #[cfg(feature = "ephemerons")]
+            self.kept_objects,
+        ]);
         if let Some(rejections) = &self.rejections {
             roots.extend(rejections.iter().copied());
         }
