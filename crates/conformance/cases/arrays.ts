@@ -318,6 +318,22 @@ console.log("group-by", grouped.get("low")?.length, grouped.get("high")?.length,
     try { invalid(); } catch (error) { console.log("weak-ref-error", error instanceof TypeError); }
   }
 }
+{
+  const registry = new FinalizationRegistry<string>(() => {});
+  const target = {};
+  const token = Symbol("group");
+  const unregister = FinalizationRegistry.prototype.unregister;
+  console.log("registry", Object.prototype.toString.call(registry),
+    registry.register(target, "first", token), registry.register(Symbol("local"), "second", token),
+    registry.register(target, "third", target), unregister.call(registry, token),
+    registry.unregister(token), registry.unregister(target));
+  for (const invalid of [() => (FinalizationRegistry as any)(() => {}),
+    () => new FinalizationRegistry(0 as any), () => registry.register(Symbol.for("key"), "value"),
+    () => registry.register(target, target as any), () => registry.register(target, "value", null as any),
+    () => registry.unregister(0 as any), () => unregister.call(Object.create(registry), target)]) {
+    try { invalid(); } catch (error) { console.log("registry-error", error instanceof TypeError); }
+  }
+}
 const original = { a: 1, nested: [2, 3] };
 const cloned = structuredClone(original);
 original.a = 99;
