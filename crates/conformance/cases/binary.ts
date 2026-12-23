@@ -41,6 +41,11 @@ try { view.getFloat64(9); } catch (e) { console.log("offset", e instanceof Range
 
 const mapped = Uint16Array.from([1, 2, 3], value => value * 5);
 console.log("statics", mapped.at(-1), Float32Array.of(1, 2, -3).join());
+const visits = Uint32Array.of(1, 2);
+visits.forEach((value, i, array) => {
+  if (i === 0) array.buffer.transfer();
+  console.log("visit", i, value);
+});
 const bigs = new BigInt64Array(3);
 bigs.fill(-1n);
 bigs[1] = 5n;

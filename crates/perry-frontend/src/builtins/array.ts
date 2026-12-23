@@ -321,10 +321,15 @@ export function arrayFlatMap<F, S>(this: unknown, callback: F, self: S) {
 }
 export function arrayForEach<F, S>(this: unknown, callback: F, self: S): void {
   const array = objectThis(this, "forEach");
-  const length = lengthOf(array);
+  forEachElement(array, callback, self, lengthOf(array), false);
+}
+export function typedForEach<F, S>(this: unknown, callback: F, self: S): void {
+  forEachElement(this, callback, self, checkedTypedLength(this), true);
+}
+function forEachElement<A, F, S>(array: A, callback: F, self: S, length: number, dense: boolean): void {
   const visit = callable(callback);
   for (let i = 0; i < length; i++) {
-    if (i in array) { Reflect.apply(visit, self, [array[i], i, array]); }
+    if (dense || i in array) { Reflect.apply(visit, self, [array[i], i, array]); }
   }
 }
 export function arraySome<F, S>(this: unknown, predicate: F, self: S): boolean {

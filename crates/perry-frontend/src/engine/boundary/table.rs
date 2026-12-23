@@ -696,6 +696,7 @@ builtins! {
     TypedArrayPrototype, Name("fill"), 1, Script("bytesFill");
     TypedArrayPrototype, Name("subarray"), 2, Script("bytesSubarray");
     TypedArrayPrototype, Name("set"), 1, Script("bytesSet");
+    TypedArrayPrototype, Name("forEach"), 1, Script("typedForEach");
     TypedArrayPrototype, Name("every"), 1, Script("bytesEvery");
     TypedArrayPrototype, Name("join"), 1, Script("bytesJoin");
     TypedArrayPrototype, Name("values"), 0, Script("bytesValues"), alias Symbol("iterator");
