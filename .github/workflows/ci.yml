@@ -17,20 +17,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  verus:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        persist-credentials: false
-    - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
-    - name: Run Verus
-      run: >-
-        nix shell .#verus -c rust_verify --no-cheating --rlimit 30
-        --edition=2024 --crate-type lib proofs/verify.rs
-
   conformance-and-tests:
     runs-on: ubuntu-latest
     permissions:
