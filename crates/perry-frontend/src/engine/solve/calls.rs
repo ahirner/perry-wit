@@ -754,7 +754,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return self.class_call(s.inst, call, template, Some(class), &inputs);
                 }
                 (
-                    self.eval_index(s, callee, receiver, index, offset)?,
+                    self.eval_index(s, callee, object, receiver, index, offset)?,
                     Some(receiver),
                 )
             }

@@ -397,6 +397,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         s: &mut EvalState,
         site: &'h Expr,
+        object: &'h Expr,
         obj_ty: Ty,
         index: &'h Expr,
         byte_offset: u32,
@@ -434,7 +435,16 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(field);
         }
         let indexed = builtins::index_type(self.ctx, self.decls, self.types, receiver, position);
+        let inherited = self.types.kind(receiver).is_array()
+            && self.is_index(idx_ty)
+            && !self.runs_natively(s.inst)
+            && self.has_property(
+                s.inst,
+                self.operand(object).origin,
+                origins::Probe::Prototype(Property::Element),
+            );
         if property.is_some()
+            || inherited
             || self.native_error(receiver)
             || indexed.is_none() && !self.may_be_object(receiver)
             || idx_ty == Ty::SYMBOL
@@ -554,7 +564,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     let resolved = self.resolve_cell_read(s.inst, receiver);
                     self.iterated_element_of(s.inst, resolved, object)?;
                 }
-                self.eval_index(s, site, receiver, index, offset)?
+                self.eval_index(s, site, object, receiver, index, offset)?
             }
         };
         if !matches!(access, Update { .. }) {

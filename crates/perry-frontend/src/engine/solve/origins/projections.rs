@@ -606,7 +606,7 @@ impl Solver<'_, '_> {
         let mut answer = None;
         let mut ids = objects.members().walk();
         while let Some(base) = ids.next(&self.facts.origins.sets) {
-            if let Probe::Prototype(name) = probe
+            if let Probe::Prototype(Property::Field(name)) = probe
                 && let Some((class, home)) = self.origin_class(base)
                 && self
                     .index

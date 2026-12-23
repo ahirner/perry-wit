@@ -271,7 +271,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.check_timer_member(stripped, byte_offset)?;
 
         if self.native_sequence(stripped) && !self.runs_natively(s.inst) {
-            let probe = origins::Probe::Prototype(self.types.intern_name(name));
+            let probe = origins::Probe::Prototype(Property::Field(self.types.intern_name(name)));
             if self.has_property(s.inst, self.operand(object).origin, probe) {
                 return self.eval_dynamic_method(s, call, object, stripped, name);
             }
