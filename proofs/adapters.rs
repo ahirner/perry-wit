@@ -158,3 +158,36 @@ impl<T> HSet<T> {
 }
 }
 pub mod utils { pub mod table { pub use super::super::HSet; } }
+verus! {
+#[derive(Clone, Copy, PartialEq, Eq, StructuralEq)]
+pub struct ObjectProp { pub name: NameId, pub ty: Ty, pub optional: bool, pub readonly: bool }
+impl TypeTable {
+    pub uninterp spec fn fields(&self, ty: Ty) -> Option<Seq<ObjectProp>>;
+    pub uninterp spec fn pairs(&self, a: Ty, b: Ty, widen: bool) -> bool;
+    pub uninterp spec fn joins(&self, a: Ty, b: Ty, j: Ty) -> bool;
+    pub open spec fn grows(&self, z: &Self) -> bool {
+        &&& forall |t: Ty| (#[trigger] self.fields(t)).is_some() ==> z.fields(t) == self.fields(t)
+        &&& forall |a: Ty, b: Ty, j: Ty| self.joins(a, b, j) ==> #[trigger] z.joins(a, b, j)
+    }
+    #[verifier::external_body]
+    pub fn record_fields(&self, ty: Ty) -> (out: Option<&[ObjectProp]>)
+        ensures match out { Some(f) => self.fields(ty) == Some(f@), None => self.fields(ty).is_none() }
+    { unimplemented!() }
+    #[verifier::external_body]
+    pub fn pairable(&self, a: Ty, b: Ty, widen: bool) -> bool returns self.pairs(a, b, widen) { unimplemented!() }
+    #[verifier::external_body]
+    pub fn join(&mut self, a: Ty, b: Ty) -> (j: Ty) ensures old(self).grows(final(self)), final(self).joins(a, b, j) { unimplemented!() }
+    #[verifier::external_body]
+    pub fn rebuild_record(&mut self, ty: Ty, fields: &[ObjectProp]) -> (out: Ty)
+        ensures old(self).grows(final(self)), final(self).fields(out) == Some(fields@)
+    { unimplemented!() }
+}
+#[derive(Clone, Copy, PartialEq, Eq, StructuralEq)]
+pub struct TypeHandle(u32);
+#[derive(Clone, Copy)]
+pub struct RecordType;
+#[derive(Clone, Copy)]
+pub struct TypedHandle<T>(pub T);
+}
+pub type TypePair = (TypeHandle, TypeHandle);
+pub mod r#type { pub use super::{TypeHandle, TypedHandle}; }

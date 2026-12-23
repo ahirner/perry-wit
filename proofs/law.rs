@@ -21,6 +21,11 @@ pub broadcast proof fn any_here<T>(s: Seq<T>, i: int, p: spec_fn(T) -> bool)
     if s.take(i).any(p) { let j = choose |j: int| 0 <= j < i && #[trigger] p(s.take(i)[j]); assert(p(s[j])); }
 }
 
+pub broadcast proof fn word_quotient(n: int, d: int)
+    requires d == 8 || d == 16,
+    ensures #[trigger] (n / d) == if d == 16 { n / 16 } else { n / 8 },
+{}
+
 pub open spec fn total<T>(s: Seq<T>, f: spec_fn(T) -> nat) -> nat decreases s.len() {
     if s.len() == 0 { 0 } else { total(s.drop_last(), f) + f(s.last()) }
 }

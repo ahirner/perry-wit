@@ -10,6 +10,7 @@ macro_rules! tags {
             $($unsigned = $u, $signed = $s,)+
         }
         $(
+            #[cfg_attr(verus_keep_ghost, verus_spec)]
             pub const $raw: i32 = $value;
         )+
         $(pub const $unsigned: i32 = $u;
@@ -161,6 +162,7 @@ impl Interval {
         crate::join::consensus(&mut [first, equal, last].into_iter(), None).ok()
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns (Self { lower: value, upper: value })))]
     pub fn point(value: i128) -> Self {
         Self {
             lower: value,

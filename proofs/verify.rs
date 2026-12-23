@@ -64,3 +64,12 @@ mod value {
     }
 }
 checked!(requirements, "../crates/perry-mir/src/facts/requirements.rs", "requirements.rs");
+
+checked!(json, "../runtime/abi/src/json/tags.rs");
+use json::{Absent, ValueClass};
+checked!(native, "../runtime/abi/src/layout/native.rs", "native.rs");
+checked!(absence, "../crates/perry-mir/src/attrs/absence.rs", "absence.rs");
+use absence::Absence;
+checked!(carrier, "../crates/perry-mir/src/optional/carrier.rs", "carrier.rs");
+checked!(record, "../crates/perry-mir/src/json_copy/record.rs", "record.rs");
+checked!(records, "../crates/perry-frontend/src/engine/types/records.rs", "records.rs");
