@@ -1447,7 +1447,7 @@ source = "git+https://github.com/PerryTS/perry?rev=f2e113e9b19f7cab65c782e341e3f
 
 [[package]]
 name = "perry-wit"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "anyhow",
  "bytes",
