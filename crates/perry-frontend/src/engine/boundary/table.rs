@@ -623,6 +623,7 @@ builtins! {
     TypedArrayPrototype, Name("entries"), 0, Script("bytesEntries");
     TypedArrayPrototype, SymbolGetter("toStringTag"), 0, Script("bytesToStringTag");
     ArrayBufferPrototype, Getter("byteLength"), 0, Script("bufferByteLength");
+    ArrayBufferPrototype, Name("slice"), 2, Script("bufferSlice");
     DataViewPrototype, Getter("buffer"), 0, Script("viewBuffer");
     DataViewPrototype, Getter("byteLength"), 0, Script("viewByteLength");
     DataViewPrototype, Getter("byteOffset"), 0, Script("viewByteOffset");

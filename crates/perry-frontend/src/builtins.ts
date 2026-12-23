@@ -442,15 +442,21 @@ export function bytesSetFromBase64<T, O>(this: unknown, text: T, options: O): { 
   return { read: counts[0], written: counts[1] };
 }
 
-/** The buffer `ArrayBuffer.prototype.byteLength` reads. */
-function bufferThis<T>(receiver: T): ArrayBuffer {
+function bufferThis<T>(receiver: T, member: string): ArrayBuffer {
   if (!(receiver instanceof ArrayBuffer)) {
-    throw new TypeError("Method get ArrayBuffer.prototype.byteLength called on incompatible receiver " + shown(receiver));
+    throw new TypeError("Method " + member + " called on incompatible receiver " + shown(receiver));
   }
   return receiver;
 }
 
-export function bufferByteLength(this: unknown): number { return buffer_length(bufferThis(this)); }
+export function bufferByteLength(this: unknown): number {
+  return buffer_length(bufferThis(this, "get ArrayBuffer.prototype.byteLength"));
+}
+
+export function bufferSlice<S, E>(this: unknown, start: S, end: E): ArrayBuffer {
+  const bytes = bytes_from_buffer(bufferThis(this, "ArrayBuffer.prototype.slice"));
+  return bytes_buffer(typedRange(bytes, start, end, true));
+}
 
 export function dataViewNew<B, O, L>(buffer: B, offset: O, length: L): DataView {
   if (!(buffer instanceof ArrayBuffer)) throw new TypeError("First argument to DataView constructor must be an ArrayBuffer");
