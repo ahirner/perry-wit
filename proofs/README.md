@@ -21,7 +21,7 @@
 | [Dense arrays](../runtime/abi/src/layout/native.rs) | R2 | A known length or last index plus one qualifies exactly when 16-byte slots fit. Unknown extents fail. Overwrites keep the dense prefix, appends extend it by one, and gaps or `u32::MAX` require another path. | The frontend supplies bounds. The property store supplies the prefix and handles sparse writes. |
 | [String length](native.rs) | R2 | `prefix + count × width` succeeds exactly through 1,073,741,823 bytes or 536,870,888 UTF-16 units. | Callers supply the spans, repetition count and unit. |
 | [Variant selection](carrier.rs) | R2 | Selected cases must agree on the present type. The least carrier includes every required absence. Empty cases require `undefined`. | The caller supplies surviving tags, lawful equality and a finite iterator. |
-| [Array views](arrays.rs) | R2 | Arrays that contribute the same key to an instance can share its element storage: a declared array never meets an array that stores dynamic values. An array filled by iterating a declared array can stand in for it, whether or not the iterator may have been replaced. | The solver supplies the storage and its declaration. Sharing also depends on nullish and nested elements, which the law leaves out. |
+| [Array views](arrays.rs) | R2 | Arrays that contribute the same key to an instance can share its element storage: a declared array never meets an array that stores dynamic values. An array filled by iterating a declared array can stand in for it, whether or not the iterator may have been replaced. | The solver supplies the storage and its declaration. For iteration, it counts annotated parameters without functions as declared. Sharing also depends on nullish and nested elements, which the law leaves out. |
 | [Payload projection](carrier.rs) | R2 | Projection lists admitted tags in order and preserves whether each carries a payload. | The caller supplies the carrier and cases. |
 | [Payload storage](carrier.rs) | R2 | A payload with a matching slot keeps its original case index, type and slot in declaration order. | Heap analysis supplies the slot map. Alias propagation and emitted dispatch have separate obligations. |
 | [JSON field plans](record.rs) | R2 | Each source field in a successful plan maps to a target by name or tuple index. Every populated slot identifies its source and both types. | Target-only fields, conversions and recursive plans require separate checks. |
@@ -92,7 +92,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Changes::install` | Ignore writes of bodies that the host enters | Indirect writes |
 | `Changes::probe` | Consult the index only after a reentry | Method probes |
 | `Ty::array_input` | Keep the element type although the storage is dynamic | Array views |
-| `Ty::yielded` | Treat declared reference elements as dynamic | Array views |
+| `Ty::yielded` | Yield dynamic elements for a declared array | Array views |
 | `Body::misses_changes` | Count only host entries as bodies without a call edge | Unreported changes |
 | `Property::unresolved` | Return argument keys unchanged | Key projection |
 | `Property::unresolved` | Map argument keys to the first index | Key projection |

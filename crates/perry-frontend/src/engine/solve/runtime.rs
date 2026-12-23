@@ -316,10 +316,7 @@ impl<'h> Solver<'h, '_> {
         }
         let declared = self.declared_element(caller, operand);
         let element = declared.unwrap_or(Ty::DYNAMIC);
-        let reference = self.types.may_reference(element);
-        Ok(Iteration::Protocol(
-            element.yielded(declared.is_some(), reference),
-        ))
+        Ok(Iteration::Protocol(element.yielded(declared.is_some())))
     }
 
     fn declared_element(&mut self, caller: InstanceId, source: &Expr) -> Option<Ty> {
@@ -345,6 +342,7 @@ impl<'h> Solver<'h, '_> {
             _ => declared,
         };
         builtins::iterated_element(self.ctx, self.decls, self.types, iterable)
+            .filter(|&element| !self.types.contains_func(element))
     }
 
     fn reflective_sources(&mut self, caller: InstanceId, converts: bool) -> bool {
