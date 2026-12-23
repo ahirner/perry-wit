@@ -8,7 +8,7 @@ use crate::{
     function::FunctionLowering,
     host::Host,
     lease, memory,
-    repr::{Repr, i32_type, repr, slot_kind, wasm_type},
+    repr::{i32_type, is_traced, slot_kind, wasm_type},
     runtime::{Runtime, ThrownNumber},
 };
 use perry_mir::{PlironResultExt as _, RecordType, RegexLiteral, is_exported};
@@ -886,7 +886,7 @@ fn export_wrapper(
     b.ret(ctx, values);
     for param in params {
         ensure_unsupported!(
-            repr(ctx, param)? != Repr::Ref,
+            !is_traced(ctx, param)?,
             "export {name} takes a reference; reference arguments need the component boundary (P6.1)"
         );
     }

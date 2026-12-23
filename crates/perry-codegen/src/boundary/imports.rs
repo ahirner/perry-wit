@@ -37,7 +37,7 @@ impl FunctionLowering<'_, '_> {
         for (mir, &value) in operands.iter().zip(&values) {
             // A pending host call outlives the activation and captures its own roots.
             let rooted = self.root_frame.slot(mir).is_some() || self.frame_or_static(ctx, mir);
-            if (import.asynchronous || !rooted) && repr(ctx, mir.get_type(ctx))? == Repr::Ref {
+            if (import.asynchronous || !rooted) && is_traced(ctx, mir.get_type(ctx))? {
                 references.push(value);
             }
         }

@@ -147,7 +147,7 @@ A built-in’s home identifies the namespace, constructor or prototype that owns
 
 Dictionaries lower to arrays of key-value entry records, allowing MIR heap analysis to track dictionary values uniformly with array elements. Open heap summaries mark parsed JSON, spreads, external inputs, and overflowed alias sets so the optimizer preserves retained JSON fields whenever downstream operations can observe them.
 
-- **Scalar unions** use a tag, a traced reference, and an eight-byte payload. Retention adds a JSON slot.
+- **Scalar unions** use one 64-bit word. A number is its own bits. Other members put a signaling-NaN head for their class above a 32-bit boolean or reference. The collector traces the low half of every such word, so a number whose low half equals a live address retains that object.
 - **Discriminated object unions** can share a native record. The omitted-property sentinel marks fields absent from an arm.
 - **WIT variants** use their declared case and payload layout.
 - **Arrays, promises, and built-ins** can reuse a native layout when all arms share it.
@@ -174,7 +174,7 @@ A native descriptor selects a physical representation and a JSON conversion inde
 
 ## Code generation
 
-Optional values reserve sentinel encodings inside the value's own representation: signaling-NaN payloads `0x7ff0000000000001` to `0x7ff0000000000003` for `undefined`, `null`, and omitted properties in `f64`, addresses `0` to `2` for heap references (including value unions), and `2` to `4` for booleans. WebAssembly arithmetic produces quiet NaNs exclusively, keeping every computed number disjoint from these sentinels.
+Optional values reserve sentinel encodings inside the value's own representation: signaling-NaN payloads `0x7ff0000000000001` to `0x7ff0000000000003` for `undefined`, `null`, and omitted properties in `f64` and value unions, addresses `0` to `2` for heap references, and `2` to `4` for booleans. WebAssembly arithmetic produces quiet NaNs exclusively, keeping every computed number disjoint from these sentinels. Programs with such values also quiet each `f64` that the host supplies.
 
 Throwing functions return a WebAssembly multi-value exception status. `try`/`catch`/`finally` blocks branch on non-zero status to shared unwinding blocks while letting `process.exit` bypass user handlers.
 

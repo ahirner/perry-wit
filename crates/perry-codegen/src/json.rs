@@ -4,7 +4,7 @@ mod decode;
 use crate::{
     function::FunctionLowering,
     module::StaticTable,
-    repr::{optional_inner, repr},
+    repr::{is_traced, optional_inner, repr},
     runtime::Runtime,
 };
 use perry_abi::layout::descriptor::{
@@ -70,6 +70,7 @@ impl FunctionLowering<'_, '_> {
             return Ok(address);
         }
         let definition = ty.deref(ctx);
+        let union = definition.is::<perry_mir::ValueUnionType>();
         let variant_schema = match JsonSchema::of(ctx, ty) {
             Some(JsonSchema::Variant(variant) | JsonSchema::ValueUnion(variant)) => Some(variant),
             _ => None,
@@ -81,7 +82,7 @@ impl FunctionLowering<'_, '_> {
         let bytes = if layout.is_some() {
             24 + 12 * count
         } else if let Some(variant) = variant_schema {
-            20 + 12 * variant.deref(ctx).cases().len()
+            8 + 12 * (variant.deref(ctx).cases().len() + usize::from(!union))
         } else if definition.is::<ArrayType>() {
             12
         } else {
@@ -119,7 +120,7 @@ impl FunctionLowering<'_, '_> {
             words
         } else if let Some(variant) = variant_schema {
             let variant = variant.deref(ctx);
-            let kind = if definition.is::<perry_mir::ValueUnionType>() {
+            let kind = if union {
                 descriptor::JSON_VALUE_UNION
             } else {
                 JSON_VARIANT
@@ -131,9 +132,16 @@ impl FunctionLowering<'_, '_> {
                     .map(|ty| self.layout_descriptor(ctx, ty))
                     .transpose()?
                     .unwrap_or(0);
-                let reference =
-                    payload.is_some_and(|ty| repr(ctx, ty).ok() == Some(crate::repr::Repr::Ref));
-                words.extend([name, child, u32::from(reference)]);
+                let detail = match payload {
+                    Some(ty) if union => crate::variants::member_head(ctx, *ty)?,
+                    Some(ty) => u32::from(is_traced(ctx, *ty)?),
+                    None => 0,
+                };
+                words.extend([name, child, detail]);
+            }
+            if union {
+                self.write_data_words(address, words);
+                return Ok(address);
             }
             let shape = self.state.data.pointer_shape(&[
                 perry_abi::layout::variant::OWNER,

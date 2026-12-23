@@ -2,7 +2,7 @@
 use crate::{
     function::FunctionLowering,
     module::StaticTable,
-    repr::{Repr, i32_type, repr},
+    repr::{i32_type, is_traced, repr},
     root_frame::RootFrame,
     runtime::Runtime,
 };
@@ -406,7 +406,8 @@ impl FunctionLowering<'_, '_> {
     /// Root `value` until the returned mark is restored.
     pub(super) fn publish_root(&mut self, ctx: &mut Context, value: Value) -> Value {
         let mark = self.reserve_roots(ctx, 1, false);
-        self.store(ctx, MemKind::I32, mark, 0, value);
+        let reference = self.traced_reference(ctx, value);
+        self.store(ctx, MemKind::I32, mark, 0, reference);
         mark
     }
 
@@ -417,7 +418,8 @@ impl FunctionLowering<'_, '_> {
         };
         let mark = self.reserve_roots(ctx, count, false);
         for (offset, &value) in (0..).step_by(4).zip(values) {
-            self.store(ctx, MemKind::I32, mark, offset, value);
+            let reference = self.traced_reference(ctx, value);
+            self.store(ctx, MemKind::I32, mark, offset, reference);
         }
         Ok(mark)
     }
@@ -487,7 +489,7 @@ impl FunctionLowering<'_, '_> {
             |op| self.collection(shared, op) != Collection::None,
             |value| {
                 Ok(!self.frame_or_static(shared, &value)
-                    && repr(shared, value.get_type(shared))? == Repr::Ref)
+                    && is_traced(shared, value.get_type(shared))?)
             },
         )?;
         let size = plan.size();
@@ -518,6 +520,7 @@ impl FunctionLowering<'_, '_> {
                 .is_some_and(|op| Operation::is_op::<pliron::builtin::ops::ConstantOp>(op, ctx))
             {
                 self.root_frame.define(slot);
+                let reference = self.traced_reference(ctx, reference);
                 self.store(ctx, MemKind::I32, base, slot * 4, reference);
             }
         }
@@ -619,7 +622,7 @@ impl FunctionLowering<'_, '_> {
             .iter()
             .filter_map(|(value, slot)| {
                 (!live.contains(value)
-                    && repr(ctx, value.get_type(ctx)).is_ok_and(|kind| kind == Repr::Ref)
+                    && is_traced(ctx, value.get_type(ctx)).is_ok_and(|traced| traced)
                     && frame.cleared.insert(*value))
                 .then_some(slot.0)
             })

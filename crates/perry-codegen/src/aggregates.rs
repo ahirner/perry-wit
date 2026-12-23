@@ -41,7 +41,7 @@ impl RecordLayout {
     pub(crate) fn pointer_offsets(&self, retains_json: bool) -> impl Iterator<Item = u32> + '_ {
         self.fields
             .values()
-            .filter(|field| field.repr == Repr::Ref)
+            .filter(|field| field.repr.elements() == layout::Elements::References)
             .map(|field| field.offset)
             .chain(retains_json.then_some(record::JSON))
     }
@@ -61,6 +61,7 @@ pub(crate) struct RecordLayouts {
     native: HashMap<TypedHandle<RecordType>, RecordLayout>,
     pub(super) completion_error: TypedHandle<RecordType>,
     pub(super) resources: HashSet<u32>,
+    pub(super) marks_numbers: bool,
 }
 
 impl RecordLayouts {
@@ -82,10 +83,13 @@ impl RecordLayouts {
             .chain([completion_error.into()]);
         let mut native = HashMap::new();
         let mut resources = HashSet::new();
+        let mut marks_numbers = false;
         for ty in perry_mir::nested_types(ctx, roots) {
             if let Some(resource) = perry_mir::typed::<perry_mir::ResourceType>(ctx, ty) {
                 resources.insert(resource.deref(ctx).key());
             }
+            marks_numbers |= repr(ctx, ty)
+                .is_ok_and(|repr| repr.marks_numbers(perry_mir::absence(ctx, ty).is_some()));
             let Some(record) = perry_mir::typed::<RecordType>(ctx, ty) else {
                 continue;
             };
@@ -120,6 +124,7 @@ impl RecordLayouts {
         Ok(Self {
             native,
             resources,
+            marks_numbers,
             completion_error,
         })
     }
@@ -233,13 +238,24 @@ impl FunctionLowering<'_, '_> {
                 let ty = op.deref(ctx).get_operand(0).get_type(ctx);
                 Some((ty, self.operand(ctx, op, 0)?))
             };
-            let value = self.variant_new(ctx, &variant.tag(ctx), payload)?;
+            let ty = op.deref(ctx).get_result(0).get_type(ctx);
+            let value = match payload {
+                Some((member, value)) if repr(ctx, ty)? == Repr::VALUE_UNION => {
+                    self.union_new(ctx, member, value)?
+                }
+                payload => self.variant_new(ctx, &variant.tag(ctx), payload)?,
+            };
             self.define(ctx, op, value);
             return Ok(true);
         }
         if Operation::get_op::<VariantTagOp>(op, ctx).is_some() {
             let object = self.operand(ctx, op, 0)?;
-            let value = self.load(ctx, MemKind::I32, object, variant::TAG);
+            let ty = op.deref(ctx).get_operand(0).get_type(ctx);
+            let value = if repr(ctx, ty)? == Repr::VALUE_UNION {
+                self.union_type_name(ctx, ty, object)?
+            } else {
+                self.load(ctx, MemKind::I32, object, variant::TAG)
+            };
             self.define(ctx, op, value);
             return Ok(true);
         }
@@ -247,7 +263,11 @@ impl FunctionLowering<'_, '_> {
             let object = self.operand(ctx, op, 0)?;
             let ty = op.deref(ctx).get_operand(0).get_type(ctx);
             let result = op.deref(ctx).get_result(0).get_type(ctx);
-            let value = self.variant_payload(ctx, ty, object, result)?;
+            let value = if repr(ctx, ty)? == Repr::VALUE_UNION {
+                self.union_member(ctx, ty, object, result)?
+            } else {
+                self.variant_payload(ctx, ty, object, result)?
+            };
             self.define(ctx, op, value);
             return Ok(true);
         }

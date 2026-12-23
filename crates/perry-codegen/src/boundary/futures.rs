@@ -553,7 +553,7 @@ fn emit_lower(
     let writer_id = b.i32_const(ctx, id as i32);
     let owner = match spec.source {
         FutureSource::Promise(_) => args[0],
-        FutureSource::Fulfilled(mir) if repr(ctx, mir)? == Repr::Ref => args[0],
+        FutureSource::Fulfilled(mir) if is_traced(ctx, mir)? => b.traced_reference(ctx, args[0]),
         _ => b.i32_const(ctx, 0),
     };
     let frame = b.runtime(

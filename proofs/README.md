@@ -32,6 +32,7 @@
 | [JSON field plans](record.rs) | R2 | Each source field in a successful plan maps to a target by name or tuple index. Every populated slot identifies its source and both types. | Target-only fields, conversions and recursive plans require separate checks. |
 | [JSON absence](../crates/perry-mir/src/attrs/absence.rs) | R3 | Schema admission requires every possible marker to have an allowed [serialized form](native.rs). Null survives. Undefined and omitted values yield omission in objects, null in arrays and no text at the root. | The caller supplies the position and marker sets. Codec execution and numeric conversion remain open. |
 | [Marker decoding](native.rs) | R2 | Decoding recognizes a marker exactly when its bits match the representation’s encoding. | The encoding comes from `Absent::bits`. Memory access and generated tests remain outside the check. |
+| [Slots](native.rs) | R2 | Two members that share a slot word are equal, whatever bits a number arrives with, and every NaN is one number. Every member fits in a value union, whose high half names the class of each boolean and reference. Numbers are quieted exactly where their bits could mean another member. | References lie above the markers. WebAssembly arithmetic quiets NaNs. Codegen quiets numbers from the host, and the runtime quiets those from binary views. |
 
 ### Property observations
 
@@ -153,6 +154,10 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `json_copy::record::project` | Match record fields by position | JSON field plans |
 | `Absent::serialized` | Write an undefined field as null | JSON absence |
 | `Absent::decode` | Compare only the low word of a double | Marker decoding |
+| `member_head` | Give strings the head of bigints | Slots |
+| `FIRST_HEAD` | Start the heads at the absence markers | Slots |
+| `Repr::marks_numbers` | Trust the numbers in optional slots | Slots |
+| `Repr::marks_numbers` | Quiet numbers that share no slot | Slots |
 | `heap_operation` | For a variant payload read, pair the storage slots with only the admitted payloads, in order | `component_test::variant_payloads_share_numeric_storage_across_tags` |
 | `push_input` | Discard the context type of a written property value | `component_test::named_list_callbacks_preserve_wit_record_fields` |
 

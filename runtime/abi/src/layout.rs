@@ -359,8 +359,8 @@ pub use native::{ALLOCATION_HEADER, ALLOCATION_PAGE};
 /// Descriptor references carry absence flags in their low bits.
 pub mod descriptor {
     pub use super::native::{
-        COPY_ELEMENT, COPY_FIELD, COPY_ROOT, Repr, Sentinel, UNDEFINED_BITS, UNDEFINED_BOOL,
-        json_float,
+        COPY_ELEMENT, COPY_FIELD, COPY_ROOT, FIRST_HEAD, HEADS, NUMBER_HEAD, Repr, Sentinel,
+        UNDEFINED_BITS, UNDEFINED_BOOL, boxed_word, json_float, member_head, word_head,
     };
     use super::{array::Elements, numeric::Integer};
     pub use crate::json::Absent;
@@ -460,14 +460,14 @@ pub mod descriptor {
 
         pub fn elements(self) -> Elements {
             match self {
-                Self::Ref => Elements::References,
+                Self::Ref | Self::Boxed => Elements::References,
                 Self::Bool | Self::F64 | Self::Integer(_) => Elements::Scalar,
             }
         }
 
         pub fn normalize(self, bits: u64) -> u64 {
             match self {
-                Self::F64 => bits,
+                Self::F64 | Self::Boxed => bits,
                 Self::Ref | Self::Bool => bits as u32 as u64,
                 Self::Integer(domain) => domain.normalize(bits),
             }
@@ -482,7 +482,7 @@ pub mod descriptor {
                 Self::F64 => Some(f64::from_bits(bits)),
                 Self::Integer(domain) if domain.signed() => Some(bits as i64 as f64),
                 Self::Integer(_) => Some(bits as f64),
-                Self::Ref | Self::Bool => None,
+                Self::Ref | Self::Bool | Self::Boxed => None,
             }
         }
     }

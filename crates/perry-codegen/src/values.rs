@@ -1,5 +1,8 @@
 //! Moving MIR values between Wasm registers, slots and block arguments.
-use crate::{function::FunctionLowering, repr::wasm_type};
+use crate::{
+    function::FunctionLowering,
+    repr::{i32_type, wasm_type},
+};
 use perry_wit_diagnostics::{Diagnostic, Result, ensure_internal};
 use pliron::{
     builtin::types::{FP32Type, FP64Type, IntegerType, Signedness},
@@ -51,6 +54,10 @@ impl FunctionLowering<'_, '_> {
         } else {
             bits
         }
+    }
+
+    pub(crate) fn traced_reference(&mut self, ctx: &mut Context, value: Value) -> Value {
+        self.repack_bits(ctx, value, i32_type(ctx))
     }
 
     pub(crate) fn slot_bits(&mut self, ctx: &mut Context, value: Value) -> Value {

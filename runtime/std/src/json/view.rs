@@ -123,31 +123,24 @@ unsafe fn allocate_native(size: u32, shape: *mut u8) -> *mut u8 {
     }
 }
 
-/// Preserve a value's native identity when storing it in a closed union.
+fn union_cases(schema: *mut u8) -> impl Iterator<Item = *mut u8> {
+    // SAFETY: the compiler supplies a live union descriptor.
+    unsafe { (0..word(schema, 4)).map(move |index| field_descriptor(schema, index)) }
+}
+
+pub(super) fn union_case(schema: *mut u8, union: u64) -> Option<*mut u8> {
+    // SAFETY: each case holds its name, schema and head.
+    let named = |head| union_cases(schema).find(|&case| unsafe { word(case, 8) } == head);
+    named(d::word_head(union)).or_else(|| named(d::NUMBER_HEAD))
+}
+
 fn union_slot(schema: *mut u8, value: Json) -> Option<u64> {
     let name = string_bytes(std_json_type_of(value));
+    // SAFETY: each case holds its name, schema and head.
     unsafe {
-        let count = word(schema, 4);
-        for index in 0..count {
-            let case = field_descriptor(schema, index);
-            let tag = pointer(case, 0);
-            if bytes(tag) != name {
-                continue;
-            }
-            let bits = word_bits(pointer(case, 4), value)?;
-            let layout = field_descriptor(schema, count);
-            let origin = allocate_native(variant::RETAINED_SIZE, pointer(layout, 0));
-            set_word(origin, variant::TAG as usize, address(tag));
-            if word(case, 8) != 0 {
-                set_word(origin, variant::OWNER as usize, bits as u32);
-            }
-            origin
-                .add(variant::VALUE as usize)
-                .cast::<u64>()
-                .write(bits);
-            return Some(u64::from(address(origin)));
-        }
-        None
+        let case = union_cases(schema).find(|&case| bytes(pointer(case, 0)) == name)?;
+        let bits = word_bits(pointer(case, 4), value)?;
+        Some(d::boxed_word(word(case, 8), bits))
     }
 }
 

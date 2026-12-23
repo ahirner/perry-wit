@@ -353,6 +353,11 @@ impl FunctionLowering<'_, '_> {
         self.join_value(ctx, join, rem)
     }
 
+    pub(super) fn quiet_nan(&mut self, ctx: &mut Context, number: Value) -> Value {
+        let one = self.f64_const(ctx, 1.0);
+        self.num(ctx, NumOpcode::F64Mul, vec![number, one])
+    }
+
     /// Compare two scalars of MIR type `ty`: floats and integers by value, references (and
     /// optional references) by address, which only answers identity.
     pub(super) fn scalar_comparison(

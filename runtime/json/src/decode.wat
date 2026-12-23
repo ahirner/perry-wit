@@ -529,11 +529,9 @@
               (call $decode (local.get $child) (local.get $bits) (local.get $mode) (local.get $position))
               local.set $failed local.set $bits
               (if (local.get $failed) (then (return (i64.const 0) (local.get $failed))))
-              (return (call $variant-object
-                (i32.load (i32.add (local.get $schema) (i32.add (i32.const 8) (i32.mul (local.get $count) (i32.const 12)))))
-                (i32.load (local.get $entry)) (local.get $bits)
-                (select (i32.wrap_i64 (local.get $bits)) (i32.const 0) (i32.load offset=8 (local.get $entry)))
-                (i32.const 0)) (i32.const 0))))
+              (return
+                (i64.add (local.get $bits) (i64.shl (i64.extend_i32_u (i32.load offset=8 (local.get $entry))) (i64.const 32)))
+                (i32.const 0))))
           (local.set $entry (i32.add (local.get $entry) (i32.const 12)))
           (local.set $index (i32.add (local.get $index) (i32.const 1)))
           (br $union-cases)))

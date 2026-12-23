@@ -255,6 +255,8 @@ primitive_semantics! { _ctx, _this;
         ConcatOp => OperationKind::Concat { depth: 1 };
         ConcatSegmentsOp => OperationKind::Concat { depth: 2 };
         NativeJsonOp => OperationKind::Unknown;
+    }
+    (if value_union(_ctx, _this) { Allocation::None } else { Allocation::Atomic }, None, false) {
         VariantNewOp => OperationKind::VariantNew(payload_slot(_ctx, _this));
     }
     (if _this.boxing(_ctx) == crate::JsonBoxing::Runtime { Allocation::Atomic } else { Allocation::None }, None, false) {
@@ -289,6 +291,15 @@ primitive_semantics! { _ctx, _this;
     (Allocation::Conservative, None, false) {
         ErrorNewOp, TypedExceptionOp => OperationKind::Unknown;
     }
+}
+
+fn value_union(ctx: &Context, op: &VariantNewOp) -> bool {
+    op.get_operation()
+        .deref(ctx)
+        .get_result(0)
+        .get_type(ctx)
+        .deref(ctx)
+        .is::<crate::ValueUnionType>()
 }
 
 fn bigint_result(ctx: &Context, op: &impl Op) -> bool {

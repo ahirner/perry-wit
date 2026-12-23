@@ -9,7 +9,7 @@ use crate::{
     function::FunctionLowering,
     host::{EffectHost, Foreign, ValueHost},
     module::ModuleState,
-    repr::{Repr, i32_type, repr, wasm_type},
+    repr::{Repr, i32_type, is_traced, repr, wasm_type},
     runtime::Runtime,
 };
 use perry_abi::layout::{array as layout, string as strings};
@@ -438,7 +438,11 @@ impl FunctionLowering<'_, '_> {
             Scalar::F32 => NumOpcode::F64PromoteF32,
             Scalar::F64 => {
                 expect_number(ctx, mir, scalar)?;
-                return Ok(raw);
+                return Ok(if self.state.record_layouts.marks_numbers {
+                    self.quiet_nan(ctx, raw)
+                } else {
+                    raw
+                });
             }
         };
         expect_number(ctx, mir, scalar)?;

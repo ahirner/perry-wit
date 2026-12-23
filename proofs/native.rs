@@ -30,26 +30,50 @@ impl Member {
     }
 }
 pub open spec fn is_nan(bits: u64) -> bool { bits % 0x8000_0000_0000_0000 > 0x7ff0_0000_0000_0000 }
+pub open spec fn delivered(quiets: bool, bits: u64, word: u64) -> bool { if quiets && is_nan(bits) { word % 0x8000_0000_0000_0000 >= 0x7ff8_0000_0000_0000 } else { word == bits } }
 impl Repr {
-    pub open spec fn stores(self, optional: bool, entry: (Member, u64)) -> bool {
+    pub open spec fn stores(self, optional: bool, quiets: bool, entry: (Member, u64)) -> bool {
         &&& entry.0.is_live() && (entry.0 is Absent ==> optional)
-        &&& match entry.0 { Member::Number(bits) => entry.1 == bits && self.word(Member::Number(entry.1)) == Some(entry.1), member => self.word(member) == Some(entry.1) }
+        &&& match entry.0 { Member::Number(bits) => delivered(quiets, bits, entry.1) && self.word(Member::Number(entry.1)) == Some(entry.1), member => self.word(member) == Some(entry.1) }
     }
     pub open spec fn word(self, member: Member) -> Option<u64> {
         match (self, member) {
             (Self::F64, Member::Number(bits)) => Some(bits),
             (Self::Bool, Member::Boolean(truth)) => Some(truth as u64),
             (Self::Ref, Member::Reference(_, address)) => Some(address as u64),
+            (Self::Boxed, Member::Number(bits)) => Some(packed(NUMBER_HEAD, bits)),
+            (Self::Boxed, Member::Boolean(truth)) => Some(packed(member_head(crate::json::ValueClass::Boolean)->0, truth as u64)),
+            (Self::Boxed, Member::Reference(class, address)) => match member_head(class) { Some(head) => Some(packed(head, address as u64)), None => None },
             (_, Member::Absent(absent)) => match absent.bits(self) { Some(word) => Some(word.payload()), None => None },
             _ => None,
         }
     }
 }
-pub proof fn a_slot_identifies_its_member(repr: Repr, optional: bool, a: (Member, u64), b: (Member, u64))
+pub open spec fn packed(head: u32, payload: u64) -> u64 { (head * 0x1_0000_0000 + payload) as u64 }
+pub open spec fn names_a_boxed_member(head: u32) -> bool { FIRST_HEAD <= head < FIRST_HEAD + HEADS }
+pub proof fn a_union_word_shows_its_class_and_reference(member: Member, word: u64)
+    requires Repr::VALUE_UNION.stores(true, true, (member, word)),
+    ensures
+        match member {
+            Member::Reference(class, address) => member_head(class) == Some(word_head(word)) && names_a_boxed_member(word_head(word)) && word % 0x1_0000_0000 == address,
+            Member::Boolean(truth) => member_head(crate::json::ValueClass::Boolean) == Some(word_head(word)) && names_a_boxed_member(word_head(word)) && word % 0x1_0000_0000 == truth as u32,
+            _ => !names_a_boxed_member(word_head(word)),
+        },
+{}
+pub proof fn a_slot_identifies_its_member(repr: Repr, optional: bool, quiets: bool, a: (Member, u64), b: (Member, u64))
     requires
-        repr.stores(optional, a), repr.stores(optional, b), repr == Repr::VALUE_UNION || a.0.typed_like(b.0),
+        repr.marks_numbers(optional) ==> quiets,
+        repr.stores(optional, quiets, a), repr.stores(optional, quiets, b), repr == Repr::VALUE_UNION || a.0.typed_like(b.0),
     ensures a.1 == b.1 ==> a.0.same(b.0), a.0.is_live() ==> Repr::VALUE_UNION.word(a.0) is Some,
 {}
+pub proof fn unquieted_numbers_collide(repr: Repr, optional: bool) -> (r: ((Member, u64), (Member, u64)))
+    requires repr.marks_numbers(optional),
+    ensures repr.stores(optional, false, r.0), repr.stores(optional, false, r.1), r.0.1 == r.1.1, !r.0.0.same(r.1.0),
+{
+    let other = if optional { Member::Absent(Absent::Undefined) } else { Member::Boolean(false) };
+    let word = repr.word(other)->0;
+    ((other, word), (Member::Number(word), word))
+}
 impl Absent {
     pub open spec fn stored(self, repr: Repr, bits: u64) -> bool {
         match self.bits(repr) { Some(word) => bits == word.payload(), None => false }

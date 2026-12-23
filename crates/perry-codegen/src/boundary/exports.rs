@@ -145,8 +145,9 @@ pub(crate) fn export(
         b.block = normal;
     }
     let payload = if let Some((&ty, &value)) = mir_results.first().zip(values.first()) {
-        if b.state.collectible && repr(ctx, ty)? == Repr::Ref {
-            b.runtime(ctx, Runtime::GcPin, vec![value]);
+        if b.state.collectible && is_traced(ctx, ty)? {
+            let reference = b.traced_reference(ctx, value);
+            b.runtime(ctx, Runtime::GcPin, vec![reference]);
         }
         Some((ty, value))
     } else {

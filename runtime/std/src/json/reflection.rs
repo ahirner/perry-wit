@@ -994,12 +994,8 @@ pub(super) extern "C" fn box_slot(bits: u64, desc: *mut u8) -> Json {
             | descriptor::JSON_DATE => native_view(bits as u32, address(desc)),
             descriptor::JSON_VALUE => node(bits as u32),
             descriptor::JSON_BIGINT => scalar_node(BIGINT, bits as u32),
-            descriptor::JSON_VALUE_UNION => {
-                let value = node(bits as u32);
-                view::variant_case(value, desc).map_or(null_mut(), |case| {
-                    box_slot(*value.add(8).cast::<u64>(), pointer(case, 4))
-                })
-            }
+            descriptor::JSON_VALUE_UNION => view::union_case(desc, bits)
+                .map_or(null_mut(), |case| box_slot(bits, pointer(case, 4))),
             descriptor::EXCEPTION => std_json_from_exception(node(bits as u32)),
             code if perry_rt_sys::layout::ElementKind::from_descriptor(code).is_some() => {
                 native_view(bits as u32, address(desc))

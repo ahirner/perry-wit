@@ -14,7 +14,7 @@
 use crate::{
     function::FunctionLowering,
     module::ModuleState,
-    repr::{Repr, i32_type, repr, slot_kind, wasm_type},
+    repr::{i32_type, is_traced, slot_kind, wasm_type},
     runtime::Runtime,
     values,
 };
@@ -99,7 +99,7 @@ pub(crate) fn lower(
     let mut pointers = state.collectible.then(|| vec![PROMISE, AWAITED]);
     let mut alloc_slot = |ty| {
         if let Some(pointers) = &mut pointers
-            && repr(ctx, ty)? == Repr::Ref
+            && is_traced(ctx, ty)?
         {
             pointers.push(offset);
         }

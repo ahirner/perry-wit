@@ -96,6 +96,7 @@ pub enum Repr {
     F64,
     Bool,
     Ref,
+    Boxed,
     Integer(Integer),
 }
 
@@ -127,17 +128,56 @@ pub fn json_float(bits: u64) -> Option<u64> {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Repr {
-    pub const VALUE_UNION: Self = Self::Ref;
+    pub const VALUE_UNION: Self = Self::Boxed;
 
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.marks_numbers(optional)))]
+    pub fn marks_numbers(self, optional: bool) -> bool {
+        match self {
+            Self::F64 => optional,
+            Self::Boxed => true,
+            Self::Ref | Self::Bool | Self::Integer(_) => false,
+        }
+    }
+}
+
+impl Repr {
     /// Whether this storage can represent every integer in the source domain exactly.
     pub fn holds(self, domain: Integer) -> bool {
         match self {
             Self::Integer(target) => domain.limits().is_subset_of(target.limits()),
             Self::F64 => domain.limits().is_subset_of(Interval::CONSECUTIVE_DOUBLES),
-            Self::Ref | Self::Bool => false,
+            Self::Ref | Self::Bool | Self::Boxed => false,
         }
     }
+}
+
+pub const NUMBER_HEAD: u32 = 0;
+pub const FIRST_HEAD: u32 = 0x7ff0_0001;
+pub const HEADS: u32 = 4;
+
+#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns member_head(class)))]
+pub fn member_head(class: crate::json::ValueClass) -> Option<u32> {
+    use crate::json::ValueClass;
+    match class {
+        ValueClass::Number => Some(NUMBER_HEAD),
+        ValueClass::Boolean => Some(FIRST_HEAD),
+        ValueClass::String => Some(FIRST_HEAD + 1),
+        ValueClass::BigInt => Some(FIRST_HEAD + 2),
+        ValueClass::Object => Some(FIRST_HEAD + 3),
+        _ => None,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(requires head == NUMBER_HEAD || payload <= u32::MAX, returns packed(head, payload)))]
+pub fn boxed_word(head: u32, payload: u64) -> u64 {
+    head as u64 * 0x1_0000_0000 + payload
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns word_head(word)))]
+pub fn word_head(word: u64) -> u32 {
+    (word / 0x1_0000_0000) as u32
 }
 
 pub const UNDEFINED_BITS: u64 = 0x7ff0_0000_0000_0001;
@@ -173,7 +213,7 @@ impl Absent {
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.bits(repr)))]
     pub fn bits(self, repr: Repr) -> Option<Sentinel> {
         match repr {
-            Repr::F64 => Some(Sentinel::FloatBits(UNDEFINED_BITS + self as u64)),
+            Repr::F64 | Repr::Boxed => Some(Sentinel::FloatBits(UNDEFINED_BITS + self as u64)),
             Repr::Bool => Some(Sentinel::Word(UNDEFINED_BOOL + self as i32)),
             Repr::Ref => Some(Sentinel::Word(self as i32)),
             Repr::Integer(_) => None,

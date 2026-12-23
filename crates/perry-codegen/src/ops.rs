@@ -6,7 +6,7 @@ use crate::{
     repr::{Repr, i32_type, repr, slot_kind},
     runtime::Runtime,
 };
-use perry_abi::layout::cell;
+use perry_abi::layout::{array::Elements, cell};
 use perry_mir::{
     Absence, AsyncCallOp, AwaitOp, BinaryOp as MirBinaryOp, BrOp as MirBrOp, CallOp as MirCallOp,
     Combinator, CompareKind, CompareOp as MirCompareOp, ConcatOp, CondBrOp as MirCondBrOp,
@@ -76,7 +76,8 @@ impl FunctionLowering<'_, '_> {
                 let left = self.absence_test(ctx, a, ty, Absence::Both)?;
                 let right = self.absence_test(ctx, b, ty, Absence::Both)?;
                 let either = self.num(ctx, NumOpcode::I32Or, vec![left, right]);
-                let same = self.num(ctx, NumOpcode::I32Eq, vec![a, b]);
+                let bits = [a, b].map(|value| self.slot_bits(ctx, value));
+                let same = self.num(ctx, NumOpcode::I64Eq, bits.to_vec());
                 let i32 = i32_type(ctx);
                 let join = self.new_block(ctx, vec![i32]);
                 self.br_if(ctx, either, (join, vec![same]));
@@ -88,7 +89,7 @@ impl FunctionLowering<'_, '_> {
                 if !kind.is_equality() {
                     bail_unsupported!("narrow the value union before ordered comparisons");
                 }
-                self.value_union_equal(ctx, inner, a, b)?
+                self.value_union_equal(ctx, inner, [a, b])?
             } else {
                 let runtime = if string {
                     Runtime::StringCompare
@@ -166,8 +167,12 @@ impl FunctionLowering<'_, '_> {
             let value = self.operand(ctx, op, 1)?;
             // Local slots have been promoted to SSA. Each remaining store writes a module cell.
             let repr = repr(ctx, op.deref(ctx).get_operand(1).get_type(ctx))?;
-            if self.state.collectible && repr == Repr::Ref {
-                self.runtime_void(ctx, Runtime::GcStoreGlobal, vec![slot, value]);
+            if self.state.collectible && repr.elements() == Elements::References {
+                let reference = self.traced_reference(ctx, value);
+                self.runtime_void(ctx, Runtime::GcStoreGlobal, vec![slot, reference]);
+                if repr == Repr::VALUE_UNION {
+                    self.store(ctx, crate::repr::memory_kind(repr), slot, 0, value);
+                }
             } else {
                 self.store(ctx, crate::repr::memory_kind(repr), slot, 0, value);
                 let one = self.i32_const(ctx, 1);
