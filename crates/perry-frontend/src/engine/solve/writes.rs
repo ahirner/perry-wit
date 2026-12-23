@@ -143,6 +143,40 @@ impl<'h> Solver<'h, '_> {
         );
     }
 
+    /// Whether no other expression in the loop assigns the local that `step` advances.
+    pub(super) fn only_step_assigns(
+        &mut self,
+        inst: InstanceId,
+        stmt: &'h Stmt,
+        local: LocalId,
+        step: &Expr,
+    ) -> bool {
+        let expressions = &self.index.expressions;
+        let (Some(sites), Some(step)) = (
+            expressions.write_ranges.get(&std::ptr::from_ref(stmt)),
+            expressions.index(step),
+        ) else {
+            return false;
+        };
+        self.facts
+            .subscriptions
+            .read(inst, Fact::Writes(Reader::Body(inst)));
+        let captured = self
+            .index
+            .locals
+            .row(local)
+            .is_none_or(|info| info.captured());
+        !captured
+            && self
+                .writes
+                .range((inst, Point::Expression(sites.start))..(inst, Point::Expression(sites.end)))
+                .filter(|((_, point), _)| *point != Point::Expression(step))
+                .all(|(_, writes)| {
+                    !writes.contains(&Write::Local(local))
+                        && !writes.contains(&Write::Decrement(local))
+                })
+    }
+
     pub(super) fn finish_writes(&mut self, inst: InstanceId, site: ExprIdx, expr: &'h Expr) {
         let write = match expr {
             Expr::LocalSet(..) if self.index.locals.is_release(expr) => return,

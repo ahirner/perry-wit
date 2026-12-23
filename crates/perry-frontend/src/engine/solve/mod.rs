@@ -40,7 +40,7 @@ use super::types::{
 };
 use crate::{
     Absence, hir_compat,
-    narrowing::{Delivery, Execution, Guards, IndexBound},
+    narrowing::{Counter, Delivery, Execution, Guards, IndexBound},
     shapes::{self, Declarations},
 };
 use eval::first_type_var_name;
@@ -52,7 +52,7 @@ pub(crate) use ir::*;
 use layouts::ArgumentKey;
 use origins::{Origins, Provenance, Selector, Value};
 use perry_hir::{
-    ir::{CompareOp, Expr, LogicalOp, Stmt},
+    ir::{BinaryOp, CompareOp, Expr, LogicalOp, Stmt, UpdateOp},
     types::{LocalId, Type as HirType},
 };
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};

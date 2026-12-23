@@ -6,7 +6,7 @@ use crate::{
     Absence,
     engine::types::{ExprIdx, comparison},
 };
-pub(crate) use bounds::IndexBound;
+pub(crate) use bounds::{Counter, IndexBound};
 pub(crate) use execution::{Delivery, Execution};
 use perry_hir::{
     ir::{ClassField, CompareOp, Expr, LogicalOp, SwitchCase, UnaryOp},

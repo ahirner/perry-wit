@@ -19,8 +19,8 @@
 | --- | --- | --- | --- |
 | [Array capacity](native.rs) | R2 | A request succeeds exactly when it fits a signed 32-bit offset after an 8-byte header and rounding to 1,024 bytes. Capacity covers the request and at least doubles when possible. | Slots occupy 8 or 16 bytes. The allocator supplies the memory. |
 | [Dense arrays](../runtime/abi/src/layout/native.rs) | R2 | A known length or last index plus one qualifies exactly when 16-byte slots fit. Unknown extents fail. Overwrites keep the dense prefix, appends extend it by one, and gaps or `u32::MAX` require another path. | The frontend supplies bounds. The property store supplies the prefix and handles sparse writes. |
-| [Index bounds](bounds.rs) | R2 | The bound of a loop counter covers every index that the counter can reach. A write calls for a property exactly when its bound and known position admit an index that no dense allocation holds. | The solver supplies the limit and recognizes fills. Negative and fractional counters lie outside the model. |
-| [Warranted properties](bounds.rs) | R0 | The bound of a loop counter calls for a property only if the counter can reach an index that needs one. | Open: a constant limit is dropped unless the loop only fills an array. |
+| [Index bounds](bounds.rs) | R2 | The bound of a loop variable covers every key that it can take, including negative and fractional numbers. A write calls for a property exactly when its bound and known position admit a key that no dense allocation holds. | The solver supplies the limit and decides whether a counter stays an index. Below an array’s own length, a counter that leaves the indices throws `RangeError` at run time. |
+| [Warranted properties](bounds.rs) | R0 | The bound of a loop variable calls for a property only if the variable can take a key that needs one. | Open: a constant limit is dropped unless the loop only fills an array. |
 | [String length](native.rs) | R2 | `prefix + count × width` succeeds exactly through 1,073,741,823 bytes or 536,870,888 UTF-16 units. | Callers supply the spans, repetition count and unit. |
 | [Variant selection](carrier.rs) | R2 | Selected cases must agree on the present type. The least carrier includes every required absence. Empty cases require `undefined`. | The caller supplies surviving tags, lawful equality and a finite iterator. |
 | [Payload projection](carrier.rs) | R2 | Projection lists admitted tags in order and preserves whether each carries a payload. | The caller supplies the carrier and cases. |
@@ -133,7 +133,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `paired_records` | Pair fields that differ in optionality | Record fields |
 | `Elements::capacity` | Omit the header from the limit | Array capacity |
 | `ArrayExtent::dense` | Accept an unknown extent | Dense arrays |
-| `IndexBound::of_counter` | Treat every counter as dense | Index bounds |
+| `IndexBound::of_counter` | Trust the limit of a counter that can leave the indices | Index bounds |
 | `IndexBound::needs_property` | Ignore a known position | Index bounds |
 | `StringUnit::extend` | Truncate the total to 32 bits before comparing it | String length |
 | `Carrier::select` | Skip cases without a payload | Variant selection |

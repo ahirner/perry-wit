@@ -7,14 +7,30 @@ pub(crate) enum IndexBound {
     Length(ExprIdx),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Counter {
+    /// Can be negative or fractional, and then names no index.
+    Number,
+    Index,
+    /// An index below which every element has been written.
+    Fill,
+}
+
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl IndexBound {
-    /// A `fill` has written every index below its counter.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
-        covers(admitted(out), counted(limit, fill)),
-        warranted(admitted(out), counted(limit, fill), needs_property())))]
-    pub(crate) fn of_counter(limit: Option<u32>, fill: bool) -> Option<Self> {
-        match (limit, fill) {
+        covers(admitted(out), counted(counter, limit)),
+        warranted(admitted(out), counted(counter, limit), needs_property())))]
+    pub(crate) fn of_counter(counter: Counter, limit: Option<u32>) -> Option<Self> {
+        match (counter, limit) {
+            (Counter::Fill, _) => Some(Self::Dense),
+            _ => None,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures covers(admitted(out), counted(counter, limit))))]
+    pub(crate) fn of_items(counter: Counter, limit: Option<u32>) -> Option<Self> {
+        match (counter, ArrayExtent::Length(limit).dense()) {
             (_, true) => Some(Self::Dense),
             _ => None,
         }

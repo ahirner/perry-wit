@@ -1039,6 +1039,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.guards.condition(cond, true);
                 }
                 self.bound_loop_index(
+                    s.inst,
+                    stmt,
                     init.as_deref().or(previous),
                     condition.as_ref(),
                     update.as_ref(),
