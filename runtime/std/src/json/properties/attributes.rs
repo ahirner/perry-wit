@@ -1,4 +1,5 @@
-// Pure ECMA-262 10.1.6.3 `ValidateAndApplyPropertyDescriptor` and 10.4.2.4 `ArraySetLength`.
+//! ECMA-262 10.1.6.3 `ValidateAndApplyPropertyDescriptor` and 10.4.2.4 `ArraySetLength`.
+use super::*;
 
 /// Existing own-property state, distinguishing absent slots from present `undefined` data slots.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -151,30 +152,13 @@ pub(super) fn validate_and_apply(extensible: bool, current: Current, patch: Patc
     }
 }
 
-pub(super) trait ArrayLengthTarget {
-    fn len(&self) -> u32;
-
-    fn length_writable(&self) -> bool;
-
-    fn dense_length(&self) -> u32;
-
-    fn last_index(&self, end: u32) -> Option<u32>;
-
-    /// Attempt to delete own element `index`. Returns `false` if `index` is non-configurable.
-    fn delete_element(&mut self, index: u32) -> bool;
-
-    fn set_len(&mut self, new_len: u32);
-
-    fn freeze_length(&mut self);
-}
-
 /// ECMA-262 10.4.2.4 after conversion of the requested length.
-pub(super) fn array_set_length<T: ArrayLengthTarget>(target: &mut T, patch: Patch<u32>) -> bool {
-    let old_len = target.len();
+pub(super) fn array_set_length(array: ArrayValue, patch: Patch<u32>) -> bool {
+    let old_len = array.length();
     let current = Current::Data {
         enumerable: false,
         configurable: false,
-        writable: target.length_writable(),
+        writable: array_length_writable(array.value()),
     };
     let (writable, requested) = match patch.kind {
         KindPatch::Accessor { .. } => return false,
@@ -201,12 +185,16 @@ pub(super) fn array_set_length<T: ArrayLengthTarget>(target: &mut T, patch: Patc
     if requested < old_len {
         let mut i = old_len;
         while i > requested {
-            let dense = target.dense_length();
+            let dense = match array {
+                // SAFETY: the caller keeps the array and its property object live.
+                ArrayValue::Json(graph) => unsafe { object::dense_length(graph) },
+                _ => array.length(),
+            };
             let end = if i <= dense {
                 i
             } else {
-                match target.last_index(i) {
-                    Some(k) => dense.max(k + 1),
+                match unsafe { object::last_index(existing_storage(array.value()), i) } {
+                    Some((k, _)) => dense.max(k + 1),
                     None => dense,
                 }
             };
@@ -214,17 +202,17 @@ pub(super) fn array_set_length<T: ArrayLengthTarget>(target: &mut T, patch: Patc
                 break;
             }
             i = end - 1;
-            if !target.delete_element(i) {
+            if !delete_array_element(array, i) {
                 length = end;
                 break;
             }
         }
     }
     if length != old_len {
-        target.set_len(length);
+        array.set_length(length);
     }
     if freeze {
-        target.freeze_length();
+        freeze_array_length(array.value());
     }
     length == requested
 }

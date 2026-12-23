@@ -1,6 +1,6 @@
-use super::{InstanceId, Ty, events::Point};
 use super::{
-    Provenance, Value,
+    InstanceId, Property, Provenance, Result, Solver, Ty, Value,
+    events::Point,
     property::{CallProbe, Probe},
     sites::{Actuals, Operation, Role, Site},
 };
@@ -111,28 +111,27 @@ pub(super) fn at<V: Copy>(map: &Sites<V>, site: Option<ExprIdx>, key: u32) -> Op
     }
 }
 
-pub(super) trait Planner {
-    type Error;
-
-    fn iterations(&mut self) -> &mut Sites<IteratorTargets>;
-
-    fn active(&self) -> Option<(InstanceId, Option<Point>)>;
-
-    fn generated_site(&self, caller: InstanceId) -> CallSite {
-        let expr = match self.active() {
+impl Solver<'_, '_> {
+    pub(super) fn generated_site(&self, caller: InstanceId) -> CallSite {
+        let expr = match self.facts.subscriptions.active_site {
             Some((owner, Some(Point::Expression(expr)))) if owner == caller => Some(expr),
             _ => None,
         };
         (caller, expr)
     }
 
-    fn resolve_runtime(
+    pub(super) fn resolve_runtime(
         &mut self,
         caller: InstanceId,
         function: Runtime,
-    ) -> Result<InstanceId, Self::Error>;
+    ) -> Result<InstanceId> {
+        let target = self.runtime_instance(function, Some(caller))?;
+        let reason = self.callee_throws(caller, target);
+        self.raise_type(reason);
+        Ok(target)
+    }
 
-    fn plan_iteration(&mut self, caller: InstanceId) -> Result<(), Self::Error> {
+    pub(super) fn plan_iteration(&mut self, caller: InstanceId) -> Result<()> {
         let (_, site) = self.generated_site(caller);
         let targets = IteratorTargets {
             open: self.resolve_runtime(caller, Runtime::OpenIterator)?,
@@ -140,31 +139,12 @@ pub(super) trait Planner {
             value: self.resolve_runtime(caller, Runtime::IteratorValue)?,
             close: self.resolve_runtime(caller, Runtime::CloseIterator)?,
         };
-        self.iterations()
-            .insert((position(site), caller.raw()), targets);
+        let calls = &mut self.generated_calls.iterations;
+        calls.insert((position(site), caller.raw()), targets);
         Ok(())
     }
-}
 
-pub(super) trait Evaluate: Planner {
-    type Home: Copy;
-
-    fn probe(&mut self, owner: InstanceId, source: Provenance, probe: Probe) -> Option<CallProbe>;
-
-    fn has_property(&mut self, reader: InstanceId, objects: Provenance, probe: Probe) -> bool {
-        self.probe(reader, objects, probe).is_some()
-    }
-
-    fn reenter(&mut self, owner: InstanceId, source: Provenance);
-
-    fn apply_instance(
-        &mut self,
-        actuals: Actuals<'_, Self::Home>,
-        role: Role,
-        target: InstanceId,
-    ) -> Provenance;
-
-    fn apply_generated(
+    pub(super) fn apply_generated(
         &mut self,
         site: CallSite,
         function: Runtime,
@@ -175,20 +155,20 @@ pub(super) trait Evaluate: Planner {
         self.apply_instance(Actuals::plain(site, args), Role::Call(0), target)
     }
 
-    fn implicit_next(
+    pub(super) fn implicit_next(
         &mut self,
         owner: InstanceId,
         source: Provenance,
-        method: super::Property,
+        method: Property,
     ) -> Provenance {
         let site = self.generated_site(owner);
-        let Some(targets) = at(self.iterations(), site.1, owner.raw()) else {
+        let Some(targets) = at(&self.generated_calls.iterations, site.1, owner.raw()) else {
             return Provenance::EMPTY;
         };
-        match self.probe(owner, source, Probe::Method(method)) {
+        match self.presence(owner, source, Probe::Method(method)) {
             None => return Provenance::EMPTY,
             Some(CallProbe::Opaque) => {
-                self.reenter(owner, source);
+                self.opaque_invocation(owner, [source]);
                 return Provenance::UNKNOWN;
             }
             Some(CallProbe::Known) => {}

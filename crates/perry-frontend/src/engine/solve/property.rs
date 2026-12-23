@@ -1,12 +1,15 @@
 use super::{
     InstanceId, InvocationId, LocId, LocalId, LocalIdx,
     events::Fact,
+    facts::Subscriptions,
+    scheduling::Worklist,
     sites::{Actuals, Invocation},
-    subscriptions::{Notify, Subscriptions},
 };
-use crate::engine::types::{Form, NameId, OriginId, OriginSetId, Ty, TypeStore, materialize};
+use crate::engine::types::{NameId, OriginId, OriginSetId, Ty, TyKind, TypeTable, materialize};
+use pliron::context::Context;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum CallProbe {
     Known,
     Opaque,
@@ -31,6 +34,7 @@ impl CallProbe {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Probe {
     Field(NameId),
     Method(Property),
@@ -45,6 +49,7 @@ pub(super) enum Inventory {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Part {
     Data,
     Getter,
@@ -52,6 +57,7 @@ pub(super) enum Part {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Property {
     Field(NameId),
     Argument(u32),
@@ -73,6 +79,7 @@ pub(super) enum Write {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Selector {
     Member(Part, Property),
     Reentry,
@@ -106,6 +113,7 @@ pub(super) enum Selector {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Change {
     /// A guest write may shadow a built-in property.
     Protocol,
@@ -117,28 +125,44 @@ pub(super) enum Change {
 
 type Edit = (Change, Property);
 
-pub(super) struct Writer {
+pub(super) struct Body {
     pub invocation: Invocation,
     pub runtime: bool,
     pub constructor: bool,
+    pub hosted: bool,
+}
+
+impl Body {
+    /// Boxed functions, constructors and host entries can run without a call edge.
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns detached(*self)))]
+    fn detached(&self) -> bool {
+        self.invocation.boxed() || self.constructor || self.hosted
+    }
+
+    /// Whether an object can change without a caller that reports it to this body.
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns unreported(*self, exposed, symbolic)))]
+    pub(super) fn misses_changes(&self, exposed: bool, symbolic: bool) -> bool {
+        exposed || symbolic && self.detached()
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Changes(Vec<Vec<Edit>>);
 
 impl Changes {
-    pub(super) fn probe<T: TypeStore, V, H>(
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.valid(), old(subs).ready(), finite(rows), ensures self.probed(types, reader, target is Effects, key, rows.remaining(), *old(subs), *final(subs), out)))]
+    pub(super) fn probe(
         &self,
-        types: &T,
+        types: &TypeTable,
         reader: InstanceId,
         target: Fact,
         key: Selector,
         rows: impl Iterator<Item = (Selector, LocId)>,
-        subs: &mut Subscriptions<V, H>,
+        subs: &mut Subscriptions,
     ) -> Option<CallProbe> {
         let residual = matches!(target, Fact::Effects(_));
-        let mut reentry = false;
         let mut opaque = false;
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(), scanned(types, residual, key, it.seq().take(it.index@), opaque)))]
         for (field, _) in rows {
             if key.overlaps(field, types) {
                 if !residual || !field.erases_origin() {
@@ -146,13 +170,10 @@ impl Changes {
                 }
                 opaque = true;
             }
-            reentry |= field == Selector::Reentry;
         }
         if let Selector::Has(name) = key {
-            opaque = opaque
-                || residual
-                    && reentry
-                    && self.observes(types, Change::Indirect, name, subs, reader);
+            opaque =
+                opaque || residual && self.observes(types, Change::Indirect, name, subs, reader);
         }
         if opaque {
             Some(CallProbe::Opaque)
@@ -161,14 +182,15 @@ impl Changes {
         }
     }
 
-    pub(super) fn install<V, H, B: Notify>(
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).valid(), old(subs).ready(), ensures old(self).installed(*final(self), site, base, local, field, *old(subs), *final(subs), old(jobs)@, final(jobs)@)))]
+    pub(super) fn install(
         &mut self,
-        site: Writer,
+        site: Body,
         base: Provenance,
         local: Option<OriginId>,
         field: Selector,
-        subs: &mut Subscriptions<V, H>,
-        jobs: &mut B,
+        subs: &mut Subscriptions,
+        jobs: &mut Worklist,
     ) {
         let key = match field {
             Selector::Member(_, key) => key,
@@ -178,12 +200,10 @@ impl Changes {
         if site.invocation.runs_natively(site.runtime) {
             return;
         }
-        // A direct call substitutes the actual receiver. A boxed function or
-        // constructor can also run without an edge back to this object.
         let escaped = match base {
             Provenance::Open(_) => true,
             Provenance::Known(Members::One(_) | Members::Set(_)) => {
-                local.is_none() && (site.invocation.boxed() || site.constructor)
+                local.is_none() && site.detached()
             }
             _ => false,
         };
@@ -192,12 +212,13 @@ impl Changes {
         }
     }
 
-    pub(super) fn record<V, H, B: Notify>(
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).valid(), old(subs).ready(), ensures old(self).recorded(*final(self), kind, key, *old(subs), *final(subs), old(jobs)@, final(jobs)@)))]
+    pub(super) fn record(
         &mut self,
         kind: Change,
         key: Property,
-        subs: &mut Subscriptions<V, H>,
-        jobs: &mut B,
+        subs: &mut Subscriptions,
+        jobs: &mut Worklist,
     ) {
         let target = Fact::Property(key.bucket());
         let row = materialize(&mut self.0, target.key().1, Vec::new);
@@ -208,12 +229,13 @@ impl Changes {
         }
     }
 
-    pub(super) fn observes<T: TypeStore, V, H>(
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.valid(), old(subs).ready(), ensures self.observed(types, kind, key, *old(subs), *final(subs), owner, out)))]
+    pub(super) fn observes(
         &self,
-        types: &T,
+        types: &TypeTable,
         kind: Change,
         key: Property,
-        subs: &mut Subscriptions<V, H>,
+        subs: &mut Subscriptions,
         owner: InstanceId,
     ) -> bool {
         let Some(id) = key.bucket() else {
@@ -227,9 +249,10 @@ impl Changes {
         self.touches(types, kind, key, Some(id))
     }
 
-    fn touches<T: TypeStore>(
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == self.known(types, kind, key, name)))]
+    fn touches(
         &self,
-        types: &T,
+        types: &TypeTable,
         kind: Change,
         key: Property,
         name: Option<NameId>,
@@ -237,6 +260,7 @@ impl Changes {
         let Some(row) = self.0.get(Fact::Property(name).key().1) else {
             return false;
         };
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant !matched(types, row@.take(it.index@), kind, key)))]
         for &(change, stored) in row {
             if kind == change && stored.overlaps(key, types) {
                 return true;
@@ -247,6 +271,7 @@ impl Changes {
 }
 
 impl Property {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.bucket()))]
     pub(super) fn bucket(self) -> Option<NameId> {
         match self {
             Self::Field(id) | Self::Symbol(id) => Some(id),
@@ -261,7 +286,8 @@ impl Property {
             Self::Any
         }
     }
-    pub(super) fn overlaps<T: TypeStore>(self, other: Self, types: &T) -> bool {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns overlap(types, self, other)))]
+    pub(super) fn overlaps(self, other: Self, types: &TypeTable) -> bool {
         use Property::*;
         match (self, other) {
             (Any, _)
@@ -284,7 +310,7 @@ impl Property {
 }
 
 impl Write {
-    pub(super) fn overlaps<T: TypeStore>(self, base: OriginId, field: Property, types: &T) -> bool {
+    pub(super) fn overlaps(self, base: OriginId, field: Property, types: &TypeTable) -> bool {
         matches!(self, Self::Property(target, key) if (target.is_none() || target == Some(base))
             && key.overlaps(field, types))
     }
@@ -292,6 +318,7 @@ impl Write {
 
 use Part::Data;
 impl Selector {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns anonymous(self)))]
     pub(super) fn erases_origin(self) -> bool {
         use Property::*;
         match self {
@@ -302,7 +329,19 @@ impl Selector {
         }
     }
 
-    pub(super) fn overlaps<T: TypeStore>(self, other: Self, types: &T) -> bool {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |t: &TypeTable, q: Selector| keyed(q) && #[trigger] sees(t, q, self) ==> out || indexed(q, self)))]
+    pub(super) fn answers_other_keys(self) -> bool {
+        match self {
+            Self::Member(_, key) | Self::Absent(key) | Self::Reconfigured(key) => {
+                !matches!(key, Property::Field(_))
+            }
+            Self::Reentry | Self::Prototype | Self::Own(..) => true,
+            _ => false,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns sees(types, self, other)))]
+    pub(super) fn overlaps(self, other: Self, types: &TypeTable) -> bool {
         use Selector::*;
         match (self, other) {
             (Enumerated(..), Member(..) | Reentry) | (Member(Data, _) | Own(Data, _), Reentry) => {
@@ -329,17 +368,13 @@ pub(super) struct Value {
 }
 
 impl Value {
-    pub(super) fn computed_key<N, H, F, C>(
-        self,
-        receiver: Form<N, H, F, C>,
-        number: bool,
-    ) -> Option<Property> {
+    pub(super) fn computed_key(self, receiver: TyKind, number: bool) -> Option<Property> {
         match (self.ty, self.origin) {
             (Ty::BOTTOM, _) => None,
             (Ty::STRING, Provenance::Parameter(i)) => Some(Property::Argument(i)),
-            _ if matches!(receiver, Form::Object { index: Some(_), .. }) => Some(Property::Index),
+            _ if matches!(receiver, TyKind::Object { index: Some(_), .. }) => Some(Property::Index),
             _ if number => Some(Property::Element),
-            _ if matches!(receiver, Form::Object { .. } | Form::ClassInst(_)) => {
+            _ if matches!(receiver, TyKind::Object { .. } | TyKind::ClassInst(_)) => {
                 Some(Property::Index)
             }
             _ => Some(Property::Any),
@@ -409,6 +444,7 @@ impl Provenance {
 }
 
 impl Property {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns canonical(self)))]
     pub(super) fn unresolved(self) -> Self {
         match self {
             Self::Argument(_) => Self::Any,
@@ -416,19 +452,19 @@ impl Property {
         }
     }
 
-    pub(super) fn import_property<T: TypeStore, H: Copy>(
+    pub(super) fn import_property(
         self,
-        types: &mut T,
-        ctx: &T::Context,
-        call: Actuals<'_, H>,
+        types: &mut TypeTable,
+        ctx: &Context,
+        call: Actuals<'_>,
     ) -> Self {
         let Self::Argument(index) = self else {
             return self;
         };
         let (fixed, _) = super::sites::supplied(call.args, call.spread);
         if let Some(value) = fixed.get(index as usize) {
-            match (types.inspect(value.ty), value.origin) {
-                (Form::Literal(name), _) => return Self::Field(types.intern_symbol(ctx, name)),
+            match (types.kind(value.ty), value.origin) {
+                (TyKind::Literal(name), _) => return Self::Field(types.intern_symbol(ctx, name)),
                 (_, Provenance::Parameter(j)) => return Self::Argument(j),
                 _ => {}
             }
@@ -438,11 +474,11 @@ impl Property {
 }
 
 impl Selector {
-    pub(super) fn import_key<T: TypeStore, H: Copy>(
+    pub(super) fn import_key(
         mut self,
-        types: &mut T,
-        ctx: &T::Context,
-        call: Actuals<'_, H>,
+        types: &mut TypeTable,
+        ctx: &Context,
+        call: Actuals<'_>,
     ) -> Self {
         let key = match &mut self {
             Self::Member(_, k) => k,
@@ -457,12 +493,14 @@ impl Selector {
     }
 }
 
-pub(super) fn exclusive_data<T: TypeStore>(
-    types: &T,
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires finite(candidates), ensures exclusive(types, field, candidates.remaining(), out)))]
+pub(super) fn exclusive_data(
+    types: &TypeTable,
     field: Property,
     candidates: impl Iterator<Item = (Selector, LocId)>,
 ) -> Option<LocId> {
     let mut slot = None;
+    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(), sole(types, field, it.seq().take(it.index@), slot)))]
     for (selector, id) in candidates {
         match selector {
             Selector::Member(Part::Data, k) if k == field => slot = Some(id),

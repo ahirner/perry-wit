@@ -21,7 +21,7 @@ use pliron::{
     pass::{Analysis, AnalysisManager},
     result::Result,
     r#type::{TypeHandle, Typed, TypedHandle},
-    utils::table::{FxHasher, HMap, HSet, IMap, ISet, SmallSet},
+    utils::table::{HMap, HSet, IMap, ISet, SmallSet},
     value::Value,
 };
 use std::collections::BTreeSet;
@@ -40,7 +40,7 @@ mod ports;
 mod rewrite;
 use ports::{ArgumentDomain, Contract, ResultDomain};
 mod requirements;
-use requirements::{Argument, Demand, Dependency, Port, Width, declared};
+use requirements::{Argument, Demand, Dependency, Job as Work, Port, Queue, Width, declared};
 mod binding;
 use binding::{Binding, Family, Key, Signature};
 mod transfer;
@@ -610,16 +610,13 @@ impl ProgramFacts {
     }
 }
 
-type Work = requirements::Job<heap::ObjectId>;
-type Worklist = requirements::Queue<heap::ObjectId, std::hash::BuildHasherDefault<FxHasher>>;
-
 struct Solver {
     retained: ISet<Value>,
     layouts: pliron::utils::union_find::UnionFind<heap::CellId>,
     limits: FactLimits,
     analysis: ProgramFacts,
     families: Vec<Family>,
-    work: Worklist,
+    work: Queue,
     started: (usize, usize),
 }
 
@@ -836,7 +833,7 @@ impl ProgramFacts {
             } else {
                 Vec::new()
             },
-            work: Worklist::default(),
+            work: Queue::default(),
             started: (0, 0),
         };
         debug_assert_eq!(solver.analysis.bodies.len(), functions.len());

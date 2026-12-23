@@ -40,6 +40,13 @@ pub(in crate::engine::solve::origins) struct Transfers {
     rows: FxHashMap<(TransferId, OriginId), SyncedAlloc>,
 }
 
+#[cfg(test)]
+impl Transfers {
+    pub(in crate::engine::solve::origins) fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Revision {
     source: u32,
@@ -624,7 +631,7 @@ impl Solver<'_, '_> {
             let key = orig_key.import_key(self.types, self.ctx, app.actuals);
             if let Selector::Lookup(probe) = key {
                 cacheable = false;
-                if let Some(found) = self.probe(caller, base, probe) {
+                if let Some(found) = self.presence(caller, base, probe) {
                     self.facts.write(self.types, slot, found.evidence());
                 }
                 continue;
@@ -825,7 +832,5 @@ fn allocation_transfers_follow_new_slots_actuals_and_subscriptions() {
                 .unwrap();
             assert_eq!(s.facts.values[slot].origin, both);
         }
-        s.facts.origins.retire_instance(owner);
-        assert!(s.facts.origins.scopes[owner].transfers.rows.is_empty());
     });
 }

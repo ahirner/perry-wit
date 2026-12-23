@@ -1,8 +1,6 @@
 //! Property definitions: ToPropertyDescriptor, and ValidateAndApplyPropertyDescriptor for
 //! ordinary objects, arrays and byte views.
-use super::attributes::{
-    self, ArrayLengthTarget, Current, KindPatch, Patch, ResultKind, Transition,
-};
+use super::attributes::{self, Current, KindPatch, Patch, ResultKind, Transition};
 use super::*;
 
 /// `Object.create(parent)`.
@@ -239,43 +237,6 @@ fn define_element(
     true
 }
 
-pub(super) struct ArrayTarget(pub(super) ArrayValue);
-
-impl ArrayLengthTarget for ArrayTarget {
-    fn len(&self) -> u32 {
-        self.0.length()
-    }
-
-    fn length_writable(&self) -> bool {
-        array_length_writable(self.0.value())
-    }
-
-    fn dense_length(&self) -> u32 {
-        // SAFETY: the target keeps the array live.
-        match self.0 {
-            ArrayValue::Json(array) => unsafe { object::dense_length(array) },
-            _ => self.0.length(),
-        }
-    }
-
-    fn last_index(&self, end: u32) -> Option<u32> {
-        // SAFETY: the target keeps the property object live, if present.
-        unsafe { object::last_index(existing_storage(self.0.value()), end).map(|(i, _)| i) }
-    }
-
-    fn delete_element(&mut self, index: u32) -> bool {
-        delete_array_element(self.0, index)
-    }
-
-    fn set_len(&mut self, new_len: u32) {
-        self.0.set_length(new_len);
-    }
-
-    fn freeze_length(&mut self) {
-        freeze_array_length(self.0.value());
-    }
-}
-
 /// Ordinary array elements stay in the dense buffer. Exceptional descriptors
 /// and read-only `length` live in `storage(array)`.
 fn define_array(
@@ -297,7 +258,7 @@ fn define_array(
             None => None,
         };
         let patch = desc.patch_with_value(None, new_len);
-        return if attributes::array_set_length(&mut ArrayTarget(array), patch) {
+        return if attributes::array_set_length(array, patch) {
             true
         } else {
             refuse(throw, Message::RedefineProperty, text)

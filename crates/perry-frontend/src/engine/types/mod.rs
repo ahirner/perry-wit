@@ -1,5 +1,6 @@
 //! Interned solver types, canonical unions, and monotone joins.
 mod algebra;
+mod arrays;
 mod fields;
 pub(super) use fields::field_storage;
 mod functions;
@@ -10,7 +11,6 @@ mod unions;
 use algebra::{MAX_TYPE_DEPTH, Mode};
 use perry_mir::join::Monotone;
 use records::Pairing;
-pub(crate) use records::TypeStore;
 mod rewrite;
 pub(super) use rewrite::{ChildPairs, Slot, TypeContext, try_map_slots};
 mod wit;
@@ -96,7 +96,7 @@ impl TypeTable {
             kind_index: HashMap::with_capacity(64),
             ..Self::default()
         };
-        for kind in initial_forms() {
+        for kind in INITIAL_KINDS {
             table.intern_kind(kind);
         }
         table
@@ -568,33 +568,34 @@ impl TypeTable {
     }
 }
 
-impl records::Handles for TypeTable {
-    type Name = shapes::TypeName;
-    type Carrier = pliron::r#type::TypeHandle;
-    type Function = FuncIdentity;
-    type Class = crate::source::ClassId;
-}
-
 pub(in crate::engine) fn numeric_name(name: &str) -> bool {
     name.parse::<f64>().is_ok()
 }
 
-impl TypeStore for TypeTable {
-    type Context = Context;
-
-    fn fixes_layout(&self, ty: Ty) -> bool {
+impl TypeTable {
+    /// Whether the annotation `ty` fixes the layout of what it binds. Values decide the layout
+    /// under an open annotation, such as `any`, `object` or `{}`, and one that admits a function.
+    pub(crate) fn fixes_layout(&self, ty: Ty) -> bool {
         !self.is_open(ty) && !self.annotates_function(ty)
     }
 
-    fn join(&mut self, a: Ty, b: Ty) -> Ty {
+    pub(in crate::engine) fn literal_context(&self, ty: Ty) -> Option<Ty> {
+        self.fixes_layout(ty).then_some(ty)
+    }
+
+    pub(crate) fn may_reference(&self, ty: Ty) -> bool {
+        self.contents(ty).reference
+    }
+
+    pub(crate) fn join(&mut self, a: Ty, b: Ty) -> Ty {
         algebra::merge(self, a, b, Mode::Plain).0
     }
 
-    fn covers_alternatives(&self, wide: Ty, narrow: Ty) -> bool {
+    pub(crate) fn covers_alternatives(&self, wide: Ty, narrow: Ty) -> bool {
         algebra::covers(self, wide, narrow)
     }
 
-    fn contents(&self, ty: Ty) -> fields::Contents {
+    pub(crate) fn contents(&self, ty: Ty) -> fields::Contents {
         let mut flags = fields::Contents {
             reference: false,
             function: false,
@@ -604,41 +605,36 @@ impl TypeStore for TypeTable {
         for &member in members {
             let kind = self.kind(member);
             flags.reference |= kind.scalar().is_none()
-                && !matches!(kind, Form::Void | Form::Null | Form::Never | Form::Symbol);
+                && !matches!(
+                    kind,
+                    TyKind::Void | TyKind::Null | TyKind::Never | TyKind::Symbol
+                );
             flags.function |= kind.function().is_some();
             flags.absent = flags.absent.join(member.absence());
         }
         flags
     }
 
-    fn intern_symbol(&mut self, ctx: &Context, name: shapes::TypeName) -> NameId {
+    pub(crate) fn intern_symbol(&mut self, ctx: &Context, name: shapes::TypeName) -> NameId {
         self.intern_name(name.get(ctx))
     }
 
-    fn bytes(&self, name: NameId) -> &[u8] {
+    pub(crate) fn bytes(&self, name: NameId) -> &[u8] {
         self.name_str(name).as_bytes()
     }
-    fn numeric(&self, name: NameId) -> bool {
+    pub(crate) fn numeric(&self, name: NameId) -> bool {
         numeric_name(self.name_str(name))
     }
 
-    fn inspect(&self, t: Ty) -> TyKind {
-        self.kind(t)
-    }
-
-    fn ty_slice(&self, span: TypeListId) -> &[Ty] {
+    pub(crate) fn ty_slice(&self, span: TypeListId) -> &[Ty] {
         &self.members[span]
     }
 
-    fn union(&mut self, members: &[Ty]) -> Ty {
-        self.union(members)
-    }
-
-    fn record_fields(&self, ty: Ty) -> Option<&[ObjectProp]> {
+    pub(crate) fn record_fields(&self, ty: Ty) -> Option<&[ObjectProp]> {
         Some(self.object_slice(self.closed_record(ty)?))
     }
 
-    fn pairable(&self, left: Ty, right: Ty, widen_fields: bool) -> bool {
+    pub(crate) fn pairable(&self, left: Ty, right: Ty, widen_fields: bool) -> bool {
         if self.same_shape(left, right, widen_fields) {
             return true;
         }
@@ -657,13 +653,11 @@ impl TypeStore for TypeTable {
         widen_fields && (covers(left, right) || covers(right, left))
     }
 
-    fn rebuild_record(&mut self, ty: Ty, fields: &[ObjectProp]) -> Ty {
+    pub(crate) fn rebuild_record(&mut self, ty: Ty, fields: &[ObjectProp]) -> Ty {
         let props = self.intern_properties(fields);
         self.rebuild(ty, self.kind(ty), TyKind::Object { props, index: None })
     }
-}
 
-impl TypeTable {
     fn is_composite(kind: TyKind) -> bool {
         matches!(
             kind,
@@ -885,7 +879,7 @@ impl TypeTable {
                 &mut BitSet::default(),
                 &|_, kind, _| kind.is_promise().then_some(true),
                 &|kind| {
-                    use crate::engine::types::Form::*;
+                    use crate::engine::types::TyKind::*;
                     match kind {
                         Object { props, index } => {
                             self.object_slice(props).is_empty() && index.is_none()

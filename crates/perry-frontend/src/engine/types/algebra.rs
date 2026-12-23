@@ -78,7 +78,6 @@ pub(super) fn accepts(
     actual: Ty,
     context: Context,
 ) -> Option<bool> {
-    use super::Form;
     if expected == actual || actual == Ty::NEVER {
         return Some(true);
     }
@@ -93,7 +92,10 @@ pub(super) fn accepts(
     }
     if context == Context::Storage
         || (context == Context::Inferred
-            && matches!(source, Form::BooleanLiteral(_) | Form::NumberLiteral(_)))
+            && matches!(
+                source,
+                super::TyKind::BooleanLiteral(_) | super::TyKind::NumberLiteral(_)
+            ))
     {
         return Some(false);
     }

@@ -45,20 +45,8 @@ impl Solver<'_, '_> {
     }
 
     pub(super) fn lookup_chain(&mut self, reader: InstanceId, bases: Provenance) -> Provenance {
-        let active = self.facts.subscriptions.reader(reader);
-        let eval = self.facts.subscriptions.evaluation;
-        let dynamic = match self.facts.origins.prototypes_checked {
-            Some((r, e, d)) if r == active && e == eval => d,
-            _ => {
-                let d = self
-                    .facts
-                    .subscriptions
-                    .project(reader, Fact::Prototypes(reader))
-                    != Delivery::Never;
-                self.facts.origins.prototypes_checked = Some((active, eval, d));
-                d
-            }
-        };
+        let subscriptions = &mut self.facts.subscriptions;
+        let dynamic = subscriptions.project(reader, Fact::Prototypes(reader)) != Delivery::Never;
         if !dynamic {
             if !self.index.has_class_inheritance {
                 return bases;
@@ -154,7 +142,7 @@ impl Solver<'_, '_> {
         self.facts.origins.join(data, Provenance::one(load))
     }
 
-    pub(super) fn read_projection(
+    pub(in crate::engine::solve) fn read_projection(
         &mut self,
         reader: InstanceId,
         bases: Provenance,
@@ -579,7 +567,16 @@ impl Solver<'_, '_> {
         })
     }
 
-    pub(super) fn presence(
+    pub(in crate::engine::solve) fn has_property(
+        &mut self,
+        reader: InstanceId,
+        objects: Provenance,
+        probe: Probe,
+    ) -> bool {
+        self.presence(reader, objects, probe).is_some()
+    }
+
+    pub(in crate::engine::solve) fn presence(
         &mut self,
         reader: InstanceId,
         objects: Provenance,
@@ -599,10 +596,11 @@ impl Solver<'_, '_> {
         } else {
             self.lookup_chain(reader, objects)
         };
-        let mut residual = objects.is_open();
+        let mut exposed = objects.is_open();
         if opaque && objects.may_be_opaque() {
             return Some(Known);
         }
+        let mut symbolic = false;
         let mut answer = None;
         let mut ids = objects.members().walk();
         while let Some(base) = ids.next(&self.facts.origins.sets) {
@@ -620,11 +618,12 @@ impl Solver<'_, '_> {
                 self.facts
                     .presence(self.types, reader, Target::Named(base), key);
             let object = &self.facts.origins.objects[base];
-            residual |= object.visibility.exposed();
-            if found.is_some() || opaque && residual {
+            exposed |= object.visibility.exposed();
+            if found.is_some() || opaque && exposed {
                 return Some(Known);
             }
             if object.accepts_caller_properties(delivery) {
+                symbolic = true;
                 let slot = self
                     .facts
                     .slot(Target::Named(base), Selector::Lookup(probe));
@@ -634,7 +633,7 @@ impl Solver<'_, '_> {
                 }
             }
         }
-        if residual {
+        if self.body(reader).misses_changes(exposed, symbolic) {
             let (_, found) = self
                 .facts
                 .presence(self.types, reader, Target::Residual(reader), key);
@@ -653,13 +652,10 @@ impl Solver<'_, '_> {
         key: Selector,
         declared: Ty,
     ) -> Ty {
-        if !self.array_annotation(declared) {
-            return declared;
-        }
         self.facts.subscriptions.read(reader, Fact::Origin(base));
         if let Some(slot) = self.facts.origins.lookup(base, key) {
             let item = self.subscribed_value(reader, slot).0;
-            if self.facts.property_array(reader, item.origin) {
+            if self.needs_array_properties(reader, declared, item.origin) {
                 return Ty::DYNAMIC;
             }
         }

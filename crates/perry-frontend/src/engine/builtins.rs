@@ -1,5 +1,5 @@
 //! Built-in expression, method, property, and constructor typing over dense `Ty`.
-use super::types::{Ty, TyKind, TypeStore, TypeTable};
+use super::types::{Ty, TyKind, TypeTable};
 use crate::engine::types::WitView;
 use crate::{
     Absence,

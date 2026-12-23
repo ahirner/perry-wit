@@ -106,10 +106,10 @@ macro_rules! intrinsic_catalog {
                 ArrayExtendIndex = "perry_array_extend_index" (I32, I32, I32);
                 ArrayHole = "perry_array_hole" (I32, I32, I32);
                 ArrayConcat = "perry_array_concat" (I32, I32, I32, I32) -> I32;
-                NumberAdd = "perry_number_add" (I32, I64, I32, I64, I32, I32) -> I32;
-                NumberSub = "perry_number_sub" (I32, I64, I32, I64, I32, I32) -> I32;
-                NumberMul = "perry_number_mul" (I32, I64, I32, I64, I32, I32) -> I32;
-                NumberRem = "perry_number_rem" (I32, I64, I32, I64, I32, I32) -> I32;
+                NumberAdd = "perry_number_add" (I32, I64, I32, I64, I32) -> I32;
+                NumberSub = "perry_number_sub" (I32, I64, I32, I64, I32) -> I32;
+                NumberMul = "perry_number_mul" (I32, I64, I32, I64, I32) -> I32;
+                NumberRem = "perry_number_rem" (I32, I64, I32, I64, I32) -> I32;
                 NumberFloat = "perry_number_float" (I32, I64, I32) -> F64;
                 NumberAbs = "perry_number_abs" (I32, I64, I32) -> I32;
                 NumberExtremum = "perry_number_extremum" (I32, I64, I32, I64, I32, I32) -> I32;

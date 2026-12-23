@@ -2,14 +2,39 @@
 //! those names before a retained operation can reach the caller's objects.
 use super::*;
 
-mod closure;
-
-impl closure::ExposeTarget for Solver<'_, '_> {
-    fn is_exposed(&self, id: OriginId) -> bool {
-        self.facts.origins.objects[id].visibility.exposed()
+impl Solver<'_, '_> {
+    #[inline]
+    pub(in crate::engine::solve) fn expose(&mut self, bases: Provenance) {
+        let mut pending = Vec::new();
+        let mut next = Some(bases.members());
+        while let Some(members) = next {
+            match members {
+                Members::Empty => {}
+                Members::One(id) => self.expose_object(id, &mut pending),
+                Members::Set(id) => {
+                    let origins = &mut self.facts.origins;
+                    if origins.exposed_sets.insert(id.index()) {
+                        match origins.sets.node(id) {
+                            OriginNode::Words((start, end)) => {
+                                for mut word in origins.sets.pool()[start..end].iter().copied() {
+                                    pending.extend(
+                                        std::iter::from_fn(|| word.pop()).map(Members::One),
+                                    );
+                                }
+                            }
+                            OriginNode::Fork(_, sets) => pending.extend(sets.map(Members::Set)),
+                        }
+                    }
+                }
+            }
+            next = pending.pop();
+        }
     }
 
-    fn expose_object(&mut self, id: OriginId, outgoing: &mut Vec<Members>) {
+    fn expose_object(&mut self, id: OriginId, pending: &mut Vec<Members>) {
+        if self.facts.origins.objects[id].visibility.exposed() {
+            return;
+        }
         self.facts.publish(id);
         self.facts.origins.objects[id].visibility = Visibility::Exposed;
         self.facts.mark(Fact::Origin(id));
@@ -22,48 +47,17 @@ impl closure::ExposeTarget for Solver<'_, '_> {
                 self.facts.origins.objects[id].name
             && let Some(parent) = self.index.class(class).parent
         {
-            outgoing.push(self.facts.input(owner, Port::Class(parent, home)).members());
+            pending.push(self.facts.input(owner, Port::Class(parent, home)).members());
         }
         let mut rows = Cursor::All(self.facts.origins.objects[id].slots);
         while let Some((key, slot)) = rows.entry(&self.facts.origins.slots) {
             let value = self.facts.values[slot];
             let members = value.origin.members();
             if members != Members::Empty {
-                outgoing.push(members);
+                pending.push(members);
             }
             self.observe_exposed_slot(key, value.ty);
         }
-    }
-}
-
-impl Solver<'_, '_> {
-    fn with_exposure_dag<R>(
-        &mut self,
-        f: impl FnOnce(&closure::OriginDag<'_>, &mut Bitmap, &mut Self) -> R,
-    ) -> R {
-        let sets = std::mem::take(&mut self.facts.origins.sets);
-        let mut marks = std::mem::take(&mut self.facts.origins.exposed_sets);
-        let (nodes, words) = sets.view();
-        let dag = closure::OriginDag { nodes, words };
-        let out = f(&dag, &mut marks, self);
-        debug_assert_eq!(self.facts.origins.sets.len(), 0);
-        self.facts.origins.sets = sets;
-        self.facts.origins.exposed_sets = marks;
-        out
-    }
-
-    #[inline]
-    pub(in crate::engine::solve) fn expose(&mut self, bases: Provenance) {
-        let root = bases.members();
-        match root {
-            Members::Empty => return,
-            Members::One(id) if self.facts.origins.objects[id].visibility.exposed() => return,
-            Members::Set(id) if self.facts.origins.exposed_sets.contains(id.index()) => return,
-            _ => {}
-        }
-        self.with_exposure_dag(|dag, marks, solver| {
-            closure::close(dag, marks, solver, root);
-        });
     }
 
     fn observe_exposed_slot(&mut self, key: Selector, ty: Ty) {
@@ -152,12 +146,7 @@ impl Solver<'_, '_> {
             }
             _ => None,
         };
-        let inst = &self.instances[owner];
-        let site = property::Writer {
-            invocation: inst.invocation,
-            runtime: self.index.in_runtime(inst.template),
-            constructor: self.index.view(inst.template).kind.constructs_instance(),
-        };
+        let site = self.body(owner);
         self.facts.changes.install(
             site,
             origin,
@@ -168,6 +157,20 @@ impl Solver<'_, '_> {
         );
         let write = self.write_effect(origin, target, key);
         self.update_storage(owner, origin, key, value, write);
+    }
+
+    pub(super) fn body(&self, id: InstanceId) -> property::Body {
+        let instance = &self.instances[id];
+        property::Body {
+            invocation: instance.invocation,
+            runtime: self.index.in_runtime(instance.template),
+            constructor: self
+                .index
+                .view(instance.template)
+                .kind
+                .constructs_instance(),
+            hosted: instance.hosted,
+        }
     }
 
     pub(super) fn apply_residual(&mut self, owner: InstanceId, key: Selector, value: Value) {
@@ -288,10 +291,8 @@ impl Solver<'_, '_> {
                     solver.facts.write(solver.types, loc, needed);
                 }
             }
-            let exposed = solver.with_exposure_dag(|dag, marks, solver| {
-                closure::expose_written(dag, marks, solver, base, value.origin.members())
-            });
-            if exposed {
+            if solver.facts.origins.objects[base].visibility.exposed() {
+                solver.expose(value.origin);
                 solver.observe_exposed_slot(key, value.ty);
             }
         });
