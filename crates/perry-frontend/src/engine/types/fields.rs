@@ -1,4 +1,4 @@
-use super::{Absence, Ty, TypeStore};
+use super::{Absence, Ty, TypeTable};
 
 impl Ty {
     pub(in crate::engine) fn widens_array(self, declared: bool) -> bool {
@@ -32,7 +32,7 @@ pub(crate) struct Contents {
     pub(super) absent: Option<Absence>,
 }
 
-pub(super) fn with_absences<T: TypeStore>(t: &mut T, ty: Ty, states: Option<Absence>) -> Ty {
+pub(super) fn with_absences(t: &mut TypeTable, ty: Ty, states: Option<Absence>) -> Ty {
     match states {
         None => ty,
         _ if ty == Ty::BOTTOM => ty,
@@ -42,14 +42,14 @@ pub(super) fn with_absences<T: TypeStore>(t: &mut T, ty: Ty, states: Option<Abse
     }
 }
 
-pub(in crate::engine) fn field_storage<T: TypeStore>(types: &mut T, initial: Ty, stored: Ty) -> Ty {
+pub(in crate::engine) fn field_storage(types: &mut TypeTable, initial: Ty, stored: Ty) -> Ty {
     if stored == Ty::BOTTOM || initial == stored || initial == Ty::DYNAMIC {
         return initial;
     }
     if initial == Ty::BOTTOM {
         return stored;
     }
-    if types.inspect(initial).is_array() && types.inspect(stored).is_array() {
+    if types.kind(initial).is_array() && types.kind(stored).is_array() {
         return initial;
     }
     let current = types.contents(initial);

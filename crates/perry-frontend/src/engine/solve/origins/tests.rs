@@ -22,6 +22,13 @@ pub(super) fn inspect<R>(
     let resources = std::mem::take(&mut source.resources);
     let mut solver = Solver::new(&ctx, &source, &index, &decls, &mut types);
     let (init, _) = solver.infer(exports, resources).unwrap();
+    for id in solver.instances.ids() {
+        let scope = &solver.facts.origins.scopes[id];
+        assert!(
+            scope.transfers.is_empty() || !solver.inst_superseded.contains(id.index()),
+            "a retired instance keeps its transfers"
+        );
+    }
     check(&mut solver, init)
 }
 
@@ -237,7 +244,7 @@ fn descriptor_derivations_survive_late_consumers_cycles_and_evictions() {
             }
             let edge = call_edge(s, owner, 0);
             let target = single(early);
-            let before = s.facts.origins.inventories.contributions;
+            let before = s.facts.origins.inventories.transfer.offers;
             s.connect_demands(edge, target, source);
             let mut keys = Vec::new();
             for index in 0..count {
@@ -256,8 +263,8 @@ fn descriptor_derivations_survive_late_consumers_cycles_and_evictions() {
             }
             assert_eq!(s.inspect_properties(owner, late, kind).keys, keys);
             assert_eq!(
-                s.facts.origins.inventories.contributions - before,
-                3 * count
+                s.facts.origins.inventories.transfer.offers - before,
+                4 * count
             );
             for i in [0, 1] {
                 s.facts.slot(
@@ -1351,7 +1358,7 @@ fn growing_source_sets_deliver_only_changed_members() {
             let n = origins.len();
             let keys: Vec<_> = (0..n).map(|i| (Data, Property::item(i))).collect();
             let graph = &s.facts.origins.inventories;
-            assert_eq!((graph.origins_examined, graph.contributions), (0, 0));
+            assert_eq!((graph.origins_examined, graph.transfer.offers), (0, 0));
             let (mut bases, mut submissions) = (Provenance::EMPTY, 0);
             for (i, &(part, key)) in keys.iter().enumerate() {
                 let source = origins[(i * 17) % n];
@@ -1385,7 +1392,7 @@ fn growing_source_sets_deliver_only_changed_members() {
             let height = (u32::BITS - u32::BITS.ilog2()) as usize;
             let scan = (LEAF_WORDS + 1) * n;
             assert_eq!(graph.origins_examined, n);
-            assert_eq!(graph.contributions, n);
+            assert_eq!(graph.transfer.offers, 2 * n);
             assert!(current <= scan + n && prior <= scan);
             assert!(graph.partitions <= submissions + 2 * height * n);
             let batch = call_edge(s, owner, 1);
@@ -1398,7 +1405,7 @@ fn growing_source_sets_deliver_only_changed_members() {
                 .len();
             assert_eq!(graph.words_examined, (current + words + 1, prior));
             assert_eq!(graph.origins_examined, 2 * n);
-            assert_eq!(graph.contributions, n, "replayed prior deliveries");
+            assert_eq!(graph.transfer.offers, 2 * n, "replayed prior deliveries");
             let late = (Data, Property::item(n));
             let first = Target::Named(single(origins[0]));
             s.facts.slot(first, Member(late.0, late.1));

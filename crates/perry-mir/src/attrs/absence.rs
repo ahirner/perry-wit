@@ -1,7 +1,11 @@
 use crate::{Absent, join::Monotone};
 
 /// Absence states admitted by a statically typed value.
-#[pliron::derive::pliron_attr(name = "perry.absence", format, verifier = "succ")]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    pliron::derive::pliron_attr(name = "perry.absence", format, verifier = "succ")
+)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 #[derive(PartialEq, Eq, Clone, Copy, Debug, Hash)]
 pub enum Absence {
     Undefined,
@@ -16,6 +20,7 @@ impl Monotone for Absence {
 }
 
 impl Absence {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns if loose { Self::Both } else { state(value) }))]
     pub fn matching(value: Absent, loose: bool) -> Self {
         match (value.class(), loose) {
             (_, true) => Self::Both,
@@ -41,10 +46,12 @@ impl Absence {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns holds(Some(self), value)))]
     pub fn admits(self, value: Absent) -> bool {
         Self::matching(value, false).is_subset_of(self)
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns forall |v: Absent| #[trigger] holds(Some(self), v) ==> encoded(v, position).is_some() && holds(target, encoded(v, position).unwrap())))]
     pub(crate) fn serializes_into(self, position: i32, target: Option<Self>) -> bool {
         use Absent::*;
         let undefined = Undefined.serialized(position);
@@ -54,6 +61,7 @@ impl Absence {
     }
 
     /// The states still possible when testing membership in `test` yields `truth`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures refined(self, test, truth, out)))]
     pub fn refine(self, test: Self, truth: bool) -> Option<Self> {
         let state = match (test, truth) {
             (Self::Both, true) => return Some(self),

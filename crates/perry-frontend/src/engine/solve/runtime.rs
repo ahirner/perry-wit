@@ -3,6 +3,20 @@
 //! runtime cannot make such calls, since the collector runs only at guest safe points.
 use super::*;
 
+pub(super) enum Iteration {
+    Native(Option<Ty>),
+    Protocol(Ty),
+}
+
+impl Iteration {
+    pub(super) fn element(self) -> Option<Ty> {
+        match self {
+            Self::Native(element) => element,
+            Self::Protocol(element) => Some(element),
+        }
+    }
+}
+
 impl Runtime {
     fn uses_primitive_conversion(self) -> bool {
         matches!(
@@ -228,10 +242,15 @@ impl<'h> Solver<'h, '_> {
         source: Ty,
         operand: &Expr,
     ) -> bool {
-        self.types
+        let sequence = self
+            .types
             .alternatives(&source)
             .iter()
-            .any(|&ty| self.native_sequence(ty))
+            .any(|&ty| self.native_sequence(ty));
+        let replaceable = sequence
+            || self.may_be_object(source)
+                && builtins::iterated_element(self.ctx, self.decls, self.types, source).is_none();
+        replaceable
             && self.has_property(
                 caller,
                 self.operand(operand).origin,
@@ -240,14 +259,14 @@ impl<'h> Solver<'h, '_> {
     }
 
     /// Infer the yielded element and register the guest protocol where iteration can call it.
-    pub(super) fn iterated_element_of(
+    pub(super) fn iteration_of(
         &mut self,
         caller: InstanceId,
         source: Ty,
         operand: &Expr,
-    ) -> Result<Option<Ty>> {
+    ) -> Result<Iteration> {
         if matches!(source, Ty::BOTTOM | Ty::NEVER) {
-            return Ok(Some(source));
+            return Ok(Iteration::Native(Some(source)));
         }
         let element = builtins::iterated_element(self.ctx, self.decls, self.types, source);
         let mut overridden = self.iterator_overridden(caller, source, operand);
@@ -293,10 +312,10 @@ impl<'h> Solver<'h, '_> {
             );
         }
         if !overridden && source != Ty::DYNAMIC {
-            return Ok(element);
+            return Ok(Iteration::Native(element));
         }
         // Boxing the iterator protocol preserves the declared element contract.
-        Ok(Some(
+        Ok(Iteration::Protocol(
             self.declared_element(caller, operand)
                 .unwrap_or(Ty::DYNAMIC),
         ))
@@ -547,26 +566,7 @@ impl<'h> Solver<'h, '_> {
         }
         Ok(())
     }
-}
 
-impl Planner for Solver<'_, '_> {
-    type Error = Diagnostic;
-
-    fn iterations(&mut self) -> &mut Sites<IteratorTargets> {
-        &mut self.generated_calls.iterations
-    }
-    fn active(&self) -> Option<(InstanceId, Option<Point>)> {
-        self.facts.subscriptions.active_site
-    }
-    fn resolve_runtime(&mut self, caller: InstanceId, function: Runtime) -> Result<InstanceId> {
-        let target = self.runtime_instance(function, Some(caller))?;
-        let reason = self.callee_throws(caller, target);
-        self.raise_type(reason);
-        Ok(target)
-    }
-}
-
-impl Solver<'_, '_> {
     pub(super) fn runtime_instance(
         &mut self,
         function: Runtime,

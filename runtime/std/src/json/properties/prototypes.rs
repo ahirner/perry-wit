@@ -78,8 +78,8 @@ pub(in crate::json) fn object_to_string(value: Json, check_proto: bool) -> *mut 
             let mut found = None;
             for holder in ancestors(value) {
                 let storage = existing_storage(holder);
-                if let Some(entry) = Store.stored_entry(storage, name) {
-                    if let Some(tag_val) = Store.data_value(entry) {
+                if let Some(entry) = read::stored_entry(storage, name) {
+                    if let Some(tag_val) = entry.data_value() {
                         found = (tag(tag_val) == STRING).then_some(tag_val);
                     } else {
                         let getter = TYPED_ARRAY_TAG_GETTER.load(Relaxed);
@@ -422,7 +422,7 @@ pub(in crate::json) fn inherited_element(array: Json, index: u32) -> Json {
     if view::typed_array_length(array).is_some() {
         return null_mut();
     }
-    let start = Store.prototype(array);
+    let start = read::prototype(array);
     if read::nullish(tag(start)).is_some() {
         return null_mut();
     }
@@ -436,14 +436,14 @@ pub(in crate::json) fn inherited_element(array: Json, index: u32) -> Json {
 
 pub(in crate::json) fn ancestors(value: Json) -> impl Iterator<Item = Json> {
     core::iter::successors(NonNull::new(value), |p| {
-        NonNull::new(Store.prototype(p.as_ptr()))
+        NonNull::new(read::prototype(p.as_ptr()))
     })
     .map(NonNull::as_ptr)
 }
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_has_prototype(value: Json, target: Json) -> bool {
-    is_object(value) && ancestors(Store.prototype(value)).any(|p| identity(p) == identity(target))
+    is_object(value) && ancestors(read::prototype(value)).any(|p| identity(p) == identity(target))
 }
 
 #[unsafe(no_mangle)]
@@ -475,7 +475,7 @@ pub(crate) extern "C" fn std_json_get_prototype(value: Json) -> Json {
     if !checked(value, Access::Object) {
         return null_mut();
     }
-    NonNull::new(Store.prototype(value)).map_or_else(|| new_node(NULL), NonNull::as_ptr)
+    NonNull::new(read::prototype(value)).map_or_else(|| new_node(NULL), NonNull::as_ptr)
 }
 
 #[unsafe(no_mangle)]
@@ -503,7 +503,7 @@ fn set_prototype(value: Json, parent: Json, throw: bool) -> bool {
     if !prototype_value(parent) {
         return false;
     }
-    let current = Store.prototype(value);
+    let current = read::prototype(value);
     if identity(current) == identity(parent) || tag(current) == NULL && tag(parent) == NULL {
         return true;
     }

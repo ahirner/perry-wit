@@ -276,7 +276,8 @@ impl<'h> Solver<'h, '_> {
                     let input = self.tuple_elements(s.inst, e, input);
                     let src = self.resolve_cell_read(s.inst, input);
                     let element = self
-                        .iterated_element_of(s.inst, src, e)?
+                        .iteration_of(s.inst, src, e)?
+                        .element()
                         .unwrap_or(Ty::OPEN);
                     if self.types.has_func(element) {
                         functions.push((e, input, true));

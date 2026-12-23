@@ -1,5 +1,4 @@
 use perry_abi::{
-    join::Monotone,
     layout::numeric::{self, Tag},
     number::{Number, Relation},
 };
@@ -106,73 +105,46 @@ enum Arithmetic {
 impl Arithmetic {
     // Specialize each guest export so addition never links floating-point remainder.
     #[inline(always)]
-    fn apply(self, at: Tag, a: u64, bt: Tag, b: u64, widen: bool) -> (i32, u64) {
-        let (Some(left_signed), Some(right_signed)) = (at.integer_signed(), bt.integer_signed())
-        else {
-            let (a, b) = (
-                Number::from_numeric(at, a).as_f64(),
-                Number::from_numeric(bt, b).as_f64(),
-            );
-            let result = match self {
-                Self::Add => a + b,
-                Self::Sub => a - b,
-                Self::Mul => a * b,
-                Self::Rem => perry_f64_rem(a, b),
-            };
-            return Number::Float(result).into_numeric();
-        };
-        let fixed = match (at.fixed(), bt.fixed()) {
-            (Some(a), Some(b)) if matches!(self, Self::Rem) => Some(a.max(b)),
-            (left, right) => left.join(right),
-        };
-        let both_signed = left_signed && right_signed;
-        let bits = match self {
-            Self::Add => a.wrapping_add(b),
-            Self::Sub => a.wrapping_sub(b),
-            Self::Mul => {
-                if fixed.is_none() && both_signed && (a == 0 || b == 0) && ((a | b) as i64) < 0 {
-                    return Number::Float(-0.0).into_numeric();
-                }
-                a.wrapping_mul(b)
-            }
-            Self::Rem => {
-                if b == 0 {
-                    return Number::Float(f64::NAN).into_numeric();
-                }
-                let magnitude = |signed, bits: u64| {
-                    if signed {
-                        (bits as i64).unsigned_abs()
-                    } else {
-                        bits
-                    }
-                };
-                let rem = magnitude(left_signed, a) % magnitude(right_signed, b);
-                if left_signed {
-                    if (a as i64) < 0 {
-                        return if rem == 0 {
-                            Number::Float(-0.0).into_numeric()
-                        } else {
-                            (numeric::SIGNED, rem.wrapping_neg())
-                        };
-                    }
-                    return (numeric::SIGNED, rem);
-                }
-                return (fixed.map_or(numeric::UNSIGNED, |width| width.tag()), rem);
-            }
-        };
-        if let Some(width) = fixed {
-            let width = if widen { width.unconstrained() } else { width };
-            (width.tag(), width.normalize(bits))
-        } else {
-            (
-                if both_signed {
-                    numeric::SIGNED
-                } else {
-                    numeric::UNSIGNED
-                },
-                bits,
-            )
+    fn apply(self, left: Number, right: Number) -> Number {
+        if let (Some(a), Some(b)) = (integer(left), integer(right))
+            && let Some(exact) = self.exact(a, b)
+        {
+            return exact;
         }
+        let (a, b) = (left.as_f64(), right.as_f64());
+        Number::Float(match self {
+            Self::Add => a + b,
+            Self::Sub => a - b,
+            Self::Mul => a * b,
+            Self::Rem => perry_f64_rem(a, b),
+        })
+    }
+
+    #[inline(always)]
+    fn exact(self, a: i128, b: i128) -> Option<Number> {
+        let (left, right) = (a.unsigned_abs() as u64, b.unsigned_abs() as u64);
+        let (negative, value) = match self {
+            Self::Add => (false, a + b),
+            Self::Sub => (false, a - b),
+            Self::Mul => ((a < 0) != (b < 0), left.checked_mul(right)?.into()),
+            Self::Rem => (a < 0, left.checked_rem(right)?.into()),
+        };
+        if negative && value == 0 {
+            return Some(Number::Float(-0.0));
+        }
+        let value = if negative { -value } else { value };
+        i64::try_from(value)
+            .map(Number::Signed)
+            .or_else(|_| u64::try_from(value).map(Number::Unsigned))
+            .ok()
+    }
+}
+
+fn integer(number: Number) -> Option<i128> {
+    match number {
+        Number::Signed(value) => Some(value.into()),
+        Number::Unsigned(value) => Some(value.into()),
+        Number::Float(_) => None,
     }
 }
 
@@ -180,9 +152,11 @@ macro_rules! arithmetic {
     ($($name:ident => $op:ident),+ $(,)?) => {$(
         #[unsafe(no_mangle)]
         pub(crate) unsafe extern "C" fn $name(
-            at: i32, a: u64, bt: i32, b: u64, widen: i32, out: *mut u64,
+            at: i32, a: u64, bt: i32, b: u64, out: *mut u64,
         ) -> i32 {
-            let (tag, payload) = Arithmetic::$op.apply(numeric_tag(at), a, numeric_tag(bt), b, widen != 0);
+            let left = Number::from_numeric(numeric_tag(at), a);
+            let right = Number::from_numeric(numeric_tag(bt), b);
+            let (tag, payload) = Arithmetic::$op.apply(left, right).into_numeric();
             unsafe { out.write(payload) };
             tag
         }
