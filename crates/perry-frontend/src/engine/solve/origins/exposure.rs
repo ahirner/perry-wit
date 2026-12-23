@@ -146,13 +146,7 @@ impl Solver<'_, '_> {
             }
             _ => None,
         };
-        let inst = &self.instances[owner];
-        let site = property::Writer {
-            invocation: inst.invocation,
-            runtime: self.index.in_runtime(inst.template),
-            constructor: self.index.view(inst.template).kind.constructs_instance(),
-            hosted: inst.hosted,
-        };
+        let site = self.body(owner);
         self.facts.changes.install(
             site,
             origin,
@@ -163,6 +157,20 @@ impl Solver<'_, '_> {
         );
         let write = self.write_effect(origin, target, key);
         self.update_storage(owner, origin, key, value, write);
+    }
+
+    pub(super) fn body(&self, id: InstanceId) -> property::Body {
+        let instance = &self.instances[id];
+        property::Body {
+            invocation: instance.invocation,
+            runtime: self.index.in_runtime(instance.template),
+            constructor: self
+                .index
+                .view(instance.template)
+                .kind
+                .constructs_instance(),
+            hosted: instance.hosted,
+        }
     }
 
     pub(super) fn apply_residual(&mut self, owner: InstanceId, key: Selector, value: Value) {

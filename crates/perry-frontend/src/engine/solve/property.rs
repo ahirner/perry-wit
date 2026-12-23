@@ -125,11 +125,19 @@ pub(super) enum Change {
 
 type Edit = (Change, Property);
 
-pub(super) struct Writer {
+pub(super) struct Body {
     pub invocation: Invocation,
     pub runtime: bool,
     pub constructor: bool,
     pub hosted: bool,
+}
+
+impl Body {
+    /// Whether an object can change without a caller that reports it to this body.
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns unreported(*self, exposed, symbolic)))]
+    pub(super) fn misses_changes(&self, exposed: bool, symbolic: bool) -> bool {
+        exposed || symbolic && self.hosted
+    }
 }
 
 #[derive(Default)]
@@ -171,7 +179,7 @@ impl Changes {
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).valid(), old(subs).ready(), ensures old(self).installed(*final(self), site, base, local, field, *old(subs), *final(subs), old(jobs)@, final(jobs)@)))]
     pub(super) fn install(
         &mut self,
-        site: Writer,
+        site: Body,
         base: Provenance,
         local: Option<OriginId>,
         field: Selector,

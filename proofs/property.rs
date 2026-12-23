@@ -112,12 +112,15 @@ spec fn matched(t: &TypeTable, row: Seq<Edit>, kind: Change, q: Property) -> boo
 spec fn written(field: Selector) -> Option<Property> {
     match field { Selector::Member(_, k) => Some(k), Selector::Prototype => Some(Property::Any), _ => None }
 }
+/// The body can run without a call edge.
+spec fn detached(body: Body) -> bool { body.invocation.dispatched() || body.constructor || body.hosted }
 /// No call edge carries the write to every body that can hold the object.
-spec fn unlinked(site: Writer, base: Provenance, local: Option<OriginId>) -> bool {
-    let detached = site.invocation.dispatched() || site.constructor || site.hosted;
+spec fn unlinked(site: Body, base: Provenance, local: Option<OriginId>) -> bool {
     &&& !site.invocation.native(site.runtime)
-    &&& base is Open || (base matches Provenance::Known(m) && !(m is Empty) && local.is_none() && detached)
+    &&& base is Open || (base matches Provenance::Known(m) && !(m is Empty) && local.is_none() && detached(site))
 }
+/// No call edge carries the changes of an object to the body that reads it.
+pub(super) closed spec fn unreported(reader: Body, exposed: bool, symbolic: bool) -> bool { exposed || symbolic && detached(reader) }
 
 impl Changes {
     spec fn row(self, i: int) -> Seq<Edit> { if i < self.0@.len() { self.0@[i]@ } else { seq![] } }
@@ -150,7 +153,7 @@ impl Changes {
         &&& z.valid() && a.published(b, f, self.stored(key.bucket()), z.stored(key.bucket()), (kind, canonical(key)), p, q)
         &&& forall |n: Option<NameId>| n != key.bucket() ==> #[trigger] z.stored(n) == self.stored(n)
     }
-    pub(super) closed spec fn installed(self, z: Self, site: Writer, base: Provenance, local: Option<OriginId>, field: Selector,
+    pub(super) closed spec fn installed(self, z: Self, site: Body, base: Provenance, local: Option<OriginId>, field: Selector,
         a: Subscriptions, b: Subscriptions, p: Set<Reader>, q: Set<Reader>) -> bool {
         if written(field).is_some() && unlinked(site, base, local) {
             self.recorded(z, Change::Indirect, written(field).unwrap(), a, b, p, q)
@@ -177,10 +180,10 @@ proof fn records_publish(c: Changes, z: Changes, kind: Change, key: Property, a:
 }
 
 /// A reader told that no body changed `q` runs again once any unlinked body writes it, whatever happened in between.
-proof fn denials_last(t: &TypeTable, c: Changes, d: Changes, z: Changes, h: Seq<Moment<Edit>>, rows: Seq<Row>, q: Property, owner: InstanceId,
-    site: Writer, base: Provenance, local: Option<OriginId>, field: Selector, a: Subscriptions, s: Subscriptions, b: Subscriptions, p: Set<Reader>, w: Set<Reader>)
+proof fn denials_last(t: &TypeTable, body: Body, exposed: bool, symbolic: bool, c: Changes, d: Changes, z: Changes, h: Seq<Moment<Edit>>, rows: Seq<Row>, q: Property, owner: InstanceId,
+    site: Body, base: Provenance, local: Option<OriginId>, field: Selector, a: Subscriptions, s: Subscriptions, b: Subscriptions, p: Set<Reader>, w: Set<Reader>)
     requires
-        q is Field || q is Symbol, c.probed(t, owner, true, Selector::Has(q), rows, a, h[0].subs, None),
+        q is Field || q is Symbol, unreported(body, exposed, symbolic), c.probed(t, owner, unreported(body, exposed, symbolic), Selector::Has(q), rows, a, h[0].subs, None),
         history(h), h[0] == c.moment(h[0].subs, h[0].jobs), h.last() == d.moment(s, p),
         d.installed(z, site, base, local, field, s, b, p, w), unlinked(site, base, local),
         written(field) matches Some(k) && overlap(t, canonical(k), q),

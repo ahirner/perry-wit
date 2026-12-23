@@ -596,12 +596,11 @@ impl Solver<'_, '_> {
         } else {
             self.lookup_chain(reader, objects)
         };
-        let mut residual = objects.is_open();
+        let mut exposed = objects.is_open();
         if opaque && objects.may_be_opaque() {
             return Some(Known);
         }
-        let hosted = self.instances[reader].hosted;
-        let mut unanswered = false;
+        let mut symbolic = false;
         let mut answer = None;
         let mut ids = objects.members().walk();
         while let Some(base) = ids.next(&self.facts.origins.sets) {
@@ -619,12 +618,12 @@ impl Solver<'_, '_> {
                 self.facts
                     .presence(self.types, reader, Target::Named(base), key);
             let object = &self.facts.origins.objects[base];
-            residual |= object.visibility.exposed();
-            if found.is_some() || opaque && residual {
+            exposed |= object.visibility.exposed();
+            if found.is_some() || opaque && exposed {
                 return Some(Known);
             }
             if object.accepts_caller_properties(delivery) {
-                unanswered |= hosted;
+                symbolic = true;
                 let slot = self
                     .facts
                     .slot(Target::Named(base), Selector::Lookup(probe));
@@ -634,7 +633,7 @@ impl Solver<'_, '_> {
                 }
             }
         }
-        if residual || unanswered {
+        if self.body(reader).misses_changes(exposed, symbolic) {
             let (_, found) = self
                 .facts
                 .presence(self.types, reader, Target::Residual(reader), key);

@@ -37,7 +37,8 @@
 | [Key projection](../crates/perry-frontend/src/engine/solve/property.rs) | R3 | Projection maps an unresolved argument to `Any`, which covers every name. Concrete keys retain their identity. | Installation and descriptor transfer share this [law](property.rs). Substituting actual arguments happens outside it. |
 | [Indirect writes](property.rs) | R3 | A non-native write records its key for open receivers. For nonlocal receivers it does so in every body that can run without a call edge: boxed calls, constructors and host entries. A prototype write covers every key. A fresh entry announces its row. | The solver supplies the writer, origins and locality. The invocation adapter classifies calls. |
 | [Installation lookup](property.rs) | R3 | A concrete lookup tests for an overlap in the shared or named row. A miss subscribes to both. Queries without a named bucket return true. | The change index starts valid and reader lists start sorted and unique. |
-| [Lasting denials](property.rs) | R3 | A reader told that nothing changed a key runs again once any body without a call edge writes an overlapping key. This holds after any history of lookups and publications. | The solver must pose the query as residual for every object that other bodies can hold. Prototype questions and the representation of arrays have no such law yet. |
+| [Unreported changes](property.rs) | R3 | Readers and writers share one notion of a body without a call edge. Such a reader consults the index about every object that it did not create, and any reader does so about exposed objects. | The solver supplies the visibility of an object and whether its name is symbolic. |
+| [Lasting denials](property.rs) | R3 | A reader with unreported changes that was told that nothing changed a key runs again once any body without a call edge writes an overlapping key. This holds after any history of lookups and publications. | Prototype questions and the representation of arrays have no such law yet. |
 | [Method probes](property.rs) | R3 | A match that preserves its origin takes priority over opaque matches. For a residual presence query without a match, an indirect installation determines the answer. | A match loses its origin when its key names every text or every symbol. The solver supplies candidate rows, traverses prototypes and applies the answer. |
 | [Runtime lookup](holder.rs) | R2 | A readable lookup selects the nearest own entry along the permitted chain. A byte view claiming the key stops inheritance. | [Heap reads](adapters.rs) supply ownership and a parent of strictly lower rank. Interpreting an explicit null prototype is part of the adapter. |
 
@@ -91,6 +92,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Changes::install` | Ignore writes of bodies that the host enters | Indirect writes |
 | `Changes::probe` | Consult the index only after a reentry | Method probes |
 | `Ty::array_input` | Keep the element type although the storage is dynamic | Instance keys |
+| `Body::misses_changes` | Count only host entries as bodies without a call edge | Unreported changes |
 | `Property::unresolved` | Return argument keys unchanged | Key projection |
 | `Property::unresolved` | Map argument keys to the first index | Key projection |
 | `Selector::erases_origin` | Treat `Any` as an identified key | Method probes |
