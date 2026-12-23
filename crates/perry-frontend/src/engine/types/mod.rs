@@ -42,7 +42,7 @@ enum TypeKey {
     Layout(TyKind, LocId),
     // Mutable inputs retain their storage obligations when the current element equals
     // that of a fixed array. Only inferred inputs can grow from later writes.
-    ArrayInput { element: Ty, inferred: bool },
+    ArrayInput { element: Ty, declared: bool },
 }
 
 #[derive(Default)]
@@ -321,8 +321,8 @@ impl TypeTable {
     pub(crate) fn array(&mut self, element: Ty) -> Ty {
         self.intern_kind(TyKind::Array(element))
     }
-    pub(super) fn array_storage_key(&mut self, element: Ty, inferred: bool) -> Ty {
-        self.intern(TypeKey::ArrayInput { element, inferred })
+    pub(super) fn array_storage_key(&mut self, element: Ty, declared: bool) -> Ty {
+        self.intern(TypeKey::ArrayInput { element, declared })
     }
 
     pub(crate) fn cell(&mut self, loc: LocId, kind: CellKind) -> Ty {

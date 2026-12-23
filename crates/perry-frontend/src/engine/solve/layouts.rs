@@ -460,14 +460,16 @@ impl Solver<'_, '_> {
         if stack.contains(&root) {
             return Ty::OPEN;
         }
-        let seed = match shape {
-            TyKind::Array(element) => element.array_input(
-                stored,
-                self.facts.declared_arrays.contains(root.index()),
-                self.types.annotates_function(element),
-            ),
+        let element = match shape {
+            TyKind::Array(element) => element,
             _ => stored,
         };
+        let (seed, declared) = element.array_key(
+            stored,
+            self.facts.declared_arrays.contains(root.index()),
+            self.types.annotates_function(element),
+            shape.is_array_cell(),
+        );
         stack.push(root);
         let item = self.input_shape(seed, reader, mode, stack);
         stack.pop();
@@ -488,8 +490,7 @@ impl Solver<'_, '_> {
             }
             _ => {
                 let item = if item == Ty::BOTTOM { Ty::OPEN } else { item };
-                self.types
-                    .array_storage_key(item, self.inferred_array(ty, root))
+                self.types.array_storage_key(item, declared)
             }
         }
     }
