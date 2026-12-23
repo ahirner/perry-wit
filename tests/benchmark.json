@@ -438,8 +438,8 @@
   },
   {
     "workload": "example: merge_docs",
-    "bytes": 137743,
-    "core_bytes": 131277,
+    "bytes": 137606,
+    "core_bytes": 131140,
     "defined_functions": 261,
     "helper_functions": 254,
     "optimization": {
@@ -456,10 +456,10 @@
   },
   {
     "workload": "example: merge_task",
-    "bytes": 19670,
-    "core_bytes": 19278,
-    "defined_functions": 55,
-    "helper_functions": 49,
+    "bytes": 19430,
+    "core_bytes": 19038,
+    "defined_functions": 54,
+    "helper_functions": 48,
     "optimization": {
       "cleanup_rounds": 6,
       "constraint_visits": 327,

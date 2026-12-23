@@ -94,8 +94,10 @@ pub(super) fn stored_entry(storage: Json, name: Name) -> Option<Entry> {
 
 pub(super) fn local(value: Json, name: Name) -> Option<Entry> {
     let kind = tag(value);
-    let metadata =
-        kind == FUNCTION && matches!(name.bytes(), Some(b"length" | b"name" | b"prototype"));
+    let metadata = kind == FUNCTION
+        && (name.bytes() == Some(b"length")
+            || name.bytes() == Some(b"name")
+            || name.bytes() == Some(b"prototype"));
     let storage = if metadata {
         reflection::function_properties(value, null_mut())
     } else {
