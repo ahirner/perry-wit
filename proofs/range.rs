@@ -25,9 +25,10 @@ mod brackets {
     pub open spec fn signed_operands(x: int, y: int) -> bool { true }
     pub open spec fn as_signed_word(v: int) -> i32 { (v % 0x1_0000_0000) as u32 as i32 }
     pub open spec fn smaller(x: int, y: int) -> int { if x < y { x } else { y } }
+    pub open spec fn largest_consecutive_double() -> int { 0x20_0000_0000_0000 }
     pub open spec fn rounds_to(v: int, double: int) -> bool {
-        let exact = Interval::CONSECUTIVE_DOUBLES;
-        if v < exact.lower { double <= exact.lower } else if v > exact.upper { exact.upper <= double } else { double == v }
+        let end = largest_consecutive_double();
+        if v < -end { double <= -end } else if v > end { end <= double } else { double == v }
     }
     impl Interval {
         pub open spec fn values(self) -> Cases<int> { |v: int| (self.lower == floor() || self.lower <= v) && (self.upper == ceiling() || v <= self.upper) }
@@ -36,6 +37,17 @@ mod brackets {
     impl Range {
         pub open spec fn values(self) -> Cases<int> {
             match self { Self::Bottom => |v: int| false, Self::Bounds(i) => i.values(), Self::Unknown => |v: int| true }
+        }
+        pub open spec fn rounding_keeps_every_value(self) -> bool {
+            forall |v: int, double: int| self.values()(v) && #[trigger] rounds_to(v, double) ==> double == v
+        }
+        pub open spec fn computes_numbers(self, domain: Integer, observed: ObservedBits, out: Option<Integer>) -> bool {
+            &&& out matches Some(register) ==> self.rounding_keeps_every_value() && match observed {
+                ObservedBits::All => self matches Self::Bounds(i) ==> i.le(register.range()) && domain.range().le(register.range()),
+                ObservedBits::Low => register == domain,
+            }
+            &&& self matches Self::Bounds(i) ==> (out is None && -largest_consecutive_double() <= i.lower && i.upper <= largest_consecutive_double() ==>
+                observed is All && forall |r: Integer| !(i.le(#[trigger] r.range()) && domain.range().le(r.range())))
         }
         pub open spec fn admits_below(self, v: int, strict: bool) -> bool {
             self matches Self::Bounds(i) && (i.upper == ceiling() || v < i.upper || v == i.upper && (!strict || i.upper == floor()))

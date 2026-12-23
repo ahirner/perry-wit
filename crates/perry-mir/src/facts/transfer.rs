@@ -1,6 +1,6 @@
 use super::{
-    Constraint, Demand, Fact, Integer, Interval, MirInteger, Outcomes, Presence, Range,
-    Representation, ResultDomain, Solver, ValueFacts, Width, Work, arithmetic_range,
+    Constraint, Demand, Fact, Integer, Interval, MirInteger, ObservedBits, Outcomes, Presence,
+    Range, Representation, ResultDomain, Solver, ValueFacts, Width, Work, arithmetic_range,
     comparison_domain, declared, guards::orders, integral,
 };
 use crate::{
@@ -271,9 +271,14 @@ impl Solver {
         let mut fact = self.arithmetic(ctx, id, inputs.iter().copied(), result);
         let [lhs, rhs] = ranges;
         let exact = arithmetic_range(kind, lhs, rhs, None);
+        let observed = match self.analysis.states[id].usage(result) {
+            Demand::Observed(_) => Some(ObservedBits::All),
+            Demand::Truncated(_) => Some(ObservedBits::Low),
+            Demand::None | Demand::Original => None,
+        };
         if !result.get_type(ctx).deref(ctx).is::<IntegerType>()
             && let Some(integer) = fact.integer()
-            && matches!(self.analysis.states[id].usage(result), Demand::Observed(_))
+            && let Some(observed) = observed
         {
             let may_produce_negative_zero = kind == BinaryKind::Mul
                 && matches!((lhs, rhs), (Range::Bounds(a), Range::Bounds(b))
@@ -285,11 +290,9 @@ impl Solver {
                     || state.fact(result) == Fact::Integer(domain)
                     || !inputs.iter().any(|&input| state.value(input).expanded)
             };
-            let register = exact
-                .interval()
-                .filter(|_| !may_produce_negative_zero)
-                .and_then(|range| range.include(integer))
-                .filter(|&domain| settled(domain));
+            let register = exact.number_register(integer, observed).filter(|&domain| {
+                observed == ObservedBits::Low || !may_produce_negative_zero && settled(domain)
+            });
             fact = register.map_or(Fact::Original, Fact::Integer);
             if register.is_none() {
                 self.require(id, result, Demand::Original);

@@ -135,6 +135,7 @@ impl Interval {
         upper: i128::MAX,
     };
     /// Every integer in [-2^53, 2^53] is exactly representable in an f64.
+    #[cfg_attr(verus_keep_ghost, verus_spec)]
     pub const CONSECUTIVE_DOUBLES: Self = Self {
         lower: -9_007_199_254_740_992,
         upper: 9_007_199_254_740_992,

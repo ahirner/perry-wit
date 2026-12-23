@@ -21,6 +21,34 @@ impl ArrayExtent {
         }
     }
 }
+pub enum Member { Number(u64), Boolean(bool), Reference(crate::json::ValueClass, u32), Absent(Absent) }
+impl Member {
+    pub open spec fn is_arithmetic_or_heap_value(self) -> bool {
+        match self {
+            Self::Number(bits) => !is_signaling(bits),
+            Self::Reference(class, address) => address > Absent::Omitted as u32 && (class is String || class is BigInt || class is Object),
+            _ => true,
+        }
+    }
+}
+pub open spec fn is_signaling(bits: u64) -> bool { 0x7ff0_0000_0000_0000 < bits < 0x7ff8_0000_0000_0000 }
+impl Repr {
+    pub open spec fn word(self, member: Member) -> Option<u64> {
+        match (self, member) {
+            (Self::F64, Member::Number(bits)) => Some(bits),
+            (Self::Bool, Member::Boolean(truth)) => Some(truth as u64),
+            (Self::Ref, Member::Reference(_, address)) => Some(address as u64),
+            (_, Member::Absent(absent)) => match absent.bits(self) { Some(Sentinel::Tag(_)) | None => None, Some(word) => Some(word.payload()) },
+            _ => None,
+        }
+    }
+}
+pub proof fn a_union_slot_identifies_its_member(a: Member, b: Member)
+    requires a.is_arithmetic_or_heap_value(), b.is_arithmetic_or_heap_value(),
+    ensures
+        Repr::VALUE_UNION.word(a) is Some,
+        Repr::VALUE_UNION.word(a) == Repr::VALUE_UNION.word(b) ==> a == b,
+{}
 impl Absent {
     pub open spec fn stored(self, repr: Repr, bits: u64, tag: i32) -> bool {
         match self.bits(repr) { Some(Sentinel::Tag(t)) => tag == t, Some(word) => bits == word.payload(), None => false }

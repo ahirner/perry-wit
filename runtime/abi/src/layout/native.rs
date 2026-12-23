@@ -145,6 +145,8 @@ pub fn json_float(bits: u64) -> Option<u64> {
 }
 
 impl Repr {
+    pub const VALUE_UNION: Self = Self::Ref;
+
     /// Whether this storage can represent every integer in the source domain exactly.
     pub fn holds(self, domain: Integer) -> bool {
         match self {

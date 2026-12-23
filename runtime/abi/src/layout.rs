@@ -435,7 +435,7 @@ pub mod descriptor {
         JSON_DICTIONARY = 15 => Self::Ref, Aggregate;
         JSON_DATE = 16 => Self::Ref, Opaque;
         JSON_BIGINT = 17 => Self::Ref, Opaque;
-        JSON_VALUE_UNION = 18 => Self::Ref, Aggregate;
+        JSON_VALUE_UNION = 18 => Self::VALUE_UNION, Aggregate;
         JSON_MAP = 19 => Self::Ref, Opaque;
         JSON_SET = 20 => Self::Ref, Opaque;
         JSON_BYTES = 21 => Self::Ref, Opaque;

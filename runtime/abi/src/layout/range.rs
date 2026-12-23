@@ -23,6 +23,13 @@ pub enum Operator {
     Shr,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub enum ObservedBits {
+    All,
+    Low,
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(returns end == floor() || end == ceiling()))]
 fn is_open_end(end: i128) -> bool {
     end == i128::MIN || end == i128::MAX
@@ -249,6 +256,15 @@ impl Range {
             lower,
             upper: i128::MAX,
         }))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.computes_numbers(domain, observed, out)))]
+    pub fn number_register(self, domain: Integer, observed: ObservedBits) -> Option<Integer> {
+        match (observed, self) {
+            (ObservedBits::Low, _) => Some(domain),
+            (ObservedBits::All, Self::Bounds(results)) => results.include(domain),
+            (ObservedBits::All, _) => None,
+        }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |v: int, double: int| self.values()(v) && #[trigger] rounds_to(v, double) ==> out.values()(double)))]
