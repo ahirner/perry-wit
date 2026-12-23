@@ -247,7 +247,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(());
         }
         let number = self.convert_number(ctx, assigned, Intrinsic::JsonToNumber)?;
-        let length = self.intrinsic(ctx, Intrinsic::ArraySetLength, vec![array, number]);
+        let element = present_type(ctx, self.array_element(ctx, array)?);
+        let references = self.boolean(ctx, perry_mir::is_reference_type(ctx, element));
+        let length = self.intrinsic(
+            ctx,
+            Intrinsic::ArraySetLength,
+            vec![array, number, references],
+        );
         self.extend_with_holes(ctx, array, length);
         Ok(())
     }

@@ -9,14 +9,14 @@ fn weak_ref_targets_survive_the_checkpoint_then_clear_without_a_strong_owner() {
     let mut program = Program::checked(
         r#"
 interface Cell { id: number }
-let owner: Cell | undefined = { id: 41 };
-const retained = new WeakRef(owner);
+const owners: Cell[] = [{ id: 41 }];
+const retained = new WeakRef(owners[0]);
 const transient = new WeakRef({ id: 1 });
 function read(ref: WeakRef<Cell>): number { return ref.deref()?.id ?? 0; }
 export async function run(step: number): Promise<number> {
     if (step === 1) {
-        if (retained.deref() !== owner || transient.deref() !== undefined) return -1;
-        owner = undefined;
+        if (retained.deref() !== owners[0] || transient.deref() !== undefined) return -1;
+        owners.length = 0;
     }
     await 0;
     return read(retained) + read(transient);
