@@ -345,6 +345,17 @@ export function changeParent(): number {
   return 3;
 }
 
+export function borrowedMethod(): number {
+  class Bytes extends Uint8Array {
+    fill(n: number) { return Uint8Array.prototype.fill.call(this, n + 1); }
+  }
+  const bytes: Uint8Array = new Bytes(2);
+  if (bytes.fill(6) !== bytes || bytes[0] !== 7) return 1;
+  Object.setPrototypeOf(bytes, null);
+  const filled = Uint8Array.prototype.fill.call(bytes, 9);
+  return filled === bytes && bytes[0] === 9 ? 0 : 2;
+}
+
 export function changeView() {
   const source = new Set([8, 9]);
   let current = source.values();
@@ -361,6 +372,7 @@ export function changeView() {
             ("iteratorBrands", &[], 0.0),
             ("changeView", &[], 0.0),
             ("changeParent", &[], 0.0),
+            ("borrowedMethod", &[], 0.0),
         ],
     )
 }

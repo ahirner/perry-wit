@@ -591,10 +591,10 @@ impl Solver<'_, '_> {
         let (key, opaque) = match probe {
             Probe::Field(name) => (Selector::Has(Property::Field(name)), true),
             Probe::Method(key) => (Selector::Has(key), false),
-            Probe::Prototype => (Selector::Prototype, false),
+            Probe::Prototype(_) => (Selector::Prototype, false),
             Probe::Holes => (Selector::Holes, true),
         };
-        let objects = if matches!(probe, Probe::Holes | Probe::Prototype) {
+        let objects = if matches!(probe, Probe::Holes | Probe::Prototype(_)) {
             objects
         } else {
             self.lookup_chain(reader, objects)
@@ -606,6 +606,16 @@ impl Solver<'_, '_> {
         let mut answer = None;
         let mut ids = objects.members().walk();
         while let Some(base) = ids.next(&self.facts.origins.sets) {
+            if let Probe::Prototype(name) = probe
+                && let Some((class, home)) = self.origin_class(base)
+                && self
+                    .index
+                    .class_members(class, home, self.types.name_str(name))
+                    .next()
+                    .is_some()
+            {
+                return Some(Known);
+            }
             let (delivery, found) =
                 self.facts
                     .presence(self.types, reader, Target::Named(base), key);

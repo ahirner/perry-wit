@@ -35,7 +35,7 @@ impl CallProbe {
 pub(super) enum Probe {
     Field(NameId),
     Method(Property),
-    Prototype,
+    Prototype(NameId),
     Holes,
 }
 
