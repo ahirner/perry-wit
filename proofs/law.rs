@@ -39,6 +39,11 @@ pub broadcast proof fn total_update<T>(s: Seq<T>, i: int, x: T, f: spec_fn(T) ->
     else { assert(z.drop_last() =~= s.drop_last().update(i, x)); total_update(s.drop_last(), i, x, f); }
 }
 
+/// Equal keys select interchangeable requests.
+pub open spec fn faithful<T, K>(key: spec_fn(T) -> K, same: spec_fn(T, T) -> bool) -> bool {
+    forall |a: T, b: T| #[trigger] key(a) == #[trigger] key(b) ==> same(a, b)
+}
+
 pub trait Order: Sized + Structural {
     spec fn le(self, rhs: Self) -> bool;
     proof fn ordered(self, b: Self, c: Self)

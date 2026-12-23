@@ -20,6 +20,8 @@ pub(crate) mod ordering {
     }
 }
 
+proof fn facts_select_rows() ensures crate::law::faithful(|f: Fact| f.key(), |a: Fact, b: Fact| a == b) {}
+
 pub(super) open spec fn kept(s: Seq<Reader>) -> bool { ordered(s) && (crate::space() ==> s.no_duplicates()) }
 pub(super) open spec fn inserted(a: Seq<Reader>, b: Seq<Reader>, x: Reader, i: usize) -> bool {
     i < b.len() && b[i as int] == x && kept(b) && b.to_set() =~= a.to_set().insert(x)
