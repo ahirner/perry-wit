@@ -47,7 +47,7 @@ The compiler workspace separates these responsibilities:
 
 `perry-frontend` owns Stages 1–3 and returns an eager SSA MIR module with bound export targets. Stages 4–8 handle contract checks, MIR optimization, WebAssembly lowering, Canonical ABI marshalling, linking, and component encoding.
 
-Verus checks selected bodies of the solver, `perry-mir` and the runtime against the laws in [`proofs/`](proofs/README.md), which also lists the trusted contracts and what they leave out.
+Verus checks selected bodies of the solver, `perry-mir` and the runtime against the laws in `proofs/README.md`, which also lists the trusted contracts and what they leave out.
 
 ## Module resolution
 
