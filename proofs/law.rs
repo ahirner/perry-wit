@@ -39,6 +39,10 @@ pub broadcast proof fn total_update<T>(s: Seq<T>, i: int, x: T, f: spec_fn(T) ->
     else { assert(z.drop_last() =~= s.drop_last().update(i, x)); total_update(s.drop_last(), i, x, f); }
 }
 
+pub type Cases<T> = spec_fn(T) -> bool;
+pub open spec fn covers<T>(fact: Cases<T>, cases: Cases<T>) -> bool { forall |x: T| #[trigger] cases(x) ==> fact(x) }
+pub open spec fn raises<T>(cases: Cases<T>, question: Cases<T>) -> bool { exists |x: T| #[trigger] cases(x) && question(x) }
+
 pub trait Order: Sized + Structural {
     spec fn le(self, rhs: Self) -> bool;
     proof fn ordered(self, b: Self, c: Self)

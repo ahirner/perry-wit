@@ -885,18 +885,15 @@ impl Solver<'_, '_> {
         self.observations.operand(source)
     }
 
-    fn bounded_index(&self, base: Provenance, index: &Expr) -> bool {
-        match self.guards.index_bound(index) {
-            Some(IndexBound::Dense) => true,
-            Some(IndexBound::Length(source)) => {
-                self.observations.operand(source).is_some_and(|array| {
-                    self.types.kind(array.ty).is_array()
-                        && matches!(array.origin, Provenance::Known(Members::One(_)))
-                        && array.origin == base
-                })
-            }
-            None => false,
-        }
+    fn index_bound(&self, base: Provenance, index: &Expr) -> Option<IndexBound> {
+        self.guards.index_bound(index).filter(|bound| match bound {
+            IndexBound::Dense => true,
+            IndexBound::Length(source) => self.observations.operand(*source).is_some_and(|array| {
+                self.types.kind(array.ty).is_array()
+                    && matches!(array.origin, Provenance::Known(Members::One(_)))
+                    && array.origin == base
+            }),
+        })
     }
 
     pub(super) fn member_effect(
@@ -933,11 +930,10 @@ impl Solver<'_, '_> {
                             && matches!(access, hir_compat::Access::Assign(expr) if self.sparse_length(expr, value.ty))
                 }
                 _ => {
-                    let bound = index
+                    let position = index
                         .and_then(|expr| self.array_position(expr, self.input_at(site, expr).ty));
-                    !index.is_some_and(|expr| self.bounded_index(base.origin, expr))
-                        && (bound.is_some() || !runtime)
-                        && !perry_mir::ArrayExtent::Index(bound).dense()
+                    let bound = index.and_then(|expr| self.index_bound(base.origin, expr));
+                    (position.is_some() || !runtime) && IndexBound::needs_property(bound, position)
                 }
             };
             if sparse {

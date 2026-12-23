@@ -1,10 +1,12 @@
 //! Facts a branch condition proves about the values read in each arm, recovered from source
 //! guards because Perry HIR carries no flow-sensitive types.
+mod bounds;
 mod execution;
 use crate::{
     Absence,
     engine::types::{ExprIdx, comparison},
 };
+pub(crate) use bounds::IndexBound;
 pub(crate) use execution::{Delivery, Execution};
 use perry_hir::{
     ir::{ClassField, CompareOp, Expr, LogicalOp, SwitchCase, UnaryOp},
@@ -61,12 +63,6 @@ pub(crate) enum Discriminant<'s> {
     TypeOf,
     InstanceOf,
     Property(&'s str),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IndexBound {
-    Dense,
-    Length(ExprIdx),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

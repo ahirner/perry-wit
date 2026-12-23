@@ -34,9 +34,11 @@ impl<'h> Solver<'h, '_> {
             ) && matches!(
                 self.types.widened(self.operand(right).ty),
                 Ty::NUMBER | Ty::INT32
-            ) && hir_compat::is_dense_fill(id, init, step, body)
-            {
-                self.guards.bound_index(id, IndexBound::Dense);
+            ) && let Some(bound) = IndexBound::of_counter(
+                self.array_position(right, self.operand(right).ty),
+                hir_compat::is_dense_fill(id, init, step, body),
+            ) {
+                self.guards.bound_index(id, bound);
             }
         } else if let Some(iteration) = self.index.locals.for_of(init)
             && let Expr::Array(items, _) = iteration.source
