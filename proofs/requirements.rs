@@ -21,6 +21,15 @@ pub(super) open spec fn with(jobs: Seq<Job>, job: Option<Job>) -> Seq<Job> {
 }
 impl Queue {
     pub(super) closed spec fn jobs(self) -> Seq<Job> { self.pending@ }
+    pub(super) closed spec fn waiting(self) -> Seq<Job> { self.waiting@ }
+    /// Pending jobs come first. The queue runs dry only when nothing waits either.
+    pub(super) open spec fn serves(self, z: Self, job: Option<Job>) -> bool {
+        match job {
+            Some(j) if self.jobs().len() > 0 => self.jobs() =~= seq![j] + z.jobs() && z.waiting() == self.waiting(),
+            Some(j) => self.waiting() =~= seq![j] + z.waiting() && z.jobs() == self.jobs(),
+            None => self.jobs().len() == 0 && self.waiting().len() == 0 && z == self,
+        }
+    }
     pub(super) closed spec fn sound(self) -> bool {
         &&& self.pending@.no_duplicates()
         &&& forall |j: Job| #[trigger] self.queued@.contains(j) <==> self.pending@.contains(j)

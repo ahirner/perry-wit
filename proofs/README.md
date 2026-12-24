@@ -77,7 +77,7 @@ The counted accesses total O(A + S + ΔP). From empty rows, a constant bound on 
 | [Descriptor rows](transfer.rs) | R2 | Each row stores distinct local keys, Qᵢ distinct exports and Dᵢ distinct consumers. | The count covers log entries. Allocated capacity and peak scratch space remain open. |
 | [Subscriptions](subscriptions.rs) | R2 | Each fact stores at most one entry per reader. | Insertion preserves an initially ordered, duplicate-free list. |
 | [Reader queue](scheduling.rs) | R2 | Canceled entries never outnumber live readers after insert, cancel or drain. | The bound counts deque entries in a valid queue. Bitmap storage and retained capacity are separate. |
-| [MIR queue](requirements.rs) | R2 | Each pending job occurs once. A pop removes the first job and releases its membership. | The initial membership set agrees with the queue. |
+| [MIR queue](requirements.rs) | R2 | Each pending job occurs once. A pop removes the first job and releases its membership. Calls that wait for an argument come after every pending job, and the queue runs dry only when none is left. | The initial membership set agrees with the queue. The solver lets a call wait once and then gives it a context. |
 
 ## Mutations
 

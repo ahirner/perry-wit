@@ -63,6 +63,12 @@ impl Binding {
         }
     }
 
+    fn settle(&mut self) {
+        if let Status::Waiting(_) = self.status {
+            self.status = Status::Waiting(usize::MAX);
+        }
+    }
+
     fn ready(&mut self, call: &Operation, values: &HMap<Value, ValueState>) -> bool {
         let start = match self.status {
             Status::Current(_) => return false,
@@ -164,6 +170,16 @@ impl Body {
 }
 
 impl Solver {
+    pub(super) fn bind_unreached(&mut self, ctx: &Context, id: usize, index: usize) -> Result<()> {
+        let Constraint::Op { op, .. } = self.analysis.body(id).constraints[index] else {
+            return Ok(());
+        };
+        if let Some(link) = self.analysis.states[id].calls.get_mut(&op) {
+            link.settle();
+        }
+        self.process(ctx, id, index)
+    }
+
     pub(super) fn admit(
         &mut self,
         ctx: &Context,
