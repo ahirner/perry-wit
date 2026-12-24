@@ -529,7 +529,7 @@ pub(crate) extern "C" fn std_json_function_target(value: Json) -> Json {
     }
 }
 
-fn bound_arguments(value: Json) -> Option<impl ExactSizeIterator<Item = Json>> {
+pub(super) fn bound_arguments(value: Json) -> Option<impl ExactSizeIterator<Item = Json>> {
     (value != std_json_function_target(value)).then(|| {
         // SAFETY: only a bound function has a different target. Its traced
         // environment is the immutable argument array passed to bind.

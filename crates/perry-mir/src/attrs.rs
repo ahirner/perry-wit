@@ -33,7 +33,7 @@ pub struct OptimizationStatistics {
 }
 
 mod absence;
-pub use absence::Absence;
+pub use absence::{Absence, AbsenceStorage};
 
 /// Arithmetic on IEEE-754 doubles with ECMAScript semantics (`%` is `fmod`).
 #[pliron_attr(name = "perry.binary_kind", format, verifier = "succ")]

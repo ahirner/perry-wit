@@ -113,23 +113,27 @@ pub(super) struct Queue {
 }
 
 impl Queue {
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).sound(), ensures final(self).sound(), final(self).waiting() == old(self).waiting(), final(self).jobs() == with(old(self).jobs(), Some(job))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).sound(), !(job is Unreached), ensures final(self).sound(), final(self).waiting() == old(self).waiting(), final(self).jobs() == with(old(self).jobs(), Some(job))))]
     pub(super) fn insert(&mut self, job: Job) {
         if self.queued.insert(job) {
             self.pending.push_back(job);
         }
     }
 
-    /// Serve `job` once nothing else is pending.
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).sound(), ensures final(self).sound(), final(self).jobs() == old(self).jobs(), final(self).waiting() == old(self).waiting().push(job)))]
-    pub(super) fn wait(&mut self, job: Job) {
-        self.waiting.push_back(job);
+    /// Give the call at `index` of context `id` a context once nothing else is pending.
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).sound(), ensures final(self).sound(), final(self).jobs() == old(self).jobs(), final(self).waiting() == with(old(self).waiting(), Some(Job::Unreached(id, index)))))]
+    pub(super) fn wait(&mut self, id: usize, index: usize) {
+        let job = Job::Unreached(id, index);
+        if self.queued.insert(job) {
+            self.waiting.push_back(job);
+        }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(job => requires old(self).sound(), ensures final(self).sound(), old(self).serves(*final(self), job)))]
     pub(super) fn pop(&mut self) -> Option<Job> {
-        let Some(job) = self.pending.pop_front() else {
-            return self.waiting.pop_front();
+        let job = match self.pending.pop_front() {
+            Some(job) => job,
+            None => self.waiting.pop_front()?,
         };
         self.queued.remove(&job);
         Some(job)

@@ -42,18 +42,27 @@ impl<'h, 'a> Solver<'h, 'a> {
         receiver: Ty,
         inputs: &mut [Ty],
     ) {
-        let (Some(call), TyKind::Generic { args, .. }) = (
+        let (Some(call), Some(kind), TyKind::Generic { args, .. }) = (
             self.index.view(template).property_call,
+            self.collection_kind(receiver),
             self.types.kind(receiver),
         ) else {
             return;
         };
+        let Some(entry) = kind.entry(self.types.ty_slice(args)) else {
+            return;
+        };
         for (position, input) in inputs.iter_mut().enumerate() {
             if call.write_slot(position).is_some()
-                && let Some(&entry) = self.types.ty_slice(args).get(position)
+                && let Some(entry) = entry.key_value().get(position).copied()
                 && self.types.has_layout(*input)
             {
-                *input = self.placed_storage(Placement::Entry, inst, entry, *input, None);
+                let place = Placement::Entry {
+                    inferred: self.types.has_layout(entry),
+                };
+                if place.declares() {
+                    *input = self.placed_storage(place, inst, entry, *input, None);
+                }
             }
         }
     }

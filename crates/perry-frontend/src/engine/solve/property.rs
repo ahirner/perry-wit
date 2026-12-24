@@ -142,11 +142,16 @@ pub(super) struct Body {
 }
 
 impl Body {
-    /// Whether an object can change without a caller that reports it to this body.
     /// Boxed functions, constructors and host entries can run without a call edge.
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns detached(*self)))]
+    fn is_detached(&self) -> bool {
+        self.invocation.boxed() || self.constructor || self.hosted
+    }
+
+    /// Whether an object can change without a caller that reports it to this body.
     #[cfg_attr(verus_keep_ghost, verus_spec(returns unreported(*self, exposed, symbolic)))]
     pub(super) fn misses_changes(&self, exposed: bool, symbolic: bool) -> bool {
-        exposed || symbolic && (self.invocation.boxed() || self.constructor || self.hosted)
+        exposed || symbolic && self.is_detached()
     }
 }
 
@@ -245,6 +250,9 @@ impl Changes {
         subs.subscribe(owner, Fact::Property(None), false);
         if self.touches(types, kind, key, None) {
             return true;
+        }
+        if row.is_none() {
+            return false;
         }
         subs.subscribe(owner, Fact::Property(row), false);
         self.touches(types, kind, key, row)

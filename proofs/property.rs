@@ -118,7 +118,7 @@ spec fn asked(key: Selector) -> Option<Edit> {
 }
 spec fn answerable(q: Edit) -> bool { q.1 is Field || q.1 is Symbol || q.0 is Prototype }
 /// The body can run without a call edge.
-spec fn detached(body: Body) -> bool { body.invocation.dispatched() || body.constructor || body.hosted }
+pub(super) closed spec fn detached(body: Body) -> bool { body.invocation.dispatched() || body.constructor || body.hosted }
 /// Whether another body can read what this body writes.
 spec fn shared(site: Body, base: Provenance) -> bool { !site.invocation.native(site.runtime) && !(base matches Provenance::Known(m) && m is Empty) }
 /// No call edge carries the changes of an object to the body that reads it.
@@ -127,8 +127,8 @@ pub(super) closed spec fn unreported(reader: Body, exposed: bool, symbolic: bool
 impl Changes {
     spec fn row(self, i: int) -> Seq<Edit> { if i < self.0@.len() { self.0@[i]@ } else { seq![] } }
     spec fn stored(self, name: Option<NameId>) -> Seq<Edit> { self.row(Fact::Property(name).key().1 as int) }
-    spec fn moment(self, subs: Subscriptions, jobs: Set<Reader>) -> Moment<Edit> {
-        Moment { rows: |f: Fact| match f { Fact::Property(name) => self.stored(name), _ => seq![] }, subs, jobs }
+    spec fn moment(self, subs: Subscriptions, jobs: Set<Reader>, ran: Set<Reader>) -> Moment<Edit> {
+        Moment { ran, rows: |f: Fact| match f { Fact::Property(name) => self.stored(name), _ => seq![] }, subs, jobs }
     }
     pub(super) closed spec fn valid(self) -> bool {
         forall |i: int, j: int| 0 <= i < self.0@.len() && 0 <= j < self.0@[i]@.len() ==> {
@@ -171,36 +171,38 @@ impl Changes {
     }
 }
 
-proof fn records_publish(c: Changes, z: Changes, kind: Change, key: Property, a: Subscriptions, b: Subscriptions, p: Set<Reader>, q: Set<Reader>)
+proof fn records_publish(c: Changes, z: Changes, kind: Change, key: Property, a: Subscriptions, b: Subscriptions, p: Set<Reader>, q: Set<Reader>, ran: Set<Reader>)
     requires c.recorded(z, kind, key, a, b, p, q),
-    ensures c.moment(a, p).precedes(z.moment(b, q)), z.stored(key.bucket()).contains((kind, canonical(key))),
+    ensures c.moment(a, p, ran).precedes(z.moment(b, q, ran)), z.stored(key.bucket()).contains((kind, canonical(key))),
 {
-    let (m, n) = (c.moment(a, p), z.moment(b, q));
+    let (m, n) = (c.moment(a, p, ran), z.moment(b, q, ran));
     let f = Fact::Property(key.bucket());
     assert forall |g: Fact| g != f implies #[trigger] (n.rows)(g) == (m.rows)(g) by { if let Fact::Property(name) = g { assert(z.stored(name) == c.stored(name)); } }
     assert(m.publishes(n, f, (kind, canonical(key))));
 }
 
-/// A reader that was denied a question runs again once any guest write answers it, whatever happened in between.
+/// A reader that was denied a question and lives on runs again, at the latest once any guest write answers it. Between
+/// the two, the solver can run and retire readers in any order.
 proof fn denials_last(t: &TypeTable, body: Body, exposed: bool, symbolic: bool, c: Changes, d: Changes, z: Changes, h: Seq<Moment<Edit>>, rows: Seq<Row>, key: Selector, owner: InstanceId,
     site: Body, base: Provenance, native: bool, field: Selector, a: Subscriptions, s: Subscriptions, b: Subscriptions, p: Set<Reader>, w: Set<Reader>)
     requires
         asked(key) matches Some(q) && answerable(q), unreported(body, exposed, symbolic), c.probed(t, owner, unreported(body, exposed, symbolic), key, rows, a, h[0].subs, None),
-        history(h), h[0] == c.moment(h[0].subs, h[0].jobs), h.last() == d.moment(s, p),
+        history(h), h[0] == c.moment(h[0].subs, h[0].jobs, set![]), h.last() == d.moment(s, p, h.last().ran),
         d.installed(z, site, base, native, field, s, b, p, w), shared(site, base),
         written(field, native) matches Some(k) && covers(k.0, asked(key).unwrap().0) && overlap(t, canonical(k.1), asked(key).unwrap().1),
-    ensures w.contains(a.current(owner)),
+    ensures w.contains(a.current(owner)) || h.last().ran.contains(a.current(owner)),
 {
     let ((kind, q), (change, k)) = (asked(key).unwrap(), written(field, native).unwrap());
     let (r, e) = (a.current(owner), (change, canonical(k)));
     let facts = set![Fact::Property(None), Fact::Property(q.bucket())];
-    records_publish(d, z, change, k, s, b, p, w);
-    let g = h.push(z.moment(b, w));
+    let ran = h.last().ran;
+    records_publish(d, z, change, k, s, b, p, w, ran);
+    let g = h.push(z.moment(b, w, ran));
     assert forall |i: int| 0 <= i < g.len() - 1 implies #[trigger] g[i].precedes(g[i + 1]) by { if i < h.len() - 1 { assert(h[i].precedes(h[i + 1])); } }
     reads_stay_current(g, r, facts);
     let row = z.stored(k.bucket());
     assert(conflict(t, kind, q)(row[row.index_of(e)]));
-    if !w.contains(r) {
+    if !w.contains(r) && !ran.contains(r) {
         assert(facts.contains(Fact::Property(k.bucket())));
         assert((g.last().rows)(Fact::Property(k.bucket())) == (h[0].rows)(Fact::Property(k.bucket())));
         assert(c.known(t, kind, q, k.bucket()));
