@@ -12,11 +12,11 @@ macro_rules! intrinsic_catalog {
                 PrintErr = "print_err" (String) -> (), Effectful, Conservative;
                 NumberToString = "number_to_string" (Number) -> (String), Pure, Atomic => NumberOnly;
                 MathSign = "math_sign" (Number) -> (Number), Pure, None;
-                MathFloor = "math_floor" (Number) -> (Number), Pure, None => Round;
-                MathCeil = "math_ceil" (Number) -> (Number), Pure, None => Round;
-                MathTrunc = "math_trunc" (Number) -> (Number), Pure, None => Round;
+                MathFloor = "math_floor" (Number) -> (Number), Pure, None => IntegerIdentity;
+                MathCeil = "math_ceil" (Number) -> (Number), Pure, None => IntegerIdentity;
+                MathTrunc = "math_trunc" (Number) -> (Number), Pure, None => IntegerIdentity;
                 MathAbs = "math_abs" (Number) -> (Number), Pure, None => Abs;
-                MathRound = "math_round" (Number) -> (Number), Pure, None => Round;
+                MathRound = "math_round" (Number) -> (Number), Pure, None => IntegerIdentity;
                 MathSqrt = "math_sqrt" (Number) -> (Number), Pure, None => NumberOnly;
                 MathImul = "math_imul" (NumberOrInteger, NumberOrInteger) -> (NumberOrInteger), Pure, None;
                 BitAnd = "bit_and" (NumberOrInteger, NumberOrInteger) -> (NumberOrInteger), Pure, None;

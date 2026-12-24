@@ -103,7 +103,7 @@ fn replace_with_scalar(
             || (integer.is_some()
                 && matches!(
                     intrinsic.policy().numeric,
-                    Some(BuiltinContract::Round | BuiltinContract::IntegerIdentity)
+                    Some(BuiltinContract::IntegerIdentity)
                 )))
     {
         let cast = NumericCastOp::new(ctx, value, ty).get_operation();

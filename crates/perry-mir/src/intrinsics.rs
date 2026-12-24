@@ -383,8 +383,7 @@ impl Intrinsic {
         matches!(
             self.policy().numeric,
             Some(
-                BuiltinContract::Round
-                    | BuiltinContract::IntegerIdentity
+                BuiltinContract::IntegerIdentity
                     | BuiltinContract::Abs
                     | BuiltinContract::Min
                     | BuiltinContract::Max
@@ -411,8 +410,7 @@ impl Intrinsic {
 /// Builtin numeric and value-range contract for `ProgramFacts`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BuiltinContract {
-    /// `Math.floor`, `Math.ceil`, `Math.trunc`, `Math.round`: identity on exact integers.
-    Round,
+    /// `Math.floor`, `Math.ceil`, `Math.trunc`, `Math.round` and conversions between numbers and bigints.
     IntegerIdentity,
     /// `Math.abs`: preserves integer domain and non-negative bounds when negation cannot overflow.
     Abs,

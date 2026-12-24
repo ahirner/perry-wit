@@ -214,29 +214,14 @@ impl Solver {
         let inputs = operation.operands();
         let range = |solver: &Self, input: Value| solver.analysis.states[id].range(input);
         Some(match contract {
-            BuiltinContract::Round => {
-                let input = operation.get_operand(0);
-                let state = &self.analysis.states[id];
-                let fact = match (state.fact(input), state.width(result)) {
-                    (Fact::Integer(integer), _) | (_, Some(integer)) => Fact::Integer(integer),
-                    _ => Fact::Original,
-                };
-                let range = match range(self, input) {
-                    Range::Unknown => Range::of(fact.integer()),
-                    known => known,
-                };
-                (fact, range)
-            }
             BuiltinContract::IntegerIdentity => {
                 let input = operation.get_operand(0);
                 let required = self.analysis.states[id].usage(result).requirement();
                 self.require(id, input, Demand::Observed(required));
                 let value = self.analysis.states[id].value(input);
-                let exact = match precision(ctx, result) {
-                    Precision::Exact => value.domain != Fact::Original,
-                    Precision::Double => value.range.fits_exact_number(),
-                };
-                if exact {
+                let rounds = [input, result].map(|value| precision(ctx, value))
+                    == [Precision::Exact, Precision::Double];
+                if !rounds || value.range.fits_exact_number() {
                     (value.domain, value.range)
                 } else {
                     (Fact::Original, Range::Unknown)
@@ -731,11 +716,11 @@ impl OperationKind {
     }
 
     pub(super) fn reads_demand(self) -> bool {
-        use BuiltinContract::{Abs, IntegerIdentity, Max, Min, Round};
+        use BuiltinContract::{Abs, IntegerIdentity, Max, Min};
         self.promise_input().is_some()
             || self.integer_arithmetic().is_some()
             || matches!(self, Self::Call { .. })
             || matches!(self, Self::Intrinsic(i)
-                if matches!(i.policy().numeric, Some(Round | IntegerIdentity | Min | Max | Abs)))
+                if matches!(i.policy().numeric, Some(IntegerIdentity | Min | Max | Abs)))
     }
 }
