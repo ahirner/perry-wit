@@ -108,15 +108,16 @@ export function run(step: number): number {
     if (step === 0) registry.register({}, step);
     return step;
 }
+export async function later(step: number) {
+    queueMicrotask(() => { process.exit(0); });
+    return step;
+}
 "#,
         "exit.ts",
     );
     program.stress_collection(true);
-    let run = program
-        .instance
-        .get_typed_func::<f64, (f64, i32)>(&mut program.store, "run")
-        .unwrap();
-    assert!((0..2).any(|step| run.call(&mut program.store, f64::from(step)).is_err()));
+    assert!((0..2).any(|step| program.throwing("run", f64::from(step)).1 == 5));
+    assert_eq!(program.throwing("later", 0.0).1, 5);
 }
 
 #[test]

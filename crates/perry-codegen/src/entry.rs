@@ -25,16 +25,13 @@ impl<T: Copy> EntryPoint<T> {
 
     /// What the wrapper has to check before it returns to the host.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires forall |t: T| #[trigger] exits.requires((t,)), ensures match out { Some(exit) => exit == (match status { Some(status) => Exit::Status(status), None => Exit::Trap }) && exists |f: T| self.runs(f) && #[trigger] exits.ensures((f,), true), None => forall |f: T| #[trigger] self.runs(f) ==> exits.ensures((f,), false) }))]
-    pub(crate) fn exit<S>(
-        &self,
-        polled: bool,
-        status: Option<S>,
-        exits: impl Fn(T) -> bool,
-    ) -> Option<Exit<S>> {
-        if !polled && self.any(exits) {
-            Some(Exit::Trap)
-        } else {
-            None
+    pub(crate) fn exit<S>(&self, status: Option<S>, exits: impl Fn(T) -> bool) -> Option<Exit<S>> {
+        if !self.any(exits) {
+            return None;
         }
+        Some(match status {
+            Some(status) => Exit::Status(status),
+            None => Exit::Trap,
+        })
     }
 }

@@ -540,11 +540,7 @@ pub(crate) extern "C" fn perry_command_result(external: u32) -> *mut u8 {
 pub(crate) extern "C" fn perry_exit(code: f64) -> i32 {
     let code = exit_code(code);
     process().exit_code = code;
-    let task = current();
-    task.outcome = Some(u32::from(code != 0));
-    if !task.result.is_null() {
-        crate::promise::perry_promise_reject(task.result, EXIT as i32);
-    }
+    current().outcome = Some(u32::from(code != 0));
     EXIT as i32
 }
 

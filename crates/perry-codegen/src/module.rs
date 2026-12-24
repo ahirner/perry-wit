@@ -265,19 +265,26 @@ impl ModuleState<'_> {
             .is_none_or(|summary| summary.effects.failure.throws())
     }
 
-    /// The effects of what runs when the host calls `export`.
-    pub(crate) fn entry_point(&self, export: &Identifier) -> Result<EntryPoint<&Effects>> {
-        let effects = |function: &Identifier| match self.program_facts.effects(function) {
+    pub(crate) fn effects(&self, function: &Identifier) -> Result<&Effects> {
+        match self.program_facts.effects(function) {
             Some(summary) => Ok(&summary.effects),
             None => bail_internal!("{function} has no effects"),
-        };
+        }
+    }
+
+    /// The effects of what runs when the host calls `export`.
+    pub(crate) fn entry_point(&self, export: &Identifier) -> Result<EntryPoint<&Effects>> {
         Ok(EntryPoint {
-            export: effects(export)?,
+            export: self.effects(export)?,
             initializer: self
                 .initializer
-                .map(|_| effects(&INITIALIZER))
+                .map(|_| self.effects(&INITIALIZER))
                 .transpose()?,
-            cleanup: self.finalization_job.as_ref().map(effects).transpose()?,
+            cleanup: self
+                .finalization_job
+                .as_ref()
+                .map(|job| self.effects(job))
+                .transpose()?,
         })
     }
 

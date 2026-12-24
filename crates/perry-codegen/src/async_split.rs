@@ -291,7 +291,7 @@ impl FunctionLowering<'_, '_> {
         status: Option<Value>,
     ) -> Result<Option<Value>> {
         let entry = self.state.entry_point(export)?;
-        let Some(exit) = entry.exit(false, status, |effects| effects.exits) else {
+        let Some(exit) = entry.exit(status, |effects| effects.exits) else {
             return Ok(status);
         };
         let ended = self.runtime(ctx, Runtime::TaskEnded, vec![]);

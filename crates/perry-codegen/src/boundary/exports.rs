@@ -241,7 +241,7 @@ fn async_export(
     let exits = !command
         && state
             .entry_point(&function.get_symbol_name(ctx))?
-            .exit(true, None::<Value>, |effects| effects.exits)
+            .exit(None::<Value>, |effects| effects.exits)
             .is_some();
 
     // finish_<export>() -> code
