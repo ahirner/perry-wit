@@ -95,13 +95,6 @@ impl TypeTable {
         self.functions(ty, Some).map(|(choices, _)| choices)
     }
 
-    pub(crate) fn alternatives<'t>(&'t self, ty: &'t Ty) -> &'t [Ty] {
-        match self.kind(*ty) {
-            TyKind::Union(span) => self.ty_slice(span),
-            _ => std::slice::from_ref(ty),
-        }
-    }
-
     pub(in crate::engine) fn common<T: Copy + Eq>(
         &self,
         ty: Ty,

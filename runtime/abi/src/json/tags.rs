@@ -139,6 +139,7 @@ type_names! {
 }
 
 impl ValueClass {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.constant_truth()))]
     pub fn constant_truth(self) -> Option<bool> {
         match self {
             Self::Null | Self::Undefined => Some(false),

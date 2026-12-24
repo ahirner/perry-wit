@@ -4,12 +4,13 @@ pub(super) mod arrays;
 mod fields;
 mod functions;
 mod idx;
+mod joins;
 mod literals;
 mod records;
 mod slots;
 pub(super) use slots::{field_storage, grown, placed};
 mod unions;
-use algebra::{MAX_TYPE_DEPTH, Mode};
+use joins::MAX_TYPE_DEPTH;
 use perry_mir::join::Monotone;
 use records::Pairing;
 mod rewrite;
@@ -73,10 +74,6 @@ impl std::ops::Index<TypeItem> for TypeTable {
 }
 
 impl Ty {
-    fn absence_in(self, states: Absence) -> Option<Absence> {
-        self.absence().filter(|s| s.is_subset_of(states))
-    }
-
     pub(crate) fn excluding(
         excluded: Absence,
         removed: &mut Option<Absence>,
@@ -229,6 +226,14 @@ impl TypeTable {
         self.intern(TypeKey::Kind(kind))
     }
 
+    fn layout(&self, ty: Ty) -> Option<LocId> {
+        self.entries[ty].layout
+    }
+
+    fn depth(&self, ty: Ty) -> u8 {
+        self.entries[ty].depth
+    }
+
     pub(crate) fn tracked_array(&self, ty: Ty) -> Option<LocId> {
         self.entries[ty]
             .layout
@@ -332,17 +337,6 @@ impl TypeTable {
     pub(crate) fn promise(&mut self, inner: Ty) -> Ty {
         self.promise_rejecting(inner, Ty::BOXED_REASON)
     }
-    pub(in crate::engine) fn promise_rejecting(&mut self, inner: Ty, reason: Ty) -> Ty {
-        if inner == Ty::BOTTOM {
-            return Ty::BOTTOM;
-        }
-        let reason = if reason == Ty::DYNAMIC {
-            Ty::BOXED_REASON
-        } else {
-            reason
-        };
-        self.intern_kind(TyKind::Promise(inner, reason))
-    }
     pub(crate) fn func(&mut self, identity: FuncIdentity) -> Ty {
         self.intern_kind(TyKind::Func(identity))
     }
@@ -379,13 +373,6 @@ impl TypeTable {
         }
     }
 
-    pub(crate) fn closed_record(&self, ty: Ty) -> Option<PropertiesId> {
-        match self.kind(ty) {
-            TyKind::Object { props, index: None } => Some(props),
-            _ => None,
-        }
-    }
-
     pub(crate) fn intern_properties(&mut self, props: &[ObjectProp]) -> PropertiesId {
         self.properties.intern(props)
     }
@@ -399,106 +386,9 @@ impl TypeTable {
         self.intern_kind(TyKind::Object { props, index })
     }
 
-    pub(crate) fn union(&mut self, members: &[Ty]) -> Ty {
-        let mut flat = std::mem::take(&mut self.scratch);
-        unions::flatten(self, &mut flat, members);
-        unions::finish(self, flat)
-    }
-
-    pub(crate) fn union_span(&mut self, span: TypeListId) -> Ty {
-        let mut flat = std::mem::take(&mut self.scratch);
-        unions::flatten(self, &mut flat, self.ty_slice(span));
-        unions::finish(self, flat)
-    }
-
-    fn join_distinct(&mut self, a: Ty, b: Ty) -> Ty {
-        if matches!(self.kind(a), TyKind::Union(_)) || matches!(self.kind(b), TyKind::Union(_)) {
-            // Absence does not change how two versions of one record pair.
-            let (left, la) = self.strip_nullish(a);
-            let (right, ra) = self.strip_nullish(b);
-            if self.closed_record(left).is_some() && self.closed_record(right).is_some() {
-                let joined = self.join(left, right);
-                return self.with_absences(joined, la.join(ra));
-            }
-            let mut members = std::mem::take(&mut self.scratch);
-            members.clear();
-            members.extend_from_slice(self.alternatives(&a));
-            let mut index = 0;
-            while let Some(&other) = self.alternatives(&b).get(index) {
-                index += 1;
-                let next = match members
-                    .iter()
-                    .position(|&ty| self.same_shape(ty, other, false))
-                {
-                    Some(i) => self.join(members.remove(i), other),
-                    None => other,
-                };
-                insert_type(&mut members, next);
-            }
-            unions::finish(self, members)
-        } else if let (Some(left), Some(right)) = (self.caught_reason(a), self.caught_reason(b)) {
-            let reason = self.join_reasons(left, right);
-            self.caught_value(reason)
-        } else if let (TyKind::Promise(value, left), TyKind::Promise(other, right)) =
-            (self.kind(a), self.kind(b))
-            // A rejected-only promise has no fulfillment layout to convert.
-            && (value == Ty::NEVER || other == Ty::NEVER || self.same_shape(a, b, false))
-        {
-            let value = self.join(value, other);
-            let reason = self.join_reasons(left, right);
-            self.promise_rejecting(value, reason)
-        } else if let (TyKind::Array(left), TyKind::Array(right)) = (self.kind(a), self.kind(b))
-            && self.tracked_array(a).is_none()
-            && self.tracked_array(b).is_none()
-            && left != right
-            && self.same_shape(left, right, false)
-        {
-            let element = self.join(left, right);
-            self.array(element)
-        } else if let (TyKind::Generic { base, args: left }, TyKind::Generic { args: right, .. }) =
-            (self.kind(a), self.kind(b))
-            && self.same_shape(a, b, false)
-        {
-            let mut args = self.ty_slice(left).to_vec();
-            for (arg, other) in args.iter_mut().zip(self.ty_slice(right).to_vec()) {
-                *arg = self.join(*arg, other);
-            }
-            self.generic(base, &args)
-        } else if let Some(mut pairs) = self.paired_tuples(self.kind(a), self.kind(b)) {
-            let layout = match (self.tuple_layout(a), self.tuple_layout(b)) {
-                (Some(l), Some(r)) if l != r => return self.union(&[a, b]),
-                (l, r) => l.or(r),
-            };
-            let mut items = Vec::with_capacity(self.tuple_slice(a).len());
-            while let Some((l, r)) = pairs.next_match(self) {
-                items.push(self.join(l, r));
-            }
-            let tuple = self.tuple(&items);
-            layout.map_or(tuple, |loc| self.array_at(tuple, loc))
-        } else if let (Some(left), Some(right)) = (self.listed(a), self.listed(b))
-            && self.entries[a].layout.is_none()
-            && self.entries[b].layout.is_none()
-            && matches!(
-                (self.kind(a), self.kind(b)),
-                (TyKind::Tuple(_), _) | (_, TyKind::Tuple(_))
-            )
-        {
-            // A tuple that meets another list widens to the array of their elements, as
-            // TypeScript types the literal outside a tuple context.
-            let element = self.join(left, right);
-            self.array(element)
-        } else {
-            self.union(&[a, b])
-        }
-    }
-
     /// The element type of an array, or the union of the elements of a tuple.
     pub(crate) fn listed(&mut self, ty: Ty) -> Option<Ty> {
-        match self.kind(ty) {
-            TyKind::Array(element) => Some(element),
-            TyKind::Tuple(span) => Some(self.union_span(span)),
-            _ => None,
-        }
+        self.kind(ty).lists().then(|| self.element(ty))
     }
 
     /// Rejection and catch summaries share storage. A record field can also widen to a
@@ -615,34 +505,6 @@ impl TypeTable {
         self.contents(ty).reference
     }
 
-    pub(crate) fn join(&mut self, a: Ty, b: Ty) -> Ty {
-        algebra::merge(self, a, b, Mode::Plain).0
-    }
-
-    pub(crate) fn covers_alternatives(&self, wide: Ty, narrow: Ty) -> bool {
-        algebra::covers(self, wide, narrow)
-    }
-
-    pub(crate) fn contents(&self, ty: Ty) -> fields::Contents {
-        let mut flags = fields::Contents {
-            reference: false,
-            function: false,
-            absent: None,
-        };
-        let members = self.alternatives(&ty);
-        for &member in members {
-            let kind = self.kind(member);
-            flags.reference |= kind.scalar().is_none()
-                && !matches!(
-                    kind,
-                    TyKind::Void | TyKind::Null | TyKind::Never | TyKind::Symbol
-                );
-            flags.function |= kind.function().is_some();
-            flags.absent = flags.absent.join(member.absence());
-        }
-        flags
-    }
-
     pub(crate) fn intern_symbol(&mut self, ctx: &Context, name: shapes::TypeName) -> NameId {
         self.intern_name(name.get(ctx))
     }
@@ -656,10 +518,6 @@ impl TypeTable {
 
     pub(crate) fn ty_slice(&self, span: TypeListId) -> &[Ty] {
         &self.members[span]
-    }
-
-    pub(crate) fn record_fields(&self, ty: Ty) -> Option<&[ObjectProp]> {
-        Some(self.object_slice(self.closed_record(ty)?))
     }
 
     pub(crate) fn pairable(&self, left: Ty, right: Ty, widen_fields: bool) -> bool {
@@ -681,11 +539,6 @@ impl TypeTable {
         widen_fields && (covers(left, right) || covers(right, left))
     }
 
-    pub(crate) fn rebuild_record(&mut self, ty: Ty, fields: &[ObjectProp]) -> Ty {
-        let props = self.intern_properties(fields);
-        self.rebuild(ty, self.kind(ty), TyKind::Object { props, index: None })
-    }
-
     fn is_composite(kind: TyKind) -> bool {
         matches!(
             kind,
@@ -696,22 +549,6 @@ impl TypeTable {
                 | TyKind::Promise(..)
                 | TyKind::Caught(_)
         )
-    }
-
-    pub(crate) fn join_bounded(&mut self, old: Ty, value: Ty) -> (Ty, bool) {
-        algebra::merge(self, old, value, Mode::Bounded)
-    }
-
-    /// Keep each thrown representation distinct: the catch receives the actual payload.
-    pub(crate) fn join_reasons(&mut self, old: Ty, value: Ty) -> Ty {
-        let boxed = |ty| {
-            if ty == Ty::DYNAMIC {
-                Ty::BOXED_REASON
-            } else {
-                ty
-            }
-        };
-        algebra::merge(self, boxed(old), boxed(value), Mode::Reasons).0
     }
 
     pub(crate) fn integer_domain(
@@ -782,10 +619,6 @@ impl TypeTable {
         })
     }
 
-    pub(crate) fn strip_nullish(&mut self, ty: Ty) -> (Ty, Option<Absence>) {
-        self.partition_absences(ty, Absence::Both)
-    }
-
     pub(crate) fn with_absences(&mut self, ty: Ty, states: impl Into<Option<Absence>>) -> Ty {
         fields::with_absences(self, ty, states.into())
     }
@@ -801,31 +634,6 @@ impl TypeTable {
 
     pub(crate) fn exclude_absences(&mut self, ty: Ty, excluded: Absence) -> Ty {
         self.partition_absences(ty, excluded).0
-    }
-
-    fn partition_absences(&mut self, ty: Ty, excluded: Absence) -> (Ty, Option<Absence>) {
-        let TyKind::Union(span) = self.kind(ty) else {
-            return match ty.absence_in(excluded) {
-                Some(state) => (Ty::NEVER, Some(state)),
-                None => (ty, None),
-            };
-        };
-        let mut removed = None;
-        let mut kept = std::mem::take(&mut self.scratch);
-        kept.clear();
-        kept.extend(
-            self.ty_slice(span)
-                .iter()
-                .copied()
-                .filter(Ty::excluding(excluded, &mut removed)),
-        );
-        let result = if removed.is_some() {
-            unions::intern(self, &kept)
-        } else {
-            ty
-        };
-        self.scratch = kept;
-        (result, removed)
     }
 
     pub(crate) fn children(&self, kind: TyKind) -> impl Iterator<Item = Ty> {

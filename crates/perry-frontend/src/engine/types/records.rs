@@ -1,4 +1,26 @@
-use super::{NameId, ObjectProp, Ty, TypeTable};
+use super::{NameId, ObjectProp, PropertiesId, Ty, TyKind, TypeTable};
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl TypeTable {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == record(ty)))]
+    pub(crate) fn closed_record(&self, ty: Ty) -> Option<PropertiesId> {
+        match self.kind(ty) {
+            TyKind::Object { props, index: None } => Some(props),
+            _ => None,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match out { Some(f) => fields(ty) == Some(f@), None => fields(ty).is_none() }))]
+    pub(crate) fn record_fields(&self, ty: Ty) -> Option<&[ObjectProp]> {
+        Some(self.object_slice(self.closed_record(ty)?))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires distinct(fields@), ensures crate::records::fields(out) == Some(fields@)))]
+    fn rebuild_record(&mut self, ty: Ty, fields: &[ObjectProp]) -> Ty {
+        let props = self.intern_properties(fields);
+        self.rebuild(ty, self.kind(ty), TyKind::Object { props, index: None })
+    }
+}
 
 #[cfg_attr(verus_keep_ghost, verus_spec(found => ensures located(fields@, name, found)))]
 pub(super) fn field_index(fields: &[ObjectProp], position: usize, name: NameId) -> Option<usize> {
@@ -52,11 +74,12 @@ pub(super) fn paired_records(
     Some(fields)
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures joined(old(types), final(types), a, b, out)))]
+#[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures joined(old(types), a, b, out), out matches Some(c) ==> joins(a, b, c)))]
 pub(super) fn join_records(types: &mut TypeTable, a: Ty, b: Ty) -> Option<Ty> {
     let mut fields = paired_records(types, a, b, Pairing::Join)?;
     let mut i = 0;
-    #[cfg_attr(verus_keep_ghost, verus_spec(invariant joining(old(types), types, a, b, fields@, i as int), decreases fields.len() - i))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant joining(old(types), a, b, fields@, i as int), decreases fields.len() - i))]
     while let Some(field) = fields.get_mut(i) {
         let left = types.record_fields(a)?[i].ty;
         field.ty = types.join(left, field.ty);

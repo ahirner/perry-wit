@@ -1,6 +1,6 @@
 verus! {
-use crate::adapters::{Storage, within};
-broadcast use { crate::adapters::slot_types, links::halved, links::merged };
+use crate::{adapters::Storage, form::within};
+broadcast use { crate::form::laws::lists, links::halved, links::merged };
 
 use links::{descending, end};
 mod links {
@@ -54,6 +54,7 @@ impl Locations {
     }
 }
 impl Storage for Locations {
+    open(crate) spec fn covered(a: Ty, b: Ty) -> bool { within(a, b) }
     /// A location never loses a value that it admitted, and aliases stay aliases.
     closed spec fn keeps(&self, before: &Self) -> bool {
         &&& forall |i: LocId| #[trigger] before.valid(i) ==> self.valid(i) && within(before.ty(i), self.ty(i))

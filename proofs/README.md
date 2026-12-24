@@ -19,8 +19,25 @@
 | [Register choice](numeric.rs) | R2 | The chosen register holds the whole interval. It also covers the preferred integer whenever some register covers both. `None` means that no register holds the interval. | MIR prefers the register that the uses ask for. |
 | [Read bits](range.rs) | R2 | Operands that agree in the read bits give results that agree in the observed bits. `&` with a nonnegative mask reads no more bits than the mask has. `/`, `%`, `>>` and a shift count read every bit. | MIR follows the reads backward through a chain of `bigint` operations. |
 | [Rise](range.rs) | R2 | No result exceeds its first operand by more than the rise. A sum or difference reaches it. `/`, `%`, `>>` and `&` never exceed a nonnegative operand. | MIR follows an index backward along every path to a length. The requirement tightens by the rise of each operation, and a loop must return with one that is no stronger. |
-| [Record fields](records.rs) | R3 | Pairing matches names, optionality and mutability on equal-length records. Joining passes both field types to the table and rebuilds the record in left-field order. | The [type table](adapters.rs) supplies compatibility, recursive joins and interning. Completeness of pairing assumes distinct names on the right. |
+| [Record fields](records.rs) | R3 | Pairing matches names, optionality and mutability on equal-length records. Joining passes both field types to the table and rebuilds the record in left-field order. | The [type table](adapters.rs) supplies compatibility and interning. Completeness of pairing assumes distinct names on the right. |
+| [Type contents](form.rs) | R1 | The kind of a type determines which values it admits. A union admits what its members admit. A type covers another exactly when it admits each of its values. | See [Trusted type facts](#trusted-type-facts). |
+| [Unions](unions.rs) | R2 | A union admits every value of its members, in one sorted form without repetition. A union of absences and types that list their functions lists its functions as well. | It can admit more: numbers, booleans and regular expressions merge, and promises beside other values become dynamic. |
+| [Type joins](joins.rs) | R2 | A join admits every value of both types without converting it. Bounded joins and joins of thrown values do too. | Termination is not proved. The depth limit and the comparison of shapes only choose between results that satisfy the law. |
+| [Type coverage](algebra.rs) | R2 | A positive answer means that the wide type admits every value of the narrow one. The summary of a type reports exactly whether it holds references and whether it lists functions. | A negative answer can be conservative. |
+| [Absent members](fields.rs) | R2 | Adding absences keeps every value and admits the added states. Removing them loses only the states that the result reports. | The caller names the states. |
 | [Absence tests](absence.rs) | R2 | A branch retains exactly the admitted states consistent with its test. Strict tests group omitted values with `undefined`. Loose tests also include `null`. | MIR supplies the input states and the branch outcome. |
+
+### Trusted type facts
+
+The laws about types rest on these facts, which Verus does not check:
+
+- One [type table](adapters.rs) serves a compilation. The kind, layout and members of an interned type never change, and interning returns the kind it was given.
+- The built-in types have the kinds in the constant table that production uses.
+- Code outside the checked modules interns only sound kinds: union members are sorted, distinct and not unions themselves, property names are distinct, and a promise has a reached value type.
+- A float literal denotes the integer that conversion reports.
+- Named types, type parameters, classes, variants, timers and WIT carriers admit values that the model leaves open.
+- An array with its own storage admits every array. The constraints on that storage type its elements.
+- Lowering returns the same object when it views a value under another type.
 
 ### Representation
 
@@ -192,6 +209,19 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Operator::rise` | Accept a negative first operand of `/` | Rise |
 | `Operator::may_return_negative_zero` | Test the sign of the left factor only | Integer registers |
 | `Absence::refine` | Keep all states after a false loose test | Absence tests |
+| `immediate` | Join a 32-bit integer and another number as a 32-bit integer | Type joins |
+| `immediate` | Keep one boolean literal for both | Type joins |
+| `TypeTable::join_distinct` | Keep the left element, argument or rejection type | Type joins |
+| `TypeTable::join_members` | Ignore the absences of the right type | Type joins |
+| `merge` | Keep the old type at the depth limit | Type joins |
+| `boxed_reason` | Reduce a dynamic reason to `null` | Type joins |
+| `TypeTable::covers_alternatives` | Accept a carrier that the wide type lacks | Type coverage |
+| `TypeTable::contents` | Ignore functions, or report the last member only | Type coverage |
+| `accepts` | Accept a value wider than the expected type | Type coverage |
+| `reduce` | Drop the merged numbers or regular expressions | Unions |
+| `add` | Append without sorting | Unions |
+| `with_absences` | Omit `null` when both states are added | Absent members |
+| `TypeTable::partition_absences` | Report only the last removed state | Absent members |
 | `join_records` | Join the left field type with itself | Record fields |
 | `paired_records` | Pair fields that differ in optionality | Record fields |
 | `Elements::capacity` | Omit the header from the limit | Array capacity |

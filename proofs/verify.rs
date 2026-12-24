@@ -18,8 +18,9 @@ use crate as solve;
 mod adapters;
 mod law;
 use adapters::*;
-mod fields { pub(crate) use crate::adapters::with_absences; }
-mod types { pub(crate) use crate::{adapters::*, dense::materialize}; }
+mod types { pub(crate) use crate::{adapters::*, dense::materialize, form::TyKind, TypeTable}; }
+mod shapes { pub(crate) use crate::adapters::TypeName; }
+mod source { pub(crate) use crate::adapters::ClassId; }
 use vstd::prelude::verus;
 verus! {
 pub open spec fn work() -> bool { !cfg!(ignore_work) }
@@ -84,6 +85,17 @@ checked!(absence, "../crates/perry-mir/src/attrs/absence.rs", "absence.rs");
 use absence::Absence;
 checked!(carrier, "../crates/perry-mir/src/optional/carrier.rs", "carrier.rs");
 checked!(record, "../crates/perry-mir/src/json_copy/record.rs", "record.rs");
+checked!(shape, "../crates/perry-mir/src/regex/shape.rs", "shape.rs");
+use shape::RegexShape;
+checked!(catalog, "../crates/perry-mir/src/types/kinds/catalog.rs");
+use catalog::ValueKind;
+checked!(form, "../crates/perry-frontend/src/engine/types/idx/form.rs", "form.rs");
+use form::TyKind;
+type TypeTable = adapters::Table<TyKind>;
+checked!(fields, "../crates/perry-frontend/src/engine/types/fields.rs", "fields.rs");
+checked!(unions, "../crates/perry-frontend/src/engine/types/unions.rs", "unions.rs");
+checked!(algebra, "../crates/perry-frontend/src/engine/types/algebra.rs", "algebra.rs");
+checked!(joins, "../crates/perry-frontend/src/engine/types/joins.rs", "joins.rs");
 checked!(arrays, "../crates/perry-frontend/src/engine/types/arrays.rs", "arrays.rs");
 checked!(slots, "../crates/perry-frontend/src/engine/types/slots.rs", "slots.rs");
 checked!(records, "../crates/perry-frontend/src/engine/types/records.rs", "records.rs");

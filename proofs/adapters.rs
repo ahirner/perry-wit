@@ -12,7 +12,7 @@ macro_rules! ids {
         }
     )* } };
 }
-ids!(ClassId InstanceId InvocationId LocId TemplateId Ty ExprIdx InventoryId NameId OriginId OriginSetId LocalIdx);
+ids!(ClassId InstanceId InvocationId LocId TemplateId Ty ExprIdx InventoryId NameId OriginId OriginSetId LocalIdx TypeName TypeListId PropertiesId CasesId ClassInstId FuncIdentity);
 pub type LocalId = u32;
 
 pub type HashMap<K, V> = std::collections::HashMap<K, V>;
@@ -101,29 +101,60 @@ pub assume_specification<T: Ord>[ <[T]>::binary_search ](s: &[T], x: &T) -> (r: 
     };
 }
 verus! {
-impl Ty { pub const BOTTOM: Self = Ty(0); pub const NEVER: Self = Ty(1); pub const BOOLEAN: Self = Ty(2);
-    pub const STRING: Self = Ty(3); pub const DYNAMIC: Self = Ty(4); pub const OPEN: Self = Ty(5); }
 pub struct ShapeReads;
 
+/// An interned type or list never changes, and one table serves the compilation.
+pub uninterp spec fn form<K>(ty: Ty) -> K;
+pub uninterp spec fn layout(ty: Ty) -> Option<LocId>;
+pub uninterp spec fn items(list: TypeListId) -> Seq<Ty>;
+pub uninterp spec fn props(list: PropertiesId) -> Seq<ObjectProp>;
+/// What a value of a kind that this model leaves open can be.
+pub uninterp spec fn open_kind<K>(kind: K, value: nat) -> bool;
+pub trait Kind: Sized {
+    spec fn built_in() -> Seq<Self>;
+    spec fn sound(self) -> bool;
+}
 #[verifier::external_body]
-pub struct TypeTable;
-#[derive(Clone, Copy)]
-pub enum TyKind { Object { props: u32, index: Option<Ty> }, ClassInst(u32), Literal(u32), Other }
-impl TypeTable {
+pub broadcast proof fn built_in<K: Kind>(i: u32) requires i < K::built_in().len(), ensures #[trigger] form::<K>(Ty(i)) == K::built_in()[i as int] {}
+#[verifier::external_body]
+pub broadcast proof fn sound<K: Kind>(ty: Ty) ensures (#[trigger] form::<K>(ty)).sound() {}
+pub struct Table<K> { pub scratch: Vec<Ty>, pub kinds: PhantomData<K> }
+impl<K: Kind> Table<K> {
     pub uninterp spec fn spelling(&self, name: NameId) -> Seq<u8>;
     #[verifier::external_body]
     pub fn bytes(&self, name: NameId) -> (s: &[u8]) ensures s@ == self.spelling(name) { unimplemented!() }
     #[verifier::external_body]
     pub fn numeric(&self, name: NameId) -> bool returns numeral(self.spelling(name)) { unimplemented!() }
     #[verifier::external_body]
-    pub fn kind(&self, ty: Ty) -> (out: TyKind) ensures out == self.form(ty) { unimplemented!() }
-    pub uninterp spec fn form(&self, ty: Ty) -> TyKind;
+    pub fn kind(&self, ty: Ty) -> K returns form::<K>(ty) { unimplemented!() }
     #[verifier::external_body]
-    pub fn intern_symbol(&mut self, ctx: &context::Context, name: u32) -> NameId { unimplemented!() }
+    pub fn layout(&self, ty: Ty) -> Option<LocId> returns layout(ty) { unimplemented!() }
+    #[verifier::external_body]
+    pub fn ty_slice(&self, list: TypeListId) -> (out: &[Ty]) ensures out@ == items(list) { unimplemented!() }
+    #[verifier::external_body]
+    pub fn object_slice(&self, list: PropertiesId) -> (out: &[ObjectProp]) ensures out@ == props(list) { unimplemented!() }
+    #[verifier::external_body]
+    pub fn type_list(&mut self, members: &[Ty]) -> (out: TypeListId) ensures items(out) == members@ { unimplemented!() }
+    #[verifier::external_body]
+    pub fn intern_properties(&mut self, fields: &[ObjectProp]) -> (out: PropertiesId) ensures props(out) == fields@ { unimplemented!() }
+    #[verifier::external_body]
+    pub fn intern_kind(&mut self, kind: K) -> (out: Ty) requires kind.sound(), ensures form::<K>(out) == kind, layout(out).is_none() { unimplemented!() }
+    #[verifier::external_body]
+    pub fn rebuild(&mut self, ty: Ty, original: K, kind: K) -> (out: Ty)
+        requires kind.sound(), original == form::<K>(ty), ensures form::<K>(out) == kind, layout(out) == layout(ty)
+    { unimplemented!() }
+    #[verifier::external_body]
+    pub fn depth(&self, ty: Ty) -> u8 { unimplemented!() }
+    #[verifier::external_body]
+    pub fn contains_ty(&self, haystack: Ty, needle: Ty) -> bool { unimplemented!() }
+    #[verifier::external_body]
+    pub fn same_shape(&self, a: Ty, b: Ty, widen: bool) -> bool { unimplemented!() }
+    #[verifier::external_body]
+    pub fn intern_symbol(&mut self, ctx: &context::Context, name: TypeName) -> NameId { unimplemented!() }
 }
 pub uninterp spec fn numeral(key: Seq<u8>) -> bool;
 #[verifier::external_body]
-pub broadcast proof fn interned(t: &TypeTable, a: NameId, b: NameId)
+pub broadcast proof fn interned<K: Kind>(t: &Table<K>, a: NameId, b: NameId)
     ensures #[trigger] t.spelling(a) == #[trigger] t.spelling(b) ==> a == b,
 {}
 pub uninterp spec fn array_position(key: Seq<u8>) -> Option<u32>;
@@ -169,34 +200,12 @@ pub mod utils { pub mod table { pub use super::super::HSet; } }
 verus! {
 #[derive(Clone, Copy, PartialEq, Eq, StructuralEq)]
 pub struct ObjectProp { pub name: NameId, pub ty: Ty, pub optional: bool, pub readonly: bool }
-impl TypeTable {
-    pub uninterp spec fn fields(&self, ty: Ty) -> Option<Seq<ObjectProp>>;
+impl<K: Kind> Table<K> {
     pub uninterp spec fn pairs(&self, a: Ty, b: Ty, widen: bool) -> bool;
-    pub uninterp spec fn joins(&self, a: Ty, b: Ty, j: Ty) -> bool;
-    pub open spec fn grows(&self, z: &Self) -> bool {
-        &&& forall |t: Ty| (#[trigger] self.fields(t)).is_some() ==> z.fields(t) == self.fields(t)
-        &&& forall |a: Ty, b: Ty, j: Ty| self.joins(a, b, j) ==> #[trigger] z.joins(a, b, j)
-    }
-    #[verifier::external_body]
-    pub fn contents(&self, ty: Ty) -> (out: Contents) ensures enumerated(ty) ==> out.function && out.reference, forall |v: Content| identified(v) && #[trigger] accepts(ty, v) ==> out.reference || admits(ty, v) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn covers_alternatives(&self, wide: Ty, narrow: Ty) -> (out: bool) ensures out ==> within(narrow, wide) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn record_fields(&self, ty: Ty) -> (out: Option<&[ObjectProp]>)
-        ensures match out { Some(f) => self.fields(ty) == Some(f@), None => self.fields(ty).is_none() }
-    { unimplemented!() }
     #[verifier::external_body]
     pub fn pairable(&self, a: Ty, b: Ty, widen: bool) -> bool returns self.pairs(a, b, widen) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn join(&mut self, a: Ty, b: Ty) -> (j: Ty) ensures old(self).grows(final(self)), final(self).joins(a, b, j), within(a, j), within(b, j), enumerated(a) && enumerated(b) ==> enumerated(j) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn join_bounded(&mut self, a: Ty, b: Ty) -> (j: (Ty, bool)) ensures old(self).grows(final(self)), within(a, j.0), within(b, j.0) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn rebuild_record(&mut self, ty: Ty, fields: &[ObjectProp]) -> (out: Ty)
-        ensures old(self).grows(final(self)), final(self).fields(out) == Some(fields@)
-    { unimplemented!() }
 }
-#[derive(Clone, Copy, PartialEq, Eq, StructuralEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, StructuralEq)]
 pub struct TypeHandle(u32);
 #[derive(Clone, Copy)]
 pub struct RecordType;
@@ -260,49 +269,24 @@ pub mod heap_reads {
     }
 }
 verus! {
+pub uninterp spec fn float(bits: u64) -> f64;
+pub assume_specification[ f64::from_bits ](bits: u64) -> f64 returns float(bits);
+/// The integer that a number denotes, unless it is a negative zero.
+pub uninterp spec fn whole(number: f64) -> Option<i128>;
 #[verifier::external_body]
-pub struct Content;
-#[verifier::external_body]
-#[derive(Clone, Copy)]
-pub struct Missing;
-pub struct Contents { pub reference: bool, pub function: bool, pub absent: Option<Missing> }
-#[verifier::external_body]
-pub fn with_absences(types: &mut TypeTable, ty: Ty, states: Option<Missing>) -> (out: Ty) ensures old(types).grows(final(types)), within(ty, out), enumerated(ty) ==> enumerated(out) { unimplemented!() }
-impl TyKind {
-    pub uninterp spec fn array(self) -> bool;
-    #[verifier::external_body]
-    pub fn is_array(self) -> bool returns self.array() { unimplemented!() }
-}
-pub trait Storage: Sized { spec fn keeps(&self, before: &Self) -> bool; }
+pub fn integer_literal(number: f64) -> Option<i128> returns whole(number) { unimplemented!() }
+pub assume_specification<T>[ std::slice::from_ref::<T> ](x: &T) -> (s: &[T]) ensures s@ == seq![*x];
+pub assume_specification<T: Default>[ std::mem::take::<T> ](x: &mut T) -> (out: T) ensures out == *old(x);
+pub trait Storage: Sized { spec fn keeps(&self, before: &Self) -> bool; spec fn covered(a: Ty, b: Ty) -> bool; }
 pub struct Facts<L> { pub values: L, pub self_nested: BitSet, pub declared: BitSet, pub declared_arrays: BitSet }
 impl<L: Storage> Facts<L> {
     #[verifier::external_body]
     pub fn mark<F>(&mut self, fact: F) ensures final(self).values == old(self).values, final(self).declared == old(self).declared { unimplemented!() }
     #[verifier::external_body]
-    pub fn nests(&mut self, types: &TypeTable, a: LocId, b: LocId) -> bool ensures final(self).values == old(self).values, final(self).declared == old(self).declared { unimplemented!() }
+    pub fn nests<K: Kind>(&mut self, types: &Table<K>, a: LocId, b: LocId) -> bool ensures final(self).values == old(self).values, final(self).declared == old(self).declared { unimplemented!() }
     #[verifier::external_body]
-    pub fn join_layouts(&mut self, types: &mut TypeTable, ty: Ty) -> (out: Ty)
-        ensures old(types).grows(final(types)), final(self).values.keeps(&old(self).values), final(self).declared == old(self).declared, within(ty, out)
+    pub fn join_layouts<K: Kind>(&mut self, types: &mut Table<K>, ty: Ty) -> (out: Ty)
+        ensures final(self).values.keeps(&old(self).values), final(self).declared == old(self).declared, L::covered(ty, out)
     { unimplemented!() }
 }
-pub uninterp spec fn admits(ty: Ty, v: Content) -> bool;
-/// The value passes the check of a store to a slot of the type.
-pub uninterp spec fn accepts(ty: Ty, v: Content) -> bool;
-/// The value is an object or a function.
-pub uninterp spec fn identified(v: Content) -> bool;
-/// The type holds functions, and each of them is known.
-pub uninterp spec fn enumerated(ty: Ty) -> bool;
-pub open spec fn within(a: Ty, b: Ty) -> bool { forall |v: Content| admits(a, v) ==> #[trigger] admits(b, v) }
-#[verifier::external_body]
-pub broadcast proof fn slot_types(ty: Ty, v: Content)
-    ensures ty == Ty::DYNAMIC || ty == Ty::OPEN ==> #[trigger] admits(ty, v), ty == Ty::BOTTOM ==> !admits(ty, v),
-{}
-/// The check of a slot does not tell objects or functions apart.
-#[verifier::external_body]
-pub broadcast proof fn checks(ty: Ty, v: Content) ensures #[trigger] accepts(ty, v) ==> admits(ty, v) || identified(v) {}
-/// Elements have their own storage, so a slot for one array holds any other.
-#[verifier::external_body]
-pub broadcast proof fn array_slots(t: &TypeTable, a: Ty, b: Ty)
-    ensures #[trigger] t.form(a).array() && #[trigger] t.form(b).array() ==> within(a, b),
-{}
 }

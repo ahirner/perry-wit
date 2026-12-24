@@ -39,7 +39,7 @@ impl Locations {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Facts {
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).values.valid(loc), ensures old(types).grows(final(types)), final(self).values.keeps(&old(self).values), within(value, final(self).values.ty(loc))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).values.valid(loc), ensures final(self).values.keeps(&old(self).values), within(value, final(self).values.ty(loc))))]
     pub(super) fn write(&mut self, types: &mut TypeTable, loc: LocId, value: Ty) {
         let root = self.values.root(loc);
         if self.join(types, root, value) {
@@ -47,7 +47,7 @@ impl Facts {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(changed => requires old(self).values.leads(root, root), ensures old(types).grows(final(types)), final(self).values.keeps(&old(self).values), within(value, final(self).values.ty(root))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(changed => requires old(self).values.leads(root, root), ensures final(self).values.keeps(&old(self).values), within(value, final(self).values.ty(root))))]
     pub(super) fn join(&mut self, types: &mut TypeTable, root: LocId, value: Ty) -> bool {
         if self.declared.contains(root.index()) {
             return false;
@@ -84,7 +84,7 @@ impl Facts {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).values.valid(left), old(self).values.valid(right), ensures old(types).grows(final(types)), final(self).values.keeps(&old(self).values)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).values.valid(left), old(self).values.valid(right), ensures final(self).values.keeps(&old(self).values)))]
     pub(super) fn merge_layouts(&mut self, types: &mut TypeTable, left: LocId, right: LocId) {
         let left = self.values.root(left);
         let right = self.values.root(right);

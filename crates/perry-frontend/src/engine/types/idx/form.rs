@@ -31,10 +31,13 @@ pub(crate) enum CellKind {
     LocalArray,
     Promise,
 }
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl CellKind {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.is_array()))]
     pub(crate) fn is_array(self) -> bool {
         matches!(self, Self::Array | Self::LocalArray)
     }
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.is_promise()))]
     pub(crate) fn is_promise(self) -> bool {
         matches!(self, Self::Promise)
     }
@@ -95,15 +98,24 @@ pub(crate) enum TyKind {
     ClassInst(ClassInstId),
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl TyKind {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.is_array()))]
     pub(in crate::engine) fn is_array(&self) -> bool {
         matches!(self, Self::Array(_)) || self.is_array_cell()
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.lists()))]
+    pub(in crate::engine) fn lists(self) -> bool {
+        matches!(self, Self::Array(_) | Self::Tuple(_))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.is_array_cell()))]
     pub(in crate::engine) fn is_array_cell(&self) -> bool {
         matches!(self, Self::Cell { kind, .. } if kind.is_array())
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.function()))]
     pub(crate) fn function(self) -> Option<FuncIdentity> {
         match self {
             Self::Func(f) => Some(f),
@@ -111,6 +123,7 @@ impl TyKind {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.is_promise()))]
     pub(in crate::engine) fn is_promise(&self) -> bool {
         matches!(
             self,
@@ -122,8 +135,18 @@ impl TyKind {
         )
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.scalar()))]
     pub(crate) fn scalar(self) -> Option<ValueKind> {
-        self.direct()?.scalar()
+        match self.direct() {
+            Some(kind) => kind.scalar(),
+            None => None,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.refers()))]
+    pub(crate) fn refers(self) -> bool {
+        self.scalar().is_none()
+            && !matches!(self, Self::Void | Self::Null | Self::Never | Self::Symbol)
     }
 
     pub(crate) fn known_class(self) -> Option<ValueClass> {
@@ -140,6 +163,7 @@ impl TyKind {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.direct()))]
     pub(crate) fn direct(self) -> Option<ValueKind> {
         use ValueKind as K;
         match self {
@@ -152,6 +176,7 @@ impl TyKind {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.widened(ty)))]
     pub(crate) fn widened(self, ty: Ty) -> Ty {
         match self {
             Self::Literal(_) => Ty::STRING,
@@ -165,6 +190,7 @@ impl TyKind {
 macro_rules! builtins {
     (@index $id:expr;) => {};
     (@index $id:expr; $next:ident, $($tail:ident,)*) => {
+        #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_spec)]
         pub(crate) const $next: Self=Self($id);
         builtins!(@index $id+1; $($tail,)*);
     };
@@ -173,6 +199,7 @@ macro_rules! builtins {
             builtins!(@index 0; $($name,)*);
         }
 
+        #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_spec)]
         pub(crate) const INITIAL_KINDS: [TyKind; 15] = [$($form,)*];
     }
 }
