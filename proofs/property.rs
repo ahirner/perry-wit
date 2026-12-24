@@ -1,5 +1,5 @@
 verus! {
-broadcast use { naming::shared_name, crate::adapters::interned, crate::subscriptions::ordering::fact_unique, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_any_succ, crate::law::any_here, Seq::<_>::lemma_take_len };
+broadcast use { naming::shared_name, crate::adapters::interned, crate::subscriptions::ordering::fact_unique, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_any_succ, crate::law::any_here, crate::law::bounds_both, Seq::<_>::lemma_take_len };
 use crate::{Reader, law::Order, subscriptions::{Moment, history, reads_stay_current}};
 
 mod naming {

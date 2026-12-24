@@ -87,5 +87,11 @@ pub broadcast proof fn dominated<T: Order>(a: T, b: T, j: T)
 {
     a.ordered(b, j); b.ordered(a, j); j.ordered(a, b); j.ordered(b, a);
 }
+pub broadcast proof fn bounds_both<T: Order>(a: T, b: T, j: T, bound: T)
+    requires #[trigger] least(a, b, j),
+    ensures #[trigger] j.le(bound) <==> a.le(bound) && b.le(bound),
+{
+    a.ordered(j, bound); b.ordered(j, bound);
+}
 pub broadcast proof fn reflexive<T: Order>(x: T) ensures #[trigger] x.le(x) { x.ordered(x, x); }
 }

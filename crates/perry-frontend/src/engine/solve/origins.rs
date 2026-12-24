@@ -707,7 +707,7 @@ impl Facts {
     fn write_slot(&mut self, types: &mut TypeTable, slot: LocId, value: Value) -> bool {
         let old = self.values[slot];
         self.write(types, slot, value.ty);
-        self.write_origin(slot, value.origin);
+        self.flow(slot, value);
         old != self.values[slot]
     }
 }

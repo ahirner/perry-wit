@@ -20,32 +20,17 @@ impl<'h> Solver<'h, '_> {
                 self.types.widened(self.operand(left).ty),
                 Ty::NUMBER | Ty::INT32
             )
-        {
-            if matches!(
+            && matches!(
                 **right,
                 Expr::LocalGet(_) | Expr::Integer(_) | Expr::Number(_)
-            ) && matches!(
+            )
+            && matches!(
                 self.types.widened(self.operand(right).ty),
                 Ty::NUMBER | Ty::INT32
-            ) && hir_compat::is_dense_fill(id, init, step, body)
-            {
-                self.guards.mark_dense_index(id);
-            }
-        } else if let Some(iteration) = self.index.locals.for_of(init)
-            && let Expr::Array(items, _) = iteration.source
-            && self
-                .types
-                .kind(self.operand(iteration.source).ty)
-                .is_array()
-            && items
-                .iter()
-                .all(|key| matches!(key, Expr::Integer(_) | Expr::Number(_)))
+            )
+            && hir_compat::is_dense_fill(id, init, step, body)
         {
-            let last = items.iter().filter_map(hir_compat::tuple_position).max();
-            let length = last.map_or(0, |last| last as u32 + 1);
-            if perry_mir::dense_capacity(0, length).is_some() {
-                self.guards.mark_dense_index(iteration.binding);
-            }
+            self.guards.mark_dense_index(id);
         }
     }
 

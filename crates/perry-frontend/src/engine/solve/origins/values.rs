@@ -1379,6 +1379,7 @@ impl<'h> Solver<'h, '_> {
                 }
             }
             Expr::Array(items, _) => {
+                self.facts.origins.literals.insert(index.index());
                 let base = self.facts.allocation(site);
                 self.stored_items(
                     site,

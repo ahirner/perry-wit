@@ -856,7 +856,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let ty = solver.element_read(inst, source, ty, elem);
                         let origin =
                             solver.bind_keys(lidx, source, origins::KeySource::Element(inst));
-                        Ok(Value::new(ty, origin))
+                        let range = solver.iterated_range(inst, source, ty);
+                        Ok(Value {
+                            range,
+                            ..Value::new(ty, origin)
+                        })
                     })?;
                     self.bind_value(inst, lidx, item, feedback);
                     self.write_local_value(s, lidx, item.ty)?;

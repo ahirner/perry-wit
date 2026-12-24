@@ -785,9 +785,11 @@ impl Solver<'_, '_> {
         holders: Provenance,
         field: Property,
     ) -> Range {
+        let primitive_length =
+            matches!(field, Property::Field(name) if self.types.name_str(name) == "length");
         let members = match holders {
             Provenance::Pending => return Range::Bottom,
-            Provenance::Known(members) if members != Members::Empty => members,
+            Provenance::Known(members) if members != Members::Empty || !primitive_length => members,
             _ => return Range::Unknown,
         };
         let mut range = Range::Bottom;

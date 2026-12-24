@@ -246,6 +246,9 @@ impl Solver<'_, '_> {
                         let storage = solver.facts.slot(Target::Named(target), key);
                         solver.record_timing(Fact::Storage(storage));
                         solver.write_loc(storage, value.ty);
+                        solver
+                            .facts
+                            .widen_range(storage, value.range, Feedback::Possible);
                     }
                 });
             }

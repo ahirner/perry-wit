@@ -195,25 +195,39 @@ impl Origins {
         target: Target,
         field: Property,
     ) -> Option<LocId> {
-        exclusive_data(types, field, self.suppliers(target, field))
+        let cursor = self.candidates(target, Member(Data, field));
+        if let Cursor::Sparse {
+            named: [None, _],
+            computed,
+            ..
+        } = cursor
+            && (computed.is_none() || matches!(field, Property::Field(_)))
+        {
+            return None;
+        }
+        exclusive_data(types, field, self.suppliers(target, field, cursor))
     }
 
     fn suppliers(
         &self,
         target: Target,
         field: Property,
+        mut cursor: Cursor,
     ) -> impl Iterator<Item = (Selector, LocId)> + '_ {
-        let mut cursor = self.candidates(target, Member(Data, field));
-        let listed = matches!(cursor, Cursor::All(Some(_)));
+        let (listed, reconfigured) = match cursor {
+            Cursor::All(head) => (head.is_some(), true),
+            Cursor::Sparse { reconfigured, .. } => (false, reconfigured),
+        };
         let unlisted = [
-            Selector::Prototype,
-            Selector::Integrity,
-            Member(Getter, field),
-            Member(Setter, field),
-            Selector::Reconfigured(field),
+            Some(Selector::Prototype),
+            Some(Selector::Integrity),
+            Some(Member(Getter, field)),
+            Some(Member(Setter, field)),
+            reconfigured.then_some(Selector::Reconfigured(field)),
         ]
         .map(|key| {
-            let row = self.slots.locate((target, key)).filter(|_| !listed)?;
+            let key = key.filter(|_| !listed)?;
+            let row = self.slots.locate((target, key))?;
             Some((key, self.slots.row(row).1.slot))
         });
         unlisted
@@ -240,7 +254,9 @@ impl Facts {
     ) -> Range {
         self.subscriptions.project(reader, Fact::Origin(base));
         let known = self.origins.holds_only_stored_values(base);
-        let rows = self.origins.suppliers(Target::Named(base), field);
+        let target = Target::Named(base);
+        let cursor = self.origins.candidates(target, Member(Data, field));
+        let rows = self.origins.suppliers(target, field, cursor);
         let rows = rows.map(|(key, slot)| {
             self.subscriptions.project(reader, Fact::Storage(slot));
             (key, self.values[slot].range)

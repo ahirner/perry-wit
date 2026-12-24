@@ -50,6 +50,15 @@ impl<'h> Solver<'h, '_> {
         self.type_range(ty).intersect(computed)
     }
 
+    pub(super) fn iterated_range(&mut self, reader: InstanceId, source: &Expr, ty: Ty) -> Range {
+        let base = self.operand(source);
+        let numbers = matches!(self.types.widened(ty), Ty::NUMBER | Ty::INT32);
+        if !numbers || !self.type_may_be_array(base.ty) {
+            return Range::Unknown;
+        }
+        self.held_range(reader, base.origin, Property::Element)
+    }
+
     fn returned_range(&mut self, reader: InstanceId, call: &Expr) -> Range {
         let resolution = self
             .index

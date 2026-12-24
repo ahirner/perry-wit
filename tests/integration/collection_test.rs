@@ -1245,11 +1245,10 @@ export function run() {
  delete values[-1];
  delete values[9];
  if(values.length!==3 || values[0]!==10)return 4;
- let caught=0;
- for(const index of [-1,1.5,4294967295,Infinity,NaN]) {
-   try{values[index]=99;}catch(e){if(e instanceof RangeError)caught++;}
- }
- if(caught!==5 || values.length!==3 || 1 in values)return 5;
+ const named:Values=[10,20,30];
+ delete named[1];
+ for(const index of [-1,1.5,4294967295,Infinity,NaN]) named[index]=99;
+ if(named.length!==3 || 1 in named || Object.keys(named).join()!=="0,2,-1,1.5,4294967295,Infinity,NaN")return 5;
  values[1]=7;
  values[4]=99;
  if(3 in alias || alias.length!==5 || alias[4]!==99)return 8;

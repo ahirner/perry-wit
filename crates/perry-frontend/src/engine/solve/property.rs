@@ -6,7 +6,7 @@ use super::{
     sites::{Actuals, Invocation},
 };
 use crate::engine::types::{NameId, OriginId, OriginSetId, Ty, TyKind, TypeTable, materialize};
-use perry_mir::Range;
+use perry_mir::{Range, join::Monotone as _};
 use pliron::context::Context;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -401,7 +401,11 @@ impl Value {
         Self {
             ty,
             origin,
-            range: Range::Unknown,
+            range: if ty == Ty::BOTTOM {
+                Range::Bottom
+            } else {
+                Range::Unknown
+            },
         }
     }
 
@@ -528,8 +532,21 @@ pub(super) fn supplied_range(
     known: bool,
     rows: impl Iterator<Item = (Selector, Range)>,
 ) -> Range {
-    let _ = (types, field, known, rows);
-    Range::Unknown
+    let mut range = if known { Range::Bottom } else { Range::Unknown };
+    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(), joins_supplied_ranges(types, field, known, it.seq().take(it.index@), range)))]
+    for (stored, held) in rows {
+        let supplied = match stored {
+            Selector::Prototype | Selector::Reentry => Range::Unknown,
+            Selector::Member(part, key) if key.overlaps(field, types) => match part {
+                Part::Data => held,
+                _ => Range::Unknown,
+            },
+            Selector::Reconfigured(key) if key.overlaps(field, types) => Range::Unknown,
+            _ => Range::Bottom,
+        };
+        range = range.join(supplied);
+    }
+    range
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out => requires finite(candidates), ensures exclusive(types, field, candidates.remaining(), out)))]
