@@ -632,8 +632,9 @@ impl Solver<'_, '_> {
                 return;
             }
             seen.push((a.min(b), a.max(b)));
-            let flat = !self.types.has_layout(x) && !self.types.has_layout(y);
-            if alignment.merges((p, q), flat) || self.facts.can_share_locations(self.types, a, b) {
+            if alignment.merges((p, q)) && !self.facts.span_levels(self.types, (a, x), (b, y))
+                || self.facts.can_share_locations(self.types, a, b)
+            {
                 self.align_layouts(x, y, alignment, seen);
                 self.facts.merge_layouts(self.types, a, b);
             }

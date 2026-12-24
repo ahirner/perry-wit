@@ -206,7 +206,7 @@ impl Solver<'_, '_> {
                     return Some(Callee::Supplied);
                 }
                 facts.subscriptions.read(reader, Fact::Origin(id));
-                if !self.body(reader).receives_unknown_functions() {
+                if !self.instances[reader].hosted {
                     return None;
                 }
                 false

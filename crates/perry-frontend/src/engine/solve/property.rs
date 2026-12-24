@@ -153,12 +153,6 @@ impl Body {
     pub(super) fn misses_changes(&self, exposed: bool, symbolic: bool) -> bool {
         exposed || symbolic && self.is_detached()
     }
-
-    /// Whether this body can receive a function that no caller supplies.
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns detached(*self)))]
-    pub(super) fn receives_unknown_functions(&self) -> bool {
-        self.hosted
-    }
 }
 
 #[derive(Default)]

@@ -22,7 +22,7 @@
 | [String length](native.rs) | R2 | `prefix + count × width` succeeds exactly through 1,073,741,823 bytes or 536,870,888 UTF-16 units. | Callers supply the spans, repetition count and unit. |
 | [Variant selection](carrier.rs) | R2 | Selected cases must agree on the present type. The least carrier includes every required absence. Empty cases require `undefined`. | The caller supplies surviving tags, lawful equality and a finite iterator. |
 | [Array keys](arrays.rs) | R2 | An instance key names the element that the caller asks for whenever the storage of the array lets it, and the stored element otherwise. The type that a replaced iterator yields holds for everything the array can store later. For a declared array it is the declared element. | The solver supplies the storage. It counts annotated parameters without functions as declared. |
-| [Array placement](arrays.rs) | R2 | A variable or collection entry whose type code gives declares the arrays it holds. An entry type inferred from its arrays leaves them undeclared, so that later writes can widen them. A call unites its argument with the parameter unless one of them is declared, whether or not the arrays nest. | The solver tells a given type from an inferred one and unites the locations. |
+| [Array placement](arrays.rs) | R2 | A variable or collection entry whose type code gives declares the arrays it holds. An entry type inferred from its arrays leaves them undeclared, so that later writes can widen them. A call unites its argument with the parameter unless one of them is declared, whatever they hold. | The solver tells a given type from an inferred one, unites the locations and keeps an array apart from the arrays inside it. |
 | [Array sharing](arrays.rs) | R1 | An array can share element storage with the instance that its key selects, whatever that instance has stored since another array created it. An array filled from a view of another can stand in for it, whatever code stores there later. | The model of storage leaves out nullish and nested elements. |
 | [Absent entries](absence.rs) | R2 | Growing storage takes the least type that admits its absences and the written ones. Objects share a type that admits both their absences only if their storage grows or already admits the same ones, so each of them can hold what code writes through that type. | The storage of `Map` and `Set` entries grows. The solver finds the objects that a write reaches. |
 | [Payload projection](carrier.rs) | R2 | Projection lists admitted tags in order and preserves whether each carries a payload. | The caller supplies the carrier and cases. |
@@ -40,7 +40,7 @@
 | [Key projection](../crates/perry-frontend/src/engine/solve/property.rs) | R3 | Projection maps an unresolved argument to `Any`, which covers every name. Concrete keys retain their identity. | Installation and descriptor transfer share this [law](property.rs). Substituting actual arguments happens outside it. |
 | [Indirect writes](property.rs) | R3 | Every non-native write to an object records its key, whichever body created the object. A prototype write covers every key. On a possible built-in it also answers prototype questions, which a write to an unknown key does not. A fresh entry announces its row. | The solver supplies the writer, the origins and whether the receiver may be a built-in. The invocation adapter classifies calls. |
 | [Installation lookup](property.rs) | R3 | A concrete lookup tests for an overlap in the shared or named row. A prototype question tests the shared row for replaced prototypes. A miss subscribes to the rows it tested. Other queries without a named bucket return true. | The change index starts valid and reader lists start sorted and unique. |
-| [Unreported changes](property.rs) | R3 | A body can run without a call edge if it is boxed, a constructor or a host entry. Such a body consults the index about every object that it did not create and can receive functions that no caller supplies. Any body consults the index about exposed objects. | The solver supplies the visibility of an object and whether its name is symbolic. |
+| [Unreported changes](property.rs) | R3 | A body can run without a call edge if it is boxed, a constructor or a host entry. Such a body consults the index about every object that it did not create. Any body consults the index about exposed objects. | The solver supplies the visibility of an object and whether its name is symbolic. |
 | [Lasting denials](property.rs) | R3 | A reader with unreported changes that was denied a property or prototype question runs again, at the latest once any guest write answers it. This holds after any history of lookups, publications, runs and retirements. | The solver changes the index and its subscriptions only through these operations. |
 | [Method probes](property.rs) | R3 | A match that preserves its origin takes priority over opaque matches. For a residual presence or prototype query without a match, the change index determines the answer. | A match loses its origin when its key names every text or every symbol. The solver supplies candidate rows, traverses prototypes and applies the answer. |
 | [Runtime lookup](holder.rs) | R2 | A readable lookup selects the nearest own entry along the permitted chain. A byte view claiming the key stops inheritance. | [Heap reads](adapters.rs) supply ownership and a parent of strictly lower rank. Interpreting an explicit null prototype is part of the adapter. |
@@ -107,7 +107,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Ty::yielded` | Yield the current element of an undeclared array | Array keys |
 | `Placement::declares` | Leave the arrays in every collection entry undeclared | Array placement |
 | `Placement::declares` | Declare the arrays in entries of an inferred type | Array placement |
-| `Alignment::merges` | Unite only arrays without nested arrays | Array placement |
+| `Alignment::merges` | Unite an undeclared argument with a declared parameter | Array placement |
 | `AbsenceStorage::after` | Keep the absences of growing storage | Absent entries |
 | `AbsenceStorage::shares` | Share fixed storage that admits different absences | Absent entries |
 | `Body::is_detached` | Count only host entries as bodies without a call edge | Unreported changes |
@@ -146,7 +146,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Queue::pop` | Leave the popped job marked as queued | MIR queue |
 | `Queue::pop` | Run dry while calls wait | MIR queue |
 | `Queue::wait` | Add a call that waits already | MIR queue |
-| `ephemeron::buckets` | Size the table by all its entries | Weak tables |
+| `ephemeron::buckets` | Leave no room beyond the live entries | Weak tables |
 | `deliver_demand` | Deliver no demand to the return sites | `optimization_test::integers::bitwise_operands_compute_in_32_bit_registers` |
 | `Width::join` | Keep the left width when no integer holds both | Monotone updates |
 | `Interval::coverage` | Prefer signed integers | Integer coverage |

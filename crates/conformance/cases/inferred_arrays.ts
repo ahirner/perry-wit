@@ -153,3 +153,27 @@ console.log(JSON.stringify(decoded));
   last.set("copy", { ...last.get("size")! });
   console.log("stored-layouts", all === copy, [...groups.values()].map(group => group.length).join(), last.get("copy")!.n);
 }
+{
+  type Keyed = { key: string };
+  const flag = Number("1") === 1;
+  const rows = new Map<string, Keyed>(), partial = new Map<string, Keyed | undefined>();
+  const names = new Set<string>(["a"]), nullable = new Set<string | null>();
+  (flag ? rows : partial).set("gone", undefined);
+  (flag ? names : nullable).add(null);
+  const read = (table: Map<string, Keyed>) => { for (const row of table.values()) return row.key; return "none"; };
+  let outcome = "";
+  try { outcome = read(rows); } catch (error) { outcome = (error as Error).name; }
+  console.log("shared-collections", outcome, [...names].map(name => name === null).join(), nullable.size);
+}
+{
+  const groups = new Map([["x", ["a"]]]), second = ["b"];
+  groups.set("y", second);
+  (second as any).push(1);
+  const kept = { list: [[1]] };
+  const keep = (values: any) => { kept.list = values; };
+  const numbers = [[5]], words = [[7]];
+  keep(numbers); keep(words);
+  (numbers as any)[0][1] = true; (words as any)[0][1] = "s";
+  console.log("inferred-entries", [...groups.values()].map(group => group.map(item => typeof item).join()).join("|"),
+    groups.get("y") === second, JSON.stringify(kept.list), JSON.stringify(numbers));
+}

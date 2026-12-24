@@ -22,7 +22,7 @@ pub(crate) struct Collection {
     pub(crate) is_set: bool,
 }
 
-fn identity(key: *mut u8) -> Option<*mut u8> {
+pub(crate) fn identity(key: *mut u8) -> Option<*mut u8> {
     (crate::json::is_object(key) || crate::json::unregistered_symbol(key))
         .then(|| crate::json::identity(key))
 }
@@ -157,7 +157,7 @@ impl Collection {
 
     fn insert(&mut self, key: *mut u8, value: *mut u8, allocate: impl FnOnce(Entry) -> *mut Entry) {
         if self.count >= self.capacity {
-            self.rehash(ephemeron::buckets(self.count, self.live().count()));
+            self.rehash(ephemeron::buckets(self.live().count()));
         }
         let bucket = self.bucket(key);
         unsafe {

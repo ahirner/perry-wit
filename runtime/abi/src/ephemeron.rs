@@ -10,9 +10,13 @@ pub const STRIDE: u32 = u32::MAX;
 #[cfg_attr(verus_keep_ghost, verus_verify(external))]
 pub static SHAPE: [u32; 2] = [STRIDE, 0];
 
-/// The buckets of a table that is full with `held` entries, of which `live` still have a key.
-#[cfg_attr(verus_keep_ghost, verus_spec(out => requires live <= held <= usize::MAX / 8, ensures roomy(live as int, out as int)))]
-pub fn buckets(held: usize, live: usize) -> usize {
-    let _ = live;
-    if held < 4 { 8 } else { 2 * held }
+/// The buckets of a table that leaves room for as many entries as are `live`.
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires live <= usize::MAX / 8, ensures roomy(live as int, out as int)))]
+pub fn buckets(live: usize) -> usize {
+    let mut buckets = 8;
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant doubled(buckets as int), buckets == 8 || buckets < 4 * live, decreases usize::MAX - buckets))]
+    while buckets < 2 * live {
+        buckets *= 2;
+    }
+    buckets
 }
