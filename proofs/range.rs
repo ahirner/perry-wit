@@ -26,6 +26,7 @@ mod brackets {
     pub open spec fn as_signed_word(v: int) -> i32 { (v % 0x1_0000_0000) as u32 as i32 }
     pub open spec fn smaller(x: int, y: int) -> int { if x < y { x } else { y } }
     pub open spec fn largest_consecutive_double() -> int { 0x20_0000_0000_0000 }
+    pub open spec fn consecutive_double(v: int) -> bool { -largest_consecutive_double() <= v <= largest_consecutive_double() }
     pub open spec fn rounds_to(v: int, double: int) -> bool {
         let end = largest_consecutive_double();
         if v < -end { double <= -end } else if v > end { end <= double } else { double == v }
@@ -83,9 +84,12 @@ mod brackets {
         pub open spec fn exact_in_doubles(self, a: Interval, b: Interval) -> bool {
             self.is_arithmetic() && a.bounded() && b.bounded() && self.within_box(a, b) && covers(Interval::CONSECUTIVE_DOUBLES.values(), self.results(a.values(), b.values()))
         }
+        pub open spec fn avoids_rounding(self, x: int, y: int) -> bool {
+            if self is Rem { consecutive_double(x) && consecutive_double(y) } else { consecutive_double(self.exact(x, y)) }
+        }
         pub open spec fn returned_by(self, r: Integer, observed: ObservedBits, x: int, y: int) -> bool {
             let (result, register) = (self.exact(x, y), r.wrapped(self.exact(r.wrapped(x), r.wrapped(y))));
-            self.within(x, y) && -largest_consecutive_double() <= result <= largest_consecutive_double() && match observed {
+            self.within(x, y) && self.avoids_rounding(x, y) && match observed {
                 ObservedBits::All => register == result && !self.negative_zero(x, y),
                 ObservedBits::Low => register == r.wrapped(result),
             }
@@ -186,9 +190,10 @@ mod brackets {
     }
     pub broadcast proof fn registers_compute(op: Operator, r: Integer, a: Range, b: Range, observed: ObservedBits, i: Interval)
         requires
-            op.is_arithmetic(), #[trigger] covers(i.values(), op.results(a.values(), b.values())), i.le(Interval::CONSECUTIVE_DOUBLES),
-            (a matches Range::Bounds(x) && b matches Range::Bounds(y) && op.within_box(x, y) && (op is Rem ==> x.le(r.range()) && y.le(r.range()))),
-            observed is All ==> i.le(r.range()) && !op.returns_negative_zero(a, b),
+            op.is_arithmetic(), #[trigger] covers(i.values(), op.results(a.values(), b.values())),
+            (a matches Range::Bounds(x) && b matches Range::Bounds(y) && op.within_box(x, y) && (op is Rem ==> x.le(r.range()) && y.le(r.range()) && x.le(Interval::CONSECUTIVE_DOUBLES) && y.le(Interval::CONSECUTIVE_DOUBLES))),
+            !(op is Rem) ==> i.le(Interval::CONSECUTIVE_DOUBLES) && (observed is All ==> i.le(r.range())),
+            observed is All ==> !op.returns_negative_zero(a, b),
         ensures #[trigger] op.computed_by(r, a, b, observed),
     {
         assert forall |x: int, y: int| modeled(x) && modeled(y) && a.values()(x) && b.values()(y) implies #[trigger] op.returned_by(r, observed, x, y) by {
@@ -197,7 +202,15 @@ mod brackets {
             assert(op.results(a.values(), b.values())(op.exact(x, y)));
             wrapped_operands_give_wrapped_results(op, r, x, y);
             r.wrapping_keeps_values_in_range(op.exact(x, y));
+            if op is Rem { remainder_stays_below(x, y); }
         }
+    }
+    proof fn remainder_stays_below(x: int, y: int)
+        requires Operator::Rem.within(x, y),
+        ensures 0 <= x % y <= x, x % y < y,
+    {
+        vstd::arithmetic::div_mod::lemma_mod_bound(x, y);
+        vstd::arithmetic::div_mod::lemma_mod_decreases(x as nat, y as nat);
     }
     proof fn wrapped_operands_give_wrapped_results(op: Operator, r: Integer, x: int, y: int)
         requires op.is_arithmetic(), op is Rem ==> r.range().lower <= x <= r.range().upper && r.range().lower <= y <= r.range().upper,
@@ -217,6 +230,7 @@ mod brackets {
         ensures
             (a matches Range::Bounds(p) && b matches Range::Bounds(q) && op.exact_in_doubles(p, q) && (observed is All ==> covers(r.range().values(), op.results(p.values(), q.values())))),
             observed is All ==> !op.returns_negative_zero(a, b),
+            op is Rem ==> (a matches Range::Bounds(p) && b matches Range::Bounds(q) && p.le(Interval::CONSECUTIVE_DOUBLES) && q.le(Interval::CONSECUTIVE_DOUBLES)),
     {
         let (p, q) = match (a, b) { (Range::Bounds(p), Range::Bounds(q)) => (p, q), _ => arbitrary() };
         assert forall |x: int, y: int| p.values()(x) && q.values()(y) implies #[trigger] op.within(x, y) by {
@@ -225,8 +239,10 @@ mod brackets {
         assert forall |v: int| #[trigger] op.results(p.values(), q.values())(v) implies Interval::CONSECUTIVE_DOUBLES.values()(v) && (observed is All ==> r.range().values()(v)) by {
             let (x, y) = choose |x: int, y: int| #[trigger] op.applies(x, y) && p.values()(x) && q.values()(y) && v == op.exact(x, y);
             assert(op.returned_by(r, observed, x, y));
+            if op is Rem { remainder_stays_below(x, y); }
             r.wrapping_keeps_values_in_range(op.exact(r.wrapped(x), r.wrapped(y)));
         }
+        assert(op.returned_by(r, observed, p.lower as int, q.lower as int) && op.returned_by(r, observed, p.upper as int, q.upper as int));
         if observed is All && op.returns_negative_zero(a, b) {
             let (x, y) = choose |x: int, y: int| modeled(x) && modeled(y) && a.values()(x) && b.values()(y) && #[trigger] op.negative_zero(x, y);
             assert(op.returned_by(r, observed, x, y));
@@ -295,7 +311,7 @@ mod brackets {
         match op {
             Operator::Add | Operator::Sub => {}
             Operator::Mul => signed(x, y),
-            Operator::Rem => { vstd::arithmetic::div_mod::lemma_mod_bound(x, y); vstd::arithmetic::div_mod::lemma_mod_decreases(x as nat, y as nat); }
+            Operator::Rem => remainder_stays_below(x, y),
             _ => {
                 let (a, b) = (x as u32, y as u32);
                 assert(a < 0x8000_0000 && b < 0x8000_0000 ==> {

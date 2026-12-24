@@ -1,5 +1,5 @@
 //! Numeric domains and range operations used by the compositional solver.
-use super::{Fact, Integer, Interval, Operator, Precision, Presence, Range, Solver, State};
+use super::{Fact, Integer, Interval, Precision, Presence, Range, Solver, State};
 use crate::{
     attrs::{BinaryKind, Integral},
     integers::BigIntConstOp,
@@ -106,14 +106,11 @@ pub(super) fn arithmetic_range(
     rhs: Range,
     precision: Precision,
 ) -> Range {
-    let operator = match kind {
-        BinaryKind::Add => Operator::Add,
-        BinaryKind::Sub => Operator::Sub,
-        BinaryKind::Mul => Operator::Mul,
-        _ if lhs == Range::Bottom || rhs == Range::Bottom => return Range::Bottom,
-        _ => return Range::Unknown,
-    };
-    lhs.combine(operator, rhs, precision)
+    match kind.operator() {
+        Some(operator) => lhs.combine(operator, rhs, precision),
+        None if lhs == Range::Bottom || rhs == Range::Bottom => Range::Bottom,
+        None => Range::Unknown,
+    }
 }
 
 pub(super) fn precision(ctx: &Context, result: Value) -> Precision {

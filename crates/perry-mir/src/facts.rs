@@ -4,7 +4,7 @@
 //! representation facts forward and required widths backward, including recursive calls.
 //! Rewriting runs after the analysis converges, fixing semantic wrap points before
 //! SCCP, inlining and other algebraic transformations.
-use crate::{semantics::OperationKind, types::PromiseType};
+use crate::{attrs::BinaryKind, semantics::OperationKind, types::PromiseType};
 use pliron::{
     builtin::{
         attributes::{IdentifierAttr, TypeAttr},
@@ -33,7 +33,7 @@ use carriers::Fact;
 use perry_abi::layout::{
     descriptor::Repr,
     numeric::{Integer, Interval},
-    range::{Ends, Feedback, ObservedBits, Operator, Precision, Range},
+    range::{Ends, Feedback, ObservedBits, Precision, Range},
 };
 pub(crate) mod guards;
 mod heap;
@@ -214,6 +214,13 @@ impl Body {
                 };
                 let operation = op.deref(ctx);
                 matches!(kind, OperationKind::Intrinsic(i) if i.int32_operands())
+                    || matches!(
+                        kind,
+                        OperationKind::Binary {
+                            op: BinaryKind::Rem,
+                            ..
+                        }
+                    )
                     || kind == OperationKind::NumericCast
                         && Integer::from_type(ctx, operation.get_result(0).get_type(ctx)).is_some()
                     || operation

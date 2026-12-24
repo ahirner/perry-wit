@@ -128,13 +128,17 @@ impl Operator {
             Range::Bounds(results) => results,
             Range::Unknown => return None,
         };
-        if matches!(self, Self::Rem) || !results.is_subset_of(Interval::CONSECUTIVE_DOUBLES) {
+        let held = match (self, lhs, rhs) {
+            (Self::Rem, Range::Bounds(a), Range::Bounds(b)) => a.join(b),
+            _ => results,
+        };
+        if !held.is_subset_of(Interval::CONSECUTIVE_DOUBLES) {
             return None;
         }
         match observed {
-            ObservedBits::Low => Some(domain),
+            ObservedBits::Low if !matches!(self, Self::Rem) => Some(domain),
             ObservedBits::All if self.may_return_negative_zero(lhs, rhs) => None,
-            ObservedBits::All => results.include(domain),
+            _ => held.include(domain),
         }
     }
 

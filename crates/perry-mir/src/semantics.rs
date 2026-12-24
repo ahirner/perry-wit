@@ -118,7 +118,7 @@ impl OperationKind {
 
     pub(crate) fn integer_arithmetic(self) -> Option<(BinaryKind, bool)> {
         match self {
-            Self::Binary { op, bigint } if bigint || op.is_ring_operation() => Some((op, bigint)),
+            Self::Binary { op, bigint } if bigint || op.operator().is_some() => Some((op, bigint)),
             _ => None,
         }
     }

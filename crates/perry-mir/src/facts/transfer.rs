@@ -599,7 +599,10 @@ impl Solver {
                     Range::of(domain),
                 );
             }
-            let width = self.analysis.states[id].usage(result).requirement();
+            let mut width = self.analysis.states[id].usage(result).requirement();
+            if kind == BinaryKind::Rem {
+                width = width.or(Some(Width::Fixed(Integer::I32)));
+            }
             for input in [lhs, rhs] {
                 self.require(id, input, Demand::Observed(width));
             }
@@ -614,23 +617,6 @@ impl Solver {
                     })
             });
             return self.arithmetic_result(ctx, id, kind, &[lhs, rhs], ranges, result);
-        }
-        if matches!(
-            kind,
-            OperationKind::Binary {
-                op: BinaryKind::Rem,
-                ..
-            }
-        ) {
-            let lhs = operation.get_operand(0);
-            let rhs = operation.get_operand(1);
-            let range = arithmetic_range(
-                BinaryKind::Rem,
-                self.analysis.states[id].range(lhs),
-                self.analysis.states[id].range(rhs),
-                precision(ctx, result),
-            );
-            return ValueFacts::numeric(Fact::Original, range);
         }
         if kind == OperationKind::Intrinsic(Intrinsic::BigIntNegate) {
             let domain = self.analysis.keys[id]
