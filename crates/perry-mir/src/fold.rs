@@ -189,7 +189,7 @@ impl CanonicalizeInterface for ConcatOp {
 }
 
 impl NumericCastOp {
-    fn exact_integer(&self, ctx: &Context) -> Option<(Value, TypedHandle<IntegerType>)> {
+    pub(crate) fn exact_integer(&self, ctx: &Context) -> Option<(Value, TypedHandle<IntegerType>)> {
         let input = self.get_operand(ctx);
         let source = crate::typed::<IntegerType>(ctx, input.get_type(ctx))?;
         let width = source.deref(ctx).width();

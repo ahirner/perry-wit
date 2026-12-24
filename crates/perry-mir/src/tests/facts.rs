@@ -296,6 +296,7 @@ builtin.module @lengths { ^module():
             }
         }
         canonicalize(module, ctx)?;
+        let run = function(ctx, module, "run");
         let (mut checked, mut length) = (false, false);
         for op in crate::aggregates::operations(ctx, &run) {
             checked |= Operation::is_op::<ArrayGetOp>(op, ctx);

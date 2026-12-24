@@ -8,6 +8,7 @@ use crate::{
 use pliron::{
     basic_block::BasicBlock,
     builtin::{
+        attributes::FPDoubleAttr,
         op_interfaces::{BranchOpInterface, OneResultInterface},
         ops::ConstantOp,
         types::{FP64Type, IntegerType, Signedness},
@@ -37,12 +38,19 @@ fn literal(ctx: &Context, value: Value) -> Option<u64> {
     value.try_into().ok().filter(|_| exact)
 }
 
+fn without_exact_cast(ctx: &Context, value: Value) -> Value {
+    value
+        .defining_op()
+        .and_then(|op| Operation::get_op::<NumericCastOp>(op, ctx)?.exact_integer(ctx))
+        .map_or(value, |(input, _)| input)
+}
+
 struct EmptyLoop {
     branch: CondBrOp,
     header: Ptr<BasicBlock>,
     comparison: Ptr<Operation>,
     bound: Value,
-    minimum: Option<Value>,
+    nonnegative: bool,
 }
 
 enum CountedLoop {
@@ -87,7 +95,8 @@ impl CountedLoop {
 
         let comparison = branch.get_operand_condition(ctx).defining_op()?;
         let test = Operation::get_op::<CompareOp>(comparison, ctx)?;
-        let index = comparison.deref(ctx).get_operand(0);
+        let compared = comparison.deref(ctx).get_operand(0);
+        let index = without_exact_cast(ctx, compared);
         let bound = comparison.deref(ctx).get_operand(1);
         let index_pos = header.deref(ctx).arguments().position(|arg| arg == index)?;
         if test.kind(ctx) != CompareKind::Lt
@@ -108,11 +117,11 @@ impl CountedLoop {
         };
         if let Some(limit) = literal(ctx, bound)
             && u32::try_from(limit).is_ok()
-            && index.get_type(ctx).deref(ctx).is::<FP64Type>()
         {
             increments(index_pos, index)?;
             let store = body.deref(ctx).iter(ctx).find(|&item| {
-                Operation::is_op::<ArraySetOp>(item, ctx) && item.deref(ctx).get_operand(1) == index
+                Operation::is_op::<ArraySetOp>(item, ctx)
+                    && without_exact_cast(ctx, item.deref(ctx).get_operand(1)) == index
             })?;
             let array = store.deref(ctx).get_operand(0);
             let allocation = array.defining_op()?;
@@ -148,11 +157,11 @@ impl CountedLoop {
         if input.get_parent_block(ctx) == Some(header) && length.is_none() {
             return None;
         }
-        if header
-            .deref(ctx)
-            .iter(ctx)
-            .any(|item| item != op && item != comparison && item != cast && Some(item) != length)
-        {
+        if header.deref(ctx).iter(ctx).any(|item| {
+            ![op, comparison, cast].contains(&item)
+                && Some(item) != length
+                && Some(item) != compared.defining_op()
+        }) {
             return None;
         }
         for (i, arg) in header.deref(ctx).arguments().enumerate() {
@@ -180,7 +189,7 @@ impl CountedLoop {
             header,
             comparison,
             bound,
-            minimum: (!unsigned).then(|| entry.deref(ctx).get_operand(index_pos)),
+            nonnegative: unsigned,
         }))
     }
 }
@@ -224,13 +233,21 @@ pub(super) fn fold(root: Ptr<Operation>, ctx: &mut Context) -> IRStatus {
             CountedLoop::Empty(count) => count,
         };
         rewriter.set_insertion_point_before_operation(count.comparison);
-        let trips = if let Some(zero) = count.minimum {
-            let max = IntrinsicOp::new(ctx, Intrinsic::MathMax, vec![zero, count.bound]);
+        let trips = if count.nonnegative {
+            count.bound
+        } else {
+            let zero = ConstantOp::new(ctx, Box::new(FPDoubleAttr::from(0.0)));
+            rewriter.insert_op(ctx, &zero);
+            let inputs = vec![zero.get_result(ctx), count.bound];
+            let max = IntrinsicOp::new(ctx, Intrinsic::MathMax, inputs);
             rewriter.insert_op(ctx, &max);
             max.get_operation().deref(ctx).get_result(0)
-        } else {
-            count.bound
         };
+        let compared = count.comparison.deref(ctx).get_operand(0);
+        if let Some(cast) = compared.defining_op() {
+            rewriter.replace_value_uses_with(ctx, compared, trips);
+            rewriter.erase_operation(ctx, cast);
+        }
         let counters: Vec<_> = count.header.deref(ctx).arguments().collect();
         for arg in counters {
             let ty = arg.get_type(ctx);
