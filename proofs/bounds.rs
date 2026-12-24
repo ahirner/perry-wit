@@ -1,25 +1,21 @@
 use crate::law::raises;
-pub(crate) use writes::*;
+pub(crate) use keys::*;
 verus! {
-broadcast use writes::ends_are_written;
-mod writes {
+broadcast use keys::ends_are_written;
+mod keys {
     use super::*;
-    use crate::{law::Cases, native::allocatable};
-    pub(crate) ghost struct Write { pub(crate) dense_prefix: u32, pub(crate) integer_key: Option<int> }
-    pub(crate) open spec fn outside_dense_storage() -> Cases<Write> {
-        |w: Write| w.integer_key matches Some(i) ==> i < 0 || w.dense_prefix < i && !allocatable((i + 1) * 8)
+    use crate::law::Cases;
+    /// The number keys in a range: an integer, or None for any other number.
+    pub(crate) open spec fn written(keys: Range) -> Cases<Option<int>> {
+        |key: Option<int>| match key { Some(i) => keys.values()(i), None => keys is Unknown }
     }
-    pub(crate) open spec fn admitted(dense: bool) -> Cases<Write> { |w: Write| dense ==> !outside_dense_storage()(w) }
-    pub(crate) open spec fn written(dense: bool, key: Range) -> Cases<Write> {
-        |w: Write| admitted(dense)(w) && match w.integer_key { Some(i) => key.values()(i), None => key is Unknown }
-    }
-    pub(crate) open spec fn first(integer_key: Option<int>) -> Write { Write { dense_prefix: 0, integer_key } }
-    pub(crate) broadcast proof fn ends_are_written(key: Range)
-        requires key matches Range::Bounds(i) ==> i.lower <= i.upper,
+    pub(crate) open spec fn names_a_property() -> Cases<Option<int>> { |key: Option<int>| !(key matches Some(i) && 0 <= i < u32::MAX) }
+    pub(crate) broadcast proof fn ends_are_written(keys: Range)
+        requires keys matches Range::Bounds(i) ==> i.lower <= i.upper,
         ensures
-            #![trigger written(false, key)]
-            key is Unknown ==> written(false, key)(first(None)),
-            key matches Range::Bounds(i) ==> written(false, key)(first(Some(i.lower as int))) && written(false, key)(first(Some(i.upper as int))),
+            #![trigger written(keys)]
+            keys is Unknown ==> written(keys)(None),
+            keys matches Range::Bounds(i) ==> written(keys)(Some(i.lower as int)) && written(keys)(Some(i.upper as int)),
     {}
 }
 }
