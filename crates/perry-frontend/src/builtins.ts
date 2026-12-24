@@ -538,6 +538,30 @@ export function bigintToString<R>(this: unknown, radix: R): string {
   return radix === undefined ? bigint_display(value) : bigint_to_string(value, radixOf(radix));
 }
 
+function bitCount<B>(bits: B): bigint {
+  const count = integerOf(bits);
+  if (count < 0 || count > 9007199254740991) {
+    throw new RangeError("Invalid value: not (convertible to) a safe integer");
+  }
+  return BigInt(count);
+}
+
+export function bigintAsUintN<B, V>(bits: B, value: V): bigint {
+  const count = bitCount(bits);
+  const integer = elementBigInt(value);
+  return integer >> count === 0n ? integer : integer & ((1n << count) - 1n);
+}
+
+export function bigintAsIntN<B, V>(bits: B, value: V): bigint {
+  const count = bitCount(bits);
+  const integer = elementBigInt(value);
+  if (count === 0n) { return 0n; }
+  const signs = integer >> (count - 1n);
+  if (signs === 0n || signs === -1n) { return integer; }
+  const sign = 1n << (count - 1n);
+  return ((integer & ((sign << 1n) - 1n)) ^ sign) - sign;
+}
+
 /** The time value of the UTC fields of which a call passes `count`. */
 function utcTime<Y, M, D, H, N, S, L>(count: number, year: Y, month: M, day: D, hours: H, minutes: N, seconds: S, ms: L): number {
   return date_utc(toNumber(year), count > 1 ? toNumber(month) : 0, count > 2 ? toNumber(day) : 1,

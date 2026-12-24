@@ -30,6 +30,7 @@ fn bigint_arithmetic_is_exact_beyond_transport_widths() -> Result<()> {
 world boundary {
     export describe: func(a: s64, b: u64) -> string;
     export bits: func(a: s64, b: u64) -> string;
+    export wrapped: func(a: s64, b: u64) -> string;
     export powers: func(n: u32, seed: u64) -> string;
     export unsigned: func(a: u64, b: u64) -> u64;
     export signed: func(a: s64, b: s64) -> s64;
@@ -53,6 +54,10 @@ export function bits(a: bigint, b: bigint) {
     const count = b & 63n;
     const mixed = ((a * b - (a ^ b)) << count) & 0xffffffffffffffffn;
     return [a & b, a | b, a ^ b, ~a, a << count, a >> count, a >> -count, a << -count, mixed].join(':');
+}
+export function wrapped(a: bigint, b: bigint) {
+    const count = Number(b & 63n);
+    return [BigInt.asUintN(64, a * b), BigInt.asIntN(8, a), BigInt.asUintN(count, a), BigInt.asIntN(count, a)].join(':');
 }
 export function powers(n: number, seed: bigint) {
     let value = seed;
@@ -120,6 +125,14 @@ export function literals() {
                     left ^ right,
                     !left,
                 ),
+            )?;
+            let product = left.wrapping_mul(right) as u64;
+            let low = left & ((1 << count) - 1);
+            let signed = low - ((low >> count.saturating_sub(1) & 1) << count);
+            instance.check(
+                "wrapped",
+                (a, b),
+                &format!("{product}:{}:{low}:{signed}", a as i8),
             )?;
         }
     }

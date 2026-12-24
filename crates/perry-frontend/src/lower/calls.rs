@@ -311,6 +311,19 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .invoke_constructor(ctx, callee, call.args, new_target)
                     .map(Some);
             }
+            Callee::Builtin(function @ ("bigintAsIntN" | "bigintAsUintN"))
+                if let Some([bits, value]) = call.args.plain()
+                    && let Some(width @ 1..=64) = hir_compat::literal_count(bits) =>
+            {
+                let value = self.expression(ctx, value)?;
+                if value.get_type(ctx).deref(ctx).is::<BigIntType>() {
+                    let signed = function == "bigintAsIntN";
+                    return Ok(Some(self.low_bits(ctx, value, width, signed)));
+                }
+                let bits = self.number(ctx, width.into());
+                let args = CallArguments::Values(&[bits, value]);
+                return target.invoke(self, ctx, None, None, args);
+            }
             _ => return self.invoke_static_callee(ctx, target, call, args),
         };
         let throwing = target == CallTarget::ThrowTypeError;
@@ -353,6 +366,17 @@ impl<'s> FunctionBuilder<'s, '_> {
             (self.call_operand(ctx, target, callee)?, None)
         };
         target.invoke(self, ctx, callable, receiver, args)
+    }
+
+    fn low_bits(&mut self, ctx: &mut Context, value: Value, width: u32, signed: bool) -> Value {
+        let mask = self.bigint_constant(ctx, u64::MAX >> (64 - width));
+        let bits = self.binary(ctx, BinaryKind::And, value, mask);
+        if !signed {
+            return bits;
+        }
+        let sign = self.bigint_constant(ctx, 1 << (width - 1));
+        let flipped = self.binary(ctx, BinaryKind::Xor, bits, sign);
+        self.binary(ctx, BinaryKind::Sub, flipped, sign)
     }
 
     /// Call the built-in `original` through its instance `direct` while `method` still is that

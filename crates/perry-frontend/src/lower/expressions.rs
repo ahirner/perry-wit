@@ -682,9 +682,23 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let width = u32::try_from(value.bw())
             .map_err(|_| Diagnostic::unsupported("bigint literal too large"))?;
+        Ok(self.bigint_magnitude(ctx, width, value))
+    }
+
+    pub(super) fn bigint_constant(&mut self, ctx: &mut Context, value: u64) -> Value {
+        use pliron::utils::apint::{APInt, bw};
+        self.bigint_magnitude(ctx, u64::BITS, APInt::from_u64(value, bw(64)))
+    }
+
+    fn bigint_magnitude(
+        &mut self,
+        ctx: &mut Context,
+        width: u32,
+        value: pliron::utils::apint::APInt,
+    ) -> Value {
         let ty = IntegerType::get(ctx, width, Signedness::Unsigned);
         let magnitude = IntegerAttr::new(ty, value);
-        Ok(self.emit_value(perry_mir::BigIntConstOp::new(ctx, magnitude), ctx))
+        self.emit_value(perry_mir::BigIntConstOp::new(ctx, magnitude), ctx)
     }
 
     /// Without a contextual type, the literal has no present payload.

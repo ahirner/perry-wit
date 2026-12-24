@@ -325,6 +325,8 @@ pub(crate) fn static_function(class: &str, name: &str) -> Option<&'static str> {
     match (class, name) {
         ("Promise", "allSettled") => return Some("promiseAllSettled"),
         ("Array", "from") => return Some("arrayFromItems"),
+        ("BigInt", "asIntN") => return Some("bigintAsIntN"),
+        ("BigInt", "asUintN") => return Some("bigintAsUintN"),
         ("Uint8Array", "from") => return Some("bytesFrom"),
         ("Uint8Array", "of") => return Some("bytesOfItems"),
         (_, "from" | "of") if perry_hir::ir::typed_array_kind_for_name(class).is_some() => {
