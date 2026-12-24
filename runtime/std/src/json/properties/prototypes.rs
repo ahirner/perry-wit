@@ -279,6 +279,23 @@ fn install_parent(value: Json, parent: Json) -> bool {
     true
 }
 
+/// Whether the built-in constructor behind `callee` converts or rejects `argument` before it reads
+/// the prototype of `new.target`.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_reads_prototype_last(callee: Json, argument: Json) -> bool {
+    let prototype = object_member(
+        storage(reflection::std_json_function_target(callee)),
+        b"prototype",
+    );
+    let argument = reflection::bound_arguments(callee)
+        .and_then(|mut bound| bound.nth(1))
+        .unwrap_or(argument);
+    let builds = |names: &[&[u8]]| (names.iter()).any(|name| prototype == builtin_prototype(name));
+    builds(&[b"Number", b"String", b"Date", b"DataView"])
+        || builds(&[b"Promise"]) && tag(argument) != FUNCTION
+        || builds(&[b"WeakRef"]) && crate::weak::identity(argument).is_none()
+}
+
 /// A top-level construction supplies its `new.target`. A call to `super` borrows
 /// its receiver and leaves the outer constructor to finish the shared layout.
 #[unsafe(no_mangle)]
