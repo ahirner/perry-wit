@@ -109,7 +109,7 @@ fn takes_integer(
         Some(OperationKind::Project(_) | OperationKind::Load | OperationKind::Await) => false,
         Some(OperationKind::Intrinsic(intrinsic)) => {
             matches!(intrinsic, Intrinsic::BytesAt | Intrinsic::ParseInt)
-                || intrinsic.int32_operands()
+                || intrinsic.word_operator().is_some()
                 || intrinsic.preserves_integers()
                     && value.defining_op().is_some_and(|op| {
                         op.deref(ctx)

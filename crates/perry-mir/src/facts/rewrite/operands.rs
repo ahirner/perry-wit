@@ -127,7 +127,7 @@ fn intrinsic_operand_types(
     expected: &mut [TypeHandle],
 ) {
     match intrinsic {
-        _ if intrinsic.int32_operands() => {
+        _ if intrinsic.word_operator().is_some() => {
             for (expected, arg) in expected.iter_mut().zip(op.deref(ctx).operands()) {
                 let ty = arg.get_type(ctx);
                 if Integer::from_type(ctx, ty).is_some() {

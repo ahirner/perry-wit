@@ -119,7 +119,9 @@ impl OperationKind {
 
     pub(crate) fn integer_arithmetic(self) -> Option<(BinaryKind, bool)> {
         match self {
-            Self::Binary { op, bigint } if bigint || op.operator(Precision::Double).is_some() => {
+            Self::Binary { op, bigint }
+                if bigint || op.operator().yields_integers(Precision::Double) =>
+            {
                 Some((op, bigint))
             }
             _ => None,

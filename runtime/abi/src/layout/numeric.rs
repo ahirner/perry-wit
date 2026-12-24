@@ -98,6 +98,39 @@ impl Interval {
         self.join(domain.limits()).coverage().0
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        out matches Some((n, p)) ==> self.straddles() == 1 && n == self.negatives() && p == self.nonnegatives(),
+        out is None ==> self.straddles() == 0))]
+    pub fn signs(self) -> Option<(Self, Self)> {
+        if self.lower < 0 && self.upper >= 0 {
+            Some((Self { upper: -1, ..self }, Self { lower: 0, ..self }))
+        } else {
+            None
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns (Self { lower: 0i128, upper })))]
+    pub fn up_to(upper: i128) -> Self {
+        Self { lower: 0, upper }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.complemented()))]
+    pub fn complement(self) -> Self {
+        Self {
+            lower: -1 - self.upper,
+            upper: -1 - self.lower,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns if self.lower < 0 { self.complemented() } else { self }))]
+    pub fn magnitudes(self) -> Self {
+        if self.lower < 0 {
+            self.complement()
+        } else {
+            self
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_verify(external))]
     pub fn compare(self, rhs: Self, less: bool, equal: bool, greater: bool) -> Option<bool> {
         if self.upper < rhs.lower {

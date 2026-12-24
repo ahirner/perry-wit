@@ -107,10 +107,13 @@ pub(super) fn arithmetic_range(
     rhs: Range,
     precision: Precision,
 ) -> Range {
-    match kind.operator(precision) {
-        Some(operator) => lhs.combine(operator, rhs, precision),
-        None if lhs == Range::Bottom || rhs == Range::Bottom => Range::Bottom,
-        None => Range::Unknown,
+    let operator = kind.operator();
+    if operator.yields_integers(precision) {
+        lhs.combine(operator, rhs, precision)
+    } else if lhs == Range::Bottom || rhs == Range::Bottom {
+        Range::Bottom
+    } else {
+        Range::Unknown
     }
 }
 

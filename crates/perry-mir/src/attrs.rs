@@ -1,5 +1,5 @@
 //! Attributes of the `perry` dialect.
-use perry_abi::layout::range::{Operator, Precision};
+use perry_abi::layout::range::Operator;
 use pliron::{
     attribute::Attribute,
     builtin::{
@@ -28,7 +28,7 @@ pub struct OptimizationStatistics {
 mod absence;
 pub use absence::Absence;
 
-/// Arithmetic on IEEE-754 doubles with ECMAScript semantics (`%` is `fmod`).
+/// Operators on numbers and bigints with ECMAScript semantics (`%` on numbers is `fmod`).
 #[pliron_attr(name = "perry.binary_kind", format, verifier = "succ")]
 #[derive(PartialEq, Eq, Clone, Copy, Debug, Hash)]
 pub enum BinaryKind {
@@ -37,16 +37,26 @@ pub enum BinaryKind {
     Mul,
     Div,
     Rem,
+    And,
+    Or,
+    Xor,
+    Shl,
+    Shr,
 }
 
 impl BinaryKind {
-    pub(crate) fn operator(self, precision: Precision) -> Option<Operator> {
+    pub fn operator(self) -> Operator {
         match self {
-            Self::Add => Some(Operator::Add),
-            Self::Sub => Some(Operator::Sub),
-            Self::Mul => Some(Operator::Mul),
-            Self::Rem => Some(Operator::Rem),
-            Self::Div => (precision == Precision::Exact).then_some(Operator::Div),
+            Self::Add => Operator::Add,
+            Self::Sub => Operator::Sub,
+            Self::Mul => Operator::Mul,
+            Self::Div => Operator::Div,
+            Self::Rem => Operator::Rem,
+            Self::And => Operator::And,
+            Self::Or => Operator::Or,
+            Self::Xor => Operator::Xor,
+            Self::Shl => Operator::Shl,
+            Self::Shr => Operator::Shr,
         }
     }
 }

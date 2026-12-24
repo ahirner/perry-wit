@@ -184,7 +184,7 @@ pub(crate) fn native_ty(ctx: &Context, types: &mut TypeTable, kind: Kind) -> Ty 
 pub(crate) enum Binary {
     Arithmetic(BinaryKind, Intrinsic),
     Power,
-    Bitwise(Intrinsic),
+    Bitwise(Intrinsic, Option<BinaryKind>),
 }
 
 impl From<BinaryOp> for Binary {
@@ -196,12 +196,12 @@ impl From<BinaryOp> for Binary {
             BinaryOp::Div => Self::Arithmetic(BinaryKind::Div, Intrinsic::JsonDiv),
             BinaryOp::Mod => Self::Arithmetic(BinaryKind::Rem, Intrinsic::JsonRem),
             BinaryOp::Pow => Self::Power,
-            BinaryOp::BitAnd => Self::Bitwise(Intrinsic::BitAnd),
-            BinaryOp::BitOr => Self::Bitwise(Intrinsic::BitOr),
-            BinaryOp::BitXor => Self::Bitwise(Intrinsic::BitXor),
-            BinaryOp::Shl => Self::Bitwise(Intrinsic::ShiftLeft),
-            BinaryOp::Shr => Self::Bitwise(Intrinsic::ShiftRight),
-            BinaryOp::UShr => Self::Bitwise(Intrinsic::ShiftRightUnsigned),
+            BinaryOp::BitAnd => Self::Bitwise(Intrinsic::BitAnd, Some(BinaryKind::And)),
+            BinaryOp::BitOr => Self::Bitwise(Intrinsic::BitOr, Some(BinaryKind::Or)),
+            BinaryOp::BitXor => Self::Bitwise(Intrinsic::BitXor, Some(BinaryKind::Xor)),
+            BinaryOp::Shl => Self::Bitwise(Intrinsic::ShiftLeft, Some(BinaryKind::Shl)),
+            BinaryOp::Shr => Self::Bitwise(Intrinsic::ShiftRight, Some(BinaryKind::Shr)),
+            BinaryOp::UShr => Self::Bitwise(Intrinsic::ShiftRightUnsigned, None),
         }
     }
 }
@@ -238,7 +238,7 @@ impl Binary {
         if operands.contains(&Ty::BOTTOM) {
             return Ty::BOTTOM;
         }
-        if let Self::Bitwise(_) = self {
+        if let Self::Bitwise(..) = self {
             return if operands == [Ty::BIGINT; 2] {
                 Ty::BIGINT
             } else {

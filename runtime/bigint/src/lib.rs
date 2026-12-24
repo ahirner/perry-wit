@@ -19,6 +19,8 @@ pub(crate) extern "C" fn std_bigint_number_order(value: &Integer, number: f64) -
     order_number(value, number).map_or(f64::NAN, |order| f64::from(order as i8))
 }
 
+const MAX_BITS: u64 = 1 << 30;
+
 fn bigint(value: &Integer) -> BigInt {
     let sign = if value.negative == 0 {
         Sign::Plus
@@ -105,6 +107,33 @@ binary!(std_bigint_add, +);
 #[cfg(not(target_arch = "wasm32"))]
 binary!(std_bigint_sub, -);
 binary!(std_bigint_mul, *);
+binary!(std_bigint_and, &);
+binary!(std_bigint_or, |);
+binary!(std_bigint_xor, ^);
+
+fn shift(value: &Integer, count: &Integer, left: bool) -> *mut Integer {
+    let grows = left == (count.negative == 0) && !value.is_zero();
+    let distance = bigint(count).magnitude().to_u64().unwrap_or(u64::MAX);
+    let value = bigint(value);
+    if !grows {
+        return store(value >> distance);
+    }
+    if distance >= MAX_BITS {
+        perry_rt_sys::raise_static!(runtime::RANGE_ERROR, "Maximum BigInt size exceeded");
+        return ptr::null_mut();
+    }
+    store(value << distance)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_bigint_shl(a: &Integer, b: &Integer) -> *mut Integer {
+    shift(a, b, true)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_bigint_shr(a: &Integer, b: &Integer) -> *mut Integer {
+    shift(a, b, false)
+}
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_bigint_compare(a: &Integer, b: &Integer) -> i32 {

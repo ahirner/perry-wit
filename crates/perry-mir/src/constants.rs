@@ -73,6 +73,7 @@ impl BinaryOp {
                 BinaryKind::Mul => lhs * rhs,
                 BinaryKind::Div => lhs / rhs,
                 BinaryKind::Rem => lhs % rhs,
+                _ => return None,
             };
             return Some(Box::new(FPDoubleAttr::from(result)));
         }
@@ -84,7 +85,7 @@ impl BinaryOp {
             BinaryKind::Add => lhs.value().add(&rhs.value()),
             BinaryKind::Sub => lhs.value().sub(&rhs.value()),
             BinaryKind::Mul => lhs.value().mul(&rhs.value()),
-            BinaryKind::Div | BinaryKind::Rem => return None,
+            _ => return None,
         };
         Some(Box::new(IntegerAttr::new(lhs.get_type(), result)))
     }

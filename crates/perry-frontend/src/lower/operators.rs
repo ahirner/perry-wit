@@ -83,7 +83,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let json = match operation {
             Binary::Arithmetic(_, boxed) => Some(boxed),
             Binary::Power => Some(Intrinsic::JsonPow),
-            Binary::Bitwise(_) => None,
+            Binary::Bitwise(..) => None,
         };
         if let Some(intrinsic) = json
             && (!matches!(result, Ty::BIGINT | Ty::NUMBER)
@@ -154,10 +154,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             (
                 (Kind::Number, Kind::Number) | (Kind::BigInt, Kind::BigInt),
                 Binary::Arithmetic(kind, _),
-            ) => return Ok(self.binary(ctx, kind, lhs, rhs)),
+            )
+            | ((Kind::BigInt, Kind::BigInt), Binary::Bitwise(_, Some(kind))) => {
+                return Ok(self.binary(ctx, kind, lhs, rhs));
+            }
             ((Kind::Number, Kind::Number), Binary::Power) => Intrinsic::MathPow,
             ((Kind::BigInt, Kind::BigInt), Binary::Power) => Intrinsic::BigIntPow,
-            ((Kind::Number, Kind::Number), Binary::Bitwise(intrinsic)) => intrinsic,
+            ((Kind::Number, Kind::Number), Binary::Bitwise(intrinsic, _)) => intrinsic,
             ((left, right), _) => bail_diag!(
                 codes::UNSUPPORTED_OPERATOR,
                 "operator {op:?} on {} and {} is not supported yet",

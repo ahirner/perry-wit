@@ -147,21 +147,18 @@ fn constant_range(bits: u64) -> Range {
 
 fn binary_range(op: BinaryOp, left: Range, right: Range) -> Range {
     let arithmetic = |operator| left.combine(operator, right, Precision::Double);
-    let shifted = |domain| match left.combine(Operator::Shr, right, Precision::Double) {
-        Range::Unknown => Range::of(Some(domain)),
-        range => range,
-    };
+    let word = |operator, word| left.combine_words(operator, right, word);
     match op {
         BinaryOp::Add => arithmetic(Operator::Add),
         BinaryOp::Sub => arithmetic(Operator::Sub),
         BinaryOp::Mul => arithmetic(Operator::Mul),
-        BinaryOp::Mod => left.combine(Operator::Rem, right, Precision::Double),
-        BinaryOp::BitAnd => left.combine_words(Operator::And, right, Integer::I32),
-        BinaryOp::BitOr => left.combine_words(Operator::Or, right, Integer::I32),
-        BinaryOp::BitXor => left.combine_words(Operator::Xor, right, Integer::I32),
-        BinaryOp::Shr => shifted(Integer::I32),
-        BinaryOp::UShr => shifted(Integer::U32),
-        BinaryOp::Shl => Range::of(Some(Integer::I32)),
+        BinaryOp::Mod => arithmetic(Operator::Rem),
+        BinaryOp::BitAnd => word(Operator::And, Integer::I32),
+        BinaryOp::BitOr => word(Operator::Or, Integer::I32),
+        BinaryOp::BitXor => word(Operator::Xor, Integer::I32),
+        BinaryOp::Shr => word(Operator::Shr, Integer::I32),
+        BinaryOp::UShr => word(Operator::Shr, Integer::U32),
+        BinaryOp::Shl => word(Operator::Shl, Integer::I32),
         BinaryOp::Div | BinaryOp::Pow => Range::Unknown,
     }
 }

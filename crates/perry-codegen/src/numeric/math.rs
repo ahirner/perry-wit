@@ -1,6 +1,5 @@
 //! Lower Math and bitwise intrinsics.
 use crate::function::FunctionLowering;
-use perry_abi::layout::numeric::Integer;
 use perry_mir::{CompareKind, Intrinsic};
 use perry_wit_diagnostics::Result;
 use pliron::{
@@ -18,20 +17,8 @@ impl FunctionLowering<'_, '_> {
         op: Ptr<Operation>,
         intrinsic: Intrinsic,
     ) -> Result<Option<Value>> {
-        let opcode = match intrinsic {
-            Intrinsic::MathImul => NumOpcode::I32Mul,
-            Intrinsic::BitAnd => NumOpcode::I32And,
-            Intrinsic::BitOr => NumOpcode::I32Or,
-            Intrinsic::BitXor | Intrinsic::BitNot => NumOpcode::I32Xor,
-            Intrinsic::ShiftLeft => NumOpcode::I32Shl,
-            Intrinsic::ShiftRight => NumOpcode::I32ShrS,
-            Intrinsic::ShiftRightUnsigned => NumOpcode::I32ShrU,
-            _ => return Ok(None),
-        };
-        let domain = if intrinsic == Intrinsic::ShiftRightUnsigned {
-            Integer::U32
-        } else {
-            Integer::I32
+        let Some((operator, domain)) = intrinsic.word_operator() else {
+            return Ok(None);
         };
         let integer_ty: TypeHandle = perry_mir::integer_type(ctx, domain).into();
         let mut args = Vec::with_capacity(2);
@@ -43,7 +30,7 @@ impl FunctionLowering<'_, '_> {
             args.push(self.i32_const(ctx, -1));
         }
         // Wasm shifts mask their count to five bits, as JavaScript requires.
-        let bits = self.num(ctx, opcode, args);
+        let bits = self.num(ctx, super::register_opcode(operator, domain), args);
         let result_ty = op.deref(ctx).get_result(0).get_type(ctx);
         Ok(Some(self.numeric_cast(ctx, bits, integer_ty, result_ty)?))
     }

@@ -60,11 +60,16 @@ fn is_open_end(end: i128) -> bool {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Operator {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.returns_integers(precision)))]
+    pub fn yields_integers(self, precision: Precision) -> bool {
+        precision == Precision::Exact
+            || matches!(self, Self::Add | Self::Sub | Self::Mul | Self::Rem)
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires !self.is_bitwise(), ensures
         out matches Some(i) ==> self.within(x as int, y as int) && around(self, i, x, y) && forall |j: Interval| #[trigger] around(self, j, x, y) ==> i.le(j),
         out is None ==> !self.applies(x as int, y as int)))]
     fn corner(self, x: i128, y: i128) -> Option<Interval> {
-        let words = 0 <= x && x <= i32::MAX as i128 && 0 <= y && y <= i32::MAX as i128;
         let (lower, upper) = match self {
             Self::Add => {
                 let sum = sum(x, y)?;
@@ -91,10 +96,14 @@ impl Operator {
                     (0, if x < upper { x } else { upper })
                 }
             }
-            Self::And if words => (0, if x < y { x } else { y }),
-            Self::Or if words => (if x < y { y } else { x }, x + y),
-            Self::Xor if words => (0, x + y),
-            Self::Shr if words && y < 32 => (0, x),
+            Self::Shl if !is_open_end(x) && y >= 0 => {
+                let shifted = if x == 0 { 0 } else { product(x, power(y))? };
+                (shifted, shifted)
+            }
+            Self::Shr if !is_open_end(x) && y >= 0 => {
+                let shifted = x.checked_div_euclid(power(y))?;
+                (shifted, shifted)
+            }
             _ => return None,
         };
         Some(Interval { lower, upper })
@@ -119,9 +128,44 @@ impl Operator {
         out matches Some(i) ==> covers(i.values(), self.results(a.values(), b.values())) && least_around_results(self, a, b, i) && self.within_box(a, b),
         out is None ==> !self.is_bitwise() && !self.stays_bounded(a, b)))]
     pub fn image(self, a: Interval, b: Interval) -> Option<Interval> {
+        if matches!(self, Self::And | Self::Or | Self::Xor) {
+            return Some(self.bits(a, b));
+        }
         match self.hull(a, b) {
             Some(Interval::FULL) => None,
             hull => hull,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.is_bitwise(), ensures
+        covers(out.values(), self.results(a.values(), b.values())),
+        forall |r: Integer| a.le(r.range()) && b.le(r.range()) ==> out.le(#[trigger] r.range())
+        decreases a.straddles() + b.straddles()))]
+    fn bits(self, a: Interval, b: Interval) -> Interval {
+        if let Some((negative, nonnegative)) = a.signs() {
+            return self.bits(negative, b).join(self.bits(nonnegative, b));
+        }
+        if let Some((negative, nonnegative)) = b.signs() {
+            return self.bits(a, negative).join(self.bits(a, nonnegative));
+        }
+        let (p, q) = (a.magnitudes(), b.magnitudes());
+        let any = Interval::up_to(filled(p.upper.max(q.upper)));
+        let both = Interval::up_to(p.upper.min(q.upper));
+        let either = Interval {
+            lower: p.lower.max(q.lower),
+            ..any
+        };
+        match (self, a.lower < 0, b.lower < 0) {
+            (Self::And, false, false) => both,
+            (Self::And, false, true) => Interval::up_to(p.upper),
+            (Self::And, true, false) => Interval::up_to(q.upper),
+            (Self::And, true, true) => either.complement(),
+            (Self::Or, false, false) => either,
+            (Self::Or, false, true) => Interval::up_to(q.upper).complement(),
+            (Self::Or, true, false) => Interval::up_to(p.upper).complement(),
+            (Self::Or, true, true) => both.complement(),
+            (_, a, b) if a == b => any,
+            _ => any.complement(),
         }
     }
 
@@ -136,16 +180,33 @@ impl Operator {
         precision: Precision,
         observed: ObservedBits,
     ) -> Option<Integer> {
+        let (lhs, rhs) = (lhs.integers(precision), rhs.integers(precision));
         let results = lhs.exact(self, rhs);
-        let divides = matches!(self, Self::Div | Self::Rem);
-        let keeps_low_bits = observed == ObservedBits::Low && !divides;
-        if results == Range::Bottom || keeps_low_bits && precision == Precision::Exact {
+        if results == Range::Bottom {
+            return Some(domain);
+        }
+        if matches!(self, Self::Shl | Self::Shr) {
+            let counts = Interval::up_to(i128::from(domain.bits()) - 1);
+            if !rhs.is_subset_of(Range::Bounds(counts)) {
+                return None;
+            }
+        }
+        let keeps_low_bits =
+            observed == ObservedBits::Low && !matches!(self, Self::Div | Self::Rem | Self::Shr);
+        if keeps_low_bits && precision == Precision::Exact {
             return Some(domain);
         }
         let held = match (self, lhs, rhs, results) {
             (_, _, _, Range::Bottom | Range::Unknown) => return None,
-            (_, Range::Bounds(a), Range::Bounds(b), _) if divides => a.join(b),
-            (_, _, _, Range::Bounds(results)) => results,
+            (Self::Add | Self::Sub | Self::Mul | Self::Shl, _, _, Range::Bounds(results)) => results,
+            (Self::And, Range::Bounds(a), Range::Bounds(b), _)
+                if b.lower >= 0 && (a.lower < 0 || b.upper <= a.upper) =>
+            {
+                b
+            }
+            (Self::And, Range::Bounds(a), _, _) if a.lower >= 0 => a,
+            (_, Range::Bounds(a), Range::Bounds(b), _) => a.join(b),
+            _ => return None,
         };
         if precision == Precision::Double
             && (!held.is_subset_of(Interval::CONSECUTIVE_DOUBLES)
@@ -187,6 +248,28 @@ fn sum(x: i128, y: i128) -> Option<i128> {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires y >= 0, ensures out == brackets::power(y as int), out >= 1))]
+fn power(y: i128) -> i128 {
+    if y >= 127 {
+        i128::MAX
+    } else {
+        (1u128 << y) as i128
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(requires by < 128, returns brackets::spread(bits, by)))]
+fn spread(bits: u128, by: u32) -> u128 {
+    bits | bits >> by
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures v <= out, brackets::filled(out), forall |m: i128| v <= m && #[trigger] brackets::filled(m) ==> out <= m))]
+fn filled(v: i128) -> i128 {
+    let bits = if v < 0 { 0 } else { v as u128 };
+    let bytes = spread(spread(spread(bits, 1), 2), 4);
+    let words = spread(spread(bytes, 8), 16);
+    spread(spread(words, 32), 64) as i128
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(returns opposite_end(end as int) as i128))]
 fn negate(end: i128) -> i128 {
     match end {
@@ -196,7 +279,7 @@ fn negate(end: i128) -> i128 {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(v) ==> v == absorbing_product(x as int, y as int), out is None ==> !(finite(x as int) && finite(y as int))))]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(v) ==> v == absorbing_product(x as int, y as int), out is None ==> (x == 0 || y == 0) && !(finite(x as int) && finite(y as int))))]
 fn product(x: i128, y: i128) -> Option<i128> {
     match (is_open_end(x) || is_open_end(y), x == 0 || y == 0) {
         (true, true) => None,
@@ -265,8 +348,18 @@ impl Range {
 
     pub fn clamp(self, domain: Option<Integer>) -> Self {
         match domain {
-            Some(width) if !self.fits(width) => Self::Bounds(width.limits()),
-            _ => self,
+            Some(width) => self.held_by(width.limits()),
+            None => self,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns brackets::held_by(self, limits)))]
+    fn held_by(self, limits: Interval) -> Self {
+        let limits = Self::Bounds(limits);
+        if self.is_subset_of(limits) {
+            self
+        } else {
+            limits
         }
     }
 
@@ -286,9 +379,19 @@ impl Range {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.known_integers(precision)))]
+    fn integers(self, precision: Precision) -> Self {
+        match (self, precision) {
+            (Self::Unknown, Precision::Exact) => Self::Bounds(Interval::FULL),
+            _ => self,
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures covers(out.values(), precision.returned(operator.results(self.values(), rhs.values())))))]
     pub fn combine(self, operator: Operator, rhs: Self, precision: Precision) -> Self {
-        let exact = self.exact(operator, rhs);
+        let exact = self
+            .integers(precision)
+            .exact(operator, rhs.integers(precision));
         match precision {
             Precision::Double => exact.rounded_to_double(),
             Precision::Exact => exact,
@@ -297,29 +400,16 @@ impl Range {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires word.width() == 32, operator.shifts() || operator.is_bitwise() || operator is Mul, ensures covers(out.values(), operator.word_results(word, self.values(), rhs.values()))))]
     pub fn combine_words(self, operator: Operator, rhs: Self, word: Integer) -> Self {
-        let nonnegative = Self::Bounds(Interval {
-            lower: 0,
-            upper: i32::MAX as i128,
-        });
-        let (a, b) = (
-            self.is_subset_of(nonnegative),
-            rhs.is_subset_of(nonnegative),
-        );
-        let mask_clears_sign = matches!(operator, Operator::And) && (a || b);
-        let left = if a || !mask_clears_sign {
-            self
+        let limits = word.limits();
+        let counts = Interval::up_to(i128::from(word.bits()) - 1);
+        let left = self.held_by(limits);
+        let right = if matches!(operator, Operator::Shl | Operator::Shr) {
+            rhs.held_by(counts)
         } else {
-            nonnegative
+            rhs.held_by(limits)
         };
-        let right = if b || !mask_clears_sign {
-            rhs
-        } else {
-            nonnegative
-        };
-        match left.exact(operator, right) {
-            Self::Unknown => Self::Bounds(word.limits()),
-            range => range,
-        }
+        let exact = left.exact(operator, right);
+        exact.held_by(limits)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self is Bounds ==> forall |v: int| #[trigger] out.values()(v) <==> self.values()(v) && bound.admits_below(v, strict), !(self is Bounds) ==> out == self))]

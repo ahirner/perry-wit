@@ -8,7 +8,7 @@
 use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract, ResultType, Signature, Ty, TypePattern};
 use crate::types::{ArrayType, JsonType, OptionalType};
-use perry_abi::layout::ElementKind;
+use perry_abi::layout::{ElementKind, numeric::Integer, range::Operator};
 use pliron::{
     builtin::types::IntegerType,
     common_traits::Verify,
@@ -392,9 +392,18 @@ impl Intrinsic {
     }
 
     /// Bitwise operators and `Math.imul`: operands convert with `ToInt32` or `ToUint32`, so
-    /// the result is a 32-bit integer whatever the operand types.
-    pub(crate) fn int32_operands(self) -> bool {
-        self.policy().numeric == Some(BuiltinContract::Signed32) || self == Self::ShiftRightUnsigned
+    /// the result is a 32-bit integer whatever the operand types. `~x` is `x ^ -1`.
+    pub fn word_operator(self) -> Option<(Operator, Integer)> {
+        Some(match self {
+            Self::MathImul => (Operator::Mul, Integer::I32),
+            Self::BitAnd => (Operator::And, Integer::I32),
+            Self::BitOr => (Operator::Or, Integer::I32),
+            Self::BitXor | Self::BitNot => (Operator::Xor, Integer::I32),
+            Self::ShiftLeft => (Operator::Shl, Integer::I32),
+            Self::ShiftRight => (Operator::Shr, Integer::I32),
+            Self::ShiftRightUnsigned => (Operator::Shr, Integer::U32),
+            _ => return None,
+        })
     }
 }
 
@@ -409,10 +418,8 @@ pub(crate) enum BuiltinContract {
     Min,
     /// `Math.max`: preserves common integer domain and elementwise maximum bounds.
     Max,
-    /// Unsigned 32-bit result, such as a byte/buffer length, offset or unsigned shift.
+    /// Unsigned 32-bit result, such as a byte/buffer length or offset.
     UnsignedCount,
-    /// Signed 32-bit result of bitwise operations or `Math.imul`.
-    Signed32,
     /// Unsigned byte read (`0..=255`).
     ByteValue,
     /// Produces or consumes an IEEE-754 `f64` number (`Math.sqrt`, `parseInt`, `parseFloat`, `Number(s)`).

@@ -29,6 +29,7 @@ fn bigint_arithmetic_is_exact_beyond_transport_widths() -> Result<()> {
     let wit = r#"package test:bigint-arithmetic;
 world boundary {
     export describe: func(a: s64, b: u64) -> string;
+    export bits: func(a: s64, b: u64) -> string;
     export powers: func(n: u32, seed: u64) -> string;
     export unsigned: func(a: u64, b: u64) -> u64;
     export signed: func(a: s64, b: s64) -> s64;
@@ -47,6 +48,10 @@ export function describe(a: bigint, b: bigint) {
     if (difference(total, b) !== a || sum(delta, b) !== a) throw 'inverse';
     if ((delta < total) !== (b > 0n)) throw 'order';
     return String(total) + ':' + String(delta) + ':' + String(-total) + ':' + String(a) + ':' + String(b);
+}
+export function bits(a: bigint, b: bigint) {
+    const count = b & 63n;
+    return [a & b, a | b, a ^ b, ~a, a << count, a >> count, a >> -count, a << -count].join(':');
 }
 export function powers(n: number, seed: bigint) {
     let value = seed;
@@ -98,6 +103,19 @@ export function literals() {
                     left + right,
                     left - right,
                     -(left + right)
+                ),
+            )?;
+            let count = b & 63;
+            let (grown, shrunk) = (left << count, left >> count);
+            instance.check(
+                "bits",
+                (a, b),
+                &format!(
+                    "{}:{}:{}:{}:{grown}:{shrunk}:{grown}:{shrunk}",
+                    left & right,
+                    left | right,
+                    left ^ right,
+                    !left,
                 ),
             )?;
         }

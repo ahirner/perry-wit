@@ -1,7 +1,7 @@
 use super::{
     Argument, ArgumentDomain, Constraint, Demand, Fact, Integer, Interval, MirInteger,
-    ObservedBits, Outcomes, Presence, Range, Representation, Solver, ValueFacts, Width, Work,
-    arithmetic_range, comparison_domain, declared, integral, precision,
+    ObservedBits, Operator, Outcomes, Presence, Range, Representation, Solver, ValueFacts, Width,
+    Work, arithmetic_range, comparison_domain, declared, integral, precision,
 };
 use crate::{
     attrs::{BinaryKind, Integral},
@@ -189,8 +189,8 @@ impl Solver {
             && let Some(observed) = observed
         {
             let register = kind
-                .operator(precision)
-                .and_then(|operator| operator.register(lhs, rhs, integer, precision, observed));
+                .operator()
+                .register(lhs, rhs, integer, precision, observed);
             fact = register.map_or(Fact::Original, Fact::Integer);
             if register.is_none() {
                 self.require(id, result, Demand::Original);
@@ -206,13 +206,13 @@ impl Solver {
         ctx: &Context,
         id: usize,
         op: Ptr<Operation>,
-        intrinsic: Intrinsic,
         contract: BuiltinContract,
     ) -> Option<(Fact, Range)> {
         let operation = op.deref(ctx);
         let result = operation.get_result(0);
         let inputs = operation.operands();
         let range = |solver: &Self, input: Value| solver.analysis.states[id].range(input);
+        let bounded = |integer| (Fact::Integer(integer), Range::of(Some(integer)));
         Some(match contract {
             BuiltinContract::Round => {
                 let input = operation.get_operand(0);
@@ -264,27 +264,8 @@ impl Solver {
                 };
                 (fact, range.clamp(fact.integer()))
             }
-            BuiltinContract::UnsignedCount
-            | BuiltinContract::ByteValue
-            | BuiltinContract::Signed32 => {
-                if intrinsic.int32_operands() {
-                    // Only the low 32 bits of each operand reach the result.
-                    for input in inputs {
-                        let unsigned = self.analysis.states[id]
-                            .fact(input)
-                            .integer()
-                            .is_some_and(|integer| !integer.signed());
-                        let required = if unsigned { Integer::U32 } else { Integer::I32 };
-                        self.require(id, input, Demand::Truncated(Width::Fixed(required)));
-                    }
-                }
-                let integer = match contract {
-                    BuiltinContract::ByteValue => Integer::U8,
-                    BuiltinContract::Signed32 => Integer::I32,
-                    _ => Integer::U32,
-                };
-                (Fact::Integer(integer), Range::of(Some(integer)))
-            }
+            BuiltinContract::UnsignedCount => bounded(Integer::U32),
+            BuiltinContract::ByteValue => bounded(Integer::U8),
             BuiltinContract::Predicate => return None,
             BuiltinContract::NumberOnly => match integral(ctx, op) {
                 Some(Integral::Literal(value)) => {
@@ -293,6 +274,25 @@ impl Solver {
                 _ => (Fact::Original, Range::Unknown),
             },
         })
+    }
+
+    fn word_result(
+        &mut self,
+        id: usize,
+        inputs: impl Iterator<Item = Value>,
+        operator: Operator,
+        word: Integer,
+    ) -> ValueFacts {
+        let mut ranges = [Range::point(-1); 2];
+        for (input, range) in inputs.zip(&mut ranges) {
+            let state = &self.analysis.states[id];
+            *range = state.range(input);
+            let unsigned = matches!(state.fact(input).integer(), Some(i) if !i.signed());
+            let required = if unsigned { Integer::U32 } else { Integer::I32 };
+            self.require(id, input, Demand::Truncated(Width::Fixed(required)));
+        }
+        let [lhs, rhs] = ranges;
+        ValueFacts::numeric(Fact::Integer(word), lhs.combine_words(operator, rhs, word))
     }
 
     fn flow(&mut self, id: usize, result: Value, input: Value) {
@@ -420,7 +420,7 @@ impl Solver {
                 | OperationKind::PromiseValue
         ) && kind.integer_arithmetic().is_none()
             && kind.promise_payload().is_none()
-            && !matches!(kind, OperationKind::Intrinsic(intrinsic) if intrinsic.int32_operands())
+            && !matches!(kind, OperationKind::Intrinsic(intrinsic) if intrinsic.word_operator().is_some())
         {
             for input in operation.operands() {
                 self.require(id, input, Demand::Observed(None));
@@ -565,8 +565,13 @@ impl Solver {
             return self.arithmetic_result(ctx, id, kind, &[lhs, rhs], ranges, result);
         }
         if let OperationKind::Intrinsic(intrinsic) = kind
+            && let Some((operator, word)) = intrinsic.word_operator()
+        {
+            return self.word_result(id, operation.operands(), operator, word);
+        }
+        if let OperationKind::Intrinsic(intrinsic) = kind
             && let Some(contract) = intrinsic.policy().numeric
-            && let Some((fact, range)) = self.contract_result(ctx, id, op, intrinsic, contract)
+            && let Some((fact, range)) = self.contract_result(ctx, id, op, contract)
         {
             let mut facts = ValueFacts::numeric(fact, range);
             facts.outcome = Outcomes::unknown(ctx, result.get_type(ctx));

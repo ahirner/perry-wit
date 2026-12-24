@@ -33,7 +33,7 @@ use carriers::Fact;
 use perry_abi::layout::{
     descriptor::Repr,
     numeric::{Integer, Interval},
-    range::{Ends, Feedback, ObservedBits, Precision, Range},
+    range::{Ends, Feedback, ObservedBits, Operator, Precision, Range},
 };
 pub(crate) mod guards;
 mod heap;
@@ -213,7 +213,7 @@ impl Body {
                     return false;
                 };
                 let operation = op.deref(ctx);
-                matches!(kind, OperationKind::Intrinsic(i) if i.int32_operands())
+                matches!(kind, OperationKind::Intrinsic(i) if i.word_operator().is_some())
                     || matches!(
                         kind,
                         OperationKind::Binary {

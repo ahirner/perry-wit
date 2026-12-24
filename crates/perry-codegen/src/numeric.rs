@@ -8,7 +8,7 @@ use crate::{
 };
 use perry_abi::join::Monotone;
 use perry_abi::layout::numeric::{Integer, Interval};
-use perry_mir::{BinaryKind, CompareKind, NumericCastOp, integer_domain, integer_type};
+use perry_mir::{BinaryKind, CompareKind, NumericCastOp, Operator, integer_domain, integer_type};
 use perry_wit_diagnostics::{Result, bail_internal, ensure_internal};
 use pliron::{
     builtin::{attributes::IntegerAttr, ops::ConstantOp, types::FP64Type},
@@ -278,6 +278,11 @@ impl FunctionLowering<'_, '_> {
                 BinaryKind::Mul => Runtime::StdBigintMul,
                 BinaryKind::Div => Runtime::StdBigintDiv,
                 BinaryKind::Rem => Runtime::StdBigintRem,
+                BinaryKind::And => Runtime::StdBigintAnd,
+                BinaryKind::Or => Runtime::StdBigintOr,
+                BinaryKind::Xor => Runtime::StdBigintXor,
+                BinaryKind::Shl => Runtime::StdBigintShl,
+                BinaryKind::Shr => Runtime::StdBigintShr,
             };
             let value = self.runtime(ctx, runtime, operands);
             let status = self.runtime(ctx, Runtime::Status, vec![]);
@@ -285,22 +290,7 @@ impl FunctionLowering<'_, '_> {
             return Ok(value);
         }
         if let Some(domain) = integer_domain(ctx, ty) {
-            let opcode = match (kind, domain.bits() == 64, domain.signed()) {
-                (BinaryKind::Add, false, _) => NumOpcode::I32Add,
-                (BinaryKind::Sub, false, _) => NumOpcode::I32Sub,
-                (BinaryKind::Mul, false, _) => NumOpcode::I32Mul,
-                (BinaryKind::Div, false, true) => NumOpcode::I32DivS,
-                (BinaryKind::Div, false, false) => NumOpcode::I32DivU,
-                (BinaryKind::Rem, false, true) => NumOpcode::I32RemS,
-                (BinaryKind::Rem, false, false) => NumOpcode::I32RemU,
-                (BinaryKind::Add, true, _) => NumOpcode::I64Add,
-                (BinaryKind::Sub, true, _) => NumOpcode::I64Sub,
-                (BinaryKind::Mul, true, _) => NumOpcode::I64Mul,
-                (BinaryKind::Div, true, true) => NumOpcode::I64DivS,
-                (BinaryKind::Div, true, false) => NumOpcode::I64DivU,
-                (BinaryKind::Rem, true, true) => NumOpcode::I64RemS,
-                (BinaryKind::Rem, true, false) => NumOpcode::I64RemU,
-            };
+            let opcode = register_opcode(kind.operator(), domain);
             let value = self.num(ctx, opcode, operands);
             return Ok(self.normalize_integer(ctx, value, domain));
         }
@@ -313,6 +303,7 @@ impl FunctionLowering<'_, '_> {
             BinaryKind::Sub => self.num(ctx, NumOpcode::F64Sub, operands),
             BinaryKind::Mul => self.num(ctx, NumOpcode::F64Mul, operands),
             BinaryKind::Div => self.num(ctx, NumOpcode::F64Div, operands),
+            _ => bail_internal!("{kind:?} on doubles"),
         })
     }
 
@@ -417,4 +408,23 @@ impl FunctionLowering<'_, '_> {
         let inverted = self.num(ctx, opcode, vec![zero, value]);
         self.select(ctx, negative, inverted, value)
     }
+}
+
+pub(crate) fn register_opcode(operator: Operator, register: Integer) -> NumOpcode {
+    let (narrow, wide) = match (operator, register.signed()) {
+        (Operator::Add, _) => (NumOpcode::I32Add, NumOpcode::I64Add),
+        (Operator::Sub, _) => (NumOpcode::I32Sub, NumOpcode::I64Sub),
+        (Operator::Mul, _) => (NumOpcode::I32Mul, NumOpcode::I64Mul),
+        (Operator::Div, true) => (NumOpcode::I32DivS, NumOpcode::I64DivS),
+        (Operator::Div, false) => (NumOpcode::I32DivU, NumOpcode::I64DivU),
+        (Operator::Rem, true) => (NumOpcode::I32RemS, NumOpcode::I64RemS),
+        (Operator::Rem, false) => (NumOpcode::I32RemU, NumOpcode::I64RemU),
+        (Operator::And, _) => (NumOpcode::I32And, NumOpcode::I64And),
+        (Operator::Or, _) => (NumOpcode::I32Or, NumOpcode::I64Or),
+        (Operator::Xor, _) => (NumOpcode::I32Xor, NumOpcode::I64Xor),
+        (Operator::Shl, _) => (NumOpcode::I32Shl, NumOpcode::I64Shl),
+        (Operator::Shr, true) => (NumOpcode::I32ShrS, NumOpcode::I64ShrS),
+        (Operator::Shr, false) => (NumOpcode::I32ShrU, NumOpcode::I64ShrU),
+    };
+    if register.bits() == 64 { wide } else { narrow }
 }
