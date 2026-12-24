@@ -46,7 +46,8 @@ use requirements::{Argument, Demand, Dependency, Job as Work, Port, Queue, Width
 mod binding;
 use binding::{Binding, Family, Key, Signature};
 mod transfer;
-use domains::{MirInteger, arithmetic_range, comparison_domain, integral, precision};
+pub(crate) use domains::MirInteger;
+use domains::{arithmetic_range, comparison_domain, integral, precision};
 pub(crate) use domains::{literal, number_literal};
 pub(crate) use rewrite::specialize;
 mod value;

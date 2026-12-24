@@ -37,7 +37,7 @@ impl Presence {
     }
 }
 
-pub(super) trait MirInteger: Sized {
+pub(crate) trait MirInteger: Sized {
     fn from_type(ctx: &Context, ty: TypeHandle) -> Option<Self>;
     fn ty(self, ctx: &Context) -> TypeHandle;
     fn constant(self, ctx: &mut Context, bits: u64) -> ConstantOp;

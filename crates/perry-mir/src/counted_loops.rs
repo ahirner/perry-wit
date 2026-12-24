@@ -1,9 +1,10 @@
 //! Recognize zero-based unit-stride loops that append consecutive elements or only count.
-//! With a strict upper bound converted from a 32-bit integer, unit increments in f64 are exact.
+//! With a strict upper bound that is a 32-bit integer or converted from one, unit increments are exact.
 //! Each counter exits at max(0, bound), provided its representation can hold the trip count.
 use crate::{
     ArrayLenOp, ArrayNewOp, ArrayPushOp, ArraySetOp, BinaryKind, BinaryOp, BrOp, CompareKind,
-    CompareOp, CondBrOp, Intrinsic, IntrinsicOp, NumericCastOp, StringLenOp,
+    CompareOp, CondBrOp, Integer, Intrinsic, IntrinsicOp, NumericCastOp, StringLenOp,
+    facts::MirInteger,
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -101,7 +102,9 @@ impl CountedLoop {
         let index_pos = header.deref(ctx).arguments().position(|arg| arg == index)?;
         if test.kind(ctx) != CompareKind::Lt
             || comparison.deref(ctx).get_parent_block() != Some(header)
-            || !bound.get_type(ctx).deref(ctx).is::<FP64Type>()
+            || !(bound.get_type(ctx).deref(ctx).is::<FP64Type>()
+                || Integer::from_type(ctx, bound.get_type(ctx))
+                    .is_some_and(|integer| integer.bits() <= 32))
         {
             return None;
         }
@@ -189,7 +192,7 @@ impl CountedLoop {
             header,
             comparison,
             bound,
-            nonnegative: unsigned,
+            nonnegative: unsigned || length.is_some(),
         }))
     }
 }
@@ -236,7 +239,11 @@ pub(super) fn fold(root: Ptr<Operation>, ctx: &mut Context) -> IRStatus {
         let trips = if count.nonnegative {
             count.bound
         } else {
-            let zero = ConstantOp::new(ctx, Box::new(FPDoubleAttr::from(0.0)));
+            let ty = count.bound.get_type(ctx);
+            let zero = match Integer::from_type(ctx, ty) {
+                Some(integer) => integer.constant(ctx, 0),
+                None => ConstantOp::new(ctx, Box::new(FPDoubleAttr::from(0.0))),
+            };
             rewriter.insert_op(ctx, &zero);
             let inputs = vec![zero.get_result(ctx), count.bound];
             let max = IntrinsicOp::new(ctx, Intrinsic::MathMax, inputs);
