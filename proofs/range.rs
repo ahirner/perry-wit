@@ -1,7 +1,7 @@
 use crate::law::{Cases, Order, between, corners_bound_box, covers, least, monotone_in_each_argument};
 pub use brackets::*;
 verus! {
-broadcast use { crate::law::dominated, crate::law::reflexive, brackets::image_covers_results, brackets::exact_results_include_corners, brackets::signed, brackets::results_cover_signed_words, brackets::corners_bound_operands, brackets::remainders_stay_below_the_dividend, brackets::negative_factors_of_zero, brackets::registers_compute, brackets::computing_registers_hold_results, brackets::doubles_never_need_every_integer, brackets::computing_registers_hold_brackets };
+broadcast use { crate::law::dominated, crate::law::reflexive, brackets::image_covers_results, brackets::exact_results_include_corners, brackets::signed, brackets::results_cover_signed_words, brackets::corners_bound_operands, brackets::remainders_stay_below_the_dividend, brackets::negative_factors_of_zero, brackets::registers_compute, brackets::computing_registers_hold_results, brackets::bounded_results_have_ends, brackets::registers_keep_low_bits, brackets::computing_registers_hold_brackets };
 impl Order for Range {
     open spec fn le(self, b: Self) -> bool {
         match (self, b) { (Self::Bottom, _) | (_, Self::Unknown) => true, (Self::Bounds(x), Self::Bounds(y)) => x.le(y), _ => false }
@@ -81,24 +81,23 @@ mod brackets {
         pub open spec fn returns_negative_zero(self, a: Range, b: Range) -> bool {
             exists |x: int, y: int| modeled(x) && modeled(y) && a.values()(x) && b.values()(y) && #[trigger] self.negative_zero(x, y)
         }
-        pub open spec fn exact_in_doubles(self, a: Interval, b: Interval) -> bool {
-            self.is_arithmetic() && a.bounded() && b.bounded() && self.within_box(a, b) && covers(Interval::CONSECUTIVE_DOUBLES.values(), self.results(a.values(), b.values()))
+        pub open spec fn stays_bounded(self, a: Interval, b: Interval) -> bool {
+            self.is_arithmetic() && a.bounded() && b.bounded() && self.within_box(a, b) && exists |j: Interval| j.bounded() && #[trigger] covers(j.values(), self.results(a.values(), b.values()))
         }
         pub open spec fn avoids_rounding(self, x: int, y: int) -> bool {
             if self is Rem { consecutive_double(x) && consecutive_double(y) } else { consecutive_double(self.exact(x, y)) }
         }
-        pub open spec fn returned_by(self, r: Integer, observed: ObservedBits, x: int, y: int) -> bool {
+        pub open spec fn returned_by(self, r: Integer, precision: Precision, observed: ObservedBits, x: int, y: int) -> bool {
             let (result, register) = (self.exact(x, y), r.wrapped(self.exact(r.wrapped(x), r.wrapped(y))));
-            self.within(x, y) && self.avoids_rounding(x, y) && match observed {
-                ObservedBits::All => register == result && !self.negative_zero(x, y),
-                ObservedBits::Low => register == r.wrapped(result),
-            }
+            &&& self.within(x, y)
+            &&& precision is Double ==> self.avoids_rounding(x, y) && !(observed is All && self.negative_zero(x, y))
+            &&& register == if observed is All { result } else { r.wrapped(result) }
         }
-        pub open spec fn computed_by(self, r: Integer, a: Range, b: Range, observed: ObservedBits) -> bool {
-            forall |x: int, y: int| modeled(x) && modeled(y) && a.values()(x) && b.values()(y) ==> #[trigger] self.returned_by(r, observed, x, y)
+        pub open spec fn computed_by(self, r: Integer, a: Range, b: Range, precision: Precision, observed: ObservedBits) -> bool {
+            forall |x: int, y: int| modeled(x) && modeled(y) && a.values()(x) && b.values()(y) ==> #[trigger] self.returned_by(r, precision, observed, x, y)
         }
-        pub open spec fn exceeds_registers(self, a: Range, b: Range, domain: Integer, observed: ObservedBits) -> bool {
-            a.nonempty() && b.nonempty() ==> forall |r: Integer| domain.range().le(#[trigger] r.range()) && a.le(Range::Bounds(r.range())) && b.le(Range::Bounds(r.range())) ==> !self.computed_by(r, a, b, observed)
+        pub open spec fn exceeds_registers(self, a: Range, b: Range, domain: Integer, precision: Precision, observed: ObservedBits) -> bool {
+            a.nonempty() && b.nonempty() ==> forall |r: Integer| domain.range().le(#[trigger] r.range()) && a.le(Range::Bounds(r.range())) && b.le(Range::Bounds(r.range())) ==> !self.computed_by(r, a, b, precision, observed)
         }
         pub open spec fn within_box(self, a: Interval, b: Interval) -> bool {
             forall |x: int, y: int| a.values()(x) && b.values()(y) ==> #[trigger] self.within(x, y)
@@ -188,21 +187,29 @@ mod brackets {
     proof fn signs() ensures forall |x: int, y: int| #[trigger] (x * y) == 0 <==> x == 0 || y == 0 {
         assert forall |x: int, y: int| #[trigger] (x * y) == 0 <==> x == 0 || y == 0 by { signed(x, y); }
     }
-    pub broadcast proof fn registers_compute(op: Operator, r: Integer, a: Range, b: Range, observed: ObservedBits, i: Interval)
+    pub broadcast proof fn registers_compute(op: Operator, r: Integer, a: Range, b: Range, precision: Precision, observed: ObservedBits, i: Interval)
         requires
             op.is_arithmetic(), #[trigger] covers(i.values(), op.results(a.values(), b.values())),
-            (a matches Range::Bounds(x) && b matches Range::Bounds(y) && op.within_box(x, y) && (op is Rem ==> x.le(r.range()) && y.le(r.range()) && x.le(Interval::CONSECUTIVE_DOUBLES) && y.le(Interval::CONSECUTIVE_DOUBLES))),
-            !(op is Rem) ==> i.le(Interval::CONSECUTIVE_DOUBLES) && (observed is All ==> i.le(r.range())),
-            observed is All ==> !op.returns_negative_zero(a, b),
-        ensures #[trigger] op.computed_by(r, a, b, observed),
+            (a matches Range::Bounds(x) && b matches Range::Bounds(y) && op.within_box(x, y) && (op is Rem ==> x.le(r.range()) && y.le(r.range()) && (precision is Double ==> x.le(Interval::CONSECUTIVE_DOUBLES) && y.le(Interval::CONSECUTIVE_DOUBLES)))),
+            !(op is Rem) ==> (precision is Double ==> i.le(Interval::CONSECUTIVE_DOUBLES)) && (observed is All ==> i.le(r.range())),
+            precision is Double && observed is All ==> !op.returns_negative_zero(a, b),
+        ensures #[trigger] op.computed_by(r, a, b, precision, observed),
     {
-        assert forall |x: int, y: int| modeled(x) && modeled(y) && a.values()(x) && b.values()(y) implies #[trigger] op.returned_by(r, observed, x, y) by {
+        assert forall |x: int, y: int| modeled(x) && modeled(y) && a.values()(x) && b.values()(y) implies #[trigger] op.returned_by(r, precision, observed, x, y) by {
             assert(op.within(x, y));
             assert(op.applies(x, y));
             assert(op.results(a.values(), b.values())(op.exact(x, y)));
             wrapped_operands_give_wrapped_results(op, r, x, y);
             r.wrapping_keeps_values_in_range(op.exact(x, y));
             if op is Rem { remainder_stays_below(x, y); }
+        }
+    }
+    pub broadcast proof fn registers_keep_low_bits(op: Operator, r: Integer, a: Range, b: Range)
+        requires op.is_arithmetic(), !(op is Rem),
+        ensures #[trigger] op.computed_by(r, a, b, Precision::Exact, ObservedBits::Low),
+    {
+        assert forall |x: int, y: int| modeled(x) && modeled(y) && a.values()(x) && b.values()(y) implies #[trigger] op.returned_by(r, Precision::Exact, ObservedBits::Low, x, y) by {
+            wrapped_operands_give_wrapped_results(op, r, x, y);
         }
     }
     proof fn remainder_stays_below(x: int, y: int)
@@ -225,31 +232,42 @@ mod brackets {
         assert((x - m * p) * (y - m * q) == x * y + m * (m * (p * q) - p * y - x * q)) by (nonlinear_arith);
         r.whole_turns_wrap_away(op.exact(x, y), turns);
     }
-    pub broadcast proof fn computing_registers_hold_results(op: Operator, r: Integer, a: Range, b: Range, observed: ObservedBits)
-        requires op.is_arithmetic(), a is Bounds, b is Bounds, a.nonempty(), b.nonempty(), #[trigger] op.computed_by(r, a, b, observed),
+    pub broadcast proof fn computing_registers_hold_results(op: Operator, r: Integer, a: Range, b: Range, precision: Precision, observed: ObservedBits)
+        requires op.is_arithmetic(), a is Bounds, b is Bounds, a.nonempty(), b.nonempty(), #[trigger] op.computed_by(r, a, b, precision, observed), op is Rem ==> (a matches Range::Bounds(p) && p.le(r.range())),
         ensures
-            (a matches Range::Bounds(p) && b matches Range::Bounds(q) && op.exact_in_doubles(p, q) && (observed is All ==> covers(r.range().values(), op.results(p.values(), q.values())))),
-            observed is All ==> !op.returns_negative_zero(a, b),
-            op is Rem ==> (a matches Range::Bounds(p) && b matches Range::Bounds(q) && p.le(Interval::CONSECUTIVE_DOUBLES) && q.le(Interval::CONSECUTIVE_DOUBLES)),
+            (a matches Range::Bounds(p) && b matches Range::Bounds(q) && op.within_box(p, q) && {
+                &&& precision is Double || observed is All || op is Rem ==> op.stays_bounded(p, q)
+                &&& observed is All ==> covers(r.range().values(), op.results(p.values(), q.values()))
+                &&& precision is Double ==> covers(Interval::CONSECUTIVE_DOUBLES.values(), op.results(p.values(), q.values()))
+                &&& precision is Double && op is Rem ==> p.le(Interval::CONSECUTIVE_DOUBLES) && q.le(Interval::CONSECUTIVE_DOUBLES)
+            }),
+            precision is Double && observed is All ==> !op.returns_negative_zero(a, b),
     {
         let (p, q) = match (a, b) { (Range::Bounds(p), Range::Bounds(q)) => (p, q), _ => arbitrary() };
         assert forall |x: int, y: int| p.values()(x) && q.values()(y) implies #[trigger] op.within(x, y) by {
-            assert(op.returned_by(r, observed, x, y));
+            assert(op.returned_by(r, precision, observed, x, y));
         }
-        assert forall |v: int| #[trigger] op.results(p.values(), q.values())(v) implies Interval::CONSECUTIVE_DOUBLES.values()(v) && (observed is All ==> r.range().values()(v)) by {
+        assert forall |v: int| #[trigger] op.results(p.values(), q.values())(v) implies {
+            &&& precision is Double ==> Interval::CONSECUTIVE_DOUBLES.values()(v)
+            &&& observed is All || op is Rem ==> r.range().values()(v)
+        } by {
             let (x, y) = choose |x: int, y: int| #[trigger] op.applies(x, y) && p.values()(x) && q.values()(y) && v == op.exact(x, y);
-            assert(op.returned_by(r, observed, x, y));
+            assert(op.returned_by(r, precision, observed, x, y));
             if op is Rem { remainder_stays_below(x, y); }
             r.wrapping_keeps_values_in_range(op.exact(r.wrapped(x), r.wrapped(y)));
         }
-        assert(op.returned_by(r, observed, p.lower as int, q.lower as int) && op.returned_by(r, observed, p.upper as int, q.upper as int));
-        if observed is All && op.returns_negative_zero(a, b) {
+        let results = op.results(p.values(), q.values());
+        assert(r.range().bounded() && Interval::CONSECUTIVE_DOUBLES.bounded());
+        assert(observed is All || op is Rem ==> covers(r.range().values(), results));
+        assert(precision is Double ==> covers(Interval::CONSECUTIVE_DOUBLES.values(), results));
+        assert(op.returned_by(r, precision, observed, p.lower as int, q.lower as int) && op.returned_by(r, precision, observed, p.upper as int, q.upper as int));
+        if precision is Double && observed is All && op.returns_negative_zero(a, b) {
             let (x, y) = choose |x: int, y: int| modeled(x) && modeled(y) && a.values()(x) && b.values()(y) && #[trigger] op.negative_zero(x, y);
-            assert(op.returned_by(r, observed, x, y));
+            assert(op.returned_by(r, precision, observed, x, y));
         }
     }
-    pub broadcast proof fn doubles_never_need_every_integer(op: Operator, a: Interval, b: Interval, i: Interval)
-        requires #[trigger] least_around_corners(op, a, b, i), op.exact_in_doubles(a, b),
+    pub broadcast proof fn bounded_results_have_ends(op: Operator, a: Interval, b: Interval, i: Interval)
+        requires #[trigger] least_around_corners(op, a, b, i), op.stays_bounded(a, b),
         ensures i != Interval::FULL,
     {
         assert(op.within(a.lower as int, b.lower as int) && op.within(a.upper as int, b.upper as int));
@@ -257,15 +275,17 @@ mod brackets {
             remainders_stay_below_the_dividend(a, b, i);
         } else {
             assert(op.least() == op.greatest());
-            exact_results_include_corners(op, a, b, Interval::CONSECUTIVE_DOUBLES);
+            exact_results_include_corners(op, a, b, choose |j: Interval| j.bounded() && #[trigger] covers(j.values(), op.results(a.values(), b.values())));
         }
     }
-    pub broadcast proof fn computing_registers_hold_brackets(op: Operator, r: Integer, a: Range, b: Range, observed: ObservedBits, i: Interval)
-        requires op is Add || op is Sub || op is Mul, a.nonempty(), b.nonempty(), #[trigger] op.brackets(a, b, i), #[trigger] op.computed_by(r, a, b, observed),
-        ensures observed is All ==> i.le(r.range()),
+    pub broadcast proof fn computing_registers_hold_brackets(op: Operator, r: Integer, a: Range, b: Range, precision: Precision, observed: ObservedBits, i: Interval)
+        requires op is Add || op is Sub || op is Mul, a.nonempty(), b.nonempty(), #[trigger] op.brackets(a, b, i), #[trigger] op.computed_by(r, a, b, precision, observed),
+        ensures
+            observed is All ==> i.le(r.range()),
+            precision is Double ==> i.le(Interval::CONSECUTIVE_DOUBLES),
     {
         assert(op.least() == op.greatest());
-        computing_registers_hold_results(op, r, a, b, observed);
+        computing_registers_hold_results(op, r, a, b, precision, observed);
     }
     pub open spec fn low_bits(v: int) -> int { (as_signed_word(v) as u32 & 0x7fff_ffff) as int }
     proof fn signed_word_operands(op: Operator, x: int, y: int)

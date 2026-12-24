@@ -217,7 +217,8 @@ impl Solver {
     ) -> ValueFacts {
         let mut fact = self.arithmetic(ctx, id, inputs.iter().copied(), result);
         let [lhs, rhs] = ranges;
-        let range = arithmetic_range(kind, lhs, rhs, precision(ctx, result));
+        let precision = precision(ctx, result);
+        let range = arithmetic_range(kind, lhs, rhs, precision);
         let observed = match self.analysis.states[id].usage(result) {
             Demand::Observed(_) => Some(ObservedBits::All),
             Demand::Truncated(_) => Some(ObservedBits::Low),
@@ -229,7 +230,7 @@ impl Solver {
         {
             let register = kind
                 .operator()
-                .and_then(|operator| operator.number_register(lhs, rhs, integer, observed));
+                .and_then(|operator| operator.register(lhs, rhs, integer, precision, observed));
             fact = register.map_or(Fact::Original, Fact::Integer);
             if register.is_none() {
                 self.require(id, result, Demand::Original);

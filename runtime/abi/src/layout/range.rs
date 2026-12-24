@@ -105,7 +105,7 @@ impl Operator {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
         out matches Some(i) ==> covers(i.values(), self.results(a.values(), b.values())) && least_around_results(self, a, b, i) && self.within_box(a, b),
-        out is None ==> !self.exact_in_doubles(a, b)))]
+        out is None ==> !self.stays_bounded(a, b)))]
     pub fn image(self, a: Interval, b: Interval) -> Option<Interval> {
         match self.hull(a, b) {
             Some(Interval::FULL) => None,
@@ -114,13 +114,14 @@ impl Operator {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.is_arithmetic(), ensures
-        out matches Some(r) ==> domain.range().le(r.range()) && self.computed_by(r, lhs, rhs, observed),
-        out is None ==> self.exceeds_registers(lhs, rhs, domain, observed)))]
-    pub fn number_register(
+        out matches Some(r) ==> domain.range().le(r.range()) && self.computed_by(r, lhs, rhs, precision, observed),
+        out is None ==> self.exceeds_registers(lhs, rhs, domain, precision, observed)))]
+    pub fn register(
         self,
         lhs: Range,
         rhs: Range,
         domain: Integer,
+        precision: Precision,
         observed: ObservedBits,
     ) -> Option<Integer> {
         let results = match lhs.exact(self, rhs) {
@@ -255,7 +256,7 @@ impl Range {
         covers(out.values(), operator.results(self.values(), rhs.values())),
         out is Bottom ==> self is Bottom || rhs is Bottom,
         out matches Self::Bounds(i) ==> operator.brackets(self, rhs, i),
-        out is Unknown ==> !(self is Bottom || rhs is Bottom) && !(self matches Self::Bounds(a) && rhs matches Self::Bounds(b) && operator.exact_in_doubles(a, b))))]
+        out is Unknown ==> !(self is Bottom || rhs is Bottom) && !(self matches Self::Bounds(a) && rhs matches Self::Bounds(b) && operator.stays_bounded(a, b))))]
     fn exact(self, operator: Operator, rhs: Self) -> Self {
         match (self, rhs) {
             (Self::Bottom, _) | (_, Self::Bottom) => Self::Bottom,
