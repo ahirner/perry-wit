@@ -191,8 +191,7 @@ impl<'a> GuardedFacts<'a> {
         orders.filter(move |order| order.target == target && order.smaller == smaller)
     }
 
-    /// The most that the result of `op` exceeds its first operand.
-    pub(crate) fn rise(&self, op: Ptr<Operation>) -> Option<i128> {
+    pub(crate) fn rise_above_first_operand(&self, op: Ptr<Operation>) -> Option<i128> {
         let ctx = self.ctx;
         let result = op.deref(ctx).get_result(0);
         let operand = |i| self.facts.range(ctx, op.deref(ctx).get_operand(i));
@@ -561,8 +560,7 @@ fn incoming(ctx: &Context, value: Value) -> Option<Vec<Edge>> {
         .collect()
 }
 
-/// What `value` is at the end of each predecessor of `block`.
-pub(crate) fn before_entry(
+pub(crate) fn values_from_predecessors(
     ctx: &Context,
     block: Ptr<BasicBlock>,
     value: Value,

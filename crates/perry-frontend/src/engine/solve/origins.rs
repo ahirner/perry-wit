@@ -167,8 +167,7 @@ pub(super) struct Scope {
     transfers: apply::Transfers,
     outputs: Vec<OriginId>,
     residual: Option<ProjectionId>,
-    /// Objects of the body with a location for what its calls pass in their place.
-    received: Vec<(OriginId, LocId)>,
+    replaced_by_callers: Vec<(OriginId, LocId)>,
 }
 
 impl Object {
@@ -693,13 +692,15 @@ impl Facts {
         true
     }
 
-    fn received(&mut self, owner: InstanceId, id: OriginId) -> LocId {
-        let received = &self.origins.scopes[owner].received;
-        if let Some(&(_, loc)) = received.iter().find(|(object, _)| *object == id) {
+    fn replacement_location(&mut self, owner: InstanceId, id: OriginId) -> LocId {
+        let replaced = &self.origins.scopes[owner].replaced_by_callers;
+        if let Some(&(_, loc)) = replaced.iter().find(|(object, _)| *object == id) {
             return loc;
         }
         let loc = self.alloc(Ty::BOTTOM);
-        self.origins.scopes[owner].received.push((id, loc));
+        self.origins.scopes[owner]
+            .replaced_by_callers
+            .push((id, loc));
         self.mark(Fact::Effects(owner));
         loc
     }

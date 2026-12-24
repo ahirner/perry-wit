@@ -24,7 +24,7 @@ use crate::{
         ArrayAtOp, ArrayGetOp, ArrayIsDenseOp, ArrayLenOp, ArrayPresentOp, ArraySetOp,
         ArrayStoreOp, StringLenOp,
     },
-    facts::guards::{GuardedFacts, before_entry},
+    facts::guards::{GuardedFacts, values_from_predecessors},
     intrinsics::{Intrinsic, IntrinsicOp, intrinsic_of as intrinsic},
     join::Monotone,
     optional::WrapOp,
@@ -227,8 +227,6 @@ fn through_casts(ctx: &Context, mut value: Value) -> Value {
     value
 }
 
-/// Follows `index <= length + slack` from `consumer` back to a read of the length on every path. A loop
-/// proves it when it returns to its head with a requirement that is no stronger.
 fn stays_below_length(
     ctx: &Context,
     guards: &GuardedFacts,
@@ -260,7 +258,7 @@ fn stays_below_length(
                     }
                     return false;
                 }
-                let Some(rise) = guards.rise(op) else {
+                let Some(rise) = guards.rise_above_first_operand(op) else {
                     return false;
                 };
                 index = op.deref(ctx).get_operand(0);
@@ -279,7 +277,9 @@ fn stays_below_length(
         if object.defining_block() == Some(block) {
             return false;
         }
-        let Some(edges) = before_entry(ctx, block, index).filter(|edges| !edges.is_empty()) else {
+        let Some(edges) =
+            values_from_predecessors(ctx, block, index).filter(|edges| !edges.is_empty())
+        else {
             return false;
         };
         for (from, index) in edges {

@@ -108,7 +108,6 @@ impl Runtime {
             .expect("runtime names are identifiers")
     }
 
-    /// The library function the import binds.
     pub(crate) fn export(
         self,
         bigints: bool,

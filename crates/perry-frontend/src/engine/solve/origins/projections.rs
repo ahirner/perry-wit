@@ -831,7 +831,7 @@ impl Solver<'_, '_> {
         if self.body(owner).misses_changes(false, true) {
             return None;
         }
-        let loc = self.facts.received(owner, id);
+        let loc = self.facts.replacement_location(owner, id);
         Some(self.subscribed_value(reader, loc).0.origin)
     }
 
