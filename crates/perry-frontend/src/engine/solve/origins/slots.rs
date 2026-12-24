@@ -235,13 +235,6 @@ impl Origins {
             .flatten()
             .chain(std::iter::from_fn(move || cursor.entry(&self.slots)))
     }
-
-    fn holds_only_stored_values(&self, base: OriginId) -> bool {
-        let object = &self.objects[base];
-        matches!(object.visibility, Visibility::Private)
-            && matches!(object.name, Origin::Alloc(site)
-                if site.expression().is_some_and(|index| self.literals.contains(index.index())))
-    }
 }
 
 impl Facts {
@@ -251,9 +244,9 @@ impl Facts {
         reader: InstanceId,
         base: OriginId,
         field: Property,
+        known: bool,
     ) -> Range {
         self.subscriptions.project(reader, Fact::Origin(base));
-        let known = self.origins.holds_only_stored_values(base);
         let target = Target::Named(base);
         let cursor = self.origins.candidates(target, Member(Data, field));
         let rows = self.origins.suppliers(target, field, cursor);

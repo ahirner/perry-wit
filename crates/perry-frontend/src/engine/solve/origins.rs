@@ -167,6 +167,8 @@ pub(super) struct Scope {
     transfers: apply::Transfers,
     outputs: Vec<OriginId>,
     residual: Option<ProjectionId>,
+    /// Objects of the body with a location for what its calls pass in their place.
+    received: Vec<(OriginId, LocId)>,
 }
 
 impl Object {
@@ -689,6 +691,17 @@ impl Facts {
         self.values[loc].origin = next;
         self.mark(Fact::Storage(loc));
         true
+    }
+
+    fn received(&mut self, owner: InstanceId, id: OriginId) -> LocId {
+        let received = &self.origins.scopes[owner].received;
+        if let Some(&(_, loc)) = received.iter().find(|(object, _)| *object == id) {
+            return loc;
+        }
+        let loc = self.alloc(Ty::BOTTOM);
+        self.origins.scopes[owner].received.push((id, loc));
+        self.mark(Fact::Effects(owner));
+        loc
     }
 
     pub(super) fn flow(&mut self, loc: LocId, value: Value) {

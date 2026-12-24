@@ -787,17 +787,75 @@ impl Solver<'_, '_> {
     ) -> Range {
         let primitive_length =
             matches!(field, Property::Field(name) if self.types.name_str(name) == "length");
-        let members = match holders {
-            Provenance::Pending => return Range::Bottom,
-            Provenance::Known(members) if members != Members::Empty || !primitive_length => members,
-            _ => return Range::Unknown,
-        };
         let mut range = Range::Bottom;
-        let mut ids = members.walk();
-        while let Some(id) = ids.next(&self.facts.origins.sets) {
-            range = range.join(self.facts.supplied_range(self.types, reader, id, field));
+        let mut waiting = vec![holders];
+        let mut seen = Vec::new();
+        while let Some(holders) = waiting.pop() {
+            let members = match holders {
+                Provenance::Pending => continue,
+                Provenance::Known(members) if members != Members::Empty || !primitive_length => {
+                    members
+                }
+                _ => return Range::Unknown,
+            };
+            let mut ids = members.walk();
+            while let Some(id) = ids.next(&self.facts.origins.sets) {
+                if seen.contains(&id) {
+                    continue;
+                }
+                seen.push(id);
+                match self.received(reader, id) {
+                    Some(passed) => waiting.push(passed),
+                    None => {
+                        let known = self.stores_only_known_values(id, field);
+                        range = range.join(
+                            self.facts
+                                .supplied_range(self.types, reader, id, field, known),
+                        );
+                    }
+                }
+            }
         }
         range
+    }
+
+    fn received(&mut self, reader: InstanceId, id: OriginId) -> Option<Provenance> {
+        let name = self.facts.origins.objects[id].name;
+        if !matches!(
+            name,
+            Origin::Input(_, Port::Receiver | Port::Parameter(_)) | Origin::Load(..)
+        ) {
+            return None;
+        }
+        let owner = self.facts.origins.owner(name);
+        if self.body(owner).misses_changes(false, true) {
+            return None;
+        }
+        let loc = self.facts.received(owner, id);
+        Some(self.subscribed_value(reader, loc).0.origin)
+    }
+
+    fn stores_only_known_values(&self, id: OriginId, field: Property) -> bool {
+        let origins = &self.facts.origins;
+        let object = &origins.objects[id];
+        let Origin::Alloc(site) = object.name else {
+            return false;
+        };
+        if !matches!(object.visibility, Visibility::Private) {
+            return false;
+        }
+        match self.allocation_site(id) {
+            Some(SiteResolution::ClassNew(class)) => {
+                let instance = &self.class_insts[class];
+                !instance.mode.reflective()
+                    && self.index.class(instance.class).direct_constructor
+                    && matches!(field, Property::Field(name)
+                        if self.class_field_loc(class, self.types.name_str(name)).is_some())
+            }
+            _ => site
+                .expression()
+                .is_some_and(|index| origins.literals.contains(index.index())),
+        }
     }
 
     pub(in crate::engine::solve) fn array_object(&mut self, inst: InstanceId, expr: &Expr) -> Ty {

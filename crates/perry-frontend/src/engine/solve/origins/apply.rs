@@ -603,6 +603,11 @@ impl Solver<'_, '_> {
             edge
         };
         let app = self.facts.enter_application(edge, read_edge, actuals);
+        for index in 0..self.facts.origins.scopes[target].received.len() {
+            let (id, loc) = self.facts.origins.scopes[target].received[index];
+            let origin = self.import_object(&app, id, None);
+            self.facts.write_origin(loc, origin);
+        }
         if self.instances[target].invocation.boxed() {
             for (slot, value) in self.instances[target]
                 .activation
