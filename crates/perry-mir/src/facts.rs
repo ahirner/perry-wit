@@ -32,7 +32,7 @@ use carriers::Fact;
 use perry_abi::layout::{
     descriptor::Repr,
     numeric::{Integer, Interval},
-    range::{ObservedBits, Operator, Range},
+    range::{ObservedBits, Operator, Precision, Range},
 };
 pub(crate) mod guards;
 mod heap;
@@ -45,7 +45,7 @@ use requirements::{Argument, Demand, Dependency, Job as Work, Port, Queue, Width
 mod binding;
 use binding::{Binding, Family, Key, Signature};
 mod transfer;
-use domains::{MirInteger, arithmetic_range, comparison_domain, integral};
+use domains::{MirInteger, arithmetic_range, comparison_domain, integral, precision};
 pub(crate) use domains::{literal, number_literal};
 pub(crate) use rewrite::specialize;
 mod value;

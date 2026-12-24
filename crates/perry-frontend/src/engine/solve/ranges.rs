@@ -1,6 +1,6 @@
 use super::*;
 use crate::{engine::types::Rebinding, narrowing::Side};
-use perry_mir::{Integer, Operator, join::Monotone};
+use perry_mir::{Integer, Operator, Precision, join::Monotone};
 
 impl<'h> Solver<'h, '_> {
     pub(super) fn expression_range(&mut self, reader: InstanceId, expr: &Expr, ty: Ty) -> Range {
@@ -125,7 +125,7 @@ impl<'h> Solver<'h, '_> {
             UpdateOp::Decrement => Operator::Sub,
         };
         self.local_range(reader, id)
-            .combine(operator, Range::point(1))
+            .combine(operator, Range::point(1), Precision::Double)
             .rounded_to_double()
     }
 }
@@ -135,8 +135,11 @@ fn constant_range(bits: u64) -> Range {
 }
 
 fn binary_range(op: BinaryOp, left: Range, right: Range) -> Range {
-    let arithmetic = |operator| left.combine(operator, right).rounded_to_double();
-    let shifted = |domain| match left.combine(Operator::Shr, right) {
+    let arithmetic = |operator| {
+        left.combine(operator, right, Precision::Double)
+            .rounded_to_double()
+    };
+    let shifted = |domain| match left.combine(Operator::Shr, right, Precision::Double) {
         Range::Unknown => Range::of(Some(domain)),
         range => range,
     };
@@ -144,7 +147,7 @@ fn binary_range(op: BinaryOp, left: Range, right: Range) -> Range {
         BinaryOp::Add => arithmetic(Operator::Add),
         BinaryOp::Sub => arithmetic(Operator::Sub),
         BinaryOp::Mul => arithmetic(Operator::Mul),
-        BinaryOp::Mod => left.combine(Operator::Rem, right),
+        BinaryOp::Mod => left.combine(Operator::Rem, right, Precision::Double),
         BinaryOp::BitAnd => left.combine_signed_words(Operator::And, right),
         BinaryOp::BitOr => left.combine_signed_words(Operator::Or, right),
         BinaryOp::BitXor => left.combine_signed_words(Operator::Xor, right),

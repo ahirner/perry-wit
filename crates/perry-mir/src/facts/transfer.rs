@@ -1,7 +1,7 @@
 use super::{
-    Constraint, Demand, Fact, Integer, Interval, MirInteger, ObservedBits, Outcomes, Presence,
-    Range, Representation, Solver, ValueFacts, Width, Work, arithmetic_range, comparison_domain,
-    declared, guards::orders, integral,
+    Constraint, Demand, Fact, Integer, Interval, MirInteger, ObservedBits, Outcomes, Precision,
+    Presence, Range, Representation, Solver, ValueFacts, Width, Work, arithmetic_range,
+    comparison_domain, declared, guards::orders, integral, precision,
 };
 use crate::{
     attrs::{BinaryKind, Integral},
@@ -49,7 +49,7 @@ fn constant_bigint_domain(ctx: &Context, kind: BinaryKind, inputs: [Value; 2]) -
             };
             Interval::point(value)
         }
-        _ => match arithmetic_range(kind, Range::Bounds(a), Range::Bounds(b), None) {
+        _ => match arithmetic_range(kind, Range::Bounds(a), Range::Bounds(b), Precision::Exact) {
             Range::Bounds(range) => range,
             _ => return None,
         },
@@ -270,7 +270,7 @@ impl Solver {
     ) -> ValueFacts {
         let mut fact = self.arithmetic(ctx, id, inputs.iter().copied(), result);
         let [lhs, rhs] = ranges;
-        let exact = arithmetic_range(kind, lhs, rhs, None);
+        let range = arithmetic_range(kind, lhs, rhs, precision(ctx, result));
         let observed = match self.analysis.states[id].usage(result) {
             Demand::Observed(_) => Some(ObservedBits::All),
             Demand::Truncated(_) => Some(ObservedBits::Low),
@@ -290,7 +290,7 @@ impl Solver {
                     || state.fact(result) == Fact::Integer(domain)
                     || !inputs.iter().any(|&input| state.value(input).expanded)
             };
-            let register = exact.number_register(integer, observed).filter(|&domain| {
+            let register = range.number_register(integer, observed).filter(|&domain| {
                 observed == ObservedBits::Low || !may_produce_negative_zero && settled(domain)
             });
             fact = register.map_or(Fact::Original, Fact::Integer);
@@ -298,8 +298,7 @@ impl Solver {
                 self.require(id, result, Demand::Original);
             }
         }
-        let range = arithmetic_range(kind, lhs, rhs, fact.integer());
-        ValueFacts::numeric(fact, range)
+        ValueFacts::numeric(fact, range.clamp(fact.integer()))
     }
 
     /// Compute the fact and range of the result of `op` for a service with a numeric `contract`.
@@ -684,7 +683,7 @@ impl Solver {
                 BinaryKind::Rem,
                 self.analysis.states[id].range(lhs),
                 self.analysis.states[id].range(rhs),
-                None,
+                precision(ctx, result),
             );
             return ValueFacts::numeric(Fact::Original, range);
         }

@@ -25,6 +25,13 @@ pub enum Operator {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub enum Precision {
+    Double,
+    Exact,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub enum ObservedBits {
     All,
     Low,
@@ -188,7 +195,7 @@ impl Range {
         covers(out.values(), operator.results(self.values(), rhs.values())),
         out is Bottom ==> self is Bottom || rhs is Bottom,
         out is Bounds ==> (self matches Self::Bounds(a) && rhs matches Self::Bounds(b) && operator.within_box(a, b))))]
-    pub fn combine(self, operator: Operator, rhs: Self) -> Self {
+    fn exact(self, operator: Operator, rhs: Self) -> Self {
         match (self, rhs) {
             (Self::Bottom, _) | (_, Self::Bottom) => Self::Bottom,
             (Self::Bounds(a), Self::Bounds(b)) => match operator.image(a, b) {
@@ -197,6 +204,12 @@ impl Range {
             },
             _ => Self::Unknown,
         }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures covers(out.values(), precision.returned(operator.results(self.values(), rhs.values())))))]
+    pub fn combine(self, operator: Operator, rhs: Self, precision: Precision) -> Self {
+        let _ = precision;
+        self.exact(operator, rhs)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires operator.is_bitwise(), ensures covers(out.values(), operator.signed_words(self.values(), rhs.values()))))]
@@ -220,7 +233,7 @@ impl Range {
         } else {
             nonnegative
         };
-        match left.combine(operator, right) {
+        match left.exact(operator, right) {
             Self::Unknown => Self::Bounds(Integer::I32.limits()),
             range => range,
         }

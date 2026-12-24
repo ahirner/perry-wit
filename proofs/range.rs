@@ -105,6 +105,10 @@ mod brackets {
             |r: int| exists |x: int, y: int| #[trigger] self.applies(x, y) && a(x) && b(y) && r == self.exact(x, y)
         }
     }
+    impl Precision {
+        pub open spec fn returns(self, exact: int, result: int) -> bool { match self { Self::Double => rounds_to(exact, result), Self::Exact => result == exact } }
+        pub open spec fn returned(self, exact: Cases<int>) -> Cases<int> { |r: int| exists |v: int| exact(v) && #[trigger] self.returns(v, r) }
+    }
     pub open spec fn around(op: Operator, i: Interval, x: i128, y: i128) -> bool { i.lower <= op.least()(x as int, y as int) && op.greatest()(x as int, y as int) <= i.upper }
     pub open spec fn cornered(op: Operator, a: Interval, b: Interval, i: Interval) -> bool {
         around(op, i, a.lower, b.lower) && around(op, i, a.lower, b.upper) && around(op, i, a.upper, b.lower) && around(op, i, a.upper, b.upper)

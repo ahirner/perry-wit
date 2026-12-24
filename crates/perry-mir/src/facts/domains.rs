@@ -1,5 +1,5 @@
 //! Numeric domains and range operations used by the compositional solver.
-use super::{Fact, Integer, Interval, Operator, Presence, Range, Solver, State};
+use super::{Fact, Integer, Interval, Operator, Precision, Presence, Range, Solver, State};
 use crate::{
     attrs::{BinaryKind, Integral},
     integers::BigIntConstOp,
@@ -9,7 +9,7 @@ use pliron::{
     builtin::{
         attributes::{FPDoubleAttr, IntegerAttr},
         ops::ConstantOp,
-        types::{IntegerType, Signedness},
+        types::{FP64Type, IntegerType, Signedness},
     },
     context::{Context, Ptr},
     operation::Operation,
@@ -104,16 +104,24 @@ pub(super) fn arithmetic_range(
     kind: BinaryKind,
     lhs: Range,
     rhs: Range,
-    domain: Option<Integer>,
+    precision: Precision,
 ) -> Range {
     let operator = match kind {
         BinaryKind::Add => Operator::Add,
         BinaryKind::Sub => Operator::Sub,
         BinaryKind::Mul => Operator::Mul,
         _ if lhs == Range::Bottom || rhs == Range::Bottom => return Range::Bottom,
-        _ => return Range::of(domain),
+        _ => return Range::Unknown,
     };
-    lhs.combine(operator, rhs).clamp(domain)
+    lhs.combine(operator, rhs, precision)
+}
+
+pub(super) fn precision(ctx: &Context, result: Value) -> Precision {
+    if result.get_type(ctx).deref(ctx).is::<FP64Type>() {
+        Precision::Double
+    } else {
+        Precision::Exact
+    }
 }
 
 pub(super) fn comparison_domain(

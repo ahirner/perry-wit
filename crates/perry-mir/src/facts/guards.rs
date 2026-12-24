@@ -1,4 +1,6 @@
-use super::{Integer, Interval, MirInteger, Presence, ProgramFacts, Range, arithmetic_range};
+use super::{
+    Integer, Interval, MirInteger, Presence, ProgramFacts, Range, arithmetic_range, precision,
+};
 use crate::join::Monotone;
 use crate::{
     attrs::CompareKind,
@@ -374,7 +376,7 @@ impl<'a> GuardedFacts<'a> {
             let derived = if let Some(binary) = Operation::get_op::<BinaryOp>(op, ctx) {
                 let lhs = self.range(dominance, block, operand(0), depth - 1);
                 let rhs = self.range(dominance, block, operand(1), depth - 1);
-                arithmetic_range(binary.kind(ctx), lhs, rhs, None)
+                arithmetic_range(binary.kind(ctx), lhs, rhs, precision(ctx, value))
             } else if Operation::get_op::<NumericCastOp>(op, ctx).is_some() {
                 self.range(dominance, block, operand(0), depth - 1)
             } else {
