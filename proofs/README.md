@@ -52,7 +52,7 @@ A descriptor key pairs a part with a property. A row stores local keys and expor
 | Scope | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
 | [Fact addresses](subscriptions.rs) | R2 | Distinct facts select distinct rows, an instance of the shared [key law](law.rs). The kind and row index fit the table’s address space. | The host has 64-bit `usize`. |
-| [Subscriptions](subscriptions.rs) | R3 | A read registers the current callback or body, including on an absent row. A projected read marks the current evaluation. Both return the previous delivery phase. | Rows start sorted and unique. The caller supplies the active site and fact. |
+| [Subscriptions](subscriptions.rs) | R3 | A read registers the current callback or body, including on an absent row. A projected read marks the current evaluation. Both return the previous delivery phase. Retiring readers removes only those that no longer live, so the others stay current. | Rows start sorted and unique. The caller supplies the active site and fact. |
 | [Phased delivery](subscriptions.rs) | R3 | The initial phase requires immediate delivery, later phases queued delivery. An announcement stores the least join of the previous and required delivery and reports whether it notified. | The solver supplies the [execution phase](execution.rs). |
 | [Notifications](subscriptions.rs) | R3 | An unphased announcement, or a phase that the stored delivery does not cover, makes all readers pending. Only the active reader stays subscribed. Its current projection triggers a cache clear and outlives every announcement. | Cache equivalence across evaluations remains open. |
 | [Reader waves](scheduling.rs) | R2 | Cancellation removes the reader from the live set. Draining returns every live reader once and empties the queue. | The queue starts with coherent marks. The contract covers membership, leaving wave order and callback execution to tests. |
@@ -78,7 +78,7 @@ The counted accesses total O(A + S + ΔP). From empty rows, a constant bound on 
 | Scope | Level | Live logical records | Boundary |
 | --- | --- | --- | --- |
 | [Descriptor rows](transfer.rs) | R2 | Each row stores distinct local keys, Qᵢ distinct exports and Dᵢ distinct consumers. | The count covers log entries. Allocated capacity and peak scratch space remain open. |
-| [Subscriptions](subscriptions.rs) | R2 | Each fact stores at most one entry per reader. | Insertion preserves an initially ordered, duplicate-free list. |
+| [Subscriptions](subscriptions.rs) | R2 | Each fact stores at most one entry per reader. Retirement leaves entries of live readers only. | Insertion preserves an initially ordered, duplicate-free list. |
 | [Reader queue](scheduling.rs) | R2 | Canceled entries never outnumber live readers after insert, cancel or drain. | The bound counts deque entries in a valid queue. Bitmap storage and retained capacity are separate. |
 | [MIR queue](requirements.rs) | R2 | Each pending job and each waiting call occurs once. A pop removes the first job and releases its membership. Calls that wait for an argument come after every pending job, and the queue runs dry only when none is left. | The initial membership set agrees with the queue. A call that waited gets a context. |
 | [Weak tables](ephemeron.rs) | R2 | A full table gets room for twice its live entries, in at most eight buckets or four per live entry. | The collector clears the keys of dead entries. A table without insertions keeps its buckets. |
@@ -138,6 +138,8 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Subscriptions::finish_evaluation` | Keep the evaluation number | Cache clears, work only |
 | `Fact::key` | Store prototype facts in the origin rows | Fact addresses |
 | `insert_reader` | Insert a reader that is already present | Subscriptions, space only |
+| `retain_readers` | Drop the last reader | Subscriptions |
+| `Subscriptions::retain` | Keep every reader | Subscriptions, space only |
 | `Worklist::cancel` | Compact only once every entry is canceled | Reader queue, space only |
 | `Worklist::drain` | Return canceled entries | Reader waves |
 | `Queue::request` | Raise the demand without queuing its job | Return demand |

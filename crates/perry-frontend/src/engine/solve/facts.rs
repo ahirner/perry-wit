@@ -566,12 +566,6 @@ impl Subscriptions {
         }
     }
 
-    pub(super) fn retain(&mut self, mut live: impl FnMut(Reader) -> bool) {
-        for row in self.rows.iter_mut().flatten() {
-            row.readers.retain(|reader| live(*reader));
-        }
-    }
-
     pub(super) fn count(&self) -> usize {
         self.rows.iter().flatten().map(|r| r.readers.len()).sum()
     }

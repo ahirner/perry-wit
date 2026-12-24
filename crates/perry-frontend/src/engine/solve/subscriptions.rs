@@ -43,7 +43,33 @@ fn insert_reader(readers: &mut Vec<Reader>, reader: Reader) -> usize {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(requires kept(old(row).readers@), forall |r: Reader| #[trigger] live.requires((r,)), ensures pruned(*old(row), *final(row), *live)))]
+fn retain_readers(row: &mut Dependency, live: &impl Fn(Reader) -> bool) {
+    let mut kept = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant row.projected == old(row).projected, row.delivery == old(row).delivery, compacted(old(row).readers@, row.readers@, kept as int, it.index@ as int, *live)))]
+    for at in 0..row.readers.len() {
+        let reader = row.readers[at];
+        if live(reader) {
+            row.readers[kept] = reader;
+            kept += 1;
+        }
+    }
+    row.readers.truncate(kept);
+}
+
 impl Subscriptions {
+    /// Forget the readers that no longer live.
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).ready(), forall |r: Reader| #[trigger] live.requires((r,)), ensures old(self).unread(*final(self)), forall |f: Fact, r: Reader| old(self).readers(f).contains(r) && !#[trigger] final(self).readers(f).contains(r) ==> live.ensures((r,), false), forall |f: Fact, r: Reader| crate::space() && #[trigger] final(self).readers(f).contains(r) ==> live.ensures((r,), true)))]
+    pub(super) fn retain(&mut self, live: impl Fn(Reader) -> bool) {
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |k: int| 0 <= k < it.index@ ==> all_pruned((*#[trigger] it.seq()[k])@, (*final(it.seq()[k]))@, live)))]
+        for rows in self.rows.iter_mut() {
+            #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int| 0 <= i < it.index@ ==> pruned(*#[trigger] it.seq()[i], *final(it.seq()[i]), live)))]
+            for row in rows.iter_mut() {
+                retain_readers(row, &live);
+            }
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(ensures old(self).finished(*final(self))))]
     pub(super) fn finish_evaluation(&mut self) {
         self.cache.clear();
