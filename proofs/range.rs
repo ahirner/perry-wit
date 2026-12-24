@@ -55,14 +55,14 @@ mod brackets {
                 ObservedBits::All => self matches Self::Bounds(i) ==> i.le(register.range()) && domain.range().le(register.range()),
                 ObservedBits::Low => register == domain,
             }
-            &&& self matches Self::Bounds(i) ==> (out is None && -largest_consecutive_double() <= i.lower && i.upper <= largest_consecutive_double() ==>
-                observed is All && forall |r: Integer| !(i.le(#[trigger] r.range()) && domain.range().le(r.range())))
+            &&& out is None && self.le(Self::Bounds(Interval::CONSECUTIVE_DOUBLES)) ==>
+                observed is All && forall |r: Integer| !(self.le(Self::Bounds(#[trigger] r.range())) && domain.range().le(r.range()))
         }
         pub open spec fn admits_below(self, v: int, strict: bool) -> bool {
-            self matches Self::Bounds(i) && (i.upper == ceiling() || v < i.upper || v == i.upper && (!strict || i.upper == floor()))
+            match self { Self::Bottom => false, Self::Bounds(i) => i.upper == ceiling() || v < i.upper || v == i.upper && (!strict || i.upper == floor()), Self::Unknown => true }
         }
         pub open spec fn admits_above(self, v: int, strict: bool) -> bool {
-            self matches Self::Bounds(i) && (i.lower == floor() || i.lower < v || v == i.lower && (!strict || i.lower == ceiling()))
+            match self { Self::Bottom => false, Self::Bounds(i) => i.lower == floor() || i.lower < v || v == i.lower && (!strict || i.lower == ceiling()), Self::Unknown => true }
         }
     }
     impl Operator {

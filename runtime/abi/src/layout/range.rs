@@ -252,7 +252,7 @@ impl Range {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self is Bounds && bound is Bounds ==> forall |v: int| #[trigger] out.values()(v) <==> self.values()(v) && bound.admits_below(v, strict), !(self is Bounds && bound is Bounds) ==> out == self))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self is Bounds ==> forall |v: int| #[trigger] out.values()(v) <==> self.values()(v) && bound.admits_below(v, strict), !(self is Bounds) ==> out == self))]
     pub fn below(self, bound: Self, strict: bool) -> Self {
         let (Self::Bounds(_), Self::Bounds(Interval { upper, .. })) = (self, bound) else {
             return self;
@@ -268,7 +268,7 @@ impl Range {
         }))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self is Bounds && bound is Bounds ==> forall |v: int| #[trigger] out.values()(v) <==> self.values()(v) && bound.admits_above(v, strict), !(self is Bounds && bound is Bounds) ==> out == self))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self is Bounds ==> forall |v: int| #[trigger] out.values()(v) <==> self.values()(v) && bound.admits_above(v, strict), !(self is Bounds) ==> out == self))]
     pub fn above(self, bound: Self, strict: bool) -> Self {
         let (Self::Bounds(_), Self::Bounds(Interval { lower, .. })) = (self, bound) else {
             return self;
