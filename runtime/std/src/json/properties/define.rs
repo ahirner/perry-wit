@@ -246,7 +246,7 @@ fn define_array(
     let ArrayKey::Element(index) = key else {
         // ArraySetLength converts Desc.[[Value]] before descriptor validation.
         let new_len = match desc.value {
-            Some(value) => match to_array_length(value) {
+            Some(value) => match to_array_length(array, value) {
                 Some(len) => Some(len),
                 None => return false,
             },
@@ -259,6 +259,9 @@ fn define_array(
             refuse(throw, Message::RedefineProperty, text)
         };
     };
+    if !has_room(array, index) {
+        return false;
+    }
     let old_len = array.length();
     if index >= old_len && !array_length_writable(array.value()) {
         return refuse(throw, Message::DefineNewProperty, b"");

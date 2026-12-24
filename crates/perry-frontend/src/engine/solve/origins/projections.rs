@@ -761,103 +761,6 @@ impl Solver<'_, '_> {
         ))))
     }
 
-    pub(in crate::engine::solve) fn member_range(
-        &mut self,
-        reader: InstanceId,
-        expr: &Expr,
-    ) -> Range {
-        let (Some((object, key)), Some(index)) =
-            (hir_compat::member(expr), self.index.expressions.index(expr))
-        else {
-            return Range::Unknown;
-        };
-        let base = self.operand(object);
-        let site = Site::new(reader, Operation::Expression(index));
-        match self.property_key(site, base.ty, key) {
-            Some(key) => self.held_range(reader, base.origin, key),
-            None => Range::Bottom,
-        }
-    }
-
-    pub(in crate::engine::solve) fn held_range(
-        &mut self,
-        reader: InstanceId,
-        holders: Provenance,
-        field: Property,
-    ) -> Range {
-        let primitive_length =
-            matches!(field, Property::Field(name) if self.types.name_str(name) == "length");
-        let mut range = Range::Bottom;
-        let mut waiting = vec![holders];
-        let mut seen = Vec::new();
-        while let Some(holders) = waiting.pop() {
-            let members = match holders {
-                Provenance::Pending => continue,
-                Provenance::Known(members) if members != Members::Empty || !primitive_length => {
-                    members
-                }
-                _ => return Range::Unknown,
-            };
-            let mut ids = members.walk();
-            while let Some(id) = ids.next(&self.facts.origins.sets) {
-                if seen.contains(&id) {
-                    continue;
-                }
-                seen.push(id);
-                match self.received(reader, id) {
-                    Some(passed) => waiting.push(passed),
-                    None => {
-                        let known = self.stores_only_known_values(id, field);
-                        range = range.join(
-                            self.facts
-                                .supplied_range(self.types, reader, id, field, known),
-                        );
-                    }
-                }
-            }
-        }
-        range
-    }
-
-    fn received(&mut self, reader: InstanceId, id: OriginId) -> Option<Provenance> {
-        let name = self.facts.origins.objects[id].name;
-        if !matches!(
-            name,
-            Origin::Input(_, Port::Receiver | Port::Parameter(_)) | Origin::Load(..)
-        ) {
-            return None;
-        }
-        let owner = self.facts.origins.owner(name);
-        if self.body(owner).misses_changes(false, true) {
-            return None;
-        }
-        let loc = self.facts.replacement_location(owner, id);
-        Some(self.subscribed_value(reader, loc).0.origin)
-    }
-
-    fn stores_only_known_values(&self, id: OriginId, field: Property) -> bool {
-        let origins = &self.facts.origins;
-        let object = &origins.objects[id];
-        let Origin::Alloc(site) = object.name else {
-            return false;
-        };
-        if !matches!(object.visibility, Visibility::Private) {
-            return false;
-        }
-        match self.allocation_site(id) {
-            Some(SiteResolution::ClassNew(class)) => {
-                let instance = &self.class_insts[class];
-                !instance.mode.reflective()
-                    && self.index.class(instance.class).direct_constructor
-                    && matches!(field, Property::Field(name)
-                        if self.class_field_loc(class, self.types.name_str(name)).is_some())
-            }
-            _ => site
-                .expression()
-                .is_some_and(|index| origins.literals.contains(index.index())),
-        }
-    }
-
     pub(in crate::engine::solve) fn array_object(&mut self, inst: InstanceId, expr: &Expr) -> Ty {
         if let Some(base) = self.array_origin(inst, expr) {
             self.facts.require_properties(base);
@@ -1007,8 +910,10 @@ impl Solver<'_, '_> {
                 }
                 let base = self.input_at(site, object);
                 let key = self.property_key(site, base.ty, key)?;
-                let origin = self.property_access(site, base.origin, base, key, PropertyOp::Own);
-                return Some(Value::new(ty, origin));
+                return Some(Value {
+                    ty,
+                    origin: self.property_access(site, base.origin, base, key, PropertyOp::Own),
+                });
             }
             hir_compat::MemberKey::Named(name, _) => name,
         };
@@ -1028,7 +933,6 @@ impl Solver<'_, '_> {
         key: Property,
         access: hir_compat::Access,
         ty: Ty,
-        index: Option<&Expr>,
     ) -> Provenance {
         let value = match access {
             hir_compat::Access::Read => {
@@ -1049,22 +953,9 @@ impl Solver<'_, '_> {
             let runtime = self.index.in_runtime(self.instances[site.owner].template);
             let sparse = match key {
                 Property::Field(name) if self.types.name_str(name) == "length" => {
-                    self.may_be_object(value.ty)
-                        || self.types.widened(value.ty) == Ty::STRING
-                        || !runtime
-                            && matches!(access, hir_compat::Access::Assign(expr) if self.sparse_length(expr, value.ty))
+                    self.may_be_object(value.ty) || self.types.widened(value.ty) == Ty::STRING
                 }
-                _ => {
-                    let position = index
-                        .and_then(|expr| self.array_position(expr, self.input_at(site, expr).ty));
-                    let dense = index.is_some_and(|expr| self.guards.is_dense_index(expr));
-                    let key = match (position, index) {
-                        (Some(position), _) => Range::point(position.into()),
-                        (None, Some(expr)) => self.input_at(site, expr).range,
-                        (None, None) => Range::Unknown,
-                    };
-                    (position.is_some() || !runtime) && needs_property(dense, key)
-                }
+                _ => !runtime && !matches!(key, Property::Element | Property::Item(_)),
             };
             if sparse {
                 if base.origin.is_open() && !runtime {

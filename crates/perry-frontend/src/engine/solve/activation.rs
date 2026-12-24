@@ -43,8 +43,8 @@ impl KeyQuery<'_> {
 }
 
 pub(super) enum Key {
-    Number(Option<u32>),
-    IndexName(u32),
+    Number,
+    IndexName,
     Name(shapes::TypeName),
     BigInt,
     Other,
@@ -55,10 +55,8 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn key(&self, ty: Ty) -> Key {
         match self.types.kind(ty) {
             TyKind::Literal(name) => perry_mir::array_index(name.get(self.ctx).as_bytes())
-                .map_or(Key::Name(name), Key::IndexName),
-            TyKind::NumberLiteral(bits) => perry_mir::numeric_index(f64::from_bits(bits))
-                .map_or(Key::Other, |i| Key::Number(Some(i))),
-            TyKind::Number | TyKind::Int32 => Key::Number(None),
+                .map_or(Key::Name(name), |_| Key::IndexName),
+            TyKind::NumberLiteral(_) | TyKind::Number | TyKind::Int32 => Key::Number,
             TyKind::BigInt => Key::BigInt,
             TyKind::Symbol
             | TyKind::Void
@@ -102,7 +100,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             )
         };
         if self.types.kind(receiver).is_array()
-            && matches!(self.key(name), Key::Number(_))
+            && matches!(self.key(name), Key::Number)
             && (!inherited || !self.may_inherit_elements(s.inst, object))
         {
             self.record_site(s.inst, site, SiteResolution::NativeSlot);
@@ -147,7 +145,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             || builtins::typed_array(self.ctx, self.decls, kind).is_some();
         ((string || self.native_properties(receiver))
             && key != Ty::BOTTOM
-            && (!sequence || position.is_none() && !matches!(self.key(key), Key::Number(_))))
+            && (!sequence || position.is_none() && !matches!(self.key(key), Key::Number)))
         .then_some(Ty::DYNAMIC)
     }
 
@@ -524,13 +522,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.types.alternatives(&key).iter().any(|&item| {
             matches!(
                 self.key(item),
-                Key::Number(_) | Key::IndexName(_) | Key::BigInt | Key::Unknown
+                Key::Number | Key::IndexName | Key::BigInt | Key::Unknown
             )
         })
     }
 
     pub(super) fn is_index(&self, key: Ty) -> bool {
-        matches!(self.key(key), Key::Number(_) | Key::IndexName(_))
+        matches!(self.key(key), Key::Number | Key::IndexName)
     }
 
     /// Records that a value reaches `home` and that the runtime reads each of its built-in

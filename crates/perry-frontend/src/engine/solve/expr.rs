@@ -230,7 +230,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let stored = self.eval_operand(s, value, None)?;
         let val_ty = stored.ty;
         let Some(lidx) = local else { return Ok(val_ty) };
-        self.bind_value(s.inst, lidx, stored, Feedback::Possible);
+        self.bind_value(s.inst, lidx, stored);
         let Some(existing) = self.read_local_value(s.inst, lidx) else {
             return Ok(val_ty);
         };
@@ -523,7 +523,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::LocalSet(id, value) => self.assign_binding(s, self.index.local_idx(*id), value),
             Expr::StaticFieldSet { value, .. } => match self.index.expressions.static_field(expr) {
                 Some((local, Some(_))) => {
-                    self.initialize_binding(s, local, Some(value), Feedback::Possible)?;
+                    self.initialize_binding(s, local, Some(value))?;
                     Ok(self.operand(value).ty)
                 }
                 Some((local, None)) => self.assign_binding(s, Some(local), value),
@@ -789,7 +789,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let val_ty = self.eval_expr(s, value)?;
                 if let Some(lidx) = self.index.local_idx(*id) {
                     self.write_local_value(s, lidx, val_ty)?;
-                    self.bind_value(s.inst, lidx, self.operand(value), Feedback::Impossible);
+                    self.bind_value(s.inst, lidx, self.operand(value));
                 }
                 self.eval_expr(s, body)
             }
@@ -1090,15 +1090,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 object,
             }
             | Expr::ObjectHasOwn(object, key) => self.eval_presence(s, expr, object, key),
-            Expr::Update { id, op, .. } => {
+            Expr::Update { id, .. } => {
                 let prev = self.eval_local_get(s, *id, None)?;
                 let updated = self.coerce_numeric(s.inst, prev)?;
                 if let Some(lidx) = self.index.local_idx(*id) {
-                    let stepped = Value {
-                        range: self.stepped_range(s.inst, *id, *op),
-                        ..Value::scalar(updated)
-                    };
-                    self.bind_value(s.inst, lidx, stepped, Feedback::Possible);
+                    self.bind_value(s.inst, lidx, Value::scalar(updated));
                     if !self.index.locals.rows[lidx].flags.is_explicit() {
                         self.write_local_value(s, lidx, updated)?;
                     }

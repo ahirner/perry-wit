@@ -186,12 +186,6 @@ impl Facts {
         span
     }
 
-    pub(super) fn expect_bindings(&mut self, locations: impl Iterator<Item = LocId>) {
-        for loc in locations {
-            self.values[loc].range = Range::Bottom;
-        }
-    }
-
     pub(super) fn root(&mut self, mut loc: LocId) -> LocId {
         while self.parents[loc] != loc {
             let next = self.parents[self.parents[loc]];

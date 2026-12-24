@@ -262,7 +262,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let returned = match (s.has_return_value, falls_through) {
             (true, true) => {
-                self.facts.flow(return_loc, Value::scalar(Ty::VOID));
+                self.facts.write_origin(return_loc, Provenance::EMPTY);
                 self.types.join(s.returned, Ty::VOID)
             }
             (true, false) => s.returned,
@@ -577,7 +577,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         s: &mut EvalState,
         lidx: LocalIdx,
         init: Option<&'h Expr>,
-        feedback: Feedback,
     ) -> Result<()> {
         let local = self.index.locals.rows[lidx];
         let is_inferred = !local.flags.is_explicit();
@@ -638,7 +637,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             {
                 let array = self.array_literal(s, init_expr, items, Some(declared))?;
                 let value = self.complete_value(s.inst, init_expr, array);
-                self.bind_value(s.inst, lidx, value, feedback);
+                self.bind_value(s.inst, lidx, value);
                 self.write_local_value(s, lidx, array)?;
                 return Ok(());
             }
@@ -658,7 +657,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .is_some_and(|mut fields| fields.next().is_none())
             {
                 let value = self.complete_value(s.inst, init_expr, Ty::DYNAMIC);
-                self.bind_value(s.inst, lidx, value, feedback);
+                self.bind_value(s.inst, lidx, value);
                 self.write_local_value(s, lidx, Ty::DYNAMIC)?;
                 return Ok(());
             } else {
@@ -667,12 +666,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(kind) = cell_kind {
                 let cell = self.alloc_expr_cell(s.inst, init_expr, kind)?;
                 let value = self.complete_value(s.inst, init_expr, cell);
-                self.bind_value(s.inst, lidx, value, feedback);
+                self.bind_value(s.inst, lidx, value);
                 self.write_local_value(s, lidx, cell)?;
                 return Ok(());
             }
             let initial = self.eval_operand(s, init_expr, (!is_inferred).then_some(declared))?;
-            self.bind_value(s.inst, lidx, initial, feedback);
+            self.bind_value(s.inst, lidx, initial);
             if !local.reassigned() || matches!(local.role, Some(hir_compat::Binding::Temporary)) {
                 self.bind_keys(lidx, init_expr, origins::KeySource::Initializer);
             }
@@ -762,7 +761,6 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn eval_stmts(&mut self, s: &mut EvalState, stmts: &'h [Stmt]) -> Result<u8> {
         use crate::completion::*;
         let mut exits = FALLTHROUGH;
-        let mut previous = None;
         let mut remaining = stmts;
         while exits & FALLTHROUGH != 0
             && let Some((stmt, rest)) = remaining.split_first()
@@ -771,7 +769,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.eval_coerced(s, value, Ty::DYNAMIC)?;
                 let origin = self.step_result(s.inst, value);
                 self.facts
-                    .flow(self.instances[s.inst].return_loc, Value::dynamic(origin));
+                    .write_origin(self.instances[s.inst].return_loc, origin);
                 s.has_return_value = true;
                 s.returned = Ty::DYNAMIC;
                 exits = sequence(exits, RETURN);
@@ -787,20 +785,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                 };
                 if let Some(local) = self.index.local_idx(element.id) {
-                    self.bind_value(
-                        s.inst,
-                        local,
-                        self.operand(element.value),
-                        Feedback::Possible,
-                    );
+                    self.bind_value(s.inst, local, self.operand(element.value));
                     self.bind_keys(local, element.value, origins::KeySource::Initializer);
                     self.write_local_value(s, local, ty)?;
                 }
-                previous = None;
                 remaining = tail;
             } else {
-                exits = sequence(exits, self.eval_stmt(s, stmt, previous)?);
-                previous = Some(stmt);
+                exits = sequence(exits, self.eval_stmt(s, stmt)?);
                 remaining = rest;
             }
         }
@@ -813,23 +804,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         ty == Ty::BOTTOM && self.index.in_runtime(self.instances[inst].template)
     }
 
-    fn eval_stmt(
-        &mut self,
-        s: &mut EvalState,
-        stmt: &'h Stmt,
-        previous: Option<&'h Stmt>,
-    ) -> Result<u8> {
+    fn eval_stmt(&mut self, s: &mut EvalState, stmt: &'h Stmt) -> Result<u8> {
         use crate::completion::*;
         if let Some(body) = self.index.locals.normalized_statements(stmt) {
             return self.eval_stmts(s, body);
         }
         match stmt {
             Stmt::Let {
-                id,
-                init,
-                lexical,
-                mutable,
-                ..
+                id, init, lexical, ..
             } => {
                 let Some(lidx) = self.index.local_idx(*id) else {
                     if let Some(init) = init {
@@ -838,11 +820,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(FALLTHROUGH);
                 };
                 let init = self.index.locals.initializer(*id, init.as_ref());
-                let feedback = if *lexical || !*mutable {
-                    Feedback::Impossible
-                } else {
-                    Feedback::Possible
-                };
                 if let Some(iteration) = self.index.locals.for_of(Some(stmt)) {
                     let source = iteration.source;
                     let inst = s.inst;
@@ -856,33 +833,29 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let ty = solver.element_read(inst, source, ty, elem);
                         let origin =
                             solver.bind_keys(lidx, source, origins::KeySource::Element(inst));
-                        let range = solver.iterated_range(inst, source, ty);
-                        Ok(Value {
-                            range,
-                            ..Value::new(ty, origin)
-                        })
+                        Ok(Value { ty, origin })
                     })?;
-                    self.bind_value(inst, lidx, item, feedback);
+                    self.bind_value(inst, lidx, item);
                     self.write_local_value(s, lidx, item.ty)?;
                     return Ok(FALLTHROUGH);
                 }
-                self.initialize_binding(s, lidx, init, feedback)?;
-                if init.is_some_and(|expr| self.guards.is_dense_index(expr)) {
-                    self.guards.mark_dense_index(*id);
-                }
+                self.initialize_binding(s, lidx, init)?;
                 // Repeated var declarations write the existing binding, including across a loop or catch.
                 if !lexical
                     && self.index.locals.rows[lidx].reassigned()
                     && let Some(site) = init.and_then(|e| self.index.expressions.index(e))
                 {
                     self.record_write(s.inst, Point::Expression(site), Write::Local(*id));
-                    self.guards.invalidate_binding(*id, false);
+                    self.guards.invalidate_binding(*id);
                 }
             }
             Stmt::Throw(e) => {
                 let value = self.eval_expr(s, e)?;
                 let reason = self.caught_reason(value).unwrap_or(value);
-                self.raise_value(Value::new(reason, self.operand(e).origin));
+                self.raise_value(Value {
+                    ty: reason,
+                    origin: self.operand(e).origin,
+                });
                 self.record_throw(s, e, value)?;
                 return Ok(0);
             }
@@ -909,16 +882,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Some(e) => self.eval_operand(s, e, declared)?,
                     None => Value::scalar(Ty::VOID),
                 };
-                let returned = if self.index.view(self.instances[s.inst].template).is_async
+                let (mut ty, origin) = if self.index.view(self.instances[s.inst].template).is_async
                     && let Some(expr) = value
                 {
-                    let (ty, origin) = self.async_result(s.inst, expr, returned, *offset)?;
-                    Value::new(ty, origin)
+                    self.async_result(s.inst, expr, returned, *offset)?
                 } else {
-                    returned
+                    (returned.ty, returned.origin)
                 };
-                self.facts.flow(self.instances[s.inst].return_loc, returned);
-                let mut ty = returned.ty;
+                self.facts
+                    .write_origin(self.instances[s.inst].return_loc, origin);
                 if let TemplateKind::ClassConstructor(class) =
                     self.index.view(self.instances[s.inst].template).kind
                 {
@@ -1048,7 +1020,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 body,
             } => {
                 if let Some(init) = init {
-                    self.eval_stmt(s, init, None)?;
+                    self.eval_stmt(s, init)?;
                 }
                 self.invalidate_writes(s.inst, stmt);
                 let mark = self.guards.branch();
@@ -1056,18 +1028,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.eval_expr(s, cond)?;
                     self.guards.condition(cond, true);
                 }
-                self.bound_loop_index(
-                    init.as_deref().or(previous),
-                    condition.as_ref(),
-                    update.as_ref(),
-                    body,
-                );
                 let flow = self.eval_stmts(s, body)?;
                 self.guards.truncate(mark);
                 if let Some(upd) = update {
-                    if let Some(condition) = condition {
-                        self.limit_step(s.inst, stmt, condition, upd);
-                    }
                     self.eval_expr(s, upd)?;
                     self.guards.truncate(mark);
                 }
@@ -1121,7 +1084,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     let native = self.types.named(self.ctx, "Error");
                     let reason = self.types.join_reasons(thrown.ty, native);
                     if let Some((id, _)) = &catch.param {
-                        self.guards.invalidate_binding(*id, false);
+                        self.guards.invalidate_binding(*id);
                         if let Some(lidx) = self.index.local_idx(*id) {
                             if self.index.locals.rows[lidx].observes_exception() {
                                 self.observe_exception(reason);
@@ -1130,8 +1093,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                             self.bind_value(
                                 s.inst,
                                 lidx,
-                                Value::new(value, thrown.origin),
-                                Feedback::Possible,
+                                Value {
+                                    ty: value,
+                                    origin: thrown.origin,
+                                },
                             );
                             self.write_local_value(s, lidx, value)?;
                         }
@@ -1226,7 +1191,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             Stmt::Labeled { body, .. } => {
                 // A `break` reaches the end of the label before the guards that follow it.
                 let mark = self.guards.branch();
-                self.eval_stmt(s, body, None)?;
+                self.eval_stmt(s, body)?;
                 self.guards.truncate(mark);
             }
             _ => {}

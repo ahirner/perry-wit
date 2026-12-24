@@ -26,7 +26,9 @@ pub struct OptimizationStatistics {
 }
 
 mod absence;
+mod keys;
 pub use absence::Absence;
+pub use keys::ArrayKeys;
 
 /// Operators on numbers and bigints with ECMAScript semantics (`%` on numbers is `fmod`).
 #[pliron_attr(name = "perry.binary_kind", format, verifier = "succ")]

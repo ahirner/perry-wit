@@ -88,9 +88,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(self.instance_type(s.inst, class_inst));
         }
         if class_name == "Array" {
-            if self.array_reconfigured(s.inst, expr)
-                || matches!((args, arg_tys.as_slice()), ([expr], [ty]) if self.sparse_length(expr, *ty))
-            {
+            if self.array_reconfigured(s.inst, expr) {
                 return Ok(self.dynamic_array_site(s.inst, expr, args, &arg_tys));
             }
             let array = self.alloc_expr_cell(s.inst, expr, CellKind::Array)?;

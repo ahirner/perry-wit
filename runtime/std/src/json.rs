@@ -533,7 +533,8 @@ pub(crate) extern "C" fn std_array_constructor_length(value: *mut u8) -> f64 {
     let Some(length) = json_number(value) else {
         return -1.0;
     };
-    view::valid_length(length).map_or(0.0, f64::from)
+    let longest = perry_rt_sys::layout::array::dense_lengths().upper as u32;
+    view::valid_length(length, longest).map_or(0.0, f64::from)
 }
 
 /// Packed calls store initialized JSON references, including explicit `undefined`.
@@ -584,7 +585,7 @@ pub(crate) extern "C" fn std_json_array_construct(
     if items.len() == 1
         && let Some(length) = items.clone().next().and_then(json_number)
     {
-        if let Some(length) = view::valid_length(length) {
+        if let Some(length) = view::valid_length(length, u32::MAX) {
             // SAFETY: a fresh `ARRAY` node.
             unsafe { object::set_length(array, length) };
         }

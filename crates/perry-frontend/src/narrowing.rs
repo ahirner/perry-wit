@@ -1,12 +1,10 @@
 //! Facts a branch condition proves about the values read in each arm, recovered from source
 //! guards because Perry HIR carries no flow-sensitive types.
-mod bounds;
 mod execution;
 use crate::{
     Absence,
     engine::types::{ExprIdx, comparison},
 };
-pub(crate) use bounds::needs_property;
 pub(crate) use execution::{Delivery, Execution};
 use perry_hir::{
     ir::{ClassField, CompareOp, Expr, LogicalOp, SwitchCase, UnaryOp},
@@ -67,8 +65,6 @@ pub(crate) enum Discriminant<'s> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fact<'s> {
-    DenseIndex,
-    Limited(Limit<'s>),
     Tag(Discriminant<'s>, &'s str, bool),
     Array(bool),
     Present(LocalId, Presence),
@@ -77,28 +73,6 @@ enum Fact<'s> {
     NotNull,
     Defined,
 }
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Side {
-    Below,
-    Above,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct Limit<'s> {
-    pub(crate) side: Side,
-    pub(crate) strict: bool,
-    pub(crate) value: &'s Expr,
-}
-
-impl PartialEq for Limit<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        (self.side, self.strict) == (other.side, other.strict)
-            && std::ptr::eq(self.value, other.value)
-    }
-}
-
-impl Eq for Limit<'_> {}
 
 /// The `tag` of a variant literal: an object literal or a constructor call whose literal fields
 /// give `tag` a string. `fields` names the constructor's literal fields.
@@ -359,14 +333,6 @@ impl<'s> Guards<'s> {
         match op {
             CompareOp::Eq => self.equality(left, right, truth),
             CompareOp::Ne => self.equality(left, right, !truth),
-            CompareOp::Lt if truth => self.order(left, right, true),
-            CompareOp::Lt => self.order(right, left, false),
-            CompareOp::Le if truth => self.order(left, right, false),
-            CompareOp::Le => self.order(right, left, true),
-            CompareOp::Gt if truth => self.order(right, left, true),
-            CompareOp::Gt => self.order(left, right, false),
-            CompareOp::Ge if truth => self.order(right, left, false),
-            CompareOp::Ge => self.order(left, right, true),
             _ => {}
         }
         if let Some((tested, absence, excluded_when)) = absence_test(op, left, right)
@@ -375,42 +341,6 @@ impl<'s> Guards<'s> {
         {
             self.exclude(path, absence);
         }
-    }
-
-    fn order(&mut self, smaller: &'s Expr, larger: &'s Expr, strict: bool) {
-        for (limited, side, value) in [
-            (smaller, Side::Below, larger),
-            (larger, Side::Above, smaller),
-        ] {
-            if let Expr::LocalGet(local) = limited {
-                let limit = Limit {
-                    side,
-                    strict,
-                    value,
-                };
-                self.push(Path::local(*local), Fact::Limited(limit));
-            }
-        }
-    }
-
-    pub(crate) fn limits(&self, local: LocalId) -> Vec<Limit<'s>> {
-        self.facts(&Path::local(local))
-            .filter_map(|fact| match fact {
-                Fact::Limited(limit) => Some(limit),
-                _ => None,
-            })
-            .collect()
-    }
-
-    pub(crate) fn limits_of(&mut self, condition: &'s Expr) {
-        let start = self.stack.len();
-        self.condition(condition, true);
-        let limits = self
-            .stack
-            .split_off(start)
-            .into_iter()
-            .filter(|guard| matches!(guard.fact, Fact::Limited(_)));
-        self.stack.extend(limits);
     }
 
     /// Record the guards of entering case `index` from the switch test rather than by falling
@@ -469,15 +399,6 @@ impl<'s> Guards<'s> {
             })
     }
 
-    pub(crate) fn mark_dense_index(&mut self, local: LocalId) {
-        self.push(Path::local(local), Fact::DenseIndex);
-    }
-
-    pub(crate) fn is_dense_index(&self, expr: &Expr) -> bool {
-        matches!(expr, Expr::LocalGet(local)
-            if self.facts(&Path::local(*local)).any(|fact| fact == Fact::DenseIndex))
-    }
-
     pub(crate) fn mark_assigned(&mut self, local: LocalId) {
         if !self.was_assigned(local) {
             self.push(Path::local(local), Fact::Assigned);
@@ -489,17 +410,9 @@ impl<'s> Guards<'s> {
             .any(|fact| matches!(fact, Fact::Assigned))
     }
 
-    /// A numeric decrement preserves an upper bound from `i < array.length`.
-    pub(crate) fn invalidate_binding(&mut self, local: LocalId, decrement: bool) {
+    pub(crate) fn invalidate_binding(&mut self, local: LocalId) {
         self.invalidate(|guard| {
-            (guard.path.root() == local
-                && match guard.fact {
-                    Fact::Assigned => false,
-                    Fact::Limited(Limit {
-                        side: Side::Below, ..
-                    }) => !decrement,
-                    _ => true,
-                })
+            guard.path.root() == local && guard.fact != Fact::Assigned
                 || matches!(guard.fact, Fact::Present(key, _) if key == local)
         });
     }

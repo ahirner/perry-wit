@@ -187,7 +187,7 @@ impl<'h> Solver<'h, '_> {
         let pending: Vec<_> = frames
             .chain(slots)
             .filter(|&loc| {
-                let Value { ty, origin, .. } = self.facts.values[loc];
+                let Value { ty, origin } = self.facts.values[loc];
                 origin == Provenance::Pending
                     && ty != Ty::BOTTOM
                     && self.types.may_reference(ty)
@@ -206,7 +206,7 @@ impl<'h> Solver<'h, '_> {
             && let Some(local) = self.index.local_idx(sent)
         {
             let argument = self.facts.input(inst, Port::Parameter(1));
-            self.bind_value(inst, local, Value::dynamic(argument), Feedback::Possible);
+            self.bind_value(inst, local, Value::dynamic(argument));
         }
         // Private entry arrays never alias guest arrays. Only keys and values escape.
         if matches!(view.property_call, Some(PropertyCall::MapGet)) {
@@ -217,13 +217,13 @@ impl<'h> Solver<'h, '_> {
                 Selector::CollectionValue,
             );
             self.facts
-                .flow(self.instances[inst].return_loc, Value::dynamic(value));
+                .write_origin(self.instances[inst].return_loc, value);
         }
         if let Some(ArgumentsUse::Object(id)) = view.arguments
             && let Some(local) = self.index.local_idx(id)
         {
             let args = self.facts.input(inst, Port::Pack(ArgumentPack::All));
-            self.bind_value(inst, local, Value::dynamic(args), Feedback::Possible);
+            self.bind_value(inst, local, Value::dynamic(args));
         }
         for (i, param) in (u32::from(view.next_only())..).zip(view.source_params()) {
             let Some(local) = self.index.local_idx(param.id) else {
@@ -261,8 +261,8 @@ impl<'h> Solver<'h, '_> {
             if i == 0 && matches!(view.property_call, Some(PropertyCall::Assign)) {
                 self.sparse_array(inst, origin);
             }
-            let value = Value::new(ty, origin);
-            self.bind_value(inst, local, value, Feedback::Possible);
+            let value = Value { ty, origin };
+            self.bind_value(inst, local, value);
             if let Some(slot) = slot {
                 let receiver = self.receiver_origin(inst);
                 self.store(inst, receiver, slot, value);
@@ -286,7 +286,6 @@ impl<'h> Solver<'h, '_> {
         inst: InstanceId,
         local: LocalIdx,
         mut value: Value,
-        feedback: Feedback,
     ) {
         let info = self.index.locals.rows[local];
         if info.flags.contains(LocalFlags::STATIC_FIELD) {
@@ -307,7 +306,6 @@ impl<'h> Solver<'h, '_> {
             && let Some(loc) = self.local_location(inst, local)
         {
             self.facts.write_origin(loc, value.origin);
-            self.facts.widen_range(loc, value.range, feedback);
             if (!self.index.in_runtime(info.owner) || !self.types.fixes_layout(info.declared))
                 && self.needs_array_properties(inst, info.declared, value.origin)
             {
@@ -342,7 +340,7 @@ impl<'h> Solver<'h, '_> {
         let from = self.input_at(site, source);
         let origin = self.iterator_item(site, from, None);
         let ty = self.types.listed(from.ty).unwrap_or(Ty::BOTTOM);
-        Value::new(ty, origin)
+        Value { ty, origin }
     }
 
     fn stored_items(&mut self, site: Site, base: Provenance, items: &[Expr], tuple: bool) {
@@ -589,10 +587,16 @@ impl<'h> Solver<'h, '_> {
                         Selector::Enumerated(part, k)
                     }))
                 }
-                _ => {
-                    let copy = PropertyOp::Copy(parts);
-                    Value::new(ty, self.property_access(site, from.origin, from, k, copy))
-                }
+                _ => Value {
+                    ty,
+                    origin: self.property_access(
+                        site,
+                        from.origin,
+                        from,
+                        k,
+                        PropertyOp::Copy(parts),
+                    ),
+                },
             };
             match mode {
                 CopyMode::Assign => {
@@ -724,10 +728,7 @@ impl<'h> Solver<'h, '_> {
             ty = scalar;
         }
         self.constrain_references(origin, ty);
-        let value = Value {
-            range: self.expression_range(owner, expr, ty),
-            ..Value::new(ty, origin)
-        };
+        let value = Value { ty, origin };
         let observed = &mut self.observations;
         if observed.operands.slot(index).replace(value).is_none() {
             observed.evaluated.push(index);
@@ -761,7 +762,7 @@ impl<'h> Solver<'h, '_> {
             }
             None => self.expression_origin(site, index, expr, ty),
         };
-        Value::new(ty, origin)
+        Value { ty, origin }
     }
 
     fn read_scalar(&mut self, reader: InstanceId, bases: Members, name: NameId) -> Option<Ty> {
@@ -873,7 +874,7 @@ impl<'h> Solver<'h, '_> {
                     PropertyOp::Get,
                 );
                 if let Some(part) = part {
-                    self.mutate(site.owner, target, Member(part, k), Value::new(ty, origin));
+                    self.mutate(site.owner, target, Member(part, k), Value { ty, origin });
                 }
             }
         }
@@ -1082,7 +1083,7 @@ impl<'h> Solver<'h, '_> {
         {
             let base = Value::dynamic(self.class_origin(reader, class, ClassHome::Constructor));
             let key = self.static_key(class, hir_compat::FieldKey::named(field));
-            return self.member_effect(site, base, key, access, ty, None);
+            return self.member_effect(site, base, key, access, ty);
         }
         if let Some(reference) = hir_compat::Reference::of(expr)
             && reference.writes()
@@ -1098,7 +1099,7 @@ impl<'h> Solver<'h, '_> {
             {
                 let mut result = Provenance::Pending;
                 for key in keys {
-                    let output = self.member_effect(site, base, key, reference.access, ty, None);
+                    let output = self.member_effect(site, base, key, reference.access, ty);
                     result = self.facts.origins.join(result, output);
                 }
                 return result;
@@ -1106,14 +1107,7 @@ impl<'h> Solver<'h, '_> {
             let Some(key) = self.property_key(site, base.ty, reference.key) else {
                 return Provenance::Pending;
             };
-            return self.member_effect(
-                site,
-                base,
-                key,
-                reference.access,
-                ty,
-                reference.key.expression(),
-            );
+            return self.member_effect(site, base, key, reference.access, ty);
         }
         let append = match expr {
             Expr::ArrayPush {
@@ -1379,7 +1373,6 @@ impl<'h> Solver<'h, '_> {
                 }
             }
             Expr::Array(items, _) => {
-                self.facts.origins.literals.insert(index.index());
                 let base = self.facts.allocation(site);
                 self.stored_items(
                     site,

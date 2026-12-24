@@ -80,11 +80,7 @@ impl Solver<'_, '_> {
         Ok((target, result.ty))
     }
 
-    pub(in crate::engine::solve) fn subscribed_value(
-        &mut self,
-        reader: InstanceId,
-        loc: LocId,
-    ) -> (Value, Delivery) {
+    pub(super) fn subscribed_value(&mut self, reader: InstanceId, loc: LocId) -> (Value, Delivery) {
         let delivery = self.facts.subscriptions.read(reader, Fact::Storage(loc));
         (self.facts.values[loc], delivery)
     }
@@ -603,11 +599,6 @@ impl Solver<'_, '_> {
             edge
         };
         let app = self.facts.enter_application(edge, read_edge, actuals);
-        for index in 0..self.facts.origins.scopes[target].replaced_by_callers.len() {
-            let (id, loc) = self.facts.origins.scopes[target].replaced_by_callers[index];
-            let origin = self.import_object(&app, id, None);
-            self.facts.write_origin(loc, origin);
-        }
         if self.instances[target].invocation.boxed() {
             for (slot, value) in self.instances[target]
                 .activation
@@ -680,7 +671,10 @@ impl Solver<'_, '_> {
                             caller,
                             dest,
                             Selector::Fulfilled,
-                            Value::new(plan.value(), origin),
+                            Value {
+                                ty: plan.value(),
+                                origin,
+                            },
                         );
                     }
                     Settler::Reject(_) => self.store(caller, dest, Selector::Rejected, value),

@@ -167,7 +167,6 @@ pub(super) struct Scope {
     transfers: apply::Transfers,
     outputs: Vec<OriginId>,
     residual: Option<ProjectionId>,
-    replaced_by_callers: Vec<(OriginId, LocId)>,
 }
 
 impl Object {
@@ -692,36 +691,10 @@ impl Facts {
         true
     }
 
-    fn replacement_location(&mut self, owner: InstanceId, id: OriginId) -> LocId {
-        let replaced = &self.origins.scopes[owner].replaced_by_callers;
-        if let Some(&(_, loc)) = replaced.iter().find(|(object, _)| *object == id) {
-            return loc;
-        }
-        let loc = self.alloc(Ty::BOTTOM);
-        self.origins.scopes[owner]
-            .replaced_by_callers
-            .push((id, loc));
-        self.mark(Fact::Effects(owner));
-        loc
-    }
-
-    pub(super) fn flow(&mut self, loc: LocId, value: Value) {
-        self.write_origin(loc, value.origin);
-        self.widen_range(loc, value.range, Feedback::Possible);
-    }
-
-    pub(super) fn widen_range(&mut self, loc: LocId, range: Range, feedback: Feedback) {
-        let next = self.values[loc].range.widen(range, feedback, Ends::Lengths);
-        if next != self.values[loc].range {
-            self.values[loc].range = next;
-            self.mark(Fact::Storage(loc));
-        }
-    }
-
     fn write_slot(&mut self, types: &mut TypeTable, slot: LocId, value: Value) -> bool {
         let old = self.values[slot];
         self.write(types, slot, value.ty);
-        self.flow(slot, value);
+        self.write_origin(slot, value.origin);
         old != self.values[slot]
     }
 }

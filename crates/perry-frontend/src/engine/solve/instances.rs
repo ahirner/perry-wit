@@ -191,20 +191,12 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn request_instance(&mut self, req: InstanceReq<'_>) -> Result<InstanceId> {
-        let ranges = req.ranges;
-        let target = self.resolve_instance(req)?;
-        self.receive_ranges(target, ranges);
-        Ok(target)
-    }
-
-    fn resolve_instance(&mut self, req: InstanceReq<'_>) -> Result<InstanceId> {
         let InstanceReq {
             witness,
             template,
             receiver,
             capture_owner,
             args,
-            ranges: _,
             explicit_type_args,
             call_byte_offset,
             caller,
@@ -644,7 +636,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             format!("{}_instance_{emitted_func_id}", view.raw_name())
         };
         let activation = self.facts.alloc_locations(local_slots.into_iter());
-        self.facts.expect_bindings(activation.locations());
         if invocation.boxed() {
             for loc in activation.locations().take(view.params.len()) {
                 if self.facts[loc] == Ty::DYNAMIC {
@@ -671,8 +662,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             emitted_func_id,
             emitted_name,
         });
-        self.facts
-            .expect_bindings(std::iter::once(self.instances[inst_id].return_loc));
         self.type_bindings.push(type_bindings.into_boxed_slice());
         self.instance_index.insert(key, inst_id);
         self.inst_sites.push(InstanceSites::default());

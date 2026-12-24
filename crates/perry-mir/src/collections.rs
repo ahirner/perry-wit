@@ -7,13 +7,13 @@
 use crate::operation_schema::op_schema;
 use crate::signatures::{OutputContract, ResultType, Signature, Ty};
 use crate::{
+    ArrayKeys,
     attrs::{ReuseOperands, Tier},
     types::{ArrayType, JsonType, OptionalType, StringType},
 };
 use pliron::{
     builtin::{
         attributes::StringAttr,
-        attributes::UnitAttr,
         op_interfaces::{
             OneResultInterface, SameOperandsAndResultType, SameOperandsType, SameResultsType,
         },
@@ -112,8 +112,8 @@ op_schema! {
 
 op_schema! {
     /// Read an element as `T | undefined`: a present index in `[0, length)` yields the element,
-    /// while holes and other indices yield `undefined`. Accepts an ECMAScript number (`f64`) or a
-    /// range-proven `i32`.
+    /// another number the property it names, and holes and missing properties `undefined`. Accepts
+    /// an ECMAScript number (`f64`) or a range-proven `i32`.
     pub ArrayGetOp(array, index) -> fallible;
     name = "perry.array_get";
     format = "$0 `[` $1 `] : ` type($0)";
@@ -140,12 +140,13 @@ op_schema! {
 }
 
 op_schema! {
-    /// Write an indexed element, extending the array with holes up to the destination; an index
-    /// beyond the longest array throws `RangeError`.
+    /// Write an indexed element, extending the array with holes up to the destination. A number
+    /// that is no array index names a property, and an index beyond the longest array throws
+    /// `RangeError`.
     pub ArraySetOp(array, index, value) -> infallible;
     name = "perry.array_set";
-    format = "$0 `[` $1 `] = ` $2 opt_attr($perry_writable_index, $UnitAttr, label($writable))";
-    attributes = (perry_writable_index: UnitAttr);
+    format = "$0 `[` $1 `] = ` $2 opt_attr($perry_array_keys, $ArrayKeys, label($keys))";
+    attributes = (perry_array_keys: ArrayKeys);
     constructors { pub new(array: Value, index: Value, value: Value) => empty(); }
     result(ctx): () = ();
     error = CollectionErr::Element("perry.array_set");
@@ -153,6 +154,13 @@ op_schema! {
         => CollectionErr::Element("perry.array_set");
     check Ty::Index.matches(ctx, index.get_type(ctx)) || Ty::Number.matches(ctx, index.get_type(ctx))
         => CollectionErr::NumberIndex("perry.array_set");
+}
+
+impl ArraySetOp {
+    pub fn keys(&self, ctx: &Context) -> ArrayKeys {
+        self.get_attr_perry_array_keys(ctx)
+            .map_or(ArrayKeys::Numbers, |keys| *keys)
+    }
 }
 
 op_schema! {

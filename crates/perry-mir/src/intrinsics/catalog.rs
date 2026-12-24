@@ -196,6 +196,9 @@ macro_rules! intrinsic_catalog {
                 CheckMutable = "std_check_mutable" [CheckMutable = "check_mutable" (Reference, Bool, Bool) -> (), Throws, Conservative;];
                 CheckTruncate = "std_check_truncate" [CheckTruncate = "check_truncate" (Reference, Index) -> (), Throws, Conservative;];
                 ArraySetLength = "std_array_set_length" [ArraySetLength = "array_set_length" (Reference, Number, Bool) -> (Number), Throws, Conservative;];
+                StdArrayHasProperty = "std_array_has_property" (I32, F64) -> I32;
+                StdArrayGetProperty = "std_array_get_property" (I32, F64, I32) -> I64;
+                StdArraySetProperty = "std_array_set_property" (I32, F64, I64, I32);
                 JsonIsExtensible = "std_json_is_extensible" [JsonIsExtensible = "json_is_extensible" (Json) -> (Bool), Effectful, None;];
                 JsonIsSealed = "std_json_is_sealed" [JsonIsSealed = "json_is_sealed" (Json) -> (Bool), Effectful, None;];
                 JsonIsFrozen = "std_json_is_frozen" [JsonIsFrozen = "json_is_frozen" (Json) -> (Bool), Effectful, None;];

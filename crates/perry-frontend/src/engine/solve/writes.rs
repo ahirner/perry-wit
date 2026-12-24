@@ -3,7 +3,7 @@
 use super::origins::Property;
 use super::*;
 use crate::engine::types::ExprIdx;
-use std::{collections::BTreeMap, ops::Bound};
+use std::collections::BTreeMap;
 
 type PendingWrites = indexmap::IndexSet<Write, rustc_hash::FxBuildHasher>;
 
@@ -98,8 +98,7 @@ impl<'h> Solver<'h, '_> {
                         pending.extend(writes.iter().copied());
                     }
                 }
-                Write::Local(id) => guards.invalidate_binding(id, false),
-                Write::Decrement(id) => guards.invalidate_binding(id, true),
+                Write::Local(id) => guards.invalidate_binding(id),
                 Write::Reentry | Write::Property(..) => {
                     guards.invalidate_writes(|id, path, tag| {
                         let rebinding = write == Write::Reentry
@@ -143,36 +142,9 @@ impl<'h> Solver<'h, '_> {
         );
     }
 
-    pub(super) fn limit_step(
-        &mut self,
-        inst: InstanceId,
-        stmt: &'h Stmt,
-        condition: &'h Expr,
-        step: &Expr,
-    ) {
-        self.guards.limits_of(condition);
-        let expressions = &self.index.expressions;
-        let (Some(sites), Some(step)) = (
-            expressions.write_ranges.get(&std::ptr::from_ref(stmt)),
-            expressions.index(step),
-        ) else {
-            return;
-        };
-        let (start, step, end) = [sites.start, step, sites.end]
-            .map(|site| (inst, Point::Expression(site)))
-            .into();
-        self.invalidate_at(inst, start..step);
-        self.invalidate_at(inst, (Bound::Excluded(step), Bound::Excluded(end)));
-    }
-
     pub(super) fn finish_writes(&mut self, inst: InstanceId, site: ExprIdx, expr: &'h Expr) {
         let write = match expr {
             Expr::LocalSet(..) if self.index.locals.is_release(expr) => return,
-            Expr::Update {
-                id,
-                op: perry_hir::ir::UpdateOp::Decrement,
-                ..
-            } => Some(Write::Decrement(*id)),
             Expr::LocalSet(id, _) | Expr::Update { id, .. } => Some(Write::Local(*id)),
             Expr::StaticFieldSet { .. } => {
                 if let Some((local, _)) = self.index.expressions.static_field(expr) {

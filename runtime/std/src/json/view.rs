@@ -93,6 +93,9 @@ fn word_bits(schema: *mut u8, value: Json) -> Option<u64> {
         kind @ (d::SIGNED_INT | d::UNSIGNED_INT) => {
             reflection::bigint(value).and_then(|integer| exact_bits(integer, kind == d::SIGNED_INT))
         }
+        d::EXCEPTION => {
+            (tag == EXCEPTION).then(|| u64::from(address(unsafe { pointer(value, 8) })))
+        }
         _ => {
             let origin = std_json_native_origin(value, address(schema));
             (!origin.is_null()).then_some(u64::from(address(origin)))
@@ -191,6 +194,20 @@ impl ArrayValue {
                 Self::Json(array) => object::length(array),
                 Self::Compiled { origin, .. } => word(origin, array::LEN as usize),
             }
+        }
+    }
+
+    pub(super) fn longest(self) -> u32 {
+        match self {
+            Self::Json(_) => u32::MAX,
+            Self::Compiled { .. } => array::dense_lengths().upper as u32,
+        }
+    }
+
+    pub(super) fn admits(self, value: Json) -> bool {
+        match self {
+            Self::Json(_) => true,
+            Self::Compiled { element, .. } => slot_bits(element, value).is_some(),
         }
     }
 
@@ -1070,10 +1087,11 @@ pub(crate) extern "C" fn std_check_truncate(array: *mut u8, length: u32) {
     }
 }
 
-/// The array length `number` converts to; None after Node's RangeError for another number.
-pub(super) fn valid_length(number: f64) -> Option<u32> {
+/// The array length `number` converts to; None after a RangeError for another number or one above
+/// `longest`.
+pub(super) fn valid_length(number: f64, longest: u32) -> Option<u32> {
     let length = number as u32;
-    if f64::from(length) != number {
+    if f64::from(length) != number || length > longest {
         perry_rt_sys::raise_static!(crate::runtime::RANGE_ERROR, "Invalid array length");
         return None;
     }
@@ -1097,7 +1115,7 @@ pub(crate) extern "C" fn std_array_set_length(
         perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::AssignReadOnly));
         return f64::from(current);
     }
-    let Some(length) = valid_length(length) else {
+    let Some(length) = valid_length(length, array::dense_lengths().upper as u32) else {
         return 0.0;
     };
     if length < current {
@@ -1123,6 +1141,39 @@ pub(crate) extern "C" fn std_array_set_length(
         }
     }
     f64::from(length)
+}
+
+fn number_property(array: *mut u8, key: f64) -> Option<Json> {
+    let mut text = [0; 40];
+    let name = Name::from_bytes(crate::runtime::number_format(key, &mut text));
+    properties::stored_value(crate::weak::graph(array), name)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_array_has_property(array: *mut u8, key: f64) -> bool {
+    number_property(array, key).is_some()
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_array_get_property(array: *mut u8, key: f64, schema: u32) -> u64 {
+    let value = number_property(array, key).unwrap_or(null_mut());
+    slot_bits(schema, value).unwrap_or_else(|| unreachable!("a property outside its element type"))
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_array_set_property(
+    array: *mut u8,
+    key: f64,
+    bits: u64,
+    schema: *mut u8,
+) {
+    if perry_rt_sys::json::numeric_index(key).is_some() {
+        perry_rt_sys::raise_static!(crate::runtime::RANGE_ERROR, "Invalid array index");
+        return;
+    }
+    let name = crate::number::text(key);
+    let value = reflection::box_slot(bits, schema);
+    properties::set_stored(crate::weak::native_properties::<true>(array), name, value);
 }
 
 #[cfg(target_arch = "wasm32")]

@@ -6,7 +6,6 @@ use super::{
     sites::{Actuals, Invocation},
 };
 use crate::engine::types::{NameId, OriginId, OriginSetId, Ty, TyKind, TypeTable, materialize};
-use perry_mir::{Range, join::Monotone as _};
 use pliron::context::Context;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -101,7 +100,6 @@ pub(super) enum Write {
     Property(Option<OriginId>, Property),
     Reentry,
     Local(LocalId),
-    Decrement(LocalId),
     Call(InvocationId),
 }
 
@@ -155,8 +153,8 @@ pub(super) enum Change {
 type Edit = (Change, Property);
 
 impl Change {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns affects(self, asked)))]
-    fn affects(self, asked: Self) -> bool {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns covers(self, asked)))]
+    fn covers(self, asked: Self) -> bool {
         self == asked || matches!((self, asked), (Self::Prototype, Self::Indirect))
     }
 }
@@ -290,7 +288,7 @@ impl Changes {
         };
         #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant !matched(types, row@.take(it.index@), kind, key)))]
         for &(change, stored) in row {
-            if change.affects(kind) && stored.overlaps(key, types) {
+            if change.covers(kind) && stored.overlaps(key, types) {
                 return true;
             }
         }
@@ -393,22 +391,9 @@ impl Selector {
 pub(super) struct Value {
     pub(super) ty: Ty,
     pub(super) origin: Provenance,
-    pub(super) range: Range,
 }
 
 impl Value {
-    pub(super) fn new(ty: Ty, origin: Provenance) -> Self {
-        Self {
-            ty,
-            origin,
-            range: if ty == Ty::BOTTOM {
-                Range::Bottom
-            } else {
-                Range::Unknown
-            },
-        }
-    }
-
     pub(super) fn computed_key(self, receiver: TyKind, number: bool) -> Option<Property> {
         match (self.ty, self.origin) {
             (Ty::BOTTOM, _) => None,
@@ -423,15 +408,24 @@ impl Value {
     }
 
     pub(super) fn pending(ty: Ty) -> Self {
-        Self::new(ty, Provenance::Pending)
+        Self {
+            ty,
+            origin: Provenance::Pending,
+        }
     }
 
     pub(super) fn dynamic(origin: Provenance) -> Self {
-        Self::new(Ty::DYNAMIC, origin)
+        Self {
+            ty: Ty::DYNAMIC,
+            origin,
+        }
     }
 
     pub(super) fn scalar(ty: Ty) -> Self {
-        Self::new(ty, Provenance::EMPTY)
+        Self {
+            ty,
+            origin: Provenance::EMPTY,
+        }
     }
 }
 
@@ -523,30 +517,6 @@ impl Selector {
         *key = key.import_property(types, ctx, call);
         self
     }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(out => requires finite(rows), ensures joins_supplied_ranges(types, field, known, rows.remaining(), out)))]
-pub(super) fn supplied_range(
-    types: &TypeTable,
-    field: Property,
-    known: bool,
-    rows: impl Iterator<Item = (Selector, Range)>,
-) -> Range {
-    let mut range = if known { Range::Bottom } else { Range::Unknown };
-    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(), joins_supplied_ranges(types, field, known, it.seq().take(it.index@), range)))]
-    for (stored, held) in rows {
-        let supplied = match stored {
-            Selector::Prototype | Selector::Reentry => Range::Unknown,
-            Selector::Member(part, key) if key.overlaps(field, types) => match part {
-                Part::Data => held,
-                _ => Range::Unknown,
-            },
-            Selector::Reconfigured(key) if key.overlaps(field, types) => Range::Unknown,
-            _ => Range::Bottom,
-        };
-        range = range.join(supplied);
-    }
-    range
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out => requires finite(candidates), ensures exclusive(types, field, candidates.remaining(), out)))]

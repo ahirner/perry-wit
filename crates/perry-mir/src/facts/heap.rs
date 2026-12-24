@@ -131,11 +131,16 @@ impl ProgramFacts {
         self.has_array_holes
     }
 
+    pub fn may_hold_properties(&self, ctx: &Context, array: Value) -> bool {
+        self.has_array_properties && !self.keeps_elements(ctx, array)
+    }
+
     /// Whether every possible allocation stays dense, including mutations through aliases.
     pub fn array_is_dense(&self, ctx: &Context, array: Value) -> bool {
-        if !self.has_array_holes {
-            return true;
-        }
+        !self.has_array_holes || self.keeps_elements(ctx, array)
+    }
+
+    fn keeps_elements(&self, ctx: &Context, array: Value) -> bool {
         let Some(parent) = array
             .get_parent_block(ctx)
             .and_then(|block| block.deref(ctx).get_parent_op(ctx))
@@ -492,8 +497,10 @@ impl Solver {
             Range::Bounds(bounds) => bounds.lower,
             _ => 0,
         };
-        if index.is_some() && !matches!(index, Some(Range::Bounds(range)) if range.upper <= minimum)
-        {
+        if index.is_some_and(|index| {
+            crate::ArrayKeys::within(index) == crate::ArrayKeys::Numbers
+                || !matches!(index, Range::Bounds(index) if index.upper <= minimum)
+        }) {
             self.analysis.has_array_holes = true;
             self.mark_array_holes(object);
         }

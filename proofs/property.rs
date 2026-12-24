@@ -1,6 +1,6 @@
 verus! {
-broadcast use { naming::shared_name, crate::adapters::interned, crate::subscriptions::ordering::fact_unique, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_any_succ, crate::law::any_here, crate::law::bounds_both, Seq::<_>::lemma_take_len };
-use crate::{Reader, law::Order, subscriptions::{Moment, history, reads_stay_current}};
+broadcast use { naming::shared_name, crate::adapters::interned, crate::subscriptions::ordering::fact_unique, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_any_succ, crate::law::any_here, Seq::<_>::lemma_take_len };
+use crate::{Reader, subscriptions::{Moment, history, reads_stay_current}};
 
 mod naming {
 use super::*;
@@ -88,18 +88,6 @@ pub(super) open spec fn disturbs(t: &TypeTable, field: Property, stored: Selecto
         _ => false,
     }
 }
-spec fn supplies(t: &TypeTable, field: Property, row: (Selector, Range)) -> Range {
-    match row.0 {
-        Selector::Member(Part::Data, k) if overlap(t, k, field) => row.1,
-        Selector::Absent(_) | Selector::Integrity => Range::Bottom,
-        stored => if disturbs(t, field, stored) { Range::Unknown } else { Range::Bottom },
-    }
-}
-spec fn exceeds(t: &TypeTable, field: Property, bound: Range) -> spec_fn((Selector, Range)) -> bool { |r: (Selector, Range)| !supplies(t, field, r).le(bound) }
-/// A read lies within a bound exactly when every number that can be stored there does.
-pub(super) closed spec fn joins_supplied_ranges(t: &TypeTable, field: Property, known: bool, rows: Seq<(Selector, Range)>, out: Range) -> bool {
-    forall |bound: Range| #[trigger] out.le(bound) <==> (known || bound is Unknown) && !rows.any(exceeds(t, field, bound))
-}
 spec fn sole(t: &TypeTable, field: Property, rows: Seq<Row>, slot: Option<LocId>) -> bool {
     let exact = Selector::Member(Part::Data, field);
     &&& !rows.any(|r: Row| disturbs(t, field, r.0) && r.0 != exact)
@@ -118,8 +106,8 @@ spec fn scanned(t: &TypeTable, residual: bool, key: Selector, rows: Seq<Row>, op
     opaque == seen(t, key, rows) && !named(t, residual, key, rows)
 }
 
-pub(super) open spec fn affects(change: Change, asked: Change) -> bool { change == asked || change is Prototype && asked is Indirect }
-spec fn conflict(t: &TypeTable, kind: Change, q: Property) -> spec_fn(Edit) -> bool { |e: Edit| affects(e.0, kind) && overlap(t, e.1, q) }
+pub(super) open spec fn covers(change: Change, asked: Change) -> bool { change == asked || change is Prototype && asked is Indirect }
+spec fn conflict(t: &TypeTable, kind: Change, q: Property) -> spec_fn(Edit) -> bool { |e: Edit| covers(e.0, kind) && overlap(t, e.1, q) }
 spec fn matched(t: &TypeTable, row: Seq<Edit>, kind: Change, q: Property) -> bool { row.any(conflict(t, kind, q)) }
 
 spec fn written(field: Selector, native: bool) -> Option<Edit> {
@@ -128,7 +116,7 @@ spec fn written(field: Selector, native: bool) -> Option<Edit> {
 spec fn asked(key: Selector) -> Option<Edit> {
     match key { Selector::Has(k) => Some((Change::Indirect, k)), Selector::Prototype => Some((Change::Prototype, Property::Any)), _ => None }
 }
-spec fn answers(t: &TypeTable, e: Edit, key: Selector) -> bool { asked(key) matches Some(q) && affects(e.0, q.0) && overlap(t, e.1, q.1) }
+spec fn answers(t: &TypeTable, e: Edit, key: Selector) -> bool { asked(key) matches Some(q) && covers(e.0, q.0) && overlap(t, e.1, q.1) }
 /// A guest write after which a built-in member no longer answers. An array with members of its own has other storage.
 spec fn hides(t: &TypeTable, e: Edit, array: bool, member: Option<NameId>) -> bool {
     e == (Change::Prototype, Property::Any) || (!array && e.0 is Indirect && (member matches Some(n) && overlap(t, e.1, Property::Field(n))))

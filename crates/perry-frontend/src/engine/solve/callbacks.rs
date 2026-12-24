@@ -139,19 +139,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             view.accepted_inputs(&parameters)
         };
         let type_args = self.eval_type_args(s.inst, type_args);
-        let ranges: Vec<_> = args
-            .filter(|args| args.len() == arg_tys.len())
-            .into_iter()
-            .flatten()
-            .map(|arg| self.operand(arg).range)
-            .collect();
         let (target, ret) = self.request_call(
             InstanceReq::new(identity.template, call_args, Some(s.inst))
                 .given(given)
                 .receiver(recv)
                 .owner(identity.capture_owner)
                 .type_args(&type_args)
-                .ranges(&ranges)
                 .at(byte_offset),
         )?;
         let supplied = given.map_or(parameters.as_ref(), |_| arg_tys);

@@ -1,6 +1,6 @@
 //! Primitive semantics shared by runtime capabilities and value/heap transfer.
 use crate::{
-    attrs::{BinaryKind, ErrorKind},
+    attrs::{ArrayKeys, BinaryKind, ErrorKind},
     calls::{AsyncCallOp, AwaitOp, CallOp, ForwardOp, TimerOp},
     collections::{
         ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayIsDenseOp, ArrayLenOp, ArrayNewOp,
@@ -272,7 +272,7 @@ primitive_semantics! { _ctx, _this;
         FieldSetOp => field_slot(_ctx, _this.get_operation().deref(_ctx).get_operand(0), _this.get_attr_perry_set_field(_ctx).as_deref())
             .map_or(OperationKind::Unknown, |slot| OperationKind::Mutate(Mutation::Field { slot }));
     }
-    (Allocation::Atomic, _this.get_attr_perry_writable_index(_ctx).is_none().then_some(ErrorKind::RangeError), true) {
+    (Allocation::Atomic, refusal(_this.keys(_ctx)), true) {
         ArraySetOp => OperationKind::Mutate(Mutation::Element { index: Some(1) });
     }
     (Allocation::Atomic, None, true) {
@@ -315,6 +315,14 @@ fn bigint_result(ctx: &Context, op: &impl Op) -> bool {
         .get_type(ctx)
         .deref(ctx)
         .is::<BigIntType>()
+}
+
+fn refusal(keys: ArrayKeys) -> Option<ErrorKind> {
+    match keys {
+        ArrayKeys::Elements => None,
+        ArrayKeys::Indices => Some(ErrorKind::RangeError),
+        ArrayKeys::Numbers => Some(ErrorKind::Any),
+    }
 }
 
 fn payload_slot(ctx: &Context, op: &VariantNewOp) -> Option<Slot> {

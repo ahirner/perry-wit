@@ -7,13 +7,14 @@ use crate::{
 use indexmap::IndexMap;
 use perry_abi::layout::{array as layout, record, variant};
 use perry_mir::{
-    Absent, AllocOp, ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayLenOp, ArrayNewOp,
-    ArrayPresentOp, ArrayPushOp, ArraySetOp, ArrayStoreOp, ArrayTruncateOp, ArrayType,
+    Absent, AllocOp, ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayKeys, ArrayLenOp,
+    ArrayNewOp, ArrayPresentOp, ArrayPushOp, ArraySetOp, ArrayStoreOp, ArrayTruncateOp, ArrayType,
     ConcatSegmentsOp, ErrorKind, FieldGetOp, FieldPresentOp, FieldSetOp, PlironResultExt as _,
     RecordType, VariantNewOp, VariantPayloadOp, VariantTagOp,
 };
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::{
+    basic_block::BasicBlock,
     builtin::types::FP64Type,
     context::{Context, Ptr},
     operation::Operation,
@@ -457,7 +458,12 @@ impl FunctionLowering<'_, '_> {
             let operands = self.operands(ctx, op)?;
             let (array, index) = (operands[0], operands[1]);
             let len = self.load(ctx, MemKind::I32, array, layout::LEN);
-            let (i, ok, _) = self.element_index(ctx, index, len)?;
+            let (i, ok, integral) = self.element_index(ctx, index, len)?;
+            let array_operand = op.deref(ctx).get_operand(0);
+            let properties = self
+                .state
+                .program_facts
+                .may_hold_properties(ctx, array_operand);
             let zero = self.i32_const(ctx, 0);
             let slot = self.select(ctx, ok, i, zero);
             let ok = if !self
@@ -471,7 +477,15 @@ impl FunctionLowering<'_, '_> {
                 ok
             };
             if Operation::is_op::<ArrayPresentOp>(op, ctx) {
-                self.define(ctx, op, ok);
+                let present = if properties {
+                    let done = self.enter_property(ctx, i, integral, ok);
+                    let key = self.number_key(ctx, op, index)?;
+                    let present = self.runtime(ctx, Runtime::StdArrayHasProperty, vec![array, key]);
+                    self.join_value(ctx, done, present)
+                } else {
+                    ok
+                };
+                self.define(ctx, op, present);
                 return Ok(true);
             }
             let address = self.element_address(ctx, array, slot);
@@ -481,7 +495,17 @@ impl FunctionLowering<'_, '_> {
                 self.check_optional_cast(ctx, loaded, element, target)?;
             }
             let undefined = self.absent_value(ctx, target, Absent::Undefined)?;
-            let value = self.select(ctx, ok, loaded, undefined);
+            let mut value = self.select(ctx, ok, loaded, undefined);
+            if properties {
+                let done = self.enter_property(ctx, i, integral, value);
+                let key = self.number_key(ctx, op, index)?;
+                let schema = self.layout_descriptor(ctx, target)?;
+                let schema = self.i32_const(ctx, schema as i32);
+                let bits =
+                    self.runtime(ctx, Runtime::StdArrayGetProperty, vec![array, key, schema]);
+                let stored = self.repack_bits(ctx, bits, value.get_type(ctx));
+                value = self.join_value(ctx, done, stored);
+            }
             self.define(ctx, op, value);
             return Ok(true);
         }
@@ -505,17 +529,33 @@ impl FunctionLowering<'_, '_> {
                 self.push(ctx, op, array, value, sparse)?;
             } else {
                 let mut index = self.operand(ctx, op, 1)?;
+                let mut done = None;
                 if let Some(store) = Operation::get_op::<ArraySetOp>(op, ctx) {
                     let len = self.load(ctx, MemKind::I32, array, layout::LEN);
                     let (i, _, integral) = self.element_index(ctx, index, len)?;
-                    if store.get_attr_perry_writable_index(ctx).is_none() {
-                        let last = self.i32_const(ctx, layout::dense_indices().upper as u32 as i32);
-                        let mut valid = self.num(ctx, NumOpcode::I32LeU, vec![i, last]);
-                        if let Some(integral) = integral {
-                            valid = self.num(ctx, NumOpcode::I32And, vec![valid, integral]);
+                    match store.keys(ctx) {
+                        ArrayKeys::Elements => {}
+                        ArrayKeys::Indices => {
+                            let missed = self.misses_elements(ctx, i, integral);
+                            self.throw_if(ctx, missed, ErrorKind::RangeError);
                         }
-                        let invalid = self.num(ctx, NumOpcode::I32Eqz, vec![valid]);
-                        self.throw_if(ctx, invalid, ErrorKind::RangeError);
+                        ArrayKeys::Numbers => {
+                            let missed = self.misses_elements(ctx, i, integral);
+                            let elements = self.enter_if(ctx, missed);
+                            self.collect_when_due(ctx, op);
+                            let key = self.number_key(ctx, op, index)?;
+                            let bits = self.json_bits(ctx, element, value);
+                            let schema = self.layout_descriptor(ctx, element)?;
+                            let schema = self.i32_const(ctx, schema as i32);
+                            let property = vec![array, key, bits, schema];
+                            self.runtime_void(ctx, Runtime::StdArraySetProperty, property);
+                            let status = self.runtime(ctx, Runtime::Status, vec![]);
+                            self.throw_status_if(ctx, status, status);
+                            let end = self.new_block(ctx, vec![]);
+                            self.br(ctx, end, vec![]);
+                            self.block = elements;
+                            done = Some(end);
+                        }
                     }
                     let outside = self.num(ctx, NumOpcode::I32GeU, vec![i, len]);
                     let write = self.enter_if(ctx, outside);
@@ -527,6 +567,10 @@ impl FunctionLowering<'_, '_> {
                     index = i;
                 }
                 self.store_element(ctx, array, index, element, value, sparse)?;
+                if let Some(done) = done {
+                    self.br(ctx, done, vec![]);
+                    self.block = done;
+                }
             }
             return Ok(true);
         }
@@ -610,6 +654,41 @@ impl FunctionLowering<'_, '_> {
             let ok = self.num(ctx, NumOpcode::I32LtU, vec![index, len]);
             Ok((index, ok, None))
         }
+    }
+
+    fn misses_elements(
+        &mut self,
+        ctx: &mut Context,
+        index: Value,
+        integral: Option<Value>,
+    ) -> Value {
+        let last = self.i32_const(ctx, layout::dense_indices().upper as u32 as i32);
+        let beyond = self.num(ctx, NumOpcode::I32GtU, vec![index, last]);
+        let Some(integral) = integral else {
+            return beyond;
+        };
+        let fractional = self.num(ctx, NumOpcode::I32Eqz, vec![integral]);
+        self.num(ctx, NumOpcode::I32Or, vec![beyond, fractional])
+    }
+
+    fn enter_property(
+        &mut self,
+        ctx: &mut Context,
+        index: Value,
+        integral: Option<Value>,
+        element: Value,
+    ) -> Ptr<BasicBlock> {
+        let missed = self.misses_elements(ctx, index, integral);
+        let property = self.new_block(ctx, vec![]);
+        let done = self.new_block(ctx, vec![element.get_type(ctx)]);
+        self.cond_br(ctx, missed, (property, vec![]), (done, vec![element]));
+        self.block = property;
+        done
+    }
+
+    fn number_key(&mut self, ctx: &mut Context, op: Ptr<Operation>, index: Value) -> Result<Value> {
+        let source = op.deref(ctx).get_operand(1).get_type(ctx);
+        self.numeric_cast(ctx, index, source, FP64Type::get(ctx).into())
     }
 
     /// Address of element `index` in array storage `data`.

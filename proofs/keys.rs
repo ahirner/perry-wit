@@ -1,16 +1,17 @@
 use crate::law::raises;
-pub(crate) use keys::*;
+pub use numbers::*;
 verus! {
-broadcast use keys::ends_are_written;
-mod keys {
+broadcast use numbers::ends_are_written;
+pub mod numbers {
     use super::*;
-    use crate::law::Cases;
+    use crate::{law::Cases, native::allocatable};
     /// The number keys in a range: an integer, or None for any other number.
-    pub(crate) open spec fn written(keys: Range) -> Cases<Option<int>> {
+    pub open spec fn written(keys: Range) -> Cases<Option<int>> {
         |key: Option<int>| match key { Some(i) => keys.values()(i), None => keys is Unknown }
     }
-    pub(crate) open spec fn names_a_property() -> Cases<Option<int>> { |key: Option<int>| !(key matches Some(i) && 0 <= i < u32::MAX) }
-    pub(crate) broadcast proof fn ends_are_written(keys: Range)
+    pub open spec fn names_a_property() -> Cases<Option<int>> { |key: Option<int>| !(key matches Some(i) && 0 <= i < u32::MAX) }
+    pub open spec fn misses_storage() -> Cases<Option<int>> { |key: Option<int>| names_a_property()(key) || !allocatable((key->0 + 1) * 8) }
+    pub broadcast proof fn ends_are_written(keys: Range)
         requires keys matches Range::Bounds(i) ==> i.lower <= i.upper,
         ensures
             #![trigger written(keys)]

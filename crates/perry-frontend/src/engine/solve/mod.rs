@@ -23,7 +23,6 @@ mod methods;
 mod origins;
 mod promises;
 mod protocol;
-mod ranges;
 mod runtime;
 mod sites;
 mod subscriptions;
@@ -41,7 +40,7 @@ use super::types::{
 };
 use crate::{
     Absence, hir_compat,
-    narrowing::{Delivery, Execution, Guards, needs_property},
+    narrowing::{Delivery, Execution, Guards},
     shapes::{self, Declarations},
 };
 use eval::first_type_var_name;
@@ -54,10 +53,9 @@ pub(crate) use ir::*;
 use layouts::ArgumentKey;
 use origins::{Origins, Provenance, Selector, Value};
 use perry_hir::{
-    ir::{BinaryOp, CompareOp, Expr, LogicalOp, Stmt, UpdateOp},
+    ir::{CompareOp, Expr, LogicalOp, Stmt},
     types::{LocalId, Type as HirType},
 };
-use perry_mir::{Ends, Feedback, Range};
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
 use property::{Change, Property};
@@ -168,7 +166,6 @@ struct InstanceReq<'a> {
     receiver: Option<Receiver>,
     capture_owner: CaptureOwner,
     args: &'a [Ty],
-    ranges: &'a [Range],
     explicit_type_args: &'a [Ty],
     call_byte_offset: u32,
     caller: Option<InstanceId>,
@@ -186,7 +183,6 @@ impl<'a> InstanceReq<'a> {
             receiver: None,
             capture_owner: CaptureOwner::None,
             args,
-            ranges: &[],
             explicit_type_args: &[],
             call_byte_offset: 0,
             caller,
@@ -203,10 +199,6 @@ impl<'a> InstanceReq<'a> {
     }
     fn type_args(mut self, t: &'a [Ty]) -> Self {
         self.explicit_type_args = t;
-        self
-    }
-    fn ranges(mut self, ranges: &'a [Range]) -> Self {
-        self.ranges = ranges;
         self
     }
     fn given(mut self, count: Option<usize>) -> Self {
@@ -371,9 +363,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if index.locations.is_empty() {
             facts.alloc(Ty::VOID);
         } else {
-            let module =
-                facts.alloc_locations(std::iter::repeat_n(Ty::BOTTOM, index.locations.len()));
-            facts.expect_bindings(module.locations());
+            facts.alloc_locations(std::iter::repeat_n(Ty::BOTTOM, index.locations.len()));
         }
         if hir.sparse_arrays {
             facts.add_source(DynamicSource::SparseArrays);

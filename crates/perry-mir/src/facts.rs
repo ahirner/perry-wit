@@ -502,6 +502,7 @@ pub struct ProgramFacts {
     range_widenings: usize,
     heap: heap::HeapFacts,
     has_array_holes: bool,
+    has_array_properties: bool,
 }
 
 #[derive(Debug, thiserror::Error)]

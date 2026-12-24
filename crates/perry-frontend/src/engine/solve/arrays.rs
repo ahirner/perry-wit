@@ -2,61 +2,6 @@
 use super::*;
 
 impl<'h> Solver<'h, '_> {
-    pub(super) fn bound_loop_index(
-        &mut self,
-        init: Option<&Stmt>,
-        condition: Option<&Expr>,
-        step: Option<&Expr>,
-        body: &[Stmt],
-    ) {
-        if let Some(Expr::Compare {
-            op: CompareOp::Lt | CompareOp::Le,
-            left,
-            right,
-            ..
-        }) = condition
-            && let Expr::LocalGet(id) = **left
-            && matches!(
-                self.types.widened(self.operand(left).ty),
-                Ty::NUMBER | Ty::INT32
-            )
-            && matches!(
-                **right,
-                Expr::LocalGet(_) | Expr::Integer(_) | Expr::Number(_)
-            )
-            && matches!(
-                self.types.widened(self.operand(right).ty),
-                Ty::NUMBER | Ty::INT32
-            )
-            && hir_compat::is_dense_fill(id, init, step, body)
-        {
-            self.guards.mark_dense_index(id);
-        }
-    }
-
-    pub(super) fn array_position(&self, expr: &Expr, ty: Ty) -> Option<u32> {
-        use activation::Key;
-        hir_compat::tuple_position(expr)
-            .map(|p| p as u32)
-            .or_else(|| match self.key(ty) {
-                Key::Number(n) => n,
-                Key::IndexName(n) => Some(n),
-                _ => None,
-            })
-    }
-
-    pub(super) fn sparse_length(&self, expr: &Expr, ty: Ty) -> bool {
-        self.types.alternatives(&ty).iter().any(|&item| {
-            matches!(
-                self.types.widened(item),
-                Ty::NUMBER | Ty::INT32 | Ty::OPEN | Ty::DYNAMIC
-            ) && self
-                .array_position(expr, item)
-                .and_then(|length| perry_mir::dense_capacity(0, length))
-                .is_none()
-        })
-    }
-
     /// Native arrays with compatible element layouts can copy their slots, including holes.
     pub(super) fn matching_array_layouts(
         &mut self,

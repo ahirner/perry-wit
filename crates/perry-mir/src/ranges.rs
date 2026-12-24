@@ -18,6 +18,7 @@
 //!
 //! A proven `s.charAt(i)` rewrites to `string_char_at_index`.
 use crate::{
+    ArrayKeys, Range,
     aggregates::functions,
     calls::{AsyncCallOp, AwaitOp, CallOp},
     collections::{
@@ -26,7 +27,6 @@ use crate::{
     },
     facts::guards::{GuardedFacts, values_from_predecessors},
     intrinsics::{Intrinsic, IntrinsicOp, intrinsic_of as intrinsic},
-    join::Monotone,
     optional::WrapOp,
     scalar::NumericCastOp,
     types::ArrayType,
@@ -86,7 +86,7 @@ enum Proof {
     Length(u32),
     True,
     InBounds(Object),
-    Writable(ArraySetOp),
+    Keys(ArraySetOp, ArrayKeys),
 }
 
 pub(crate) struct Bounds {
@@ -177,10 +177,11 @@ pub(crate) fn prove_bounds(
                 };
                 rewrites.push((function, op, proof));
             } else if let Some(store) = Operation::get_op::<ArraySetOp>(op, ctx)
-                && store.get_attr_perry_writable_index(ctx).is_none()
-                && bounds.is_some_and(|bounds| bounds.is_subset_of(crate::dense_indices()))
+                && let Some(bounds) = bounds
+                && let keys = ArrayKeys::within(Range::Bounds(bounds))
+                && keys < store.keys(ctx)
             {
-                rewrites.push((function, op, Proof::Writable(store)));
+                rewrites.push((function, op, Proof::Keys(store, keys)));
             }
         }
     }
@@ -201,9 +202,11 @@ impl Bounds {
                     unchecked(ctx, op, kind)?;
                     continue;
                 }
-                Proof::Writable(store) => {
-                    crate::exceptions::clear_caught(ctx, op);
-                    store.set_attr_perry_writable_index(ctx, UnitAttr::new());
+                Proof::Keys(store, keys) => {
+                    if keys == ArrayKeys::Elements {
+                        crate::exceptions::clear_caught(ctx, op);
+                    }
+                    store.set_attr_perry_array_keys(ctx, keys);
                     continue;
                 }
             };

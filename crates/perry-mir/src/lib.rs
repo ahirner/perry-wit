@@ -85,8 +85,8 @@ pub use aggregates::{
     block_operations, function_values, functions, operations, reachable_functions,
 };
 pub use attrs::{
-    Absence, BinaryKind, CallableInfo, CallableMeta, CompareKind, ErrorKind, FieldOrder, Tier,
-    integer_literal,
+    Absence, ArrayKeys, BinaryKind, CallableInfo, CallableMeta, CompareKind, ErrorKind, FieldOrder,
+    Tier, integer_literal,
 };
 pub use calls::{
     AsyncCallOp, AwaitOp, CallOp, ForwardOp, TimerOp, is_async, is_exported, set_async,

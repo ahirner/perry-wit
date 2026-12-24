@@ -32,7 +32,7 @@ impl<'h> Solver<'h, '_> {
                     _ => self.load(site, value.origin, Member(Data, Property::Element)),
                 };
                 let ty = element.unwrap_or(Ty::DYNAMIC);
-                values.push(Value::new(ty, origin));
+                values.push(Value { ty, origin });
             }
         }
         (values, spread)
@@ -131,10 +131,8 @@ impl<'h> Solver<'h, '_> {
             let (args, spread) = self.operands_for(site, args);
             actuals.receiver = self.facts.input(owner, Port::Receiver);
             actuals.receiver = self.apply_constructor(parent, actuals.arguments(&args, spread));
-            self.facts.flow(
-                self.instances[owner].return_loc,
-                Value::dynamic(actuals.receiver),
-            );
+            self.facts
+                .write_origin(self.instances[owner].return_loc, actuals.receiver);
             if let Some(init) = self.class_insts[class].initializer {
                 self.apply_instance(actuals, Role::Call(0), init);
             }

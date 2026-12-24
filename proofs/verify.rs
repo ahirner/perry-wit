@@ -72,7 +72,7 @@ checked!(json, "../runtime/abi/src/json/tags.rs");
 use json::{Absent, ValueClass};
 checked!(native, "../runtime/abi/src/layout/native.rs", "native.rs");
 use native::dense_indices;
-checked!(bounds, "../crates/perry-frontend/src/narrowing/bounds.rs", "bounds.rs");
+checked!(keys, "../crates/perry-mir/src/attrs/keys.rs", "keys.rs");
 checked!(absence, "../crates/perry-mir/src/attrs/absence.rs", "absence.rs");
 use absence::Absence;
 checked!(carrier, "../crates/perry-mir/src/optional/carrier.rs", "carrier.rs");

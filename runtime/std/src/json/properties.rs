@@ -255,6 +255,23 @@ fn store(object: Json, prior: Option<Member>, key: Json, value: Json, setter: Js
     unsafe { object::put(object, prior, key, flags, slot) }
 }
 
+pub(super) fn stored_value(object: Json, name: Name) -> Option<Json> {
+    let entry = stored_entry(object, name)?;
+    Some(entry.data_value().unwrap_or(null_mut()))
+}
+
+pub(super) fn set_stored(object: Json, key: Json, value: Json) {
+    let prior = unsafe { object::find(object, Name::of(key)) };
+    let flags = prior.map_or(ENUMERABLE, |member| unsafe {
+        object::attributes(object, member)
+    });
+    if flags & (READ_ONLY | ACCESSOR) != 0 {
+        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::AssignReadOnly));
+        return;
+    }
+    store(object, prior, key, value, null_mut(), flags);
+}
+
 /// Store a reflective write to `owner`; false after a raise. A declared field of a typed record
 /// keeps its value in its native slot, where compiled reads find it, and its member stays
 /// `NATIVE_FIELD`.
@@ -265,9 +282,17 @@ fn store_own(
     setter: Json,
     flags: u32,
 ) -> bool {
-    let Some(index) = view::declared_field(owner, unsafe { Name::of(key) }) else {
-        store(object, prior, key, value, setter, flags);
-        return true;
+    let name = unsafe { Name::of(key) };
+    let Some(index) = view::declared_field(owner, name) else {
+        let admitted = flags & ACCESSOR != 0
+            || ArrayValue::of(owner).is_none_or(|array| array.admits(value))
+            || !matches!(element_key(name), ElementKey::Invalid);
+        if admitted {
+            store(object, prior, key, value, setter, flags);
+        } else {
+            raise_invalid_value();
+        }
+        return admitted;
     };
     if flags & (ACCESSOR | READ_ONLY) != 0 {
         perry_rt_sys::raise_static!(
@@ -287,7 +312,7 @@ fn store_own(
 
 /// Raises the TypeError for a value that the native slot of a declared field or of a compiled
 /// array's element cannot hold.
-fn raise_invalid_value() {
+pub(super) fn raise_invalid_value() {
     perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid value for a typed field or element");
 }
 
@@ -512,8 +537,16 @@ pub(super) fn delete_array_element(array: ArrayValue, index: u32) -> bool {
 
 /// Convert `value` to an array length (ToUint32 == ToNumber), raising TypeError for BigInt/Symbol
 /// and RangeError for non-uint32 numbers (including plain objects whose ToNumber is NaN).
-pub(super) fn to_array_length(value: Json) -> Option<u32> {
-    view::valid_length(json_to_number(value, true)?)
+pub(super) fn to_array_length(array: ArrayValue, value: Json) -> Option<u32> {
+    view::valid_length(json_to_number(value, true)?, array.longest())
+}
+
+fn has_room(array: ArrayValue, index: u32) -> bool {
+    let room = index < array.longest();
+    if !room {
+        perry_rt_sys::raise_static!(crate::runtime::RANGE_ERROR, "Invalid array index");
+    }
+    room
 }
 
 /// Write an array element or, as ArraySetLength does, the length; false after a raise.
@@ -521,6 +554,9 @@ fn write_array(array: ArrayValue, key: ArrayKey, value: Json, frozen: Option<Mes
     let level = crate::weak::integrity(array.value());
     match key {
         ArrayKey::Element(index) => {
+            if !has_room(array, index) {
+                return false;
+            }
             let graph = existing_storage(array.value());
             if let Some(member) = array_member(graph, index) {
                 let flags = unsafe { object::attributes(graph, member) };
@@ -561,7 +597,7 @@ fn write_array(array: ArrayValue, key: ArrayKey, value: Json, frozen: Option<Mes
             }
         }
         ArrayKey::Length => {
-            let Some(length) = to_array_length(value) else {
+            let Some(length) = to_array_length(array, value) else {
                 return false;
             };
             let patch = attributes::Patch {
@@ -606,8 +642,7 @@ pub(super) fn stored_element(array: Json, index: u32) -> Option<Json> {
         return None;
     }
     let mut buf = [0; 10];
-    let entry = stored_entry(graph, Name::from_bytes(index_bytes(index, &mut buf)))?;
-    Some(entry.data_value().unwrap_or(null_mut()))
+    stored_value(graph, Name::from_bytes(index_bytes(index, &mut buf)))
 }
 
 #[unsafe(no_mangle)]
