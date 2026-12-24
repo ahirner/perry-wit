@@ -379,6 +379,32 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.index.builtin_at(homes, property).map(|_| homes)
     }
 
+    /// Whether guest code may hide the built-in member `name` of `object`, or its built-in
+    /// prototype without a name.
+    pub(super) fn hides_builtin(
+        &mut self,
+        reader: InstanceId,
+        object: &Expr,
+        receiver: Ty,
+        name: Option<&str>,
+    ) -> bool {
+        let kind = self.types.kind(receiver);
+        // The runtime rejects own properties and other prototypes of a promise.
+        if !self.may_be_object(receiver)
+            || kind.is_promise()
+            || self.runs_natively(reader)
+            || self.index.embedded(self.instances[reader].template)
+        {
+            return false;
+        }
+        let prototypes = Homes::of(self.prototypes(kind));
+        let array = kind.is_array() || matches!(kind, TyKind::Tuple(_));
+        let reached = self.facts.reaches(reader, prototypes);
+        let member = name.map(|name| self.types.intern_name(name));
+        origins::Probe::guarding(member, array, reached)
+            .is_some_and(|probe| self.has_property(reader, self.operand(object).origin, probe))
+    }
+
     pub(super) fn native_weak_ref(&self, receiver: Ty) -> bool {
         self.prototypes(self.types.kind(receiver)) == [Home::WeakRefPrototype]
     }
@@ -528,7 +554,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             // A built-in constructor's `prototype` reaches the homes of its instances only.
             if let Some(class) = crate::engine::boundary::builtin_prototype(site) {
                 self.facts.flags.reads_prototype = true;
-                self.facts.flags.homes.insert(Homes::instance(class));
+                self.facts.reach(Homes::instance(class));
                 return Ok(Ty::DYNAMIC);
             }
             if matches!(object, Expr::ClassRef(_)) {
@@ -807,7 +833,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 && self.regexp_modified(inst, property)
                 && self
                     .member_function(stripped, BuiltinKey::Getter(property))?
-                    .is_some();
+                    .is_some()
+            || !boxed
+                && self.builtin_member(stripped, property).is_some()
+                && hir_compat::member(site).is_some_and(|(object, _)| {
+                    self.hides_builtin(inst, object, stripped, Some(property))
+                });
         if stripped == Ty::DYNAMIC || dynamic_receiver {
             let homes = self.member_homes(stripped);
             self.dynamic_property_plan(inst, site, homes, property)?;
@@ -827,10 +858,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 })
         {
             // A byte view in a union reads its getters through the dispatcher.
-            self.facts
-                .flags
-                .homes
-                .insert(Homes::of(&[Home::TypedArrayPrototype]));
+            self.facts.reach(Homes::of(&[Home::TypedArrayPrototype]));
             self.read_builtins_at(inst, Homes::ALL, property);
             self.boxed_dispatcher();
             self.record_site(inst, site, SiteResolution::DynamicMember(None));
@@ -912,7 +940,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if ty.is_none()
             && let Some(homes) = self.builtin_member(stripped, property)
         {
-            self.facts.flags.homes.insert(homes);
+            self.facts.reach(homes);
             self.read_builtins_at(inst, homes, property);
             let plan = match self.types.common(stripped, |kind| {
                 self.index

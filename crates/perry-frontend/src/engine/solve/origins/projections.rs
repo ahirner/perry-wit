@@ -448,11 +448,7 @@ impl Solver<'_, '_> {
     ) {
         let mut observe = |solver: &mut Self, entry: crate::engine::boundary::BuiltinEntry| {
             if !entry.is_data && homes.intersects(Homes::of(&[entry.home])) {
-                solver
-                    .facts
-                    .flags
-                    .homes
-                    .insert(Homes::of(entry.home.chain()));
+                solver.facts.reach(Homes::of(entry.home.chain()));
                 solver
                     .facts
                     .subscriptions
@@ -650,7 +646,7 @@ impl Solver<'_, '_> {
         let mut answer = None;
         let mut ids = objects.members().walk();
         while let Some(base) = ids.next(&self.facts.origins.sets) {
-            if let Probe::Prototype(Property::Field(name)) = probe
+            if let Probe::Prototype(Property::Field(name)) | Probe::Hiding(name) = probe
                 && let Some((class, home)) = self.origin_class(base)
                 && self
                     .index
@@ -669,7 +665,7 @@ impl Solver<'_, '_> {
                 return Some(Known);
             }
             if object.accepts_caller_properties(delivery) {
-                symbolic = true;
+                symbolic |= !matches!(object.name, Origin::Input(_, Port::Pack(_)));
                 let slot = self
                     .facts
                     .slot(Target::Named(base), Selector::Lookup(probe));
@@ -685,7 +681,7 @@ impl Solver<'_, '_> {
                 .presence(self.types, reader, Target::Residual(reader), key);
             answer = found.or(answer);
         }
-        if matches!(key, Selector::Has(_)) && answer != Some(Known) {
+        if matches!(probe, Probe::Field(_) | Probe::Method(_)) && answer != Some(Known) {
             self.inherited_methods(reader, objects, key, |_, _| answer = Some(Known));
         }
         answer

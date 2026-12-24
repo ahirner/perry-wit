@@ -138,3 +138,21 @@ console.log(JSON.stringify(decoded));
   list.push(parseInt("4503599627370497"));
   console.log("unreached-dispatch", list.join());
 }
+{
+  type Count = { n: number };
+  const rows: Count[] = [{ n: 1 }, { n: 2 }], groups = new Map<string, Count[]>(), last = new Map<string, Count>();
+  const hold: any = { rows, groups, last };
+  const assign = (target: any, key: string, value: unknown) => { target[key] = value; };
+  assign(hold, ["no", "te"].join(""), "none");
+  const copy = rows.slice();
+  groups.set("all", copy).set("some", rows.filter(row => row.n > 1));
+  copy.push({ n: 3 });
+  const all = groups.get("all")!, spread = [...all];
+  groups.set("twice", [...all, ...spread]);
+  last.set("size", { n: groups.size });
+  last.set("copy", { ...last.get("size")! });
+  console.log("stored-layouts", all === copy, [...groups.values()].map(group => group.length).join(), last.get("copy")!.n);
+  hold.last.set = (key: string) => { hold.note = key; };
+  last.set("ignored", { n: 0 });
+  console.log("replaced-store", hold.note, last.size, last.get("ignored")?.n);
+}

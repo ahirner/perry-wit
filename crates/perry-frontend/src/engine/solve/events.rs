@@ -25,6 +25,7 @@ pub(super) enum DynamicSource {
     DynamicElementWrite,
     SparseArrays,
     ReconfiguredArray,
+    ReachedPrototype,
 }
 
 impl DynamicSource {

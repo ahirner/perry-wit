@@ -100,6 +100,7 @@ pub(crate) struct TemplateView<'h> {
     /// Whether the body makes generator objects: a generator function.
     pub(crate) generator: Option<super::builtins::GeneratorKind>,
     pub(crate) explicit_return: bool,
+    embedded: bool,
 }
 
 impl<'h> TemplateView<'h> {
@@ -204,6 +205,7 @@ impl<'h> TemplateView<'h> {
             generator_controls: None,
             generator: None,
             explicit_return: !matches!(kind, TemplateKind::ModuleInit),
+            embedded: false,
         }
     }
 
@@ -416,6 +418,12 @@ impl<'h> ModuleIndex<'h> {
         self.view(template)
     }
 
+    /// Whether a module that the compiler provides contains the function. Its typed reads of
+    /// built-in members stand for the originals that Node's own modules keep.
+    pub(super) fn embedded(&self, template: TemplateId) -> bool {
+        self.enclosing_function(template).embedded
+    }
+
     pub(crate) fn in_runtime(&self, template: TemplateId) -> bool {
         crate::modules::runtime_member(&self.enclosing_function(template).name).is_some()
     }
@@ -588,6 +596,7 @@ impl<'h> ModuleIndex<'h> {
         let mut view = TemplateView::from_function(kind, func, explicit_return, scan);
         // Perry makes a method of an object literal that captures nothing a module function.
         view.constructible &= !scan.declarations.is_method_at(func.byte_offset);
+        view.embedded = scan.locations.is_embedded(func.byte_offset);
         let tid = self.add_template(view);
         self.set_func_template(func.id, tid);
         self.scan_params(scan, &func.params, tid);

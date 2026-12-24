@@ -94,6 +94,21 @@ impl Facts {
         self.flags.observes(source)
     }
 
+    /// Record that dynamic code can hold objects with these prototypes.
+    pub(super) fn reach(&mut self, homes: Homes) {
+        let known = self.flags.homes;
+        self.flags.homes.insert(homes);
+        if self.flags.homes != known {
+            self.mark(Fact::Source(DynamicSource::ReachedPrototype));
+        }
+    }
+
+    pub(super) fn reaches(&mut self, reader: InstanceId, homes: Homes) -> bool {
+        self.subscriptions
+            .read(reader, Fact::Source(DynamicSource::ReachedPrototype));
+        self.flags.homes.intersects(homes)
+    }
+
     pub(super) fn modified(&mut self, kind: Change, key: Property) {
         self.changes
             .record(kind, key, &mut self.subscriptions, &mut self.pending);

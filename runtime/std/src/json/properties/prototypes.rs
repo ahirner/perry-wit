@@ -467,7 +467,10 @@ pub(crate) unsafe extern "C" fn std_json_has_brand(value: Json, name: *mut u8) -
 pub(crate) unsafe extern "C" fn std_json_instanceof(value: Json, name: *mut u8) -> bool {
     let name = unsafe { crate::runtime::bytes(name) };
     if REGISTRY.load(Relaxed).is_null() {
-        return is_object(value) && (name == b"Object" || brand(value) == name);
+        return is_object(value)
+            && ancestors(value)
+                .last()
+                .is_some_and(|root| is_object(root) && (name == b"Object" || brand(root) == name));
     }
     std_json_has_prototype(value, builtin_prototype(name))
 }

@@ -178,7 +178,8 @@ const target = { n: 5 };
 const weak = new WeakRef(target);
 const given: any = {};
 class Reader { value: number; constructor() { this.value = field.extra ?? 0; } }
-const functions: any = { give: () => given, see: () => field.extra ?? 0, Reader };
+const sized = new Uint8Array(2);
+const functions: any = { give: () => given, size: () => sized, see: () => field.extra ?? 0, Reader };
 const called = (name: string): any => functions[[name, ""].join("")];
 function fix(object: any) { object.extra = 7; }
 export function indirect(): number { return called("see")() + new (called("Reader"))().value; }
@@ -187,7 +188,7 @@ export function read(): number {
     for (const item of looped) sum += item;
     return (field.extra ?? 0) + (inherited.extra ?? 0) + (accessor.extra ?? 0)
         + (prototyped.extra ?? 0) + (published.extra ?? 0) + (given.extra ?? 0) + sum + joined.join().length
-        + JSON.stringify(text).length + weak.deref()!.n;
+        + JSON.stringify(text).length + weak.deref()!.n + sized.length;
 }
 export function change(): number {
     field.extra = 100;
@@ -196,6 +197,7 @@ export function change(): number {
     Object.setPrototypeOf(prototyped, { extra: 400 });
     Object.setPrototypeOf(joined, { join: () => "joined" });
     fix(called("give")());
+    Object.defineProperty(called("size")(), "length", { value: 90 });
     (looped as any)[Symbol.iterator] = function* () { yield 500; };
     (text as any).toJSON = () => "abc";
     (weak as any).deref = () => ({ n: 6 });
@@ -203,12 +205,36 @@ export function change(): number {
 }
 "#,
         &[
-            ("read", &[], 28.0),
+            ("read", &[], 30.0),
             ("indirect", &[], 0.0),
             ("change", &[], 0.0),
-            ("read", &[], 1534.0),
+            ("read", &[], 1624.0),
             ("indirect", &[], 200.0),
         ],
+    )?;
+    assert_numbers(
+        r#"
+const bytes: any = new Uint8Array([1, 2]);
+const functions: any = { give: () => bytes };
+const kept: any = {};
+export function keep(): number { kept.it = functions[["give", ""].join("")](); return 0; }
+export function change(): number { Object.setPrototypeOf(kept.it, null); return 0; }
+export function read(): number { return bytes instanceof Uint8Array ? bytes.length : 7; }
+"#,
+        &[
+            ("read", &[], 2.0),
+            ("keep", &[], 0.0),
+            ("change", &[], 0.0),
+            ("read", &[], 7.0),
+        ],
+    )?;
+    assert_numbers(
+        r#"
+const bytes: any = new Uint8Array([1]);
+export function change(): number { Object.setPrototypeOf(bytes, null); return 0; }
+export function read(): number { return bytes instanceof Uint8Array ? 1 : 2; }
+"#,
+        &[("read", &[], 1.0), ("change", &[], 0.0), ("read", &[], 2.0)],
     )?;
     assert_numbers(
         r#"

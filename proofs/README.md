@@ -42,7 +42,7 @@
 | [Unreported changes](property.rs) | R3 | A reader that can run without a call edge consults the index about every object that it did not create, and any reader does so about exposed objects. | The solver supplies the visibility of an object and whether its name is symbolic. |
 | [Lasting denials](property.rs) | R3 | A reader with unreported changes that was denied a property or prototype question runs again once any guest write answers it. This holds after any history of lookups and publications. | The solver changes the index and its subscriptions only through these operations. |
 | [Method probes](property.rs) | R3 | A match that preserves its origin takes priority over opaque matches. For a residual presence or prototype query without a match, the change index determines the answer. | A match loses its origin when its key names every text or every symbol. The solver supplies candidate rows, traverses prototypes and applies the answer. |
-| [Built-in members](property.rs) | R3 | Before a built-in member is used without a lookup, a question is denied that any guest write able to hide the member would answer. Without a name, only a replaced prototype hides it. *Lasting denials* then covers later writes. | The solver supplies the kind of the receiver and whether guest code can reach objects of that kind. An array with members of its own moves to general storage. Class instances and ordinary objects that adopt a built-in prototype are outside. |
+| [Built-in members](property.rs) | R3 | Before a built-in member is used without a lookup, a question is denied that any guest write able to hide the member would answer. Without a name, only a replaced prototype hides it. *Lasting denials* then covers later writes. | The solver supplies the kind of the receiver and whether guest code can reach objects of that kind. An array with members of its own moves to general storage. The runtime rejects such writes to a promise. A function that replaces a built-in method returns a value of the same type, and the call raises a `TypeError` for another one. Reads in modules that the compiler provides, class instances and ordinary objects that adopt a built-in prototype are outside. |
 | [Runtime lookup](holder.rs) | R2 | A readable lookup selects the nearest own entry along the permitted chain. An inherited lookup that misses a numeric key on a typed array stops there and identifies that array. | [Heap reads](adapters.rs) supply ownership and a parent of strictly lower rank. Interpreting an explicit null prototype is part of the adapter. |
 
 ### Scheduling
@@ -98,6 +98,16 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Changes::probe` | Consult the index only after a reentry | Method probes |
 | `Changes::probe` | Answer a prototype question from the candidate rows only | Method probes |
 | `Change::covers` | Let a write to an unknown key answer prototype questions | Installation lookup |
+| `Probe::guarding` | Ask only about the prototype of a built-in that is not an array | Built-in members |
+| `Probe::guarding` | Ask nothing without a name | Built-in members |
+| `Probe::guarding` | Ask nothing about objects that guest code can reach | Built-in members |
+| `Facts::reaches` | Test the reachable prototypes without subscribing | `object_test::exports_observe_changes_that_other_exports_made` |
+| `Solver::mutate` | Leave the prototypes of a written object unmarked | `object_test::exports_observe_changes_that_other_exports_made` |
+| `Solver::presence` | Count the built-in method itself as one that hides it | `lower::tests::nullable_property_guards_follow_control_flow` |
+| `Solver::hides_builtin` | Ask in modules that the compiler provides | `node.buffer.conversions` |
+| `std_json_instanceof` | Compare the class of the value and ignore its prototype | `object_test::exports_observe_changes_that_other_exports_made` |
+| `invoke_replaceable` | Call the built-in without comparing it with the member that the receiver holds | `cases/prototypes.ts` |
+| `Solver::fix_entry_layouts` | Leave the storage of an array that enters a typed map undeclared | `cases/inferred_arrays.ts` |
 | `Solver::may_resolve_natively` | Judge an array by its class only | `object_test::exports_observe_changes_that_other_exports_made` |
 | `Ty::array_key` | Keep the element type although the storage is dynamic | Array views |
 | `Ty::array_key` | Mark an undeclared array with a known element type as declared | Array views |

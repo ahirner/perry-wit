@@ -270,8 +270,11 @@ impl<'h> Solver<'h, '_> {
         source: Ty,
         operand: &Expr,
     ) -> Result<Iteration> {
-        if matches!(source, Ty::BOTTOM | Ty::NEVER) {
+        if source == Ty::BOTTOM {
             return Ok(Iteration::Native(Some(source)));
+        }
+        if source.is_nullish_or_never() {
+            return Ok(Iteration::Native(Some(Ty::NEVER)));
         }
         let element = builtins::iterated_element(self.ctx, self.decls, self.types, source);
         let mut overridden = self.iterator_overridden(caller, source, operand);

@@ -171,7 +171,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         binding: Option<&'h Expr>,
     ) -> Result<Ty> {
         self.clear_site(s.inst, expr);
-        let value = self.eval_expr(s, value)?;
+        let object = value;
+        let value = self.eval_expr(s, object)?;
         // A class that a value holds, such as one that a block or a call makes each time it
         // runs: lowering tests the dynamic value's prototype chain for its `prototype`.
         if let Some(binding) = binding {
@@ -198,6 +199,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             let Some(known) = self.types.instance_test(self.ctx, value, class) else {
                 return Ok(Ty::BOOLEAN);
             };
+            if self.hides_builtin(s.inst, object, value, None) {
+                self.make_dynamic(value);
+                return Ok(Ty::BOOLEAN);
+            }
             return Ok(self.fold_bool(s.inst, expr, known));
         }
         let (present, _) = self.types.strip_nullish(value);

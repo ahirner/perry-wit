@@ -1,6 +1,6 @@
 //! Instance facts attached to their original expression sites.
 use super::*;
-use crate::engine::solve::{FunctionTarget, FunctionValue, SiteResolution};
+use crate::engine::solve::{CallTarget, FunctionTarget, FunctionValue, SiteResolution};
 use crate::engine::types::{CaptureConversionSpan, FuncIdentity, Pool};
 use crate::engine::{ClosureValue, EnvironmentField, solve::ValueCoercion};
 use crate::source::CallerKind;
@@ -24,6 +24,9 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 let mut site = site;
                 match site.resolution {
                     Some(SiteResolution::Call(target) | SiteResolution::Forward { target, .. }) => {
+                        if let CallTarget::Builtin { original, .. } = target {
+                            self.plans.builtin_value_reads.insert(original.index());
+                        }
                         if let Some(
                             FunctionTarget::Direct(callee) | FunctionTarget::Closure(callee),
                         ) = target.callee()

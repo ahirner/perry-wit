@@ -38,6 +38,7 @@ impl CallProbe {
 pub(super) enum Probe {
     Field(NameId),
     Method(Property),
+    Hiding(NameId),
     Prototype(Property),
     Holes,
 }
@@ -47,7 +48,7 @@ impl Probe {
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.selector()))]
     pub(super) fn selector(self) -> Selector {
         match self {
-            Self::Field(name) => Selector::Has(Property::Field(name)),
+            Self::Field(name) | Self::Hiding(name) => Selector::Has(Property::Field(name)),
             Self::Method(key) => Selector::Has(key),
             Self::Prototype(_) => Selector::Prototype,
             Self::Holes => Selector::Holes,
@@ -56,17 +57,13 @@ impl Probe {
 
     /// The question to deny before a built-in member is used without a lookup.
     /// Without a name, only the prototype matters.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures guards(true, array, member, out)))]
-    pub(super) fn guarding(
-        member: Option<NameId>,
-        array: bool,
-        view: bool,
-        weak_ref: bool,
-    ) -> Option<Self> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures guards(reached, array, member, out)))]
+    pub(super) fn guarding(member: Option<NameId>, array: bool, reached: bool) -> Option<Self> {
         match member {
-            Some(name) if weak_ref => Some(Self::Method(Property::Field(name))),
-            Some(name) if array || view => Some(Self::Prototype(Property::Field(name))),
-            _ => None,
+            _ if !reached => None,
+            Some(name) if !array => Some(Self::Hiding(name)),
+            Some(name) => Some(Self::Prototype(Property::Field(name))),
+            None => Some(Self::Prototype(Property::Any)),
         }
     }
 }
