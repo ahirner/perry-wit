@@ -80,7 +80,7 @@ pub mod array {
     pub const DATA: u32 = 8;
     /// Nullable hole bitset: bit `index % 8` of byte `index / 8` marks a missing element.
     pub const HOLES: u32 = 12;
-    pub use super::native::{ArrayExtent, Elements, SLOT};
+    pub use super::native::{Elements, SLOT, dense_capacity, dense_lengths, length_after_write};
     /// Bytes of a hole bitset covering `capacity` elements.
     pub const fn hole_bytes(capacity: u32) -> u32 {
         capacity.div_ceil(8)

@@ -924,17 +924,6 @@ impl Solver<'_, '_> {
         self.observations.operand(source)
     }
 
-    fn index_bound(&self, base: Provenance, index: &Expr) -> Option<IndexBound> {
-        self.guards.index_bound(index).filter(|bound| match bound {
-            IndexBound::Dense => true,
-            IndexBound::Length(source) => self.observations.operand(*source).is_some_and(|array| {
-                self.types.kind(array.ty).is_array()
-                    && matches!(array.origin, Provenance::Known(Members::One(_)))
-                    && array.origin == base
-            }),
-        })
-    }
-
     pub(super) fn member_effect(
         &mut self,
         site: Site,
@@ -971,13 +960,13 @@ impl Solver<'_, '_> {
                 _ => {
                     let position = index
                         .and_then(|expr| self.array_position(expr, self.input_at(site, expr).ty));
-                    let bound = index.and_then(|expr| self.index_bound(base.origin, expr));
+                    let dense = index.is_some_and(|expr| self.guards.is_dense_index(expr));
                     let key = match (position, index) {
                         (Some(position), _) => Range::point(position.into()),
                         (None, Some(expr)) => self.input_at(site, expr).range,
                         (None, None) => Range::Unknown,
                     };
-                    (position.is_some() || !runtime) && IndexBound::needs_property(bound, key)
+                    (position.is_some() || !runtime) && needs_property(dense, key)
                 }
             };
             if sparse {

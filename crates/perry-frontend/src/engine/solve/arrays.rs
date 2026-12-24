@@ -10,7 +10,7 @@ impl<'h> Solver<'h, '_> {
         body: &[Stmt],
     ) {
         if let Some(Expr::Compare {
-            op: op @ (CompareOp::Lt | CompareOp::Le),
+            op: CompareOp::Lt | CompareOp::Le,
             left,
             right,
             ..
@@ -21,15 +21,7 @@ impl<'h> Solver<'h, '_> {
                 Ty::NUMBER | Ty::INT32
             )
         {
-            if let Expr::PropertyGet {
-                object, property, ..
-            } = &**right
-                && property == "length"
-                && *op == CompareOp::Lt
-                && let Some(base) = self.index.expressions.index(object)
-            {
-                self.guards.bound_index(id, IndexBound::Length(base));
-            } else if matches!(
+            if matches!(
                 **right,
                 Expr::LocalGet(_) | Expr::Integer(_) | Expr::Number(_)
             ) && matches!(
@@ -37,7 +29,7 @@ impl<'h> Solver<'h, '_> {
                 Ty::NUMBER | Ty::INT32
             ) && hir_compat::is_dense_fill(id, init, step, body)
             {
-                self.guards.bound_index(id, IndexBound::Dense);
+                self.guards.mark_dense_index(id);
             }
         } else if let Some(iteration) = self.index.locals.for_of(init)
             && let Expr::Array(items, _) = iteration.source
@@ -51,9 +43,8 @@ impl<'h> Solver<'h, '_> {
         {
             let last = items.iter().filter_map(hir_compat::tuple_position).max();
             let length = last.map_or(0, |last| last as u32 + 1);
-            if perry_mir::ArrayExtent::Length(Some(length)).dense() {
-                self.guards
-                    .bound_index(iteration.binding, IndexBound::Dense);
+            if perry_mir::dense_capacity(0, length).is_some() {
+                self.guards.mark_dense_index(iteration.binding);
             }
         }
     }
@@ -74,7 +65,10 @@ impl<'h> Solver<'h, '_> {
             matches!(
                 self.types.widened(item),
                 Ty::NUMBER | Ty::INT32 | Ty::OPEN | Ty::DYNAMIC
-            ) && !perry_mir::ArrayExtent::Length(self.array_position(expr, item)).dense()
+            ) && self
+                .array_position(expr, item)
+                .and_then(|length| perry_mir::dense_capacity(0, length))
+                .is_none()
         })
     }
 

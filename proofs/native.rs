@@ -11,14 +11,6 @@ pub open spec fn allocates(current: u32, length: u32, out: Option<u32>) -> bool 
         None => !allocatable(length * 8),
     }
 }
-impl ArrayExtent {
-    pub open spec fn bounded(self) -> bool {
-        match self {
-            Self::Length(n) => n matches Some(n) && allocatable(n * 8),
-            Self::Index(i) => i matches Some(i) && allocatable((i + 1) * 8),
-        }
-    }
-}
 pub enum Member { Number(u64), Boolean(bool), Reference(crate::json::ValueClass, u32), Absent(Absent) }
 impl Member {
     pub open spec fn is_live(self) -> bool {

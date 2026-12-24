@@ -32,7 +32,7 @@ impl<'h> Solver<'h, '_> {
             Expr::PropertyGet {
                 object, property, ..
             } if property == "length" && self.types.kind(self.operand(object).ty).is_array() => {
-                Range::Bounds(perry_mir::ArrayExtent::lengths())
+                Range::Bounds(perry_mir::dense_lengths())
             }
             Expr::Binary {
                 op, left, right, ..

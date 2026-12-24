@@ -848,8 +848,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(FALLTHROUGH);
                 }
                 self.initialize_binding(s, lidx, init)?;
-                if let Some(bound) = init.and_then(|expr| self.guards.index_bound(expr)) {
-                    self.guards.bound_index(*id, bound);
+                if init.is_some_and(|expr| self.guards.is_dense_index(expr)) {
+                    self.guards.mark_dense_index(*id);
                 }
                 // Repeated var declarations write the existing binding, including across a loop or catch.
                 if !lexical

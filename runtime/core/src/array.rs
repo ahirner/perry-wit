@@ -381,8 +381,8 @@ unsafe fn reserve(array: *mut Array, len: u32, elements: Elements) {
 
 unsafe fn resize<const COLLECTIBLE: bool>(array: *mut Array, length: u32, elements: Elements) {
     unsafe {
-        let cap = ArrayExtent::capacity((*array).cap, length)
-            .unwrap_or_else(|| crate::region::out_of_memory());
+        let cap =
+            dense_capacity((*array).cap, length).unwrap_or_else(|| crate::region::out_of_memory());
         let data = crate::region::resize_buffer::<COLLECTIBLE>(
             (*array).data.cast(),
             slot_bytes((*array).cap),

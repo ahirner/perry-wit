@@ -6,7 +6,7 @@ use crate::{
     Absence,
     engine::types::{ExprIdx, comparison},
 };
-pub(crate) use bounds::IndexBound;
+pub(crate) use bounds::needs_property;
 pub(crate) use execution::{Delivery, Execution};
 use perry_hir::{
     ir::{ClassField, CompareOp, Expr, LogicalOp, SwitchCase, UnaryOp},
@@ -67,7 +67,7 @@ pub(crate) enum Discriminant<'s> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fact<'s> {
-    Index(IndexBound),
+    DenseIndex,
     Limited(Limit<'s>),
     Tag(Discriminant<'s>, &'s str, bool),
     Array(bool),
@@ -469,20 +469,13 @@ impl<'s> Guards<'s> {
             })
     }
 
-    pub(crate) fn bound_index(&mut self, local: LocalId, bound: IndexBound) {
-        self.push(Path::local(local), Fact::Index(bound));
+    pub(crate) fn mark_dense_index(&mut self, local: LocalId) {
+        self.push(Path::local(local), Fact::DenseIndex);
     }
 
-    pub(crate) fn index_bound(&self, expr: &Expr) -> Option<IndexBound> {
-        let Expr::LocalGet(local) = expr else {
-            return None;
-        };
-        self.facts(&Path::local(*local))
-            .rev()
-            .find_map(|fact| match fact {
-                Fact::Index(limit) => Some(limit),
-                _ => None,
-            })
+    pub(crate) fn is_dense_index(&self, expr: &Expr) -> bool {
+        matches!(expr, Expr::LocalGet(local)
+            if self.facts(&Path::local(*local)).any(|fact| fact == Fact::DenseIndex))
     }
 
     pub(crate) fn mark_assigned(&mut self, local: LocalId) {
@@ -502,8 +495,7 @@ impl<'s> Guards<'s> {
             (guard.path.root() == local
                 && match guard.fact {
                     Fact::Assigned => false,
-                    Fact::Index(IndexBound::Length(_))
-                    | Fact::Limited(Limit {
+                    Fact::Limited(Limit {
                         side: Side::Below, ..
                     }) => !decrement,
                     _ => true,

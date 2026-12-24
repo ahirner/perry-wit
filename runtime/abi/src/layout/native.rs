@@ -44,56 +44,32 @@ pub enum Elements {
     References = 1,
 }
 
-/// The upper bound on a requested length or last index.
-pub enum ArrayExtent {
-    Length(Option<u32>),
-    Index(Option<u32>),
+/// The largest allocation fits a signed pointer offset after either allocator adds metadata.
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures holds_every_dense_length(out)))]
+pub fn dense_lengths() -> Interval {
+    let bytes = i32::MAX as u32 / ALLOCATION_PAGE * ALLOCATION_PAGE - ALLOCATION_HEADER;
+    Interval {
+        lower: 0,
+        upper: (bytes / SLOT) as i128,
+    }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl ArrayExtent {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec), verus_spec(returns self.slots()))]
-    fn slots(self) -> Option<u32> {
-        match self {
-            Self::Length(n) => n,
-            Self::Index(Some(i)) if i < u32::MAX => Some(i + 1),
-            Self::Index(_) => None,
-        }
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures allocates(current, length, out)))]
+pub fn dense_capacity(current: u32, length: u32) -> Option<u32> {
+    let limit = dense_lengths().upper as u32;
+    if length > limit {
+        return None;
     }
+    Some(length.max(current.saturating_mul(2).min(limit)))
+}
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.bounded()))]
-    pub fn dense(self) -> bool {
-        matches!(self.slots(), Some(n) if Self::capacity(0, n).is_some())
+/// An overwrite keeps the prefix, an append grows it once, and a gap needs a property.
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == (if index > end || index == u32::MAX { None } else if index == end { Some((end + 1) as u32) } else { Some(end) })))]
+pub fn length_after_write(end: u32, index: u32) -> Option<u32> {
+    if index > end {
+        return None;
     }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures holds_every_dense_length(out)))]
-    pub fn lengths() -> Interval {
-        Integer::U32.limits()
-    }
-
-    /// The largest allocation fits a signed pointer offset after either allocator adds metadata.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures allocates(current, length, out)))]
-    pub fn capacity(current: u32, length: u32) -> Option<u32> {
-        let bytes = i32::MAX as u32 / ALLOCATION_PAGE * ALLOCATION_PAGE - ALLOCATION_HEADER;
-        let limit = bytes / SLOT;
-        let available = Interval {
-            lower: 0,
-            upper: limit as i128,
-        };
-        if !Interval::point(length as i128).is_subset_of(available) {
-            return None;
-        }
-        Some(length.max(current.saturating_mul(2).min(limit)))
-    }
-
-    /// An overwrite keeps the prefix, an append grows it once, and a gap needs a property.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == (if index > end || index == u32::MAX { None } else if index == end { Some((end + 1) as u32) } else { Some(end) })))]
-    pub fn after_write(end: u32, index: u32) -> Option<u32> {
-        if index > end {
-            return None;
-        }
-        Some(end.max(Self::Index(Some(index)).slots()?))
-    }
+    Some(end.max(index.checked_add(1)?))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

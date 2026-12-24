@@ -9,7 +9,7 @@
 //! a hole is the static `ABSENT` node. Parents hold children only through these traced arrays,
 //! which start inline after the node and move out when they outgrow it.
 use super::{NODE_BYTES, SHARED_INTEGERS, address, kind::*, member, pointer, set_word, word};
-use crate::layout::array::ArrayExtent;
+use crate::layout::array::length_after_write;
 
 /// An object's own layout.
 const LAYOUT: usize = 8;
@@ -862,7 +862,7 @@ pub unsafe fn element(array: *mut u8, index: u32) -> *mut u8 {
 pub unsafe fn store_element(array: *mut u8, index: u32, value: *mut u8) -> bool {
     unsafe {
         let end = dense_length(array);
-        let Some(next) = ArrayExtent::after_write(end, index) else {
+        let Some(next) = length_after_write(end, index) else {
             return false;
         };
         if next > end {

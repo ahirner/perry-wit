@@ -41,7 +41,7 @@ use super::types::{
 };
 use crate::{
     Absence, hir_compat,
-    narrowing::{Delivery, Execution, Guards, IndexBound},
+    narrowing::{Delivery, Execution, Guards, needs_property},
     shapes::{self, Declarations},
 };
 use eval::first_type_var_name;
