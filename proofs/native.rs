@@ -1,4 +1,5 @@
 verus! {
+use crate::law::faithful;
 pub open spec fn held(total: int, unit: StringUnit) -> Option<u32> {
     if total <= match unit { StringUnit::Bytes => u32::MAX as int / 4, StringUnit::Utf16 => MAX_STRING_UNITS as int } { Some(total as u32) } else { None }
 }
@@ -60,11 +61,12 @@ pub proof fn a_union_word_shows_its_class_and_reference(member: Member, word: u6
             _ => !names_a_boxed_member(word_head(word)),
         },
 {}
-pub proof fn a_slot_identifies_its_member(repr: Repr, optional: bool, quiets: bool, a: (Member, u64), b: (Member, u64))
-    requires
-        repr.marks_numbers(optional) ==> quiets,
-        repr.stores(optional, quiets, a), repr.stores(optional, quiets, b), repr == Repr::VALUE_UNION || a.0.typed_like(b.0),
-    ensures a.1 == b.1 ==> a.0.same(b.0), a.0.is_live() ==> Repr::VALUE_UNION.word(a.0) is Some,
+pub proof fn a_slot_identifies_its_member(repr: Repr, optional: bool, quiets: bool)
+    requires repr.marks_numbers(optional) ==> quiets,
+    ensures
+        faithful(|e: (Member, u64)| e.1, |a: (Member, u64), b: (Member, u64)|
+            repr.stores(optional, quiets, a) && repr.stores(optional, quiets, b) && (repr == Repr::VALUE_UNION || a.0.typed_like(b.0)) ==> a.0.same(b.0)),
+        forall |member: Member| member.is_live() ==> #[trigger] Repr::VALUE_UNION.word(member) is Some,
 {}
 pub proof fn unquieted_numbers_collide(repr: Repr, optional: bool) -> (r: ((Member, u64), (Member, u64)))
     requires repr.marks_numbers(optional),
