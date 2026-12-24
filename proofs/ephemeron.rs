@@ -1,16 +1,11 @@
 verus! {
 use crate::rows::hashed;
-use links::leads;
-broadcast use { links::stored, links::masked };
+use links::{is_live, kept, leads};
+broadcast use { links::stored, links::masked, links::grows };
 spec fn doubled(n: int) -> bool decreases n { n == 8 || n > 8 && n % 2 == 0 && doubled(n / 2) }
 /// Twice as many rows fit as live, and there are at most four per live row.
 pub closed spec fn roomy(live: int, capacity: int) -> bool { doubled(capacity) && 2 * live <= capacity && (capacity == 8 || capacity < 4 * live) }
-pub open spec fn is_live<const N: usize>(row: [Entry; N]) -> bool { row@[0].key@.addr != 0 }
 pub open spec fn key<const N: usize>(row: [Entry; N]) -> usize { row@[N - 1].key@.addr }
-/// The live rows among the first `n`.
-pub open spec fn kept<const N: usize>(rows: Seq<[Entry; N]>, n: int) -> Seq<[Entry; N]> decreases n {
-    if n <= 0 { Seq::empty() } else if is_live(rows[n - 1]) { kept(rows, n - 1).push(rows[n - 1]) } else { kept(rows, n - 1) }
-}
 pub open spec fn is_vacant<const N: usize>(row: [Entry; N]) -> bool { forall |i: int| 0 <= i < N ==> (#[trigger] row@[i]).key@.addr == 0 && row@[i].value@.addr == 0 }
 /// The rows that a search from `link` reads.
 pub open spec fn depth(older: Seq<u32>, link: u32) -> nat decreases link {
@@ -79,6 +74,17 @@ pub(super) broadcast proof fn stored(older: Seq<u32>, row: int, x: u32, link: u3
     if link == row + 1 { stored(older, row, x, x, i); }
     else if link > 0 && older[link - 1] < link { stored(older, row, x, older[link - 1], i); }
 }
+pub open spec fn is_live<const N: usize>(row: [Entry; N]) -> bool { row@[0].key@.addr != 0 }
+/// The live rows among the first `n`.
+pub open spec fn kept<const N: usize>(rows: Seq<[Entry; N]>, n: int) -> Seq<[Entry; N]> decreases n {
+    if n <= 0 { Seq::empty() } else if is_live(rows[n - 1]) { kept(rows, n - 1).push(rows[n - 1]) } else { kept(rows, n - 1) }
+}
+/// More rows keep at least as many, and only live ones add to them.
+pub(super) broadcast proof fn grows<const N: usize>(rows: Seq<[Entry; N]>, i: int, n: int)
+    requires 0 <= i <= n,
+    ensures #![trigger kept(rows, i), kept(rows, n)] kept(rows, i).len() <= kept(rows, n).len(), (forall |j: int| i <= j < n ==> !is_live(#[trigger] rows[j])) ==> kept(rows, i) == kept(rows, n),
+    decreases n,
+{ if i < n { grows(rows, i, n - 1); } }
 pub(super) broadcast proof fn masked(h: usize, m: usize) ensures #[trigger] (h & m) <= m { assert(h & m <= m) by (bit_vector); }
 }
 }

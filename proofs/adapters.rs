@@ -265,14 +265,15 @@ pub mod heap {
     pub uninterp spec fn strong(object: usize) -> Set<usize>;
     pub uninterp spec fn weak(object: usize) -> Set<(usize, usize)>;
     pub uninterp spec fn permanent(object: usize) -> bool;
+    pub open spec fn alive(marked: Set<usize>, key: usize) -> bool { permanent(key) || marked.contains(key) }
     pub open spec fn strongly_closed(s: Set<usize>) -> bool { forall |o: usize, p: usize| #[trigger] s.contains(o) && #[trigger] strong(o).contains(p) ==> s.contains(p) }
     pub struct Marks { pub marked: Set<usize>, pub scanned: Set<usize>, pub unseen: nat }
     impl Marks {
-        /// A scanned entry waits unless its value is marked.
+        /// A scanned entry waits unless its key is alive and its value marked.
         pub open spec fn holds(self, pending: Seq<Weak>) -> bool {
             &&& self.scanned.subset_of(self.marked)
             &&& forall |e: (usize, usize)| #[trigger] waits(pending, e) ==> exists |o: usize| self.marked.contains(o) && #[trigger] weak(o).contains(e)
-            &&& forall |o: usize, e: (usize, usize)| #[trigger] self.scanned.contains(o) && #[trigger] weak(o).contains(e) ==> self.marked.contains(e.1) || waits(pending, e)
+            &&& forall |o: usize, e: (usize, usize)| #[trigger] self.scanned.contains(o) && #[trigger] weak(o).contains(e) ==> alive(self.marked, e.0) && self.marked.contains(e.1) || waits(pending, e)
         }
     }
     pub open spec fn waits(pending: Seq<Weak>, e: (usize, usize)) -> bool { exists |i: int| 0 <= i < pending.len() && (#[trigger] pending[i])@ == e }
@@ -290,7 +291,7 @@ pub mod heap {
     }
     impl Collector {
         #[verifier::external_body]
-        pub fn lives(&self, key: *mut u8) -> bool returns permanent(key@.addr) || self@.marked.contains(key@.addr) { unimplemented!() }
+        pub fn lives(&self, key: *mut u8) -> bool returns alive(self@.marked, key@.addr) { unimplemented!() }
         #[verifier::external_body]
         pub fn mark(&mut self, object: *mut u8) ensures final(self)@ == (Marks { marked: old(self)@.marked.insert(object@.addr), ..old(self)@ }) { unimplemented!() }
         #[verifier::external_body]

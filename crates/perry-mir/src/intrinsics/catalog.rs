@@ -123,7 +123,7 @@ macro_rules! intrinsic_catalog {
                 TaskJoin = "perry_task_join" (I32);
                 TaskSubtaskEvent = "perry_task_subtask_event" (I32, I32);
                 TaskCloseSet = "perry_task_close_set" ();
-                TaskFinishSync = "perry_task_finish_sync" ();
+                TaskEnded = "perry_task_ended" () -> I32;
                 TaskResult = "perry_task_result" () -> I32;
                 TaskSetResult = "perry_task_set_result" (I32);
                 TaskReturned = "perry_task_returned" () -> I32;

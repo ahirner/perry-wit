@@ -462,15 +462,10 @@ pub(crate) extern "C" fn perry_task_subtask_event(handle: u32, state: u32) {
     }
 }
 
-/// Finish the jobs of a synchronous export. It has no result for `process.exit` in a job, so
-/// that traps.
+/// The status of a task that runs no more guest code, otherwise 0.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn perry_task_finish_sync() {
-    assert!(
-        !current().has_ended(),
-        "process.exit in a job of a synchronous export"
-    );
-    perry_task_close_set();
+pub(crate) extern "C" fn perry_task_ended() -> u32 {
+    if current().has_ended() { EXIT } else { 0 }
 }
 
 /// Drop the current task's waitable set, if it has one.

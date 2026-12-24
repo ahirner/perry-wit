@@ -70,7 +70,7 @@ impl FunctionLowering<'_, '_> {
     }
 
     /// Continue only when `condition` is false; otherwise trap.
-    pub(super) fn trap_if(&mut self, ctx: &mut Context, condition: Value) {
+    pub(crate) fn trap_if(&mut self, ctx: &mut Context, condition: Value) {
         let valid = self.enter_if(ctx, condition);
         self.trap(ctx);
         self.block = valid;

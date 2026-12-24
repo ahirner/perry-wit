@@ -112,15 +112,17 @@ unsafe fn rebuild<const N: usize>(
     // SAFETY: both allocations have the sizes that a table of `capacity` rows needs, and no
     // collection happens before `storage` holds them.
     unsafe {
-        let mut old = storage.table();
-        let capacity = ephemeron::capacity(old.live(storage.used));
-        *storage = Storage {
-            entries: allocate(capacity * N),
-            links: alloc_zeroed((2 * capacity * size_of::<u32>()) as u32, &[0, 0]).cast(),
-            capacity,
-            used: 0,
-        };
-        storage.used = storage.table().adopt(&mut old);
+        let used = storage.used;
+        let (_, used) = storage.table().rebuild(used, |capacity| {
+            *storage = Storage {
+                entries: allocate(capacity * N),
+                links: alloc_zeroed((2 * capacity * size_of::<u32>()) as u32, &[0, 0]).cast(),
+                capacity,
+                used: 0,
+            };
+            storage.table()
+        });
+        storage.used = used;
     }
 }
 

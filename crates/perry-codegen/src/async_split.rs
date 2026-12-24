@@ -12,6 +12,7 @@
 //! slots, where definitions store them and uses load them.
 //! `return v` fulfils the frame's promise, and an exception rejects it with its status.
 use crate::{
+    entry::Exit,
     function::FunctionLowering,
     module::ModuleState,
     repr::{Repr, i32_type, repr, slot_kind},
@@ -273,20 +274,34 @@ impl FunctionLowering<'_, '_> {
         }
     }
 
-    pub(crate) fn finish_sync_jobs(&mut self, ctx: &mut Context, name: &Identifier) {
-        if self.state.finalization_job.is_some()
-            || [name, &Identifier::new(perry_mir::INITIALIZER)]
-                .into_iter()
-                .any(|id| {
-                    self.state
-                        .program_facts
-                        .effects(id)
-                        .is_some_and(|f| f.effects.may_suspend)
-                })
-        {
+    pub(crate) fn finish_sync_jobs(&mut self, ctx: &mut Context, name: &Identifier) -> Result<()> {
+        let entry = self.state.entry_point(name)?;
+        if entry.cleanup.is_some() || entry.any(|effects| effects.may_suspend) {
             self.drain_jobs(ctx);
-            self.runtime_void(ctx, Runtime::TaskFinishSync, vec![]);
+            self.runtime_void(ctx, Runtime::TaskCloseSet, vec![]);
         }
+        Ok(())
+    }
+
+    /// Report `process.exit` in `export` instead of `status`, or trap without one.
+    pub(crate) fn report_exit(
+        &mut self,
+        ctx: &mut Context,
+        export: &Identifier,
+        status: Option<Value>,
+    ) -> Result<Option<Value>> {
+        let entry = self.state.entry_point(export)?;
+        let Some(exit) = entry.exit(false, status, |effects| effects.exits) else {
+            return Ok(status);
+        };
+        let ended = self.runtime(ctx, Runtime::TaskEnded, vec![]);
+        Ok(match exit {
+            Exit::Status(status) => Some(self.select(ctx, ended, ended, status)),
+            Exit::Trap => {
+                self.trap_if(ctx, ended);
+                None
+            }
+        })
     }
 
     /// Pack a MIR value into the promise's eight-byte slot, boxing register pairs.

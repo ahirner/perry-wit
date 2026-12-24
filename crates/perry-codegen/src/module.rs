@@ -12,7 +12,7 @@ use crate::{
     repr::{Repr, i32_type, repr, slot_kind, wasm_type},
     runtime::{Runtime, ThrownNumber},
 };
-use perry_mir::{PlironResultExt as _, RecordType, RegexLiteral, is_exported};
+use perry_mir::{Effects, PlironResultExt as _, RecordType, RegexLiteral, is_exported};
 use perry_wit_diagnostics::{Diagnostic, Result, bail_internal, codes, diag, ensure_unsupported};
 use pliron::{
     builtin::{
@@ -263,6 +263,22 @@ impl ModuleState<'_> {
         self.program_facts
             .effects(function)
             .is_none_or(|summary| summary.effects.failure.throws())
+    }
+
+    /// The effects of what runs when the host calls `export`.
+    pub(crate) fn entry_point(&self, export: &Identifier) -> Result<EntryPoint<&Effects>> {
+        let effects = |function: &Identifier| match self.program_facts.effects(function) {
+            Some(summary) => Ok(&summary.effects),
+            None => bail_internal!("{function} has no effects"),
+        };
+        Ok(EntryPoint {
+            export: effects(export)?,
+            initializer: self
+                .initializer
+                .map(|_| effects(&INITIALIZER))
+                .transpose()?,
+            cleanup: self.finalization_job.as_ref().map(effects).transpose()?,
+        })
     }
 
     /// Whether the WIT world imports `interface` (always, without a world).
@@ -709,13 +725,7 @@ fn bind_exports(
         )
         .with_help("Declare the WIT export async."));
     }
-    let initialization = state
-        .program_facts
-        .effects(&Identifier::new(perry_mir::INITIALIZER));
-    let cleanup = state
-        .finalization_job
-        .as_ref()
-        .and_then(|job| state.program_facts.effects(job));
+    let initialization = state.program_facts.effects(&INITIALIZER);
     let initialization_escapes =
         initialization.is_some_and(|summary| summary.effects.failure.escapes());
     // Entry points wait for an asynchronous initializer, but not for work a synchronous one starts.
@@ -751,12 +761,9 @@ fn bind_exports(
             .function_summary(ctx, &lowered.mir)
             .to_diag(ctx)?
             .effects;
-        let starts_host_work = EntryPoint {
-            export: effects,
-            initializer: initialization.map(|summary| &summary.effects),
-            cleanup: cleanup.map(|summary| &summary.effects),
-        }
-        .any(|effects| effects.host_work);
+        let starts_host_work = state
+            .entry_point(&lowered.mir.get_symbol_name(ctx))?
+            .any(|effects| effects.host_work);
         if !export.is_async() && matches!(state.initializer, Some(Initializer::Async(_))) {
             return Err(diag!(
                 codes::ASYNC_MISMATCH,
@@ -873,9 +880,15 @@ fn export_wrapper(
     b.initialize_module(ctx);
     let call = CallOp::new(ctx, name.clone(), args, results).get_operation();
     b.insert(ctx, call);
-    let values: Vec<_> = call.deref(ctx).results().collect();
+    let mut values: Vec<_> = call.deref(ctx).results().collect();
     if scope == boundary::Scope::Task {
-        b.finish_sync_jobs(ctx, name);
+        b.finish_sync_jobs(ctx, name)?;
+        let status = if b.state.may_throw(name) {
+            values.pop()
+        } else {
+            None
+        };
+        values.extend(b.report_exit(ctx, name, status)?);
         b.task_free(ctx);
     }
     b.ret(ctx, values);
@@ -917,7 +930,7 @@ fn async_export_wrapper(
     b.insert(ctx, call);
     let promise = call.deref(ctx).get_result(0);
     b.runtime_void(ctx, Runtime::TaskSetResult, vec![promise]);
-    b.finish_sync_jobs(ctx, name);
+    b.finish_sync_jobs(ctx, name)?;
     let settled = b.load(
         ctx,
         MemKind::I32,
@@ -944,7 +957,9 @@ fn async_export_wrapper(
         promise,
         perry_abi::layout::promise::VALUE,
     );
+    let mut values = vec![value];
+    values.extend(b.report_exit(ctx, name, Some(status))?);
     b.task_free(ctx);
-    b.ret(ctx, vec![value, status]);
+    b.ret(ctx, values);
     Ok(wrapper)
 }

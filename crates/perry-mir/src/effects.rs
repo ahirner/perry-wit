@@ -473,6 +473,7 @@ pub(crate) fn prepare(
                         .deref(ctx)
                         .is::<crate::types::PromiseType>()
                 });
+            effects.exits |= Operation::is_op::<crate::ExitOp>(op, ctx);
             effects.unknown_helper_bound |= foreign
                 || intrinsic.is_some_and(|i| {
                     i.policy().allocation == Allocation::Conservative && !i.bounded_buffer(ctx, op)
@@ -485,6 +486,7 @@ pub(crate) fn prepare(
                     may_suspend: true,
                     may_reenter: true,
                     host_work: true,
+                    exits: true,
                     writes_record: true,
                     writes_state: true,
                     shrinks_arrays: true,

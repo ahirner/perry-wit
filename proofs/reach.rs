@@ -1,7 +1,6 @@
 verus! {
 use super::*;
 broadcast use { waiting::listed, waiting::replaced };
-pub open spec fn alive(marked: Set<usize>, key: usize) -> bool { permanent(key) || marked.contains(key) }
 /// What an object refers to belongs to the set, and so does the value of a weak entry with a key that is alive.
 pub open spec fn closed(s: Set<usize>) -> bool {
     strongly_closed(s) && forall |o: usize, e: (usize, usize)| #[trigger] s.contains(o) && #[trigger] weak(o).contains(e) && alive(s, e.0) ==> s.contains(e.1)

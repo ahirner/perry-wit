@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 
 /// Mark what is reachable, where the value of a weak entry is once its key is. Returns the
 /// entries whose keys are unreachable.
-#[cfg_attr(verus_keep_ghost, verus_spec(dead => requires old(heap)@.scanned =~= Set::empty(), ensures old(heap)@.reaches(final(heap)@), closed(final(heap)@.marked), forall |i: int| 0 <= i < dead@.len() ==> !alive(final(heap)@.marked, (#[trigger] dead@[i])@.0)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(dead => requires old(heap)@.scanned =~= Set::empty(), ensures old(heap)@.reaches(final(heap)@), closed(final(heap)@.marked), forall |i: int| 0 <= i < dead@.len() ==> !alive(final(heap)@.marked, (#[trigger] dead@[i])@.0), forall |o: usize, e: (usize, usize)| #[trigger] final(heap)@.marked.contains(o) && #[trigger] weak(o).contains(e) && !alive(final(heap)@.marked, e.0) ==> waits(dead@, e)))]
 pub(super) fn reach(heap: &mut Collector) -> Vec<Weak> {
     let mut pending = Vec::new();
     #[cfg_attr(verus_keep_ghost, verus_spec(invariant old(heap)@.reaches(heap@), heap@.holds(pending@), decreases heap@.unseen + pending@.len()))]
