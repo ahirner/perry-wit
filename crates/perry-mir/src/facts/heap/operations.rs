@@ -295,7 +295,7 @@ impl Solver {
                         self.grow_array(object, range, reader);
                     }
                     if mutation == Mutation::Truncate {
-                        self.widen_length(object, Range::of(Some(Integer::U32)));
+                        self.widen_length(object, Range::Bounds(crate::dense_lengths()));
                     }
                     if mutation == Mutation::Hole {
                         self.mark_array_holes(object);
@@ -351,7 +351,7 @@ impl Solver {
                             self.grow_array(object, None, reader);
                         }
                     } else {
-                        self.widen_length(object, Range::of(Some(Integer::U32)));
+                        self.widen_length(object, Range::Bounds(crate::dense_lengths()));
                     }
                 }
             }

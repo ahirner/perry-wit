@@ -427,7 +427,7 @@ impl Solver {
 
     pub(super) fn open_object(&mut self, ctx: &Context, object: ObjectId) -> Result<()> {
         self.mark_array_holes(object);
-        self.widen_length(object, Range::of(Some(Integer::U32)));
+        self.widen_length(object, Range::Bounds(crate::dense_lengths()));
         for cell in self.analysis.heap[object].contents.slots().iter() {
             let ty = self.analysis.heap[cell].ty;
             let integer = Integer::from_type(ctx, crate::types::fulfilled(ctx, ty));
@@ -505,7 +505,7 @@ impl Solver {
                 object,
                 Range::Bounds(Interval {
                     lower: length.lower,
-                    upper: u32::MAX.into(),
+                    upper: crate::dense_lengths().upper,
                 }),
             );
         }

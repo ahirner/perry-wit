@@ -54,6 +54,19 @@ pub fn dense_lengths() -> Interval {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures holds_every_dense_index(out)))]
+pub fn dense_indices() -> Interval {
+    Interval {
+        lower: 0,
+        upper: u32::MAX as i128 - 1,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures holds_every_byte_length(out)))]
+pub fn byte_lengths() -> Interval {
+    Integer::U32.limits()
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures allocates(current, length, out)))]
 pub fn dense_capacity(current: u32, length: u32) -> Option<u32> {
     let limit = dense_lengths().upper as u32;

@@ -420,8 +420,8 @@ pub(crate) enum BuiltinContract {
     Min,
     /// `Math.max`: preserves common integer domain and elementwise maximum bounds.
     Max,
-    /// Unsigned 32-bit result, such as a byte/buffer length or offset.
-    UnsignedCount,
+    /// Length of a buffer or offset into it.
+    ByteLength,
     /// Unsigned byte read (`0..=255`).
     ByteValue,
     /// Produces or consumes an IEEE-754 `f64` number (`Math.sqrt`, `parseInt`, `parseFloat`, `Number(s)`).

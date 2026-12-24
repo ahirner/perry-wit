@@ -508,8 +508,8 @@ impl FunctionLowering<'_, '_> {
                 if Operation::is_op::<ArraySetOp>(op, ctx) {
                     let len = self.load(ctx, MemKind::I32, array, layout::LEN);
                     let (i, _, integral) = self.element_index(ctx, index, len)?;
-                    let max = self.i32_const(ctx, -1);
-                    let mut valid = self.num(ctx, NumOpcode::I32Ne, vec![i, max]);
+                    let last = self.i32_const(ctx, layout::dense_indices().upper as u32 as i32);
+                    let mut valid = self.num(ctx, NumOpcode::I32LeU, vec![i, last]);
                     if let Some(integral) = integral {
                         valid = self.num(ctx, NumOpcode::I32And, vec![valid, integral]);
                     }

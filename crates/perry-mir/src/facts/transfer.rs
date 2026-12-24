@@ -213,7 +213,6 @@ impl Solver {
         let result = operation.get_result(0);
         let inputs = operation.operands();
         let range = |solver: &Self, input: Value| solver.analysis.states[id].range(input);
-        let bounded = |integer| (Fact::Integer(integer), Range::of(Some(integer)));
         Some(match contract {
             BuiltinContract::Round => {
                 let input = operation.get_operand(0);
@@ -280,8 +279,13 @@ impl Solver {
                 };
                 (fact, range.clamp(fact.integer()))
             }
-            BuiltinContract::UnsignedCount => bounded(Integer::U32),
-            BuiltinContract::ByteValue => bounded(Integer::U8),
+            BuiltinContract::ByteLength => (
+                Fact::Integer(Integer::U32),
+                Range::Bounds(crate::byte_lengths()),
+            ),
+            BuiltinContract::ByteValue => {
+                (Fact::Integer(Integer::U8), Range::of(Some(Integer::U8)))
+            }
             BuiltinContract::Predicate => return None,
             BuiltinContract::NumberOnly => match integral(ctx, op) {
                 Some(Integral::Literal(value)) => {
@@ -673,12 +677,10 @@ impl Solver {
             facts.range
         } else if let Some(value) = number {
             Range::Bounds(value.interval()).clamp(fact.integer())
-        } else if matches!(
-            kind,
-            OperationKind::ArrayLength | OperationKind::StringLength
-        ) || kind == OperationKind::Intrinsic(Intrinsic::BytesLength)
-        {
-            Range::of(Some(Integer::U32))
+        } else if kind == OperationKind::ArrayLength {
+            Range::Bounds(crate::dense_lengths())
+        } else if kind == OperationKind::StringLength {
+            Range::Bounds(crate::byte_lengths())
         } else if fact.integer().is_some() {
             Range::of(fact.integer())
         } else if kind == OperationKind::NumericCast {

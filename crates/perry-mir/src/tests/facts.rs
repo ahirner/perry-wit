@@ -235,17 +235,15 @@ builtin.module @lengths { ^module():
   }
 }
 "#;
+    let longest = crate::dense_lengths().upper as u32;
     for (mutation, expected) in [
         ("", (2, 2)),
         ("perry.array_set alias[zero] = zero;", (2, 2)),
-        ("perry.array_set alias[index] = zero;", (2, u32::MAX)),
-        ("perry.array_push alias <- zero;", (2, u32::MAX)),
+        ("perry.array_set alias[index] = zero;", (2, longest)),
+        ("perry.array_push alias <- zero;", (2, longest)),
         ("perry.array_hole alias[zero];", (2, 2)),
-        ("extend", (2, u32::MAX)),
-        (
-            "view = perry.json_native alias : perry.json;",
-            (0, u32::MAX),
-        ),
+        ("extend", (2, longest)),
+        ("view = perry.json_native alias : perry.json;", (0, longest)),
     ] {
         let sparse_write = mutation.contains("array_hole") || mutation.contains("alias[index]");
         let ctx = &mut Context::new();
@@ -755,7 +753,10 @@ fn aggregate_summary_bounds_preserve_existing_alias_soundness() -> Result<()> {
         let (module, run) = checked_run(ctx, &text)?;
         let facts = facts(ctx, module)?;
         let array = first::<ArrayNewOp>(ctx, &run).deref(ctx).get_result(0);
-        assert_eq!(facts.array_length(&run, array), Some((1, u32::MAX)));
+        assert_eq!(
+            facts.array_length(&run, array),
+            Some((1, crate::dense_lengths().upper as u32))
+        );
         assert_eq!(
             facts.is_count(ctx, &run, returned(ctx, &run, 0)),
             size <= 32
