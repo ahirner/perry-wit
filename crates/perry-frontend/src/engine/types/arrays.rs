@@ -1,5 +1,21 @@
 use super::Ty;
 
+/// What code does with an array where a type gives its elements.
+#[derive(Clone, Copy)]
+pub(in crate::engine) enum Placement {
+    Read,
+    Variable,
+    Entry,
+}
+
+impl Placement {
+    /// Whether the type of the place declares the storage of the array itself.
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns keeps(self)))]
+    pub(in crate::engine) fn declares(self) -> bool {
+        !matches!(self, Self::Read)
+    }
+}
+
 impl Ty {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns admits(declared, self)))]
     pub(in crate::engine) fn widens_array(self, declared: bool) -> bool {

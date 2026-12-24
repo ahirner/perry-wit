@@ -673,7 +673,7 @@ impl Solver<'_, '_> {
                 return Some(Known);
             }
             if object.accepts_caller_properties(delivery) {
-                symbolic = true;
+                symbolic |= !matches!(object.name, Origin::Input(_, Port::Pack(_)));
                 let slot = self
                     .facts
                     .slot(Target::Named(base), Selector::Lookup(probe));

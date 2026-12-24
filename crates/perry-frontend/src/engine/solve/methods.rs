@@ -33,6 +33,31 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(ret)
     }
 
+    /// Give the arguments that a call of `template` stores in the collection `receiver` the
+    /// storage of its entries.
+    fn place_entries(
+        &mut self,
+        inst: InstanceId,
+        template: TemplateId,
+        receiver: Ty,
+        inputs: &mut [Ty],
+    ) {
+        let (Some(call), TyKind::Generic { args, .. }) = (
+            self.index.view(template).property_call,
+            self.types.kind(receiver),
+        ) else {
+            return;
+        };
+        for (position, input) in inputs.iter_mut().enumerate() {
+            if call.write_slot(position).is_some()
+                && let Some(&entry) = self.types.ty_slice(args).get(position)
+                && self.types.has_layout(*input)
+            {
+                *input = self.placed_storage(Placement::Entry, inst, entry, *input, None);
+            }
+        }
+    }
+
     pub(super) fn request_member(
         &mut self,
         inst_id: InstanceId,
@@ -290,10 +315,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             {
                 return self.eval_dynamic_method(s, call, object, stripped, name);
             }
-            let Some(inputs) = self.reachable_call_inputs(s, call, Some((template, stripped)))?
+            let Some(mut inputs) =
+                self.reachable_call_inputs(s, call, Some((template, stripped)))?
             else {
                 return Ok(Ty::NEVER);
             };
+            self.place_entries(s.inst, template, stripped, &mut inputs.0);
             return self.member_call(s.inst, call.site, template, Some(stripped), inputs);
         }
         if !self.types.may_reference(stripped) && crate::engine::boundary::prototype_method(name) {
