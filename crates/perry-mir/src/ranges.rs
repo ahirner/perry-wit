@@ -239,7 +239,7 @@ fn stays_below_length(
     };
     let mut required = HMap::new();
     let mut pending = vec![(block, consumer.deref(ctx).get_prev(), index, -1i128)];
-    'paths: while let Some((block, mut cursor, mut index, slack)) = pending.pop() {
+    'paths: while let Some((block, mut cursor, mut index, mut slack)) = pending.pop() {
         while let Some(op) = cursor {
             if index.defining_op() == Some(op) {
                 if kind.is_length_of(ctx, op, object) {
@@ -248,14 +248,11 @@ fn stays_below_length(
                     }
                     return false;
                 }
-                if !Operation::is_op::<NumericCastOp>(op, ctx) {
+                let Some(rise) = guards.rise(op) else {
                     return false;
-                }
-                let source = op.deref(ctx).get_operand(0);
-                if !guards.keeps_value(index, source) {
-                    return false;
-                }
-                index = source;
+                };
+                index = op.deref(ctx).get_operand(0);
+                slack -= rise;
             }
             if object.defining_op() == Some(op) || may_shrink(op) {
                 return false;

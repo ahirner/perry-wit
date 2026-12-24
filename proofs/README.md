@@ -19,6 +19,7 @@
 | [Integer registers](range.rs) | R2 | For all operands in their ranges, `+`, `-`, `×`, `/`, `%`, `&`, `\|`, `^`, `<<` and `>>` on wrapped operands return the exact result, or its low bits where only those are observed. For a `number`, rounding and a lost sign of zero rule a register out. `None` means that no register holding the operands computes the operation. | Divisors are positive and shift counts nonnegative. `&` needs only its nonnegative mask in the register. MIR supplies the ranges, the preferred register and the observed bits. |
 | [Register choice](numeric.rs) | R2 | The chosen register holds the whole interval. It also covers the preferred integer whenever some register covers both. `None` means that no register holds the interval. | MIR prefers the register that the uses ask for. |
 | [Read bits](range.rs) | R2 | Operands that agree in the read bits give results that agree in the observed bits. `&` with a nonnegative mask reads no more bits than the mask has. `/`, `%`, `>>` and a shift count read every bit. | MIR follows the reads backward through a chain of `bigint` operations. |
+| [Rise](range.rs) | R2 | No result exceeds its first operand by more than the rise. A sum or difference reaches it. `/`, `%`, `>>` and `&` never exceed a nonnegative operand. | MIR follows an index backward along every path to a length. The requirement tightens by the rise of each operation, and a loop must return with one that is no stronger. |
 | [Record fields](records.rs) | R3 | Pairing matches names, optionality and mutability on equal-length records. Joining passes both field types to the table and rebuilds the record in left-field order. | The [type table](adapters.rs) supplies compatibility, recursive joins and interning. Completeness of pairing assumes distinct names on the right. |
 | [Absence tests](absence.rs) | R2 | A branch retains exactly the admitted states consistent with its test. Strict tests group omitted values with `undefined`. Loose tests also include `null`. | MIR supplies the input states and the branch outcome. |
 
@@ -188,6 +189,9 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Operator::read_bits` | Read only the low bits of the left operand of `>>` | Read bits |
 | `Operator::read_bits` | Accept a mask that can be negative | Read bits |
 | `Operator::read_bits` | Treat an operand of `\|` as a mask | Read bits |
+| `Operator::rise` | Take the largest subtrahend | Rise |
+| `Operator::rise` | Never report a fall | Rise |
+| `Operator::rise` | Accept a negative first operand of `/` | Rise |
 | `Operator::may_return_negative_zero` | Test the sign of the left factor only | Integer registers |
 | `Absence::refine` | Keep all states after a false loose test | Absence tests |
 | `join_records` | Join the left field type with itself | Record fields |

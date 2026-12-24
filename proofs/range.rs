@@ -1,7 +1,7 @@
 use crate::law::{Cases, Order, between, corners_bound_box, covers, least, monotone_in_each_argument};
 pub use brackets::*;
 verus! {
-broadcast use { crate::law::dominated, crate::law::reflexive, brackets::image_covers_results, brackets::exact_results_include_corners, brackets::signed, brackets::corners_bound_operands, brackets::counts_exceed_registers, brackets::quotients_by_powers_stay_bounded, brackets::powers_are_bounded, brackets::signs_split_results, brackets::magnitudes_bound_bits, brackets::register_ends_are_filled, brackets::spread_bits_fill, brackets::words_hold_results, brackets::low_bits_suffice, brackets::masks_hide_high_bits, brackets::high_bits_reach_low_bits, vstd::bits::lemma_u128_shl_is_mul, brackets::knowing_integers_keeps_values, brackets::division_stays_within_the_dividend, brackets::negative_factors_of_zero, brackets::registers_compute, brackets::computing_registers_hold_results, brackets::bounded_results_have_ends, brackets::registers_keep_low_bits, brackets::computing_registers_hold_brackets };
+broadcast use { crate::law::dominated, crate::law::reflexive, brackets::image_covers_results, brackets::exact_results_include_corners, brackets::signed, brackets::corners_bound_operands, brackets::counts_exceed_registers, brackets::quotients_by_powers_stay_bounded, brackets::powers_are_bounded, brackets::signs_split_results, brackets::magnitudes_bound_bits, brackets::register_ends_are_filled, brackets::spread_bits_fill, brackets::words_hold_results, brackets::low_bits_suffice, brackets::masks_hide_high_bits, brackets::high_bits_reach_low_bits, vstd::bits::lemma_u128_shl_is_mul, brackets::knowing_integers_keeps_values, brackets::division_stays_within_the_dividend, brackets::negative_factors_of_zero, brackets::registers_compute, brackets::computing_registers_hold_results, brackets::bounded_results_have_ends, brackets::registers_keep_low_bits, brackets::computing_registers_hold_brackets, brackets::ends_give_the_greatest_rise, brackets::parts_do_not_rise };
 impl Order for Range {
     open spec fn le(self, b: Self) -> bool {
         match (self, b) { (Self::Bottom, _) | (_, Self::Unknown) => true, (Self::Bounds(x), Self::Bounds(y)) => x.le(y), _ => false }
@@ -181,7 +181,32 @@ mod brackets {
         /// Without a bound, the rise reaches the end of the model.
         pub open spec fn rises_at_most(self, a: Range, b: Range, most: Option<i128>) -> bool {
             let reached = match most { Some(m) => m as int, None => ceiling() - 1 };
-            forall |d: int| #[trigger] self.rises(a, b)(d) ==> (most is Some ==> d <= reached) && (self is Add || self is Sub ==> self.rises(a, b)(reached))
+            forall |d: int| #[trigger] self.rises(a, b)(d) ==> (most is Some ==> d <= reached) && ((self is Add || self is Sub) && reached < ceiling() ==> self.rises(a, b)(reached))
+        }
+    }
+    pub broadcast proof fn ends_give_the_greatest_rise(op: Operator, a: Range, b: Range, most: Option<i128>)
+        requires match (op, b) {
+            (Operator::Add, Range::Bounds(i)) => most == if finite(i.upper as int) { Some(i.upper) } else { None },
+            (Operator::Sub, Range::Bounds(i)) => most == if finite(i.lower as int) { Some((-i.lower) as i128) } else { None },
+            _ => (op is Add || op is Sub) && most is None,
+        },
+        ensures #[trigger] op.rises_at_most(a, b, most),
+    {
+        let reached = match most { Some(m) => m as int, None => ceiling() - 1 };
+        assert forall |d: int| #[trigger] op.rises(a, b)(d) implies d <= reached && (reached < ceiling() ==> op.rises(a, b)(reached)) by {
+            let (x, y) = choose |x: int, y: int| #[trigger] op.applies(x, y) && a.values()(x) && b.values()(y) && d == op.exact(x, y) - x;
+            assert(reached < ceiling() ==> op.applies(x, if op is Add { reached } else { -reached }));
+        }
+    }
+    pub broadcast proof fn parts_do_not_rise(op: Operator, a: Range, b: Range)
+        requires op.depends_on_high_bits() || op is And, a matches Range::Bounds(i) && 0 <= i.lower,
+        ensures #[trigger] op.rises_at_most(a, b, Some(0)),
+    {
+        assert forall |x: int, y: int| #[trigger] op.applies(x, y) && 0 <= x implies op.exact(x, y) <= x by {
+            let (p, q) = (x as i128, y as i128);
+            assert(0 <= p ==> p & q <= p) by (bit_vector);
+            if op.divides() { quotients_move_toward_zero(x, y); }
+            if op is Shr { lemma_pow2_pos(y as nat); lemma_div_nonincreasing(x, pow2(y as nat) as int); }
         }
     }
     impl Precision {

@@ -191,8 +191,23 @@ impl<'a> GuardedFacts<'a> {
         orders.filter(move |order| order.target == target && order.smaller == smaller)
     }
 
-    pub(crate) fn keeps_value(&self, cast: Value, source: Value) -> bool {
-        holds_exactly(self.ctx, cast, self.facts.range(self.ctx, source))
+    /// The most that the result of `op` exceeds its first operand.
+    pub(crate) fn rise(&self, op: Ptr<Operation>) -> Option<i128> {
+        let ctx = self.ctx;
+        let result = op.deref(ctx).get_result(0);
+        let operand = |i| self.facts.range(ctx, op.deref(ctx).get_operand(i));
+        let (exact, rise) = if let Some(binary) = Operation::get_op::<BinaryOp>(op, ctx) {
+            let (kind, lhs, rhs) = (binary.kind(ctx), operand(0), operand(1));
+            (
+                arithmetic_range(kind, lhs, rhs, precision(ctx, result)),
+                kind.operator().rise(lhs, rhs)?,
+            )
+        } else if Operation::is_op::<NumericCastOp>(op, ctx) {
+            (operand(0), 0)
+        } else {
+            return None;
+        };
+        holds_exactly(ctx, result, exact).then_some(rise)
     }
 
     /// The conditions and their truth on the branch edges into `block` and its dominators.

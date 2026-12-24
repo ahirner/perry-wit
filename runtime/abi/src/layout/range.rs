@@ -233,8 +233,16 @@ impl Operator {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.rises_at_most(lhs, rhs, out)))]
     pub fn rise(self, lhs: Range, rhs: Range) -> Option<i128> {
-        match (lhs, rhs) {
-            (Range::Bottom, _) | (_, Range::Bottom) => Some(0),
+        match (self, lhs, rhs) {
+            (_, Range::Bottom, _) | (_, _, Range::Bottom) => Some(0),
+            (Self::Add, _, Range::Bounds(added)) if !is_open_end(added.upper) => Some(added.upper),
+            (Self::Sub, _, Range::Bounds(taken)) if !is_open_end(taken.lower) => Some(-taken.lower),
+            (_, Range::Bounds(held), _)
+                if held.lower >= 0
+                    && matches!(self, Self::Div | Self::Rem | Self::Shr | Self::And) =>
+            {
+                Some(0)
+            }
             _ => None,
         }
     }

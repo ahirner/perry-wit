@@ -312,7 +312,7 @@ builtin.module @lengths { ^module():
 }
 
 #[test]
-fn branch_bounds_require_stable_aliased_lengths() -> Result<()> {
+fn bounds_require_stable_aliased_lengths() -> Result<()> {
     // The caller must still inspect shrink after its local length proves constant.
     let fixture = r#"
 builtin.module @bounds { ^module():
@@ -416,6 +416,62 @@ builtin.module @bounds { ^module():
                 .any(|&op| Operation::get_opid(op, ctx) == checked_op);
             assert_eq!(retained, checked, "{checked_op}: {position}: {mutation}");
         }
+        verify_operation(module, ctx)?;
+    }
+    let downward = r#"
+builtin.module @downward { ^module():
+  builtin.func @run: builtin.function <(perry.array <builtin.fp64>) -> ()> {
+    ^entry(items: perry.array <builtin.fp64>):
+      zero = builtin.constant <builtin.double 0.0> : builtin.fp64;
+      one = builtin.constant <builtin.double 1.0> : builtin.fp64;
+      two = builtin.constant <builtin.double 2.0> : builtin.fp64;
+      other = perry.array_new Unassigned (one) : perry.array <builtin.fp64>;
+      length = perry.array_len items : builtin.integer i32;
+      count = perry.numeric_cast length : builtin.fp64;
+      last = perry.binary Sub count, one : builtin.fp64;
+      perry.br ^head(last)
+    ^head(index: builtin.fp64):
+      more = perry.compare Ge index, zero : builtin.integer i1;
+      perry.cond_br if more ^body() else ^exit()
+    ^body():
+      perry.array_set items[index] = zero;
+      below = perry.binary Sub index, one : builtin.fp64;
+      perry.br ^head(below)
+    ^exit():
+      perry.return
+  }
+}
+"#;
+    for (original, replacement, checked) in [
+        ("", "", false),
+        ("Sub index, one", "Sub index, two", false),
+        ("Sub count, one", "Sub count, zero", true),
+        ("Sub index, one", "Add index, one", true),
+        ("Sub index, one", "Sub one, index", true),
+        ("array_len items", "array_len other", true),
+        ("below =", "perry.array_push items <- one; below =", false),
+        (
+            "below =",
+            "perry.array_truncate items, length; below =",
+            true,
+        ),
+        (
+            "below =",
+            "perry.array_truncate other, length; below =",
+            false,
+        ),
+    ] {
+        let ctx = &mut Context::new();
+        let (module, run) = checked_run(ctx, &downward.replacen(original, replacement, 1))?;
+        set_exported(ctx, &run);
+        let numeric = facts(ctx, module)?;
+        crate::ranges::prove_bounds(module, ctx, &numeric, &mut DomInfo::default())?.apply(
+            &mut crate::pipeline::Edits::new(ctx, &mut crate::pipeline::Pending::default()),
+        )?;
+        let retained = crate::aggregates::operations(ctx, &run)
+            .iter()
+            .any(|&op| Operation::is_op::<ArraySetOp>(op, ctx));
+        assert_eq!(retained, checked, "{replacement}");
         verify_operation(module, ctx)?;
     }
     Ok(())
