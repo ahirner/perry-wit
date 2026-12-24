@@ -66,6 +66,11 @@ impl ArrayExtent {
         matches!(self.slots(), Some(n) if Self::capacity(0, n).is_some())
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures holds_every_dense_length(out)))]
+    pub fn lengths() -> Interval {
+        Integer::U32.limits()
+    }
+
     /// The largest allocation fits a signed pointer offset after either allocator adds metadata.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures allocates(current, length, out)))]
     pub fn capacity(current: u32, length: u32) -> Option<u32> {

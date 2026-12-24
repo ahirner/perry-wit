@@ -12,7 +12,7 @@ mod writes {
     pub(crate) open spec fn admitted(bound: Option<IndexBound>) -> Cases<Write> {
         |w: Write| match bound {
             Some(IndexBound::Dense) => !needs_property()(w),
-            Some(IndexBound::Length(_)) => w.integer_key matches Some(i) && 0 <= i < w.dense_prefix,
+            Some(IndexBound::Length(_)) => w.integer_key matches Some(i) && i < w.dense_prefix,
             None => true,
         }
     }

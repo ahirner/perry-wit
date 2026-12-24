@@ -4,6 +4,7 @@ pub open spec fn held(total: int, unit: StringUnit) -> Option<u32> {
     if total <= match unit { StringUnit::Bytes => u32::MAX as int / 4, StringUnit::Utf16 => MAX_STRING_UNITS as int } { Some(total as u32) } else { None }
 }
 pub open spec fn allocatable(bytes: int) -> bool { (bytes + 8 + 1023) / 1024 * 1024 <= i32::MAX }
+pub open spec fn holds_every_dense_length(i: Interval) -> bool { i.lower == 0 && 0 <= i.upper && allocatable(i.upper * 8) && !allocatable((i.upper + 1) * 8) }
 pub open spec fn allocates(current: u32, length: u32, out: Option<u32>) -> bool {
     match out {
         Some(n) => length <= n && allocatable(n * 8) && (allocatable(current * 16) ==> 2 * current <= n),
