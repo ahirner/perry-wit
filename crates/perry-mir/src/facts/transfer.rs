@@ -189,7 +189,7 @@ impl Solver {
             && let Some(observed) = observed
         {
             let register = kind
-                .operator()
+                .operator(precision)
                 .and_then(|operator| operator.register(lhs, rhs, integer, precision, observed));
             fact = register.map_or(Fact::Original, Fact::Integer);
             if register.is_none() {

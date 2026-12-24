@@ -1,5 +1,5 @@
 //! Attributes of the `perry` dialect.
-use perry_abi::layout::range::Operator;
+use perry_abi::layout::range::{Operator, Precision};
 use pliron::{
     attribute::Attribute,
     builtin::{
@@ -40,13 +40,13 @@ pub enum BinaryKind {
 }
 
 impl BinaryKind {
-    pub(crate) fn operator(self) -> Option<Operator> {
+    pub(crate) fn operator(self, precision: Precision) -> Option<Operator> {
         match self {
             Self::Add => Some(Operator::Add),
             Self::Sub => Some(Operator::Sub),
             Self::Mul => Some(Operator::Mul),
             Self::Rem => Some(Operator::Rem),
-            Self::Div => None,
+            Self::Div => (precision == Precision::Exact).then_some(Operator::Div),
         }
     }
 }

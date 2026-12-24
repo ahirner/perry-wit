@@ -77,8 +77,18 @@ impl Operator {
                 let product = product(x, y)?;
                 (product, product)
             }
-            Self::Rem if x >= 0 && x != i128::MAX && y >= 1 => {
-                (0, if y == i128::MAX || x < y { x } else { y - 1 })
+            Self::Div if !is_open_end(x) && y >= 1 => {
+                let quotient = if y == i128::MAX { 0 } else { x / y };
+                (quotient, quotient)
+            }
+            Self::Rem if y >= 1 => {
+                let upper = if y == i128::MAX { y } else { y - 1 };
+                let lower = negate(upper);
+                if x < 0 {
+                    (if x < lower { lower } else { x }, 0)
+                } else {
+                    (0, if x < upper { x } else { upper })
+                }
             }
             Self::And if words => (0, if x < y { x } else { y }),
             Self::Or if words => (if x < y { y } else { x }, x + y),
@@ -126,13 +136,14 @@ impl Operator {
         observed: ObservedBits,
     ) -> Option<Integer> {
         let results = lhs.exact(self, rhs);
-        let keeps_low_bits = observed == ObservedBits::Low && !matches!(self, Self::Rem);
+        let divides = matches!(self, Self::Div | Self::Rem);
+        let keeps_low_bits = observed == ObservedBits::Low && !divides;
         if results == Range::Bottom || keeps_low_bits && precision == Precision::Exact {
             return Some(domain);
         }
         let held = match (self, lhs, rhs, results) {
             (_, _, _, Range::Bottom | Range::Unknown) => return None,
-            (Self::Rem, Range::Bounds(a), Range::Bounds(b), _) => a.join(b),
+            (_, Range::Bounds(a), Range::Bounds(b), _) if divides => a.join(b),
             (_, _, _, Range::Bounds(results)) => results,
         };
         if precision == Precision::Double
@@ -155,6 +166,7 @@ impl Operator {
                 a.lower < 0 && b.lower <= 0 && b.upper >= 0
                     || b.lower < 0 && a.lower <= 0 && a.upper >= 0
             }
+            (Self::Rem, Range::Bounds(a), _) => a.lower < 0,
             _ => false,
         }
     }

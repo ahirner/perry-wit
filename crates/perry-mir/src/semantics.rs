@@ -34,6 +34,7 @@ use crate::{
     variants::{VariantNewOp, VariantPayloadOp, VariantTagOp},
     views::AggregateViewOp,
 };
+use perry_abi::layout::range::Precision;
 use pliron::{
     builtin::{attributes::StringAttr, op_interfaces::BranchOpInterface},
     context::{Context, Ptr},
@@ -118,7 +119,9 @@ impl OperationKind {
 
     pub(crate) fn integer_arithmetic(self) -> Option<(BinaryKind, bool)> {
         match self {
-            Self::Binary { op, bigint } if bigint || op.operator().is_some() => Some((op, bigint)),
+            Self::Binary { op, bigint } if bigint || op.operator(Precision::Double).is_some() => {
+                Some((op, bigint))
+            }
             _ => None,
         }
     }
