@@ -584,6 +584,7 @@ impl<'a> Library<'a> {
                 BoxedElements::Numbers => Some("_number_views"),
                 BoxedElements::All => None,
             },
+            (!features.bigints).then_some("_numeric"),
         ];
         let imported = self.module.imports.len() as u32;
         for (&name, &variant) in &self.exports {

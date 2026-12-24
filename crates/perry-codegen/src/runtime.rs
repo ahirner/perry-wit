@@ -108,33 +108,21 @@ impl Runtime {
             .expect("runtime names are identifiers")
     }
 
-    /// The standard-library function the import binds. A JSON operator binds its variant without
-    /// BigInt support when no JSON value can be a BigInt.
+    /// The library function the import binds.
     pub(crate) fn export(
         self,
-        bigint_values: bool,
+        bigints: bool,
         scalars: Option<(ThrownNumber, bool)>,
     ) -> &'static str {
-        if self == Self::StdExceptionDisplayPlain
-            && let Some(scalars) = scalars
-        {
-            return match scalars {
+        match (self, scalars) {
+            (Self::StdJsonNumberCall, _) if !bigints => Self::StdJsonToNumber.name(),
+            (Self::StdExceptionDisplayPlain, Some(scalars)) => match scalars {
                 (ThrownNumber::Any, true) => "std_exception_display_numeric",
                 (_, true) => "std_exception_display_bigint",
                 (ThrownNumber::Any, false) => "number_exception_display",
                 (ThrownNumber::Integer, false) => "integer_exception_display",
                 (ThrownNumber::None, false) => "perry_exception_display_plain",
-            };
-        }
-        match self {
-            Self::StdJsonNumberCall if !bigint_values => Self::StdJsonToNumber.name(),
-            Self::JsonOrder if !bigint_values => "std_json_order_numeric",
-            Self::JsonAdd if !bigint_values => "std_json_add_numeric",
-            Self::JsonSub if !bigint_values => "std_json_sub_numeric",
-            Self::JsonMul if !bigint_values => "std_json_mul_numeric",
-            Self::JsonDiv if !bigint_values => "std_json_div_numeric",
-            Self::JsonRem if !bigint_values => "std_json_rem_numeric",
-            Self::JsonPow if !bigint_values => "std_json_pow_numeric",
+            },
             _ => self.name(),
         }
     }

@@ -104,6 +104,7 @@ pub enum BoxedElements {
 pub struct RuntimeFeatures {
     pub error_views: bool,
     pub boxed_elements: BoxedElements,
+    pub bigints: bool,
     pub user_prototypes: bool,
     pub builtin_tags: bool,
     pub unpaired_surrogates: bool,
