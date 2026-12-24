@@ -408,7 +408,7 @@
     "helper_functions": 156,
     "optimization": {
       "cleanup_rounds": 6,
-      "constraint_visits": 1202,
+      "constraint_visits": 1203,
       "numeric_contexts": 26,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
@@ -426,7 +426,7 @@
     "helper_functions": 168,
     "optimization": {
       "cleanup_rounds": 5,
-      "constraint_visits": 1492,
+      "constraint_visits": 1493,
       "numeric_contexts": 30,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
@@ -438,8 +438,8 @@
   },
   {
     "workload": "example: merge_docs",
-    "bytes": 136254,
-    "core_bytes": 129788,
+    "bytes": 136259,
+    "core_bytes": 129793,
     "defined_functions": 256,
     "helper_functions": 249,
     "optimization": {
@@ -762,7 +762,7 @@
     "helper_functions": 44,
     "optimization": {
       "cleanup_rounds": 3,
-      "constraint_visits": 201,
+      "constraint_visits": 202,
       "numeric_contexts": 12,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,

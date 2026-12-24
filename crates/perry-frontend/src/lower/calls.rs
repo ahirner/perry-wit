@@ -1,6 +1,7 @@
 //! Calls: module functions, WIT imports, imported built-ins and `Promise` statics.
 use super::*;
 use crate::engine::solve::{CallTarget, FunctionTarget, Runtime};
+use crate::engine::types::{BoxedId, InstanceId};
 use crate::lower::{builder::LocalBinding, hir_compat::RuntimeCall, inline::InlineResult};
 
 pub(super) enum Invocation {
@@ -292,6 +293,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         target: CallTarget,
         call: crate::source::SourceCall<'s>,
+        required: bool,
     ) -> Result<Option<Value>> {
         use crate::source::Callee;
         let args = CallArguments::Expressions(call.args);
@@ -317,6 +319,18 @@ impl<'s> FunctionBuilder<'s, '_> {
         {
             let value = self.expression(ctx, object)?;
             let resolution = self.site(callee)?.resolution;
+            if let CallTarget::Builtin { direct, original } = target {
+                let receiver = self.defined(ctx, value)?;
+                let (method, _) = self.read_member(ctx, callee, receiver, key, resolution)?;
+                let method = method.ok_or_else(|| internal!("missing built-in method"))?;
+                let args = call
+                    .args
+                    .plain()
+                    .ok_or_else(|| internal!("spread arguments of a built-in method"))?;
+                return self
+                    .invoke_replaceable(ctx, method, (direct, original), receiver, args, required)
+                    .map(Some);
+            }
             let (callable, read_base) = if target.needs_value()
                 || resolution.is_some_and(|site| site.requires_member_read())
             {
@@ -339,6 +353,51 @@ impl<'s> FunctionBuilder<'s, '_> {
             (self.call_operand(ctx, target, callee)?, None)
         };
         target.invoke(self, ctx, callable, receiver, args)
+    }
+
+    /// Call the built-in `original` through its instance `direct` while `method` still is that
+    /// function, and `method` otherwise.
+    fn invoke_replaceable(
+        &mut self,
+        ctx: &mut Context,
+        method: Value,
+        (direct, original): (InstanceId, BoxedId),
+        receiver: Value,
+        args: &'s [Expr],
+        required: bool,
+    ) -> Result<Value> {
+        let mut values = vec![receiver];
+        for arg in args {
+            values.push(self.expression(ctx, arg)?);
+        }
+        let slot = self.builtin_slot(ctx, original)?;
+        let original = self.load_initialized(ctx, slot)?;
+        let unchanged = self.intrinsic(ctx, Intrinsic::JsonStrictEqual, vec![method, original]);
+        let result = self.signatures.solved.instance(direct)?.result;
+        let result = result.filter(|_| required).map(|result| result.carrier);
+        let ty = result.unwrap_or_else(|| JsonType::get(ctx).into());
+        self.choose(
+            ctx,
+            ty,
+            unchanged,
+            |b, ctx| match b.call_instance(ctx, direct, &values)? {
+                Some(value) if result.is_some() => Ok(value),
+                _ => Ok(b.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])),
+            },
+            |b, ctx| {
+                let packed = b.packed_values(ctx, &values[1..])?;
+                let value =
+                    b.dispatch_packed(ctx, method, packed, Invocation::Call(Some(receiver)))?;
+                let convertible = perry_mir::JsonSchema::supports_descriptor(ctx, ty)
+                    || ty.deref(ctx).is::<JsonType>()
+                    || ty.deref(ctx).is::<perry_mir::DateType>();
+                if !convertible {
+                    let message = "a replaced built-in method returned an unsupported value";
+                    return Ok(b.raise_error(ctx, perry_mir::ErrorKind::TypeError, message));
+                }
+                b.fit(ctx, value, ty)
+            },
+        )
     }
 
     /// `f.call(receiver, ...)` or `f.apply(receiver, list)` calling the known functions `f`.

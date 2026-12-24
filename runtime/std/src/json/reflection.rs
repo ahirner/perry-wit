@@ -563,6 +563,12 @@ pub(crate) extern "C" fn std_json_is_constructor(value: Json) -> bool {
 }
 
 #[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_is_builtin_constructor(value: Json) -> bool {
+    tag(value) == FUNCTION
+        && unsafe { word(value, function::CONSTRUCTIBLE) } >= function::BUILTIN_CONSTRUCTOR
+}
+
+#[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_construct_receiver(callee: Json, new_target: Json) -> Json {
     if !std_json_is_constructor(callee) || !std_json_is_constructor(new_target) {
         perry_rt_sys::raise_static!(TYPE_ERROR, "value is not a constructor");
@@ -574,7 +580,12 @@ pub(crate) extern "C" fn std_json_construct_receiver(callee: Json, new_target: J
     } else {
         new_target
     };
-    let prototype = object_member(properties::storage(requested), b"prototype");
+    // Reflect.construct reads a derived built-in's prototype in guest code after validation.
+    let prototype = if target != requested && std_json_is_builtin_constructor(target) {
+        null_mut()
+    } else {
+        object_member(properties::storage(requested), b"prototype")
+    };
     let prototype = if is_object(prototype) {
         prototype
     } else {

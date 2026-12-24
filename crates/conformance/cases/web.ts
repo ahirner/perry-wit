@@ -194,6 +194,10 @@ console.log(params.get("missing") === null, params.getAll("missing").length, new
 const linked = new URL("https://example.test/?key=a+b#anchor");
 linked.searchParams.append("key", "c d");
 console.log(linked.searchParams.getAll("key").join("|"), linked.href);
+const address: any = [linked, null][0];
+console.log(address.host, address.searchParams.get("key"), "href" in address);
+Object.defineProperty(address, "host", { value: "own" });
+console.log(linked.host, linked.hostname, address.host);
 
 // EventTarget: registration order, duplicates, `once`, removal by identity and `this`.
 const eventLog: string[] = [];

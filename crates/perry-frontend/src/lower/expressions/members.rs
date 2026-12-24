@@ -93,7 +93,10 @@ impl<'a> Member<'a> {
             }
             Self::Typed(index, ops) => b.intrinsic(ctx, ops.get, vec![object, index]),
             Self::Length => b.array_length(ctx, object),
-            Self::UrlPathname => b.url_field(ctx, object, "pathname")?,
+            Self::UrlPathname => {
+                let pathname = b.number(ctx, 2.0);
+                b.intrinsic(ctx, Intrinsic::UrlGet, vec![object, pathname])
+            }
             Self::LastIndex => b.intrinsic(ctx, Intrinsic::RegexLastIndex, vec![object]),
             Self::Private(key, _) | Self::Dynamic(key) => {
                 b.dynamic_property(ctx, object, key, None)?
@@ -527,18 +530,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.dynamic_property(ctx, value, key, None)
     }
 
-    fn url_field(&mut self, ctx: &mut Context, value: Value, field: &str) -> Result<Value> {
-        if field == "searchParams" {
-            return Ok(self.intrinsic(ctx, Intrinsic::UrlSearchParams, vec![value]));
-        }
-        let index = crate::engine::builtins::URL_STRING_FIELDS
-            .iter()
-            .position(|&name| name == field)
-            .ok_or_else(|| unsupported!("unsupported URL field {field}"))?;
-        let index = self.number(ctx, index as f64);
-        Ok(self.intrinsic(ctx, Intrinsic::UrlGet, vec![value, index]))
-    }
-
     pub(in crate::lower) fn property_of_value(
         &mut self,
         ctx: &mut Context,
@@ -554,7 +545,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         Ok(match (kind(ctx, value)?, property) {
             (Kind::Json, field) => self.named_property(ctx, value, field)?,
-            (Kind::Url, field) => self.url_field(ctx, value, field)?,
             (kind, "length") if let Some(ops) = kind.typed_array() => {
                 self.intrinsic(ctx, ops.length, vec![value])
             }

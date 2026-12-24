@@ -331,7 +331,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.global_binding(s.inst, key)?;
                 }
             } else {
-                self.facts.flags.homes.insert(Homes::binding(name));
+                self.facts.reach(Homes::binding(name));
             }
         }
         if hir_compat::redundant_brand(expr) {

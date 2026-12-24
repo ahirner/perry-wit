@@ -788,8 +788,8 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn add_boxed_arm(&mut self, arm: DispatchArm) -> BoxedId {
         let prototype = self.index.view(arm.identity.template).function_prototype();
-        self.facts.flags.homes.insert(Homes::instance(prototype));
-        self.facts.flags.homes.insert(Homes::instance("Function"));
+        self.facts.reach(Homes::instance(prototype));
+        self.facts.reach(Homes::instance("Function"));
         self.boxed.push(arm)
     }
 

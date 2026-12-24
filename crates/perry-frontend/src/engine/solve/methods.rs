@@ -33,6 +33,31 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(ret)
     }
 
+    /// Give the arguments that a call of `template` stores in the collection `receiver` the
+    /// storage of its entries.
+    fn place_entries(
+        &mut self,
+        inst: InstanceId,
+        template: TemplateId,
+        receiver: Ty,
+        inputs: &mut [Ty],
+    ) {
+        let (Some(call), TyKind::Generic { args, .. }) = (
+            self.index.view(template).property_call,
+            self.types.kind(receiver),
+        ) else {
+            return;
+        };
+        for (position, input) in inputs.iter_mut().enumerate() {
+            if call.write_slot(position).is_some()
+                && let Some(&entry) = self.types.ty_slice(args).get(position)
+                && self.types.has_layout(*input)
+            {
+                *input = self.placed_storage(Placement::Entry, inst, entry, *input, None);
+            }
+        }
+    }
+
     pub(super) fn request_member(
         &mut self,
         inst_id: InstanceId,
@@ -136,6 +161,49 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.record_coercion(s.inst, object, obj_ty, Ty::DYNAMIC);
         let (arg_tys, spread) = self.call_inputs(s, call.args)?;
         self.eval_callable(s, call, Ty::DYNAMIC, Some(Ty::DYNAMIC), &arg_tys, spread)
+    }
+
+    /// A call of the built-in method `name` that guest code may have replaced. The result has
+    /// the type that the built-in gives it.
+    fn eval_replaceable_method(
+        &mut self,
+        s: &mut EvalState,
+        call: SourceCall<'h>,
+        object: &'h Expr,
+        receiver: Ty,
+        name: &str,
+    ) -> Result<Ty> {
+        let homes = Homes::of(self.prototypes(self.types.kind(receiver)));
+        let (Some(template), Some(original), Some(args), crate::source::Callee::Value(member)) = (
+            self.member_function(receiver, BuiltinKey::Name(name))?,
+            self.index.builtin_at(homes, name),
+            call.args.plain(),
+            call.callee,
+        ) else {
+            return self.eval_dynamic_method(s, call, object, receiver, name);
+        };
+        let Some(mut inputs) = self.reachable_call_inputs(s, call, Some((template, receiver)))?
+        else {
+            return Ok(Ty::NEVER);
+        };
+        self.place_entries(s.inst, template, receiver, &mut inputs.0);
+        self.dynamic_property_plan(s.inst, member, Homes::ALL, name)?;
+        self.make_dynamic(receiver);
+        self.record_coercion(s.inst, object, receiver, Ty::DYNAMIC);
+        self.coerce_arguments(s.inst, args, &inputs.0, Ty::DYNAMIC);
+        self.boxed_dispatcher();
+        if inputs.0.contains(&Ty::BOTTOM) {
+            return Ok(Ty::BOTTOM);
+        }
+        let original = self.boxed_arm(original.uncaptured(), s.inst)?;
+        let (direct, result) =
+            self.request_member(s.inst, call.site, template, Some(receiver), inputs)?;
+        self.record_site(
+            s.inst,
+            call.site,
+            SiteResolution::Call(CallTarget::Builtin { direct, original }),
+        );
+        Ok(result)
     }
 
     pub(super) fn eval_method_call(
@@ -270,11 +338,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         self.check_timer_member(stripped, byte_offset)?;
 
-        if self.native_sequence(stripped) && !self.runs_natively(s.inst) {
-            let probe = origins::Probe::Prototype(Property::Field(self.types.intern_name(name)));
-            if self.has_property(s.inst, self.operand(object).origin, probe) {
-                return self.eval_dynamic_method(s, call, object, stripped, name);
-            }
+        if self.hides_builtin(s.inst, object, stripped, Some(name)) {
+            return self.eval_replaceable_method(s, call, object, stripped, name);
         }
         if let Some(template) = self.member_function(stripped, BuiltinKey::Name(name))? {
             if self.native_error(stripped)
@@ -284,10 +349,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             {
                 return self.eval_dynamic_method(s, call, object, stripped, name);
             }
-            let Some(inputs) = self.reachable_call_inputs(s, call, Some((template, stripped)))?
+            let Some(mut inputs) =
+                self.reachable_call_inputs(s, call, Some((template, stripped)))?
             else {
                 return Ok(Ty::NEVER);
             };
+            self.place_entries(s.inst, template, stripped, &mut inputs.0);
             return self.member_call(s.inst, call.site, template, Some(stripped), inputs);
         }
         let prototypes = Homes::of(self.prototypes(self.types.kind(stripped)));

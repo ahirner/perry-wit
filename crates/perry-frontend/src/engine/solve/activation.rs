@@ -540,7 +540,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     fn record_home_read(&mut self, reader: InstanceId, observed: MemberRead, home: Home) {
-        self.facts.flags.homes.insert(Homes::of(home.chain()));
+        self.facts.reach(Homes::of(home.chain()));
         for &target in home.chain() {
             for &entry in &self.index.builtins_by_home[target as usize] {
                 if entry.primary {

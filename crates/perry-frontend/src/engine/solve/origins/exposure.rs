@@ -146,22 +146,39 @@ impl Solver<'_, '_> {
             }
             _ => None,
         };
-        let inst = &self.instances[owner];
-        let site = property::Writer {
-            invocation: inst.invocation,
-            runtime: self.index.in_runtime(inst.template),
-            constructor: self.index.view(inst.template).kind.constructs_instance(),
-        };
+        let site = self.body(owner);
+        let native = key == Selector::Prototype && self.may_resolve_natively(base);
+        if !matches!(key, Member(_, Property::Element | Property::Item(_))) {
+            let mut written = Homes::default();
+            for &receiver in self.types.alternatives(&base.ty) {
+                written.insert(self.direct_homes(self.types.kind(receiver)));
+            }
+            self.facts.reach(written);
+        }
         self.facts.changes.install(
             site,
             origin,
-            target,
+            native,
             key,
             &mut self.facts.subscriptions,
             &mut self.facts.pending,
         );
         let write = self.write_effect(origin, target, key);
         self.update_storage(owner, origin, key, value, write);
+    }
+
+    pub(super) fn body(&self, id: InstanceId) -> property::Body {
+        let instance = &self.instances[id];
+        property::Body {
+            invocation: instance.invocation,
+            runtime: self.index.in_runtime(instance.template),
+            constructor: self
+                .index
+                .view(instance.template)
+                .kind
+                .constructs_instance(),
+            hosted: instance.hosted,
+        }
     }
 
     pub(super) fn apply_residual(&mut self, owner: InstanceId, key: Selector, value: Value) {

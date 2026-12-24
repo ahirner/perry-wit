@@ -194,7 +194,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         .map(Some)
     }
 
-    fn builtin_slot(&mut self, ctx: &mut Context, arm: BoxedId) -> Result<Value> {
+    pub(super) fn builtin_slot(&mut self, ctx: &mut Context, arm: BoxedId) -> Result<Value> {
         self.named_global_slot(
             ctx,
             format!("builtin_{}", arm.index()),

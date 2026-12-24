@@ -1084,7 +1084,11 @@ pub(super) fn valid_length(number: f64) -> Option<u32> {
 /// non-configurable element, then raises on failure and returns the length compiled code extends
 /// it to with holes.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_array_set_length(array: *mut u8, length: f64) -> f64 {
+pub(crate) extern "C" fn std_array_set_length(
+    array: *mut u8,
+    length: f64,
+    references: bool,
+) -> f64 {
     let graph = crate::weak::graph(array);
     let level = crate::weak::closed(array);
     // SAFETY: a live compiled array.
@@ -1105,8 +1109,15 @@ pub(crate) extern "C" fn std_array_set_length(array: *mut u8, length: f64) -> f6
             |index| array_present(array, index),
             true,
         );
-        // SAFETY: a shorter length of a live compiled array.
-        unsafe { set_word(array, array::LEN as usize, kept) };
+        // The collector traces the whole backing allocation, including slots past the new length.
+        // SAFETY: reference slots are eight bytes wide and the removed range was live.
+        unsafe {
+            if references && kept < current {
+                let data = pointer(array, array::DATA as usize).cast::<u64>();
+                core::ptr::write_bytes(data.add(kept as usize), 0, (current - kept) as usize);
+            }
+            set_word(array, array::LEN as usize, kept);
+        }
         if kept != length {
             perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::DeleteProperty));
         }

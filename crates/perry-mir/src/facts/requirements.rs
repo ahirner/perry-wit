@@ -101,25 +101,36 @@ pub(super) enum Job {
     Argument(usize, usize, usize),
     ResultDemand(usize, usize),
     OpenObject(ObjectId),
+    /// A call whose arguments never got a value still needs a context for its signature.
+    Unreached(usize, usize),
 }
 
 #[derive(Default)]
 pub(super) struct Queue {
     pending: VecDeque<Job>,
     queued: HSet<Job>,
+    waiting: VecDeque<Job>,
 }
 
 impl Queue {
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).sound(), ensures final(self).sound(), final(self).jobs() == with(old(self).jobs(), Some(job))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).sound(), ensures final(self).sound(), final(self).waiting() == old(self).waiting(), final(self).jobs() == with(old(self).jobs(), Some(job))))]
     pub(super) fn insert(&mut self, job: Job) {
         if self.queued.insert(job) {
             self.pending.push_back(job);
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(job => requires old(self).sound(), ensures final(self).sound(), match job { Some(j) => old(self).jobs() =~= seq![j] + final(self).jobs(), None => old(self).jobs().len() == 0 && final(self).jobs().len() == 0 }))]
+    /// Serve `job` once nothing else is pending.
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).sound(), ensures final(self).sound(), final(self).jobs() == old(self).jobs(), final(self).waiting() == old(self).waiting().push(job)))]
+    pub(super) fn wait(&mut self, job: Job) {
+        self.waiting.push_back(job);
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(job => requires old(self).sound(), ensures final(self).sound(), old(self).serves(*final(self), job)))]
     pub(super) fn pop(&mut self) -> Option<Job> {
-        let job = self.pending.pop_front()?;
+        let Some(job) = self.pending.pop_front() else {
+            return self.waiting.pop_front();
+        };
         self.queued.remove(&job);
         Some(job)
     }

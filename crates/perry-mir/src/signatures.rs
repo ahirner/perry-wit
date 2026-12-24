@@ -77,6 +77,7 @@ type_kinds! {
     String = StringType::get(ctx).into();
     OptString = OptionalType::get(ctx, Ty::String.get(ctx)).into();
     WeakCollection = crate::WeakCollectionType::get(ctx).into();
+    WeakRef = crate::WeakRefType::get(ctx).into();
     NullString = OptionalType::get_with(ctx, Ty::String.get(ctx), crate::attrs::Absence::Null).into();
     OptNumber = OptionalType::get(ctx, Ty::Number.get(ctx)).into(),
         accepts optional_of(ctx, ty, Ty::Number);

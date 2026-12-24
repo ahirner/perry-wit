@@ -142,7 +142,7 @@ impl Solver<'_, '_> {
         self.facts.origins.join(data, Provenance::one(load))
     }
 
-    pub(super) fn read_projection(
+    pub(in crate::engine::solve) fn read_projection(
         &mut self,
         reader: InstanceId,
         bases: Provenance,
@@ -324,6 +324,56 @@ impl Solver<'_, '_> {
         })
     }
 
+    /// Whether calls on `value` may resolve to a built-in before its prototype is read.
+    pub(super) fn may_resolve_natively(&self, value: Value) -> bool {
+        let Provenance::Known(objects) = value.origin else {
+            return self.type_resolves_natively(value.ty);
+        };
+        let mut ids = objects.walk();
+        while let Some(id) = ids.next(&self.facts.origins.sets) {
+            let class = match self.facts.origins.objects[id].name {
+                Origin::Input(owner, Port::Receiver) => self.instances[owner]
+                    .receiver
+                    .and_then(Receiver::class)
+                    .map(|id| self.class_insts[id].class),
+                _ => self
+                    .origin_class(id)
+                    .filter(|&(_, home)| home == ClassHome::Prototype)
+                    .map(|(class, _)| class),
+            };
+            if class.map_or_else(
+                || self.type_resolves_natively(value.ty),
+                |class| self.class_resolves_natively(class),
+            ) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn type_resolves_natively(&self, ty: Ty) -> bool {
+        self.types
+            .alternatives(&ty)
+            .iter()
+            .any(|&member| match self.types.kind(member) {
+                TyKind::ClassInst(id) => self.class_resolves_natively(self.class_insts[id].class),
+                _ => self.types.builtin_test(self.ctx, member, |_| true) != Some(false),
+            })
+    }
+
+    /// Error methods are always looked up on the object.
+    fn class_resolves_natively(&self, class: ClassId) -> bool {
+        self.extends_builtin(class)
+            && self.index.ancestry(class).last().is_some_and(|root| {
+                let declaration = self.index.class(root).declaration;
+                let parent = match declaration.extends_expr.as_deref() {
+                    Some(parent) => hir_compat::global_name(parent),
+                    None => declaration.extends_name.as_deref(),
+                };
+                parent.map(Home::prototype) != Some(&[Home::ErrorPrototype])
+            })
+    }
+
     pub(super) fn class_properties(
         &mut self,
         base: OriginId,
@@ -398,11 +448,7 @@ impl Solver<'_, '_> {
     ) {
         let mut observe = |solver: &mut Self, entry: crate::engine::boundary::BuiltinEntry| {
             if !entry.is_data && homes.intersects(Homes::of(&[entry.home])) {
-                solver
-                    .facts
-                    .flags
-                    .homes
-                    .insert(Homes::of(entry.home.chain()));
+                solver.facts.reach(Homes::of(entry.home.chain()));
                 solver
                     .facts
                     .subscriptions
@@ -585,25 +631,22 @@ impl Solver<'_, '_> {
         use CallProbe::*;
         // A field read needs proof of absence. An implicit call only needs
         // substitution when a known method can contribute a reference.
-        let (key, opaque) = match probe {
-            Probe::Field(name) => (Selector::Has(Property::Field(name)), true),
-            Probe::Method(key) => (Selector::Has(key), false),
-            Probe::Prototype(_) => (Selector::Prototype, false),
-            Probe::Holes => (Selector::Holes, true),
-        };
+        let key = probe.selector();
+        let opaque = matches!(probe, Probe::Field(_) | Probe::Holes);
         let objects = if matches!(probe, Probe::Holes | Probe::Prototype(_)) {
             objects
         } else {
             self.lookup_chain(reader, objects)
         };
-        let mut residual = objects.is_open();
+        let mut exposed = objects.is_open();
         if opaque && objects.may_be_opaque() {
             return Some(Known);
         }
+        let mut symbolic = false;
         let mut answer = None;
         let mut ids = objects.members().walk();
         while let Some(base) = ids.next(&self.facts.origins.sets) {
-            if let Probe::Prototype(Property::Field(name)) = probe
+            if let Probe::Prototype(Property::Field(name)) | Probe::Hiding(name) = probe
                 && let Some((class, home)) = self.origin_class(base)
                 && self
                     .index
@@ -617,11 +660,12 @@ impl Solver<'_, '_> {
                 self.facts
                     .presence(self.types, reader, Target::Named(base), key);
             let object = &self.facts.origins.objects[base];
-            residual |= object.visibility.exposed();
-            if found.is_some() || opaque && residual {
+            exposed |= object.visibility.exposed();
+            if found.is_some() || opaque && exposed {
                 return Some(Known);
             }
             if object.accepts_caller_properties(delivery) {
+                symbolic |= !matches!(object.name, Origin::Input(_, Port::Pack(_)));
                 let slot = self
                     .facts
                     .slot(Target::Named(base), Selector::Lookup(probe));
@@ -631,13 +675,13 @@ impl Solver<'_, '_> {
                 }
             }
         }
-        if residual {
+        if self.body(reader).misses_changes(exposed, symbolic) {
             let (_, found) = self
                 .facts
                 .presence(self.types, reader, Target::Residual(reader), key);
             answer = found.or(answer);
         }
-        if matches!(key, Selector::Has(_)) && answer != Some(Known) {
+        if matches!(probe, Probe::Field(_) | Probe::Method(_)) && answer != Some(Known) {
             self.inherited_methods(reader, objects, key, |_, _| answer = Some(Known));
         }
         answer
@@ -650,13 +694,10 @@ impl Solver<'_, '_> {
         key: Selector,
         declared: Ty,
     ) -> Ty {
-        if !self.array_annotation(declared) {
-            return declared;
-        }
         self.facts.subscriptions.read(reader, Fact::Origin(base));
         if let Some(slot) = self.facts.origins.lookup(base, key) {
             let item = self.subscribed_value(reader, slot).0;
-            if self.facts.property_array(reader, item.origin) {
+            if self.needs_array_properties(reader, declared, item.origin) {
                 return Ty::DYNAMIC;
             }
         }

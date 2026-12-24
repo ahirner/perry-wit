@@ -270,8 +270,11 @@ impl<'h> Solver<'h, '_> {
         source: Ty,
         operand: &Expr,
     ) -> Result<Iteration> {
-        if matches!(source, Ty::BOTTOM | Ty::NEVER) {
+        if source == Ty::BOTTOM {
             return Ok(Iteration::Native(Some(source)));
+        }
+        if source.is_nullish_or_never() {
+            return Ok(Iteration::Native(Some(Ty::NEVER)));
         }
         let element = builtins::iterated_element(self.ctx, self.decls, self.types, source);
         let mut overridden = self.iterator_overridden(caller, source, operand);
@@ -319,11 +322,9 @@ impl<'h> Solver<'h, '_> {
         if !overridden && source != Ty::DYNAMIC {
             return Ok(Iteration::Native(element));
         }
-        // Boxing the iterator protocol preserves the declared element contract.
-        Ok(Iteration::Protocol(
-            self.declared_element(caller, operand)
-                .unwrap_or(Ty::DYNAMIC),
-        ))
+        let declared = self.declared_element(caller, operand);
+        let element = declared.unwrap_or(Ty::DYNAMIC);
+        Ok(Iteration::Protocol(element.yielded(declared.is_some())))
     }
 
     fn declared_element(&mut self, caller: InstanceId, source: &Expr) -> Option<Ty> {
@@ -349,7 +350,7 @@ impl<'h> Solver<'h, '_> {
             _ => declared,
         };
         builtins::iterated_element(self.ctx, self.decls, self.types, iterable)
-            .filter(|&element| !self.types.may_reference(element))
+            .filter(|&element| !self.types.contains_func(element))
     }
 
     fn reflective_sources(&mut self, caller: InstanceId, converts: bool) -> bool {

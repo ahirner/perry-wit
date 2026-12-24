@@ -63,6 +63,8 @@ impl Receiver {
 pub(crate) struct Instance {
     pub(in crate::engine) activation: LocationSpan,
     pub(crate) is_witness: bool,
+    /// Some request for this instance had no caller, as those of exports do.
+    pub(crate) hosted: bool,
     pub(crate) list_result: Option<Ty>,
     pub(crate) template: TemplateId,
     pub(crate) receiver: Option<Receiver>,
@@ -156,6 +158,12 @@ impl FunctionTarget {
 pub(crate) enum CallTarget {
     Function(FunctionTarget),
     Method(FunctionTarget),
+    /// The built-in method `original` through its instance `direct`, or what guest code
+    /// replaced it with.
+    Builtin {
+        direct: InstanceId,
+        original: super::BoxedId,
+    },
     Construct,
     ThrowTypeError,
 }
@@ -164,22 +172,26 @@ impl CallTarget {
     pub(crate) fn callee(self) -> Option<FunctionTarget> {
         match self {
             Self::Function(f) | Self::Method(f) => Some(f),
+            Self::Builtin { direct, .. } => Some(FunctionTarget::Direct(direct)),
             Self::Construct => Some(FunctionTarget::Boxed),
             Self::ThrowTypeError => None,
         }
     }
 
     pub(crate) fn needs_receiver(self) -> bool {
-        matches!(self, Self::Method(_))
+        matches!(self, Self::Method(_) | Self::Builtin { .. })
     }
 
     pub(crate) fn needs_value(self) -> bool {
-        matches!(
-            self.callee(),
-            Some(
-                FunctionTarget::Closure(_) | FunctionTarget::Dispatcher(_) | FunctionTarget::Boxed
+        matches!(self, Self::Builtin { .. })
+            || matches!(
+                self.callee(),
+                Some(
+                    FunctionTarget::Closure(_)
+                        | FunctionTarget::Dispatcher(_)
+                        | FunctionTarget::Boxed
+                )
             )
-        )
     }
 }
 
@@ -437,6 +449,9 @@ impl SiteResolution {
     pub(super) fn immediate_calls(self) -> impl Iterator<Item = CallTarget> {
         let direct = |id| CallTarget::Function(FunctionTarget::Direct(id));
         let calls = match self {
+            Self::Call(call @ CallTarget::Builtin { .. }) => {
+                [Some(call), Some(CallTarget::Method(FunctionTarget::Boxed))]
+            }
             Self::Call(call) | Self::Forward { target: call, .. } => [Some(call), None],
             Self::Generator {
                 driver: Some(target),

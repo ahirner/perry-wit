@@ -422,3 +422,14 @@ export function weakSetHas<K>(this: unknown, key: K) {
   if (!json_has_brand(this, "WeakSet")) { return incompatibleCollection(this, "WeakSet.prototype.has"); }
   return weak_has(this, key);
 }
+
+declare function weak_ref_new(target: unknown, invalidTarget: string): WeakRef<object>;
+declare function weak_ref_deref(receiver: unknown): any;
+
+export function weakRefNew<T>(target: T) { return weak_ref_new(target, "WeakRef: invalid target"); }
+export function weakRefCall(): never { throw new TypeError("Constructor WeakRef requires 'new'"); }
+
+export function weakRefDeref(this: unknown) {
+  if (!json_has_brand(this, "WeakRef")) { return incompatibleCollection(this, "WeakRef.prototype.deref"); }
+  return weak_ref_deref(this);
+}

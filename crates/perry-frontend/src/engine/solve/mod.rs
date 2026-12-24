@@ -47,6 +47,7 @@ use crate::{
 use eval::first_type_var_name;
 pub(crate) use facts::ProgramFlags;
 mod events;
+use super::types::arrays::Placement;
 use events::{DynamicSource, Fact, Flag, Point};
 use facts::Facts;
 pub(crate) use ir::*;
@@ -882,6 +883,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         mut join: impl FnMut(&mut Self, R, R) -> R,
         boxed: impl FnOnce(&mut Self) -> R,
     ) -> Option<R> {
+        if let CallTarget::Builtin { direct, .. } = call {
+            let original = apply(self, direct);
+            let replacement = boxed(self);
+            return Some(join(self, original, replacement));
+        }
         match call.callee()? {
             FunctionTarget::Direct(id) | FunctionTarget::Closure(id) => Some(apply(self, id)),
             FunctionTarget::Boxed => Some(boxed(self)),

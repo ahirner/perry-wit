@@ -5,6 +5,7 @@ macro_rules! catalog {
         /// An immutable, validated UTF-8 string indexed by Unicode scalar values.
         String "string" => StringType("perry.string", []) => STRING;
         WeakCollection "weak collection" => WeakCollectionType("perry.weak_collection", [WeakMapPrototype, WeakSetPrototype]) => JSON_WEAK_COLLECTION;
+        WeakRef => WeakRefType("perry.weak_ref", [WeakRefPrototype]);
         /// Immutable arbitrary-precision signed integer, preserving every WIT s64/u64 value.
         BigInt "bigint" => BigIntType("perry.bigint", []) => JSON_BIGINT;
         /// A `Uint8Array` view `{ length, data }` over bytes in the task region. Views created
