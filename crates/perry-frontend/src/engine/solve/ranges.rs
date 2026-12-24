@@ -114,8 +114,8 @@ impl<'h> Solver<'h, '_> {
         let params = self.index.view(instance.template).params;
         for (i, (loc, param)) in instance.activation.locations().zip(params).enumerate() {
             let range = supplied.get(i).filter(|_| !param.is_rest);
-            self.facts
-                .widen_range(loc, range.copied().unwrap_or(Range::Unknown));
+            let range = range.copied().unwrap_or(Range::Unknown);
+            self.facts.widen_range(loc, range, Feedback::Possible);
         }
     }
 

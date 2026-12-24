@@ -693,11 +693,11 @@ impl Facts {
 
     pub(super) fn flow(&mut self, loc: LocId, value: Value) {
         self.write_origin(loc, value.origin);
-        self.widen_range(loc, value.range);
+        self.widen_range(loc, value.range, Feedback::Possible);
     }
 
-    pub(super) fn widen_range(&mut self, loc: LocId, range: Range) {
-        let next = self.values[loc].range.widen(range);
+    pub(super) fn widen_range(&mut self, loc: LocId, range: Range, feedback: Feedback) {
+        let next = self.values[loc].range.widen(range, feedback);
         if next != self.values[loc].range {
             self.values[loc].range = next;
             self.mark(Fact::Storage(loc));

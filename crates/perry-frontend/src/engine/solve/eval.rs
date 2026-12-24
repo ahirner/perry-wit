@@ -577,6 +577,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         s: &mut EvalState,
         lidx: LocalIdx,
         init: Option<&'h Expr>,
+        feedback: Feedback,
     ) -> Result<()> {
         let local = self.index.locals.rows[lidx];
         let is_inferred = !local.flags.is_explicit();
@@ -637,7 +638,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             {
                 let array = self.array_literal(s, init_expr, items, Some(declared))?;
                 let value = self.complete_value(s.inst, init_expr, array);
-                self.bind_value(s.inst, lidx, value);
+                self.bind_value(s.inst, lidx, value, feedback);
                 self.write_local_value(s, lidx, array)?;
                 return Ok(());
             }
@@ -657,7 +658,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .is_some_and(|mut fields| fields.next().is_none())
             {
                 let value = self.complete_value(s.inst, init_expr, Ty::DYNAMIC);
-                self.bind_value(s.inst, lidx, value);
+                self.bind_value(s.inst, lidx, value, feedback);
                 self.write_local_value(s, lidx, Ty::DYNAMIC)?;
                 return Ok(());
             } else {
@@ -666,12 +667,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(kind) = cell_kind {
                 let cell = self.alloc_expr_cell(s.inst, init_expr, kind)?;
                 let value = self.complete_value(s.inst, init_expr, cell);
-                self.bind_value(s.inst, lidx, value);
+                self.bind_value(s.inst, lidx, value, feedback);
                 self.write_local_value(s, lidx, cell)?;
                 return Ok(());
             }
             let initial = self.eval_operand(s, init_expr, (!is_inferred).then_some(declared))?;
-            self.bind_value(s.inst, lidx, initial);
+            self.bind_value(s.inst, lidx, initial, feedback);
             if !local.reassigned() || matches!(local.role, Some(hir_compat::Binding::Temporary)) {
                 self.bind_keys(lidx, init_expr, origins::KeySource::Initializer);
             }
@@ -786,7 +787,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                 };
                 if let Some(local) = self.index.local_idx(element.id) {
-                    self.bind_value(s.inst, local, self.operand(element.value));
+                    self.bind_value(
+                        s.inst,
+                        local,
+                        self.operand(element.value),
+                        Feedback::Possible,
+                    );
                     self.bind_keys(local, element.value, origins::KeySource::Initializer);
                     self.write_local_value(s, local, ty)?;
                 }
@@ -828,6 +834,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(FALLTHROUGH);
                 };
                 let init = self.index.locals.initializer(*id, init.as_ref());
+                let feedback = if *lexical {
+                    Feedback::Impossible
+                } else {
+                    Feedback::Possible
+                };
                 if let Some(iteration) = self.index.locals.for_of(Some(stmt)) {
                     let source = iteration.source;
                     let inst = s.inst;
@@ -843,11 +854,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                             solver.bind_keys(lidx, source, origins::KeySource::Element(inst));
                         Ok(Value::new(ty, origin))
                     })?;
-                    self.bind_value(inst, lidx, item);
+                    self.bind_value(inst, lidx, item, feedback);
                     self.write_local_value(s, lidx, item.ty)?;
                     return Ok(FALLTHROUGH);
                 }
-                self.initialize_binding(s, lidx, init)?;
+                self.initialize_binding(s, lidx, init, feedback)?;
                 if init.is_some_and(|expr| self.guards.is_dense_index(expr)) {
                     self.guards.mark_dense_index(*id);
                 }
@@ -1108,7 +1119,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 self.observe_exception(reason);
                             }
                             let value = self.types.caught_value(reason);
-                            self.bind_value(s.inst, lidx, Value::new(value, thrown.origin));
+                            self.bind_value(
+                                s.inst,
+                                lidx,
+                                Value::new(value, thrown.origin),
+                                Feedback::Possible,
+                            );
                             self.write_local_value(s, lidx, value)?;
                         }
                     }

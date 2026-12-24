@@ -38,6 +38,15 @@ mod brackets {
         pub open spec fn values(self) -> Cases<int> {
             match self { Self::Bottom => |v: int| false, Self::Bounds(i) => i.values(), Self::Unknown => |v: int| true }
         }
+        pub open spec fn moves_to_an_end(self, next: Range) -> bool {
+            match (self, next) {
+                (Range::Bounds(a), Range::Bounds(b)) => {
+                    &&& a.lower == b.lower || Range::LOWER_ENDS@.contains(b.lower)
+                    &&& a.upper == b.upper || Range::UPPER_ENDS@.contains(b.upper)
+                }
+                _ => self is Bottom || next is Unknown,
+            }
+        }
         pub open spec fn rounding_keeps_every_value(self) -> bool {
             forall |v: int, double: int| self.values()(v) && #[trigger] rounds_to(v, double) ==> double == v
         }

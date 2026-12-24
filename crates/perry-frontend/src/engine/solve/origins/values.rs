@@ -206,7 +206,7 @@ impl<'h> Solver<'h, '_> {
             && let Some(local) = self.index.local_idx(sent)
         {
             let argument = self.facts.input(inst, Port::Parameter(1));
-            self.bind_value(inst, local, Value::dynamic(argument));
+            self.bind_value(inst, local, Value::dynamic(argument), Feedback::Possible);
         }
         // Private entry arrays never alias guest arrays. Only keys and values escape.
         if matches!(view.property_call, Some(PropertyCall::MapGet)) {
@@ -223,7 +223,7 @@ impl<'h> Solver<'h, '_> {
             && let Some(local) = self.index.local_idx(id)
         {
             let args = self.facts.input(inst, Port::Pack(ArgumentPack::All));
-            self.bind_value(inst, local, Value::dynamic(args));
+            self.bind_value(inst, local, Value::dynamic(args), Feedback::Possible);
         }
         for (i, param) in (u32::from(view.next_only())..).zip(view.source_params()) {
             let Some(local) = self.index.local_idx(param.id) else {
@@ -262,7 +262,7 @@ impl<'h> Solver<'h, '_> {
                 self.sparse_array(inst, origin);
             }
             let value = Value::new(ty, origin);
-            self.bind_value(inst, local, value);
+            self.bind_value(inst, local, value, Feedback::Possible);
             if let Some(slot) = slot {
                 let receiver = self.receiver_origin(inst);
                 self.store(inst, receiver, slot, value);
@@ -286,6 +286,7 @@ impl<'h> Solver<'h, '_> {
         inst: InstanceId,
         local: LocalIdx,
         mut value: Value,
+        feedback: Feedback,
     ) {
         let info = self.index.locals.rows[local];
         if info.flags.contains(LocalFlags::STATIC_FIELD) {
@@ -305,7 +306,8 @@ impl<'h> Solver<'h, '_> {
         if info.owner == self.instances[inst].template
             && let Some(loc) = self.local_location(inst, local)
         {
-            self.facts.flow(loc, value);
+            self.facts.write_origin(loc, value.origin);
+            self.facts.widen_range(loc, value.range, feedback);
             if (!self.index.in_runtime(info.owner) || !self.types.fixes_layout(info.declared))
                 && self.needs_array_properties(inst, info.declared, value.origin)
             {

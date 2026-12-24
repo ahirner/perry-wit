@@ -1,6 +1,13 @@
 use super::numeric::{Integer, Interval};
 use crate::join::Monotone;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub enum Feedback {
+    Impossible,
+    Possible,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub enum Range {
@@ -135,7 +142,10 @@ fn product(x: i128, y: i128) -> Option<i128> {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Range {
-    const WIDENING_ENDS: [i128; 4] = [
+    #[cfg_attr(verus_keep_ghost, verus_spec)]
+    pub const LOWER_ENDS: [i128; 4] = [0, -1, Interval::CONSECUTIVE_DOUBLES.lower, i128::MIN];
+    #[cfg_attr(verus_keep_ghost, verus_spec)]
+    pub const UPPER_ENDS: [i128; 4] = [
         1 << 26,
         u32::MAX as i128,
         Interval::CONSECUTIVE_DOUBLES.upper,
@@ -312,8 +322,12 @@ impl Range {
         })
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(final_ => ensures self.le(final_), next.le(final_), covers(final_.values(), self.values()), covers(final_.values(), next.values())))]
-    pub fn widen(self, next: Self) -> Self {
+    #[cfg_attr(verus_keep_ghost, verus_spec(final_ => ensures
+        self.le(final_), next.le(final_), covers(final_.values(), self.values()), covers(final_.values(), next.values()),
+        feedback is Impossible ==> least(self, next, final_),
+        feedback is Possible ==> self.moves_to_an_end(final_)))]
+    pub fn widen(self, next: Self, feedback: Feedback) -> Self {
+        let _ = feedback;
         match (self, self.join(next)) {
             (Self::Bounds(old), Self::Bounds(joined)) => Self::Bounds(Interval {
                 lower: if joined.lower < old.lower {
@@ -331,9 +345,9 @@ impl Range {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures end <= out))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures end <= out, Self::UPPER_ENDS@.contains(out)))]
     fn step_up(end: i128) -> i128 {
-        let [first, second, third, last] = Self::WIDENING_ENDS;
+        let [first, second, third, last] = Self::UPPER_ENDS;
         if end <= first {
             first
         } else if end <= second {
@@ -345,16 +359,17 @@ impl Range {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out <= end))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out <= end, Self::LOWER_ENDS@.contains(out)))]
     fn step_down(end: i128) -> i128 {
-        if end >= 0 {
-            0
-        } else if end >= -1 {
-            -1
-        } else if end >= Interval::CONSECUTIVE_DOUBLES.lower {
-            Interval::CONSECUTIVE_DOUBLES.lower
+        let [first, second, third, last] = Self::LOWER_ENDS;
+        if end >= first {
+            first
+        } else if end >= second {
+            second
+        } else if end >= third {
+            third
         } else {
-            i128::MIN
+            last
         }
     }
 }

@@ -57,7 +57,7 @@ use perry_hir::{
     ir::{BinaryOp, CompareOp, Expr, LogicalOp, Stmt, UpdateOp},
     types::{LocalId, Type as HirType},
 };
-use perry_mir::Range;
+use perry_mir::{Feedback, Range};
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
 use property::{Change, Property};
