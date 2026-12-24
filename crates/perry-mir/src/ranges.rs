@@ -26,6 +26,7 @@ use crate::{
     },
     facts::guards::{GuardedFacts, before_entry},
     intrinsics::{Intrinsic, IntrinsicOp, intrinsic_of as intrinsic},
+    join::Monotone,
     optional::WrapOp,
     scalar::NumericCastOp,
     types::ArrayType,
@@ -85,6 +86,7 @@ enum Proof {
     Length(u32),
     True,
     InBounds(Object),
+    Writable(ArraySetOp),
 }
 
 pub(crate) struct Bounds {
@@ -150,8 +152,8 @@ pub(crate) fn prove_bounds(
             }
             let intervals =
                 intervals.get_or_insert_with(|| GuardedFacts::new(ctx, numeric, &function));
-            let proven = intervals
-                .at(dominance, op, index)
+            let bounds = intervals.at(dominance, op, index);
+            let proven = bounds
                 .filter(|bounds| bounds.lower >= 0)
                 .is_some_and(|bounds| {
                     let minimum = match kind {
@@ -174,6 +176,11 @@ pub(crate) fn prove_bounds(
                     Proof::InBounds(kind)
                 };
                 rewrites.push((function, op, proof));
+            } else if let Some(store) = Operation::get_op::<ArraySetOp>(op, ctx)
+                && store.get_attr_perry_writable_index(ctx).is_none()
+                && bounds.is_some_and(|bounds| bounds.is_subset_of(crate::dense_indices()))
+            {
+                rewrites.push((function, op, Proof::Writable(store)));
             }
         }
     }
@@ -192,6 +199,11 @@ impl Bounds {
                 Proof::True => (1, 1),
                 Proof::InBounds(kind) => {
                     unchecked(ctx, op, kind)?;
+                    continue;
+                }
+                Proof::Writable(store) => {
+                    crate::exceptions::clear_caught(ctx, op);
+                    store.set_attr_perry_writable_index(ctx, UnitAttr::new());
                     continue;
                 }
             };
@@ -289,7 +301,7 @@ fn stays_below_length(
 fn unchecked(ctx: &mut Context, op: Ptr<Operation>, kind: Object) -> Result<()> {
     let object = op.deref(ctx).get_operand(0);
     let index = op.deref(ctx).get_operand(1);
-    let target = IntegerType::get(ctx, 32, Signedness::Unsigned).into();
+    let target = IntegerType::get(ctx, 32, Signedness::Signed).into();
     let convert = NumericCastOp::new(ctx, index, target);
     convert.set_attr_perry_proven_index(ctx, UnitAttr::new());
     convert.get_operation().insert_before(ctx, op);

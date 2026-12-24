@@ -272,7 +272,7 @@ primitive_semantics! { _ctx, _this;
         FieldSetOp => field_slot(_ctx, _this.get_operation().deref(_ctx).get_operand(0), _this.get_attr_perry_set_field(_ctx).as_deref())
             .map_or(OperationKind::Unknown, |slot| OperationKind::Mutate(Mutation::Field { slot }));
     }
-    (Allocation::Atomic, Some(ErrorKind::RangeError), true) {
+    (Allocation::Atomic, _this.get_attr_perry_writable_index(_ctx).is_none().then_some(ErrorKind::RangeError), true) {
         ArraySetOp => OperationKind::Mutate(Mutation::Element { index: Some(1) });
     }
     (Allocation::Atomic, None, true) {

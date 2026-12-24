@@ -75,7 +75,7 @@ op_schema! {
     /// Representation conversion with explicit source and destination numeric types.
     /// Widening uses the source signedness. Narrowing wraps. Floating-point inputs
     /// use ToInt32 up to 32 bits and saturate at 64 bits.
-    /// A proven index fits u32 at this cast, even when other uses lie outside the guard.
+    /// A proven index is one of a dense object at this cast, even when other uses lie outside the guard.
     pub NumericCastOp(value) -> infallible;
     name = "perry.numeric_cast";
     format = "$0 ` : ` type($0) opt_attr($perry_proven_index, $UnitAttr, label($index))";

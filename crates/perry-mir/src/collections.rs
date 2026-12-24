@@ -1,8 +1,8 @@
 //! Typed arrays with independent element presence, and UTF-8 strings.
 //!
 //! Lengths are signless `i32`. Reads and writes take ECMAScript numbers as indices: out-of-bounds
-//! reads yield `undefined`, writes past `length` leave holes, and writes at an index that is no
-//! array index throw `RangeError`.
+//! reads yield `undefined`, writes past `length` leave holes, and writes beyond the longest array
+//! throw `RangeError`.
 //! Range analysis narrows indices to `i32` and elides bounds checks where ranges are proven.
 use crate::operation_schema::op_schema;
 use crate::signatures::{OutputContract, ResultType, Signature, Ty};
@@ -13,6 +13,7 @@ use crate::{
 use pliron::{
     builtin::{
         attributes::StringAttr,
+        attributes::UnitAttr,
         op_interfaces::{
             OneResultInterface, SameOperandsAndResultType, SameOperandsType, SameResultsType,
         },
@@ -143,7 +144,8 @@ op_schema! {
     /// beyond the longest array throws `RangeError`.
     pub ArraySetOp(array, index, value) -> infallible;
     name = "perry.array_set";
-    format = "$0 `[` $1 `] = ` $2";
+    format = "$0 `[` $1 `] = ` $2 opt_attr($perry_writable_index, $UnitAttr, label($writable))";
+    attributes = (perry_writable_index: UnitAttr);
     constructors { pub new(array: Value, index: Value, value: Value) => empty(); }
     result(ctx): () = ();
     error = CollectionErr::Element("perry.array_set");

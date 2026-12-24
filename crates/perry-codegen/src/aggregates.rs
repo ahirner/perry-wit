@@ -505,16 +505,18 @@ impl FunctionLowering<'_, '_> {
                 self.push(ctx, op, array, value, sparse)?;
             } else {
                 let mut index = self.operand(ctx, op, 1)?;
-                if Operation::is_op::<ArraySetOp>(op, ctx) {
+                if let Some(store) = Operation::get_op::<ArraySetOp>(op, ctx) {
                     let len = self.load(ctx, MemKind::I32, array, layout::LEN);
                     let (i, _, integral) = self.element_index(ctx, index, len)?;
-                    let last = self.i32_const(ctx, layout::dense_indices().upper as u32 as i32);
-                    let mut valid = self.num(ctx, NumOpcode::I32LeU, vec![i, last]);
-                    if let Some(integral) = integral {
-                        valid = self.num(ctx, NumOpcode::I32And, vec![valid, integral]);
+                    if store.get_attr_perry_writable_index(ctx).is_none() {
+                        let last = self.i32_const(ctx, layout::dense_indices().upper as u32 as i32);
+                        let mut valid = self.num(ctx, NumOpcode::I32LeU, vec![i, last]);
+                        if let Some(integral) = integral {
+                            valid = self.num(ctx, NumOpcode::I32And, vec![valid, integral]);
+                        }
+                        let invalid = self.num(ctx, NumOpcode::I32Eqz, vec![valid]);
+                        self.throw_if(ctx, invalid, ErrorKind::RangeError);
                     }
-                    let invalid = self.num(ctx, NumOpcode::I32Eqz, vec![valid]);
-                    self.throw_if(ctx, invalid, ErrorKind::RangeError);
                     let outside = self.num(ctx, NumOpcode::I32GeU, vec![i, len]);
                     let write = self.enter_if(ctx, outside);
                     self.collect_when_due(ctx, op);

@@ -197,9 +197,9 @@ fn operand_types(
             expected[0] = promise;
         }
         _ if let Some(position) = kind.element_index() => {
-            let index = operand_ty(ctx, position);
-            if Integer::from_type(ctx, index).is_some_and(|integer| integer.bits() <= 32) {
-                expected[position] = index;
+            let index = original.deref(ctx).get_operand(position);
+            if state.range(index).fits(Integer::I32) {
+                expected[position] = Integer::I32.ty(ctx);
             }
         }
         _ if let Some(index) = kind.promise_payload() => {

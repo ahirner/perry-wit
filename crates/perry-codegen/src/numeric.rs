@@ -187,7 +187,7 @@ impl FunctionLowering<'_, '_> {
         {
             let bounds = match Operation::get_op::<NumericCastOp>(op, ctx) {
                 Some(cast) if cast.get_attr_perry_proven_index(ctx).is_some() => {
-                    Some(Integer::U32.limits())
+                    Some(perry_mir::byte_lengths())
                 }
                 _ => self.state.program_facts.integral_interval(ctx, operand),
             };
