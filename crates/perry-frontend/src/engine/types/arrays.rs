@@ -13,14 +13,13 @@ impl Ty {
         stored: Ty,
         declared: bool,
         callable: bool,
-        inferred: bool,
     ) -> (Ty, bool) {
         let element = if callable || stored == Self::DYNAMIC || !self.widens_array(declared) {
             stored
         } else {
             self
         };
-        (element, declared || !inferred)
+        (element, declared)
     }
 
     /// The type of an element that a replaced iterator yields for an array of `self`.
