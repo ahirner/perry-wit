@@ -95,7 +95,7 @@ The counted accesses total O(A + S + ΔP). From empty rows, a constant bound on 
 | [Subscriptions](subscriptions.rs) | R2 | Each fact stores at most one entry per reader. Retirement leaves entries of live readers only. | Insertion preserves an initially ordered, duplicate-free list. |
 | [Reader queue](scheduling.rs) | R2 | Canceled entries never outnumber live readers after insert, cancel or drain. | The bound counts deque entries in a valid queue. Bitmap storage and retained capacity are separate. |
 | [MIR queue](requirements.rs) | R2 | Each pending job and each waiting call occurs once. A pop removes the first job and releases its membership. Calls that wait for an argument come after every pending job, and the queue runs dry only when none is left. | The initial membership set agrees with the queue. A call that waited gets a context. |
-| [Weak tables](ephemeron.rs) | R3 | A full table moves to one with room for twice its live rows, with at most eight rows or four per live row. The new table can be smaller. | The allocator returns an empty table of the size it gets. A table without insertions keeps its size. |
+| [Weak tables](ephemeron.rs) | R3 | A full table moves to one with room for twice its live rows, with at most eight rows or four per live row. The new table can be smaller. | The allocator returns an empty table of the size it gets. A table has at most `u32::MAX / 8` rows, which 4 GiB of memory imply. A table without insertions keeps its size. |
 
 ## Mutations
 

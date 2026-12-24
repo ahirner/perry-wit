@@ -106,7 +106,7 @@ impl<const N: usize> Table<N> {
 
     /// Move the live rows, all among the first `used`, to a table with room for as many again.
     /// Returns it and how many moved. `allocate` returns an empty table of the size it gets.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).filled(used as int), used <= usize::MAX / 8, forall |n: usize| allocate.requires((n,)), forall |n: usize, table: Self| allocate.ensures((n,), table) ==> table.filled(0) && table.size() == n, ensures out.0.filled(out.1 as int), out.0.rows().take(out.1 as int) =~= kept(old(self).rows(), old(self).size()), roomy(out.1 as int, out.0.size())))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).filled(used as int), used <= u32::MAX / 8, forall |n: usize| 0 < n <= u32::MAX ==> allocate.requires((n,)), forall |n: usize, table: Self| 0 < n <= u32::MAX && allocate.ensures((n,), table) ==> table.filled(0) && table.size() == n, ensures out.0.filled(out.1 as int), out.0.rows().take(out.1 as int) =~= kept(old(self).rows(), old(self).size()), roomy(out.1 as int, out.0.size())))]
     pub fn rebuild(&mut self, used: usize, allocate: impl FnOnce(usize) -> Self) -> (Self, usize) {
         let mut table = allocate(capacity(self.live(used)));
         let used = table.adopt(self);
