@@ -106,7 +106,7 @@ impl ValueState {
         representation: Representation,
     ) -> (bool, bool) {
         let before = self.facts();
-        let (_, widened) = self.facts.join(input, representation);
+        let (_, widened) = self.facts.merge(input, self.demand, representation);
         (before != self.facts(), widened)
     }
 }
@@ -155,22 +155,45 @@ impl ValueFacts {
     }
 
     pub(super) fn joined_domain(self, other: Self) -> Fact {
-        let (integer, extra) = match (self.domain, other.domain) {
+        let integer = match (self.domain, other.domain) {
             (Fact::Bottom, fact) | (fact, Fact::Bottom) => return fact,
             (Fact::Original, _) | (_, Fact::Original) => return Fact::Original,
             (Fact::Literal, Fact::Literal) => return Fact::Literal,
-            (Fact::Literal, Fact::Integer(i)) => (i, self.range),
-            (Fact::Integer(i), Fact::Literal) => (i, other.range),
-            (Fact::Integer(a), Fact::Integer(b)) => (a, Range::Bounds(b.limits())),
+            (Fact::Integer(a), Fact::Integer(b)) if let Some(common) = a.exact_common(b) => {
+                return Fact::Integer(common);
+            }
+            (Fact::Literal, Fact::Integer(i)) | (Fact::Integer(i), _) => i,
         };
-        match extra {
+        match self.range.join(other.range) {
             Range::Bottom => Fact::Integer(integer),
             Range::Unknown => Fact::Original,
-            Range::Bounds(interval) => match interval.include(integer) {
-                Some(domain) => Fact::Integer(domain),
-                None => Fact::Original,
-            },
+            Range::Bounds(held) => held.register(integer).map_or(Fact::Original, Fact::Integer),
         }
+    }
+
+    fn held_by(self, demand: Demand) -> Self {
+        match (self.domain, demand, demand.register()) {
+            (Fact::Literal, Demand::Truncated(_), Some(register)) if !self.range.fits(register) => {
+                Self {
+                    domain: Fact::Integer(register),
+                    range: Range::of(Some(register)),
+                    ..self
+                }
+            }
+            _ => self,
+        }
+    }
+
+    pub(super) fn merge(
+        &mut self,
+        other: Self,
+        demand: Demand,
+        representation: Representation,
+    ) -> (bool, bool) {
+        let before = *self;
+        *self = self.held_by(demand);
+        let (_, widened) = self.join(other.held_by(demand), representation);
+        (before != *self, widened)
     }
 
     /// Returns whether facts changed and whether an interval widened.

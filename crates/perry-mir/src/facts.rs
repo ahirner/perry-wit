@@ -33,7 +33,7 @@ use carriers::Fact;
 use perry_abi::layout::{
     descriptor::Repr,
     numeric::{Integer, Interval},
-    range::{Ends, Feedback, ObservedBits, Operator, Precision, Range},
+    range::{Ends, Feedback, ObservedBits, Operand, Operator, Precision, Range},
 };
 pub(crate) mod guards;
 mod heap;

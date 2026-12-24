@@ -1,7 +1,7 @@
 use super::{
     Argument, ArgumentDomain, Constraint, Demand, Fact, Integer, Interval, MirInteger,
-    ObservedBits, Operator, Outcomes, Presence, Range, Representation, Solver, ValueFacts, Width,
-    Work, arithmetic_range, comparison_domain, declared, integral, precision,
+    ObservedBits, Operand, Operator, Outcomes, Presence, Range, Representation, Solver, ValueFacts,
+    Width, Work, arithmetic_range, comparison_domain, declared, integral, precision,
 };
 use crate::{
     attrs::{BinaryKind, Integral},
@@ -179,15 +179,16 @@ impl Solver {
         let [lhs, rhs] = ranges;
         let precision = precision(ctx, result);
         let range = arithmetic_range(kind, lhs, rhs, precision);
-        let observed = match self.analysis.states[id].usage(result) {
-            Demand::Observed(_) => Some(ObservedBits::All),
-            Demand::Truncated(_) => Some(ObservedBits::Low),
-            Demand::None | Demand::Original => None,
-        };
         if !result.get_type(ctx).deref(ctx).is::<IntegerType>()
             && let Some(integer) = fact.integer()
-            && let Some(observed) = observed
         {
+            let observed = match self.analysis.states[id].usage(result) {
+                Demand::Observed(_) => ObservedBits::All,
+                Demand::Truncated(_) => ObservedBits::Low,
+                Demand::None | Demand::Original => {
+                    return ValueFacts::numeric(Fact::Literal, range);
+                }
+            };
             let register = kind
                 .operator()
                 .register(lhs, rhs, integer, precision, observed);
@@ -274,6 +275,37 @@ impl Solver {
                 _ => (Fact::Original, Range::Unknown),
             },
         })
+    }
+
+    fn require_bits(&mut self, id: usize, operator: Operator, inputs: [Value; 2], usage: Demand) {
+        let observed = match usage {
+            Demand::None => return,
+            Demand::Truncated(_) => usage.register(),
+            Demand::Observed(_) | Demand::Original => None,
+        };
+        let [lhs, rhs] = inputs;
+        let ranges = inputs.map(|input| self.analysis.states[id].range(input));
+        let [left, right] = ranges;
+        if ranges.contains(&Range::Bottom) {
+            return;
+        }
+        let operands = [
+            (lhs, Operand::Left, left, right),
+            (rhs, Operand::Right, right, left),
+        ];
+        for (input, operand, range, other) in operands {
+            let demand = match operator.read_bits(operand, other, observed) {
+                Some(bits) => Demand::Truncated(Width::Fixed(bits)),
+                None => {
+                    let register = range
+                        .interval()
+                        .and_then(|held| held.register(Integer::I64));
+                    let register = register.unwrap_or(Integer::I64);
+                    Demand::Observed(Some(Width::Fixed(register)))
+                }
+            };
+            self.require(id, input, demand);
+        }
     }
 
     fn word_result(
@@ -440,9 +472,11 @@ impl Solver {
                     body.external,
                 );
                 self.require(id, value, demand);
-                let (updated, widened) = self.analysis.states[id].results[position]
-                    .facts
-                    .join(incoming, Representation::Merged);
+                let result = &mut self.analysis.states[id].results[position];
+                let (updated, widened) =
+                    result
+                        .facts
+                        .merge(incoming, result.demand, Representation::Merged);
                 changed |= updated;
                 self.analysis.range_widenings += usize::from(widened);
             }
@@ -543,14 +577,16 @@ impl Solver {
         }
         if let Some((kind, bigint)) = kind.integer_arithmetic() {
             let (lhs, rhs) = (operation.get_operand(0), operation.get_operand(1));
-            let mut width = self.analysis.states[id].usage(result).requirement();
+            let usage = self.analysis.states[id].usage(result);
             if bigint {
-                width = width.or(Some(Width::Fixed(Integer::I64)));
-            } else if kind == BinaryKind::Rem {
-                width = width.or(Some(Width::Fixed(Integer::I32)));
-            }
-            for input in [lhs, rhs] {
-                self.require(id, input, Demand::Observed(width));
+                self.require_bits(id, kind.operator(), [lhs, rhs], usage);
+            } else {
+                let remainder = kind == BinaryKind::Rem;
+                let width = usage.requirement();
+                let width = width.or(remainder.then_some(Width::Fixed(Integer::I32)));
+                for input in [lhs, rhs] {
+                    self.require(id, input, Demand::Observed(width));
+                }
             }
             let state = &self.analysis.states[id];
             let orders = self.analysis.body(id).dominating_orders.get(&op);

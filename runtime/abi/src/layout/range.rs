@@ -242,8 +242,19 @@ impl Operator {
         other: Range,
         observed: Option<Integer>,
     ) -> Option<Integer> {
-        let _ = (self, operand, other, observed);
-        None
+        let mask = match (self, other) {
+            (Self::And, Range::Bounds(mask)) if mask.lower >= 0 => mask.coverage().0,
+            _ => None,
+        };
+        let kept = match (self, operand) {
+            (Self::Div | Self::Rem | Self::Shr, _) | (Self::Shl, Operand::Right) => None,
+            _ => observed,
+        };
+        match (mask, kept) {
+            (Some(mask), Some(kept)) if kept.bits() < mask.bits() => Some(kept),
+            (Some(mask), _) => Some(mask),
+            _ => kept,
+        }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires lhs is Bounds, rhs is Bounds, ensures self.returns_negative_zero(lhs, rhs) ==> out, lhs.nonempty() && rhs.nonempty() && out ==> self.returns_negative_zero(lhs, rhs)))]

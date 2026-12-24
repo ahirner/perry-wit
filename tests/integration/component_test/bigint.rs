@@ -51,7 +51,8 @@ export function describe(a: bigint, b: bigint) {
 }
 export function bits(a: bigint, b: bigint) {
     const count = b & 63n;
-    return [a & b, a | b, a ^ b, ~a, a << count, a >> count, a >> -count, a << -count].join(':');
+    const mixed = ((a * b - (a ^ b)) << count) & 0xffffffffffffffffn;
+    return [a & b, a | b, a ^ b, ~a, a << count, a >> count, a >> -count, a << -count, mixed].join(':');
 }
 export function powers(n: number, seed: bigint) {
     let value = seed;
@@ -107,11 +108,13 @@ export function literals() {
             )?;
             let count = b & 63;
             let (grown, shrunk) = (left << count, left >> count);
+            let mixed = left.wrapping_mul(right).wrapping_sub(left ^ right) << count;
+            let mixed = mixed as u64;
             instance.check(
                 "bits",
                 (a, b),
                 &format!(
-                    "{}:{}:{}:{}:{grown}:{shrunk}:{grown}:{shrunk}",
+                    "{}:{}:{}:{}:{grown}:{shrunk}:{grown}:{shrunk}:{mixed}",
                     left & right,
                     left | right,
                     left ^ right,

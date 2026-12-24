@@ -107,7 +107,10 @@ impl Interval {
         out matches Some(r) ==> self.le(r.range()) && (domain.range().le(r.range()) || r.width() == 64 && forall |s: Integer| self.le(#[trigger] s.range()) ==> !domain.range().le(s.range())),
         out is None ==> forall |s: Integer| !self.le(#[trigger] s.range())))]
     pub fn register(self, domain: Integer) -> Option<Integer> {
-        self.include(domain)
+        match (self.include(domain), self.include(Integer::I64)) {
+            (Some(register), _) | (None, Some(register)) => Some(register),
+            (None, None) => self.include(Integer::U64),
+        }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures

@@ -110,14 +110,14 @@ impl Contract<'_> {
             return ArgumentDomain::Integer(width);
         }
         let facts = state.facts();
-        let base = match kind {
-            Promise | Optional => return ArgumentDomain::Original,
-            BigInt => Integer::I64,
-            Number => Integer::I32,
-        };
-        match (facts.domain, facts.range) {
-            (Fact::Literal, Range::Bounds(interval)) => {
-                interval.include(state.demand().register().unwrap_or(base))
+        let demanded = state.demand().register();
+        match (facts.domain, facts.range, kind) {
+            (_, _, Promise | Optional) => None,
+            (Fact::Literal, Range::Bounds(held), BigInt) => {
+                held.register(demanded.unwrap_or(Integer::I64))
+            }
+            (Fact::Literal, Range::Bounds(held), Number) => {
+                held.include(demanded.unwrap_or(Integer::I32))
             }
             _ => facts.domain.integer(),
         }
