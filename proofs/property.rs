@@ -106,8 +106,8 @@ spec fn scanned(t: &TypeTable, residual: bool, key: Selector, rows: Seq<Row>, op
     opaque == seen(t, key, rows) && !named(t, residual, key, rows)
 }
 
-pub(super) open spec fn covers(change: Change, asked: Change) -> bool { change == asked || change is Prototype && asked is Indirect }
-spec fn conflict(t: &TypeTable, kind: Change, q: Property) -> spec_fn(Edit) -> bool { |e: Edit| covers(e.0, kind) && overlap(t, e.1, q) }
+pub(super) open spec fn affects(change: Change, asked: Change) -> bool { change == asked || change is Prototype && asked is Indirect }
+spec fn conflict(t: &TypeTable, kind: Change, q: Property) -> spec_fn(Edit) -> bool { |e: Edit| affects(e.0, kind) && overlap(t, e.1, q) }
 spec fn matched(t: &TypeTable, row: Seq<Edit>, kind: Change, q: Property) -> bool { row.any(conflict(t, kind, q)) }
 
 spec fn written(field: Selector, native: bool) -> Option<Edit> {
@@ -116,7 +116,7 @@ spec fn written(field: Selector, native: bool) -> Option<Edit> {
 spec fn asked(key: Selector) -> Option<Edit> {
     match key { Selector::Has(k) => Some((Change::Indirect, k)), Selector::Prototype => Some((Change::Prototype, Property::Any)), _ => None }
 }
-spec fn answers(t: &TypeTable, e: Edit, key: Selector) -> bool { asked(key) matches Some(q) && covers(e.0, q.0) && overlap(t, e.1, q.1) }
+spec fn answers(t: &TypeTable, e: Edit, key: Selector) -> bool { asked(key) matches Some(q) && affects(e.0, q.0) && overlap(t, e.1, q.1) }
 /// A guest write after which a built-in member no longer answers. An array with members of its own has other storage.
 spec fn hides(t: &TypeTable, e: Edit, array: bool, member: Option<NameId>) -> bool {
     e == (Change::Prototype, Property::Any) || (!array && e.0 is Indirect && (member matches Some(n) && overlap(t, e.1, Property::Field(n))))

@@ -155,8 +155,8 @@ pub(super) enum Change {
 type Edit = (Change, Property);
 
 impl Change {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns covers(self, asked)))]
-    fn covers(self, asked: Self) -> bool {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns affects(self, asked)))]
+    fn affects(self, asked: Self) -> bool {
         self == asked || matches!((self, asked), (Self::Prototype, Self::Indirect))
     }
 }
@@ -290,7 +290,7 @@ impl Changes {
         };
         #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant !matched(types, row@.take(it.index@), kind, key)))]
         for &(change, stored) in row {
-            if change.covers(kind) && stored.overlaps(key, types) {
+            if change.affects(kind) && stored.overlaps(key, types) {
                 return true;
             }
         }
