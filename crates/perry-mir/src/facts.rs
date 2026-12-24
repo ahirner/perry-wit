@@ -649,14 +649,11 @@ impl Solver {
             };
             let mut facts = ValueFacts::numeric(
                 fact,
-                domain.integer().map_or(
-                    if body.external {
-                        Range::Unknown
-                    } else {
-                        Range::Bottom
-                    },
-                    |domain| Range::Bounds(domain.limits()),
-                ),
+                if body.external {
+                    Range::of(domain.integer())
+                } else {
+                    Range::Bottom
+                },
             );
             if body.external {
                 facts.regex = Some(crate::RegexShape::default());

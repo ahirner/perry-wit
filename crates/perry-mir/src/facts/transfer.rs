@@ -1,7 +1,7 @@
 use super::{
-    Constraint, Demand, Fact, Integer, Interval, MirInteger, ObservedBits, Outcomes, Precision,
-    Presence, Range, Representation, Solver, ValueFacts, Width, Work, arithmetic_range,
-    comparison_domain, declared, integral, precision,
+    ArgumentDomain, Constraint, Demand, Fact, Integer, Interval, MirInteger, ObservedBits,
+    Outcomes, Precision, Presence, Range, Representation, Solver, ValueFacts, Width, Work,
+    arithmetic_range, comparison_domain, declared, integral, precision,
 };
 use crate::{
     attrs::{BinaryKind, Integral},
@@ -122,11 +122,12 @@ impl Solver {
         let body = self.analysis.body(child);
         let parameter = body.parameters[position];
         let fixed = declared(body.declared_args(), position);
-        self.update(
-            child,
-            parameter,
-            self.analysis.states[id].value(input).parameter(),
-        );
+        let mut supplied = self.analysis.states[id].value(input);
+        if let ArgumentDomain::Integer(integer) = self.analysis.keys[child].signature.args[position]
+        {
+            supplied.range = supplied.domain.cast_range(supplied.range, integer);
+        }
+        self.update(child, parameter, supplied.parameter());
         if has_aggregate {
             self.heap_alias(
                 ctx,
