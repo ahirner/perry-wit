@@ -11,12 +11,14 @@
 | [Monotone updates](../runtime/abi/src/join.rs) | R2 | `is_subset_of` tests the order. `advance` stores the least join and reports whether the value changed. | Checked instances include intervals, integers, absence, delivery phases, widths, demand and their optional forms. |
 | [Integer coverage](numeric.rs) | R2 | Coverage selects the narrowest fitting 8, 16, 32 or 64-bit integer, preferring unsigned for nonnegative intervals. It returns `None` exactly when none fits. The envelope is the largest interval that stays inside every integer range containing the input. Its ends are ends of those ranges. | MIR widens to the envelope through the checked range join. |
 | [Integer joins](numeric.rs) | R2 | `exact_common` returns the least integer range containing both domains when one exists. The wrapping order places `U64` above every integer. | The caller chooses between value preservation and wrapping. |
-| [Arithmetic ranges](range.rs) | R2 | The range of a result contains the result of every pair of operands. For `+`, `-` and `×` on bounded operands no smaller range does. An operand outside the domain of `%`, a bit operation or a shift leaves the result unbounded. | One [law](law.rs) covers every operator: an operation that is monotone in each argument takes its extremes at the corners of the operand ranges. |
+| [Arithmetic ranges](range.rs) | R2 | The range of a result contains the result of every pair of operands. For `+`, `-`, `×`, `/`, `<<` and `>>` on bounded operands no smaller range does. `&`, `\|` and `^` stay within every integer range that holds both operands. A divisor that can be zero or negative and a negative shift count leave the result unbounded. | One [law](law.rs) covers the arithmetic operators and shifts: an operation that is monotone in each argument takes its extremes at the corners of the operand ranges. Division, remainder and powers of two are those of `vstd`. |
 | [Propagation](law.rs) | R1 | A fact that holds for every initial value and survives every step holds for every value that the steps reach. | For ranges, each assignment, argument and return is a step. A `flow` joins the value into its target. The solver supplies a flow for every step. |
 | [Range joins](range.rs) | R2 | The target of a join contains the values of both ranges. A value that cannot depend on itself keeps the least such range. Any other growing end moves to a fixed end. | The solvers state which values can depend on themselves: a repeated declaration, an assignment, a parameter, a block argument, a return and a slot. |
 | [Range comparisons](range.rs) | R2 | A comparison keeps exactly the integers of a bounded value that the range of the other side allows. A side that no value has reached allows none. | A bounded value is never NaN. MIR supplies the comparisons that dominate an operation and revisits it when a side changes. |
 | [Rounded ranges](range.rs) | R2 | Integers within 2^53 keep their bounds. An end beyond 2^53 becomes open. | Rounding to a double moves no integer across 2^53. |
-| [Integer registers](range.rs) | R2 | For all operands in their ranges, `+`, `-`, `×` and `%` on wrapped operands return the exact number, or its low bits where only those are observed. Rounding and a lost sign of zero rule a register out. For bounded operands, `None` means that no register holding both computes the operation. | `%` covers nonnegative dividends and positive divisors. MIR supplies the ranges, the domain of the operands and the observed bits. |
+| [Integer registers](range.rs) | R2 | For all operands in their ranges, `+`, `-`, `×`, `/`, `%`, `&`, `\|`, `^`, `<<` and `>>` on wrapped operands return the exact result, or its low bits where only those are observed. For a `number`, rounding and a lost sign of zero rule a register out. `None` means that no register holding the operands computes the operation. | Divisors are positive and shift counts nonnegative. `&` needs only its nonnegative mask in the register. MIR supplies the ranges, the preferred register and the observed bits. |
+| [Register choice](numeric.rs) | R2 | The chosen register holds the whole interval. It also covers the preferred integer whenever some register covers both. `None` means that no register holds the interval. | MIR prefers the register that the uses ask for. |
+| [Read bits](range.rs) | R2 | Operands that agree in the read bits give results that agree in the observed bits. `&` with a nonnegative mask reads no more bits than the mask has. `/`, `%`, `>>` and a shift count read every bit. | MIR follows the reads backward through a chain of `bigint` operations. |
 | [Record fields](records.rs) | R3 | Pairing matches names, optionality and mutability on equal-length records. Joining passes both field types to the table and rebuilds the record in left-field order. | The [type table](adapters.rs) supplies compatibility, recursive joins and interning. Completeness of pairing assumes distinct names on the right. |
 | [Absence tests](absence.rs) | R2 | A branch retains exactly the admitted states consistent with its test. Strict tests group omitted values with `undefined`. Loose tests also include `null`. | MIR supplies the input states and the branch outcome. |
 
@@ -169,16 +171,23 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Interval::coverage` | Use the unsigned range as the envelope where a signed integer also fits | Integer coverage |
 | `Integer::exact_common` | Ignore the left operand’s range | Integer joins |
 | `Operator::hull` | Join two opposite corners only | Arithmetic ranges |
-| `Operator::corner` | Accept a negative or infinite left operand of `%` | Arithmetic ranges |
-| `Range::combine_signed_words` | Clear the sign for `\|` and `^` as for `&` | Arithmetic ranges |
+| `Operator::corner` | Accept an infinite dividend of `/` | Arithmetic ranges |
+| `Operator::corner` | Accept the divisor zero | Arithmetic ranges |
+| `Operator::corner` | Truncate the quotient of `>>` toward zero | Arithmetic ranges |
+| `Operator::bits` | Keep the smaller magnitude for `^` | Arithmetic ranges |
 | `Range::below` | Ignore the limit | Range comparisons |
 | `Range::below` | Keep the values below a limit that nothing has reached | Range comparisons |
 | `Range::widen` | Keep a lower end that the next value passes | Range joins |
 | `Range::widen` | Stop between the ends of the registers | Range joins |
-| `Operator::number_register` | Accept a truncated result beyond 2^53 | Integer registers |
-| `Operator::number_register` | Truncate the operands of `%` | Integer registers |
-| `Operator::number_register` | Ignore the operands of `%` and hold its results only | Integer registers |
-| `Operator::number_register` | Return no register where the operands need a wider one | Integer registers |
+| `Operator::register` | Accept a `number` beyond 2^53 | Integer registers |
+| `Operator::register` | Truncate the operands of `%` | Integer registers |
+| `Operator::register` | Ignore the operands of `%` and hold its results only | Integer registers |
+| `Operator::register` | Return no register where the operands need a wider one | Integer registers |
+| `Interval::register` | Stop before `u64` | Register choice |
+| `Interval::register` | Ignore the preferred integer | Register choice |
+| `Operator::read_bits` | Read only the low bits of the left operand of `>>` | Read bits |
+| `Operator::read_bits` | Accept a mask that can be negative | Read bits |
+| `Operator::read_bits` | Treat an operand of `\|` as a mask | Read bits |
 | `Operator::may_return_negative_zero` | Test the sign of the left factor only | Integer registers |
 | `Absence::refine` | Keep all states after a false loose test | Absence tests |
 | `join_records` | Join the left field type with itself | Record fields |

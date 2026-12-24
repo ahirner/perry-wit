@@ -89,7 +89,7 @@ WIT provides fixed-width integers (`u8`..`u64`, `s8`..`s64`) alongside `f32` and
 | WIT type | `.d.ts` type | Guest representation |
 | :--- | :--- | :--- |
 | `u8`, `u16`, `u32`, `s8`, `s16`, `s32` | `number` | Refined `number` (`i32`, `i64` or `f64`) |
-| `u64`, `s64` | `bigint` | `i64` at boundaries, arbitrary-width `bigint` in guest |
+| `u64`, `s64` | `bigint` | `i64` at boundaries and in registers, arbitrary-width `bigint` elsewhere |
 | `f32`, `f64` | `number` | `f64` |
 
 Keeping `u8`..`s32` as `number` in generated `.d.ts` files lets guest code use standard TypeScript arithmetic while giving the compiler range information to emit integer instructions.
@@ -101,6 +101,7 @@ Each numeric SSA value carries an optional integer type (width, signedness) and 
 
 - **Register selection**: Refined integers whose interval fits in 32 bits lower to `i32`. Wider refined integers within ±2<sup>53</sup> lower to `i64`. Every other `number` stays in `f64`, so results beyond ±2<sup>53</sup> round as in JavaScript.
 - **Bitwise results**: `&`, `|`, `^`, `~`, `<<`, `>>`, and `Math.imul` produce `s32` values and `>>>` produces `u32`, lowering to `i32` instructions even for unrefined `f64` operands (converted via `ToInt32`). When every consumer needs only the low bits and the exact result lies within ±2<sup>53</sup>, feeding refined arithmetic such as `(a + b) | 0` on `u32` values stays in `i32`. A product of two `u32` values can round, so `(a * b) | 0` multiplies in `f64` first (`a = b = 4294967295` yields `0`). Uses observing the full value widen to a larger register when overflow is possible, leaving bitwise consumers to truncate at their own use.
+- **`bigint` registers**: Arithmetic, bitwise operators and shifts on `bigint` compute in an `i64` or `u64` register whose range holds every result, and on the heap otherwise. A mask of up to 64 bits, as in `(h * p) & 0xffffffffffffffffn` or `BigInt.asUintN(64, h * p)`, needs only the low bits of its operand, so the whole chain stays in one register. `BigInt(number)` and `Number(bigint)` keep the register while the value is exact.
 - **Register-width intermediates**: Required widths stay at register size (32 or 64 bits) during computation. Narrowing to 8 or 16 bits happens only at the WIT boundary.
 - **Literals**: An integer literal adopts a required width only when its value fits. Larger literals stay in `f64` until converted at the boundary.
 - **Loops**: At a join point, an interval may grow once before widening to the bounds of its register type, or to unbounded endpoints for unrefined numbers. A counter or sum that outgrows its register while its range still expands becomes an `f64` when a use observes its full value.
@@ -152,7 +153,7 @@ Compiling this pair with `--core-only` emits:
 
 - **Incoming `u8`..`s16`**: The export adapter masks `u8` and `u16` arguments and sign-extends `s8` and `s16` arguments.
 - **Outgoing `u8`..`s32`**: Values convert with JavaScript typed-array semantics (`ToUint8` through `ToInt32`), truncating toward zero, mapping `NaN` and `±Infinity` to `0`, and wrapping modulo 2<sup>N</sup>. Integer and `f64` code paths produce identical results.
-- **`u64`, `s64` (`bigint`)**: A direct WIT import argument also accepts a `number` literal whose value is a safe integer in the declared range. Out-of-range `bigint` returns trap at the boundary. Inside guest code, `+`, `-`, unary `-`, comparisons and `toString()` support arbitrary width. `*`, `/`, `%` and `BigInt(number)` require 64-bit operands. `JSON.parse` and `JSON.stringify` read and write record fields declared as `u64` or `s64` with all their digits, where Node throws `TypeError`.
+- **`u64`, `s64` (`bigint`)**: A direct WIT import argument also accepts a `number` literal whose value is a safe integer in the declared range. Out-of-range `bigint` returns trap at the boundary. Inside guest code, a `bigint` has arbitrary width. `JSON.parse` and `JSON.stringify` read and write record fields declared as `u64` or `s64` with all their digits, where Node throws `TypeError`.
 
 ```wit check=boundaries
 package example:boundaries@0.1.0;

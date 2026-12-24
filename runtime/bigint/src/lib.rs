@@ -160,7 +160,7 @@ pub(crate) extern "C" fn std_bigint_rem(a: &Integer, b: &Integer) -> *mut Intege
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_bigint_pow(base: &Integer, power: &Integer) -> *mut Integer {
     if power.negative != 0 {
-        perry_rt_sys::raise_static!(runtime::RANGE_ERROR, "Negative exponent");
+        perry_rt_sys::raise_static!(runtime::RANGE_ERROR, "Exponent must be positive");
         return ptr::null_mut();
     }
     if power.is_zero() {
