@@ -6,6 +6,10 @@ use crate::{
     CompareOp, CondBrOp, Integer, Intrinsic, IntrinsicOp, NumericCastOp, StringLenOp,
     facts::MirInteger,
 };
+use perry_abi::{
+    join::Monotone as _,
+    layout::{numeric::Interval, range::Range},
+};
 use pliron::{
     basic_block::BasicBlock,
     builtin::{
@@ -34,7 +38,6 @@ fn literal(ctx: &Context, value: Value) -> Option<u64> {
     let op = Operation::get_op::<ConstantOp>(value.defining_op()?, ctx)?;
     let attr = op.get_attr_builtin_constant_value(ctx)?;
     let value = crate::attrs::Integral::of(ctx, &**attr)?.literal()?;
-    use perry_abi::{join::Monotone as _, layout::numeric::Interval};
     let exact = Interval::point(value).is_subset_of(Interval::CONSECUTIVE_DOUBLES);
     value.try_into().ok().filter(|_| exact)
 }
@@ -118,9 +121,12 @@ impl CountedLoop {
                 && literal(ctx, entry.deref(ctx).get_operand(position)) == Some(0))
             .then_some(())
         };
-        if let Some(limit) = literal(ctx, bound)
-            && u32::try_from(limit).is_ok()
-        {
+        let counts_to = |limit: u64| {
+            let trips = Range::Bounds(Interval::up_to(limit.into()));
+            trips.is_subset_of(Range::Bounds(perry_abi::layout::array::dense_lengths()))
+                && Integer::from_type(ctx, index.get_type(ctx)).is_none_or(|int| trips.fits(int))
+        };
+        if literal(ctx, bound).is_some_and(counts_to) {
             increments(index_pos, index)?;
             let store = body.deref(ctx).iter(ctx).find(|&item| {
                 Operation::is_op::<ArraySetOp>(item, ctx)
@@ -153,7 +159,10 @@ impl CountedLoop {
         if integer.width() > 32 {
             return None;
         }
-        let unsigned = integer.signedness() == Signedness::Unsigned;
+        let unsigned = Integer::from_type(ctx, bound.get_type(ctx))
+            .map_or(integer.signedness() == Signedness::Unsigned, |int| {
+                !int.signed()
+            });
         let length = input
             .defining_op()
             .filter(|&def| crate::is_any::<(ArrayLenOp, StringLenOp)>(ctx, def));
@@ -248,7 +257,9 @@ pub(super) fn fold(root: Ptr<Operation>, ctx: &mut Context) -> IRStatus {
             let inputs = vec![zero.get_result(ctx), count.bound];
             let max = IntrinsicOp::new(ctx, Intrinsic::MathMax, inputs);
             rewriter.insert_op(ctx, &max);
-            max.get_operation().deref(ctx).get_result(0)
+            let trips = max.get_operation().deref(ctx).get_result(0);
+            trips.set_type(ctx, ty);
+            trips
         };
         let compared = count.comparison.deref(ctx).get_operand(0);
         if let Some(cast) = compared.defining_op() {

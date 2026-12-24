@@ -87,7 +87,7 @@ impl Operator {
                 let quotient = if y == i128::MAX { 0 } else { x / y };
                 (quotient, quotient)
             }
-            Self::Rem if y >= 1 => {
+            Self::Rem if !is_open_end(x) && y >= 1 => {
                 let upper = if y == i128::MAX { y } else { y - 1 };
                 let lower = negate(upper);
                 if x < 0 {
@@ -131,7 +131,7 @@ impl Operator {
         if matches!(self, Self::And | Self::Or | Self::Xor) {
             return Some(self.bits(a, b));
         }
-        match self.hull(a, b) {
+        match self.hull(a.opened(), b.opened()) {
             Some(Interval::FULL) => None,
             hull => hull,
         }
@@ -213,27 +213,33 @@ impl Operator {
             (_, Range::Bounds(a), Range::Bounds(b), _) => a.join(b),
             _ => return None,
         };
-        if precision == Precision::Double
-            && (!held.is_subset_of(Interval::CONSECUTIVE_DOUBLES)
-                || observed == ObservedBits::All && self.may_return_negative_zero(lhs, rhs))
+        if precision == Precision::Exact {
+            return held.register(domain);
+        }
+        if !held.is_subset_of(Interval::CONSECUTIVE_DOUBLES)
+            || observed == ObservedBits::All && self.may_return_negative_zero(lhs, rhs)
         {
             return None;
         }
-        if keeps_low_bits {
-            return Some(domain);
+        match (keeps_low_bits, lhs, rhs) {
+            (true, _, _) if domain.bits() < 64 => Some(domain),
+            (true, Range::Bounds(a), Range::Bounds(b)) => a.join(b).register(domain),
+            (false, Range::Bounds(a), Range::Bounds(b)) => a.join(b).join(held).register(domain),
+            _ => None,
         }
-        held.register(domain)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.rises_at_most(lhs, rhs, out)))]
     pub fn rise(self, lhs: Range, rhs: Range) -> Option<i128> {
         match (self, lhs, rhs) {
             (_, Range::Bottom, _) | (_, _, Range::Bottom) => Some(0),
-            (Self::Add, _, Range::Bounds(added)) if !is_open_end(added.upper) => Some(added.upper),
-            (Self::Sub, _, Range::Bounds(taken)) if !is_open_end(taken.lower) => Some(-taken.lower),
-            (_, Range::Bounds(held), _)
+            (Self::Add, _, Range::Bounds(added)) if added.upper < i128::MAX => Some(added.upper),
+            (Self::Sub, _, Range::Bounds(taken)) if taken.lower > i128::MIN => Some(-taken.lower),
+            (Self::And, Range::Bounds(held), _) if held.lower >= 0 => Some(0),
+            (_, Range::Bounds(held), Range::Bounds(by))
                 if held.lower >= 0
-                    && matches!(self, Self::Div | Self::Rem | Self::Shr | Self::And) =>
+                    && (matches!(self, Self::Div | Self::Rem) && by.lower >= 1
+                        || self == Self::Shr && by.lower >= 0) =>
             {
                 Some(0)
             }
@@ -269,12 +275,16 @@ impl Operator {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.returns_negative_zero(lhs, rhs) ==> out, lhs.nonempty() && rhs.nonempty() && out ==> self.returns_negative_zero(lhs, rhs)))]
     pub fn may_return_negative_zero(self, lhs: Range, rhs: Range) -> bool {
-        match (self, lhs, rhs) {
+        match (
+            self,
+            lhs.integers(Precision::Exact),
+            rhs.integers(Precision::Exact),
+        ) {
             (Self::Mul, Range::Bounds(a), Range::Bounds(b)) => {
                 a.lower < 0 && b.lower <= 0 && b.upper >= 0
                     || b.lower < 0 && a.lower <= 0 && a.upper >= 0
             }
-            (Self::Rem, Range::Bounds(a), _) => a.lower < 0,
+            (Self::Rem, Range::Bounds(a), Range::Bounds(_)) => a.lower < 0,
             _ => false,
         }
     }
@@ -308,7 +318,7 @@ fn spread(bits: u128, by: u32) -> u128 {
     bits | bits >> by
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures v <= out, brackets::filled(out), forall |m: i128| v <= m && #[trigger] brackets::filled(m) ==> out <= m))]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures brackets::nearest_filled(v, out)))]
 pub(super) fn filled(v: i128) -> i128 {
     let bits = if v < 0 { 0 } else { v as u128 };
     let bytes = spread(spread(spread(bits, 1), 2), 4);
@@ -335,6 +345,21 @@ fn product(x: i128, y: i128) -> Option<i128> {
             _ if (x < 0) == (y < 0) => Some(i128::MAX),
             _ => Some(i128::MIN),
         },
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Interval {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.opens(), covers(out.values(), self.values()), self.bounded() ==> out == self))]
+    fn opened(self) -> Self {
+        Self {
+            lower: if self.lower <= -i128::MAX {
+                i128::MIN
+            } else {
+                self.lower.min(i128::MAX - 1)
+            },
+            upper: self.upper.max(1 - i128::MAX),
+        }
     }
 }
 
@@ -450,7 +475,11 @@ impl Range {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(r) ==> self.held_in(r.range())))]
     pub fn register(self, domain: Integer) -> Option<Integer> {
-        Some(domain)
+        match self {
+            Self::Bottom => Some(domain),
+            Self::Bounds(held) => held.register(domain),
+            Self::Unknown => None,
+        }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires word.width() == 32, operator.shifts() || operator.is_bitwise() || operator is Mul, ensures

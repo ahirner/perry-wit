@@ -22,12 +22,12 @@ impl Slack {
     /// The claim about an operand that proves this one about a result `rise` above it.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.moves_by(-rise, out)))]
     pub(super) fn before_rise(self, rise: i128) -> Option<Self> {
-        Some(Self(self.0 - rise))
+        Some(Self(self.0.checked_sub(rise)?))
     }
 
     /// The claim about the larger side of an order that proves this one about the smaller side.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.moves_by(if strict { 1 } else { 0 }, out)))]
     pub(super) fn before_order(self, strict: bool) -> Option<Self> {
-        Some(Self(self.0 + strict as i128))
+        Some(Self(self.0.checked_add(strict as i128)?))
     }
 }

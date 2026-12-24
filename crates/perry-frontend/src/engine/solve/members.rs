@@ -398,10 +398,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             return false;
         }
         let prototypes = Homes::of(self.prototypes(kind));
-        let array = kind.is_array() || matches!(kind, TyKind::Tuple(_));
         let reached = self.facts.reaches(reader, prototypes);
         let member = name.map(|name| self.types.intern_name(name));
-        origins::Probe::guarding(member, array, reached)
+        origins::Probe::guarding(member, reached)
             .is_some_and(|probe| self.has_property(reader, self.operand(object).origin, probe))
     }
 

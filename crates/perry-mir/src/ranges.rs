@@ -72,7 +72,7 @@ impl Object {
     }
 }
 
-/// Operations during which a view may be detached: calls, awaits and BYOB reads.
+/// Operations during which a view may be detached: calls, awaits, transfers and BYOB reads.
 fn may_detach(ctx: &Context, op: Ptr<Operation>) -> bool {
     crate::is_any::<(
         crate::ForeignOp,
@@ -81,7 +81,10 @@ fn may_detach(ctx: &Context, op: Ptr<Operation>) -> bool {
         AsyncCallOp,
         AwaitOp,
     )>(ctx, op)
-        || intrinsic(ctx, op) == Some(Intrinsic::ReaderReadByob)
+        || matches!(
+            intrinsic(ctx, op),
+            Some(Intrinsic::ReaderReadByob | Intrinsic::BufferTransfer)
+        )
 }
 
 enum Proof {

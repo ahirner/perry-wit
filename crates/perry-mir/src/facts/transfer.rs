@@ -7,6 +7,7 @@ use crate::{
     attrs::{BinaryKind, Integral},
     control::CondBrOp,
     intrinsics::{BuiltinContract, Intrinsic},
+    join::Monotone,
     semantics::{OperationKind, Projection},
     types::PromiseType,
 };
@@ -166,6 +167,13 @@ impl Solver {
         let [lhs, rhs] = ranges;
         let precision = precision(ctx, result);
         let range = arithmetic_range(kind, lhs, rhs, precision);
+        if fact == Fact::Literal
+            && precision == Precision::Double
+            && kind.operator().may_return_negative_zero(lhs, rhs)
+        {
+            self.require(id, result, Demand::Original);
+            fact = Fact::Original;
+        }
         if !result.get_type(ctx).deref(ctx).is::<IntegerType>()
             && let Some(integer) = fact.integer()
         {
@@ -219,12 +227,6 @@ impl Solver {
                 for input in inputs.clone() {
                     self.require(id, input, Demand::Observed(required));
                 }
-                let mut fact = self.arithmetic(ctx, id, inputs.clone(), result);
-                if matches!(self.analysis.states[id].usage(result), Demand::Observed(_))
-                    && fact.integer().is_some_and(|integer| integer.bits() <= 32)
-                {
-                    fact = Fact::Original;
-                }
                 let zero = Range::Bounds(Interval::point(0));
                 let first = range(self, operation.get_operand(0));
                 let range = if contract == BuiltinContract::Abs {
@@ -234,6 +236,15 @@ impl Solver {
                     let second = range(self, operation.get_operand(1));
                     first.extreme(second, contract == BuiltinContract::Max)
                 };
+                let mut fact = self.arithmetic(ctx, id, inputs.clone(), result);
+                if !result.get_type(ctx).deref(ctx).is::<IntegerType>()
+                    && let Some(integer) = fact.integer()
+                {
+                    let held = inputs.fold(range, |held, input| {
+                        held.join(self.analysis.states[id].range(input))
+                    });
+                    fact = held.register(integer).map_or(Fact::Original, Fact::Integer);
+                }
                 (fact, range.clamp(fact.integer()))
             }
             BuiltinContract::ByteLength => (

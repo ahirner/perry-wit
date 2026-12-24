@@ -10,13 +10,9 @@ impl Implementations {
     pub(crate) open(super) spec fn sound(self) -> bool {
         btree_map_inv(&self.0) && forall |f: u32| #[trigger] self.0@.contains_key(f) ==> self.0@.contains_key(self.0@[f]) && self.0@[self.0@[f]] == self.0@[f]
     }
-    pub(crate) open(super) spec fn assigned(self, z: Self, f: u32, implementation: u32, out: bool) -> bool {
-        &&& btree_map_inv(&z.0) && z.0@ == self.0@.insert(f, implementation)
-        &&& out == (self.0@.contains_key(f) ==> self.0@[f] == implementation)
-    }
-    pub(crate) open(super) spec fn admits(self, f: u32, variant: u32) -> bool { self.0@.contains_key(f) ==> self.0@[f] == variant }
+    pub(crate) open(super) spec fn allows(self, f: u32, variant: u32) -> bool { self.0@.contains_key(f) ==> self.0@[f] == variant }
     pub(crate) open(super) spec fn selected(self, z: Self, generic: u32, variant: u32, out: bool) -> bool {
-        &&& out == (self.admits(generic, variant) && self.admits(variant, variant))
+        &&& out == (self.allows(generic, variant) && self.allows(variant, variant))
         &&& forall |f: u32| #[trigger] z.runs(f) == if out && f == generic { variant } else { self.runs(f) }
     }
     pub(crate) open(super) spec fn implements(self, functions: Set<u32>) -> bool { projected(functions, |f: u32| self.runs(f)) }

@@ -48,12 +48,16 @@ pub enum Elements {
 }
 
 /// The largest allocation fits a signed pointer offset after either allocator adds metadata.
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |bytes: int| 0 <= bytes ==> (allocatable(bytes) <==> bytes <= out)))]
+fn largest_allocation() -> u32 {
+    i32::MAX as u32 / ALLOCATION_PAGE * ALLOCATION_PAGE - ALLOCATION_HEADER
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures holds_every_dense_length(out)))]
 pub fn dense_lengths() -> Interval {
-    let bytes = i32::MAX as u32 / ALLOCATION_PAGE * ALLOCATION_PAGE - ALLOCATION_HEADER;
     Interval {
         lower: 0,
-        upper: (bytes / SLOT) as i128,
+        upper: (largest_allocation() / SLOT) as i128,
     }
 }
 
@@ -84,7 +88,11 @@ pub fn dense_capacity(current: u32, length: u32) -> Option<u32> {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures leaves_room(live, out)))]
 pub fn table_capacity(live: u32) -> Option<u32> {
-    Some(filled((live * 2).max(8) as i128 - 1) as u32 + 1)
+    let buckets = filled(live.max(4) as i128 * 2 - 1) + 1;
+    if buckets > (largest_allocation() / 4) as i128 {
+        return None;
+    }
+    Some(buckets as u32)
 }
 
 /// An overwrite keeps the prefix, an append grows it once, and a gap needs a property.

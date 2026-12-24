@@ -1,5 +1,6 @@
 verus! {
 use crate::law::faithful;
+broadcast use crate::range::brackets::filling_stays_below_the_double;
 pub open spec fn held(total: int, unit: StringUnit) -> Option<u32> {
     if total <= match unit { StringUnit::Bytes => u32::MAX as int / 4, StringUnit::Utf16 => MAX_STRING_UNITS as int } { Some(total as u32) } else { None }
 }
@@ -10,10 +11,10 @@ pub open spec fn read_from_words(i: Interval) -> bool {
 }
 /// The free half pays for the next resize.
 pub open spec fn leaves_room(live: u32, buckets: Option<u32>) -> bool {
-    let least = if live < 2 { 2int } else { live as int };
+    let least = if live < 4 { 4int } else { live as int };
     match buckets {
         Some(n) => 2 * live <= n && 8 <= n && n <= 4 * least && crate::range::brackets::filled((n - 1) as i128) && allocatable(n * 4),
-        None => !allocatable(live * 16),
+        None => !allocatable(least * 16),
     }
 }
 pub open spec fn holds_every_dense_length(i: Interval) -> bool { read_from_words(i) && i.lower == 0 && 0 <= i.upper && allocatable(i.upper * 8) && !allocatable((i.upper + 1) * 8) }

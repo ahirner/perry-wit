@@ -207,7 +207,7 @@ fn operand_types(
                 .deref(ctx)
                 .value();
         }
-        OperationKind::NumericCast | OperationKind::Stringify => {
+        OperationKind::NumericCast => {
             expected[0] = operand_ty(ctx, 0);
         }
         OperationKind::Binary { .. } => expected.fill(result_ty(ctx)),

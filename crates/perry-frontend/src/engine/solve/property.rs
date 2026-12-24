@@ -57,12 +57,11 @@ impl Probe {
 
     /// The question to deny before a built-in member is used without a lookup.
     /// Without a name, only the prototype matters.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures guards(reached, array, member, out)))]
-    pub(super) fn guarding(member: Option<NameId>, array: bool, reached: bool) -> Option<Self> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures guards(reached, member, out)))]
+    pub(super) fn guarding(member: Option<NameId>, reached: bool) -> Option<Self> {
         match member {
             _ if !reached => None,
-            Some(name) if !array => Some(Self::Hiding(name)),
-            Some(name) => Some(Self::Prototype(Property::Field(name))),
+            Some(name) => Some(Self::Hiding(name)),
             None => Some(Self::Prototype(Property::Any)),
         }
     }
@@ -297,11 +296,6 @@ impl Changes {
 }
 
 impl Property {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures moves(self) ==> out))]
-    pub(super) fn moves_array(self, types: &TypeTable) -> bool {
-        self.overlaps(Self::Element, types)
-    }
-
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.bucket()))]
     pub(super) fn bucket(self) -> Option<NameId> {
         match self {

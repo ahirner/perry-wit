@@ -1,7 +1,7 @@
 use crate::law::{Cases, Order, between, corners_bound_box, covers, least, monotone_in_each_argument};
 pub use brackets::*;
 verus! {
-broadcast use { crate::law::dominated, crate::law::reflexive, brackets::image_covers_results, brackets::exact_results_include_corners, brackets::signed, brackets::doubles_reach_their_ends, brackets::corners_bound_operands, brackets::smaller_operands_give_fewer_results, brackets::counts_exceed_registers, brackets::quotients_by_powers_stay_bounded, brackets::powers_are_bounded, brackets::signs_split_results, brackets::magnitudes_bound_bits, brackets::register_ends_are_filled, brackets::spread_bits_fill, brackets::words_hold_results, brackets::low_bits_suffice, brackets::masks_hide_high_bits, brackets::high_bits_reach_low_bits, vstd::bits::lemma_u128_shl_is_mul, brackets::knowing_integers_keeps_values, brackets::division_stays_within_the_dividend, brackets::negative_factors_of_zero, brackets::registers_compute, brackets::computing_registers_hold_results, brackets::bounded_results_have_ends, brackets::registers_keep_low_bits, brackets::computing_registers_hold_brackets, brackets::ends_give_the_greatest_rise, brackets::parts_do_not_rise };
+broadcast use { crate::law::dominated, crate::law::reflexive, brackets::filling_stays_below_the_double, brackets::image_covers_results, brackets::exact_results_include_corners, brackets::signed, brackets::doubles_reach_their_ends, brackets::corners_bound_operands, brackets::smaller_operands_give_fewer_results, brackets::counts_exceed_registers, brackets::quotients_by_powers_stay_bounded, brackets::powers_are_bounded, brackets::signs_split_results, brackets::magnitudes_bound_bits, brackets::register_ends_are_filled, brackets::spread_bits_fill, brackets::words_hold_results, brackets::low_bits_suffice, brackets::masks_hide_high_bits, brackets::high_bits_reach_low_bits, vstd::bits::lemma_u128_shl_is_mul, brackets::knowing_integers_keeps_values, brackets::division_stays_within_the_dividend, brackets::negative_factors_of_zero, brackets::registers_compute, brackets::computing_registers_hold_results, brackets::bounded_results_have_ends, brackets::registers_keep_low_bits, brackets::computing_registers_hold_brackets, brackets::ends_give_the_greatest_rise, brackets::parts_do_not_rise };
 impl Order for Range {
     open spec fn le(self, b: Self) -> bool {
         match (self, b) { (Self::Bottom, _) | (_, Self::Unknown) => true, (Self::Bounds(x), Self::Bounds(y)) => x.le(y), _ => false }
@@ -29,6 +29,15 @@ pub mod brackets {
     pub open spec fn agree(bits: Option<Integer>, x: int, y: int) -> bool { match bits { Some(r) => r.wrapped(x) == r.wrapped(y), None => x == y } }
     pub open spec fn power(y: int) -> int { if y >= 127 { ceiling() } else { pow2(max(y, 0) as nat) as int } }
     pub open spec fn filled(m: i128) -> bool { m >= 0 && m as u128 & add(m as u128, 1) == 0 }
+    pub open spec fn nearest_filled(v: i128, m: i128) -> bool { v <= m && filled(m) && forall |k: i128| v <= k && #[trigger] filled(k) ==> m <= k }
+    pub broadcast proof fn filling_stays_below_the_double(v: i128, m: i128)
+        requires #[trigger] nearest_filled(v, m), v >= 1,
+        ensures m < 2 * v,
+    {
+        let w = m as u128;
+        assert(w & add(w, 1) == 0 && w <= 0x7fff_ffff_ffff_ffff_ffff_ffff_ffff_ffff ==> (w / 2) & add(w / 2, 1) == 0) by (bit_vector);
+        assert(filled((m / 2) as i128));
+    }
     pub open spec fn largest_remainder(y: int) -> int { if y >= ceiling() { ceiling() } else { y - 1 } }
     pub open spec fn largest_consecutive_double() -> int { 0x20_0000_0000_0000 }
     pub open spec fn consecutive_double(v: int) -> bool { -largest_consecutive_double() <= v <= largest_consecutive_double() }
@@ -148,8 +157,9 @@ pub mod brackets {
         pub open spec fn brackets(self, a: Range, b: Range, i: Interval) -> bool {
             a matches Range::Bounds(p) && b matches Range::Bounds(q) && self.within_box(p, q) && least_around_results(self, p, q, i)
         }
-        pub open spec fn signs_a_zero(self, a: Interval, b: Interval) -> bool {
-            self is Mul && (a.lower < 0 && b.lower <= 0 <= b.upper || b.lower < 0 && a.lower <= 0 <= a.upper) || self is Rem && a.lower < 0
+        pub open spec fn signs_a_zero(self, a: Range, b: Range) -> bool {
+            &&& a.known_integers(Precision::Exact) matches Range::Bounds(a) && b.known_integers(Precision::Exact) matches Range::Bounds(b)
+                && (self is Mul && (a.lower < 0 && b.lower <= 0 <= b.upper || b.lower < 0 && a.lower <= 0 <= a.upper) || self is Rem && a.lower < 0)
         }
         pub open spec fn returns_negative_zero(self, a: Range, b: Range) -> bool {
             exists |x: int, y: int| modeled(x) && modeled(y) && a.values()(x) && b.values()(y) && #[trigger] self.negative_zero(x, y)
@@ -420,15 +430,16 @@ pub mod brackets {
         }
         if a == x && y <= z { lemma_div_is_ordered_by_denominator(abs(a) as int, p, q); }
     }
-    pub broadcast proof fn negative_factors_of_zero(op: Operator, a: Interval, b: Interval)
+    pub broadcast proof fn negative_factors_of_zero(op: Operator, a: Range, b: Range)
         ensures
-            #[trigger] op.returns_negative_zero(Range::Bounds(a), Range::Bounds(b)) ==> op.signs_a_zero(a, b),
-            a.bounded() && b.bounded() && op.signs_a_zero(a, b) ==> op.returns_negative_zero(Range::Bounds(a), Range::Bounds(b)),
+            #[trigger] op.returns_negative_zero(a, b) ==> op.signs_a_zero(a, b),
+            a.nonempty() && b.nonempty() && op.signs_a_zero(a, b) ==> op.returns_negative_zero(a, b),
     {
+        let some = |r: Range| match r { Range::Bounds(i) => i.lower as int, _ => -1 };
         assert(forall |x: int, y: int| #[trigger] op.negative_zero(x, y) ==> op is Rem && x < 0 || op is Mul && (x < 0 && y == 0 || y < 0 && x == 0)) by { signs(); }
-        assert(op is Rem && a.lower < 0 ==> op.negative_zero(a.lower as int, b.lower as int));
-        assert(op is Mul && a.lower < 0 ==> op.negative_zero(a.lower as int, 0)) by { signs(); }
-        assert(op is Mul && b.lower < 0 ==> op.negative_zero(0, b.lower as int)) by { signs(); }
+        assert(op is Rem && some(a) < 0 ==> op.negative_zero(some(a), some(b)));
+        assert(op is Mul && some(a) < 0 ==> op.negative_zero(some(a), 0)) by { signs(); }
+        assert(op is Mul && some(b) < 0 ==> op.negative_zero(0, some(b))) by { signs(); }
     }
     proof fn signs() ensures forall |x: int, y: int| #[trigger] (x * y) == 0 <==> x == 0 || y == 0 {
         assert forall |x: int, y: int| #[trigger] (x * y) == 0 <==> x == 0 || y == 0 by { signed(x, y); }
