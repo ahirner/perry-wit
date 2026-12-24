@@ -29,39 +29,31 @@ impl Worklist {
         self.pending.is_empty()
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).coherent(), ensures final(self).listed(old(self)@), final(self).marks@ == Set::<usize>::empty()))]
-    fn pack(&mut self) {
-        #[cfg_attr(verus_keep_ghost, verus_spec(k => invariant old(self).rotated(*self, k.index@ as int)))]
-        for _ in 0..self.pending.len() {
-            let Some(job) = self.pending.pop_back() else {
-                continue;
-            };
-            if self.marks.remove(job.index()) {
-                self.pending.push_front(job);
-            }
-        }
-        self.canceled = 0;
-    }
-
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).sound(), ensures final(self).sound(), final(self)@ =~= old(self)@.remove(job)))]
     pub(super) fn cancel(&mut self, job: Reader) {
         if self.marks.remove(job.index()) {
             self.canceled += 1;
             if self.canceled > self.pending.len() / 2 {
-                self.pack();
-                #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant self.listed(old(self)@.remove(job)), self.restored(it.index@ as int)))]
-                for &live in self.pending.iter() {
-                    self.marks.insert(live.index());
+                let mut live = VecDeque::new();
+                self.drain(&mut live);
+                #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.sound(), refilled(old(self)@.remove(job), self@, live@), decreases live@.len()))]
+                while let Some(reader) = live.pop_front() {
+                    self.insert(reader);
                 }
             }
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).sound(), ensures final(self).sound(), final(self)@ =~= Set::<Reader>::empty(), final(wave)@.no_duplicates(), final(wave)@.to_set() == old(self)@))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).coherent(), ensures final(self).sound(), final(self)@ =~= Set::<Reader>::empty(), final(wave)@.no_duplicates(), final(wave)@.to_set() =~= old(self)@))]
     pub(super) fn drain(&mut self, wave: &mut VecDeque<Reader>) {
         wave.clear();
-        self.pack();
-        std::mem::swap(&mut self.pending, wave);
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant old(self).split(*self, wave@), decreases self.pending@.len()))]
+        while let Some(job) = self.pending.pop_back() {
+            if self.marks.remove(job.index()) {
+                wave.push_front(job);
+            }
+        }
+        self.canceled = 0;
     }
 }
 
