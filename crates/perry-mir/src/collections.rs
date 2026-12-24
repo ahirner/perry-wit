@@ -140,7 +140,7 @@ op_schema! {
 
 op_schema! {
     /// Write an indexed element, extending the array with holes up to the destination; an index
-    /// that is no array index throws `RangeError`.
+    /// beyond the longest array throws `RangeError`.
     pub ArraySetOp(array, index, value) -> infallible;
     name = "perry.array_set";
     format = "$0 `[` $1 `] = ` $2";

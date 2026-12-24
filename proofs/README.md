@@ -27,7 +27,7 @@
 | Scope | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
 | [Array capacity](native.rs) | R2 | A request succeeds exactly when it fits a signed 32-bit offset after an 8-byte header and rounding to 1,024 bytes. Capacity covers the request and at least doubles when possible. | Slots occupy 8 bytes. The allocator supplies the memory. |
-| [Dense arrays](../runtime/abi/src/layout/native.rs) | R2 | A known length or last index plus one qualifies exactly when its slots fit. Unknown extents fail. Overwrites keep the dense prefix, appends extend it by one, and gaps or `u32::MAX` require another path. | The frontend supplies bounds. The property store supplies the prefix and handles sparse writes. |
+| [Dense arrays](../runtime/abi/src/layout/native.rs) | R2 | A known length or last index plus one qualifies exactly when its slots fit. Unknown extents fail. Overwrites keep the dense prefix, appends extend it by one, and gaps or `u32::MAX` require another path. Every length and every index that can be written has one 32-bit word, whether its register is signed or not. | The frontend supplies bounds. The property store supplies the prefix and handles sparse writes. |
 | [Index bounds](bounds.rs) | R2 | A write calls for a property exactly when the range of its key contains a number that no dense allocation holds. Negative, fractional and unknown keys do. | The solver joins every value that a binding receives into its range. Below an array’s own length, a key outside the indices throws `RangeError`. |
 | [Stored ranges](property.rs) | R2 | The range of a read is the least one that contains every number stored under its key. An accessor, a reconfiguration, a replaced prototype or an unknown origin leaves it unbounded. | The solver supplies every row under the key and follows parameters to the arguments of the calls. |
 | [String length](native.rs) | R2 | `prefix + count × width` succeeds exactly through 1,073,741,823 bytes or 536,870,888 UTF-16 units. | Callers supply the spans, repetition count and unit. |
@@ -194,7 +194,9 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `paired_records` | Pair fields that differ in optionality | Record fields |
 | `Elements::capacity` | Omit the header from the limit | Array capacity |
 | `ArrayExtent::dense` | Accept an unknown extent | Dense arrays |
-| `IndexBound::needs_property` | Ignore the lower end of the key range | Index bounds |
+| `dense_indices` | Count the longest length as an index | Dense arrays, Index bounds |
+| `byte_lengths` | Admit the word of -1 | Dense arrays |
+| `needs_property` | Ignore the lower end of the key range | Index bounds |
 | `Solver::local_range` | Ignore the comparisons that limit a local | `a_write_needs_a_property_only_if_the_range_of_its_key_leaves_the_dense_indices` |
 | `Solver::receive_ranges` | Leave a parameter without a supplied argument unchanged | `a_write_needs_a_property_only_if_the_range_of_its_key_leaves_the_dense_indices` |
 | `Solver::local_range` | Track a local that a closure rebinds | `a_write_needs_a_property_only_if_the_range_of_its_key_leaves_the_dense_indices` |
