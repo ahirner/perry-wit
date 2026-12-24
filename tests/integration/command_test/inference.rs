@@ -1180,8 +1180,10 @@ for (const a of values) {
   }
   console.log(row.join(" "));
 }
+const typed = (n: number): number => n | 2n;
+try { typed(3); } catch (e) { console.log(e.name); }
 "#,
-            "TypeError TypeError TypeError TypeError TypeError\nTypeError 6 6 0 0 128 2 -1 -3 192 0 RangeError TypeError\nTypeError 2 -1 -3 -1 192 -5 -5 0 -160 255 RangeError TypeError\nTypeError 0 18446744073709551623 18446744073709551623 288230376151711744 64 18446744073709551617 -5 -18446744073709551622 590295810358705651744 0 RangeError TypeError\nTypeError TypeError TypeError TypeError TypeError\n",
+            "TypeError TypeError TypeError TypeError TypeError\nTypeError 6 6 0 0 128 2 -1 -3 192 0 RangeError TypeError\nTypeError 2 -1 -3 -1 192 -5 -5 0 -160 255 RangeError TypeError\nTypeError 0 18446744073709551623 18446744073709551623 288230376151711744 64 18446744073709551617 -5 -18446744073709551622 590295810358705651744 0 RangeError TypeError\nTypeError TypeError TypeError TypeError TypeError\nTypeError\n",
         ),
         (
             "reflective_calls_validate_targets_before_reading_the_list",
