@@ -1,7 +1,7 @@
 use crate::law::{Cases, Order, between, corners_bound_box, covers, least, monotone_in_each_argument};
 pub use brackets::*;
 verus! {
-broadcast use { crate::law::dominated, crate::law::reflexive, brackets::image_covers_results, brackets::exact_results_include_corners, brackets::signed, brackets::results_cover_signed_words, brackets::corners_bound_operands, brackets::remainders_stay_below_the_dividend, brackets::negative_factors_of_zero, brackets::registers_compute, brackets::computing_registers_hold_results, brackets::bounded_results_have_ends, brackets::registers_keep_low_bits, brackets::computing_registers_hold_brackets };
+broadcast use { crate::law::dominated, crate::law::reflexive, brackets::image_covers_results, brackets::exact_results_include_corners, brackets::signed, brackets::results_cover_signed_words, brackets::corners_bound_operands, brackets::division_stays_within_the_dividend, brackets::negative_factors_of_zero, brackets::registers_compute, brackets::computing_registers_hold_results, brackets::bounded_results_have_ends, brackets::registers_keep_low_bits, brackets::computing_registers_hold_brackets };
 impl Order for Range {
     open spec fn le(self, b: Self) -> bool {
         match (self, b) { (Self::Bottom, _) | (_, Self::Unknown) => true, (Self::Bounds(x), Self::Bounds(y)) => x.le(y), _ => false }
@@ -25,6 +25,9 @@ mod brackets {
     pub open spec fn signed_operands(x: int, y: int) -> bool { true }
     pub open spec fn as_signed_word(v: int) -> i32 { (v % 0x1_0000_0000) as u32 as i32 }
     pub open spec fn smaller(x: int, y: int) -> int { if x < y { x } else { y } }
+    pub open spec fn larger(x: int, y: int) -> int { if x < y { y } else { x } }
+    pub open spec fn toward_zero(x: int, f: spec_fn(int) -> int) -> int { if x < 0 { -f(-x) } else { f(x) } }
+    pub open spec fn largest_remainder(y: int) -> int { if y >= ceiling() { ceiling() } else { y - 1 } }
     pub open spec fn largest_consecutive_double() -> int { 0x20_0000_0000_0000 }
     pub open spec fn consecutive_double(v: int) -> bool { -largest_consecutive_double() <= v <= largest_consecutive_double() }
     pub open spec fn rounds_to(v: int, double: int) -> bool {
@@ -70,13 +73,15 @@ mod brackets {
     impl Operator {
         pub open spec fn applies(self, x: int, y: int) -> bool { modeled(x) && modeled(y) && self.within(x, y) }
         pub open spec fn is_bitwise(self) -> bool { self is And || self is Or || self is Xor }
-        pub open spec fn is_arithmetic(self) -> bool { self is Add || self is Sub || self is Mul || self is Rem }
-        pub open spec fn negative_zero(self, x: int, y: int) -> bool { self is Mul && x * y == 0 && (x < 0 || y < 0) }
+        pub open spec fn divides(self) -> bool { self is Div || self is Rem }
+        pub open spec fn is_arithmetic(self) -> bool { self is Add || self is Sub || self is Mul || self.divides() }
+        pub open spec fn yields_integers(self, precision: Precision) -> bool { self.is_arithmetic() && (self is Div ==> precision is Exact) }
+        pub open spec fn negative_zero(self, x: int, y: int) -> bool { self is Mul && x * y == 0 && (x < 0 || y < 0) || self is Rem && x < 0 }
         pub open spec fn brackets(self, a: Range, b: Range, i: Interval) -> bool {
             a matches Range::Bounds(p) && b matches Range::Bounds(q) && self.within_box(p, q) && least_around_results(self, p, q, i)
         }
         pub open spec fn signs_a_zero(self, a: Interval, b: Interval) -> bool {
-            self is Mul && (a.lower < 0 && b.lower <= 0 <= b.upper || b.lower < 0 && a.lower <= 0 <= a.upper)
+            self is Mul && (a.lower < 0 && b.lower <= 0 <= b.upper || b.lower < 0 && a.lower <= 0 <= a.upper) || self is Rem && a.lower < 0
         }
         pub open spec fn returns_negative_zero(self, a: Range, b: Range) -> bool {
             exists |x: int, y: int| modeled(x) && modeled(y) && a.values()(x) && b.values()(y) && #[trigger] self.negative_zero(x, y)
@@ -85,7 +90,7 @@ mod brackets {
             self.is_arithmetic() && a.bounded() && b.bounded() && self.within_box(a, b) && exists |j: Interval| j.bounded() && #[trigger] covers(j.values(), self.results(a.values(), b.values()))
         }
         pub open spec fn avoids_rounding(self, x: int, y: int) -> bool {
-            if self is Rem { consecutive_double(x) && consecutive_double(y) } else { consecutive_double(self.exact(x, y)) }
+            if self.divides() { consecutive_double(x) && consecutive_double(y) } else { consecutive_double(self.exact(x, y)) }
         }
         pub open spec fn returned_by(self, r: Integer, precision: Precision, observed: ObservedBits, x: int, y: int) -> bool {
             let (result, register) = (self.exact(x, y), r.wrapped(self.exact(r.wrapped(x), r.wrapped(y))));
@@ -108,21 +113,25 @@ mod brackets {
         pub open spec fn within(self, x: int, y: int) -> bool {
             match self {
                 Self::Add | Self::Sub | Self::Mul => true,
-                Self::Rem => 0 <= x < ceiling() && 1 <= y,
+                Self::Div => finite(x) && 1 <= y,
+                Self::Rem => 1 <= y,
                 _ => 0 <= x < 0x8000_0000 && 0 <= y < 0x8000_0000 && (self is Shr ==> y < 32),
             }
         }
         pub open spec fn exact(self, x: int, y: int) -> int {
             let (a, b) = (x as u32, y as u32);
             match self {
-                Self::Add => x + y, Self::Sub => x - y, Self::Mul => x * y, Self::Rem => x % y,
+                Self::Add => x + y, Self::Sub => x - y, Self::Mul => x * y,
+                Self::Div => toward_zero(x, |v: int| v / y), Self::Rem => toward_zero(x, |v: int| v % y),
                 Self::And => (a & b) as int, Self::Or => (a | b) as int, Self::Xor => (a ^ b) as int, Self::Shr => (a >> b) as int,
             }
         }
         pub open spec fn least(self) -> spec_fn(int, int) -> int {
             match self {
                 Self::Add => |x: int, y: int| absorbing_sum(x, y), Self::Sub => |x: int, y: int| absorbing_sum(x, opposite_end(y)), Self::Mul => |x: int, y: int| absorbing_product(x, y),
-                Self::Or => |x: int, y: int| if x < y { y } else { x },
+                Self::Div => |x: int, y: int| if y >= ceiling() { 0 } else { toward_zero(x, |v: int| v / larger(y, 1)) },
+                Self::Rem => |x: int, y: int| if x < 0 { larger(x, opposite_end(largest_remainder(y))) } else { 0 },
+                Self::Or => |x: int, y: int| larger(x, y),
                 _ => |x: int, y: int| 0,
             }
         }
@@ -130,7 +139,7 @@ mod brackets {
             match self {
                 Self::Or | Self::Xor => |x: int, y: int| x + y,
                 Self::And => |x: int, y: int| smaller(x, y),
-                Self::Rem => |x: int, y: int| if y >= ceiling() { x } else { smaller(x, y - 1) },
+                Self::Rem => |x: int, y: int| if x < 0 { 0 } else { smaller(x, largest_remainder(y)) },
                 Self::Shr => |x: int, y: int| x,
                 _ => self.least(),
             }
@@ -162,6 +171,7 @@ mod brackets {
         ensures #[trigger] covers(i.values(), op.results(a.values(), b.values())),
     {
         products_are_monotone_in_each_argument();
+        quotients_are_monotone_in_each_argument();
         assert(monotone_in_each_argument(op.least()) && monotone_in_each_argument(op.greatest()));
         assert forall |x: int, y: int| #[trigger] op.applies(x, y) && a.values()(x) && b.values()(y) implies i.values()(op.exact(x, y)) by {
             corners_bound_box(op.least(), (a.lower as int, a.upper as int), (b.lower as int, b.upper as int), x, y);
@@ -169,18 +179,57 @@ mod brackets {
             brackets_hold(op, x, y);
         }
     }
-    pub broadcast proof fn remainders_stay_below_the_dividend(a: Interval, b: Interval, i: Interval)
-        requires a.bounded(), #[trigger] least_around_corners(Operator::Rem, a, b, i), Operator::Rem.within_corners(a, b),
-        ensures i.le(Interval { lower: 0, upper: a.upper }),
+    pub broadcast proof fn division_stays_within_the_dividend(op: Operator, a: Interval, b: Interval, i: Interval)
+        requires op.divides(), a.bounded(), #[trigger] least_around_corners(op, a, b, i), op.within_corners(a, b),
+        ensures i.le(Interval { lower: smaller(a.lower as int, 0) as i128, upper: larger(a.upper as int, 0) as i128 }),
     {
-        assert(cornered(Operator::Rem, a, b, Interval { lower: 0, upper: a.upper }));
+        let hull = Interval { lower: smaller(a.lower as int, 0) as i128, upper: larger(a.upper as int, 0) as i128 };
+        assert forall |x: i128, y: i128| (x == a.lower || x == a.upper) && (y == b.lower || y == b.upper) implies #[trigger] around(op, hull, x, y) by {
+            quotients_move_toward_zero(x as int, larger(y as int, 1));
+        }
+        assert(cornered(op, a, b, hull));
+    }
+    proof fn quotients_move_toward_zero(x: int, y: int)
+        requires 1 <= y,
+        ensures between(0, toward_zero(x, |v: int| v / y), x), between(0, toward_zero(x, |v: int| v % y), x), -y < toward_zero(x, |v: int| v % y) < y,
+    {
+        let v = if x < 0 { -x } else { x };
+        vstd::arithmetic::div_mod::lemma_div_is_ordered_by_denominator(v, 1, y);
+        vstd::arithmetic::div_mod::lemma_div_pos_is_pos(v, y);
+        vstd::arithmetic::div_mod::lemma_mod_bound(v, y);
+        vstd::arithmetic::div_mod::lemma_mod_decreases(v as nat, y as nat);
+    }
+    proof fn quotients_are_monotone_in_each_argument() ensures monotone_in_each_argument(Operator::Div.least()) {
+        let f = Operator::Div.least();
+        assert forall |a: int, x: int, b: int, y: int| between(a, x, b) implies #[trigger] between(f(a, y), f(x, y), f(b, y)) by {
+            quotients_are_ordered(a, x, y, y); quotients_are_ordered(x, b, y, y); quotients_are_ordered(b, x, y, y); quotients_are_ordered(x, a, y, y);
+        }
+        assert forall |x: int, a: int, y: int, b: int| between(a, y, b) implies #[trigger] between(f(x, a), f(x, y), f(x, b)) by {
+            quotients_are_ordered(x, x, a, y); quotients_are_ordered(x, x, y, b); quotients_are_ordered(x, x, b, y); quotients_are_ordered(x, x, y, a);
+        }
+    }
+    proof fn quotients_are_ordered(a: int, x: int, y: int, z: int)
+        ensures ({
+            let f = Operator::Div.least();
+            &&& a <= x && y == z ==> f(a, y) <= f(x, y)
+            &&& a == x && y <= z ==> between(0, f(a, z), f(a, y))
+        }),
+    {
+        let (p, q) = (larger(y, 1), larger(z, 1));
+        quotients_move_toward_zero(a, p); quotients_move_toward_zero(x, p); quotients_move_toward_zero(a, q);
+        if a <= x && y == z {
+            if a >= 0 { vstd::arithmetic::div_mod::lemma_div_is_ordered(a, x, p); }
+            if x < 0 { vstd::arithmetic::div_mod::lemma_div_is_ordered(-x, -a, p); }
+        }
+        if a == x && y <= z { vstd::arithmetic::div_mod::lemma_div_is_ordered_by_denominator(if a < 0 { -a } else { a }, p, q); }
     }
     pub broadcast proof fn negative_factors_of_zero(op: Operator, a: Interval, b: Interval)
         ensures
             #[trigger] op.returns_negative_zero(Range::Bounds(a), Range::Bounds(b)) ==> op.signs_a_zero(a, b),
             a.bounded() && b.bounded() && op.signs_a_zero(a, b) ==> op.returns_negative_zero(Range::Bounds(a), Range::Bounds(b)),
     {
-        assert(forall |x: int, y: int| #[trigger] op.negative_zero(x, y) ==> op is Mul && (x < 0 && y == 0 || y < 0 && x == 0)) by { signs(); }
+        assert(forall |x: int, y: int| #[trigger] op.negative_zero(x, y) ==> op is Rem && x < 0 || op is Mul && (x < 0 && y == 0 || y < 0 && x == 0)) by { signs(); }
+        assert(op is Rem && a.lower < 0 ==> op.negative_zero(a.lower as int, b.lower as int));
         assert(op is Mul && a.lower < 0 ==> op.negative_zero(a.lower as int, 0)) by { signs(); }
         assert(op is Mul && b.lower < 0 ==> op.negative_zero(0, b.lower as int)) by { signs(); }
     }
@@ -190,8 +239,8 @@ mod brackets {
     pub broadcast proof fn registers_compute(op: Operator, r: Integer, a: Range, b: Range, precision: Precision, observed: ObservedBits, i: Interval)
         requires
             op.is_arithmetic(), #[trigger] covers(i.values(), op.results(a.values(), b.values())),
-            (a matches Range::Bounds(x) && b matches Range::Bounds(y) && op.within_box(x, y) && (op is Rem ==> x.le(r.range()) && y.le(r.range()) && (precision is Double ==> x.le(Interval::CONSECUTIVE_DOUBLES) && y.le(Interval::CONSECUTIVE_DOUBLES)))),
-            !(op is Rem) ==> (precision is Double ==> i.le(Interval::CONSECUTIVE_DOUBLES)) && (observed is All ==> i.le(r.range())),
+            (a matches Range::Bounds(x) && b matches Range::Bounds(y) && op.within_box(x, y) && (op.divides() ==> x.le(r.range()) && y.le(r.range()) && (precision is Double ==> x.le(Interval::CONSECUTIVE_DOUBLES) && y.le(Interval::CONSECUTIVE_DOUBLES)))),
+            !op.divides() ==> (precision is Double ==> i.le(Interval::CONSECUTIVE_DOUBLES)) && (observed is All ==> i.le(r.range())),
             precision is Double && observed is All ==> !op.returns_negative_zero(a, b),
         ensures #[trigger] op.computed_by(r, a, b, precision, observed),
     {
@@ -201,26 +250,19 @@ mod brackets {
             assert(op.results(a.values(), b.values())(op.exact(x, y)));
             wrapped_operands_give_wrapped_results(op, r, x, y);
             r.wrapping_keeps_values_in_range(op.exact(x, y));
-            if op is Rem { remainder_stays_below(x, y); }
+            if op.divides() { quotients_move_toward_zero(x, y); }
         }
     }
     pub broadcast proof fn registers_keep_low_bits(op: Operator, r: Integer, a: Range, b: Range)
-        requires op.is_arithmetic(), !(op is Rem),
+        requires op.is_arithmetic(), !op.divides(),
         ensures #[trigger] op.computed_by(r, a, b, Precision::Exact, ObservedBits::Low),
     {
         assert forall |x: int, y: int| modeled(x) && modeled(y) && a.values()(x) && b.values()(y) implies #[trigger] op.returned_by(r, Precision::Exact, ObservedBits::Low, x, y) by {
             wrapped_operands_give_wrapped_results(op, r, x, y);
         }
     }
-    proof fn remainder_stays_below(x: int, y: int)
-        requires Operator::Rem.within(x, y),
-        ensures 0 <= x % y <= x, x % y < y,
-    {
-        vstd::arithmetic::div_mod::lemma_mod_bound(x, y);
-        vstd::arithmetic::div_mod::lemma_mod_decreases(x as nat, y as nat);
-    }
     proof fn wrapped_operands_give_wrapped_results(op: Operator, r: Integer, x: int, y: int)
-        requires op.is_arithmetic(), op is Rem ==> r.range().lower <= x <= r.range().upper && r.range().lower <= y <= r.range().upper,
+        requires op.is_arithmetic(), op.divides() ==> r.range().lower <= x <= r.range().upper && r.range().lower <= y <= r.range().upper,
         ensures r.wrapped(op.exact(r.wrapped(x), r.wrapped(y))) == r.wrapped(op.exact(x, y)),
     {
         let (m, p, q) = (r.patterns(), r.wrapping_drops_whole_turns(x), r.wrapping_drops_whole_turns(y));
@@ -233,13 +275,13 @@ mod brackets {
         r.whole_turns_wrap_away(op.exact(x, y), turns);
     }
     pub broadcast proof fn computing_registers_hold_results(op: Operator, r: Integer, a: Range, b: Range, precision: Precision, observed: ObservedBits)
-        requires op.is_arithmetic(), a is Bounds, b is Bounds, a.nonempty(), b.nonempty(), #[trigger] op.computed_by(r, a, b, precision, observed), op is Rem ==> (a matches Range::Bounds(p) && p.le(r.range())),
+        requires op.is_arithmetic(), a is Bounds, b is Bounds, a.nonempty(), b.nonempty(), #[trigger] op.computed_by(r, a, b, precision, observed), op.divides() ==> (a matches Range::Bounds(p) && p.le(r.range())),
         ensures
             (a matches Range::Bounds(p) && b matches Range::Bounds(q) && op.within_box(p, q) && {
-                &&& precision is Double || observed is All || op is Rem ==> op.stays_bounded(p, q)
+                &&& precision is Double || observed is All || op.divides() ==> op.stays_bounded(p, q)
                 &&& observed is All ==> covers(r.range().values(), op.results(p.values(), q.values()))
                 &&& precision is Double ==> covers(Interval::CONSECUTIVE_DOUBLES.values(), op.results(p.values(), q.values()))
-                &&& precision is Double && op is Rem ==> p.le(Interval::CONSECUTIVE_DOUBLES) && q.le(Interval::CONSECUTIVE_DOUBLES)
+                &&& precision is Double && op.divides() ==> p.le(Interval::CONSECUTIVE_DOUBLES) && q.le(Interval::CONSECUTIVE_DOUBLES)
             }),
             precision is Double && observed is All ==> !op.returns_negative_zero(a, b),
     {
@@ -249,16 +291,16 @@ mod brackets {
         }
         assert forall |v: int| #[trigger] op.results(p.values(), q.values())(v) implies {
             &&& precision is Double ==> Interval::CONSECUTIVE_DOUBLES.values()(v)
-            &&& observed is All || op is Rem ==> r.range().values()(v)
+            &&& observed is All || op.divides() ==> r.range().values()(v)
         } by {
             let (x, y) = choose |x: int, y: int| #[trigger] op.applies(x, y) && p.values()(x) && q.values()(y) && v == op.exact(x, y);
             assert(op.returned_by(r, precision, observed, x, y));
-            if op is Rem { remainder_stays_below(x, y); }
+            if op.divides() { quotients_move_toward_zero(x, y); }
             r.wrapping_keeps_values_in_range(op.exact(r.wrapped(x), r.wrapped(y)));
         }
         let results = op.results(p.values(), q.values());
         assert(r.range().bounded() && Interval::CONSECUTIVE_DOUBLES.bounded());
-        assert(observed is All || op is Rem ==> covers(r.range().values(), results));
+        assert(observed is All || op.divides() ==> covers(r.range().values(), results));
         assert(precision is Double ==> covers(Interval::CONSECUTIVE_DOUBLES.values(), results));
         assert(op.returned_by(r, precision, observed, p.lower as int, q.lower as int) && op.returned_by(r, precision, observed, p.upper as int, q.upper as int));
         if precision is Double && observed is All && op.returns_negative_zero(a, b) {
@@ -271,8 +313,8 @@ mod brackets {
         ensures i != Interval::FULL,
     {
         assert(op.within(a.lower as int, b.lower as int) && op.within(a.upper as int, b.upper as int));
-        if op is Rem {
-            remainders_stay_below_the_dividend(a, b, i);
+        if op.divides() {
+            division_stays_within_the_dividend(op, a, b, i);
         } else {
             assert(op.least() == op.greatest());
             exact_results_include_corners(op, a, b, choose |j: Interval| j.bounded() && #[trigger] covers(j.values(), op.results(a.values(), b.values())));
@@ -331,7 +373,7 @@ mod brackets {
         match op {
             Operator::Add | Operator::Sub => {}
             Operator::Mul => signed(x, y),
-            Operator::Rem => remainder_stays_below(x, y),
+            Operator::Div | Operator::Rem => quotients_move_toward_zero(x, y),
             _ => {
                 let (a, b) = (x as u32, y as u32);
                 assert(a < 0x8000_0000 && b < 0x8000_0000 ==> {

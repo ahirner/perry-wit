@@ -30,6 +30,7 @@ pub enum Operator {
     Add,
     Sub,
     Mul,
+    Div,
     Rem,
     And,
     Or,
@@ -113,7 +114,7 @@ impl Operator {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.is_arithmetic(), ensures
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.yields_integers(precision), ensures
         out matches Some(r) ==> domain.range().le(r.range()) && self.computed_by(r, lhs, rhs, precision, observed),
         out is None ==> self.exceeds_registers(lhs, rhs, domain, precision, observed)))]
     pub fn register(
