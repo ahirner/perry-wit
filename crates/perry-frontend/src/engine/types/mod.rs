@@ -1,6 +1,6 @@
 //! Interned solver types, canonical unions, and monotone joins.
 mod algebra;
-mod arrays;
+pub(super) mod arrays;
 mod fields;
 pub(super) use fields::field_storage;
 mod functions;
