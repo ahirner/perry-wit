@@ -117,17 +117,23 @@ spec fn asked(key: Selector) -> Option<Edit> {
     match key { Selector::Has(k) => Some((Change::Indirect, k)), Selector::Prototype => Some((Change::Prototype, Property::Any)), _ => None }
 }
 spec fn answers(t: &TypeTable, e: Edit, key: Selector) -> bool { asked(key) matches Some(q) && covers(e.0, q.0) && overlap(t, e.1, q.1) }
-/// A guest write after which a built-in member no longer answers. An array with members of its own has other storage.
+/// An own member under this key gives an array general storage, where every member is looked up.
+pub(super) open spec fn moves(k: Property) -> bool { !(k is Symbol || k is AnySymbol) }
+/// A guest write after which a built-in member no longer answers.
 spec fn hides(t: &TypeTable, e: Edit, array: bool, member: Option<NameId>) -> bool {
-    e == (Change::Prototype, Property::Any) || (!array && e.0 is Indirect && (member matches Some(n) && overlap(t, e.1, Property::Field(n))))
+    e == (Change::Prototype, Property::Any) || (!(array && moves(e.1)) && e.0 is Indirect && (member matches Some(n) && overlap(t, e.1, Property::Field(n))))
 }
 /// Denying the question rules out every write that hides the member. Dynamic code changes only objects that it can reach.
 pub(super) closed spec fn guards(reached: bool, array: bool, member: Option<NameId>, out: Option<Probe>) -> bool {
-    reached ==> (out matches Some(p) && forall |t: &TypeTable, e: Edit| #[trigger] hides(t, e, array, member) ==> answers(t, e, p.selector()))
+    &&& out is Some == reached
+    &&& out matches Some(p) ==> {
+        &&& forall |t: &TypeTable, e: Edit| #[trigger] hides(t, e, array, member) ==> answers(t, e, p.selector())
+        &&& array || member is None ==> p is Prototype
+    }
 }
 spec fn answerable(q: Edit) -> bool { q.1 is Field || q.1 is Symbol || q.0 is Prototype }
 /// The body can run without a call edge.
-spec fn detached(body: Body) -> bool { body.invocation.dispatched() || body.constructor || body.hosted }
+pub(super) closed spec fn detached(body: Body) -> bool { body.invocation.dispatched() || body.constructor || body.hosted }
 /// Whether another body can read what this body writes.
 spec fn shared(site: Body, base: Provenance) -> bool { !site.invocation.native(site.runtime) && !(base matches Provenance::Known(m) && m is Empty) }
 /// No call edge carries the changes of an object to the body that reads it.

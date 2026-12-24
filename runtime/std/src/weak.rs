@@ -4,6 +4,7 @@ use core::{
     ptr::{self, NonNull},
     slice,
 };
+use perry_rt_sys::layout::table_capacity;
 use perry_rt_sys::{
     TYPE_ERROR, alloc_shaped, alloc_zeroed,
     ephemeron::Entry,
@@ -169,7 +170,10 @@ impl Collection {
                 .filter(|entry| !unsafe { entry.as_ref() }.key.is_null())
         };
         self.count = live().count();
-        self.capacity = (self.count * 2).max(8).next_power_of_two();
+        let Some(capacity) = table_capacity(self.count as u32) else {
+            panic!("weak table too large");
+        };
+        self.capacity = capacity as usize;
         let bytes = self.capacity * size_of::<*mut Entry>();
         self.buckets = unsafe { alloc_zeroed(bytes as u32, POINTERS).cast() };
         for mut entry in live() {

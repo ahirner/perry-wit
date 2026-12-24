@@ -7,6 +7,10 @@ pub(super) open spec fn admits(declared: bool, incoming: Ty) -> bool { declared 
 pub(super) open spec fn keyed(stored: Ty, declared: bool, view: Ty) -> bool {
     admits(declared, stored) ==> (stored == Ty::DYNAMIC ==> view == Ty::DYNAMIC) && (declared ==> view != Ty::DYNAMIC)
 }
+pub(super) open spec fn selects(expected: Ty, stored: Ty, declared: bool, callable: bool, element: Ty) -> bool {
+    element == if callable || stored == Ty::DYNAMIC || !admits(declared, expected) { stored } else { expected }
+}
+pub(super) open spec fn replaceable(stored: Ty, declared: bool, element: Ty) -> bool { element == if declared { stored } else { Ty::DYNAMIC } }
 struct Storage { stored: Ty, declared: bool }
 impl Storage {
     spec fn valid(self) -> bool { admits(self.declared, self.stored) }
@@ -28,7 +32,7 @@ pub(super) open spec fn keeps(place: Placement) -> bool { !(place matches Placem
 /// An array filled from the view of another array can stand in for it, whatever happens to the filled array later. This
 /// includes the array that a declared place describes and the one that code stores there.
 proof fn views_stand_in(x: Storage, view: Ty, place: Placement, now: Storage)
-    requires x.valid(), keyed(x.stored, x.declared, view), x.declared ==> keeps(place), (Storage { stored: view, declared: keeps(place) }).becomes(now),
+    requires x.valid(), keyed(x.stored, x.declared, view) || replaceable(x.stored, x.declared, view), x.declared ==> keeps(place), (Storage { stored: view, declared: keeps(place) }).becomes(now),
     ensures x.shares(now),
 {}
 }

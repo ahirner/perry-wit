@@ -14,8 +14,10 @@ impl Implementations {
         &&& btree_map_inv(&z.0) && z.0@ == self.0@.insert(f, implementation)
         &&& out == (self.0@.contains_key(f) ==> self.0@[f] == implementation)
     }
-    pub(crate) open(super) spec fn selected(self, z: Self, generic: u32, variant: u32) -> bool {
-        z.sound() && forall |f: u32| #[trigger] z.runs(f) == if f == generic { variant } else { self.runs(f) }
+    pub(crate) open(super) spec fn admits(self, f: u32, variant: u32) -> bool { self.0@.contains_key(f) ==> self.0@[f] == variant }
+    pub(crate) open(super) spec fn selected(self, z: Self, generic: u32, variant: u32, out: bool) -> bool {
+        &&& out == (self.admits(generic, variant) && self.admits(variant, variant))
+        &&& forall |f: u32| #[trigger] z.runs(f) == if out && f == generic { variant } else { self.runs(f) }
     }
     pub(crate) open(super) spec fn implements(self, functions: Set<u32>) -> bool { projected(functions, |f: u32| self.runs(f)) }
     pub(crate) open(super) spec fn shares(self, a: Set<u32>, b: Set<u32>) -> bool { faithful(|f: u32| self.runs(f), |f: u32, g: u32| a.contains(f) && b.contains(g) ==> f == g) }

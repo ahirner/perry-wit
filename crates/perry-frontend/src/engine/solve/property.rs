@@ -297,6 +297,11 @@ impl Changes {
 }
 
 impl Property {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures moves(self) ==> out))]
+    pub(super) fn moves_array(self, types: &TypeTable) -> bool {
+        self.overlaps(Self::Element, types)
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.bucket()))]
     pub(super) fn bucket(self) -> Option<NameId> {
         match self {

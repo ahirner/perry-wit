@@ -23,7 +23,7 @@ impl Ty {
     }
 
     /// The element that an instance key gives an array, and whether the key marks it as declared.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures keyed(stored, declared, out.0), out.1 == declared))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures keyed(stored, declared, out.0), selects(self, stored, declared, callable, out.0), out.1 == declared))]
     pub(in crate::engine) fn array_key(
         self,
         stored: Ty,
@@ -39,7 +39,7 @@ impl Ty {
     }
 
     /// The type of an element that a replaced iterator yields for an array of `self`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures keyed(self, declared, out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures replaceable(self, declared, out)))]
     pub(in crate::engine) fn yielded(self, declared: bool) -> Ty {
         if declared { self } else { Self::DYNAMIC }
     }

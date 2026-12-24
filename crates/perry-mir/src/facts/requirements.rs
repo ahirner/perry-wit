@@ -121,7 +121,7 @@ impl Queue {
     }
 
     /// Serve `job` once nothing else is pending.
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).sound(), ensures final(self).sound(), final(self).jobs() == old(self).jobs(), final(self).waiting() == old(self).waiting().push(job)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).sound(), !old(self).waiting().contains(job), ensures final(self).sound(), final(self).jobs() == old(self).jobs(), final(self).waiting() == old(self).waiting().push(job)))]
     pub(super) fn wait(&mut self, job: Job) {
         self.waiting.push_back(job);
     }

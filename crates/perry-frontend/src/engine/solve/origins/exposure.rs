@@ -69,7 +69,7 @@ impl Solver<'_, '_> {
     }
 
     pub(super) fn affects_array(&self, key: Property) -> bool {
-        key.overlaps(Property::Element, self.types)
+        key.moves_array(self.types)
             || matches!(key, Property::Field(name) if self.types.name_str(name) == "length")
     }
 

@@ -31,7 +31,7 @@ impl Queue {
         }
     }
     pub(super) closed spec fn sound(self) -> bool {
-        &&& self.pending@.no_duplicates()
+        &&& self.pending@.no_duplicates() && self.waiting@.no_duplicates()
         &&& forall |j: Job| #[trigger] self.queued@.contains(j) <==> self.pending@.contains(j)
     }
     pub(super) open spec fn routes(self, z: Self, id: usize, edge: Dependency, started: (usize, usize), a: ValueState, b: ValueState, specialize: bool, out: bool) -> bool {

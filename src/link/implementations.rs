@@ -10,7 +10,7 @@ impl Implementations {
         self.0.get(&function).copied().unwrap_or(function)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).sound(), ensures out ==> old(self).selected(*final(self), generic, variant)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).sound(), ensures final(self).sound(), old(self).selected(*final(self), generic, variant, out)))]
     pub(super) fn select(&mut self, generic: u32, variant: u32) -> bool {
         self.assign(variant, variant) && self.assign(generic, variant)
     }

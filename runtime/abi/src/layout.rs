@@ -356,7 +356,7 @@ pub mod roots {
 }
 
 mod native;
-pub use native::{ALLOCATION_HEADER, ALLOCATION_PAGE};
+pub use native::{ALLOCATION_HEADER, ALLOCATION_PAGE, table_capacity};
 
 /// Native storage descriptors shared by cause reflection and JSON.
 /// Descriptor references carry absence flags in their low bits.
