@@ -695,13 +695,14 @@ impl Solver<'_, '_> {
         declared: Ty,
     ) -> Ty {
         self.facts.subscriptions.read(reader, Fact::Origin(base));
-        if let Some(slot) = self.facts.origins.lookup(base, key) {
-            let item = self.subscribed_value(reader, slot).0;
-            if self.needs_array_properties(reader, declared, item.origin) {
-                return Ty::DYNAMIC;
-            }
+        let Some(slot) = self.facts.origins.lookup(base, key) else {
+            return declared;
+        };
+        let item = self.subscribed_value(reader, slot).0;
+        if self.needs_array_properties(reader, declared, item.origin) {
+            return Ty::DYNAMIC;
         }
-        declared
+        self.types.admitting(declared, item.ty)
     }
 
     pub(in crate::engine::solve) fn field_layout(

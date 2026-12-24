@@ -29,6 +29,12 @@ impl Absence {
         }
     }
 
+    /// What a slot that admits `declared` holds once code stores this state there through any view.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures shared(declared, Some(self), out)))]
+    pub fn stored_in(self, declared: Option<Self>) -> Option<Self> {
+        declared
+    }
+
     pub fn sentinels(self) -> &'static [Absent] {
         use Absent::*;
         match self {

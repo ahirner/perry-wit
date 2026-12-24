@@ -789,6 +789,15 @@ impl TypeTable {
         fields::with_absences(self, ty, states.into())
     }
 
+    /// The type `declared` of a slot with the absences of the `stored` value.
+    pub(crate) fn admitting(&mut self, declared: Ty, stored: Ty) -> Ty {
+        let Some(state) = self.strip_nullish(stored).1 else {
+            return declared;
+        };
+        let (present, admitted) = self.strip_nullish(declared);
+        self.with_absences(present, state.stored_in(admitted))
+    }
+
     pub(crate) fn exclude_absences(&mut self, ty: Ty, excluded: Absence) -> Ty {
         self.partition_absences(ty, excluded).0
     }
