@@ -141,7 +141,7 @@ pub(super) fn bind(
         return Ok(());
     };
     let builtin = global(&new.callee, unresolved);
-    if builtin == Some("DataView")
+    if matches!(builtin, Some("DataView" | "WeakRef"))
         || builtin.is_some_and(|name| {
             perry_hir::ir::typed_array_kind_for_name(name).is_some()
                 && new

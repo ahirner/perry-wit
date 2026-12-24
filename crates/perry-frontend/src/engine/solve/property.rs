@@ -102,6 +102,7 @@ pub(super) enum Selector {
     Step,
     CollectionKey,
     CollectionValue,
+    WeakTarget,
     Fulfilled,
     Rejected,
     Capture(LocalIdx),
@@ -116,18 +117,37 @@ pub(super) enum Selector {
 pub(super) enum Change {
     /// A guest write may shadow a built-in property.
     Protocol,
-    /// A callback can install this key without a direct edge to the receiver.
+    /// A guest write can reach any object that another body reads.
     Indirect,
+    /// The prototype of a possible built-in was replaced, which also changes every inherited key.
+    Prototype,
     /// A descriptor change can require dynamic storage on an escaped input.
     Descriptor,
 }
 
 type Edit = (Change, Property);
 
-pub(super) struct Writer {
+impl Change {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns covers(self, asked)))]
+    fn covers(self, asked: Self) -> bool {
+        self == asked || matches!((self, asked), (Self::Prototype, Self::Indirect))
+    }
+}
+
+pub(super) struct Body {
     pub invocation: Invocation,
     pub runtime: bool,
     pub constructor: bool,
+    pub hosted: bool,
+}
+
+impl Body {
+    /// Whether an object can change without a caller that reports it to this body.
+    /// Boxed functions, constructors and host entries can run without a call edge.
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns unreported(*self, exposed, symbolic)))]
+    pub(super) fn misses_changes(&self, exposed: bool, symbolic: bool) -> bool {
+        exposed || symbolic && (self.invocation.boxed() || self.constructor || self.hosted)
+    }
 }
 
 #[derive(Default)]
@@ -145,9 +165,8 @@ impl Changes {
         subs: &mut Subscriptions,
     ) -> Option<CallProbe> {
         let residual = matches!(target, Fact::Effects(_));
-        let mut reentry = false;
         let mut opaque = false;
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(), scanned(types, residual, key, it.seq().take(it.index@), opaque, reentry)))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(), scanned(types, residual, key, it.seq().take(it.index@), opaque)))]
         for (field, _) in rows {
             if key.overlaps(field, types) {
                 if !residual || !field.erases_origin() {
@@ -155,13 +174,14 @@ impl Changes {
                 }
                 opaque = true;
             }
-            reentry |= field == Selector::Reentry;
         }
-        if let Selector::Has(name) = key {
-            opaque = opaque
-                || residual
-                    && reentry
-                    && self.observes(types, Change::Indirect, name, subs, reader);
+        let asked = match key {
+            Selector::Has(name) => Some((Change::Indirect, name)),
+            Selector::Prototype => Some((Change::Prototype, Property::Any)),
+            _ => None,
+        };
+        if let Some((kind, name)) = asked {
+            opaque = opaque || residual && self.observes(types, kind, name, subs, reader);
         }
         if opaque {
             Some(CallProbe::Opaque)
@@ -170,35 +190,25 @@ impl Changes {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).valid(), old(subs).ready(), ensures old(self).installed(*final(self), site, base, local, field, *old(subs), *final(subs), old(jobs)@, final(jobs)@)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).valid(), old(subs).ready(), ensures old(self).installed(*final(self), site, base, native, field, *old(subs), *final(subs), old(jobs)@, final(jobs)@)))]
     pub(super) fn install(
         &mut self,
-        site: Writer,
+        site: Body,
         base: Provenance,
-        local: Option<OriginId>,
+        native: bool,
         field: Selector,
         subs: &mut Subscriptions,
         jobs: &mut Worklist,
     ) {
-        let key = match field {
-            Selector::Member(_, key) => key,
-            Selector::Prototype => Property::Any,
+        let (kind, key) = match field {
+            Selector::Member(_, key) => (Change::Indirect, key),
+            Selector::Prototype if native => (Change::Prototype, Property::Any),
+            Selector::Prototype => (Change::Indirect, Property::Any),
             _ => return,
         };
-        if site.invocation.runs_natively(site.runtime) {
-            return;
-        }
-        // A direct call substitutes the actual receiver. A boxed function or
-        // constructor can also run without an edge back to this object.
-        let escaped = match base {
-            Provenance::Open(_) => true,
-            Provenance::Known(Members::One(_) | Members::Set(_)) => {
-                local.is_none() && (site.invocation.boxed() || site.constructor)
-            }
-            _ => false,
-        };
-        if escaped {
-            self.record(Change::Indirect, key, subs, jobs);
+        let reachable = !matches!(base, Provenance::Known(Members::Empty));
+        if reachable && !site.invocation.runs_natively(site.runtime) {
+            self.record(kind, key, subs, jobs);
         }
     }
 
@@ -228,15 +238,16 @@ impl Changes {
         subs: &mut Subscriptions,
         owner: InstanceId,
     ) -> bool {
-        let Some(id) = key.bucket() else {
+        let row = key.bucket();
+        if row.is_none() && kind != Change::Prototype {
             return true;
-        };
+        }
         subs.subscribe(owner, Fact::Property(None), false);
         if self.touches(types, kind, key, None) {
             return true;
         }
-        subs.subscribe(owner, Fact::Property(Some(id)), false);
-        self.touches(types, kind, key, Some(id))
+        subs.subscribe(owner, Fact::Property(row), false);
+        self.touches(types, kind, key, row)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == self.known(types, kind, key, name)))]
@@ -252,7 +263,7 @@ impl Changes {
         };
         #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant !matched(types, row@.take(it.index@), kind, key)))]
         for &(change, stored) in row {
-            if kind == change && stored.overlaps(key, types) {
+            if change.covers(kind) && stored.overlaps(key, types) {
                 return true;
             }
         }

@@ -979,6 +979,27 @@ export function saved() {
     for (const next of receiver) return item === 7 && next === item ? 7 : 0;
     return -1;
 }
+
+interface Definition { closure: Scope[] }
+interface Scope { definitions: Map<string, Definition[]> }
+const functions: any = {
+    define(name: string, scopes: Scope[]): Scope[] {
+        const scope: Scope = { definitions: new Map() };
+        const definitions = scope.definitions.get(name) || [];
+        const definition: Definition = { closure: [] };
+        definitions.push(definition);
+        scope.definitions.set(name, definitions);
+        const stack = [...scopes, scope];
+        definition.closure = stack;
+        return stack;
+    },
+    replace(target: any) { target[Symbol.iterator] = function* () { yield 5; }; }
+};
+export function recursive() {
+    functions[["re", "place"].join("")]({});
+    const stack: Scope[] = functions[["de", "fine"].join("")]("f", []);
+    return stack[0]!.definitions.get("f")![0]!.closure.length;
+}
 "#,
         &[
             ("run", &[], 314.0),
@@ -988,6 +1009,7 @@ export function saved() {
             ("saved", &[], 7.0),
             ("projected", &[], 1.0),
             ("cleared", &[], 7.0),
+            ("recursive", &[], 1.0),
         ],
     )
 }

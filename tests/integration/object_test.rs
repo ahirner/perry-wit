@@ -161,6 +161,76 @@ export function run(x: number) {
 }
 
 #[test]
+fn exports_observe_changes_that_other_exports_made() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+const field: any = {};
+const parent: any = {};
+const inherited: any = Object.create(parent);
+const accessor: any = {};
+const prototyped: any = {};
+const published: any = { y: 2 };
+published.extra = 10;
+const joined = [1, 2];
+const looped = [1, 2];
+const text = { v: 1 };
+const target = { n: 5 };
+const weak = new WeakRef(target);
+const given: any = {};
+class Reader { value: number; constructor() { this.value = field.extra ?? 0; } }
+const functions: any = { give: () => given, see: () => field.extra ?? 0, Reader };
+const called = (name: string): any => functions[[name, ""].join("")];
+function fix(object: any) { object.extra = 7; }
+export function indirect(): number { return called("see")() + new (called("Reader"))().value; }
+export function read(): number {
+    let sum = 0;
+    for (const item of looped) sum += item;
+    return (field.extra ?? 0) + (inherited.extra ?? 0) + (accessor.extra ?? 0)
+        + (prototyped.extra ?? 0) + (published.extra ?? 0) + (given.extra ?? 0) + sum + joined.join().length
+        + JSON.stringify(text).length + weak.deref()!.n;
+}
+export function change(): number {
+    field.extra = 100;
+    parent.extra = 200;
+    Object.defineProperty(accessor, "extra", { get() { return 300; } });
+    Object.setPrototypeOf(prototyped, { extra: 400 });
+    Object.setPrototypeOf(joined, { join: () => "joined" });
+    fix(called("give")());
+    (looped as any)[Symbol.iterator] = function* () { yield 500; };
+    (text as any).toJSON = () => "abc";
+    (weak as any).deref = () => ({ n: 6 });
+    return 0;
+}
+"#,
+        &[
+            ("read", &[], 28.0),
+            ("indirect", &[], 0.0),
+            ("change", &[], 0.0),
+            ("read", &[], 1534.0),
+            ("indirect", &[], 200.0),
+        ],
+    )?;
+    assert_numbers(
+        r#"
+const hooks: any = { redefine(x: any, k: any) { Object.defineProperty(x, k, { get() { return 1; } }); } };
+const count = (rows: string[][]): number => rows.length;
+export function run(k: number): number {
+    const reconfigure: any = JSON.parse("[]")[0];
+    if (reconfigure) reconfigure(count, hooks);
+    const rows: Record<number, string[][]> = {};
+    const nested: Record<number, Record<number, string[][]>> = { 0: {} };
+    rows[k] = [];
+    rows[k]!.push(["x"]);
+    nested[0]![k] = [];
+    nested[0]![k]!.push(["y"], ["z"]);
+    return rows[k]!.length * 10 + nested[0]![k]!.length + (k > 9 ? count(rows[k]!) + count(nested[0]![k]!) : 0);
+}
+"#,
+        &[("run", &[3.0], 12.0)],
+    )
+}
+
+#[test]
 fn indexed_functions_preserve_truth_and_identity() -> anyhow::Result<()> {
     assert_numbers(
         r#"

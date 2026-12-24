@@ -190,6 +190,8 @@ macro_rules! intrinsic_catalog {
                 WeakGet = "std_weak_get" [WeakGet = "weak_get" (WeakCollection, Json) -> (Json), Effectful, None;];
                 WeakSet = "std_weak_set" [WeakSet = "weak_set" (WeakCollection, Json, Json) -> (WeakCollection), Throws, Conservative;];
                 WeakDelete = "std_weak_delete" [WeakDelete = "weak_delete" (WeakCollection, Json) -> (Bool), Effectful, None;];
+                WeakRefNew = "std_weak_ref_new" [WeakRefNew = "weak_ref_new" (Json, String) -> (WeakRef), Throws, Conservative;];
+                WeakRefDeref = "std_weak_ref_deref" [WeakRefDeref = "weak_ref_deref" (WeakRef) -> (Json), Effectful, Conservative;];
                 JsonCreate = "std_json_create" [JsonCreate = "json_create" (Json) -> (Json), Throws, Conservative;];
                 JsonCreateWith = "std_json_create_with" [JsonCreateWith = "json_create_with" (Json, Json) -> (Json), Throws, Conservative;];
                 JsonDefineProperties = "std_json_define_properties" [JsonDefineProperties = "json_define_properties" (Json, Json) -> (Json), Throws, Conservative;];
@@ -203,7 +205,7 @@ macro_rules! intrinsic_catalog {
                 JsonSetIntegrity = "std_json_set_integrity" [JsonSetIntegrity = "json_set_integrity" (Json, Index) -> (), Throws, Conservative;];
                 CheckMutable = "std_check_mutable" [CheckMutable = "check_mutable" (Reference, Bool, Bool) -> (), Throws, Conservative;];
                 CheckTruncate = "std_check_truncate" [CheckTruncate = "check_truncate" (Reference, Index) -> (), Throws, Conservative;];
-                ArraySetLength = "std_array_set_length" [ArraySetLength = "array_set_length" (Reference, Number) -> (Number), Throws, Conservative;];
+                ArraySetLength = "std_array_set_length" [ArraySetLength = "array_set_length" (Reference, Number, Bool) -> (Number), Throws, Conservative;];
                 JsonIsExtensible = "std_json_is_extensible" [JsonIsExtensible = "json_is_extensible" (Json) -> (Bool), Effectful, None;];
                 JsonIsSealed = "std_json_is_sealed" [JsonIsSealed = "json_is_sealed" (Json) -> (Bool), Effectful, None;];
                 JsonIsFrozen = "std_json_is_frozen" [JsonIsFrozen = "json_is_frozen" (Json) -> (Bool), Effectful, None;];
@@ -220,6 +222,7 @@ macro_rules! intrinsic_catalog {
                 JsonInstallFunctionMeta = "std_json_install_function_meta" (I32);
                 JsonSetFunctionName = "std_json_set_function_name" [JsonSetFunctionName = "json_set_function_name" (Json, Json, Index) -> (), Effectful, Conservative;];
                 JsonIsConstructor = "std_json_is_constructor" [JsonIsConstructor = "json_is_constructor" (Json) -> (Bool), Pure, None;];
+                JsonIsBuiltinConstructor = "std_json_is_builtin_constructor" [JsonIsBuiltinConstructor = "json_is_builtin_constructor" (Json) -> (Bool), Pure, None;];
                 JsonConstructReceiver = "std_json_construct_receiver" [JsonConstructReceiver = "json_construct_receiver" (Json, Json) -> (Json), Throws, Conservative;];
                 JsonConstructResult = "std_json_construct_result" [JsonConstructResult = "json_construct_result" (Json, Json, Json, Json) -> (Json), Throws, Conservative;];
                 JsonHasPrivate = "std_json_has_private" [JsonHasPrivate = "json_has_private" (Json, Json, String, Index) -> (Bool), Throws, Conservative;];

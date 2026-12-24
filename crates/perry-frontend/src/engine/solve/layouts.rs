@@ -187,10 +187,26 @@ impl Solver<'_, '_> {
     pub(super) fn needs_array_properties(
         &mut self,
         reader: InstanceId,
-        declared: Ty,
-        origin: Provenance,
+        mut declared: Ty,
+        mut origin: Provenance,
     ) -> bool {
-        self.array_annotation(declared) && self.facts.property_array(reader, origin)
+        let mut entered = smallvec::SmallVec::<[Ty; 2]>::new();
+        while !self.array_annotation(declared) {
+            let present = self.types.strip_nullish(declared).0;
+            let entry = shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+                .index_signature(present);
+            match entry {
+                Some(entry) if !entered.contains(&entry) => {
+                    entered.push(entry);
+                    let entries =
+                        origins::Selector::Member(origins::Part::Data, origins::Property::Any);
+                    origin = self.read_projection(reader, origin, entries).0;
+                    declared = entry;
+                }
+                _ => return false,
+            }
+        }
+        self.facts.property_array(reader, origin)
     }
 
     pub(super) fn local_storage(
@@ -379,17 +395,13 @@ impl Solver<'_, '_> {
         }
     }
 
-    fn inferred_array(&self, ty: Ty, root: LocId) -> bool {
-        self.types.kind(ty).is_array_cell() && !self.facts.declared_arrays.contains(root.index())
-    }
-
     pub(super) fn argument_key(&mut self, inputs: Ty, caller: Option<InstanceId>) -> ArgumentKey {
         ArgumentKey(self.input_shape(inputs, caller, Input::Key, &mut Vec::new()))
     }
 
     pub(super) fn formal_layout(&mut self, inputs: Ty, caller: Option<InstanceId>) -> Ty {
         let formal = self.input_shape(inputs, caller, Input::Formal, &mut Vec::new());
-        self.require_layout(inputs, formal);
+        self.connect_inputs(inputs, formal);
         formal
     }
 
@@ -444,21 +456,26 @@ impl Solver<'_, '_> {
         if stack.contains(&root) {
             return Ty::OPEN;
         }
-        let seed = match shape {
-            TyKind::Array(element) => element.array_input(
-                stored,
-                self.facts.declared_arrays.contains(root.index()),
-                self.types.annotates_function(element),
-            ),
+        let element = match shape {
+            TyKind::Array(element) => element,
             _ => stored,
         };
+        let (seed, declared) = element.array_key(
+            stored,
+            self.facts.declared_arrays.contains(root.index()),
+            self.types.annotates_function(element),
+        );
         stack.push(root);
         let item = self.input_shape(seed, reader, mode, stack);
         stack.pop();
         match (mode, shape) {
             (Input::Formal, _) => {
                 let item = self.declaration_layout(item);
-                self.types.array_at_state(ty, item, self.facts.alloc(item))
+                let formal = self.facts.alloc(item);
+                if declared {
+                    self.facts.declared_arrays.insert(formal.index());
+                }
+                self.types.array_at_state(ty, item, formal)
             }
             (
                 _,
@@ -472,8 +489,7 @@ impl Solver<'_, '_> {
             }
             _ => {
                 let item = if item == Ty::BOTTOM { Ty::OPEN } else { item };
-                self.types
-                    .array_storage_key(item, self.inferred_array(ty, root))
+                self.types.array_storage_key(item, declared)
             }
         }
     }
@@ -582,42 +598,56 @@ impl Solver<'_, '_> {
     /// Connect corresponding mutable positions, including nested positions of
     /// already declared storage. Sharing a carrier never determines identity.
     pub(super) fn require_layout(&mut self, left: Ty, right: Ty) {
-        if left == right || !self.types.has_layout(left) || !self.types.has_layout(right) {
-            return;
-        }
-        self.align_layouts(left, right, &mut Vec::new())
+        self.align_layouts(left, right, Alignment::Storage, &mut Vec::new())
     }
 
-    fn align_layouts(&mut self, left: Ty, right: Ty, seen: &mut Vec<(LocId, LocId)>) {
-        if left == right {
+    /// Connect the arguments of a call to the parameters of the instance that it selects.
+    pub(super) fn connect_inputs(&mut self, actual: Ty, formal: Ty) {
+        self.align_layouts(actual, formal, Alignment::Call, &mut Vec::new())
+    }
+
+    fn align_layouts(
+        &mut self,
+        left: Ty,
+        right: Ty,
+        alignment: Alignment,
+        seen: &mut Vec<(LocId, LocId)>,
+    ) {
+        if left == right || !self.types.has_layout(left) || !self.types.has_layout(right) {
             return;
         }
         if let TyKind::Union(span) = self.types.kind(left) {
             for id in self.types.items(span) {
-                self.align_layouts(self.types[id], right, seen);
+                self.align_layouts(self.types[id], right, alignment, seen);
             }
         } else if matches!(self.types.kind(right), TyKind::Union(_)) {
-            self.align_layouts(right, left, seen);
+            self.align_layouts(right, left, alignment, seen);
         } else if let (Some(a), Some(b)) = (
             self.types.array_storage_loc(left),
             self.types.array_storage_loc(right),
         ) {
             let (a, x) = self.facts.read_layout(a);
             let (b, y) = self.facts.read_layout(b);
-            // Equal inferred elements agree for now. If a projected write
+            let call = alignment == Alignment::Call;
+            let undeclared =
+                [a, b].map(|root| !self.facts.declared_arrays.contains(root.index())) == [true; 2];
+            let cells = [left, right].map(|ty| self.types.kind(ty).is_array_cell()) == [true; 2];
+            // Equal undeclared elements agree for now. If a projected write
             // changes one side, both reads above will be reconsidered before
             // fixing a common layout. Either call may need a new signature.
             if a == b
                 || x == Ty::BOTTOM
                 || y == Ty::BOTTOM
-                || x == y && self.inferred_array(left, a) && self.inferred_array(right, b)
+                || x == y && undeclared && (call || cells)
                 || seen.contains(&(a.min(b), a.max(b)))
             {
                 return;
             }
             seen.push((a.min(b), a.max(b)));
-            if self.facts.can_share_locations(self.types, a, b) {
-                self.align_layouts(x, y, seen);
+            // Undeclared arrays that select one instance had equal elements when they did.
+            let flat = !self.types.has_layout(x) && !self.types.has_layout(y);
+            if call && undeclared && flat || self.facts.can_share_locations(self.types, a, b) {
+                self.align_layouts(x, y, alignment, seen);
                 self.facts.merge_layouts(self.types, a, b);
             }
         } else if let Some(mut pairs) = self
@@ -625,8 +655,16 @@ impl Solver<'_, '_> {
             .storage_pairs(self.types.kind(left), self.types.kind(right))
         {
             while let Some((a, b)) = pairs.next_match(self.types) {
-                self.align_layouts(a, b, seen);
+                self.align_layouts(a, b, alignment, seen);
             }
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Alignment {
+    /// One place holds both arrays.
+    Storage,
+    /// A later change can still give the call another instance.
+    Call,
 }

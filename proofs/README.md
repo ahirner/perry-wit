@@ -22,6 +22,7 @@
 | [Dense arrays](../runtime/abi/src/layout/native.rs) | R2 | A known length or last index plus one qualifies exactly when 16-byte slots fit. Unknown extents fail. Overwrites keep the dense prefix, appends extend it by one, and gaps or `u32::MAX` require another path. | The frontend supplies bounds. The property store supplies the prefix and handles sparse writes. |
 | [String length](native.rs) | R2 | `prefix + count × width` succeeds exactly through 1,073,741,823 bytes or 536,870,888 UTF-16 units. | Callers supply the spans, repetition count and unit. |
 | [Variant selection](carrier.rs) | R2 | Selected cases must agree on the present type. The least carrier includes every required absence. Empty cases require `undefined`. | The caller supplies surviving tags, lawful equality and a finite iterator. |
+| [Array views](arrays.rs) | R2 | An array can share element storage with the instance that its key selects, whatever that instance has stored since another array created it: a declared array never meets one that stores dynamic values. An array filled by iterating a declared array can stand in for it, whether or not the iterator may have been replaced. | The solver supplies the storage and its declaration. For iteration, it counts annotated parameters without functions as declared. Sharing also depends on nullish and nested elements, which the law leaves out. |
 | [Payload projection](carrier.rs) | R2 | Projection lists admitted tags in order and preserves whether each carries a payload. | The caller supplies the carrier and cases. |
 | [Payload storage](carrier.rs) | R2 | A payload with a matching slot keeps its original case index, type and slot in declaration order. | Heap analysis supplies the slot map. Alias propagation and emitted dispatch have separate obligations. |
 | [JSON field plans](record.rs) | R2 | Each source field in a successful plan maps to a target by name or tuple index. Every populated slot identifies its source and both types. | Target-only fields, conversions and recursive plans require separate checks. |
@@ -35,11 +36,12 @@
 | --- | --- | --- | --- |
 | [Key overlap](property.rs) | R2 | Overlap accounts for shared text or symbol names and compatible index positions. Distinct concrete indices stay disjoint. Selector matching respects descriptor parts. A stored selector that can match a different key is reported as such. | The [name adapter](adapters.rs) supplies interned spellings, decimal indices and numeric names. |
 | [Direct reads](../crates/perry-frontend/src/engine/solve/property.rs) | R2 | A direct read requires an exact data slot. A conflicting member, overlapping deletion or reconfiguration, prototype change, integrity constraint or reentry blocks it. | The slot index supplies every relevant candidate. |
-| [Key projection](../crates/perry-frontend/src/engine/solve/property.rs) | R3 | Projection maps an unresolved argument to `Any`, which covers every name. Concrete keys retain their identity. Descriptor rows export only projected keys. | Installation and descriptor transfer share this [law](property.rs). Substituting actual arguments happens outside it. |
-| [Indirect writes](property.rs) | R3 | A non-native write records its key for open receivers and for nonlocal receivers in boxed calls or constructors. A prototype write covers every key. A fresh entry announces its row. | The solver supplies the writer, origins and locality. The invocation adapter classifies calls. |
-| [Installation lookup](property.rs) | R3 | A concrete lookup tests for an overlap in the shared or named row. A miss subscribes to both. Queries without a named bucket return true. | The change index starts valid and reader lists start sorted and unique. |
-| [Wakeup after a miss](property.rs) | R3 | Recording a change of the same kind immediately after a miss makes the reader pending if the projected key overlaps the query. | Covers one lookup followed by one publication. The solver supplies the update history. |
-| [Method probes](property.rs) | R3 | A match that preserves its origin takes priority over opaque matches. For a residual presence query with reentry and no match, an indirect installation determines the answer. | A match loses its origin when its key names every text or every symbol. The solver supplies candidate rows, traverses prototypes and applies the answer. |
+| [Key projection](../crates/perry-frontend/src/engine/solve/property.rs) | R3 | Projection maps an unresolved argument to `Any`, which covers every name. Concrete keys retain their identity. | Installation and descriptor transfer share this [law](property.rs). Substituting actual arguments happens outside it. |
+| [Indirect writes](property.rs) | R3 | Every non-native write to an object records its key, whichever body created the object. A prototype write covers every key. On a possible built-in it also answers prototype questions, which a write to an unknown key does not. A fresh entry announces its row. | The solver supplies the writer, the origins and whether the receiver may be a built-in. The invocation adapter classifies calls. |
+| [Installation lookup](property.rs) | R3 | A concrete lookup tests for an overlap in the shared or named row. A prototype question tests the shared row for replaced prototypes. A miss subscribes to the rows it tested. Other queries without a named bucket return true. | The change index starts valid and reader lists start sorted and unique. |
+| [Unreported changes](property.rs) | R3 | A reader that can run without a call edge consults the index about every object that it did not create, and any reader does so about exposed objects. | The solver supplies the visibility of an object and whether its name is symbolic. |
+| [Lasting denials](property.rs) | R3 | A reader with unreported changes that was denied a property or prototype question runs again once any guest write answers it. This holds after any history of lookups and publications. | The solver changes the index and its subscriptions only through these operations. |
+| [Method probes](property.rs) | R3 | A match that preserves its origin takes priority over opaque matches. For a residual presence or prototype query without a match, the change index determines the answer. | A match loses its origin when its key names every text or every symbol. The solver supplies candidate rows, traverses prototypes and applies the answer. |
 | [Runtime lookup](holder.rs) | R2 | A readable lookup selects the nearest own entry along the permitted chain. An inherited lookup that misses a numeric key on a typed array stops there and identifies that array. | [Heap reads](adapters.rs) supply ownership and a parent of strictly lower rank. Interpreting an explicit null prototype is part of the adapter. |
 
 ### Scheduling
@@ -48,7 +50,7 @@ A descriptor key pairs a part with a property. A row stores local keys and expor
 
 | Scope | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
-| [Fact addresses](subscriptions.rs) | R2 | Distinct facts select distinct rows. The kind and row index fit the table’s address space. | The host has 64-bit `usize`. |
+| [Fact addresses](subscriptions.rs) | R2 | Distinct facts select distinct rows, an instance of the shared [key law](law.rs). The kind and row index fit the table’s address space. | The host has 64-bit `usize`. |
 | [Subscriptions](subscriptions.rs) | R3 | A read registers the current callback or body, including on an absent row. A projected read marks the current evaluation. Both return the previous delivery phase. | Rows start sorted and unique. The caller supplies the active site and fact. |
 | [Phased delivery](subscriptions.rs) | R3 | The initial phase requires immediate delivery, later phases queued delivery. An announcement stores the least join of the previous and required delivery and reports whether it notified. | The solver supplies the [execution phase](execution.rs). |
 | [Notifications](subscriptions.rs) | R3 | An unphased announcement, or a phase that the stored delivery does not cover, makes all readers pending. Only the active reader stays subscribed. Its current projection triggers a cache clear and outlives every announcement. | Cache equivalence across evaluations remains open. |
@@ -77,7 +79,7 @@ The counted accesses total O(A + S + ΔP). From empty rows, a constant bound on 
 | [Descriptor rows](transfer.rs) | R2 | Each row stores distinct local keys, Qᵢ distinct exports and Dᵢ distinct consumers. | The count covers log entries. Allocated capacity and peak scratch space remain open. |
 | [Subscriptions](subscriptions.rs) | R2 | Each fact stores at most one entry per reader. | Insertion preserves an initially ordered, duplicate-free list. |
 | [Reader queue](scheduling.rs) | R2 | Canceled entries never outnumber live readers after insert, cancel or drain. | The bound counts deque entries in a valid queue. Bitmap storage and retained capacity are separate. |
-| [MIR queue](requirements.rs) | R2 | Each pending job occurs once. A pop removes the first job and releases its membership. | The initial membership set agrees with the queue. |
+| [MIR queue](requirements.rs) | R2 | Each pending job occurs once. A pop removes the first job and releases its membership. Calls that wait for an argument come after every pending job, and the queue runs dry only when none is left. | The initial membership set agrees with the queue. The solver lets a call wait once and then gives it a context. |
 
 ## Mutations
 
@@ -89,10 +91,22 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Changes::probe` | Report a match that preserves its origin as opaque | Method probes |
 | `Changes::observes` | Subscribe a miss to the named row only | Installation lookup |
 | `Changes::install` | Ignore prototype writes | Indirect writes |
+| `Changes::install` | Ignore writes of bodies that the host enters | Indirect writes |
+| `Changes::install` | Ignore writes to an object that its writer created | Indirect writes |
+| `Changes::install` | Record a replaced prototype of a built-in as a write to an unknown key | Indirect writes |
+| `Changes::probe` | Consult the index only after a reentry | Method probes |
+| `Changes::probe` | Answer a prototype question from the candidate rows only | Method probes |
+| `Change::covers` | Let a write to an unknown key answer prototype questions | Installation lookup |
+| `Solver::may_resolve_natively` | Judge an array by its class only | `object_test::exports_observe_changes_that_other_exports_made` |
+| `Ty::array_key` | Keep the element type although the storage is dynamic | Array views |
+| `Ty::array_key` | Mark an undeclared array with a known element type as declared | Array views |
+| `Ty::yielded` | Yield dynamic elements for a declared array | Array views |
+| `Solver::align_layouts` | Keep the arguments of one instance apart once they differ | `ecma.command.inferred-arrays` |
+| `Body::misses_changes` | Count only host entries as bodies without a call edge | Unreported changes |
 | `Property::unresolved` | Return argument keys unchanged | Key projection |
 | `Property::unresolved` | Map argument keys to the first index | Key projection |
 | `Selector::erases_origin` | Treat `Any` as an identified key | Method probes |
-| `Changes::record` | Add an entry without announcing its row | Wakeup after a miss |
+| `Changes::record` | Add an entry without announcing its row | Lasting denials |
 | `exclusive_data` | Ignore an overlapping deletion | Direct reads |
 | `lookup_holder` | Skip a typed array that claims the key or report the receiver in its place | Runtime lookup |
 | `lookup_chain` | Stop after the first prototype link | `object_test::property_reads_preserve_identity_effects_and_absence` |
@@ -122,6 +136,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Queue::revisit` | Queue the operation at the first-pass cursor | Operation revisits, work only |
 | `Queue::revisit` | Ignore a changed demand on a joined promise | Dependency routing |
 | `Queue::pop` | Leave the popped job marked as queued | MIR queue |
+| `Queue::pop` | Run dry while calls wait | MIR queue |
 | `Implementations::visit` | Link the function that the call names instead of the selected one | Specialized helpers |
 | `Implementations::visit` | Ignore the functions of earlier entries | Specialized helpers |
 | `Implementations::select` | Record the generic helper only | Specialized helpers |

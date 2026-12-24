@@ -20,6 +20,8 @@ pub(crate) mod ordering {
     }
 }
 
+proof fn facts_select_rows() ensures crate::law::faithful(|f: Fact| f.key(), |a: Fact, b: Fact| a == b) {}
+
 pub(super) open spec fn kept(s: Seq<Reader>) -> bool { ordered(s) && (crate::space() ==> s.no_duplicates()) }
 pub(super) open spec fn inserted(a: Seq<Reader>, b: Seq<Reader>, x: Reader, i: usize) -> bool {
     i < b.len() && b[i as int] == x && kept(b) && b.to_set() =~= a.to_set().insert(x)
@@ -76,6 +78,46 @@ impl Subscriptions {
             &&& if kept.is_some() && self.projected(f) { z.cache@ == Map::<Provenance, ShapeReads>::empty() }
                 else { z.cache == self.cache || (!crate::work() && z.cache@ == Map::<Provenance, ShapeReads>::empty()) }
         } else { a == b && z.readers(f) == self.readers(f) && z.cache == self.cache }
+    }
+    pub(super) open spec fn published<T>(self, z: Self, f: Fact, row: Seq<T>, next: Seq<T>, x: T, a: Set<Reader>, b: Set<Reader>) -> bool {
+        &&& z.ready()
+        &&& if row.contains(x) { next == row && z == self && a == b } else { next == row.push(x) && self.announced(z, f, None, a, b, true) }
+    }
+}
+
+/// Every row, its readers and the queue between two steps of the solver.
+pub(super) ghost struct Moment<T> { pub(super) rows: spec_fn(Fact) -> Seq<T>, pub(super) subs: Subscriptions, pub(super) jobs: Set<Reader> }
+impl<T> Moment<T> {
+    pub(super) open spec fn current(self, read: Self, r: Reader, facts: Set<Fact>) -> bool {
+        self.jobs.contains(r) || forall |f: Fact| #[trigger] facts.contains(f) ==> self.subs.readers(f).contains(r) && (self.rows)(f) == (read.rows)(f)
+    }
+    pub(super) open spec fn publishes(self, z: Self, f: Fact, x: T) -> bool {
+        &&& self.subs.published(z.subs, f, (self.rows)(f), (z.rows)(f), x, self.jobs, z.jobs)
+        &&& forall |g: Fact| g != f ==> #[trigger] (z.rows)(g) == (self.rows)(g)
+    }
+    pub(super) open spec fn reads(self, z: Self) -> bool {
+        self.jobs.subset_of(z.jobs) && forall |f: Fact| #![trigger (z.rows)(f)] #![trigger z.subs.readers(f)] (z.rows)(f) == (self.rows)(f) && self.subs.readers(f).subset_of(z.subs.readers(f))
+    }
+    pub(super) open spec fn precedes(self, z: Self) -> bool { self.reads(z) || exists |f: Fact, x: T| self.publishes(z, f, x) }
+}
+pub(super) open spec fn history<T>(h: Seq<Moment<T>>) -> bool { h.len() > 0 && forall |i: int| 0 <= i < h.len() - 1 ==> #[trigger] h[i].precedes(h[i + 1]) }
+
+pub(super) proof fn reads_stay_current<T>(h: Seq<Moment<T>>, r: Reader, facts: Set<Fact>)
+    requires history(h), h[0].current(h[0], r, facts),
+    ensures h.last().current(h[0], r, facts),
+    decreases h.len(),
+{
+    if h.len() > 1 {
+        let earlier = h.drop_last();
+        assert forall |i: int| 0 <= i < earlier.len() - 1 implies #[trigger] earlier[i].precedes(earlier[i + 1]) by { assert(h[i].precedes(h[i + 1])); }
+        reads_stay_current(earlier, r, facts);
+        let (a, z) = (earlier.last(), h.last());
+        let i = h.len() - 2;
+        assert(h[i].precedes(h[i + 1]));
+        if !a.reads(z) {
+            let (f, x) = choose |f: Fact, x: T| a.publishes(z, f, x);
+            assert forall |g: Fact| #[trigger] facts.contains(g) && !z.jobs.contains(r) implies z.subs.readers(g).contains(r) && (z.rows)(g) == (h[0].rows)(g) by { assert(g == f || (z.rows)(g) == (a.rows)(g)); }
+        }
     }
 }
 }

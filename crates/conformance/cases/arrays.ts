@@ -286,6 +286,38 @@ console.log("group-by", grouped.get("low")?.length, grouped.get("high")?.length,
     box.set.delete(key), set.has(key), box.map instanceof WeakMap, box.map instanceof WeakSet,
     box.map[Symbol.toStringTag], box.set[Symbol.toStringTag], errors.join(","));
 }
+{
+  const target = { value: 1 };
+  const ref: WeakRef<{ value: number }> = new WeakRef(target);
+  const deref = WeakRef.prototype.deref;
+  const symbol = Symbol("local");
+  const callback = () => target;
+  target.value++;
+  console.log("weak-ref", ref.deref() === target, ref.deref()?.value,
+    deref.call(ref) === target, new WeakRef(symbol).deref() === symbol,
+    new WeakRef(Symbol.iterator).deref() === Symbol.iterator, new WeakRef(callback).deref() === callback,
+    ref instanceof WeakRef, Object.prototype.toString.call(ref));
+  ref.deref = () => undefined;
+  console.log("weak-ref-override", ref.deref(), deref.call(ref) === target);
+  const ctor = function() {}.bind(null);
+  let reads = 0;
+  Object.defineProperty(ctor, "prototype", { get() {
+    if (++reads === 2) throw new RangeError();
+    return Array.prototype;
+  } });
+  const derived = Reflect.construct(WeakRef, [target], ctor);
+  console.log("weak-ref-prototype", Object.getPrototypeOf(derived) === Array.prototype,
+    deref.call(derived) === target, reads);
+  for (const value of [0, target]) {
+    try { Reflect.construct(WeakRef, [value], ctor); }
+    catch (error) { console.log("weak-ref-construction", (error as Error).name, reads); }
+  }
+  for (const invalid of [() => (WeakRef as any)(target), () => new WeakRef(1 as any),
+    () => new WeakRef(Symbol.for("registered")),
+    () => deref.call(Object.create(WeakRef.prototype))]) {
+    try { invalid(); } catch (error) { console.log("weak-ref-error", error instanceof TypeError); }
+  }
+}
 const original = { a: 1, nested: [2, 3] };
 const cloned = structuredClone(original);
 original.a = 99;
