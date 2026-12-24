@@ -42,9 +42,9 @@ mod brackets {
         pub open spec fn values(self) -> Cases<int> {
             match self { Self::Bottom => |v: int| false, Self::Bounds(i) => i.values(), Self::Unknown => |v: int| true }
         }
-        pub open spec fn moves_to_an_end(self, next: Range, ends: Ends) -> bool {
+        pub open spec fn moves_to_an_end(self, next: Range) -> bool {
             match (self, next) {
-                (Range::Bounds(a), Range::Bounds(b)) => (a.lower == b.lower || ends.lower(b.lower)) && (a.upper == b.upper || ends.upper(b.upper)),
+                (Range::Bounds(a), Range::Bounds(b)) => (a.lower == b.lower || Integer::lower_end(b.lower)) && (a.upper == b.upper || Integer::upper_end(b.upper)),
                 _ => self is Bottom || next is Unknown,
             }
         }
@@ -65,20 +65,6 @@ mod brackets {
         assert(a.known_integers(precision).values() =~= a.values());
     }
     pub open spec fn nothing() -> Interval { Interval { lower: i128::MAX, upper: i128::MIN } }
-    impl Ends {
-        pub open spec fn lower(self, end: i128) -> bool {
-            match self {
-                Self::Lengths => Range::LOWER_ENDS@.contains(end),
-                Self::Registers => Integer::lower_end(end),
-            }
-        }
-        pub open spec fn upper(self, end: i128) -> bool {
-            match self {
-                Self::Lengths => Range::UPPER_ENDS@.contains(end),
-                Self::Registers => Integer::upper_end(end),
-            }
-        }
-    }
     impl Operator {
         pub open spec fn applies(self, x: int, y: int) -> bool { modeled(x) && modeled(y) && self.within(x, y) }
         pub open spec fn is_bitwise(self) -> bool { self is And || self is Or || self is Xor }

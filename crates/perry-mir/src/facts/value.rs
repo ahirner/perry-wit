@@ -1,4 +1,4 @@
-use super::{Demand, Ends, Fact, Feedback, Integer, Range, Repr};
+use super::{Demand, Fact, Feedback, Integer, Range, Repr};
 use crate::{Absence, join::Monotone};
 
 /// Promise states possible now or after settlement. No bits means no producer reached the value.
@@ -216,7 +216,7 @@ impl ValueFacts {
         let hull = self.range.join(other.range);
         self.expanded |=
             matches!((self.range, hull), (Range::Bounds(old), Range::Bounds(next)) if old != next);
-        self.range = self.range.widen(other.range, feedback, Ends::Registers);
+        self.range = self.range.widen(other.range, feedback);
         (*self != before, self.range != hull)
     }
 }

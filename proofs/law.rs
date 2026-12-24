@@ -44,7 +44,6 @@ pub open spec fn faithful<T, K>(key: spec_fn(T) -> K, same: spec_fn(T, T) -> boo
 pub type Cases<T> = spec_fn(T) -> bool;
 pub open spec fn covers<T>(fact: Cases<T>, cases: Cases<T>) -> bool { forall |x: T| #[trigger] cases(x) ==> fact(x) }
 pub open spec fn raises<T>(cases: Cases<T>, question: Cases<T>) -> bool { exists |x: T| #[trigger] cases(x) && question(x) }
-pub open spec fn warranted<T>(fact: Cases<T>, cases: Cases<T>, question: Cases<T>) -> bool { raises(fact, question) ==> raises(cases, question) }
 
 pub open spec fn between(a: int, x: int, b: int) -> bool { a <= x <= b || b <= x <= a }
 pub open spec fn monotone_in_each_argument(f: spec_fn(int, int) -> int) -> bool {
@@ -62,17 +61,6 @@ pub proof fn corners_bound_box(f: spec_fn(int, int) -> int, a: (int, int), b: (i
     assert(between(f(a.1, b.0), f(a.1, y), f(a.1, b.1)));
 }
 
-pub open spec fn reached<S>(start: Cases<S>, step: spec_fn(S, S) -> bool, steps: nat) -> Cases<S> decreases steps {
-    |s: S| if steps == 0 { start(s) } else { exists |p: S| #[trigger] reached(start, step, (steps - 1) as nat)(p) && step(p, s) }
-}
-pub proof fn closed_fact_covers_reachable<S>(fact: Cases<S>, start: Cases<S>, step: spec_fn(S, S) -> bool, steps: nat)
-    requires covers(fact, start), forall |p: S, s: S| fact(p) && #[trigger] step(p, s) ==> fact(s),
-    ensures covers(fact, reached(start, step, steps)),
-    decreases steps,
-{
-    if steps > 0 { closed_fact_covers_reachable(fact, start, step, (steps - 1) as nat); }
-}
-
 pub trait Order: Sized + Structural {
     spec fn le(self, rhs: Self) -> bool;
     proof fn ordered(self, b: Self, c: Self)
@@ -86,12 +74,6 @@ pub broadcast proof fn dominated<T: Order>(a: T, b: T, j: T)
     ensures a.le(b) <==> j == b, b.le(a) <==> j == a,
 {
     a.ordered(b, j); b.ordered(a, j); j.ordered(a, b); j.ordered(b, a);
-}
-pub broadcast proof fn bounds_both<T: Order>(a: T, b: T, j: T, bound: T)
-    requires #[trigger] least(a, b, j),
-    ensures #[trigger] j.le(bound) <==> a.le(bound) && b.le(bound),
-{
-    a.ordered(j, bound); b.ordered(j, bound);
 }
 pub broadcast proof fn reflexive<T: Order>(x: T) ensures #[trigger] x.le(x) { x.ordered(x, x); }
 }

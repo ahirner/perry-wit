@@ -12,7 +12,7 @@ impl Model {
         &&& link matches Some((s, t)) ==> forall |e: Key| #[trigger] self.exports.contains((s, e)) ==> self.keys.contains((t, e))
         &&& forall |s: InventoryId, t: InventoryId, e: Key| #[trigger] self.exports.contains((s, e)) && g.linked(s, t) && #[trigger] g.row(s).consumers@.items.contains(t) ==> self.keys.contains((t, e))
     }
-    pub(super) open spec fn includes(self, g: Transfer) -> bool {
+    pub(super) open spec fn covers(self, g: Transfer) -> bool {
         &&& forall |t: InventoryId, k: Key| g.has(t, k) && #[trigger] g.row(t).keys@.items.contains(k) ==> self.keys.contains((t, k))
         &&& forall |s: InventoryId, e: Key| g.exports(s, e) && #[trigger] g.row(s).exports@.items.contains(e) ==> self.exports.contains((s, e))
     }
@@ -72,7 +72,7 @@ impl Transfer {
         }
     }
     pub(super) open spec fn least(self, z: Self, link: Option<(InventoryId, InventoryId)>, seed: Option<Entry>) -> bool {
-        forall |m: Model| m.includes(self) && #[trigger] m.closed(self, link) && (seed matches Some(e) ==> m.keys.contains(e)) ==> m.includes(z)
+        forall |m: Model| m.covers(self) && #[trigger] m.closed(self, link) && (seed matches Some(e) ==> m.keys.contains(e)) ==> m.covers(z)
     }
     pub(super) open spec fn agrees(self, z: Self) -> bool {
         &&& z.rows@.len() == self.rows@.len() && z.jobs@ == self.jobs@ && z.slack() == self.slack()
@@ -158,7 +158,7 @@ pub(super) broadcast proof fn drains(a: Transfer, b: Transfer, p: Transfer, z: T
     assert((r.exports@.items.len() - p.queued(f) - 1) * n == (r.exports@.items.len() - p.queued(f)) * n - n) by (nonlinear_arith);
     assert forall |d: Edge| #[trigger] z.debt(d) implies a.debt(d) || z.jobs@.contains((d.0, d.2)) by { assert(p.debt(d) ==> b.debt(d)); }
     assert forall |r: InventoryId| crate::work() && r.0 < z.rows@.len() implies #[trigger] z.owing(r) == a.owing(r) by { let _ = (p.owing(r), b.owing(r)); }
-    assert forall |m: Model| m.includes(a) && #[trigger] m.closed(a, None) && m.keys.contains((s, k)) implies m.includes(z) by { assert(m.closed(p, None)); }
+    assert forall |m: Model| m.covers(a) && #[trigger] m.closed(a, None) && m.keys.contains((s, k)) implies m.covers(z) by { assert(m.closed(p, None)); }
 }
 pub(super) broadcast proof fn serves(p: Transfer, f: InventoryId, e: Key)
     requires p.sound(), p.exports(f, e),
@@ -192,11 +192,11 @@ pub(super) broadcast proof fn replays(a: Transfer, b: Transfer, c: Transfer, z: 
     assert(sent.skip(i) =~= seq![sent[i]] + sent.skip(i + 1));
     assert forall |d: Edge| #[trigger] z.debt(d) implies a.debt(d) || (d.0 == s && d.1 == t && sent.skip(i + 1).contains(d.2)) by { assert(c.debt(d) && b.debt(d)); }
     assert forall |x: InventoryId| crate::work() && x.0 < z.rows@.len() implies #[trigger] z.owing(x) == a.owing(x) + if x == s { sent.len() - i - 1 } else { 0 } by { let _ = (b.owing(x), c.owing(x)); }
-    assert forall |m: Model| m.includes(a) && #[trigger] m.closed(a, Some((s, t))) implies m.includes(z) by {
+    assert forall |m: Model| m.covers(a) && #[trigger] m.closed(a, Some((s, t))) implies m.covers(z) by {
         assert forall |x: InventoryId, y: InventoryId, e: Key| #[trigger] m.exports.contains((x, e)) && c.linked(x, y) && #[trigger] c.row(x).consumers@.items.contains(y)
             implies m.keys.contains((y, e)) by { assert(b.rows@[x.0 as int].consumers@.items.contains(y) && (a.row(x).consumers@.items.contains(y) || (x == s && y == t))); }
-        assert(m.closed(c, None) && m.includes(b) && b.row(s).exports@.items.contains(k));
-        assert(m.includes(c) && m.exports.contains((s, k)));
+        assert(m.closed(c, None) && m.covers(b) && b.row(s).exports@.items.contains(k));
+        assert(m.covers(c) && m.exports.contains((s, k)));
     }
 }
 pub(super) broadcast proof fn completes(a: Transfer, z: Transfer, s: InventoryId, t: InventoryId, i: int)
