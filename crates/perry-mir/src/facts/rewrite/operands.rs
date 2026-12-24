@@ -1,6 +1,6 @@
 //! Retyping one cloned implementation: value types, scalar replacements and operand casts.
 use super::*;
-use crate::intrinsics::Intrinsic;
+use crate::intrinsics::{BuiltinContract, Intrinsic};
 
 /// Rewrites the clone of `implementation` from the facts of its primary context.
 pub(super) fn rewrite_implementation(
@@ -101,7 +101,10 @@ fn replace_with_scalar(
             || state.representation(orig_arg).is_some())
         && (intrinsic == Intrinsic::BigIntToNumber
             || (integer.is_some()
-                && intrinsic.policy().numeric == Some(crate::intrinsics::BuiltinContract::Round)))
+                && matches!(
+                    intrinsic.policy().numeric,
+                    Some(BuiltinContract::Round | BuiltinContract::IntegerIdentity)
+                )))
     {
         let cast = NumericCastOp::new(ctx, value, ty).get_operation();
         rewriter.insert_operation(ctx, cast);

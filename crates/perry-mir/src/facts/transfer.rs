@@ -1,7 +1,7 @@
 use super::{
     Argument, ArgumentDomain, Constraint, Demand, Fact, Integer, Interval, MirInteger,
-    ObservedBits, Operand, Operator, Outcomes, Presence, Range, Representation, Solver, ValueFacts,
-    Width, Work, arithmetic_range, comparison_domain, declared, integral, precision,
+    ObservedBits, Operand, Operator, Outcomes, Precision, Presence, Range, Representation, Solver,
+    ValueFacts, Width, Work, arithmetic_range, comparison_domain, declared, integral, precision,
 };
 use crate::{
     attrs::{BinaryKind, Integral},
@@ -227,6 +227,21 @@ impl Solver {
                     known => known,
                 };
                 (fact, range)
+            }
+            BuiltinContract::IntegerIdentity => {
+                let input = operation.get_operand(0);
+                let required = self.analysis.states[id].usage(result).requirement();
+                self.require(id, input, Demand::Observed(required));
+                let value = self.analysis.states[id].value(input);
+                let exact = match precision(ctx, result) {
+                    Precision::Exact => value.domain != Fact::Original,
+                    Precision::Double => value.range.fits_exact_number(),
+                };
+                if exact {
+                    (value.domain, value.range)
+                } else {
+                    (Fact::Original, Range::Unknown)
+                }
             }
             BuiltinContract::Abs | BuiltinContract::Min | BuiltinContract::Max => {
                 let required = self.analysis.states[id].usage(result).requirement();
@@ -714,11 +729,11 @@ impl OperationKind {
     }
 
     pub(super) fn reads_demand(self) -> bool {
-        use BuiltinContract::{Abs, Max, Min, Round};
+        use BuiltinContract::{Abs, IntegerIdentity, Max, Min, Round};
         self.promise_input().is_some()
             || self.integer_arithmetic().is_some()
             || matches!(self, Self::Call { .. })
             || matches!(self, Self::Intrinsic(i)
-                if matches!(i.policy().numeric, Some(Round | Min | Max | Abs)))
+                if matches!(i.policy().numeric, Some(Round | IntegerIdentity | Min | Max | Abs)))
     }
 }

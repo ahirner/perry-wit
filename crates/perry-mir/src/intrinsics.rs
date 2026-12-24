@@ -384,6 +384,7 @@ impl Intrinsic {
             self.policy().numeric,
             Some(
                 BuiltinContract::Round
+                    | BuiltinContract::IntegerIdentity
                     | BuiltinContract::Abs
                     | BuiltinContract::Min
                     | BuiltinContract::Max
@@ -412,6 +413,7 @@ impl Intrinsic {
 pub(crate) enum BuiltinContract {
     /// `Math.floor`, `Math.ceil`, `Math.trunc`, `Math.round`: identity on exact integers.
     Round,
+    IntegerIdentity,
     /// `Math.abs`: preserves integer domain and non-negative bounds when negation cannot overflow.
     Abs,
     /// `Math.min`: preserves common integer domain and elementwise minimum bounds.

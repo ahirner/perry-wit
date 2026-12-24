@@ -318,8 +318,8 @@ macro_rules! intrinsic_catalog {
                 StdBigintSub = "std_bigint_sub" (I32, I32) -> I32;
                 StdBigintXor = "std_bigint_xor" (I32, I32) -> I32;
                 StdBigintCompare = "std_bigint_compare" (I32, I32) -> I32;
-                StdBigintFromNumber = "std_bigint_from_number" [BigIntFromNumber = "bigint_from_number" (Number) -> (BigInt), Throws, Atomic;];
-                StdBigintToNumber = "std_bigint_to_number" [BigIntToNumber = "bigint_to_number" (BigInt) -> (Number), Pure, None;];
+                StdBigintFromNumber = "std_bigint_from_number" [BigIntFromNumber = "bigint_from_number" (Number) -> (BigInt), Throws, Atomic => IntegerIdentity;];
+                StdBigintToNumber = "std_bigint_to_number" [BigIntToNumber = "bigint_to_number" (BigInt) -> (Number), Pure, None => IntegerIdentity;];
                 StdBigintToString = "std_bigint_to_string" [BigIntToString = "bigint_to_string" (BigInt, Number) -> (String), Pure, Atomic;];
                 StdBigintDisplay = "std_bigint_display" [BigIntDisplay = "bigint_display" (BigInt) -> (String), Pure, Atomic;];
                 BufferNew = "std_buffer_new" [BufferNew = "buffer_new" (Number) -> (ByteBuffer), Throws, Conservative;];

@@ -81,17 +81,15 @@ fn order_number(integer: &Integer, number: f64) -> Option<Ordering> {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_bigint_from_number(value: f64) -> *mut Integer {
-    if !value.is_finite()
-        || libm::trunc(value) != value
-        || libm::fabs(value) >= 18446744073709551616.0
-    {
+    let integer = BigInt::from_f64(value).filter(|_| libm::trunc(value) == value);
+    let Some(integer) = integer else {
         perry_rt_sys::raise_static!(
             runtime::RANGE_ERROR,
-            "BigInt conversion requires an integer within the 64-bit transport domain"
+            "The number cannot be converted to a BigInt because it is not an integer"
         );
         return ptr::null_mut();
-    }
-    store(BigInt::from(value as i128))
+    };
+    store(integer)
 }
 
 macro_rules! binary {

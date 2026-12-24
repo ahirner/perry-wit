@@ -3,13 +3,17 @@ use super::*;
 #[test]
 fn numeric_bigint_conversion_preserves_transport_bits_and_checks_domain() -> Result<()> {
     let mut component = Instance::compile(
-        "package test:bigint-conversion; world boundary { export signed: func(value: f64) -> result<s64, string>; export unsigned: func(value: f64) -> result<u64, string>; }",
+        "package test:bigint-conversion; world boundary { export signed: func(value: f64) -> result<s64, string>; export unsigned: func(value: f64) -> result<u64, string>; export exact: func(value: f64) -> string; }",
         r#"
         export function signed(value: number) {
             try { return BigInt(value); }
             catch (error) { if (error instanceof RangeError) throw 'range'; throw 'unexpected'; }
         }
         export function unsigned(value: number) { return signed(value); }
+        export function exact(value: number) {
+            const low = BigInt(value & 255);
+            return [BigInt(value), low * low, Number(low) + 1, Number(low * low * low * low * low * low * low) % 1000].join(':');
+        }
         "#,
     )?;
     for value in [0i64, -1, 9007199254740992, i64::MIN] {
@@ -18,8 +22,15 @@ fn numeric_bigint_conversion_preserves_transport_bits_and_checks_domain() -> Res
     let wide = u64::MAX - 2047;
     component.check("unsigned", (wide as f64,), &Ok::<_, String>(wide))?;
     let range_error = Err::<i64, _>("range".to_owned());
-    for value in [0.5, f64::NAN, f64::INFINITY, 18446744073709551616.0] {
+    for value in [0.5, f64::NAN, f64::INFINITY] {
         component.check("signed", (value,), &range_error)?;
+    }
+    for (value, text) in [
+        (-1.0, "-1:65025:256:376"),
+        (18446744073709551616.0, "18446744073709551616:0:1:0"),
+        (1e30, "1000000000000000019884624838656:0:1:0"),
+    ] {
+        component.check("exact", (value,), &text.to_owned())?;
     }
     Ok(())
 }
