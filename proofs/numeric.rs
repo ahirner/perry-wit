@@ -14,6 +14,9 @@ impl Integer {
         };
         Interval { lower: lower as i128, upper: upper as i128 }
     }
+    pub open spec fn width(self) -> nat {
+        match self { Self::U8 | Self::I8 => 8, Self::U16 | Self::I16 => 16, Self::U32 | Self::I32 => 32, Self::U64 | Self::I64 => 64 }
+    }
     pub open spec fn patterns(self) -> int { self.range().upper - self.range().lower + 1 }
     pub open spec fn wrapped(self, v: int) -> int { (v - self.range().lower) % self.patterns() + self.range().lower }
     pub proof fn wrapping_keeps_values_in_range(self, v: int)
@@ -38,6 +41,10 @@ impl Integer {
     pub open spec fn upper_end(end: i128) -> bool { end == i128::MAX || exists |c: Self| end == (#[trigger] c.range()).upper }
 }
 impl Interval {
+    pub open spec fn straddles(self) -> nat { if self.lower < 0 <= self.upper { 1 } else { 0 } }
+    pub open spec fn negatives(self) -> Self { Self { upper: -1i128, ..self } }
+    pub open spec fn nonnegatives(self) -> Self { Self { lower: 0i128, ..self } }
+    pub open spec fn complemented(self) -> Self { Self { lower: (-1 - self.upper) as i128, upper: (-1 - self.lower) as i128 } }
     pub open spec fn enveloped(self, out: Self) -> bool {
         &&& self.le(out) && Integer::lower_end(out.lower) && Integer::upper_end(out.upper)
         &&& forall |w: Self| #[trigger] w.le(out) <==> forall |c: Integer| self.le(#[trigger] c.range()) ==> w.le(c.range())

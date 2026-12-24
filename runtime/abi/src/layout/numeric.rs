@@ -15,6 +15,7 @@ macro_rules! integers {
                 }
             }
 
+            #[cfg_attr(verus_keep_ghost, verus_spec(returns self.width() as u32))]
             pub fn bits(self) -> u32 {
                 match self { $(Self::$unsigned | Self::$int => $ud::BITS,)+ }
             }

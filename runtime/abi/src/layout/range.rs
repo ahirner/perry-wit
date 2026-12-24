@@ -35,6 +35,7 @@ pub enum Operator {
     And,
     Or,
     Xor,
+    Shl,
     Shr,
 }
 
@@ -59,9 +60,9 @@ fn is_open_end(end: i128) -> bool {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Operator {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires !self.is_bitwise(), ensures
         out matches Some(i) ==> self.within(x as int, y as int) && around(self, i, x, y) && forall |j: Interval| #[trigger] around(self, j, x, y) ==> i.le(j),
-        out is None ==> !(self.is_arithmetic() && self.applies(x as int, y as int))))]
+        out is None ==> !self.applies(x as int, y as int)))]
     fn corner(self, x: i128, y: i128) -> Option<Interval> {
         let words = 0 <= x && x <= i32::MAX as i128 && 0 <= y && y <= i32::MAX as i128;
         let (lower, upper) = match self {
@@ -99,9 +100,9 @@ impl Operator {
         Some(Interval { lower, upper })
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires !self.is_bitwise(), ensures
         out matches Some(i) ==> least_around_corners(self, a, b, i) && self.within_corners(a, b),
-        out is None ==> !(self.is_arithmetic() && a.bounded() && b.bounded() && self.within_box(a, b))))]
+        out is None ==> !(a.bounded() && b.bounded() && self.within_box(a, b))))]
     fn hull(self, a: Interval, b: Interval) -> Option<Interval> {
         let (low, high) = (
             self.corner(a.lower, b.lower)?,
@@ -116,7 +117,7 @@ impl Operator {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
         out matches Some(i) ==> covers(i.values(), self.results(a.values(), b.values())) && least_around_results(self, a, b, i) && self.within_box(a, b),
-        out is None ==> !self.stays_bounded(a, b)))]
+        out is None ==> !self.is_bitwise() && !self.stays_bounded(a, b)))]
     pub fn image(self, a: Interval, b: Interval) -> Option<Interval> {
         match self.hull(a, b) {
             Some(Interval::FULL) => None,
@@ -124,9 +125,9 @@ impl Operator {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.yields_integers(precision), ensures
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.returns_integers(precision), ensures
         out matches Some(r) ==> domain.range().le(r.range()) && self.computed_by(r, lhs, rhs, precision, observed),
-        out is None ==> self.exceeds_registers(lhs, rhs, domain, precision, observed)))]
+        out is None ==> self.exceeds_registers(lhs, rhs, domain, precision, observed) || self.shifts() && domain.width() < 64))]
     pub fn register(
         self,
         lhs: Range,
@@ -273,7 +274,7 @@ impl Range {
         covers(out.values(), operator.results(self.values(), rhs.values())),
         out is Bottom ==> self is Bottom || rhs is Bottom,
         out matches Self::Bounds(i) ==> operator.brackets(self, rhs, i),
-        out is Unknown ==> !(self is Bottom || rhs is Bottom) && !(self matches Self::Bounds(a) && rhs matches Self::Bounds(b) && operator.stays_bounded(a, b))))]
+        out is Unknown ==> !(self is Bottom || rhs is Bottom) && !(self matches Self::Bounds(a) && rhs matches Self::Bounds(b) && (operator.is_bitwise() || operator.stays_bounded(a, b)))))]
     fn exact(self, operator: Operator, rhs: Self) -> Self {
         match (self, rhs) {
             (Self::Bottom, _) | (_, Self::Bottom) => Self::Bottom,
@@ -294,8 +295,8 @@ impl Range {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires operator.is_bitwise(), ensures covers(out.values(), operator.signed_words(self.values(), rhs.values()))))]
-    pub fn combine_signed_words(self, operator: Operator, rhs: Self) -> Self {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires word.width() == 32, operator.shifts() || operator.is_bitwise() || operator is Mul, ensures covers(out.values(), operator.word_results(word, self.values(), rhs.values()))))]
+    pub fn combine_words(self, operator: Operator, rhs: Self, word: Integer) -> Self {
         let nonnegative = Self::Bounds(Interval {
             lower: 0,
             upper: i32::MAX as i128,
@@ -316,7 +317,7 @@ impl Range {
             nonnegative
         };
         match left.exact(operator, right) {
-            Self::Unknown => Self::Bounds(Integer::I32.limits()),
+            Self::Unknown => Self::Bounds(word.limits()),
             range => range,
         }
     }
