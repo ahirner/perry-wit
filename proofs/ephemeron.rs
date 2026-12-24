@@ -82,7 +82,7 @@ pub open spec fn kept<const N: usize>(rows: Seq<[Entry; N]>, n: int) -> Seq<[Ent
 /// More rows keep at least as many, and only live ones add to them.
 pub(super) broadcast proof fn grows<const N: usize>(rows: Seq<[Entry; N]>, i: int, n: int)
     requires 0 <= i <= n,
-    ensures #![trigger kept(rows, i), kept(rows, n)] kept(rows, i).len() <= kept(rows, n).len(), (forall |j: int| i <= j < n ==> !is_live(#[trigger] rows[j])) ==> kept(rows, i) == kept(rows, n),
+    ensures #![trigger kept(rows, i), kept(rows, n)] kept(rows, i).len() + (if i < n && is_live(rows[i]) { 1nat } else { 0 }) <= kept(rows, n).len(), (forall |j: int| i <= j < n ==> !is_live(#[trigger] rows[j])) ==> kept(rows, i) == kept(rows, n),
     decreases n,
 { if i < n { grows(rows, i, n - 1); } }
 pub(super) broadcast proof fn masked(h: usize, m: usize) ensures #[trigger] (h & m) <= m { assert(h & m <= m) by (bit_vector); }

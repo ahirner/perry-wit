@@ -90,10 +90,10 @@ impl<const N: usize> Table<N> {
     }
 
     /// Move the live rows of `from` to this empty table and count them.
-    #[cfg_attr(verus_keep_ghost, verus_spec(used => requires old(self).filled(0), old(from).size() <= old(self).size(), ensures final(self).filled(used as int), final(self).size() == old(self).size(), used == kept(old(from).rows(), old(from).size()).len(), final(self).rows().take(used as int) =~= kept(old(from).rows(), old(from).size())))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(used => requires old(self).filled(0), kept(old(from).rows(), old(from).size()).len() <= old(self).size(), ensures final(self).filled(used as int), final(self).size() == old(self).size(), used == kept(old(from).rows(), old(from).size()).len(), final(self).rows().take(used as int) =~= kept(old(from).rows(), old(from).size())))]
     pub fn adopt(&mut self, from: &mut Self) -> usize {
         let mut used = 0;
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant from.rows() == old(from).rows(), self.filled(used as int), used <= it.index@, self.size() == old(self).size(), old(from).size() <= self.size(), self.rows().take(used as int) =~= kept(from.rows(), it.index@ as int)))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant from.rows() == old(from).rows(), self.filled(used as int), used <= it.index@, self.size() == old(self).size(), self.rows().take(used as int) =~= kept(from.rows(), it.index@ as int)))]
         for row in 0..from.rows.len() {
             let row = from.rows.read(row);
             if !row[0].key.is_null() {
