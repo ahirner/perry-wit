@@ -4,6 +4,7 @@ use super::*;
 use crate::integers::{self, Integer};
 use core::cmp::Ordering;
 use core::ptr::null_mut;
+use perry_rt_sys::number::to_int32;
 use perry_rt_sys::static_text;
 use perry_rt_sys::{
     json::{function, keys, kind::*},
@@ -738,6 +739,11 @@ arithmetic! {
     std_json_div, std_json_div_numeric, |a, b| a / b, integers::std_bigint_div, false;
     std_json_rem, std_json_rem_numeric, |a, b| a % b, integers::std_bigint_rem, false;
     std_json_pow, std_json_pow_numeric, |base, exponent| crate::math::pow(base, exponent), integers::std_bigint_pow, false;
+    std_json_and, std_json_and_numeric, |a, b| f64::from(to_int32(a) & to_int32(b)), integers::std_bigint_and, false;
+    std_json_or, std_json_or_numeric, |a, b| f64::from(to_int32(a) | to_int32(b)), integers::std_bigint_or, false;
+    std_json_xor, std_json_xor_numeric, |a, b| f64::from(to_int32(a) ^ to_int32(b)), integers::std_bigint_xor, false;
+    std_json_shl, std_json_shl_numeric, |a, b| f64::from(to_int32(a).wrapping_shl(to_int32(b) as u32)), integers::std_bigint_shl, false;
+    std_json_shr, std_json_shr_numeric, |a, b| f64::from(to_int32(a).wrapping_shr(to_int32(b) as u32)), integers::std_bigint_shr, false;
 }
 
 #[unsafe(no_mangle)]

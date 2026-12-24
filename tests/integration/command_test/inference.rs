@@ -1170,6 +1170,20 @@ console.log(Reflect.apply(Number, null, { 0: "7", length: 1 }), fn.apply(null, a
             "7 7 TypeError\n",
         ),
         (
+            "dynamic_bitwise_operators_keep_bigints_apart_from_numbers",
+            r#"
+const values: any[] = [6, 6n, -5n, 18446744073709551617n, "12"];
+for (const a of values) {
+  const row = [];
+  for (const b of values) {
+    try { row.push(a & b, a | b, a ^ b, a >> b, a << b & 255n); } catch (e) { row.push(e.name); }
+  }
+  console.log(row.join(" "));
+}
+"#,
+            "TypeError TypeError TypeError TypeError TypeError\nTypeError 6 6 0 0 128 2 -1 -3 192 0 RangeError TypeError\nTypeError 2 -1 -3 -1 192 -5 -5 0 -160 255 RangeError TypeError\nTypeError 0 18446744073709551623 18446744073709551623 288230376151711744 64 18446744073709551617 -5 -18446744073709551622 590295810358705651744 0 RangeError TypeError\nTypeError TypeError TypeError TypeError TypeError\n",
+        ),
+        (
             "reflective_calls_validate_targets_before_reading_the_list",
             r#"
 const target: any = JSON.parse("42");

@@ -83,6 +83,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let json = match operation {
             Binary::Arithmetic(_, boxed) => Some(boxed),
             Binary::Power => Some(Intrinsic::JsonPow),
+            Binary::Bitwise(_, Some((_, boxed))) if result != Ty::NUMBER => Some(boxed),
             Binary::Bitwise(..) => None,
         };
         if let Some(intrinsic) = json
@@ -139,7 +140,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let operand = |b: &mut Self, ctx: &mut Context, value: Value| {
             if result == Ty::BIGINT
-                || json.is_none()
+                || matches!(operation, Binary::Bitwise(_, None))
                     && Kind::of(ctx, present_type(ctx, value.get_type(ctx))) == Some(Kind::BigInt)
             {
                 b.defined(ctx, value)
@@ -155,7 +156,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 (Kind::Number, Kind::Number) | (Kind::BigInt, Kind::BigInt),
                 Binary::Arithmetic(kind, _),
             )
-            | ((Kind::BigInt, Kind::BigInt), Binary::Bitwise(_, Some(kind))) => {
+            | ((Kind::BigInt, Kind::BigInt), Binary::Bitwise(_, Some((kind, _)))) => {
                 return Ok(self.binary(ctx, kind, lhs, rhs));
             }
             ((Kind::Number, Kind::Number), Binary::Power) => Intrinsic::MathPow,

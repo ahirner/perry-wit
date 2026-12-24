@@ -13,8 +13,9 @@ pub(crate) fn compare_number(value: &Integer, number: f64) -> Option<Ordering> {
 }
 
 pub(crate) use arithmetic::{
-    std_bigint_add, std_bigint_compare, std_bigint_div, std_bigint_from_number, std_bigint_mul,
-    std_bigint_pow, std_bigint_rem, std_bigint_sub, std_bigint_to_number,
+    std_bigint_add, std_bigint_and, std_bigint_compare, std_bigint_div, std_bigint_from_number,
+    std_bigint_mul, std_bigint_or, std_bigint_pow, std_bigint_rem, std_bigint_shl, std_bigint_shr,
+    std_bigint_sub, std_bigint_to_number, std_bigint_xor,
 };
 
 /// `value` in decimal.
@@ -93,6 +94,11 @@ mod arithmetic {
         pub(crate) safe fn std_bigint_add(a: &Integer, b: &Integer) -> *mut Integer;
         pub(crate) safe fn std_bigint_sub(a: &Integer, b: &Integer) -> *mut Integer;
         pub(crate) safe fn std_bigint_mul(a: &Integer, b: &Integer) -> *mut Integer;
+        pub(crate) safe fn std_bigint_and(a: &Integer, b: &Integer) -> *mut Integer;
+        pub(crate) safe fn std_bigint_or(a: &Integer, b: &Integer) -> *mut Integer;
+        pub(crate) safe fn std_bigint_xor(a: &Integer, b: &Integer) -> *mut Integer;
+        pub(crate) safe fn std_bigint_shl(a: &Integer, b: &Integer) -> *mut Integer;
+        pub(crate) safe fn std_bigint_shr(a: &Integer, b: &Integer) -> *mut Integer;
         pub(crate) safe fn std_bigint_div(a: &Integer, b: &Integer) -> *mut Integer;
         pub(crate) safe fn std_bigint_rem(a: &Integer, b: &Integer) -> *mut Integer;
         pub(crate) safe fn std_bigint_pow(a: &Integer, b: &Integer) -> *mut Integer;

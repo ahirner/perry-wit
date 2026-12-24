@@ -448,6 +448,11 @@ macro_rules! intrinsic_catalog {
                 JsonDiv = "std_json_div" [JsonDiv = "json_div" (Json, Json) -> (Json), Throws, Conservative;];
                 JsonRem = "std_json_rem" [JsonRem = "json_rem" (Json, Json) -> (Json), Throws, Conservative;];
                 JsonPow = "std_json_pow" [JsonPow = "json_pow" (Json, Json) -> (Json), Throws, Conservative;];
+                JsonAnd = "std_json_and" [JsonAnd = "json_and" (Json, Json) -> (Json), Throws, Conservative;];
+                JsonOr = "std_json_or" [JsonOr = "json_or" (Json, Json) -> (Json), Throws, Conservative;];
+                JsonXor = "std_json_xor" [JsonXor = "json_xor" (Json, Json) -> (Json), Throws, Conservative;];
+                JsonShl = "std_json_shl" [JsonShl = "json_shl" (Json, Json) -> (Json), Throws, Conservative;];
+                JsonShr = "std_json_shr" [JsonShr = "json_shr" (Json, Json) -> (Json), Throws, Conservative;];
                 JsonIsInteger = "std_json_is_integer" [JsonIsInteger = "json_is_integer" (Json) -> (Bool), Pure, None;];
                 JsonOrder = "std_json_order" [JsonOrder = "json_order" (Json, Json) -> (Number), Throws, Conservative;];
                 JsonToBigInt = "std_json_to_bigint" [JsonToBigInt = "json_to_bigint" (Json) -> (BigInt), Throws, Conservative;];
