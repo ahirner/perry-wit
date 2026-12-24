@@ -299,6 +299,9 @@ console.log("group-by", grouped.get("low")?.length, grouped.get("high")?.length,
     ref instanceof WeakRef, Object.prototype.toString.call(ref));
   ref.deref = () => undefined;
   console.log("weak-ref-override", ref.deref(), deref.call(ref) === target);
+  const other: WeakRef<{ name: string }> = new WeakRef({ name: "x" });
+  const pick = (own: boolean) => JSON.stringify((own ? ref : other).deref());
+  console.log("weak-ref-union", pick(true), pick(false));
   const ctor = function() {}.bind(null);
   let reads = 0;
   Object.defineProperty(ctor, "prototype", { get() {

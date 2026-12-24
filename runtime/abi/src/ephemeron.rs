@@ -82,7 +82,7 @@ impl<const N: usize> Table<N> {
         let mut live = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant 0 < N, rows <= self.size(), self.rows() == old(self).rows(), self.newest@ == old(self).newest@, self.older@ == old(self).older@, live == kept(self.rows(), it.index@ as int).len(), live <= it.index@))]
         for row in 0..rows {
-            if N > 1 || !self.rows.read(row)[0].key.is_null() {
+            if !self.rows.read(row)[0].key.is_null() {
                 live += 1;
             }
         }
@@ -96,7 +96,7 @@ impl<const N: usize> Table<N> {
         #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant from.rows() == old(from).rows(), self.filled(used as int), used <= it.index@, self.size() == old(self).size(), old(from).size() <= self.size(), self.rows().take(used as int) =~= kept(from.rows(), it.index@ as int)))]
         for row in 0..from.rows.len() {
             let row = from.rows.read(row);
-            if N > 1 || !row[0].key.is_null() {
+            if !row[0].key.is_null() {
                 self.put(used, row);
                 used += 1;
             }
@@ -110,10 +110,11 @@ impl Table<3> {
     #[cfg_attr(verus_keep_ghost, verus_spec(removed => requires old(self).filled(old(self).size()), registry@.addr != 0, token@.addr != 0, ensures old(self).canceling(*final(self), registry, token, 0), removed == old(self).revoked(*final(self), registry, token)))]
     pub fn unregister(&mut self, registry: *mut u8, token: *mut u8) -> bool {
         let mut removed = false;
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant old(self).same(*self), forall |i: int| 0 <= i < self.size() ==> #[trigger] self.rows()[i] == old(self).rows()[i] || i < it.index@ && old(self).matching(registry, token, i) && is_vacant(self.rows()[i]), forall |i: int| 0 <= i < it.index@ && old(self).matching(registry, token, i) ==> is_vacant(#[trigger] self.rows()[i]), removed == old(self).revoked(*self, registry, token)))]
-        for at in 0..self.rows.len() {
-            let row = self.rows.read(at);
-            if row[0].key == registry && row[2].key == token {
+        let bucket = self.bucket(token);
+        let mut link = self.newest.read(bucket);
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.filled(self.size()), registry@.addr != 0, token@.addr != 0, old(self).canceling(*self, registry, token, link), removed == old(self).revoked(*self, registry, token), decreases link))]
+        while let Some((at, row)) = self.next(token, &mut link) {
+            if row[0].key == registry {
                 self.rows.set(at, vacant());
                 removed = true;
             }

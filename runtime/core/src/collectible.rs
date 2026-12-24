@@ -293,10 +293,13 @@ pub(crate) struct Counters {
     pub(crate) reserved_bytes: usize,
 }
 
-/// Shapes are static arrays `[stride, number_of_offsets, offsets…]`. A zero stride traces
-/// a single object, and a nonzero stride repeats the offsets across array storage. A stride of
-/// [perry_abi::TAIL] | `start` traces the offsets once, then every pointer from `start` on.
-/// Offsets identify native pointer fields.
+/// Bytes of marked payloads and of the memory that marking them read.
+#[derive(Clone, Copy)]
+struct Marked {
+    live: usize,
+    traced: usize,
+}
+
 /// A weak entry of a marked object.
 #[cfg(any(feature = "ephemerons", test))]
 struct Weak(*mut perry_abi::ephemeron::Entry);
@@ -322,15 +325,18 @@ impl Weak {
     }
 }
 
+/// Shapes are static arrays `[stride, number_of_offsets, offsets…]`. A zero stride traces
+/// a single object, and a nonzero stride repeats the offsets across array storage. A stride of
+/// [perry_abi::TAIL] | `start` traces the offsets once, then every pointer from `start` on.
+/// Offsets identify native pointer fields.
 pub(crate) struct Collector {
     pages: Vec<Option<Box<Page>>>,
     directory: Directory,
     available: [Vec<NonNull<Page>>; CLASSES],
     vacant: Vec<usize>,
     work: Vec<*mut u8>,
-    /// Bytes of marked payloads and of the memory that marking them read.
-    live: usize,
-    traced: usize,
+    #[cfg(any(feature = "ephemerons", test))]
+    marked: Marked,
     volume: usize,
     threshold: usize,
     pressure_threshold: usize,
@@ -352,8 +358,8 @@ impl Collector {
             available: [const { Vec::new() }; CLASSES],
             vacant: Vec::new(),
             work: Vec::new(),
-            live: 0,
-            traced: 0,
+            #[cfg(any(feature = "ephemerons", test))]
+            marked: Marked { live: 0, traced: 0 },
             volume: 0,
             threshold: MIN_THRESHOLD,
             pressure_threshold: 4096,
@@ -602,16 +608,28 @@ impl Collector {
     }
 
     /// Mark what marked objects refer to, and list the weak entries among them.
-    fn trace(&mut self, #[cfg(any(feature = "ephemerons", test))] pending: &mut Vec<Weak>) {
+    #[cfg(any(feature = "ephemerons", test))]
+    fn trace(&mut self, pending: &mut Vec<Weak>) {
+        let Marked { live, traced } = self.drain(pending);
+        self.marked.live += live;
+        self.marked.traced += traced;
+    }
+
+    fn drain(
+        &mut self,
+        #[cfg(any(feature = "ephemerons", test))] pending: &mut Vec<Weak>,
+    ) -> Marked {
+        let mut live = 0;
+        let mut traced = 0;
         while let Some(object) = self.work.pop() {
             // SAFETY: mark only enqueues allocated payload starts.
             let header = unsafe { &*object.sub(HEADER).cast::<Header>() };
-            self.live += header.size;
-            self.traced += HEADER;
+            live += header.size;
+            traced += HEADER;
             if header.shape.is_null() {
                 continue;
             }
-            self.traced += header.size;
+            traced += header.size;
             // SAFETY: shape validity is guaranteed by allocate's contract.
             let (stride, count) =
                 unsafe { (*header.shape as usize, *header.shape.add(1) as usize) };
@@ -657,6 +675,7 @@ impl Collector {
                 }
             }
         }
+        Marked { live, traced }
     }
 
     /// Keys outside the collectible heap have instance lifetime.
@@ -693,18 +712,20 @@ impl Collector {
         for &root in roots {
             self.mark(root);
         }
-        (self.live, self.traced) = (0, 0);
         #[cfg(any(feature = "ephemerons", test))]
-        for entry in reach::reach(self) {
-            entry.clear();
-        }
+        let Marked { live, traced } = {
+            self.marked = Marked { live: 0, traced: 0 };
+            for entry in reach::reach(self) {
+                entry.clear();
+            }
+            self.marked
+        };
         #[cfg(not(any(feature = "ephemerons", test)))]
-        self.trace();
+        let Marked { live, traced } = self.drain();
         finalize(self);
         for list in &mut self.available {
             list.clear();
         }
-        let (live, traced) = (self.live, self.traced);
         let threshold = live.max(MIN_THRESHOLD);
         // Empty small pages kept for the allocations before the next collection. Releasing
         // the rest keeps each collection's page walk proportional to the live heap.
