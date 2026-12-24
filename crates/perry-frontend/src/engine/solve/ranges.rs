@@ -126,7 +126,6 @@ impl<'h> Solver<'h, '_> {
         };
         self.local_range(reader, id)
             .combine(operator, Range::point(1), Precision::Double)
-            .rounded_to_double()
     }
 }
 
@@ -135,10 +134,7 @@ fn constant_range(bits: u64) -> Range {
 }
 
 fn binary_range(op: BinaryOp, left: Range, right: Range) -> Range {
-    let arithmetic = |operator| {
-        left.combine(operator, right, Precision::Double)
-            .rounded_to_double()
-    };
+    let arithmetic = |operator| left.combine(operator, right, Precision::Double);
     let shifted = |domain| match left.combine(Operator::Shr, right, Precision::Double) {
         Range::Unknown => Range::of(Some(domain)),
         range => range,

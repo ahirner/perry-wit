@@ -208,8 +208,11 @@ impl Range {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures covers(out.values(), precision.returned(operator.results(self.values(), rhs.values())))))]
     pub fn combine(self, operator: Operator, rhs: Self, precision: Precision) -> Self {
-        let _ = precision;
-        self.exact(operator, rhs)
+        let exact = self.exact(operator, rhs);
+        match precision {
+            Precision::Double => exact.rounded_to_double(),
+            Precision::Exact => exact,
+        }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires operator.is_bitwise(), ensures covers(out.values(), operator.signed_words(self.values(), rhs.values()))))]
@@ -286,7 +289,7 @@ impl Range {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |v: int, double: int| self.values()(v) && #[trigger] rounds_to(v, double) ==> out.values()(double)))]
-    pub fn rounded_to_double(self) -> Self {
+    fn rounded_to_double(self) -> Self {
         let Self::Bounds(Interval { lower, upper }) = self else {
             return self;
         };
