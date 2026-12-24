@@ -169,6 +169,9 @@ const parent: any = {};
 const inherited: any = Object.create(parent);
 const accessor: any = {};
 const prototyped: any = {};
+const published: any = { y: 2 };
+published.extra = 10;
+const joined = [1, 2];
 const looped = [1, 2];
 const text = { v: 1 };
 const target = { n: 5 };
@@ -183,7 +186,7 @@ export function read(): number {
     let sum = 0;
     for (const item of looped) sum += item;
     return (field.extra ?? 0) + (inherited.extra ?? 0) + (accessor.extra ?? 0)
-        + (prototyped.extra ?? 0) + (given.extra ?? 0) + sum
+        + (prototyped.extra ?? 0) + (published.extra ?? 0) + (given.extra ?? 0) + sum + joined.join().length
         + JSON.stringify(text).length + weak.deref()!.n;
 }
 export function change(): number {
@@ -191,6 +194,7 @@ export function change(): number {
     parent.extra = 200;
     Object.defineProperty(accessor, "extra", { get() { return 300; } });
     Object.setPrototypeOf(prototyped, { extra: 400 });
+    Object.setPrototypeOf(joined, { join: () => "joined" });
     fix(called("give")());
     (looped as any)[Symbol.iterator] = function* () { yield 500; };
     (text as any).toJSON = () => "abc";
@@ -199,10 +203,10 @@ export function change(): number {
 }
 "#,
         &[
-            ("read", &[], 15.0),
+            ("read", &[], 28.0),
             ("indirect", &[], 0.0),
             ("change", &[], 0.0),
-            ("read", &[], 1518.0),
+            ("read", &[], 1534.0),
             ("indirect", &[], 200.0),
         ],
     )?;

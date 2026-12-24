@@ -147,10 +147,11 @@ impl Solver<'_, '_> {
             _ => None,
         };
         let site = self.body(owner);
+        let native = key == Selector::Prototype && self.may_resolve_natively(base);
         self.facts.changes.install(
             site,
             origin,
-            target,
+            native,
             key,
             &mut self.facts.subscriptions,
             &mut self.facts.pending,

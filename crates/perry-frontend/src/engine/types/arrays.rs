@@ -6,13 +6,20 @@ impl Ty {
         self != Self::DYNAMIC || !declared
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures keyed(stored, declared, out)))]
-    pub(in crate::engine) fn array_input(self, stored: Ty, declared: bool, callable: bool) -> Ty {
-        if callable || stored == Self::DYNAMIC || !self.widens_array(declared) {
+    /// The element that an instance key gives an array, and whether the key marks it as declared.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures keyed(stored, declared, out.0), out.1 == declared))]
+    pub(in crate::engine) fn array_key(
+        self,
+        stored: Ty,
+        declared: bool,
+        callable: bool,
+    ) -> (Ty, bool) {
+        let element = if callable || stored == Self::DYNAMIC || !self.widens_array(declared) {
             stored
         } else {
             self
-        }
+        };
+        (element, declared)
     }
 
     /// The type of an element that a replaced iterator yields for an array of `self`.

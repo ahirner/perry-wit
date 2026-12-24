@@ -895,6 +895,7 @@ impl ProgramFacts {
                 Work::Argument(id, index, position) => solver.argument(ctx, id, index, position)?,
                 Work::ResultDemand(id, position) => solver.deliver_demand(id, position),
                 Work::OpenObject(object) => solver.open_object(ctx, object)?,
+                Work::Unreached(id, index) => solver.bind_unreached(ctx, id, index)?,
             }
             solver.analysis.constraint_visits += 1;
         }
