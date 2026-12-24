@@ -35,9 +35,9 @@
 | [Key overlap](property.rs) | R2 | Overlap accounts for shared text or symbol names and compatible index positions. Distinct concrete indices stay disjoint. Selector matching respects descriptor parts. A stored selector that can match a different key is reported as such. | The [name adapter](adapters.rs) supplies interned spellings, decimal indices and numeric names. |
 | [Direct reads](../crates/perry-frontend/src/engine/solve/property.rs) | R2 | A direct read requires an exact data slot. A conflicting member, overlapping deletion or reconfiguration, prototype change, integrity constraint or reentry blocks it. | The slot index supplies every relevant candidate. |
 | [Key projection](../crates/perry-frontend/src/engine/solve/property.rs) | R3 | Projection maps an unresolved argument to `Any`, which covers every name. Concrete keys retain their identity. | Installation and descriptor transfer share this [law](property.rs). Substituting actual arguments happens outside it. |
-| [Indirect writes](property.rs) | R3 | Every non-native write to an object records its key, whichever body created the object. A prototype write covers every key and is told apart from a write to an unknown key. A fresh entry announces its row. | The solver supplies the writer and the origins. The invocation adapter classifies calls. |
+| [Indirect writes](property.rs) | R3 | Every non-native write to an object records its key, whichever body created the object. A prototype write covers every key. On a possible built-in it also answers prototype questions, which a write to an unknown key does not. A fresh entry announces its row. | The solver supplies the writer, the origins and whether the receiver may be a built-in. The invocation adapter classifies calls. |
 | [Installation lookup](property.rs) | R3 | A concrete lookup tests for an overlap in the shared or named row. A prototype question tests the shared row for replaced prototypes. A miss subscribes to the rows it tested. Other queries without a named bucket return true. | The change index starts valid and reader lists start sorted and unique. |
-| [Unreported changes](property.rs) | R3 | Readers and writers share one notion of a body without a call edge. Such a reader consults the index about every object that it did not create, and any reader does so about exposed objects. | The solver supplies the visibility of an object and whether its name is symbolic. |
+| [Unreported changes](property.rs) | R3 | A reader that can run without a call edge consults the index about every object that it did not create, and any reader does so about exposed objects. | The solver supplies the visibility of an object and whether its name is symbolic. |
 | [Lasting denials](property.rs) | R3 | A reader with unreported changes that was denied a property or prototype question runs again once any guest write answers it. This holds after any history of lookups and publications. | The solver changes the index and its subscriptions only through these operations. |
 | [Method probes](property.rs) | R3 | A match that preserves its origin takes priority over opaque matches. For a residual presence or prototype query without a match, the change index determines the answer. | A match loses its origin when its key names every text or every symbol. The solver supplies candidate rows, traverses prototypes and applies the answer. |
 | [Runtime lookup](holder.rs) | R2 | A readable lookup selects the nearest own entry along the permitted chain. A byte view claiming the key stops inheritance. | [Heap reads](adapters.rs) supply ownership and a parent of strictly lower rank. Interpreting an explicit null prototype is part of the adapter. |
@@ -90,7 +90,12 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Changes::observes` | Subscribe a miss to the named row only | Installation lookup |
 | `Changes::install` | Ignore prototype writes | Indirect writes |
 | `Changes::install` | Ignore writes of bodies that the host enters | Indirect writes |
+| `Changes::install` | Ignore writes to an object that its writer created | Indirect writes |
+| `Changes::install` | Record a replaced prototype of a built-in as a write to an unknown key | Indirect writes |
 | `Changes::probe` | Consult the index only after a reentry | Method probes |
+| `Changes::probe` | Answer a prototype question from the candidate rows only | Method probes |
+| `Change::covers` | Let a write to an unknown key answer prototype questions | Installation lookup |
+| `Solver::may_resolve_natively` | Judge an array by its class only | `object_test::exports_observe_changes_that_other_exports_made` |
 | `Ty::array_key` | Keep the element type although the storage is dynamic | Array views |
 | `Ty::array_key` | Mark an undeclared array with a known element type as declared | Array views |
 | `Ty::yielded` | Yield dynamic elements for a declared array | Array views |

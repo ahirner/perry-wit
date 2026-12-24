@@ -110,8 +110,8 @@ pub(super) open spec fn covers(change: Change, asked: Change) -> bool { change =
 spec fn conflict(t: &TypeTable, kind: Change, q: Property) -> spec_fn(Edit) -> bool { |e: Edit| covers(e.0, kind) && overlap(t, e.1, q) }
 spec fn matched(t: &TypeTable, row: Seq<Edit>, kind: Change, q: Property) -> bool { row.any(conflict(t, kind, q)) }
 
-spec fn written(field: Selector) -> Option<Edit> {
-    match field { Selector::Member(_, k) => Some((Change::Indirect, k)), Selector::Prototype => Some((Change::Prototype, Property::Any)), _ => None }
+spec fn written(field: Selector, native: bool) -> Option<Edit> {
+    match field { Selector::Member(_, k) => Some((Change::Indirect, k)), Selector::Prototype => Some((if native { Change::Prototype } else { Change::Indirect }, Property::Any)), _ => None }
 }
 spec fn asked(key: Selector) -> Option<Edit> {
     match key { Selector::Has(k) => Some((Change::Indirect, k)), Selector::Prototype => Some((Change::Prototype, Property::Any)), _ => None }
@@ -155,10 +155,10 @@ impl Changes {
         &&& z.valid() && a.published(b, f, self.stored(key.bucket()), z.stored(key.bucket()), (kind, canonical(key)), p, q)
         &&& forall |n: Option<NameId>| n != key.bucket() ==> #[trigger] z.stored(n) == self.stored(n)
     }
-    pub(super) closed spec fn installed(self, z: Self, site: Body, base: Provenance, field: Selector,
+    pub(super) closed spec fn installed(self, z: Self, site: Body, base: Provenance, native: bool, field: Selector,
         a: Subscriptions, b: Subscriptions, p: Set<Reader>, q: Set<Reader>) -> bool {
-        if written(field).is_some() && shared(site, base) {
-            self.recorded(z, written(field).unwrap().0, written(field).unwrap().1, a, b, p, q)
+        if written(field, native).is_some() && shared(site, base) {
+            self.recorded(z, written(field, native).unwrap().0, written(field, native).unwrap().1, a, b, p, q)
         } else { z == self && a == b && p == q }
     }
     pub(super) closed spec fn probed(self, t: &TypeTable, reader: InstanceId, residual: bool, key: Selector, rows: Seq<Row>,
@@ -183,15 +183,15 @@ proof fn records_publish(c: Changes, z: Changes, kind: Change, key: Property, a:
 
 /// A reader that was denied a question runs again once any guest write answers it, whatever happened in between.
 proof fn denials_last(t: &TypeTable, body: Body, exposed: bool, symbolic: bool, c: Changes, d: Changes, z: Changes, h: Seq<Moment<Edit>>, rows: Seq<Row>, key: Selector, owner: InstanceId,
-    site: Body, base: Provenance, field: Selector, a: Subscriptions, s: Subscriptions, b: Subscriptions, p: Set<Reader>, w: Set<Reader>)
+    site: Body, base: Provenance, native: bool, field: Selector, a: Subscriptions, s: Subscriptions, b: Subscriptions, p: Set<Reader>, w: Set<Reader>)
     requires
         asked(key) matches Some(q) && answerable(q), unreported(body, exposed, symbolic), c.probed(t, owner, unreported(body, exposed, symbolic), key, rows, a, h[0].subs, None),
         history(h), h[0] == c.moment(h[0].subs, h[0].jobs), h.last() == d.moment(s, p),
-        d.installed(z, site, base, field, s, b, p, w), shared(site, base),
-        written(field) matches Some(k) && covers(k.0, asked(key).unwrap().0) && overlap(t, canonical(k.1), asked(key).unwrap().1),
+        d.installed(z, site, base, native, field, s, b, p, w), shared(site, base),
+        written(field, native) matches Some(k) && covers(k.0, asked(key).unwrap().0) && overlap(t, canonical(k.1), asked(key).unwrap().1),
     ensures w.contains(a.current(owner)),
 {
-    let ((kind, q), (change, k)) = (asked(key).unwrap(), written(field).unwrap());
+    let ((kind, q), (change, k)) = (asked(key).unwrap(), written(field, native).unwrap());
     let (r, e) = (a.current(owner), (change, canonical(k)));
     let facts = set![Fact::Property(None), Fact::Property(q.bucket())];
     records_publish(d, z, change, k, s, b, p, w);

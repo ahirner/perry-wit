@@ -119,7 +119,7 @@ pub(super) enum Change {
     Protocol,
     /// A guest write can reach any object that another body reads.
     Indirect,
-    /// A replaced prototype also changes every inherited key.
+    /// The prototype of a possible built-in was replaced, which also changes every inherited key.
     Prototype,
     /// A descriptor change can require dynamic storage on an escaped input.
     Descriptor,
@@ -142,16 +142,11 @@ pub(super) struct Body {
 }
 
 impl Body {
-    /// Boxed functions, constructors and host entries can run without a call edge.
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns detached(*self)))]
-    fn detached(&self) -> bool {
-        self.invocation.boxed() || self.constructor || self.hosted
-    }
-
     /// Whether an object can change without a caller that reports it to this body.
+    /// Boxed functions, constructors and host entries can run without a call edge.
     #[cfg_attr(verus_keep_ghost, verus_spec(returns unreported(*self, exposed, symbolic)))]
     pub(super) fn misses_changes(&self, exposed: bool, symbolic: bool) -> bool {
-        exposed || symbolic && self.detached()
+        exposed || symbolic && (self.invocation.boxed() || self.constructor || self.hosted)
     }
 }
 
@@ -180,9 +175,13 @@ impl Changes {
                 opaque = true;
             }
         }
-        if let Selector::Has(name) = key {
-            opaque =
-                opaque || residual && self.observes(types, Change::Indirect, name, subs, reader);
+        let asked = match key {
+            Selector::Has(name) => Some((Change::Indirect, name)),
+            Selector::Prototype => Some((Change::Prototype, Property::Any)),
+            _ => None,
+        };
+        if let Some((kind, name)) = asked {
+            opaque = opaque || residual && self.observes(types, kind, name, subs, reader);
         }
         if opaque {
             Some(CallProbe::Opaque)
@@ -191,32 +190,24 @@ impl Changes {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).valid(), old(subs).ready(), ensures old(self).installed(*final(self), site, base, field, *old(subs), *final(subs), old(jobs)@, final(jobs)@)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).valid(), old(subs).ready(), ensures old(self).installed(*final(self), site, base, native, field, *old(subs), *final(subs), old(jobs)@, final(jobs)@)))]
     pub(super) fn install(
         &mut self,
         site: Body,
         base: Provenance,
-        local: Option<OriginId>,
+        native: bool,
         field: Selector,
         subs: &mut Subscriptions,
         jobs: &mut Worklist,
     ) {
         let (kind, key) = match field {
             Selector::Member(_, key) => (Change::Indirect, key),
-            Selector::Prototype => (Change::Prototype, Property::Any),
+            Selector::Prototype if native => (Change::Prototype, Property::Any),
+            Selector::Prototype => (Change::Indirect, Property::Any),
             _ => return,
         };
-        if site.invocation.runs_natively(site.runtime) {
-            return;
-        }
-        let escaped = match base {
-            Provenance::Open(_) => true,
-            Provenance::Known(Members::One(_) | Members::Set(_)) => {
-                local.is_none() && site.detached()
-            }
-            _ => false,
-        };
-        if escaped {
+        let reachable = !matches!(base, Provenance::Known(Members::Empty));
+        if reachable && !site.invocation.runs_natively(site.runtime) {
             self.record(kind, key, subs, jobs);
         }
     }
