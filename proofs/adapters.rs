@@ -102,7 +102,7 @@ pub assume_specification<T: Ord>[ <[T]>::binary_search ](s: &[T], x: &T) -> (r: 
 }
 verus! {
 impl Ty { pub const BOTTOM: Self = Ty(0); pub const NEVER: Self = Ty(1); pub const BOOLEAN: Self = Ty(2);
-    pub const STRING: Self = Ty(3); pub const DYNAMIC: Self = Ty(4); }
+    pub const STRING: Self = Ty(3); pub const DYNAMIC: Self = Ty(4); pub const OPEN: Self = Ty(5); }
 pub struct ShapeReads;
 
 #[verifier::external_body]
@@ -116,7 +116,8 @@ impl TypeTable {
     #[verifier::external_body]
     pub fn numeric(&self, name: NameId) -> bool returns numeral(self.spelling(name)) { unimplemented!() }
     #[verifier::external_body]
-    pub fn kind(&self, ty: Ty) -> TyKind { unimplemented!() }
+    pub fn kind(&self, ty: Ty) -> (out: TyKind) ensures out == self.form(ty) { unimplemented!() }
+    pub uninterp spec fn form(&self, ty: Ty) -> TyKind;
     #[verifier::external_body]
     pub fn intern_symbol(&mut self, ctx: &context::Context, name: u32) -> NameId { unimplemented!() }
 }
@@ -177,13 +178,19 @@ impl TypeTable {
         &&& forall |a: Ty, b: Ty, j: Ty| self.joins(a, b, j) ==> #[trigger] z.joins(a, b, j)
     }
     #[verifier::external_body]
+    pub fn contents(&self, ty: Ty) -> (out: Contents) ensures enumerated(ty) ==> out.function && out.reference, forall |v: Content| identified(v) && #[trigger] accepts(ty, v) ==> out.reference || admits(ty, v) { unimplemented!() }
+    #[verifier::external_body]
+    pub fn covers_alternatives(&self, wide: Ty, narrow: Ty) -> (out: bool) ensures out ==> within(narrow, wide) { unimplemented!() }
+    #[verifier::external_body]
     pub fn record_fields(&self, ty: Ty) -> (out: Option<&[ObjectProp]>)
         ensures match out { Some(f) => self.fields(ty) == Some(f@), None => self.fields(ty).is_none() }
     { unimplemented!() }
     #[verifier::external_body]
     pub fn pairable(&self, a: Ty, b: Ty, widen: bool) -> bool returns self.pairs(a, b, widen) { unimplemented!() }
     #[verifier::external_body]
-    pub fn join(&mut self, a: Ty, b: Ty) -> (j: Ty) ensures old(self).grows(final(self)), final(self).joins(a, b, j) { unimplemented!() }
+    pub fn join(&mut self, a: Ty, b: Ty) -> (j: Ty) ensures old(self).grows(final(self)), final(self).joins(a, b, j), within(a, j), within(b, j), enumerated(a) && enumerated(b) ==> enumerated(j) { unimplemented!() }
+    #[verifier::external_body]
+    pub fn join_bounded(&mut self, a: Ty, b: Ty) -> (j: (Ty, bool)) ensures old(self).grows(final(self)), within(a, j.0), within(b, j.0) { unimplemented!() }
     #[verifier::external_body]
     pub fn rebuild_record(&mut self, ty: Ty, fields: &[ObjectProp]) -> (out: Ty)
         ensures old(self).grows(final(self)), final(self).fields(out) == Some(fields@)
@@ -198,6 +205,29 @@ pub struct TypedHandle<T>(pub T);
 }
 pub type TypePair = (TypeHandle, TypeHandle);
 pub mod r#type { pub use super::{TypeHandle, TypedHandle}; }
+pub mod lowering {
+    use vstd::prelude::*;
+    pub use super::{TypeHandle, context::Context};
+    verus! {
+    #[verifier::external_body]
+    #[derive(Clone, Copy)]
+    pub struct Value;
+    pub struct Diagnostic;
+    pub type Result<T> = std::result::Result<T, Diagnostic>;
+    #[verifier::external_body]
+    pub struct FunctionBuilder<'s, 'm>(std::marker::PhantomData<(&'s (), &'m ())>);
+    /// The object or function that the value refers to at run time.
+    pub uninterp spec fn object(v: Value) -> nat;
+    impl FunctionBuilder<'_, '_> {
+        #[verifier::external_body]
+        pub fn view(&mut self, ctx: &mut Context, value: Value, target: TypeHandle) -> (out: Option<Value>)
+            ensures out matches Some(v) ==> object(v) == object(value)
+        { unimplemented!() }
+        #[verifier::external_body]
+        pub fn projected(&mut self, ctx: &mut Context, value: Value, target: TypeHandle) -> Result<Option<Value>> { unimplemented!() }
+    }
+    }
+}
 pub mod heap_reads {
     use vstd::prelude::*;
     pub(crate) use self as read;
@@ -228,4 +258,51 @@ pub mod heap_reads {
     #[verifier::external_body]
     pub fn prototype(v: Json) -> (p: Json) requires live(v) ensures p == parent(v), rank(p) < rank(v) { unimplemented!() }
     }
+}
+verus! {
+#[verifier::external_body]
+pub struct Content;
+#[verifier::external_body]
+#[derive(Clone, Copy)]
+pub struct Missing;
+pub struct Contents { pub reference: bool, pub function: bool, pub absent: Option<Missing> }
+#[verifier::external_body]
+pub fn with_absences(types: &mut TypeTable, ty: Ty, states: Option<Missing>) -> (out: Ty) ensures old(types).grows(final(types)), within(ty, out), enumerated(ty) ==> enumerated(out) { unimplemented!() }
+impl TyKind {
+    pub uninterp spec fn array(self) -> bool;
+    #[verifier::external_body]
+    pub fn is_array(self) -> bool returns self.array() { unimplemented!() }
+}
+pub trait Storage: Sized { spec fn keeps(&self, before: &Self) -> bool; }
+pub struct Facts<L> { pub values: L, pub self_nested: BitSet, pub declared: BitSet, pub declared_arrays: BitSet }
+impl<L: Storage> Facts<L> {
+    #[verifier::external_body]
+    pub fn mark<F>(&mut self, fact: F) ensures final(self).values == old(self).values, final(self).declared == old(self).declared { unimplemented!() }
+    #[verifier::external_body]
+    pub fn nests(&mut self, types: &TypeTable, a: LocId, b: LocId) -> bool ensures final(self).values == old(self).values, final(self).declared == old(self).declared { unimplemented!() }
+    #[verifier::external_body]
+    pub fn join_layouts(&mut self, types: &mut TypeTable, ty: Ty) -> (out: Ty)
+        ensures old(types).grows(final(types)), final(self).values.keeps(&old(self).values), final(self).declared == old(self).declared, within(ty, out)
+    { unimplemented!() }
+}
+pub uninterp spec fn admits(ty: Ty, v: Content) -> bool;
+/// The value passes the check of a store to a slot of the type.
+pub uninterp spec fn accepts(ty: Ty, v: Content) -> bool;
+/// The value is an object or a function.
+pub uninterp spec fn identified(v: Content) -> bool;
+/// The type holds functions, and each of them is known.
+pub uninterp spec fn enumerated(ty: Ty) -> bool;
+pub open spec fn within(a: Ty, b: Ty) -> bool { forall |v: Content| admits(a, v) ==> #[trigger] admits(b, v) }
+#[verifier::external_body]
+pub broadcast proof fn slot_types(ty: Ty, v: Content)
+    ensures ty == Ty::DYNAMIC || ty == Ty::OPEN ==> #[trigger] admits(ty, v), ty == Ty::BOTTOM ==> !admits(ty, v),
+{}
+/// The check of a slot does not tell objects or functions apart.
+#[verifier::external_body]
+pub broadcast proof fn checks(ty: Ty, v: Content) ensures #[trigger] accepts(ty, v) ==> admits(ty, v) || identified(v) {}
+/// Elements have their own storage, so a slot for one array holds any other.
+#[verifier::external_body]
+pub broadcast proof fn array_slots(t: &TypeTable, a: Ty, b: Ty)
+    ensures #[trigger] t.form(a).array() && #[trigger] t.form(b).array() ==> within(a, b),
+{}
 }

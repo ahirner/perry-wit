@@ -2,11 +2,12 @@
 mod algebra;
 pub(super) mod arrays;
 mod fields;
-pub(super) use fields::field_storage;
 mod functions;
 mod idx;
 mod literals;
 mod records;
+mod slots;
+pub(super) use slots::{field_storage, grown, placed};
 mod unions;
 use algebra::{MAX_TYPE_DEPTH, Mode};
 use perry_mir::join::Monotone;

@@ -10,6 +10,7 @@ mod escape;
 mod eval;
 mod exception;
 mod layouts;
+mod locations;
 pub(crate) use exception::ExceptionDisplays;
 use exception::PayloadUse;
 mod exports;
@@ -36,7 +37,7 @@ use super::builtins;
 use super::types::{
     BoxedId, CaptureOwner, CellKind, ClassId, ClassInstId, DispatcherId, FuncIdentity, Idx, IdxVec,
     InstanceId, InvocationId, LocId, LocalIdx, LocationSpan, ObjectProp, Pool, Rebinding,
-    TemplateId, Ty, TyKind, TypeContext, TypeTable, field_storage,
+    TemplateId, Ty, TyKind, TypeContext, TypeTable, field_storage, grown, placed,
 };
 use crate::{
     Absence, hir_compat,
@@ -51,6 +52,7 @@ use events::{DynamicSource, Fact, Flag, Point};
 use facts::Facts;
 pub(crate) use ir::*;
 use layouts::ArgumentKey;
+use locations::Locations;
 use origins::{Origins, Provenance, Selector, Value};
 use perry_hir::{
     ir::{CompareOp, Expr, LogicalOp, Stmt},

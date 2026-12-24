@@ -265,8 +265,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.emit_value(OptionalCastOp::new(ctx, value, target), ctx)
             });
         }
-        if perry_mir::can_widen(ctx, ty, target) {
-            return Ok(self.emit_value(perry_mir::AggregateViewOp::new(ctx, value, target), ctx));
+        if let Some(stored) = self.stored_object(ctx, value, target)? {
+            return Ok(stored);
         }
         if wanted.deref(ctx).is::<JsonType>() {
             let boxed = self.box_json(ctx, value)?;
@@ -352,12 +352,39 @@ impl<'s> FunctionBuilder<'s, '_> {
             let casted = self.emit_value(NumericCastOp::new(ctx, value, wanted), ctx);
             return self.fit(ctx, casted, target);
         }
+        let actual = self.shapes.describe_type(ctx, ty);
+        let expected = self.shapes.describe_type(ctx, target);
+        bail_diag!(
+            codes::TYPE_MISMATCH,
+            "value type {actual} differs from the expected type {expected}"
+        )
+    }
+
+    pub(super) fn view(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        target: TypeHandle,
+    ) -> Option<Value> {
+        perry_mir::can_widen(ctx, value.get_type(ctx), target)
+            .then(|| self.emit_value(perry_mir::AggregateViewOp::new(ctx, value, target), ctx))
+    }
+
+    /// A new object of the target type with the fields or elements of another one.
+    pub(super) fn projected(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        target: TypeHandle,
+    ) -> Result<Option<Value>> {
+        let ty = value.get_type(ctx);
+        let wanted = present_type(ctx, target);
         if let Some(dst_rec) = record_projection(ctx, ty, wanted)
             && (!dst_rec.deref(ctx).fields().to_diag(ctx)?.is_empty()
                 || self.shapes.class_of_type(ctx, wanted).is_some())
         {
             let record = self.copy_record(ctx, value, dst_rec, Self::fit)?;
-            return self.fit(ctx, record, target);
+            return self.fit(ctx, record, target).map(Some);
         }
         // A tuple converts to the array of its elements, as positional records convert.
         if let Some(tuple) = perry_mir::typed::<RecordType>(ctx, ty)
@@ -374,14 +401,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 items.push(self.fit(ctx, item, element)?);
             }
             let array = self.emit_value(ArrayNewOp::new(ctx, element, items), ctx);
-            return self.fit(ctx, array, target);
+            return self.fit(ctx, array, target).map(Some);
         }
-        let actual = self.shapes.describe_type(ctx, ty);
-        let expected = self.shapes.describe_type(ctx, target);
-        bail_diag!(
-            codes::TYPE_MISMATCH,
-            "value type {actual} differs from the expected type {expected}"
-        )
+        Ok(None)
     }
 
     /// Convert an export's result to its WIT type as [`Self::fit`] does, also through the

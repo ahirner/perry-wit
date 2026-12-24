@@ -690,12 +690,14 @@ impl<'h> Solver<'h, '_> {
                         }
                     }
                     solver.constrain_fields(reader, children, target, seen);
-                } else if matches!(key, Member(Data, Property::Field(_)))
-                    && matches!(solver.types.kind(target), TyKind::Union(_))
-                    && (solver.types.is_nullish_only(actual) || !solver.types.may_reference(target))
-                    && solver.types.accepts(target, actual)
-                {
-                    solver.write_loc(slot, target);
+                } else if matches!(key, Member(Data, Property::Field(_))) {
+                    let recorded = matches!(solver.types.kind(target), TyKind::Union(_))
+                        && (solver.types.is_nullish_only(actual)
+                            || !solver.types.may_reference(target))
+                        && solver.types.accepts(target, actual);
+                    if let Some(needed) = grown(solver.types, actual, target, recorded) {
+                        solver.write_loc(slot, needed);
+                    }
                 }
             }
         });

@@ -686,7 +686,7 @@ impl Facts {
         if old == next {
             return false;
         }
-        self.values[loc].origin = next;
+        self.values.trace(loc, next);
         self.mark(Fact::Storage(loc));
         true
     }

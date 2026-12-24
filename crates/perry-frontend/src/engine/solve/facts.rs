@@ -6,9 +6,8 @@ use std::ops::Index;
 
 #[derive(Default)]
 pub(super) struct Facts {
-    pub(super) values: IdxVec<LocId, Value>,
+    pub(super) values: Locations,
     pub(super) origins: Origins,
-    parents: IdxVec<LocId, LocId>,
     pub(super) subscriptions: Subscriptions,
     pub(super) pending: Worklist,
     pub(super) escaping: BitSet,
@@ -16,7 +15,7 @@ pub(super) struct Facts {
     pub(super) escaped_constructors: BitSet,
     pub(super) dynamic_epoch: u32,
     pub(super) identified: BitSet,
-    declared: BitSet,
+    pub(super) declared: BitSet,
     pub(super) self_nested: BitSet,
     pub(super) declared_arrays: BitSet,
     pub(super) flags: ProgramFlags,
@@ -170,29 +169,27 @@ impl Facts {
     }
 
     pub(super) fn alloc(&mut self, initial: Ty) -> LocId {
-        let id = self.values.push(Value::pending(initial));
-        self.parents.push(id);
-        id
+        self.values.push(initial)
     }
 
     pub(super) fn alloc_locations(
         &mut self,
         values: impl ExactSizeIterator<Item = Ty>,
     ) -> LocationSpan {
-        let span = self.values.append_locations(values.map(Value::pending));
-        for id in span.locations() {
-            self.parents.push(id);
-        }
-        span
+        self.values.append(values)
     }
 
-    pub(super) fn root(&mut self, mut loc: LocId) -> LocId {
-        while self.parents[loc] != loc {
-            let next = self.parents[self.parents[loc]];
-            self.parents[loc] = next;
-            loc = next;
-        }
-        loc
+    pub(super) fn root(&mut self, loc: LocId) -> LocId {
+        self.values.root(loc)
+    }
+
+    pub(super) fn resolve(&self, loc: LocId) -> (LocId, Ty) {
+        self.values.resolve(loc)
+    }
+
+    pub(super) fn nests(&mut self, types: &TypeTable, a: LocId, b: LocId) -> bool {
+        types.contains_cell(self.values[a].ty, b, |loc| self.read_layout(loc))
+            || types.contains_cell(self.values[b].ty, a, |loc| self.read_layout(loc))
     }
 
     pub(super) fn read_layout(&mut self, loc: LocId) -> (LocId, Ty) {
@@ -219,43 +216,6 @@ impl Facts {
             Flag::Identity(id) => self.identified.contains(id.index()),
             Flag::EscapedConstructor(id) => self.escaped_constructors.contains(id.0 as usize),
         }
-    }
-
-    pub(super) fn resolve(&self, mut loc: LocId) -> (LocId, Ty) {
-        while self.parents[loc] != loc {
-            loc = self.parents[loc];
-        }
-        (loc, self.values[loc].ty)
-    }
-
-    pub(super) fn settle(&mut self, loc: LocId, value: Ty) -> bool {
-        let root = self.root(loc);
-        if self.values[root].ty != Ty::BOTTOM || self.declared.contains(root.index()) {
-            return false;
-        }
-        self.set(root, value);
-        true
-    }
-
-    pub(super) fn write(&mut self, types: &mut TypeTable, loc: LocId, value: Ty) {
-        let root = self.root(loc);
-        if self.join(types, root, value) {
-            self.mark(Fact::Storage(root));
-        }
-    }
-
-    pub(super) fn join(&mut self, types: &mut TypeTable, root: LocId, value: Ty) -> bool {
-        if self.declared.contains(root.index()) {
-            return false;
-        }
-        let old = self.values[root].ty;
-        let (next, nested) = types.join_bounded(old, value);
-        if nested {
-            self.self_nested.insert(root.index());
-        }
-        let next = self.join_layouts(types, next);
-        self.values[root].ty = next;
-        old != next
     }
 
     /// Whether two array element layouts can share one backing array storage (same shape or
@@ -471,60 +431,15 @@ impl Facts {
         types.union(&kept)
     }
 
-    pub(super) fn declare(&mut self, loc: LocId, value: Ty) {
-        let root = self.root(loc);
-        self.set(root, value);
-        self.declared.insert(root.index());
-    }
-
-    pub(super) fn set(&mut self, loc: LocId, value: Ty) {
-        if self.values[loc].ty != value {
-            self.values[loc].ty = value;
-            self.mark(Fact::Storage(loc));
-        }
-    }
-
-    pub(super) fn merge_layouts(&mut self, types: &mut TypeTable, left: LocId, right: LocId) {
-        let left = self.root(left);
-        let right = self.root(right);
-        if left == right {
-            return;
-        }
-        let root = left.min(right);
-        let alias = left.max(right);
-        debug_assert_eq!(self.values[alias].origin, Provenance::Pending);
-        debug_assert_eq!(self.values[root].origin, Provenance::Pending);
-        let merged = self.values[alias].ty;
-        let self_nested = types.contains_cell(merged, root, |loc| self.read_layout(loc))
-            || types.contains_cell(self.values[root].ty, alias, |loc| self.read_layout(loc));
-        self.parents[alias] = root;
-        // Readers of the retired location must resubscribe even when its type matched.
-        self.mark(Fact::Storage(alias));
-        self.mark(Fact::Storage(root));
-        if self_nested {
-            self.self_nested.insert(root.index());
-            self.set(root, Ty::OPEN);
-        } else {
-            self.write(types, root, merged);
-        }
-        if self.self_nested.contains(alias.index()) {
-            self.self_nested.insert(root.index());
-        }
-        if self.declared_arrays.contains(alias.index()) {
-            self.declared_arrays.insert(root.index());
-        }
-    }
-
     pub(super) fn finish(mut self) -> ResolvedFacts {
-        for alias in self.parents.ids() {
+        for alias in self.values.ids() {
             let root = self.root(alias);
-            self.values[alias].ty = self.values[root].ty;
             if self.self_nested.contains(root.index()) {
                 self.self_nested.insert(alias.index());
             }
         }
         ResolvedFacts {
-            locations: self.values.map(|v| v.ty),
+            locations: self.values.types(),
             self_nested_locs: self.self_nested,
             escaping_env_templates: self.escaping,
             flags: self.flags,

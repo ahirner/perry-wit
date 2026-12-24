@@ -261,32 +261,38 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.write_local_value(s, lidx, Ty::DYNAMIC)?;
                 }
             }
-        } else if existing == Ty::BOTTOM
-            || matches!(
-                self.types.kind(existing),
-                TyKind::Cell {
-                    kind: CellKind::Promise,
-                    ..
-                } | TyKind::Regex(_)
-            )
-            || (!flags.is_explicit()
-                && (local.starts_undefined()
-                    || self.types.strip_nullish(existing).1.is_some()
-                    || self
-                        .types
-                        .alternatives(&existing)
-                        .iter()
-                        .all(|&ty| self.iterable_record(self.types.kind(ty)).is_some())
-                    || !self.types.may_reference(existing)
-                        && (val_ty == Ty::DYNAMIC || !self.types.may_reference(val_ty))))
-            || (flags.contains(LocalFlags::PARAM) && !flags.contains(LocalFlags::PARAM_ANNOTATED))
-            || self.types.is_open(existing)
-        {
-            let val_ty = self.escaping_type(s.inst, val_ty);
-            let norm = self
-                .types
-                .normalize_for_storage(self.ctx, self.decls, val_ty);
-            self.write_local_value(s, lidx, norm)?;
+        } else {
+            let recorded = existing == Ty::BOTTOM
+                || matches!(
+                    self.types.kind(existing),
+                    TyKind::Cell {
+                        kind: CellKind::Promise,
+                        ..
+                    } | TyKind::Regex(_)
+                )
+                || (!flags.is_explicit()
+                    && (local.starts_undefined()
+                        || self.types.strip_nullish(existing).1.is_some()
+                        || self
+                            .types
+                            .alternatives(&existing)
+                            .iter()
+                            .all(|&ty| self.iterable_record(self.types.kind(ty)).is_some())
+                        || !self.types.may_reference(existing)
+                            && (val_ty == Ty::DYNAMIC || !self.types.may_reference(val_ty))))
+                || (flags.contains(LocalFlags::PARAM)
+                    && !flags.contains(LocalFlags::PARAM_ANNOTATED))
+                || self.types.is_open(existing);
+            let incoming = if recorded {
+                let escaping = self.escaping_type(s.inst, val_ty);
+                self.types
+                    .normalize_for_storage(self.ctx, self.decls, escaping)
+            } else {
+                val_ty
+            };
+            if let Some(next) = grown(self.types, existing, incoming, recorded) {
+                self.write_local_value(s, lidx, next)?;
+            }
         }
         if let Some(cur) = self.read_local_value(s.inst, lidx) {
             self.record_coercion(s.inst, value, val_ty, cur);

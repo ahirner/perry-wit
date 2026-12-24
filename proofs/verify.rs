@@ -18,6 +18,7 @@ use crate as solve;
 mod adapters;
 mod law;
 use adapters::*;
+mod fields { pub(crate) use crate::adapters::with_absences; }
 mod types { pub(crate) use crate::{adapters::*, dense::materialize}; }
 use vstd::prelude::verus;
 verus! {
@@ -50,6 +51,11 @@ checked!(numeric, "../runtime/abi/src/layout/numeric.rs", "numeric.rs");
 use numeric::{Integer, Interval};
 checked!(range, "../runtime/abi/src/layout/range.rs", "range.rs");
 use range::Range;
+use property::Value;
+use events::Fact;
+type Facts = adapters::Facts<locations::Locations>;
+checked!(locations, "../crates/perry-frontend/src/engine/solve/locations.rs", "locations.rs");
+mod lower { pub(crate) use crate::adapters::lowering::*; checked!(objects, "../crates/perry-frontend/src/lower/objects.rs"); }
 mod heap { pub(crate) type ObjectId = u32; }
 mod value {
     use crate::requirements::Demand;
@@ -79,6 +85,7 @@ use absence::Absence;
 checked!(carrier, "../crates/perry-mir/src/optional/carrier.rs", "carrier.rs");
 checked!(record, "../crates/perry-mir/src/json_copy/record.rs", "record.rs");
 checked!(arrays, "../crates/perry-frontend/src/engine/types/arrays.rs", "arrays.rs");
+checked!(slots, "../crates/perry-frontend/src/engine/types/slots.rs", "slots.rs");
 checked!(records, "../crates/perry-frontend/src/engine/types/records.rs", "records.rs");
 mod properties {
     use crate::adapters::heap_reads::*;

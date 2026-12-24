@@ -348,7 +348,7 @@ impl Solver<'_, '_> {
                     return storage;
                 }
             }
-            return declared;
+            return placed(declared, value);
         };
         let previous = current.and_then(|ty| self.types.storage_pairs(kind, self.types.kind(ty)));
         let mapped = pairs.map_left(self, declared, previous, |solver, child, source, prior| {
