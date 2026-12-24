@@ -7,7 +7,7 @@ use crate::{
     runtime::Runtime,
 };
 use perry_abi::layout::roots as root_stack;
-use perry_mir::{AsyncCallOp, CallOp, PlironResultExt as _, RecordType};
+use perry_mir::{ArrayPushOp, ArraySetOp, AsyncCallOp, CallOp, PlironResultExt as _, RecordType};
 use perry_wit_diagnostics::Result;
 use perry_wit_diagnostics::bail_internal;
 use pliron::{
@@ -580,7 +580,8 @@ impl FunctionLowering<'_, '_> {
         }
     }
 
-    /// Before `op`: clear dead frame slots and, unless the callee checks itself, collect when due.
+    /// Before `op`: clear dead frame slots and collect when due, unless the callee checks itself or
+    /// an array write checks where it grows the array.
     pub(super) fn safe_point(&mut self, ctx: &mut Context, op: Ptr<Operation>) {
         let collection = self.collection(ctx, op);
         if collection == Collection::None {
@@ -588,20 +589,23 @@ impl FunctionLowering<'_, '_> {
         }
         self.clear_dead_frame_slots(ctx, self.state.live.before(op));
         self.zero_stale_roots(ctx);
-        if collection == Collection::Check {
-            if self.state.resources.is_empty() {
-                self.runtime_void(ctx, Runtime::GcCheck, vec![]);
-            } else {
-                self.state.uses_gc_poll = true;
-                let call = pliron_wasm::ops::CallOp::new(
-                    ctx,
-                    pliron::ident!("perry_gc_poll"),
-                    vec![],
-                    vec![],
-                )
-                .get_operation();
-                self.insert(ctx, call);
-            }
+        if !perry_mir::is_any::<(ArrayPushOp, ArraySetOp)>(ctx, op) {
+            self.collect_when_due(ctx, op);
+        }
+    }
+
+    pub(super) fn collect_when_due(&mut self, ctx: &mut Context, op: Ptr<Operation>) {
+        if self.collection(ctx, op) != Collection::Check {
+            return;
+        }
+        if self.state.resources.is_empty() {
+            self.runtime_void(ctx, Runtime::GcCheck, vec![]);
+        } else {
+            self.state.uses_gc_poll = true;
+            let call =
+                pliron_wasm::ops::CallOp::new(ctx, pliron::ident!("perry_gc_poll"), vec![], vec![])
+                    .get_operation();
+            self.insert(ctx, call);
         }
     }
 

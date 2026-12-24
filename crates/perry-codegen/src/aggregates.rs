@@ -502,7 +502,7 @@ impl FunctionLowering<'_, '_> {
             let stored = op.deref(ctx).get_operand(if push { 1 } else { 2 });
             let value = self.mapped(ctx, stored)?;
             if push {
-                self.push(ctx, array, value, element, sparse)?;
+                self.push(ctx, op, array, value, sparse)?;
             } else {
                 let mut index = self.operand(ctx, op, 1)?;
                 if Operation::is_op::<ArraySetOp>(op, ctx) {
@@ -517,6 +517,7 @@ impl FunctionLowering<'_, '_> {
                     self.throw_if(ctx, invalid, ErrorKind::RangeError);
                     let outside = self.num(ctx, NumOpcode::I32GeU, vec![i, len]);
                     let write = self.enter_if(ctx, outside);
+                    self.collect_when_due(ctx, op);
                     let kind = self.i32_const(ctx, repr(ctx, element)?.elements() as i32);
                     self.runtime_void(ctx, Runtime::ArrayExtendIndex, vec![array, i, kind]);
                     self.br(ctx, write, vec![]);
@@ -620,15 +621,17 @@ impl FunctionLowering<'_, '_> {
     fn push(
         &mut self,
         ctx: &mut Context,
+        op: Ptr<Operation>,
         array: Value,
         value: Value,
-        element: TypeHandle,
         sparse: bool,
     ) -> Result<()> {
+        let element = Self::element_type(ctx, op.deref(ctx).get_operand(0))?;
         let len = self.load(ctx, MemKind::I32, array, layout::LEN);
         let cap = self.load(ctx, MemKind::I32, array, layout::CAP);
         let full = self.num(ctx, NumOpcode::I32Eq, vec![len, cap]);
         let write = self.enter_if(ctx, full);
+        self.collect_when_due(ctx, op);
         let elem_kind = repr(ctx, element)?.elements();
         if self.state.collectible {
             let references = self.i32_const(ctx, elem_kind as i32);
