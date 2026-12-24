@@ -196,6 +196,12 @@ fn operand_types(
             result.set_type(ctx, payload);
             expected[0] = promise;
         }
+        _ if let Some(position) = kind.element_index() => {
+            let index = operand_ty(ctx, position);
+            if Integer::from_type(ctx, index).is_some_and(|integer| integer.bits() <= 32) {
+                expected[position] = index;
+            }
+        }
         _ if let Some(index) = kind.promise_payload() => {
             expected[index] = TypedHandle::<PromiseType>::from_handle(result_ty(ctx), ctx)?
                 .deref(ctx)

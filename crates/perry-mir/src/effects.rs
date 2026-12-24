@@ -136,7 +136,7 @@ pub(crate) fn observable(ctx: &Context, op: Ptr<Operation>) -> bool {
         Some(effects) => effects.has_self_side_effects(ctx),
         None => !matches!(
             OperationKind::classify(ctx, op),
-            OperationKind::Absent(_) | OperationKind::Branch | OperationKind::PresenceTest
+            OperationKind::Absent(_) | OperationKind::Branch | OperationKind::PresenceTest { .. }
         ),
     }
 }

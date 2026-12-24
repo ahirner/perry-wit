@@ -485,7 +485,7 @@ impl Solver {
             }
             OperationKind::Branch
             | OperationKind::VariantTag
-            | OperationKind::PresenceTest
+            | OperationKind::PresenceTest { .. }
             | OperationKind::Absent(_)
             | OperationKind::Stringify
             | OperationKind::Rejected

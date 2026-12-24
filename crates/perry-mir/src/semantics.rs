@@ -97,7 +97,7 @@ pub(crate) enum OperationKind {
     Binary { op: BinaryKind, bigint: bool },
     Compare,
     Branch,
-    PresenceTest,
+    PresenceTest { element: bool },
     Load,
     GlobalLoad,
     Unknown,
@@ -236,7 +236,8 @@ primitive_semantics! { _ctx, _this;
         ArrayLenOp => OperationKind::ArrayLength;
         StringLenOp => OperationKind::StringLength;
         UndefinedOp, OmittedOp, NullOp => OperationKind::Absent(Self::MARKER);
-        FieldPresentOp, ArrayPresentOp, ArrayIsDenseOp, IsAbsentOp => OperationKind::PresenceTest;
+        ArrayPresentOp => OperationKind::PresenceTest { element: true };
+        FieldPresentOp, ArrayIsDenseOp, IsAbsentOp => OperationKind::PresenceTest { element: false };
         CompareOp => OperationKind::Compare;
         LoadOp => OperationKind::Load;
         RegexConstOp => OperationKind::Regex(_this.literal(_ctx));
@@ -341,6 +342,16 @@ fn field_slot(ctx: &Context, record: Value, field: Option<&StringAttr>) -> Optio
 }
 
 impl OperationKind {
+    pub(crate) fn element_index(self) -> Option<usize> {
+        match self {
+            Self::Project(Projection::Element { .. }) | Self::PresenceTest { element: true } => {
+                Some(1)
+            }
+            Self::Mutate(Mutation::Element { index }) => index,
+            _ => None,
+        }
+    }
+
     /// The operand whose storage result 0 refers to.
     pub(crate) fn aliased_operand(self) -> Option<usize> {
         match self {

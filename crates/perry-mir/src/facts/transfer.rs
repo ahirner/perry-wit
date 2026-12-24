@@ -458,8 +458,10 @@ impl Solver {
             && kind.promise_payload().is_none()
             && !matches!(kind, OperationKind::Intrinsic(intrinsic) if intrinsic.word_operator().is_some())
         {
-            for input in operation.operands() {
-                self.require(id, input, Demand::Observed(None));
+            for (position, input) in operation.operands().enumerate() {
+                let indexes = kind.element_index() == Some(position);
+                let width = indexes.then_some(Width::Fixed(Integer::I32));
+                self.require(id, input, Demand::Observed(width));
             }
         }
         if kind == OperationKind::Return {
@@ -625,11 +627,13 @@ impl Solver {
                 let range = input.domain.cast_range(input.range, integer);
                 return ValueFacts::numeric(Fact::Integer(integer), range);
             }
-            if let Some(integer) = Integer::from_type(ctx, operand.get_type(ctx)) {
-                return ValueFacts::numeric(
-                    Fact::Integer(integer),
-                    self.analysis.states[id].range(operand),
-                );
+            let range = self.analysis.states[id].range(operand);
+            let ty = operand.get_type(ctx);
+            if let Some(integer) = Integer::from_type(ctx, ty) {
+                return ValueFacts::numeric(Fact::Integer(integer), range);
+            }
+            if ty.deref(ctx).is::<IntegerType>() && range != Range::Unknown {
+                return ValueFacts::numeric(Fact::Literal, range);
             }
         }
         let known = heap_facts.or_else(|| {
