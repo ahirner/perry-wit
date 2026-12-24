@@ -270,16 +270,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         self.check_timer_member(stripped, byte_offset)?;
 
-        let weak_ref = self.native_weak_ref(stripped);
-        if (self.native_sequence(stripped) || weak_ref) && !self.runs_natively(s.inst) {
-            use origins::Probe;
-            let field = Property::Field(self.types.intern_name(name));
-            let origin = self.operand(object).origin;
-            if self.has_property(s.inst, origin, Probe::Prototype(field))
-                || weak_ref && self.has_property(s.inst, origin, Probe::Method(field))
-            {
-                return self.eval_dynamic_method(s, call, object, stripped, name);
-            }
+        let kind = self.types.kind(stripped);
+        let guard = origins::Probe::guarding(
+            Some(self.types.intern_name(name)),
+            kind.is_array() || matches!(kind, TyKind::Tuple(_)),
+            self.native_sequence(stripped),
+            self.native_weak_ref(stripped),
+        );
+        if let Some(probe) = guard
+            && !self.runs_natively(s.inst)
+            && self.has_property(s.inst, self.operand(object).origin, probe)
+        {
+            return self.eval_dynamic_method(s, call, object, stripped, name);
         }
         if let Some(template) = self.member_function(stripped, BuiltinKey::Name(name))? {
             if self.native_error(stripped)

@@ -635,12 +635,8 @@ impl Solver<'_, '_> {
         use CallProbe::*;
         // A field read needs proof of absence. An implicit call only needs
         // substitution when a known method can contribute a reference.
-        let (key, opaque) = match probe {
-            Probe::Field(name) => (Selector::Has(Property::Field(name)), true),
-            Probe::Method(key) => (Selector::Has(key), false),
-            Probe::Prototype(_) => (Selector::Prototype, false),
-            Probe::Holes => (Selector::Holes, true),
-        };
+        let key = probe.selector();
+        let opaque = matches!(probe, Probe::Field(_) | Probe::Holes);
         let objects = if matches!(probe, Probe::Holes | Probe::Prototype(_)) {
             objects
         } else {
