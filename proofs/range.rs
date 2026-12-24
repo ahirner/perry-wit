@@ -68,6 +68,13 @@ pub mod brackets {
             if self is Unknown && precision is Exact { Self::Bounds(Interval::FULL) } else { self }
         }
         pub open spec fn held_in(self, limits: Interval) -> bool { self is Bottom || (self matches Self::Bounds(i) && i.le(limits)) }
+        pub open spec fn picks(self, other: Self, greatest: bool, out: Self) -> bool {
+            let pick = |x: int, y: int| if greatest { max(x, y) } else { min(x, y) };
+            &&& covers(out.values(), |v: int| exists |x: int, y: int| self.values()(x) && other.values()(y) && v == #[trigger] pick(x, y))
+            &&& out is Bottom ==> self is Bottom || other is Bottom
+            &&& out matches Range::Bounds(i) ==> self matches Range::Bounds(a) && other matches Range::Bounds(b) && i.lower == pick(a.lower as int, b.lower as int) && i.upper == pick(a.upper as int, b.upper as int)
+            &&& out is Unknown ==> self is Unknown || other is Unknown
+        }
         pub open spec fn masks(self, r: Integer) -> bool { self matches Self::Bounds(i) && 0 <= i.lower && i.le(r.range()) }
         pub open spec fn nonempty(self) -> bool { self matches Self::Bounds(i) ==> i.bounded() }
         pub open spec fn admits_below(self, v: int, strict: bool) -> bool {

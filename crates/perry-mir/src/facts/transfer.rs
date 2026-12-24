@@ -19,19 +19,6 @@ use pliron::{
     value::Value,
 };
 
-fn magnitude(i: Interval) -> Option<Interval> {
-    let a = i.lower.checked_abs()?;
-    let b = i.upper.checked_abs()?;
-    Some(Interval {
-        lower: if i.lower <= 0 && i.upper >= 0 {
-            0
-        } else {
-            a.min(b)
-        },
-        upper: a.max(b),
-    })
-}
-
 impl Solver {
     fn fail(&mut self, ctx: &Context, id: usize, op: Ptr<Operation>, escapes: bool) {
         let current = self.analysis.states[id].summary.effects.failure;
@@ -238,29 +225,14 @@ impl Solver {
                 {
                     fact = Fact::Original;
                 }
-                let choose = |a: i128, b: i128| {
-                    if contract == BuiltinContract::Max {
-                        a.max(b)
-                    } else {
-                        a.min(b)
-                    }
-                };
-                let range = inputs
-                    .map(|input| range(self, input))
-                    .reduce(|a, b| match (a, b) {
-                        (Range::Bottom, _) | (_, Range::Bottom) => Range::Bottom,
-                        (Range::Bounds(a), Range::Bounds(b)) => Range::Bounds(Interval {
-                            lower: choose(a.lower, b.lower),
-                            upper: choose(a.upper, b.upper),
-                        }),
-                        _ => Range::Unknown,
-                    })
-                    .unwrap_or(Range::Unknown);
-                let range = match range {
-                    Range::Bounds(i) if contract == BuiltinContract::Abs => {
-                        magnitude(i).map_or(Range::Unknown, Range::Bounds)
-                    }
-                    r => r,
+                let zero = Range::Bounds(Interval::point(0));
+                let first = range(self, operation.get_operand(0));
+                let range = if contract == BuiltinContract::Abs {
+                    let negated = zero.combine(Operator::Sub, first, Precision::Exact);
+                    first.extreme(negated, true).extreme(zero, true)
+                } else {
+                    let second = range(self, operation.get_operand(1));
+                    first.extreme(second, contract == BuiltinContract::Max)
                 };
                 (fact, range.clamp(fact.integer()))
             }

@@ -267,8 +267,8 @@ impl Operator {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires lhs is Bounds, rhs is Bounds, ensures self.returns_negative_zero(lhs, rhs) ==> out, lhs.nonempty() && rhs.nonempty() && out ==> self.returns_negative_zero(lhs, rhs)))]
-    fn may_return_negative_zero(self, lhs: Range, rhs: Range) -> bool {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.returns_negative_zero(lhs, rhs) ==> out, lhs.nonempty() && rhs.nonempty() && out ==> self.returns_negative_zero(lhs, rhs)))]
+    pub fn may_return_negative_zero(self, lhs: Range, rhs: Range) -> bool {
         match (self, lhs, rhs) {
             (Self::Mul, Range::Bounds(a), Range::Bounds(b)) => {
                 a.lower < 0 && b.lower <= 0 && b.upper >= 0
@@ -430,6 +430,27 @@ impl Range {
             Precision::Double => exact.rounded_to_double(),
             Precision::Exact => exact,
         }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.picks(other, greatest, out)))]
+    pub fn extreme(self, other: Self, greatest: bool) -> Self {
+        match (self, other) {
+            (Self::Bottom, _) | (_, Self::Bottom) => Self::Bottom,
+            (Self::Bounds(a), Self::Bounds(b)) if greatest => Self::Bounds(Interval {
+                lower: a.lower.max(b.lower),
+                upper: a.upper.max(b.upper),
+            }),
+            (Self::Bounds(a), Self::Bounds(b)) => Self::Bounds(Interval {
+                lower: a.lower.min(b.lower),
+                upper: a.upper.min(b.upper),
+            }),
+            _ => Self::Unknown,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(r) ==> self.held_in(r.range())))]
+    pub fn register(self, domain: Integer) -> Option<Integer> {
+        Some(domain)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires word.width() == 32, operator.shifts() || operator.is_bitwise() || operator is Mul, ensures
