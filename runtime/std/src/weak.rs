@@ -1,5 +1,9 @@
 use crate::json::tag;
-use core::{ptr, slice};
+use core::{
+    iter,
+    ptr::{self, NonNull},
+    slice,
+};
 use perry_rt_sys::{
     TYPE_ERROR, alloc_shaped, alloc_zeroed,
     ephemeron::Entry,
@@ -135,7 +139,7 @@ impl Collection {
 
     fn insert(&mut self, key: *mut u8, value: *mut u8, allocate: impl FnOnce(Entry) -> *mut Entry) {
         if self.count >= self.capacity {
-            self.resize((self.capacity * 2).max(8));
+            self.rehash();
         }
         let bucket = self.bucket(key);
         unsafe {
@@ -148,28 +152,32 @@ impl Collection {
         self.count += 1;
     }
 
-    fn resize(&mut self, capacity: usize) {
+    fn rehash(&mut self) {
         let previous = if self.capacity == 0 {
             &[]
         } else {
             unsafe { slice::from_raw_parts(self.buckets, self.capacity) }
         };
-        let bytes = capacity * size_of::<*mut Entry>();
+        let live = || {
+            let chains = previous.iter().map(|&head| NonNull::new(head));
+            chains
+                .flat_map(|head| {
+                    // SAFETY: the table links live allocations.
+                    iter::successors(head, |entry| NonNull::new(unsafe { entry.as_ref() }.next))
+                })
+                // SAFETY: as above. The collector clears the key of a dead entry.
+                .filter(|entry| !unsafe { entry.as_ref() }.key.is_null())
+        };
+        self.count = live().count();
+        self.capacity = (self.count * 2).max(8).next_power_of_two();
+        let bytes = self.capacity * size_of::<*mut Entry>();
         self.buckets = unsafe { alloc_zeroed(bytes as u32, POINTERS).cast() };
-        self.capacity = capacity;
-        self.count = 0;
-        for &head in previous {
-            let mut link = head;
-            while let Some(entry) = unsafe { link.as_mut() } {
-                link = entry.next;
-                if !entry.key.is_null() {
-                    let bucket = self.bucket(entry.key);
-                    unsafe {
-                        entry.next = *bucket;
-                        *bucket = entry;
-                    }
-                    self.count += 1;
-                }
+        for mut entry in live() {
+            // SAFETY: the iterator has already read the link that this replaces.
+            unsafe {
+                let bucket = self.bucket(entry.as_ref().key);
+                entry.as_mut().next = *bucket;
+                *bucket = entry.as_ptr();
             }
         }
     }

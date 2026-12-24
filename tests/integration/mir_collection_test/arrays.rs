@@ -351,9 +351,26 @@ export function iteration() {
  for(const scalar of __perry_loop_0_element){text+=scalar+':';}
  return visits===3 && text==='cdé:🙂:a:' ? 0 : 1;
 }
+export function numberKeys(n: number) {
+ const held: { value: number }[] = [{ value: 1 }];
+ const names: string[] = [];
+ for (let i = 0; i < n; i++) {
+   const local: { value: number }[] = [];
+   local[-1 - i] = { value: i };
+   held[-1 - i] = local[-1 - i]!;
+   names[i / 2 - n] = 'k' + i;
+ }
+ let total = held.length + names.length;
+ for (let i = 0; i < n; i++) total += held[-1 - i]!.value + names[i / 2 - n]!.length;
+ return total;
+}
 "#;
     let mut program = Program::checked(source, "array-callbacks.ts");
     program.stress_collection(true);
     assert_eq!(program.outcome("callbacks", &[]), (0.0, 0));
     assert_eq!(program.call("iteration", &[]).0[0].unwrap_f64(), 0.0);
+    for _ in 0..20 {
+        assert_eq!(program.throwing("numberKeys", 50.0), (1366.0, 0));
+    }
+    assert!(program.counter(Counter::LiveBytes) < 1024);
 }
