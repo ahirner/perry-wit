@@ -73,6 +73,11 @@ impl<T: Copy> Log<T> {
         ensures x == old(self)@.items[i as int],
             final(self)@ == (Trace { reads: old(self)@.reads + 1, ..old(self)@ }),
     { unimplemented!() }
+    #[verifier::external_body]
+    pub fn set(&mut self, i: usize, x: T)
+        requires i < old(self)@.items.len(),
+        ensures final(self)@ == (Trace { items: old(self)@.items.update(i as int, x), ..old(self)@ }),
+    { unimplemented!() }
 }
 
 #[verifier::external_body]
@@ -148,6 +153,16 @@ pub mod sealed { pub(crate) trait MintIdx: super::Idx { fn from_usize(n: usize) 
 pub mod context { use vstd::prelude::*; verus! { pub struct Context; } }
 pub mod origins { pub(crate) use super::ShapeReads; }
 pub mod log { pub(crate) use super::Log; }
+pub mod rows {
+    pub use super::Log as Rows;
+    use vstd::prelude::*;
+    verus! {
+    pub assume_specification<T: core::marker::PointeeSized>[ <*mut T>::is_null ](p: *mut T) -> bool returns p@.addr == 0;
+    pub uninterp spec fn hashed(addr: usize) -> usize;
+    #[verifier::external_body]
+    pub fn hash(key: *mut u8) -> usize returns hashed(key@.addr) { unimplemented!() }
+    }
+}
 verus! {
 #[verifier::external_body]
 #[verifier::reject_recursive_types(T)]
@@ -171,6 +186,10 @@ pub struct ObjectProp { pub name: NameId, pub ty: Ty, pub optional: bool, pub re
 impl TypeTable {
     pub uninterp spec fn fields(&self, ty: Ty) -> Option<Seq<ObjectProp>>;
     pub uninterp spec fn pairs(&self, a: Ty, b: Ty, widen: bool) -> bool;
+    /// The alternatives of a union, or the type itself.
+    pub uninterp spec fn members(&self, ty: Ty) -> Seq<Ty>;
+    #[verifier::external_body]
+    pub fn alternatives<'t>(&'t self, ty: &'t Ty) -> (out: &'t [Ty]) ensures out@ == self.members(*ty) { unimplemented!() }
     pub uninterp spec fn joins(&self, a: Ty, b: Ty, j: Ty) -> bool;
     pub open spec fn grows(&self, z: &Self) -> bool {
         &&& forall |t: Ty| (#[trigger] self.fields(t)).is_some() ==> z.fields(t) == self.fields(t)
@@ -215,6 +234,17 @@ pub mod heap_reads {
     pub uninterp spec fn readable(v: Json, n: Name) -> bool;
     pub uninterp spec fn kind(v: Json) -> u32;
     pub uninterp spec fn absent(kind: u32) -> bool;
+    pub uninterp spec fn overridden(holder: Json, attributes: u32) -> bool;
+    pub const STRING: u32 = 4;
+    impl Entry {
+        /// The value of a data property. An accessor has none.
+        pub uninterp spec fn data(self) -> Option<Json>;
+        pub open spec fn is_text(self) -> bool { self.data() matches Some(v) && kind(v) == STRING }
+        #[verifier::external_body]
+        pub fn data_value(self) -> Option<Json> returns self.data() { unimplemented!() }
+    }
+    #[verifier::external_body]
+    pub fn is_override(holder: Json, attributes: u32) -> bool returns overridden(holder, attributes) { unimplemented!() }
     #[verifier::external_body]
     pub fn tag(v: Json) -> (t: u32) ensures t == kind(v), absent(t) == !live(v) { unimplemented!() }
     #[verifier::external_body]
@@ -227,5 +257,49 @@ pub mod heap_reads {
     pub fn names_view_element(v: Json, n: Name) -> bool returns view_element(v, n) { unimplemented!() }
     #[verifier::external_body]
     pub fn prototype(v: Json) -> (p: Json) requires live(v) ensures p == parent(v), rank(p) < rank(v) { unimplemented!() }
+    }
+}
+pub mod heap {
+    use vstd::prelude::*;
+    verus! {
+    pub uninterp spec fn strong(object: usize) -> Set<usize>;
+    pub uninterp spec fn weak(object: usize) -> Set<(usize, usize)>;
+    pub uninterp spec fn permanent(object: usize) -> bool;
+    pub open spec fn strongly_closed(s: Set<usize>) -> bool { forall |o: usize, p: usize| #[trigger] s.contains(o) && #[trigger] strong(o).contains(p) ==> s.contains(p) }
+    pub struct Marks { pub marked: Set<usize>, pub scanned: Set<usize>, pub unseen: nat }
+    impl Marks {
+        /// A scanned entry waits unless its value is marked.
+        pub open spec fn holds(self, pending: Seq<Weak>) -> bool {
+            &&& self.scanned.subset_of(self.marked)
+            &&& forall |e: (usize, usize)| #[trigger] waits(pending, e) ==> exists |o: usize| self.marked.contains(o) && #[trigger] weak(o).contains(e)
+            &&& forall |o: usize, e: (usize, usize)| #[trigger] self.scanned.contains(o) && #[trigger] weak(o).contains(e) ==> self.marked.contains(e.1) || waits(pending, e)
+        }
+    }
+    pub open spec fn waits(pending: Seq<Weak>, e: (usize, usize)) -> bool { exists |i: int| 0 <= i < pending.len() && (#[trigger] pending[i])@ == e }
+    #[verifier::external_body]
+    pub struct Collector(());
+    impl View for Collector { type V = Marks; uninterp spec fn view(&self) -> Marks; }
+    #[verifier::external_body]
+    pub struct Weak(());
+    impl View for Weak { type V = (usize, usize); uninterp spec fn view(&self) -> (usize, usize); }
+    impl Weak {
+        #[verifier::external_body]
+        pub fn key(&self) -> (key: *mut u8) ensures key@.addr == self@.0 { unimplemented!() }
+        #[verifier::external_body]
+        pub fn value(&self) -> (value: *mut u8) ensures value@.addr == self@.1 { unimplemented!() }
+    }
+    impl Collector {
+        #[verifier::external_body]
+        pub fn lives(&self, key: *mut u8) -> bool returns permanent(key@.addr) || self@.marked.contains(key@.addr) { unimplemented!() }
+        #[verifier::external_body]
+        pub fn mark(&mut self, object: *mut u8) ensures final(self)@ == (Marks { marked: old(self)@.marked.insert(object@.addr), ..old(self)@ }) { unimplemented!() }
+        #[verifier::external_body]
+        pub fn trace(&mut self, pending: &mut Vec<Weak>)
+            requires old(self)@.holds(old(pending)@),
+            ensures final(self)@.holds(final(pending)@), final(self)@.scanned == final(self)@.marked, strongly_closed(final(self)@.marked), old(self)@.marked.subset_of(final(self)@.marked),
+                forall |s: Set<usize>| #[trigger] strongly_closed(s) && old(self)@.marked.subset_of(s) ==> final(self)@.marked.subset_of(s),
+                final(self)@.unseen + final(pending)@.len() == old(self)@.unseen + old(pending)@.len(),
+        { unimplemented!() }
+    }
     }
 }

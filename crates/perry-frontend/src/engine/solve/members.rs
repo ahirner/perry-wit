@@ -380,15 +380,21 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn shadowable_methods(&self, receiver: Ty) -> bool {
-        matches!(
-            self.prototypes(self.types.kind(receiver)),
-            [Home::WeakRefPrototype | Home::FinalizationRegistryPrototype]
-        )
+        self.types.admits(receiver, |ty| {
+            matches!(
+                self.prototypes(self.types.kind(ty)),
+                [Home::WeakRefPrototype | Home::FinalizationRegistryPrototype]
+            )
+        })
     }
 
     pub(super) fn native_properties(&self, receiver: Ty) -> bool {
+        self.types.admits(receiver, |ty| self.is_native_object(ty))
+    }
+
+    fn is_native_object(&self, ty: Ty) -> bool {
         use perry_mir::ValueKind::*;
-        let kind = self.types.kind(receiver);
+        let kind = self.types.kind(ty);
         kind.is_array()
             || self.iterable_record(kind).is_some()
             || kind.nominal().is_some_and(|(name, _)| {

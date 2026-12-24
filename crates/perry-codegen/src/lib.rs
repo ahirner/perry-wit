@@ -44,6 +44,7 @@ mod async_split;
 pub mod boundary;
 mod builder;
 mod dates;
+mod entry;
 mod exceptions;
 mod function;
 mod host;

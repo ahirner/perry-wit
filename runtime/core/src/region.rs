@@ -135,7 +135,7 @@ pub(crate) struct Runtime {
     #[cfg(feature = "collectible")]
     properties: *mut u8,
     #[cfg(feature = "ephemerons")]
-    finalizers: perry_abi::ephemeron::Finalizers,
+    finalizers: perry_abi::rows::Finalizers,
 }
 
 impl Runtime {
@@ -146,9 +146,9 @@ impl Runtime {
             #[cfg(feature = "collectible")]
             properties: ptr::null_mut(),
             #[cfg(feature = "ephemerons")]
-            finalizers: perry_abi::ephemeron::Finalizers {
-                registries: ptr::null_mut(),
-                ready: ptr::null_mut(),
+            finalizers: perry_abi::rows::Finalizers {
+                registrations: perry_abi::rows::Storage::EMPTY,
+                rest: 0,
                 collected: false,
             },
         }
@@ -615,17 +615,17 @@ pub unsafe extern "C" fn perry_cabi_release(data: *mut u8) {
     let _ = data;
 }
 
-/// Allocate a weak entry with a collector that traces its value only for a live key.
+/// Allocate weak entries with a collector that traces each value only for a live key.
 #[cfg(any(
     not(target_arch = "wasm32"),
     not(feature = "collectible"),
     feature = "ephemerons"
 ))]
 #[unsafe(no_mangle)]
-pub extern "C" fn perry_ephemeron() -> *mut perry_abi::ephemeron::Entry {
+pub extern "C" fn perry_ephemerons(count: u32) -> *mut perry_abi::ephemeron::Entry {
     use perry_abi::ephemeron::{Entry, SHAPE};
-    // SAFETY: the allocating helper initializes all three pointers before the next safe point.
-    unsafe { perry_alloc_shaped(size_of::<Entry>() as u32, SHAPE.as_ptr()).cast() }
+    // SAFETY: the allocating helper initializes every entry before the next safe point.
+    unsafe { perry_alloc_shaped(size_of::<Entry>() as u32 * count, SHAPE.as_ptr()).cast() }
 }
 
 /// The task's strong set for WeakRef targets. Task regions already keep every allocation alive.
@@ -638,7 +638,7 @@ pub extern "C" fn perry_kept_objects() -> *mut *mut u8 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn perry_finalizers() -> *mut perry_abi::ephemeron::Finalizers {
+pub extern "C" fn perry_finalizers() -> *mut perry_abi::rows::Finalizers {
     #[cfg(feature = "ephemerons")]
     return &raw mut runtime().finalizers;
     #[cfg(not(feature = "ephemerons"))]

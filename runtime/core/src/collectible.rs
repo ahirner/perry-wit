@@ -13,6 +13,9 @@ use core::{
     ptr::{self, NonNull},
 };
 
+#[cfg(any(feature = "ephemerons", test))]
+mod reach;
+
 const PAGE: usize = crate::layout::ALLOCATION_PAGE as usize;
 // Leave room for talc's boundary metadata before the next aligned page. A full aligned
 // payload would force the allocator to skip almost another page for every small page.
@@ -294,12 +297,40 @@ pub(crate) struct Counters {
 /// a single object, and a nonzero stride repeats the offsets across array storage. A stride of
 /// [perry_abi::TAIL] | `start` traces the offsets once, then every pointer from `start` on.
 /// Offsets identify native pointer fields.
+/// A weak entry of a marked object.
+#[cfg(any(feature = "ephemerons", test))]
+struct Weak(*mut perry_abi::ephemeron::Entry);
+
+#[cfg(any(feature = "ephemerons", test))]
+impl Weak {
+    fn key(&self) -> *mut u8 {
+        // SAFETY: the marked object keeps its entries.
+        unsafe { (*self.0).key }
+    }
+
+    fn value(&self) -> *mut u8 {
+        // SAFETY: the marked object keeps its entries.
+        unsafe { (*self.0).value }
+    }
+
+    fn clear(self) {
+        // SAFETY: the marked object keeps its entries.
+        unsafe {
+            (*self.0).key = ptr::null_mut();
+            (*self.0).value = ptr::null_mut();
+        }
+    }
+}
+
 pub(crate) struct Collector {
     pages: Vec<Option<Box<Page>>>,
     directory: Directory,
     available: [Vec<NonNull<Page>>; CLASSES],
     vacant: Vec<usize>,
     work: Vec<*mut u8>,
+    /// Bytes of marked payloads and of the memory that marking them read.
+    live: usize,
+    traced: usize,
     volume: usize,
     threshold: usize,
     pressure_threshold: usize,
@@ -321,6 +352,8 @@ impl Collector {
             available: [const { Vec::new() }; CLASSES],
             vacant: Vec::new(),
             work: Vec::new(),
+            live: 0,
+            traced: 0,
             volume: 0,
             threshold: MIN_THRESHOLD,
             pressure_threshold: 4096,
@@ -568,6 +601,70 @@ impl Collector {
         self.work.push(unsafe { payload.add(HEADER) });
     }
 
+    /// Mark what marked objects refer to, and list the weak entries among them.
+    fn trace(&mut self, #[cfg(any(feature = "ephemerons", test))] pending: &mut Vec<Weak>) {
+        while let Some(object) = self.work.pop() {
+            // SAFETY: mark only enqueues allocated payload starts.
+            let header = unsafe { &*object.sub(HEADER).cast::<Header>() };
+            self.live += header.size;
+            self.traced += HEADER;
+            if header.shape.is_null() {
+                continue;
+            }
+            self.traced += header.size;
+            // SAFETY: shape validity is guaranteed by allocate's contract.
+            let (stride, count) =
+                unsafe { (*header.shape as usize, *header.shape.add(1) as usize) };
+            #[cfg(any(feature = "ephemerons", test))]
+            if stride == perry_abi::ephemeron::STRIDE as usize {
+                let entries = object.cast::<perry_abi::ephemeron::Entry>();
+                let count = header.size / size_of::<perry_abi::ephemeron::Entry>();
+                pending.extend(
+                    (0..count)
+                        // SAFETY: the shape describes an allocation full of entries.
+                        .map(|index| Weak(unsafe { entries.add(index) }))
+                        .filter(|entry| !entry.key().is_null()),
+                );
+                continue;
+            }
+            let (stride, tail) = if stride & perry_abi::TAIL as usize == 0 {
+                (stride, None)
+            } else {
+                (0, Some(stride & !(perry_abi::TAIL as usize)))
+            };
+            let mut base = 0;
+            loop {
+                for field in 0..count {
+                    let offset = unsafe { *header.shape.add(2 + field) as usize };
+                    assert!(
+                        base + offset + core::mem::size_of::<*mut u8>() <= header.size,
+                        "pointer outside allocation"
+                    );
+                    let child =
+                        unsafe { object.add(base + offset).cast::<*mut u8>().read_unaligned() };
+                    self.mark(child);
+                }
+                if stride == 0 || base + stride >= header.size {
+                    break;
+                }
+                base += stride;
+            }
+            if let Some(start) = tail {
+                let word = core::mem::size_of::<*mut u8>();
+                for at in (start..header.size.saturating_sub(word - 1)).step_by(word) {
+                    // SAFETY: `at` addresses a whole pointer inside the payload.
+                    self.mark(unsafe { object.add(at).cast::<*mut u8>().read_unaligned() });
+                }
+            }
+        }
+    }
+
+    /// Keys outside the collectible heap have instance lifetime.
+    #[cfg(any(feature = "ephemerons", test))]
+    fn lives(&self, key: *mut u8) -> bool {
+        self.directory.get(key as usize).is_null() || self.is_marked(key)
+    }
+
     /// Trace `roots` without a weak-owner finalization callback.
     ///
     /// # Safety
@@ -596,88 +693,18 @@ impl Collector {
         for &root in roots {
             self.mark(root);
         }
-        let mut live = 0usize;
-        let mut traced = 0usize;
+        (self.live, self.traced) = (0, 0);
         #[cfg(any(feature = "ephemerons", test))]
-        let mut pending = Vec::new();
-        loop {
-            while let Some(object) = self.work.pop() {
-                // SAFETY: mark only enqueues allocated payload starts.
-                let header = unsafe { &*object.sub(HEADER).cast::<Header>() };
-                live += header.size;
-                traced += HEADER;
-                if header.shape.is_null() {
-                    continue;
-                }
-                traced += header.size;
-                // SAFETY: shape validity is guaranteed by allocate's contract.
-                let (stride, count) =
-                    unsafe { (*header.shape as usize, *header.shape.add(1) as usize) };
-                #[cfg(any(feature = "ephemerons", test))]
-                if stride == perry_abi::ephemeron::STRIDE as usize {
-                    let entry = object.cast::<perry_abi::ephemeron::Entry>();
-                    self.mark(unsafe { (*entry).next.cast() });
-                    if !unsafe { (*entry).key }.is_null() {
-                        pending.push(entry);
-                    }
-                    continue;
-                }
-                let (stride, tail) = if stride & perry_abi::TAIL as usize == 0 {
-                    (stride, None)
-                } else {
-                    (0, Some(stride & !(perry_abi::TAIL as usize)))
-                };
-                let mut base = 0;
-                loop {
-                    for field in 0..count {
-                        let offset = unsafe { *header.shape.add(2 + field) as usize };
-                        assert!(
-                            base + offset + core::mem::size_of::<*mut u8>() <= header.size,
-                            "pointer outside allocation"
-                        );
-                        let child =
-                            unsafe { object.add(base + offset).cast::<*mut u8>().read_unaligned() };
-                        self.mark(child);
-                    }
-                    if stride == 0 || base + stride >= header.size {
-                        break;
-                    }
-                    base += stride;
-                }
-                if let Some(start) = tail {
-                    let word = core::mem::size_of::<*mut u8>();
-                    for at in (start..header.size.saturating_sub(word - 1)).step_by(word) {
-                        // SAFETY: `at` addresses a whole pointer inside the payload.
-                        self.mark(unsafe { object.add(at).cast::<*mut u8>().read_unaligned() });
-                    }
-                }
-            }
-            #[cfg(any(feature = "ephemerons", test))]
-            pending.retain(|&entry| {
-                let key = unsafe { (*entry).key };
-                // Keys outside the collectible heap have instance lifetime.
-                if self.directory.get(key as usize).is_null() || self.is_marked(key) {
-                    self.mark(unsafe { (*entry).value });
-                    false
-                } else {
-                    true
-                }
-            });
-            if self.work.is_empty() {
-                break;
-            }
+        for entry in reach::reach(self) {
+            entry.clear();
         }
-        #[cfg(any(feature = "ephemerons", test))]
-        for entry in pending {
-            unsafe {
-                (*entry).key = ptr::null_mut();
-                (*entry).value = ptr::null_mut();
-            }
-        }
+        #[cfg(not(any(feature = "ephemerons", test)))]
+        self.trace();
         finalize(self);
         for list in &mut self.available {
             list.clear();
         }
+        let (live, traced) = (self.live, self.traced);
         let threshold = live.max(MIN_THRESHOLD);
         // Empty small pages kept for the allocations before the next collection. Releasing
         // the rest keeps each collection's page walk proportional to the live heap.
@@ -736,30 +763,22 @@ mod tests {
             let first = heap.allocate(1, ptr::null());
             let second = heap.allocate(1, ptr::null());
             let value = heap.allocate(1, ptr::null());
-            let chain = heap
-                .allocate(size_of::<Entry>(), SHAPE.as_ptr())
-                .cast::<Entry>();
-            chain.write(Entry {
+            let table = heap
+                .allocate(3 * size_of::<Entry>(), SHAPE.as_ptr())
+                .cast::<[Entry; 3]>();
+            (*table)[0] = Entry { key: second, value };
+            (*table)[2] = Entry {
                 key: first,
                 value: second,
-                next: ptr::null_mut(),
-            });
-            let head = heap
-                .allocate(size_of::<Entry>(), SHAPE.as_ptr())
-                .cast::<Entry>();
-            head.write(Entry {
-                key: second,
-                value,
-                next: chain,
-            });
-            heap.collect(&[head.cast(), first]);
+            };
+            heap.collect(&[table.cast(), first]);
             assert!(heap.allocation_size(value).is_some());
-            (*chain).value = first;
-            heap.collect(&[head.cast()]);
+            (*table)[2].value = first;
+            heap.collect(&[table.cast()]);
             for object in [first, second, value] {
                 assert!(heap.allocation_size(object).is_none());
             }
-            assert!((*head).key.is_null() && (*chain).key.is_null());
+            assert!((*table).iter().all(|entry| entry.key.is_null()));
         }
     }
 

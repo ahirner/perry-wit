@@ -66,26 +66,19 @@ pub(crate) extern "C" fn std_json_bytes_to_string_tag(value: Json) -> Json {
     }
 }
 
-fn stored_tag(value: Json, symbol: Json) -> Option<(Json, Entry)> {
-    // SAFETY: the installed Symbol.toStringTag is a live symbol.
-    let name = unsafe { Name::of(symbol) };
-    ancestors(value).find_map(|holder| {
-        let entry = read::stored_entry(existing_storage(holder), name)?;
-        Some((holder, entry))
-    })
+/// `Symbol.toStringTag` in a program that installs it.
+fn to_string_tag() -> Option<Name<'static>> {
+    let symbol = NonNull::new(TO_STRING_TAG.load(Relaxed))?;
+    // SAFETY: the installed symbol is live.
+    Some(unsafe { Name::of(symbol.as_ptr()) })
 }
 
 /// Error messages use data tags without calling getters, including the ones Node
 /// installs on frozen prototypes.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_receiver_label(value: Json) -> *mut u8 {
-    let symbol = TO_STRING_TAG.load(Relaxed);
-    if !symbol.is_null()
-        && let Some((holder, entry)) = stored_tag(value, symbol)
-        && !is_override(holder, entry.attributes)
-        && let Some(label) = entry.data_value()
-        && tag(label) == STRING
-    {
+    let label = to_string_tag().and_then(|symbol| holder::string_label(value, symbol));
+    if let Some(label) = label {
         // SAFETY: the label is a UTF-8 string.
         return unsafe { class_text(string_bytes(label)).into_string() };
     }
@@ -98,9 +91,11 @@ pub(in crate::json) fn object_to_string(value: Json, check_proto: bool) -> *mut 
     let mut builtin_bytes_tag = false;
     let mut custom = None;
     if check_proto && !value.is_null() && is_object(value) {
-        let symbol = TO_STRING_TAG.load(Relaxed);
-        has_tag_registry = !symbol.is_null();
-        if has_tag_registry && let Some((_, entry)) = stored_tag(value, symbol) {
+        let symbol = to_string_tag();
+        has_tag_registry = symbol.is_some();
+        if let Some((_, entry)) =
+            symbol.and_then(|symbol| holder::lookup_holder(value, symbol, true))
+        {
             if let Some(tag_val) = entry.data_value() {
                 custom = (tag(tag_val) == STRING).then_some(tag_val);
             } else {

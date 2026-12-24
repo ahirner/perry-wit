@@ -197,8 +197,8 @@ pub(crate) fn link_helpers_with(
         let prep = match selected.entry(id) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(slot) => {
-                let weak = entry == "perry_ephemeron"
-                    || pending.contains(&schedule((LibraryId::Runtime, "perry_ephemeron")));
+                let weak = entry == "perry_ephemerons"
+                    || pending.contains(&schedule((LibraryId::Runtime, "perry_ephemerons")));
                 let mut lib = Library::parse(id.for_memory(collectible, weak))?;
                 if !unpaired {
                     lib.specialize_exports("_utf8")?;

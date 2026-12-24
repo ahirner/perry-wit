@@ -5,6 +5,7 @@ use crate::{
     aggregates::RecordLayouts,
     analysis::reachable_functions,
     async_split, boundary,
+    entry::EntryPoint,
     function::FunctionLowering,
     host::Host,
     lease, memory,
@@ -659,13 +660,19 @@ fn bind_exports(
         {
             return false;
         }
-        let init_name = state
-            .initializer
-            .is_some()
-            .then_some(perry_mir::INITIALIZER);
+        let entry = EntryPoint {
+            export: e.function.as_str(),
+            initializer: state
+                .initializer
+                .is_some()
+                .then_some(perry_mir::INITIALIZER),
+            cleanup: state.finalization_job.as_ref().map(AsRef::as_ref),
+        };
         perry_mir::reachable_functions(ctx, mir, |f| {
             let name = f.get_symbol_name(ctx);
-            (name.as_ref() == e.function || init_name == Some(name.as_ref())).then_some(name)
+            entry
+                .any(|function| function == name.as_ref())
+                .then_some(name)
         })
         .iter()
         .any(|func| {
@@ -705,6 +712,10 @@ fn bind_exports(
     let initialization = state
         .program_facts
         .effects(&Identifier::new(perry_mir::INITIALIZER));
+    let cleanup = state
+        .finalization_job
+        .as_ref()
+        .and_then(|job| state.program_facts.effects(job));
     let initialization_escapes =
         initialization.is_some_and(|summary| summary.effects.failure.escapes());
     // Entry points wait for an asynchronous initializer, but not for work a synchronous one starts.
@@ -740,6 +751,12 @@ fn bind_exports(
             .function_summary(ctx, &lowered.mir)
             .to_diag(ctx)?
             .effects;
+        let starts_host_work = EntryPoint {
+            export: effects,
+            initializer: initialization.map(|summary| &summary.effects),
+            cleanup: cleanup.map(|summary| &summary.effects),
+        }
+        .any(|effects| effects.host_work);
         if !export.is_async() && matches!(state.initializer, Some(Initializer::Async(_))) {
             return Err(diag!(
                 codes::ASYNC_MISMATCH,
@@ -751,7 +768,7 @@ fn bind_exports(
                 "Declare this WIT export async so it can await module initialization and its error channel.",
             ));
         }
-        if !export.is_async() && effects.host_work {
+        if !export.is_async() && starts_host_work {
             return Err(diag!(
                 codes::ASYNC_MISMATCH,
                 "{} can start asynchronous host work from a synchronous export",
@@ -775,10 +792,7 @@ fn bind_exports(
                 ));
             }
             // Task completion can reject detached host work even without a suspending await.
-            state.reports_rejection |= stderr
-                && (escapes
-                    || effects.host_work
-                    || initialization.is_some_and(|summary| summary.effects.host_work));
+            state.reports_rejection |= stderr && (escapes || starts_host_work);
         }
         resolved.push((export, lowered));
     }

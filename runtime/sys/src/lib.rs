@@ -28,9 +28,9 @@ mod imports {
         fn perry_operation_unpin(token: u32);
         fn perry_task_current() -> *mut u8;
         fn perry_property_table() -> *mut *mut u8;
-        fn perry_ephemeron() -> *mut crate::ephemeron::Entry;
+        fn perry_ephemerons(count: u32) -> *mut crate::ephemeron::Entry;
         fn perry_kept_objects() -> *mut *mut u8;
-        fn perry_finalizers() -> *mut crate::ephemeron::Finalizers;
+        fn perry_finalizers() -> *mut crate::rows::Finalizers;
     );
     crate::wasm_imports!("__perry_helper" => perry_runtime::string;
         fn perry_string_adopt_counted(data: *mut u8, len: u32, scalars: u32) -> *mut u8;
@@ -397,13 +397,14 @@ pub fn cancellation_owned(promise: *mut u8) -> bool {
     unsafe { imports::perry_promise_cancellation_owned(promise) != 0 }
 }
 
+/// `count` weak entries without a key.
 #[allow(unused_unsafe)]
-pub fn weak_entry(entry: ephemeron::Entry) -> *mut ephemeron::Entry {
-    // SAFETY: fresh storage with the entry's trace descriptor.
+pub fn weak_entries(count: usize) -> *mut ephemeron::Entry {
+    // SAFETY: fresh storage with the trace descriptor of its entries.
     unsafe {
-        let slot = imports::perry_ephemeron();
-        slot.write(entry);
-        slot
+        let entries = imports::perry_ephemerons(count as u32);
+        ptr::write_bytes(entries, 0, count);
+        entries
     }
 }
 
@@ -414,7 +415,7 @@ pub fn kept_objects() -> *mut *mut u8 {
 }
 
 #[allow(unused_unsafe)]
-pub fn finalizers() -> *mut ephemeron::Finalizers {
+pub fn finalizers() -> *mut rows::Finalizers {
     // SAFETY: this service returns the active instance's queues or null for a bounded region.
     unsafe { imports::perry_finalizers() }
 }

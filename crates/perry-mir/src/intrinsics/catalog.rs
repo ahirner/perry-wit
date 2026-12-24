@@ -196,7 +196,7 @@ macro_rules! intrinsic_catalog {
                 FinalizationNew = "std_finalization_new" [FinalizationNew = "finalization_new" (Json) -> (FinalizationRegistry), Effectful, Atomic;];
                 FinalizationRegister = "std_finalization_register" [FinalizationRegister = "finalization_register" (FinalizationRegistry, Json, Json, Json) -> (), Effectful, Conservative;];
                 FinalizationUnregister = "std_finalization_unregister" [FinalizationUnregister = "finalization_unregister" (FinalizationRegistry, Json) -> (Bool), Effectful, None;];
-                FinalizationNext = "std_finalization_next" [FinalizationNext = "finalization_next" (Bool) -> (Json), Effectful, Conservative;];
+                FinalizationNext = "std_finalization_next" [FinalizationNext = "finalization_next" (Json) -> (Json), Effectful, Conservative;];
                 JsonCreate = "std_json_create" [JsonCreate = "json_create" (Json) -> (Json), Throws, Conservative;];
                 JsonCreateWith = "std_json_create_with" [JsonCreateWith = "json_create_with" (Json, Json) -> (Json), Throws, Conservative;];
                 JsonDefineProperties = "std_json_define_properties" [JsonDefineProperties = "json_define_properties" (Json, Json) -> (Json), Throws, Conservative;];

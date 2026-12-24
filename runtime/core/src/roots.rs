@@ -294,12 +294,11 @@ impl Roots {
             }
             // SAFETY: this collection has exclusive access to the instance's queues.
             let finalizers = unsafe { &mut *crate::region::perry_finalizers() };
-            if !finalizers.registries.is_null() {
-                self.snapshot.push(finalizers.registries.cast());
+            let registrations = &finalizers.registrations;
+            if registrations.capacity > 0 {
+                self.snapshot
+                    .extend([registrations.entries.cast(), registrations.links.cast()]);
                 finalizers.collected = true;
-            }
-            if !finalizers.ready.is_null() {
-                self.snapshot.push(finalizers.ready);
             }
         }
         self.stack.copy_since(ptr::null_mut(), &mut self.snapshot);
