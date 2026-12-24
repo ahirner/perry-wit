@@ -122,7 +122,7 @@ impl<T> Moment<T> {
         &&& forall |g: Fact| g != f ==> #[trigger] (z.rows)(g) == (self.rows)(g)
     }
     pub(super) open spec fn reads(self, z: Self) -> bool {
-        self.ran.subset_of(z.ran) && self.jobs.subset_of(z.jobs.union(z.ran)) && forall |f: Fact| #![trigger (z.rows)(f)] #![trigger z.subs.readers(f)] (z.rows)(f) == (self.rows)(f) && self.subs.readers(f).subset_of(z.subs.readers(f))
+        self.ran.subset_of(z.ran) && self.jobs.subset_of(z.jobs.union(z.ran)) && forall |f: Fact| #![trigger (z.rows)(f)] #![trigger z.subs.readers(f)] (z.rows)(f) == (self.rows)(f) && self.subs.readers(f).subset_of(z.subs.readers(f).union(z.ran))
     }
     pub(super) open spec fn precedes(self, z: Self) -> bool { self.reads(z) || exists |f: Fact, x: T| self.publishes(z, f, x) }
 }
