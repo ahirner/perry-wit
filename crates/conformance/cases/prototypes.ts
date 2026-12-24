@@ -1352,5 +1352,34 @@ function makeVault() {
   for (const object of Object.values(objects)) Object.setPrototypeOf(object, null);
   console.log("replaced-prototypes", members(), kinds());
 }
+{
+  const log: string[] = [];
+  const observed = (): any => {
+    const target: any = function () {}.bind(null);
+    Object.defineProperty(target, "prototype", { get() { log.push("prototype"); return null; } });
+    return target;
+  };
+  const input: any = { toString() { log.push("toString"); return "2"; }, valueOf() { log.push("valueOf"); return 2; } };
+  const runs: [string, any, any[]][] = [
+    ["promise", Promise, [(resolve: any) => { log.push("executor"); resolve(1); }]], ["promise-invalid", Promise, [1]],
+    ["error", TypeError, [input]], ["number", Number, [input]], ["string", String, [input]], ["date", Date, [input]],
+    ["array", Array, [-1]], ["buffer", ArrayBuffer, [input]], ["bytes", Uint8Array, [input]], ["bytes-length", Uint8Array, [-1]], ["weak", WeakRef, [1]],
+  ];
+  for (const [name, constructor, args] of runs) {
+    log.length = 0;
+    let end = "made";
+    try { Reflect.construct(constructor, args, observed()); } catch (error) { end = (error as Error).name; }
+    console.log("construct-order", name, log.join(), end);
+  }
+  console.log("error-message", new TypeError(input).message, new Error(input, { cause: 1 }).message);
+  const plain = new Uint8Array(2);
+  const readOnly: string[] = [];
+  const sizeKey: string = JSON.parse('"size"');
+  const table: any = new Map([["a", 1]]);
+  for (const write of [() => { (plain as any).byteLength = 7; }, () => { table[sizeKey] = 7; }, () => { table.tag = 7; }]) {
+    try { write(); readOnly.push("written"); } catch (error) { readOnly.push((error as Error).name); }
+  }
+  console.log("getter-only members", readOnly.join(), Object.keys(plain).join(), table.size, table.tag);
+}
 // A module, so the oracle runs it in strict mode, as every compiled program runs.
 export {};

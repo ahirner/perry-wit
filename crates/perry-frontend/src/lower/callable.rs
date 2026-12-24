@@ -347,6 +347,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             statics.insert(home.name(), object);
         }
         let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
+        let mut getter = ("", absent);
         for &crate::engine::InstalledBuiltin { builtin, arm } in &spec.builtins {
             let value = if let Some(id) = arm {
                 let value = self.builtin_function(ctx, id, builtin)?;
@@ -407,12 +408,20 @@ impl<'s> FunctionBuilder<'s, '_> {
                     }
                     key => self.string(ctx, key.name()),
                 };
-                let flags = match builtin.data() {
-                    _ if key.is_getter() => perry_mir::property_flags::ACCESSOR,
-                    Some(constant) => constant.flags(),
-                    None => 0,
+                let accessor = perry_mir::property_flags::ACCESSOR;
+                let (value, setter, flags) = match (key, builtin.data()) {
+                    (BuiltinKey::Setter(name), _) => {
+                        let read = if getter.0 == name { getter.1 } else { absent };
+                        (read, Some(value), accessor)
+                    }
+                    _ if key.is_getter() => {
+                        getter = (key.name(), value);
+                        (value, None, accessor)
+                    }
+                    (_, Some(constant)) => (value, None, constant.flags()),
+                    (_, None) => (value, None, 0),
                 };
-                self.define_member(ctx, object, name, value, None, flags);
+                self.define_member(ctx, object, name, value, setter, flags);
             }
         }
         if install_to_string_tags {

@@ -95,3 +95,31 @@ const larger = moved.transferToFixedLength(34);
 console.log("detached", storage.detached, moved.byteLength, words.length, words[0]);
 console.log("transfer", new Uint16Array(larger, 2, 4).join(), new Uint8Array(larger)[33]);
 try { view.getUint8(0); } catch (e) { console.log("detached view", e instanceof TypeError); }
+
+{
+  const detach = (view: Uint8Array<ArrayBuffer>) => { const length = view.length; view.buffer.transfer(0); return length > 0 ? view[0] ?? "gone" : "empty"; };
+  const during = (view: Uint8Array<ArrayBuffer>, value: any) => { let text = ""; for (let i = 0; i < view.length; i++) { text += value; text += view[i] ?? "gone"; } return text; };
+  const shared = new Uint8Array([10, 20]);
+  const text = new Uint8Array([65, 66]);
+  const kept = text.buffer.transfer(4);
+  console.log("detached reads", detach(new Uint8Array([10, 20])), during(shared, { toString() { shared.buffer.transfer(); return "s"; } }),
+    "[" + new TextDecoder().decode(text) + "]", kept.byteLength);
+  const listed: number[] = [1, 2, 3];
+  Object.defineProperty(listed, Symbol.iterator, { value: function* () { yield 9; } });
+  const holed: number[] = [1, 2, 3];
+  delete holed[1];
+  Reflect.setPrototypeOf(holed, Object.create(Array.prototype, { 1: { value: 6 } }));
+  for (const source of [listed, holed]) console.log("iterated source", new Int16Array(source).join(), Uint8Array.from(source).join(), new Uint8Array(source).join());
+  const joined = new Uint8Array([1, 2]);
+  Object.defineProperty(joined, "join", { value: () => "own" });
+  const plain = new Uint8Array([1, 2]);
+  Object.defineProperty(plain, "join", { value: 5 });
+  console.log("text", joined.toString(), String(joined), plain.toString());
+  (plain as any).at = () => 77;
+  (view as any).getUint8 = () => 78;
+  console.log("assigned members", plain.at(0), view.getUint8(0));
+  const short = new Uint16Array([1, 2, 3]);
+  Object.setPrototypeOf(short, Object.create(Object.prototype));
+  const half: any = Uint16Array.prototype.slice.call(short, 1);
+  console.log("default species", half instanceof Uint16Array, half.length);
+}

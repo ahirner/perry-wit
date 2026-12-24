@@ -841,7 +841,7 @@ fn export_wrapper(
     let wrapper = FuncOp::new(ctx, ident!("export_") + name.clone(), ty);
     set_export(ctx, &wrapper, name.as_ref());
     let mut b = FunctionLowering::glue(state, ctx, &wrapper);
-    let args = b.parameters(ctx);
+    let args = b.host_parameters(ctx);
     let scope = boundary::Scope::for_function(b.state, name);
     if scope == boundary::Scope::Task {
         b.task_enter(ctx);
@@ -886,7 +886,7 @@ fn async_export_wrapper(
     let wrapper = FuncOp::new(ctx, ident!("export_") + name.clone(), fn_ty);
     set_export(ctx, &wrapper, name.as_ref());
     let mut b = FunctionLowering::glue(state, ctx, &wrapper);
-    let args = b.parameters(ctx);
+    let args = b.host_parameters(ctx);
     b.task_enter(ctx);
     b.initialize_module(ctx);
     let call = CallOp::new(ctx, name.clone(), args, vec![i32]).get_operation();

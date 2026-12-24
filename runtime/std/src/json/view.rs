@@ -5,7 +5,9 @@ use crate::runtime::{Buffer, bytes};
 use crate::weak::Integrity;
 use core::ptr::{NonNull, null_mut};
 use perry_rt_sys::json::{ARRAY_PROTOTYPE, METADATA, NODE_FLAGS, keys};
-use perry_rt_sys::layout::{ElementKind, array, descriptor as d, record, variant};
+use perry_rt_sys::layout::{
+    ElementKind, array, descriptor as d, numeric::Integer, range::Range, record, variant,
+};
 
 pub(super) mod collections;
 
@@ -91,7 +93,14 @@ fn word_bits(schema: *mut u8, value: Json) -> Option<u64> {
         d::STRING => (tag == STRING).then(|| u64::from(address(value))),
         d::JSON_VALUE => Some(u64::from(address(value))),
         kind @ (d::SIGNED_INT | d::UNSIGNED_INT) => {
-            reflection::bigint(value).and_then(|integer| exact_bits(integer, kind == d::SIGNED_INT))
+            let domain = Integer::new(unsafe { word(schema, 4) }, kind == d::SIGNED_INT)?;
+            if domain.bits() == 64 {
+                return exact_bits(reflection::bigint(value)?, domain.signed());
+            }
+            let number = json_number(value)?;
+            let integer = number as i64;
+            (integer as f64 == number && Range::point(integer.into()).fits(domain))
+                .then_some(integer as u64)
         }
         d::EXCEPTION => {
             (tag == EXCEPTION).then(|| u64::from(address(unsafe { pointer(value, 8) })))

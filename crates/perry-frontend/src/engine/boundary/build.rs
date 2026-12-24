@@ -67,7 +67,7 @@ impl<'h> ModuleIndex<'h> {
                                 .push((perry_mir::array_index(name.as_bytes()), entry));
                         }
                     }
-                    BuiltinKey::Getter(name) => {
+                    BuiltinKey::Getter(name) | BuiltinKey::Setter(name) => {
                         has_named = true;
                         idx.builtins_by_name.entry(name).or_default().push(entry);
                         idx.getter_builtins.push(entry);

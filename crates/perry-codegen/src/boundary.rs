@@ -438,11 +438,7 @@ impl FunctionLowering<'_, '_> {
             Scalar::F32 => NumOpcode::F64PromoteF32,
             Scalar::F64 => {
                 expect_number(ctx, mir, scalar)?;
-                return Ok(if self.state.record_layouts.marks_numbers {
-                    self.quiet_nan(ctx, raw)
-                } else {
-                    raw
-                });
+                return Ok(self.host_number(ctx, raw));
             }
         };
         expect_number(ctx, mir, scalar)?;

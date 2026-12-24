@@ -55,6 +55,7 @@ declare function text_encode(text: string): Uint8Array;
 declare function url_append(params: URLSearchParams, name: string, value: string): void;
 declare function url_new(input: string, base: string | undefined): URL;
 declare function url_get(url: URL, part: number): string;
+declare function url_set_pathname(url: URL, pathname: string): void;
 declare function url_search_params(url: URL): URLSearchParams;
 declare function writable_get_writer(stream: WritableStream): WritableStreamDefaultWriter;
 declare function writable_locked(stream: WritableStream): boolean;
@@ -109,6 +110,7 @@ export function decodeBase64<V>(value: V): string {
 export function urlHref(this: unknown) { return url_get(this, 0); }
 export function urlProtocol(this: unknown) { return url_get(this, 1); }
 export function urlPathname(this: unknown) { return url_get(this, 2); }
+export function urlSetPathname(this: unknown, value: unknown): void { url_set_pathname(this, text(value, [])); }
 export function urlUsername(this: unknown) { return url_get(this, 3); }
 export function urlPassword(this: unknown) { return url_get(this, 4); }
 export function urlHash(this: unknown) { return url_get(this, 5); }

@@ -62,6 +62,8 @@ impl Constant {
 pub(crate) enum BuiltinKey<'k> {
     Name(&'k str),
     Getter(&'k str),
+    /// The other half of the accessor in the row before it.
+    Setter(&'k str),
     /// A native instance field read by its TypeScript accessor on a typed receiver.
     Field(&'k str),
     Symbol(&'k str),
@@ -73,6 +75,7 @@ impl<'k> BuiltinKey<'k> {
         match self {
             Self::Name(s)
             | Self::Getter(s)
+            | Self::Setter(s)
             | Self::Field(s)
             | Self::Symbol(s)
             | Self::SymbolGetter(s) => s,
@@ -81,7 +84,7 @@ impl<'k> BuiltinKey<'k> {
 
     /// Whether a string property key `name` selects this key.
     pub(crate) fn named(self, name: &str) -> bool {
-        matches!(self, Self::Name(s) | Self::Getter(s) if s == name)
+        matches!(self, Self::Name(s) | Self::Getter(s) | Self::Setter(s) if s == name)
     }
 
     pub(crate) fn is_symbol(self) -> bool {
@@ -101,6 +104,7 @@ impl<'k> BuiltinKey<'k> {
         match self {
             Self::Name(s) | Self::Field(s) => s.trim_matches('%').into(),
             Self::Getter(s) => format!("get {s}").into(),
+            Self::Setter(s) => format!("set {s}").into(),
             Self::Symbol(s) => format!("[Symbol.{s}]").into(),
             Self::SymbolGetter(s) => format!("get [Symbol.{s}]").into(),
         }
@@ -362,7 +366,7 @@ pub(crate) fn prototype_method(name: &str) -> bool {
 }
 
 use BoxedBuiltin::{Data, Script, Throws};
-use BuiltinKey::{Field, Getter, Name, Symbol, SymbolGetter};
+use BuiltinKey::{Field, Getter, Name, Setter, Symbol, SymbolGetter};
 use Home::*;
 use perry_mir::integrity;
 use std::f64::consts;
@@ -544,6 +548,7 @@ builtins! {
     URLPrototype, Getter("href"), 0, Script("urlHref");
     URLPrototype, Getter("protocol"), 0, Script("urlProtocol");
     URLPrototype, Getter("pathname"), 0, Script("urlPathname");
+    URLPrototype, Setter("pathname"), 1, Script("urlSetPathname");
     URLPrototype, Getter("username"), 0, Script("urlUsername");
     URLPrototype, Getter("password"), 0, Script("urlPassword");
     URLPrototype, Getter("hash"), 0, Script("urlHash");

@@ -490,11 +490,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             };
             let input = self.eval_operand(s, source, None)?;
             let native = self.types.kind(input.ty).is_array();
+            self.plan_runtime_call(s.inst, Runtime::CloneData)?;
             if native && !self.array_reconfigured(s.inst, expr) {
                 self.record_site(s.inst, expr, SiteResolution::TypedArray(input.ty));
                 return Ok(input.ty);
             }
-            self.plan_runtime_call(s.inst, Runtime::CloneData)?;
             if native || input.ty == Ty::DYNAMIC && self.facts.array_boundary(s.inst, input.origin)
             {
                 self.record_coercion(s.inst, source, input.ty, Ty::DYNAMIC);
@@ -675,7 +675,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             | Expr::RangeErrorNew(message)
             | Expr::ReferenceErrorNew(message)
             | Expr::SyntaxErrorNew(message) => {
-                self.eval_children(s, expr, &[message])?;
+                let message = self.eval_expr(s, message)?;
+                self.convert_to_primitive(s.inst, message)?;
                 Ok(builtins::leaf_expr_type(self.ctx, self.types, expr))
             }
             Expr::ErrorNewWithCause {
@@ -685,7 +686,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             | Expr::ErrorNewWithOptions {
                 message, options, ..
             } => {
-                self.eval_children(s, expr, &[message, options])?;
+                let message = self.eval_expr(s, message)?;
+                self.convert_to_primitive(s.inst, message)?;
+                let options = self.eval_expr(s, options)?;
+                self.make_dynamic(options);
                 Ok(builtins::leaf_expr_type(self.ctx, self.types, expr))
             }
             // The keys of an object include its methods.

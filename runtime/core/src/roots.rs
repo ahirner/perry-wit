@@ -319,10 +319,10 @@ impl Roots {
         self.snapshot.clear();
     }
 
-    /// The returned token keeps `object` live for this owner.
+    /// The returned token keeps `object` live for this owner. A null object needs no pin.
     fn pin(&mut self, object: *mut u8, owner: *const ()) -> u32 {
         let Some(object) = NonNull::new(object) else {
-            panic!("a pin needs an owner");
+            return 0;
         };
         let held = Pin::Held { object, owner };
         let token = self.free_pin;

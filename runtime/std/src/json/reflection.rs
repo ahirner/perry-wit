@@ -707,7 +707,14 @@ fn arithmetic(
     }
     if let Some(integer) = integer {
         match (bigint(left), bigint(right)) {
-            (Some(a), Some(b)) => return scalar_node(BIGINT, integer(a, b) as u32),
+            (Some(a), Some(b)) => {
+                let result = integer(a, b);
+                return if result.is_null() {
+                    null_mut()
+                } else {
+                    scalar_node(BIGINT, result as u32)
+                };
+            }
             (None, None) => {}
             _ => {
                 perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::MixedBigInt));

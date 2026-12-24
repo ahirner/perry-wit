@@ -191,7 +191,7 @@ macro_rules! intrinsic_catalog {
                 JsonLinkPrototype = "std_json_link_prototype" [JsonLinkPrototype = "json_link_prototype" (Json, Json) -> (), Throws, None;];
                 JsonReflectSetPrototype = "std_json_reflect_set_prototype" [JsonReflectSetPrototype = "json_reflect_set_prototype" (Json, Json) -> (Bool), Throws, None;];
                 JsonPropertyKey = "std_json_property_key" [JsonPropertyKey = "json_property_key" (Json) -> (Json), Throws, Conservative;];
-                JsonIsElementKey = "std_json_is_element_key" [JsonIsElementKey = "json_is_element_key" (Json, Json) -> (Bool), Effectful, None;];
+                JsonIsElementKey = "std_json_is_element_key" [JsonIsElementKey = "json_is_element_key" (Json, Json) -> (Bool), Throws, Conservative;];
                 JsonSetIntegrity = "std_json_set_integrity" [JsonSetIntegrity = "json_set_integrity" (Json, Index) -> (), Throws, Conservative;];
                 CheckMutable = "std_check_mutable" [CheckMutable = "check_mutable" (Reference, Bool, Bool) -> (), Throws, Conservative;];
                 CheckTruncate = "std_check_truncate" [CheckTruncate = "check_truncate" (Reference, Index) -> (), Throws, Conservative;];

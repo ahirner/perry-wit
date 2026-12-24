@@ -489,6 +489,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let known = if matches!(runtime_call, NativeArrayIterator) {
                             self.native_sequence(ty)
                                 && !self.iterator_overridden(s.inst, ty, operand)
+                                && !self.may_inherit_elements(s.inst, operand)
                         } else {
                             native.is_some()
                         };

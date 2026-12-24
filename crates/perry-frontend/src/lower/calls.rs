@@ -171,10 +171,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         args: Arguments<'s>,
     ) -> Result<Value> {
-        if let Arguments::Packed(list) = args {
-            return self.expression(ctx, list);
-        }
         let element = JsonType::get(ctx).into();
+        if let Arguments::Packed(list) = args {
+            let list = self.expression(ctx, list)?;
+            return self.fit(ctx, list, ArrayType::get(ctx, element).into());
+        }
         if let Some(args) = args.plain() {
             let values = self.dynamic_arguments(ctx, args)?;
             return Ok(self.emit_value(ArrayNewOp::new(ctx, element, values), ctx));
@@ -341,7 +342,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .plain()
                     .ok_or_else(|| internal!("spread arguments of a built-in method"))?;
                 return self
-                    .invoke_replaceable(ctx, method, (direct, original), receiver, args, required)
+                    .invoke_replaceable(ctx, method, (direct, original), receiver, args)
                     .map(Some);
             }
             let (callable, read_base) = if target.needs_value()
@@ -388,7 +389,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         (direct, original): (InstanceId, BoxedId),
         receiver: Value,
         args: &'s [Expr],
-        required: bool,
     ) -> Result<Value> {
         let mut values = vec![receiver];
         for arg in args {
@@ -397,29 +397,18 @@ impl<'s> FunctionBuilder<'s, '_> {
         let slot = self.builtin_slot(ctx, original)?;
         let original = self.load_initialized(ctx, slot)?;
         let unchanged = self.intrinsic(ctx, Intrinsic::JsonStrictEqual, vec![method, original]);
-        let result = self.signatures.solved.instance(direct)?.result;
-        let result = result.filter(|_| required).map(|result| result.carrier);
-        let ty = result.unwrap_or_else(|| JsonType::get(ctx).into());
+        let json = JsonType::get(ctx).into();
         self.choose(
             ctx,
-            ty,
+            json,
             unchanged,
             |b, ctx| match b.call_instance(ctx, direct, &values)? {
-                Some(value) if result.is_some() => Ok(value),
-                _ => Ok(b.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])),
+                Some(value) => b.box_json(ctx, value),
+                None => Ok(b.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])),
             },
             |b, ctx| {
                 let packed = b.packed_values(ctx, &values[1..])?;
-                let value =
-                    b.dispatch_packed(ctx, method, packed, Invocation::Call(Some(receiver)))?;
-                let convertible = perry_mir::JsonSchema::supports_descriptor(ctx, ty)
-                    || ty.deref(ctx).is::<JsonType>()
-                    || ty.deref(ctx).is::<perry_mir::DateType>();
-                if !convertible {
-                    let message = "a replaced built-in method returned an unsupported value";
-                    return Ok(b.raise_error(ctx, perry_mir::ErrorKind::TypeError, message));
-                }
-                b.fit(ctx, value, ty)
+                b.dispatch_packed(ctx, method, packed, Invocation::Call(Some(receiver)))
             },
         )
     }
@@ -722,14 +711,50 @@ impl<'s> FunctionBuilder<'s, '_> {
         val: Value,
     ) -> Result<Value> {
         let ty = val.get_type(ctx);
-        if ty.deref(ctx).is::<JsonType>() {
-            return self
-                .runtime_call(ctx, Runtime::CloneData, &[val])?
-                .ok_or_else(|| internal!("missing dynamic clone"));
+        if optional_parts(ctx, ty).is_some() {
+            return self.map_present(
+                ctx,
+                val,
+                ty,
+                |b, ctx, state| b.absent_literal(ctx, state, Some(ty)),
+                |b, ctx, value| {
+                    let copy = b.clone_structured_value(ctx, value)?;
+                    b.fit(ctx, copy, ty)
+                },
+            );
         }
-        if perry_mir::typed::<ArrayType>(ctx, ty).is_some() {
+        let element =
+            perry_mir::typed::<ArrayType>(ctx, ty).map(|array| array.deref(ctx).element());
+        let decides = present_type(ctx, element.unwrap_or(ty));
+        if decides.deref(ctx).is::<JsonType>()
+            || crate::lower::value_unions::is_value_union(ctx, decides)
+        {
+            let boxed = self.box_json(ctx, val)?;
+            let copy = self
+                .runtime_call(ctx, Runtime::CloneData, &[boxed])?
+                .ok_or_else(|| internal!("missing dynamic clone"))?;
+            return self.fit(ctx, copy, ty);
+        }
+        if element.is_some() {
             let copy = self.emit_value(ConcatOp::from_sources(ctx, vec![val]), ctx);
             self.intrinsic_void(ctx, VoidIntrinsic::JsonSpread, vec![copy, val]);
+            if perry_mir::typed::<ArrayType>(ctx, decides).is_none()
+                && perry_mir::typed::<RecordType>(ctx, decides).is_none()
+            {
+                return Ok(copy);
+            }
+            let zero = self.number(ctx, 0.0);
+            let limit = self.array_length(ctx, copy);
+            self.index_loop(ctx, "clone", zero, limit, |b, ctx, index, next, _| {
+                let filled = b.emit_value(perry_mir::ArrayPresentOp::new(ctx, copy, index), ctx);
+                let present = b.new_block(ctx, "present");
+                b.branch(ctx, filled, present, next);
+                b.switch_to(present);
+                let item = b.element_at(ctx, copy, index)?;
+                let item = b.clone_structured_value(ctx, item)?;
+                b.emit(ArraySetOp::new(ctx, copy, index, item), ctx);
+                Ok(())
+            })?;
             return Ok(copy);
         }
         if let Some(rec) = perry_mir::typed::<RecordType>(ctx, ty) {

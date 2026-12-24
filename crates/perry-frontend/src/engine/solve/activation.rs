@@ -741,6 +741,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             flags.reads_prototype
                                 || flags.uses_global_this
                                 || builtin.home.is_static()
+                                || builtin.key.is_getter()
                         }
                         MemberRead::Presence => true,
                         _ => builtin.data().is_some(),

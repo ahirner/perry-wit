@@ -597,3 +597,25 @@ function tupleLabel(): string { return "x"; }
   console.log("byte-sources", show(mapped), show(snapshot), source.join(), show(live), converted, show(scaled),
     sources.join("|"), failures.join("|"), Array.from([1], (v: number) => v, log.push("this")).join(), log.join());
 }
+{
+  const rows = [{ x: 1 }], grid = [[1, 2], [3]], mixed: (string | number[])[] = ["a", [1, 2]];
+  const holes: ({ x: number } | undefined)[] = [, { x: 1 }, undefined];
+  const pair: [number, { y: string }] = [1, { y: "a" }];
+  const [rowsCopy, gridCopy, mixedCopy, holesCopy, pairCopy] = [structuredClone(rows), structuredClone(grid), structuredClone(mixed), structuredClone(holes), structuredClone(pair)];
+  rowsCopy[0]!.x = 2;
+  gridCopy[0]![0] = 9;
+  (mixedCopy[1] as number[])[0] = 7;
+  holesCopy[1]!.x = 4;
+  pairCopy[1].y = "b";
+  console.log("structured-clone-elements", rows[0]!.x, grid[0]![0], JSON.stringify(mixed), holes[1]!.x, pair[1].y, 0 in holesCopy, 2 in holesCopy, 
+    JSON.stringify(rowsCopy), JSON.stringify(gridCopy), JSON.stringify(mixedCopy), JSON.stringify(pairCopy));
+  const assigned: number[] = [1, 2], defined: number[] = [3, 1, 2], written: number[] = [4, 5];
+  Object.assign(assigned, { join: () => "own" });
+  Object.defineProperty(defined, "slice", { value: () => 43 });
+  (written as any).map = () => "map";
+  const [first, second] = [holes, rows];
+  console.log("destructured-holes", 0 in first, 1 in first, 1 in second);
+  const tail: number[] = [3, 1, 2].slice(1);
+  tail.push(5);
+  console.log("own-array-members", assigned.join(), defined.slice(1) as any, written.map(x => x) as any, defined.sort((a, b) => a - b).join(), tail.join());
+}

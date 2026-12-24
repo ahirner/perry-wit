@@ -130,7 +130,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         {
             let native = matches!(site, Some(NativeSlot));
             let read = if native {
-                Self::expression
+                Self::defined_operand
             } else {
                 Self::dynamic_operand
             };

@@ -660,7 +660,8 @@ pub(super) fn key_from(value: Json) -> Name<'static> {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_is_element_key(object: Json, key: Json) -> bool {
-    names_view_element(object, key_from(key))
+    view::typed_elements(object).is_some()
+        && (tag(key) == NUMBER || !matches!(element_key(key_from(key)), ElementKey::Property))
 }
 
 #[unsafe(no_mangle)]

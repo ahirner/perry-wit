@@ -367,16 +367,18 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn builtin_member(&mut self, receiver: Ty, property: &str) -> Option<Homes> {
-        let mut homes = Homes::of(&[Home::ObjectPrototype]);
-        let receiver = self.member_receiver(receiver);
-        homes.insert(self.direct_homes(self.types.kind(receiver)));
-        if let TyKind::Union(span) = self.types.kind(receiver) {
-            for id in self.types.items(span) {
-                let ty = self.member_receiver(self.types[id]);
-                homes.insert(self.direct_homes(self.types.kind(ty)));
-            }
-        }
+        let mut homes = self.receiver_homes(receiver);
+        homes.insert(Homes::of(&[Home::ObjectPrototype]));
         self.index.builtin_at(homes, property).map(|_| homes)
+    }
+
+    fn receiver_homes(&mut self, receiver: Ty) -> Homes {
+        let mut homes = Homes::default();
+        for ty in self.types.alternatives(&receiver).to_vec() {
+            let ty = self.member_receiver(ty);
+            homes.insert(self.direct_homes(self.types.kind(ty)));
+        }
+        homes
     }
 
     /// Whether guest code may hide the built-in member `name` of `object`, or its built-in
@@ -388,24 +390,19 @@ impl<'h, 'a> Solver<'h, 'a> {
         receiver: Ty,
         name: Option<&str>,
     ) -> bool {
-        let kind = self.types.kind(receiver);
         // The runtime rejects own properties and other prototypes of a promise.
         if !self.may_be_object(receiver)
-            || kind.is_promise()
+            || self.types.kind(receiver).is_promise()
             || self.runs_natively(reader)
-            || self.index.embedded(self.instances[reader].template)
+            || self.index.keeps_originals(self.instances[reader].template)
         {
             return false;
         }
-        let prototypes = Homes::of(self.prototypes(kind));
+        let prototypes = self.receiver_homes(receiver);
         let reached = self.facts.reaches(reader, prototypes);
         let member = name.map(|name| self.types.intern_name(name));
         origins::Probe::guarding(member, reached)
             .is_some_and(|probe| self.has_property(reader, self.operand(object).origin, probe))
-    }
-
-    pub(super) fn native_weak_ref(&self, receiver: Ty) -> bool {
-        self.prototypes(self.types.kind(receiver)) == [Home::WeakRefPrototype]
     }
 
     pub(super) fn native_properties(&self, receiver: Ty) -> bool {

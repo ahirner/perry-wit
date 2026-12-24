@@ -24,10 +24,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             hir_compat::MemberKey::Computed(index, _) => {
                 self.indexed_property(receiver, hir_compat::tuple_position(index), key_type)
             }
-            hir_compat::MemberKey::Named(name, _) => (self.native_properties(receiver)
-                && !(name == "length" && self.type_may_be_array(receiver))
-                && (self.native_weak_ref(receiver)
-                    || self.builtin_member(receiver, name).is_none()))
+            hir_compat::MemberKey::Named(name, _) => (!(name == "length"
+                && self.type_may_be_array(receiver))
+                && (self.native_properties(receiver)
+                    || matches!(
+                        self.prototypes(self.types.kind(receiver)),
+                        [Home::URLPrototype]
+                    )))
             .then_some(Ty::DYNAMIC),
         };
         let typed = |ty| builtins::typed_array(self.ctx, self.decls, self.types.kind(ty)).is_some();
@@ -62,7 +65,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         // A write looks the key up along the prototype chain, where a frozen built-in member
         // makes it throw: the chain of a dynamic value, or of a class that extends a built-in.
-        let reaches_builtins = receiver == Ty::DYNAMIC || inherits_builtin;
+        let native = property == Some(Ty::DYNAMIC) && !self.type_may_be_array(receiver);
+        let reaches_builtins = receiver == Ty::DYNAMIC || inherits_builtin || native;
         if reaches_builtins {
             self.record_key(s.inst, receiver, (key, key_type), MemberRead::Integrity);
         }
@@ -73,6 +77,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let error = self.error_write(receiver, key.name());
         let reflective = constructor
             || error
+            || native
             || key.name().is_none() && matches!(self.types.kind(receiver), TyKind::ClassInst(_));
         if reflective {
             self.make_dynamic(receiver);

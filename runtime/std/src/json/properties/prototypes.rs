@@ -282,13 +282,16 @@ fn install_parent(value: Json, parent: Json) -> bool {
 /// A subclass shares its prototype with the result of slice and subarray.
 /// An intervening ordinary prototype need not be the constructor's prototype.
 pub(in crate::json) fn inherit_typed_array_prototype(source: Json, result: Json) {
-    let mut current = source;
-    while let Some(parent) = explicit_prototype(current) {
-        if tag(parent) == OBJECT && tag(object_member(parent, b"constructor")) == FUNCTION {
-            install_parent(result, parent);
-            break;
-        }
-        current = parent;
+    let shared = builtin_prototype(Home::TypedArrayPrototype.name().as_bytes());
+    let constructed = ancestors(source)
+        .take_while(|&parent| parent != shared)
+        .find(|&parent| {
+            tag(parent) == OBJECT && tag(object_member(parent, b"constructor")) == FUNCTION
+        });
+    if let Some(parent) = constructed
+        && ancestors(parent).any(|ancestor| ancestor == shared)
+    {
+        install_parent(result, parent);
     }
 }
 

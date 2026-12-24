@@ -140,18 +140,18 @@ export function numberCall(...values: unknown[]): number { return values.length 
 export function stringNew(...values: unknown[]): string { return values.length === 0 ? "" : text(values[0], []); }
 export function booleanCall(value: unknown): boolean { return !!value; }
 export function stringCall(...values: unknown[]): string { return values.length === 0 ? "" : String(values[0]); }
-export function errorCall(message: unknown, options: unknown): unknown { return json_new_error(message, options, "Error"); }
-export function typeErrorCall(message: unknown, options: unknown): unknown { return json_new_error(message, options, "TypeError"); }
-export function rangeErrorCall(message: unknown, options: unknown): unknown { return json_new_error(message, options, "RangeError"); }
-export function referenceErrorCall(message: unknown, options: unknown): unknown { return json_new_error(message, options, "ReferenceError"); }
-export function syntaxErrorCall(message: unknown, options: unknown): unknown { return json_new_error(message, options, "SyntaxError"); }
+export function errorCall(message: unknown, options: unknown): unknown { return json_new_error(message === undefined ? undefined : text(message, []), options, "Error"); }
+export function typeErrorCall(message: unknown, options: unknown): unknown { return json_new_error(message === undefined ? undefined : text(message, []), options, "TypeError"); }
+export function rangeErrorCall(message: unknown, options: unknown): unknown { return json_new_error(message === undefined ? undefined : text(message, []), options, "RangeError"); }
+export function referenceErrorCall(message: unknown, options: unknown): unknown { return json_new_error(message === undefined ? undefined : text(message, []), options, "ReferenceError"); }
+export function syntaxErrorCall(message: unknown, options: unknown): unknown { return json_new_error(message === undefined ? undefined : text(message, []), options, "SyntaxError"); }
 export function objectCall(value: unknown): unknown { return Object(value); }
 /** `Array` called with `items`; a subclass instance holds its prototype, so the array is a dynamic one. */
 export function arrayCall(...items: unknown[]): unknown { return json_array_construct(items); }
 export function uint8ArrayNew<T, O, L>(source: T, offset: O, length: L): Uint8Array {
   if (representedAs<number>(source)) { return bytes_new(source); }
   if (representedAs<Uint8Array>(source)) { return bytes_copy(source); }
-  if (representedAs<number[]>(source)) { return bytes_from_array(source); }
+  if (representedAs<number[]>(source) && nativeArrayIterator(source)) { return bytes_from_array(source); }
   if (representedAs<ArrayBuffer>(source) && offset === undefined && length === undefined) {
     return bytes_from_buffer(source);
   }
@@ -161,7 +161,7 @@ export function bytesOfItems(...items: unknown[]): Uint8Array {
   return written(bytes_new(items.length), items, items.length, undefined, undefined);
 }
 export function bytesFrom<T, F, S>(source: T, map: F, self: S): Uint8Array {
-  if (map === undefined && representedAs<number[]>(source)) { return bytes_from_array(source); }
+  if (map === undefined && representedAs<number[]>(source) && nativeArrayIterator(source)) { return bytes_from_array(source); }
   return typedFrom(source, map, self, size => bytes_new(size));
 }
 export function uint8ArrayCall(): never { throw new TypeError("Constructor Uint8Array requires 'new'"); }

@@ -379,7 +379,9 @@ impl<'h> ModuleIndex<'h> {
 
     pub(super) fn method_template(&self, homes: &[Home], key: BuiltinKey) -> Option<TemplateId> {
         let entries = match key {
-            BuiltinKey::Name(name) | BuiltinKey::Getter(name) => self.builtins_by_name.get(name)?,
+            BuiltinKey::Name(name) | BuiltinKey::Getter(name) | BuiltinKey::Setter(name) => {
+                self.builtins_by_name.get(name)?
+            }
             BuiltinKey::Symbol(name) | BuiltinKey::SymbolGetter(name) => {
                 self.builtins_by_symbol.get(name)?
             }
@@ -418,10 +420,10 @@ impl<'h> ModuleIndex<'h> {
         self.view(template)
     }
 
-    /// Whether a module that the compiler provides contains the function. Its typed reads of
-    /// built-in members stand for the originals that Node's own modules keep.
-    pub(super) fn embedded(&self, template: TemplateId) -> bool {
-        self.enclosing_function(template).embedded
+    /// Whether the function belongs to a module whose typed reads of built-in members stand for
+    /// the originals, as Node's own modules keep them.
+    pub(super) fn keeps_originals(&self, template: TemplateId) -> bool {
+        self.enclosing_function(template).embedded && !self.in_runtime(template)
     }
 
     pub(crate) fn in_runtime(&self, template: TemplateId) -> bool {

@@ -344,7 +344,25 @@ impl FunctionLowering<'_, '_> {
         self.join_value(ctx, join, rem)
     }
 
-    pub(super) fn quiet_nan(&mut self, ctx: &mut Context, number: Value) -> Value {
+    /// The parameters of a function that the host calls.
+    pub(super) fn host_parameters(&mut self, ctx: &mut Context) -> Vec<Value> {
+        self.parameters(ctx)
+            .into_iter()
+            .map(|value| {
+                if value.get_type(ctx).deref(ctx).is::<FP64Type>() {
+                    self.host_number(ctx, value)
+                } else {
+                    value
+                }
+            })
+            .collect()
+    }
+
+    /// A number from the host whose bits no marked value uses.
+    pub(super) fn host_number(&mut self, ctx: &mut Context, number: Value) -> Value {
+        if !self.state.record_layouts.marks_numbers {
+            return number;
+        }
         let one = self.f64_const(ctx, 1.0);
         self.num(ctx, NumOpcode::F64Mul, vec![number, one])
     }

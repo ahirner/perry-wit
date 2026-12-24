@@ -163,8 +163,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.eval_callable(s, call, Ty::DYNAMIC, Some(Ty::DYNAMIC), &arg_tys, spread)
     }
 
-    /// A call of the built-in method `name` that guest code may have replaced. The result has
-    /// the type that the built-in gives it.
+    /// A call of the built-in method `name` that guest code may have replaced.
     fn eval_replaceable_method(
         &mut self,
         s: &mut EvalState,
@@ -196,14 +195,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::BOTTOM);
         }
         let original = self.boxed_arm(original.uncaptured(), s.inst)?;
-        let (direct, result) =
+        let (direct, _) =
             self.request_member(s.inst, call.site, template, Some(receiver), inputs)?;
         self.record_site(
             s.inst,
             call.site,
             SiteResolution::Call(CallTarget::Builtin { direct, original }),
         );
-        Ok(result)
+        Ok(Ty::DYNAMIC)
     }
 
     pub(super) fn eval_method_call(
