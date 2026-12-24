@@ -415,7 +415,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && matches!(
                         perry_mir::ValueKind::builtin(name.get(self.ctx)),
                         Some(k) if k.typed_array().is_some()
-                            || matches!(k, Date | ByteBuffer | DataView | WeakCollection | WeakRef)
+                            || matches!(k, Date | ByteBuffer | DataView | Url | WeakCollection | WeakRef)
                     )
             })
     }
@@ -584,7 +584,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::NEVER);
         }
         match access {
-            Assign(value) => return self.eval_member_assignment(s, site, receiver, key, value),
+            Assign(value) => {
+                return self.eval_member_assignment(s, site, (object, receiver), key, value);
+            }
             Delete => return self.eval_delete(s, receiver, key),
             Read | Update { .. } => {}
         }

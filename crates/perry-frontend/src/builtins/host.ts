@@ -110,7 +110,7 @@ export function decodeBase64<V>(value: V): string {
 export function urlHref(this: unknown) { return url_get(this, 0); }
 export function urlProtocol(this: unknown) { return url_get(this, 1); }
 export function urlPathname(this: unknown) { return url_get(this, 2); }
-export function urlSetPathname(this: unknown, value: unknown): void { url_set_pathname(this, text(value, [])); }
+export function urlSetPathname<V>(this: unknown, value: V): void { url_set_pathname(this, text(value, [])); }
 export function urlUsername(this: unknown) { return url_get(this, 3); }
 export function urlPassword(this: unknown) { return url_get(this, 4); }
 export function urlHash(this: unknown) { return url_get(this, 5); }

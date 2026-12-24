@@ -155,6 +155,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         reader: InstanceId,
         observed: MemberRead,
     ) {
+        let kind = self.index.view(template).kind;
+        let observed = match kind {
+            TemplateKind::Builtin(row)
+                if observed == MemberRead::Integrity
+                    && matches!(row.key, BuiltinKey::Setter(_)) =>
+            {
+                MemberRead::Exact
+            }
+            _ => observed,
+        };
         let usage = &mut self.template_uses[template];
         let first = usage.reader.is_none();
         if !usage.observe(reader, observed) {
@@ -162,7 +172,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         self.observed_epoch = self.observed_epoch.wrapping_add(1);
         if first {
-            match self.index.view(template).kind {
+            match kind {
                 TemplateKind::Builtin(row) if row.data().is_none() => {
                     if usage.arm.is_none()
                         || row.action == crate::engine::boundary::BoxedBuiltin::StringIterator

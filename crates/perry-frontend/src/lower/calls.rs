@@ -294,7 +294,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         target: CallTarget,
         call: crate::source::SourceCall<'s>,
-        required: bool,
     ) -> Result<Option<Value>> {
         use crate::source::Callee;
         let args = CallArguments::Expressions(call.args);

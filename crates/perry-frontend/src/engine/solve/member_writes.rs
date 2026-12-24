@@ -6,11 +6,27 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         s: &mut EvalState,
         expr: &'h Expr,
-        receiver: Ty,
+        (object, receiver): (&'h Expr, Ty),
         key: hir_compat::MemberKey<'h>,
         value: &'h Expr,
     ) -> Result<Ty> {
         let receiver = self.types.strip_nullish(receiver).0;
+        let setter = match key.name() {
+            Some(name) => self.member_function(receiver, BuiltinKey::Setter(name))?,
+            None => None,
+        };
+        if let Some(template) = setter
+            && !self.hides_builtin(s.inst, object, receiver, key.name())
+        {
+            let ty = self.eval_expr(s, value)?;
+            let target = self.request_instance(
+                InstanceReq::new(template, &[ty], Some(s.inst))
+                    .receiver(Some(Receiver::Object(self.types.widened(receiver)))),
+            )?;
+            let resolution = SiteResolution::Accessor(MemberCall::Set(target));
+            self.record_site(s.inst, expr, resolution);
+            return Ok(ty);
+        }
         let key_type = self.eval_key(s, key)?;
         let ty = if self.is_index(key_type)
             && let TyKind::Array(element) = self.types.kind(receiver)
@@ -26,11 +42,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             hir_compat::MemberKey::Named(name, _) => (!(name == "length"
                 && self.type_may_be_array(receiver))
-                && (self.native_properties(receiver)
-                    || matches!(
-                        self.prototypes(self.types.kind(receiver)),
-                        [Home::URLPrototype]
-                    )))
+                && self.native_properties(receiver))
             .then_some(Ty::DYNAMIC),
         };
         let typed = |ty| builtins::typed_array(self.ctx, self.decls, self.types.kind(ty)).is_some();
