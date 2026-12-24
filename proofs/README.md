@@ -99,6 +99,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Ty::array_key` | Keep the element type although the storage is dynamic | Array views |
 | `Ty::array_key` | Mark an undeclared array with a known element type as declared | Array views |
 | `Ty::yielded` | Yield dynamic elements for a declared array | Array views |
+| `Placement::declares` | Leave the arrays in collection entries undeclared | Array views |
 | `Solver::align_layouts` | Keep the arguments of one instance apart once they differ | `ecma.command.inferred-arrays` |
 | `Body::misses_changes` | Count only host entries as bodies without a call edge | Unreported changes |
 | `Property::unresolved` | Return argument keys unchanged | Key projection |

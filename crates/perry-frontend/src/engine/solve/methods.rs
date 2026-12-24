@@ -49,8 +49,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return;
         };
         for (position, input) in inputs.iter_mut().enumerate() {
-            if Placement::Entry.declares()
-                && call.write_slot(position).is_some()
+            if call.write_slot(position).is_some()
                 && let Some(&entry) = self.types.ty_slice(args).get(position)
                 && self.types.has_layout(*input)
             {

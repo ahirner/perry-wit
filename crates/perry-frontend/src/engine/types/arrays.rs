@@ -12,7 +12,7 @@ impl Placement {
     /// Whether the type of the place declares the storage of the array itself.
     #[cfg_attr(verus_keep_ghost, verus_spec(returns keeps(self)))]
     pub(in crate::engine) fn declares(self) -> bool {
-        matches!(self, Self::Variable)
+        !matches!(self, Self::Read)
     }
 }
 
