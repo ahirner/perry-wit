@@ -825,7 +825,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         match stmt {
             Stmt::Let {
-                id, init, lexical, ..
+                id,
+                init,
+                lexical,
+                mutable,
+                ..
             } => {
                 let Some(lidx) = self.index.local_idx(*id) else {
                     if let Some(init) = init {
@@ -834,7 +838,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(FALLTHROUGH);
                 };
                 let init = self.index.locals.initializer(*id, init.as_ref());
-                let feedback = if *lexical {
+                let feedback = if *lexical || !*mutable {
                     Feedback::Impossible
                 } else {
                     Feedback::Possible

@@ -327,20 +327,21 @@ impl Range {
         feedback is Impossible ==> least(self, next, final_),
         feedback is Possible ==> self.moves_to_an_end(final_)))]
     pub fn widen(self, next: Self, feedback: Feedback) -> Self {
-        let _ = feedback;
         match (self, self.join(next)) {
-            (Self::Bounds(old), Self::Bounds(joined)) => Self::Bounds(Interval {
-                lower: if joined.lower < old.lower {
-                    Self::step_down(joined.lower)
-                } else {
-                    joined.lower
-                },
-                upper: if joined.upper > old.upper {
-                    Self::step_up(joined.upper)
-                } else {
-                    joined.upper
-                },
-            }),
+            (Self::Bounds(old), Self::Bounds(joined)) if feedback == Feedback::Possible => {
+                Self::Bounds(Interval {
+                    lower: if joined.lower < old.lower {
+                        Self::step_down(joined.lower)
+                    } else {
+                        joined.lower
+                    },
+                    upper: if joined.upper > old.upper {
+                        Self::step_up(joined.upper)
+                    } else {
+                        joined.upper
+                    },
+                })
+            }
             (_, joined) => joined,
         }
     }
