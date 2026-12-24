@@ -67,6 +67,7 @@ mod value {
 }
 checked!(implementations, "../src/link/implementations.rs", "implementations.rs");
 checked!(requirements, "../crates/perry-mir/src/facts/requirements.rs", "requirements.rs");
+checked!(slack, "../crates/perry-mir/src/ranges/slack.rs", "slack.rs");
 
 checked!(json, "../runtime/abi/src/json/tags.rs");
 use json::{Absent, ValueClass};

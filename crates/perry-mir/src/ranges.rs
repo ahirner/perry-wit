@@ -50,6 +50,8 @@ use pliron::{
 };
 
 mod bytes;
+mod slack;
+use slack::Slack;
 
 /// Facts and indexed accesses match by kind and object.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -250,22 +252,25 @@ fn stays_below_length(
     let Some(block) = consumer.deref(ctx).get_parent_block() else {
         return false;
     };
-    let mut required = HMap::new();
-    let mut pending = vec![(block, consumer.deref(ctx).get_prev(), index, -1i128)];
+    let mut required = HMap::<_, Slack>::new();
+    let mut pending = vec![(block, consumer.deref(ctx).get_prev(), index, Slack::below())];
     'paths: while let Some((block, mut cursor, mut index, mut slack)) = pending.pop() {
         while let Some(op) = cursor {
             if index.defining_op() == Some(op) {
                 if kind.is_length_of(ctx, op, object) {
-                    if slack >= 0 {
+                    if slack.admits_length() {
                         continue 'paths;
                     }
                     return false;
                 }
-                let Some(rise) = guards.rise_above_first_operand(op) else {
+                let Some(claim) = guards
+                    .rise_above_first_operand(op)
+                    .and_then(|rise| slack.before_rise(rise))
+                else {
                     return false;
                 };
                 index = op.deref(ctx).get_operand(0);
-                slack -= rise;
+                slack = claim;
             }
             if object.defining_op() == Some(op) || may_shrink(op) {
                 return false;
@@ -273,7 +278,7 @@ fn stays_below_length(
             cursor = op.deref(ctx).get_prev();
         }
         match required.get(&(block, index)) {
-            Some(&weakest) if slack >= weakest => continue,
+            Some(&proven) if proven.implies(slack) => continue,
             Some(_) => return false,
             None => required.insert((block, index), slack),
         };
@@ -291,9 +296,13 @@ fn stays_below_length(
                     .defining_op()
                     .is_some_and(|op| kind.is_length_of(ctx, op, object))
             });
-            let (index, slack) = guard.map_or((index, slack), |order| {
-                (order.larger, slack + i128::from(order.strict))
-            });
+            let (index, slack) = match guard {
+                Some(order) => match slack.before_order(order.strict) {
+                    Some(claim) => (order.larger, claim),
+                    None => return false,
+                },
+                None => (index, slack),
+            };
             pending.push((from, from.deref(ctx).get_tail(), index, slack));
         }
     }
