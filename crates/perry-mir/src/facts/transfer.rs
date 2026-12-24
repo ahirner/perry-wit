@@ -1,14 +1,12 @@
 use super::{
-    ArgumentDomain, Constraint, Demand, Fact, Integer, Interval, MirInteger, ObservedBits,
-    Outcomes, Precision, Presence, Range, Representation, Solver, ValueFacts, Width, Work,
+    Argument, ArgumentDomain, Constraint, Demand, Fact, Integer, Interval, MirInteger,
+    ObservedBits, Outcomes, Presence, Range, Representation, Solver, ValueFacts, Width, Work,
     arithmetic_range, comparison_domain, declared, integral, precision,
 };
 use crate::{
     attrs::{BinaryKind, Integral},
     control::CondBrOp,
     intrinsics::{BuiltinContract, Intrinsic},
-    join::Monotone,
-    scalar::NumericCastOp,
     semantics::{OperationKind, Projection},
     types::PromiseType,
 };
@@ -20,44 +18,6 @@ use pliron::{
     r#type::Typed,
     value::Value,
 };
-
-/// Arithmetic may wrap only when every consumer explicitly truncates its result.
-fn wrapping_domain(ctx: &Context, result: Value) -> Option<Integer> {
-    let mut domain: Option<Integer> = None;
-    for usage in result.uses(ctx).iter() {
-        let user = usage.user_op();
-        Operation::get_op::<NumericCastOp>(user, ctx)?;
-        let integer = Integer::from_type(ctx, user.deref(ctx).get_result(0).get_type(ctx))?;
-        domain = domain.join(Some(integer));
-    }
-    domain
-}
-
-/// Constant operands can use scalar arithmetic when both inputs and the result fit.
-fn constant_bigint_domain(ctx: &Context, kind: BinaryKind, inputs: [Value; 2]) -> Option<Integer> {
-    let [Some(a), Some(b)] =
-        inputs.map(|value| integral(ctx, value.defining_op()?).map(Integral::interval))
-    else {
-        return None;
-    };
-    let range = match kind {
-        BinaryKind::Div | BinaryKind::Rem => {
-            let value = if kind == BinaryKind::Div {
-                a.lower.checked_div(b.lower)?
-            } else {
-                a.lower.checked_rem(b.lower)?
-            };
-            Interval::point(value)
-        }
-        _ => match arithmetic_range(kind, Range::Bounds(a), Range::Bounds(b), Precision::Exact) {
-            Range::Bounds(range) => range,
-            _ => return None,
-        },
-    };
-    [Integer::I64, Integer::U64]
-        .into_iter()
-        .find(|&domain| a.join(b).join(range).is_subset_of(domain.limits()))
-}
 
 fn magnitude(i: Interval) -> Option<Interval> {
     let a = i.lower.checked_abs()?;
@@ -471,16 +431,12 @@ impl Solver {
             for (position, value) in operation.operands().enumerate() {
                 let key = &self.analysis.keys[id];
                 let body = &self.analysis.bodies[key.body];
-                let declared = declared(body.declared_results(), position).filter(|_| {
-                    !value
-                        .get_type(ctx)
-                        .deref(ctx)
-                        .is::<crate::types::BigIntType>()
-                });
+                let declared = declared(body.declared_results(), position);
                 let required = key.signature.results[position];
                 let (incoming, demand) = required.return_value(
                     self.analysis.states[id].value(value),
                     declared,
+                    Argument::of(ctx, value),
                     body.external,
                 );
                 self.require(id, value, demand);
@@ -587,25 +543,10 @@ impl Solver {
         }
         if let Some((kind, bigint)) = kind.integer_arithmetic() {
             let (lhs, rhs) = (operation.get_operand(0), operation.get_operand(1));
-            if bigint {
-                // A WIT input bounds its value, not the result of arbitrary-precision arithmetic.
-                let domain = self.analysis.keys[id]
-                    .specialize
-                    .then(|| {
-                        constant_bigint_domain(ctx, kind, [lhs, rhs]).or_else(|| {
-                            kind.is_ring_operation()
-                                .then(|| wrapping_domain(ctx, result))
-                                .flatten()
-                        })
-                    })
-                    .flatten();
-                return ValueFacts::numeric(
-                    domain.map_or(Fact::Original, Fact::Integer),
-                    Range::of(domain),
-                );
-            }
             let mut width = self.analysis.states[id].usage(result).requirement();
-            if kind == BinaryKind::Rem {
+            if bigint {
+                width = width.or(Some(Width::Fixed(Integer::I64)));
+            } else if kind == BinaryKind::Rem {
                 width = width.or(Some(Width::Fixed(Integer::I32)));
             }
             for input in [lhs, rhs] {
@@ -622,16 +563,6 @@ impl Solver {
                     })
             });
             return self.arithmetic_result(ctx, id, kind, &[lhs, rhs], ranges, result);
-        }
-        if kind == OperationKind::Intrinsic(Intrinsic::BigIntNegate) {
-            let domain = self.analysis.keys[id]
-                .specialize
-                .then(|| wrapping_domain(ctx, result))
-                .flatten();
-            return ValueFacts::numeric(
-                domain.map_or(Fact::Original, Fact::Integer),
-                Range::of(domain),
-            );
         }
         if let OperationKind::Intrinsic(intrinsic) = kind
             && let Some(contract) = intrinsic.policy().numeric
@@ -744,7 +675,7 @@ impl OperationKind {
     pub(super) fn reads_demand(self) -> bool {
         use BuiltinContract::{Abs, Max, Min, Round};
         self.promise_input().is_some()
-            || matches!(self.integer_arithmetic(), Some((_, false)))
+            || self.integer_arithmetic().is_some()
             || matches!(self, Self::Call { .. })
             || matches!(self, Self::Intrinsic(i)
                 if matches!(i.policy().numeric, Some(Round | Min | Max | Abs)))

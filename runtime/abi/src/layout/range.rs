@@ -124,22 +124,26 @@ impl Operator {
         precision: Precision,
         observed: ObservedBits,
     ) -> Option<Integer> {
-        let results = match lhs.exact(self, rhs) {
-            Range::Bottom => return Some(domain),
-            Range::Bounds(results) => results,
-            Range::Unknown => return None,
+        let results = lhs.exact(self, rhs);
+        let keeps_low_bits = observed == ObservedBits::Low && !matches!(self, Self::Rem);
+        if results == Range::Bottom || keeps_low_bits && precision == Precision::Exact {
+            return Some(domain);
+        }
+        let held = match (self, lhs, rhs, results) {
+            (_, _, _, Range::Bottom | Range::Unknown) => return None,
+            (Self::Rem, Range::Bounds(a), Range::Bounds(b), _) => a.join(b),
+            (_, _, _, Range::Bounds(results)) => results,
         };
-        let held = match (self, lhs, rhs) {
-            (Self::Rem, Range::Bounds(a), Range::Bounds(b)) => a.join(b),
-            _ => results,
-        };
-        if !held.is_subset_of(Interval::CONSECUTIVE_DOUBLES) {
+        if precision == Precision::Double
+            && (!held.is_subset_of(Interval::CONSECUTIVE_DOUBLES)
+                || observed == ObservedBits::All && self.may_return_negative_zero(lhs, rhs))
+        {
             return None;
         }
-        match observed {
-            ObservedBits::Low if !matches!(self, Self::Rem) => Some(domain),
-            ObservedBits::All if self.may_return_negative_zero(lhs, rhs) => None,
-            _ => held.include(domain),
+        if keeps_low_bits {
+            Some(domain)
+        } else {
+            held.include(domain)
         }
     }
 

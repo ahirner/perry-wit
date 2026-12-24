@@ -92,11 +92,6 @@ pub(crate) extern "C" fn std_bigint_from_number(value: f64) -> *mut Integer {
     store(BigInt::from(value as i128))
 }
 
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_bigint_negate(value: &Integer) -> *mut Integer {
-    store(-bigint(value))
-}
-
 macro_rules! binary {
     ($name:ident, $op:tt) => {
         #[unsafe(no_mangle)]

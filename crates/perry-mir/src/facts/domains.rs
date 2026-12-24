@@ -4,6 +4,7 @@ use crate::{
     attrs::{BinaryKind, Integral},
     integers::BigIntConstOp,
     join::Monotone,
+    types::BigIntType,
 };
 use pliron::{
     builtin::{
@@ -159,6 +160,7 @@ impl Solver {
         if state.preserves_original(result) {
             return Fact::Original;
         }
+        let bigint = result.get_type(ctx).deref(ctx).is::<BigIntType>();
         let (mut has_original, mut negative) = (false, false);
         let mut common_int: Option<Integer> = None;
         for v in inputs {
@@ -171,7 +173,7 @@ impl Solver {
                 Fact::Literal => {}
             }
         }
-        if has_original {
+        if has_original && !(bigint && self.analysis.keys[id].specialize) {
             return Fact::Original;
         }
         if !self.analysis.keys[id].specialize {
@@ -181,11 +183,12 @@ impl Solver {
                 Fact::Original
             };
         }
-        if common_int.is_some() && negative && state.is_constrained(result) {
+        if common_int.is_some() && negative && !bigint && state.is_constrained(result) {
             common_int = common_int.join(Some(Integer::I32));
         }
         common_int
             .join(state.width(result))
+            .or(bigint.then_some(Integer::I64))
             .map_or(Fact::Literal, Fact::Integer)
     }
 }

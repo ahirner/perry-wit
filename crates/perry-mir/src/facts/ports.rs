@@ -44,6 +44,7 @@ impl ResultDomain {
         self,
         mut value: ValueFacts,
         declared: Option<Integer>,
+        kind: Argument,
         external: bool,
     ) -> (ValueFacts, Demand) {
         let demand = match (self, declared) {
@@ -51,20 +52,24 @@ impl ResultDomain {
                 value.domain = Fact::Original;
                 Demand::Observed(None)
             }
-            (_, Some(width)) => {
+            (_, Some(width)) if kind != Argument::BigInt => {
                 value.range = value.domain.cast_range(value.range, width);
                 value.domain = Fact::Integer(width);
                 Demand::Truncated(Width::Fixed(width))
             }
-            (Self::Integer(width), None) => {
+            (Self::Integer(width), _) => {
                 if value.domain == Fact::Literal {
-                    let declared = ValueFacts::numeric(Fact::Integer(width), Range::Bottom);
-                    value.domain = value.joined_domain(declared);
+                    let required = ValueFacts::numeric(Fact::Integer(width), Range::Bottom);
+                    value.domain = value.joined_domain(required);
                 }
-                Demand::Truncated(Width::Fixed(width))
+                if declared.is_some() {
+                    Demand::Observed(Some(Width::Fixed(width)))
+                } else {
+                    Demand::Truncated(Width::Fixed(width))
+                }
             }
-            (Self::Inferred, None) if external => Demand::Observed(None),
-            (Self::Inferred, None) => Demand::None,
+            (Self::Inferred, _) if external => Demand::Observed(None),
+            (Self::Inferred, _) => Demand::None,
         };
         (value, demand)
     }

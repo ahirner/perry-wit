@@ -24,6 +24,7 @@ pub(super) fn rewrite_implementation(
         }
     }
     let mut expected = Vec::new();
+    let mut no_longer_throwing = Vec::new();
     for &constraint in &body.constraints {
         let Constraint::Op {
             op: original, kind, ..
@@ -53,6 +54,14 @@ pub(super) fn rewrite_implementation(
             &mut expected,
         )?;
         coerce_operands(ctx, rewriter, op, &expected);
+        if crate::exceptions::caught(ctx, op).is_some()
+            && crate::semantics::exception(ctx, op).is_none()
+        {
+            no_longer_throwing.push(op);
+        }
+    }
+    for op in no_longer_throwing {
+        crate::exceptions::clear_caught(ctx, op);
     }
     Ok(())
 }
@@ -97,25 +106,6 @@ fn replace_with_scalar(
         let cast = NumericCastOp::new(ctx, value, ty).get_operation();
         rewriter.insert_operation(ctx, cast);
         rewriter.replace_operation(ctx, op, cast);
-        return true;
-    }
-    if intrinsic == Intrinsic::BigIntNegate
-        && let Some(value) = first_arg
-        && let Some(domain) = integer
-    {
-        let zero = domain.constant(ctx, 0);
-        rewriter.insert_operation(ctx, zero.get_operation());
-        let value = if value.get_type(ctx) == ty {
-            value
-        } else {
-            let cast = NumericCastOp::new(ctx, value, ty);
-            rewriter.insert_operation(ctx, cast.get_operation());
-            cast.get_result(ctx)
-        };
-        let negated =
-            BinaryOp::new(ctx, BinaryKind::Sub, zero.get_result(ctx), value).get_operation();
-        rewriter.insert_operation(ctx, negated);
-        rewriter.replace_operation(ctx, op, negated);
         return true;
     }
     if intrinsic == Intrinsic::ParseInt

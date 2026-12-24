@@ -4,10 +4,9 @@ use super::{
     WIT_SIGNATURE, comparison_domain, literal,
 };
 use crate::{
-    attrs::BinaryKind,
     calls::{AsyncCallOp, CallOp},
     optional::UnwrapOp,
-    scalar::{BinaryOp, NumericCastOp},
+    scalar::NumericCastOp,
     semantics::OperationKind,
     types::{OptionalType, PromiseType},
 };
@@ -109,10 +108,8 @@ fn takes_integer(
     match kind {
         Some(OperationKind::Project(_) | OperationKind::Load | OperationKind::Await) => false,
         Some(OperationKind::Intrinsic(intrinsic)) => {
-            matches!(
-                intrinsic,
-                Intrinsic::BigIntNegate | Intrinsic::BytesAt | Intrinsic::ParseInt
-            ) || intrinsic.int32_operands()
+            matches!(intrinsic, Intrinsic::BytesAt | Intrinsic::ParseInt)
+                || intrinsic.int32_operands()
                 || intrinsic.preserves_integers()
                     && value.defining_op().is_some_and(|op| {
                         op.deref(ctx)
