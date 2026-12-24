@@ -107,7 +107,7 @@ impl Solver {
                 self.copy_aliases(ctx, slot, result, reader)?;
             }
             let value = self.slot_facts(slot, reader);
-            facts.join(value, Representation::Storage);
+            facts.join(value, Representation::Stored);
         }
         if result.is_some() {
             facts.domain = Fact::Original;
@@ -412,7 +412,7 @@ impl Solver {
                             self.read_projection(ctx, element, Slot::FIRST, Some(slot), reader)?;
                         }
                     } else {
-                        facts.join(element_facts, Representation::Storage);
+                        facts.join(element_facts, Representation::Stored);
                         if let Some(result) = result {
                             self.read_projection(ctx, element, Slot::FIRST, Some(result), reader)?;
                         }

@@ -33,7 +33,7 @@ use carriers::Fact;
 use perry_abi::layout::{
     descriptor::Repr,
     numeric::{Integer, Interval},
-    range::{ObservedBits, Operator, Precision, Range},
+    range::{Ends, Feedback, ObservedBits, Operator, Precision, Range},
 };
 pub(crate) mod guards;
 mod heap;
@@ -197,8 +197,7 @@ struct Body {
     signature: TypedHandle<FunctionType>,
     constraints: Box<[Constraint]>,
     dependents: Dependents,
-    /// The comparisons that hold wherever an arithmetic operation runs.
-    orders: HMap<Ptr<Operation>, Box<[guards::Order]>>,
+    dominating_orders: HMap<Ptr<Operation>, Box<[guards::Order]>>,
     parameters: ISet<Value>,
     returns: std::rc::Rc<[Box<[Value]>]>,
     wit: Option<Declared>,
@@ -262,7 +261,7 @@ impl Body {
             .map(|ty| Declared::of(ctx, ty));
         let exported = crate::calls::is_exported(ctx, &function);
         let guards = guards::Orders::of(ctx, &function);
-        let mut orders = HMap::new();
+        let mut dominating_orders = HMap::new();
         for (op, kind, target) in operations {
             let index = constraints.len();
             if kind == OperationKind::JsonDecode && Operation::is_op::<crate::JsonCopyOp>(op, ctx) {
@@ -324,7 +323,7 @@ impl Body {
                     }
                 }
                 if !holding.is_empty() {
-                    orders.insert(op, holding.into_boxed_slice());
+                    dominating_orders.insert(op, holding.into_boxed_slice());
                 }
             }
             constraints.push(Constraint::Op {
@@ -365,7 +364,7 @@ impl Body {
             effects,
             constraints: constraints.into(),
             dependents: Dependents::build(dependent_entries),
-            orders,
+            dominating_orders,
             parameters: function
                 .get_entry_block(ctx)
                 .deref(ctx)

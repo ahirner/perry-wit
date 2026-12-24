@@ -513,7 +513,7 @@ impl Solver {
 
     fn update_slot(&mut self, slot: CellId, incoming: ValueFacts) {
         let cell = &mut self.analysis.heap[slot];
-        if cell.facts.join(incoming, Representation::Storage).0 {
+        if cell.facts.join(incoming, Representation::Stored).0 {
             self.heap_changed(slot);
         }
     }

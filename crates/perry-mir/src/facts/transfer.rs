@@ -150,7 +150,12 @@ impl Solver {
     pub(super) fn update(&mut self, id: usize, value: Value, incoming: ValueFacts) {
         let entry = self.analysis.states[id].values.entry(value).or_default();
         let before = *entry;
-        let (changed, widened) = entry.update(incoming);
+        let representation = if value.defining_op().is_some() {
+            Representation::Computed
+        } else {
+            Representation::Merged
+        };
+        let (changed, widened) = entry.update(incoming, representation);
         self.analysis.range_widenings += usize::from(widened);
         if changed {
             let after = *entry;
@@ -225,15 +230,9 @@ impl Solver {
                 && matches!((lhs, rhs), (Range::Bounds(a), Range::Bounds(b))
                     if (a.lower < 0 && b.lower <= 0 && b.upper >= 0)
                         || (b.lower < 0 && a.lower <= 0 && a.upper >= 0));
-            let state = &self.analysis.states[id];
-            let settled = |domain| {
-                domain == integer
-                    || state.fact(result) == Fact::Integer(domain)
-                    || !inputs.iter().any(|&input| state.value(input).expanded)
-            };
-            let register = range.number_register(integer, observed).filter(|&domain| {
-                observed == ObservedBits::Low || !may_produce_negative_zero && settled(domain)
-            });
+            let register = range
+                .number_register(integer, observed)
+                .filter(|_| observed == ObservedBits::Low || !may_produce_negative_zero);
             fact = register.map_or(Fact::Original, Fact::Integer);
             if register.is_none() {
                 self.require(id, result, Demand::Original);
@@ -489,7 +488,7 @@ impl Solver {
                 self.require(id, value, demand);
                 let (updated, widened) = self.analysis.states[id].results[position]
                     .facts
-                    .join(incoming, Representation::Value);
+                    .join(incoming, Representation::Merged);
                 changed |= updated;
                 self.analysis.range_widenings += usize::from(widened);
             }
@@ -609,7 +608,7 @@ impl Solver {
                 self.require(id, input, Demand::Observed(width));
             }
             let state = &self.analysis.states[id];
-            let orders = self.analysis.body(id).orders.get(&op);
+            let orders = self.analysis.body(id).dominating_orders.get(&op);
             let ranges = [lhs, rhs].map(|input| {
                 orders
                     .into_iter()

@@ -1,4 +1,4 @@
-use super::{Demand, Fact, Integer, Range, Repr};
+use super::{Demand, Ends, Fact, Feedback, Integer, Range, Repr};
 use crate::{Absence, join::Monotone};
 
 /// Promise states possible now or after settlement. No bits means no producer reached the value.
@@ -100,9 +100,13 @@ impl ValueState {
         self.demand.advance(d)
     }
 
-    pub(super) fn update(&mut self, input: ValueFacts) -> (bool, bool) {
+    pub(super) fn update(
+        &mut self,
+        input: ValueFacts,
+        representation: Representation,
+    ) -> (bool, bool) {
         let before = self.facts();
-        let (_, widened) = self.facts.join(input, Representation::Value);
+        let (_, widened) = self.facts.join(input, representation);
         (before != self.facts(), widened)
     }
 }
@@ -121,8 +125,9 @@ pub(super) struct ValueFacts {
 
 #[derive(Clone, Copy)]
 pub(super) enum Representation {
-    Value,
-    Storage,
+    Computed,
+    Merged,
+    Stored,
 }
 
 impl ValueFacts {
@@ -168,16 +173,16 @@ impl ValueFacts {
         }
     }
 
-    /// Returns whether facts changed and whether an interval widened. Storage joins widen
-    /// immediately, while SSA values and return summaries allow one exact expansion first.
+    /// Returns whether facts changed and whether an interval widened.
     pub(super) fn join(&mut self, other: Self, representation: Representation) -> (bool, bool) {
         let common = self.joined_domain(other);
-        let (domain, widen) = match (representation, common) {
-            (Representation::Value, _) => (common, self.expanded),
-            (Representation::Storage, Fact::Integer(integer)) if !Repr::F64.holds(integer) => {
-                (Fact::Original, true)
+        let (domain, feedback) = match (representation, common) {
+            (Representation::Computed, _) => (common, Feedback::Impossible),
+            (Representation::Merged, _) if !self.expanded => (common, Feedback::Impossible),
+            (Representation::Stored, Fact::Integer(integer)) if !Repr::F64.holds(integer) => {
+                (Fact::Original, Feedback::Possible)
             }
-            (Representation::Storage, _) => (common, true),
+            _ => (common, Feedback::Possible),
         };
         let before = *self;
         self.domain = domain;
@@ -186,22 +191,9 @@ impl ValueFacts {
         self.outcome = self.outcome.join(other.outcome);
 
         let hull = self.range.join(other.range);
-        self.range = match (self.range, hull) {
-            (Range::Bounds(old), Range::Bounds(mut next)) if old != next => {
-                if widen {
-                    let (_, limits) = next.coverage();
-                    if next.lower < old.lower {
-                        next.lower = limits.lower;
-                    }
-                    if next.upper > old.upper {
-                        next.upper = limits.upper;
-                    }
-                }
-                self.expanded = true;
-                Range::Bounds(next)
-            }
-            _ => hull,
-        };
+        self.expanded |=
+            matches!((self.range, hull), (Range::Bounds(old), Range::Bounds(next)) if old != next);
+        self.range = self.range.widen(other.range, feedback, Ends::Registers);
         (*self != before, self.range != hull)
     }
 }

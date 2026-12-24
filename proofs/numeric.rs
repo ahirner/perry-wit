@@ -14,9 +14,14 @@ impl Integer {
         Interval { lower: lower as i128, upper: upper as i128 }
     }
 }
+impl Integer {
+    pub open spec fn lower_end(end: i128) -> bool { end == i128::MIN || exists |c: Self| end == (#[trigger] c.range()).lower }
+    pub open spec fn upper_end(end: i128) -> bool { end == i128::MAX || exists |c: Self| end == (#[trigger] c.range()).upper }
+}
 impl Interval {
     pub open spec fn enveloped(self, out: Self) -> bool {
-        forall |w: Self| #[trigger] w.le(out) <==> forall |c: Integer| self.le(#[trigger] c.range()) ==> w.le(c.range())
+        &&& self.le(out) && Integer::lower_end(out.lower) && Integer::upper_end(out.upper)
+        &&& forall |w: Self| #[trigger] w.le(out) <==> forall |c: Integer| self.le(#[trigger] c.range()) ==> w.le(c.range())
     }
     pub open spec fn narrowest(self, out: Option<Integer>) -> bool {
         match out {

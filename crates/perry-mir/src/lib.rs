@@ -140,7 +140,7 @@ pub use perry_abi::json::{
 pub use perry_abi::layout::array::{dense_capacity, dense_lengths};
 pub use perry_abi::layout::exception::error_statuses;
 pub use perry_abi::layout::numeric::{Integer, Interval};
-pub use perry_abi::layout::range::{Feedback, Operator, Precision, Range};
+pub use perry_abi::layout::range::{Ends, Feedback, Operator, Precision, Range};
 /// The node flags of the integrity levels `Object.preventExtensions`, `Object.seal` and
 /// `Object.freeze` raise an object to.
 pub mod integrity {

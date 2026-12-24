@@ -38,12 +38,9 @@ mod brackets {
         pub open spec fn values(self) -> Cases<int> {
             match self { Self::Bottom => |v: int| false, Self::Bounds(i) => i.values(), Self::Unknown => |v: int| true }
         }
-        pub open spec fn moves_to_an_end(self, next: Range) -> bool {
+        pub open spec fn moves_to_an_end(self, next: Range, ends: Ends) -> bool {
             match (self, next) {
-                (Range::Bounds(a), Range::Bounds(b)) => {
-                    &&& a.lower == b.lower || Range::LOWER_ENDS@.contains(b.lower)
-                    &&& a.upper == b.upper || Range::UPPER_ENDS@.contains(b.upper)
-                }
+                (Range::Bounds(a), Range::Bounds(b)) => (a.lower == b.lower || ends.lower(b.lower)) && (a.upper == b.upper || ends.upper(b.upper)),
                 _ => self is Bottom || next is Unknown,
             }
         }
@@ -63,6 +60,20 @@ mod brackets {
         }
         pub open spec fn admits_above(self, v: int, strict: bool) -> bool {
             match self { Self::Bottom => false, Self::Bounds(i) => i.lower == floor() || i.lower < v || v == i.lower && (!strict || i.lower == ceiling()), Self::Unknown => true }
+        }
+    }
+    impl Ends {
+        pub open spec fn lower(self, end: i128) -> bool {
+            match self {
+                Self::Lengths => Range::LOWER_ENDS@.contains(end),
+                Self::Registers => Integer::lower_end(end),
+            }
+        }
+        pub open spec fn upper(self, end: i128) -> bool {
+            match self {
+                Self::Lengths => Range::UPPER_ENDS@.contains(end),
+                Self::Registers => Integer::upper_end(end),
+            }
         }
     }
     impl Operator {

@@ -710,7 +710,7 @@ impl Facts {
     }
 
     pub(super) fn widen_range(&mut self, loc: LocId, range: Range, feedback: Feedback) {
-        let next = self.values[loc].range.widen(range, feedback);
+        let next = self.values[loc].range.widen(range, feedback, Ends::Lengths);
         if next != self.values[loc].range {
             self.values[loc].range = next;
             self.mark(Fact::Storage(loc));

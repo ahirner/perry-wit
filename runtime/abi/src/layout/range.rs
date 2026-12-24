@@ -8,6 +8,13 @@ pub enum Feedback {
     Possible,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub enum Ends {
+    Lengths,
+    Registers,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub enum Range {
@@ -331,18 +338,25 @@ impl Range {
     #[cfg_attr(verus_keep_ghost, verus_spec(final_ => ensures
         self.le(final_), next.le(final_), covers(final_.values(), self.values()), covers(final_.values(), next.values()),
         feedback is Impossible ==> least(self, next, final_),
-        feedback is Possible ==> self.moves_to_an_end(final_)))]
-    pub fn widen(self, next: Self, feedback: Feedback) -> Self {
+        feedback is Possible ==> self.moves_to_an_end(final_, ends)))]
+    pub fn widen(self, next: Self, feedback: Feedback, ends: Ends) -> Self {
         match (self, self.join(next)) {
             (Self::Bounds(old), Self::Bounds(joined)) if feedback == Feedback::Possible => {
+                let limits = match ends {
+                    Ends::Lengths => Interval {
+                        lower: Self::step_down(joined.lower),
+                        upper: Self::step_up(joined.upper),
+                    },
+                    Ends::Registers => joined.coverage().1,
+                };
                 Self::Bounds(Interval {
                     lower: if joined.lower < old.lower {
-                        Self::step_down(joined.lower)
+                        limits.lower
                     } else {
                         joined.lower
                     },
                     upper: if joined.upper > old.upper {
-                        Self::step_up(joined.upper)
+                        limits.upper
                     } else {
                         joined.upper
                     },
