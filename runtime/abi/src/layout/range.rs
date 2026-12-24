@@ -231,6 +231,14 @@ impl Operator {
         held.register(domain)
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.rises_at_most(lhs, rhs, out)))]
+    pub fn rise(self, lhs: Range, rhs: Range) -> Option<i128> {
+        match (lhs, rhs) {
+            (Range::Bottom, _) | (_, Range::Bottom) => Some(0),
+            _ => None,
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
         self.reads_only(operand, other.values(), observed, out),
         out is None ==> observed is None || !self.reads_only(operand, Range::Unknown.values(), observed, observed),

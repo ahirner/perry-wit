@@ -174,6 +174,16 @@ mod brackets {
             |r: int| exists |x: int, y: int| #[trigger] self.applies(x, y) && a(x) && b(y) && r == self.exact(x, y)
         }
     }
+    impl Operator {
+        pub open spec fn rises(self, a: Range, b: Range) -> Cases<int> {
+            |d: int| exists |x: int, y: int| #[trigger] self.applies(x, y) && a.values()(x) && b.values()(y) && d == self.exact(x, y) - x
+        }
+        /// Without a bound, the rise reaches the end of the model.
+        pub open spec fn rises_at_most(self, a: Range, b: Range, most: Option<i128>) -> bool {
+            let reached = match most { Some(m) => m as int, None => ceiling() - 1 };
+            forall |d: int| #[trigger] self.rises(a, b)(d) ==> (most is Some ==> d <= reached) && (self is Add || self is Sub ==> self.rises(a, b)(reached))
+        }
+    }
     impl Precision {
         pub open spec fn returns(self, exact: int, result: int) -> bool { match self { Self::Double => rounds_to(exact, result), Self::Exact => result == exact } }
         pub open spec fn returned(self, exact: Cases<int>) -> Cases<int> { |r: int| exists |v: int| exact(v) && #[trigger] self.returns(v, r) }
