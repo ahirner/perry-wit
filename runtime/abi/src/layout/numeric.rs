@@ -80,6 +80,7 @@ pub struct Interval {
 }
 
 impl Interval {
+    #[cfg_attr(verus_keep_ghost, verus_spec)]
     pub const FULL: Self = Self {
         lower: i128::MIN,
         upper: i128::MAX,

@@ -226,13 +226,9 @@ impl Solver {
             && let Some(integer) = fact.integer()
             && let Some(observed) = observed
         {
-            let may_produce_negative_zero = kind == BinaryKind::Mul
-                && matches!((lhs, rhs), (Range::Bounds(a), Range::Bounds(b))
-                    if (a.lower < 0 && b.lower <= 0 && b.upper >= 0)
-                        || (b.lower < 0 && a.lower <= 0 && a.upper >= 0));
-            let register = range
-                .number_register(integer, observed)
-                .filter(|_| observed == ObservedBits::Low || !may_produce_negative_zero);
+            let register = kind
+                .operator()
+                .and_then(|operator| operator.number_register(lhs, rhs, integer, observed));
             fact = register.map_or(Fact::Original, Fact::Integer);
             if register.is_none() {
                 self.require(id, result, Demand::Original);

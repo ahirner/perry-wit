@@ -58,10 +58,9 @@ fn is_open_end(end: i128) -> bool {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Operator {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(i) ==> {
-        &&& self.within(x as int, y as int)
-        &&& around(self, i, x, y) && forall |j: Interval| #[trigger] around(self, j, x, y) ==> i.le(j)
-    }))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        out matches Some(i) ==> self.within(x as int, y as int) && around(self, i, x, y) && forall |j: Interval| #[trigger] around(self, j, x, y) ==> i.le(j),
+        out is None ==> !(self.is_arithmetic() && self.applies(x as int, y as int))))]
     fn corner(self, x: i128, y: i128) -> Option<Interval> {
         let words = 0 <= x && x <= i32::MAX as i128 && 0 <= y && y <= i32::MAX as i128;
         let (lower, upper) = match self {
@@ -89,7 +88,9 @@ impl Operator {
         Some(Interval { lower, upper })
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(i) ==> least_around_corners(self, a, b, i) && self.within_corners(a, b)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        out matches Some(i) ==> least_around_corners(self, a, b, i) && self.within_corners(a, b),
+        out is None ==> !(self.is_arithmetic() && a.bounded() && b.bounded() && self.within_box(a, b))))]
     fn hull(self, a: Interval, b: Interval) -> Option<Interval> {
         let (low, high) = (
             self.corner(a.lower, b.lower)?,
@@ -102,16 +103,54 @@ impl Operator {
         Some(low.join(high).join(rise.join(fall)))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(i) ==> covers(i.values(), self.results(a.values(), b.values())) && least_around_results(self, a, b, i) && self.within_box(a, b)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        out matches Some(i) ==> covers(i.values(), self.results(a.values(), b.values())) && least_around_results(self, a, b, i) && self.within_box(a, b),
+        out is None ==> !self.exact_in_doubles(a, b)))]
     pub fn image(self, a: Interval, b: Interval) -> Option<Interval> {
         match self.hull(a, b) {
             Some(Interval::FULL) => None,
             hull => hull,
         }
     }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.is_arithmetic(), ensures
+        out matches Some(r) ==> domain.range().le(r.range()) && self.computed_by(r, lhs, rhs, observed),
+        out is None ==> self.exceeds_registers(lhs, rhs, domain, observed)))]
+    pub fn number_register(
+        self,
+        lhs: Range,
+        rhs: Range,
+        domain: Integer,
+        observed: ObservedBits,
+    ) -> Option<Integer> {
+        let results = match lhs.exact(self, rhs) {
+            Range::Bottom => return Some(domain),
+            Range::Bounds(results) => results,
+            Range::Unknown => return None,
+        };
+        if matches!(self, Self::Rem) || !results.is_subset_of(Interval::CONSECUTIVE_DOUBLES) {
+            return None;
+        }
+        match observed {
+            ObservedBits::Low => Some(domain),
+            ObservedBits::All if self.may_return_negative_zero(lhs, rhs) => None,
+            ObservedBits::All => results.include(domain),
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires lhs is Bounds, rhs is Bounds, ensures self.returns_negative_zero(lhs, rhs) ==> out, lhs.nonempty() && rhs.nonempty() && out ==> self.returns_negative_zero(lhs, rhs)))]
+    fn may_return_negative_zero(self, lhs: Range, rhs: Range) -> bool {
+        match (self, lhs, rhs) {
+            (Self::Mul, Range::Bounds(a), Range::Bounds(b)) => {
+                a.lower < 0 && b.lower <= 0 && b.upper >= 0
+                    || b.lower < 0 && a.lower <= 0 && a.upper >= 0
+            }
+            _ => false,
+        }
+    }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(v) ==> v == absorbing_sum(x as int, y as int)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(v) ==> v == absorbing_sum(x as int, y as int), out is None ==> !(finite(x as int) && finite(y as int))))]
 fn sum(x: i128, y: i128) -> Option<i128> {
     match (is_open_end(x), is_open_end(y)) {
         (true, true) if x != y => None,
@@ -134,7 +173,7 @@ fn negate(end: i128) -> i128 {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(v) ==> v == absorbing_product(x as int, y as int)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(v) ==> v == absorbing_product(x as int, y as int), out is None ==> !(finite(x as int) && finite(y as int))))]
 fn product(x: i128, y: i128) -> Option<i128> {
     match (is_open_end(x) || is_open_end(y), x == 0 || y == 0) {
         (true, true) => None,
@@ -211,7 +250,8 @@ impl Range {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
         covers(out.values(), operator.results(self.values(), rhs.values())),
         out is Bottom ==> self is Bottom || rhs is Bottom,
-        out is Bounds ==> (self matches Self::Bounds(a) && rhs matches Self::Bounds(b) && operator.within_box(a, b))))]
+        out matches Self::Bounds(i) ==> operator.brackets(self, rhs, i),
+        out is Unknown ==> !(self is Bottom || rhs is Bottom) && !(self matches Self::Bounds(a) && rhs matches Self::Bounds(b) && operator.exact_in_doubles(a, b))))]
     fn exact(self, operator: Operator, rhs: Self) -> Self {
         match (self, rhs) {
             (Self::Bottom, _) | (_, Self::Bottom) => Self::Bottom,
@@ -293,22 +333,6 @@ impl Range {
             lower,
             upper: i128::MAX,
         }))
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.computes_numbers(domain, observed, out)))]
-    pub fn number_register(self, domain: Integer, observed: ObservedBits) -> Option<Integer> {
-        let results = match self {
-            Self::Bottom => return Some(domain),
-            Self::Bounds(results) => results,
-            Self::Unknown => return None,
-        };
-        if !results.is_subset_of(Interval::CONSECUTIVE_DOUBLES) {
-            return None;
-        }
-        match observed {
-            ObservedBits::Low => Some(domain),
-            ObservedBits::All => results.include(domain),
-        }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |v: int, double: int| self.values()(v) && #[trigger] rounds_to(v, double) ==> out.values()(double)))]

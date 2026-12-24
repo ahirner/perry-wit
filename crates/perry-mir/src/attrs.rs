@@ -1,4 +1,5 @@
 //! Attributes of the `perry` dialect.
+use perry_abi::layout::range::Operator;
 use pliron::{
     attribute::Attribute,
     builtin::{
@@ -39,6 +40,16 @@ pub enum BinaryKind {
 }
 
 impl BinaryKind {
+    pub(crate) fn operator(self) -> Option<Operator> {
+        match self {
+            Self::Add => Some(Operator::Add),
+            Self::Sub => Some(Operator::Sub),
+            Self::Mul => Some(Operator::Mul),
+            Self::Rem => Some(Operator::Rem),
+            Self::Div => None,
+        }
+    }
+
     pub(crate) fn is_ring_operation(self) -> bool {
         matches!(self, Self::Add | Self::Sub | Self::Mul)
     }

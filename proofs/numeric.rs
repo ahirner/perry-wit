@@ -13,6 +13,25 @@ impl Integer {
         };
         Interval { lower: lower as i128, upper: upper as i128 }
     }
+    pub open spec fn patterns(self) -> int { self.range().upper - self.range().lower + 1 }
+    pub open spec fn wrapped(self, v: int) -> int { (v - self.range().lower) % self.patterns() + self.range().lower }
+    pub proof fn wrapping_keeps_values_in_range(self, v: int)
+        ensures self.range().lower <= self.wrapped(v) <= self.range().upper, self.range().lower <= v <= self.range().upper <==> self.wrapped(v) == v,
+    {
+        vstd::arithmetic::div_mod::lemma_mod_bound(v - self.range().lower, self.patterns());
+        if self.range().lower <= v <= self.range().upper { vstd::arithmetic::div_mod::lemma_small_mod((v - self.range().lower) as nat, self.patterns() as nat); }
+    }
+    pub proof fn wrapping_drops_whole_turns(self, v: int) -> (turns: int)
+        ensures self.wrapped(v) == v - self.patterns() * turns,
+    {
+        vstd::arithmetic::div_mod::lemma_fundamental_div_mod(v - self.range().lower, self.patterns());
+        (v - self.range().lower) / self.patterns()
+    }
+    pub proof fn whole_turns_wrap_away(self, v: int, turns: int)
+        ensures self.wrapped(v + self.patterns() * turns) == self.wrapped(v),
+    {
+        vstd::arithmetic::div_mod::lemma_mod_multiples_vanish(turns, v - self.range().lower, self.patterns());
+    }
 }
 impl Integer {
     pub open spec fn lower_end(end: i128) -> bool { end == i128::MIN || exists |c: Self| end == (#[trigger] c.range()).lower }
