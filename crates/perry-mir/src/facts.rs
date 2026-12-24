@@ -592,16 +592,6 @@ impl ProgramFacts {
         None
     }
 
-    /// Non-negative integral values, including loop-carried counts after range widening.
-    pub(crate) fn is_count(&self, ctx: &Context, function: &FuncOp, value: Value) -> bool {
-        let state = &self.states[self.generic[&function.get_operation()]];
-        crate::optional::optional_value(ctx, value.get_type(ctx)).is_none()
-            && matches!(
-                state.range(value),
-                Range::Bounds(Interval { lower: 0.., .. })
-            )
-    }
-
     /// Generic and specialized context counts of `function`, for testing the context budget.
     #[cfg(test)]
     pub(crate) fn context_counts(&self, function: &Identifier) -> (usize, usize) {

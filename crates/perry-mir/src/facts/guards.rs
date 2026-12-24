@@ -141,7 +141,7 @@ enum Requirement {
 /// Solved facts refined by the branch edges that dominate a use.
 pub(crate) struct GuardedFacts<'a> {
     ctx: &'a Context,
-    facts: &'a ProgramFacts,
+    pub(crate) facts: &'a ProgramFacts,
     cache: HMap<(Ptr<BasicBlock>, Value), Range>,
     orders: Orders,
     /// The function body, whose dominator tree orders the branch edges.
@@ -182,13 +182,17 @@ impl<'a> GuardedFacts<'a> {
         }
     }
 
-    pub(crate) fn orders_at<'b>(
-        &'b self,
-        dominance: &'b mut DomInfo,
-        block: Ptr<BasicBlock>,
-        value: Value,
-    ) -> impl Iterator<Item = Order> + 'b {
-        self.orders.at(self.ctx, dominance, block, value)
+    pub(crate) fn orders_into(
+        &self,
+        target: Ptr<BasicBlock>,
+        smaller: Value,
+    ) -> impl Iterator<Item = Order> + '_ {
+        let orders = self.orders.0.get(&smaller).into_iter().flatten().copied();
+        orders.filter(move |order| order.target == target && order.smaller == smaller)
+    }
+
+    pub(crate) fn keeps_value(&self, cast: Value, source: Value) -> bool {
+        holds_exactly(self.ctx, cast, self.facts.range(self.ctx, source))
     }
 
     /// The conditions and their truth on the branch edges into `block` and its dominators.
@@ -416,26 +420,27 @@ impl<'a> GuardedFacts<'a> {
             } else {
                 Range::Unknown
             };
-            let ty = value.get_type(ctx);
-            let fits = if ty.deref(ctx).is::<FP64Type>() {
-                derived.fits_exact_number()
-            } else {
-                Integer::from_type(ctx, ty).is_some_and(
-                    |domain| matches!(derived, Range::Bounds(interval) if interval.is_subset_of(domain.limits())),
-                )
-            };
-            if fits {
+            if holds_exactly(ctx, value, derived) {
                 range = range.intersect(derived);
             }
         }
         // Bounds for both operands exclude NaN, including on a false edge.
         if matches!(self.facts.range(ctx, value), Range::Bounds(_)) {
-            for order in self.orders_at(dominance, block, value) {
+            for order in self.orders.at(ctx, dominance, block, value) {
                 range = order.constrain(value, range, |bound| self.facts.range(ctx, bound));
             }
         }
         self.cache.insert((block, value), range);
         range
+    }
+}
+
+fn holds_exactly(ctx: &Context, value: Value, result: Range) -> bool {
+    let ty = value.get_type(ctx);
+    if ty.deref(ctx).is::<FP64Type>() {
+        result.fits_exact_number()
+    } else {
+        Integer::from_type(ctx, ty).is_some_and(|domain| result.fits(domain))
     }
 }
 
@@ -539,6 +544,25 @@ fn incoming(ctx: &Context, value: Value) -> Option<Vec<Edge>> {
             ))
         })
         .collect()
+}
+
+/// What `value` is at the end of each predecessor of `block`.
+pub(crate) fn before_entry(
+    ctx: &Context,
+    block: Ptr<BasicBlock>,
+    value: Value,
+) -> Option<Vec<(Ptr<BasicBlock>, Value)>> {
+    if value.defining_block() != Some(block) {
+        let predecessors = block.preds(ctx);
+        return Some(predecessors.into_iter().map(|from| (from, value)).collect());
+    }
+    let edges = incoming(ctx, value)?;
+    Some(
+        edges
+            .into_iter()
+            .map(|(from, _, _, operand)| (from, operand))
+            .collect(),
+    )
 }
 
 /// Join properties of definitions reachable before slot promotion.

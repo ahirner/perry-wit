@@ -77,7 +77,7 @@ fn program_facts_share_queries_and_scale_with_call_sites() -> Result<()> {
             let effects = facts.effects(&pliron::ident!("run")).unwrap();
             assert!(effects.effects.writes_record);
             assert!(effects.escapes.is_empty());
-            assert!(facts.is_count(ctx, &run, returned));
+            assert!(is_count(&facts, ctx, returned));
             visits.push(facts.constraint_visits);
             &*facts as *const ProgramFacts
         };
@@ -164,7 +164,7 @@ builtin.module @aggregate_facts {
             let facts = facts(ctx, module)?;
             let returned = first::<ReturnOp>(ctx, &run);
             for (value, expected) in returned.deref(ctx).operands().zip(expected) {
-                assert_eq!(facts.is_count(ctx, &run, value), expected, "{mutation}");
+                assert_eq!(is_count(&facts, ctx, value), expected, "{mutation}");
             }
         }
     }
@@ -757,10 +757,7 @@ fn aggregate_summary_bounds_preserve_existing_alias_soundness() -> Result<()> {
             facts.array_length(&run, array),
             Some((1, crate::dense_lengths().upper as u32))
         );
-        assert_eq!(
-            facts.is_count(ctx, &run, returned(ctx, &run, 0)),
-            size <= 32
-        );
+        assert_eq!(is_count(&facts, ctx, returned(ctx, &run, 0)), size <= 32);
         assert_eq!(facts.summarized_heap_sets > 0, size > 32);
         // Each op runs once. Overflow opens every alias and its summary, then
         // changes the field read and the return that uses it.

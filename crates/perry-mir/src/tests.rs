@@ -110,6 +110,12 @@ fn facts(ctx: &Context, module: Ptr<Operation>) -> Result<ProgramFacts> {
     ProgramFacts::compute(module, ctx, &mut AnalysisManager::default())
 }
 
+fn is_count(facts: &ProgramFacts, ctx: &Context, value: Value) -> bool {
+    facts
+        .integral_interval(ctx, value)
+        .is_some_and(|range| range.lower >= 0)
+}
+
 /// The value SCCP folds `op(lhs, rhs)` to.
 fn fold<O: ConstFoldInterface>(
     ctx: &mut Context,
@@ -390,7 +396,11 @@ builtin.module @m {
     let f = function(ctx, module, "f");
     set_exported(ctx, &f);
     let returned = first::<ReturnOp>(ctx, &f);
-    assert!(!facts(ctx, module)?.is_count(ctx, &f, returned.deref(ctx).get_operand(0)));
+    assert!(!is_count(
+        &facts(ctx, module)?,
+        ctx,
+        returned.deref(ctx).get_operand(0)
+    ));
     Ok(())
 }
 
