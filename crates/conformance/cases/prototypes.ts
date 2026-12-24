@@ -853,11 +853,11 @@ class Scale {
   const invalid: any = { length: 1n };
   const invalidPush = t(() => Array.prototype.push.call(invalid, "A"));
   const last = 4294967294;
-  const indexed = [1];
+  const indexed: any = JSON.parse("[1]");
   indexed[last] = 2;
-  const resized = [1];
+  const resized: any = JSON.parse("[1]");
   resized.length = last;
-  const far: any = new Array(4294967295);
+  const far: any = Reflect.construct(Array, [4294967295]);
   far[4294967294] = "last";
   Object.defineProperty(far, "3000000000", { value: "pinned" });
   const keysBefore = Object.getOwnPropertyNames(far).join();
@@ -898,7 +898,7 @@ class Scale {
     blocked[0], blocked[2], blocked.length,
     invalidPush,
     0 in invalid, typeof invalid.length,
-    indexed.length, indexed[last], resized.length, new Array(last).length,
+    indexed.length, indexed[last], resized.length, Reflect.construct(Array, [last]).length,
     keysBefore,
     truncated,
     far.length,

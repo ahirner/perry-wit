@@ -1150,6 +1150,14 @@ fn number_property(array: *mut u8, key: f64) -> Option<Json> {
 }
 
 #[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_array_copy_properties(copy: *mut u8, source: *mut u8) {
+    let source = crate::weak::graph(source);
+    if !source.is_null() {
+        super::std_json_spread_properties(crate::weak::native_properties::<true>(copy), source);
+    }
+}
+
+#[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_array_has_property(array: *mut u8, key: f64) -> bool {
     number_property(array, key).is_some()
 }

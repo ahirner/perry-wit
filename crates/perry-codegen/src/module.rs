@@ -27,7 +27,7 @@ use pliron::{
     op::Op,
     operation::Operation,
     pass::AnalysisManager,
-    r#type::{TypeHandle, TypedHandle},
+    r#type::{TypeHandle, Typed, TypedHandle},
 };
 use pliron_wasm::{
     attrs::{MemKind, NumOpcode},
@@ -402,7 +402,14 @@ pub(crate) fn lower(
                     perry_mir::JsonBoxOp,
                 )>(ctx, op)
                     || Operation::get_op::<perry_mir::IntrinsicOp>(op, ctx).is_some_and(|op| {
-                        matches!(op.intrinsic(ctx), perry_mir::Intrinsic::JsonSpread)
+                        op.intrinsic(ctx) == perry_mir::Intrinsic::JsonSpread
+                            && !op
+                                .get_operation()
+                                .deref(ctx)
+                                .get_operand(0)
+                                .get_type(ctx)
+                                .deref(ctx)
+                                .is::<perry_mir::ArrayType>()
                     })
             })
         }),

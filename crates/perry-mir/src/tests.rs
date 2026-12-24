@@ -816,7 +816,7 @@ fn may_throw_marks_calls_unwraps_and_writes() {
         [
             "perry.call Any",
             "perry.unwrap TypeError",
-            "perry.array_set RangeError",
+            "perry.array_set Any",
             "perry.intrinsic Any"
         ],
         "array_get, to_number and the rest are pure reads"

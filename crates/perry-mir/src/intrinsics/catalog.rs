@@ -196,6 +196,7 @@ macro_rules! intrinsic_catalog {
                 CheckMutable = "std_check_mutable" [CheckMutable = "check_mutable" (Reference, Bool, Bool) -> (), Throws, Conservative;];
                 CheckTruncate = "std_check_truncate" [CheckTruncate = "check_truncate" (Reference, Index) -> (), Throws, Conservative;];
                 ArraySetLength = "std_array_set_length" [ArraySetLength = "array_set_length" (Reference, Number, Bool) -> (Number), Throws, Conservative;];
+                StdArrayCopyProperties = "std_array_copy_properties" (I32, I32);
                 StdArrayHasProperty = "std_array_has_property" (I32, F64) -> I32;
                 StdArrayGetProperty = "std_array_get_property" (I32, F64, I32) -> I64;
                 StdArraySetProperty = "std_array_set_property" (I32, F64, I64, I32);

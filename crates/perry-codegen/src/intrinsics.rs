@@ -177,6 +177,20 @@ impl FunctionLowering<'_, '_> {
                 let zero = self.i32_const(ctx, 0);
                 Some(self.num(ctx, NumOpcode::I32GeS, vec![args[0], zero]))
             }
+            Intrinsic::JsonSpread
+                if op
+                    .deref(ctx)
+                    .get_operand(0)
+                    .get_type(ctx)
+                    .deref(ctx)
+                    .is::<perry_mir::ArrayType>() =>
+            {
+                let source = op.deref(ctx).get_operand(1);
+                if self.state.program_facts.may_hold_properties(ctx, source) {
+                    self.runtime_void(ctx, Runtime::StdArrayCopyProperties, args);
+                }
+                None
+            }
             Intrinsic::JsonSpread => {
                 let target_ty = op.deref(ctx).get_operand(0).get_type(ctx);
                 let source_ty = op.deref(ctx).get_operand(1).get_type(ctx);

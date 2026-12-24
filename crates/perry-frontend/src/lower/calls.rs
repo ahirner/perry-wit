@@ -728,7 +728,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .ok_or_else(|| internal!("missing dynamic clone"));
         }
         if perry_mir::typed::<ArrayType>(ctx, ty).is_some() {
-            return Ok(self.emit_value(ConcatOp::from_sources(ctx, vec![val]), ctx));
+            let copy = self.emit_value(ConcatOp::from_sources(ctx, vec![val]), ctx);
+            self.intrinsic_void(ctx, VoidIntrinsic::JsonSpread, vec![copy, val]);
+            return Ok(copy);
         }
         if let Some(rec) = perry_mir::typed::<RecordType>(ctx, ty) {
             return self.copy_record(ctx, val, rec, |b, ctx, value, _| {

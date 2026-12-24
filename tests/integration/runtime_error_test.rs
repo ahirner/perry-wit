@@ -367,6 +367,12 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
                 Promise.resolve("after").then(message => { error.message = message; });
                 throw error;
             }
+            const list = [1], many = which * 20_000_000;
+            if (which === 16) list[many] = 2;
+            if (which === 17) list.length = many;
+            if (which === 18) return `${new Array<number>(many).length}`;
+            const frozen: number[] = [1];
+            if (which === 19) { Object.freeze(frozen); frozen[-1] = 2; }
             return 'unexpected success';
         }
     "#;
@@ -415,6 +421,10 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
         ),
         (14.0, "RangeError", "offset is out of bounds"),
         (15.0, "Error", "after"),
+        (16.0, "RangeError", "Invalid array index"),
+        (17.0, "RangeError", "Invalid array length"),
+        (18.0, "RangeError", "Invalid array length"),
+        (19.0, "TypeError", "Cannot add property"),
     ] {
         assert_eq!(
             run.call(&mut store, (which,))?.0,

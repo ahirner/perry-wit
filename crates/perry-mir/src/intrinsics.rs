@@ -49,7 +49,9 @@ impl TypePattern for Operand {
             Operand::Reference => crate::types::is_reference(ctx, ty),
             Operand::Aggregate => {
                 let deref = ty.deref(ctx);
-                deref.is::<crate::types::RecordType>() || deref.is::<crate::types::VariantType>()
+                deref.is::<crate::types::ArrayType>()
+                    || deref.is::<crate::types::RecordType>()
+                    || deref.is::<crate::types::VariantType>()
             }
         }
     }
