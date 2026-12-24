@@ -33,6 +33,31 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(ret)
     }
 
+    /// Give the arguments that a call of `template` stores in the collection `receiver` the
+    /// storage of its entries.
+    fn place_entries(
+        &mut self,
+        inst: InstanceId,
+        template: TemplateId,
+        receiver: Ty,
+        inputs: &mut [Ty],
+    ) {
+        let (Some(call), TyKind::Generic { args, .. }) = (
+            self.index.view(template).property_call,
+            self.types.kind(receiver),
+        ) else {
+            return;
+        };
+        for (position, input) in inputs.iter_mut().enumerate() {
+            if call.write_slot(position).is_some()
+                && let Some(&entry) = self.types.ty_slice(args).get(position)
+                && self.types.has_layout(*input)
+            {
+                *input = self.placed_storage(Placement::Entry, inst, entry, *input, None);
+            }
+        }
+    }
+
     pub(super) fn request_member(
         &mut self,
         inst_id: InstanceId,
@@ -138,31 +163,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.eval_callable(s, call, Ty::DYNAMIC, Some(Ty::DYNAMIC), &arg_tys, spread)
     }
 
-    /// Give the arrays that a call of `template` stores in the collection `receiver` the layout
-    /// of its entries, as an annotation of that type would.
-    fn fix_entry_layouts(
-        &mut self,
-        inst: InstanceId,
-        template: TemplateId,
-        receiver: Ty,
-        inputs: &mut [Ty],
-    ) {
-        let (Some(call), TyKind::Generic { args, .. }) = (
-            self.index.view(template).property_call,
-            self.types.kind(receiver),
-        ) else {
-            return;
-        };
-        for (position, input) in inputs.iter_mut().enumerate() {
-            if call.write_slot(position).is_some()
-                && let Some(&entry) = self.types.ty_slice(args).get(position)
-                && self.types.has_layout(*input)
-            {
-                *input = self.local_storage(inst, entry, *input, None);
-            }
-        }
-    }
-
     /// A call of the built-in method `name` that guest code may have replaced. The result has
     /// the type that the built-in gives it.
     fn eval_replaceable_method(
@@ -186,7 +186,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         else {
             return Ok(Ty::NEVER);
         };
-        self.fix_entry_layouts(s.inst, template, receiver, &mut inputs.0);
+        self.place_entries(s.inst, template, receiver, &mut inputs.0);
         self.dynamic_property_plan(s.inst, member, Homes::ALL, name)?;
         self.make_dynamic(receiver);
         self.record_coercion(s.inst, object, receiver, Ty::DYNAMIC);
@@ -354,7 +354,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             else {
                 return Ok(Ty::NEVER);
             };
-            self.fix_entry_layouts(s.inst, template, stripped, &mut inputs.0);
+            self.place_entries(s.inst, template, stripped, &mut inputs.0);
             return self.member_call(s.inst, call.site, template, Some(stripped), inputs);
         }
         let prototypes = Homes::of(self.prototypes(self.types.kind(stripped)));

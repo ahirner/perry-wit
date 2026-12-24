@@ -22,7 +22,7 @@
 | [Dense arrays](../runtime/abi/src/layout/native.rs) | R2 | A known length or last index plus one qualifies exactly when 16-byte slots fit. Unknown extents fail. Overwrites keep the dense prefix, appends extend it by one, and gaps or `u32::MAX` require another path. | The frontend supplies bounds. The property store supplies the prefix and handles sparse writes. |
 | [String length](native.rs) | R2 | `prefix + count × width` succeeds exactly through 1,073,741,823 bytes or 536,870,888 UTF-16 units. | Callers supply the spans, repetition count and unit. |
 | [Variant selection](carrier.rs) | R2 | Selected cases must agree on the present type. The least carrier includes every required absence. Empty cases require `undefined`. | The caller supplies surviving tags, lawful equality and a finite iterator. |
-| [Array views](arrays.rs) | R2 | An array can share element storage with the instance that its key selects, whatever that instance has stored since another array created it: a declared array never meets one that stores dynamic values. An array filled by iterating a declared array can stand in for it, whether or not the iterator may have been replaced. | The solver supplies the storage and its declaration. For iteration, it counts annotated parameters without functions as declared. Sharing also depends on nullish and nested elements, which the law leaves out. |
+| [Array views](arrays.rs) | R2 | An array can share element storage with the instance that its key selects, whatever that instance has stored since another array created it: a declared array never meets one that stores dynamic values. An array filled by iterating a declared array can stand in for it, whether or not the iterator may have been replaced. So can an array that a variable or a collection entry with that declaration keeps, whatever code stores in the array later. | The solver supplies the storage and says where code keeps an array. For iteration, it counts annotated parameters without functions as declared. Sharing also depends on nullish and nested elements, which the law leaves out. |
 | [Payload projection](carrier.rs) | R2 | Projection lists admitted tags in order and preserves whether each carries a payload. | The caller supplies the carrier and cases. |
 | [Payload storage](carrier.rs) | R2 | A payload with a matching slot keeps its original case index, type and slot in declaration order. | Heap analysis supplies the slot map. Alias propagation and emitted dispatch have separate obligations. |
 | [JSON field plans](record.rs) | R2 | Each source field in a successful plan maps to a target by name or tuple index. Every populated slot identifies its source and both types. | Target-only fields, conversions and recursive plans require separate checks. |
@@ -107,11 +107,11 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Solver::hides_builtin` | Ask in modules that the compiler provides | `node.buffer.conversions` |
 | `std_json_instanceof` | Compare the class of the value and ignore its prototype | `object_test::exports_observe_changes_that_other_exports_made` |
 | `invoke_replaceable` | Call the built-in without comparing it with the member that the receiver holds | `cases/prototypes.ts` |
-| `Solver::fix_entry_layouts` | Leave the storage of an array that enters a typed map undeclared | `cases/inferred_arrays.ts` |
 | `Solver::may_resolve_natively` | Judge an array by its class only | `object_test::exports_observe_changes_that_other_exports_made` |
 | `Ty::array_key` | Keep the element type although the storage is dynamic | Array views |
 | `Ty::array_key` | Mark an undeclared array with a known element type as declared | Array views |
 | `Ty::yielded` | Yield dynamic elements for a declared array | Array views |
+| `Placement::declares` | Leave the arrays in collection entries undeclared | Array views |
 | `Solver::align_layouts` | Keep the arguments of one instance apart once they differ | `ecma.command.inferred-arrays` |
 | `Body::misses_changes` | Count only host entries as bodies without a call edge | Unreported changes |
 | `Property::unresolved` | Return argument keys unchanged | Key projection |

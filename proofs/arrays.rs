@@ -23,9 +23,12 @@ proof fn instances_share_storage<C>(key: spec_fn(Storage, C) -> (Ty, bool))
         forall |now: Storage| #[trigger] (Storage { stored: key(first.0, first.1).0, declared: first.0.declared }).becomes(now) ==> x.0.shares(now)),
 {}
 
-/// An array filled from the view of another array can stand in for it.
-proof fn views_stand_in(x: Storage, view: Ty)
-    requires x.valid(), keyed(x.stored, x.declared, view),
-    ensures x.shares(Storage { stored: view, declared: false }),
+/// The place holds the array itself, not only a reader of it.
+pub(super) open spec fn keeps(place: Placement) -> bool { !(place matches Placement::Read) }
+/// An array filled from the view of another array can stand in for it, whatever happens to the filled array later. This
+/// includes the array that a declared place describes and the one that code stores there.
+proof fn views_stand_in(x: Storage, view: Ty, place: Placement, now: Storage)
+    requires x.valid(), keyed(x.stored, x.declared, view), x.declared ==> keeps(place), (Storage { stored: view, declared: keeps(place) }).becomes(now),
+    ensures x.shares(now),
 {}
 }

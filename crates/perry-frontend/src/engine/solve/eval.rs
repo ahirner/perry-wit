@@ -721,7 +721,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.write_local_value(s, lidx, init_ty)?;
             } else if defer_storage || keep_declared {
                 let current = self.read_local_value(s.inst, lidx);
-                let stored = self.local_storage(s.inst, declared, init_ty, current);
+                let stored =
+                    self.placed_storage(Placement::Variable, s.inst, declared, init_ty, current);
                 // An annotated tuple needs a common array layout only if it meets
                 // another list. Keep the allocation separate from its slot types.
                 let stored = if matches!(init_expr, Expr::Array(..))
