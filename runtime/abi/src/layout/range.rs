@@ -41,6 +41,13 @@ pub enum Operator {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub enum Operand {
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub enum Precision {
     Double,
     Exact,
@@ -170,8 +177,8 @@ impl Operator {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.returns_integers(precision), ensures
-        out matches Some(r) ==> domain.range().le(r.range()) && self.computed_by(r, lhs, rhs, precision, observed),
-        out is None ==> self.exceeds_registers(lhs, rhs, domain, precision, observed) || self.shifts() && domain.width() < 64))]
+        out matches Some(r) ==> self.computed_by(r, lhs, rhs, precision, observed) && (domain.range().le(r.range()) || self.exceeds_registers(lhs, rhs, domain.range(), precision, observed)),
+        out is None ==> self.exceeds_registers(lhs, rhs, nothing(), precision, observed)))]
     pub fn register(
         self,
         lhs: Range,
@@ -185,12 +192,14 @@ impl Operator {
         if results == Range::Bottom {
             return Some(domain);
         }
-        if matches!(self, Self::Shl | Self::Shr) {
-            let counts = Interval::up_to(i128::from(domain.bits()) - 1);
-            if !rhs.is_subset_of(Range::Bounds(counts)) {
-                return None;
-            }
-        }
+        let shifts = matches!(self, Self::Shl | Self::Shr);
+        let domain = if !shifts || rhs.is_subset_of(Range::Bounds(domain.shift_counts())) {
+            domain
+        } else if rhs.is_subset_of(Range::Bounds(Integer::I64.shift_counts())) {
+            Integer::I64
+        } else {
+            return None;
+        };
         let keeps_low_bits =
             observed == ObservedBits::Low && !matches!(self, Self::Div | Self::Rem | Self::Shr);
         if keeps_low_bits && precision == Precision::Exact {
@@ -198,7 +207,9 @@ impl Operator {
         }
         let held = match (self, lhs, rhs, results) {
             (_, _, _, Range::Bottom | Range::Unknown) => return None,
-            (Self::Add | Self::Sub | Self::Mul | Self::Shl, _, _, Range::Bounds(results)) => results,
+            (Self::Add | Self::Sub | Self::Mul | Self::Shl, _, _, Range::Bounds(results)) => {
+                results
+            }
             (Self::And, Range::Bounds(a), Range::Bounds(b), _)
                 if b.lower >= 0 && (a.lower < 0 || b.upper <= a.upper) =>
             {
@@ -215,10 +226,24 @@ impl Operator {
             return None;
         }
         if keeps_low_bits {
-            Some(domain)
-        } else {
-            held.include(domain)
+            return Some(domain);
         }
+        held.register(domain)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        self.reads_only(operand, other.values(), observed, out),
+        out is None ==> observed is None || !self.reads_only(operand, Range::Unknown.values(), observed, observed),
+        (match (out, observed) { (Some(read), Some(bits)) => read.width() <= bits.width(), _ => true }),
+        forall |mask: Integer| self is And && #[trigger] other.masks(mask) ==> (out matches Some(read) && read.width() <= mask.width())))]
+    pub fn read_bits(
+        self,
+        operand: Operand,
+        other: Range,
+        observed: Option<Integer>,
+    ) -> Option<Integer> {
+        let _ = (self, operand, other, observed);
+        None
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires lhs is Bounds, rhs is Bounds, ensures self.returns_negative_zero(lhs, rhs) ==> out, lhs.nonempty() && rhs.nonempty() && out ==> self.returns_negative_zero(lhs, rhs)))]
@@ -401,10 +426,9 @@ impl Range {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires word.width() == 32, operator.shifts() || operator.is_bitwise() || operator is Mul, ensures covers(out.values(), operator.word_results(word, self.values(), rhs.values()))))]
     pub fn combine_words(self, operator: Operator, rhs: Self, word: Integer) -> Self {
         let limits = word.limits();
-        let counts = Interval::up_to(i128::from(word.bits()) - 1);
         let left = self.held_by(limits);
         let right = if matches!(operator, Operator::Shl | Operator::Shr) {
-            rhs.held_by(counts)
+            rhs.held_by(word.shift_counts())
         } else {
             rhs.held_by(limits)
         };

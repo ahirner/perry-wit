@@ -1,7 +1,7 @@
 use crate::law::{Cases, Order, between, corners_bound_box, covers, least, monotone_in_each_argument};
 pub use brackets::*;
 verus! {
-broadcast use { crate::law::dominated, crate::law::reflexive, brackets::image_covers_results, brackets::exact_results_include_corners, brackets::signed, brackets::corners_bound_operands, brackets::counts_exceed_registers, brackets::quotients_by_powers_stay_bounded, brackets::powers_are_bounded, brackets::signs_split_results, brackets::magnitudes_bound_bits, brackets::register_ends_are_filled, brackets::spread_bits_fill, brackets::words_hold_results, vstd::bits::lemma_u128_shl_is_mul, brackets::knowing_integers_keeps_values, brackets::division_stays_within_the_dividend, brackets::negative_factors_of_zero, brackets::registers_compute, brackets::computing_registers_hold_results, brackets::bounded_results_have_ends, brackets::registers_keep_low_bits, brackets::computing_registers_hold_brackets };
+broadcast use { crate::law::dominated, crate::law::reflexive, brackets::image_covers_results, brackets::exact_results_include_corners, brackets::signed, brackets::corners_bound_operands, brackets::counts_exceed_registers, brackets::quotients_by_powers_stay_bounded, brackets::powers_are_bounded, brackets::signs_split_results, brackets::magnitudes_bound_bits, brackets::register_ends_are_filled, brackets::spread_bits_fill, brackets::words_hold_results, brackets::low_bits_suffice, brackets::masks_hide_high_bits, brackets::high_bits_reach_low_bits, vstd::bits::lemma_u128_shl_is_mul, brackets::knowing_integers_keeps_values, brackets::division_stays_within_the_dividend, brackets::negative_factors_of_zero, brackets::registers_compute, brackets::computing_registers_hold_results, brackets::bounded_results_have_ends, brackets::registers_keep_low_bits, brackets::computing_registers_hold_brackets };
 impl Order for Range {
     open spec fn le(self, b: Self) -> bool {
         match (self, b) { (Self::Bottom, _) | (_, Self::Unknown) => true, (Self::Bounds(x), Self::Bounds(y)) => x.le(y), _ => false }
@@ -24,6 +24,7 @@ mod brackets {
         if x == 0 || y == 0 { 0 } else if finite(x) && finite(y) { capped(x * y) } else if (x < 0) == (y < 0) { ceiling() } else { floor() }
     }
     pub open spec fn signed_operands(x: int, y: int) -> bool { true }
+    pub open spec fn agree(bits: Option<Integer>, x: int, y: int) -> bool { match bits { Some(r) => r.wrapped(x) == r.wrapped(y), None => x == y } }
     pub open spec fn power(y: int) -> int { if y >= 127 { ceiling() } else { pow2(max(y, 0) as nat) as int } }
     pub open spec fn filled(m: i128) -> bool { m >= 0 && m as u128 & add(m as u128, 1) == 0 }
     pub open spec fn largest_remainder(y: int) -> int { if y >= ceiling() { ceiling() } else { y - 1 } }
@@ -63,6 +64,7 @@ mod brackets {
     pub broadcast proof fn knowing_integers_keeps_values(a: Range, precision: Precision) ensures #[trigger] a.known_integers(precision).values() == a.values() {
         assert(a.known_integers(precision).values() =~= a.values());
     }
+    pub open spec fn nothing() -> Interval { Interval { lower: i128::MAX, upper: i128::MIN } }
     impl Ends {
         pub open spec fn lower(self, end: i128) -> bool {
             match self {
@@ -113,8 +115,16 @@ mod brackets {
         pub open spec fn computed_by(self, r: Integer, a: Range, b: Range, precision: Precision, observed: ObservedBits) -> bool {
             forall |x: int, y: int| modeled(x) && modeled(y) && a.values()(x) && b.values()(y) ==> #[trigger] self.returned_by(r, precision, observed, x, y)
         }
-        pub open spec fn exceeds_registers(self, a: Range, b: Range, domain: Integer, precision: Precision, observed: ObservedBits) -> bool {
-            a.nonempty() && b.nonempty() ==> forall |r: Integer| domain.range().le(#[trigger] r.range()) && self.holds_operands(r, a, b) ==> !self.computed_by(r, a, b, precision, observed)
+        pub open spec fn exceeds_registers(self, a: Range, b: Range, domain: Interval, precision: Precision, observed: ObservedBits) -> bool {
+            a.nonempty() && b.nonempty() ==> forall |r: Integer| domain.le(#[trigger] r.range()) && self.holds_operands(r, a, b) ==> !self.computed_by(r, a, b, precision, observed)
+        }
+        pub open spec fn placed(self, operand: Operand, x: int, y: int) -> int { if operand is Left { self.exact(x, y) } else { self.exact(y, x) } }
+        pub open spec fn accepts(self, operand: Operand, x: int, y: int) -> bool { if operand is Left { self.applies(x, y) } else { self.applies(y, x) } }
+        pub open spec fn reads_alike(self, operand: Operand, observed: Option<Integer>, read: Option<Integer>, x: int, u: int, y: int) -> bool {
+            self.accepts(operand, x, y) && self.accepts(operand, u, y) && agree(read, x, u) ==> agree(observed, self.placed(operand, x, y), self.placed(operand, u, y))
+        }
+        pub open spec fn reads_only(self, operand: Operand, other: Cases<int>, observed: Option<Integer>, read: Option<Integer>) -> bool {
+            forall |x: int, u: int, y: int| other(y) ==> #[trigger] self.reads_alike(operand, observed, read, x, u, y)
         }
         pub open spec fn within_box(self, a: Interval, b: Interval) -> bool {
             forall |x: int, y: int| a.values()(x) && b.values()(y) ==> #[trigger] self.within(x, y)
@@ -441,18 +451,84 @@ mod brackets {
     proof fn wrapped_operands_give_wrapped_results(op: Operator, r: Integer, x: int, y: int)
         requires
             modeled(x), modeled(y), op.within(x, y), op.shifts() ==> y < r.width(),
-            op.depends_on_high_bits() ==> r.range().lower <= x <= r.range().upper && r.range().lower <= y <= r.range().upper,
+            op.depends_on_high_bits() ==> r.range().values()(x) && r.range().values()(y),
         ensures r.wrapped(op.exact(r.wrapped(x), r.wrapped(y))) == r.wrapped(op.exact(x, y)),
     {
-        let (m, u, v) = (r.patterns(), r.wrapped(x), r.wrapped(y));
         r.wrapping_keeps_values_in_range(x); r.wrapping_keeps_values_in_range(y);
-        r.wrapping_keeps_residues(x); r.wrapping_keeps_residues(y);
-        lemma_add_mod_noop(u, v, m); lemma_add_mod_noop(x, y, m);
-        lemma_sub_mod_noop(u, v, m); lemma_sub_mod_noop(x, y, m);
-        lemma_mul_mod_noop(u, v, m); lemma_mul_mod_noop(x, y, m);
-        if op is Shl { lemma_mul_mod_noop_left(u, pow2(y as nat) as int, m); lemma_mul_mod_noop_left(x, pow2(y as nat) as int, m); }
-        if op.is_bitwise() { equal_residues_combine_alike(r, x as i128, y as i128, u as i128, v as i128); }
-        if !op.depends_on_high_bits() { r.equal_residues_wrap_alike(op.exact(u, v), op.exact(x, y)); }
+        r.wrapping_keeps_values_in_range(r.wrapped(x)); r.wrapping_keeps_values_in_range(r.wrapped(y));
+        if !op.depends_on_high_bits() {
+            low_bits_decide_low_bits(op, Operand::Left, r, r.wrapped(x), x, r.wrapped(y));
+            if op is Shl { assert(r.wrapped(y) == y); } else { low_bits_decide_low_bits(op, Operand::Right, r, r.wrapped(y), y, x); }
+        }
+    }
+    proof fn low_bits_decide_low_bits(op: Operator, operand: Operand, r: Integer, x: int, u: int, y: int)
+        requires !op.depends_on_high_bits(), op is Shl ==> operand is Left, modeled(x), modeled(u), modeled(y), r.wrapped(x) == r.wrapped(u),
+        ensures r.wrapped(op.placed(operand, x, y)) == r.wrapped(op.placed(operand, u, y)),
+    {
+        let (m, p) = (r.patterns(), pow2(y as nat) as int);
+        r.wrapping_keeps_residues(x); r.wrapping_keeps_residues(u);
+        lemma_add_mod_noop(x, y, m); lemma_add_mod_noop(u, y, m);
+        lemma_sub_mod_noop(x, y, m); lemma_sub_mod_noop(u, y, m); lemma_sub_mod_noop(y, x, m); lemma_sub_mod_noop(y, u, m);
+        lemma_mul_mod_noop(x, y, m); lemma_mul_mod_noop(u, y, m); lemma_mul_is_commutative(x, y); lemma_mul_is_commutative(u, y);
+        lemma_mul_mod_noop_left(x, p, m); lemma_mul_mod_noop_left(u, p, m);
+        equal_residues_combine_alike(r, x as i128, y as i128, u as i128, y as i128);
+        equal_residues_combine_alike(r, y as i128, x as i128, y as i128, u as i128);
+        r.equal_residues_wrap_alike(op.placed(operand, x, y), op.placed(operand, u, y));
+    }
+    pub broadcast proof fn low_bits_suffice(op: Operator, operand: Operand, other: Range, r: Integer)
+        requires !op.depends_on_high_bits(), op is Shl ==> operand is Left,
+        ensures #[trigger] op.reads_only(operand, other.values(), Some(r), Some(r)),
+    {
+        assert forall |x: int, u: int, y: int| other.values()(y) implies #[trigger] op.reads_alike(operand, Some(r), Some(r), x, u, y) by {
+            if op.accepts(operand, x, y) && op.accepts(operand, u, y) && r.wrapped(x) == r.wrapped(u) { low_bits_decide_low_bits(op, operand, r, x, u, y); }
+        }
+    }
+    pub broadcast proof fn masks_hide_high_bits(operand: Operand, other: Range, observed: Option<Integer>, r: Integer)
+        requires other.masks(r),
+        ensures #[trigger] Operator::And.reads_only(operand, other.values(), observed, Some(r)),
+    {
+        let op = Operator::And;
+        assert forall |x: int, u: int, y: int| other.values()(y) implies #[trigger] op.reads_alike(operand, observed, Some(r), x, u, y) by {
+            if op.accepts(operand, x, y) && op.accepts(operand, u, y) && r.wrapped(x) == r.wrapped(u) {
+                low_bits_decide_low_bits(op, operand, r, x, u, y);
+                let (a, b, c) = (x as i128, u as i128, y as i128);
+                assert(c >= 0 ==> 0 <= a & c && a & c <= c && 0 <= b & c && b & c <= c && a & c == c & a && b & c == c & b) by (bit_vector);
+                r.wrapping_keeps_values_in_range(op.exact(x, y));
+                r.wrapping_keeps_values_in_range(op.exact(u, y));
+            }
+        }
+    }
+    pub broadcast proof fn high_bits_reach_low_bits(op: Operator, operand: Operand, r: Integer)
+        requires op.depends_on_high_bits() || op is Shl && operand is Right,
+        ensures !#[trigger] op.reads_only(operand, Range::Unknown.values(), Some(r), Some(r)),
+    {
+        let m = r.patterns();
+        let (x, u, y) = match (op, operand) {
+            (Operator::Div, Operand::Left) => (0, m, 2),
+            (Operator::Rem, Operand::Left) => (0, m, 3),
+            (Operator::Shr, Operand::Left) => (0, m, 1),
+            (Operator::Div | Operator::Rem, Operand::Right) => (1, 1 + m, 1),
+            _ => (0, m, 1),
+        };
+        let (all, rest) = (pow2(m as nat) as int, pow2((m - r.width()) as nat) as int);
+        lemma2_to64();
+        lemma2_to64_rest();
+        lemma_pow2_strictly_increases(0, m as nat);
+        lemma_basic_div(1, all); lemma_basic_div(1, 1 + m); lemma_small_mod(1, (1 + m) as nat); lemma_div_basics(1);
+        lemma_pow2_adds((m - r.width()) as nat, r.width());
+        assert(pow2(r.width()) == m);
+        assert(all == rest * m);
+        lemma_mod_multiples_basic(rest, m);
+        lemma_mod_multiples_vanish(1, x, m);
+        r.equal_residues_wrap_alike(x, u);
+        let (p, q) = (op.placed(operand, x, y), op.placed(operand, u, y));
+        r.wrapping_keeps_residues(p); r.wrapping_keeps_residues(q);
+        assert(m >= 256 && m % 2 == 0 && m % 3 == 1 && m / 2 < m);
+        lemma_small_mod(0, m as nat); lemma_small_mod(1, m as nat); lemma_small_mod((m / 2) as nat, m as nat);
+        assert(if (op is Div || op is Shr) && operand is Left { p == 0 && q == m / 2 } else if op is Rem { p == 0 && q == 1 } else { p == 1 && q % m == 0 });
+        assert(p % m != q % m);
+        assert(Range::Unknown.values()(y));
+        assert(!op.reads_alike(operand, Some(r), Some(r), x, u, y));
     }
     pub open spec fn low_bits(r: Integer, v: i128) -> u128 { v as u128 & low_bits_mask(r.width()) as u128 }
     proof fn residues_are_low_bits(r: Integer, v: i128) ensures low_bits(r, v) == v as int % r.patterns() {

@@ -20,6 +20,11 @@ macro_rules! integers {
                 match self { $(Self::$unsigned | Self::$int => $ud::BITS,)+ }
             }
 
+            #[cfg_attr(verus_keep_ghost, verus_spec(returns (Interval { lower: 0i128, upper: (self.width() - 1) as i128 })))]
+            pub fn shift_counts(self) -> Interval {
+                Interval::up_to(self.bits() as i128 - 1)
+            }
+
             pub fn signed(self) -> bool {
                 matches!(self, $(Self::$int)|+)
             }
@@ -96,6 +101,13 @@ impl Interval {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures exists |j: Interval| #[trigger] least(self, domain.range(), j) && j.narrowest(out)))]
     pub fn include(self, domain: Integer) -> Option<Integer> {
         self.join(domain.limits()).coverage().0
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        out matches Some(r) ==> self.le(r.range()) && (domain.range().le(r.range()) || r.width() == 64 && forall |s: Integer| self.le(#[trigger] s.range()) ==> !domain.range().le(s.range())),
+        out is None ==> forall |s: Integer| !self.le(#[trigger] s.range())))]
+    pub fn register(self, domain: Integer) -> Option<Integer> {
+        self.include(domain)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
