@@ -42,6 +42,9 @@ impl<'h> Solver<'h, '_> {
             Expr::Call { .. } if matches!(self.types.widened(ty), Ty::NUMBER | Ty::INT32) => {
                 self.returned_range(reader, expr)
             }
+            _ if matches!(self.types.widened(ty), Ty::NUMBER | Ty::INT32) => {
+                self.member_range(reader, expr)
+            }
             _ => Range::Unknown,
         };
         self.type_range(ty).intersect(computed)

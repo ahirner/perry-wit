@@ -1,6 +1,6 @@
 verus! {
 broadcast use { naming::shared_name, crate::adapters::interned, crate::subscriptions::ordering::fact_unique, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_any_succ, crate::law::any_here, Seq::<_>::lemma_take_len };
-use crate::{Reader, subscriptions::{Moment, history, reads_stay_current}};
+use crate::{Reader, law::Order, subscriptions::{Moment, history, reads_stay_current}};
 
 mod naming {
 use super::*;
@@ -87,6 +87,18 @@ pub(super) open spec fn disturbs(t: &TypeTable, field: Property, stored: Selecto
         Selector::Prototype | Selector::Integrity | Selector::Reentry => true,
         _ => false,
     }
+}
+spec fn supplies(t: &TypeTable, field: Property, row: (Selector, Range)) -> Range {
+    match row.0 {
+        Selector::Member(Part::Data, k) if overlap(t, k, field) => row.1,
+        Selector::Absent(_) | Selector::Integrity => Range::Bottom,
+        stored => if disturbs(t, field, stored) { Range::Unknown } else { Range::Bottom },
+    }
+}
+spec fn exceeds(t: &TypeTable, field: Property, bound: Range) -> spec_fn((Selector, Range)) -> bool { |r: (Selector, Range)| !supplies(t, field, r).le(bound) }
+/// A read lies within a bound exactly when every number that can be stored there does.
+pub(super) closed spec fn joins_supplied_ranges(t: &TypeTable, field: Property, known: bool, rows: Seq<(Selector, Range)>, out: Range) -> bool {
+    forall |bound: Range| #[trigger] out.le(bound) <==> (known || bound is Unknown) && !rows.any(exceeds(t, field, bound))
 }
 spec fn sole(t: &TypeTable, field: Property, rows: Seq<Row>, slot: Option<LocId>) -> bool {
     let exact = Selector::Member(Part::Data, field);

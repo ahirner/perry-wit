@@ -761,6 +761,43 @@ impl Solver<'_, '_> {
         ))))
     }
 
+    pub(in crate::engine::solve) fn member_range(
+        &mut self,
+        reader: InstanceId,
+        expr: &Expr,
+    ) -> Range {
+        let (Some((object, key)), Some(index)) =
+            (hir_compat::member(expr), self.index.expressions.index(expr))
+        else {
+            return Range::Unknown;
+        };
+        let base = self.operand(object);
+        let site = Site::new(reader, Operation::Expression(index));
+        match self.property_key(site, base.ty, key) {
+            Some(key) => self.held_range(reader, base.origin, key),
+            None => Range::Bottom,
+        }
+    }
+
+    pub(in crate::engine::solve) fn held_range(
+        &mut self,
+        reader: InstanceId,
+        holders: Provenance,
+        field: Property,
+    ) -> Range {
+        let members = match holders {
+            Provenance::Pending => return Range::Bottom,
+            Provenance::Known(members) if members != Members::Empty => members,
+            _ => return Range::Unknown,
+        };
+        let mut range = Range::Bottom;
+        let mut ids = members.walk();
+        while let Some(id) = ids.next(&self.facts.origins.sets) {
+            range = range.join(self.facts.supplied_range(self.types, reader, id, field));
+        }
+        range
+    }
+
     pub(in crate::engine::solve) fn array_object(&mut self, inst: InstanceId, expr: &Expr) -> Ty {
         if let Some(base) = self.array_origin(inst, expr) {
             self.facts.require_properties(base);

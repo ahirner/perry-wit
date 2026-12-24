@@ -1,4 +1,4 @@
-use super::property::exclusive_data;
+use super::property::{exclusive_data, supplied_range};
 use super::*;
 use perry_mir::join::Monotone;
 
@@ -195,42 +195,59 @@ impl Origins {
         target: Target,
         field: Property,
     ) -> Option<LocId> {
+        exclusive_data(types, field, self.suppliers(target, field))
+    }
+
+    fn suppliers(
+        &self,
+        target: Target,
+        field: Property,
+    ) -> impl Iterator<Item = (Selector, LocId)> + '_ {
         let mut cursor = self.candidates(target, Member(Data, field));
-        if let Cursor::Sparse {
-            named,
-            computed,
-            reconfigured,
-        } = cursor
-        {
-            if named[0].is_none() && (computed.is_none() || matches!(field, Property::Field(_))) {
-                return None;
-            }
-            if [
-                Selector::Prototype,
-                Selector::Integrity,
-                Member(Getter, field),
-                Member(Setter, field),
-            ]
+        let listed = matches!(cursor, Cursor::All(Some(_)));
+        let unlisted = [
+            Selector::Prototype,
+            Selector::Integrity,
+            Member(Getter, field),
+            Member(Setter, field),
+            Selector::Reconfigured(field),
+        ]
+        .map(|key| {
+            let row = self.slots.locate((target, key)).filter(|_| !listed)?;
+            Some((key, self.slots.row(row).1.slot))
+        });
+        unlisted
             .into_iter()
-            .any(|key| self.slots.locate((target, key)).is_some())
-                || reconfigured
-                    && self
-                        .slots
-                        .locate((target, Selector::Reconfigured(field)))
-                        .is_some()
-            {
-                return None;
-            }
-        }
-        exclusive_data(
-            types,
-            field,
-            std::iter::from_fn(|| cursor.entry(&self.slots)),
-        )
+            .flatten()
+            .chain(std::iter::from_fn(move || cursor.entry(&self.slots)))
+    }
+
+    fn holds_only_stored_values(&self, base: OriginId) -> bool {
+        let object = &self.objects[base];
+        matches!(object.visibility, Visibility::Private)
+            && matches!(object.name, Origin::Alloc(site)
+                if site.expression().is_some_and(|index| self.literals.contains(index.index())))
     }
 }
 
 impl Facts {
+    pub(super) fn supplied_range(
+        &mut self,
+        types: &TypeTable,
+        reader: InstanceId,
+        base: OriginId,
+        field: Property,
+    ) -> Range {
+        self.subscriptions.project(reader, Fact::Origin(base));
+        let known = self.origins.holds_only_stored_values(base);
+        let rows = self.origins.suppliers(Target::Named(base), field);
+        let rows = rows.map(|(key, slot)| {
+            self.subscriptions.project(reader, Fact::Storage(slot));
+            (key, self.values[slot].range)
+        });
+        supplied_range(types, field, known, rows)
+    }
+
     pub(super) fn projections<'a>(
         &'a mut self,
         types: &'a TypeTable,

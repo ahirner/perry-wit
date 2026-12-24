@@ -521,6 +521,17 @@ impl Selector {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires finite(rows), ensures joins_supplied_ranges(types, field, known, rows.remaining(), out)))]
+pub(super) fn supplied_range(
+    types: &TypeTable,
+    field: Property,
+    known: bool,
+    rows: impl Iterator<Item = (Selector, Range)>,
+) -> Range {
+    let _ = (types, field, known, rows);
+    Range::Unknown
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(out => requires finite(candidates), ensures exclusive(types, field, candidates.remaining(), out)))]
 pub(super) fn exclusive_data(
     types: &TypeTable,
