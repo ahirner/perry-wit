@@ -574,9 +574,12 @@ impl Solver {
             return facts;
         }
         if kind == OperationKind::Project(Projection::ToNumber) {
-            // An absent operand can yield NaN even when every present value is an integer.
             let input = operation.get_operand(0);
             let value = self.analysis.states[id].value(input);
+            if value.presence.absent.is_none() {
+                return ValueFacts::numeric(value.domain, value.range);
+            }
+            // An absent operand can yield NaN even when every present value is an integer.
             let domain = value.joined_domain(ValueFacts::numeric(Fact::Original, Range::Unknown));
             return ValueFacts::numeric(domain, Range::Unknown);
         }
@@ -651,13 +654,14 @@ impl Solver {
                 );
             }
         }
+        let known = heap_facts.or_else(|| {
+            let index = kind.aliased_operand()?;
+            Some(self.analysis.states[id].value(operation.get_operand(index)))
+        });
         let outcome = match kind {
             OperationKind::Rejected => Outcomes::REJECTED,
-            OperationKind::Combine(_) => heap_facts
-                .unwrap_or_default()
-                .outcome
-                .join(Outcomes::PENDING),
-            _ => heap_facts.map_or_else(
+            OperationKind::Combine(_) => known.unwrap_or_default().outcome.join(Outcomes::PENDING),
+            _ => known.map_or_else(
                 || Outcomes::unknown(ctx, result.get_type(ctx)),
                 |facts| facts.outcome,
             ),
@@ -671,12 +675,12 @@ impl Solver {
             Fact::Literal
         } else if let Some(integer) = Integer::from_type(ctx, result.get_type(ctx)) {
             Fact::Integer(integer)
-        } else if let Some(facts) = heap_facts {
+        } else if let Some(facts) = known {
             facts.domain
         } else {
             Fact::Original
         };
-        let range = if let Some(facts) = heap_facts {
+        let range = if let Some(facts) = known {
             facts.range
         } else if let Some(value) = number {
             Range::Bounds(value.interval()).clamp(fact.integer())

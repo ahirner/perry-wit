@@ -466,6 +466,7 @@ fn predicate(
                         return None;
                     };
                     (crate::scalar::is_bool(ctx, tested)
+                        && crate::optional::absence(ctx, constant.get_type(ctx)).is_none()
                         && lower == upper
                         && (lower == 0 || lower == 1))
                         .then_some((tested, lower != 0))
