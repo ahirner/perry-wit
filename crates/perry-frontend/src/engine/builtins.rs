@@ -13,11 +13,6 @@ use perry_mir::{
 };
 use pliron::context::Context;
 
-pub(crate) const URL_STRING_FIELDS: &[&str] = &[
-    "href", "protocol", "pathname", "username", "password", "hash", "search", "host", "hostname",
-    "port", "origin",
-];
-
 pub(super) fn native_kind(ctx: &Context, decls: &Declarations<'_>, kind: TyKind) -> Option<Kind> {
     let TyKind::Named(name) = kind else {
         return None;
@@ -392,7 +387,6 @@ pub(crate) fn hir_intrinsic<'h>(
         Expr::EncodeURIComponent(v) => EncodeUriComponent(string(v));
         Expr::EnvGet(name) => EnvGet(Literal(name));
         Expr::UrlSearchParamsNew(v) => ParamsNew(optional_string(v.as_deref()));
-        Expr::UrlGetSearchParams(v) => UrlSearchParams(Required(v, Kind::Url, "a URL"));
         Expr::CryptoRandomFillSync { buffer, offset, size }
             if matches!((&**offset, &**size), (Expr::Undefined, Expr::Undefined)) =>
                 BytesFillRandom(Required(buffer, Kind::Bytes, "a Uint8Array"));
@@ -561,17 +555,6 @@ pub(crate) fn property_type(
         }
         _ => None,
     }
-    .or_else(|| {
-        let (name, _) = types.kind(stripped).nominal()?;
-        if !decls.unshadowed(name) || name.get(ctx) != "URL" {
-            return None;
-        }
-        match property {
-            "searchParams" => Some(native_ty(ctx, types, Kind::SearchParams)),
-            field if URL_STRING_FIELDS.contains(&field) => Some(Ty::STRING),
-            _ => None,
-        }
-    })
 }
 
 pub(crate) fn index_type(
