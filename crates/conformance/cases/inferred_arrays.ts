@@ -103,3 +103,9 @@ console.log(JSON.stringify(decoded));
   cell.push("text");
   console.log("any-array-writes", JSON.stringify(cell), typeof cell[0]);
 }
+{
+  const scaled = (next: (x: number) => number[], k: number) => (x: number) => next(x * k);
+  const list = scaled(scaled(x => [x], 2), 3)(1);
+  list.push(parseInt("4503599627370497"));
+  console.log("unreached-dispatch", list.join());
+}

@@ -128,7 +128,9 @@ impl Queue {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(job => requires old(self).sound(), ensures final(self).sound(), old(self).serves(*final(self), job)))]
     pub(super) fn pop(&mut self) -> Option<Job> {
-        let job = self.pending.pop_front()?;
+        let Some(job) = self.pending.pop_front() else {
+            return self.waiting.pop_front();
+        };
         self.queued.remove(&job);
         Some(job)
     }

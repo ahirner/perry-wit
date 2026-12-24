@@ -128,6 +128,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Queue::revisit` | Queue the operation at the first-pass cursor | Operation revisits, work only |
 | `Queue::revisit` | Ignore a changed demand on a joined promise | Dependency routing |
 | `Queue::pop` | Leave the popped job marked as queued | MIR queue |
+| `Queue::pop` | Run dry while calls wait | MIR queue |
 | `deliver_demand` | Deliver no demand to the return sites | `optimization_test::integers::bitwise_operands_compute_in_32_bit_registers` |
 | `Width::join` | Keep the left width when no integer holds both | Monotone updates |
 | `Interval::coverage` | Prefer signed integers | Integer coverage |

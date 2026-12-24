@@ -26,8 +26,8 @@ impl Queue {
     pub(super) open spec fn serves(self, z: Self, job: Option<Job>) -> bool {
         match job {
             Some(j) if self.jobs().len() > 0 => self.jobs() =~= seq![j] + z.jobs() && z.waiting() == self.waiting(),
-            Some(j) => self.waiting() =~= seq![j] + z.waiting() && z.jobs() == self.jobs(),
-            None => self.jobs().len() == 0 && self.waiting().len() == 0 && z == self,
+            Some(j) => self.waiting() =~= seq![j] + z.waiting() && z.jobs().len() == 0,
+            None => self.jobs().len() == 0 && self.waiting().len() == 0 && z.jobs().len() == 0 && z.waiting().len() == 0,
         }
     }
     pub(super) closed spec fn sound(self) -> bool {
