@@ -293,7 +293,7 @@ impl Roots {
                 self.snapshot.push(table);
             }
             // SAFETY: this collection has exclusive access to the instance's queues.
-            let finalizers = unsafe { &mut *crate::region::perry_finalizers() };
+            let finalizers = unsafe { &mut *crate::region::finalizers() };
             let registrations = &finalizers.registrations;
             if registrations.capacity > 0 {
                 self.snapshot

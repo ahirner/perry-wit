@@ -285,7 +285,7 @@ impl FunctionLowering<'_, '_> {
                 })
         {
             self.drain_jobs(ctx);
-            self.runtime_void(ctx, Runtime::TaskCloseSet, vec![]);
+            self.runtime_void(ctx, Runtime::TaskFinishSync, vec![]);
         }
     }
 

@@ -44,6 +44,8 @@ pub(crate) struct ProgramFlags {
     pub(crate) uses_global_this: bool,
     pub(crate) reads_prototype: bool,
     pub(crate) reads_to_string_tag: bool,
+    /// Error messages name the class of a receiver.
+    pub(crate) labels_receivers: bool,
     pub(super) mutates_dynamic: bool,
     pub(super) shows_descriptors: bool,
     pub(super) coerces_array_length: bool,

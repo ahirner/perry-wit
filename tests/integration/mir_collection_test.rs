@@ -100,6 +100,23 @@ export function run(step: number): number {
     assert_eq!(program.throwing("run", 1.0), (42.0, 0));
     assert_eq!(program.throwing("run", 2.0), (43.0, 0));
     assert_eq!(program.throwing("run", 3.0), (43.0, 0));
+
+    let mut program = Program::checked(
+        r#"
+const registry = new FinalizationRegistry<number>(() => { process.exit(0); });
+export function run(step: number): number {
+    if (step === 0) registry.register({}, step);
+    return step;
+}
+"#,
+        "exit.ts",
+    );
+    program.stress_collection(true);
+    let run = program
+        .instance
+        .get_typed_func::<f64, (f64, i32)>(&mut program.store, "run")
+        .unwrap();
+    assert!((0..2).any(|step| run.call(&mut program.store, f64::from(step)).is_err()));
 }
 
 #[test]

@@ -174,6 +174,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Table::take` | Return a row whose registry is gone | Registrations |
 | `reach::settle` | Mark the value before its key is alive | Weak reachability |
 | `reach::settle` | Forget an entry without marking its value | Weak reachability |
+| `perry_exit` | Leave the outcome of the task open | `command_test::nested_exits_and_uncaught_exceptions_decide_the_command_result` |
 | `deliver_demand` | Deliver no demand to the return sites | `optimization_test::integers::bitwise_operands_compute_in_32_bit_registers` |
 | `Width::join` | Keep the left width when no integer holds both | Monotone updates |
 | `Interval::coverage` | Prefer signed integers | Integer coverage |

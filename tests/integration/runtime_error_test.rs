@@ -107,8 +107,8 @@ export function json() {
 }
 
 #[test]
-fn string_conversion_observes_an_own_tag_on_records_and_rejections() {
-    let source = r#"
+fn tags_name_records_rejections_and_incompatible_receivers() {
+    let tagged = r#"
 async function reject(value) { throw { ...value, id: 1 }; }
 export async function run() {
   const key = Symbol.toStringTag;
@@ -119,10 +119,22 @@ export async function run() {
   return 3;
 }
 "#;
-    assert_eq!(
-        Program::checked(source, "record-tag.ts").outcome("run", &[]),
-        (0.0, 0)
-    );
+    let receivers = r#"
+export function run() {
+  let named = 0;
+  for (const [receiver, name] of [[Math, "Math"], [JSON, "JSON"], [Reflect, "Reflect"], [[1], "Array"]]) {
+    try { FinalizationRegistry.prototype.unregister.call(receiver as any, {}); }
+    catch (error) { if ((error as Error).message.endsWith(`receiver [object ${name}]`)) named++; }
+  }
+  return named - 4;
+}
+"#;
+    for source in [tagged, receivers] {
+        assert_eq!(
+            Program::checked(source, "tag.ts").outcome("run", &[]),
+            (0.0, 0)
+        );
+    }
 }
 
 #[test]

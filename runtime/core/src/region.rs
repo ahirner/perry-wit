@@ -77,13 +77,13 @@ pub struct Task {
     /// none exists).
     pub(crate) set: u32,
     /// The promise that an async export settles and its callback reads.
-    result: *mut u8,
+    pub(crate) result: *mut u8,
     /// The thrown exception object on its way to a handler (`crate::exception`), or null when
     /// the status alone describes the failure.
     pub(crate) exception: *mut u8,
     /// Console output (`crate::io`): stdout, stderr.
     pub(crate) outputs: [crate::io::Output; 2],
-    /// A command's result once decided (`crate::io::perry_command_outcome`).
+    /// The result once `process.exit` or `crate::io::perry_command_outcome` decides it.
     pub(crate) outcome: Option<u32>,
     /// Status of the last runtime service that threw (`crate::exception::raise`), taken by
     /// compiled code with `perry_status`.
@@ -95,6 +95,11 @@ pub struct Task {
 }
 
 impl Task {
+    /// No guest code runs after `process.exit` or once a command's result is decided.
+    pub(crate) fn has_ended(&self) -> bool {
+        self.outcome.is_some()
+    }
+
     /// Active observer and host-operation roots.
     pub(crate) unsafe fn trace_roots(&self, roots: &mut alloc::vec::Vec<*mut u8>) {
         roots.extend([
@@ -637,12 +642,19 @@ pub extern "C" fn perry_kept_objects() -> *mut *mut u8 {
     return ptr::null_mut();
 }
 
+#[cfg(feature = "ephemerons")]
+pub(crate) fn finalizers() -> *mut perry_abi::rows::Finalizers {
+    &raw mut runtime().finalizers
+}
+
+/// The instance's registrations while the current task can run their callbacks.
 #[unsafe(no_mangle)]
 pub extern "C" fn perry_finalizers() -> *mut perry_abi::rows::Finalizers {
     #[cfg(feature = "ephemerons")]
-    return &raw mut runtime().finalizers;
-    #[cfg(not(feature = "ephemerons"))]
-    return ptr::null_mut();
+    if !current().has_ended() {
+        return finalizers();
+    }
+    ptr::null_mut()
 }
 
 /// The weak property table lives as long as the objects it indexes.

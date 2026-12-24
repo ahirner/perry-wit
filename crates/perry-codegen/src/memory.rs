@@ -60,6 +60,12 @@ pub(crate) fn needs_collector(
     summaries: &perry_mir::ProgramFacts,
 ) -> Result<bool> {
     use pliron::builtin::op_interfaces::SymbolOpInterface;
+    if functions
+        .iter()
+        .any(|function| perry_mir::is_finalization_job(ctx, function))
+    {
+        return Ok(true);
+    }
     let initialized = summaries.effects(&crate::module::INITIALIZER).is_some();
     for function in functions {
         let name = function.get_symbol_name(ctx);

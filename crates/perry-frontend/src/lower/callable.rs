@@ -329,7 +329,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         let global = self.intrinsic(ctx, Intrinsic::JsonInstallPrototypes, vec![registry]);
         let slot = self.named_global_slot(ctx, "globalThis".into(), global.get_type(ctx))?;
         self.store(ctx, slot, global);
-        let mut install_to_string_tags = spec.flags.reads_to_string_tag;
+        let mut install_to_string_tags = spec.flags.reads_to_string_tag
+            || spec.flags.labels_receivers
+                && spec.flags.homes.intersects(Homes::of(Home::NAMESPACES));
         let mut typed_array_tag_getter = None;
         let mut statics = std::collections::HashMap::from([(Home::Global.name(), global)]);
         let freeze = spec.freezes_intrinsics();

@@ -271,6 +271,35 @@ console.log("unreachable");
     assert!(run.ok);
     assert_eq!(run.stdout, "a\n");
 
+    for (source, output) in [
+        (
+            r#"
+queueMicrotask(() => { console.log("job"); process.exit(1); });
+queueMicrotask(() => { console.log("next job"); });
+setTimeout(() => { console.log("timer"); }, 1);
+console.log("main");
+"#,
+            "main\njob\n",
+        ),
+        (
+            r#"
+const registry = new FinalizationRegistry<number>(() => { console.log("cleanup"); process.exit(1); });
+function register() { for (let i = 0; i < 3; i++) registry.register({ i }, i); }
+register();
+setTimeout(() => { console.log("timer"); }, 1);
+await 0;
+let size = 0;
+for (let i = 0; i < 60000; i++) size += JSON.stringify({ i, s: "x" + i }).length;
+console.log("main");
+"#,
+            "main\ncleanup\n",
+        ),
+    ] {
+        let run = execute(source).await?;
+        assert!(!run.ok);
+        assert_eq!(run.stdout, output);
+    }
+
     let run = execute(r#"console.log("x"); throw new TypeError("bad");"#).await?;
     assert!(!run.ok);
     assert_eq!(run.stdout, "x\n");
@@ -394,14 +423,16 @@ export function double(x: number) {
         pending.contains("top-level statements leave asynchronous work pending"),
         "{pending}"
     );
-    let pending = error(
-        "func",
+    for source in [
         "import { setTimeout } from 'node:timers/promises'; export function double(x: number) { queueMicrotask(() => { setTimeout(1); }); return x * 2; }",
-    );
-    assert!(
-        pending.contains("double can start asynchronous host work"),
-        "{pending}"
-    );
+        "import { setTimeout } from 'node:timers/promises'; const registry = new FinalizationRegistry(() => { setTimeout(1); }); export function double(x: number) { registry.register({}, x); return x * 2; }",
+    ] {
+        let pending = error("func", source);
+        assert!(
+            pending.contains("double can start asynchronous host work"),
+            "{pending}"
+        );
+    }
     for source in [
         "import { setTimeout } from 'node:timers/promises'; await setTimeout(1); export function double(x: number): number { return x * 2; }",
         "const body = new Response(new Uint8Array([1])).body; if (body !== null) { for await (const _ of body) {} } export function double(x: number): number { return x * 2; }",
