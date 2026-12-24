@@ -15,6 +15,7 @@ use pliron::{
     },
     common_traits::Verify,
     context::{Context, Ptr},
+    graph::dominance::DomInfo,
     identifier::Identifier,
     op::Op,
     operation::Operation,
@@ -196,6 +197,8 @@ struct Body {
     signature: TypedHandle<FunctionType>,
     constraints: Box<[Constraint]>,
     dependents: Dependents,
+    /// The comparisons that hold wherever an arithmetic operation runs.
+    orders: HMap<Ptr<Operation>, Box<[guards::Order]>>,
     parameters: ISet<Value>,
     returns: std::rc::Rc<[Box<[Value]>]>,
     wit: Option<Declared>,
@@ -243,6 +246,7 @@ impl Body {
         effects: crate::effects::Effects,
         operations: Vec<(Ptr<Operation>, OperationKind, Option<usize>)>,
         retained: &mut ISet<Value>,
+        dominance: &mut DomInfo,
     ) -> Result<Self> {
         let fn_ty = function.get_type(ctx);
         let mut constraints = Vec::with_capacity(operations.len());
@@ -257,6 +261,8 @@ impl Body {
             .transpose()?
             .map(|ty| Declared::of(ctx, ty));
         let exported = crate::calls::is_exported(ctx, &function);
+        let guards = guards::Orders::of(ctx, &function);
+        let mut orders = HMap::new();
         for (op, kind, target) in operations {
             let index = constraints.len();
             if kind == OperationKind::JsonDecode && Operation::is_op::<crate::JsonCopyOp>(op, ctx) {
@@ -306,6 +312,21 @@ impl Body {
                     );
                 }
             }
+            if kind.integer_arithmetic().is_some()
+                && let Some(block) = operation.get_parent_block()
+            {
+                let mut holding = Vec::new();
+                for value in operation.operands() {
+                    for order in guards.at(ctx, dominance, block, value) {
+                        listen(order.smaller, index, Port::Operand);
+                        listen(order.larger, index, Port::Operand);
+                        holding.push(order);
+                    }
+                }
+                if !holding.is_empty() {
+                    orders.insert(op, holding.into_boxed_slice());
+                }
+            }
             constraints.push(Constraint::Op {
                 op,
                 kind,
@@ -344,6 +365,7 @@ impl Body {
             effects,
             constraints: constraints.into(),
             dependents: Dependents::build(dependent_entries),
+            orders,
             parameters: function
                 .get_entry_block(ctx)
                 .deref(ctx)
@@ -713,9 +735,14 @@ impl Analysis for Specializations {
         "perry-specializations"
     }
 
-    fn compute(root: Ptr<Operation>, ctx: &Context, _: &mut AnalysisManager) -> Result<Self> {
+    fn compute(
+        root: Ptr<Operation>,
+        ctx: &Context,
+        analyses: &mut AnalysisManager,
+    ) -> Result<Self> {
         let mut roots = IMap::default();
-        let facts = ProgramFacts::solve(root, ctx, Some(&mut roots))?;
+        let mut dominance = analyses.get_analysis_mut::<DomInfo>(root, ctx)?;
+        let facts = ProgramFacts::solve(root, ctx, &mut dominance, Some(&mut roots))?;
         Ok(Self { facts, roots })
     }
 }
@@ -725,8 +752,13 @@ impl Analysis for ProgramFacts {
         "perry-program-facts"
     }
 
-    fn compute(root: Ptr<Operation>, ctx: &Context, _: &mut AnalysisManager) -> Result<Self> {
-        Self::solve(root, ctx, None)
+    fn compute(
+        root: Ptr<Operation>,
+        ctx: &Context,
+        analyses: &mut AnalysisManager,
+    ) -> Result<Self> {
+        let mut dominance = analyses.get_analysis_mut::<DomInfo>(root, ctx)?;
+        Self::solve(root, ctx, &mut dominance, None)
     }
 }
 
@@ -778,6 +810,7 @@ impl ProgramFacts {
     fn solve(
         root: Ptr<Operation>,
         ctx: &Context,
+        dominance: &mut DomInfo,
         mut roots: Option<&mut IMap<usize, FuncOp>>,
     ) -> Result<Self> {
         let limits = root
@@ -801,7 +834,14 @@ impl ProgramFacts {
                     .map(|(&function, (effects, operations))| {
                         Ok((
                             function.get_symbol_name(ctx),
-                            Body::new(ctx, function, effects, operations, &mut retained)?,
+                            Body::new(
+                                ctx,
+                                function,
+                                effects,
+                                operations,
+                                &mut retained,
+                                dominance,
+                            )?,
                         ))
                     })
                     .collect::<Result<_>>()?,

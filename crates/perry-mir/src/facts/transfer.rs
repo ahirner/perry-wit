@@ -1,7 +1,7 @@
 use super::{
     Constraint, Demand, Fact, Integer, Interval, MirInteger, ObservedBits, Outcomes, Precision,
     Presence, Range, Representation, Solver, ValueFacts, Width, Work, arithmetic_range,
-    comparison_domain, declared, guards::orders, integral, precision,
+    comparison_domain, declared, integral, precision,
 };
 use crate::{
     attrs::{BinaryKind, Integral},
@@ -196,65 +196,6 @@ impl Solver {
             &mut self.analysis.states[child].results[position].demand,
             incoming,
         );
-    }
-
-    fn guarded_arithmetic_ranges(
-        &self,
-        ctx: &Context,
-        id: usize,
-        op: Ptr<Operation>,
-        inputs: [Value; 2],
-    ) -> [Range; 2] {
-        let mut ranges = inputs.map(|input| self.analysis.states[id].range(input));
-        let Some(origin) = op.deref(ctx).get_parent_block() else {
-            return ranges;
-        };
-        let mut block = origin;
-        let order = loop {
-            if block.num_preds(ctx) != 1 {
-                return ranges;
-            }
-            let predecessor = block.get_pred(ctx, 0);
-            let Some(terminator) = predecessor.deref(ctx).get_terminator(ctx) else {
-                return ranges;
-            };
-            let operation = terminator.deref(ctx);
-            if let Some(branch) = Operation::get_op::<CondBrOp>(terminator, ctx) {
-                let Some(order) = orders(ctx, &branch)
-                    .into_iter()
-                    .flatten()
-                    .find(|order| order.target == block)
-                else {
-                    return ranges;
-                };
-                break order;
-            }
-            if operation.get_num_successors() != 1 || predecessor == origin {
-                return ranges;
-            }
-            block = predecessor;
-        };
-        for (input, range) in inputs.into_iter().zip(&mut ranges) {
-            if !matches!(range, Range::Bounds(_)) {
-                continue;
-            }
-            let bound = if input == order.smaller {
-                order.larger
-            } else if input == order.larger {
-                order.smaller
-            } else {
-                continue;
-            };
-            let Some(bound) = bound
-                .defining_op()
-                .and_then(|op| integral(ctx, op))
-                .map(Integral::interval)
-            else {
-                continue;
-            };
-            *range = order.constrain(input, *range, Range::Bounds(bound));
-        }
-        ranges
     }
 
     /// Compute the fact and range of integer arithmetic `result` of `inputs`, whose operand
@@ -667,7 +608,16 @@ impl Solver {
             for input in [lhs, rhs] {
                 self.require(id, input, Demand::Observed(width));
             }
-            let ranges = self.guarded_arithmetic_ranges(ctx, id, op, [lhs, rhs]);
+            let state = &self.analysis.states[id];
+            let orders = self.analysis.body(id).orders.get(&op);
+            let ranges = [lhs, rhs].map(|input| {
+                orders
+                    .into_iter()
+                    .flatten()
+                    .fold(state.range(input), |range, order| {
+                        order.constrain(input, range, |bound| state.range(bound))
+                    })
+            });
             return self.arithmetic_result(ctx, id, kind, &[lhs, rhs], ranges, result);
         }
         if matches!(

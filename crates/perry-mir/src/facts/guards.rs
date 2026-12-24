@@ -36,19 +36,66 @@ pub(crate) struct Order {
 }
 
 impl Order {
-    pub(super) fn constrain(&self, value: Value, range: Range, bound: Range) -> Range {
+    pub(super) fn constrain(
+        &self,
+        value: Value,
+        range: Range,
+        bound: impl Fn(Value) -> Range,
+    ) -> Range {
         if value == self.smaller {
-            range.below(bound, self.strict)
+            range.below(bound(self.larger), self.strict)
         } else if value == self.larger {
-            range.above(bound, self.strict)
+            range.above(bound(self.smaller), self.strict)
         } else {
             range
         }
     }
 }
 
+#[derive(Default)]
+pub(super) struct Orders(HMap<Value, Vec<Order>>);
+
+impl Orders {
+    pub(super) fn of(ctx: &Context, function: &FuncOp) -> Self {
+        let mut orders = Self::default();
+        for block in function.get_region(ctx).deref(ctx).iter(ctx) {
+            if let Some(branch) = conditional_branch(ctx, block) {
+                orders.add(ctx, &branch);
+            }
+        }
+        orders
+    }
+
+    fn add(&mut self, ctx: &Context, branch: &CondBrOp) {
+        for order in orders(ctx, branch).into_iter().flatten() {
+            for value in [order.smaller, order.larger] {
+                self.0.entry(value).or_default().push(order);
+            }
+        }
+    }
+
+    pub(super) fn at<'a>(
+        &'a self,
+        ctx: &'a Context,
+        dominance: &'a mut DomInfo,
+        block: Ptr<BasicBlock>,
+        value: Value,
+    ) -> impl Iterator<Item = Order> + 'a {
+        self.0
+            .get(&value)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(move |order| dominates(ctx, dominance, order.target, block))
+    }
+}
+
+fn conditional_branch(ctx: &Context, block: Ptr<BasicBlock>) -> Option<CondBrOp> {
+    Operation::get_op::<CondBrOp>(block.deref(ctx).get_terminator(ctx)?, ctx)
+}
+
 /// The comparisons established by the two arms of a conditional branch.
-pub(super) fn orders(ctx: &Context, branch: &CondBrOp) -> [Option<Order>; 2] {
+fn orders(ctx: &Context, branch: &CondBrOp) -> [Option<Order>; 2] {
     let terminator = branch.get_operation();
     let Some(compare) = branch
         .get_operand_condition(ctx)
@@ -96,7 +143,7 @@ pub(crate) struct GuardedFacts<'a> {
     ctx: &'a Context,
     facts: &'a ProgramFacts,
     cache: HMap<(Ptr<BasicBlock>, Value), Range>,
-    orders: HMap<Value, Vec<Order>>,
+    orders: Orders,
     /// The function body, whose dominator tree orders the branch edges.
     region: Ptr<Region>,
     /// The condition and the truth holding in each branch successor with a single predecessor.
@@ -107,15 +154,11 @@ pub(crate) struct GuardedFacts<'a> {
 
 impl<'a> GuardedFacts<'a> {
     pub(crate) fn new(ctx: &'a Context, facts: &'a ProgramFacts, function: &FuncOp) -> Self {
-        let mut by_operand: HMap<_, Vec<_>> = HMap::new();
+        let mut orders = Orders::default();
         let mut branches = HMap::new();
         let region = function.get_region(ctx);
         for block in region.deref(ctx).iter(ctx) {
-            let Some(branch) = block
-                .deref(ctx)
-                .get_terminator(ctx)
-                .and_then(|op| Operation::get_op::<CondBrOp>(op, ctx))
-            else {
+            let Some(branch) = conditional_branch(ctx, block) else {
                 continue;
             };
             for (index, target) in branch.get_operation().deref(ctx).successors().enumerate() {
@@ -125,16 +168,12 @@ impl<'a> GuardedFacts<'a> {
                     branches.insert(target, (condition, truth));
                 }
             }
-            for order in orders(ctx, &branch).into_iter().flatten() {
-                for value in [order.smaller, order.larger] {
-                    by_operand.entry(value).or_default().push(order);
-                }
-            }
+            orders.add(ctx, &branch);
         }
         Self {
             ctx,
             facts,
-            orders: by_operand,
+            orders,
             cache: HMap::new(),
             region,
             branches,
@@ -149,12 +188,7 @@ impl<'a> GuardedFacts<'a> {
         block: Ptr<BasicBlock>,
         value: Value,
     ) -> impl Iterator<Item = Order> + 'b {
-        self.orders
-            .get(&value)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(move |order| dominates(self.ctx, dominance, order.target, block))
+        self.orders.at(self.ctx, dominance, block, value)
     }
 
     /// The conditions and their truth on the branch edges into `block` and its dominators.
@@ -397,12 +431,7 @@ impl<'a> GuardedFacts<'a> {
         // Bounds for both operands exclude NaN, including on a false edge.
         if matches!(self.facts.range(ctx, value), Range::Bounds(_)) {
             for order in self.orders_at(dominance, block, value) {
-                let other = if value == order.smaller {
-                    order.larger
-                } else {
-                    order.smaller
-                };
-                range = order.constrain(value, range, self.facts.range(ctx, other));
+                range = order.constrain(value, range, |bound| self.facts.range(ctx, bound));
             }
         }
         self.cache.insert((block, value), range);

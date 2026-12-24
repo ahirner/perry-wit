@@ -254,8 +254,10 @@ impl Range {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self is Bounds ==> forall |v: int| #[trigger] out.values()(v) <==> self.values()(v) && bound.admits_below(v, strict), !(self is Bounds) ==> out == self))]
     pub fn below(self, bound: Self, strict: bool) -> Self {
-        let (Self::Bounds(_), Self::Bounds(Interval { upper, .. })) = (self, bound) else {
-            return self;
+        let upper = match (self, bound) {
+            (Self::Bounds(_), Self::Bounds(bound)) => bound.upper,
+            (Self::Bounds(_), Self::Bottom) => return Self::Bottom,
+            _ => return self,
         };
         let upper = if strict && !is_open_end(upper) {
             upper - 1
@@ -270,8 +272,10 @@ impl Range {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self is Bounds ==> forall |v: int| #[trigger] out.values()(v) <==> self.values()(v) && bound.admits_above(v, strict), !(self is Bounds) ==> out == self))]
     pub fn above(self, bound: Self, strict: bool) -> Self {
-        let (Self::Bounds(_), Self::Bounds(Interval { lower, .. })) = (self, bound) else {
-            return self;
+        let lower = match (self, bound) {
+            (Self::Bounds(_), Self::Bounds(bound)) => bound.lower,
+            (Self::Bounds(_), Self::Bottom) => return Self::Bottom,
+            _ => return self,
         };
         let lower = if strict && !is_open_end(lower) {
             lower + 1
@@ -286,8 +290,10 @@ impl Range {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.computes_numbers(domain, observed, out)))]
     pub fn number_register(self, domain: Integer, observed: ObservedBits) -> Option<Integer> {
-        let Self::Bounds(results) = self else {
-            return None;
+        let results = match self {
+            Self::Bottom => return Some(domain),
+            Self::Bounds(results) => results,
+            Self::Unknown => return None,
         };
         if !results.is_subset_of(Interval::CONSECUTIVE_DOUBLES) {
             return None;
