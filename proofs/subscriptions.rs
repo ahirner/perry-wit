@@ -85,18 +85,18 @@ impl Subscriptions {
     }
 }
 
-/// Every row, its readers and the queue between two steps of the solver.
-pub(super) ghost struct Moment<T> { pub(super) rows: spec_fn(Fact) -> Seq<T>, pub(super) subs: Subscriptions, pub(super) jobs: Set<Reader> }
+/// Every row, its readers, the queue and what left the queue to run or retire between two steps of the solver.
+pub(super) ghost struct Moment<T> { pub(super) rows: spec_fn(Fact) -> Seq<T>, pub(super) subs: Subscriptions, pub(super) jobs: Set<Reader>, pub(super) ran: Set<Reader> }
 impl<T> Moment<T> {
     pub(super) open spec fn current(self, read: Self, r: Reader, facts: Set<Fact>) -> bool {
-        self.jobs.contains(r) || forall |f: Fact| #[trigger] facts.contains(f) ==> self.subs.readers(f).contains(r) && (self.rows)(f) == (read.rows)(f)
+        self.ran.contains(r) || self.jobs.contains(r) || forall |f: Fact| #[trigger] facts.contains(f) ==> self.subs.readers(f).contains(r) && (self.rows)(f) == (read.rows)(f)
     }
     pub(super) open spec fn publishes(self, z: Self, f: Fact, x: T) -> bool {
-        &&& self.subs.published(z.subs, f, (self.rows)(f), (z.rows)(f), x, self.jobs, z.jobs)
+        &&& self.subs.published(z.subs, f, (self.rows)(f), (z.rows)(f), x, self.jobs, z.jobs) && z.ran == self.ran
         &&& forall |g: Fact| g != f ==> #[trigger] (z.rows)(g) == (self.rows)(g)
     }
     pub(super) open spec fn reads(self, z: Self) -> bool {
-        self.jobs.subset_of(z.jobs) && forall |f: Fact| #![trigger (z.rows)(f)] #![trigger z.subs.readers(f)] (z.rows)(f) == (self.rows)(f) && self.subs.readers(f).subset_of(z.subs.readers(f))
+        self.ran.subset_of(z.ran) && self.jobs.subset_of(z.jobs.union(z.ran)) && forall |f: Fact| #![trigger (z.rows)(f)] #![trigger z.subs.readers(f)] (z.rows)(f) == (self.rows)(f) && self.subs.readers(f).subset_of(z.subs.readers(f))
     }
     pub(super) open spec fn precedes(self, z: Self) -> bool { self.reads(z) || exists |f: Fact, x: T| self.publishes(z, f, x) }
 }
@@ -116,7 +116,7 @@ pub(super) proof fn reads_stay_current<T>(h: Seq<Moment<T>>, r: Reader, facts: S
         assert(h[i].precedes(h[i + 1]));
         if !a.reads(z) {
             let (f, x) = choose |f: Fact, x: T| a.publishes(z, f, x);
-            assert forall |g: Fact| #[trigger] facts.contains(g) && !z.jobs.contains(r) implies z.subs.readers(g).contains(r) && (z.rows)(g) == (h[0].rows)(g) by { assert(g == f || (z.rows)(g) == (a.rows)(g)); }
+            assert forall |g: Fact| #[trigger] facts.contains(g) && !z.jobs.contains(r) && !z.ran.contains(r) implies z.subs.readers(g).contains(r) && (z.rows)(g) == (h[0].rows)(g) by { assert(g == f || (z.rows)(g) == (a.rows)(g)); }
         }
     }
 }

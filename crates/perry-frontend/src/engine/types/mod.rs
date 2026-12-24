@@ -9,7 +9,7 @@ mod literals;
 mod records;
 mod unions;
 use algebra::{MAX_TYPE_DEPTH, Mode};
-use perry_mir::join::Monotone;
+use perry_mir::{AbsenceStorage, join::Monotone};
 use records::Pairing;
 mod rewrite;
 pub(super) use rewrite::{ChildPairs, Slot, TypeContext, try_map_slots};
@@ -58,6 +58,8 @@ pub(crate) struct TypeTable {
     scratch: Vec<Ty>,
     pub(crate) applications: HashMap<shapes::generics::InstanceKey, shapes::generics::Application>,
     wit_shapes: HashMap<wit::WitKey, Ty>,
+    /// The built-in generic types whose storage grows with what code writes into it.
+    pub(in crate::engine) collections: Vec<shapes::TypeName>,
 }
 
 /// An interned list remains immutable while the table grows.
@@ -543,7 +545,6 @@ impl TypeTable {
                     })
                 });
             }
-            // Versions of one collection differ in whether an entry can be absent.
             (
                 TyKind::Generic { base, args: l },
                 TyKind::Generic {
@@ -551,6 +552,11 @@ impl TypeTable {
                     args: r,
                 },
             ) => {
+                let storage = if self.collections.contains(&base) {
+                    AbsenceStorage::Growing
+                } else {
+                    AbsenceStorage::Fixed
+                };
                 let present = |ty| {
                     self.alternatives(ty)
                         .iter()
@@ -559,7 +565,10 @@ impl TypeTable {
                 let (l, r) = (self.ty_slice(l), self.ty_slice(r));
                 return base == other
                     && l.len() == r.len()
-                    && l.iter().zip(r).all(|(l, r)| present(l).eq(present(r)));
+                    && l.iter().zip(r).all(|(l, r)| {
+                        present(l).eq(present(r))
+                            && storage.shares(self.contents(*l).absent, self.contents(*r).absent)
+                    });
             }
             (TyKind::Promise(l, _), TyKind::Promise(r, _)) => {
                 let can_widen = self.is_nullish_only(l)

@@ -618,8 +618,7 @@ impl Solver<'_, '_> {
             let (a, x) = self.facts.read_layout(a);
             let (b, y) = self.facts.read_layout(b);
             let call = alignment == Alignment::Call;
-            let undeclared =
-                [a, b].map(|root| !self.facts.declared_arrays.contains(root.index())) == [true; 2];
+            let [p, q] = [a, b].map(|root| self.facts.declared_arrays.contains(root.index()));
             let cells = [left, right].map(|ty| self.types.kind(ty).is_array_cell()) == [true; 2];
             // Equal undeclared elements agree for now. If a projected write
             // changes one side, both reads above will be reconsidered before
@@ -627,15 +626,14 @@ impl Solver<'_, '_> {
             if a == b
                 || x == Ty::BOTTOM
                 || y == Ty::BOTTOM
-                || x == y && undeclared && (call || cells)
+                || x == y && !p && !q && (call || cells)
                 || seen.contains(&(a.min(b), a.max(b)))
             {
                 return;
             }
             seen.push((a.min(b), a.max(b)));
-            // Undeclared arrays that select one instance had equal elements when they did.
             let flat = !self.types.has_layout(x) && !self.types.has_layout(y);
-            if call && undeclared && flat || self.facts.can_share_locations(self.types, a, b) {
+            if alignment.merges((p, q), flat) || self.facts.can_share_locations(self.types, a, b) {
                 self.align_layouts(x, y, alignment, seen);
                 self.facts.merge_layouts(self.types, a, b);
             }
@@ -648,12 +646,4 @@ impl Solver<'_, '_> {
             }
         }
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Alignment {
-    /// One place holds both arrays.
-    Storage,
-    /// A later change can still give the call another instance.
-    Call,
 }

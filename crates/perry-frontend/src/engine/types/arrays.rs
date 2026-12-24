@@ -5,14 +5,33 @@ use super::Ty;
 pub(in crate::engine) enum Placement {
     Read,
     Variable,
-    Entry,
+    #[allow(dead_code)]
+    Entry {
+        inferred: bool,
+    },
 }
 
 impl Placement {
     /// Whether the type of the place declares the storage of the array itself.
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns keeps(self)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns keeps(self) && written(self)))]
     pub(in crate::engine) fn declares(self) -> bool {
         !matches!(self, Self::Read)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::engine) enum Alignment {
+    /// One place holds both arrays.
+    Storage,
+    /// A later change can still give the call another instance.
+    Call,
+}
+
+impl Alignment {
+    /// Whether two arrays share storage although their elements differ.
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.unites(declared.0, declared.1)))]
+    pub(in crate::engine) fn merges(self, declared: (bool, bool), flat: bool) -> bool {
+        matches!((self, declared), (Self::Call, (false, false))) && flat
     }
 }
 
@@ -23,7 +42,7 @@ impl Ty {
     }
 
     /// The element that an instance key gives an array, and whether the key marks it as declared.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures keyed(stored, declared, out.0), out.1 == declared))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns key(Storage { stored, declared }, (self, callable))))]
     pub(in crate::engine) fn array_key(
         self,
         stored: Ty,
@@ -39,7 +58,7 @@ impl Ty {
     }
 
     /// The type of an element that a replaced iterator yields for an array of `self`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures keyed(self, declared, out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures declared ==> out == self, lasts(Storage { stored: self, declared }, out)))]
     pub(in crate::engine) fn yielded(self, declared: bool) -> Ty {
         if declared { self } else { Self::DYNAMIC }
     }

@@ -2,7 +2,7 @@ use crate::json::tag;
 use core::{ptr, slice};
 use perry_rt_sys::{
     TYPE_ERROR, alloc_shaped, alloc_zeroed,
-    ephemeron::Entry,
+    ephemeron::{self, Entry},
     json::{
         FROZEN, NODE_FLAGS, NON_EXTENSIBLE, SEALED,
         kind::{FUNCTION, OBJECT},
@@ -133,9 +133,31 @@ impl Collection {
             .map_or(ptr::null_mut(), |entry| unsafe { (**entry).value })
     }
 
+    /// The entries that still have a key.
+    fn live(&self) -> impl Iterator<Item = &'static mut Entry> + use<> {
+        let heads: &[*mut Entry] = if self.capacity == 0 {
+            &[]
+        } else {
+            // SAFETY: the collector keeps `capacity` bucket heads alive with the table.
+            unsafe { slice::from_raw_parts(self.buckets, self.capacity) }
+        };
+        heads
+            .iter()
+            .flat_map(|&head| {
+                let mut link = head;
+                core::iter::from_fn(move || {
+                    // SAFETY: a chain links live entries of this table.
+                    let entry = unsafe { link.as_mut() }?;
+                    link = entry.next;
+                    Some(entry)
+                })
+            })
+            .filter(|entry| !entry.key.is_null())
+    }
+
     fn insert(&mut self, key: *mut u8, value: *mut u8, allocate: impl FnOnce(Entry) -> *mut Entry) {
         if self.count >= self.capacity {
-            self.resize((self.capacity * 2).max(8));
+            self.rehash(ephemeron::buckets(self.count, self.live().count()));
         }
         let bucket = self.bucket(key);
         unsafe {
@@ -148,29 +170,19 @@ impl Collection {
         self.count += 1;
     }
 
-    fn resize(&mut self, capacity: usize) {
-        let previous = if self.capacity == 0 {
-            &[]
-        } else {
-            unsafe { slice::from_raw_parts(self.buckets, self.capacity) }
-        };
+    fn rehash(&mut self, capacity: usize) {
+        let live = self.live();
         let bytes = capacity * size_of::<*mut Entry>();
         self.buckets = unsafe { alloc_zeroed(bytes as u32, POINTERS).cast() };
         self.capacity = capacity;
         self.count = 0;
-        for &head in previous {
-            let mut link = head;
-            while let Some(entry) = unsafe { link.as_mut() } {
-                link = entry.next;
-                if !entry.key.is_null() {
-                    let bucket = self.bucket(entry.key);
-                    unsafe {
-                        entry.next = *bucket;
-                        *bucket = entry;
-                    }
-                    self.count += 1;
-                }
+        for entry in live {
+            let bucket = self.bucket(entry.key);
+            unsafe {
+                entry.next = *bucket;
+                *bucket = entry;
             }
+            self.count += 1;
         }
     }
 }

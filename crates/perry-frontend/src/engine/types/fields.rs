@@ -17,7 +17,7 @@ impl Ty {
 pub(crate) struct Contents {
     pub(super) reference: bool,
     pub(super) function: bool,
-    pub(super) absent: Option<Absence>,
+    pub(in crate::engine) absent: Option<Absence>,
 }
 
 pub(super) fn with_absences(t: &mut TypeTable, ty: Ty, states: Option<Absence>) -> Ty {

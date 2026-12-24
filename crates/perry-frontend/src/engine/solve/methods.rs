@@ -53,7 +53,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 && let Some(&entry) = self.types.ty_slice(args).get(position)
                 && self.types.has_layout(*input)
             {
-                *input = self.placed_storage(Placement::Entry, inst, entry, *input, None);
+                let place = Placement::Entry {
+                    inferred: self.types.has_layout(entry),
+                };
+                *input = self.placed_storage(place, inst, entry, *input, None);
             }
         }
     }

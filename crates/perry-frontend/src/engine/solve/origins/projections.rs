@@ -1,5 +1,6 @@
 //! Reads follow explicit prototype links. Copies and writes use only the receiver's slots.
 use super::*;
+use perry_mir::AbsenceStorage;
 
 fn member_part(kind: MemberKind) -> Part {
     match kind {
@@ -708,6 +709,10 @@ impl Solver<'_, '_> {
             if self.needs_array_properties(reader, declared, item.origin) {
                 return Ty::DYNAMIC;
             }
+            let [own, written] = [declared, item.ty].map(|ty| self.types.contents(ty).absent);
+            return self
+                .types
+                .with_absences(declared, AbsenceStorage::Growing.after(own, written));
         }
         declared
     }

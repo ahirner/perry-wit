@@ -68,6 +68,7 @@ checked!(requirements, "../crates/perry-mir/src/facts/requirements.rs", "require
 checked!(json, "../runtime/abi/src/json/tags.rs");
 use json::{Absent, ValueClass};
 checked!(native, "../runtime/abi/src/layout/native.rs", "native.rs");
+checked!(ephemeron, "../runtime/abi/src/ephemeron.rs", "ephemeron.rs");
 checked!(absence, "../crates/perry-mir/src/attrs/absence.rs", "absence.rs");
 use absence::Absence;
 checked!(carrier, "../crates/perry-mir/src/optional/carrier.rs", "carrier.rs");
