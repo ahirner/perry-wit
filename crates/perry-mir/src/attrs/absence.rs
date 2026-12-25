@@ -66,7 +66,7 @@ impl Absence {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures missing(position, length, out)))]
     pub fn beyond(position: Option<usize>, length: Option<usize>) -> Option<Self> {
         match (position, length) {
-            (_, Some(0)) => Some(Self::Undefined),
+            (Some(position), Some(length)) if position < length => None,
             _ => Some(Self::Undefined),
         }
     }
@@ -112,6 +112,6 @@ impl AbsenceStorage {
     /// Whether objects that hold the absences `a` and `b` can share one type that admits both.
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.shareable(a, b)))]
     pub fn shares(self, a: Option<Absence>, b: Option<Absence>) -> bool {
-        matches!(self, Self::Growing) || a.is_subset_of(b) && b.is_subset_of(a)
+        !matches!(self, Self::Fixed) || a.is_subset_of(b) && b.is_subset_of(a)
     }
 }
