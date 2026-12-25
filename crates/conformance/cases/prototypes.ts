@@ -1353,5 +1353,15 @@ function makeVault() {
   for (const object of Object.values(objects)) Object.setPrototypeOf(object, null);
   console.log("replaced-prototypes", members(), kinds());
 }
+{
+  const first = Number("1") === 1;
+  const set = first ? new Set<number>([1]) : new Set<string>(["b"]);
+  const numbers = first ? new Uint8Array([3]) : new Uint16Array([4]);
+  const members = () => [(set as Set<any>).has(1), set instanceof Set, numbers.join("-"), numbers.length].join(" ");
+  console.log("builtin-union-members", members());
+  Object.defineProperty(numbers, "join", { value: () => "own" });
+  Object.setPrototypeOf(set, { has: () => "inherited" });
+  console.log("hidden-union-members", members());
+}
 // A module, so the oracle runs it in strict mode, as every compiled program runs.
 export {};

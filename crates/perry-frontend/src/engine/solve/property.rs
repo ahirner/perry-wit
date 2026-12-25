@@ -66,8 +66,8 @@ impl Probe {
         holds_members: impl Fn(Ty) -> bool,
     ) -> Option<Self> {
         match member {
-            _ if !reached(receiver) => None,
-            Some(name) if holds_members(receiver) => Some(Self::Hiding(name)),
+            _ if !types.admits(receiver, reached) => None,
+            Some(name) if types.admits(receiver, holds_members) => Some(Self::Hiding(name)),
             Some(name) => Some(Self::Prototype(Property::Field(name))),
             None => Some(Self::Prototype(Property::Any)),
         }
