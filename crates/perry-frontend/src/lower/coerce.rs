@@ -248,7 +248,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let source = present_type(ctx, ty);
         let wanted = present_type(ctx, target);
         if ty.deref(ctx).is::<JsonType>() && !target.deref(ctx).is::<ExceptionType>() {
-            if perry_mir::JsonSchema::supports_descriptor(ctx, target) {
+            if perry_mir::JsonSchema::unboxes(ctx, target) {
                 return self.decode_json(ctx, value, target);
             }
             if target.deref(ctx).is::<perry_mir::DateType>() {
@@ -265,7 +265,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.emit_value(OptionalCastOp::new(ctx, value, target), ctx)
             });
         }
-        if let Some(stored) = self.stored_object(ctx, value, target)? {
+        if let Some(stored) = self.stored_object(ctx, value, target) {
             return Ok(stored);
         }
         if wanted.deref(ctx).is::<JsonType>() {
@@ -368,42 +368,6 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Option<Value> {
         perry_mir::can_widen(ctx, value.get_type(ctx), target)
             .then(|| self.emit_value(perry_mir::AggregateViewOp::new(ctx, value, target), ctx))
-    }
-
-    /// A new object of the target type with the fields or elements of another one.
-    pub(super) fn projected(
-        &mut self,
-        ctx: &mut Context,
-        value: Value,
-        target: TypeHandle,
-    ) -> Result<Option<Value>> {
-        let ty = value.get_type(ctx);
-        let wanted = present_type(ctx, target);
-        if let Some(dst_rec) = record_projection(ctx, ty, wanted)
-            && (!dst_rec.deref(ctx).fields().to_diag(ctx)?.is_empty()
-                || self.shapes.class_of_type(ctx, wanted).is_some())
-        {
-            let record = self.copy_record(ctx, value, dst_rec, Self::fit)?;
-            return self.fit(ctx, record, target).map(Some);
-        }
-        // A tuple converts to the array of its elements, as positional records convert.
-        if let Some(tuple) = perry_mir::typed::<RecordType>(ctx, ty)
-            && tuple.deref(ctx).is_tuple()
-            && let Some(array) = perry_mir::typed::<ArrayType>(ctx, wanted)
-        {
-            let element = array.deref(ctx).element();
-            let names: Vec<String> = (tuple.deref(ctx).fields().to_diag(ctx)?.iter())
-                .map(|(name, _)| name.clone())
-                .collect();
-            let mut items = Vec::with_capacity(names.len());
-            for name in &names {
-                let item = self.record_field(ctx, value, name)?;
-                items.push(self.fit(ctx, item, element)?);
-            }
-            let array = self.emit_value(ArrayNewOp::new(ctx, element, items), ctx);
-            return self.fit(ctx, array, target).map(Some);
-        }
-        Ok(None)
     }
 
     /// Convert an export's result to its WIT type as [`Self::fit`] does, also through the

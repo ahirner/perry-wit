@@ -232,8 +232,6 @@ pub mod lowering {
         pub fn view(&mut self, ctx: &mut Context, value: Value, target: TypeHandle) -> (out: Option<Value>)
             ensures out matches Some(v) ==> object(v) == object(value)
         { unimplemented!() }
-        #[verifier::external_body]
-        pub fn projected(&mut self, ctx: &mut Context, value: Value, target: TypeHandle) -> Result<Option<Value>> { unimplemented!() }
     }
     }
 }

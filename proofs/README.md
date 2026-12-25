@@ -43,7 +43,7 @@ Verus assumes the contracts in [the adapters](adapters.rs). [CI](../scripts/chec
 | `Facts::join_layouts` | The result covers the type that it was given. Every location still admits what it admitted, and the same locations stay checked. |
 | `Facts::mark`, `Facts::nests` | Neither changes what a location admits or whether it is checked. |
 | `Invocation::runs_natively`, `Invocation::boxed` | The answer depends only on the invocation and on whether the runtime owns the caller. |
-| `lowering::Value`, `lowering::FunctionBuilder`, `lowering::FunctionBuilder::view`, `lowering::FunctionBuilder::projected` | A view of a value under another type refers to the same object. A projection promises nothing. |
+| `lowering::Value`, `lowering::FunctionBuilder`, `lowering::FunctionBuilder::view` | A view of a value under another type refers to the same object. |
 | `heap_reads::tag`, `heap_reads::nullish`, `heap_reads::checked`, `heap_reads::local`, `heap_reads::names_view_element`, `heap_reads::prototype` | Lookups change nothing on the heap. A tag tells absent values from live ones, and a prototype has a strictly lower rank than its object. |
 | `f64::from_bits`, `integer_literal` | A float literal denotes the integer that conversion reports. |
 | `Log`, `Log::default`, `Log::insert`, `Log::len`, `Log::read` | An insertion-ordered set. Its length fits in 64 bits. |

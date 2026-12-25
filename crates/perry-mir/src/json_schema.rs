@@ -41,6 +41,19 @@ impl JsonSchema {
         Self::supports_input(ctx, root, Usage::Graph)
     }
 
+    /// Whether a dynamic value holds the type as it is. Decoding any other type builds an object.
+    pub fn unboxes(ctx: &Context, root: TypeHandle) -> bool {
+        match Self::of(ctx, root) {
+            Some(Self::Array(_) | Self::Record(_) | Self::Dictionary { .. } | Self::Variant(_)) => {
+                false
+            }
+            Some(Self::Optional(value)) => Self::unboxes(ctx, value),
+            Some(Self::ValueUnion(union)) => (union.deref(ctx).cases().iter())
+                .all(|(_, payload)| payload.is_none_or(|ty| Self::unboxes(ctx, ty))),
+            _ => Self::supports_descriptor(ctx, root),
+        }
+    }
+
     pub fn supports_boxing(ctx: &Context, root: TypeHandle) -> bool {
         Self::supports_input(ctx, root, Usage::Box)
     }
