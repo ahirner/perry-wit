@@ -432,11 +432,13 @@ const wrap = (next: (x: number) => void) => (x: number) => next(x);
 let total: any = 0;
 wrap(wrap(x => { total = [x]; }))(1);
 total.push("a");
+const increment = (x: number) => x + 1, steps = [increment, increment];
+for (const step of steps) total.push(step(1));
 console.log(JSON.stringify(total));
 "#,
     )
     .await?;
-    assert_eq!(run.stdout, "[1,\"a\"]\n", "{}", run.stderr);
+    assert_eq!(run.stdout, "[1,\"a\",2,2]\n", "{}", run.stderr);
     Ok(())
 }
 

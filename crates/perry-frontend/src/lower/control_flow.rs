@@ -378,10 +378,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(Input::Array(value, Holes::Present));
         }
         let id = iteration.binding;
-        let item = self
-            .declared_local(ctx, self.local_storage(id), id)?
-            .carrier;
-        self.with_runtime_site(source, |b| b.iterable_input(ctx, value, Some(item)))
+        let item = match self.local_storage(id) {
+            Some(crate::engine::Storage::ErasedFunction(_)) => None,
+            storage => Some(self.declared_local(ctx, storage, id)?.carrier),
+        };
+        self.with_runtime_site(source, |b| b.iterable_input(ctx, value, item))
     }
 
     pub(super) fn dynamic_input(
