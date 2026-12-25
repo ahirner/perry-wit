@@ -727,3 +727,11 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
   row[0] = JSON.parse('"y"');
   console.log("inferred-writes", counted.a, row[0]);
 }
+
+{
+  class Meter { v = 3; get twice() { return this.v * 2; } read() { return "m" + this.v; } }
+  const typed: { x: Meter } = { x: new Meter() }, loose: { x: any } = { x: 1 };
+  const both: { x: any }[] = [typed, loose];
+  const settle = (q: any) => { const read = q(); q = 0; return read + q; };
+  console.log("outgrown-slots", both[0]!.x.read(), typed.x.twice, typed.x.read(), settle(() => "ok"));
+}

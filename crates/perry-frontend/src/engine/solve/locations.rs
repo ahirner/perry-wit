@@ -12,6 +12,8 @@ pub(super) struct Locations {
     pub(super) objects: BitSet,
     /// The locations of declared types. Only their slots check a dynamic value.
     pub(super) annotated: BitSet,
+    /// What dynamic locations hold in another form. The solver boxes these types.
+    pub(super) outgrown: Vec<Ty>,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]

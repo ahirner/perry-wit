@@ -1,7 +1,7 @@
 use crate::{adapters::{Kind, form, layout, props}, form::{distinct, joins, names, within, laws::{fieldwise, placed}}};
 verus! {
 broadcast use { crate::adapters::sound, laws::joined_types, laws::boxed, laws::put, laws::added, laws::kept, laws::stays, laws::grown };
-use laws::{boxes, fields, record, grows, joined, joining, matched, one, paired, pairs, reads, stored};
+use laws::{boxes, fields, record, grows, joined, joining, matched, one, paired, pairs, reads, shares_layout, stored};
 pub(super) open spec fn located(f: Seq<ObjectProp>, name: NameId, found: Option<usize>) -> bool {
     match found { Some(i) => i < f.len() && f[i as int].name == name, None => forall |j: int| 0 <= j < f.len() ==> #[trigger] f[j].name != name }
 }
@@ -54,6 +54,7 @@ pub(crate) broadcast proof fn grown(a: Seq<ObjectProp>, b: Seq<ObjectProp>, c: S
 { assert forall |k: int| 0 <= k < a.len() implies #[trigger] a[k].name == c[k].name && (a[k].optional ==> c[k].optional) && within(a[k].ty, c[k].ty) by { assert(b[k].name == a[k].name); } }
 pub(crate) open spec fn record(ty: Ty) -> Option<PropertiesId> { match form::<TyKind>(ty) { TyKind::Object { props, index: None } => Some(props), _ => None } }
 pub(crate) open spec fn fields(ty: Ty) -> Option<Seq<ObjectProp>> { match record(ty) { Some(p) => Some(props(p)), None => None } }
+pub(crate) open spec fn shares_layout(a: Ty, b: Ty) -> bool { layout(a).is_some() && layout(a) == layout(b) }
 pub(crate) open spec fn one(a: Ty, b: Ty, mode: Pairing) -> bool { mode == (Pairing::Join { one: true }) || layout(a).is_some() && layout(a) == layout(b) }
 pub(crate) open spec fn pairs(t: &TypeTable, x: ObjectProp, y: ObjectProp, mode: Pairing, one: bool) -> bool {
     x.name == y.name && (one || x.optional == y.optional && x.readonly == y.readonly && t.pairs(x.ty, y.ty, !(mode is Exact)))

@@ -146,7 +146,7 @@ pub(super) fn paired_records(
 }
 
 #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures joined(old(types), a, b, Pairing::Join { one }, out), out matches Some(c) ==> joins(a, b, c)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures joined(old(types), a, b, Pairing::Join { one }, out), out is Some ==> one || shares_layout(a, b), out matches Some(c) ==> joins(a, b, c)))]
 pub(super) fn join_records(types: &mut TypeTable, a: Ty, b: Ty, one: bool) -> Option<Ty> {
     let mut fields = paired_records(types, a, b, Pairing::Join { one })?;
     let mut i = 0;

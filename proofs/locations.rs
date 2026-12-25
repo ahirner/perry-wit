@@ -1,8 +1,9 @@
 verus! {
 use crate::{adapters::Storage, form::{Content, admits, all_within, itemizes, parts, within}};
-broadcast use { crate::form::laws::lists, links::bounded, links::halved, links::merged, model::united };
+broadcast use { crate::form::laws::lists, links::bounded, links::halved, links::merged, boxes::added, boxes::narrowed, model::united };
 
 use links::{descending, end};
+use boxes::boxed;
 mod links {
     use crate::adapters::{Idx, LocId};
     use vstd::prelude::*;
@@ -31,6 +32,26 @@ mod links {
     }
 }
 
+mod boxes {
+    use crate::{adapters::Ty, form::within};
+    use vstd::prelude::*;
+    /// A value of the type is boxed if the list has a type that holds it.
+    pub(super) open spec fn boxed(list: Seq<Ty>, ty: Ty) -> bool { ty == Ty::DYNAMIC || exists |i: int| 0 <= i < list.len() && #[trigger] list[i] != Ty::DYNAMIC && within(ty, list[i]) }
+    pub(super) broadcast proof fn added(list: Seq<Ty>, new: Ty, ty: Ty)
+        ensures #![trigger boxed(list.push(new), ty)] boxed(list, ty) ==> boxed(list.push(new), ty), boxed(list.push(new), new),
+    {
+        assert(list.push(new)[list.len() as int] == new);
+        if boxed(list, ty) && ty != Ty::DYNAMIC { let i = choose |i: int| 0 <= i < list.len() && #[trigger] list[i] != Ty::DYNAMIC && within(ty, list[i]); assert(list.push(new)[i] == list[i]); }
+    }
+    pub(super) broadcast proof fn narrowed(list: Seq<Ty>, narrow: Ty, wide: Ty)
+        requires #[trigger] within(narrow, wide), #[trigger] boxed(list, wide), wide != Ty::DYNAMIC,
+        ensures boxed(list, narrow),
+    {
+        let i = choose |i: int| 0 <= i < list.len() && #[trigger] list[i] != Ty::DYNAMIC && within(wide, list[i]);
+        assert(within(narrow, list[i]));
+    }
+}
+
 mod model {
     use super::*;
     impl Locations {
@@ -50,14 +71,16 @@ mod model {
         }
         pub(crate) open(super) spec fn follows(&self, before: &Self) -> bool { forall |i: LocId, root: LocId| #[trigger] before.leads(i, root) ==> self.leads(i, root) }
         pub(crate) open(super) spec fn reads(&self, before: &Self) -> bool {
-            self.follows(before) && forall |i: LocId| before.valid(i) ==> #[trigger] self.ty(i) == before.ty(i) && self.whole(i) == before.whole(i) && self.declared(i) == before.declared(i)
+            self.follows(before) && self.outgrown == before.outgrown && forall |i: LocId| #![trigger self.ty(i)] #![trigger self.declared(i)] before.valid(i) ==> self.ty(i) == before.ty(i) && self.whole(i) == before.whole(i) && self.declared(i) == before.declared(i)
         }
+        pub(crate) open(super) spec fn boxes(&self, ty: Ty) -> bool { boxed(self.outgrown@, ty) }
         /// A location that holds a layout admits every object of the layout that reached it. Another one admits the value.
         pub(crate) open(super) spec fn stores(&self, before: &Self, loc: LocId, value: Ty) -> bool {
-            if before.whole(loc) { forall |v: Content| #[trigger] admits(value, v) ==> self.describes(loc, v) } else { !self.whole(loc) && within(value, self.ty(loc)) }
+            &&& if before.whole(loc) { forall |v: Content| #[trigger] admits(value, v) ==> self.describes(loc, v) } else { !self.whole(loc) && within(value, self.ty(loc)) }
+            &&& self.ty(loc) == Ty::DYNAMIC && self.whole(loc) == before.whole(loc) ==> self.boxes(value)
         }
         pub(crate) open(super) spec fn linked(&self, before: &Self, alias: LocId, root: LocId) -> bool {
-            &&& self.rows == before.rows && self.objects == before.objects
+            &&& self.rows == before.rows && self.objects == before.objects && self.outgrown == before.outgrown
             &&& self.leads(alias, root)
             &&& forall |i: LocId| #[trigger] before.valid(i) && before.declared(i) ==> self.declared(i)
             &&& forall |i: LocId| #[trigger] before.valid(i) ==> self.valid(i) && self.rep(i) == if before.rep(i) == alias.at() { root.at() as nat } else { before.rep(i) }
@@ -66,10 +89,14 @@ mod model {
     /// Every value and object of two locations is still there once one of them leads to the other and takes over its type.
     pub(super) broadcast proof fn united(before: &Locations, linked: &Locations, after: &Locations, alias: LocId, root: LocId, value: Ty)
         requires #[trigger] linked.linked(before, alias, root), before.leads(alias, alias), before.leads(root, root), before.whole(alias) == before.whole(root),
-            after.keeps(linked), within(before.ty(alias), value), #[trigger] after.stores(linked, root, value),
+            after.keeps(linked), within(before.ty(alias), value), value == Ty::DYNAMIC ==> linked.boxes(before.ty(alias)), #[trigger] after.stores(linked, root, value),
         ensures after.keeps(before),
     {
-        broadcast use { crate::form::laws::lists, super::links::bounded };
+        broadcast use { crate::form::laws::lists, super::links::bounded, super::boxes::narrowed };
+        assert forall |i: LocId| #[trigger] before.valid(i) && after.whole(i) == before.whole(i) && after.ty(i) == Ty::DYNAMIC implies after.boxes(before.ty(i)) by {
+            assert(linked.valid(i) && linked.valid(root));
+            if before.rep(i) == alias.at() { assert(after.boxes(value)); assert(boxed(linked.outgrown@, before.ty(alias)) ==> after.boxes(before.ty(alias))); }
+        }
         assert forall |i: LocId| #[trigger] before.valid(i) implies after.rep(i) == after.rep(root) || before.rep(i) != alias.at() by { assert(linked.valid(i) && linked.valid(root)); }
         assert forall |i: LocId, v: Content| before.valid(i) && #[trigger] before.describes(i, v) implies after.describes(i, v) by {
             assert(linked.valid(i) && linked.valid(root));
@@ -79,9 +106,12 @@ mod model {
     impl Storage for Locations {
         open(crate) spec fn covered(a: Ty, b: Ty) -> bool { within(a, b) }
         /// A location never loses a value or an object that it admitted, and aliases stay aliases.
+        /// The values that a location held before it became dynamic are boxed.
         open(super) spec fn keeps(&self, before: &Self) -> bool {
             &&& forall |i: LocId| #[trigger] before.valid(i) ==> self.valid(i) && (self.whole(i) ==> before.whole(i)) && (before.declared(i) ==> self.declared(i)) && (self.whole(i) == before.whole(i) ==> within(before.ty(i), self.ty(i)))
             &&& forall |i: LocId, v: Content| before.valid(i) && #[trigger] before.describes(i, v) ==> self.describes(i, v)
+            &&& forall |i: LocId| #[trigger] before.valid(i) && self.whole(i) == before.whole(i) && self.ty(i) == Ty::DYNAMIC ==> self.boxes(before.ty(i))
+            &&& forall |ty: Ty| #[trigger] boxed(before.outgrown@, ty) ==> self.boxes(ty)
             &&& forall |i: LocId, j: LocId| before.valid(i) && before.valid(j) && #[trigger] before.rep(i) == #[trigger] before.rep(j) ==> self.rep(i) == self.rep(j)
         }
     }
