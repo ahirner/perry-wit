@@ -196,10 +196,14 @@ impl Shapes<'_, Preparing<'_>> {
                 continue;
             }
             let arms = groups.set_members(first);
-            let layout = self.merge_fields(arms);
-            for &arm in arms {
-                let types = &mut self.types.source;
-                let stored = types.declared_layout(arm).unwrap_or(arm);
+            let types = &mut self.types.source;
+            let layouts: Vec<_> = (arms.iter())
+                .map(|&arm| types.declared_layout(arm).unwrap_or(arm))
+                .collect();
+            let slots = types.shared_slots(&layouts);
+            let layout = types.intern_properties(&slots);
+            for (&arm, layout_of_arm) in arms.iter().zip(layouts) {
+                let stored = types.as_stored(layout_of_arm, &slots);
                 types.set_declared_layout(arm, layout);
                 types.set_declared_layout(stored, layout);
             }
@@ -238,30 +242,6 @@ impl Shapes<'_, Preparing<'_>> {
                 !field.optional && matches!(types.kind(field.ty), TyKind::Literal(label) if labels.insert(label))
             })
         })
-    }
-
-    fn merge_fields(&mut self, records: &[PropertiesId]) -> PropertiesId {
-        let types = &mut self.types.source;
-        let mut fields = indexmap::IndexMap::new();
-        for &record in records {
-            let layout = types.declared_layout(record).unwrap_or(record);
-            for field in types.object_slice(layout) {
-                let (alternatives, required) =
-                    fields.entry(field.name).or_insert_with(|| (Vec::new(), 0));
-                alternatives.push(field.ty);
-                *required += usize::from(!field.optional);
-            }
-        }
-        let properties: Vec<_> = fields
-            .into_iter()
-            .map(|(name, (alternatives, required))| ObjectProp {
-                name,
-                ty: types.union(&alternatives),
-                optional: required < records.len(),
-                readonly: false,
-            })
-            .collect();
-        types.intern_properties(&properties)
     }
 
     fn result_payloads(&self, alternatives: &[PropertiesId]) -> Option<[Option<Ty>; 2]> {

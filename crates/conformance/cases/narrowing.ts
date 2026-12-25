@@ -482,3 +482,31 @@ class Stepping {
   }
 }
 console.log("getter-after-test", new Stepping().step());
+type Named = { name: string; tags: string[] };
+type Result = { ok: true; value: Named } | { ok: false; error: string[] };
+type Tree = { type: "leaf"; value: number } | { type: "branch"; value: Tree[] };
+type Mark = { kind: "one"; at: Named } | { kind: "many"; at: Named[] } | { kind: "text"; at: string };
+const label = (item: Named): string => { item.tags.push("t"); return item.name + item.tags.length; };
+const listed = (items: string[]): number => items.push("n");
+const settled = (result: Result): string => result.ok ? label(result.value) : "error" + listed(result.error);
+const results: Result[] = [{ ok: true, value: { name: "a", tags: [] } }, { ok: false, error: ["e"] }];
+console.log("shared-slot", results.map(settled).join(), results.map(settled).join(), JSON.stringify(results));
+function grow(tree: Tree): number {
+  if (tree.type === "leaf") return ++tree.value;
+  const total = tree.value.reduce((sum, child) => sum + grow(child), 0);
+  tree.value.push({ type: "leaf", value: total });
+  return total;
+}
+const tree: Tree = { type: "branch", value: [{ type: "leaf", value: 1 }, { type: "branch", value: [{ type: "leaf", value: 2 }] }] };
+console.log("shared-tree", grow(tree), grow(tree), JSON.stringify(tree));
+function mark(target: Mark): void {
+  if (target.kind === "one") label(target.at);
+  else if (target.kind === "many") target.at.forEach(label);
+  else target.at += "!";
+}
+const aliased: Named = { name: "p", tags: [] };
+const marks: Mark[] = [{ kind: "one", at: aliased }, { kind: "many", at: [aliased, { name: "q", tags: [] }] }, { kind: "text", at: "r" }];
+marks.forEach(mark);
+console.log("shared-alias", JSON.stringify(marks), aliased.tags.length);
+const either = (value: string[] | Named): string => Array.isArray(value) ? "list" + listed(value) : label(value);
+console.log("literal-arm", either(["x"]), either({ name: "y", tags: [] }));

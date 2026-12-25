@@ -15,6 +15,60 @@ impl TypeTable {
         Some(self.object_slice(self.closed_record(ty)?))
     }
 
+    /// One slot for each field that any of the records has.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures distinct(out@), forall |a: int| 0 <= a < arms@.len() ==> stored(props(#[trigger] arms@[a]), out@)))]
+    pub(crate) fn shared_slots(&mut self, arms: &[PropertiesId]) -> Vec<ObjectProp> {
+        let mut slots: Vec<ObjectProp> = Vec::new();
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant distinct(slots@), forall |a: int| 0 <= a < it.index@ ==> stored(props(#[trigger] arms@[a]), slots@)))]
+        for (n, &arm) in arms.iter().enumerate() {
+            self.add_slots(&mut slots, arm, n > 0);
+        }
+        slots
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires distinct(old(slots)@), ensures distinct(final(slots)@), grows(old(slots)@, final(slots)@), stored(props(arm), final(slots)@)))]
+    fn add_slots(&mut self, slots: &mut Vec<ObjectProp>, arm: PropertiesId, later: bool) {
+        let mut at = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant distinct(slots@), grows(old(slots)@, slots@), decreases slots.len() - at))]
+        while at < slots.len() {
+            let missing = field_index(self.object_slice(arm), at, slots[at].name).is_none();
+            slots[at].optional |= missing;
+            at += 1;
+        }
+        let mut i = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant i <= props(arm).len(), distinct(slots@), grows(old(slots)@, slots@), forall |j: int| 0 <= j < i ==> placed(#[trigger] props(arm)[j], slots@), decreases props(arm).len() - i))]
+        while i < self.object_slice(arm).len() {
+            let field = self.object_slice(arm)[i];
+            self.add_slot(slots, i, field, later);
+            i += 1;
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires distinct(old(slots)@), ensures distinct(final(slots)@), grows(old(slots)@, final(slots)@), placed(field, final(slots)@)))]
+    fn add_slot(&mut self, slots: &mut Vec<ObjectProp>, at: usize, field: ObjectProp, later: bool) {
+        match field_index(slots, at, field.name) {
+            Some(at) => {
+                let slot = slots[at];
+                slots[at] = ObjectProp {
+                    ty: self.union(&[slot.ty, field.ty]),
+                    optional: slot.optional || field.optional,
+                    ..slot
+                };
+            }
+            None => slots.push(ObjectProp {
+                optional: field.optional || later,
+                readonly: false,
+                ..field
+            }),
+        }
+    }
+
+    /// The record with each field as `slots` store it.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures fieldwise(props(arm), props(out)), reads(props(out), _slots@)))]
+    pub(crate) fn as_stored(&mut self, arm: PropertiesId, _slots: &[ObjectProp]) -> PropertiesId {
+        arm
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires distinct(fields@), ensures crate::records::fields(out) == Some(fields@)))]
     fn rebuild_record(&mut self, ty: Ty, fields: &[ObjectProp]) -> Ty {
         let props = self.intern_properties(fields);
