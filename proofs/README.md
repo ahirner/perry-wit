@@ -20,24 +20,37 @@
 | [Read bits](range.rs) | R2 | Operands that agree in the read bits give results that agree in the observed bits. `&` with a nonnegative mask reads no more bits than the mask has. `/`, `%`, `>>` and a shift count read every bit. | MIR follows the reads backward through a chain of `bigint` operations. |
 | [Rise](range.rs) | R2 | No result exceeds its first operand by more than the rise. A sum or difference reaches it. `/`, `%`, `>>` and `&` never exceed a nonnegative operand. | MIR follows an index backward along every path to a length. The requirement tightens by the rise of each operation, and a loop must return with one that is no stronger. |
 | [Record fields](records.rs) | R3 | Pairing matches names, optionality and mutability on equal-length records. Joining passes both field types to the table and rebuilds the record in left-field order. | The [type table](adapters.rs) supplies compatibility and interning. Completeness of pairing assumes distinct names on the right. |
-| [Type contents](form.rs) | R1 | The kind of a type determines which values it admits. A union admits what its members admit. A type covers another exactly when it admits each of its values. | See [Trusted type facts](#trusted-type-facts). |
+| [Type contents](form.rs) | R1 | The kind of a type determines which values it admits. A union admits what its members admit. A type covers another exactly when it admits each of its values. | See [Trusted contracts](#trusted-contracts). |
 | [Unions](unions.rs) | R2 | A union admits every value of its members, in one sorted form without repetition. A union of absences and types that list their functions lists its functions as well. | It can admit more: numbers, booleans and regular expressions merge, and promises beside other values become dynamic. |
 | [Type joins](joins.rs) | R2 | A join admits every value of both types without converting it. Bounded joins and joins of thrown values do too. | Termination is not proved. The depth limit and the comparison of shapes only choose between results that satisfy the law. |
 | [Type coverage](algebra.rs) | R2 | A positive answer means that the wide type admits every value of the narrow one. The summary of a type reports exactly whether it holds references and whether it lists functions. | A negative answer can be conservative. |
 | [Absent members](fields.rs) | R2 | Adding absences keeps every value and admits the added states. Removing them loses only the states that the result reports. | The caller names the states. |
 | [Absence tests](absence.rs) | R2 | A branch retains exactly the admitted states consistent with its test. Strict tests group omitted values with `undefined`. Loose tests also include `null`. | MIR supplies the input states and the branch outcome. |
 
-### Trusted type facts
+### Trusted contracts
 
-The laws about types rest on these facts, which Verus does not check:
+Verus assumes the contracts in [the adapters](adapters.rs). [CI](../scripts/check-trust.py) rejects one that this table does not name.
 
-- One [type table](adapters.rs) serves a compilation. The kind, layout and members of an interned type never change, and interning returns the kind it was given.
-- The built-in types have the kinds in the constant table that production uses.
-- Code outside the checked modules interns only sound kinds: union members are sorted, distinct and not unions themselves, property names are distinct, and a promise has a reached value type.
-- A float literal denotes the integer that conversion reports.
-- Named types, type parameters, classes, variants, timers and WIT carriers admit values that the model leaves open.
-- An array with its own storage admits every array. The constraints on that storage type its elements.
-- Lowering returns the same object when it views a value under another type.
+| Contracts | Assumption |
+| --- | --- |
+| `Table::kind`, `Table::layout`, `Table::ty_slice`, `Table::object_slice`, `Table::bytes`, `Table::numeric` | One type table serves a compilation. The kind, layout, members and spellings of an interned entry never change. |
+| `Table::intern_kind`, `Table::rebuild`, `Table::type_list`, `Table::intern_properties` | Interning returns an entry with the contents that it was given. Rebuilding a type keeps its layout. |
+| `built_in` | The built-in types have the kinds in the constant table that production uses. |
+| `sound` | Every interned kind is sound, also those from code outside the checked modules: union members are sorted, distinct and not unions themselves, property names are distinct, and a promise has a reached value type. |
+| `interned`, `array_index` | Equal spellings share one name, and the index that a spelling denotes never changes. |
+| `Table::pairable` | The answer for a pair of types never changes. |
+| `Table::contains_ty`, `Table::same_shape`, `Table::depth`, `Table::intern_symbol`, `supplied` | None: the proofs hold for any result. |
+| `Facts::join_layouts` | The result covers the type that it was given. Every location still admits what it admitted, and the same locations stay checked. |
+| `Facts::mark`, `Facts::nests` | Neither changes what a location admits or whether it is checked. |
+| `Invocation::runs_natively`, `Invocation::boxed` | The answer depends only on the invocation and on whether the runtime owns the caller. |
+| `lowering::Value`, `lowering::FunctionBuilder`, `lowering::FunctionBuilder::view`, `lowering::FunctionBuilder::projected` | A view of a value under another type refers to the same object. A projection promises nothing. |
+| `heap_reads::tag`, `heap_reads::nullish`, `heap_reads::checked`, `heap_reads::local`, `heap_reads::names_view_element`, `heap_reads::prototype` | Lookups change nothing on the heap. A tag tells absent values from live ones, and a prototype has a strictly lower rank than its object. |
+| `f64::from_bits`, `integer_literal` | A float literal denotes the integer that conversion reports. |
+| `Log`, `Log::default`, `Log::insert`, `Log::len`, `Log::read` | An insertion-ordered set. Its length fits in 64 bits. |
+| `BitSet`, `BitSet::default`, `BitSet::contains`, `BitSet::insert`, `BitSet::remove`, `HSet`, `HSet::default`, `HSet::insert`, `HSet::remove` | Sets of indices or keys. |
+| `<[T]>::binary_search`, `std::slice::from_ref`, `std::mem::take` | The documented behavior of the standard library. Searched keys have a total order. |
+
+Two facts belong to the [model of types](form.rs). Named types, type parameters, classes, variants, timers and WIT carriers admit values that the model leaves open. An array with its own storage admits every array, and the constraints on that storage type its elements.
 
 ### Representation
 
@@ -247,7 +260,7 @@ Verify the unchanged sources first, then apply one defect in a disposable checko
 
 ## Verification
 
-Run the [Verus crate](verify.rs) from the repository root. It includes production Rust under `cfg(verus_keep_ghost)`. Cargo builds those operations without the annotations. [Trusted adapters](adapters.rs) model collections, binary search, compiler tables, calls and heap reads on a 64-bit host. [CI](../.github/workflows/ci.yml) supplies the [pinned verifier](verus.nix) through `nix shell .#verus -c`.
+Run the [Verus crate](verify.rs) from the repository root. It includes production Rust under `cfg(verus_keep_ghost)`. Cargo builds those operations without the annotations. The [trusted contracts](#trusted-contracts) model a 64-bit host. [CI](../.github/workflows/ci.yml) supplies the [pinned verifier](verus.nix) through `nix shell .#verus -c`.
 
 ```sh
 rust_verify --no-cheating --rlimit 30 --edition=2024 --crate-type lib proofs/verify.rs
