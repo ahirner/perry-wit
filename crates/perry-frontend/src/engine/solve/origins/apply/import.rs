@@ -531,7 +531,7 @@ impl Solver<'_, '_> {
         value: Value,
         class: bool,
     ) -> Option<Expected> {
-        if self.types.has_layout(value.ty)
+        if self.types.names_object(value.ty)
             || matches!(key, Selector::Sent | Member(Getter | Setter, _))
         {
             return None;
@@ -646,7 +646,7 @@ impl Solver<'_, '_> {
                 // Only demand travels back. Keep the argument in the caller until substitution.
                 if key == Selector::Sent {
                     let sent = self.facts.slot(Target::Named(object), key);
-                    if self.facts.read_storage(caller, sent).1 != Ty::BOTTOM {
+                    if self.read_slot(caller, sent) != Ty::BOTTOM {
                         self.facts.write(self.types, slot, Ty::VOID);
                     }
                 }

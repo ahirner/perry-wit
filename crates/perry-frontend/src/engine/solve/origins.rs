@@ -680,7 +680,6 @@ impl Facts {
     }
 
     pub(super) fn write_origin(&mut self, loc: LocId, origin: Provenance) -> bool {
-        debug_assert_eq!(loc, self.resolve(loc).0);
         let old = self.values[loc].origin;
         let next = self.origins.join(old, origin);
         if old == next {
@@ -692,9 +691,7 @@ impl Facts {
     }
 
     fn write_slot(&mut self, types: &mut TypeTable, slot: LocId, value: Value) -> bool {
-        let old = self.values[slot];
-        self.write(types, slot, value.ty);
-        self.write_origin(slot, value.origin);
-        old != self.values[slot]
+        let changed = self.write(types, slot, value.ty);
+        self.write_origin(slot, value.origin) || changed
     }
 }

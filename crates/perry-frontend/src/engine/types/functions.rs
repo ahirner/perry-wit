@@ -4,7 +4,6 @@ use super::*;
 struct Structure<'a, 'h> {
     ctx: &'a Context,
     decls: &'a shapes::Declarations<'h>,
-    layout: &'a dyn Fn(LocId) -> Option<Ty>,
 }
 
 impl Structure<'_, '_> {
@@ -62,7 +61,7 @@ impl TypeTable {
     ) -> Option<(R, Option<Absence>)> {
         let mut absent = None;
         let mut present = self
-            .alternatives(&ty)
+            .alternatives(ty)
             .iter()
             .copied()
             .filter(Ty::excluding(Absence::Both, &mut absent))
@@ -98,17 +97,12 @@ impl TypeTable {
         ty: Ty,
         project: impl Fn(TyKind) -> Option<T>,
     ) -> Option<T> {
-        known(
-            &mut self
-                .alternatives(&ty)
-                .iter()
-                .map(|&t| project(self.kind(t))),
-        )
+        known(&mut self.alternatives(ty).iter().map(|&t| project(self.kind(t))))
     }
 
     pub(crate) fn func_members<'t>(
         &'t self,
-        ty: &'t Ty,
+        ty: Ty,
     ) -> impl Iterator<Item = FuncIdentity> + Clone + 't {
         self.alternatives(ty)
             .iter()
@@ -116,11 +110,11 @@ impl TypeTable {
     }
 
     pub(crate) fn has_func(&self, ty: Ty) -> bool {
-        self.func_members(&ty).next().is_some()
+        self.func_members(ty).next().is_some()
     }
 
     pub(in crate::engine) fn may_call(&self, ty: Ty) -> bool {
-        self.alternatives(&ty).iter().any(|&item| {
+        self.alternatives(ty).iter().any(|&item| {
             matches!(
                 self.kind(item),
                 TyKind::Func(_) | TyKind::Signature { .. } | TyKind::Dynamic | TyKind::Open
@@ -128,17 +122,13 @@ impl TypeTable {
         })
     }
 
-    /// Whether `ty` contains a function identity anywhere in its structure.
-    pub(crate) fn contains_func(&self, ty: Ty) -> bool {
-        matches!(self.kind(ty), TyKind::Func(_))
-            || self.any_child(ty, &mut |child| self.contains_func(child))
-    }
-
     /// Whether the annotation `ty` admits a function anywhere in it: it has no layout of its
     /// own, as the functions a binding holds decide that.
     pub(crate) fn annotates_function(&self, ty: Ty) -> bool {
-        matches!(self.kind(ty), TyKind::Signature { .. })
-            || self.any_child(ty, &mut |child| self.annotates_function(child))
+        let form = self.form(ty);
+        matches!(form, TyKind::Signature { .. })
+            || Self::stores_children(form)
+                && (self.children(form)).any(|child| self.annotates_function(child))
     }
 
     /// Whether `ty` is a set of function identities, possibly absent.
@@ -156,13 +146,8 @@ impl TypeTable {
         decls: &shapes::Declarations<'_>,
         expected: Ty,
         actual: Ty,
-        storage: impl Fn(LocId) -> Option<Ty>,
     ) -> bool {
-        let context = Structure {
-            ctx,
-            decls,
-            layout: &storage,
-        };
+        let context = Structure { ctx, decls };
         if actual == Ty::DYNAMIC {
             return algebra::accepts(self, expected, actual, algebra::Context::Result)
                 .unwrap_or_else(|| self.may_reference(expected));
@@ -181,12 +166,11 @@ impl TypeTable {
             Some(_) => algebra::Context::Result,
             None => algebra::Context::Inferred,
         };
-        let storage = |loc| context.and_then(|context| (context.layout)(loc));
         if let Some(accepted) = algebra::accepts(self, expected, actual, usage) {
             return accepted;
         }
         if let Some(context) = context {
-            if actual == Ty::DYNAMIC {
+            if actual == Ty::DYNAMIC || self.declared(expected) == Some(self.canonical(actual)) {
                 return true;
             }
             let pair = (
@@ -194,13 +178,20 @@ impl TypeTable {
                 context.resolve(self, actual),
             );
             if pair != (expected, actual) {
-                if visiting.contains(&pair) || visiting.len() >= usize::from(MAX_TYPE_DEPTH) {
+                if visiting.contains(&pair) {
+                    return true;
+                }
+                if visiting.len() >= shapes::generics::ARGUMENT_LIMIT {
                     return false;
                 }
                 visiting.push(pair);
-                let fits = self.accepts_in(pair.0, pair.1, Some(context), visiting);
-                visiting.pop();
-                return fits;
+                return self.accepts_in(pair.0, pair.1, Some(context), visiting);
+            }
+            if self.object_of(expected).is_some() {
+                if visiting.contains(&pair) {
+                    return true;
+                }
+                visiting.push(pair);
             }
         }
         let mut accepts =
@@ -245,38 +236,32 @@ impl TypeTable {
                     values.into_iter().all(|value| accepts(self, wanted, value))
                 })
             }
-            (TyKind::Array(wanted), TyKind::Array(element)) => {
-                let actual = self
-                    .tracked_array(actual)
-                    .and_then(storage)
-                    .unwrap_or(element);
-                accepts(self, wanted, actual)
+            (wanted @ TyKind::Generic { base, .. }, kind @ TyKind::Generic { base: other, .. })
+                if base == other =>
+            {
+                self.accepts_slots(wanted, kind, accepts)
             }
-            (TyKind::Promise(wanted, _), TyKind::Promise(element, _)) => {
-                accepts(self, wanted, element)
+            (wanted @ TyKind::Array(_), kind @ TyKind::Array(_))
+            | (wanted @ TyKind::Tuple(_), kind @ TyKind::Tuple(_)) => {
+                self.accepts_slots(wanted, kind, accepts)
             }
-            (TyKind::Array(wanted), TyKind::Cell { loc, kind }) if kind.is_array() => {
-                storage(loc).is_some_and(|value| accepts(self, wanted, value))
+            (TyKind::Promise(wanted, _), TyKind::Promise(Ty::BOTTOM, _)) => {
+                accepts(self, wanted, Ty::VOID)
             }
-            (
-                TyKind::Promise(wanted, _),
-                TyKind::Cell {
-                    loc,
-                    kind: CellKind::Promise,
-                },
-            ) => storage(loc).is_some_and(|element| {
-                accepts(
-                    self,
-                    wanted,
-                    if element == Ty::BOTTOM {
-                        Ty::VOID
-                    } else {
-                        element
-                    },
-                )
-            }),
+            (TyKind::Promise(wanted, _), TyKind::Promise(value, _)) => accepts(self, wanted, value),
             _ => false,
         }
+    }
+
+    fn accepts_slots(
+        &mut self,
+        wanted: TyKind,
+        kind: TyKind,
+        mut accepts: impl FnMut(&mut Self, Ty, Ty) -> bool,
+    ) -> bool {
+        let [wanted, given] = [wanted, kind].map(|kind| self.children(kind).collect::<Vec<_>>());
+        wanted.len() == given.len()
+            && (wanted.into_iter().zip(given)).all(|(wanted, slot)| accepts(self, wanted, slot))
     }
 
     pub(crate) fn contains_func_template(
@@ -285,8 +270,8 @@ impl TypeTable {
         target: TemplateId,
         exclude_owner: Option<CaptureOwner>,
     ) -> bool {
-        self.any_descendant(ty, &mut BitSet::default(), &|ty| {
-            matches!(self.kind(ty), TyKind::Func(id) if id.template == target && exclude_owner != Some(id.capture_owner))
+        self.holds(ty, &mut |types, ty| {
+            matches!(types.form(ty), TyKind::Func(id) if id.template == target && exclude_owner != Some(id.capture_owner))
         })
     }
 }

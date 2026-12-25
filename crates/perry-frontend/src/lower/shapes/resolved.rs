@@ -1,6 +1,6 @@
 //! Project specialized storage types into MIR carriers.
 use super::*;
-use crate::engine::types::{CellKind, Idx, LocId, Ty, TyKind};
+use crate::engine::types::{Idx, Ty, TyKind};
 use perry_mir::ValueKind as Kind;
 
 impl Shapes<'_, Preparing<'_>> {
@@ -9,13 +9,13 @@ impl Shapes<'_, Preparing<'_>> {
         ctx: &Context,
         ty: Ty,
     ) -> Result<BindingType> {
-        let View { input, plain } = self.types.view;
-        let [input, plain] = [input, plain].map(usize::from);
-        if let Some(&Some(binding)) = self.types.resolved[input][plain].get(ty.index()) {
+        let ty = self.types.source.canonical(ty);
+        let input = usize::from(self.types.input);
+        if let Some(&Some(binding)) = self.types.resolved[input].get(ty.index()) {
             return Ok(binding);
         }
         let binding = self.project_type(ctx, ty, &mut Vec::new())?;
-        let column = &mut self.types.resolved[input][plain];
+        let column = &mut self.types.resolved[input];
         if column.len() <= ty.index() {
             column.resize(ty.index() + 1, None);
         }
@@ -50,10 +50,6 @@ impl Shapes<'_> {
         }
         let inner = match self.types.source.kind(ty) {
             TyKind::Promise(inner, _) => inner,
-            TyKind::Cell {
-                loc,
-                kind: CellKind::Promise,
-            } => self.specialization.locations[loc],
             _ => ty,
         };
         let settled = self
@@ -68,24 +64,38 @@ impl Shapes<'_, Preparing<'_>> {
         &mut self,
         ctx: &Context,
         ty: Ty,
-        visiting: &mut Vec<LocId>,
+        visiting: &mut Vec<Ty>,
     ) -> Result<BindingType> {
-        if let TyKind::Generic { base, args } = self.types.source.kind(ty)
-            && base.get(ctx) == crate::hir_compat::PLAIN
-            && let &[inner] = self.types.source.ty_slice(args)
-        {
-            let view = View {
-                plain: true,
-                ..self.types.view
-            };
-            return self.project_view(ctx, inner, visiting, view);
+        let source = &self.types.source;
+        let kind = source.kind(ty);
+        let object = source.object_of(ty).is_some() && source.closed_record(ty).is_none();
+        if object {
+            let ty = source.canonical(ty);
+            if visiting.contains(&ty) {
+                return Err(missing_type_annotation());
+            }
+            visiting.push(ty);
         }
+        let binding = self.project_kind(ctx, ty, kind, visiting);
+        if object {
+            visiting.pop();
+        }
+        binding
+    }
+
+    fn project_kind(
+        &mut self,
+        ctx: &Context,
+        ty: Ty,
+        kind: TyKind,
+        visiting: &mut Vec<Ty>,
+    ) -> Result<BindingType> {
         let facts = self.specialization;
-        let promise = |this: &mut Self, inner, visiting: &mut Vec<LocId>| -> Result<TypeHandle> {
+        let promise = |this: &mut Self, inner, visiting: &mut Vec<Ty>| -> Result<TypeHandle> {
             let inner = if inner == Ty::BOTTOM { Ty::VOID } else { inner };
             Ok(PromiseType::get(ctx, this.project_type(ctx, inner, visiting)?.carrier).into())
         };
-        let dict = |this: &mut Self, inner, visiting: &mut Vec<LocId>| -> Result<TypeHandle> {
+        let dict = |this: &mut Self, inner, visiting: &mut Vec<Ty>| -> Result<TypeHandle> {
             let value = this.project_type(ctx, inner, visiting)?.carrier;
             let entry = this.positional_record(
                 ctx,
@@ -94,26 +104,6 @@ impl Shapes<'_, Preparing<'_>> {
             )?;
             Ok(ArrayType::get(ctx, entry.into()).into())
         };
-        let source = &self.types.source;
-        let kind = source.kind(ty);
-        let kind = match source.object_layout(ty) {
-            Some(loc) if facts.objects.contains(loc.index()) => source.kind(facts.locations[loc]),
-            Some(loc) => TyKind::Cell {
-                loc,
-                kind: CellKind::Array,
-            },
-            None => kind,
-        };
-        if let Some(loc) = facts.declared.get(ty).copied().flatten()
-            && !facts.objects.contains(loc.index())
-            && !matches!(kind, TyKind::Tuple(_) | TyKind::Cell { .. })
-            && !visiting.contains(&loc)
-        {
-            visiting.push(loc);
-            let carrier = dict(self, facts.locations[loc], visiting)?;
-            visiting.pop();
-            return Ok(BindingType::plain(carrier));
-        }
         let carrier = match kind {
             TyKind::Open | TyKind::Bottom => return Err(missing_type_annotation()),
             TyKind::Never => perry_mir::NeverType::get(ctx).into(),
@@ -196,48 +186,19 @@ impl Shapes<'_, Preparing<'_>> {
                 self.positional_record(ctx, RecordKind::Tuple, fields)?
                     .into()
             }
-            TyKind::Object { props, index: None } if self.types.stored_layout(props).is_some() => {
+            TyKind::Object { props, index: None } => {
+                let props = self.types.source.carrier(ty).unwrap_or(props);
                 self.declared_record(ctx, props, None)?
             }
-            TyKind::Object { props, index } => {
-                let mut fields: Vec<_> = {
-                    let types = &self.types.source;
-                    types
-                        .object_slice(props)
-                        .iter()
-                        .filter(|p| !types.is_zero_sized_func(p.ty, &facts.capture_free))
-                        .copied()
-                        .collect()
-                };
-                if self.types.source.is_open(ty) {
-                    let types = &self.types.source;
-                    fields.sort_unstable_by_key(|p| types.name_str(p.name));
-                }
-                if let Some(index) = index {
-                    if fields.is_empty() {
-                        dict(self, index, visiting)?
-                    } else {
-                        perry_mir::JsonType::get(ctx).into()
-                    }
+            TyKind::Object {
+                props,
+                index: Some(index),
+            } => {
+                if self.types.source.object_slice(props).is_empty() {
+                    dict(self, index, visiting)?
                 } else {
-                    let fields = self.record_fields(ctx, &fields, visiting)?;
-                    self.mir_record(ctx, fields)?.into()
+                    perry_mir::JsonType::get(ctx).into()
                 }
-            }
-            TyKind::Cell { loc, kind } => {
-                if visiting.contains(&loc) {
-                    return Err(missing_type_annotation());
-                }
-                visiting.push(loc);
-                let elem = facts.locations[loc];
-                let carrier = match kind {
-                    CellKind::Array => {
-                        ArrayType::get(ctx, self.project_type(ctx, elem, visiting)?.carrier).into()
-                    }
-                    CellKind::Promise => promise(self, elem, visiting)?,
-                };
-                visiting.pop();
-                carrier
             }
             TyKind::Union(_) if let Some(callable) = self.callable_type(ctx, ty)? => callable,
             TyKind::Caught(_) => perry_mir::ExceptionType::get(ctx).into(),
@@ -267,12 +228,12 @@ impl Shapes<'_, Preparing<'_>> {
                 _ => perry_wit_diagnostics::bail_internal!("missing value layout"),
             },
         };
-        let carrier = if self.types.view.input
+        let carrier = if self.types.input
             && perry_mir::absence(ctx, carrier)
                 .is_some_and(|states| states.admits(perry_mir::Absent::Null))
         {
             super::super::coerce::admitting(ctx, carrier, perry_mir::Absence::Undefined)
-        } else if self.types.view.input && carrier.deref(ctx).is::<perry_mir::BytesType>() {
+        } else if self.types.input && carrier.deref(ctx).is::<perry_mir::BytesType>() {
             perry_mir::ByteInputType::get(ctx).into()
         } else {
             carrier
@@ -280,16 +241,16 @@ impl Shapes<'_, Preparing<'_>> {
         Ok(BindingType::plain(carrier))
     }
 
-    pub(super) fn project_view(
+    pub(super) fn project_input(
         &mut self,
         ctx: &Context,
         ty: Ty,
-        visiting: &mut Vec<LocId>,
-        view: View,
+        visiting: &mut Vec<Ty>,
+        input: bool,
     ) -> Result<BindingType> {
-        let previous = std::mem::replace(&mut self.types.view, view);
+        let previous = std::mem::replace(&mut self.types.input, input);
         let binding = self.project_type(ctx, ty, visiting);
-        self.types.view = previous;
+        self.types.input = previous;
         binding
     }
 }

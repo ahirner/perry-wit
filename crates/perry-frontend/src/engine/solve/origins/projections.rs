@@ -1,6 +1,5 @@
 //! Reads follow explicit prototype links. Copies and writes use only the receiver's slots.
 use super::*;
-use crate::engine::types::PropertiesId;
 
 fn member_part(kind: MemberKind) -> Part {
     match kind {
@@ -354,7 +353,7 @@ impl<'h> Solver<'h, '_> {
 
     fn type_resolves_natively(&self, ty: Ty) -> bool {
         self.types
-            .alternatives(&ty)
+            .alternatives(ty)
             .iter()
             .any(|&member| match self.types.kind(member) {
                 TyKind::ClassInst(id) => self.class_resolves_natively(self.class_insts[id].class),
@@ -580,17 +579,12 @@ impl<'h> Solver<'h, '_> {
         let kind = self.types.kind(receiver);
         let indexed = matches!(kind, TyKind::Object { index: Some(_), .. });
         let named = matches!(kind, TyKind::Object { .. } | TyKind::ClassInst(_));
-        let sequence = matches!(kind, TyKind::Array(_) | TyKind::Cell { .. });
+        let sequence = matches!(kind, TyKind::Array(_));
         let position = match key {
-            Named(name, _) => {
-                if indexed {
-                    return Some(Property::Index);
-                }
-                match perry_mir::array_index(name.as_bytes()) {
-                    Some(i) => i as usize,
-                    None => return Some(Property::Field(self.types.intern_name(name))),
-                }
-            }
+            Named(name, _) => match perry_mir::array_index(name.as_bytes()) {
+                Some(i) => i as usize,
+                None => return Some(Property::Field(self.types.intern_name(name))),
+            },
             Computed(expr, _) => {
                 if matches!(expr, Expr::WellKnownSymbol(_) | Expr::SymbolFor(_)) {
                     return Some(Property::symbol(self.types, expr));
@@ -670,7 +664,7 @@ impl<'h> Solver<'h, '_> {
                 let slot = self
                     .facts
                     .slot(Target::Named(base), Selector::Lookup(probe));
-                answer = CallProbe::observed(self.facts.read_storage(reader, slot).1).or(answer);
+                answer = CallProbe::observed(self.read_slot(reader, slot)).or(answer);
                 if answer == Some(Known) {
                     return answer;
                 }
@@ -708,11 +702,7 @@ impl<'h> Solver<'h, '_> {
         source: &Expr,
         ty: Ty,
     ) -> Option<Vec<ObjectProp>> {
-        let mut fields = self.object_props_of(ty)?;
-        for field in &mut fields {
-            let name = self.types.name_str(field.name).to_owned();
-            field.ty = self.stored_field(reader, ty, &name, field.ty);
-        }
+        let fields = self.object_props_of(ty)?;
         let inspected =
             self.inspect_properties(reader, self.operand(source).origin, Inventory::Own);
         let closed = inspected.keys.iter().all(|&(part, k)| {
@@ -758,97 +748,76 @@ impl<'h> Solver<'h, '_> {
         expr: &'h Expr,
         props: Vec<ObjectProp>,
         expected: Option<Ty>,
-    ) -> Ty {
-        let (ty, layout, entry) = self.object_storage(reader, expr, props, expected);
+    ) -> Result<Ty> {
+        let written = self.types.object(&props, None);
+        let destination = self.destination(expr, &props, expected);
+        let dictionary = destination.is_some_and(|(_, object)| {
+            matches!(
+                self.types.kind(object),
+                TyKind::Object { index: Some(_), .. }
+            )
+        });
+        if !dictionary && self.reflects_fields(reader, expr, &props) {
+            for field in props {
+                self.make_dynamic(field.ty);
+            }
+            self.coerce_fields(reader, expr, Ty::DYNAMIC);
+            return Ok(Ty::DYNAMIC);
+        }
+        let (ty, object) = match destination {
+            Some((ty, object)) => {
+                self.place_at(reader, expr, object);
+                for field in props {
+                    let name = self.types.name_str(field.name).to_owned();
+                    self.write_field(object, Some(&name), field.ty);
+                }
+                (ty, object)
+            }
+            None if props.is_empty() || self.types.is_open(written) => (written, written),
+            None => {
+                let object = self.constructed(reader, expr, self.types.form(written))?;
+                (object, object)
+            }
+        };
+        self.coerce_fields(reader, expr, object);
+        Ok(ty)
+    }
+
+    fn coerce_fields(&mut self, reader: InstanceId, expr: &'h Expr, object: Ty) {
         let fields = self.index.expressions.object_fields(expr);
         for (i, (name, value)) in fields.into_iter().flatten().enumerate() {
-            let slot = match layout {
-                Some(props) => self
-                    .types
-                    .named_field(props, i, name)
-                    .map(|field| field.1.ty),
-                None => Some(entry),
+            let slot = match self.types.kind(object) {
+                TyKind::Object { props, index } => {
+                    let field = self.types.named_field(props, i, name);
+                    field.map(|(_, field)| field.ty).or(index)
+                }
+                _ => Some(object),
             };
             if let Some(slot) = slot {
                 self.record_coercion(reader, value, self.operand(value).ty, slot);
             }
         }
-        ty
     }
 
-    fn object_storage(
-        &mut self,
-        reader: InstanceId,
-        expr: &'h Expr,
-        mut props: Vec<ObjectProp>,
-        expected: Option<Ty>,
-    ) -> (Ty, Option<PropertiesId>, Ty) {
-        let destination = self.destination(expr, &props, expected);
-        if let Some((target, None)) = destination {
-            for field in props {
-                self.write_field(reader, target, None, field.ty);
-            }
-            let location = self.entry_location(target);
-            let entry = location.map_or(target, |(_, loc)| self.facts.read_storage(reader, loc).1);
-            return (target, None, entry);
-        }
-        if let Some((_, Some(loc))) = destination
-            && let Some(layout) = self.located_record(reader, loc)
-        {
-            let written = std::mem::replace(&mut props, self.types.object_slice(layout).to_vec());
-            for value in written {
-                if let Some(field) = props.iter_mut().find(|field| field.name == value.name) {
-                    field.ty = self.slot_layout(reader, (field.ty, field.ty), value.ty);
-                }
-            }
-        }
+    /// Whether a descriptor of the new object can reach one of its fields.
+    fn reflects_fields(&mut self, reader: InstanceId, expr: &Expr, props: &[ObjectProp]) -> bool {
         let bases = self.allocations(reader, expr);
         self.for_origins(bases, |solver, base| {
             solver.facts.subscriptions.read(reader, Fact::Origin(base));
         });
-        if !props.is_empty() {
+        let object = |test: fn(&Object) -> bool| {
             let origins = &self.facts.origins;
-            if origins
-                .ids(bases)
-                .any(|base| origins.objects[base].properties == Interest::Ready)
-                || origins
-                    .ids(bases)
-                    .any(|base| origins.objects[base].visibility.exposed())
-                    && props.iter().any(|p| {
-                        self.facts.modified_at(
-                            self.types,
-                            reader,
-                            Change::Descriptor,
-                            Property::Field(p.name),
-                        )
-                    })
-            {
-                for field in props {
-                    self.make_dynamic(field.ty);
-                }
-                return (Ty::DYNAMIC, None, Ty::DYNAMIC);
-            }
-        }
-        let record = self.types.object(&props, None);
-        let ty = match destination {
-            Some((target, Some(loc))) => {
-                self.creation_location(reader, expr, Some(loc));
-                self.facts.write(self.types, loc, record);
-                return (target, self.located_record(reader, loc), target);
-            }
-            _ if props.is_empty() || self.types.is_open(record) => record,
-            _ => self.located(reader, expr, record, record),
+            origins.ids(bases).any(|base| test(&origins.objects[base]))
         };
-        let layout = match self.types.record_layout(ty) {
-            Some(loc) => self.located_record(reader, loc),
-            None => self.types.closed_record(ty),
-        };
-        (ty, layout, ty)
-    }
-
-    fn located_record(&mut self, reader: InstanceId, loc: LocId) -> Option<PropertiesId> {
-        let layout = self.facts.read_storage(reader, loc).1;
-        self.types.closed_record(layout)
+        let reconfigured = object(|object| object.properties == Interest::Ready);
+        let exposed = object(|object| object.visibility.exposed());
+        !props.is_empty()
+            && (reconfigured
+                || exposed
+                    && props.iter().any(|field| {
+                        let field = Property::Field(field.name);
+                        (self.facts).modified_at(self.types, reader, Change::Descriptor, field)
+                    }))
     }
 
     pub(in crate::engine::solve) fn overwrites_path<'s>(

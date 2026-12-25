@@ -13,8 +13,6 @@ pub(crate) enum WitView {
     Definition,
     Boundary,
     Input,
-    Argument,
-    Returned,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -124,11 +122,9 @@ impl TypeTable {
         self.object(&fields, None)
     }
 
-    pub(crate) fn plain(&mut self, ctx: &Context, ty: Ty) -> Ty {
-        self.generic(
-            shapes::TypeName::new(ctx, crate::hir_compat::PLAIN.into()),
-            &[ty],
-        )
+    pub(crate) fn outbound_bytes(&mut self, ctx: &Context) -> Ty {
+        let bytes = self.intern_kind(TyKind::WitCarrier(perry_mir::BytesType::get(ctx).into()));
+        self.wit_input(ctx, bytes)
     }
 
     pub(crate) fn wit_input(&mut self, ctx: &Context, ty: Ty) -> Ty {
@@ -148,7 +144,7 @@ impl TypeTable {
             | TyKind::Union(_)
             | TyKind::WitCarrier(_)
             | TyKind::ClassInst(_)
-            | TyKind::Cell { .. } => {
+            | TyKind::At(_) => {
                 let input = self.generic(shapes::TypeName::new(ctx, "WitInput".into()), &[present]);
                 self.with_absences(input, absent)
             }
@@ -202,17 +198,9 @@ impl TypeTable {
         if let Some(&ty) = self.wit_shapes.get(&key) {
             return ty;
         }
-        let source = match view {
-            WitView::Input | WitView::Returned => Some(WitView::Boundary),
-            WitView::Argument => Some(WitView::Input),
-            _ => None,
-        };
-        if let Some(source) = source {
-            let source = self.wit_type(ctx, value, source);
-            let ty = match view {
-                WitView::Input => self.wit_input(ctx, source),
-                _ => self.plain(ctx, source),
-            };
+        if view == WitView::Input {
+            let source = self.wit_type(ctx, value, WitView::Boundary);
+            let ty = self.wit_input(ctx, source);
             self.wit_shapes.insert(key, ty);
             return ty;
         }
@@ -240,16 +228,6 @@ impl TypeTable {
         let contract = project(value.resolve, definition, |&ty| {
             self.wit_type(ctx, WitValue { ty, ..value }, child_view)
         });
-        let case = |table: &mut Self, name, ty, payload, value: Option<Ty>| {
-            let tag = table.property(name, ty, false);
-            match value {
-                None => table.object(&[tag], None),
-                Some(ty) => {
-                    let val = table.property(payload, ty, false);
-                    table.object(&[tag, val], None)
-                }
-            }
-        };
         let ty = match contract {
             Contract::Alias(ty) => ty,
             Contract::Scalar(Scalar::Bool) => Ty::BOOLEAN,
@@ -334,10 +312,7 @@ impl TypeTable {
             Contract::Variant(_, cases) => {
                 let cases: Vec<_> = cases
                     .into_iter()
-                    .map(|(tag, value)| {
-                        let tag = self.literal(ctx, tag);
-                        case(self, "tag", tag, "val", value)
-                    })
+                    .map(|(tag, value)| self.variant_record(ctx, tag, value))
                     .collect();
                 self.union(&cases)
             }
@@ -347,8 +322,9 @@ impl TypeTable {
             Contract::Result { ok, err } => {
                 use perry_mir::{RESULT_PAYLOADS, RESULT_TAG};
                 let [value, error] = RESULT_PAYLOADS;
-                let cases = [(value, ok), (error, err)]
-                    .map(|(name, payload)| case(self, RESULT_TAG, Ty::BOOLEAN, name, payload));
+                let cases = [(value, ok), (error, err)].map(|(name, payload)| {
+                    self.tagged_record([RESULT_TAG, name], Ty::BOOLEAN, payload)
+                });
                 self.union(&cases)
             }
             Contract::Unsupported(_) => Ty::OPEN,
@@ -357,21 +333,58 @@ impl TypeTable {
         ty
     }
 
+    /// The declared type of an import's parameter. A resource method takes a WIT result as a
+    /// variant.
+    pub(crate) fn import_parameter(
+        &mut self,
+        ctx: &Context,
+        value: WitValue<'_>,
+        kind: crate::wit::ImportKind,
+    ) -> Ty {
+        let result = value
+            .result()
+            .filter(|_| kind != crate::wit::ImportKind::Function);
+        let Some(result) = result else {
+            return self.wit_type(ctx, value, WitView::Reference);
+        };
+        let cases = [("ok", result.ok), ("err", result.err)].map(|(tag, payload)| {
+            let payload = payload.map(|value| self.wit_type(ctx, value, WitView::Reference));
+            self.variant_record(ctx, tag, payload)
+        });
+        self.union(&cases)
+    }
+
+    fn variant_record(&mut self, ctx: &Context, tag: &str, payload: Option<Ty>) -> Ty {
+        let tag = self.literal(ctx, tag);
+        self.tagged_record(
+            [perry_mir::VARIANT_TAG, perry_mir::VARIANT_PAYLOAD],
+            tag,
+            payload,
+        )
+    }
+
+    fn tagged_record(&mut self, [tag, value]: [&str; 2], case: Ty, payload: Option<Ty>) -> Ty {
+        let tag = self.property(tag, case, false);
+        let value = payload.map(|ty| self.property(value, ty, false));
+        let fields: Vec<_> = std::iter::once(tag).chain(value).collect();
+        self.object(&fields, None)
+    }
+
     pub(crate) fn intern_imports(&mut self, ctx: &Context, world: &WorldTypes<'_>) {
         for signature in world.signatures() {
             let Some(params) = &signature.abi_params else {
                 continue;
             };
             for &value in params {
-                self.wit_type(ctx, value, WitView::Argument);
+                self.wit_type(ctx, value, WitView::Input);
             }
             for &value in params.iter().chain(&signature.result) {
-                self.wit_type(ctx, value, WitView::Returned);
+                self.wit_type(ctx, value, WitView::Boundary);
                 let payloads = value
                     .result()
                     .map_or([None; 2], |result| [result.ok, result.err]);
                 for payload in payloads.into_iter().flatten() {
-                    self.wit_type(ctx, payload, WitView::Returned);
+                    self.wit_type(ctx, payload, WitView::Boundary);
                 }
             }
         }

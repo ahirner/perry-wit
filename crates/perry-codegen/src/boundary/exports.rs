@@ -38,7 +38,7 @@ pub(crate) fn export(
                 .map(|record| state.record_layouts.get(ctx, record))
                 .transpose()?;
             !layout
-                .and_then(|layout| sums::TaggedResult::of(ctx, layout))
+                .and_then(|layout| sums::TaggedRecord::result(ctx, layout))
                 .is_some_and(|result| {
                     perry_mir::RESULT_PAYLOADS
                         .into_iter()

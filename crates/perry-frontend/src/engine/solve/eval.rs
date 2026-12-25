@@ -4,9 +4,7 @@ use crate::completion::FALLTHROUGH;
 
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn callee_throws(&mut self, reader: InstanceId, target: InstanceId) -> Ty {
-        self.facts
-            .read_storage(reader, self.instances[target].throw_loc)
-            .1
+        self.read_slot(reader, self.instances[target].throw_loc)
     }
 
     fn sync_throws(&mut self, reader: InstanceId, target: InstanceId) -> Ty {
@@ -44,12 +42,11 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn write_reason(&mut self, loc: LocId, reason: Ty) {
-        let (root, old) = self.facts.resolve(loc);
-        let reason = self.types.join_reasons(old, reason);
+        let reason = self.types.join_reasons(self.held(loc), reason);
         if reason == Ty::OPEN {
             self.observe_exception(reason);
         }
-        self.facts.set(root, reason);
+        self.facts.set(loc, reason);
     }
 
     pub(super) fn raise_type(&mut self, reason: Ty) {
@@ -72,13 +69,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.write_reason(throw, reason.ty);
         self.facts.write_origin(throw, reason.origin);
         if self.instances[inst_id].invocation.boxed() {
-            self.make_dynamic(self.facts[self.instances[inst_id].return_loc]);
+            self.make_dynamic(self.held(self.instances[inst_id].return_loc));
         }
         if self.instances[inst_id].is_witness
             || self.instances[inst_id].invocation.boxed()
             || self.instances[inst_id].template == TemplateId::INIT
         {
-            let escaping = self.facts[self.instances[inst_id].throw_loc];
+            let escaping = self.held(self.instances[inst_id].throw_loc);
             self.observe_exception(escaping);
         }
         Ok(())
@@ -101,12 +98,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .first()
                 .copied()
                 .unwrap_or(Ty::VOID);
-            let loc = SiteEntry::promise(&self.inst_sites, inst.capture_owner, site)?;
+            let promise = SiteEntry::promise(&self.inst_sites, inst.capture_owner, site)?;
             let body = match kind {
                 perry_mir::SettleKind::Reject => {
                     let payload = self.exception_payload(inst_id, arg);
                     let reason = self.caught_reason(arg).unwrap_or(arg);
-                    self.reject_cell(loc, reason);
+                    self.settle_promise(promise, Ty::BOTTOM, reason);
                     Settler::Reject(payload)
                 }
                 perry_mir::SettleKind::Fulfill => {
@@ -122,13 +119,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                     } else {
                         self.adoption(inst_id, arg, offset, crate::source::Adoption::Resolve)?
                     };
-                    self.reject_cell(loc, reason);
                     let payload = plan.value();
-                    let value = self.escaping_type(inst_id, payload);
+                    let value = self.escaping_type(payload);
                     let value = self
                         .types
                         .normalize_for_storage(self.ctx, self.decls, value);
-                    self.write_loc(loc, value);
+                    self.settle_promise(promise, value, reason);
                     Settler::Resolve(plan)
                 }
             };
@@ -183,7 +179,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let declared = self.field_annotation(owner, args, field, annotation);
                 let declared = self.types.literal_context(declared);
                 let ty = self.eval_expected(&mut s, init, declared)?;
-                let ty = self.escaping_type(inst_id, ty);
+                let ty = self.escaping_type(ty);
                 self.place(ty)?;
                 self.store_initial_field(inst_id, &field.name, self.operand(init));
                 let dest = self.write_class_field(inst_id, id, loc, init, ty);
@@ -250,11 +246,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             {
                 Ty::DYNAMIC
             } else if preserve {
-                self.contextual_promise(inst_id, declared, returned)
-                    .unwrap_or_else(|| self.stored_layout(declared, returned))
-            } else if let TyKind::Promise(value, _) = self.types.kind(declared) {
-                let reason = self.promise_reason(inst_id, returned);
-                self.types.promise_rejecting(value, reason)
+                self.stored_layout(declared, returned)
             } else {
                 declared
             };
@@ -269,28 +261,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(());
             }
             if !self.types.is_open(result_ty) {
-                self.write_joined(inst_id, return_loc, result_ty);
+                self.write_loc(return_loc, result_ty);
             }
         }
         Ok(())
     }
 
     fn settle_async(&mut self, inst: InstanceId, payload: Ty) {
-        let return_loc = self.instances[inst].return_loc;
         let reason = self.callee_throws(inst, inst);
-        if let TyKind::Cell {
-            loc,
-            kind: CellKind::Promise,
-        } = self.types.kind(self.facts[return_loc])
-        {
-            if payload != Ty::BOTTOM {
-                self.write_loc(loc, payload);
-            }
-            self.reject_cell(loc, reason);
-        } else {
-            let promise = self.types.promise_rejecting(payload, reason);
-            self.write_loc(return_loc, promise);
-        }
+        let promise = self.types.promise_rejecting(payload, reason);
+        self.write_loc(self.instances[inst].return_loc, promise);
     }
 
     pub(super) fn local_location(&self, inst: InstanceId, local: LocalIdx) -> Option<LocId> {
@@ -304,9 +284,9 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn read_local_value(&mut self, inst: InstanceId, local: LocalIdx) -> Option<Ty> {
         let loc = self.local_location(inst, local)?;
         Some(if self.index.locals.rows[local].shared() {
-            self.facts.read_storage(inst, loc).1
+            self.read_slot(inst, loc)
         } else {
-            self.facts[loc]
+            self.held(loc)
         })
     }
 
@@ -326,32 +306,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         if info.shared() {
             self.write_loc(loc, value);
         } else {
-            let before = self.facts[loc];
-            let value = self.join_arms(before, value);
+            let before = self.held(loc);
+            let value = self.realize(before, value);
             self.facts.join(self.types, loc, value);
             self.box_members(loc);
-            s.local_changed |= self.facts[loc] != before;
+            s.local_changed |= self.held(loc) != before;
         }
         Ok(())
-    }
-
-    pub(super) fn write_cell(&mut self, elem_loc: LocId, val_ty: Ty) {
-        if val_ty == Ty::BOTTOM {
-            return;
-        }
-        let (root, stored) = self.facts.read_layout(elem_loc);
-        // A boxed element holds a reference without embedding its layout.
-        if stored == Ty::DYNAMIC {
-            return;
-        }
-        let value = self.unnested(root, val_ty);
-        let next = if self.types.is_open(value) {
-            Ty::OPEN
-        } else {
-            self.types
-                .normalize_for_storage(self.ctx, self.decls, value)
-        };
-        self.write_loc(elem_loc, next);
     }
 
     pub(super) fn push_values(
@@ -370,14 +331,8 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// The evaluated operation publishes its reference payload separately.
     pub(super) fn infer_element_write(&mut self, receiver: Ty, values: &[Ty]) -> bool {
         let mut constrained = false;
-        for i in 0..self.types.alternatives(&receiver).len() {
-            let alternative = self.types.alternatives(&receiver)[i];
-            if let Some(loc) = self.types.array_storage_loc(alternative) {
-                constrained = true;
-                for &value in values {
-                    self.write_cell(loc, value);
-                }
-            }
+        for &value in values {
+            constrained |= self.push_element(receiver, value);
         }
         constrained
     }
@@ -403,9 +358,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         spread: bool,
     ) -> Result<()> {
         if spread {
-            self.require_layout(target, ty);
-            let source = self.resolve_cell_read(inst, ty);
-            if let Some(element) = self.iteration_of(inst, source, value)?.element() {
+            if let Some(element) = self.iteration_of(inst, ty, value)?.element() {
                 self.infer_element_write(target, &[element]);
             }
         } else {
@@ -414,54 +367,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(())
     }
 
-    pub(super) fn resolve_cell_read(&mut self, inst_id: InstanceId, ty: Ty) -> Ty {
-        let (stripped, abs) = self.types.strip_nullish(ty);
-        if let Some(loc) = self.types.array_storage_loc(stripped) {
-            let elem = self.facts.read_storage(inst_id, loc).1;
-            if elem == Ty::BOTTOM {
-                return Ty::BOTTOM;
-            }
-            let arr = self.types.array(elem);
-            return self.types.with_absences(arr, abs);
-        }
-        if let TyKind::Tuple(_) | TyKind::Generic { .. } = self.types.kind(stripped)
-            && let Some(loc) = self.types.record_layout(stripped)
-            && self.facts.holds_object(loc)
-        {
-            let object = self.facts.read_storage(inst_id, loc).1;
-            return self.types.with_absences(object, abs);
-        }
-        match self.types.kind(stripped) {
-            TyKind::Cell {
-                loc,
-                kind: CellKind::Promise,
-            } => {
-                let elem = self.facts.read_storage(inst_id, loc).1;
-                let reason = self.promise_reason(inst_id, stripped);
-                let promise = self.types.promise_rejecting(elem, reason);
-                self.types.with_absences(promise, abs)
-            }
-            TyKind::Union(span) => {
-                let members = self.types.ty_slice(span);
-                if !members.iter().any(|&m| {
-                    matches!(self.types.kind(m), TyKind::Cell { .. })
-                        || self.types.tracked_array(m).is_some()
-                }) {
-                    return ty;
-                }
-                let members = members.to_vec();
-                let mut joined = Ty::BOTTOM;
-                for m in members {
-                    let r = self.resolve_cell_read(inst_id, m);
-                    if r == Ty::BOTTOM {
-                        return Ty::BOTTOM;
-                    }
-                    joined = self.types.join(joined, r);
-                }
-                self.types.with_absences(joined, abs)
-            }
-            _ => ty,
-        }
+    pub(super) fn settled(&self, ty: Ty) -> Ty {
+        let pending = (self.types.alternatives(ty).iter())
+            .any(|&arm| self.types.kind(arm) == TyKind::Array(Ty::BOTTOM));
+        if pending { Ty::BOTTOM } else { ty }
     }
 
     pub(super) fn site_mut(&mut self, inst: InstanceId, expr: &Expr) -> Result<&mut SiteEntry> {
@@ -491,6 +400,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             let reason = self.call_throws(inst, call);
             self.raise_type(reason);
         }
+        if let SiteResolution::Call(call) = res
+            && let Some(FunctionTarget::Direct(callee) | FunctionTarget::Closure(callee)) =
+                call.callee()
+        {
+            self.convert_rest(inst, expr, callee);
+        }
         if let SiteResolution::ClassNew(mut id) = res {
             loop {
                 for target in self.class_insts[id].constructor_calls() {
@@ -517,6 +432,28 @@ impl<'h, 'a> Solver<'h, 'a> {
             .resolution = Some(res);
     }
 
+    fn convert_rest(&mut self, reader: InstanceId, site: &Expr, callee: InstanceId) {
+        let instance = &self.instances[callee];
+        let params = self.index.view(instance.template).source_params();
+        let rest = (instance.activation.locations().zip(params).enumerate())
+            .find_map(|(position, (slot, param))| param.is_rest.then_some((position, slot)));
+        let Some(((position, slot), call)) = rest.zip(crate::source::SourceCall::of(site)) else {
+            return;
+        };
+        let array = self.read_slot(reader, slot);
+        let TyKind::Array(element) = self.types.kind(array) else {
+            return;
+        };
+        let mut expanded = false;
+        for (i, (value, mode)) in call.args.inputs().enumerate() {
+            if mode != crate::source::ArgumentMode::Single {
+                expanded = true;
+            } else if expanded || i >= position {
+                self.record_coercion(reader, value, self.operand(value).ty, element);
+            }
+        }
+    }
+
     pub(super) fn initialize_binding(
         &mut self,
         s: &mut EvalState,
@@ -539,10 +476,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         // annotation does not tell apart: the binding holds what it stores.
         let evaluated_class = matches!(self.types.kind(declared), TyKind::ClassInst(id)
                     if self.index.class(self.class_insts[id].class).declaration.is_nested);
-        let infer_functions = match self.types.kind(declared) {
-            TyKind::Array(item) => self.infers_callable_items(item),
-            _ => self.types.annotates_function(declared),
-        };
+        let infer_functions = self.types.annotates_function(declared);
         let needs_context = is_inferred
             || self.types.is_open(declared)
             || infer_functions
@@ -562,28 +496,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
 
         if let Some(init_expr) = init {
-            // A bare `any[]`, written or such as HIR declares for the cell through which
-            // a class's own code reads the class, holds what code writes into it later.
-            let bare_array = matches!(self.types.kind(declared), TyKind::Array(e) if e == Ty::OPEN);
-            let open_array = bare_array
-                && (!is_inferred
-                    || local.flags.contains(LocalFlags::GENERATED)
-                    || local.flags.contains(LocalFlags::ELEMENT_WRITTEN));
-            let callable_array = !is_inferred
-                && infer_functions
-                && matches!(self.types.kind(declared), TyKind::Array(_));
-            if let Expr::Array(items, _) = init_expr
-                && (callable_array || open_array && !items.is_empty())
-            {
-                let array = self.array_literal(s, init_expr, items, Some(declared))?;
-                let value = self.complete_value(s.inst, init_expr, array);
-                self.bind_value(s.inst, lidx, value);
-                self.write_local_value(s, lidx, array)?;
-                return Ok(());
-            }
-            let cell_kind = if matches!(init_expr, Expr::Array(items, _) if items.is_empty()) {
-                (is_inferred || infer_functions || bare_array).then_some(CellKind::Array)
-            } else if needs_context
+            if needs_context
                 && self
                     .index
                     .expressions
@@ -593,15 +506,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let value = self.complete_value(s.inst, init_expr, Ty::DYNAMIC);
                 self.bind_value(s.inst, lidx, value);
                 self.write_local_value(s, lidx, Ty::DYNAMIC)?;
-                return Ok(());
-            } else {
-                None
-            };
-            if let Some(kind) = cell_kind {
-                let cell = self.alloc_expr_cell(s.inst, init_expr, kind)?;
-                let value = self.complete_value(s.inst, init_expr, cell);
-                self.bind_value(s.inst, lidx, value);
-                self.write_local_value(s, lidx, cell)?;
                 return Ok(());
             }
             let contextual = !is_inferred || local.flags.contains(LocalFlags::ASSERTED);
@@ -643,17 +547,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 || self.is_tagged_func_union_in(init_ty, s.inst)
             {
                 self.write_local_value(s, lidx, init_ty)?;
-            } else if !is_inferred
-                && let Some(promise) = self.contextual_promise(s.inst, declared, init_ty)
-            {
-                self.write_local_value(s, lidx, promise)?;
             } else if defer_storage || keep_declared {
                 let stored = self.stored_layout(declared, init_ty);
                 self.write_local_value(s, lidx, stored)?;
             } else if !is_i64_cast && needs_context {
                 let stored = if !local.reassigned()
                     && (self.types.widened(init_ty) != init_ty
-                        || self.types.alternatives(&init_ty).contains(&Ty::SYMBOL))
+                        || self.types.alternatives(init_ty).contains(&Ty::SYMBOL))
                 {
                     init_ty
                 } else if matches!(init_expr, Expr::Undefined) && local.starts_undefined() {
@@ -737,8 +637,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     let source = iteration.source;
                     let inst = s.inst;
                     let item = self.eval_with(s, source, None, |solver, value| {
-                        let value = solver.tuple_elements(value.ty);
-                        let ty = solver.resolve_cell_read(inst, value);
+                        let ty = solver.as_list(value.ty);
                         let ty = solver.items_of(inst, ty, source)?.unwrap_or(Ty::OPEN);
                         let origin =
                             solver.bind_keys(lidx, source, origins::KeySource::Element(inst));
@@ -818,7 +717,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(RETURN);
                 }
                 if self.instances[s.inst].is_witness {
-                    self.observe_promise_rejections(s.inst, std::slice::from_ref(&ty));
+                    self.observe_promise_rejections(std::slice::from_ref(&ty));
                 }
                 if let Some(inferred) = s.contract_result {
                     let returned = value.as_ref().map_or(ty, |e| self.fresh_result_type(e, ty));
@@ -834,7 +733,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 } else {
                     self.types.normalize_for_storage(self.ctx, self.decls, ty)
                 };
-                let norm = self.escaping_type(s.inst, norm);
+                let norm = self.escaping_type(norm);
                 let callable = declared.filter(|&ty| self.types.annotates_function(ty));
                 let returned = match callable {
                     Some(expected) => self
@@ -842,24 +741,22 @@ impl<'h, 'a> Solver<'h, 'a> {
                         .map_err(|err| self.annotate_expr_error(s, err, *offset))?,
                     None => norm,
                 };
-                s.returned = self.join_values(s.returned, returned);
-                s.returned = self.escaping_type(s.inst, s.returned);
+                s.returned = self.types.join(s.returned, returned);
+                s.returned = self.escaping_type(s.returned);
                 if let Some(e) = value {
                     let inst = &self.instances[s.inst];
                     let dst = match declared {
                         _ if inst.invocation.boxed() => Ty::DYNAMIC,
-                        Some(declared) if callable.is_none() => self
-                            .contextual_promise(s.inst, declared, norm)
-                            .unwrap_or(declared),
+                        Some(declared) if callable.is_none() => declared,
                         _ => {
                             let async_result = self.index.view(inst.template).is_async;
-                            let previous = self.facts.read_storage(s.inst, inst.return_loc).1;
+                            let previous = self.read_slot(s.inst, inst.return_loc);
                             let previous = if async_result {
-                                self.awaited_type(s.inst, previous)
+                                self.awaited_type(previous)
                             } else {
                                 previous
                             };
-                            self.join_values(previous, s.returned)
+                            self.types.join(previous, s.returned)
                         }
                     };
                     self.record_coercion(s.inst, e, norm, dst);
@@ -1113,22 +1010,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             live_helpers.insert(id);
         });
         let builtins = self.installed_builtins(&live_instances);
-        for (declared, loc) in self.facts.records.iter_enumerated() {
-            if let Some(loc) = *loc
-                && let Some(declared) = self.types.closed_record(declared)
-                && let Some(layout) = self.types.closed_record(self.facts.resolve(loc).1)
-                && let layout = self.shared_record(layout).unwrap_or(layout)
-                && layout != declared
-            {
-                self.types.set_declared_layout(declared, layout);
-            }
-        }
-        for (record, shared) in self.shared_records.iter_enumerated() {
-            if let Some(shared) = *shared {
-                self.types.set_declared_layout(record, shared);
-            }
-        }
-        let facts = self.facts.finish();
+        let facts = self.facts.finish(self.types);
         Solved {
             function_ids: self.function_ids,
             exception_displays: self.exception_displays,
@@ -1146,8 +1028,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             live_instances,
             live_helpers,
             escaping_env_templates: facts.escaping_env_templates,
-            objects: facts.objects,
-            declared: facts.declared,
             flags: facts.flags,
             builtins,
             generated_calls: self.generated_calls,
@@ -1178,7 +1058,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn type_may_be_array(&self, ty: Ty) -> bool {
         self.types
-            .alternatives(&ty)
+            .alternatives(ty)
             .iter()
             .any(|&member| self.types.instance_test(self.ctx, member, "Array") == Some(true))
     }

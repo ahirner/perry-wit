@@ -8,6 +8,6 @@ pub(in crate::engine) fn placed(types: &mut TypeTable, slot: Ty, value: Ty) -> T
     if value == Ty::DYNAMIC && checks || types.covers_alternatives(slot, value) {
         slot
     } else {
-        types.join(slot, value)
+        types.grow(slot, value)
     }
 }

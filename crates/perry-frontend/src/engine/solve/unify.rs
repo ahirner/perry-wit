@@ -11,7 +11,6 @@ impl Solver<'_, '_> {
         args: &[Ty],
         owner: GenericOwner,
         bindings: &mut [Ty],
-        reader: Option<InstanceId>,
     ) -> Result<()> {
         let mut pending = VecDeque::new();
         for skip_open in [true, false] {
@@ -31,19 +30,16 @@ impl Solver<'_, '_> {
                     Some([arg_ty, ..]) => *arg_ty,
                     _ => continue,
                 };
-                let mut read = |loc| self.facts.read_storage(reader, loc);
                 // An array that holds nothing is TypeScript's `never[]`, which any other
                 // argument outranks.
-                let holds_nothing = match self.types.kind(arg_ty) {
-                    TyKind::Cell { loc, kind } => kind.is_array() && read(loc).1 == Ty::NEVER,
-                    _ => false,
-                };
-                if skip_open && (holds_nothing || self.types.is_open_with(arg_ty, &mut read)) {
+                let undecided = matches!(self.types.kind(arg_ty), TyKind::Array(Ty::NEVER))
+                    || (self.types).holds(arg_ty, &mut |_, ty| matches!(ty, Ty::BOTTOM | Ty::OPEN));
+                if skip_open && undecided {
                     continue;
                 }
                 let pattern = self.index.locals.rows[self.index.param_local(param)?].declared;
                 pending.push_back((pattern, arg_ty));
-                self.bind_patterns(&mut pending, owner, bindings, reader)?;
+                self.bind_patterns(&mut pending, owner, bindings)?;
             }
         }
         Ok(())
@@ -54,9 +50,7 @@ impl Solver<'_, '_> {
         pending: &mut VecDeque<(Ty, Ty)>,
         owner: GenericOwner,
         bindings: &mut [Ty],
-        reader: Option<InstanceId>,
     ) -> Result<()> {
-        let mut read = |loc| self.facts.read_storage(reader, loc).1;
         let mut remaining = shapes::generics::ARGUMENT_LIMIT;
         while let Some((pattern, actual)) = pending.pop_front() {
             if actual == Ty::OPEN {
@@ -79,20 +73,8 @@ impl Solver<'_, '_> {
                         *bound = actual;
                     }
                 }
-                (TyKind::Array(element), _)
-                    if let Some(loc) = self.types.array_storage_loc(actual) =>
-                {
-                    pending.push_back((element, read(loc)));
-                }
-                (
-                    TyKind::Promise(value, _),
-                    TyKind::Cell {
-                        loc,
-                        kind: CellKind::Promise,
-                    },
-                ) => {
-                    let inner = read(loc);
-                    pending.push_back((value, if inner == Ty::BOTTOM { Ty::VOID } else { inner }));
+                (TyKind::Promise(value, _), TyKind::Promise(Ty::BOTTOM, _)) => {
+                    pending.push_back((value, Ty::VOID));
                 }
                 (pattern, TyKind::Dynamic) => {
                     pending.extend(
@@ -104,7 +86,7 @@ impl Solver<'_, '_> {
                 (TyKind::Union(members), _) => {
                     // TypeScript infers the one type parameter of a union pattern from the
                     // alternatives its other members leave, as `T` from `number` in `T | undefined`.
-                    let members = self.types.ty_slice(members);
+                    let members = self.types.ty_slice(members).to_vec();
                     let mut params = members.iter().copied().filter(|&member| {
                         matches!(self.types.kind(member), TyKind::TypeVar(name) | TyKind::Named(name)
                             if self.index.type_slots.contains_key(&(owner, name)))
@@ -112,8 +94,17 @@ impl Solver<'_, '_> {
                     let (Some(param), None) = (params.next(), params.next()) else {
                         continue;
                     };
-                    let alternatives = self.types.alternatives(&actual);
-                    let covered = |alternative: &Ty| members.contains(alternative);
+                    let shapes: Vec<Ty> = (members.iter())
+                        .map(|&member| self.shape_of(member))
+                        .collect();
+                    let alternatives = self.types.alternatives(actual);
+                    let covered = |&alternative: &Ty| {
+                        members.contains(&alternative)
+                            || self.types.object_of(alternative).is_some()
+                                && shapes
+                                    .iter()
+                                    .any(|&shape| self.types.pairs(shape, alternative))
+                    };
                     let mut rest = alternatives.iter().copied().filter(|a| !covered(a));
                     match (rest.next(), rest.next()) {
                         (Some(single), None) => pending.push_back((param, single)),

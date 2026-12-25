@@ -249,7 +249,7 @@ impl<'h> Solver<'h, '_> {
     ) -> bool {
         let sequence = self
             .types
-            .alternatives(&source)
+            .alternatives(source)
             .iter()
             .any(|&ty| self.native_sequence(ty));
         let replaceable = sequence
@@ -333,8 +333,7 @@ impl<'h> Solver<'h, '_> {
 
     /// The type of the items that the native iteration of `source` yields.
     pub(super) fn iterated_item(&mut self, source: Ty) -> Option<Ty> {
-        let item = builtins::iterated_element(self.ctx, self.decls, self.types, source)?;
-        Some(self.locate_tuples(item))
+        builtins::iterated_element(self.ctx, self.decls, self.types, source)
     }
 
     pub(super) fn items_of(
@@ -394,6 +393,7 @@ impl<'h> Solver<'h, '_> {
     pub(super) fn eval_bridged_intrinsic(
         &mut self,
         s: &mut EvalState,
+        expr: &'h Expr,
         op: perry_mir::Intrinsic,
         args: &'h [Expr],
         arg_tys: &[Ty],
@@ -419,7 +419,8 @@ impl<'h> Solver<'h, '_> {
         {
             return Ok(Ty::NEVER);
         }
-        Ok(builtins::intrinsic_result(self.ctx, self.types, op))
+        let result = builtins::intrinsic_result(self.ctx, self.types, op);
+        self.fresh_array(s.inst, expr, result)
     }
 
     /// Records that code in `reader` converts a value of type `ty` with ToPrimitive, which calls
@@ -446,10 +447,7 @@ impl<'h> Solver<'h, '_> {
             if let Some(domain) = self.types.integer_domain(self.ctx, self.decls, *operand) {
                 *operand = Ty::integer_value(domain);
             } else if let Some(target) = self.primitive_member(reader, *operand, hint)? {
-                *operand = self
-                    .facts
-                    .read_storage(reader, self.instances[target].return_loc)
-                    .1;
+                *operand = self.read_slot(reader, self.instances[target].return_loc);
                 *conversion = Some(target);
             } else {
                 self.convert_to_primitive(reader, *operand)?;
@@ -557,7 +555,7 @@ impl<'h> Solver<'h, '_> {
     /// Records that the program stores a value of type `value` in a property, a descriptor or a
     /// prototype, where a getter, a `toJSON` or a conversion method is looked up.
     pub(super) fn place(&mut self, value: Ty) -> Result<()> {
-        if self.places_dynamic || !self.types.alternatives(&value).contains(&Ty::DYNAMIC) {
+        if self.places_dynamic || !self.types.alternatives(value).contains(&Ty::DYNAMIC) {
             return Ok(());
         }
         self.places_dynamic = true;

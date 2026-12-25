@@ -787,15 +787,7 @@ pub(super) fn property(value: Json, name: &[u8]) -> Option<*mut u8> {
             {
                 own_element(value, array_index(name)?)
             }
-            d::JSON_DICTIONARY => {
-                let schema = node(count);
-                let data = pointer(origin, array::DATA as usize);
-                (0..word(origin, array::LEN as usize)).rev().find_map(|i| {
-                    let entry = pointer(data, i as usize * 8);
-                    let key = reflection::std_json_display_plain(field(entry, schema, 0));
-                    (bytes(key) == name).then(|| field(entry, schema, 1))
-                })
-            }
+            d::JSON_DICTIONARY => Dictionary::of(value)?.value(name),
             d::JSON_VARIANT => {
                 let case = variant_case(origin, schema)?;
                 match name {
@@ -810,6 +802,80 @@ pub(super) fn property(value: Json, name: &[u8]) -> Option<*mut u8> {
                 }
             }
             _ => None,
+        }
+    }
+}
+
+/// A typed dictionary behind a view: rows of a key and a value.
+#[derive(Clone, Copy)]
+pub(super) struct Dictionary {
+    rows: *mut array::Header,
+    schema: *mut u8,
+}
+
+impl Dictionary {
+    pub(super) fn of(value: Json) -> Option<Self> {
+        let schema = native_schema(value, &[d::JSON_DICTIONARY])?;
+        // SAFETY: the origin of a dictionary view is its live array of rows.
+        let rows = unsafe { pointer(value, 8) }.cast();
+        Some(Self { rows, schema })
+    }
+
+    fn row(self, index: u32) -> (*mut u8, *mut u8) {
+        // SAFETY: `index` is a row of a live dictionary.
+        unsafe {
+            (
+                pointer((*self.rows).data.cast(), index as usize * 8),
+                pointer(self.schema, 4),
+            )
+        }
+    }
+
+    fn position(self, name: &[u8]) -> Option<u32> {
+        // SAFETY: the rows are live.
+        (0..unsafe { (*self.rows).len }).rev().find(|&index| {
+            let (row, entry) = self.row(index);
+            unsafe { bytes(reflection::std_json_display_plain(field(row, entry, 0))) == name }
+        })
+    }
+
+    fn value(self, name: &[u8]) -> Option<Json> {
+        let (row, entry) = self.row(self.position(name)?);
+        Some(field(row, entry, 1))
+    }
+
+    /// Whether the dictionary can hold `value`, which it then does under `key`.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn set(self, key: Json, value: Json) -> bool {
+        // SAFETY: the rows and their schema are live.
+        unsafe {
+            let entry = pointer(self.schema, 4);
+            let desc = word(field_descriptor(entry, 1), d::FIELD_SCHEMA as usize);
+            let Some(bits) = slot_bits(desc, value) else {
+                return false;
+            };
+            if let Some(index) = self.position(bytes(key)) {
+                let (row, entry) = self.row(index);
+                slot_address(row, entry, 1).cast::<u64>().write(bits);
+                return true;
+            }
+            let row = snapshot(
+                ARRAY,
+                [key, value].map(|item| (item, null_mut())).into_iter(),
+            );
+            json_array_append(self.rows.cast(), self.schema, row) == 0
+        }
+    }
+
+    pub(super) fn remove(self, name: &[u8]) {
+        if let Some(index) = self.position(name) {
+            // SAFETY: `index` is a row, and the later rows move down by one.
+            unsafe {
+                let rows = &mut *self.rows;
+                let at = rows.data.add(index as usize);
+                at.copy_from(at.add(1), (rows.len - index - 1) as usize);
+                rows.len -= 1;
+            }
         }
     }
 }

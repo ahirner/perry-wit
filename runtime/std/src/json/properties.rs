@@ -754,6 +754,19 @@ pub(super) fn write_property(object: Json, key: Json, value: Json, resolve: bool
             _ => u32::MAX,
         };
         view::store_element(elements, index, value)?;
+    } else if let Some(dictionary) = view::Dictionary::of(object)
+        && name.bytes().is_some()
+    {
+        if !found.is_some_and(|(holder, _)| holder == object)
+            && crate::weak::integrity(object) != Integrity::Extensible
+        {
+            perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::AddProperty));
+            return None;
+        }
+        if !dictionary.set(key, value) {
+            raise_invalid_value();
+            return None;
+        }
     } else {
         let (target, prior) = target(object, name, Some(Message::AddProperty), private)?;
         let place = (target, key, prior);
@@ -1064,6 +1077,12 @@ fn delete(value: Json, key: Json, throw: bool) -> bool {
                 undeletable()
             };
         }
+    }
+    if let Some(dictionary) = view::Dictionary::of(value)
+        && let Some(name) = key.bytes()
+    {
+        dictionary.remove(name);
+        return true;
     }
     let object = storage(value);
     if let Some(member) = own(object, key) {

@@ -1,52 +1,4 @@
-use super::{
-    Ty, TyKind, TypeListId, TypeTable, algebra::immediate, fields::with_absences, records, unions,
-};
-use perry_mir::join::Monotone;
-
-pub(in crate::engine) const MAX_TYPE_DEPTH: u8 = 16;
-const MAX_OBJECT_ARMS: usize = 32;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Mode {
-    Plain,
-    Bounded,
-    /// Two layouts of one object pair whatever they hold.
-    Layout,
-    Reasons,
-}
-
-#[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(a, out), within(b, out), mode is Plain ==> joins(a, b, out)))]
-fn merge(types: &mut TypeTable, a: Ty, b: Ty, mode: Mode) -> Ty {
-    if let Some(joined) = immediate(types, a, b) {
-        return joined;
-    }
-    let one = matches!(mode, Mode::Layout);
-    let joined = if matches!(mode, Mode::Reasons) {
-        types.union(&[a, b])
-    } else if let Some(record) = records::join_records(types, a, b, one) {
-        record
-    } else {
-        types.join_distinct(a, b, one)
-    };
-    if matches!(mode, Mode::Plain) {
-        return joined;
-    }
-    let prior = types.depth(a);
-    let depth = types.depth(joined);
-    let nested = !one
-        && prior > 0
-        && depth > prior
-        && types.alternatives(&joined).binary_search(&a).is_err()
-        && types.contains_ty(joined, a);
-    let wide =
-        types.alternatives(&joined).len() > MAX_OBJECT_ARMS && types.contents(joined).reference;
-    if nested || wide || joined != b && depth > MAX_TYPE_DEPTH {
-        Ty::DYNAMIC
-    } else {
-        joined
-    }
-}
+use super::{Ty, TyKind, TypeListId, TypeTable, algebra::immediate};
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(ty, out)))]
 pub(super) fn boxed_reason(ty: Ty) -> Ty {
@@ -60,28 +12,18 @@ pub(super) fn boxed_reason(ty: Ty) -> Ty {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl TypeTable {
     #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures joins(a, b, out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures joins(a, b, out), final(self).extends(old(self))))]
     pub(crate) fn join(&mut self, a: Ty, b: Ty) -> Ty {
-        merge(self, a, b, Mode::Plain)
+        match immediate(self, self.canonical(a), self.canonical(b)) {
+            Some(joined) => joined,
+            None => self.union(&[a, b]),
+        }
     }
 
     #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(old, out), within(value, out)))]
-    pub(crate) fn join_bounded(&mut self, old: Ty, value: Ty) -> Ty {
-        merge(self, old, value, Mode::Bounded)
-    }
-
-    #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(old, out), within(value, out)))]
-    pub(crate) fn join_layout(&mut self, old: Ty, value: Ty) -> Ty {
-        merge(self, old, value, Mode::Layout)
-    }
-
-    /// Keep each thrown representation distinct: the catch receives the actual payload.
-    #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(old, out), within(value, out)))]
-    pub(crate) fn join_reasons(&mut self, old: Ty, value: Ty) -> Ty {
-        merge(self, boxed_reason(old), boxed_reason(value), Mode::Reasons)
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(reason, out), within(value, out), final(self).extends(old(self))))]
+    pub(crate) fn join_reasons(&mut self, reason: Ty, value: Ty) -> Ty {
+        self.join(boxed_reason(reason), boxed_reason(value))
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures if inner == Ty::BOTTOM { out == inner } else { form::<TyKind>(out) matches TyKind::Promise(v, r) && v == inner && within(reason, r) }))]
@@ -92,114 +34,93 @@ impl TypeTable {
         self.intern_kind(TyKind::Promise(inner, boxed_reason(reason)))
     }
 
+    /// The type of a slot that also receives `value`. A slot that becomes dynamic boxes what it
+    /// held.
     #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires settles(a, b, None), ensures joins(a, b, out)))]
-    fn join_distinct(&mut self, a: Ty, b: Ty, one: bool) -> Ty {
-        match (self.kind(a), self.kind(b)) {
-            (TyKind::Union(_), _) | (_, TyKind::Union(_)) => self.join_members(a, b),
-            (TyKind::Caught(left), TyKind::Caught(right)) => {
-                let reason = self.join_reasons(left, right);
-                self.intern_kind(TyKind::Caught(reason))
-            }
-            // A rejected-only promise has no fulfillment layout to convert.
-            (TyKind::Promise(value, left), TyKind::Promise(other, right))
-                if value == Ty::NEVER || other == Ty::NEVER || self.same_shape(a, b) =>
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures joins(slot, value, out), stores(final(self).objects.outgrown@, slot, out), stores(final(self).objects.outgrown@, value, out), final(self).extends(old(self))))]
+    pub(in crate::engine) fn grow(&mut self, slot: Ty, value: Ty) -> Ty {
+        let outer = self.enter_write(true);
+        let next = self.join(slot, value);
+        self.enter_write(outer);
+        if next == Ty::DYNAMIC {
+            self.outgrow(slot);
+            self.outgrow(value);
+        }
+        next
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures boxed(final(self).objects.outgrown@, ty), final(self).extends(old(self))))]
+    fn outgrow(&mut self, ty: Ty) {
+        if self.form(ty).refers() && !matches!(ty, Ty::DYNAMIC | Ty::BOTTOM) {
+            self.objects.outgrown.push(ty);
+        }
+    }
+
+    /// The layout of an object that has both layouts. Each slot holds the values of both.
+    #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires of_one_object(left, right), ensures out.sound(), widens(final(self).objects.outgrown@, left, out), widens(final(self).objects.outgrown@, right, out), final(self).extends(old(self))))]
+    pub(super) fn join_layouts(&mut self, left: TyKind, right: TyKind) -> TyKind {
+        match (left, right) {
+            (TyKind::Bottom, layout) | (layout, TyKind::Bottom) => layout,
+            (TyKind::Array(a), TyKind::Array(b)) => TyKind::Array(self.grow(a, b)),
+            (TyKind::Tuple(a), TyKind::Tuple(b))
+                if self.ty_slice(a).len() == self.ty_slice(b).len() =>
             {
-                let value = self.join(value, other);
-                let reason = self.join_reasons(left, right);
-                self.promise_rejecting(value, reason)
+                TyKind::Tuple(self.join_each(a, b))
             }
-            (TyKind::Array(left), TyKind::Array(right))
-                if self.layout(a).is_none()
-                    && self.layout(b).is_none()
-                    && left != right
-                    && self.same_shape(left, right) =>
-            {
-                let element = self.join(left, right);
-                self.intern_kind(TyKind::Array(element))
+            (TyKind::Array(items), TyKind::Tuple(slots))
+            | (TyKind::Tuple(slots), TyKind::Array(items)) => {
+                TyKind::Array(self.join_items(slots, items))
+            }
+            (TyKind::Tuple(a), TyKind::Tuple(b)) => {
+                let items = self.join_items(a, Ty::NEVER);
+                TyKind::Array(self.join_items(b, items))
             }
             (
-                TyKind::Generic { base, args: left },
-                TyKind::Generic {
-                    base: other,
-                    args: right,
+                TyKind::Object { props, index },
+                TyKind::Object {
+                    props: other,
+                    index: entry,
                 },
-            ) if base == other
-                && self.ty_slice(left).len() == self.ty_slice(right).len()
-                && self.layout(a) == self.layout(b)
-                && (one || self.layout(a).is_some() || self.same_shape(a, b)) =>
-            {
-                let args = self.join_each(left, right);
-                let args = self.type_list(&args);
-                self.rebuild(a, self.kind(a), TyKind::Generic { base, args })
+            ) => TyKind::Object {
+                props: self.join_fields(props, other),
+                index: match (index, entry) {
+                    (Some(a), Some(b)) => Some(self.grow(a, b)),
+                    (Some(entry), None) | (None, Some(entry)) => Some(entry),
+                    (None, None) => None,
+                },
+            },
+            (TyKind::Generic { base, args }, TyKind::Generic { args: others, .. }) => {
+                let args = self.join_each(args, others);
+                TyKind::Generic { base, args }
             }
-            (TyKind::Tuple(left), TyKind::Tuple(right))
-                if self.ty_slice(left).len() == self.ty_slice(right).len()
-                    && self.layout(a) == self.layout(b) =>
-            {
-                let items = self.join_each(left, right);
-                let items = self.type_list(&items);
-                self.rebuild(a, self.kind(a), TyKind::Tuple(items))
+            (TyKind::Promise(value, reason), TyKind::Promise(other, cause)) => {
+                TyKind::Promise(self.grow(value, other), self.join_reasons(reason, cause))
             }
-            // A tuple that meets another list widens to the array of their elements, as
-            // TypeScript types the literal outside a tuple context.
-            (left, right)
-                if left.lists()
-                    && right.lists()
-                    && !(left.is_array() && right.is_array())
-                    && self.layout(a).is_none()
-                    && self.layout(b).is_none() =>
-            {
-                let left = self.element(a);
-                let right = self.element(b);
-                let element = self.join(left, right);
-                self.intern_kind(TyKind::Array(element))
-            }
-            _ => self.union(&[a, b]),
+            _ => unreachable!(),
         }
     }
 
     #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires items(left).len() == items(right).len(), ensures out@.len() == items(left).len(), forall |i: int| 0 <= i < out@.len() ==> joins(items(left)[i], items(right)[i], #[trigger] out@[i])))]
-    fn join_each(&mut self, left: TypeListId, right: TypeListId) -> Vec<Ty> {
-        let mut joined = Vec::with_capacity(self.ty_slice(left).len());
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant joined.len() <= items(left).len(), forall |i: int| 0 <= i < joined@.len() ==> joins(items(left)[i], items(right)[i], #[trigger] joined@[i])))]
-        while joined.len() < self.ty_slice(left).len() {
-            let (l, r) = (
-                self.ty_slice(left)[joined.len()],
-                self.ty_slice(right)[joined.len()],
-            );
-            let next = self.join(l, r);
-            joined.push(next);
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures all_stored(final(self).objects.outgrown@, crate::adapters::items(slots), crate::adapters::items(slots).len() as int, out), stores(final(self).objects.outgrown@, items, out), final(self).extends(old(self))))]
+    fn join_items(&mut self, slots: TypeListId, items: Ty) -> Ty {
+        let mut joined = items;
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant all_stored(self.objects.outgrown@, crate::adapters::items(slots), i as int, joined), stores(self.objects.outgrown@, items, joined), self.extends(old(self))))]
+        for i in 0..self.ty_slice(slots).len() {
+            joined = self.grow(joined, self.ty_slice(slots)[i]);
         }
         joined
     }
 
     #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires settles(a, b, None), ensures joins(a, b, out)))]
-    fn join_members(&mut self, a: Ty, b: Ty) -> Ty {
-        // Absence does not change how two versions of one record pair.
-        let (left, la) = self.strip_nullish(a);
-        let (right, ra) = self.strip_nullish(b);
-        if self.closed_record(left).is_some() && self.closed_record(right).is_some() {
-            let joined = self.join(left, right);
-            return with_absences(self, joined, la.join(ra));
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires items(left).len() == items(right).len(), ensures items(out).len() == items(left).len(), pairwise(final(self).objects.outgrown@, items(left), items(out), items(out).len() as int), pairwise(final(self).objects.outgrown@, items(right), items(out), items(out).len() as int), final(self).extends(old(self))))]
+    fn join_each(&mut self, left: TypeListId, right: TypeListId) -> TypeListId {
+        let mut slots = Vec::new();
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant slots.len() == i, pairwise(self.objects.outgrown@, items(left), slots@, i as int), pairwise(self.objects.outgrown@, items(right), slots@, i as int), self.extends(old(self))))]
+        for i in 0..self.ty_slice(left).len() {
+            let (slot, other) = (self.ty_slice(left)[i], self.ty_slice(right)[i]);
+            slots.push(self.grow(slot, other));
         }
-        let mut kept = std::mem::take(&mut self.scratch);
-        kept.clear();
-        unions::extend(self, &mut kept, a);
-        let mut index = 0;
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant index <= alternatives(b).len(), canonical(kept@), carried(alternatives(a), kept@), forall |i: int, v: Content| 0 <= i < index && #[trigger] fits(alternatives(b)[i], v) ==> any(kept@, v), known(a) && known(b) ==> named(kept@)))]
-        while index < self.alternatives(&b).len() {
-            let other = self.alternatives(&b)[index];
-            index += 1;
-            let paired = kept.iter().position(|&ty| self.same_shape(ty, other));
-            let next = match paired {
-                Some(i) => self.join(kept.remove(i), other),
-                None => other,
-            };
-            unions::extend(self, &mut kept, next);
-        }
-        unions::finish(self, kept)
+        self.type_list(&slots)
     }
 }

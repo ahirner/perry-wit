@@ -132,15 +132,37 @@ struct NativePayload {
     slot: Option<(u32, TypeHandle)>,
 }
 
-pub(super) struct TaggedResult<'a> {
+/// A record that names its case in one field and holds the payload of each case in another.
+pub(super) struct TaggedRecord<'a> {
     pub(super) layout: &'a RecordLayout,
     tag: RecordField,
+    payloads: &'static [&'static str],
 }
 
-impl<'a> TaggedResult<'a> {
-    pub(super) fn of(ctx: &Context, layout: &'a RecordLayout) -> Option<Self> {
+impl<'a> TaggedRecord<'a> {
+    pub(super) fn result(ctx: &Context, layout: &'a RecordLayout) -> Option<Self> {
         let tag = *layout.fields.get(perry_mir::RESULT_TAG)?;
-        (repr(ctx, tag.ty).ok()? == Repr::Bool).then_some(Self { tag, layout })
+        (repr(ctx, tag.ty).ok()? == Repr::Bool).then_some(Self {
+            layout,
+            tag,
+            payloads: &perry_mir::RESULT_PAYLOADS,
+        })
+    }
+
+    fn only_case(ctx: &Context, layout: &'a RecordLayout) -> Option<Self> {
+        let tag = *layout.fields.get(perry_mir::VARIANT_TAG)?;
+        tag.ty
+            .deref(ctx)
+            .is::<perry_mir::StringType>()
+            .then_some(Self {
+                layout,
+                tag,
+                payloads: &[perry_mir::VARIANT_PAYLOAD],
+            })
+    }
+
+    fn payload(&self, case: usize) -> Option<&RecordField> {
+        self.layout.fields.get(*self.payloads.get(case)?)
     }
 }
 
@@ -152,7 +174,7 @@ enum NativeSum<'a> {
     },
     Enum,
     Variant(TypedHandle<perry_mir::VariantType>),
-    Result(TaggedResult<'a>),
+    Tagged(TaggedRecord<'a>),
 }
 
 impl NativeSum<'_> {
@@ -165,10 +187,9 @@ impl NativeSum<'_> {
     ) -> Result<NativePayload> {
         let (mir, slot) = match self {
             Self::Optional { inner, .. } => (*inner, None),
-            Self::Result(layout) => {
-                let field = perry_mir::RESULT_PAYLOADS
-                    .get(case)
-                    .and_then(|key| layout.layout.fields.get(*key))
+            Self::Tagged(record) => {
+                let field = record
+                    .payload(case)
                     .ok_or_else(|| diag!(codes::CONTRACT_MISMATCH, "result payload is missing"))?;
                 let mir = if matches!(abi.kind, AbiKind::Sum(SumLayout::Option(_))) {
                     field.ty
@@ -319,12 +340,20 @@ impl<'e> FunctionLowering<'_, 'e> {
                 );
                 NativeSum::Enum
             }
-            SumLayout::Result(_) if mir.deref(ctx).is::<RecordType>() => NativeSum::Result(
-                TaggedResult::of(ctx, self.state.record_layouts.boundary_record(ctx, mir)?)
+            SumLayout::Result(_) if mir.deref(ctx).is::<RecordType>() => NativeSum::Tagged(
+                TaggedRecord::result(ctx, self.state.record_layouts.boundary_record(ctx, mir)?)
                     .ok_or_else(|| {
                         diag!(codes::CONTRACT_MISMATCH, "result ok field must be boolean")
                     })?,
             ),
+            SumLayout::Variant(..)
+                if mir.deref(ctx).is::<RecordType>()
+                    && wit.cases().count() == 1
+                    && let layout = self.state.record_layouts.boundary_record(ctx, mir)?
+                    && let Some(record) = TaggedRecord::only_case(ctx, layout) =>
+            {
+                NativeSum::Tagged(record)
+            }
             SumLayout::Variant(..) | SumLayout::Result(_) => {
                 NativeSum::Variant(perry_mir::typed(ctx, mir).ok_or_else(|| {
                     diag!(
@@ -355,23 +384,27 @@ impl<'e> FunctionLowering<'_, 'e> {
         &mut self,
         ctx: &mut Context,
         sum: &NativeSum<'_>,
-        (case, name): (usize, &str),
+        (case, tag): (usize, &str),
         payload: Option<(TypeHandle, Value)>,
     ) -> Result<Value> {
         match sum {
-            NativeSum::Variant(_) => self.variant_new(ctx, name, payload),
+            NativeSum::Variant(_) => self.variant_new(ctx, tag, payload),
             NativeSum::Enum => unreachable!("enums lift directly from the tag table"),
             NativeSum::Optional { mir, missing, .. } => match payload {
                 Some((_, value)) => Ok(value),
                 None => self.absent_value(ctx, *mir, *missing),
             },
-            NativeSum::Result(fields) => {
-                let layout = fields.layout;
+            NativeSum::Tagged(record) => {
+                let layout = record.layout;
                 let mut values = Vec::with_capacity(layout.fields.len());
                 for (name, field) in &layout.fields {
-                    let value = if field.index == fields.tag.index {
-                        self.i32_const(ctx, i32::from(case == 0))
-                    } else if perry_mir::RESULT_PAYLOADS.get(case) == Some(&name.as_str()) {
+                    let value = if field.index == record.tag.index {
+                        let tag = match repr(ctx, field.ty)? {
+                            Repr::Bool => i32::from(case == 0),
+                            _ => self.state.data.string(tag) as i32,
+                        };
+                        self.i32_const(ctx, tag)
+                    } else if record.payloads.get(case) == Some(&name.as_str()) {
                         payload
                             .ok_or_else(|| {
                                 diag!(
@@ -496,17 +529,16 @@ impl<'e> FunctionLowering<'_, 'e> {
             |b, ctx, case, (name, abi)| {
                 let payload = if let Some(abi) = abi {
                     let lift_mir = sum.payload(ctx, case, name, &abi.ty)?.mir;
-                    let dead_result_payload = matches!(sum, NativeSum::Result(_))
-                        && !b.state.opaque_records.contains(&mir)
+                    let dead_payload = !b.state.opaque_records.contains(&mir)
                         && !abi.ty.has_handles()
-                        && perry_mir::RESULT_PAYLOADS.get(case).is_some_and(|field| {
+                        && matches!(&sum, NativeSum::Tagged(record) if record.payloads.get(case).is_some_and(|field| {
                             !b.state
                                 .read_record_fields
                                 .contains(&(mir, (*field).to_owned()))
-                        });
+                        }));
                     let mut payload = source.case(b, ctx, abi, &mut slots)?;
                     let payload_source = payload.cursor();
-                    let value = if dead_result_payload {
+                    let value = if dead_payload {
                         b.discard_imported(ctx, &abi.ty, payload_source)?;
                         b.zero(ctx, wasm_type(ctx, lift_mir)?)
                     } else {
@@ -533,9 +565,9 @@ impl<'e> FunctionLowering<'_, 'e> {
                 let absent = self.absence_test(ctx, value, *mir, Absence::Both)?;
                 self.num(ctx, NumOpcode::I32Eqz, vec![absent])
             }
-            NativeSum::Result(layout) => {
-                let field = layout.tag;
-                let ok = self.load(ctx, MemKind::I32, value, field.offset);
+            NativeSum::Tagged(TaggedRecord { payloads: [_], .. }) => self.i32_const(ctx, 0),
+            NativeSum::Tagged(record) => {
+                let ok = self.load(ctx, MemKind::I32, value, record.tag.offset);
                 self.num(ctx, NumOpcode::I32Eqz, vec![ok])
             }
             NativeSum::Variant(_) | NativeSum::Enum => {
@@ -651,11 +683,8 @@ impl<'e> FunctionLowering<'_, 'e> {
                     .enumerate()
                     .filter(|(index, (name, abi))| match sum {
                         NativeSum::Variant(variant) => variant.deref(ctx).case(name).is_some(),
-                        NativeSum::Result(tagged) => {
-                            abi.is_none()
-                                || perry_mir::RESULT_PAYLOADS
-                                    .get(*index)
-                                    .is_some_and(|key| tagged.layout.fields.contains_key(*key))
+                        NativeSum::Tagged(record) => {
+                            abi.is_none() || record.payload(*index).is_some()
                         }
                         NativeSum::Optional { .. } | NativeSum::Enum => true,
                     })

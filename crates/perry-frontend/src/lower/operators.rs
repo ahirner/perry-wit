@@ -230,8 +230,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         shared: Ty,
     ) -> Result<Value> {
         let types = &self.shapes.types.source;
-        let several = types.func_members(&ty).nth(1).is_some();
-        let cases: Vec<_> = types.func_members(&shared).collect();
+        let several = types.func_members(ty).nth(1).is_some();
+        let cases: Vec<_> = types.func_members(shared).collect();
         let boolean = IntegerType::get(ctx, 1, Signedness::Signless).into();
         let done = self.result_block(ctx, boolean);
         let no = self.boolean(ctx, false);

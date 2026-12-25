@@ -68,7 +68,7 @@ impl TypeTable {
         let mut kept = std::mem::take(&mut self.scratch);
         kept.clear();
         let members = self.ty_slice(span);
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant canonical(kept@), forall |i: int, j: int| 0 <= i < kept@.len() && it.index@ <= j < items(span).len() ==> #[trigger] kept@[i] == #[trigger] items(span)[j] || before(kept@[i], items(span)[j]), forall |i: int, v: Content| 0 <= i < it.index@ && #[trigger] fits(items(span)[i], v) ==> any(kept@, v) || lacking(removed, v), known(ty) ==> named(kept@)))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant canonical(kept@), forall |i: int, j: int| 0 <= i < kept@.len() && it.index@ <= j < items(span).len() ==> #[trigger] kept@[i] == #[trigger] items(span)[j] || before(kept@[i], items(span)[j]), forall |i: int, v: Content| 0 <= i < it.index@ && #[trigger] fits(items(span)[i], v) ==> any(kept@, v) || lacking(removed, v), carried(kept@, items(span)), known(ty) ==> named(kept@)))]
         for &member in members {
             match member.absence_in(excluded) {
                 Some(state) => removed = removed.join(Some(state)),

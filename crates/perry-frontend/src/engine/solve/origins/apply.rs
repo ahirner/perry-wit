@@ -53,28 +53,30 @@ impl Solver<'_, '_> {
             return Ok((target, Ty::BOTTOM));
         };
         let (result, _) = self.subscribed_value(reader, self.instances[target].return_loc);
-        // A shared specialization constrains the layout of all its inputs. An
-        // array it returns unchanged still has this caller's element storage.
-        if self.types.kind(result.ty).is_array_cell()
+        // A specialization returns the caller's own object for the parameter that names it.
+        if self.types.object_of(result.ty).is_some()
             && let Provenance::Known(Members::One(id)) = result.origin
             && let Origin::Input(owner, port) = self.facts.origins.objects[id].name
             && owner == target
         {
             let callee = &self.instances[target];
-            let actual = match (port, receiver) {
-                (Port::Parameter(i), _) if given.is_some() => args.get(i as usize).copied(),
-                (Port::Receiver, Some(Receiver::Object(ty)))
-                    if !self.index.view(callee.template).captures_this =>
-                {
-                    Some(ty)
+            let formals = self.types.tuple_slice(callee.args);
+            let pair = match (port, receiver, callee.receiver) {
+                (Port::Parameter(i), ..) if given.is_some() => {
+                    let i = i as usize;
+                    args.get(i).copied().zip(formals.get(i).copied())
                 }
+                (
+                    Port::Receiver,
+                    Some(Receiver::Object(actual)),
+                    Some(Receiver::Object(formal)),
+                ) => Some((actual, formal)),
                 _ => None,
             };
-            if let Some(ty) = actual
-                && self.types.kind(ty).is_array_cell()
+            if let Some((actual, formal)) = pair
+                && self.types.canonical(formal) == self.types.canonical(result.ty)
             {
-                self.require_layout(result.ty, ty);
-                return Ok((target, ty));
+                return Ok((target, actual));
             }
         }
         Ok((target, result.ty))
@@ -388,6 +390,7 @@ impl Solver<'_, '_> {
         self.guards.clear();
         self.observations.clear();
         self.box_outgrown();
+        self.sync();
         self.facts.subscriptions.finish_evaluation();
         Ok(())
     }
@@ -610,7 +613,7 @@ impl Solver<'_, '_> {
                 .locations()
                 .zip(actuals.args)
             {
-                self.constrain_references(value.origin, self.facts[slot]);
+                self.constrain_references(value.origin, self.held(slot));
             }
         }
         self.facts.subscriptions.read(caller, Fact::Effects(target));
@@ -645,7 +648,7 @@ impl Solver<'_, '_> {
             let site = Site::new(target, Operation::Builtin(Home::PromisePrototype, None))
                 .allocate_at(edge, site);
             let promise = self.facts.allocation(site);
-            let ty = self.awaited_type(caller, result.ty);
+            let ty = self.awaited_type(result.ty);
             self.store(caller, promise, Selector::Fulfilled, Value { ty, ..result });
             self.store(caller, promise, Selector::Rejected, thrown);
             promise

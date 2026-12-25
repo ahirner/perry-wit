@@ -260,6 +260,16 @@ impl<'s> FunctionBuilder<'s, '_> {
             if target.deref(ctx).is::<perry_mir::DateType>() {
                 return Ok(self.intrinsic(ctx, Intrinsic::JsonDate, vec![value]));
             }
+            if target.deref(ctx).is::<perry_mir::ByteInputType>() {
+                let bytes = self.intrinsic(ctx, Intrinsic::JsonIsBytes, vec![value]);
+                return self.choose(
+                    ctx,
+                    target,
+                    bytes,
+                    |b, ctx| b.decode_json(ctx, value, BytesType::get(ctx).into()),
+                    |b, ctx| b.decode_json(ctx, value, StringType::get(ctx).into()),
+                );
+            }
         }
         if source == wanted {
             if target == wanted {
@@ -462,7 +472,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.fit_present(ctx, value, target, Self::boundary_fit);
         }
         if ty.deref(ctx).is::<JsonType>() && ty != target {
-            if target.deref(ctx).is::<BytesType>() {
+            if target.deref(ctx).is::<BytesType>()
+                || target.deref(ctx).is::<perry_mir::ByteInputType>()
+            {
                 let array = self.intrinsic(ctx, Intrinsic::JsonIsArray, vec![value]);
                 return self.choose(
                     ctx,
@@ -492,6 +504,15 @@ impl<'s> FunctionBuilder<'s, '_> {
             if matches!(Kind::of(ctx, target), Some(Kind::Array | Kind::Record)) {
                 return self.decode_json(ctx, value, target);
             }
+        }
+        if let (Some(from), Some(to)) = (
+            perry_mir::typed::<PromiseType>(ctx, ty),
+            perry_mir::typed::<PromiseType>(ctx, wanted),
+        ) && from != to
+        {
+            let settled = to.deref(ctx).value();
+            let promise = self.coerce_promise(ctx, value, settled, Adoption::Import)?;
+            return self.fit(ctx, promise, target);
         }
         if ty != target
             && let Some(record) = record_projection(ctx, ty, wanted)
@@ -555,7 +576,10 @@ impl<'s> FunctionBuilder<'s, '_> {
     /// The decoder admits only the absence states of its target, while an option at the
     /// boundary also takes a missing property.
     fn dynamic_parts(&mut self, ctx: &mut Context, ty: TypeHandle) -> Result<Option<TypeHandle>> {
-        if ty.deref(ctx).is::<BytesType>() || optional_value(ctx, ty).is_some() {
+        if ty.deref(ctx).is::<BytesType>()
+            || ty.deref(ctx).is::<perry_mir::ByteInputType>()
+            || optional_value(ctx, ty).is_some()
+        {
             return Ok(Some(JsonType::get(ctx).into()));
         }
         if let Some(array) = perry_mir::typed::<ArrayType>(ctx, ty) {

@@ -52,19 +52,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         })
     }
 
-    pub(super) fn tuple_elements(&mut self, ty: Ty) -> Ty {
-        let (present, absences) = self.types.strip_nullish(ty);
-        let TyKind::Tuple(span) = self.types.kind(present) else {
-            return ty;
-        };
-        let Some(loc) = self.types.record_layout(present) else {
-            return ty;
-        };
-        self.facts.store_list(self.types, loc);
-        let element = self.types.union_span(span);
-        let array = self.types.array(element);
-        let array = self.types.array_at(array, loc);
-        self.types.with_absences(array, absences)
+    /// Iteration reads the slots of a tuple as the items of one list.
+    pub(super) fn as_list(&mut self, ty: Ty) -> Ty {
+        for arm in self.types.alternatives(ty).to_vec() {
+            if self.types.object_of(arm).is_some()
+                && matches!(self.types.kind(arm), TyKind::Tuple(_))
+            {
+                self.types.store(arm, TyKind::Array(Ty::NEVER));
+            }
+        }
+        self.types.canonical(ty)
     }
 
     /// `f.call(receiver, ...args)` and `f.apply(receiver, args)` call the known functions `f`
@@ -229,7 +226,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .member_function(present, BuiltinKey::Name(name))?
                 .is_some()
         {
-            self.tuple_elements(obj_ty)
+            self.as_list(obj_ty)
         } else {
             obj_ty
         };
@@ -378,10 +375,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             });
         }
         let is_known_js_cb_method = matches!(name, "then" | "catch" | "finally" | "groupBy");
-        let is_collection = matches!(
-            self.types.kind(stripped),
-            TyKind::Array(_) | TyKind::Cell { .. }
-        ) || self.collection_kind(stripped).is_some();
+        let is_collection = matches!(self.types.kind(stripped), TyKind::Array(_))
+            || self.collection_kind(stripped).is_some();
         let skip_host_cb = is_collection || (self.types.is_open(stripped) && is_known_js_cb_method);
         if hir_compat::has_source_offset(byte_offset) && !skip_host_cb {
             self.check_host_arguments(s, name, &arg_tys, byte_offset)?;

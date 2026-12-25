@@ -533,7 +533,7 @@ fn throwing_exports_require_a_declared_channel_but_catches_and_stderr_succeed() 
         "export async function run() {try{throw new Error('handled');}catch(e){return 7;}}",
         "async function value(n:number){return n+1;} export async function run(){return await value(6);}",
         "async function value():Promise<number>{throw 'handled';} export async function run(){try{return await value();}catch{return 7;}}",
-        "export async function run(){const holder:{jobs:Promise<number>[]}={jobs:[Promise.resolve(7)]};const job:Promise<number>=holder.jobs[0];return await job;}",
+        "export async function run(){const holder:{jobs:Promise<number>[]}={jobs:[Promise.resolve(7)]};let total=0;for(const job of holder.jobs)total+=await job;return total;}",
     ] {
         api::compile(&program(source), &bare_wit, &Options::default()).unwrap();
     }

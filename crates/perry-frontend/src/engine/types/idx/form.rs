@@ -1,4 +1,4 @@
-use super::{CasesId, ClassInstId, FuncIdentity, LocId, PropertiesId, Ty, TypeListId};
+use super::{CasesId, ClassInstId, FuncIdentity, ObjectId, PropertiesId, Ty, TypeListId};
 use crate::{shapes::TypeName, source::ClassId};
 use perry_mir::{Absent, RegexShape, ValueClass, ValueKind};
 
@@ -23,23 +23,6 @@ pub(crate) fn scalar_equality(
     } else {
         ScalarEquality::Unequal
     })
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(crate) enum CellKind {
-    Array,
-    Promise,
-}
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl CellKind {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.is_array()))]
-    pub(crate) fn is_array(self) -> bool {
-        matches!(self, Self::Array)
-    }
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.is_promise()))]
-    pub(crate) fn is_promise(self) -> bool {
-        matches!(self, Self::Promise)
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -71,11 +54,9 @@ pub(crate) enum TyKind {
         is_generator: bool,
     },
     TypeVar(TypeName),
+    /// The object at a location. [TypeTable::kind](super::TypeTable::kind) reads its layout.
+    At(ObjectId),
     Array(Ty),
-    Cell {
-        loc: LocId,
-        kind: CellKind,
-    },
     /// An unknown thrown value whose exception owner already holds its boxed representation.
     BoxedReason,
     /// An exception owner carrying a source-level thrown value.
@@ -101,17 +82,12 @@ pub(crate) enum TyKind {
 impl TyKind {
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.is_array()))]
     pub(in crate::engine) fn is_array(&self) -> bool {
-        matches!(self, Self::Array(_)) || self.is_array_cell()
+        matches!(self, Self::Array(_))
     }
 
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.lists()))]
     pub(in crate::engine) fn lists(self) -> bool {
         matches!(self, Self::Array(_) | Self::Tuple(_))
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.is_array_cell()))]
-    pub(in crate::engine) fn is_array_cell(&self) -> bool {
-        matches!(self, Self::Cell { kind, .. } if kind.is_array())
     }
 
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.function()))]
@@ -124,14 +100,7 @@ impl TyKind {
 
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.is_promise()))]
     pub(in crate::engine) fn is_promise(&self) -> bool {
-        matches!(
-            self,
-            Self::Promise(..)
-                | Self::Cell {
-                    kind: CellKind::Promise,
-                    ..
-                }
-        )
+        matches!(self, Self::Promise(..))
     }
 
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.scalar()))]

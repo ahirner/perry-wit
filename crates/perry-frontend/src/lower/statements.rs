@@ -561,13 +561,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Some(crate::engine::Storage::Value(ty)) => ty,
                     _ => self.shapes.specialization.instances.local(id)?.annotation,
                 };
-                let facts = self.shapes.specialization;
-                if self
-                    .shapes
-                    .types
-                    .source
-                    .is_json_encodable_union(ty, &facts.locations)
-                {
+                if self.shapes.types.source.is_json_encodable_union(ty) {
                     BindingType::plain(perry_mir::JsonType::get(ctx).into())
                 } else if let Some(name) = self.shapes.local_name(id) {
                     return Err(diag!(

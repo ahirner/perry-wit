@@ -46,6 +46,7 @@ pub(super) enum Fact {
     Source(DynamicSource),
     Flag(Flag),
     Storage(LocId),
+    Object(Ty),
     Inventory(InventoryId),
     Origin(OriginId),
     Effects(InstanceId),
@@ -72,7 +73,7 @@ pub(super) enum Flag {
 }
 
 /// The number of [Fact] kinds.
-pub(super) const KINDS: usize = 17;
+pub(super) const KINDS: usize = 18;
 
 impl Reader {
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.index()))]
@@ -100,6 +101,7 @@ impl Fact {
         match self {
             Self::Flag(Flag::Escape(id)) => (0, id.index()),
             Self::Storage(id) => (1, id.index()),
+            Self::Object(ty) => (17, ty.index()),
             Self::Flag(Flag::Dynamic(id)) => (2, id.index()),
             Self::Flag(Flag::EscapedConstructor(id)) => (3, id.0 as usize),
             Self::Flag(Flag::Identity(id)) => (4, id.index()),

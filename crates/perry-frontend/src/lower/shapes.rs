@@ -17,7 +17,7 @@ use pliron::{
 use std::collections::HashMap;
 
 mod collection_types;
-use crate::engine::types::{LocId, ObjectProp, PropertiesId, Ty, TyKind};
+use crate::engine::types::{ObjectProp, PropertiesId, Ty, TyKind};
 use crate::shapes::{Declarations, TypeName, generics::InstanceKey};
 
 mod generics;
@@ -75,21 +75,15 @@ pub(super) struct Prepared<'h> {
     bindings: crate::engine::types::IdxVec<Ty, Result<BindingType>>,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
-struct View {
-    input: bool,
-    /// The host reads and writes the declared layout of a record, which the guest can widen.
-    plain: bool,
-}
-
 pub(super) struct Preparing<'h> {
     source: &'h mut crate::engine::types::TypeTable,
-    view: View,
-    resolved: [[Vec<Option<BindingType>>; 2]; 2],
+    /// The host's input types, which accept `undefined` for `null` and any bytes.
+    input: bool,
+    resolved: [Vec<Option<BindingType>>; 2],
     timer: Option<TypeHandle>,
     /// A record guards recursion through the aliases above it.
     applications: Vec<Option<InstanceKey>>,
-    projections: HashMap<(ShapeKey, View), Option<TypeHandle>>,
+    projections: HashMap<(ShapeKey, bool), Option<TypeHandle>>,
 }
 
 pub(super) struct Shapes<'h, T = Prepared<'h>> {
@@ -112,14 +106,6 @@ pub(super) fn identifier(name: &str) -> Result<Identifier> {
         .map_err(|_| unsupported!("{name} is not a valid identifier"))
 }
 
-impl Preparing<'_> {
-    fn stored_layout(&self, declared: PropertiesId) -> Option<PropertiesId> {
-        (!self.view.plain)
-            .then(|| self.source.declared_layout(declared))
-            .flatten()
-    }
-}
-
 impl<'h> Shapes<'h, Preparing<'h>> {
     pub(super) fn new(
         module: pliron::builtin::ops::ModuleOp,
@@ -136,7 +122,7 @@ impl<'h> Shapes<'h, Preparing<'h>> {
             specialization,
             types: Preparing {
                 source: layouts.0,
-                view: View::default(),
+                input: false,
                 resolved: Default::default(),
                 timer: None,
                 applications: Vec::new(),
@@ -292,18 +278,12 @@ impl<'h> Shapes<'h> {
         ctx: &Context,
         storage: crate::engine::Storage,
     ) -> Result<BindingType> {
-        use crate::engine::{Storage, types::Ty};
+        use crate::engine::Storage;
         let ty = match storage {
             Storage::UnusedArgument | Storage::ErasedFunction(_) => {
                 return Err(Diagnostic::internal("erased value has no storage"));
             }
             Storage::Value(ty) => return self.resolved_binding(ty),
-            Storage::Promise(ty) => PromiseType::get(
-                ctx,
-                self.resolved_binding(if ty == Ty::BOTTOM { Ty::VOID } else { ty })?
-                    .carrier,
-            )
-            .into(),
             Storage::Boxed { ty, local } => self.box_layout(ctx, ty, local)?.0.record.into(),
         };
         Ok(BindingType::plain(ty))
@@ -424,7 +404,7 @@ impl<'h> Shapes<'h, Preparing<'_>> {
         &mut self,
         ctx: &Context,
         properties: &[ObjectProp],
-        visiting: &mut Vec<LocId>,
+        visiting: &mut Vec<Ty>,
     ) -> Result<Vec<(String, TypeHandle)>> {
         properties
             .iter()
@@ -449,11 +429,6 @@ impl<'h> Shapes<'h, Preparing<'_>> {
         props: PropertiesId,
         class: Option<(InstanceKey, crate::shapes::ClassShape<'h>)>,
     ) -> Result<TypeHandle> {
-        let props = if class.is_none() {
-            self.types.stored_layout(props).unwrap_or(props)
-        } else {
-            props
-        };
         let mut fields = self.types.source.object_slice(props).to_vec();
         let identity = if let Some((key, class)) = class {
             if !matches!(class, crate::shapes::ClassShape::Instance(c) if c.direct_constructor) {
@@ -472,13 +447,17 @@ impl<'h> Shapes<'h, Preparing<'_>> {
             }
             ShapeKey::Application(key)
         } else {
+            let capture_free = &self.specialization.capture_free;
+            fields.retain(|p| {
+                p.optional || !self.types.source.is_zero_sized_func(p.ty, capture_free)
+            });
             for field in &mut fields {
                 field.readonly = false;
             }
             fields.sort_unstable_by_key(|p| self.types.source.name_str(p.name));
             ShapeKey::Structural(self.types.source.intern_properties(&fields))
         };
-        let identity = (identity, self.types.view);
+        let identity = (identity, self.types.input);
         if let Some(slot) = self.types.projections.get_mut(&identity) {
             if let Some(record) = *slot {
                 return Ok(record);
@@ -510,7 +489,7 @@ impl<'h> Shapes<'h, Preparing<'_>> {
             None => self.mir_record(ctx, fields)?,
         };
         self.types.projections.insert(identity, Some(record.into()));
-        if self.types.view == View::default()
+        if !self.types.input
             && let Some((_, class)) = class
         {
             self.class_records.insert(record.into(), class);

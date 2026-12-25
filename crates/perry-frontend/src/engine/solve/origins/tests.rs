@@ -424,11 +424,8 @@ console.log(x, same, l, r, ox, oy, ow, tx, ty, saved, savedAgain);
             assert_eq!(origin("r"), origin("b"));
             for name in ["l", "r"] {
                 let item = binding(s, owner, name);
-                let layout = s
-                    .types
-                    .array_storage_loc(item.ty)
-                    .expect("native nested array");
-                assert!(s.types.may_be_undefined(s.facts[layout]));
+                let slot = s.types.element_slot(item.ty).expect("native nested array");
+                assert!(s.types.may_be_undefined(slot));
             }
             assert_eq!(origin("ox"), origin("oy"));
             assert_ne!(origin("ox"), origin("ow"));
@@ -800,21 +797,23 @@ console.log(x,y,b);
         inspect(&code, |s, owner| {
             let picks = s
                 .instances
-                .iter()
-                .filter(|inst| s.index.view(inst.template).name == "pick")
+                .iter_enumerated()
+                .filter(|(id, inst)| {
+                    s.index.view(inst.template).name == "pick"
+                        && !s.inst_superseded.contains(id.index())
+                })
                 .count();
             assert_eq!(picks, 1);
             let a = binding(s, owner, "a");
             let b = binding(s, owner, "b");
             let fixed = s.types.array(Ty::NUMBER);
-            let key = s.argument_key(a.ty, None);
-            assert!(s.argument_key(b.ty, None) == key);
-            assert!(s.argument_key(fixed, None) != key);
+            let key = s.argument_key(a.ty);
+            assert!(s.argument_key(b.ty) == key);
+            assert!(s.argument_key(fixed) != key);
             assert_ne!(a.origin, b.origin);
             assert_eq!(binding(s, owner, "x").origin, a.origin);
             assert_eq!(binding(s, owner, "y").origin, a.origin);
-            let root = |v: Value| s.facts.resolve(s.types.array_storage_loc(v.ty).unwrap()).0;
-            assert_eq!(root(a), root(b));
+            assert_eq!(s.types.canonical(a.ty), s.types.canonical(b.ty));
             let payload = |v: Value| {
                 let id = single(v.origin);
                 let loc = s
@@ -850,8 +849,8 @@ console.log(first,second);
             let read = |name| binding(s, owner, name);
             assert_eq!(read("first").origin, read("x").origin);
             assert_eq!(read("second").origin, read("y").origin);
-            let layout = s.types.array_storage_loc(read("a").ty).unwrap();
-            assert!(s.types.array_storage_loc(s.facts[layout]).is_some());
+            let slot = s.types.element_slot(read("a").ty).unwrap();
+            assert!(s.types.element_slot(slot).is_some());
         });
     }
 }
@@ -1081,8 +1080,7 @@ console.log(saved, current)
             assert_eq!(binding(s, owner, "saved").origin, a.origin);
             let both = s.facts.origins.join(a.origin, b.origin);
             assert_eq!(binding(s, owner, "current").origin, both);
-            let root = |v: Value| s.facts.resolve(s.types.array_storage_loc(v.ty).unwrap()).0;
-            assert_eq!(root(a), root(b));
+            assert_eq!(s.types.canonical(a.ty), s.types.canonical(b.ty));
         },
     );
 }
@@ -1200,7 +1198,7 @@ console.log(text, num, before, after)
             }
             for name in ["before", "after"] {
                 let v = value(name);
-                let possible = s.types.alternatives(&v.ty);
+                let possible = s.types.alternatives(v.ty);
                 assert!(
                     possible.contains(&Ty::STRING) && possible.contains(&Ty::NUMBER),
                     "{name}: {v:?}"

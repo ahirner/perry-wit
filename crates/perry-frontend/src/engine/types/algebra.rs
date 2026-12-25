@@ -1,19 +1,24 @@
 use super::{Ty, TyKind, TypeTable, fields::Contents};
 use perry_mir::{ValueKind, join::Monotone};
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures settles(a, b, out), regroups(a, b, out)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires types.now(a) == a, types.now(b) == b, ensures settles(a, b, out), regroups(a, b, out)))]
 pub(super) fn immediate(types: &TypeTable, a: Ty, b: Ty) -> Option<Ty> {
     match (a, b) {
-        (a, b) if a == b => Some(a),
+        _ if a == b => Some(a),
         (Ty::BOTTOM, t) | (t, Ty::BOTTOM) => Some(t),
         (Ty::NEVER, t) | (t, Ty::NEVER) => Some(t),
         (Ty::OPEN, _) | (_, Ty::OPEN) => Some(Ty::OPEN),
         (Ty::DYNAMIC, _) | (_, Ty::DYNAMIC) => Some(Ty::DYNAMIC),
         _ => {
-            let left = types.kind(a);
-            let right = types.kind(b);
+            let left = types.form(a);
+            let right = types.form(b);
             match (left.scalar(), right.scalar()) {
                 (Some(ValueKind::Boolean), Some(ValueKind::Boolean)) => Some(left.widened(a)),
+                (Some(ValueKind::String), Some(ValueKind::String))
+                    if a == Ty::STRING || b == Ty::STRING =>
+                {
+                    Some(Ty::STRING)
+                }
                 (Some(ValueKind::Number), Some(ValueKind::Number)) => {
                     Some(if left.fits_int32() && right.fits_int32() {
                         Ty::INT32
@@ -31,12 +36,12 @@ pub(super) fn immediate(types: &TypeTable, a: Ty, b: Ty) -> Option<Ty> {
 impl TypeTable {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out ==> within(narrow, wide)))]
     pub(crate) fn covers_alternatives(&self, wide: Ty, narrow: Ty) -> bool {
-        let options = self.alternatives(&wide);
-        let inputs = self.alternatives(&narrow);
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int| 0 <= i < it.index@ ==> within(#[trigger] alternatives(narrow)[i], wide)))]
+        let options = self.alternatives(wide);
+        let inputs = self.alternatives(narrow);
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int| 0 <= i < it.index@ ==> within(#[trigger] inputs@[i], wide)))]
         for &ty in inputs {
             if options.binary_search(&ty).is_err() && ty != Ty::NEVER {
-                let form = self.kind(ty);
+                let form = self.form(ty);
                 let carrier = if matches!(form.scalar(), Some(ValueKind::Number)) {
                     if options.binary_search(&Ty::NUMBER).is_ok() {
                         Ty::NUMBER
@@ -58,7 +63,7 @@ impl TypeTable {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == vacant(ty)))]
     pub(crate) fn is_nullish_only(&self, ty: Ty) -> bool {
-        self.alternatives(&ty).iter().all(
+        self.alternatives(ty).iter().all(
             #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == ty.absence().is_some()))]
             |ty: &Ty| -> bool { ty.absence().is_some() },
         )
@@ -71,10 +76,10 @@ impl TypeTable {
             function: false,
             absent: None,
         };
-        let members = self.alternatives(&ty);
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant flags.reference == (exists |i: int| 0 <= i < it.index@ && form::<TyKind>(#[trigger] alternatives(ty)[i]).refers()), flags.function == (exists |i: int| 0 <= i < it.index@ && form::<TyKind>(#[trigger] alternatives(ty)[i]) is Func)))]
+        let members = self.alternatives(ty);
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant flags.reference == (exists |i: int| 0 <= i < it.index@ && form::<TyKind>(#[trigger] members@[i]).refers()), flags.function == (exists |i: int| 0 <= i < it.index@ && form::<TyKind>(#[trigger] members@[i]) is Func)))]
         for &member in members {
-            let kind = self.kind(member);
+            let kind = self.form(member);
             flags.reference |= kind.refers();
             flags.function |= kind.function().is_some();
             flags.absent = flags.absent.join(member.absence());
@@ -96,14 +101,15 @@ pub(super) fn accepts(
     actual: Ty,
     context: Context,
 ) -> Option<bool> {
+    let (expected, actual) = (types.canonical(expected), types.canonical(actual));
     if expected == actual || actual == Ty::NEVER {
         return Some(true);
     }
     if expected == Ty::DYNAMIC {
         return Some(true);
     }
-    let wanted = types.kind(expected).scalar();
-    let source = types.kind(actual);
+    let wanted = types.form(expected).scalar();
+    let source = types.form(actual);
     let given = source.scalar()?;
     if wanted.is_none() && expected != Ty::NEVER {
         return None;

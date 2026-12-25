@@ -58,7 +58,7 @@ checked!(range, "../runtime/abi/src/layout/range.rs", "range.rs");
 use range::Range;
 use property::Value;
 use events::Fact;
-type Facts = adapters::Facts<locations::Locations>;
+type Facts = adapters::Facts<locations::Locations, Fact>;
 checked!(locations, "../crates/perry-frontend/src/engine/solve/locations.rs", "locations.rs");
 mod lower { pub(crate) use crate::adapters::lowering::*; checked!(objects, "../crates/perry-frontend/src/lower/objects.rs"); }
 mod heap { pub(crate) type ObjectId = u32; }

@@ -35,7 +35,7 @@ use super::boundary::{
 };
 use super::builtins;
 use super::types::{
-    BoxedId, CaptureOwner, CellKind, ClassId, ClassInstId, DispatcherId, FuncIdentity, Idx, IdxVec,
+    Access, BoxedId, CaptureOwner, ClassId, ClassInstId, DispatcherId, FuncIdentity, Idx, IdxVec,
     InstanceId, InvocationId, LocId, LocalIdx, LocationSpan, ObjectProp, Pool, Rebinding,
     TemplateId, Ty, TyKind, TypeContext, TypeTable, placed,
 };
@@ -273,8 +273,6 @@ struct Solver<'h, 'a> {
     worklist: Worklist,
     instances: IdxVec<InstanceId, Instance>,
     instance_index: HashMap<InstanceKey, InstanceId>,
-    shared_records:
-        IdxVec<crate::engine::types::PropertiesId, Option<crate::engine::types::PropertiesId>>,
     template_counts: IdxVec<TemplateId, u16>,
     dispatch_arms: DispatchArms,
     boxed: IdxVec<BoxedId, DispatchArm>,
@@ -286,7 +284,6 @@ struct Solver<'h, 'a> {
     string_iterator_home: Option<MemberRead>,
     dynamic_types: BitSet,
     dynamic_pending: Vec<Ty>,
-    dynamic_visited: Vec<LocId>,
     helpers: Helpers,
     collapsed_locals: IdxVec<LocalIdx, Option<LocId>>,
     observations: origins::Observations,
@@ -300,8 +297,6 @@ struct Solver<'h, 'a> {
     class_index: HashMap<(ClassId, ArgumentKey), ClassInstId>,
     type_bindings: IdxVec<InstanceId, Box<[TypeScope]>>,
     result_contracts: std::collections::BTreeSet<ResultContract<'h>>,
-    /// Promise fulfillment cells shared through aliases have corresponding rejection storage.
-    promise_rejections: HashMap<LocId, LocId>,
     /// Types of fresh callback results before writable fields widen their literals.
     callback_results: HashMap<InstanceId, Ty>,
     function_ids: super::function_ids::FunctionIds,
@@ -399,7 +394,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             payload_uses: Default::default(),
             instances: IdxVec::default(),
             instance_index: HashMap::with_capacity_and_hasher(64, Default::default()),
-            shared_records: IdxVec::default(),
             template_counts: index.views.filled(0),
             dispatch_arms: DispatchArms::default(),
             boxed: Default::default(),
@@ -411,7 +405,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             string_iterator_home: None,
             dynamic_types: BitSet::default(),
             dynamic_pending: Vec::new(),
-            dynamic_visited: Vec::new(),
             helpers: Helpers::default(),
             collapsed_locals: index.locals.rows.filled(None),
             guards: Default::default(),
@@ -425,7 +418,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             class_index: HashMap::with_capacity_and_hasher(16, Default::default()),
             type_bindings: IdxVec::default(),
             result_contracts: Default::default(),
-            promise_rejections: Default::default(),
             callback_results: HashMap::default(),
             function_ids: super::function_ids::FunctionIds::after(index.max_func_id),
             generated_calls: GeneratedCalls::default(),
@@ -467,7 +459,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             self.run_worklist()?;
         }
-        while self.settle_empty_storage() || self.share_records(init_inst) {
+        while self.settle_empty_storage() || self.choose_formats() {
             self.run_worklist()?;
         }
         self.verify_fixed_point()?;
@@ -475,83 +467,73 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok((init_inst, self.boundary_adapters(exports)))
     }
 
-    fn storage_site(
-        &mut self,
-        inst: InstanceId,
-        expr: &Expr,
-        kind: CellKind,
-    ) -> Result<(&mut SiteEntry, LocId, Ty)> {
-        let index = self
-            .index
-            .expressions
-            .index(expr)
-            .ok_or_else(|| Diagnostic::internal("missing storage site for expression"))?;
-        let entry = self.inst_sites[inst].entry(index, SiteEntry::default);
-        let loc = match entry.resolution {
-            Some(SiteResolution::Cell(loc) | SiteResolution::Promise { value_loc: loc, .. }) => loc,
-            Some(SiteResolution::TypedArray(ty))
-                if let Some(loc) = self.types.array_storage_loc(ty) =>
-            {
-                loc
-            }
-            _ => self.facts.alloc(Ty::BOTTOM),
-        };
-        Ok((entry, loc, self.types.cell(loc, kind)))
+    pub(super) fn held(&self, loc: LocId) -> Ty {
+        self.types.canonical(self.facts[loc])
     }
 
-    fn alloc_expr_cell(&mut self, inst: InstanceId, expr: &Expr, kind: CellKind) -> Result<Ty> {
-        if kind.is_array() && self.array_reconfigured(inst, expr) {
-            return Ok(self.array_object(inst, expr));
-        }
-        let (site, loc, cell) = self.storage_site(inst, expr, kind)?;
-        site.resolution = Some(if kind.is_array() {
-            SiteResolution::TypedArray(cell)
-        } else {
-            SiteResolution::Cell(loc)
-        });
-        Ok(cell)
+    pub(super) fn read_slot(&mut self, reader: impl Into<Option<InstanceId>>, loc: LocId) -> Ty {
+        self.facts.read_storage(reader, loc);
+        self.held(loc)
     }
 
-    fn write_loc(&mut self, loc: LocId, value: Ty) {
-        let value = self.join_arms(self.facts[loc], value);
+    pub(super) fn write_loc(&mut self, loc: LocId, value: Ty) {
+        let value = self.realize(self.held(loc), value);
         self.facts.write(self.types, loc, value);
         self.box_members(loc);
     }
 
     fn box_outgrown(&mut self) {
-        while let Some(ty) = self.facts.values.outgrown.pop() {
+        while let Some(ty) = self.types.take_outgrown() {
             self.make_dynamic(ty);
         }
     }
 
-    /// Makes a location dynamic if its members have no common native representation.
     fn box_members(&mut self, loc: LocId) {
-        let stored = self.facts[loc];
-        if matches!(self.types.kind(stored), TyKind::Union(_)) && self.boxed_members(stored) {
+        let held = self.held(loc);
+        if self.shared_slot(held) != held {
             self.facts.write(self.types, loc, Ty::DYNAMIC);
         }
     }
 
-    /// Open parameters and fields share one layout across writes. Incompatible references
-    /// must keep their identity when read through the shared slot.
-    pub(super) fn write_joined(&mut self, reader: InstanceId, loc: LocId, value: Ty) {
-        self.write_loc(loc, value);
-        let (root, joined) = self.facts.resolve(loc);
-        let shared = self.shared_slot(reader, joined);
-        if shared != joined {
-            self.facts.set(root, shared);
-        }
-    }
-
-    pub(super) fn shared_slot(&mut self, reader: InstanceId, joined: Ty) -> Ty {
-        let joined = self.join_arms(joined, joined);
-        let joined = self.facts.join_layouts(self.types, joined);
-        if matches!(self.types.kind(joined), TyKind::Union(_))
-            && self.escaping_type(reader, joined) == Ty::DYNAMIC
+    /// The type of a slot that holds the members of `ty`. Members without a common native
+    /// representation are boxed, so that a reference keeps its identity.
+    pub(super) fn shared_slot(&mut self, ty: Ty) -> Ty {
+        if matches!(self.types.form(ty), TyKind::Union(_))
+            && (self.escaping_type(ty) == Ty::DYNAMIC || self.boxed_members(ty))
         {
             Ty::DYNAMIC
         } else {
-            joined
+            ty
+        }
+    }
+
+    pub(super) fn sync(&mut self) {
+        let mut accesses = self.types.take_accesses();
+        while !accesses.is_empty() {
+            self.facts.sync(&accesses);
+            for access in accesses {
+                if let Access::Changed(ty) = access {
+                    self.forward_payload(ty);
+                    self.box_slots(ty);
+                    if self.dynamic_types.remove(ty.index()) {
+                        self.make_dynamic(ty);
+                    }
+                }
+            }
+            self.box_outgrown();
+            accesses = self.types.take_accesses();
+            accesses.retain(|access| matches!(access, Access::Changed(_)));
+        }
+    }
+
+    fn box_slots(&mut self, object: Ty) {
+        if self.types.object_of(object).is_none() {
+            return;
+        }
+        let layout = self.types.layout(object);
+        let boxed = self.map_children(layout, Self::shared_slot);
+        if boxed != layout {
+            self.types.store(object, self.types.form(boxed));
         }
     }
 
@@ -756,6 +738,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut waves = 0usize;
         let mut reached = 0;
         loop {
+            self.sync();
             self.box_outgrown();
             // Solve newly requested instances before replaying their readers.
             if self.worklist.is_empty()
@@ -789,17 +772,18 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// declared field that no assignment reached, or a constructor parameter that no
     /// construction reached, holds `undefined`.
     fn settle_empty_storage(&mut self) -> bool {
-        let empty: Vec<LocId> = (self.types.ids())
-            .filter_map(|ty| match self.types.kind(ty) {
-                TyKind::Cell { loc, .. } => Some(loc),
-                _ => None,
-            })
-            .filter(|&loc| self.facts.resolve(loc).1 == Ty::BOTTOM)
-            .collect();
-        for &loc in &empty {
-            self.write_cell(loc, Ty::NEVER);
+        let mut changed = false;
+        for object in self.types.objects() {
+            let layout = self.types.layout(object);
+            let settled = self.map_children(layout, |_, slot| match slot {
+                Ty::BOTTOM => Ty::NEVER,
+                _ => slot,
+            });
+            if settled != layout {
+                self.types.store(object, self.types.form(settled));
+                changed = true;
+            }
         }
-        let mut changed = !empty.is_empty();
         for instance in self.class_insts.iter() {
             let fields = &self.index.class(instance.class).fields;
             for (&(field, _), loc) in fields.iter().zip(instance.field_locs.locations()) {
@@ -837,6 +821,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if !changed {
             changed = self.settle_references();
         }
+        self.sync();
         changed || !self.worklist.is_empty() || !self.facts.pending.is_empty()
     }
 
@@ -847,7 +832,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let live = self.analysis_instances();
         let prev_inst_count = self.instances.len();
         let prev_loc_count = self.facts.len();
+        let prev_object_count = self.types.object_count();
         let origin_sizes = self.facts.origins.sizes();
+        self.sync();
         self.facts.subscriptions.changed = false;
         let observed = self.facts.subscriptions.count();
         let mut readers = Worklist::default();
@@ -875,7 +862,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 "fixed-point check extended the origin graph",
             ));
         }
-        if self.facts.len() != prev_loc_count {
+        if self.facts.len() != prev_loc_count || self.types.object_count() != prev_object_count {
             return Err(Diagnostic::internal(
                 "fixed-point check allocated a storage location",
             ));
@@ -927,15 +914,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .callback_results
                 .get(&contract.inst)
                 .copied()
-                .unwrap_or(self.facts[inst.return_loc]);
+                .unwrap_or(self.held(inst.return_loc));
             let logical = if inst.declared_result.is_none()
-                && matches!(
-                    self.types.kind(actual),
-                    TyKind::Cell {
-                        kind: CellKind::Array,
-                        ..
-                    }
-                ) {
+                && matches!(self.types.kind(actual), TyKind::Array(_))
+            {
                 self.facts
                     .written_elements(self.types, self.facts.values[inst.return_loc].origin)
             } else {
@@ -944,9 +926,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let actual = logical.map_or(actual, |element| self.types.array(element));
             if !self
                 .types
-                .accepts_result(self.ctx, self.decls, contract.expected, actual, |loc| {
-                    Some(self.facts.resolve(loc).1)
-                })
+                .accepts_result(self.ctx, self.decls, contract.expected, actual)
             {
                 return Err(self.hir.locations.annotate_call(
                     diag!(

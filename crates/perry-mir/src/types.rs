@@ -120,6 +120,8 @@ pub(crate) fn is_reference(ctx: &Context, ty: TypeHandle) -> bool {
 /// Field names of a TypeScript tagged result, in WIT case order.
 pub const RESULT_TAG: &str = "ok";
 pub const RESULT_PAYLOADS: [&str; 2] = ["value", "error"];
+pub const VARIANT_TAG: &str = "tag";
+pub const VARIANT_PAYLOAD: &str = "val";
 
 /// A closed-shape record, referenced by value of this type.
 ///

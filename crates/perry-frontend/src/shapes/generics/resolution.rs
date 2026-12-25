@@ -261,7 +261,12 @@ impl<'a, 'h> Resolver<'a, 'h> {
             return Some((target, depth));
         }
         let union = matches!(self.types.kind(target), TyKind::Union(_));
-        let resolved = self.resolve(target, query, depth + 1)?;
+        let native = (self.types.kind(target).nominal())
+            .is_some_and(|(name, _)| self.decls.unshadowed(name));
+        let resolved = match self.resolve(target, query, depth + 1) {
+            None if native && query == Query::Record => (target, depth),
+            resolved => resolved?,
+        };
         // Flatten aliases only when they expose a union or a utility expansion.
         (query != Query::Union || union || resolved.0 != target).then_some(resolved)
     }
@@ -343,7 +348,6 @@ impl<'a, 'h> Resolver<'a, 'h> {
             let next = match self.types.kind(layout) {
                 TyKind::Array(_) => Storage::Array,
                 TyKind::Tuple(_) => Storage::Tuple(layout),
-                TyKind::Cell { kind, .. } if kind.is_array() => Storage::Array,
                 TyKind::Object { index: Some(_), .. } => Storage::Dictionary,
                 TyKind::Object { .. } => Storage::Value,
                 TyKind::Named(name) | TyKind::Generic { base: name, .. }
@@ -650,9 +654,8 @@ impl<'a, 'h> Resolver<'a, 'h> {
         let TyKind::Object { props, index } = self.types.kind(ty) else {
             return None;
         };
-        let layout = self.types.declared_layout(props).unwrap_or(props);
         self.types
-            .named_field(layout, 0, property)
+            .named_field(props, 0, property)
             .map(|(_, p)| (p.ty, p.optional))
             .or_else(|| index.map(|ty| (ty, true)))
     }

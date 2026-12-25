@@ -27,6 +27,9 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         match self.instance_operand(ctx, expr, expected, true)? {
             Some(value) => Ok(value),
+            None if expected.is_some_and(|ty| ty.deref(ctx).is::<NeverType>()) => {
+                Ok(self.never_value(ctx))
+            }
             None => self.absent_literal(ctx, Absent::Undefined, expected),
         }
     }

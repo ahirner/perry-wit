@@ -285,10 +285,10 @@ impl Binary {
         }
         let bigint = operands
             .iter()
-            .all(|t| types.alternatives(t).contains(&Ty::BIGINT));
+            .all(|t| types.alternatives(*t).contains(&Ty::BIGINT));
         let string = self.concatenates()
             && operands.iter().any(|t| {
-                types.alternatives(t).iter().any(|&item| {
+                types.alternatives(*t).iter().any(|&item| {
                     types.kind(item).scalar() == Some(Kind::String)
                         || matches!(types.kind(*t), TyKind::Union(_))
                             && types.kind(item).scalar().is_none()
@@ -533,10 +533,7 @@ pub(crate) fn property_type(
         kind if typed_array(ctx, decls, kind).is_some() && property == "length" => Some(Ty::NUMBER),
         TyKind::Regex(_) if property == "lastIndex" => Some(Ty::NUMBER),
         TyKind::String | TyKind::Literal(_) if property == "length" => Some(Ty::NUMBER),
-        kind if property == "length"
-            && (matches!(kind, TyKind::Array(_) | TyKind::Tuple(_))
-                || matches!(kind, TyKind::Cell { kind, .. } if kind.is_array())) =>
-        {
+        kind if property == "length" && matches!(kind, TyKind::Array(_) | TyKind::Tuple(_)) => {
             Some(Ty::NUMBER)
         }
         TyKind::Object { .. } => field(types),

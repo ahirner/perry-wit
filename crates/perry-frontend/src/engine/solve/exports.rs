@@ -140,7 +140,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             p.ty
                         };
                         let ty = self.instantiate_annotated_class(ty, 0, None)?;
-                        args.push(self.locate_tuples(ty));
+                        args.push(self.realize(Ty::BOTTOM, ty));
                     }
                 }
             }
@@ -208,20 +208,20 @@ impl<'h, 'a> Solver<'h, 'a> {
             } => ExportRoot::Adapter {
                 target,
                 params,
-                result: self.facts[result],
+                result: self.held(result),
             },
             Seed::Check { id, params, result } => {
-                let inferred = self.facts[self.instances[id].return_loc];
-                let inferred = self.awaited_type(id, inferred);
+                let inferred = self.held(self.instances[id].return_loc);
+                let inferred = self.awaited_type(inferred);
                 let stored = self.stored_type(inferred, &mut Vec::new());
                 let (kept, result) = if let Some(result) = result
                     && !self.types.is_open(stored)
                 {
                     if let Some(declared) = self.instances[id].declared_result {
-                        let awaited = self.awaited_type(id, declared);
+                        let awaited = self.awaited_type(declared);
                         (self.keeps_declaration(stored, awaited), awaited)
                     } else {
-                        let result = self.boundary_type(stored, result);
+                        let result = self.boundary_type(stored, result, &mut Vec::new());
                         (result == stored, result)
                     }
                 } else {
@@ -235,7 +235,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         .to_vec()
                         .into_iter()
                         .all(|input| {
-                            let declared = self.types.representation(input);
+                            let declared = self.declared_type(input);
                             let stored = self.stored_type(input, &mut Vec::new());
                             self.keeps_declaration(stored, declared)
                         });
@@ -243,15 +243,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return ExportRoot::Function(id);
                 }
                 self.instances[id].is_witness = false;
-                let params = self.types.ty_slice(params).to_vec();
-                let params: Vec<_> = params
-                    .into_iter()
-                    .map(|ty| self.types.plain(self.ctx, ty))
-                    .collect();
                 ExportRoot::Adapter {
                     target: Target::Function(id),
-                    params: self.types.type_list(&params),
-                    result: self.types.plain(self.ctx, result),
+                    params,
+                    result,
                 }
             }
         }
@@ -260,7 +255,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn keeps_declaration(&mut self, stored: Ty, declared: Ty) -> bool {
         let layout = self.stored_type(declared, &mut Vec::new());
         self.types.is_open(layout) || {
-            let plain = self.boundary_type(Ty::DYNAMIC, declared);
+            let plain = self.boundary_type(Ty::DYNAMIC, declared, &mut Vec::new());
             let [stored, plain] = [stored, plain].map(|ty| {
                 (self.types).rewrite(ty, &mut |types, ty| {
                     let wide = types.widened(ty);
@@ -271,39 +266,30 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    fn stored_type(&mut self, ty: Ty, visiting: &mut Vec<LocId>) -> Ty {
-        let arms = self.flattened(ty);
-        let ty = if arms.len() > 1 {
-            self.types.union(&arms)
-        } else if let TyKind::Promise(value, _) = self.types.kind(ty) {
-            self.types.promise(value)
-        } else {
-            ty
-        };
-        let loc = (self.types.array_storage_loc(ty)).or_else(|| self.record_location(ty));
-        let Some(loc) = loc else {
-            return self.map_children(ty, |solver, child| solver.stored_type(child, visiting));
-        };
-        let (root, layout) = self.facts.resolve(loc);
-        if visiting.contains(&root) {
+    fn stored_type(&mut self, ty: Ty, outer: &mut Vec<Ty>) -> Ty {
+        let ty = self.types.canonical(ty);
+        if outer.contains(&ty) {
             return Ty::OPEN;
         }
-        visiting.push(root);
-        let stored = if self.facts.holds_object(root) {
-            self.map_children(layout, |solver, child| solver.stored_type(child, visiting))
-        } else {
-            let element = self.stored_type(layout, visiting);
-            self.types.array(element)
+        let layout = match self.types.kind(ty) {
+            TyKind::Promise(value, _) => self.types.promise(value),
+            TyKind::Named(_) => self.shape_of(ty),
+            _ => self.types.layout(ty),
         };
-        visiting.pop();
+        outer.push(ty);
+        let stored = self.map_children(layout, |solver, child| solver.stored_type(child, outer));
+        outer.pop();
         stored
     }
 
     /// Adapt dynamic parts at the boundary. The guest can keep its own storage,
     /// including an ordinary number array for WIT `list<u8>`.
-    fn boundary_type(&mut self, inferred: Ty, declared: Ty) -> Ty {
+    fn boundary_type(&mut self, inferred: Ty, declared: Ty, outer: &mut Vec<Ty>) -> Ty {
         if inferred == Ty::NEVER {
             return declared;
+        }
+        if outer.contains(&declared) {
+            return Ty::OPEN;
         }
         let (present, absence) = self.types.strip_nullish(inferred);
         let dynamic = present == Ty::DYNAMIC;
@@ -317,9 +303,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     TyKind::Array(_) | TyKind::Object { .. }
                 ))
         {
-            return self.boundary_type(present, declared);
+            return self.boundary_type(present, declared, outer);
         }
-        match (self.types.kind(inferred), self.types.kind(wit)) {
+        outer.push(declared);
+        let adapted = match (self.types.kind(inferred), self.types.kind(wit)) {
             // A mutable slot can carry several scalar kinds. Check its active value at the
             // boundary without narrowing internal callers or relaxing explicit annotations.
             (_, TyKind::Number | TyKind::Boolean | TyKind::String)
@@ -329,24 +316,31 @@ impl<'h, 'a> Solver<'h, 'a> {
                 declared
             }
             (TyKind::Array(item), TyKind::Named(name)) if name.get(self.ctx) == "Uint8Array" => {
-                let item = self.boundary_type(item, Ty::NUMBER);
+                let item = self.boundary_type(item, Ty::NUMBER, outer);
                 self.types.array(item)
             }
             (_, TyKind::Array(_) | TyKind::Object { index: None, .. } | TyKind::Union(_))
                 if dynamic =>
             {
-                self.map_children(wit, |solver, part| solver.boundary_type(Ty::DYNAMIC, part))
+                self.map_children(wit, |solver, part| {
+                    solver.boundary_type(Ty::DYNAMIC, part, outer)
+                })
+            }
+            (_, TyKind::Named(name)) if dynamic && name.get(self.ctx) == "Uint8Array" => {
+                self.types.outbound_bytes(self.ctx)
             }
             _ if dynamic => declared,
             (left @ (TyKind::Array(_) | TyKind::Object { index: None, .. }), right)
-                if let Some(pairs) = ChildPairs::new(left, right) =>
+                if ChildPairs::new(left, right).is_some() =>
             {
-                pairs.map_left(self, inferred, None, |solver, value, target, _| {
-                    solver.boundary_type(value, target)
+                self.map_slots(inferred, right, |solver, value, target| {
+                    target.map_or(value, |target| solver.boundary_type(value, target, outer))
                 })
             }
             _ => inferred,
-        }
+        };
+        outer.pop();
+        adapted
     }
 
     fn exported_class(

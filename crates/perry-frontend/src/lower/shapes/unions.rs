@@ -1,6 +1,6 @@
 //! Optional, scalar, and discriminated union layouts shared by declarations and solver types.
 use super::*;
-use crate::engine::types::{LocId, Ty, TyKind, VariantCase, known};
+use crate::engine::types::{Ty, TyKind, VariantCase, known};
 use crate::shapes::generics::{Resolver, UnionFamily};
 
 impl Shapes<'_, Preparing<'_>> {
@@ -8,7 +8,7 @@ impl Shapes<'_, Preparing<'_>> {
         &mut self,
         ctx: &Context,
         types: &[Ty],
-        visiting: &mut Vec<LocId>,
+        visiting: &mut Vec<Ty>,
     ) -> Result<TypeHandle> {
         let mut members = Resolver::new(ctx, self.decls, self.types.source).flatten(types, 0);
         let mut absence = None;
@@ -41,17 +41,13 @@ impl Shapes<'_, Preparing<'_>> {
         ctx: &Context,
         members: &[Ty],
         family: UnionFamily,
-        visiting: &mut Vec<LocId>,
+        visiting: &mut Vec<Ty>,
     ) -> Result<TypeHandle> {
         let types = &self.types.source;
         if family == UnionFamily::Scalar {
             let mut cases = Vec::with_capacity(members.len());
             for member in members {
-                let view = View {
-                    input: false,
-                    ..self.types.view
-                };
-                let ty = self.project_view(ctx, *member, visiting, view)?.carrier;
+                let ty = self.project_input(ctx, *member, visiting, false)?.carrier;
                 ensure_diag!(
                     self.class_of_type(ctx, ty).is_none(),
                     codes::UNSUPPORTED_TYPE,
@@ -74,10 +70,7 @@ impl Shapes<'_, Preparing<'_>> {
         if members.iter().all(|&member| {
             matches!(
                 self.types.source.kind(member),
-                TyKind::Cell { .. }
-                    | TyKind::Array(_)
-                    | TyKind::Promise(..)
-                    | TyKind::Generic { .. }
+                TyKind::Array(_) | TyKind::Promise(..) | TyKind::Generic { .. }
             ) || matches!(types.kind(member), TyKind::Named(name) if self.decls.unshadowed(name) && perry_mir::ValueKind::builtin(name.get(ctx)).is_some())
         }) && !members.is_empty()
         {
@@ -128,7 +121,7 @@ impl Shapes<'_, Preparing<'_>> {
             let record = self.types.source.result_record(payloads);
             return Ok(self.project_type(ctx, record, visiting)?.carrier);
         }
-        if let Some(props) = known(&mut records.iter().map(|&id| self.types.stored_layout(id))) {
+        if let Some(props) = known(&mut members.iter().map(|&arm| self.types.source.carrier(arm))) {
             return self.declared_record(ctx, props, None);
         }
         let mut cases = indexmap::IndexMap::with_capacity(records.len());
@@ -143,23 +136,11 @@ impl Shapes<'_, Preparing<'_>> {
         self.variant_layout(ctx, cases, visiting)
     }
 
-    pub(super) fn discriminated_record(
-        &mut self,
-        ctx: &Context,
-        members: &[Ty],
-    ) -> Option<PropertiesId> {
-        let mut resolver = Resolver::new(ctx, self.decls, self.types.source);
-        known(&mut members.iter().map(|&arm| {
-            let record = resolver.record(arm, 0)?;
-            resolver.types.declared_layout(record)
-        }))
-    }
-
     pub(super) fn variant_layout(
         &mut self,
         ctx: &Context,
         cases: impl IntoIterator<Item = VariantCase>,
-        visiting: &mut Vec<LocId>,
+        visiting: &mut Vec<Ty>,
     ) -> Result<TypeHandle> {
         let cases = cases
             .into_iter()

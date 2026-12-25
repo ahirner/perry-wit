@@ -166,7 +166,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             | Some(
                 Accessor(_)
                 | VariantTags(_)
-                | Cell(_)
                 | MissingProperty
                 | DynamicMember(_)
                 | DisplayException { .. },
@@ -239,19 +238,30 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let produced = array.get_type(ctx);
         let storage = present_type(ctx, storage);
+        let present = present_type(ctx, produced);
         let Some(element) = perry_mir::typed::<ArrayType>(ctx, storage) else {
             return Ok(array);
         };
-        if produced == storage || !produced.deref(ctx).is::<ArrayType>() {
+        if present == storage || !present.deref(ctx).is::<ArrayType>() {
             return Ok(array);
         }
         let element = element.deref(ctx).element();
-        use crate::lower::control_flow::{ArrayOutput, Holes, Input};
-        // A built-in's array has no holes.
-        self.collect_items(
+        let target = perry_mir::optional_parts(ctx, produced).map_or(storage, |(_, states)| {
+            perry_mir::OptionalType::get_with(ctx, storage, states).into()
+        });
+        self.map_present(
             ctx,
-            Input::Array(array, Holes::Dense),
-            |b, ctx, item, _, _| b.fit(ctx, item, element).map(ArrayOutput::Item),
+            array,
+            target,
+            |b, ctx, state| b.absent_literal(ctx, state, Some(target)),
+            |b, ctx, array| {
+                use crate::lower::control_flow::{ArrayOutput, Holes, Input};
+                let source = Input::Array(array, Holes::Dense);
+                let stored = b.collect_items(ctx, source, |b, ctx, item, _, _| {
+                    b.fit(ctx, item, element).map(ArrayOutput::Item)
+                })?;
+                b.fit(ctx, stored, target)
+            },
         )
     }
 
@@ -563,13 +573,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .ok_or_else(|| internal!("solved call requires a call expression"))?;
                 return self.invoke_site(ctx, target, call);
             }
-            (
-                Promise {
-                    value_loc,
-                    executor,
-                },
-                Expr::New { args, .. },
-            ) => self.new_promise(ctx, value_loc, executor, args)?,
+            (Promise { promise, executor }, Expr::New { args, .. }) => {
+                self.new_promise(ctx, promise, executor, args)?
+            }
             (DynamicAwait(target), Expr::Await(operand, _)) => {
                 let value = self.expression(ctx, operand)?;
                 let value = self.box_json(ctx, value)?;

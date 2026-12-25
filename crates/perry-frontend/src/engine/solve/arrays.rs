@@ -3,19 +3,15 @@ use super::*;
 
 impl<'h> Solver<'h, '_> {
     /// Native arrays with compatible element layouts can copy their slots, including holes.
-    pub(super) fn matching_array_layouts(
-        &mut self,
-        reader: InstanceId,
-        sources: &[Ty],
-    ) -> Option<bool> {
+    pub(super) fn matching_array_layouts(&mut self, sources: &[Ty]) -> Option<bool> {
         if let [source] = sources
-            && self.types.array_storage_loc(*source).is_some()
+            && matches!(self.types.kind(*source), TyKind::Array(_))
         {
             return Some(true);
         }
         let mut element = None;
         for &source in sources {
-            let source = self.resolve_cell_read(reader, source);
+            let source = self.settled(source);
             if source == Ty::BOTTOM {
                 return None;
             }
@@ -29,26 +25,17 @@ impl<'h> Solver<'h, '_> {
         Some(element.is_some())
     }
 
-    pub(super) fn infers_callable_items(&self, item: Ty) -> bool {
-        matches!(
-            self.types.kind(item),
-            TyKind::Signature { .. } | TyKind::Tuple(_)
-        ) && self.types.annotates_function(item)
+    pub(super) fn array_context(&mut self, array: Ty) -> Option<Ty> {
+        let declared = self.declared_type(array);
+        self.types.listed(declared)
     }
 
-    /// The logical element guides fresh inputs. A callable annotation has no fixed layout,
-    /// so its written identities determine how to represent each slot.
-    pub(super) fn array_context(&mut self, reader: InstanceId, array: Ty) -> Option<Ty> {
-        let item = self.types.listed(array);
-        let Some(loc) = self.types.array_storage_loc(array) else {
-            return item;
-        };
-        let stored = self.facts.read_storage(reader, loc).1;
-        if item.is_some_and(|item| self.infers_callable_items(item)) || self.types.may_call(stored)
-        {
-            return Some(stored).filter(|&ty| ty != Ty::BOTTOM).or(item);
+    pub(super) fn declared_type(&mut self, ty: Ty) -> Ty {
+        match self.types.form(ty) {
+            TyKind::At(_) => self.types.annotation(ty),
+            TyKind::Union(_) => self.map_children(ty, Self::declared_type),
+            _ => ty,
         }
-        Some(self.facts.annotation(loc)).filter(|&ty| ty != Ty::OPEN)
     }
 
     pub(super) fn tuple_literal(
@@ -71,15 +58,14 @@ impl<'h> Solver<'h, '_> {
                 self.make_dynamic(ty);
                 self.record_coercion(s.inst, item, ty, Ty::DYNAMIC);
             }
-            slots.push(slot.map_or(ty, |slot| self.slot_layout(s.inst, (slot, slot), ty)));
+            slots.push(slot.map_or(ty, |slot| self.stored_layout(slot, ty)));
         }
         if boxed {
             return Ok(self.array_object(s.inst, expr));
         }
-        let ty = self.types.tuple(&slots);
-        let ty = self.located(s.inst, expr, ty, ty);
-        let layout = self.resolve_cell_read(s.inst, ty);
-        if let TyKind::Tuple(fields) = self.types.kind(layout) {
+        let layout = self.types.tuple(&slots);
+        let ty = self.constructed(s.inst, expr, self.types.form(layout))?;
+        if let TyKind::Tuple(fields) = self.types.kind(ty) {
             for (i, item) in items.iter().enumerate() {
                 let slot = self.types.ty_slice(fields)[i];
                 self.record_coercion(s.inst, item, self.operand(item).ty, slot);
@@ -111,73 +97,40 @@ impl<'h> Solver<'h, '_> {
         elements: &'h [Expr],
         expected: Option<Ty>,
     ) -> Result<Ty> {
-        let (element, callable) = match expected.map(|ty| self.types.kind(ty)) {
+        let expected = expected.map(|ty| self.declared_type(ty));
+        let element = match expected.map(|ty| self.types.kind(ty)) {
             Some(TyKind::Tuple(fields)) if elements.len() == self.types.ty_slice(fields).len() => {
                 return self.tuple_literal(s, expr, elements, Some(fields));
             }
-            Some(TyKind::Array(item))
-                if self.infers_callable_items(item) && !self.array_reconfigured(s.inst, expr) =>
-            {
-                let (site, loc, cell) = self.storage_site(s.inst, expr, CellKind::Array)?;
-                site.resolution = Some(SiteResolution::TypedArray(cell));
-                let array = self.types.tracked_array_ty(item, loc);
-                (self.array_context(s.inst, array), Some(array))
-            }
-            _ if elements.is_empty() => return self.alloc_expr_cell(s.inst, expr, CellKind::Array),
-            Some(TyKind::Array(item)) => (Some(item), None),
-            _ => (None, None),
+            Some(TyKind::Array(item)) if item != Ty::OPEN => Some(item),
+            _ => None,
         };
-        let elem_tys = match element {
-            Some(element) if element != Ty::OPEN => elements
-                .iter()
-                .map(|e| self.eval_expected(s, e, Some(element)))
-                .collect::<Result<Vec<_>>>()?,
-            _ => self.eval_args(s, elements)?,
-        };
+        let elem_tys = (elements.iter())
+            .map(|value| self.eval_expected(s, value, element))
+            .collect::<Result<Vec<_>>>()?;
         if elem_tys.contains(&Ty::BOTTOM) {
             return Ok(Ty::BOTTOM);
         }
         if self.array_reconfigured(s.inst, expr) {
             return Ok(self.dynamic_array_site(s.inst, expr, elements, &elem_tys));
         }
-        if let Some(array) = callable {
-            self.push_values(s.inst, array, elements, &elem_tys);
-            return Ok(array);
-        }
         for &et in &elem_tys {
             self.mark_escaping_env(et);
         }
-        let joined = elem_tys
-            .iter()
-            .copied()
-            .fold(Ty::BOTTOM, |acc, t| self.join_values(acc, t));
-        let joined = self.escaping_type(s.inst, joined);
-        if element == Some(Ty::OPEN) {
-            let array = self.alloc_expr_cell(s.inst, expr, CellKind::Array)?;
-            self.infer_element_write(array, &[joined]);
-            self.coerce_array_write(s.inst, array, elements, &elem_tys);
-            return Ok(array);
-        }
-        if !self.types.has_func(joined) && self.types.contains_func(joined) {
-            let array = self.types.array(joined);
-            let (present, absence) = self.types.strip_nullish(joined);
-            if absence.is_some() && present != Ty::NEVER {
-                self.record_site(s.inst, expr, SiteResolution::TypedArray(array));
-            }
-            return Ok(array);
-        }
-        let array = self.tracked_array_storage(s.inst, expr, joined)?;
-        self.coerce_array_write(s.inst, array, elements, &elem_tys);
+        let array = self.created_array(s.inst, expr, Ty::BOTTOM)?;
+        self.push_values(s.inst, array, elements, &elem_tys);
         Ok(array)
     }
 
     /// The result of type `ty` of the built-in `expr`: a new array is storage, which also takes
     /// what code writes into it, such as a symbol pushed into the keys from `Object.keys`.
     pub(super) fn fresh_array(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) -> Result<Ty> {
-        match self.types.kind(ty) {
-            TyKind::Array(element) => self.tracked_array_storage(inst, expr, element),
-            _ => Ok(ty),
-        }
+        let (present, absence) = self.types.strip_nullish(ty);
+        let TyKind::Array(element) = self.types.kind(present) else {
+            return Ok(ty);
+        };
+        let array = self.created_array(inst, expr, element)?;
+        Ok(self.types.with_absences(array, absence))
     }
 
     pub(super) fn eval_array_spread(
@@ -203,9 +156,8 @@ impl<'h> Solver<'h, '_> {
                 }
                 perry_hir::ir::ArrayElement::Spread(e) => {
                     let input = self.eval_expr(s, e)?;
-                    let input = self.tuple_elements(input);
-                    let src = self.resolve_cell_read(s.inst, input);
-                    let element = self.items_of(s.inst, src, e)?.unwrap_or(Ty::OPEN);
+                    let input = self.as_list(input);
+                    let element = self.items_of(s.inst, input, e)?.unwrap_or(Ty::OPEN);
                     if self.types.has_func(element) {
                         functions.push((e, input, true));
                     }
@@ -213,7 +165,7 @@ impl<'h> Solver<'h, '_> {
                 }
             };
             has_bottom |= t == Ty::BOTTOM;
-            joined = self.join_values(joined, t);
+            joined = self.types.join(joined, t);
         }
         if has_bottom {
             return Ok(Ty::BOTTOM);
@@ -230,15 +182,12 @@ impl<'h> Solver<'h, '_> {
             return Ok(self.array_object(s.inst, expr));
         }
         if self.types.has_func(joined) {
-            let array = self.tracked_array_storage(s.inst, expr, joined)?;
+            let array = self.created_array(s.inst, expr, joined)?;
             for (value, ty, spread) in functions {
                 self.push_argument(s.inst, array, value, ty, spread)?;
             }
             return Ok(array);
         }
-        if self.types.contains_func(joined) {
-            return Ok(self.types.array(joined));
-        }
-        self.tracked_array_storage(s.inst, expr, joined)
+        self.created_array(s.inst, expr, joined)
     }
 }

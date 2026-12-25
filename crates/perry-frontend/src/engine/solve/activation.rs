@@ -72,7 +72,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// Whether ToPropertyKey can produce one of these non-indexed built-in names.
     pub(super) fn may_name(&self, key: Ty, matches: impl Fn(&str) -> bool) -> bool {
         self.types
-            .alternatives(&key)
+            .alternatives(key)
             .iter()
             .any(|&ty| match self.key(ty) {
                 Key::Name(name) => matches(name.get(self.ctx)),
@@ -201,7 +201,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Homes::of(&[Home::ObjectPrototype]);
         }
         let mut homes = Homes::default();
-        for &alternative in self.types.alternatives(&ty) {
+        for &alternative in self.types.alternatives(ty) {
             let TyKind::ClassConstructor(class) = self.types.kind(alternative) else {
                 return Homes::ALL;
             };
@@ -416,7 +416,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             );
         } else if let Some(names) = self
             .types
-            .literal_names(self.ctx, self.types.alternatives(&key))
+            .literal_names(self.ctx, self.types.alternatives(key))
         {
             for name in names {
                 self.record_builtin_reads(reader, observed, true, homes, KeyQuery::Name(name));
@@ -434,7 +434,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn read_listed_keys(&mut self, reader: InstanceId, names: Ty) {
         match self
             .types
-            .literal_names(self.ctx, self.types.alternatives(&names))
+            .literal_names(self.ctx, self.types.alternatives(names))
         {
             Some(listed) => {
                 for name in listed {
@@ -473,7 +473,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// Whether a value of type `ty` may be an error: a dynamic value, a native error or an
     /// instance of a class, which may extend `Error`.
     fn may_be_error(&self, ty: Ty) -> bool {
-        self.types.alternatives(&ty).iter().any(|&alternative| {
+        self.types.alternatives(ty).iter().any(|&alternative| {
             alternative == Ty::DYNAMIC
                 || self.native_error(alternative)
                 || matches!(self.types.kind(alternative), TyKind::ClassInst(_))
@@ -500,7 +500,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .modified(Change::Protocol, Property::symbol(self.types, expr));
             return;
         }
-        for ty in self.types.alternatives(&key).to_vec() {
+        for ty in self.types.alternatives(key).to_vec() {
             let name = if let Some(field) = self.scalar_key(ty) {
                 field
             } else if matches!(ty, Ty::DYNAMIC | Ty::OPEN) {
@@ -529,7 +529,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     /// An object key can convert to an index on either access of an update.
     pub(super) fn may_index(&self, key: Ty) -> bool {
-        self.types.alternatives(&key).iter().any(|&item| {
+        self.types.alternatives(key).iter().any(|&item| {
             matches!(
                 self.key(item),
                 Key::Number | Key::IndexName | Key::BigInt | Key::Unknown
@@ -649,7 +649,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         // A descriptor or an integrity test of a dynamic value shows the attributes of its
         // properties.
         let dynamic_target =
-            target.is_none_or(|target| self.types.alternatives(&target).contains(&Ty::DYNAMIC));
+            target.is_none_or(|target| self.types.alternatives(target).contains(&Ty::DYNAMIC));
         match op {
             JsonDescriptor | JsonDescriptors if dynamic_target => {
                 self.facts.flags.shows_descriptors = true;

@@ -316,7 +316,7 @@ impl TemplateId {
 }
 
 mod form;
-pub(crate) use form::{CellKind, INITIAL_KINDS, ScalarEquality, TyKind, scalar_equality};
+pub(crate) use form::{INITIAL_KINDS, ScalarEquality, TyKind, scalar_equality};
 
 impl TyKind {
     pub(crate) fn iterator_view(

@@ -30,7 +30,6 @@ pub(crate) enum Storage {
     ErasedFunction(Option<FuncId>),
     Value(types::Ty),
     Boxed { ty: types::Ty, local: LocalId },
-    Promise(types::Ty),
 }
 
 #[derive(Clone, Copy)]
@@ -102,8 +101,7 @@ impl EnvironmentField {
     pub(crate) fn storage(&self) -> Storage {
         match *self {
             Self::Capture { local, ty, cell } => Storage::local(ty, cell.then_some(local)),
-            Self::Receiver(ty) => Storage::Value(ty),
-            Self::Settler(ty) => Storage::Promise(ty),
+            Self::Receiver(ty) | Self::Settler(ty) => Storage::Value(ty),
             Self::ClassEnvironment(_) | Self::GeneratorProperties(_) => {
                 Storage::Value(types::Ty::DYNAMIC)
             }
@@ -202,9 +200,6 @@ pub(crate) struct Specialization<'s> {
     pub(crate) freezes_objects: bool,
     pub(crate) flags: solve::ProgramFlags,
     pub(crate) builtins: Vec<InstalledBuiltin>,
-    pub(crate) locations: types::IdxVec<types::LocId, types::Ty>,
-    pub(crate) objects: BitSet,
-    pub(crate) declared: types::IdxVec<types::Ty, Option<types::LocId>>,
     pub(crate) capture_free: BitSet,
 
     pub(crate) instances: InstancePlans<'s>,
@@ -335,9 +330,6 @@ pub(crate) fn lower_module<'r>(
         bodies,
         flags: solved.flags,
         builtins: solved.builtins,
-        locations: solved.locations,
-        objects: solved.objects,
-        declared: solved.declared,
         capture_free,
 
         instances,
@@ -433,11 +425,52 @@ impl<'s> InstancePlans<'s> {
 
 #[cfg(test)]
 mod tests {
-    use super::types::{TemplateId, Ty, TypeTable};
+    use super::types::{Access, TemplateId, Ty, TyKind, TypeTable};
     use crate::Absence;
     use perry_hir::types::Type as HirType;
     use pliron::context::Context;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn a_list_that_holds_itself_keeps_one_layout() {
+        let mut table = TypeTable::new();
+        let lists = [(); 2].map(|()| table.allocate(TyKind::Array(Ty::BOTTOM), Ty::OPEN));
+        for list in lists {
+            table.store(list, TyKind::Array(list));
+        }
+        let joined = table.join(lists[0], lists[1]);
+        assert_eq!(lists.map(|list| table.canonical(list)), [joined; 2]);
+        assert_eq!(table.element_slot(joined), Some(joined));
+    }
+
+    #[test]
+    fn a_union_follows_the_layouts_of_its_objects() {
+        let mut table = TypeTable::new();
+        let ctx = Context::new();
+        let [one, two, wide] = [
+            HirType::StringLiteral("one".into()),
+            HirType::StringLiteral("two".into()),
+            HirType::String,
+        ]
+        .map(|tag| {
+            let tag = table.intern_hir(&ctx, &tag, true);
+            let field = table.property("kind", tag, false);
+            let record = table.object(&[field], None);
+            table.form(record)
+        });
+        let [one, two] = [one, two].map(|layout| table.allocate(layout, Ty::OPEN));
+        let union = table.union(&[one, two]);
+        assert_eq!(table.alternatives(union), [one, two]);
+        table.take_accesses();
+        table.alternatives(union);
+        table.store(one, wide);
+        let object = table.canonical(union);
+        assert_eq!([one, two].map(|ty| table.canonical(ty)), [object; 2]);
+        assert_eq!(table.kind(object), wide);
+        let accesses = table.take_accesses();
+        assert_eq!(accesses[0], Access::Read(union));
+        assert!(accesses.contains(&Access::Changed(union)));
+    }
 
     #[test]
     fn type_table_canonical_unions_and_joins() {
@@ -500,12 +533,14 @@ mod tests {
         let o2 = table.object(&[a, b], None);
         assert_ne!(o1, o2);
 
-        let nullable = table.union(&[Ty::NULL, o1]);
-        let pending = table.promise_rejecting(Ty::NULL, Ty::NUMBER);
-        let resolved = table.promise_rejecting(nullable, Ty::STRING);
-        let joined = table.promise_rejecting(nullable, u1);
-        assert_eq!(table.join(pending, resolved), joined);
+        let record = table.allocate(table.form(o1), Ty::OPEN);
+        let nullable = table.union(&[Ty::NULL, record]);
+        let pending = table.allocate(TyKind::Promise(Ty::NULL, Ty::NUMBER), Ty::OPEN);
+        let resolved = table.allocate(TyKind::Promise(nullable, Ty::STRING), Ty::OPEN);
+        let joined = table.join(pending, resolved);
         assert_eq!(table.join(resolved, pending), joined);
+        assert_eq!(table.canonical(pending), table.canonical(resolved));
+        assert_eq!(table.kind(joined), TyKind::Promise(nullable, u1));
 
         let hir_u = HirType::Union(vec![HirType::String, HirType::Number, HirType::Void]);
         let interned = table.intern_hir(&ctx, &hir_u, true);

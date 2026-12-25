@@ -1,9 +1,6 @@
 //! Guest promise creation and settlement.
 use super::*;
-use crate::engine::{
-    solve::{CallTarget, FunctionTarget, FunctionValue, Settler},
-    types::Ty,
-};
+use crate::engine::solve::{CallTarget, FunctionTarget, FunctionValue, Settler};
 use crate::lower::calls::CallArguments::Values;
 use crate::source::Settlement;
 
@@ -105,7 +102,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn new_promise(
         &mut self,
         ctx: &mut Context,
-        value_loc: crate::engine::types::LocId,
+        promise: crate::engine::types::Ty,
         executor: crate::engine::solve::PromiseExecutor,
         args: &'s [Expr],
     ) -> Result<Value> {
@@ -137,15 +134,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             let message = "Promise executor is not a function";
             self.raise_if(ctx, invalid, ErrorKind::TypeError, message);
         }
-        let settled = self.shapes.specialization.locations[value_loc];
-        let settled = self
-            .shapes
-            .resolved_binding(if settled == Ty::BOTTOM {
-                Ty::VOID
-            } else {
-                settled
-            })?
-            .carrier;
+        let promise = self.shapes.resolved_binding(promise)?.carrier;
+        let settled = perry_mir::typed::<PromiseType>(ctx, promise)
+            .ok_or_else(|| internal!("expected a promise type"))?
+            .deref(ctx)
+            .value();
         let promise = self.emit_value(PromisePendingOp::new(ctx, settled), ctx);
         let mut inputs = Vec::new();
         for handle in handles.into_iter().flatten() {

@@ -81,7 +81,6 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                         };
                         site.resolution = Some(SiteResolution::Boxed { arm, env });
                     }
-                    Some(SiteResolution::Cell(_)) => site.resolution = None,
                     Some(SiteResolution::Promise { executor, .. }) => {
                         for handle in executor.handles.into_iter().flatten() {
                             if let FunctionValue::Typed(identity) = handle {

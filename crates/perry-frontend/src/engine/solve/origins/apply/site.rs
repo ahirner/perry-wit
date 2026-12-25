@@ -23,7 +23,7 @@ impl<'h> Solver<'h, '_> {
                 }
             } else {
                 spread.get_or_insert(values.len());
-                let element = self.listed_element(site, value.ty);
+                let element = self.listed_element(value.ty);
                 let origin = match mode {
                     ArgumentMode::Spread => self.iterator_item(site, value, None),
                     ArgumentMode::Indexed if element.is_none() => {
@@ -68,7 +68,7 @@ impl<'h> Solver<'h, '_> {
         let mut demanded = false;
         self.for_origins(frame, |solver, id| {
             let sent = solver.facts.slot(Target::Named(id), Selector::Sent);
-            demanded |= solver.facts.read_storage(site.owner, sent).1 != Ty::BOTTOM;
+            demanded |= solver.read_slot(site.owner, sent) != Ty::BOTTOM;
         });
         if !demanded {
             return;

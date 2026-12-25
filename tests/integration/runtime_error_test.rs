@@ -350,8 +350,14 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
             if (which === 4) new Uint8Array(-1);
             if (which === 5) Temporal.Instant.from('bad');
             if (which === 6) atob('!');
-            if (which === 7) Object.defineProperty(locked, 'z', { value: 9, writable: false });
-            if (which === 8) Object.defineProperty(locked, 'missing', { value: 3 });
+            if (which === 7) {
+                Object.defineProperty(locked, 'z', { value: 9, writable: false });
+                locked.z = 1;
+            }
+            if (which === 8) {
+                Object.defineProperty(locked, 'missing', { value: 3 });
+                locked.missing = 4;
+            }
             if (which === 9) {
                 const values = [1, 2];
                 Object.setPrototypeOf(values, values);
@@ -392,16 +398,8 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
         (4.0, "RangeError", "Invalid typed array length"),
         (5.0, "RangeError", "Invalid time value for Temporal"),
         (6.0, "InvalidCharacterError", "Invalid character"),
-        (
-            7.0,
-            "TypeError",
-            "Cannot define a read-only or accessor declared field",
-        ),
-        (
-            8.0,
-            "TypeError",
-            "Cannot define a read-only or accessor declared field",
-        ),
+        (7.0, "TypeError", "Cannot assign to read only property"),
+        (8.0, "TypeError", "Cannot assign to read only property"),
         (9.0, "TypeError", "Cyclic __proto__ value"),
         (
             10.0,

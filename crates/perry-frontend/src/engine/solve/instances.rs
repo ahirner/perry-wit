@@ -113,20 +113,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         matches!(self.types.kind(ty), TyKind::Regex(_))
     }
 
-    fn annotated_argument(
-        &mut self,
-        declared: Ty,
-        value: Ty,
-        caller: Option<InstanceId>,
-    ) -> Option<Ty> {
-        if let Some(reader) = caller {
-            if let Some(promise) = self.contextual_promise(reader, declared, value) {
-                return Some(promise);
-            }
-            if self.types.fixes_layout(declared) {
-                self.observe_erased_rejections(reader, value, declared);
-            }
-        }
+    fn annotated_argument(&mut self, declared: Ty, value: Ty) -> Option<Ty> {
         match self.types.kind(declared) {
             TyKind::Dynamic => {
                 if value != Ty::BOTTOM {
@@ -134,7 +121,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 Some(declared)
             }
-            TyKind::Array(Ty::DYNAMIC) if value == declared => Some(declared),
             _ if value == Ty::DYNAMIC
                 && builtins::dynamic_view(self.ctx, self.decls, self.types, declared) =>
             {
@@ -201,9 +187,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             receiver
         };
         let receiver = match receiver {
-            Some(Receiver::Object(ty)) => {
-                Some(Receiver::Object(self.facts.join_layouts(self.types, ty)))
-            }
+            Some(Receiver::Object(ty)) => Some(Receiver::Object(self.types.canonical(ty))),
             _ => receiver,
         };
         let argc = match view.arguments {
@@ -247,15 +231,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                 } else {
                     ty
                 };
-                let value = self.facts.join_layouts(self.types, ty);
-                if let Some(declared) = settle
-                    && let Some(reader) = caller
-                {
+                let value = self.types.canonical(ty);
+                if let Some(declared) = settle {
                     let actual = self.types.widened(value);
-                    if self.types.is_promise_ty(actual) {
-                        return self.promise_layout(reader, declared, actual);
-                    }
-                    return self.stored_layout(declared, actual);
+                    return if self.types.is_promise_ty(actual) {
+                        actual
+                    } else {
+                        self.stored_layout(declared, actual)
+                    };
                 }
                 let local = view
                     .params
@@ -264,7 +247,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .and_then(|p| index.local_idx(p.id))
                     .and_then(|id| index.locals.rows.get(id));
                 if let Some(declared) =
-                    local.and_then(|row| self.annotated_argument(row.declared, value, caller))
+                    local.and_then(|row| self.annotated_argument(row.declared, value))
                 {
                     return declared;
                 }
@@ -287,9 +270,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             .collect();
         let args = widened.as_slice();
         let inputs = self.types.tuple(args);
-        let args_key = self.argument_key(inputs, caller);
+        let args_key = self.argument_key(inputs);
         let receiver_key = receiver.map(|receiver| match receiver {
-            Receiver::Object(ty) => Receiver::Object(self.argument_key(ty, caller)),
+            Receiver::Object(ty) => Receiver::Object(self.argument_key(ty)),
             Receiver::Class(class) => Receiver::Class(class),
         });
         let declaration = GenericOwner::Function(template);
@@ -300,7 +283,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         if arguments.contains(&Ty::OPEN) {
-            self.unify_params(view, args, declaration, &mut arguments, caller)?;
+            self.unify_params(view, args, declaration, &mut arguments)?;
         }
         // An argument the call does not infer takes the parameter's default, as TypeScript
         // does; a witness, which has no call, also takes its constraint.
@@ -316,27 +299,27 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         let type_arguments = self.types.tuple(&arguments);
-        let type_arguments_key = self.argument_key(type_arguments, caller);
+        let type_arguments_key = self.argument_key(type_arguments);
         let key: InstanceKey = (
             template,
             receiver_key,
-            self.capture_key(capture_owner, caller, &mut Vec::new()),
+            self.capture_key(capture_owner),
             args_key,
             type_arguments_key,
             argc,
             invocation,
         );
         if let Some(&id) = self.instance_index.get(&key) {
-            self.connect_inputs(inputs, self.instances[id].args);
+            self.types.connect(inputs, self.instances[id].args);
             if let Some(scope) = self.type_bindings[id].first()
                 && scope.declaration == declaration
             {
-                self.connect_inputs(type_arguments, scope.arguments);
+                self.types.connect(type_arguments, scope.arguments);
             }
             if let (Some(Receiver::Object(actual)), Some(Receiver::Object(original))) =
                 (receiver, self.instances[id].receiver)
             {
-                self.connect_inputs(actual, original);
+                self.types.connect(actual, original);
             }
             self.instances[id].is_witness |= witness.is_some();
             if caller.is_none() && !std::mem::replace(&mut self.instances[id].hosted, true) {
@@ -345,9 +328,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(id);
         }
 
-        if let Some(index) = self.growing_argument(template, args_key, caller) {
+        if let Some((index, value)) =
+            self.recursive_argument(template, (args_key, req.args), caller)
+        {
             let mut args = req.args.to_vec();
-            args[index] = self.settled_argument(template, index, args[index]);
+            args[index] = value;
             return self.request_instance(InstanceReq { args: &args, ..req });
         }
         if self.template_counts[template] >= INSTANCE_BUDGET {
@@ -384,16 +369,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 caller,
             ));
         }
-        let param_inputs = self.formal_layout(inputs, caller);
-        let param_receiver = receiver.map(|receiver| match receiver {
-            Receiver::Object(ty) => Receiver::Object(self.formal_layout(ty, caller)),
-            Receiver::Class(class) => Receiver::Class(class),
-        });
         let mut type_bindings = Vec::new();
         if !arguments.is_empty() {
             type_bindings.push(TypeScope {
                 declaration,
-                arguments: self.formal_layout(type_arguments, caller),
+                arguments: type_arguments,
             });
         }
         if let Some(class) = receiver.and_then(Receiver::class) {
@@ -415,7 +395,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let local = self.index.param_local(param)?;
             let declared = self.index.locals.rows[local].declared;
             let declared = self.index.substitute(self.types, declared, &type_bindings);
-            let supplied = self.types.tuple_slice(param_inputs).get(p_idx).copied();
+            let supplied = self.types.tuple_slice(inputs).get(p_idx).copied();
             let bound_ty = if param.arguments_object.is_some() {
                 argc
             } else if matches!(view.kind, TemplateKind::ClassConstructor(_)) {
@@ -426,8 +406,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 } else if self.fixes_slot(declared) {
                     declared
                 } else if param.is_rest {
-                    self.types
-                        .cell(self.facts.alloc(Ty::NEVER), CellKind::Array)
+                    self.types.allocate(TyKind::Array(Ty::NEVER), Ty::OPEN)
                 } else if view.class_capture(p_idx).is_some() {
                     // The class environment supplies captures, including those after a rest.
                     Ty::DYNAMIC
@@ -436,7 +415,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             } else if param.is_rest {
                 if supplied.is_some()
-                    && let TyKind::Tuple(items) = self.types.kind(param_inputs)
+                    && let TyKind::Tuple(items) = self.types.kind(inputs)
                 {
                     let extra_args = self.types.items(items).skip(p_idx);
                     let elem = extra_args.clone().fold(Ty::BOTTOM, |acc, id| {
@@ -445,7 +424,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 .normalize_for_storage(self.ctx, self.decls, self.types[id]);
                         self.types.join(acc, norm)
                     });
-                    let elem = caller.map_or(elem, |reader| self.escaping_type(reader, elem));
+                    let elem = self.escaping_type(elem);
                     if elem == Ty::DYNAMIC {
                         for id in extra_args {
                             self.make_dynamic(self.types[id]);
@@ -483,11 +462,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 && !self.types.fixes_layout(declared)
                 && let TyKind::Array(element) = self.types.kind(bound_ty)
             {
-                self.types.cell(self.facts.alloc(element), CellKind::Array)
-            } else if invocation.boxed() || param.is_rest {
-                self.declaration_layout(bound_ty)
+                self.types.allocate(TyKind::Array(element), Ty::OPEN)
             } else {
-                bound_ty
+                self.realize(Ty::BOTTOM, bound_ty)
             };
             self.annotate_lists(declared, bound_ty);
             local_slots.push(bound_ty);
@@ -521,9 +498,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let promised = |ty| matches!(self.types.kind(ty), TyKind::Promise(..));
         let return_loc =
             if view.is_async && !view.body.is_empty() && explicit_return.is_none_or(promised) {
-                let inner_loc = self.facts.alloc(Ty::BOTTOM);
-                let cell = self.types.cell(inner_loc, CellKind::Promise);
-                self.facts.alloc(cell)
+                let promise = TyKind::Promise(Ty::BOTTOM, Ty::BOTTOM);
+                let promise = self.types.allocate(promise, Ty::OPEN);
+                self.facts.alloc(promise)
             } else {
                 let initial = explicit_return.filter(|&ty| {
                     view.body.is_empty() || invocation.boxed() && !self.types.annotates_function(ty)
@@ -534,6 +511,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 } else {
                     initial
                 };
+                let initial = self.realize(Ty::BOTTOM, initial);
                 self.facts.alloc(initial)
             };
 
@@ -558,9 +536,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             is_witness: witness.is_some(),
             hosted: caller.is_none(),
             template,
-            receiver: param_receiver,
+            receiver,
             capture_owner,
-            args: param_inputs,
+            args: inputs,
             return_loc,
             throw_loc: self.facts.alloc(Ty::BOTTOM),
             partial_record_result: None,
@@ -580,41 +558,42 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(inst_id)
     }
 
-    /// The argument of a recursive call that contains the argument of the calling instance.
-    fn growing_argument(
+    /// The argument of a recursive call that adds an object to the argument of an outer call.
+    /// The two are one object, which then contains itself. Other growing values are dynamic.
+    fn recursive_argument(
         &mut self,
         template: TemplateId,
-        next: ArgumentKey,
+        (next, args): (ArgumentKey, &[Ty]),
         caller: Option<InstanceId>,
-    ) -> Option<usize> {
-        let earlier = std::iter::successors(caller, |&id| self.instances[id].caller)
-            .find(|&id| self.instances[id].template == template)?;
-        let previous = self.argument_key(self.instances[earlier].args, None);
-        let [previous, next] = [previous, next].map(|key| self.types.tuple_slice(key.0));
-        (previous.iter().zip(next)).position(|(&previous, &next)| {
-            previous != next
-                && self.types.may_reference(previous)
-                && self.types.contains_ty(next, previous)
-        })
-    }
-
-    fn settled_argument(&mut self, template: TemplateId, index: usize, value: Ty) -> Ty {
-        let declared = (self.index.view(template).params.get(index))
-            .and_then(|param| self.index.locals.row(param.id))
-            .map_or(Ty::OPEN, |local| local.declared);
-        if let Some(loc) = self.types.record_layout(value)
-            && let Some(shared) = self.record_location(declared)
-        {
-            let [layout, own] = [shared, loc].map(|loc| self.types.kind(self.facts.resolve(loc).1));
-            if self.types.describe_one_object(layout, own)
-                && self.facts.can_share_locations(self.types, shared, loc)
-            {
-                self.facts.merge_layouts(self.types, shared, loc);
-                self.box_members(shared);
-                return declared;
+    ) -> Option<(usize, Ty)> {
+        let outer: Vec<_> = std::iter::successors(caller, |&id| self.instances[id].caller)
+            .filter(|&id| self.instances[id].template == template)
+            .map(|id| self.instances[id].args)
+            .collect();
+        let next = self.types.tuple_slice(next.0).to_vec();
+        let mut growing = None;
+        for inputs in outer {
+            let previous = self.argument_key(inputs);
+            let previous = self.types.tuple_slice(previous.0).to_vec();
+            for (index, (&previous, &next)) in previous.iter().zip(&next).enumerate() {
+                if previous == next || !self.types.may_reference(previous) {
+                    continue;
+                }
+                let grows = self.types.contains_ty(next, previous);
+                if !grows && !self.types.names_new_object(next) {
+                    continue;
+                }
+                let outer = self.types.tuple_slice(inputs)[index];
+                if self.types.connect(outer, args[index]) {
+                    return Some((index, self.types.canonical(args[index])));
+                }
+                if grows {
+                    growing.get_or_insert(index);
+                }
             }
         }
-        self.make_dynamic(value);
-        Ty::DYNAMIC
+        let index = growing?;
+        self.make_dynamic(args[index]);
+        Some((index, Ty::DYNAMIC))
     }
 }

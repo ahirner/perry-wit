@@ -8,8 +8,7 @@ use super::boundary::{ModuleIndex, TemplateKind};
 use super::solve::Invocation;
 use super::solve::{ClassInst, Receiver, SiteEntry, Solved};
 use super::types::{
-    CaptureOwner, CellKind, ClassId, Idx, IdxVec, InstanceId, LocId, LocalFlags, Ty, TyKind,
-    TypeTable,
+    CaptureOwner, ClassId, Idx, IdxVec, InstanceId, LocId, LocalFlags, Ty, TyKind, TypeTable,
 };
 use perry_hir::types::{FuncId, LocalId, Type as HirType};
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
@@ -80,9 +79,7 @@ struct InstancePlanner<'h, 'a, 's> {
 
 impl<'h> InstancePlanner<'h, '_, '_> {
     fn is_resolved(&self, ty: Ty) -> bool {
-        !self
-            .types
-            .is_open_with(ty, |loc| (loc, self.solved.locations[loc]))
+        !self.types.is_unsettled(ty)
     }
 
     fn annotate_local(&self, err: Diagnostic, id: LocalId) -> Diagnostic {
@@ -292,13 +289,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 continue;
             } else if self.is_resolved(resolved) {
                 (resolved != annotation).then_some(resolved)
-            } else if matches!(
-                self.types.kind(resolved),
-                TyKind::Cell {
-                    kind: CellKind::Array,
-                    ..
-                }
-            ) {
+            } else if matches!(self.types.kind(resolved), TyKind::Array(_)) {
                 return Err(diag!(
                     codes::MISSING_TYPE_ANNOTATION,
                     "an empty array literal needs a declared element type"

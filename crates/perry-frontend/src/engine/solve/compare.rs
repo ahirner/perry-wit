@@ -180,7 +180,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.require_shared(Runtime::OrdinaryInstanceOf)?;
             self.make_dynamic(holder);
             self.make_dynamic(value);
-            for &alternative in self.types.alternatives(&value) {
+            for &alternative in self.types.alternatives(value) {
                 if let TyKind::ClassInst(id) = self.types.kind(alternative) {
                     self.facts
                         .escape_constructor(self.index, self.class_insts[id].class);
@@ -380,11 +380,11 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn shared_functions(&mut self, inst: InstanceId, l: Ty, r: Ty) -> Option<Ty> {
         let mut shared = Vec::new();
         let mut unidentified = Vec::new();
-        for &member in self.types.alternatives(&l) {
+        for &member in self.types.alternatives(l) {
             let Some(id) = self.types.kind(member).function() else {
                 continue;
             };
-            if self.types.func_members(&r).any(|right| right == id) {
+            if self.types.func_members(r).any(|right| right == id) {
                 shared.push(member);
                 if id.zero_sized(&self.index.capture_free_templates)
                     && matches!(self.index.view(id.template).kind, TemplateKind::Closure(_))

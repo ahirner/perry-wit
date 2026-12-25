@@ -1,101 +1,54 @@
-use crate::{adapters::{Kind, form, layout, props}, form::{distinct, joins, names, within, laws::{fieldwise, placed}}};
+use crate::{adapters::{form, props}, form::{distinct, within}, joins::laws::{later, stores}};
 verus! {
-broadcast use { crate::adapters::sound, laws::joined_types, laws::boxed, laws::put, laws::added, laws::kept, laws::stays, laws::grown };
-use laws::{boxes, fields, record, grows, joining, reads, shares_layout, stored};
+broadcast use { crate::adapters::sound, crate::form::laws::lists, later, laws::pushed, laws::shared, laws::complete };
+pub(crate) use laws::{carries, covers, extended, joined, lacks, placed};
 pub(super) open spec fn located(f: Seq<ObjectProp>, name: NameId, found: Option<usize>) -> bool {
-    match found { Some(i) => i < f.len() && f[i as int].name == name, None => forall |j: int| 0 <= j < f.len() ==> #[trigger] f[j].name != name }
+    match found { Some(i) => i < f.len() && f[i as int].name == name, None => lacks(f, name) }
+}
+pub(crate) open spec fn record(kind: TyKind) -> Option<PropertiesId> { match kind { TyKind::Object { props, index: None } => Some(props), _ => None } }
+/// Each field keeps its type, or is boxed because its slot is. A record reads a boxed slot as a boxed value.
+pub(crate) open spec fn boxes(a: Seq<ObjectProp>, slots: Seq<ObjectProp>, b: Seq<ObjectProp>) -> bool {
+    &&& b.len() <= a.len() && forall |i: int| #![trigger b[i]] 0 <= i < b.len() ==> b[i] == a[i] || b[i] == (ObjectProp { ty: Ty::DYNAMIC, ..a[i] })
+    &&& forall |i: int, k: int| 0 <= i < b.len() && 0 <= k < slots.len() && (#[trigger] b[i]).name == (#[trigger] slots[k]).name && slots[k].ty == Ty::DYNAMIC ==> b[i].ty == Ty::DYNAMIC
 }
 pub(crate) mod laws {
-use super::*;
-use crate::form::laws::widens;
-pub(crate) open spec fn stored(f: Seq<ObjectProp>, slots: Seq<ObjectProp>) -> bool { forall |i: int| 0 <= i < f.len() ==> placed(#[trigger] f[i], slots) }
-pub(crate) open spec fn grows(a: Seq<ObjectProp>, b: Seq<ObjectProp>) -> bool {
-    a.len() <= b.len() && forall |k: int| #![trigger a[k]] #![trigger b[k]] 0 <= k < a.len() ==> a[k].name == b[k].name && (a[k].optional ==> b[k].optional) && within(a[k].ty, b[k].ty)
+    use super::*;
+pub(crate) open spec fn lacks(f: Seq<ObjectProp>, name: NameId) -> bool { forall |j: int| 0 <= j < f.len() ==> (#[trigger] f[j]).name != name }
+/// The slot holds what the field holds. It can be absent if the field can, and code writes it if it writes the field.
+pub(crate) open spec fn covers(list: Seq<Ty>, x: ObjectProp, y: ObjectProp) -> bool { x.name == y.name && (x.optional ==> y.optional) && (y.readonly ==> x.readonly) && stores(list, x.ty, y.ty) }
+pub(crate) open spec fn placed(list: Seq<Ty>, x: ObjectProp, y: Seq<ObjectProp>) -> bool { exists |k: int| 0 <= k < y.len() && covers(list, x, #[trigger] y[k]) }
+/// The second record has a slot for each field of the first, and every other slot can be absent.
+pub(crate) open spec fn carries(list: Seq<Ty>, x: Seq<ObjectProp>, y: Seq<ObjectProp>) -> bool {
+    &&& forall |i: int| 0 <= i < x.len() ==> placed(list, #[trigger] x[i], y)
+    &&& forall |k: int| 0 <= k < y.len() && lacks(x, (#[trigger] y[k]).name) ==> y[k].optional
 }
-/// A record reads a boxed slot as a boxed value.
-pub(crate) open spec fn reads(f: Seq<ObjectProp>, slots: Seq<ObjectProp>) -> bool {
-    forall |i: int, k: int| 0 <= i < f.len() && 0 <= k < slots.len() && (#[trigger] f[i]).name == (#[trigger] slots[k]).name && slots[k].ty == Ty::DYNAMIC ==> f[i].ty == Ty::DYNAMIC
+/// The first fields of the left record, each with what the field of that name in the right record holds.
+pub(crate) open spec fn joined(list: Seq<Ty>, x: Seq<ObjectProp>, y: Seq<ObjectProp>, n: int, f: Seq<ObjectProp>) -> bool {
+    &&& n <= f.len() && n <= x.len() && forall |i: int| #![trigger x[i]] #![trigger f[i]] 0 <= i < n ==> covers(list, x[i], f[i]) && (lacks(y, x[i].name) ==> f[i].optional)
+    &&& forall |i: int, j: int| 0 <= i < n && 0 <= j < y.len() && (#[trigger] f[i]).name == (#[trigger] y[j]).name ==> covers(list, y[j], f[i])
 }
-/// The first fields of a record, each with the type of its slot if the slot is boxed.
-pub(crate) open spec fn boxes(a: Seq<ObjectProp>, slots: Seq<ObjectProp>, b: Seq<ObjectProp>) -> bool {
-    &&& b.len() <= a.len() && reads(b, slots)
-    &&& forall |i: int| #![trigger b[i]] 0 <= i < b.len() ==> b[i] == a[i] || b[i] == (ObjectProp { ty: Ty::DYNAMIC, ..a[i] })
+/// The fields of the left record and the first ones that only the right record has.
+pub(crate) open spec fn extended(list: Seq<Ty>, x: Seq<ObjectProp>, y: Seq<ObjectProp>, n: int, f: Seq<ObjectProp>) -> bool {
+    &&& joined(list, x, y, x.len() as int, f) && distinct(f)
+    &&& forall |k: int| x.len() <= k < f.len() ==> f[k].optional && exists |j: int| 0 <= j < n && #[trigger] y[j].name == (#[trigger] f[k]).name
+    &&& forall |j: int| 0 <= j < n ==> placed(list, #[trigger] y[j], f)
 }
-pub(crate) broadcast proof fn boxed(a: Seq<ObjectProp>, slots: Seq<ObjectProp>, b: Seq<ObjectProp>)
-    requires #[trigger] boxes(a, slots, b), a.len() == b.len(),
-    ensures fieldwise(a, b),
-{
-    broadcast use { crate::form::laws::constants, crate::form::laws::alone };
-    assert(labels(a) =~= labels(b)) by { assert forall |i: int| 0 <= i < a.len() implies labels(a)[i] == #[trigger] labels(b)[i] by { assert(b[i].name == a[i].name); } }
-    assert forall |i: int| 0 <= i < a.len() implies placed(#[trigger] a[i], b) by { assert(b[i].name == a[i].name); }
-}
-pub(crate) broadcast proof fn put(p: ObjectProp, a: Seq<ObjectProp>, k: int, q: ObjectProp)
-    requires 0 <= k < a.len(), p.name == q.name, p.optional ==> q.optional, within(p.ty, q.ty),
-    ensures #[trigger] placed(p, a.update(k, q)),
-{ assert(a.update(k, q)[k] == q); }
-pub(crate) broadcast proof fn added(p: ObjectProp, a: Seq<ObjectProp>, q: ObjectProp)
-    requires p.name == q.name, p.optional ==> q.optional, within(p.ty, q.ty),
-    ensures #[trigger] placed(p, a.push(q)),
-{ assert(a.push(q)[a.len() as int] == q); }
-pub(crate) broadcast proof fn kept(p: ObjectProp, a: Seq<ObjectProp>, b: Seq<ObjectProp>)
-    requires #[trigger] grows(a, b), #[trigger] placed(p, a),
-    ensures placed(p, b),
-{
-    let k = choose |k: int| 0 <= k < a.len() && p.name == (#[trigger] a[k]).name && (p.optional ==> a[k].optional) && within(p.ty, a[k].ty);
-    assert(b[k].name == p.name);
-}
-pub(crate) broadcast proof fn stays(f: Seq<ObjectProp>, a: Seq<ObjectProp>, b: Seq<ObjectProp>)
-    requires #[trigger] grows(a, b), #[trigger] stored(f, a),
-    ensures stored(f, b),
-{ broadcast use kept; }
-pub(crate) broadcast proof fn grown(a: Seq<ObjectProp>, b: Seq<ObjectProp>, c: Seq<ObjectProp>)
-    requires #[trigger] grows(a, b), #[trigger] grows(b, c),
-    ensures grows(a, c),
-{ assert forall |k: int| 0 <= k < a.len() implies #[trigger] a[k].name == c[k].name && (a[k].optional ==> c[k].optional) && within(a[k].ty, c[k].ty) by { assert(b[k].name == a[k].name); } }
-pub(crate) open spec fn record(ty: Ty) -> Option<PropertiesId> { match form::<TyKind>(ty) { TyKind::Object { props, index: None } => Some(props), _ => None } }
-pub(crate) open spec fn fields(ty: Ty) -> Option<Seq<ObjectProp>> { match record(ty) { Some(p) => Some(props(p)), None => None } }
-pub(crate) open spec fn shares_layout(a: Ty, b: Ty) -> bool { layout(a).is_some() && layout(a) == layout(b) }
-/// The field `f` can be absent if one of the others can, and code writes it if it writes one of them.
-pub(crate) open spec fn covers(x: ObjectProp, y: ObjectProp, f: ObjectProp) -> bool { x.name == y.name && f.name == x.name && f.optional == (x.optional || y.optional) && f.readonly == (x.readonly && y.readonly) && joins(x.ty, y.ty, f.ty) }
-pub(crate) open spec fn joining(a: Ty, b: Ty, f: Seq<ObjectProp>) -> bool {
-    let (x, y) = (fields(a).unwrap(), fields(b).unwrap());
-    &&& fields(a).is_some() && fields(b).is_some() && f.len() <= x.len() && x.len() == y.len()
-    &&& forall |i: int| #![trigger x[i]] #![trigger f[i]] 0 <= i < f.len() ==> f[i].name == x[i].name && exists |j: int| 0 <= j < y.len() && covers(x[i], #[trigger] y[j], f[i])
-}
-spec fn labels(x: Seq<ObjectProp>) -> Seq<NameId> { x.map_values(|f: ObjectProp| f.name) }
-proof fn label(x: Seq<ObjectProp>, n: NameId) requires names(x).contains(n), ensures exists |i: int| 0 <= i < x.len() && (#[trigger] x[i]).name == n
-{ let i = choose |i: int| 0 <= i < labels(x).len() && labels(x)[i] == n; assert(x[i].name == n); }
-proof fn same_names(x: Seq<ObjectProp>, y: Seq<ObjectProp>)
-    requires distinct(x), x.len() == y.len(), forall |i: int| 0 <= i < x.len() ==> names(y).contains((#[trigger] x[i]).name),
-    ensures names(x) == names(y),
-{
-    labels(x).unique_seq_to_set(); labels(y).lemma_cardinality_of_set();
-    assert forall |n: NameId| names(x).contains(n) implies names(y).contains(n) by { label(x, n); }
-    vstd::set_lib::lemma_len_subset(names(x), names(y));
-    vstd::set_lib::lemma_subset_equality(names(x), names(y));
-}
-/// A joined record holds what both records hold.
-pub(crate) broadcast proof fn joined_types(a: Ty, b: Ty, f: Seq<ObjectProp>, c: Ty)
-    requires #[trigger] joining(a, b, f), f.len() == fields(a).unwrap().len(), #[trigger] fields(c) == Some(f),
-    ensures joins(a, b, c),
-{
-    broadcast use { crate::adapters::sound, crate::form::laws::lists, crate::form::laws::covariant };
-    let (x, y) = (fields(a).unwrap(), fields(b).unwrap());
-    assert(form::<TyKind>(a).sound() && form::<TyKind>(b).sound());
-    assert(labels(x) =~= labels(f));
-    assert forall |i: int| 0 <= i < x.len() implies names(y).contains((#[trigger] x[i]).name) && placed(x[i], f) by {
-        let j = choose |j: int| 0 <= j < y.len() && covers(x[i], #[trigger] y[j], f[i]);
-        assert(labels(y)[j] == x[i].name && f[i].name == x[i].name);
+    pub(crate) broadcast proof fn pushed(list: Seq<Ty>, p: ObjectProp, f: Seq<ObjectProp>, q: ObjectProp)
+        ensures #[trigger] placed(list, p, f.push(q)) == (placed(list, p, f) || covers(list, p, q)),
+    {
+        assert(f.push(q)[f.len() as int] == q);
+        if placed(list, p, f) { let k = choose |k: int| 0 <= k < f.len() && covers(list, p, #[trigger] f[k]); assert(f.push(q)[k] == f[k]); }
     }
-    same_names(x, y);
-    assert forall |j: int| 0 <= j < y.len() implies placed(#[trigger] y[j], f) by {
-        assert(labels(y)[j] == y[j].name);
-        label(x, y[j].name);
-        let i = choose |i: int| 0 <= i < x.len() && (#[trigger] x[i]).name == y[j].name;
-        let k = choose |k: int| 0 <= k < y.len() && covers(x[i], #[trigger] y[k], f[i]);
-        assert(y[k].name == y[j].name && k == j && f[i].name == y[j].name);
+    pub(crate) broadcast proof fn shared(list: Seq<Ty>, x: Seq<ObjectProp>, y: Seq<ObjectProp>, n: int, f: Seq<ObjectProp>, i: int, j: int)
+        requires #[trigger] joined(list, x, y, n, f), 0 <= i < n, 0 <= j < y.len(), (#[trigger] x[i]).name == (#[trigger] y[j]).name,
+        ensures placed(list, y[j], f),
+    { assert(f[i].name == y[j].name); }
+    pub(crate) broadcast proof fn complete(list: Seq<Ty>, x: Seq<ObjectProp>, y: Seq<ObjectProp>, n: int, f: Seq<ObjectProp>)
+        requires #[trigger] extended(list, x, y, n, f), n == y.len(),
+        ensures carries(list, x, f), carries(list, y, f),
+    {
+        assert forall |i: int| 0 <= i < x.len() implies placed(list, #[trigger] x[i], f) by { assert(covers(list, x[i], f[i])); }
+        assert forall |k: int| 0 <= k < f.len() && lacks(x, (#[trigger] f[k]).name) implies f[k].optional by { if k < x.len() { assert(x[k].name == f[k].name); } }
     }
-    assert(widens(a, c) && widens(b, c));
-}
 }
 }

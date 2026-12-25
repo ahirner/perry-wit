@@ -93,7 +93,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if self.array_reconfigured(s.inst, expr) {
                 return Ok(self.dynamic_array_site(s.inst, expr, args, &arg_tys));
             }
-            let array = self.alloc_expr_cell(s.inst, expr, CellKind::Array)?;
+            let array = self.created_array(s.inst, expr, Ty::BOTTOM)?;
             if let [element] = self.eval_type_args(s.inst, type_args).as_slice() {
                 self.infer_element_write(array, &[*element]);
             }
@@ -148,13 +148,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let mut bindings = vec![Ty::OPEN; count];
             if let Some(ctor_tid) = self.index.class(cid).ctor {
                 let ctor_view = self.index.view(ctor_tid);
-                self.unify_params(
-                    ctor_view,
-                    arg_tys,
-                    GenericOwner::Class(cid),
-                    &mut bindings,
-                    caller,
-                )?;
+                self.unify_params(ctor_view, arg_tys, GenericOwner::Class(cid), &mut bindings)?;
             }
             bindings
         } else {
@@ -256,7 +250,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         for (i, (slot, param)) in slots.zip(view.source_params()).enumerate() {
             if param.is_rest {
-                let rest = self.facts[slot];
+                let rest = self.held(slot);
                 if matches!(call, Construction::Dynamic(_)) {
                     self.infer_element_write(rest, &[Ty::DYNAMIC]);
                 } else if let Some(extra) = args.get(i..) {
@@ -282,14 +276,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(declared) = declared.filter(|&ty| !self.fixes_slot(ty)) {
                 let value = self.types.widened(source);
                 let stored = self.stored_layout(declared, value);
-                self.write_joined(reader, slot, stored);
+                self.write_loc(slot, stored);
                 if let Some(expr) = direct.and_then(|exprs| exprs.get(i)) {
-                    let parameter = self.facts.read_storage(reader, slot).1;
+                    let parameter = self.read_slot(reader, slot);
                     self.record_coercion(reader, expr, source, parameter);
                 }
             }
-            let target = self.facts.read_storage(reader, slot).1;
-            self.require_layout(target, source);
+            let target = self.read_slot(reader, slot);
+            self.types.connect(target, source);
         }
     }
 
@@ -361,13 +355,12 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<ClassInstId> {
         let inputs = self.types.tuple(type_args);
         // A class instance keeps its identity as later writes refine its fields' array storage.
-        let args_key = self.argument_key(inputs, caller);
+        let args_key = self.argument_key(inputs);
         let key = (class, args_key);
         if let Some(&id) = self.class_index.get(&key) {
-            self.require_layout(inputs, self.class_insts[id].args);
+            self.types.connect(inputs, self.class_insts[id].args);
             return Ok(id);
         }
-        let inputs = self.formal_layout(inputs, caller);
         let cinfo = self.index.class(class);
         let hir_class = cinfo.declaration;
 
@@ -378,7 +371,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if self.index.hierarchy_annotation(self.decls, kind) {
                     Ty::DYNAMIC
                 } else if self.fixes_slot(ty) {
-                    ty
+                    self.realize(Ty::BOTTOM, ty)
                 } else {
                     Ty::BOTTOM
                 }

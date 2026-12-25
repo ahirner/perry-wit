@@ -232,7 +232,7 @@ impl<'h> Solver<'h, '_> {
             let Some(loc) = self.local_location(inst, local) else {
                 continue;
             };
-            let ty = self.facts.read_storage(inst, loc).1;
+            let ty = self.read_slot(inst, loc);
             if ty == Ty::BOTTOM {
                 continue;
             }
@@ -336,12 +336,12 @@ impl<'h> Solver<'h, '_> {
     pub(super) fn spread_element(&mut self, site: Site, source: &Expr) -> Value {
         let from = self.input_at(site, source);
         let origin = self.iterator_item(site, from, None);
-        let ty = self.listed_element(site, from.ty).unwrap_or(Ty::BOTTOM);
+        let ty = self.listed_element(from.ty).unwrap_or(Ty::BOTTOM);
         Value { ty, origin }
     }
 
-    pub(super) fn listed_element(&mut self, site: Site, list: Ty) -> Option<Ty> {
-        let stored = self.resolve_cell_read(site.owner, list);
+    pub(super) fn listed_element(&mut self, list: Ty) -> Option<Ty> {
+        let stored = self.settled(list);
         self.types.listed(stored)
     }
 
@@ -714,12 +714,12 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(in crate::engine::solve) fn constrain_references(&mut self, origin: Provenance, view: Ty) {
-        if self.types.array_storage_loc(view).is_none() {
+        if !matches!(self.types.kind(view), TyKind::Array(_)) {
             return;
         }
         self.for_origins(origin, |solver, id| {
             if let Some(layout) = solver.allocation_layout(id) {
-                solver.require_layout(view, layout);
+                solver.types.connect(view, layout);
             }
         });
     }
@@ -733,12 +733,11 @@ impl<'h> Solver<'h, '_> {
         self.inst_sites[site.owner].get(index)?.resolution
     }
 
-    pub(super) fn allocation_record(&self, id: OriginId) -> Option<LocId> {
+    pub(super) fn allocation_record(&self, id: OriginId) -> Option<Ty> {
         let Origin::Alloc(site) = self.facts.origins.objects[id].name else {
             return None;
         };
-        let loc = (self.inst_sites[site.owner].get(site.expression()?)?).layout?;
-        self.facts.holds_object(loc).then_some(loc)
+        self.inst_sites[site.owner].get(site.expression()?)?.object
     }
 
     pub(super) fn allocation_layout(&mut self, id: OriginId) -> Option<Ty> {
@@ -747,7 +746,7 @@ impl<'h> Solver<'h, '_> {
             ..
         }) = self.facts.origins.objects[id].name
         {
-            let (_, ty) = self.facts.read_layout(slot);
+            let ty = self.held(slot);
             return Some(self.types.strip_nullish(ty).0);
         }
         match self.allocation_site(id)? {
@@ -1348,7 +1347,7 @@ impl<'h> Solver<'h, '_> {
                 );
                 base
             }
-            Expr::New { args, .. } if self.types.array_storage_loc(ty).is_some() => {
+            Expr::New { args, .. } if matches!(self.types.kind(ty), TyKind::Array(_)) => {
                 let base = self.facts.allocation(site);
                 if matches!(args.as_slice(), [item] if matches!(self.types.widened(self.input_at(site,item).ty), Ty::NUMBER | Ty::INT32))
                 {

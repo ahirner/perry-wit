@@ -28,12 +28,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(ty);
         }
         let key_type = self.eval_key(s, key)?;
+        let declared = self.declared_type(receiver);
         let entry = shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-            .index_signature(receiver);
+            .index_signature(declared);
         let slot = match (self.types.kind(receiver), key.name()) {
-            (kind, _) if kind.is_array() && self.is_index(key_type) => {
-                self.array_context(s.inst, receiver)
-            }
+            (kind, _) if kind.is_array() && self.is_index(key_type) => self.array_context(receiver),
             (TyKind::ClassInst(id), Some(name)) => {
                 let ClassInst { class, args, .. } = self.class_insts[id];
                 let field = (self.index.class(class).fields.iter()).find(|(f, _)| f.name == name);
@@ -41,10 +40,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.field_annotation(class, args, field, annotation)
                 })
             }
-            (TyKind::Object { .. } | TyKind::Named(_) | TyKind::Generic { .. }, Some(name))
-                if self.types.record_layout(receiver).is_none() =>
-            {
-                builtins::property_type(self.ctx, self.decls, self.types, receiver, name)
+            (TyKind::Object { .. } | TyKind::Named(_) | TyKind::Generic { .. }, Some(name)) => {
+                builtins::property_type(self.ctx, self.decls, self.types, declared, name)
             }
             _ => None,
         };
@@ -65,7 +62,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let dynamic = receiver == Ty::DYNAMIC;
             let length = self.may_name(key_type, |name| name == "length")
                 && (dynamic || self.type_may_be_array(receiver));
-            let receivers = self.types.alternatives(&receiver);
+            let receivers = self.types.alternatives(receiver);
             if length || receivers.iter().copied().any(typed) {
                 self.facts.flags.coerces_indexed_property = true;
                 self.make_dynamic(ty);
@@ -83,7 +80,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         // from the constructor of the class it extends.
         let mut constructor = false;
         let mut inherits_builtin = false;
-        for &alternative in self.types.alternatives(&receiver) {
+        for &alternative in self.types.alternatives(receiver) {
             if let TyKind::ClassConstructor(class) = self.types.kind(alternative) {
                 constructor = true;
                 inherits_builtin |= self.extends_builtin(class);
@@ -121,7 +118,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.assign_property(s, expr, receiver, name, value, ty)?;
         } else if let hir_compat::MemberKey::Computed(index, _) = key
             && let position = hir_compat::tuple_position(index).map(|i| i.to_string())
-            && let Some(stored) = self.write_field(s.inst, receiver, position.as_deref(), ty)
+            && let Some(stored) = self.write_field(receiver, position.as_deref(), ty)
         {
             self.record_coercion(s.inst, value, ty, stored);
         } else if let Some(entry) = property.or(entry) {
@@ -140,7 +137,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn numeric_result(&mut self, ty: Ty) -> Ty {
         match ty {
             Ty::BIGINT | Ty::DYNAMIC | Ty::BOTTOM => ty,
-            _ if self.types.alternatives(&ty).contains(&Ty::BIGINT) => {
+            _ if self.types.alternatives(ty).contains(&Ty::BIGINT) => {
                 let (present, _) = self.types.strip_nullish(ty);
                 self.types.join(present, Ty::NUMBER)
             }
@@ -167,7 +164,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         value: &'h Expr,
         val_ty: Ty,
     ) -> Result<()> {
-        let val_ty = self.escaping_type(s.inst, val_ty);
+        let val_ty = self.escaping_type(val_ty);
         let field_ty = match self.types.kind(obj_def) {
             TyKind::Object { .. } => {
                 let declared =
@@ -177,7 +174,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.record_coercion(s.inst, value, val_ty, Ty::DYNAMIC);
                     return Ok(());
                 };
-                (self.write_field(s.inst, obj_def, Some(property), val_ty)).unwrap_or(declared)
+                (self.write_field(obj_def, Some(property), val_ty)).unwrap_or(declared)
             }
             TyKind::ClassInst(class) => {
                 if let Some(loc) = self.class_field_loc(class, property) {
@@ -206,8 +203,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let target =
                     builtins::property_type(self.ctx, self.decls, self.types, obj_def, property)
                         .unwrap_or(val_ty);
-                let target =
-                    (self.write_field(s.inst, obj_def, Some(property), val_ty)).unwrap_or(target);
+                let target = (self.write_field(obj_def, Some(property), val_ty)).unwrap_or(target);
                 self.clear_site(s.inst, site);
                 self.record_coercion(s.inst, value, val_ty, target);
                 return Ok(());
@@ -234,11 +230,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         ty: Ty,
     ) -> Ty {
         let storage = self.types.normalize_for_storage(self.ctx, self.decls, ty);
-        self.require_layout(self.facts[loc], ty);
-        if !self.types.is_open(storage) || self.types.is_open(self.facts[loc]) {
-            self.write_joined(inst_id, loc, storage);
+        if !self.types.is_open(storage) || self.types.is_open(self.held(loc)) {
+            self.write_loc(loc, storage);
         }
-        if self.needs_array_properties(inst_id, self.facts[loc], self.operand(value).origin) {
+        if self.needs_array_properties(inst_id, self.held(loc), self.operand(value).origin) {
             self.facts.set(loc, Ty::DYNAMIC);
         }
         if self
@@ -249,7 +244,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             self.record_coercion(inst_id, value, ty, Ty::DYNAMIC);
         }
-        self.facts.read_storage(inst_id, loc).1
+        self.read_slot(inst_id, loc)
     }
 
     pub(super) fn request_accessor(

@@ -69,15 +69,17 @@ Lowering chooses a local, a module slot or a shared cell. A [binding](docs/src/s
 
 ### Storage origins
 
-**Possible aliases constrain layout. Sharing a layout supplies no evidence of aliasing.** A logical type determines which operations a value permits. A specialization key keeps logical structure, independent of which arguments refer to the same object. A value location in `Facts` holds a logical type and its provenance. A scalar can depend on a field without referencing the object that owns it.
+**A type names the object, and the object has the layout.** The type of an array, tuple, record, dictionary, collection or promise is its location. A location holds one layout, whose slots hold types again and can name any object, including the one that owns the slot. A declared type describes a value without naming an object. A slot that receives a described value creates the object. All objects of a declared record type are one location, and an array has the location of the expression that creates it.
 
-Each record, tuple, array and collection has one layout location, chosen where the program creates the object. Its type names the logical fields and that location. All objects of a declared record type share one, as do the objects of a class instance. A write through any view goes to the location of the object, so every reader sees the widened slot. Only layout locations can merge. Arrays that meet in one place merge theirs and share the wider element. Records merge if their fields match and no literal field tells them apart, which keeps the arms of a tagged union separate. A tuple that meets an array becomes a list. Objects that cannot share a location are boxed there, as is a slot that would contain its own object.
+A write joins the value into the slot of the object, so every view reads the widened slot. Objects that meet in one slot become one. Their slots join, and every type that named one of them names the object that remains. Records become one if their fields match and no literal field tells them apart, which keeps the arms of a tagged union separate. A tuple that meets an array becomes a list. A slot becomes dynamic if it receives objects without a common native representation or more than 256 objects. Dynamic code writes into the same native storage and throws a `TypeError` for a value that the slot cannot hold.
 
-The members of a union of records share one physical record unless a literal field tells them apart. A field that several of them declare has one slot in it. A location that becomes dynamic lists the types that it held, and the solver boxes their values. The argument of a recursive call that contains the argument of its caller takes the declared layout of the parameter or becomes dynamic.
+The specialization key of a call describes the structure of its arguments. A call that finds an existing specialization makes its arguments one with the objects that the parameters name. The argument of a recursive call that contains the argument of an outer call becomes one object with it, which then contains itself.
+
+The solver chooses machine layouts once the types settle. Records that meet in one slot share one physical record with a slot for each field of any of them. Objects with equal layouts share one machine type. A list, tuple, collection or promise that contains itself without a record between them boxes the slot that closes the cycle. A slot that becomes dynamic boxes the values that it held.
 
 An origin names an allocation, an input, a deferred read or a call outcome. An open set retains its known members. Empty sets and singletons fit in the value. Larger sets share interned slices of occupied bitmap words. Each object has slots for fields, tuple positions, array elements and other projections. Stores join the evaluated value into every possible destination. Replacing a field preserves references previously read from it. An unknown key overlaps future keys. A read subscribes to the object even before the first matching store.
 
-An array can share its element layout with another array and still have different holes. Deletions, elisions and writes that can extend the length contribute possible absences to the array's origin. Iteration queries those absences through the same call substitutions as a field read.
+Arrays that are one location can have different holes. Deletions, elisions and writes that can extend the length contribute possible absences to the array's origin. Iteration queries those absences through the same call substitutions as a field read.
 
 A local that saves an unknown object gives it a stable name without proving freshness. Reads project known members and keep an open result for unknown ones. Exposure follows stored references, including later additions. Every exposed object sees the same residual writes in its scope. Looking up one method on an unknown receiver therefore needs no scan of unrelated exposed objects.
 
@@ -89,7 +91,7 @@ An allocation travels with the return, throw or store that reaches it. A fresh r
 
 For `rows.push([a, "x"])`, the element slot of `rows` receives the tuple, and its first position holds a reference to `a`. A write through a wider view of `rows[0][0]` requires the allocator, call signatures, stores and reads to agree on the representation of `undefined`. Another list using that representation retains its own contents. Lowering receives the resolved layouts. The origin graph ends at inference.
 
-A structural annotation can describe a view of an existing record. Arguments and results keep the original object, including any extra fields. If a conditional selects between two records, both allocations must support the shared field layout. The compiler checks the actual allocations after substitution. A fresh literal takes the layout of its destination at construction. Storing or casting an existing object never copies it. Spread, `JSON.parse` with an expected type and export adapters create new objects and convert each item.
+An annotation can describe a view of an existing record. Arguments and results keep the original object, including any extra fields. If a conditional selects between two records, both keep their fields and the result names both. A fresh literal takes the layout of its destination at construction. Storing or casting an existing object never copies it. Spread, `JSON.parse` with an expected type and export adapters create new objects and convert each item.
 
 ### Property access
 
@@ -115,7 +117,7 @@ The frontend retains intersection operands through alias expansion and type argu
 
 `ChildPairs` matches fields by name, tuple slots and parameters by position, arrays by element and promises by fulfillment. Rebuilding the left type preserves its unmatched positions. A record index or callable result has its own slot. Record joins preserve field flags and JavaScript enumeration order.
 
-`require_layout` aligns corresponding mutable positions on assignment, joins and calls. Both sides subscribe to their layout roots. A nullish-only leaf has no embedded layout to align with a parent. Recursive records reuse their declaration's field layouts. Tuple annotations and `as const` supply positional context. A compatible list view overlaps all tuple positions. Checking an annotation or pairing a formal with an argument creates no write.
+Assignments, joins and calls connect the objects that both sides name in the same place. Tuple annotations and `as const` supply positional context. A list view of a tuple turns that object into a list. Checking an annotation creates no write.
 
 A free type parameter binds the original argument shape. Matching generic declarations pair their arguments directly. Other aliases expand under their own bindings with a bounded budget. Caller variables remain symbolic until substitution. Record fields and array method parameters give fresh literals context before conversion. A concrete element type constrains the layout of an empty literal. A callable signature leaves the layout to the functions stored there.
 
@@ -147,7 +149,7 @@ A built-in’s home identifies the namespace, constructor or prototype that owns
 
 ### Composite layouts
 
-Dictionaries lower to arrays of key-value entry records, allowing MIR heap analysis to track dictionary values uniformly with array elements. Open heap summaries mark parsed JSON, spreads, external inputs, and overflowed alias sets so the optimizer preserves retained JSON fields whenever downstream operations can observe them.
+Dictionaries lower to arrays of key-value entry records, allowing MIR heap analysis to track dictionary values uniformly with array elements. Dynamic code reads, writes and deletes the same entries. Open heap summaries mark parsed JSON, spreads, external inputs, and overflowed alias sets so the optimizer preserves retained JSON fields whenever downstream operations can observe them.
 
 - **Scalar unions** use one 64-bit word. A number is its own bits. Other members put a signaling-NaN head for their class above a 32-bit boolean or reference. The collector traces the low half of every such word, so a number whose low half falls inside a live allocation retains that object.
 - **Discriminated object unions** can share a native record. The omitted-property sentinel marks fields absent from an arm.

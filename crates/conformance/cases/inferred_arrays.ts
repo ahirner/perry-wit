@@ -156,3 +156,15 @@ console.log(JSON.stringify(decoded));
   last.set("ignored", { n: 0 });
   console.log("replaced-store", hold.note, last.size, last.get("ignored")?.n);
 }
+{
+  const wrap = (value: any, depth: number): any => depth === 0 ? value : wrap({ inner: value }, depth - 1);
+  const pack = (value: any, depth: number): any => depth === 0 ? value : pack([value], depth - 1);
+  const flip = (value: any, depth: number): any => depth === 0 ? value : flip(depth % 2 ? [value] : { inner: value }, depth - 1);
+  console.log("nested-arguments", JSON.stringify([wrap([1], 3), pack({ a: 1 }, 3), flip({ a: 1 }, 5)]));
+  const first = new Map<string, any>(), second = new Map<string, any>();
+  first.set("k", 1);
+  second.set("k", 2);
+  first.set("s", "text");
+  const [only] = new Set<(x: number) => number>([x => x + 1]);
+  console.log("separate-collections", first.get("k"), second.get("k"), first.get("s"), second.size, only!(3));
+}
