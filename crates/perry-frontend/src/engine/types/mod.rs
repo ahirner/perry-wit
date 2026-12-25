@@ -11,7 +11,6 @@ pub(super) use slots::placed;
 mod unions;
 pub(in crate::engine) use joins::MAX_TYPE_DEPTH;
 use perry_mir::join::Monotone;
-use records::Pairing;
 mod rewrite;
 pub(super) use rewrite::{ChildPairs, TypeContext};
 mod wit;
@@ -388,98 +387,51 @@ impl TypeTable {
         self.kind(ty).lists().then(|| self.element(ty))
     }
 
-    /// Rejection and catch summaries share storage. A record field can also widen to a
-    /// dynamic value or a set of callable identities; mutable array elements keep that distinction.
-    pub(super) fn same_shape(&self, a: Ty, b: Ty, widen_fields: bool) -> bool {
-        if a == b
-            || widen_fields
-                && (a == Ty::DYNAMIC
-                    || b == Ty::DYNAMIC
-                    || self.is_function_set(a) && self.is_function_set(b))
-        {
-            return true;
-        }
-        if widen_fields
-            && (self
-                .alternatives(&a)
-                .iter()
-                .chain(self.alternatives(&b))
-                .any(|t| t.absence().is_some()))
-        {
-            let present = |t: &&Ty| t.absence().is_none();
-            let mut left = self.alternatives(&a).iter().filter(present).copied();
-            let mut right = self.alternatives(&b).iter().filter(present).copied();
-            match (left.next(), right.next()) {
-                (None, _) | (_, None) => return true,
-                (Some(l), Some(r))
-                    if left.clone().next().is_none() && right.clone().next().is_none() =>
-                {
-                    return self.same_shape(l, r, true);
-                }
-                (Some(l), Some(r)) if l == r && left.eq(right) => return true,
-                _ => {}
-            }
-        }
-        match (self.kind(a), self.kind(b)) {
-            (TyKind::Caught(_), TyKind::Caught(_)) => return true,
-            (TyKind::Union(l), TyKind::Union(r)) => {
-                return [(l, r), (r, l)].into_iter().all(|(from, to)| {
-                    self.ty_slice(from).iter().all(|&value| {
-                        self.ty_slice(to)
-                            .iter()
-                            .any(|&other| self.same_shape(value, other, false))
+    /// Whether two types are versions of one type, which share storage.
+    pub(super) fn same_shape(&self, a: Ty, b: Ty) -> bool {
+        let present =
+            |ty| (self.alternatives(ty).iter()).filter(|member| member.absence().is_none());
+        a == b
+            || match (self.kind(a), self.kind(b)) {
+                (TyKind::Caught(_), TyKind::Caught(_)) => true,
+                (TyKind::Union(l), TyKind::Union(r)) => {
+                    [(l, r), (r, l)].into_iter().all(|(from, to)| {
+                        let to = self.ty_slice(to);
+                        (self.ty_slice(from).iter())
+                            .all(|&value| to.iter().any(|&other| self.same_shape(value, other)))
                     })
-                });
-            }
-            // Versions of one collection differ in whether an entry can be absent.
-            (
-                TyKind::Generic { base, args: l },
-                TyKind::Generic {
-                    base: other,
-                    args: r,
-                },
-            ) => {
-                let present = |ty| {
-                    self.alternatives(ty)
-                        .iter()
-                        .filter(|t| t.absence().is_none())
-                };
-                let (l, r) = (self.ty_slice(l), self.ty_slice(r));
-                return base == other
-                    && l.len() == r.len()
-                    && l.iter().zip(r).all(|(l, r)| present(l).eq(present(r)));
-            }
-            (TyKind::Promise(l, _), TyKind::Promise(r, _)) => {
-                let can_widen = self.is_nullish_only(l)
-                    || self.is_nullish_only(r)
-                    || self.closed_record(l).is_some() && self.closed_record(r).is_some();
-                return self.same_shape(l, r, can_widen);
-            }
-            (TyKind::Array(l), TyKind::Array(r)) => {
-                if self.tracked_array(a).is_some() || self.tracked_array(b).is_some() {
-                    let (l, r) = (self.widened(l), self.widened(r));
-                    return widen_fields && (l == r || self.same_shape(l, r, true));
                 }
-                return l != r && self.same_shape(l, r, false);
+                // Versions of one collection differ in whether an entry can be absent.
+                (
+                    TyKind::Generic { base, args: l },
+                    TyKind::Generic {
+                        base: other,
+                        args: r,
+                    },
+                ) => {
+                    let (l, r) = (self.ty_slice(l), self.ty_slice(r));
+                    base == other
+                        && l.len() == r.len()
+                        && l.iter().zip(r).all(|(l, r)| present(l).eq(present(r)))
+                }
+                (TyKind::Promise(l, _), TyKind::Promise(r, _)) => {
+                    self.is_nullish_only(l)
+                        || self.is_nullish_only(r)
+                        || self.closed_record(l).is_some() && self.closed_record(r).is_some()
+                        || self.same_shape(l, r)
+                }
+                (TyKind::Array(l), TyKind::Array(r)) => {
+                    self.layout(a).is_none()
+                        && self.layout(b).is_none()
+                        && l != r
+                        && self.same_shape(l, r)
+                }
+                (TyKind::Tuple(l), TyKind::Tuple(r)) => {
+                    self.ty_slice(l).len() == self.ty_slice(r).len()
+                        && self.layout(a) == self.layout(b)
+                }
+                _ => self.layout(a).is_some() && self.layout(a) == self.layout(b),
             }
-            (TyKind::Tuple(l), TyKind::Tuple(r)) => {
-                return self.ty_slice(l).len() == self.ty_slice(r).len()
-                    && (widen_fields || self.layout(a) == self.layout(b));
-            }
-            _ if widen_fields
-                && self.array_storage_loc(a).is_some()
-                && self.array_storage_loc(b).is_some() =>
-            {
-                return true;
-            }
-            _ => {}
-        }
-        let mode = if widen_fields {
-            Pairing::Widen
-        } else {
-            Pairing::Exact
-        };
-        records::paired_records(self, a, b, mode).is_some()
     }
 }
 
@@ -515,25 +467,6 @@ impl TypeTable {
 
     pub(crate) fn ty_slice(&self, span: TypeListId) -> &[Ty] {
         &self.members[span]
-    }
-
-    pub(crate) fn pairable(&self, left: Ty, right: Ty, widen_fields: bool) -> bool {
-        if self.same_shape(left, right, widen_fields) {
-            return true;
-        }
-        // A projection can grow from one instantiation to a set of them.
-        // Pair the enclosing records when one field already covers both.
-        let covers = |wide, narrow| {
-            self.covers_alternatives(wide, narrow)
-                && (!self.may_reference(wide)
-                    || self
-                        .common(wide, |kind| match kind {
-                            TyKind::Generic { base, .. } => Some(base),
-                            _ => None,
-                        })
-                        .is_some())
-        };
-        widen_fields && (covers(left, right) || covers(right, left))
     }
 
     fn is_composite(kind: TyKind) -> bool {
@@ -1003,6 +936,6 @@ fn scalar_bounds_preserve_bits_and_context() {
     assert_eq!(types.join(Ty::DYNAMIC, Ty::OPEN), Ty::OPEN);
     let child = types.tuple(&[Ty::NULL, Ty::NULL]);
     let parent = types.tuple(&[child, child]);
-    assert_eq!(types.join_bounded(child, parent), Ty::OPEN);
-    assert_ne!(types.join_bounded(parent, child), Ty::OPEN);
+    assert_eq!(types.join_bounded(child, parent), Ty::DYNAMIC);
+    assert_ne!(types.join_bounded(parent, child), Ty::DYNAMIC);
 }

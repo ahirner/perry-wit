@@ -44,7 +44,7 @@ impl Solver<'_, '_> {
     }
 
     pub(super) fn join_values(&mut self, a: Ty, b: Ty) -> Ty {
-        let joined = self.types.join(a, b);
+        let joined = self.types.join_bounded(a, b);
         self.facts.join_layouts(self.types, joined)
     }
 
@@ -155,11 +155,29 @@ impl Solver<'_, '_> {
             *self.facts.records.slot(ty) = Some(loc);
         }
         if known.is_none() {
-            self.facts.annotate(loc);
+            self.facts.annotate(loc, names[0]);
             let layout = layout(self);
             self.facts.write(self.types, loc, layout);
         }
         loc
+    }
+
+    /// The type that a value written to `slot` of the object at `loc` has to fit.
+    fn annotated_slot(&mut self, loc: LocId, slot: Ty) -> Ty {
+        match self.facts.annotation(loc) {
+            Ty::OPEN => Ty::OPEN,
+            _ => slot,
+        }
+    }
+
+    pub(super) fn annotate_lists(&mut self, declared: Ty, value: Ty) {
+        let [declared, value] = [declared, value].map(|ty| self.types.strip_nullish(ty).0);
+        if let TyKind::Array(item) = self.types.kind(declared)
+            && let Some(loc) = self.types.array_storage_loc(value)
+        {
+            self.facts.annotate(loc, item);
+            self.annotate_lists(item, self.facts[loc]);
+        }
     }
 
     pub(super) fn entry_location(&mut self, ty: Ty) -> Option<(Ty, LocId)> {
@@ -174,12 +192,13 @@ impl Solver<'_, '_> {
         Some((entry, loc))
     }
 
-    /// The records that the arms of a union are stored as, unless each arm is a variant.
-    fn union_records(&mut self, union: Ty) -> Vec<PropertiesId> {
+    /// The record of each arm of a union and the record that stores it, unless each arm is a
+    /// variant.
+    fn union_records(&mut self, union: Ty) -> Vec<(PropertiesId, PropertiesId)> {
         let mut arms = self.flattened(union);
         arms.retain(|arm| arm.absence().is_none());
         let mut records = Vec::with_capacity(arms.len());
-        let mut locations = Vec::with_capacity(arms.len());
+        let mut stored = Vec::with_capacity(arms.len());
         for arm in arms {
             let Some(record) =
                 shapes::generics::Resolver::new(self.ctx, self.decls, self.types).record(arm, 0)
@@ -187,11 +206,14 @@ impl Solver<'_, '_> {
                 return Vec::new();
             };
             let declared = self.types.record_type(record);
+            let Some(loc) = (self.types.object_layout(arm))
+                .or_else(|| self.facts.object_location(self.types, declared))
+            else {
+                return Vec::new();
+            };
+            let layout = self.types.closed_record(self.facts.resolve(loc).1);
             records.push(record);
-            locations.push(
-                (self.types.object_layout(arm))
-                    .or_else(|| self.facts.object_location(self.types, declared)),
-            );
+            stored.push((record, layout.unwrap_or(record)));
         }
         let capture_free = &self.index.capture_free_templates;
         if records.len() < 2
@@ -200,29 +222,24 @@ impl Solver<'_, '_> {
         {
             return Vec::new();
         }
-        for (record, loc) in records.iter_mut().zip(locations) {
-            if let Some(loc) = loc
-                && let Some(stored) = self.types.closed_record(self.facts.resolve(loc).1)
-            {
-                *record = stored;
-            }
-        }
-        records
+        stored
     }
 
     /// The arms of a union share one record. A field has one slot in it, whichever arms have it.
     pub(super) fn share_records(&mut self, reader: InstanceId) -> bool {
         let mut groups = pliron::utils::union_find::UnionFind::default();
         let mut firsts = Vec::new();
+        let mut stored = Vec::new();
         for union in self.types.unions().to_vec() {
             let arms = self.union_records(union);
-            let Some((&first, rest)) = arms.split_first() else {
+            let Some((&(_, first), rest)) = arms.split_first() else {
                 continue;
             };
-            for &arm in rest {
+            for &(_, arm) in rest {
                 groups.union(first, arm);
             }
             firsts.push(first);
+            stored.extend(arms);
         }
         self.shared_records = IdxVec::default();
         for first in firsts {
@@ -243,6 +260,9 @@ impl Solver<'_, '_> {
             for &arm in arms {
                 *self.shared_records.slot(arm) = Some(shared);
             }
+        }
+        for (record, layout) in stored {
+            *self.shared_records.slot(record) = self.shared_record(layout);
         }
         let mut changed = false;
         for loc in self.facts.object_roots() {
@@ -266,6 +286,7 @@ impl Solver<'_, '_> {
                 changed = true;
             }
         }
+        self.reconfigure_shared();
         changed || !self.facts.pending.is_empty()
     }
 
@@ -334,7 +355,10 @@ impl Solver<'_, '_> {
                             let shape = self.types.union(&members);
                             self.types.widened(shape)
                         });
-                        self.types.same_shape(slot, value, true)
+                        value == Ty::DYNAMIC
+                            || self.types.may_reference(slot) && self.types.may_reference(value)
+                            || self.types.may_call(slot) && self.types.may_call(value)
+                            || self.types.join(slot, value) == slot
                     }
                 })
             })
@@ -370,10 +394,14 @@ impl Solver<'_, '_> {
         let Some(loc) = self.record_location(object) else {
             return declared;
         };
-        let declared = self.facts.annotation(loc, declared);
         let layout = self.facts.read_storage(reader, loc).1;
-        let stored = builtins::property_type(self.ctx, self.decls, self.types, layout, property);
-        stored.map_or(declared, |stored| self.stored_layout(declared, stored))
+        match builtins::property_type(self.ctx, self.decls, self.types, layout, property) {
+            Some(stored) => {
+                let annotation = self.annotated_slot(loc, declared);
+                self.stored_layout(annotation, stored)
+            }
+            None => declared,
+        }
     }
 
     pub(super) fn write_field(
@@ -416,7 +444,7 @@ impl Solver<'_, '_> {
                 .position(|field| self.types.name_str(field.name) == property)?,
         };
         let declared = self.types.children(self.types.kind(layout)).nth(position)?;
-        let annotation = self.facts.annotation(loc, declared);
+        let annotation = self.annotated_slot(loc, declared);
         let stored = self.contained(reader, loc, (annotation, declared), value);
         let mut slots = 0..;
         let layout = self.types.map_children(layout, |_, slot| {
@@ -537,6 +565,7 @@ impl Solver<'_, '_> {
     }
 
     fn contained(&mut self, reader: InstanceId, loc: LocId, slot: (Ty, Ty), value: Ty) -> Ty {
+        self.annotate_lists(slot.0, value);
         match self.unnested(loc, value) {
             boxed if boxed != value => boxed,
             _ => self.slot_layout(reader, slot, value),
@@ -668,6 +697,8 @@ impl Solver<'_, '_> {
             (Input::Formal, _) => {
                 let item = self.declaration_layout(item);
                 let formal = self.facts.alloc(item);
+                let declared = self.facts.annotation(root);
+                self.facts.annotate(formal, declared);
                 self.types.array_at(ty, formal)
             }
             (
@@ -725,6 +756,7 @@ impl Solver<'_, '_> {
                 .is_none()
         {
             let loc = self.facts.alloc(element);
+            self.facts.annotate(loc, element);
             return self.types.tracked_array_ty(element, loc);
         }
         mapped
@@ -807,8 +839,7 @@ impl Solver<'_, '_> {
                 self.facts.merge_layouts(self.types, a, b);
                 self.box_members(a);
             } else {
-                for (root, element) in [(a, x), (b, y)] {
-                    self.make_dynamic(element);
+                for root in [a, b] {
                     self.facts.write(self.types, root, Ty::DYNAMIC);
                 }
                 self.facts.merge_layouts(self.types, a, b);

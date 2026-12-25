@@ -4,6 +4,7 @@ use super::{
 use perry_mir::join::Monotone;
 
 pub(in crate::engine) const MAX_TYPE_DEPTH: u8 = 16;
+const MAX_OBJECT_ARMS: usize = 32;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -38,8 +39,10 @@ fn merge(types: &mut TypeTable, a: Ty, b: Ty, mode: Mode) -> Ty {
         && depth > prior
         && types.alternatives(&joined).binary_search(&a).is_err()
         && types.contains_ty(joined, a);
-    if nested || joined != b && depth > MAX_TYPE_DEPTH {
-        Ty::OPEN
+    let wide =
+        types.alternatives(&joined).len() > MAX_OBJECT_ARMS && types.contents(joined).reference;
+    if nested || wide || joined != b && depth > MAX_TYPE_DEPTH {
+        Ty::DYNAMIC
     } else {
         joined
     }
@@ -100,7 +103,7 @@ impl TypeTable {
             }
             // A rejected-only promise has no fulfillment layout to convert.
             (TyKind::Promise(value, left), TyKind::Promise(other, right))
-                if value == Ty::NEVER || other == Ty::NEVER || self.same_shape(a, b, false) =>
+                if value == Ty::NEVER || other == Ty::NEVER || self.same_shape(a, b) =>
             {
                 let value = self.join(value, other);
                 let reason = self.join_reasons(left, right);
@@ -110,7 +113,7 @@ impl TypeTable {
                 if self.layout(a).is_none()
                     && self.layout(b).is_none()
                     && left != right
-                    && self.same_shape(left, right, false) =>
+                    && self.same_shape(left, right) =>
             {
                 let element = self.join(left, right);
                 self.intern_kind(TyKind::Array(element))
@@ -124,7 +127,7 @@ impl TypeTable {
             ) if base == other
                 && self.ty_slice(left).len() == self.ty_slice(right).len()
                 && self.layout(a) == self.layout(b)
-                && (one || self.layout(a).is_some() || self.same_shape(a, b, false)) =>
+                && (one || self.layout(a).is_some() || self.same_shape(a, b)) =>
             {
                 let args = self.join_each(left, right);
                 let args = self.type_list(&args);
@@ -190,9 +193,7 @@ impl TypeTable {
         while index < self.alternatives(&b).len() {
             let other = self.alternatives(&b)[index];
             index += 1;
-            let paired = kept
-                .iter()
-                .position(|&ty| self.same_shape(ty, other, false));
+            let paired = kept.iter().position(|&ty| self.same_shape(ty, other));
             let next = match paired {
                 Some(i) => self.join(kept.remove(i), other),
                 None => other,

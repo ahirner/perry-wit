@@ -38,23 +38,17 @@ impl<'h> Solver<'h, '_> {
 
     /// The logical element guides fresh inputs. A callable annotation has no fixed layout,
     /// so its written identities determine how to represent each slot.
-    pub(super) fn array_context(
-        &mut self,
-        reader: InstanceId,
-        array: Ty,
-        element: Ty,
-    ) -> Option<Ty> {
+    pub(super) fn array_context(&mut self, reader: InstanceId, array: Ty) -> Option<Ty> {
+        let item = self.types.listed(array);
         let Some(loc) = self.types.array_storage_loc(array) else {
-            return Some(element);
+            return item;
         };
-        let element = match self.facts.read_storage(reader, loc).1 {
-            Ty::BOTTOM => element,
-            stored => stored,
-        };
-        if self.types.may_call(element) {
-            return Some(element);
+        let stored = self.facts.read_storage(reader, loc).1;
+        if item.is_some_and(|item| self.infers_callable_items(item)) || self.types.may_call(stored)
+        {
+            return Some(stored).filter(|&ty| ty != Ty::BOTTOM).or(item);
         }
-        Some(self.facts.annotation(loc, element)).filter(|&ty| ty != Ty::OPEN)
+        Some(self.facts.annotation(loc)).filter(|&ty| ty != Ty::OPEN)
     }
 
     pub(super) fn tuple_literal(
@@ -127,7 +121,7 @@ impl<'h> Solver<'h, '_> {
                 let (site, loc, cell) = self.storage_site(s.inst, expr, CellKind::Array)?;
                 site.resolution = Some(SiteResolution::TypedArray(cell));
                 let array = self.types.tracked_array_ty(item, loc);
-                (self.array_context(s.inst, array, item), Some(array))
+                (self.array_context(s.inst, array), Some(array))
             }
             _ if elements.is_empty() => return self.alloc_expr_cell(s.inst, expr, CellKind::Array),
             Some(TyKind::Array(item)) => (Some(item), None),

@@ -174,12 +174,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                     "field initializer needs its class receiver",
                 ));
             };
-            for field in &self.index.class(owner).declaration.fields {
+            let args = self.class_insts[id].args;
+            for &(field, annotation) in &self.index.class(owner).fields {
                 let Some(init) = &field.init else { continue };
                 let loc = self.class_field_loc(id, &field.name).ok_or_else(|| {
                     Diagnostic::internal("declared field missing from instance layout")
                 })?;
-                let ty = self.eval_expr(&mut s, init)?;
+                let declared = self.field_annotation(owner, args, field, annotation);
+                let declared = self.types.literal_context(declared);
+                let ty = self.eval_expected(&mut s, init, declared)?;
                 let ty = self.escaping_type(inst_id, ty);
                 self.place(ty)?;
                 self.store_initial_field(inst_id, &field.name, self.operand(init));
@@ -326,9 +329,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             let before = self.facts[loc];
             let value = self.join_arms(before, value);
             self.facts.join(self.types, loc, value);
-            if self.facts[loc] == Ty::DYNAMIC {
-                self.make_dynamic(value);
-            }
             self.box_members(loc);
             s.local_changed |= self.facts[loc] != before;
         }
@@ -345,9 +345,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             return;
         }
         let value = self.unnested(root, val_ty);
-        if value != val_ty {
-            self.make_dynamic(stored);
-        }
         let next = if self.types.is_open(value) {
             Ty::OPEN
         } else {
@@ -1184,16 +1181,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             .alternatives(&ty)
             .iter()
             .any(|&member| self.types.instance_test(self.ctx, member, "Array") == Some(true))
-    }
-}
-
-pub(super) fn first_type_var_name(ty: &HirType) -> Option<&str> {
-    match ty {
-        HirType::TypeVar(name) => Some(name.as_str()),
-        HirType::Array(inner) | HirType::Promise(inner) => first_type_var_name(inner),
-        HirType::Tuple(items) | HirType::Union(items) => items.iter().find_map(first_type_var_name),
-        HirType::Generic { type_args, .. } => type_args.iter().find_map(first_type_var_name),
-        _ => None,
     }
 }
 

@@ -97,64 +97,29 @@ pub(super) fn field_index(fields: &[ObjectProp], position: usize, name: NameId) 
     )
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Pairing {
-    Exact,
-    Widen,
-    Join { one: bool },
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures paired(types, a, b, mode, out)))]
-pub(super) fn paired_records(
-    types: &TypeTable,
-    a: Ty,
-    b: Ty,
-    mode: Pairing,
-) -> Option<Vec<ObjectProp>> {
-    let source = types.record_fields(a)?;
-    let target = types.record_fields(b)?;
-    let (left, right) = (types.layout(a), types.layout(b));
-    let same = matches!(mode, Pairing::Join { one: true }) || left.is_some() && left == right;
-    if source.len() != target.len() || left != right && !matches!(mode, Pairing::Widen) {
+/// Two layouts of one object join field by field. Other records keep their own layouts.
+#[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out is Some ==> one || shares_layout(a, b), out matches Some(c) ==> joins(a, b, c)))]
+pub(super) fn join_records(types: &mut TypeTable, a: Ty, b: Ty, one: bool) -> Option<Ty> {
+    if !one && (types.layout(a).is_none() || types.layout(a) != types.layout(b)) {
         return None;
     }
-    let mut fields = if matches!(mode, Pairing::Join { .. }) {
-        Vec::with_capacity(source.len())
-    } else {
-        Vec::new()
-    };
-    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant matched(types, source@, target@, mode, one(a, b, mode), fields@, it.index@ as int)))]
-    for (i, left) in source.iter().enumerate() {
-        let index = field_index(target, i, left.name)?;
-        let right = target[index];
-        if !same
-            && (left.optional != right.optional
-                || left.readonly != right.readonly
-                || !types.pairable(left.ty, right.ty, !matches!(mode, Pairing::Exact)))
-        {
-            return None;
-        }
-        if matches!(mode, Pairing::Join { .. }) {
-            fields.push(ObjectProp {
-                optional: left.optional || right.optional,
-                readonly: left.readonly && right.readonly,
-                ..right
-            });
-        }
+    let count = types.record_fields(a)?.len();
+    if types.record_fields(b)?.len() != count {
+        return None;
     }
-    Some(fields)
-}
-
-#[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures joined(old(types), a, b, Pairing::Join { one }, out), out is Some ==> one || shares_layout(a, b), out matches Some(c) ==> joins(a, b, c)))]
-pub(super) fn join_records(types: &mut TypeTable, a: Ty, b: Ty, one: bool) -> Option<Ty> {
-    let mut fields = paired_records(types, a, b, Pairing::Join { one })?;
-    let mut i = 0;
-    #[cfg_attr(verus_keep_ghost, verus_spec(invariant joining(old(types), a, b, Pairing::Join { one }, fields@, i as int), decreases fields.len() - i))]
-    while let Some(field) = fields.get_mut(i) {
-        let left = types.record_fields(a)?[i].ty;
-        field.ty = types.join(left, field.ty);
-        i += 1;
+    let mut fields = Vec::with_capacity(count);
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant joining(a, b, fields@), decreases count - fields.len()))]
+    while fields.len() < count {
+        let left = types.record_fields(a)?[fields.len()];
+        let target = types.record_fields(b)?;
+        let right = target[field_index(target, fields.len(), left.name)?];
+        fields.push(ObjectProp {
+            ty: types.join(left.ty, right.ty),
+            optional: left.optional || right.optional,
+            readonly: left.readonly && right.readonly,
+            ..left
+        });
     }
     Some(types.rebuild_record(a, &fields))
 }

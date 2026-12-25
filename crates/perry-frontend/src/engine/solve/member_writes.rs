@@ -31,8 +31,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         let entry = shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
             .index_signature(receiver);
         let slot = match (self.types.kind(receiver), key.name()) {
-            (TyKind::Array(element), _) if self.is_index(key_type) => {
-                self.array_context(s.inst, receiver, element)
+            (kind, _) if kind.is_array() && self.is_index(key_type) => {
+                self.array_context(s.inst, receiver)
             }
             (TyKind::ClassInst(id), Some(name)) => {
                 let ClassInst { class, args, .. } = self.class_insts[id];
@@ -144,6 +144,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let (present, _) = self.types.strip_nullish(ty);
                 self.types.join(present, Ty::NUMBER)
             }
+            _ if self.types.may_reference(ty) => Ty::DYNAMIC,
             _ => Ty::NUMBER,
         }
     }
@@ -228,13 +229,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         value: &Expr,
         ty: Ty,
     ) -> Ty {
-        let existing = self.facts[loc];
         let storage = self.types.normalize_for_storage(self.ctx, self.decls, ty);
         self.require_layout(self.facts[loc], ty);
-        if self.needs_array_properties(inst_id, existing, self.operand(value).origin) {
-            self.facts.set(loc, Ty::DYNAMIC);
-        } else if !self.types.is_open(storage) || self.types.is_open(existing) {
+        if !self.types.is_open(storage) || self.types.is_open(self.facts[loc]) {
             self.write_joined(inst_id, loc, storage);
+        }
+        if self.needs_array_properties(inst_id, self.facts[loc], self.operand(value).origin) {
+            self.facts.set(loc, Ty::DYNAMIC);
         }
         if self
             .index

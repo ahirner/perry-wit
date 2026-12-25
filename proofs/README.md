@@ -21,16 +21,16 @@
 | [Read bits](range.rs) | R2 | Operands that agree in the read bits give results that agree in the observed bits. `&` with a nonnegative mask reads no more bits than the mask has. `/`, `%`, `>>` and a shift count read every bit. | MIR follows the reads backward through a chain of `bigint` operations. |
 | [Rise](range.rs) | R2 | No result exceeds its first operand by more than the rise. A sum or difference reaches it. `/`, `%`, `>>` and `&` never exceed a nonnegative operand. | MIR follows an index backward along every path to a length. The requirement tightens by the rise of each operation, and a loop must return with one that is no stronger. |
 | [Length walk](slack.rs) | R2 | A claim that an index stays below a length holds before an operation or a comparison whenever the claim it moves to holds after it. A claim that reaches the length holds exactly if it leaves no room above it. | MIR supplies the paths, the rise of each operation and the comparisons. |
-| [Record fields](records.rs) | R3 | Pairing matches names, optionality and mutability on equal-length records. Joining passes both field types to the table and rebuilds the record in left-field order. | The [type table](adapters.rs) supplies compatibility and interning. Completeness of pairing assumes distinct names on the right. |
+| [Record fields](records.rs) | R2 | Two records join only if they describe one object. Each joined field admits the values of both. It can be absent if one of them can, and code writes it if it writes one of them. | The solver decides which records describe one object. |
 | [Shared records](records.rs) | R2 | A record that several types share has one slot for each of their fields, which holds the values of all of them. Each type reads a boxed slot as a boxed value. | The solver finds the types that share a record and boxes the slots without a common representation. |
 | [Type contents](form.rs) | R1 | The kind of a type determines which values it admits. A union admits what its members admit. A type covers another exactly when it admits each of its values. | See [Trusted contracts](#trusted-contracts). |
 | [Unions](unions.rs) | R2 | A union admits every value of its members, in one sorted form without repetition. A union of absences and types that list their functions lists its functions as well. | It can admit more: numbers, booleans and regular expressions merge, and promises beside other values become dynamic. |
-| [Type joins](joins.rs) | R2 | A join admits every value of both types without converting it. Bounded joins and joins of thrown values do too. Two records join only if they describe one object. | Termination is not proved. The depth limit and the comparison of shapes only choose between results that satisfy the law. |
+| [Type joins](joins.rs) | R2 | A join admits every value of both types without converting it. Bounded joins and joins of thrown values do too. | Termination is not proved. The depth limit and the comparison of shapes only choose between results that satisfy the law. |
 | [Type coverage](algebra.rs) | R2 | A positive answer means that the wide type admits every value of the narrow one. The summary of a type reports exactly whether it holds references and whether it lists functions. | A negative answer can be conservative. |
 | [Absent members](fields.rs) | R2 | Adding absences keeps every value and admits the added states. Removing them loses only the states that the result reports. | The caller names the states. |
 | [List items](unions.rs) | R2 | The item type of a list admits every item of each value that the type of the list admits. | Values outside the model have no items. |
 | [Slots](slots.rs) | R2 | Storing a value keeps everything that the slot admits and adds every value that passes the slot's check. A slot that holds only `null` or `undefined` checks nothing. | Generated code performs the check. |
-| [Object locations](locations.rs) | R2 | Merging two locations and writing to one lose no value or object that a location admits, and aliases stay aliases. A location of a whole object admits each object of every layout written to it. A location of a declared type stays one. Only its slots check a dynamic value. The values that a location held before it became dynamic are boxed. | See [Trusted contracts](#trusted-contracts). The solver decides which objects meet. |
+| [Object locations](locations.rs) | R2 | Merging two locations and writing to one lose no value or object that a location admits, and aliases stay aliases. A location of a whole object admits each object of every layout written to it. An annotated location stays annotated. The values that a location held before it became dynamic are boxed. | See [Trusted contracts](#trusted-contracts). The solver decides which objects meet. |
 | [Creation sites](rows.rs) | R2 | A site that has a row keeps it, whichever rows are added later. The location of the objects that an expression creates is part of its row. | The solver reads and fills the contents of a row. |
 | [Function ids](function_ids.rs) | R2 | Each id is given out once, whether it names a function of the source or one that the compiler adds. | The caller passes an id of the source as an original. |
 | [Absence tests](absence.rs) | R2 | A branch retains exactly the admitted states consistent with its test. Strict tests group omitted values with `undefined`. Loose tests also include `null`. | MIR supplies the input states and the branch outcome. |
@@ -46,7 +46,6 @@ Verus assumes the contracts in [the adapters](adapters.rs). [CI](../scripts/chec
 | `built_in` | The built-in types have the kinds in the constant table that production uses. |
 | `sound` | Every interned kind is sound, also those from code outside the checked modules: union members are sorted, distinct and not unions themselves, property names are distinct, and a promise has a reached value type. |
 | `interned` | Equal spellings share one name. |
-| `Table::pairable` | The answer for a pair of types never changes. |
 | `Table::contains_ty`, `Table::same_shape`, `Table::depth`, `Table::intern_symbol`, `supplied` | None: the proofs hold for any result. |
 | `Facts::join_layouts` | The result covers the type that it was given. Every location still admits the values and objects that it admitted, and aliases stay aliases. |
 | `Facts::mark`, `Facts::nests` | Neither changes a location. |
@@ -254,11 +253,15 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Facts::merge_layouts` | Drop the type of the merged location | Object locations |
 | `Facts::merge_layouts` | Merge a list with a whole object | Object locations |
 | `Locations::link` | Link the root to its alias | Object locations |
+| `Locations::link` | Drop the annotation of the merged location | Object locations |
+| `Locations::replace` | Drop the type that a dynamic location held | Object locations |
+| `Facts::join` | Drop the value that reached a dynamic location | Object locations |
 | `TypeTable::element` | Report no items for a tuple | List items |
 | `with_absences` | Omit `null` when both states are added | Absent members |
 | `TypeTable::partition_absences` | Report only the last removed state | Absent members |
 | `join_records` | Join the left field type with itself | Record fields |
-| `paired_records` | Pair fields that differ in optionality | Record fields |
+| `join_records` | Join records of two objects | Record fields |
+| `join_records` | Let a joined field be absent only if both can | Record fields |
 | `dense_indices` | Count the longest length as an index | Dense arrays, Number keys |
 | `byte_lengths` | Admit the word of -1 | Dense arrays |
 | `largest_allocation` | Ignore the header | Array capacity, Weak tables |

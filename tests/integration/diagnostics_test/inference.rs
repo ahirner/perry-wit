@@ -532,29 +532,22 @@ fn generic_specialization_budget_is_per_function() -> anyhow::Result<()> {
          function count(v):number {return consume(v);}",
     );
     api::compile_core(&program_with("dynamic-parameter.ts", &forwarded, &[]))?;
-    for (source, function, grows) in [
-        (finite.as_str(), "count", false),
-        (
-            "function grow<T>(value:T):number {return grow([value]);} export function run():number {return grow(1);}",
-            "grow",
-            true,
-        ),
-        (
-            "function grow<T,F>(f:F,x:T):number { return grow(f,[x]); } function inc(n:number):number {return n+1;} export function run():number { return grow(inc,1); }",
-            "grow",
-            true,
-        ),
+    let error = api::compile_core(&program_with("budget.ts", &finite, &[]))
+        .err()
+        .context("expected the per-function specialization budget to be exhausted")?;
+    assert_eq!(error.primary().code(), codes::UNSUPPORTED_CONSTRUCT);
+    assert!(
+        error
+            .to_string()
+            .contains("256 distinct argument lists reached for count"),
+        "{error}"
+    );
+    for growing in [
+        "function grow<T>(value:T):number {return grow([value]);} export function run():number {return grow(1);}",
+        "function grow<T,F>(f:F,x:T):number { return grow(f,[x]); } function inc(n:number):number {return n+1;} export function run():number { return grow(inc,1); }",
+        "function wrap(x, n) { return n <= 0 ? x : wrap([x], n - 1); } export function run(): number { wrap(1, 3); return 0; }",
     ] {
-        let error = api::compile_core(&program_with("budget.ts", source, &[]))
-            .err()
-            .context("expected the per-function specialization budget to be exhausted")?;
-        assert_eq!(error.primary().code(), codes::UNSUPPORTED_CONSTRUCT);
-        let expected = if grows {
-            format!("each recursive call of {function} nests the previous type of argument T")
-        } else {
-            format!("256 distinct argument lists reached for {function}")
-        };
-        assert!(error.to_string().contains(&expected), "{error}");
+        api::compile_core(&program_with("growing.ts", growing, &[]))?;
     }
     Ok(())
 }
@@ -623,7 +616,7 @@ fn deferred_local_reports_incompatible_native_writes_at_its_declaration() -> any
 }
 
 #[test]
-fn inference_engine_diagnostics_strip_internal_names_and_bound_recursion() -> anyhow::Result<()> {
+fn inference_engine_diagnostics_strip_internal_names() -> anyhow::Result<()> {
     for call in [
         "Object.keys(host)",
         "new Uint8Array(host)",
@@ -638,21 +631,6 @@ fn inference_engine_diagnostics_strip_internal_names_and_bound_recursion() -> an
         let span = err.primary().span().context("host module use")?;
         assert_eq!(span.file.to_string_lossy(), "host.ts", "{err}");
     }
-
-    // Polymorphic recursion hits the explicit specialization budget instead of diverging.
-    let poly = perry_wit::compile_core(
-        "function wrap(x, n) { return n <= 0 ? x : wrap([x], n - 1); }\nexport function run(): number { wrap(1, 3); return 0; }\n",
-        "poly.js",
-    )
-    .err()
-    .context("expected specialization limit diagnostic")?;
-    assert_eq!(poly.primary().code(), codes::UNSUPPORTED_CONSTRUCT);
-    assert!(
-        poly.primary()
-            .message()
-            .contains("each recursive call of wrap nests the previous type"),
-        "{poly}"
-    );
 
     let nested = format!("{}1{}", "[".repeat(17), "]".repeat(17));
     api::compile_core(&program_with(

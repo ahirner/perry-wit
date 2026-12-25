@@ -10,8 +10,9 @@ pub(super) struct Locations {
     parents: IdxVec<LocId, LocId>,
     /// The locations that hold the layout of an object. The others hold the type of its items.
     pub(super) objects: BitSet,
-    /// The locations of declared types. Only their slots check a dynamic value.
-    pub(super) annotated: BitSet,
+    /// The declared type of an object, or of the items of a list. Only its slots check a dynamic
+    /// value. A location without an annotation has an open type.
+    declared: IdxVec<LocId, Ty>,
     /// What dynamic locations hold in another form. The solver boxes these types.
     pub(super) outgrown: Vec<Ty>,
 }
@@ -33,16 +34,26 @@ impl Locations {
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).leads(root, root), old(self).leads(alias, alias), root.at() < alias.at(), ensures final(self).linked(old(self), alias, root)))]
     fn link(&mut self, alias: LocId, root: LocId) {
         self.parents[alias] = root;
-        if self.annotated.contains(alias.index()) {
-            self.annotated.insert(root.index());
+        if self.declared[root] == Ty::OPEN {
+            self.declared[root] = self.declared[alias];
         }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(changed => requires old(self).leads(root, root), within(old(self).ty(root), ty), ensures final(self).keeps(old(self)), final(self).leads(root, root), final(self).ty(root) == ty, final(self).stores(old(self), root, ty)))]
     fn replace(&mut self, root: LocId, ty: Ty) -> bool {
-        let changed = self.rows[root].ty != ty;
+        let before = self.rows[root].ty;
+        if ty == Ty::DYNAMIC {
+            self.outgrow(before);
+        }
         self.rows[root].ty = ty;
-        changed
+        before != ty
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures final(self).keeps(old(self)), final(self).boxes(ty), final(self).rows == old(self).rows, final(self).parents == old(self).parents, final(self).objects == old(self).objects, final(self).declared == old(self).declared, forall |held: Ty| #[trigger] boxed(old(self).outgrown@, held) ==> final(self).boxes(held)))]
+    fn outgrow(&mut self, ty: Ty) {
+        if ty != Ty::DYNAMIC {
+            self.outgrown.push(ty);
+        }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).leads(root, root), old(self).whole(root), itemizes(old(self).ty(root), items), ensures final(self).keeps(old(self)), final(self).follows(old(self)), !final(self).whole(root)))]
@@ -76,6 +87,9 @@ impl Facts {
         if self.values.rows[root].ty == next {
             self.values.replace(root, merged);
         }
+        if self.values.rows[root].ty == Ty::DYNAMIC {
+            self.values.outgrow(value);
+        }
         self.values.rows[root].ty != current
     }
 
@@ -100,21 +114,18 @@ impl Facts {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).values.valid(loc), ensures final(self).values.keeps(&old(self).values), final(self).values.declared(loc)))]
-    pub(super) fn annotate(&mut self, loc: LocId) {
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).values.valid(loc), ensures final(self).values.keeps(&old(self).values), final(self).values.annotation(loc) == if old(self).values.annotation(loc) == Ty::OPEN { ty } else { old(self).values.annotation(loc) }))]
+    pub(super) fn annotate(&mut self, loc: LocId, ty: Ty) {
         let root = self.values.root(loc);
-        self.values.annotated.insert(root.index());
+        if self.values.declared[root] == Ty::OPEN {
+            self.values.declared[root] = ty;
+        }
     }
 
-    /// The type that a value written to `slot` of the object at `loc` has to fit.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).values.valid(loc), ensures final(self).values.keeps(&old(self).values), out == if final(self).values.declared(loc) { slot } else { Ty::OPEN }))]
-    pub(super) fn annotation(&mut self, loc: LocId, slot: Ty) -> Ty {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).values.valid(loc), ensures final(self).values.keeps(&old(self).values), out == final(self).values.annotation(loc)))]
+    pub(super) fn annotation(&mut self, loc: LocId) -> Ty {
         let root = self.values.root(loc);
-        if self.values.annotated.contains(root.index()) {
-            slot
-        } else {
-            Ty::OPEN
-        }
+        self.values.declared[root]
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(changed => requires old(self).values.valid(loc), ensures final(self).values.keeps(&old(self).values)))]
@@ -155,10 +166,12 @@ impl Facts {
             self.store_list(types, root);
             self.store_list(types, alias);
         }
+        let held = self.values.rows[alias].ty;
         let merged = if self.nests(types, root, alias) {
+            self.values.outgrow(held);
             Ty::DYNAMIC
         } else {
-            self.values.rows[alias].ty
+            held
         };
         self.values.link(alias, root);
         // Readers of the retired location must resubscribe even when its type matched.
@@ -177,6 +190,7 @@ impl Locations {
     pub(super) fn push(&mut self, initial: Ty) -> LocId {
         let loc = self.rows.push(Value::pending(initial));
         self.parents.push(loc);
+        self.declared.push(Ty::OPEN);
         loc
     }
 
@@ -184,6 +198,7 @@ impl Locations {
         let span = self.rows.append_locations(initial.map(Value::pending));
         for loc in span.locations() {
             self.parents.push(loc);
+            self.declared.push(Ty::OPEN);
         }
         span
     }

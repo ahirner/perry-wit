@@ -44,7 +44,6 @@ use crate::{
     narrowing::{Delivery, Execution, Guards},
     shapes::{self, Declarations},
 };
-use eval::first_type_var_name;
 pub(crate) use facts::ProgramFlags;
 mod events;
 use events::{DynamicSource, Fact, Flag, Point};
@@ -160,6 +159,7 @@ enum Export<'a> {
     Wit,
 }
 
+#[derive(Clone, Copy)]
 struct InstanceReq<'a> {
     witness: Option<Export<'a>>,
     template: TemplateId,
@@ -515,17 +515,19 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn write_loc(&mut self, loc: LocId, value: Ty) {
         let value = self.join_arms(self.facts[loc], value);
         self.facts.write(self.types, loc, value);
-        if self.facts[loc] == Ty::DYNAMIC {
-            self.make_dynamic(value);
-        }
         self.box_members(loc);
+    }
+
+    fn box_outgrown(&mut self) {
+        while let Some(ty) = self.facts.values.outgrown.pop() {
+            self.make_dynamic(ty);
+        }
     }
 
     /// Makes a location dynamic if its members have no common native representation.
     fn box_members(&mut self, loc: LocId) {
         let stored = self.facts[loc];
         if matches!(self.types.kind(stored), TyKind::Union(_)) && self.boxed_members(stored) {
-            self.make_dynamic(stored);
             self.facts.write(self.types, loc, Ty::DYNAMIC);
         }
     }
@@ -750,6 +752,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut waves = 0usize;
         let mut reached = 0;
         loop {
+            self.box_outgrown();
             // Solve newly requested instances before replaying their readers.
             if self.worklist.is_empty()
                 && (reached != self.instances.len() || self.facts.pending.is_empty())

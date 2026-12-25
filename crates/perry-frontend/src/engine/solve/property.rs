@@ -500,6 +500,17 @@ impl Property {
 }
 
 impl Selector {
+    pub(super) fn reconfigured(self) -> Option<Property> {
+        let (Self::Member(Part::Getter | Part::Setter, key) | Self::Reconfigured(key)) = self
+        else {
+            return None;
+        };
+        match key {
+            Property::AnySymbol | Property::Symbol(_) => None,
+            _ => Some(key),
+        }
+    }
+
     pub(super) fn import_key(
         mut self,
         types: &mut TypeTable,

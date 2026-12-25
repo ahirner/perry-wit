@@ -1,6 +1,6 @@
 //! Specialize function and class instances.
 use super::*;
-use crate::engine::types::{ChildPairs, MAX_TYPE_DEPTH};
+use crate::engine::types::ChildPairs;
 
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn declared_arguments(&mut self, template: TemplateId) -> Result<Vec<Ty>> {
@@ -345,14 +345,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(id);
         }
 
-        if self.types.depth(args_key.0) > MAX_TYPE_DEPTH
-            && let Some(param) = self.growing_parameter(template, args_key, caller)
-        {
-            let name = hir_compat::function_label(&view.name);
-            let err = Diagnostic::unsupported(format!(
-                "each recursive call of {name} nests the previous type of argument {param}"
-            ));
-            return Err(self.hir.locations.annotate_call(err, call_byte_offset));
+        if let Some(index) = self.growing_argument(template, args_key, caller) {
+            let mut args = req.args.to_vec();
+            args[index] = self.settled_argument(template, index, args[index]);
+            return self.request_instance(InstanceReq { args: &args, ..req });
         }
         if self.template_counts[template] >= INSTANCE_BUDGET {
             self.refresh_reachability();
@@ -493,6 +489,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             } else {
                 bound_ty
             };
+            self.annotate_lists(declared, bound_ty);
             local_slots.push(bound_ty);
             if let Some(cloc) = self.collapsed_locals[local] {
                 self.write_loc(cloc, bound_ty);
@@ -583,23 +580,41 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(inst_id)
     }
 
-    fn growing_parameter(
+    /// The argument of a recursive call that contains the argument of the calling instance.
+    fn growing_argument(
         &mut self,
         template: TemplateId,
         next: ArgumentKey,
         caller: Option<InstanceId>,
-    ) -> Option<&str> {
-        let caller = &self.instances[caller?];
-        if caller.template != template {
-            return None;
-        }
-        let previous = self.argument_key(caller.args, None);
+    ) -> Option<usize> {
+        let earlier = std::iter::successors(caller, |&id| self.instances[id].caller)
+            .find(|&id| self.instances[id].template == template)?;
+        let previous = self.argument_key(self.instances[earlier].args, None);
         let [previous, next] = [previous, next].map(|key| self.types.tuple_slice(key.0));
-        let index = (previous.iter().zip(next)).position(|(&previous, &next)| {
-            previous != next && self.types.contains_ty(next, previous)
-        })?;
-        let view = self.index.view(template);
-        let param = view.params.get(index)?;
-        Some(first_type_var_name(&param.ty).unwrap_or(&param.name))
+        (previous.iter().zip(next)).position(|(&previous, &next)| {
+            previous != next
+                && self.types.may_reference(previous)
+                && self.types.contains_ty(next, previous)
+        })
+    }
+
+    fn settled_argument(&mut self, template: TemplateId, index: usize, value: Ty) -> Ty {
+        let declared = (self.index.view(template).params.get(index))
+            .and_then(|param| self.index.locals.row(param.id))
+            .map_or(Ty::OPEN, |local| local.declared);
+        if let Some(loc) = self.types.record_layout(value)
+            && let Some(shared) = self.record_location(declared)
+        {
+            let [layout, own] = [shared, loc].map(|loc| self.types.kind(self.facts.resolve(loc).1));
+            if self.types.describe_one_object(layout, own)
+                && self.facts.can_share_locations(self.types, shared, loc)
+            {
+                self.facts.merge_layouts(self.types, shared, loc);
+                self.box_members(shared);
+                return declared;
+            }
+        }
+        self.make_dynamic(value);
+        Ty::DYNAMIC
     }
 }

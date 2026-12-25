@@ -56,13 +56,12 @@ mod model {
     use super::*;
     impl Locations {
         pub(crate) open(super) spec fn valid(&self, loc: LocId) -> bool {
-            self.rows@.len() == self.parents@.len() && descending(self.parents@) && loc.at() < self.rows@.len()
+            self.rows@.len() == self.parents@.len() == self.declared@.len() && descending(self.parents@) && loc.at() < self.rows@.len()
         }
         pub(crate) open(super) spec fn rep(&self, loc: LocId) -> nat { end(self.parents@, loc.at() as nat) }
         pub(crate) open(super) spec fn ty(&self, loc: LocId) -> Ty { self.rows@[self.rep(loc) as int].ty }
         pub(crate) open(super) spec fn whole(&self, loc: LocId) -> bool { self.objects@.contains(self.rep(loc) as usize) }
-        /// The location belongs to a declared type.
-        pub(crate) open(super) spec fn declared(&self, loc: LocId) -> bool { self.annotated@.contains(self.rep(loc) as usize) }
+        pub(crate) open(super) spec fn annotation(&self, loc: LocId) -> Ty { self.declared@[self.rep(loc) as int] }
         pub(crate) open(super) spec fn describes(&self, loc: LocId, v: Content) -> bool {
             if self.whole(loc) { admits(self.ty(loc), v) } else { all_within(parts(v), self.ty(loc)) }
         }
@@ -71,7 +70,7 @@ mod model {
         }
         pub(crate) open(super) spec fn follows(&self, before: &Self) -> bool { forall |i: LocId, root: LocId| #[trigger] before.leads(i, root) ==> self.leads(i, root) }
         pub(crate) open(super) spec fn reads(&self, before: &Self) -> bool {
-            self.follows(before) && self.outgrown == before.outgrown && forall |i: LocId| #![trigger self.ty(i)] #![trigger self.declared(i)] before.valid(i) ==> self.ty(i) == before.ty(i) && self.whole(i) == before.whole(i) && self.declared(i) == before.declared(i)
+            self.follows(before) && self.outgrown == before.outgrown && forall |i: LocId| #![trigger self.ty(i)] #![trigger self.annotation(i)] before.valid(i) ==> self.ty(i) == before.ty(i) && self.whole(i) == before.whole(i) && self.annotation(i) == before.annotation(i)
         }
         pub(crate) open(super) spec fn boxes(&self, ty: Ty) -> bool { boxed(self.outgrown@, ty) }
         /// A location that holds a layout admits every object of the layout that reached it. Another one admits the value.
@@ -82,7 +81,7 @@ mod model {
         pub(crate) open(super) spec fn linked(&self, before: &Self, alias: LocId, root: LocId) -> bool {
             &&& self.rows == before.rows && self.objects == before.objects && self.outgrown == before.outgrown
             &&& self.leads(alias, root)
-            &&& forall |i: LocId| #[trigger] before.valid(i) && before.declared(i) ==> self.declared(i)
+            &&& forall |i: LocId| #[trigger] before.valid(i) && before.annotation(i) != Ty::OPEN ==> self.annotation(i) != Ty::OPEN
             &&& forall |i: LocId| #[trigger] before.valid(i) ==> self.valid(i) && self.rep(i) == if before.rep(i) == alias.at() { root.at() as nat } else { before.rep(i) }
         }
     }
@@ -108,7 +107,7 @@ mod model {
         /// A location never loses a value or an object that it admitted, and aliases stay aliases.
         /// The values that a location held before it became dynamic are boxed.
         open(super) spec fn keeps(&self, before: &Self) -> bool {
-            &&& forall |i: LocId| #[trigger] before.valid(i) ==> self.valid(i) && (self.whole(i) ==> before.whole(i)) && (before.declared(i) ==> self.declared(i)) && (self.whole(i) == before.whole(i) ==> within(before.ty(i), self.ty(i)))
+            &&& forall |i: LocId| #[trigger] before.valid(i) ==> self.valid(i) && (self.whole(i) ==> before.whole(i)) && (before.annotation(i) != Ty::OPEN ==> self.annotation(i) != Ty::OPEN) && (self.whole(i) == before.whole(i) ==> within(before.ty(i), self.ty(i)))
             &&& forall |i: LocId, v: Content| before.valid(i) && #[trigger] before.describes(i, v) ==> self.describes(i, v)
             &&& forall |i: LocId| #[trigger] before.valid(i) && self.whole(i) == before.whole(i) && self.ty(i) == Ty::DYNAMIC ==> self.boxes(before.ty(i))
             &&& forall |ty: Ty| #[trigger] boxed(before.outgrown@, ty) ==> self.boxes(ty)

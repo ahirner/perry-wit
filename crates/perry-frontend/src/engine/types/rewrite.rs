@@ -332,14 +332,14 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
     let extra = types.property("extra", Ty::BOOLEAN, false);
     let left = types.object(&[id, label], None);
     let right = types.object(&[label, id], None);
-    assert!(types.same_shape(left, right, false));
-    assert_eq!(types.join(left, right), left);
+    assert_eq!(types.join(left, right), types.union(&[left, right]));
+    assert_eq!(types.join_layout(left, right), left);
     let missing_label = types.property("label", Ty::NULL, true);
     let missing_id = types.property("id", Ty::NULL, false);
     let a = types.object(&[id, missing_label], None);
     let b = types.object(&[label, missing_id], None);
     for (first, second) in [(a, b), (b, a)] {
-        let joined = types.join(first, second);
+        let joined = types.join_layout(first, second);
         let props = types.closed_record(joined).unwrap();
         let fields = types.object_slice(props);
         for expected in [label, id] {
@@ -353,13 +353,6 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
             assert!(cases.contains(&Ty::NULL), "lost absent field in {cases:?}");
         }
     }
-
-    let more = types.object(&[extra, label, id], None);
-    assert!(!types.same_shape(left, more, true));
-    let mut required = label;
-    required.optional = false;
-    let required = types.object(&[required, id], None);
-    assert!(!types.same_shape(left, required, true));
 
     let a = types.object(&[id, label], Some(Ty::INT32));
     let b = types.object(&[extra, id], Some(Ty::DYNAMIC));

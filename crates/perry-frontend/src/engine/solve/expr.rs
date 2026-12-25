@@ -766,10 +766,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             )),
             Expr::Array(elements, _) => {
                 let array = self.array_literal(s, expr, elements, expected)?;
-                if expected.is_some_and(|ty| self.types.kind(ty).is_array())
-                    && let Some(loc) = self.types.object_layout(array)
-                {
-                    self.facts.annotate(loc);
+                if let Some(declared) = expected {
+                    self.annotate_lists(declared, array);
                 }
                 Ok(array)
             }

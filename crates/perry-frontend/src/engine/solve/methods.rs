@@ -235,7 +235,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         self.clear_site(s.inst, callee);
         if obj_ty == Ty::BOTTOM {
-            self.call_argument_types(s, call.args)?;
             return Ok(Ty::BOTTOM);
         }
         let (stripped, _) = self.types.strip_nullish(obj_ty);

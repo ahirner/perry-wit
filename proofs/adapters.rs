@@ -148,7 +148,7 @@ impl<K: Kind> Table<K> {
     #[verifier::external_body]
     pub fn contains_ty(&self, haystack: Ty, needle: Ty) -> bool { unimplemented!() }
     #[verifier::external_body]
-    pub fn same_shape(&self, a: Ty, b: Ty, widen: bool) -> bool { unimplemented!() }
+    pub fn same_shape(&self, a: Ty, b: Ty) -> bool { unimplemented!() }
     #[verifier::external_body]
     pub fn intern_symbol(&mut self, ctx: &context::Context, name: TypeName) -> NameId { unimplemented!() }
 }
@@ -197,11 +197,6 @@ pub mod utils { pub mod table { pub use super::super::HSet; } }
 verus! {
 #[derive(Clone, Copy, PartialEq, Eq, StructuralEq)]
 pub struct ObjectProp { pub name: NameId, pub ty: Ty, pub optional: bool, pub readonly: bool }
-impl<K: Kind> Table<K> {
-    pub uninterp spec fn pairs(&self, a: Ty, b: Ty, widen: bool) -> bool;
-    #[verifier::external_body]
-    pub fn pairable(&self, a: Ty, b: Ty, widen: bool) -> bool returns self.pairs(a, b, widen) { unimplemented!() }
-}
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, StructuralEq)]
 pub struct TypeHandle(u32);
 #[derive(Clone, Copy)]
