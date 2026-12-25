@@ -355,7 +355,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
 
         let member = self.member_type(s.inst, callee, stripped, name, class)?;
-        if member.is_some_and(|ty| self.types.may_call(ty))
+        if member.is_some()
             || matches!(stripped, Ty::DYNAMIC | Ty::OPEN)
             || self.boxed_members(stripped)
             || self.types.closed_record(stripped).is_some()

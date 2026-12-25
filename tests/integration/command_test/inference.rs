@@ -1113,13 +1113,14 @@ function containsOne(data: Series | Metrics) {
 }
 console.log(containsOne([1]));
 try { containsOne({some: 10}); } catch (e) { console.log(e.name); }
+try { ((data: Metrics) => data.some(n => n === 1))({some: 10}); } catch (e) { console.log(e.name); }
 function keys(unique) { return unique ? new Set([1]) : [1, 2]; }
 for (const unique of [true, false]) {
     const k = keys(unique);
     console.log(k instanceof Set ? k.size : k.length);
 }
 "#,
-            "1\n7 2 2\na\nb\ntrue function\nundefined\ntrue\nTypeError\n1\n2\n",
+            "1\n7 2 2\na\nb\ntrue function\nundefined\ntrue\nTypeError\nTypeError\n1\n2\n",
         ),
         (
             "implicit_conversion_calls_a_computed_method",
