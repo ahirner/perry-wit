@@ -364,7 +364,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Err(self.hir.locations.annotate_call(err, call_byte_offset));
             }
         }
-        let first_instance = self.template_counts[template] == 0;
         bump_count(&mut self.template_counts, template);
 
         if let Some(caller) = caller
@@ -541,9 +540,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.facts.alloc(initial)
             };
 
-        let original = (first_instance
-            && (witness.is_some() || matches!(view.kind, TemplateKind::Function)))
-        .then_some(view.func_id);
+        let original = (witness.is_some() || matches!(view.kind, TemplateKind::Function))
+            .then_some(view.func_id);
         let emitted_func_id = self.function_ids.assign(original)?;
         let emitted_name = if let Some(Export::Source(name)) = witness {
             name.to_owned()

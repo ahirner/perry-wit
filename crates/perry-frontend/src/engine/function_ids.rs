@@ -19,11 +19,14 @@ impl FunctionIds {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).sound(), original matches Some(id) ==> id <= old(self).last(), ensures final(self).sound(), final(self).last() >= old(self).last(), out matches Some(id) ==> final(self).gives(old(self), id)))]
     pub(super) fn next(&mut self, original: Option<u32>) -> Option<u32> {
-        if let Some(id) = original {
-            return Some(id);
-        }
-        self.last = self.last.checked_add(1)?;
-        self.given.insert(self.last as usize);
-        Some(self.last)
+        let id = match original {
+            Some(id) if !self.given.contains(id as usize) => id,
+            _ => {
+                self.last = self.last.checked_add(1)?;
+                self.last
+            }
+        };
+        self.given.insert(id as usize);
+        Some(id)
     }
 }
