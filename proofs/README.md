@@ -165,7 +165,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Solver::construct_class` | Keep the type arguments of a class that dynamic code reaches | `cases/prototypes.ts` |
 | `invoke_replaceable` | Call the built-in without comparing it with the member that the receiver holds | `cases/prototypes.ts` |
 | `Solver::may_resolve_natively` | Judge an array by its class only | `object_test::exports_observe_changes_that_other_exports_made` |
-| `Solver::request_instance` | Keep the arguments of a found instance apart from those of its parameters | `ecma.command.inferred-arrays` |
+| `Solver::request_instance` | Keep the arguments of a found instance apart from those of its parameters | `cases/text.ts` |
 | `Solver::request_instance` | Specialize for each empty list | `diagnostics_test::inference::generic_specialization_budget_is_per_function` |
 | `Absence::beyond` | Admit `undefined` for every element of a tuple | Absent elements |
 | `Absence::beyond` | Admit no absence for a source without a fixed length | Absent elements |
@@ -272,7 +272,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Facts::join` | Drop the old type or report no change | Stored types |
 | `Facts::write` | Announce nothing | Stored types |
 | `Facts::settle` | Settle a slot that already holds a type | Stored types |
-| `TypeTable::settle` | Store a layout without joining it | `engine::tests::a_list_that_holds_itself_keeps_one_layout` |
+| `TypeTable::settle` | Store a layout without joining it | `cases/accumulator.ts` |
 | `TypeTable::regroup` | Keep a union whose members became one | `engine::tests::a_union_follows_the_layouts_of_its_objects` |
 | `Solver::realize` | Leave an iterator without a location | `ecma.collection.iterators` |
 | `Solver::share_slots` | Leave the collection unchanged | `cases/inferred_arrays.ts` |
