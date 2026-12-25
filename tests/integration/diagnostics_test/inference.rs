@@ -504,6 +504,13 @@ fn generic_specialization_budget_is_per_function() -> anyhow::Result<()> {
     );
     api::compile_core(&program_with("callable-arrays.ts", &source, &[]))?;
 
+    let empty = "{ const items = []; total += size(items); items.push(1); }".repeat(257);
+    let source = format!(
+        "function size(items) {{return items.length;}}
+         export function run():number {{let total=0; {empty} return total;}}"
+    );
+    api::compile_core(&program_with("empty-arrays.ts", &source, &[]))?;
+
     // The first recursive call changes the key; the second reuses it.
     api::compile_core(&program_with(
         "finite.ts",

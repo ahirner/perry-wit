@@ -62,7 +62,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             Resolve(_) => {
                 let (plan, reason) = self.adoption(s.inst, first, 0, Adoption::Observe)?;
                 self.record_site(s.inst, expr, SiteResolution::Static(Resolve(plan)));
-                (plan.value(), reason)
+                let settled = self.types.promise_rejecting(plan.value(), reason);
+                let promise = self.created(s.inst, expr, settled);
+                if let ([value], TyKind::Promise(slot, _)) = (args, self.types.kind(promise))
+                    && matches!(plan, Settlement::Direct(_))
+                {
+                    self.record_coercion(s.inst, value, first, slot);
+                }
+                return Ok(promise);
             }
             Reject => {
                 self.record_site(s.inst, expr, SiteResolution::Static(Reject));

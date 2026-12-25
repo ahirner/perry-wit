@@ -166,6 +166,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `invoke_replaceable` | Call the built-in without comparing it with the member that the receiver holds | `cases/prototypes.ts` |
 | `Solver::may_resolve_natively` | Judge an array by its class only | `object_test::exports_observe_changes_that_other_exports_made` |
 | `Solver::request_instance` | Keep the arguments of a found instance apart from those of its parameters | `ecma.command.inferred-arrays` |
+| `Solver::request_instance` | Specialize for each empty list | `diagnostics_test::inference::generic_specialization_budget_is_per_function` |
 | `Absence::beyond` | Admit `undefined` for every element of a tuple | Absent elements |
 | `Absence::beyond` | Admit no absence for a source without a fixed length | Absent elements |
 | `Body::is_detached` | Count only host entries as bodies without a call edge | Unreported changes |
@@ -273,6 +274,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Facts::settle` | Settle a slot that already holds a type | Stored types |
 | `TypeTable::settle` | Store a layout without joining it | `engine::tests::a_list_that_holds_itself_keeps_one_layout` |
 | `TypeTable::regroup` | Keep a union whose members became one | `engine::tests::a_union_follows_the_layouts_of_its_objects` |
+| `Solver::eval_static_call` | Leave a resolved function unconverted | `cases/async_iteration.ts` |
 | `Dictionary::set` | Append a row for a key that the dictionary has | `cases/inferred_dictionaries.ts` |
 | `Dictionary::remove` | Ignore the deletion | `cases/inferred_dictionaries.ts` |
 | `TypeTable::element` | Report no items for a tuple | List items |
