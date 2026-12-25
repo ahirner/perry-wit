@@ -293,7 +293,7 @@ pub(crate) fn lower_module<'r>(
         world,
         &mut types,
     )?;
-    types.collections = builtins::collections(ctx, &decls);
+    types.absence_storage = builtins::absence_storage(ctx, &decls);
     let resources = std::mem::take(&mut source.resources);
     let (solved, exports) = solve::solve(
         ctx,

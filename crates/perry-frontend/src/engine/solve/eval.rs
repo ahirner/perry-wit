@@ -782,7 +782,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     hir_compat::Availability::Known(true) => value,
                     hir_compat::Availability::Known(false) => Ty::VOID,
                     hir_compat::Availability::Test(_) => {
-                        self.types.with_absences(value, Absence::Undefined)
+                        let missing = self.missing_element(s, element.value)?;
+                        self.types.with_absences(value, missing)
                     }
                 };
                 if let Some(local) = self.index.local_idx(element.id) {
@@ -799,6 +800,19 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         Ok(exits)
+    }
+
+    fn missing_element(&mut self, s: &mut EvalState, element: &'h Expr) -> Result<Option<Absence>> {
+        let Some((source, hir_compat::MemberKey::Computed(index, _))) = hir_compat::member(element)
+        else {
+            return Ok(Absence::beyond(None, None));
+        };
+        let source = self.eval_expr(s, source)?;
+        let length = match self.types.kind(source) {
+            TyKind::Tuple(items) => Some(self.types.ty_slice(items).len()),
+            _ => None,
+        };
+        Ok(Absence::beyond(hir_compat::tuple_position(index), length))
     }
 
     /// Publishing only the empty branch of a built-in such as pop() can

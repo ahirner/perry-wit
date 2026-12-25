@@ -8,7 +8,7 @@ use crate::{
 };
 use perry_hir::ir::{BinaryOp, Expr, LogicalOp};
 use perry_mir::{
-    BinaryKind, ValueIntrinsic as Intrinsic, ValueKind as Kind,
+    AbsenceStorage, BinaryKind, ValueIntrinsic as Intrinsic, ValueKind as Kind,
     iteration::{IterableRecord, IteratorView},
 };
 use pliron::context::Context;
@@ -23,12 +23,20 @@ pub(super) fn native_kind(ctx: &Context, decls: &Declarations<'_>, kind: TyKind)
     Kind::builtin(name.get(ctx))
 }
 
-pub(super) fn collections(ctx: &Context, decls: &Declarations<'_>) -> Vec<shapes::TypeName> {
-    ["Map", "Set", "WeakMap", "WeakSet"]
-        .map(|name| shapes::TypeName::new(ctx, name.into()))
+/// How objects of the built-in generic types store absences.
+pub(super) fn absence_storage(
+    ctx: &Context,
+    decls: &Declarations<'_>,
+) -> Vec<(shapes::TypeName, AbsenceStorage)> {
+    let collections = ["Map", "Set", "WeakMap", "WeakSet"];
+    let iterators = IteratorView::ALL.iter().map(|view| view.name());
+    (collections
         .into_iter()
-        .filter(|&name| decls.unshadowed(name))
-        .collect()
+        .map(|name| (name, AbsenceStorage::Growing)))
+    .chain(iterators.map(|name| (name, AbsenceStorage::ReadOnly)))
+    .map(|(name, storage)| (shapes::TypeName::new(ctx, name.into()), storage))
+    .filter(|&(name, _)| decls.unshadowed(name))
+    .collect()
 }
 
 pub(super) fn typed_array(ctx: &Context, decls: &Declarations<'_>, kind: TyKind) -> Option<Kind> {
