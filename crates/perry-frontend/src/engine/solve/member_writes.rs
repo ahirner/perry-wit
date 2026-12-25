@@ -193,6 +193,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     );
                     return Ok(());
                 } else {
+                    let name = self.types.intern_name(property);
+                    if self.facts.assigned.insert(name.index()) {
+                        self.facts.mark(Fact::Flag(Flag::Assigned(name)));
+                    }
                     self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
                     self.record_coercion(s.inst, value, val_ty, Ty::DYNAMIC);
                     return Ok(());

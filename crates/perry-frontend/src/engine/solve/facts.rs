@@ -15,6 +15,7 @@ pub(super) struct Facts {
     pub(super) escaped_constructors: BitSet,
     pub(super) dynamic_epoch: u32,
     pub(super) identified: BitSet,
+    pub(super) assigned: BitSet,
     /// All objects of a declared record type share one location.
     pub(super) records: IdxVec<Ty, Option<LocId>>,
     pub(super) flags: ProgramFlags,
@@ -241,6 +242,7 @@ impl Facts {
             Flag::Escape(id) => self.escaping.contains(id.index()),
             Flag::Dynamic(id) => self.dynamic.contains(id.index()),
             Flag::Identity(id) => self.identified.contains(id.index()),
+            Flag::Assigned(name) => self.assigned.contains(name.index()),
             Flag::EscapedConstructor(id) => self.escaped_constructors.contains(id.0 as usize),
         }
     }

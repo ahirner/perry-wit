@@ -1383,3 +1383,19 @@ function makeVault() {
 }
 // A module, so the oracle runs it in strict mode, as every compiled program runs.
 export {};
+
+{
+  class Meter { n = 1; constructor() { this.add = this.add.bind(this); } add(by: number): number { this.n += by; return this.n; } read(): number { return this.n; } }
+  class Loud extends Meter { read(): number { return super.read() + 100; } }
+  class Box<T> { v: T; constructor(v: T) { this.v = v; } get(): T { return this.v; } }
+  const meter = new Meter(), plain = new Meter(), loud: Meter = new Loud(), face: { read(): number } = new Meter();
+  const add = meter.add;
+  const sum = [1, 2].map(add).join();
+  meter.read = () => 7;
+  face.read = () => 8;
+  loud.read = function () { return this.n + 50; };
+  const boxes: any[] = [new Box(3), new Box("three")], box = new Box(1);
+  box.get = () => 4;
+  console.log("replaced-methods", sum, meter.read(), plain.read(), loud.read(), new Loud().read(), face.read(),
+    boxes.map((b) => b.get()).join(), box.get() * 2);
+}

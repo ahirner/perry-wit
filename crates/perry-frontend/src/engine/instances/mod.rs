@@ -269,6 +269,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         cls.constructor = cinst
             .ctor_inst
             .or(own_init)
+            .filter(|id| self.solved.live_instances.contains(id.index()))
             .map(|id| {
                 self.plan_function(
                     id,

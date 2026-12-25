@@ -321,6 +321,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             let class = self.class_insts[id].class;
             self.index.prototype_member(class, name, MemberKind::Method)
         });
+        let member = self.types.intern_name(name);
+        if method.is_some() && self.facts.query(s.inst, Flag::Assigned(member)) {
+            return self.eval_dynamic_method(s, call, object, stripped, name);
+        }
         let context = method.map(|template| (template, Ty::VOID));
         let (arg_tys, spread) = self.call_inputs(s, call.args, context)?;
         if let Some(args) = call.args.plain()

@@ -155,6 +155,8 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Solver::presence` | Count the built-in method itself as one that hides it | `lower::tests::nullable_property_guards_follow_control_flow` |
 | `Solver::hides_builtin` | Ask in modules that the compiler provides | `node.buffer.conversions` |
 | `std_json_instanceof` | Compare the class of the value and ignore its prototype | `object_test::exports_observe_changes_that_other_exports_made` |
+| `Solver::eval_method_call` | Call the method of a class although the program assigns a property of that name to an instance | `cases/prototypes.ts` |
+| `Solver::construct_class` | Keep the type arguments of a class that dynamic code reaches | `cases/prototypes.ts` |
 | `invoke_replaceable` | Call the built-in without comparing it with the member that the receiver holds | `cases/prototypes.ts` |
 | `Solver::may_resolve_natively` | Judge an array by its class only | `object_test::exports_observe_changes_that_other_exports_made` |
 | `Solver::align_layouts` | Keep the arguments of one instance apart once they differ | `ecma.command.inferred-arrays` |

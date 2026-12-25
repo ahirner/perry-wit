@@ -557,7 +557,11 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn is_non_site_root(&self, inst_id: InstanceId) -> bool {
         let inst = &self.instances[inst_id];
-        inst.caller.is_none() || self.index.view(inst.template).kind.constructs_instance()
+        if !self.index.view(inst.template).kind.constructs_instance() {
+            return inst.caller.is_none();
+        }
+        let class = inst.receiver.and_then(Receiver::class);
+        !class.is_some_and(|id| self.replaced_class(&self.class_insts[id]))
     }
 
     fn boxed_builtin_targets(&self) -> impl Iterator<Item = InstanceId> + '_ {

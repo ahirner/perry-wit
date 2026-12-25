@@ -67,10 +67,12 @@ pub(super) enum Flag {
     /// The closure template's values are compared with each other, so each evaluation allocates
     /// an environment that identifies it, even without captures.
     Identity(TemplateId),
+    /// The program assigns the property to a class instance that declares no such field.
+    Assigned(NameId),
 }
 
 /// The number of [Fact] kinds.
-pub(super) const KINDS: usize = 16;
+pub(super) const KINDS: usize = 17;
 
 impl Reader {
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.index()))]
@@ -101,6 +103,7 @@ impl Fact {
             Self::Flag(Flag::Dynamic(id)) => (2, id.index()),
             Self::Flag(Flag::EscapedConstructor(id)) => (3, id.0 as usize),
             Self::Flag(Flag::Identity(id)) => (4, id.index()),
+            Self::Flag(Flag::Assigned(name)) => (16, name.index()),
             Self::Source(source) => (5, source.index()),
             Self::Exception(ty) => (6, ty.index()),
             Self::ReachedPrototype(home) => (15, home as usize),

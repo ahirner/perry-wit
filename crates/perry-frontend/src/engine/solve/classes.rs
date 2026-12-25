@@ -137,7 +137,10 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<ClassInstId> {
         let count = self.index.class(cid).declaration.type_params.len();
         let hierarchy = self.index.class(cid).hierarchy;
-        let class_args = if hierarchy {
+        let reflective = count != 0
+            && (self.index.class(cid).identity_template().zip(caller))
+                .is_some_and(|(tid, reader)| self.facts.query(reader, Flag::Dynamic(tid)));
+        let class_args = if hierarchy || reflective {
             vec![Ty::DYNAMIC; count]
         } else if !explicit.is_empty() {
             explicit
@@ -288,6 +291,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             let target = self.facts.read_storage(reader, slot).1;
             self.require_layout(target, source);
         }
+    }
+
+    pub(super) fn replaced_class(&self, instance: &ClassInst) -> bool {
+        !instance.mode.reflective()
+            && (self.index.class(instance.class).identity_template())
+                .is_some_and(|template| self.facts.dynamic.contains(template.index()))
     }
 
     fn class_arm(&mut self, class: ClassInstId) -> Result<BoxedId> {
