@@ -37,11 +37,17 @@ level and boundary.
    A review ends with the failing law.
 6. **Bound cost by the program being compiled.** Choose the bound before
    reading the implementation. Descriptor transfer may read ΔP entries, one
-   per newly enabled pair of distinct export and consumer. Guard cost clauses
-   with `work()` or `space()` from `proofs/verify.rs`. `BoundedGrowth`
-   contracts measure the growth of compiled programs.
-7. **Challenge a new or changed law** as described under
-   [Mutations](../../../proofs/README.md#mutations).
+   per newly enabled delivery. Guard cost clauses with `work()` or `space()`
+   from `proofs/verify.rs`. `BoundedGrowth` contracts measure the growth of
+   compiled programs.
+7. **Challenge a new or changed law.** Verify the unchanged sources. In a
+   disposable checkout, apply a few fitting defects one at a time and keep
+   `proofs/` unchanged. Use [rows](../../../proofs/README.md#mutations) of the
+   affected guarantee, a new defect in the changed decision or candidates from
+   `cargo mutants --workspace --list --in-diff changes.diff`. The diagnostic
+   must point at the guarantee's contract. A timeout decides nothing. Add a
+   row when the proofs had accepted the defect. A changed function body alone
+   needs only the usual proof and test runs.
 8. **Run real programs.** After a solver or lowering change, run jq-ts and Zod
    from `tests/upstream` before polishing proofs. jq-ts has failed to compile
    on a tree whose proofs, contracts and integration tests all passed. A new
