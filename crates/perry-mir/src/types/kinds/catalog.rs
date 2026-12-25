@@ -135,6 +135,12 @@ impl ValueKind {
         }
     }
 
+    /// Whether ToPrimitive of the value reads only built-in methods.
+    #[cfg_attr(verus_keep_ghost, verus_spec(native => ensures native ==> self.class() is Some && !(self is Record || self is Callable)))]
+    pub fn converts_natively(self) -> bool {
+        !matches!(self, Self::Record | Self::Callable | Self::Json)
+    }
+
     pub fn is_temporal(self) -> bool {
         matches!(self, Self::Instant | Self::PlainDate | Self::PlainDateTime)
     }

@@ -77,12 +77,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
         hint: &str,
     ) -> Result<Value> {
-        let value = match Kind::of(ctx, value.get_type(ctx)) {
-            // A typed object converts through its methods, which the solver boxed.
-            Some(Kind::Record | Kind::Callable) => self.box_json(ctx, value)?,
-            Some(Kind::Json) => value,
-            _ => return Ok(value),
-        };
+        if Kind::of(ctx, value.get_type(ctx)).is_none_or(Kind::converts_natively) {
+            return Ok(value);
+        }
+        let value = self.box_json(ctx, value)?;
         let (Primitive::Guest(result) | Primitive::Builtin(result)) =
             self.primitive(ctx, value, hint)?;
         Ok(result)

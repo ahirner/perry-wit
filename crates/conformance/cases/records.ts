@@ -758,3 +758,14 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
   console.log("found-values", absent.x, removed.x, [1, "a", { n: 4 }].map(size).join(), JSON.stringify(wrap({ a: 1 }, 3)),
     grow(1, 20), cell.n, typeof pick(1).x.set, pick(0).x, JSON.stringify(filled), keyed[key], rows[0]![0] * 2);
 }
+
+{
+  let calls = "";
+  const two = () => ({ valueOf() { calls += "v"; return 2; } });
+  const cell: any = { y: 1 }, row: any[] = [1, "x"];
+  cell.y = two();
+  row[0] = two();
+  let caught = "";
+  try { throw two(); } catch (error: any) { caught = [error + 1, error * 2, error > 1].join(); }
+  console.log("converted-objects", cell.y + 1, cell.y > 1, -cell.y, row[0] + 1, row[0] < row[1], caught, calls);
+}
