@@ -141,8 +141,11 @@ impl<'h> ModuleIndex<'h> {
                             );
                         }
                         if !flags.is_explicit() {
-                            self.locals.rows[local].annotation =
-                                scan.types.intern_hir(scan.ctx, ty, true);
+                            let inferred = scan.types.intern_hir(scan.ctx, ty, true);
+                            let read = init.as_ref().filter(|_| inferred == Ty::OPEN);
+                            self.locals.rows[local].annotation = read
+                                .and_then(|init| self.annotated_type(scan, init))
+                                .unwrap_or(inferred);
                         }
                         self.locals.rows[local].role = iteration;
                         scan.bindings
@@ -320,6 +323,45 @@ impl<'h> ModuleIndex<'h> {
         self.scan_operand(scan, expr, owner, LocalFlags::INSPECT_TYPED, None);
     }
 
+    pub(super) fn annotated_type(&self, scan: &mut ScanCtx<'h, '_>, expr: &Expr) -> Option<Ty> {
+        if let Expr::LocalGet(id) = expr {
+            let local = self.locals.row(*id)?;
+            return if local.declared_dynamic() {
+                Some(Ty::DYNAMIC)
+            } else {
+                Some(local.annotation).filter(|&ty| ty != Ty::OPEN)
+            };
+        }
+        if let Expr::Call { callee, .. } = expr {
+            if let Expr::FuncRef(id) = callee.as_ref() {
+                let view = self.view(self.template_of_func(*id)?);
+                return view.explicit_return.then_some(view.result);
+            }
+            let callee = self.annotated_type(scan, callee)?;
+            return match scan.types.kind(callee) {
+                crate::engine::types::TyKind::Signature { result, .. } => Some(result),
+                _ => None,
+            };
+        }
+        let (object, key) = hir_compat::member(expr)?;
+        let object = self.annotated_type(scan, object)?;
+        let (ctx, decls) = (scan.ctx, scan.decls);
+        let member = match key {
+            hir_compat::MemberKey::Named(name, _) => {
+                crate::engine::builtins::property_type(ctx, decls, scan.types, object, name)
+            }
+            hir_compat::MemberKey::Computed(index, _) => {
+                let position = hir_compat::tuple_position(index);
+                crate::engine::builtins::index_type(ctx, decls, scan.types, object, position)
+            }
+        }?;
+        Some(if member == Ty::OPEN {
+            Ty::DYNAMIC
+        } else {
+            member
+        })
+    }
+
     fn scan_operand(
         &mut self,
         scan: &mut ScanCtx<'h, '_>,
@@ -381,6 +423,9 @@ impl<'h> ModuleIndex<'h> {
             self.record_local_use(scan, *id, owner, access);
         }
         let site = self.expressions.register(expr);
+        if let Some((object, _)) = hir_compat::member(expr) {
+            scan.receivers.push((site, object));
+        }
         let name = match expr {
             Expr::ExternFuncRef { name, .. }
             | Expr::StaticFieldSet {

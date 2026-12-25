@@ -222,13 +222,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         args: &[Ty],
         call: Construction<'_>,
     ) {
-        let direct = match call {
+        let call = match call {
             Construction::Direct(reader, expressions)
                 if self.class_insts[class].mode.reflective() =>
             {
                 self.coerce_arguments(reader, expressions, args, Ty::DYNAMIC);
-                None
+                Construction::Dynamic(reader)
             }
+            call => call,
+        };
+        let direct = match call {
             Construction::Direct(_, expressions) => Some(expressions),
             _ => None,
         };

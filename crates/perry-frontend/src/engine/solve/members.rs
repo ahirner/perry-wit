@@ -651,6 +651,15 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.make_dynamic(stripped);
         }
         if let Some(ty) = self.member_type(s.inst, site, stripped, property, class)? {
+            if ty != Ty::DYNAMIC
+                && self.types.may_be_undefined(ty)
+                && self.record_shape(stripped).is_some()
+                && self.may_inherit(s.inst, object, property)
+            {
+                self.make_dynamic(stripped);
+                self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
+                return Ok(Ty::DYNAMIC);
+            }
             if !self.guards.is_empty()
                 && !matches!(ty, Ty::DYNAMIC | Ty::BOTTOM | Ty::OPEN)
                 && !self.calls_accessor(s.inst, site)
@@ -663,6 +672,18 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             return Ok(ty);
+        }
+        let homes = self.prototypes(self.types.kind(stripped));
+        let missing = (homes.iter().flat_map(|home| home.chain()))
+            .find(|&&home| crate::engine::boundary::lacks(home, property));
+        if let Some(home) = missing
+            && !self.protocol_write(s.inst, property)
+        {
+            return Err(Diagnostic::unsupported(format!(
+                "{}.prototype.{property} is not supported yet",
+                home.name()
+            ))
+            .with_fallback_span(self.hir.locations.member_span(byte_offset)));
         }
         if self.own_error_property(stripped, property) || self.native_properties(stripped) {
             self.make_dynamic(stripped);
@@ -696,7 +717,17 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             return Ok(Ty::DYNAMIC);
         }
-        Ok(Ty::OPEN)
+        if stripped == Ty::OPEN || self.lacks_dynamic_form(stripped) {
+            return Ok(Ty::OPEN);
+        }
+        self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
+        Ok(Ty::DYNAMIC)
+    }
+
+    pub(super) fn lacks_dynamic_form(&self, ty: Ty) -> bool {
+        self.resource_owner(ty).is_some()
+            || builtins::native_kind(self.ctx, self.decls, self.types.kind(ty))
+                .is_some_and(perry_mir::ValueKind::is_temporal)
     }
 
     /// Whether `property` of `receiver` is an own property of an `Error` object such as
@@ -722,12 +753,8 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Option<(Ty, Vec<Ty>)> {
         let guards = self.guards.properties(path);
         guards.clone().next()?;
-        let shape = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-            .structure(receiver)?;
-        let TyKind::Union(arms) = self.types.kind(shape) else {
-            return None;
-        };
-        let mut kept = self.types.ty_slice(arms).to_vec();
+        let mut kept = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+            .flatten(&[receiver], 0);
         let arms = kept.len();
         kept.retain(|&arm| {
             !guards.clone().any(|(name, label, equal)| {
@@ -776,6 +803,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.operand(object).origin,
             origins::Probe::Field(name),
         )
+    }
+
+    fn may_inherit(&mut self, inst: InstanceId, object: &'h Expr, property: &str) -> bool {
+        let field = Property::Field(self.types.intern_name(property));
+        let origin = self.operand(object).origin;
+        self.has_property(inst, origin, origins::Probe::Prototype(field))
     }
 
     fn iterator_member(&mut self, inst: InstanceId, site: &'h Expr, property: &str) -> bool {

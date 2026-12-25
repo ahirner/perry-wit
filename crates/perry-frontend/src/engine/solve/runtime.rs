@@ -481,10 +481,7 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn conversion_may_change(&mut self, reader: InstanceId, ty: Ty) -> bool {
-        // Temporal values have no dynamic form on which to install a conversion hook.
-        let temporal = builtins::native_kind(self.ctx, self.decls, self.types.kind(ty))
-            .is_some_and(perry_mir::ValueKind::is_temporal);
-        !temporal && self.conversion_changed(reader)
+        !self.lacks_dynamic_form(ty) && self.conversion_changed(reader)
     }
 
     fn conversion_changed(&mut self, reader: InstanceId) -> bool {

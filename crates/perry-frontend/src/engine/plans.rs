@@ -1,7 +1,7 @@
 //! Sparse expression and binding decisions in each emitted body.
 use super::{
     solve::{SiteEntry, SiteResolution, Solved},
-    types::{DeclaredId, IdxVec, InstanceId, LocalIdx, LocalPlanSpan, PlanSpan, Pool},
+    types::{DeclaredId, Idx, IdxVec, InstanceId, LocalIdx, LocalPlanSpan, PlanSpan, Pool},
 };
 use perry_hir::{
     ir::{ClassField, Expr, Stmt},
@@ -31,6 +31,8 @@ pub(crate) struct Expressions<'h> {
     pub(super) literals: SiteRows<&'h [ClassField]>,
     pub(super) controls: SiteRows<ExprIdx>,
     pub(super) annotations: SiteRows<super::types::Ty>,
+    /// Member reads whose receiver is declared without `null`, or reached through `any`.
+    pub(super) present_receivers: super::BitSet,
 }
 
 impl<'h> Expressions<'h> {
@@ -43,6 +45,11 @@ impl<'h> Expressions<'h> {
     pub(crate) fn is_dispose_key(&self, index: &Expr) -> bool {
         crate::hir_compat::is_dispose_symbol(index)
             || matches!(index, Expr::LocalGet(id) if self.dispose_aliases.binary_search(id).is_ok())
+    }
+
+    pub(crate) fn declares_present_receiver(&self, expr: &Expr) -> bool {
+        self.index(expr)
+            .is_some_and(|site| self.present_receivers.contains(site.index()))
     }
 
     pub(crate) fn annotation(

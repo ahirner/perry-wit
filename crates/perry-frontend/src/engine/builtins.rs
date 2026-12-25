@@ -140,7 +140,11 @@ pub(crate) fn iterated_element(
                 return Some(item);
             }
             if let Some((GeneratorKind::Sync, yielded)) = generator(ctx, decls, types, ty) {
-                return Some(yielded);
+                return Some(if types.may_reference(yielded) {
+                    Ty::DYNAMIC
+                } else {
+                    yielded
+                });
             }
             let view = IterableRecord::from_type_name(name)?.view();
             let item = match view {

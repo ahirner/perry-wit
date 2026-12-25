@@ -546,6 +546,9 @@ impl<'a, 'h> Resolver<'a, 'h> {
             && let &[key, value] = arguments
         {
             let keys = self.flatten(&[key], depth + 1);
+            if keys.contains(&Ty::SYMBOL) {
+                return Some((Ty::DYNAMIC, depth));
+            }
             let mut fields = Vec::new();
             for key in keys {
                 let TyKind::Literal(name) = self.types.kind(key) else {

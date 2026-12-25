@@ -708,7 +708,11 @@ impl<'h> Solver<'h, '_> {
         source: &Expr,
         ty: Ty,
     ) -> Option<Vec<ObjectProp>> {
-        let fields = self.object_props_of(ty)?;
+        let mut fields = self.object_props_of(ty)?;
+        for field in &mut fields {
+            let name = self.types.name_str(field.name).to_owned();
+            field.ty = self.stored_field(reader, ty, &name, field.ty);
+        }
         let inspected =
             self.inspect_properties(reader, self.operand(source).origin, Inventory::Own);
         let closed = inspected.keys.iter().all(|&(part, k)| {

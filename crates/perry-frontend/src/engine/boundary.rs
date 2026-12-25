@@ -681,4 +681,5 @@ struct ScanCtx<'h, 'a> {
     bindings: IdxVec<TemplateId, Vec<(LocalIdx, Binding<'h>)>>,
     defined_locals: BitSet,
     external_uses: Vec<(TemplateId, LocalId, Access, bool)>,
+    receivers: Vec<(ExprIdx, &'h Expr)>,
 }

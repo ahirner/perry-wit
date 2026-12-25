@@ -138,6 +138,17 @@ pub fn projected_cases(
     result: TypeHandle,
 ) -> Result<Vec<(String, bool)>> {
     let source = VariantType::of(ctx, source)?;
+    if result.deref(ctx).is::<crate::ValueUnionType>() {
+        let members = VariantType::of(ctx, result)?;
+        let members = members.cases();
+        if !members
+            .iter()
+            .all(|(tag, ty)| source.case(tag) == Some(*ty))
+        {
+            return pliron::verify_err_noloc!(InvalidVariant);
+        }
+        return Ok(members.iter().map(|(tag, _)| (tag.clone(), true)).collect());
+    }
     let cases = source
         .cases()
         .iter()

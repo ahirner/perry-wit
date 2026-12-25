@@ -735,3 +735,26 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
   const settle = (q: any) => { const read = q(); q = 0; return read + q; };
   console.log("outgrown-slots", both[0]!.x.read(), typed.x.twice, typed.x.read(), settle(() => "ok"));
 }
+
+{
+  const absent: { x?: number } = {}, removed: any = { x: 1, y: 2 };
+  delete removed.x;
+  for (const heir of [absent, removed]) Object.setPrototypeOf(heir, { x: 5 });
+  const size = (x: number | string | { n: number }) => typeof x === "object" ? x.n : x;
+  const wrap = (x: any, n: number): any => n <= 0 ? x : wrap([x], n - 1);
+  const grow = <T>(value: T, n: number): number => n === 0 ? 0 : 1 + grow([value], n - 1);
+  const cell = { n: 1 };
+  function* cells(): Generator<{ n: number }> { yield cell; yield cell; }
+  for (const found of cells()) found.n++;
+  const full = { x: new Map([["k", 1]]) }, empty = { x: null as any };
+  const pick = (n: number): { x: any } => n ? full : empty;
+  const filled = [1, 2, 3];
+  filled.fill({ tag: "v" } as any, 1);
+  const key = Symbol("key"), keyed: Record<symbol | string, any> = {};
+  keyed[key] = 1;
+  const rows: Array<[number, string]> = [];
+  const push = (to: Array<[number, string]>) => { to.push([3, "b"]); };
+  push(rows);
+  console.log("found-values", absent.x, removed.x, [1, "a", { n: 4 }].map(size).join(), JSON.stringify(wrap({ a: 1 }, 3)),
+    grow(1, 20), cell.n, typeof pick(1).x.set, pick(0).x, JSON.stringify(filled), keyed[key], rows[0]![0] * 2);
+}

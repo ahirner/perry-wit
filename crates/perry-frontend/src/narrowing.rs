@@ -217,7 +217,7 @@ impl<'s> Guards<'s> {
             .filter_map(|fact| match fact {
                 Fact::NotNull => Some(Absence::Null),
                 Fact::Defined => Some(Absence::Undefined),
-                Fact::Array(true) => Some(Absence::Both),
+                Fact::Array(true) | Fact::Tag(Discriminant::Property(_), ..) => Some(Absence::Both),
                 _ => None,
             })
             .reduce(Absence::join)

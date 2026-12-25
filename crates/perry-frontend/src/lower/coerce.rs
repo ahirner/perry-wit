@@ -128,22 +128,16 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let locations = &self.shapes.locations;
         use crate::engine::types::LocalFlags;
-        let object = hir_compat::member(site).map(|(object, _)| object);
-        let root = std::iter::successors(object, |&part| {
-            hir_compat::member(part).map(|(object, _)| object)
-        })
-        .last();
-        let dynamic_or_asserted = if let Some(Expr::LocalGet(id)) = root {
-            let info = self.shapes.specialization.instances.local(*id)?;
-            info.declared_dynamic()
-                || matches!(object, Some(Expr::LocalGet(_)))
-                    && info.flags.contains(LocalFlags::NON_NULL_ASSERTION)
-                    && !info.reassigned()
+        let plans = &self.shapes.specialization.instances;
+        let asserted = if let Some((Expr::LocalGet(id), _)) = hir_compat::member(site) {
+            let info = plans.local(*id)?;
+            info.flags.contains(LocalFlags::NON_NULL_ASSERTION) && !info.reassigned()
         } else {
             false
         };
         let op = if locations.is_javascript(byte_offset)
-            || dynamic_or_asserted
+            || asserted
+            || plans.expressions().declares_present_receiver(site)
             || locations.asserted_receiver(byte_offset)
         {
             UnwrapOp::new(ctx, value)
@@ -313,13 +307,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             );
             return self.fit(ctx, boxed, target);
         }
-        if !crate::lower::value_unions::is_value_union(ctx, wanted)
-            && crate::lower::value_unions::is_value_union(ctx, ty)
-            && perry_mir::VariantType::of(ctx, ty)
-                .to_diag(ctx)?
-                .cases()
-                .iter()
-                .any(|(_, payload)| *payload == Some(wanted))
+        if crate::lower::value_unions::is_value_union(ctx, ty)
+            && perry_mir::projected_cases(ctx, ty, wanted).is_ok()
         {
             let payload =
                 self.emit_value(perry_mir::VariantPayloadOp::new(ctx, value, wanted), ctx);

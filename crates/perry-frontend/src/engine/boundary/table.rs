@@ -312,6 +312,71 @@ pub(crate) fn drops_arguments(home: Home, name: &str, supplied: usize) -> bool {
         })
 }
 
+/// The standard members of `home` that have no implementation.
+pub(crate) fn lacks(home: Home, name: &str) -> bool {
+    match home {
+        StringPrototype => matches!(
+            name,
+            "anchor"
+                | "big"
+                | "blink"
+                | "bold"
+                | "fixed"
+                | "fontcolor"
+                | "fontsize"
+                | "isWellFormed"
+                | "italics"
+                | "link"
+                | "matchAll"
+                | "small"
+                | "strike"
+                | "sub"
+                | "substr"
+                | "sup"
+                | "toWellFormed"
+        ),
+        NumberPrototype => matches!(name, "toExponential" | "toLocaleString" | "toPrecision"),
+        BigIntPrototype => name == "toLocaleString",
+        RegExpPrototype => name == "compile",
+        ArrayPrototype => matches!(name, "copyWithin" | "toLocaleString" | "toSpliced"),
+        MapPrototype => matches!(name, "getOrInsert" | "getOrInsertComputed"),
+        DatePrototype => matches!(
+            name,
+            "getYear"
+                | "setYear"
+                | "toGMTString"
+                | "toLocaleDateString"
+                | "toLocaleString"
+                | "toLocaleTimeString"
+                | "toTemporalInstant"
+        ),
+        Uint8ArrayPrototype => matches!(name, "setFromHex" | "toHex"),
+        TypedArrayPrototype => matches!(
+            name,
+            "copyWithin"
+                | "filter"
+                | "find"
+                | "findIndex"
+                | "findLast"
+                | "findLastIndex"
+                | "includes"
+                | "indexOf"
+                | "lastIndexOf"
+                | "map"
+                | "reduce"
+                | "reduceRight"
+                | "reverse"
+                | "some"
+                | "sort"
+                | "toLocaleString"
+                | "toReversed"
+                | "toSorted"
+                | "with"
+        ),
+        _ => false,
+    }
+}
+
 pub(crate) fn host_function(name: &str) -> Option<&'static str> {
     match name {
         "atob" | "btoa" | "encodeURIComponent" | "fetch" => script_member(&[Global], Name(name)),

@@ -1216,10 +1216,10 @@ export function run() {
  if([...values].length!==3)return 13;
  const segments:number[][]=[values,values];
  delete segments[0];
- try{typed-=[1].concat(...segments).length;}catch(e){if(e instanceof TypeError)typed++;}
+ if([1].concat(...segments).length!==5)return 14;
  for(const index of [1,9,0.5]){try{const read:number=values[index];typed-=read;}catch(e){if(e instanceof TypeError)typed++;}}
  const widened:(number|undefined)[]=[...values];
- if(typed!==4 || widened[1]!==undefined || !(1 in widened))return 7;
+ if(typed!==3 || widened[1]!==undefined || !(1 in widened))return 7;
  if('01' in values || '-0' in values || !(0 in values) || !('length' in values))return 3;
  delete values['01'];
  delete values[-1];
