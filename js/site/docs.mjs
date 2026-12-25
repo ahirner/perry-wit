@@ -298,7 +298,7 @@ async function inventory(repository, compiler) {
   const methods = new Map();
   for (const [, home, descriptor] of table.matchAll(/^\s*(\w+Prototype), ([^\n]+);$/gm)) {
     if (/\bThrows\(/.test(descriptor)) continue;
-    const keys = [...descriptor.matchAll(/(?:^|, alias )(Name|Getter|Field|Symbol|SymbolGetter)\("([^"]+)"\)/g)]
+    const keys = [...descriptor.matchAll(/(?:^|, alias )(Name|Getter|Setter|Field|Symbol|SymbolGetter)\("([^"]+)"\)/g)]
       .map(([, kind, key]) => kind.startsWith('Symbol') ? `[Symbol.${key}]` : key);
     if (!keys.length) throw new Error(`Unknown built-in member key: ${descriptor}`);
     const owners = [home, ...[...descriptor.matchAll(/, also (\w+)/g)].map(([, owner]) => owner)];
