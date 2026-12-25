@@ -78,6 +78,8 @@ impl Solver<'_, '_> {
         let Some(loc) = self.creation_location(reader, expr, None) else {
             return ty;
         };
+        let [ty, stored] = [ty, stored]
+            .map(|object| self.map_children(object, |solver, slot| solver.unnested(loc, slot)));
         self.facts.write_object(self.types, loc, stored);
         self.types.array_at(ty, loc)
     }
@@ -124,7 +126,7 @@ impl Solver<'_, '_> {
         let layout: Vec<Ty> = self.types.children(self.types.kind(layout)).collect();
         let mut entry = Vec::with_capacity(layout.len());
         for ((declared, layout), &value) in declared.into_iter().zip(layout).zip(values) {
-            entry.push(self.slot_layout(reader, (declared, layout), value));
+            entry.push(self.contained(reader, loc, (declared, layout), value));
         }
         let entry = self.types.generic(base, &entry);
         self.facts.write(self.types, loc, entry);
@@ -132,18 +134,28 @@ impl Solver<'_, '_> {
 
     pub(super) fn declared_location(&mut self, ty: Ty, props: PropertiesId) -> LocId {
         let record = self.types.record_type(props);
-        let known = [ty, record].map(|ty| self.facts.records.get(ty).copied().flatten());
-        let known = known[0].or(known[1]);
-        let loc = known.unwrap_or_else(|| self.facts.alloc_record(Ty::BOTTOM));
-        for ty in [ty, record] {
+        self.shared_location([ty, record], Facts::alloc_record, |solver| {
+            let mut fields = solver.types.object_slice(props).to_vec();
+            for field in &mut fields {
+                field.ty = solver.declaration_layout(field.ty);
+            }
+            solver.types.object(&fields, None)
+        })
+    }
+
+    fn shared_location(
+        &mut self,
+        names: [Ty; 2],
+        alloc: fn(&mut Facts, Ty) -> LocId,
+        layout: impl FnOnce(&mut Self) -> Ty,
+    ) -> LocId {
+        let known = (names.iter()).find_map(|&ty| self.facts.records.get(ty).copied().flatten());
+        let loc = known.unwrap_or_else(|| alloc(&mut self.facts, Ty::BOTTOM));
+        for ty in names {
             *self.facts.records.slot(ty) = Some(loc);
         }
         if known.is_none() {
-            let mut fields = self.types.object_slice(props).to_vec();
-            for field in &mut fields {
-                field.ty = self.declaration_layout(field.ty);
-            }
-            let layout = self.types.object(&fields, None);
+            let layout = layout(self);
             self.facts.write(self.types, loc, layout);
         }
         loc
@@ -155,17 +167,9 @@ impl Solver<'_, '_> {
             return None;
         };
         let entry = index.filter(|_| self.types.object_slice(props).is_empty())?;
-        let known = [ty, shape].map(|ty| self.facts.records.get(ty).copied().flatten());
-        let loc = known[0]
-            .or(known[1])
-            .unwrap_or_else(|| self.facts.alloc(Ty::BOTTOM));
-        for ty in [ty, shape] {
-            *self.facts.records.slot(ty) = Some(loc);
-        }
-        if known == [None; 2] {
-            let layout = self.declaration_layout(entry);
-            self.facts.write(self.types, loc, layout);
-        }
+        let loc = self.shared_location([ty, shape], Facts::alloc, |solver| {
+            solver.declaration_layout(entry)
+        });
         Some((entry, loc))
     }
 
@@ -286,12 +290,7 @@ impl Solver<'_, '_> {
                 .position(|field| self.types.name_str(field.name) == property)?,
         };
         let declared = self.types.children(self.types.kind(layout)).nth(position)?;
-        let stored = if self.facts.holds(self.types, value, loc) {
-            self.make_dynamic(value);
-            Ty::DYNAMIC
-        } else {
-            self.slot_layout(reader, (declared, declared), value)
-        };
+        let stored = self.contained(reader, loc, (declared, declared), value);
         let mut slots = 0..;
         let layout = self.types.map_children(layout, |_, slot| {
             if slots.next() == Some(position) {
@@ -398,6 +397,23 @@ impl Solver<'_, '_> {
         }
         let joined = self.types.join(stored, value);
         self.shared_slot(reader, joined)
+    }
+
+    /// No layout contains itself: a slot in the object at `loc` boxes a value that holds it.
+    pub(super) fn unnested(&mut self, loc: LocId, value: Ty) -> Ty {
+        if self.facts.holds(self.types, value, loc) {
+            self.make_dynamic(value);
+            Ty::DYNAMIC
+        } else {
+            value
+        }
+    }
+
+    fn contained(&mut self, reader: InstanceId, loc: LocId, slot: (Ty, Ty), value: Ty) -> Ty {
+        match self.unnested(loc, value) {
+            boxed if boxed != value => boxed,
+            _ => self.slot_layout(reader, slot, value),
+        }
     }
 
     pub(super) fn capture_key(
@@ -602,9 +618,7 @@ impl Solver<'_, '_> {
         if !matches!(kind, TyKind::Tuple(_)) {
             return ty;
         }
-        let known = self.facts.records.get(ty).copied().flatten();
-        let loc = known.unwrap_or_else(|| self.facts.alloc_record(ty));
-        *self.facts.records.slot(ty) = Some(loc);
+        let loc = self.shared_location([ty; 2], Facts::alloc_record, |_| ty);
         self.types.array_at(ty, loc)
     }
 

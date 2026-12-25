@@ -395,6 +395,10 @@ fn values_outside_an_annotation_widen_their_slot() -> anyhow::Result<()> {
             1.0,
         ),
         (
+            "function tree(n) { return n === 0 ? null : { next: tree(n - 1) }; } export function run():number { const a=[]; a.push(a, 1); const m=new Map<string,any>(); m.set('m', m); const node={id:4, out:[]}; node.out.push(node); return a[0]===a && m.get('m')===m && JSON.stringify(tree(2))==='{\"next\":{\"next\":null}}' ? node.out[0].id : 0; }",
+            4.0,
+        ),
+        (
             "function wrap(n) { return n === 0 ? 0 : [wrap(n - 1)]; } export function run():number { return JSON.stringify(wrap(2))==='[[0]]' ? 1 : 0; }",
             1.0,
         ),
@@ -656,28 +660,5 @@ fn inference_engine_diagnostics_strip_internal_names_and_bound_recursion() -> an
         &format!("export function run():string {{ return JSON.stringify({nested}); }}"),
         &[],
     ))?;
-
-    // Self-nesting composites (empty arrays, recursive unions, and loops) widen cleanly and explain why.
-    for (source, file, expected_code) in [
-        (
-            "export function run(): number { const a = []; a.push(a); return a.length; }\n",
-            "self_nest_array.js",
-            codes::MISSING_TYPE_ANNOTATION,
-        ),
-        (
-            "function tree(n) { return n === 0 ? null : { next: tree(n - 1) }; }\nexport function run(): number { return JSON.stringify(tree(2)).length; }\n",
-            "self_nest_record.js",
-            codes::MISSING_TYPE_ANNOTATION,
-        ),
-    ] {
-        let self_nest = perry_wit::compile_core(source, file)
-            .err()
-            .context("expected widening diagnostic")?;
-        assert_eq!(self_nest.primary().code(), expected_code, "{self_nest}");
-        assert!(
-            self_nest.to_string().contains("nests itself"),
-            "expected self-nesting explanation in diagnostic: {self_nest}"
-        );
-    }
     Ok(())
 }

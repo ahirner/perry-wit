@@ -58,14 +58,11 @@ impl Facts {
     #[cfg_attr(verus_keep_ghost, verus_spec(changed => requires old(self).values.leads(root, root), ensures final(self).values.keeps(&old(self).values), final(self).values.stores(&old(self).values, root, value)))]
     pub(super) fn join(&mut self, types: &mut TypeTable, root: LocId, value: Ty) -> bool {
         let current = self.values.rows[root].ty;
-        let (next, nested) = if self.values.objects.contains(root.index()) {
+        let next = if self.values.objects.contains(root.index()) {
             types.join_layout(current, value)
         } else {
             types.join_bounded(current, value)
         };
-        if nested {
-            self.self_nested.insert(root.index());
-        }
         self.values.replace(root, next);
         let merged = self.join_layouts(types, next);
         let root = self.values.root(root);
@@ -134,21 +131,16 @@ impl Facts {
             self.store_list(types, root);
             self.store_list(types, alias);
         }
-        let merged = self.values.rows[alias].ty;
-        let self_nested = self.nests(types, root, alias);
+        let merged = if self.nests(types, root, alias) {
+            Ty::DYNAMIC
+        } else {
+            self.values.rows[alias].ty
+        };
         self.values.link(alias, root);
         // Readers of the retired location must resubscribe even when its type matched.
         self.mark(Fact::Storage(alias));
         self.mark(Fact::Storage(root));
-        if self_nested {
-            self.self_nested.insert(root.index());
-            self.set(root, Ty::OPEN);
-        } else {
-            self.write(types, root, merged);
-        }
-        if self.self_nested.contains(alias.index()) {
-            self.self_nested.insert(root.index());
-        }
+        self.write(types, root, merged);
     }
 }
 

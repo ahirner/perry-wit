@@ -15,7 +15,6 @@ pub(super) struct Facts {
     pub(super) escaped_constructors: BitSet,
     pub(super) dynamic_epoch: u32,
     pub(super) identified: BitSet,
-    pub(super) self_nested: BitSet,
     /// All objects of a declared record type share one location.
     pub(super) records: IdxVec<Ty, Option<LocId>>,
     pub(super) flags: ProgramFlags,
@@ -27,7 +26,6 @@ pub(super) struct ResolvedFacts {
     pub(super) locations: IdxVec<LocId, Ty>,
     pub(super) objects: BitSet,
     pub(super) declared: IdxVec<Ty, Option<LocId>>,
-    pub(super) self_nested_locs: BitSet,
     pub(super) escaping_env_templates: BitSet,
     pub(super) flags: ProgramFlags,
 }
@@ -382,19 +380,16 @@ impl Facts {
     pub(super) fn finish(mut self) -> ResolvedFacts {
         for alias in self.values.ids() {
             let root = self.root(alias);
-            for marks in [&mut self.self_nested, &mut self.values.objects] {
-                if marks.contains(root.index()) {
-                    marks.insert(alias.index());
-                } else {
-                    marks.remove(alias.index());
-                }
+            if self.values.objects.contains(root.index()) {
+                self.values.objects.insert(alias.index());
+            } else {
+                self.values.objects.remove(alias.index());
             }
         }
         ResolvedFacts {
             locations: self.values.types(),
             objects: self.values.objects,
             declared: self.records,
-            self_nested_locs: self.self_nested,
             escaping_env_templates: self.escaping,
             flags: self.flags,
         }

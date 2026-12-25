@@ -276,7 +276,7 @@ pub fn integer_literal(number: f64) -> Option<i128> returns whole(number) { unim
 pub assume_specification<T>[ std::slice::from_ref::<T> ](x: &T) -> (s: &[T]) ensures s@ == seq![*x];
 pub assume_specification<T: Default>[ std::mem::take::<T> ](x: &mut T) -> (out: T) ensures out == *old(x);
 pub trait Storage: Sized { spec fn keeps(&self, before: &Self) -> bool; spec fn covered(a: Ty, b: Ty) -> bool; }
-pub struct Facts<L> { pub values: L, pub self_nested: BitSet }
+pub struct Facts<L> { pub values: L }
 impl<L: Storage> Facts<L> {
     #[verifier::external_body]
     pub fn mark<F>(&mut self, fact: F) ensures final(self).values == old(self).values { unimplemented!() }

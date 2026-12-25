@@ -994,7 +994,7 @@ fn scalar_bounds_preserve_bits_and_context() {
         let value = types.number_literal(n);
         assert_eq!(types.join(value, value), value);
         assert_eq!(types.join(one, value), bound, "{n:?}");
-        assert_eq!(types.join_bounded(value, one), (bound, false));
+        assert_eq!(types.join_bounded(value, one), bound);
         assert_eq!(types.union(&[value, one, Ty::NEVER, value]), bound);
         assert_eq!(types.join(Ty::INT32, value), bound);
         let fits = bound == Ty::INT32;
@@ -1012,6 +1012,6 @@ fn scalar_bounds_preserve_bits_and_context() {
     assert_eq!(types.join(Ty::DYNAMIC, Ty::OPEN), Ty::OPEN);
     let child = types.tuple(&[Ty::NULL, Ty::NULL]);
     let parent = types.tuple(&[child, child]);
-    assert_eq!(types.join_bounded(child, parent), (Ty::OPEN, true));
-    assert_ne!(types.join_bounded(parent, child).0, Ty::OPEN);
+    assert_eq!(types.join_bounded(child, parent), Ty::OPEN);
+    assert_ne!(types.join_bounded(parent, child), Ty::OPEN);
 }

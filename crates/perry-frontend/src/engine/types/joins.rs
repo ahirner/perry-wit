@@ -15,10 +15,10 @@ pub(super) enum Mode {
 }
 
 #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(a, out.0), within(b, out.0), mode is Plain ==> joins(a, b, out.0)))]
-fn merge(types: &mut TypeTable, a: Ty, b: Ty, mode: Mode) -> (Ty, bool) {
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(a, out), within(b, out), mode is Plain ==> joins(a, b, out)))]
+fn merge(types: &mut TypeTable, a: Ty, b: Ty, mode: Mode) -> Ty {
     if let Some(joined) = immediate(types, a, b) {
-        return (joined, false);
+        return joined;
     }
     let one = matches!(mode, Mode::Layout);
     let joined = if matches!(mode, Mode::Reasons) {
@@ -29,21 +29,19 @@ fn merge(types: &mut TypeTable, a: Ty, b: Ty, mode: Mode) -> (Ty, bool) {
         types.join_distinct(a, b, one)
     };
     if matches!(mode, Mode::Plain) {
-        return (joined, false);
+        return joined;
     }
     let prior = types.depth(a);
     let depth = types.depth(joined);
-    if !one
+    let nested = !one
         && prior > 0
         && depth > prior
         && types.alternatives(&joined).binary_search(&a).is_err()
-        && types.contains_ty(joined, a)
-    {
-        (Ty::OPEN, true)
-    } else if joined != b && depth > MAX_TYPE_DEPTH {
-        (Ty::OPEN, false)
+        && types.contains_ty(joined, a);
+    if nested || joined != b && depth > MAX_TYPE_DEPTH {
+        Ty::OPEN
     } else {
-        (joined, false)
+        joined
     }
 }
 
@@ -61,18 +59,18 @@ impl TypeTable {
     #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures joins(a, b, out)))]
     pub(crate) fn join(&mut self, a: Ty, b: Ty) -> Ty {
-        merge(self, a, b, Mode::Plain).0
+        merge(self, a, b, Mode::Plain)
     }
 
     #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(old, out.0), within(value, out.0)))]
-    pub(crate) fn join_bounded(&mut self, old: Ty, value: Ty) -> (Ty, bool) {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(old, out), within(value, out)))]
+    pub(crate) fn join_bounded(&mut self, old: Ty, value: Ty) -> Ty {
         merge(self, old, value, Mode::Bounded)
     }
 
     #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(old, out.0), within(value, out.0)))]
-    pub(crate) fn join_layout(&mut self, old: Ty, value: Ty) -> (Ty, bool) {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(old, out), within(value, out)))]
+    pub(crate) fn join_layout(&mut self, old: Ty, value: Ty) -> Ty {
         merge(self, old, value, Mode::Layout)
     }
 
@@ -80,7 +78,7 @@ impl TypeTable {
     #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(old, out), within(value, out)))]
     pub(crate) fn join_reasons(&mut self, old: Ty, value: Ty) -> Ty {
-        merge(self, boxed_reason(old), boxed_reason(value), Mode::Reasons).0
+        merge(self, boxed_reason(old), boxed_reason(value), Mode::Reasons)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures if inner == Ty::BOTTOM { out == inner } else { form::<TyKind>(out) matches TyKind::Promise(v, r) && v == inner && within(reason, r) }))]

@@ -549,7 +549,6 @@ pub(crate) struct Solved {
 
     pub(crate) objects: BitSet,
     pub(crate) declared: IdxVec<Ty, Option<LocId>>,
-    pub(crate) self_nested_locs: BitSet,
     pub(crate) flags: super::ProgramFlags,
     pub(in crate::engine) builtins: Vec<super::super::InstalledBuiltin>,
     /// Per instance, the [super::Runtime] functions its code calls, a bit each.

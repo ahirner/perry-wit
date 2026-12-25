@@ -353,17 +353,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         if stored == Ty::DYNAMIC {
             return;
         }
-        let self_nested = self
-            .types
-            .contains_cell(val_ty, root, |loc| self.facts.read_layout(loc));
-        if self_nested {
-            self.facts.self_nested.insert(root.index());
+        let value = self.unnested(root, val_ty);
+        if value != val_ty {
+            self.make_dynamic(stored);
         }
-        let next = if self_nested || self.types.is_open(val_ty) {
+        let next = if self.types.is_open(value) {
             Ty::OPEN
         } else {
             self.types
-                .normalize_for_storage(self.ctx, self.decls, val_ty)
+                .normalize_for_storage(self.ctx, self.decls, value)
         };
         self.write_loc(elem_loc, next);
     }
@@ -1166,7 +1164,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             escaping_env_templates: facts.escaping_env_templates,
             objects: facts.objects,
             declared: facts.declared,
-            self_nested_locs: facts.self_nested_locs,
             flags: facts.flags,
             builtins,
             generated_calls: self.generated_calls,

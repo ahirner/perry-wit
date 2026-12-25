@@ -356,22 +356,6 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             super::InstanceResult::ErasedFunction
         } else if self.is_resolved(ret_ty) {
             super::InstanceResult::Value(ret_ty)
-        } else if self
-            .solved
-            .self_nested_locs
-            .contains(inst.return_loc.index())
-        {
-            let err = diag!(
-                codes::MISSING_TYPE_ANNOTATION,
-                "cannot infer return type of '{}': inferred type nests itself",
-                view.display_name(self.locations)
-            )
-            .with_help("Add a concrete return type annotation to this function.");
-            let err = match self.locations.declaration_span(&view.raw_name()) {
-                Some(span) => err.with_span(span),
-                None => err,
-            };
-            return Err(self.attach_inst_chain(err, inst_id));
         } else if let Some(partial) = inst.partial_record_result {
             super::InstanceResult::Value(partial)
         } else {
