@@ -148,6 +148,13 @@ impl Solver<'_, '_> {
         };
         let site = self.body(owner);
         let native = key == Selector::Prototype && self.may_resolve_natively(base);
+        if !matches!(key, Member(_, Property::Element | Property::Item(_))) {
+            let mut written = Homes::default();
+            for &receiver in self.types.alternatives(&base.ty) {
+                written.insert(self.direct_homes(self.types.kind(receiver)));
+            }
+            self.facts.reach(written);
+        }
         self.facts.changes.install(
             site,
             origin,

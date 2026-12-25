@@ -1,0 +1,97 @@
+const storage = new ArrayBuffer(32);
+const words = new Uint16Array(storage, 2, 4);
+const view = new DataView(storage, 1, 16);
+view.setUint16(1, 0x1234, true);
+console.log("buffer", words[0], words.length, words.byteLength, words.byteOffset, words.buffer === storage);
+console.log("width", Uint16Array.BYTES_PER_ELEMENT, words.BYTES_PER_ELEMENT);
+console.log("view", ArrayBuffer.isView(view), ArrayBuffer.isView(words), ArrayBuffer.isView(storage), words instanceof Uint16Array);
+view.setInt8(0, -1);
+console.log("byte", view.getUint8(0), view.getInt8(0));
+view.setInt32(2, -2);
+console.log("int", view.getUint32(2, true), view.getInt32(2));
+view.setFloat16(2, 0.125);
+view.setFloat32(4, -2.25, true);
+view.setFloat64(8, Math.PI);
+console.log("float", view.getFloat16(2), view.getFloat32(4, true), view.getFloat64(8));
+view.setBigUint64(1, 18446744073709551615n, true);
+console.log("big", String(view.getBigInt64(1)), String(view.getBigUint64(1, true)));
+view.setBigInt64(1, -9223372036854775808n);
+console.log("minimum", String(view.getBigInt64(1)), String(view.getBigUint64(1, true)));
+
+const signed = new BigInt64Array([9223372036854775808n, -1n, 18446744073709551617n]);
+const unsigned = new BigUint64Array(signed.buffer);
+console.log("bigint", signed.join(), unsigned.join(), String(unsigned[1]), String(signed[0]));
+console.log("wrap", new Int8Array([128, -129]).join(), new Uint32Array([-1]).join(), new Int16Array([65535]).join());
+console.log("clamp", new Uint8ClampedArray([-1, 0.5, 1.5, 2.5, 255.5, NaN]).join());
+console.log("round", new Float16Array([65520, 1.00048828125, 2 ** -24]).join(), new Float32Array([1 / 3])[0], new Float64Array([1 / 3])[0]);
+
+const a = new Int32Array([1, 2, 3, 4]);
+const tail = a.subarray(1);
+const copy = a.slice(1);
+a.set(tail);
+tail.fill(9, -1);
+console.log("alias", a.join(), copy.join());
+
+class Samples extends Int16Array {}
+const samples = new Samples([1, 2]);
+console.log("subclass", samples.slice() instanceof Samples, samples.subarray() instanceof Samples);
+Object.setPrototypeOf(samples, Object.create(Int16Array.prototype));
+console.log("prototype", Object.getPrototypeOf(samples.slice()) === Int16Array.prototype);
+
+const raw = new Uint8Array(storage);
+raw.set([1, 2, 3, 4]);
+words.set(raw.subarray(0, 4));
+console.log("overlap", words.join());
+const invalidLength: any = { valueOf() { throw new Error("length read before alignment"); } };
+try { new Uint32Array(storage, 2, invalidLength); } catch (e) { console.log("alignment", e instanceof RangeError); }
+try { view.getFloat64(9); } catch (e) { console.log("offset", e instanceof RangeError); }
+const short = new ArrayBuffer(4);
+const detach: any = { valueOf() { short.transfer(); return 4; } };
+try { new DataView(short, 1, detach); } catch (e) { console.log("extent", e instanceof RangeError); }
+const buffers: any[] = [new ArrayBuffer(4), Object.create(ArrayBuffer.prototype)];
+Object.setPrototypeOf(buffers[0], null);
+for (const buffer of buffers) {
+  console.log("brand", new Uint16Array(buffer).length);
+  try { console.log("view length", new DataView(buffer).byteLength); }
+  catch (e) { console.log("view error", e instanceof TypeError); }
+}
+
+const mapped = Uint16Array.from([1, 2, 3], value => value * 5);
+console.log("statics", mapped.at(-1), Float32Array.of(1, 2, -3).join());
+let conversions = 0;
+const objects: any[] = [{ valueOf() { conversions++; return "257"; } }];
+raw.set(objects);
+console.log("coercion", raw[0], BigUint64Array.from(objects).join(), conversions);
+words[-1] = objects[0];
+console.log("index", Reflect.set(words, "-0", objects[0]), Reflect.defineProperty(words, "1.5", { value: objects[0] }), conversions);
+console.log("define", Reflect.defineProperty(unsigned, "1", { value: objects[0] }), String(unsigned[1]), conversions);
+const child = Object.create(words);
+child[9] = objects[0];
+console.log("inherited index", Object.hasOwn(child, "9"), conversions);
+const separated = new Uint16Array(3);
+const separator: any = { toString() { separated.buffer.transfer(); return "-"; } };
+console.log("separator", separated.join(separator));
+try { separated.toString(); } catch (e) { console.log("detached string", e instanceof TypeError); }
+const visits = Uint32Array.of(1, 2);
+visits.forEach((value, i, array) => {
+  if (i === 0) array.buffer.transfer();
+  console.log("visit", i, value);
+});
+const bigs = new BigInt64Array(3);
+bigs.fill(-1n);
+bigs[1] = 5n;
+for (const el of bigs) console.log("iterate", String(el + 1n));
+const dynamic: any = { array: new BigUint64Array([2n]) };
+dynamic.array[0] = -1n;
+console.log("dynamic", String(dynamic.array[0]), dynamic.array.join(), dynamic.array[1]);
+try { bigs[0] = 4 as any; } catch (e) { console.log("write", e instanceof TypeError); }
+try { new Uint32Array(bigs as any); } catch (e) { console.log("mix", e instanceof TypeError); }
+
+try { new Uint8Array(new BigInt64Array(0) as any); } catch (e) { console.log("empty mix", e instanceof TypeError); }
+try { view.setBigUint64(-1, 2 as any); } catch (e) { console.log("index before value", e instanceof RangeError); }
+
+const moved = storage.transfer();
+const larger = moved.transferToFixedLength(34);
+console.log("detached", storage.detached, moved.byteLength, words.length, words[0]);
+console.log("transfer", new Uint16Array(larger, 2, 4).join(), new Uint8Array(larger)[33]);
+try { view.getUint8(0); } catch (e) { console.log("detached view", e instanceof TypeError); }

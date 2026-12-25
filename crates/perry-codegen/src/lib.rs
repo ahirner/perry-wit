@@ -92,6 +92,29 @@ pub enum Exports {
     },
 }
 
+/// The element operations that boxed typed arrays can reach, from narrowest to widest.
+/// Host byte lists can supply Uint8Array without running a guest constructor.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BoxedElements {
+    Bytes,
+    Numbers,
+    All,
+}
+
+/// Whole-program facts used to select runtime implementations before linking.
+pub struct RuntimeFeatures {
+    pub error_views: bool,
+    pub boxed_elements: BoxedElements,
+    pub user_prototypes: bool,
+    pub builtin_tags: bool,
+    pub unpaired_surrogates: bool,
+}
+
+pub struct Unlinked {
+    pub wasm: Vec<u8>,
+    pub features: RuntimeFeatures,
+}
+
 /// Lower a canonicalized MIR module and encode it as a core Wasm module that still imports
 /// runtime and standard-library functions from `HELPER_MODULE`.
 pub fn compile(
@@ -100,9 +123,10 @@ pub fn compile(
     exports: &Exports,
     analyses: AnalysisManager,
     allocation_report: Option<&mut String>,
-) -> Result<Vec<u8>> {
+) -> Result<Unlinked> {
     let ctx = &mut context;
-    let (wasm, data, memory) = module::lower(ctx, &mir, exports, analyses, allocation_report)?;
+    let (wasm, data, memory, features) =
+        module::lower(ctx, &mir, exports, analyses, allocation_report)?;
     pliron::operation::Operation::erase(mir.get_operation(), ctx);
     let mut cleanup = Passes::default();
     cleanup.add_pass(SimplifyCFGPass);
@@ -145,5 +169,6 @@ pub fn compile(
         },
         names: true,
     };
-    emit_module(ctx, &wasm, &options).map_err(|err| internal!("{err}"))
+    let wasm = emit_module(ctx, &wasm, &options).map_err(|err| internal!("{err}"))?;
+    Ok(Unlinked { wasm, features })
 }

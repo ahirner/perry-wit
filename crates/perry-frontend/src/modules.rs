@@ -149,6 +149,8 @@ pub(crate) const RUNTIME: (&str, &str) = (
     concat!(
         include_str!("runtime.ts"),
         include_str!("builtins.ts"),
+        crate::engine::boundary::binary_bindings!(),
+        include_str!("builtins/typed_array.ts"),
         include_str!("builtins/array.ts"),
         include_str!("builtins/collections.ts"),
         include_str!("builtins/regex.ts"),
@@ -156,6 +158,15 @@ pub(crate) const RUNTIME: (&str, &str) = (
         include_str!("builtins/reflect.ts")
     ),
 );
+
+/// The text of a module that the compiler provides.
+pub(crate) fn embedded(path: &Path) -> Option<&'static str> {
+    BUILTINS
+        .iter()
+        .chain([&RUNTIME, &WEB_GLOBALS])
+        .find(|(specifier, _)| path == Path::new(specifier))
+        .map(|(_, text)| *text)
+}
 
 /// The source name of a binding in the flattened runtime module.
 pub(crate) fn runtime_member(name: &str) -> Option<&str> {
@@ -318,11 +329,7 @@ impl<'a> Graph<'a, '_> {
         if path == self.entry_path {
             return Ok(self.entry_source);
         }
-        BUILTINS
-            .iter()
-            .chain([&RUNTIME, &WEB_GLOBALS])
-            .find(|(specifier, _)| path == Path::new(specifier))
-            .map(|(_, text)| *text)
+        embedded(path)
             .or_else(|| {
                 self.sources
                     .get(path.to_string_lossy().as_ref())

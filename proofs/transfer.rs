@@ -1,7 +1,7 @@
 verus! {
 mod graph {
 use super::*;
-use crate::{Reader, law::total};
+use crate::{Reader, law::{projected, total}};
 broadcast use { vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_filter_len_push, crate::law::total_update, crate::law::pop_push };
 pub(super) type Entry = (InventoryId, Key);
 pub(super) type Edge = (InventoryId, InventoryId, Key);
@@ -26,7 +26,7 @@ impl Row {
         &&& self.keys@.items.no_duplicates() && self.exports@.items.no_duplicates() && self.consumers@.items.no_duplicates()
         &&& forall |k: Key| #[trigger] self.keys@.items.contains(k) ==> self.exports@.items.contains(exported(k))
         &&& forall |i: int| 0 <= i < self.consumers@.items.len() ==> (#[trigger] self.consumers@.items[i]).0 < rows
-        &&& self.exports@.items.len() <= usize::MAX
+        &&& self.exports@.items.len() <= usize::MAX && projected(self.exports@.items.to_set(), |k: Key| exported(k))
         &&& crate::work() ==> self.keys@.reads == 0 && self.exports@.offers == self.keys@.items.len()
     }
     pub(super) open spec fn reads(self) -> nat { self.consumers@.reads + self.exports@.reads }
@@ -205,5 +205,5 @@ pub(super) broadcast proof fn completes(a: Transfer, z: Transfer, s: InventoryId
 {}
 }
 use graph::*;
-broadcast use { graph::starts, graph::serves, graph::delivers, graph::redelivers, graph::drains, graph::settles, graph::attaches, graph::replays, graph::completes, vstd::seq_lib::lemma_seq_contains_after_push, crate::law::pop_push, crate::law::total_update };
+broadcast use { Seq::<_>::lemma_push_to_set_commute, graph::starts, graph::serves, graph::delivers, graph::redelivers, graph::drains, graph::settles, graph::attaches, graph::replays, graph::completes, vstd::seq_lib::lemma_seq_contains_after_push, crate::law::pop_push, crate::law::total_update };
 }

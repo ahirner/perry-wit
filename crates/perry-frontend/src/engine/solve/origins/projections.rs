@@ -449,11 +449,7 @@ impl Solver<'_, '_> {
     ) {
         let mut observe = |solver: &mut Self, entry: crate::engine::boundary::BuiltinEntry| {
             if !entry.is_data && homes.intersects(Homes::of(&[entry.home])) {
-                solver
-                    .facts
-                    .flags
-                    .homes
-                    .insert(Homes::of(entry.home.chain()));
+                solver.facts.reach(Homes::of(entry.home.chain()));
                 solver
                     .facts
                     .subscriptions
@@ -636,12 +632,8 @@ impl Solver<'_, '_> {
         use CallProbe::*;
         // A field read needs proof of absence. An implicit call only needs
         // substitution when a known method can contribute a reference.
-        let (key, opaque) = match probe {
-            Probe::Field(name) => (Selector::Has(Property::Field(name)), true),
-            Probe::Method(key) => (Selector::Has(key), false),
-            Probe::Prototype(_) => (Selector::Prototype, false),
-            Probe::Holes => (Selector::Holes, true),
-        };
+        let key = probe.selector();
+        let opaque = matches!(probe, Probe::Field(_) | Probe::Holes);
         let objects = if matches!(probe, Probe::Holes | Probe::Prototype(_)) {
             objects
         } else {
@@ -655,7 +647,7 @@ impl Solver<'_, '_> {
         let mut answer = None;
         let mut ids = objects.members().walk();
         while let Some(base) = ids.next(&self.facts.origins.sets) {
-            if let Probe::Prototype(name) = probe
+            if let Probe::Prototype(Property::Field(name)) | Probe::Hiding(name) = probe
                 && let Some((class, home)) = self.origin_class(base)
                 && self
                     .index
@@ -690,7 +682,7 @@ impl Solver<'_, '_> {
                 .presence(self.types, reader, Target::Residual(reader), key);
             answer = found.or(answer);
         }
-        if matches!(key, Selector::Has(_)) && answer != Some(Known) {
+        if matches!(probe, Probe::Field(_) | Probe::Method(_)) && answer != Some(Known) {
             self.inherited_methods(reader, objects, key, |_, _| answer = Some(Known));
         }
         answer

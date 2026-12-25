@@ -139,8 +139,13 @@ impl<'h> Solver<'h, '_> {
         if boxed {
             self.require_shared(Runtime::OrdinaryGet)?;
         }
-        if self.facts.flags.coerces_array_length {
-            let target = self.runtime_instance(Runtime::AssignPropertyWithLength, None)?;
+        let flags = &self.facts.flags;
+        let dynamic_view = flags.assigns_object_to_dynamic
+            && flags
+                .homes
+                .intersects(Homes::of(&[Home::TypedArrayPrototype]));
+        if flags.coerces_indexed_property || dynamic_view {
+            let target = self.runtime_instance(Runtime::AssignIndexedProperty, None)?;
             self.generated_calls
                 .shared
                 .insert(Runtime::AssignProperty, target);

@@ -542,6 +542,11 @@ console.log("byte-subclass", pair instanceof Uint8Array, pair instanceof Bytes, 
   for (const x of holes) read.push(x);
   console.log("inherited-holes", holes[0], holes.join("-"), String([...holes]), String(read), Array.from(holes).join(),
     JSON.stringify(holes), Reflect.apply(increment, null, holes));
+  const native = [1, 2];
+  delete native[1];
+  Reflect.setPrototypeOf(native, new Uint16Array([5, 6, 7]));
+  console.log("inherited-indices", native[1], native[2], Array.prototype.join.call(native),
+    1 in native, 2 in native, 3 in native, Object.hasOwn(native, 1));
 }
 // A class value is its constructor object: it holds the static methods and fields, so a write
 // through an alias is what the class name reads.
@@ -1328,6 +1333,25 @@ function makeVault() {
   try { a.read(b); } catch (e) { denied = e instanceof TypeError; }
   console.log("private-evaluation", a.has(other), a.has(b), a.read(other), denied, a.method === other.method,
     a.method === b.method, a.increment(), a.read(a), Reflect.ownKeys(a).length, Object.hasOwn(A.prototype, "#read"));
+}
+{
+  const bytes = new Uint8Array([1, 2]), table = new Map([["a", 1]]), moment = new Date(5), pattern = /a/;
+  const view = new DataView(new ArrayBuffer(4)), pair: [number, string] = [1, "a"];
+  const clear = () => table.clear();
+  const members = () => [bytes.length, bytes.join("-"), table.size, table.get("a"), moment.getTime(), pattern.test("a"),
+    pattern.source, view.byteLength, view.getInt8(0), clear()].join(" ");
+  const kinds = () => [bytes instanceof Uint8Array, bytes instanceof Object, table instanceof Map, moment instanceof Date,
+    pattern instanceof RegExp, view instanceof DataView, pair instanceof Array].join(" ");
+  console.log("builtin-members", members(), kinds());
+  const objects: any = { bytes, table, moment, pattern, view, pair };
+  for (const [object, name] of [["bytes", "length"], ["table", "size"], ["pattern", "source"], ["view", "byteLength"]])
+    Object.defineProperty(objects[object!], name!, { value: name });
+  const results: Record<string, string | number | boolean> = { join: "own", get: 7, getTime: 8, test: false, getInt8: 9, clear: "kept" };
+  for (const [object, name] of [["bytes", "join"], ["table", "get"], ["moment", "getTime"], ["pattern", "test"], ["view", "getInt8"], ["table", "clear"]])
+    Object.defineProperty(objects[object!], name!, { value: () => results[name!] });
+  console.log("hidden-members", members(), kinds());
+  for (const object of Object.values(objects)) Object.setPrototypeOf(object, null);
+  console.log("replaced-prototypes", members(), kinds());
 }
 // A module, so the oracle runs it in strict mode, as every compiled program runs.
 export {};

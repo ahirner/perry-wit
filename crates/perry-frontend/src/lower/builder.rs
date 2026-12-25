@@ -708,7 +708,11 @@ impl FunctionBuilder<'_, '_> {
         intrinsic: Intrinsic,
         args: Vec<Value>,
     ) -> Value {
-        let intrinsic = if self.shapes.specialization.flags.error_views() {
+        let flags = &self.shapes.specialization.flags;
+        if intrinsic == Intrinsic::JsonIsBigIntArray && !flags.bigint_array_views() {
+            return self.boolean(ctx, false);
+        }
+        let intrinsic = if flags.error_views() {
             intrinsic
         } else {
             intrinsic.without_error_views()

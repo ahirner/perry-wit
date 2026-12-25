@@ -97,7 +97,19 @@ type_kinds! {
         accepts ty.deref(ctx).downcast_ref::<ArrayType>()
             .is_some_and(|array| Ty::Numeric.matches(ctx, array.element()));
     Bytes = BytesType::get(ctx).into();
+    Uint8ClampedArray = crate::types::Uint8ClampedArrayType::get(ctx).into();
+    Int8Array = crate::types::Int8ArrayType::get(ctx).into();
+    Uint16Array = crate::types::Uint16ArrayType::get(ctx).into();
+    Int16Array = crate::types::Int16ArrayType::get(ctx).into();
+    Uint32Array = crate::types::Uint32ArrayType::get(ctx).into();
     Int32Array = crate::types::Int32ArrayType::get(ctx).into();
+    Float16Array = crate::types::Float16ArrayType::get(ctx).into();
+    Float32Array = crate::types::Float32ArrayType::get(ctx).into();
+    Float64Array = crate::types::Float64ArrayType::get(ctx).into();
+    BigInt64Array = crate::types::BigInt64ArrayType::get(ctx).into();
+    BigUint64Array = crate::types::BigUint64ArrayType::get(ctx).into();
+    OptByteBuffer = OptionalType::get(ctx, Ty::ByteBuffer.get(ctx)).into();
+    OptBigInt = OptionalType::get(ctx, Ty::BigInt.get(ctx)).into();
     DataView = crate::types::DataViewType::get(ctx).into();
     ByteBuffer = crate::types::ByteBufferType::get(ctx).into();
     ByobReader = crate::types::ByobReaderType::get(ctx).into();

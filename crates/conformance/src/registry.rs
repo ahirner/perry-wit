@@ -621,6 +621,7 @@ export function run(x: number): {value: number, trace: number[]} {
         ),
         ("ecma.command.dispose", include_str!("../cases/dispose.ts")),
         ("ecma.command.numbers", include_str!("../cases/numbers.ts")),
+        ("ecma.command.binary", include_str!("../cases/binary.ts")),
         ("ecma.command.web", include_str!("../cases/web.ts")),
         (
             "ecma.command.narrowing",

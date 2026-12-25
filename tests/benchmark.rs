@@ -544,7 +544,7 @@ fn raw_module(workload: String, source: &str) -> Result<(Vec<u8>, Row)> {
         bytes: Some(bytes),
         core_bytes: Some(bytes),
         defined_functions: Some(defined_functions(&wasm)?),
-        helper_functions: Some(defined_functions(&wasm)? - defined_functions(&emitted)?),
+        helper_functions: Some(defined_functions(&wasm)? - defined_functions(&emitted.wasm)?),
         optimization: Some(optimization),
         ..Row::default()
     };

@@ -7,10 +7,10 @@ use crate::{
     repr::{Carriers, optional_inner, repr},
     runtime::Runtime,
 };
-use perry_abi::layout::descriptor;
 use perry_abi::layout::descriptor::{
     JSON_DICTIONARY, JSON_TUPLE, JSON_VARIANT, NULL_ALLOWED, UNDEFINED_ALLOWED,
 };
+use perry_abi::layout::{ElementKind, descriptor};
 use perry_mir::{ArrayType, JsonSchema, JsonType, PlironResultExt as _, RecordType};
 use perry_wit_diagnostics::{Diagnostic, Result, ensure_internal, unsupported};
 use pliron::{
@@ -166,6 +166,15 @@ impl FunctionLowering<'_, '_> {
             let (kind, width) = JsonSchema::scalar_descriptor(ctx, ty).ok_or_else(|| {
                 unsupported!("unsupported native cause field type {}", ty.disp(ctx))
             })?;
+            if let Some(element) = ElementKind::from_descriptor(kind) {
+                use crate::BoxedElements::*;
+                let required = match element {
+                    ElementKind::Uint8 => Bytes,
+                    kind if kind.bigint() => All,
+                    _ => Numbers,
+                };
+                self.state.boxed_elements = self.state.boxed_elements.max(required);
+            }
             self.state.bigint_values |= kind == descriptor::JSON_BIGINT;
             let detail = match kind {
                 descriptor::JSON_OPAQUE => {

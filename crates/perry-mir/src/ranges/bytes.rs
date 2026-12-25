@@ -22,7 +22,7 @@ pub(super) fn extent(
         // A view exists only after its constructor accepted the requested length.
         Intrinsic::BytesNew => numeric.integral_interval(ctx, operand(0)),
         Intrinsic::BytesCopy => extent(ctx, numeric, operand(0), origin, remaining),
-        Intrinsic::BytesSubarray => {
+        Intrinsic::BytesRange => {
             let Interval { lower, upper } = extent(ctx, numeric, operand(0), origin, remaining)?;
             if lower != upper {
                 return None;

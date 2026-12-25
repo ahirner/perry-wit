@@ -1,6 +1,11 @@
 //! Incremental UTF-8 decoding with bounded pending state and independent output strings.
-use crate::runtime;
+#![no_std]
+
+#[cfg(test)]
+extern crate std;
+
 use core::ptr;
+use perry_rt_sys as runtime;
 
 #[derive(Clone, Copy)]
 #[repr(C)]

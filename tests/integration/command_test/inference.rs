@@ -410,7 +410,7 @@ console.log(a.index, b.index, c.index, a === b, a.item === left, b.item === righ
 let marks = 0;
 const holder = { get f() { marks++; return () => marks++; } };
 void (holder.f, () => ++marks);
-let select = x => (select = typeof x === "number" ? v => v + 2 : v => v, select(x));
+let select = x => (select = x < 0 ? v => -v : typeof x === "number" ? v => v + 2 : v => v, select(x));
 console.log(select(3), select(4), marks);
 function optional(n, value) { return n === 1 ? value : n === 2 ? null : undefined; }
 const nil = optional(2, select), missing = optional(3, select);
@@ -554,6 +554,17 @@ advance(out, out[0].saved)
 console.log(out[0].saved[0], out[1].saved[0])
 "#,
             "3 4\n",
+        ),
+        (
+            "guarded_buffer_method_uses_the_current_property_and_receiver",
+            r#"
+const buffer = new ArrayBuffer(8);
+function size() { return typeof buffer.measure === "function" ? buffer.measure(2) : buffer.byteLength; }
+console.log(size());
+Object.defineProperty(buffer, "measure", { value(extra) { return this.byteLength + extra; } });
+console.log(size());
+"#,
+            "8\n10\n",
         ),
         (
             "a_diverging_argument_preserves_the_evaluated_prefix",
@@ -722,6 +733,22 @@ const swapped = new Pair(1, "x").swap();
 console.log(Util.wrap(2)[0], Util.wrap("a")[0] + "!", bn instanceof Box, bs instanceof Box, bn.value, bs.map(s => s + "!"), swapped.a, swapped.b, bs.$$perryMethod_map(), Util.label("x"), Pair.scale(2));
 "#,
             "before Pair\nPair initialized\nundefined 2\n1 1 1 a\n1 3 box\n2 a! true true 5 a! x 1 a xu 6\n",
+        ),
+        (
+            "explicit_class_arguments_in_fields_and_parameters",
+            r#"
+class Box<T = string> {
+  value: T;
+  constructor(value: T) { this.value = value; }
+}
+class Store {
+  count: Box<number> = new Box<number>(42);
+}
+function readCount(box: Box<number>) { return box.value + 1; }
+function readText(box: Box<string>) { return box.value.length; }
+console.log(readCount(new Store().count), readText(new Box<string>("okay")));
+"#,
+            "43 4\n",
         ),
         (
             "class_and_method_type_parameters_have_separate_scopes",

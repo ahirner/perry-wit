@@ -377,6 +377,10 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
         "ecma.command.numbers",
         "CLI numeric formatting and boundary arithmetic",
     ),
+    cli(
+        "ecma.command.binary",
+        "Shared buffers, DataView byte order and typed array conversions",
+    ),
     cli("ecma.command.web", "CLI Web API codecs and byte views"),
     equiv(
         "ecma.command.narrowing",
@@ -741,6 +745,7 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
         &[
             "set-paused-clear-foreach-and-reinsert",
             "map-entries-compaction-and-abandoned-cursor-churn",
+            "map-entries-reinserted-while-iterated-twice",
         ],
     ),
 ];

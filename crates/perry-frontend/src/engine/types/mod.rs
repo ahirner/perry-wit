@@ -59,8 +59,8 @@ pub(crate) struct TypeTable {
     scratch: Vec<Ty>,
     pub(crate) applications: HashMap<shapes::generics::InstanceKey, shapes::generics::Application>,
     wit_shapes: HashMap<wit::WitKey, Ty>,
-    /// The built-in generic types whose storage grows with what code writes into it.
-    pub(in crate::engine) collections: Vec<shapes::TypeName>,
+    /// The built-in generic types whose storage of absences is not fixed.
+    pub(in crate::engine) absence_storage: Vec<(shapes::TypeName, AbsenceStorage)>,
 }
 
 /// An interned list remains immutable while the table grows.
@@ -553,11 +553,9 @@ impl TypeTable {
                     args: r,
                 },
             ) => {
-                let storage = if self.collections.contains(&base) {
-                    AbsenceStorage::Growing
-                } else {
-                    AbsenceStorage::Fixed
-                };
+                let storage = (self.absence_storage.iter())
+                    .find(|(name, _)| *name == base)
+                    .map_or(AbsenceStorage::Fixed, |&(_, storage)| storage);
                 let present = |ty| {
                     self.alternatives(ty)
                         .iter()

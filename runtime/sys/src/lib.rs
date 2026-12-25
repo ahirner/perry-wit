@@ -321,7 +321,7 @@ pub fn from_utf8_lossy(bytes: &[u8], strip_bom: bool) -> *mut u8 {
 
 mod byte_buffer;
 pub use byte_buffer::{
-    ByteBuffer, Bytes, buffer_view, bytes_subview, bytes_transfer, bytes_view, normalize_bytes,
+    ByteBuffer, Bytes, buffer_view, bytes_range, bytes_transfer, bytes_view, normalize_bytes,
     view_bytes,
 };
 

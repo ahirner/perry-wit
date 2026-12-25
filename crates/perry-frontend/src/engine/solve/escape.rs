@@ -193,38 +193,23 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return;
             }
             TyKind::Boolean | TyKind::BooleanLiteral(_) => {
-                self.facts
-                    .flags
-                    .homes
-                    .insert(Homes::of(&[Home::BooleanPrototype]));
+                self.facts.reach(Homes::of(&[Home::BooleanPrototype]));
                 return;
             }
             TyKind::Number | TyKind::Int32 | TyKind::NumberLiteral(_) => {
-                self.facts
-                    .flags
-                    .homes
-                    .insert(Homes::of(&[Home::NumberPrototype]));
+                self.facts.reach(Homes::of(&[Home::NumberPrototype]));
                 return;
             }
             TyKind::BigInt => {
-                self.facts
-                    .flags
-                    .homes
-                    .insert(Homes::of(&[Home::BigIntPrototype]));
+                self.facts.reach(Homes::of(&[Home::BigIntPrototype]));
                 return;
             }
             TyKind::Symbol => {
-                self.facts
-                    .flags
-                    .homes
-                    .insert(Homes::of(&[Home::SymbolPrototype]));
+                self.facts.reach(Homes::of(&[Home::SymbolPrototype]));
                 return;
             }
             TyKind::Regex(_) => {
-                self.facts
-                    .flags
-                    .homes
-                    .insert(Homes::of(&[Home::RegExpPrototype]));
+                self.facts.reach(Homes::of(&[Home::RegExpPrototype]));
                 self.facts.add_source(DynamicSource::PrototypeConversion);
                 return;
             }
@@ -255,7 +240,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Home::RegExpPrototype,
                     Home::URLPrototype,
                 ]));
-                self.facts.flags.homes.insert(homes);
+                self.facts.reach(homes);
                 let template = match kind {
                     // A dynamic read reaches every field, index value, element, tuple item and
                     // type argument.
@@ -381,7 +366,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn reach_homes(&mut self, ty: Ty) {
         for alternative in self.types.alternatives(&ty).to_vec() {
             let kind = self.types.kind(alternative);
-            self.facts.flags.homes.insert(self.direct_homes(kind));
+            self.facts.reach(self.direct_homes(kind));
             match kind {
                 TyKind::Func(_) | TyKind::ClassConstructor(_) => self.make_dynamic(alternative),
                 TyKind::ClassInst(id) => {
@@ -411,7 +396,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn global_binding(&mut self, reader: InstanceId, name: &str) -> Result<()> {
         self.facts.flags.uses_global_this = true;
-        self.facts.flags.homes.insert(Homes::binding(name));
+        self.facts.reach(Homes::binding(name));
         if let Some(template) = self.index.builtin_at(Homes::of(&[Home::Global]), name) {
             self.boxed_arm(template.uncaptured(), reader)?;
         }
@@ -458,7 +443,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             match self.types.kind(alternative) {
                 TyKind::Literal(name) => self.global_binding(s.inst, name.get(self.ctx))?,
                 _ if self.is_index(alternative) => {}
-                _ => self.facts.flags.homes.insert(Homes::GLOBAL),
+                _ => self.facts.reach(Homes::GLOBAL),
             }
         }
         Ok(self.complete_value(s.inst, object, Ty::DYNAMIC).ty)
@@ -707,8 +692,18 @@ impl<'h, 'a> Solver<'h, 'a> {
             dst_ty,
             &self.index.capture_free_templates,
             &self.facts.escaping,
-        ) && !matches!(expr, Expr::Conditional { .. } | Expr::Logical { .. })
-        {
+        ) {
+            // A runtime choice converts both arms. A folded choice forwards a single value.
+            if matches!(expr, Expr::Conditional { .. } | Expr::Logical { .. }) {
+                let selected = self
+                    .index
+                    .expressions
+                    .index(expr)
+                    .and_then(|site| self.inst_sites[inst_id].get(site)?.resolution);
+                if !matches!(selected, Some(SiteResolution::Selected(_))) {
+                    return;
+                }
+            }
             self.record_conversion(inst_id, expr, conversion);
         }
     }

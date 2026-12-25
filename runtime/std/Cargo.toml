@@ -6,16 +6,14 @@ edition = "2024"
 publish = false
 description = "Built-ins (dynamic values, BigInt, weak collections, random) linked into perry-wit components on demand"
 
-[features]
-bigint = ["perry-rt-sys/scratch"]
-
 [dependencies]
 perry-bytes = { path = "../bytes" }
 arrayvec.workspace = true
-num-bigint = { version = "=0.4.8", default-features = false }
-num-traits = { version = "0.2", default-features = false }
 libm.workspace = true
 perry-rt-sys.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+perry-bigint = { path = "../bigint" }
 
 [lints]
 workspace = true
@@ -23,5 +21,4 @@ workspace = true
 [package.metadata.perry]
 artifacts = [
   { name = "std", profile = "release" },
-  { name = "bigint", profile = "release", features = ["bigint"] },
 ]

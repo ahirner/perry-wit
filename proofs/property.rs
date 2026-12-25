@@ -116,6 +116,15 @@ spec fn written(field: Selector, native: bool) -> Option<Edit> {
 spec fn asked(key: Selector) -> Option<Edit> {
     match key { Selector::Has(k) => Some((Change::Indirect, k)), Selector::Prototype => Some((Change::Prototype, Property::Any)), _ => None }
 }
+spec fn answers(t: &TypeTable, e: Edit, key: Selector) -> bool { asked(key) matches Some(q) && covers(e.0, q.0) && overlap(t, e.1, q.1) }
+/// A guest write after which a built-in member no longer answers. An array with members of its own has other storage.
+spec fn hides(t: &TypeTable, e: Edit, array: bool, member: Option<NameId>) -> bool {
+    e == (Change::Prototype, Property::Any) || (!array && e.0 is Indirect && (member matches Some(n) && overlap(t, e.1, Property::Field(n))))
+}
+/// Denying the question rules out every write that hides the member. Dynamic code changes only objects that it can reach.
+pub(super) closed spec fn guards(reached: bool, array: bool, member: Option<NameId>, out: Option<Probe>) -> bool {
+    reached ==> (out matches Some(p) && forall |t: &TypeTable, e: Edit| #[trigger] hides(t, e, array, member) ==> answers(t, e, p.selector()))
+}
 spec fn answerable(q: Edit) -> bool { q.1 is Field || q.1 is Symbol || q.0 is Prototype }
 /// The body can run without a call edge.
 pub(super) closed spec fn detached(body: Body) -> bool { body.invocation.dispatched() || body.constructor || body.hosted }
@@ -189,7 +198,7 @@ proof fn denials_last(t: &TypeTable, body: Body, exposed: bool, symbolic: bool, 
         asked(key) matches Some(q) && answerable(q), unreported(body, exposed, symbolic), c.probed(t, owner, unreported(body, exposed, symbolic), key, rows, a, h[0].subs, None),
         history(h), h[0] == c.moment(h[0].subs, h[0].jobs, set![]), h.last() == d.moment(s, p, h.last().ran),
         d.installed(z, site, base, native, field, s, b, p, w), shared(site, base),
-        written(field, native) matches Some(k) && covers(k.0, asked(key).unwrap().0) && overlap(t, canonical(k.1), asked(key).unwrap().1),
+        written(field, native) matches Some(k) && answers(t, (k.0, canonical(k.1)), key),
     ensures w.contains(a.current(owner)) || h.last().ran.contains(a.current(owner)),
 {
     let ((kind, q), (change, k)) = (asked(key).unwrap(), written(field, native).unwrap());

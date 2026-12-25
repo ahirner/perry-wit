@@ -20,7 +20,7 @@ function joinArray<A, S>(array: A, separator: S): string {
 }
 export function arrayJoin<S>(this: unknown, separator: S): string { return joinArray(this, separator); }
 export function arrayToString(this: unknown): string {
-  return nativeTypedArray(this) ? json_typed_array_join(this, ",") : joinArray(this, undefined);
+  return json_is_typed_array(this) ? json_typed_array_join(this, json_typed_array_checked_length(this), ",") : joinArray(this, undefined);
 }
 /** The receiver of the `Array.prototype` method `name`, which ToObject rejects when absent. */
 function objectThis<T>(receiver: T, name: string) {
@@ -321,10 +321,15 @@ export function arrayFlatMap<F, S>(this: unknown, callback: F, self: S) {
 }
 export function arrayForEach<F, S>(this: unknown, callback: F, self: S): void {
   const array = objectThis(this, "forEach");
-  const length = lengthOf(array);
+  forEachElement(array, callback, self, lengthOf(array), false);
+}
+export function typedForEach<F, S>(this: unknown, callback: F, self: S): void {
+  forEachElement(this, callback, self, checkedTypedLength(this), true);
+}
+function forEachElement<A, F, S>(array: A, callback: F, self: S, length: number, dense: boolean): void {
   const visit = callable(callback);
   for (let i = 0; i < length; i++) {
-    if (i in array) { Reflect.apply(visit, self, [array[i], i, array]); }
+    if (dense || i in array) { Reflect.apply(visit, self, [array[i], i, array]); }
   }
 }
 export function arraySome<F, S>(this: unknown, predicate: F, self: S): boolean {

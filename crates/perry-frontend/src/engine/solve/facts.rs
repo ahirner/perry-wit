@@ -48,7 +48,8 @@ pub(crate) struct ProgramFlags {
     pub(crate) labels_receivers: bool,
     pub(super) mutates_dynamic: bool,
     pub(super) shows_descriptors: bool,
-    pub(super) coerces_array_length: bool,
+    pub(super) coerces_indexed_property: bool,
+    pub(super) assigns_object_to_dynamic: bool,
     pub(super) tests_integrity: bool,
 }
 
@@ -61,6 +62,12 @@ impl ProgramFlags {
     }
     pub(crate) fn error_views(&self) -> bool {
         self.homes.intersects(Homes::of(&[Home::ErrorPrototype]))
+    }
+    pub(crate) fn bigint_array_views(&self) -> bool {
+        self.homes.intersects(Homes::of(&[
+            Home::BigInt64ArrayPrototype,
+            Home::BigUint64ArrayPrototype,
+        ]))
     }
     pub(in crate::engine) fn observes_integrity(&self) -> bool {
         self.mutates_dynamic || self.shows_descriptors || self.tests_integrity
@@ -87,6 +94,21 @@ impl Facts {
     pub(super) fn has_source(&mut self, reader: InstanceId, source: DynamicSource) -> bool {
         self.subscriptions.read(reader, Fact::Source(source));
         self.flags.observes(source)
+    }
+
+    /// Record that dynamic code can hold objects with these prototypes.
+    pub(super) fn reach(&mut self, homes: Homes) {
+        let known = self.flags.homes;
+        self.flags.homes.insert(homes);
+        if self.flags.homes != known {
+            self.mark(Fact::Source(DynamicSource::ReachedPrototype));
+        }
+    }
+
+    pub(super) fn reaches(&mut self, reader: InstanceId, homes: Homes) -> bool {
+        self.subscriptions
+            .read(reader, Fact::Source(DynamicSource::ReachedPrototype));
+        self.flags.homes.intersects(homes)
     }
 
     pub(super) fn modified(&mut self, kind: Change, key: Property) {

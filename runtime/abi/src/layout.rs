@@ -16,6 +16,51 @@ pub mod record {
     }
 }
 
+macro_rules! elements {
+    ($($kind:ident => $descriptor:ident, $family:literal, $width:literal;)*) => {
+        /// The low two bits encode log2(bytes per element). Each numeric
+        /// family has at most one representation of a given width.
+        #[repr(u8)]
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub enum ElementKind { $($kind = ($family << 2) | u8::ilog2($width) as u8,)* }
+
+        impl ElementKind {
+            #[inline(never)]
+            pub const fn from_descriptor(code: u32) -> Option<Self> {
+                match code {
+                    $(descriptor::$descriptor => Some(Self::$kind),)*
+                    _ => None,
+                }
+            }
+
+            pub const fn width(self) -> u32 {
+                1 << (self as u8 & 3)
+            }
+        }
+    };
+}
+
+elements! {
+    Int8 => JSON_INT8_ARRAY, 0, 1;
+    Int16 => JSON_INT16_ARRAY, 0, 2;
+    Int32 => JSON_INT32_ARRAY, 0, 4;
+    BigInt64 => JSON_BIGINT64_ARRAY, 0, 8;
+    Uint8 => JSON_BYTES, 1, 1;
+    Uint16 => JSON_UINT16_ARRAY, 1, 2;
+    Uint32 => JSON_UINT32_ARRAY, 1, 4;
+    BigUint64 => JSON_BIGUINT64_ARRAY, 1, 8;
+    Uint8Clamped => JSON_UINT8_CLAMPED_ARRAY, 2, 1;
+    Float16 => JSON_FLOAT16_ARRAY, 2, 2;
+    Float32 => JSON_FLOAT32_ARRAY, 2, 4;
+    Float64 => JSON_FLOAT64_ARRAY, 2, 8;
+}
+
+impl ElementKind {
+    pub const fn bigint(self) -> bool {
+        matches!(self, Self::BigInt64 | Self::BigUint64)
+    }
+}
+
 pub fn typed_array_bytes(length: impl TryInto<u32>, width: u32) -> Option<u32> {
     let bytes = length.try_into().ok()?.checked_mul(width)?;
     (bytes <= 1 << 30).then_some(bytes)
@@ -403,6 +448,16 @@ pub mod descriptor {
         JSON_PROMISE = 36 => Self::Ref, Opaque;
         JSON_READ_RESULT = 37 => Self::Ref, Opaque;
         JSON_NEVER = 38 => Self::F64, Empty;
+        JSON_UINT8_CLAMPED_ARRAY = 39 => Self::Ref, Opaque;
+        JSON_INT8_ARRAY = 40 => Self::Ref, Opaque;
+        JSON_UINT16_ARRAY = 41 => Self::Ref, Opaque;
+        JSON_INT16_ARRAY = 42 => Self::Ref, Opaque;
+        JSON_UINT32_ARRAY = 43 => Self::Ref, Opaque;
+        JSON_FLOAT16_ARRAY = 44 => Self::Ref, Opaque;
+        JSON_FLOAT32_ARRAY = 45 => Self::Ref, Opaque;
+        JSON_FLOAT64_ARRAY = 46 => Self::Ref, Opaque;
+        JSON_BIGINT64_ARRAY = 47 => Self::Ref, Opaque;
+        JSON_BIGUINT64_ARRAY = 48 => Self::Ref, Opaque;
     }
 
     impl Repr {

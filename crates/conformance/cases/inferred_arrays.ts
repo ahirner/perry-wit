@@ -152,6 +152,9 @@ console.log(JSON.stringify(decoded));
   last.set("size", { n: groups.size });
   last.set("copy", { ...last.get("size")! });
   console.log("stored-layouts", all === copy, [...groups.values()].map(group => group.length).join(), last.get("copy")!.n);
+  hold.last.set = (key: string) => { hold.note = key; };
+  last.set("ignored", { n: 0 });
+  console.log("replaced-store", hold.note, last.size, last.get("ignored")?.n);
 }
 {
   type Keyed = { key: string };
@@ -163,6 +166,10 @@ console.log(JSON.stringify(decoded));
   const read = (table: Map<string, Keyed>) => { for (const row of table.values()) return row.key; return "none"; };
   let outcome = "";
   try { outcome = read(rows); } catch (error) { outcome = (error as Error).name; }
+  let entries = new Map([["a", 1]]).entries();
+  const absent = new Map<string, number | undefined>([["b", undefined]]);
+  if (flag) entries = absent.entries() as any;
+  for (const [key, value] of entries) console.log("shared-iterators", key, value === undefined);
   console.log("shared-collections", outcome, [...names].map(name => name === null).join(), nullable.size);
 }
 {

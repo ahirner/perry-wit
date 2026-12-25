@@ -8,15 +8,10 @@ use crate::{
 };
 use perry_hir::ir::{BinaryOp, Expr, LogicalOp};
 use perry_mir::{
-    BinaryKind, ValueIntrinsic as Intrinsic, ValueKind as Kind,
+    AbsenceStorage, BinaryKind, ValueIntrinsic as Intrinsic, ValueKind as Kind,
     iteration::{IterableRecord, IteratorView},
 };
 use pliron::context::Context;
-
-pub(crate) const URL_STRING_FIELDS: &[&str] = &[
-    "href", "protocol", "pathname", "username", "password", "hash", "search", "host", "hostname",
-    "port", "origin",
-];
 
 pub(super) fn native_kind(ctx: &Context, decls: &Declarations<'_>, kind: TyKind) -> Option<Kind> {
     let TyKind::Named(name) = kind else {
@@ -28,12 +23,20 @@ pub(super) fn native_kind(ctx: &Context, decls: &Declarations<'_>, kind: TyKind)
     Kind::builtin(name.get(ctx))
 }
 
-pub(super) fn collections(ctx: &Context, decls: &Declarations<'_>) -> Vec<shapes::TypeName> {
-    ["Map", "Set", "WeakMap", "WeakSet"]
-        .map(|name| shapes::TypeName::new(ctx, name.into()))
+/// How objects of the built-in generic types store absences.
+pub(super) fn absence_storage(
+    ctx: &Context,
+    decls: &Declarations<'_>,
+) -> Vec<(shapes::TypeName, AbsenceStorage)> {
+    let collections = ["Map", "Set", "WeakMap", "WeakSet"];
+    let iterators = IteratorView::ALL.iter().map(|view| view.name());
+    (collections
         .into_iter()
-        .filter(|&name| decls.unshadowed(name))
-        .collect()
+        .map(|name| (name, AbsenceStorage::Growing)))
+    .chain(iterators.map(|name| (name, AbsenceStorage::ReadOnly)))
+    .map(|(name, storage)| (shapes::TypeName::new(ctx, name.into()), storage))
+    .filter(|&(name, _)| decls.unshadowed(name))
+    .collect()
 }
 
 pub(super) fn typed_array(ctx: &Context, decls: &Declarations<'_>, kind: TyKind) -> Option<Kind> {
@@ -135,7 +138,9 @@ pub(crate) fn iterated_element(
             (!elems.is_empty()).then(|| types.union(&elems))
         }
         TyKind::Literal(_) => Some(Ty::STRING),
-        kind if typed_array(ctx, decls, kind).is_some() => Some(Ty::NUMBER),
+        kind if let Some(ops) = typed_array(ctx, decls, kind).and_then(Kind::typed_array) => {
+            Some(if ops.bigint() { Ty::BIGINT } else { Ty::NUMBER })
+        }
         TyKind::Generic { base, args } => {
             let name = base.get(ctx);
             let arguments = types.ty_slice(args);
@@ -398,7 +403,6 @@ pub(crate) fn hir_intrinsic<'h>(
         Expr::EncodeURIComponent(v) => EncodeUriComponent(string(v));
         Expr::EnvGet(name) => EnvGet(Literal(name));
         Expr::UrlSearchParamsNew(v) => ParamsNew(optional_string(v.as_deref()));
-        Expr::UrlGetSearchParams(v) => UrlSearchParams(Required(v, Kind::Url, "a URL"));
         Expr::CryptoRandomFillSync { buffer, offset, size }
             if matches!((&**offset, &**size), (Expr::Undefined, Expr::Undefined)) =>
                 BytesFillRandom(Required(buffer, Kind::Bytes, "a Uint8Array"));
@@ -567,17 +571,6 @@ pub(crate) fn property_type(
         }
         _ => None,
     }
-    .or_else(|| {
-        let (name, _) = types.kind(stripped).nominal()?;
-        if !decls.unshadowed(name) || name.get(ctx) != "URL" {
-            return None;
-        }
-        match property {
-            "searchParams" => Some(native_ty(ctx, types, Kind::SearchParams)),
-            field if URL_STRING_FIELDS.contains(&field) => Some(Ty::STRING),
-            _ => None,
-        }
-    })
 }
 
 pub(crate) fn index_type(
@@ -594,7 +587,9 @@ pub(crate) fn index_type(
     match types.kind(stripped) {
         TyKind::Dynamic | TyKind::Func(_) => Some(Ty::DYNAMIC),
         TyKind::String => Some(Ty::STRING),
-        kind if typed_array(ctx, decls, kind).is_some() => Some(Ty::NUMBER),
+        kind if let Some(ops) = typed_array(ctx, decls, kind).and_then(Kind::typed_array) => {
+            Some(if ops.bigint() { Ty::BIGINT } else { Ty::NUMBER })
+        }
         TyKind::Generic { .. } | TyKind::Named(_) | TyKind::Object { .. } => {
             shapes::generics::Resolver::new(ctx, decls, types).index_signature(stripped)
         }

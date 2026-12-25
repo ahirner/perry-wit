@@ -31,6 +31,7 @@ ecma.command.records
 ecma.command.prototypes
 ecma.command.dispose
 ecma.command.numbers
+ecma.command.binary
 ecma.command.temporal
 ecma.command.web
 ecma.command.narrowing

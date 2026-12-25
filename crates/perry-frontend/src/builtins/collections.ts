@@ -1,4 +1,3 @@
-declare function json_has_brand(value: unknown, name: string): boolean;
 declare function json_receiver_label(value: unknown): string;
 
 function incompatibleCollection<T>(receiver: T, member: string): never {
