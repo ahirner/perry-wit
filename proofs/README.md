@@ -24,7 +24,7 @@
 | [Array keys](arrays.rs) | R2 | An instance key names the element that the caller asks for whenever the storage of the array lets it, and the stored element otherwise. The type that a replaced iterator yields holds for everything the array can store later. For a declared array it is the declared element. | The solver supplies the storage. It counts annotated parameters without functions as declared. |
 | [Array placement](arrays.rs) | R2 | A variable or collection entry whose type code gives declares the arrays it holds. An entry type inferred from its arrays leaves them undeclared, so that later writes can widen them. A call unites its argument with the parameter unless one of them is declared, whatever they hold. | The solver tells a given type from an inferred one, unites the locations and keeps an array apart from the arrays inside it. |
 | [Array sharing](arrays.rs) | R1 | An array can share element storage with the instance that its key selects, whatever that instance has stored since another array created it. An array filled from a view of another can stand in for it, whatever code stores there later. | The model of storage leaves out nullish and nested elements. |
-| [Absent entries](absence.rs) | R2 | Growing storage takes the least type that admits its absences and the written ones. Objects share a type that admits both their absences only if their storage grows or already admits the same ones, so each of them can hold what code writes through that type. | The storage of `Map` and `Set` entries grows. The solver finds the objects that a write reaches. |
+| [Absent entries](absence.rs) | R2 | Growing storage takes the least type that admits its absences and the written ones. Objects share a type if and only if none of them loses an absence that code writes through it. Iterators only read, so they always share. A pattern admits `undefined` if and only if its source can end before the position. | The storage of `Map` and `Set` entries grows. The solver finds the objects that a write reaches and names the length of a tuple. |
 | [Payload projection](carrier.rs) | R2 | Projection lists admitted tags in order and preserves whether each carries a payload. | The caller supplies the carrier and cases. |
 | [Payload storage](carrier.rs) | R2 | A payload with a matching slot keeps its original case index, type and slot in declaration order. | Heap analysis supplies the slot map. Alias propagation and emitted dispatch have separate obligations. |
 | [JSON field plans](record.rs) | R2 | Each source field in a successful plan maps to a target by name or tuple index. Every populated slot identifies its source and both types. | Target-only fields, conversions and recursive plans require separate checks. |
@@ -110,6 +110,9 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Alignment::merges` | Unite an undeclared argument with a declared parameter | Array placement |
 | `AbsenceStorage::after` | Keep the absences of growing storage | Absent entries |
 | `AbsenceStorage::shares` | Share fixed storage that admits different absences | Absent entries |
+| `AbsenceStorage::shares` | Keep iterators apart whose collections admit different absences | Absent entries |
+| `Absence::beyond` | Admit `undefined` for every element of a tuple | Absent entries |
+| `Absence::beyond` | Admit no absence for a source without a fixed length | Absent entries |
 | `Body::is_detached` | Count only host entries as bodies without a call edge | Unreported changes |
 | `Property::unresolved` | Return argument keys unchanged | Key projection |
 | `Property::unresolved` | Map argument keys to the first index | Key projection |

@@ -19,6 +19,7 @@ impl Monotone for Absence {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Absence {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns if loose { Self::Both } else { state(value) }))]
     pub fn matching(value: Absent, loose: bool) -> Self {
@@ -60,6 +61,16 @@ impl Absence {
                 || matches!((target, undefined), (Some(t), Some(a)) if t.admits(a)))
     }
 
+    /// The absence of an element that a pattern reads at `position`. The type of its source fixes
+    /// `length` or admits any.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures missing(position, length, out)))]
+    pub fn beyond(position: Option<usize>, length: Option<usize>) -> Option<Self> {
+        match (position, length) {
+            (_, Some(0)) => Some(Self::Undefined),
+            _ => Some(Self::Undefined),
+        }
+    }
+
     /// The states still possible when testing membership in `test` yields `truth`.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures refined(self, test, truth, out)))]
     pub fn refine(self, test: Self, truth: bool) -> Option<Self> {
@@ -84,6 +95,8 @@ pub enum AbsenceStorage {
     Fixed,
     /// The type of the storage grows.
     Growing,
+    /// Code only reads the object.
+    ReadOnly,
 }
 
 impl AbsenceStorage {
@@ -91,12 +104,12 @@ impl AbsenceStorage {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.stores(own, written, out)))]
     pub fn after(self, own: Option<Absence>, written: Option<Absence>) -> Option<Absence> {
         match self {
-            Self::Fixed => own,
+            Self::Fixed | Self::ReadOnly => own,
             Self::Growing => own.join(written),
         }
     }
 
-    /// Whether objects that store the absences `a` and `b` can share one type that admits both.
+    /// Whether objects that hold the absences `a` and `b` can share one type that admits both.
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.shareable(a, b)))]
     pub fn shares(self, a: Option<Absence>, b: Option<Absence>) -> bool {
         matches!(self, Self::Growing) || a.is_subset_of(b) && b.is_subset_of(a)
