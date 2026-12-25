@@ -9,11 +9,11 @@ description: Develop, simplify and review Verus proofs for Perry's
 [`proofs/README.md`](../../../proofs/README.md) lists every guarantee with its
 level and boundary.
 
-1. **Find the gap.** Reduce the defect to a program that Node contradicts,
-   through `perry-conformance` or an integration test. Read the Boundary
-   column first and trace the fact from producer to consumer. *Dense arrays*
-   verified while the frontend dropped a constant loop limit and boxed the
-   whole array, because its boundary trusted the frontend's bounds.
+1. **Find the gap.** Reduce the defect to a small program whose result differs
+   from Node. Read the Boundary column first and trace the fact from producer
+   to consumer. *Dense arrays* verified while the frontend dropped a constant
+   loop limit and boxed the whole array, because its boundary trusted the
+   frontend's bounds.
 2. **Simplify what obstructs a proof.** Preserve behavior. Give each decision
    one owner. Replace ambiguous state, catch-all matches and implicit panics
    with types that exclude invalid states. An inventory once kept its exports
@@ -30,17 +30,12 @@ level and boundary.
    and name them in the Boundary column. Search the pinned vstd before writing
    a lemma. Lemmas for a module-level `broadcast use` belong in `law.rs` or a
    child module.
-5. **Reject the bug before fixing it.** Give the failing law and its witness
-   their own commit. On a pull request, let the `verus` job report the
-   rejection before pushing the repair, because a new push cancels the run.
-   Where a proof is infeasible, a failing integration test takes its place.
-   A review ends with the failing law.
-6. **Bound cost by the program being compiled.** Choose the bound before
-   reading the implementation. Descriptor transfer may read ΔP entries, one
-   per newly enabled delivery. Guard cost clauses with `work()` or `space()`
-   from `proofs/verify.rs`. `BoundedGrowth` contracts measure the growth of
-   compiled programs.
-7. **Challenge a new or changed law.** Verify the unchanged sources. In a
+5. **Reject the bug before fixing it.** Commit the failing law on its own, with
+   the program from step 1 in the message. On a pull request, let the `verus`
+   job report the rejection before pushing the repair, because a new push
+   cancels the run. Add a failing test only where a proof is infeasible. A
+   review ends with the failing law.
+6. **Challenge a new or changed law.** Verify the unchanged sources. In a
    disposable checkout, apply a few fitting defects one at a time and keep
    `proofs/` unchanged. Use [rows](../../../proofs/README.md#mutations) of the
    affected guarantee, a new defect in the changed decision or candidates from
@@ -48,14 +43,21 @@ level and boundary.
    must point at the guarantee's contract. A timeout decides nothing. Add a
    row when the proofs had accepted the defect. A changed function body alone
    needs only the usual proof and test runs.
-8. **Run real programs.** After a solver or lowering change, run jq-ts and Zod
-   from `tests/upstream` before polishing proofs. jq-ts has failed to compile
-   on a tree whose proofs, contracts and integration tests all passed. A new
-   failure returns to step 1.
-9. **Finish.** Delete redundant proofs and reverify. Update README levels and
-   boundaries. Report line deltas for production, inline contracts, proofs and
-   tests, compiler instructions and peak memory, component size, lost
-   guarantees and added trust.
+7. **Run real programs.** After a solver or lowering change, compile and run
+   the largest programs among the upstream suites and benchmarks before
+   polishing proofs. They have failed on trees whose proofs and tests all
+   passed. A new failure returns to step 1.
+8. **Finish.** Delete redundant proofs, and tests whose observable behavior a
+   law now covers. Reverify. Update README levels and boundaries. Report line
+   deltas for production, inline contracts, proofs and tests, compiler costs,
+   component size, lost guarantees and added trust.
+
+## Scaling goals
+
+When the goal is compile time or memory, choose the bound before reading the
+implementation and state it in quantities of the program being compiled.
+Descriptor transfer may read ΔP entries, one per newly enabled delivery. Guard
+cost clauses with `work()` or `space()` from `proofs/verify.rs`.
 
 ## Verus references
 
