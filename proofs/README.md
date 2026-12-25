@@ -45,8 +45,20 @@
 | [Unreported changes](property.rs) | R3 | A body can run without a call edge if it is boxed, a constructor or a host entry. Such a body consults the index about every object that it did not create. Any body consults the index about exposed objects. | The solver supplies the visibility of an object and whether its name is symbolic. |
 | [Lasting denials](property.rs) | R3 | A reader with unreported changes that was denied a property or prototype question runs again, at the latest once any guest write answers it. This holds after any history of lookups, publications, runs and retirements. | The solver changes the index and its subscriptions only through these operations. |
 | [Method probes](property.rs) | R3 | A match that preserves its origin takes priority over opaque matches. For a residual presence or prototype query without a match, the change index determines the answer. | A match loses its origin when its key names every text or every symbol. The solver supplies candidate rows, traverses prototypes and applies the answer. |
-| [Built-in members](property.rs) | R3 | Before a built-in member is used without a lookup, a question is denied that any guest write able to hide the member would answer. Without a name, only a replaced prototype hides it. *Lasting denials* then covers later writes. | The solver supplies the kind of the receiver and whether guest code can reach objects of that kind. An array with members of its own moves to general storage. The runtime rejects such writes to a promise. A function that replaces a built-in method returns a value of the same type, and the call raises a `TypeError` for another one. Reads in modules that the compiler provides, class instances and ordinary objects that adopt a built-in prototype are outside. |
+| [Built-in members](property.rs) | R3 | Before a built-in member is used without a lookup, a question is denied that any guest write able to hide the member would answer, whichever of its types the receiver has. Without a name, only a replaced prototype hides it. *Lasting denials* then covers later writes. | The solver supplies for each type whether guest code can reach objects of it. An array with members of its own moves to general storage. The runtime rejects such writes to a promise. A function that replaces a built-in method returns a value of the same type, and the call raises a `TypeError` for another one. Reads in modules that the compiler provides, class instances and ordinary objects that adopt a built-in prototype are outside. |
 | [Runtime lookup](holder.rs) | R2 | A readable lookup selects the nearest own entry along the permitted chain. An inherited lookup that misses a numeric key on a typed array stops there and identifies that array. | [Heap reads](adapters.rs) supply ownership and a parent of strictly lower rank. Interpreting an explicit null prototype is part of the adapter. |
+| [Receiver labels](holder.rs) | R2 | An error message names the class in the nearest tag that `Runtime lookup` selects, provided that the tag is a string in a data property that code cannot replace through an accessor. No getter runs. | Heap reads supply the kind and attributes of a property. |
+| [Receiver alternatives](../crates/perry-frontend/src/engine/types/alternatives.rs) | R2 | A receiver has a property as soon as one of the types that it can have does. | The type table lists the members of a union. The solver supplies the property. |
+
+### Weak references
+
+A row of a weak table consists of weak entries. The first entry decides how long the row lives and the key of the last one finds it. Weak collections use one entry per row. A registration uses three: its registry with the held value, its target and its unregister token.
+
+| Scope | Level | Guarantee | Boundary |
+| --- | --- | --- | --- |
+| [Weak rows](ephemeron.rs) | R2 | A search returns a row with the key or establishes that none has it. Moving a table keeps exactly its live rows, in order. | [Row views](adapters.rs) address the storage. Between calls the collector only clears entries. |
+| [Registrations](ephemeron.rs) | R2 | `unregister` clears exactly the rows of its registry and token, including those that the current checkpoint has yet to visit, and reports whether there were any. A checkpoint visits the rows that it started with once and returns every row whose target is gone while its registry is not. | The runtime carries the position of the checkpoint over to a moved table and adds new rows behind it. |
+| [Weak reachability](reach.rs) | R2 | Marking yields the least set with the roots, everything that its objects refer to, and the value of each weak entry whose key it contains. It returns exactly the entries of marked tables whose keys are unreachable. A registry that only its own held value refers to is among them. | The [heap](adapters.rs) supplies strong references and the entries of marked objects. A key outside the collected heap is always alive. |
 
 ### Scheduling
 
@@ -61,6 +73,7 @@ A descriptor key pairs a part with a property. A row stores local keys and expor
 | [Reader waves](scheduling.rs) | R2 | Cancellation removes the reader from the live set. Draining returns every live reader once and empties the queue. | The queue starts with coherent marks. The contract covers membership, leaving wave order and callback execution to tests. |
 | [Descriptor closure](transfer.rs) | R3 | From a closed graph, publishing a key or attaching a consumer produces the least closed extension, including cycles and late consumers. Readers of changed inventories become pending. | Rows have stable identities and the job stack starts empty. Closure requires every existing consumer to hold its source’s exports. |
 | [Return demand](requirements.rs) | R3 | A declared integer width keeps the demand and queue unchanged. Otherwise a request takes the least join. Only strict growth adds a result job, and an existing job stays in place. | MIR supplies the signature and current demand. Delivery to return sites lies beyond the queue. |
+| [Entry points](entry.rs) | R2 | A check of what an export can do covers its function, the module initializer and the cleanup job of `FinalizationRegistry`. If one of them can run `process.exit`, every wrapper checks for it before it returns a result. It returns the status of the exit where the caller expects a status and traps otherwise. | Code generation names the three functions and places the check. MIR supplies their effects. |
 | [Dependency routing](requirements.rs) | R2 | Operation revisits depend on the port, visible change, specialization and first-pass position. A change in the parameter-visible shape schedules the input argument. | [The verifier](verify.rs) models `ValueState` as two opaque facts and a demand. MIR constructs the dependencies and the before and after states. |
 
 ## Time complexity
@@ -73,6 +86,7 @@ For each source i, Qᵢ counts distinct exports and Dᵢ counts distinct consume
 | [Descriptor offers](transfer.rs) | R3 | Local-key logs receive A + ΔP insertion attempts, including duplicates. Each distinct local key causes one export attempt. Consumer logs receive S attempts. | Reader fan-out and collection costs are separate. |
 | [Cache clears](subscriptions.rs) | R3 | An announcement clears the cache only when the active reader projected the announced row in the current evaluation. Finishing an evaluation changes its number. | Rebuilding cached entries is a separate cost. |
 | [Operation revisits](requirements.rs) | R2 | An eligible operation enters the queue only if it precedes the first-pass cursor and is absent from the queue. | One dependency per call. The solver determines how often it presents that dependency. |
+| [Token searches](ephemeron.rs) | R2 | `unregister` reads only the rows whose tokens share a bucket, and each of them once. | Bucket lengths depend on the addresses of the tokens. |
 
 The counted accesses total O(A + S + ΔP). From empty rows, a constant bound on exports per source reduces this to O(A + S). Context creation, imports and reactivation incur separate costs.
 
@@ -84,7 +98,7 @@ The counted accesses total O(A + S + ΔP). From empty rows, a constant bound on 
 | [Subscriptions](subscriptions.rs) | R2 | Each fact stores at most one entry per reader. Retirement leaves entries of live readers only. | Insertion preserves an initially ordered, duplicate-free list. |
 | [Reader queue](scheduling.rs) | R2 | Canceled entries never outnumber live readers after insert, cancel or drain. | The bound counts deque entries in a valid queue. Bitmap storage and retained capacity are separate. |
 | [MIR queue](requirements.rs) | R2 | Each pending job and each waiting call occurs once. A pop removes the first job and releases its membership. Calls that wait for an argument come after every pending job, and the queue runs dry only when none is left. | The initial membership set agrees with the queue. A call that waited gets a context. |
-| [Weak tables](ephemeron.rs) | R2 | A full table gets room for twice its live entries, in at most eight buckets or four per live entry. | The collector clears the keys of dead entries. A table without insertions keeps its buckets. |
+| [Weak tables](ephemeron.rs) | R3 | A full table moves to one with room for twice its live rows, with at most eight rows or four per live row. The new table can be smaller. | The allocator returns an empty table of the size it gets. A table has at most `u32::MAX / 8` rows, which 4 GiB of memory imply. A table without insertions keeps its size. |
 
 ## Mutations
 
@@ -104,6 +118,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Change::covers` | Let a write to an unknown key answer prototype questions | Installation lookup |
 | `Probe::guarding` | Ask only about the prototype of a built-in that is not an array | Built-in members |
 | `Probe::guarding` | Ask nothing without a name | Built-in members |
+| `Probe::guarding` | Test a union as a single type | Built-in members |
 | `Probe::guarding` | Ask nothing about objects that guest code can reach | Built-in members |
 | `Facts::reaches` | Test the reachable prototypes without subscribing | `object_test::exports_observe_changes_that_other_exports_made` |
 | `Solver::mutate` | Leave the prototypes of a written object unmarked | `object_test::exports_observe_changes_that_other_exports_made` |
@@ -132,6 +147,11 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Changes::record` | Add an entry without announcing its row | Lasting denials |
 | `exclusive_data` | Ignore an overlapping deletion | Direct reads |
 | `lookup_holder` | Skip a typed array that claims the key or report the receiver in its place | Runtime lookup |
+| `string_label` | Accept a tag that code can replace through an accessor | Receiver labels |
+| `TypeTable::admits` | Test a union as a single type | Receiver alternatives |
+| `EntryPoint::any` | Skip the cleanup job | Entry points |
+| `EntryPoint::exit` | Never check in an async component export | Entry points |
+| `EntryPoint::exit` | Trap although the caller expects a status | Entry points |
 | `lookup_chain` | Stop after the first prototype link | `object_test::property_reads_preserve_identity_effects_and_absence` |
 | `opaque_invocation` | Record the reentry as a write of an unknown value to every data key | `component_test::heterogeneous_variants_keep_only_the_active_payload` |
 | `Transfer::offer` | Export the key without projecting it | Descriptor closure |
@@ -169,7 +189,23 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Implementations::assign` | Accept a second variant | Specialized helpers |
 | `Library::fixed_stack_bound` | Follow calls to the generic helper instead of the selected variant | `link::libraries::tests::specialized_calls_share_one_body_and_count_its_stack_frame` |
 | `Queue::wait` | Add a call that waits already | MIR queue |
-| `ephemeron::buckets` | Leave no room beyond the live entries | Weak tables |
+| `ephemeron::capacity` | Leave no room beyond the live rows | Weak tables |
+| `Table::adopt` | Move dead rows as well | Weak rows |
+| `Table::adopt` | Require as much room as the old table has | Weak tables |
+| `Table::next` | End the search at a row with another key | Weak rows |
+| `Table::put` | Forget the older rows of the bucket | Weak rows |
+| `Table::unregister` | Compare only the token | Registrations |
+| `Table::unregister` | Stop after the first match | Registrations |
+| `Table::unregister` | Look at every row | Token searches, work only |
+| `Table::take` | Leave the returned row in place | Registrations |
+| `Table::take` | Return a row whose registry is gone | Registrations |
+| `reach` | Return no dead entries | Weak reachability |
+| `reach::settle` | Forget an entry whose value is marked although its key is not alive | Weak reachability |
+| `reach::settle` | Mark the value before its key is alive | Weak reachability |
+| `reach::settle` | Forget an entry without marking its value | Weak reachability |
+| `perry_exit` | Leave the outcome of the task open | `command_test::nested_exits_and_uncaught_exceptions_decide_the_command_result` |
+| `async_export` | Finish without asking for `process.exit` | `command_test::process_exit_traps_a_library_export_instead_of_returning` |
+| `FunctionLowering::op` | Let the caller of an async function that exits continue | `command_test::nested_exits_and_uncaught_exceptions_decide_the_command_result` |
 | `deliver_demand` | Deliver no demand to the return sites | `optimization_test::integers::bitwise_operands_compute_in_32_bit_registers` |
 | `Width::join` | Keep the left width when no integer holds both | Monotone updates |
 | `Interval::coverage` | Prefer signed integers | Integer coverage |
@@ -193,7 +229,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 
 ## Verification
 
-Run the [Verus crate](verify.rs) from the repository root. It includes production Rust under `cfg(verus_keep_ghost)`. Cargo builds those operations without the annotations. [Trusted adapters](adapters.rs) model collections, binary search, compiler tables, calls and heap reads on a 64-bit host. [CI](../.github/workflows/ci.yml) supplies the [pinned verifier](verus.nix) through `nix shell .#verus -c`.
+Run the [Verus crate](verify.rs) from the repository root. It includes production Rust under `cfg(verus_keep_ghost)`. Cargo builds those operations without the annotations. [Trusted adapters](adapters.rs) model collections, binary search, compiler tables, calls, heap reads, table rows and marking on a 64-bit host. [CI](../.github/workflows/ci.yml) supplies the [pinned verifier](verus.nix) through `nix shell .#verus -c`.
 
 ```sh
 rust_verify --no-cheating --rlimit 30 --edition=2024 --crate-type lib proofs/verify.rs

@@ -916,6 +916,7 @@ impl<'h> Solver<'h, '_> {
             // Views can share bytes while owning different properties.
             TypedArrayBytes | BytesFillRandom => object,
             op if op.returns_typed_array() => self.facts.allocation(site),
+            FinalizationNew => self.facts.allocation(site),
             WeakRefNew => {
                 let reference = self.facts.allocation(site);
                 self.store(reader, reference, Selector::WeakTarget, source);

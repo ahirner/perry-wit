@@ -5,13 +5,14 @@ use crate::{
     aggregates::RecordLayouts,
     analysis::reachable_functions,
     async_split, boundary,
+    entry::EntryPoint,
     function::FunctionLowering,
     host::Host,
     lease, memory,
     repr::{Repr, i32_type, repr, slot_kind, wasm_type},
     runtime::{Runtime, ThrownNumber},
 };
-use perry_mir::{PlironResultExt as _, RecordType, RegexLiteral, is_exported};
+use perry_mir::{Effects, PlironResultExt as _, RecordType, RegexLiteral, is_exported};
 use perry_wit_diagnostics::{Diagnostic, Result, bail_internal, codes, diag, ensure_unsupported};
 use pliron::{
     builtin::{
@@ -150,6 +151,7 @@ pub(crate) struct ModuleState<'e> {
     pub(crate) foreign_transfers: Vec<&'e boundary::Import>,
     /// Async functions in dispatch-kind order.
     pub(crate) async_functions: Vec<Identifier>,
+    pub(crate) finalization_job: Option<Identifier>,
     pub(crate) drains_jobs: bool,
     /// Whether any function writes console output (finish and callbacks then drive it).
     pub(crate) uses_io: bool,
@@ -284,6 +286,29 @@ impl ModuleState<'_> {
             .is_none_or(|summary| summary.effects.failure.throws())
     }
 
+    pub(crate) fn effects(&self, function: &Identifier) -> Result<&Effects> {
+        match self.program_facts.effects(function) {
+            Some(summary) => Ok(&summary.effects),
+            None => bail_internal!("{function} has no effects"),
+        }
+    }
+
+    /// The effects of what runs when the host calls `export`.
+    pub(crate) fn entry_point(&self, export: &Identifier) -> Result<EntryPoint<&Effects>> {
+        Ok(EntryPoint {
+            export: self.effects(export)?,
+            initializer: self
+                .initializer
+                .map(|_| self.effects(&INITIALIZER))
+                .transpose()?,
+            cleanup: self
+                .finalization_job
+                .as_ref()
+                .map(|job| self.effects(job))
+                .transpose()?,
+        })
+    }
+
     /// Whether the WIT world imports `interface` (always, without a world).
     pub(crate) fn can_import(&self, interface: &str) -> bool {
         self.imports
@@ -362,6 +387,10 @@ pub(crate) fn lower(
         resources: &resources,
         foreign_transfers: Vec::new(),
         async_functions,
+        finalization_job: functions
+            .iter()
+            .find(|f| perry_mir::is_finalization_job(ctx, f))
+            .map(|f| f.get_symbol_name(ctx)),
         drains_jobs: false,
         uses_io: false,
         reports_rejection: false,
@@ -678,13 +707,19 @@ fn bind_exports(
         {
             return false;
         }
-        let init_name = state
-            .initializer
-            .is_some()
-            .then_some(perry_mir::INITIALIZER);
+        let entry = EntryPoint {
+            export: e.function.as_str(),
+            initializer: state
+                .initializer
+                .is_some()
+                .then_some(perry_mir::INITIALIZER),
+            cleanup: state.finalization_job.as_ref().map(AsRef::as_ref),
+        };
         perry_mir::reachable_functions(ctx, mir, |f| {
             let name = f.get_symbol_name(ctx);
-            (name.as_ref() == e.function || init_name == Some(name.as_ref())).then_some(name)
+            entry
+                .any(|function| function == name.as_ref())
+                .then_some(name)
         })
         .iter()
         .any(|func| {
@@ -721,9 +756,7 @@ fn bind_exports(
         )
         .with_help("Declare the WIT export async."));
     }
-    let initialization = state
-        .program_facts
-        .effects(&Identifier::new(perry_mir::INITIALIZER));
+    let initialization = state.program_facts.effects(&INITIALIZER);
     let initialization_escapes =
         initialization.is_some_and(|summary| summary.effects.failure.escapes());
     // Entry points wait for an asynchronous initializer, but not for work a synchronous one starts.
@@ -759,6 +792,9 @@ fn bind_exports(
             .function_summary(ctx, &lowered.mir)
             .to_diag(ctx)?
             .effects;
+        let starts_host_work = state
+            .entry_point(&lowered.mir.get_symbol_name(ctx))?
+            .any(|effects| effects.host_work);
         if !export.is_async() && matches!(state.initializer, Some(Initializer::Async(_))) {
             return Err(diag!(
                 codes::ASYNC_MISMATCH,
@@ -770,7 +806,7 @@ fn bind_exports(
                 "Declare this WIT export async so it can await module initialization and its error channel.",
             ));
         }
-        if !export.is_async() && effects.host_work {
+        if !export.is_async() && starts_host_work {
             return Err(diag!(
                 codes::ASYNC_MISMATCH,
                 "{} can start asynchronous host work from a synchronous export",
@@ -794,10 +830,7 @@ fn bind_exports(
                 ));
             }
             // Task completion can reject detached host work even without a suspending await.
-            state.reports_rejection |= stderr
-                && (escapes
-                    || effects.host_work
-                    || initialization.is_some_and(|summary| summary.effects.host_work));
+            state.reports_rejection |= stderr && (escapes || starts_host_work);
         }
         resolved.push((export, lowered));
     }
@@ -878,9 +911,15 @@ fn export_wrapper(
     b.initialize_module(ctx);
     let call = CallOp::new(ctx, name.clone(), args, results).get_operation();
     b.insert(ctx, call);
-    let values: Vec<_> = call.deref(ctx).results().collect();
+    let mut values: Vec<_> = call.deref(ctx).results().collect();
     if scope == boundary::Scope::Task {
-        b.finish_sync_jobs(ctx, name);
+        b.finish_sync_jobs(ctx, name)?;
+        let status = if b.state.may_throw(name) {
+            values.pop()
+        } else {
+            None
+        };
+        values.extend(b.report_exit(ctx, name, status)?);
         b.task_free(ctx);
     }
     b.ret(ctx, values);
@@ -922,7 +961,7 @@ fn async_export_wrapper(
     b.insert(ctx, call);
     let promise = call.deref(ctx).get_result(0);
     b.runtime_void(ctx, Runtime::TaskSetResult, vec![promise]);
-    b.finish_sync_jobs(ctx, name);
+    b.finish_sync_jobs(ctx, name)?;
     let settled = b.load(
         ctx,
         MemKind::I32,
@@ -949,7 +988,9 @@ fn async_export_wrapper(
         promise,
         perry_abi::layout::promise::VALUE,
     );
+    let mut values = vec![value];
+    values.extend(b.report_exit(ctx, name, Some(status))?);
     b.task_free(ctx);
-    b.ret(ctx, vec![value, status]);
+    b.ret(ctx, values);
     Ok(wrapper)
 }

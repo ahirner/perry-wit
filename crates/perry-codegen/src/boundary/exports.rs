@@ -108,11 +108,12 @@ pub(crate) fn export(
         joined
     });
     let args = b.lift_parameters(ctx, export, &mir_params, &flat)?;
-    let throws = b.state.may_throw(&function.get_symbol_name(ctx));
+    let name = function.get_symbol_name(ctx);
+    let throws = b.state.may_throw(&name);
     if throws {
         call_results.push(i32_type(ctx));
     }
-    let call = CallOp::new(ctx, function.get_symbol_name(ctx), args, call_results).get_operation();
+    let call = CallOp::new(ctx, name.clone(), args, call_results).get_operation();
     b.insert(ctx, call);
     let mut values: Vec<Value> = call.deref(ctx).results().collect();
     if let Some(joined) = joined {
@@ -133,7 +134,8 @@ pub(crate) fn export(
         let normal = b.enter_if(ctx, status);
         if let Some(ty) = export.exception_result() {
             let exception = b.catch_exception(ctx, status);
-            b.finish_sync_jobs(ctx, &function.get_symbol_name(ctx));
+            b.finish_sync_jobs(ctx, &name)?;
+            b.report_exit(ctx, &name, None)?;
             b.return_resources(ctx);
             let returned = b.lower_exception(ctx, ty, exception, indirect)?;
             b.ret(ctx, returned);
@@ -154,7 +156,8 @@ pub(crate) fn export(
     };
     // Jobs can collect and can still mutate the result. Keep the guest value
     // live until they finish, then build the canonical return area.
-    b.finish_sync_jobs(ctx, &function.get_symbol_name(ctx));
+    b.finish_sync_jobs(ctx, &name)?;
+    b.report_exit(ctx, &name, None)?;
     b.return_resources(ctx);
     let effects = export
         .result
@@ -235,6 +238,11 @@ fn async_export(
             .first()
             .is_some_and(|ty| perry_mir::typed::<perry_mir::PromiseType>(ctx, *ty).is_some());
     let i32 = i32_type(ctx);
+    let exits = !command
+        && state
+            .entry_point(&function.get_symbol_name(ctx))?
+            .exit(None::<Value>, |effects| effects.exits)
+            .is_some();
 
     // finish_<export>() -> code
     let finish_name = identifier(&format!("finish_{}", export.core_name));
@@ -252,6 +260,16 @@ fn async_export(
             .as_deref()
             .is_some_and(|ty| ty.has_future() || ty.has_stream());
         let wait = b.new_block(ctx, vec![]);
+        if exits {
+            let ended = b.runtime(ctx, Runtime::TaskEnded, vec![]);
+            let active = b.enter_if(ctx, ended);
+            if uses_io {
+                b.runtime_void(ctx, Runtime::IoPump, vec![]);
+                b.flush_io(ctx, wait);
+            }
+            b.trap(ctx);
+            b.block = active;
+        }
         let draining = has_outbound.then(|| b.new_block(ctx, vec![]));
         let exit_after_return = has_outbound.then(|| b.new_block(ctx, vec![]));
         if let (Some(draining), Some(exit_after_return)) = (draining, exit_after_return) {
@@ -573,9 +591,13 @@ fn async_export(
                 perry_abi::layout::promise::STATE,
             );
             let rejected_state = b.i32_const(ctx, perry_abi::layout::promise::REJECTED as i32);
-            let is_rejected = b.num(ctx, NumOpcode::I32Eq, vec![settled, rejected_state]);
+            let mut fails = b.num(ctx, NumOpcode::I32Eq, vec![settled, rejected_state]);
+            if exits {
+                let ended = b.runtime(ctx, Runtime::TaskEnded, vec![]);
+                fails = b.num(ctx, NumOpcode::I32Or, vec![fails, ended]);
+            }
             let call_finish = b.new_block(ctx, vec![]);
-            b.br_if(ctx, is_rejected, (call_finish, vec![]));
+            b.br_if(ctx, fails, (call_finish, vec![]));
             b.expire_call_borrows(ctx);
             let inner_mir = mir_results
                 .first()

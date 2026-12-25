@@ -1337,20 +1337,31 @@ function makeVault() {
 {
   const bytes = new Uint8Array([1, 2]), table = new Map([["a", 1]]), moment = new Date(5), pattern = /a/;
   const view = new DataView(new ArrayBuffer(4)), pair: [number, string] = [1, "a"];
+  const clear = () => table.clear();
   const members = () => [bytes.length, bytes.join("-"), table.size, table.get("a"), moment.getTime(), pattern.test("a"),
-    pattern.source, view.byteLength, view.getInt8(0)].join(" ");
+    pattern.source, view.byteLength, view.getInt8(0), clear()].join(" ");
   const kinds = () => [bytes instanceof Uint8Array, bytes instanceof Object, table instanceof Map, moment instanceof Date,
     pattern instanceof RegExp, view instanceof DataView, pair instanceof Array].join(" ");
   console.log("builtin-members", members(), kinds());
   const objects: any = { bytes, table, moment, pattern, view, pair };
   for (const [object, name] of [["bytes", "length"], ["table", "size"], ["pattern", "source"], ["view", "byteLength"]])
     Object.defineProperty(objects[object!], name!, { value: name });
-  const results: Record<string, string | number | boolean> = { join: "own", get: 7, getTime: 8, test: false, getInt8: 9 };
-  for (const [object, name] of [["bytes", "join"], ["table", "get"], ["moment", "getTime"], ["pattern", "test"], ["view", "getInt8"]])
+  const results: Record<string, string | number | boolean> = { join: "own", get: 7, getTime: 8, test: false, getInt8: 9, clear: "kept" };
+  for (const [object, name] of [["bytes", "join"], ["table", "get"], ["moment", "getTime"], ["pattern", "test"], ["view", "getInt8"], ["table", "clear"]])
     Object.defineProperty(objects[object!], name!, { value: () => results[name!] });
   console.log("hidden-members", members(), kinds());
   for (const object of Object.values(objects)) Object.setPrototypeOf(object, null);
   console.log("replaced-prototypes", members(), kinds());
+}
+{
+  const first = Number("1") === 1;
+  const set = first ? new Set<number>([1]) : new Set<string>(["b"]);
+  const numbers = first ? new Uint8Array([3]) : new Uint16Array([4]);
+  const members = () => [(set as Set<any>).has(1), set instanceof Set, numbers.join("-"), numbers.length].join(" ");
+  console.log("builtin-union-members", members());
+  Object.defineProperty(numbers, "join", { value: () => "own" });
+  Object.setPrototypeOf(set, { has: () => "inherited" });
+  console.log("hidden-union-members", members());
 }
 // A module, so the oracle runs it in strict mode, as every compiled program runs.
 export {};

@@ -141,19 +141,20 @@ pub(super) fn bind(
         return Ok(());
     };
     let builtin = global(&new.callee, unresolved);
-    if matches!(builtin, Some("DataView" | "WeakRef"))
-        || builtin.is_some_and(|name| {
-            perry_hir::ir::typed_array_kind_for_name(name).is_some()
-                && new
-                    .args
-                    .as_ref()
-                    .is_some_and(|args| args.len() > 1 || args.iter().any(|a| a.spread.is_some()))
-        })
-        || builtin == Some("URL")
+    if matches!(
+        builtin,
+        Some("DataView" | "WeakRef" | "FinalizationRegistry")
+    ) || builtin.is_some_and(|name| {
+        perry_hir::ir::typed_array_kind_for_name(name).is_some()
             && new
                 .args
                 .as_ref()
-                .is_some_and(|args| args.len() > 2 || args.iter().any(|arg| arg.spread.is_some()))
+                .is_some_and(|args| args.len() > 1 || args.iter().any(|a| a.spread.is_some()))
+    }) || builtin == Some("URL")
+        && new
+            .args
+            .as_ref()
+            .is_some_and(|args| args.len() > 2 || args.iter().any(|arg| arg.spread.is_some()))
         || builtin.is_some_and(|name| {
             perry_mir::BuiltinHome::prototype(name)
                 .first()

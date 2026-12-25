@@ -262,6 +262,7 @@ const GLOBALS = [
   ['Collections', 'WeakMap', 'new WeakMap<object, number>()'],
   ['Collections', 'WeakSet', 'new WeakSet<object>()'],
   ['Collections', 'WeakRef', 'new WeakRef({ a: 1 })'],
+  ['Collections', 'FinalizationRegistry', 'new FinalizationRegistry<number>(() => {})'],
   ['Web', 'URL', 'new URL("https://example.test/a")'],
   ['Web', 'AbortController', 'new AbortController()'],
   ['Web', 'crypto.getRandomValues', 'crypto.getRandomValues(new Uint8Array(4))'],

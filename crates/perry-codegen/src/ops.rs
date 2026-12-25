@@ -488,11 +488,17 @@ impl FunctionLowering<'_, '_> {
         if let Some(call) = Operation::get_op::<AsyncCallOp>(op, ctx) {
             // The callee's ramp runs it to its first suspension and returns its promise.
             let callee = call.callee(ctx);
+            let exits = self.state.effects(&callee)?.exits;
             let args = self.flatten_operands(ctx, op, 0)?;
             let i32 = i32_type(ctx);
             let ramp = CallOp::new(ctx, callee, args, vec![i32]).get_operation();
             let promise = self.result(ctx, ramp);
             self.define(ctx, op, promise);
+            if exits {
+                let ended = self.runtime(ctx, Runtime::TaskEnded, vec![]);
+                let throw = self.throw_target(ctx, ended);
+                self.br_if(ctx, ended, throw);
+            }
             return Ok(());
         }
         let name = Operation::get_op_dyn(op, ctx).get_opid().to_string();

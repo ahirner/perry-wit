@@ -123,6 +123,7 @@ macro_rules! intrinsic_catalog {
                 TaskJoin = "perry_task_join" (I32);
                 TaskSubtaskEvent = "perry_task_subtask_event" (I32, I32);
                 TaskCloseSet = "perry_task_close_set" ();
+                TaskEnded = "perry_task_ended" () -> I32;
                 TaskResult = "perry_task_result" () -> I32;
                 TaskSetResult = "perry_task_set_result" (I32);
                 TaskReturned = "perry_task_returned" () -> I32;
@@ -192,10 +193,16 @@ macro_rules! intrinsic_catalog {
                 WeakDelete = "std_weak_delete" [WeakDelete = "weak_delete" (WeakCollection, Json) -> (Bool), Effectful, None;];
                 WeakRefNew = "std_weak_ref_new" [WeakRefNew = "weak_ref_new" (Json, String) -> (WeakRef), Throws, Conservative;];
                 WeakRefDeref = "std_weak_ref_deref" [WeakRefDeref = "weak_ref_deref" (WeakRef) -> (Json), Effectful, Conservative;];
+                CanBeHeldWeakly = "std_can_be_held_weakly" [CanBeHeldWeakly = "can_be_held_weakly" (Json) -> (Bool), Pure, None;];
+                FinalizationNew = "std_finalization_new" [FinalizationNew = "finalization_new" (Json) -> (FinalizationRegistry), Effectful, Atomic;];
+                FinalizationRegister = "std_finalization_register" [FinalizationRegister = "finalization_register" (FinalizationRegistry, Json, Json, Json) -> (), Effectful, Conservative;];
+                FinalizationUnregister = "std_finalization_unregister" [FinalizationUnregister = "finalization_unregister" (FinalizationRegistry, Json) -> (Bool), Effectful, None;];
+                FinalizationNext = "std_finalization_next" [FinalizationNext = "finalization_next" (Json) -> (Json), Effectful, Conservative;];
                 JsonCreate = "std_json_create" [JsonCreate = "json_create" (Json) -> (Json), Throws, Conservative;];
                 JsonCreateWith = "std_json_create_with" [JsonCreateWith = "json_create_with" (Json, Json) -> (Json), Throws, Conservative;];
                 JsonDefineProperties = "std_json_define_properties" [JsonDefineProperties = "json_define_properties" (Json, Json) -> (Json), Throws, Conservative;];
                 JsonObjectToString = "std_json_object_to_string" [JsonObjectToString = "json_object_to_string" (Json) -> (String), Throws, None;];
+                JsonReceiverLabel = "std_json_receiver_label" [JsonReceiverLabel = "json_receiver_label" (Json) -> (String), Effectful, Atomic;];
                 JsonGetPrototype = "std_json_get_prototype" [JsonGetPrototype = "json_get_prototype" (Json) -> (Json), Throws, None;];
                 JsonSetPrototype = "std_json_set_prototype" [JsonSetPrototype = "json_set_prototype" (Json, Json) -> (Json), Throws, None;];
                 JsonLinkPrototype = "std_json_link_prototype" [JsonLinkPrototype = "json_link_prototype" (Json, Json) -> (), Throws, None;];

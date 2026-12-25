@@ -97,8 +97,10 @@ impl<'s> Callee<'s> {
         use crate::hir_compat::MemberKey::Named;
         if super::constructors::by_value(types) {
             if let Some(name) = crate::hir_compat::global_name(expr)
-                && (matches!(name, "URL" | "DataView" | "WeakRef")
-                    || perry_hir::ir::typed_array_kind_for_name(name).is_some())
+                && (matches!(
+                    name,
+                    "URL" | "DataView" | "WeakRef" | "FinalizationRegistry"
+                ) || perry_hir::ir::typed_array_kind_for_name(name).is_some())
                 && let Some(function) = crate::engine::boundary::script_member(
                     &[crate::engine::boundary::Home::Global],
                     crate::engine::boundary::BuiltinKey::Name(name),

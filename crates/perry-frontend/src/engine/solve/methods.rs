@@ -173,7 +173,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     /// A call of the built-in method `name` that guest code may have replaced. The result has
-    /// the type that the built-in gives it.
+    /// the type that the built-in gives it, or any type if the built-in returns nothing.
     fn eval_replaceable_method(
         &mut self,
         s: &mut EvalState,
@@ -212,7 +212,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             call.site,
             SiteResolution::Call(CallTarget::Builtin { direct, original }),
         );
-        Ok(result)
+        Ok(if result == Ty::VOID {
+            Ty::DYNAMIC
+        } else {
+            result
+        })
     }
 
     pub(super) fn eval_method_call(

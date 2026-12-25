@@ -10,6 +10,7 @@ macro_rules! checked {
     };
 }
 
+extern crate alloc;
 extern crate self as perry_mir;
 extern crate self as pliron;
 use crate as engine;
@@ -69,12 +70,19 @@ checked!(requirements, "../crates/perry-mir/src/facts/requirements.rs", "require
 checked!(json, "../runtime/abi/src/json/tags.rs");
 use json::{Absent, ValueClass};
 checked!(native, "../runtime/abi/src/layout/native.rs", "native.rs");
+use adapters::rows;
 checked!(ephemeron, "../runtime/abi/src/ephemeron.rs", "ephemeron.rs");
+pub mod collector {
+    use crate::adapters::heap::*;
+    checked!(reach, "../runtime/core/src/collectible/reach.rs", "reach.rs");
+}
 checked!(absence, "../crates/perry-mir/src/attrs/absence.rs", "absence.rs");
 use absence::Absence;
 checked!(carrier, "../crates/perry-mir/src/optional/carrier.rs", "carrier.rs");
 checked!(record, "../crates/perry-mir/src/json_copy/record.rs", "record.rs");
 checked!(arrays, "../crates/perry-frontend/src/engine/types/arrays.rs", "arrays.rs");
+checked!(alternatives, "../crates/perry-frontend/src/engine/types/alternatives.rs");
+checked!(entry, "../crates/perry-codegen/src/entry.rs", "entry.rs");
 checked!(records, "../crates/perry-frontend/src/engine/types/records.rs", "records.rs");
 mod properties {
     use crate::adapters::heap_reads::*;

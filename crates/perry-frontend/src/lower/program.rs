@@ -406,6 +406,12 @@ pub(crate) fn build_module<'r>(
             module.append_operation(ctx, func.get_operation(), 0);
         }
     }
+    let finalization_job = specialization
+        .instances
+        .generated_calls
+        .target(None, None, crate::engine::solve::Runtime::RunFinalizers)
+        .map(|target| specialization.instances.targets.instance(target))
+        .transpose()?;
     for (&id, signature) in &signatures {
         let name = signature.name.as_ref();
         let exported = match signature.body {
@@ -428,6 +434,9 @@ pub(crate) fn build_module<'r>(
         if exported {
             perry_mir::set_exported(ctx, &func);
             functions.insert(id, func);
+        }
+        if finalization_job == Some(id) {
+            perry_mir::set_finalization_job(ctx, &func);
         }
         if signature.is_async {
             set_async(ctx, &func);

@@ -34,6 +34,19 @@ export function isObject<T>(value: T) {
   return (typeof value === "object" && value !== null) || typeof value === "function";
 }
 
+declare function finalization_next(previous: any): any;
+
+export function runFinalizers(): void {
+  for (let job = finalization_next(undefined); job !== undefined; job = finalization_next(job)) {
+    const callback = job[0];
+    try {
+      callback(job[1]);
+    } catch {
+      // The host isolates each cleanup exception from the export and later jobs.
+    }
+  }
+}
+
 declare function json_promise_origin(value: unknown): Promise<void> | undefined;
 declare function json_promise_value(value: unknown): unknown;
 

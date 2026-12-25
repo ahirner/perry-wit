@@ -299,6 +299,9 @@ console.log("group-by", grouped.get("low")?.length, grouped.get("high")?.length,
     ref instanceof WeakRef, Object.prototype.toString.call(ref));
   ref.deref = () => undefined;
   console.log("weak-ref-override", ref.deref(), deref.call(ref) === target);
+  const other: WeakRef<{ name: string }> = new WeakRef({ name: "x" });
+  const pick = (own: boolean) => JSON.stringify((own ? ref : other).deref());
+  console.log("weak-ref-union", pick(true), pick(false));
   const ctor = function() {}.bind(null);
   let reads = 0;
   Object.defineProperty(ctor, "prototype", { get() {
@@ -327,6 +330,25 @@ console.log("group-by", grouped.get("low")?.length, grouped.get("high")?.length,
     () => new WeakRef(Symbol.for("registered")),
     () => deref.call(Object.create(WeakRef.prototype))]) {
     try { invalid(); } catch (error) { console.log("weak-ref-error", error instanceof TypeError); }
+  }
+}
+{
+  const registry = new FinalizationRegistry<string>(() => {});
+  const target = {};
+  const token = Symbol("group");
+  const unregister = FinalizationRegistry.prototype.unregister;
+  const impostor = Object.create(registry);
+  Object.defineProperty(impostor, Symbol.toStringTag, { get() { throw new Error("read tag"); } });
+  console.log("registry", Object.prototype.toString.call(registry),
+    registry.register(target, "first", token), registry.register(Symbol("local"), "second", token),
+    registry.register(target, "third", target), unregister.call(registry, token),
+    registry.unregister(token), registry.unregister(target));
+  for (const invalid of [() => (FinalizationRegistry as any)(() => {}),
+    () => new FinalizationRegistry(0 as any), () => registry.register(Symbol.for("key"), "value"),
+    () => registry.register(target, target as any), () => registry.register(target, "value", null as any),
+    () => registry.unregister(Symbol.for("registered")), () => unregister.call(impostor, target),
+    () => unregister.call(Object.create({ [Symbol.toStringTag]: "Custom" }), target)]) {
+    try { invalid(); } catch (error) { console.log("registry-error", error instanceof TypeError, (error as Error).message); }
   }
 }
 const original = { a: 1, nested: [2, 3] };

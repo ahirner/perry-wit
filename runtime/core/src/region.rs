@@ -77,13 +77,13 @@ pub struct Task {
     /// none exists).
     pub(crate) set: u32,
     /// The promise that an async export settles and its callback reads.
-    result: *mut u8,
+    pub(crate) result: *mut u8,
     /// The thrown exception object on its way to a handler (`crate::exception`), or null when
     /// the status alone describes the failure.
     pub(crate) exception: *mut u8,
     /// Console output (`crate::io`): stdout, stderr.
     pub(crate) outputs: [crate::io::Output; 2],
-    /// A command's result once decided (`crate::io::perry_command_outcome`).
+    /// The result once `process.exit` or `crate::io::perry_command_outcome` decides it.
     pub(crate) outcome: Option<u32>,
     /// Status of the last runtime service that threw (`crate::exception::raise`), taken by
     /// compiled code with `perry_status`.
@@ -95,6 +95,11 @@ pub struct Task {
 }
 
 impl Task {
+    /// No guest code runs after `process.exit` or once a command's result is decided.
+    pub(crate) fn has_ended(&self) -> bool {
+        self.outcome.is_some()
+    }
+
     /// Active observer and host-operation roots.
     pub(crate) unsafe fn trace_roots(&self, roots: &mut alloc::vec::Vec<*mut u8>) {
         roots.extend([
@@ -134,6 +139,8 @@ pub(crate) struct Runtime {
     free: [*mut Chunk; CLASSES],
     #[cfg(feature = "collectible")]
     properties: *mut u8,
+    #[cfg(feature = "ephemerons")]
+    finalizers: perry_abi::rows::Finalizers,
 }
 
 impl Runtime {
@@ -143,6 +150,12 @@ impl Runtime {
             free: [ptr::null_mut(); CLASSES],
             #[cfg(feature = "collectible")]
             properties: ptr::null_mut(),
+            #[cfg(feature = "ephemerons")]
+            finalizers: perry_abi::rows::Finalizers {
+                registrations: perry_abi::rows::Storage::EMPTY,
+                rest: 0,
+                collected: false,
+            },
         }
     }
 }
@@ -607,17 +620,17 @@ pub unsafe extern "C" fn perry_cabi_release(data: *mut u8) {
     let _ = data;
 }
 
-/// Allocate a weak entry with a collector that traces its value only for a live key.
+/// Allocate weak entries with a collector that traces each value only for a live key.
 #[cfg(any(
     not(target_arch = "wasm32"),
     not(feature = "collectible"),
     feature = "ephemerons"
 ))]
 #[unsafe(no_mangle)]
-pub extern "C" fn perry_ephemeron() -> *mut perry_abi::ephemeron::Entry {
+pub extern "C" fn perry_ephemerons(count: u32) -> *mut perry_abi::ephemeron::Entry {
     use perry_abi::ephemeron::{Entry, SHAPE};
-    // SAFETY: the allocating helper initializes all three pointers before the next safe point.
-    unsafe { perry_alloc_shaped(size_of::<Entry>() as u32, SHAPE.as_ptr()).cast() }
+    // SAFETY: the allocating helper initializes every entry before the next safe point.
+    unsafe { perry_alloc_shaped(size_of::<Entry>() as u32 * count, SHAPE.as_ptr()).cast() }
 }
 
 /// The task's strong set for WeakRef targets. Task regions already keep every allocation alive.
@@ -627,6 +640,21 @@ pub extern "C" fn perry_kept_objects() -> *mut *mut u8 {
     return &raw mut current().kept_objects;
     #[cfg(not(feature = "ephemerons"))]
     return ptr::null_mut();
+}
+
+#[cfg(feature = "ephemerons")]
+pub(crate) fn finalizers() -> *mut perry_abi::rows::Finalizers {
+    &raw mut runtime().finalizers
+}
+
+/// The instance's registrations while the current task can run their callbacks.
+#[unsafe(no_mangle)]
+pub extern "C" fn perry_finalizers() -> *mut perry_abi::rows::Finalizers {
+    #[cfg(feature = "ephemerons")]
+    if !current().has_ended() {
+        return finalizers();
+    }
+    ptr::null_mut()
 }
 
 /// The weak property table lives as long as the objects it indexes.

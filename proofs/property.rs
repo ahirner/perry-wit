@@ -121,9 +121,9 @@ spec fn answers(t: &TypeTable, e: Edit, key: Selector) -> bool { asked(key) matc
 spec fn hides(t: &TypeTable, e: Edit, array: bool, member: Option<NameId>) -> bool {
     e == (Change::Prototype, Property::Any) || (!array && e.0 is Indirect && (member matches Some(n) && overlap(t, e.1, Property::Field(n))))
 }
-/// Denying the question rules out every write that hides the member. Dynamic code changes only objects that it can reach.
-pub(super) closed spec fn guards(reached: bool, array: bool, member: Option<NameId>, out: Option<Probe>) -> bool {
-    reached ==> (out matches Some(p) && forall |t: &TypeTable, e: Edit| #[trigger] hides(t, e, array, member) ==> answers(t, e, p.selector()))
+/// Denying the question rules out every write that hides the member.
+pub(super) closed spec fn guards(array: bool, member: Option<NameId>, out: Option<Probe>) -> bool {
+    out matches Some(p) && forall |t: &TypeTable, e: Edit| #[trigger] hides(t, e, array, member) ==> answers(t, e, p.selector())
 }
 spec fn answerable(q: Edit) -> bool { q.1 is Field || q.1 is Symbol || q.0 is Prototype }
 /// The body can run without a call edge.

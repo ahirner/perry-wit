@@ -459,11 +459,13 @@ impl Solver {
         if let (OperationKind::Call { asynchronous }, Some(target)) = (kind, target) {
             let generic = self.analysis.generic[target];
             let first = self.analysis.states[generic].callers.insert((id, index));
-            if !asynchronous
-                && let crate::effects::Failure::Throws { escapes } =
-                    self.analysis.states[generic].summary.effects.failure
-            {
-                self.fail(ctx, id, op, escapes);
+            let effects = self.analysis.states[generic].summary.effects;
+            match effects.failure {
+                crate::effects::Failure::Throws { escapes } if !asynchronous => {
+                    self.fail(ctx, id, op, escapes);
+                }
+                _ if asynchronous && effects.exits => self.fail(ctx, id, op, false),
+                _ => {}
             }
             let operation = op.deref(ctx);
             let mut revisit = first;

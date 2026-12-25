@@ -412,7 +412,7 @@ fn type_errors_preserve_source_spans_and_field_names() {
     }
 
     let shape_err = perry_wit::compile_core(
-        "interface Bad { count: FinalizationRegistry<object> }\nexport function run(x: Bad): number { return 0; }",
+        "interface Bad { count: Unsupported<object> }\nexport function run(x: Bad): number { return 0; }",
         "shape.ts",
     )
     .unwrap_err();
@@ -530,7 +530,7 @@ fn unsupported_forms_have_exact_diagnostics() {
         (regex("/(a)(b)(c)(d)(e)(f)(g)(h)(i)/"), format!("{REGEX_CONST}Regex has 9 capture groups; at most 8 are supported")),
         (regex("/(a{300})b/"), format!("{REGEX_CONST}Regex capture program exceeds 256 states")),
         (regex("/\\uD800/u"), format!("{REGEX_CONST}Unpaired surrogate in regex escape")),
-        ("export function run(x: number): number { const d: FinalizationRegistry<object> = null as any; return x; }".into(), "case.ts:1:48: error[unsupported-type]: unresolved generic type FinalizationRegistry is not supported yet".into()),
+        ("export function run(x: number): number { const d: Unsupported<object> = null as any; return x; }".into(), "case.ts:1:48: error[unsupported-type]: unresolved generic type Unsupported is not supported yet".into()),
         ("export function run(s: string): number {\n  return (s as any).byteLength;\n}".into(), "case.ts:2:10: error[unsupported-construct]: property byteLength is not supported on string yet".into()),
         ("export function run(a: bigint, b: bigint): bigint {\n  return a >>> b;\n}".into(), "case.ts:2:10: error[unsupported-operator]: operator UShr on bigint and bigint is not supported yet".into()),
         ("export function f(): string { return Temporal.ZonedDateTime.from('2024-01-01T00:00:00[UTC]').toString(); }".into(), "case.ts:1:38: error[unsupported-construct]: Temporal.ZonedDateTime.from is not supported; use Instant.from, Instant.fromEpochMilliseconds, PlainDate.from, PlainDate.compare, PlainDateTime.from or Temporal.Now".into()),

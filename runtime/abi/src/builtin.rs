@@ -159,6 +159,7 @@ objects! {
     Global "WeakMap" => WeakMapPrototype [tag];
     Global "WeakSet" => WeakSetPrototype [tag];
     Global "WeakRef" => WeakRefPrototype [tag];
+    Global "FinalizationRegistry" => FinalizationRegistryPrototype [tag];
     Global "Uint8Array" => Uint8ArrayPrototype: TypedArrayPrototype, Uint8ArrayConstructor: TypedArrayConstructor = JSON_BYTES;
     Global "Uint8ClampedArray" => Uint8ClampedArrayPrototype: TypedArrayPrototype, Uint8ClampedArrayConstructor: TypedArrayConstructor = JSON_UINT8_CLAMPED_ARRAY;
     Global "Int8Array" => Int8ArrayPrototype: TypedArrayPrototype, Int8ArrayConstructor: TypedArrayConstructor = JSON_INT8_ARRAY;

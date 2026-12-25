@@ -44,6 +44,8 @@ pub(crate) struct ProgramFlags {
     pub(crate) uses_global_this: bool,
     pub(crate) reads_prototype: bool,
     pub(crate) reads_to_string_tag: bool,
+    /// Error messages name the class of a receiver.
+    pub(crate) labels_receivers: bool,
     pub(super) mutates_dynamic: bool,
     pub(super) shows_descriptors: bool,
     pub(super) coerces_indexed_property: bool,
@@ -103,10 +105,10 @@ impl Facts {
         }
     }
 
-    pub(super) fn reaches(&mut self, reader: InstanceId, homes: Homes) -> bool {
+    pub(super) fn reached(&mut self, reader: InstanceId) -> Homes {
         self.subscriptions
             .read(reader, Fact::Source(DynamicSource::ReachedPrototype));
-        self.flags.homes.intersects(homes)
+        self.flags.homes
     }
 
     pub(super) fn modified(&mut self, kind: Change, key: Property) {

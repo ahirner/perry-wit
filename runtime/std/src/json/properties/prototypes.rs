@@ -66,40 +66,51 @@ pub(crate) extern "C" fn std_json_bytes_to_string_tag(value: Json) -> Json {
     }
 }
 
+/// `Symbol.toStringTag` in a program that installs it.
+fn to_string_tag() -> Option<Name<'static>> {
+    let symbol = NonNull::new(TO_STRING_TAG.load(Relaxed))?;
+    // SAFETY: the installed symbol is live.
+    Some(unsafe { Name::of(symbol.as_ptr()) })
+}
+
+/// Error messages use data tags without calling getters, including the ones Node
+/// installs on frozen prototypes.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_receiver_label(value: Json) -> *mut u8 {
+    let label = to_string_tag().and_then(|symbol| holder::string_label(value, symbol));
+    if let Some(label) = label {
+        // SAFETY: the label is a UTF-8 string.
+        return unsafe { class_text(string_bytes(label)).into_string() };
+    }
+    object_to_string(value, false)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_receiver_label_plain(value: Json) -> *mut u8 {
+    object_to_string(value, false)
+}
+
 #[inline(always)]
 pub(in crate::json) fn object_to_string(value: Json, check_proto: bool) -> *mut u8 {
     let mut has_tag_registry = false;
     let mut builtin_bytes_tag = false;
-    let custom: Option<*mut u8> = if check_proto && !value.is_null() && is_object(value) {
-        let sym = TO_STRING_TAG.load(Relaxed);
-        if !sym.is_null() {
-            has_tag_registry = true;
-            let name = unsafe { Name::of(sym) };
-            let mut found = None;
-            for holder in ancestors(value) {
-                let storage = existing_storage(holder);
-                if let Some(entry) = read::stored_entry(storage, name) {
-                    if let Some(tag_val) = entry.data_value() {
-                        found = (tag(tag_val) == STRING).then_some(tag_val);
-                    } else {
-                        let getter = TYPED_ARRAY_TAG_GETTER.load(Relaxed);
-                        if !getter.is_null()
-                            && entry.value() == getter
-                            && view::typed_array_length(value).is_some()
-                        {
-                            builtin_bytes_tag = true;
-                        }
-                    }
-                    break;
-                }
+    let mut custom = None;
+    if check_proto && !value.is_null() && is_object(value) {
+        let symbol = to_string_tag();
+        has_tag_registry = symbol.is_some();
+        if let Some(holder::Lookup::Found(_, entry)) =
+            symbol.map(|symbol| holder::lookup_holder(value, symbol, true))
+        {
+            if let Some(tag_val) = entry.data_value() {
+                custom = (tag(tag_val) == STRING).then_some(tag_val);
+            } else {
+                let getter = TYPED_ARRAY_TAG_GETTER.load(Relaxed);
+                builtin_bytes_tag = !getter.is_null()
+                    && entry.value() == getter
+                    && view::typed_array_length(value).is_some();
             }
-            found
-        } else {
-            None
         }
-    } else {
-        None
-    };
+    }
     let tag_bytes = if builtin_bytes_tag {
         brand(value)
     } else if let Some(tag_val) = custom {
@@ -307,7 +318,7 @@ pub(crate) extern "C" fn std_json_reads_prototype_last(callee: Json, argument: J
     let typed_array = explicit_prototype(prototype) == Some(builtin_prototype(b"%TypedArray%"));
     builds(&[b"Number", b"String", b"Date", b"ArrayBuffer", b"DataView"])
         || typed_array && !is_object(argument)
-        || builds(&[b"Promise"]) && tag(argument) != FUNCTION
+        || builds(&[b"Promise", b"FinalizationRegistry"]) && tag(argument) != FUNCTION
         || builds(&[b"WeakRef"]) && crate::weak::identity(argument).is_none()
 }
 

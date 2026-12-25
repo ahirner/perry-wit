@@ -4,7 +4,10 @@
 mod inference;
 use crate::world::Compiler::Standard;
 use anyhow::Result;
-use wasmtime::component::Component;
+use wasmtime::{
+    Store,
+    component::{Component, Instance, Val},
+};
 use wasmtime_wasi::{FsPerms, WasiCtx, p3::bindings::Command};
 
 use crate::engine::async_engine;
@@ -271,6 +274,44 @@ console.log("unreachable");
     assert!(run.ok);
     assert_eq!(run.stdout, "a\n");
 
+    for (source, output) in [
+        (
+            r#"
+queueMicrotask(() => { console.log("job"); process.exit(1); });
+queueMicrotask(() => { console.log("next job"); });
+setTimeout(() => { console.log("timer"); }, 1);
+console.log("main");
+"#,
+            "main\njob\n",
+        ),
+        (
+            r#"
+async function stop() { console.log("inner"); process.exit(1); }
+async function start() { try { stop(); } catch { console.log("caught"); } finally { console.log("finally"); } }
+start();
+console.log("after");
+"#,
+            "inner\n",
+        ),
+        (
+            r#"
+const registry = new FinalizationRegistry<number>(() => { console.log("cleanup"); process.exit(1); });
+function register() { for (let i = 0; i < 3; i++) registry.register({ i }, i); }
+register();
+setTimeout(() => { console.log("timer"); }, 1);
+await 0;
+let size = 0;
+for (let i = 0; i < 60000; i++) size += JSON.stringify({ i, s: "x" + i }).length;
+console.log("main");
+"#,
+            "main\ncleanup\n",
+        ),
+    ] {
+        let run = execute(source).await?;
+        assert!(!run.ok);
+        assert_eq!(run.stdout, output);
+    }
+
     let run = execute(r#"console.log("x"); throw new TypeError("bad");"#).await?;
     assert!(!run.ok);
     assert_eq!(run.stdout, "x\n");
@@ -282,15 +323,127 @@ console.log("unreachable");
     Ok(())
 }
 
+fn world(cli: &str, export: &str) -> String {
+    format!(
+        "package test:dual; world dual {{ include wasi:cli/{cli}@0.3.0; export double: {export}; }}"
+    )
+}
+
+async fn instantiate(world: &str, source: &str) -> Result<(Store<Host>, Instance, MemoryOutput)> {
+    let bytes = Standard.component(world, "dual", "dual.ts", source)?;
+    let engine = async_engine()?;
+    let component = Component::new(&engine, bytes)?;
+    let stdout = MemoryOutput::new(1 << 10);
+    let mut builder = WasiCtx::builder();
+    builder.stdout(stdout.clone());
+    let mut store = wasi_host::store(&engine, Host::new(builder.build()));
+    let instance = wasi_host::linker(&engine)?
+        .instantiate_async(&mut store, &component)
+        .await?;
+    Ok((store, instance, stdout))
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn process_exit_traps_a_library_export_instead_of_returning() -> Result<()> {
+    for (signature, body, output) in [
+        (
+            "async func(x: s32) -> s32",
+            r#"
+export async function double(x: number) {
+  queueMicrotask(() => { console.log("job"); process.exit(1); });
+  return x * 2;
+}
+"#,
+            "job\n",
+        ),
+        (
+            "async func(x: s32) -> s32",
+            r#"
+const registry = new FinalizationRegistry<number>(() => { console.log("cleanup"); process.exit(0); });
+function register(x: number) { for (let i = 0; i < 3; i++) registry.register({ i }, x); }
+export async function double(x: number) {
+  register(x);
+  await 0;
+  let size = 0;
+  for (let i = 0; i < 60000; i++) size += JSON.stringify({ i, s: "x" + i }).length;
+  return size > 0 ? x * 2 : 0;
+}
+"#,
+            "cleanup\n",
+        ),
+        (
+            "async func(x: s32) -> result<s32, string>",
+            r#"
+export async function double(x: number) {
+  queueMicrotask(() => { process.exit(1); });
+  await new Promise<void>(resolve => { setTimeout(resolve, 1); });
+  console.log("later");
+  return x * 2;
+}
+"#,
+            "",
+        ),
+        (
+            "async func(x: s32) -> result<s32, string>",
+            r#"
+export async function double(x: number) {
+  await 0;
+  if (x > 0) process.exit(0);
+  return x * 2;
+}
+"#,
+            "",
+        ),
+        (
+            "async func(x: s32) -> future<s32>",
+            r#"
+async function later(x: number) { await 0; return x * 2; }
+export async function double(x: number) {
+  queueMicrotask(() => { process.exit(1); });
+  return later(x);
+}
+"#,
+            "",
+        ),
+        (
+            "func(x: s32) -> result<s32, string>",
+            r#"
+export function double(x: number) {
+  if (x > 0) process.exit(0);
+  return x * 2;
+}
+"#,
+            "",
+        ),
+        (
+            "func(x: s32) -> result<s32, string>",
+            r#"
+export function double(x: number) {
+  queueMicrotask(() => { process.exit(0); });
+  return x * 2;
+}
+"#,
+            "",
+        ),
+    ] {
+        let (mut store, instance, stdout) = instantiate(&world("imports", signature), body).await?;
+        let double = instance
+            .get_func(&mut store, "double")
+            .ok_or_else(|| anyhow::anyhow!("{signature} is not exported"))?;
+        let called = double
+            .call_async(&mut store, &[Val::S32(1)], &mut [Val::Bool(false)])
+            .await;
+        assert!(called.is_err(), "{signature}: {body}");
+        assert_eq!(String::from_utf8(stdout.contents().to_vec())?, output);
+    }
+    Ok(())
+}
+
 /// With exported functions, the top-level statements initialize the module once: `run` and
 /// every export wait for that initialization, whichever entry point the host calls first.
 #[tokio::test(flavor = "current_thread")]
 async fn commands_and_exports_share_one_initialization() -> Result<()> {
-    let world = |export: &str| {
-        format!(
-            "package test:dual; world dual {{ include wasi:cli/command@0.3.0; export double: {export}(x: s32) -> s32; }}"
-        )
-    };
+    let dual = |export: &str| world("command", &format!("{export}(x: s32) -> s32"));
     for (export, source, results, output) in [
         (
             "async func",
@@ -347,16 +500,7 @@ export function double(x: number) {
             "",
         ),
     ] {
-        let bytes = Standard.component(&world(export), "dual", "dual.ts", source)?;
-        let engine = async_engine()?;
-        let component = Component::new(&engine, bytes)?;
-        let stdout = MemoryOutput::new(1 << 10);
-        let mut builder = WasiCtx::builder();
-        builder.stdout(stdout.clone());
-        let mut store = wasi_host::store(&engine, Host::new(builder.build()));
-        let instance = wasi_host::linker(&engine)?
-            .instantiate_async(&mut store, &component)
-            .await?;
+        let (mut store, instance, stdout) = instantiate(&dual(export), source).await?;
         let command = Command::new(&mut store, &instance)?;
         let double = instance.get_typed_func::<(i32,), (i32,)>(&mut store, "double")?;
         assert_eq!(
@@ -380,7 +524,7 @@ export function double(x: number) {
         let message = format!(
             "{:#}",
             Standard
-                .component(&world(export), "dual", "dual.ts", source)
+                .component(&dual(export), "dual", "dual.ts", source)
                 .unwrap_err()
         );
         assert!(!message.contains("error[internal]:"), "{message}");
@@ -394,14 +538,16 @@ export function double(x: number) {
         pending.contains("top-level statements leave asynchronous work pending"),
         "{pending}"
     );
-    let pending = error(
-        "func",
+    for source in [
         "import { setTimeout } from 'node:timers/promises'; export function double(x: number) { queueMicrotask(() => { setTimeout(1); }); return x * 2; }",
-    );
-    assert!(
-        pending.contains("double can start asynchronous host work"),
-        "{pending}"
-    );
+        "import { setTimeout } from 'node:timers/promises'; const registry = new FinalizationRegistry(() => { setTimeout(1); }); export function double(x: number) { registry.register({}, x); return x * 2; }",
+    ] {
+        let pending = error("func", source);
+        assert!(
+            pending.contains("double can start asynchronous host work"),
+            "{pending}"
+        );
+    }
     for source in [
         "import { setTimeout } from 'node:timers/promises'; await setTimeout(1); export function double(x: number): number { return x * 2; }",
         "const body = new Response(new Uint8Array([1])).body; if (body !== null) { for await (const _ of body) {} } export function double(x: number): number { return x * 2; }",
