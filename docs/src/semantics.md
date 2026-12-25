@@ -38,7 +38,7 @@ Synchronous `using` declarations release owned WIT resources and call local clas
 - An array holds at most 268,435,327 elements. Writing at a larger array index, setting a larger `length` or calling `new Array(n)` with a larger `n` throws `RangeError`, where Node.js accepts up to 2³² − 1.
 - `structuredClone` of typed data copies each reference on its own, so an object that the source reaches twice becomes two objects. A value under a named key of an array, as in `array.extra`, can stay shared with the original or be missing from the copy.
 - At a WIT `list<T>` boundary, holes lower to `none` when `T` is `option<U>` and trap otherwise.
-- Fresh empty arrays (`[]`) infer their element type from `push` calls and numeric-indexed writes across branches, loops, local aliases and helper returns, widening string literals to `string` and preserving nested record and array layouts. Inferred arrays support `.length`, index reads, `Object.keys`, `Array.isArray` and `JSON.stringify` without a replacer. Other uses or empty arrays with zero writes require an explicit element type. `any[]` arrays, including reassigned ones, accept elements of any type.
+- An empty array (`[]`) without a declared element type takes it from every value that the program writes to the array, through any alias, function or closure. An array that receives values of different types, declared `any[]` or not, keeps each value as it is.
 
 ## Binary Data
 
