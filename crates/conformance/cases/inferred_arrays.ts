@@ -163,6 +163,10 @@ console.log(JSON.stringify(decoded));
   const read = (table: Map<string, Keyed>) => { for (const row of table.values()) return row.key; return "none"; };
   let outcome = "";
   try { outcome = read(rows); } catch (error) { outcome = (error as Error).name; }
+  let entries = new Map([["a", 1]]).entries();
+  const absent = new Map<string, number | undefined>([["b", undefined]]);
+  if (flag) entries = absent.entries() as any;
+  for (const [key, value] of entries) console.log("shared-iterators", key, value === undefined);
   console.log("shared-collections", outcome, [...names].map(name => name === null).join(), nullable.size);
 }
 {
