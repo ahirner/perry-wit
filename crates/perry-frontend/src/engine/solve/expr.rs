@@ -764,7 +764,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Diagnostic::unsupported("process.nextTick is not supported"),
                 0,
             )),
-            Expr::Array(elements, _) => self.array_literal(s, expr, elements, expected),
+            Expr::Array(elements, _) => {
+                let array = self.array_literal(s, expr, elements, expected)?;
+                if expected.is_some_and(|ty| self.types.kind(ty).is_array())
+                    && let Some(loc) = self.types.object_layout(array)
+                {
+                    self.facts.annotate(loc);
+                }
+                Ok(array)
+            }
             Expr::ArraySpread(items) => self.eval_array_spread(s, expr, items),
             Expr::Object(_) | Expr::ObjectSpread { .. } | Expr::New { .. }
                 if let Some(pairs) = self.index.expressions.object_fields(expr) =>

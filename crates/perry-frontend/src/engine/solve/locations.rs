@@ -31,6 +31,9 @@ impl Locations {
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).leads(root, root), old(self).leads(alias, alias), root.at() < alias.at(), ensures final(self).linked(old(self), alias, root)))]
     fn link(&mut self, alias: LocId, root: LocId) {
         self.parents[alias] = root;
+        if self.annotated.contains(alias.index()) {
+            self.annotated.insert(root.index());
+        }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(changed => requires old(self).leads(root, root), within(old(self).ty(root), ty), ensures final(self).keeps(old(self)), final(self).leads(root, root), final(self).ty(root) == ty, final(self).stores(old(self), root, ty)))]
@@ -95,11 +98,21 @@ impl Facts {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).values.valid(loc), ensures final(self).values.keeps(&old(self).values), final(self).values.declared(loc)))]
+    pub(super) fn annotate(&mut self, loc: LocId) {
+        let root = self.values.root(loc);
+        self.values.annotated.insert(root.index());
+    }
+
     /// The type that a value written to `slot` of the object at `loc` has to fit.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).values.valid(loc), ensures final(self).values.keeps(&old(self).values), out == if final(self).values.declared(loc) { slot } else { Ty::OPEN }))]
     pub(super) fn annotation(&mut self, loc: LocId, slot: Ty) -> Ty {
-        self.values.root(loc);
-        slot
+        let root = self.values.root(loc);
+        if self.values.annotated.contains(root.index()) {
+            slot
+        } else {
+            Ty::OPEN
+        }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(changed => requires old(self).values.valid(loc), ensures final(self).values.keeps(&old(self).values)))]

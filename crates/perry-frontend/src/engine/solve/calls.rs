@@ -1033,7 +1033,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             let bound = view.argument_bound(inputs.0.len())?;
             let item = self.types.listed(receiver)?;
-            let element = self.array_context(s.inst, receiver, item);
+            let element = self.array_context(s.inst, receiver, item)?;
             match (expr, bound) {
                 (Expr::Array(..), HirType::Union(arms))
                     if arms.iter().any(|arm| matches!(arm, HirType::Array(_))) =>

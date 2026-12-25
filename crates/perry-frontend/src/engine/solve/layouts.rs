@@ -155,7 +155,7 @@ impl Solver<'_, '_> {
             *self.facts.records.slot(ty) = Some(loc);
         }
         if known.is_none() {
-            self.facts.values.annotated.insert(loc.index());
+            self.facts.annotate(loc);
             let layout = layout(self);
             self.facts.write(self.types, loc, layout);
         }

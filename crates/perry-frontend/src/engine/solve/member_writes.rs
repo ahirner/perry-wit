@@ -31,7 +31,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let entry = shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
             .index_signature(receiver);
         let slot = match (self.types.kind(receiver), key.name()) {
-            (TyKind::Array(element), _) if self.is_index(key_type) => Some(element),
+            (TyKind::Array(element), _) if self.is_index(key_type) => {
+                self.array_context(s.inst, receiver, element)
+            }
             (TyKind::ClassInst(id), Some(name)) => {
                 let ClassInst { class, args, .. } = self.class_insts[id];
                 let field = (self.index.class(class).fields.iter()).find(|(f, _)| f.name == name);
