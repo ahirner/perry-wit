@@ -70,7 +70,7 @@ impl<'h> Solver<'h, '_> {
         let list = matches!(kind, TyKind::Array(item) if !self.holds_integers(item));
         let owns_layout = list
             || matches!(kind, TyKind::Tuple(_) | TyKind::Promise(..))
-            || self.collection_kind(ty).is_some();
+            || self.iterable_record(kind).is_some();
         if !owns_layout {
             return ty;
         }
@@ -419,6 +419,20 @@ impl<'h> Solver<'h, '_> {
             self.types.store(arm, TyKind::Array(item));
         }
         pushed
+    }
+
+    /// Let the collection hold what the slots of its iterator hold.
+    pub(super) fn share_slots(&mut self, collection: Ty, iterator: Ty) {
+        let slots: Vec<_> = self.types.children(self.types.kind(iterator)).collect();
+        for arm in self.types.alternatives(collection).to_vec() {
+            if self.types.object_of(arm).is_some() {
+                let mut slots = slots.iter().copied();
+                let layout = self.types.layout(arm);
+                let layout =
+                    (self.types).map_children(layout, |_, slot| slots.next().unwrap_or(slot));
+                self.types.store(arm, self.types.form(layout));
+            }
+        }
     }
 
     pub(super) fn iterable_record(&self, kind: TyKind) -> Option<IterableRecord> {

@@ -280,7 +280,8 @@ impl<'h> Solver<'h, '_> {
         let read = if matches!(view, Some(perry_mir::iteration::IteratorView::Array(_)))
             && self.facts.has_source(caller, DynamicSource::SparseArrays)
         {
-            self.types.map_children(source, |types, item| {
+            let layout = self.types.layout(source);
+            self.types.map_children(layout, |types, item| {
                 types.with_absences(item, Absence::Undefined)
             })
         } else {

@@ -274,6 +274,8 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Facts::settle` | Settle a slot that already holds a type | Stored types |
 | `TypeTable::settle` | Store a layout without joining it | `engine::tests::a_list_that_holds_itself_keeps_one_layout` |
 | `TypeTable::regroup` | Keep a union whose members became one | `engine::tests::a_union_follows_the_layouts_of_its_objects` |
+| `Solver::realize` | Leave an iterator without a location | `ecma.collection.iterators` |
+| `Solver::share_slots` | Leave the collection unchanged | `cases/inferred_arrays.ts` |
 | `Solver::eval_static_call` | Leave a resolved function unconverted | `cases/async_iteration.ts` |
 | `Dictionary::set` | Append a row for a key that the dictionary has | `cases/inferred_dictionaries.ts` |
 | `Dictionary::remove` | Ignore the deletion | `cases/inferred_dictionaries.ts` |

@@ -602,7 +602,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                         if let Some(view) =
                             builtins::iterator_view(self.ctx, self.types, source, view)
                         {
-                            return Ok(view);
+                            let iterator = self.created(s.inst, expr, view);
+                            self.share_slots(source, iterator);
+                            return Ok(iterator);
                         }
                         self.facts.add_source(DynamicSource::DynamicIterable);
                         self.read_home(s.inst, home);
