@@ -3,6 +3,7 @@ use self::types::Idx;
 pub(crate) type BitSet = types::Bitmap;
 pub(crate) mod boundary;
 pub(crate) mod builtins;
+mod function_ids;
 mod instances;
 mod plans;
 pub(crate) mod solve;
@@ -16,11 +17,11 @@ pub(crate) use plans::BodyOwner;
 use pliron::context::Context;
 use types::TypeTable;
 
-fn fresh_func_id(last: &mut FuncId) -> Result<FuncId> {
-    *last = last
-        .checked_add(1)
-        .ok_or_else(|| perry_wit_diagnostics::Diagnostic::internal("function identifier limit"))?;
-    Ok(*last)
+impl function_ids::FunctionIds {
+    fn assign(&mut self, original: Option<FuncId>) -> Result<FuncId> {
+        self.next(original)
+            .ok_or_else(|| perry_wit_diagnostics::internal!("function identifier limit"))
+    }
 }
 
 #[derive(Clone, Copy)]

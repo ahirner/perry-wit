@@ -45,7 +45,7 @@ pub(super) fn build<'h, 'r>(
         index,
         types,
         solved,
-        last_func_id: solved.last_func_id,
+        function_ids: solved.function_ids.clone(),
         layouts,
 
         native: Default::default(),
@@ -71,7 +71,7 @@ struct InstancePlanner<'h, 'a, 's> {
     index: &'a ModuleIndex<'h>,
     types: &'a TypeTable,
     solved: &'a Solved,
-    last_func_id: FuncId,
+    function_ids: super::function_ids::FunctionIds,
     layouts: (&'a Context, &'a mut perry_mir::RecordLayouts),
 
     native: Vec<(FuncId, super::NativeFunction)>,
@@ -179,7 +179,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     result,
                 } => {
                     use crate::hir_compat::{ExportDeclaration, Target};
-                    let id = super::fresh_func_id(&mut self.last_func_id)?;
+                    let id = self.function_ids.assign(None)?;
                     let name = crate::hir_compat::adapter_name(i);
                     if let Target::Function(id) = target {
                         let template = self

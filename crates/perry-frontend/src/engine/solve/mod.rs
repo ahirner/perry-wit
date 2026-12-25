@@ -302,7 +302,7 @@ struct Solver<'h, 'a> {
     promise_rejections: HashMap<LocId, LocId>,
     /// Types of fresh callback results before writable fields widen their literals.
     callback_results: HashMap<InstanceId, Ty>,
-    last_func_id: perry_hir::types::FuncId,
+    function_ids: super::function_ids::FunctionIds,
     generated_calls: GeneratedCalls,
     /// Whether the program stores a dynamic value in a property, a descriptor or a prototype.
     places_dynamic: bool,
@@ -424,7 +424,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             result_contracts: Default::default(),
             promise_rejections: Default::default(),
             callback_results: HashMap::default(),
-            last_func_id: index.max_func_id,
+            function_ids: super::function_ids::FunctionIds::after(index.max_func_id),
             generated_calls: GeneratedCalls::default(),
             places_dynamic: false,
             raised: Value::pending(Ty::BOTTOM),

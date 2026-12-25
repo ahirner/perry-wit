@@ -1128,7 +1128,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let facts = self.facts.finish();
         Solved {
-            last_func_id: self.last_func_id,
+            function_ids: self.function_ids,
             exception_displays: self.exception_displays,
             resources: self.resources,
             init_inst,

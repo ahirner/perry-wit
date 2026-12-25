@@ -426,19 +426,30 @@ unobserved.check = check
         run.stdout,
         "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 3\n67 1\n41\nundefined true false 2 true\n5 4 present\ntrue\ntrue\n[object Arguments] 0,1 true true\ntrue\nundefined\n4 4\n7 5\n7 7 9 3\n0 1 2 false true true true true\n5 6 1\ntrue false true\nfalse true\n"
     );
-    let run = execute(
-        r#"
-const wrap = (next: (x: number) => void) => (x: number) => next(x);
-let total: any = 0;
-wrap(wrap(x => { total = [x]; }))(1);
-total.push("a");
-const increment = (x: number) => x + 1, steps = [increment, increment];
-for (const step of steps) total.push(step(1));
-console.log(JSON.stringify(total));
-"#,
-    )
-    .await?;
-    assert_eq!(run.stdout, "[1,\"a\",2,2]\n", "{}", run.stderr);
+    for (body, expected) in [
+        (
+            r#"let total: any = 0;
+            wrap(wrap(x => { total = [x]; }))(1);
+            total.push("a");
+            const increment = (x: number) => x + 1, steps = [increment, increment];
+            for (const step of steps) total.push(step(1));
+            console.log(JSON.stringify(total));"#,
+            "[1,\"a\",2,2]\n",
+        ),
+        (
+            r#"const seen: number[][] = [];
+            wrap(wrap(x => { const row = [x]; seen.push(row); }))(2);
+            (seen as any)[0].push("z");
+            console.log(JSON.stringify(seen));"#,
+            "[[2,\"z\"]]\n",
+        ),
+    ] {
+        let run = execute(&format!(
+            "const wrap = (next: (x: number) => void) => (x: number) => next(x);\n{body}"
+        ))
+        .await?;
+        assert_eq!(run.stdout, expected, "{}", run.stderr);
+    }
     Ok(())
 }
 

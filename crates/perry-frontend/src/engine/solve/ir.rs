@@ -529,7 +529,7 @@ pub(crate) struct ExceptionDisplay {
 }
 
 pub(crate) struct Solved {
-    pub(in crate::engine) last_func_id: perry_hir::types::FuncId,
+    pub(in crate::engine) function_ids: super::super::function_ids::FunctionIds,
     pub(crate) exception_displays: super::ExceptionDisplays,
     pub(crate) resources: crate::hir_compat::ResourceClasses<ClassInstId>,
     pub(crate) init_inst: InstanceId,

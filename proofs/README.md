@@ -31,6 +31,7 @@
 | [Slots](slots.rs) | R2 | Storing a value keeps everything that the slot admits and adds every value that passes the slot's check. A slot that holds only `null` or `undefined` checks nothing. | Generated code performs the check. |
 | [Object locations](locations.rs) | R2 | Merging two locations and writing to one lose no value or object that a location admits, and aliases stay aliases. A location of a whole object admits each object of every layout written to it. | See [Trusted contracts](#trusted-contracts). The solver decides which objects meet. |
 | [Creation sites](rows.rs) | R2 | A site that has a row keeps it, whichever rows are added later. The location of the objects that an expression creates is part of its row. | The solver reads and fills the contents of a row. |
+| [Function ids](function_ids.rs) | R2 | Each id is given out once, whether it names a function of the source or one that the compiler adds. | The caller passes an id of the source as an original. |
 | [Absence tests](absence.rs) | R2 | A branch retains exactly the admitted states consistent with its test. Strict tests group omitted values with `undefined`. Loose tests also include `null`. | MIR supplies the input states and the branch outcome. |
 
 ### Trusted contracts

@@ -541,13 +541,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.facts.alloc(initial)
             };
 
-        let keep_original =
-            first_instance && (witness.is_some() || matches!(view.kind, TemplateKind::Function));
-        let emitted_func_id = if keep_original {
-            view.func_id
-        } else {
-            crate::engine::fresh_func_id(&mut self.last_func_id)?
-        };
+        let original = (first_instance
+            && (witness.is_some() || matches!(view.kind, TemplateKind::Function)))
+        .then_some(view.func_id);
+        let emitted_func_id = self.function_ids.assign(original)?;
         let emitted_name = if let Some(Export::Source(name)) = witness {
             name.to_owned()
         } else if !pliron::identifier::Identifier::is_valid(&view.name)
@@ -555,7 +552,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             || view.kind.constructs_instance()
         {
             format!("{}{emitted_func_id}", self.hir.member_prefix)
-        } else if template == TemplateId::INIT || keep_original {
+        } else if template == TemplateId::INIT || emitted_func_id == view.func_id {
             view.raw_name()
         } else {
             format!("{}_instance_{emitted_func_id}", view.raw_name())
