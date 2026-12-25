@@ -70,7 +70,9 @@ impl Relation {
             b.downcast_ref::<OptionalType>(),
         ) {
             let (from, to) = (a.absence(), b.absence());
-            return from.is_subset_of(to) && self.accepts(ctx, a.value(), b.value(), seen);
+            let uninhabited = self == Self::Import && a.value().deref(ctx).is::<crate::NeverType>();
+            return from.is_subset_of(to)
+                && (uninhabited || self.accepts(ctx, a.value(), b.value(), seen));
         }
         if let (Some(a), Some(b)) = (a.downcast_ref::<ArrayType>(), b.downcast_ref::<ArrayType>()) {
             return self.accepts(ctx, a.element(), b.element(), seen);

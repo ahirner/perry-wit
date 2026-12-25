@@ -761,9 +761,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(copy);
         }
         if let Some(rec) = perry_mir::typed::<RecordType>(ctx, ty) {
-            return self.copy_record(ctx, val, rec, |b, ctx, value, _| {
+            let copy = self.copy_record(ctx, val, rec, |b, ctx, value, _| {
                 b.clone_structured_value(ctx, value)
-            });
+            })?;
+            if rec.deref(ctx).kind() == RecordKind::Object {
+                self.intrinsic_void(ctx, VoidIntrinsic::JsonSpread, vec![copy, val]);
+            }
+            return Ok(copy);
         }
         Ok(val)
     }
