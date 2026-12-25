@@ -24,7 +24,7 @@ Functions specialize on argument types at their call sites, up to 256 specializa
 - `Function.prototype.bind` preserves the first bound receiver and appends later arguments. Construction ignores the bound receiver. Perry can compile supported literal function bodies ahead of time. It cannot compile a function body supplied as a string at runtime.
 - A named property proven absent from a closed record or an imported WIT resource constructor reads as `undefined` in JavaScript. TypeScript diagnoses missing properties on records with a known shape. A parameter with no declared shape can receive different records, so reading a missing property of that parameter yields `undefined`. In either language, optional access (`item?.key`) can yield `undefined` and destructuring can supply a default. Optional WIT input fields accept `undefined` as `none`.
 - Classes exported inside a WIT interface object adapt directly to exported WIT resources, keeping each instance alive until the host drops its canonical handle and running `[Symbol.dispose]()` on drop when defined.
-- `new WeakRef(target)` accepts objects, functions and symbols outside the `Symbol.for` registry. Construction and a successful `deref()` keep the target alive until the current task drains its microtasks and suspends or finishes. The collector chooses when to clear an unreachable target. From then on `deref()` returns `undefined`.
+- `new WeakRef(target)` accepts objects, functions and symbols outside the `Symbol.for` registry. Construction and a successful `deref()` keep the target alive until the current task drains its microtasks and suspends or finishes. The collector chooses when to clear an unreachable target, and `deref()` then returns `undefined`. Assigning `ref.deref` shadows the inherited method on that instance.
 
 Synchronous `using` declarations release owned WIT resources and call local classes’ `[Symbol.dispose]()` methods in reverse declaration order when control leaves the scope, including on return and throw.
 
@@ -38,6 +38,7 @@ Synchronous `using` declarations release owned WIT resources and call local clas
 - An array holds at most 268,435,327 elements. Writing at a larger array index, setting a larger `length` or calling `new Array(n)` with a larger `n` throws `RangeError`, where Node.js accepts up to 2³² − 1.
 - `structuredClone` of typed data copies each reference on its own, so an object that the source reaches twice becomes two objects. A value under a named key of an array, as in `array.extra`, can stay shared with the original or be missing from the copy.
 - At a WIT `list<T>` boundary, holes lower to `none` when `T` is `option<U>` and trap otherwise.
+- A method such as `push` or `pop` changes the length of a tuple as in Node. On a tuple held in an `any` value it throws `TypeError`.
 - An empty array (`[]`) without a declared element type takes it from every value that the program writes to the array, through any alias, function or closure. An array that receives values of different types, declared `any[]` or not, keeps each value as it is.
 
 ## Binary Data

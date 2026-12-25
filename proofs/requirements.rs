@@ -32,7 +32,8 @@ impl Queue {
     }
     pub(super) closed spec fn sound(self) -> bool {
         &&& self.pending@.no_duplicates() && self.waiting@.no_duplicates()
-        &&& forall |j: Job| #[trigger] self.queued@.contains(j) <==> self.pending@.contains(j)
+        &&& forall |j: Job| #![trigger self.queued@.contains(j)] #![trigger self.pending@.contains(j)] #![trigger self.waiting@.contains(j)]
+            self.pending@.contains(j) == (self.queued@.contains(j) && !(j is Unreached)) && self.waiting@.contains(j) == (self.queued@.contains(j) && j is Unreached)
     }
     pub(super) open spec fn routes(self, z: Self, id: usize, edge: Dependency, started: (usize, usize), a: ValueState, b: ValueState, specialize: bool, out: bool) -> bool {
         let data = a.facts != b.facts;

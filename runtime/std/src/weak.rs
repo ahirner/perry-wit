@@ -1,13 +1,8 @@
 use crate::json::tag;
-use core::{
-    iter,
-    ptr::{self, NonNull},
-    slice,
-};
-use perry_rt_sys::layout::table_capacity;
+use core::{ptr, slice};
 use perry_rt_sys::{
     TYPE_ERROR, alloc_shaped, alloc_zeroed,
-    ephemeron::Entry,
+    ephemeron::{self, Entry},
     json::{
         FROZEN, NODE_FLAGS, NON_EXTENSIBLE, SEALED,
         kind::{FUNCTION, OBJECT},
@@ -27,7 +22,7 @@ pub(crate) struct Collection {
     pub(crate) is_set: bool,
 }
 
-fn identity(key: *mut u8) -> Option<*mut u8> {
+pub(crate) fn identity(key: *mut u8) -> Option<*mut u8> {
     (crate::json::is_object(key) || crate::json::unregistered_symbol(key))
         .then(|| crate::json::identity(key))
 }
@@ -138,9 +133,31 @@ impl Collection {
             .map_or(ptr::null_mut(), |entry| unsafe { (**entry).value })
     }
 
+    /// The entries that still have a key.
+    fn live(&self) -> impl Iterator<Item = &'static mut Entry> + use<> {
+        let heads: &[*mut Entry] = if self.capacity == 0 {
+            &[]
+        } else {
+            // SAFETY: the collector keeps `capacity` bucket heads alive with the table.
+            unsafe { slice::from_raw_parts(self.buckets, self.capacity) }
+        };
+        heads
+            .iter()
+            .flat_map(|&head| {
+                let mut link = head;
+                core::iter::from_fn(move || {
+                    // SAFETY: a chain links live entries of this table.
+                    let entry = unsafe { link.as_mut() }?;
+                    link = entry.next;
+                    Some(entry)
+                })
+            })
+            .filter(|entry| !entry.key.is_null())
+    }
+
     fn insert(&mut self, key: *mut u8, value: *mut u8, allocate: impl FnOnce(Entry) -> *mut Entry) {
         if self.count >= self.capacity {
-            self.rehash();
+            self.rehash(ephemeron::buckets(self.live().count()));
         }
         let bucket = self.bucket(key);
         unsafe {
@@ -153,36 +170,19 @@ impl Collection {
         self.count += 1;
     }
 
-    fn rehash(&mut self) {
-        let previous = if self.capacity == 0 {
-            &[]
-        } else {
-            unsafe { slice::from_raw_parts(self.buckets, self.capacity) }
-        };
-        let live = || {
-            let chains = previous.iter().map(|&head| NonNull::new(head));
-            chains
-                .flat_map(|head| {
-                    // SAFETY: the table links live allocations.
-                    iter::successors(head, |entry| NonNull::new(unsafe { entry.as_ref() }.next))
-                })
-                // SAFETY: as above. The collector clears the key of a dead entry.
-                .filter(|entry| !unsafe { entry.as_ref() }.key.is_null())
-        };
-        self.count = live().count();
-        let Some(capacity) = table_capacity(self.count as u32) else {
-            panic!("weak table too large");
-        };
-        self.capacity = capacity as usize;
-        let bytes = self.capacity * size_of::<*mut Entry>();
+    fn rehash(&mut self, capacity: usize) {
+        let live = self.live();
+        let bytes = capacity * size_of::<*mut Entry>();
         self.buckets = unsafe { alloc_zeroed(bytes as u32, POINTERS).cast() };
-        for mut entry in live() {
-            // SAFETY: the iterator has already read the link that this replaces.
+        self.capacity = capacity;
+        self.count = 0;
+        for entry in live {
+            let bucket = self.bucket(entry.key);
             unsafe {
-                let bucket = self.bucket(entry.as_ref().key);
-                entry.as_mut().next = *bucket;
-                *bucket = entry.as_ptr();
+                entry.next = *bucket;
+                *bucket = entry;
             }
+            self.count += 1;
         }
     }
 }

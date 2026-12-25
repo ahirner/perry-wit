@@ -300,7 +300,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let type_arguments = self.types.tuple(&arguments);
         let type_arguments_key = self.argument_key(type_arguments);
-        let key: InstanceKey = (
+        let mut key: InstanceKey = (
             template,
             receiver_key,
             self.capture_key(capture_owner),
@@ -309,6 +309,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             argc,
             invocation,
         );
+        if self.template_counts[template] >= SEPARATE_INSTANCES
+            && !self.instance_index.contains_key(&key)
+        {
+            if let Some(Receiver::Object(ty)) = receiver {
+                key.1 = Some(Receiver::Object(self.shared_key(ty)));
+            }
+            key.3 = self.shared_key(inputs);
+        }
         if let Some(&id) = self.instance_index.get(&key) {
             self.types.connect(inputs, self.instances[id].args);
             if let Some(scope) = self.type_bindings[id].first()

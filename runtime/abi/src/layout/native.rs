@@ -1,7 +1,4 @@
-use super::{
-    numeric::{Integer, Interval},
-    range::filled,
-};
+use super::numeric::{Integer, Interval};
 use crate::join::Monotone;
 use crate::json::Absent;
 
@@ -84,15 +81,6 @@ pub fn dense_capacity(current: u32, length: u32) -> Option<u32> {
         return None;
     }
     Some(length.max(current.saturating_mul(2).min(limit)))
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures leaves_room(live, out)))]
-pub fn table_capacity(live: u32) -> Option<u32> {
-    let buckets = filled(live.max(4) as i128 * 2 - 1) + 1;
-    if buckets > (largest_allocation() / 4) as i128 {
-        return None;
-    }
-    Some(buckets as u32)
 }
 
 /// An overwrite keeps the prefix, an append grows it once, and a gap needs a property.

@@ -69,12 +69,12 @@ The [model of types](form.rs) names an object by the location that it ends up in
 | Scope | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
 | [Array capacity](native.rs) | R2 | A request succeeds exactly when it fits a signed 32-bit offset after an 8-byte header and rounding to 1,024 bytes. Capacity covers the request and at least doubles when possible. | Slots occupy 8 bytes. The allocator supplies the memory. |
-| [Weak tables](native.rs) | R2 | A table has a power of two of buckets, at least twice as many as live entries, and fits in one allocation. A larger table is refused. | The runtime counts the live entries when it rebuilds the table. An entry whose key died keeps its bucket until then. |
 | [Dense arrays](../runtime/abi/src/layout/native.rs) | R2 | The dense lengths and indices are exactly those whose slots fit. Overwrites keep the dense prefix, appends extend it by one, and gaps or `u32::MAX` require another path. Every length and every index that can be written has one 32-bit word, whether its register is signed or not. | The property store supplies the prefix and handles sparse writes to dynamic arrays. |
 | [Number keys](keys.rs) | R2 | A write can name a property exactly when the range of its key contains a number that is no array index. It stays within the elements exactly when dense storage holds every index in the range. | MIR supplies the range. Generated code compares a key that can miss the elements, and the runtime looks up its property. An index beyond the longest dense array throws `RangeError`. |
 | [String length](native.rs) | R2 | `prefix + count × width` succeeds exactly through 1,073,741,823 bytes or 536,870,888 UTF-16 units. | Callers supply the spans, repetition count and unit. |
 | [Primitive conversion](../crates/perry-mir/src/types/kinds/catalog.rs) | R2 | An operation converts its operand itself only when the kind of the operand rules out methods of the program. | MIR types supply the kind. The members of a value union are tested outside the check. |
 | [Variant selection](carrier.rs) | R2 | Selected cases must agree on the present type. The least carrier includes every required absence. Empty cases require `undefined`. | The caller supplies surviving tags, lawful equality and a finite iterator. |
+| [Absent elements](absence.rs) | R2 | A pattern admits `undefined` for an element if and only if its source can end before it. | The frontend supplies the position and the length of a tuple. |
 | [Payload projection](carrier.rs) | R2 | Projection lists admitted tags in order and preserves whether each carries a payload. | The caller supplies the carrier and cases. |
 | [JSON field plans](record.rs) | R2 | Each source field in a successful plan maps to a target by name or tuple index. Every populated slot identifies its source and both types. | Target-only fields, conversions and recursive plans require separate checks. |
 | [JSON absence](../crates/perry-mir/src/attrs/absence.rs) | R3 | Schema admission requires every possible marker to have an allowed [serialized form](native.rs). Null survives. Undefined and omitted values yield omission in objects, null in arrays and no text at the root. | The caller supplies the position and marker sets. Codec execution and numeric conversion remain open. |
@@ -92,8 +92,8 @@ The [model of types](form.rs) names an object by the location that it ends up in
 | [Key projection](../crates/perry-frontend/src/engine/solve/property.rs) | R3 | Projection maps an unresolved argument to `Any`, which covers every name. Concrete keys retain their identity. | Installation and descriptor transfer share this [law](property.rs). Substituting actual arguments happens outside it. |
 | [Indirect writes](property.rs) | R3 | Every non-native write to an object records its key, whichever body created the object. A prototype write covers every key. On a possible built-in it also answers prototype questions, which a write to an unknown key does not. A fresh entry announces its row. | The solver supplies the writer, the origins and whether the receiver may be a built-in. The invocation adapter classifies calls. |
 | [Installation lookup](property.rs) | R3 | A concrete lookup tests for an overlap in the shared or named row. A prototype question tests the shared row for replaced prototypes. A miss subscribes to the rows it tested. Other queries without a named bucket return true. | The change index starts valid and reader lists start sorted and unique. |
-| [Unreported changes](property.rs) | R3 | A reader that can run without a call edge consults the index about every object that it did not create, and any reader does so about exposed objects. | The solver supplies the visibility of an object and whether its name is symbolic. |
-| [Lasting denials](property.rs) | R3 | A reader with unreported changes that was denied a property or prototype question runs again once any guest write answers it. This holds after any history of lookups and publications. | The solver changes the index and its subscriptions only through these operations. |
+| [Unreported changes](property.rs) | R3 | A body can run without a call edge if it is boxed, a constructor or a host entry. Such a body consults the index about every object that it did not create. Any body consults the index about exposed objects. | The solver supplies the visibility of an object and whether its name is symbolic. |
+| [Lasting denials](property.rs) | R3 | A reader with unreported changes that was denied a property or prototype question runs again, at the latest once any guest write answers it. This holds after any history of lookups, publications, runs and retirements. | The solver changes the index and its subscriptions only through these operations. |
 | [Method probes](property.rs) | R3 | A match that preserves its origin takes priority over opaque matches. For a residual presence or prototype query without a match, the change index determines the answer. | A match loses its origin when its key names every text or every symbol. The solver supplies candidate rows, traverses prototypes and applies the answer. |
 | [Built-in members](property.rs) | R2 | Before a built-in member is used without a lookup, a question is denied that any guest write able to hide the member would answer. Without a name, only a replaced prototype hides it. *Lasting denials* then covers later writes. | The solver supplies the kind of the receiver and whether guest code can reach objects of that kind. The runtime rejects such writes to a promise. Reads in the Node.js modules that the compiler provides, class instances and ordinary objects that adopt a built-in prototype are outside. |
 | [Runtime lookup](holder.rs) | R2 | A readable lookup selects the nearest own entry along the permitted chain. An inherited lookup that misses a numeric key on a typed array stops there and identifies that array. | [Heap reads](adapters.rs) supply ownership and a parent of strictly lower rank. Interpreting an explicit null prototype is part of the adapter. |
@@ -105,7 +105,7 @@ A descriptor key pairs a part with a property. A row stores local keys and expor
 | Scope | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
 | [Fact addresses](subscriptions.rs) | R2 | Distinct facts select distinct rows, an instance of the shared [key law](law.rs). The kind and row index fit the table’s address space. | The host has 64-bit `usize`. |
-| [Subscriptions](subscriptions.rs) | R3 | A read registers the current callback or body, including on an absent row. A projected read marks the current evaluation. Both return the previous delivery phase. | Rows start sorted and unique. The caller supplies the active site and fact. |
+| [Subscriptions](subscriptions.rs) | R3 | A read registers the current callback or body, including on an absent row. A projected read marks the current evaluation. Both return the previous delivery phase. Retiring readers removes only those that no longer live, so the others stay current. | Rows start sorted and unique. The caller supplies the active site and fact. |
 | [Phased delivery](subscriptions.rs) | R3 | The initial phase requires immediate delivery, later phases queued delivery. An announcement stores the least join of the previous and required delivery and reports whether it notified. | The solver supplies the [execution phase](execution.rs). |
 | [Notifications](subscriptions.rs) | R3 | An unphased announcement, or a phase that the stored delivery does not cover, makes all readers pending. Only the active reader stays subscribed. Its current projection triggers a cache clear and outlives every announcement. | Cache equivalence across evaluations remains open. |
 | [Reader waves](scheduling.rs) | R2 | Cancellation removes the reader from the live set. Draining returns every live reader once and empties the queue. | The queue starts with coherent marks. The contract covers membership, leaving wave order and callback execution to tests. |
@@ -131,13 +131,14 @@ The counted accesses total O(A + S + ΔP). From empty rows, a constant bound on 
 | Scope | Level | Live logical records | Boundary |
 | --- | --- | --- | --- |
 | [Descriptor rows](transfer.rs) | R2 | Each row stores distinct local keys, Qᵢ distinct exports and Dᵢ distinct consumers. | The count covers log entries. Allocated capacity and peak scratch space remain open. |
-| [Subscriptions](subscriptions.rs) | R2 | Each fact stores at most one entry per reader. | Insertion preserves an initially ordered, duplicate-free list. |
+| [Subscriptions](subscriptions.rs) | R2 | Each fact stores at most one entry per reader. Retirement leaves entries of live readers only. | Insertion preserves an initially ordered, duplicate-free list. |
 | [Reader queue](scheduling.rs) | R2 | Canceled entries never outnumber live readers after insert, cancel or drain. | The bound counts deque entries in a valid queue. Bitmap storage and retained capacity are separate. |
-| [MIR queue](requirements.rs) | R2 | Each pending job occurs once. A pop removes the first job and releases its membership. Calls that wait for an argument come after every pending job, and the queue runs dry only when none is left. | The initial membership set agrees with the queue. The solver lets a call wait once and then gives it a context. |
+| [MIR queue](requirements.rs) | R2 | Each pending job and each waiting call occurs once. A pop removes the first job and releases its membership. Calls that wait for an argument come after every pending job, and the queue runs dry only when none is left. | The initial membership set agrees with the queue. A call that waited gets a context. |
+| [Weak tables](ephemeron.rs) | R2 | A full table gets room for twice its live entries, in at most eight buckets or four per live entry. | The collector clears the keys of dead entries. A table without insertions keeps its buckets. |
 
 ## Mutations
 
-A mutation puts one defect into the function that owns a decision. The last column names the guarantee above that must reject it, or the integration test for a decision outside the proofs.
+A mutation puts one defect into the function that owns a decision. The last column names the guarantee above that must reject it, or the integration test for a decision outside the proofs. *Work only* and *space only* defects verify under `--cfg ignore_work` and `--cfg ignore_space`.
 
 | Owner | Defect | Must fail |
 | --- | --- | --- |
@@ -164,8 +165,10 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Solver::construct_class` | Keep the type arguments of a class that dynamic code reaches | `cases/prototypes.ts` |
 | `invoke_replaceable` | Call the built-in without comparing it with the member that the receiver holds | `cases/prototypes.ts` |
 | `Solver::may_resolve_natively` | Judge an array by its class only | `object_test::exports_observe_changes_that_other_exports_made` |
-| `Solver::align_layouts` | Keep the arguments of one instance apart once they differ | `ecma.command.inferred-arrays` |
-| `Body::misses_changes` | Count only host entries as bodies without a call edge | Unreported changes |
+| `Solver::request_instance` | Keep the arguments of a found instance apart from those of its parameters | `ecma.command.inferred-arrays` |
+| `Absence::beyond` | Admit `undefined` for every element of a tuple | Absent elements |
+| `Absence::beyond` | Admit no absence for a source without a fixed length | Absent elements |
+| `Body::is_detached` | Count only host entries as bodies without a call edge | Unreported changes |
 | `Property::unresolved` | Return argument keys unchanged | Key projection |
 | `Property::unresolved` | Map argument keys to the first index | Key projection |
 | `Selector::erases_origin` | Treat `Any` as an identified key | Method probes |
@@ -193,6 +196,8 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Subscriptions::finish_evaluation` | Keep the evaluation number | Cache clears, work only |
 | `Fact::key` | Store prototype facts in the origin rows | Fact addresses |
 | `insert_reader` | Insert a reader that is already present | Subscriptions, space only |
+| `retain_readers` | Drop the last reader | Subscriptions |
+| `Subscriptions::retain` | Keep every reader | Subscriptions, space only |
 | `Worklist::cancel` | Compact only once every entry is canceled | Reader queue, space only |
 | `Worklist::drain` | Return canceled entries | Reader waves |
 | `Queue::request` | Raise the demand without queuing its job | Return demand |
@@ -206,6 +211,8 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Implementations::select` | Redirect the variant to the generic helper | Specialized helpers |
 | `Implementations::assign` | Accept a second variant | Specialized helpers |
 | `Library::fixed_stack_bound` | Follow calls to the generic helper instead of the selected variant | `link::libraries::tests::specialized_calls_share_one_body_and_count_its_stack_frame` |
+| `Queue::wait` | Add a call that waits already | MIR queue |
+| `ephemeron::buckets` | Leave no room beyond the live entries | Weak tables |
 | `deliver_demand` | Deliver no demand to the return sites | `optimization_test::integers::bitwise_operands_compute_in_32_bit_registers` |
 | `Width::join` | Keep the left width when no integer holds both | Monotone updates |
 | `Interval::coverage` | Prefer signed integers | Integer coverage |
@@ -277,9 +284,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `TypeTable::as_stored` | Read a boxed slot as the declared type | Shared records |
 | `dense_indices` | Count the longest length as an index | Dense arrays, Number keys |
 | `byte_lengths` | Admit the word of -1 | Dense arrays |
-| `largest_allocation` | Ignore the header | Array capacity, Weak tables |
-| `table_capacity` | Fill more than half of the buckets | Weak tables |
-| `table_capacity` | Exceed one allocation | Weak tables |
+| `largest_allocation` | Ignore the header | Array capacity |
 | `array_index` | Accept a leading zero | Array indices |
 | `array_index` | Count `u32::MAX` as an array index | Array indices |
 | `ArrayKeys::within` | Ignore the lower end of the key range | Number keys |
@@ -297,8 +302,6 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Repr::marks_numbers` | Quiet numbers that share no slot | Slot words |
 | `heap_operation` | For a variant payload read, pair the storage slots with only the admitted payloads, in order | `component_test::variant_payloads_share_numeric_storage_across_tags` |
 | `push_input` | Discard the context type of a written property value | `component_test::named_list_callbacks_preserve_wit_record_fields` |
-
-Verify the unchanged sources first, then apply one defect in a disposable checkout and leave `proofs/` as it is. The diagnostic must point at the contract of the named guarantee. A timeout decides nothing. A work defect verifies only with `--cfg ignore_work`, and a space defect only with `--cfg ignore_space`. Other rejected defects fail in all three modes. For a named test, run `cargo test --test integration -- --exact NAME` before and after.
 
 ## Verification
 

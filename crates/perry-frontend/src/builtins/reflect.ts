@@ -10,32 +10,20 @@ export function reflectApply(target: unknown, receiver: unknown, list: unknown):
 }
 
 declare function json_is_builtin_constructor(value: unknown): boolean;
-declare function json_builtin_prototype(name: string): unknown;
+declare function json_reads_prototype_last(callee: unknown, argument: unknown): boolean;
 
 export function reflectConstruct(target: unknown, list: unknown, newTarget: unknown = undefined): any {
   const requested = arguments.length < 3 ? target : newTarget;
   const args = constructArguments(target, list, requested);
   const constructor = json_function_target(target);
-  if (requested === target || requested === constructor || !json_is_builtin_constructor(constructor)) {
-    return Reflect.construct(target, args, requested);
-  }
+  const derived = requested !== target && requested !== constructor && json_is_builtin_constructor(constructor);
+  const last = derived && json_reads_prototype_last(target, args[0]);
   let prototype: unknown;
-  const first = createsBeforeConversion(constructor, args[0]);
-  if (first) prototype = ordinaryGet(requested, "prototype", requested);
+  if (derived && !last) prototype = ordinaryGet(requested, "prototype", requested);
   const result = Reflect.construct(target, args, requested);
-  if (!first) prototype = ordinaryGet(requested, "prototype", requested);
+  if (last) prototype = ordinaryGet(requested, "prototype", requested);
   if (isObject(prototype)) json_set_prototype(result, prototype);
   return result;
-}
-
-function createsBeforeConversion(constructor: unknown, argument: unknown): boolean {
-  const own = ordinaryGet(constructor, "prototype", constructor);
-  if (own === json_builtin_prototype("Promise")) return typeof argument === "function";
-  if (json_get_prototype(own) === json_builtin_prototype("%TypedArray%")) return isObject(argument);
-  for (const name of ["ArrayBuffer", "DataView", "Date", "Number", "String", "WeakRef"]) {
-    if (own === json_builtin_prototype(name)) return false;
-  }
-  return true;
 }
 
 export function reflectGet(target: unknown, key: unknown, receiver: unknown = undefined): any {

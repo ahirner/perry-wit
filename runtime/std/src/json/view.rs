@@ -142,6 +142,18 @@ unsafe fn allocate_native(size: u32, shape: *mut u8) -> *mut u8 {
     }
 }
 
+/// Allocate an empty tuple in the native layout that `schema` describes.
+unsafe fn native_tuple(schema: *mut u8) -> *mut u8 {
+    unsafe {
+        let count = word(schema, 4);
+        let layout = field_descriptor(schema, count);
+        let tuple = allocate_native(word(layout, 0), pointer(layout, 4));
+        let order = (0..count).fold(0, perry_rt_sys::json::append_field);
+        set_word(tuple, record::ORDER as usize, order);
+        tuple
+    }
+}
+
 fn union_cases(schema: *mut u8) -> impl Iterator<Item = *mut u8> {
     // SAFETY: the compiler supplies a live union descriptor.
     unsafe { (0..word(schema, 4)).map(move |index| field_descriptor(schema, index)) }
@@ -845,7 +857,6 @@ impl Dictionary {
     }
 
     /// Whether the dictionary can hold `value`, which it then does under `key`.
-    #[cfg(target_arch = "wasm32")]
     pub(super) fn set(self, key: Json, value: Json) -> bool {
         // SAFETY: the rows and their schema are live.
         unsafe {
@@ -854,17 +865,20 @@ impl Dictionary {
             let Some(bits) = slot_bits(desc, value) else {
                 return false;
             };
-            if let Some(index) = self.position(bytes(key)) {
-                let (row, entry) = self.row(index);
-                slot_address(row, entry, 1).cast::<u64>().write(bits);
-                return true;
-            }
-            let row = snapshot(
-                ARRAY,
-                [key, value].map(|item| (item, null_mut())).into_iter(),
-            );
-            json_array_append(self.rows.cast(), self.schema, row) == 0
+            let row = match self.position(bytes(key)) {
+                Some(index) => self.row(index).0,
+                None => {
+                    let row = native_tuple(entry);
+                    slot_address(row, entry, 0)
+                        .cast::<u64>()
+                        .write(address(key).into());
+                    perry_rt_sys::append_reference(self.rows.cast(), row);
+                    row
+                }
+            };
+            slot_address(row, entry, 1).cast::<u64>().write(bits);
         }
+        true
     }
 
     pub(super) fn remove(self, name: &[u8]) {

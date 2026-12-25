@@ -6,6 +6,12 @@ use perry_mir::iteration::IterableRecord;
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct ArgumentKey(pub(super) Ty);
 
+#[derive(Default)]
+struct Outer {
+    objects: Vec<Ty>,
+    shares_empty: bool,
+}
+
 impl<'h> Solver<'h, '_> {
     pub(super) fn structural_annotation(&self, ty: Ty) -> bool {
         use shapes::generics::Declaration;
@@ -498,17 +504,26 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn capture_key(&mut self, owner: CaptureOwner) -> CaptureOwner {
-        self.described_owner(owner, &mut Vec::new())
+        self.described_owner(owner, &mut Outer::default())
     }
 
     pub(super) fn argument_key(&mut self, inputs: Ty) -> ArgumentKey {
-        ArgumentKey(self.described(inputs, &mut Vec::new()))
+        ArgumentKey(self.described(inputs, &mut Outer::default()))
     }
 
-    fn described_owner(&mut self, owner: CaptureOwner, within: &mut Vec<Ty>) -> CaptureOwner {
+    /// A key that also names every object by its structure to which nothing was written.
+    pub(super) fn shared_key(&mut self, inputs: Ty) -> ArgumentKey {
+        let mut outer = Outer {
+            shares_empty: true,
+            ..Outer::default()
+        };
+        ArgumentKey(self.described(inputs, &mut outer))
+    }
+
+    fn described_owner(&mut self, owner: CaptureOwner, outer: &mut Outer) -> CaptureOwner {
         match owner {
             CaptureOwner::Template(template, Some(Receiver::Object(ty))) => {
-                let receiver = Receiver::Object(self.described(ty, within));
+                let receiver = Receiver::Object(self.described(ty, outer));
                 CaptureOwner::Template(template, Some(receiver))
             }
             _ => owner,
@@ -517,35 +532,36 @@ impl<'h> Solver<'h, '_> {
 
     /// The structure of `ty` without its locations. The one object of a declaration keeps its
     /// own, and so does an object that nothing was written to.
-    fn described(&mut self, ty: Ty, within: &mut Vec<Ty>) -> Ty {
+    fn described(&mut self, ty: Ty, outer: &mut Outer) -> Ty {
         let ty = self.types.canonical(ty);
         match self.types.form(ty) {
             TyKind::Func(identity) => {
-                let capture_owner = self.described_owner(identity.capture_owner, within);
+                let capture_owner = self.described_owner(identity.capture_owner, outer);
                 self.types.func(FuncIdentity {
                     capture_owner,
                     ..identity
                 })
             }
             TyKind::Caught(reason) => {
-                let reason = self.described(reason, within);
+                let reason = self.described(reason, outer);
                 self.types.caught_value(reason)
             }
             TyKind::At(_) if self.types.is_shared(ty) => ty,
-            TyKind::At(_) if within.contains(&ty) => Ty::OPEN,
+            TyKind::At(_) if outer.objects.contains(&ty) => Ty::OPEN,
             TyKind::At(_) => {
                 let layout = self.types.layout(ty);
                 let slots = self.types.form(layout);
-                if self.types.children(slots).any(|slot| slot == Ty::BOTTOM) {
+                if !outer.shares_empty && self.types.children(slots).any(|slot| slot == Ty::BOTTOM)
+                {
                     return ty;
                 }
-                within.push(ty);
+                outer.objects.push(ty);
                 let layout =
-                    self.map_children(layout, |solver, slot| solver.described(slot, within));
-                within.pop();
+                    self.map_children(layout, |solver, slot| solver.described(slot, outer));
+                outer.objects.pop();
                 layout
             }
-            _ => self.map_children(ty, |solver, slot| solver.described(slot, within)),
+            _ => self.map_children(ty, |solver, slot| solver.described(slot, outer)),
         }
     }
 }

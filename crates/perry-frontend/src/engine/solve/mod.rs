@@ -70,6 +70,8 @@ use property::Write;
 use writes::Writes;
 
 const INSTANCE_BUDGET: u16 = 256;
+/// Beyond this, empty objects that are passed to one function become one object.
+const SEPARATE_INSTANCES: u16 = INSTANCE_BUDGET / 2;
 
 type InstanceKey = (
     TemplateId,

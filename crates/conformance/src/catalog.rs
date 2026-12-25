@@ -737,6 +737,7 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
         &[
             "set-paused-clear-foreach-and-reinsert",
             "map-entries-compaction-and-abandoned-cursor-churn",
+            "map-entries-reinserted-while-iterated-twice",
         ],
     ),
 ];

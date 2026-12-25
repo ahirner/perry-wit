@@ -389,7 +389,7 @@ impl Solver {
                 }
             }
             if first && has_aggregate && next.is_none() {
-                self.work.wait(Work::Unreached(id, index));
+                self.work.wait(id, index);
             }
             if let Some(child) = next {
                 if has_aggregate {

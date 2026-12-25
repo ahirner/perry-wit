@@ -133,8 +133,11 @@ pub(crate) unsafe extern "C" fn perry_array_slot(array: &Array, index: u32) -> *
     }
 }
 
+/// # Safety
+/// `array` is live with the given element representation, which `bits` has.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn perry_append_slot(array: *mut Array, elements: u32, bits: u64) {
+pub unsafe extern "C" fn perry_append_slot(array: *mut u8, elements: u32, bits: u64) {
+    let array: *mut Array = array.cast();
     unsafe {
         let index = (*array).len;
         let len = crate::sequence_length(index, 1);

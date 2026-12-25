@@ -168,3 +168,43 @@ console.log(JSON.stringify(decoded));
   const [only] = new Set<(x: number) => number>([x => x + 1]);
   console.log("separate-collections", first.get("k"), second.get("k"), first.get("s"), second.size, only!(3));
 }
+{
+  type Keyed = { key: string };
+  const flag = Number("1") === 1;
+  const rows = new Map<string, Keyed>(), partial = new Map<string, Keyed | undefined>();
+  const names = new Set<string>(["a"]), nullable = new Set<string | null>();
+  (flag ? rows : partial).set("gone", undefined);
+  (flag ? names : nullable).add(null);
+  const read = (table: Map<string, Keyed>) => { for (const row of table.values()) return row.key; return "none"; };
+  let outcome = "";
+  try { outcome = read(rows); } catch (error) { outcome = (error as Error).name; }
+  let entries = new Map([["a", 1]]).entries();
+  const absent = new Map<string, number | undefined>([["b", undefined]]);
+  if (flag) entries = absent.entries() as any;
+  for (const [key, value] of entries) console.log("shared-iterators", key, value === undefined);
+  console.log("shared-collections", outcome, [...names].map(name => name === null).join(), nullable.size);
+}
+{
+  const groups = new Map([["x", ["a"]]]), second = ["b"];
+  groups.set("y", second);
+  (second as any).push(1);
+  const kept = { list: [[1]] };
+  const keep = (values: any) => { kept.list = values; };
+  const numbers = [[5]], words = [[7]];
+  keep(numbers); keep(words);
+  (numbers as any)[0][1] = true; (words as any)[0][1] = "s";
+  console.log("inferred-entries", [...groups.values()].map(group => group.map(item => typeof item).join()).join("|"),
+    groups.get("y") === second, JSON.stringify(kept.list), JSON.stringify(numbers));
+}
+{
+  type Pair = [number, string];
+  const shorten = (pair: Pair) => { pair.pop(); return pair; };
+  const whole: Pair = [1, "a"], alias = whole, rows: Pair[] = [[2, "b"], whole], holder: { pair: Pair } = { pair: [3, "c"] };
+  const same = shorten(whole) === alias;
+  rows[0]!.reverse(); holder.pair.push("d" as never);
+  const loose: (number | string)[] = holder.pair;
+  loose[0] = "z";
+  const entries = Object.entries({ k: 1 });
+  entries[0]!.push("tail" as never);
+  console.log("stored-tuples", same, JSON.stringify(rows), alias.length, JSON.stringify(holder), loose === holder.pair, JSON.stringify(entries));
+}

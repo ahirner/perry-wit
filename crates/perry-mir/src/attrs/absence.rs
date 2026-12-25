@@ -19,6 +19,7 @@ impl Monotone for Absence {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Absence {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns if loose { Self::Both } else { state(value) }))]
     pub fn matching(value: Absent, loose: bool) -> Self {
@@ -58,6 +59,16 @@ impl Absence {
         (!self.admits(Null) || matches!(target, Some(t) if t.admits(Null)))
             && (!self.admits(Undefined)
                 || matches!((target, undefined), (Some(t), Some(a)) if t.admits(a)))
+    }
+
+    /// The absence of an element that a pattern reads at `position`. The type of its source fixes
+    /// `length` or admits any.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures missing(position, length, out)))]
+    pub fn beyond(position: Option<usize>, length: Option<usize>) -> Option<Self> {
+        match (position, length) {
+            (Some(position), Some(length)) if position < length => None,
+            _ => Some(Self::Undefined),
+        }
     }
 
     /// The states still possible when testing membership in `test` yields `truth`.

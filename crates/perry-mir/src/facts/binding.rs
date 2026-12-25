@@ -36,7 +36,9 @@ pub(super) struct Family {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Status {
+    /// The argument at this position has no value yet.
     Waiting(usize),
+    /// The call gets a context although an argument never gets a value.
     Forced,
     Current(usize),
     Stale(usize),
