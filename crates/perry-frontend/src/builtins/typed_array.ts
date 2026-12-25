@@ -23,7 +23,8 @@ function typedArrayNew<S, O, L, M>(source: S, offset: O, length: L, width: numbe
   if (json_is_typed_array(source)) {
     return copyTypedArray(source, make(undefined, 0, json_typed_array_checked_length(source)));
   }
-  const values = nativeArrayIterator(source) ? source : sourceValues(source);
+  const numeric = representedAs<number[]>(source) || representedAs<bigint[]>(source);
+  const values = numeric && nativeArrayIterator(source) ? source : sourceValues(source);
   const count = lengthOf(values);
   return written(make(undefined, 0, count), values, count, undefined, undefined);
 }

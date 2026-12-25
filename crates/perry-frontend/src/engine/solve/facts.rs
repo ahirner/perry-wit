@@ -95,17 +95,22 @@ impl Facts {
 
     /// Record that dynamic code can hold objects with these prototypes.
     pub(super) fn reach(&mut self, homes: Homes) {
-        let known = self.flags.homes;
+        let added = homes.without(self.flags.homes);
         self.flags.homes.insert(homes);
-        if self.flags.homes != known {
-            self.mark(Fact::Source(DynamicSource::ReachedPrototype));
+        for home in added.iter() {
+            self.mark(Fact::ReachedPrototype(home as u8));
         }
     }
 
     pub(super) fn reaches(&mut self, reader: InstanceId, homes: Homes) -> bool {
-        self.subscriptions
-            .read(reader, Fact::Source(DynamicSource::ReachedPrototype));
-        self.flags.homes.intersects(homes)
+        let reached = self.flags.homes.intersects(homes);
+        if !reached {
+            for home in homes.iter() {
+                self.subscriptions
+                    .read(reader, Fact::ReachedPrototype(home as u8));
+            }
+        }
+        reached
     }
 
     pub(super) fn modified(&mut self, kind: Change, key: Property) {

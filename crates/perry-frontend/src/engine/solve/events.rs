@@ -25,7 +25,6 @@ pub(super) enum DynamicSource {
     DynamicElementWrite,
     SparseArrays,
     ReconfiguredArray,
-    ReachedPrototype,
 }
 
 impl DynamicSource {
@@ -55,6 +54,7 @@ pub(super) enum Fact {
     Property(Option<NameId>),
     ClassInstances(ClassId),
     Exception(Ty),
+    ReachedPrototype(u8),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -70,7 +70,7 @@ pub(super) enum Flag {
 }
 
 /// The number of [Fact] kinds.
-pub(super) const KINDS: usize = 15;
+pub(super) const KINDS: usize = 16;
 
 impl Reader {
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.index()))]
@@ -103,6 +103,7 @@ impl Fact {
             Self::Flag(Flag::Identity(id)) => (4, id.index()),
             Self::Source(source) => (5, source.index()),
             Self::Exception(ty) => (6, ty.index()),
+            Self::ReachedPrototype(home) => (15, home as usize),
             Self::Origin(id) => (7, id.index()),
             Self::Effects(id) => (8, id.index()),
             Self::Prototypes(id) => (14, id.index()),

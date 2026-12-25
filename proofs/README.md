@@ -17,8 +17,10 @@
 | [Rounded ranges](range.rs) | R2 | Integers within 2^53 keep their bounds. An end beyond 2^53 becomes open. | Rounding to a double moves no integer across 2^53. |
 | [Integer registers](range.rs) | R2 | For all operands in their ranges, `+`, `-`, `×`, `/`, `%`, `&`, `\|`, `^`, `<<` and `>>` on wrapped operands return the exact result, or its low bits where only those are observed. For a `number`, rounding and a lost sign of zero rule a register out. `None` means that no register holding the operands computes the operation. | Divisors are positive and shift counts nonnegative. `&` needs only its nonnegative mask in the register. MIR supplies the ranges, the preferred register and the observed bits. |
 | [Register choice](numeric.rs) | R2 | The chosen register holds the whole interval. It also covers the preferred integer whenever some register covers both. `None` means that no register holds the interval. | MIR prefers the register that the uses ask for. |
+| [Extremes](range.rs) | R2 | The range of `Math.min` and `Math.max` contains the result of every pair of arguments, and each of its ends is an end of an argument. | MIR reads an argument that can be NaN as unbounded. |
 | [Read bits](range.rs) | R2 | Operands that agree in the read bits give results that agree in the observed bits. `&` with a nonnegative mask reads no more bits than the mask has. `/`, `%`, `>>` and a shift count read every bit. | MIR follows the reads backward through a chain of `bigint` operations. |
 | [Rise](range.rs) | R2 | No result exceeds its first operand by more than the rise. A sum or difference reaches it. `/`, `%`, `>>` and `&` never exceed a nonnegative operand. | MIR follows an index backward along every path to a length. The requirement tightens by the rise of each operation, and a loop must return with one that is no stronger. |
+| [Length walk](slack.rs) | R2 | A claim that an index stays below a length holds before an operation or a comparison whenever the claim it moves to holds after it. A claim that reaches the length holds exactly if it leaves no room above it. | MIR supplies the paths, the rise of each operation and the comparisons. |
 | [Record fields](records.rs) | R3 | Pairing matches names, optionality and mutability on equal-length records. Joining passes both field types to the table and rebuilds the record in left-field order. | The [type table](adapters.rs) supplies compatibility and interning. Completeness of pairing assumes distinct names on the right. |
 | [Type contents](form.rs) | R1 | The kind of a type determines which values it admits. A union admits what its members admit. A type covers another exactly when it admits each of its values. | See [Trusted contracts](#trusted-contracts). |
 | [Unions](unions.rs) | R2 | A union admits every value of its members, in one sorted form without repetition. A union of absences and types that list their functions lists its functions as well. | It can admit more: numbers, booleans and regular expressions merge, and promises beside other values become dynamic. |
@@ -40,7 +42,7 @@ Verus assumes the contracts in [the adapters](adapters.rs). [CI](../scripts/chec
 | `Table::intern_kind`, `Table::rebuild`, `Table::type_list`, `Table::intern_properties` | Interning returns an entry with the contents that it was given. Rebuilding a type keeps its layout. |
 | `built_in` | The built-in types have the kinds in the constant table that production uses. |
 | `sound` | Every interned kind is sound, also those from code outside the checked modules: union members are sorted, distinct and not unions themselves, property names are distinct, and a promise has a reached value type. |
-| `interned`, `array_index` | Equal spellings share one name, and the index that a spelling denotes never changes. |
+| `interned` | Equal spellings share one name. |
 | `Table::pairable` | The answer for a pair of types never changes. |
 | `Table::contains_ty`, `Table::same_shape`, `Table::depth`, `Table::intern_symbol`, `supplied` | None: the proofs hold for any result. |
 | `Facts::join_layouts` | The result covers the type that it was given. Every location still admits the values and objects that it admitted, and aliases stay aliases. |
@@ -60,6 +62,7 @@ In the [model of types](form.rs), named types, type parameters, classes, variant
 | Scope | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
 | [Array capacity](native.rs) | R2 | A request succeeds exactly when it fits a signed 32-bit offset after an 8-byte header and rounding to 1,024 bytes. Capacity covers the request and at least doubles when possible. | Slots occupy 8 bytes. The allocator supplies the memory. |
+| [Weak tables](native.rs) | R2 | A table has a power of two of buckets, at least twice as many as live entries, and fits in one allocation. A larger table is refused. | The runtime counts the live entries when it rebuilds the table. An entry whose key died keeps its bucket until then. |
 | [Dense arrays](../runtime/abi/src/layout/native.rs) | R2 | The dense lengths and indices are exactly those whose slots fit. Overwrites keep the dense prefix, appends extend it by one, and gaps or `u32::MAX` require another path. Every length and every index that can be written has one 32-bit word, whether its register is signed or not. | The property store supplies the prefix and handles sparse writes to dynamic arrays. |
 | [Number keys](keys.rs) | R2 | A write can name a property exactly when the range of its key contains a number that is no array index. It stays within the elements exactly when dense storage holds every index in the range. | MIR supplies the range. Generated code compares a key that can miss the elements, and the runtime looks up its property. An index beyond the longest dense array throws `RangeError`. |
 | [String length](native.rs) | R2 | `prefix + count × width` succeeds exactly through 1,073,741,823 bytes or 536,870,888 UTF-16 units. | Callers supply the spans, repetition count and unit. |
@@ -68,14 +71,15 @@ In the [model of types](form.rs), named types, type parameters, classes, variant
 | [JSON field plans](record.rs) | R2 | Each source field in a successful plan maps to a target by name or tuple index. Every populated slot identifies its source and both types. | Target-only fields, conversions and recursive plans require separate checks. |
 | [JSON absence](../crates/perry-mir/src/attrs/absence.rs) | R3 | Schema admission requires every possible marker to have an allowed [serialized form](native.rs). Null survives. Undefined and omitted values yield omission in objects, null in arrays and no text at the root. | The caller supplies the position and marker sets. Codec execution and numeric conversion remain open. |
 | [Marker decoding](native.rs) | R2 | Decoding recognizes a marker exactly when its bits match the representation’s encoding. | The encoding comes from `Absent::bits`. Memory access and generated tests remain outside the check. |
-| [Slots](native.rs) | R2 | Two members that share a slot word are equal, whatever bits a number arrives with, and every NaN is one number. Every member fits in a value union, whose high half names the class of each boolean and reference. Numbers are quieted exactly where their bits could mean another member. | References lie above the markers. WebAssembly arithmetic quiets NaNs. Codegen quiets numbers from the host, and the runtime quiets those from binary views. |
+| [Slot words](native.rs) | R2 | Two members that share a slot word are equal, whatever bits a number arrives with, and every NaN is one number. Every member fits in a value union, whose high half names the class of each boolean and reference. Numbers are quieted exactly where their bits could mean another member. | References lie above the markers. WebAssembly arithmetic quiets NaNs. Codegen quiets numbers from the host, and the runtime quiets those from binary views. |
 | [Specialized helpers](implementations.rs) | R2 | Calls to a helper and to its selected variant link one function, also across entries. A second variant for the same helper or a variant of a variant fails. | The linker collects the calls. Relocation and stack bounds apply the same selection outside the check. |
 
 ### Property observations
 
 | Scope | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
-| [Key overlap](property.rs) | R2 | Overlap accounts for shared text or symbol names and compatible index positions. Distinct concrete indices stay disjoint. Selector matching respects descriptor parts. A stored selector that can match a different key is reported as such. | The [name adapter](adapters.rs) supplies interned spellings, decimal indices and numeric names. |
+| [Array indices](index.rs) | R2 | A key names an array index exactly when it is the decimal spelling of a number below 2^32 − 1. No key names two indices. | Whether another key names a number follows from converting it to a number and back, which the runtime does outside the check. |
+| [Key overlap](property.rs) | R2 | Overlap accounts for shared text or symbol names and compatible index positions. Distinct concrete indices stay disjoint. Selector matching respects descriptor parts. A stored selector that can match a different key is reported as such. | The [name adapter](adapters.rs) supplies interned spellings and numeric names. |
 | [Direct reads](../crates/perry-frontend/src/engine/solve/property.rs) | R2 | A direct read requires an exact data slot. A conflicting member, overlapping deletion or reconfiguration, prototype change, integrity constraint or reentry blocks it. | The slot index supplies every relevant candidate. |
 | [Key projection](../crates/perry-frontend/src/engine/solve/property.rs) | R3 | Projection maps an unresolved argument to `Any`, which covers every name. Concrete keys retain their identity. | Installation and descriptor transfer share this [law](property.rs). Substituting actual arguments happens outside it. |
 | [Indirect writes](property.rs) | R3 | Every non-native write to an object records its key, whichever body created the object. A prototype write covers every key. On a possible built-in it also answers prototype questions, which a write to an unknown key does not. A fresh entry announces its row. | The solver supplies the writer, the origins and whether the receiver may be a built-in. The invocation adapter classifies calls. |
@@ -83,7 +87,7 @@ In the [model of types](form.rs), named types, type parameters, classes, variant
 | [Unreported changes](property.rs) | R3 | A reader that can run without a call edge consults the index about every object that it did not create, and any reader does so about exposed objects. | The solver supplies the visibility of an object and whether its name is symbolic. |
 | [Lasting denials](property.rs) | R3 | A reader with unreported changes that was denied a property or prototype question runs again once any guest write answers it. This holds after any history of lookups and publications. | The solver changes the index and its subscriptions only through these operations. |
 | [Method probes](property.rs) | R3 | A match that preserves its origin takes priority over opaque matches. For a residual presence or prototype query without a match, the change index determines the answer. | A match loses its origin when its key names every text or every symbol. The solver supplies candidate rows, traverses prototypes and applies the answer. |
-| [Built-in members](property.rs) | R3 | Before a built-in member is used without a lookup, a question is denied that any guest write able to hide the member would answer. Without a name, only a replaced prototype hides it. *Lasting denials* then covers later writes. | The solver supplies the kind of the receiver and whether guest code can reach objects of that kind. An array with members of its own moves to general storage. The runtime rejects such writes to a promise. A function that replaces a built-in method returns a value of the same type, and the call raises a `TypeError` for another one. Reads in modules that the compiler provides, class instances and ordinary objects that adopt a built-in prototype are outside. |
+| [Built-in members](property.rs) | R2 | Before a built-in member is used without a lookup, a question is denied that any guest write able to hide the member would answer. Without a name, only a replaced prototype hides it. *Lasting denials* then covers later writes. | The solver supplies the kind of the receiver and whether guest code can reach objects of that kind. The runtime rejects such writes to a promise. Reads in the Node.js modules that the compiler provides, class instances and ordinary objects that adopt a built-in prototype are outside. |
 | [Runtime lookup](holder.rs) | R2 | A readable lookup selects the nearest own entry along the permitted chain. An inherited lookup that misses a numeric key on a typed array stops there and identifies that array. | [Heap reads](adapters.rs) supply ownership and a parent of strictly lower rank. Interpreting an explicit null prototype is part of the adapter. |
 
 ### Scheduling
@@ -218,6 +222,12 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Operator::rise` | Take the largest subtrahend | Rise |
 | `Operator::rise` | Never report a fall | Rise |
 | `Operator::rise` | Accept a negative first operand of `/` | Rise |
+| `Slack::implies` | Accept a stronger claim | Length walk |
+| `Slack::before_rise` | Loosen the claim by the rise | Length walk |
+| `Slack::before_order` | Loosen a claim that is not strict | Length walk |
+| `Slack::admits_length` | Exclude the length itself | Length walk |
+| `Range::extreme` | Take the outer end of both ranges | Extremes |
+| `filled` | Leave the upper half of a word unfilled | Read bits |
 | `Operator::may_return_negative_zero` | Test the sign of the left factor only | Integer registers |
 | `Absence::refine` | Keep all states after a false loose test | Absence tests |
 | `immediate` | Join a 32-bit integer and another number as a 32-bit integer | Type joins |
@@ -231,13 +241,28 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `accepts` | Accept a value wider than the expected type | Type coverage |
 | `reduce` | Drop the merged numbers or regular expressions | Unions |
 | `add` | Append without sorting | Unions |
+| `placed` | Keep the slot for every value | Slots |
+| `placed` | Check a value that reaches a slot of objects | Slots |
+| `placed` | Check a value that reaches a slot of absences only | Slots |
+| `Facts::join` | Forget what joining the layouts stored | Object locations |
+| `Facts::write_object` | Store a whole layout as an item | Object locations |
+| `Facts::store_list` | Keep the whole layout as the item | Object locations |
+| `Facts::settle` | Settle a location that already holds a type | Object locations |
+| `Facts::merge_layouts` | Drop the type of the merged location | Object locations |
+| `Facts::merge_layouts` | Merge a list with a whole object | Object locations |
+| `Locations::link` | Link the root to its alias | Object locations |
+| `TypeTable::element` | Report no items for a tuple | List items |
 | `with_absences` | Omit `null` when both states are added | Absent members |
 | `TypeTable::partition_absences` | Report only the last removed state | Absent members |
 | `join_records` | Join the left field type with itself | Record fields |
 | `paired_records` | Pair fields that differ in optionality | Record fields |
-| `Elements::capacity` | Omit the header from the limit | Array capacity |
 | `dense_indices` | Count the longest length as an index | Dense arrays, Number keys |
 | `byte_lengths` | Admit the word of -1 | Dense arrays |
+| `largest_allocation` | Ignore the header | Array capacity, Weak tables |
+| `table_capacity` | Fill more than half of the buckets | Weak tables |
+| `table_capacity` | Exceed one allocation | Weak tables |
+| `array_index` | Accept a leading zero | Array indices |
+| `array_index` | Count `u32::MAX` as an array index | Array indices |
 | `ArrayKeys::within` | Ignore the lower end of the key range | Number keys |
 | `ArrayKeys::within` | Count `u32::MAX` as an array index | Number keys |
 | `ArrayKeys::within` | Treat an unknown key as an array index | Number keys |
@@ -247,10 +272,10 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `json_copy::record::project` | Match record fields by position | JSON field plans |
 | `Absent::serialized` | Write an undefined field as null | JSON absence |
 | `Absent::decode` | Compare only the low word of a double | Marker decoding |
-| `member_head` | Give strings the head of bigints | Slots |
-| `FIRST_HEAD` | Start the heads at the absence markers | Slots |
-| `Repr::marks_numbers` | Trust the numbers in optional slots | Slots |
-| `Repr::marks_numbers` | Quiet numbers that share no slot | Slots |
+| `member_head` | Give strings the head of bigints | Slot words |
+| `FIRST_HEAD` | Start the heads at the absence markers | Slot words |
+| `Repr::marks_numbers` | Trust the numbers in optional slots | Slot words |
+| `Repr::marks_numbers` | Quiet numbers that share no slot | Slot words |
 | `heap_operation` | For a variant payload read, pair the storage slots with only the admitted payloads, in order | `component_test::variant_payloads_share_numeric_storage_across_tags` |
 | `push_input` | Discard the context type of a written property value | `component_test::named_list_callbacks_preserve_wit_record_fields` |
 

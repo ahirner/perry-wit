@@ -150,7 +150,7 @@ pub(crate) unsafe extern "C" fn std_bytes_from_buffer(buffer: *mut u8) -> *mut u
 /// # Safety
 /// `buffer` points to a live buffer for the duration of the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn std_data_view_new(
+pub(crate) unsafe extern "C" fn std_data_view_new(
     buffer: *mut perry_rt_sys::ByteBuffer,
     offset: f64,
     length: f64,
@@ -258,7 +258,7 @@ pub extern "C" fn std_bytes_copy(bytes: *mut u8) -> *mut u8 {
 
 /// `bytes[index]`: the bits of a number, or of `undefined` (an `f64` sNaN payload).
 #[unsafe(no_mangle)]
-pub extern "C" fn std_bytes_get(bytes: *mut u8, position: f64) -> u64 {
+pub(crate) extern "C" fn std_bytes_get(bytes: *mut u8, position: f64) -> u64 {
     Elements::bytes(bytes).get_number(position)
 }
 

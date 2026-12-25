@@ -267,8 +267,9 @@ impl Changes {
             return true;
         }
         subs.subscribe(owner, Fact::Property(None), false);
-        if self.touches(types, kind, key, None) {
-            return true;
+        let shared = self.touches(types, kind, key, None);
+        if shared || row.is_none() {
+            return shared;
         }
         subs.subscribe(owner, Fact::Property(row), false);
         self.touches(types, kind, key, row)

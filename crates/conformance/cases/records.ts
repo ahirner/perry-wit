@@ -632,3 +632,88 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
   const kept: Point[] = [pair[0], named.a, byName.get("a")!, { point: wide }.point];
   console.log("stored-objects", kept.every((point) => point === wide && point.x === 3), JSON.stringify(points), JSON.stringify(named));
 }
+{
+  type Shared = { a: number };
+  type SharedPair = [Shared, number];
+  type ByName<V> = Map<string, V>;
+  type SharedRows<V> = ByName<V[]>;
+  const gone = (row: Shared | undefined) => row === undefined ? "gone" : String(row.a);
+  const put = (map: Map<string, Shared | undefined>, key: string) => { map.set(key, undefined); };
+  const make = (): Map<string, Shared> => new Map<string, Shared>([["x", { a: 1 }]]);
+  const empty = (): ByName<number> => new Map();
+  const table = make(), counts = empty(), wide: Map<string, number | undefined> = counts;
+  put(table, "x"); put(table, "y"); wide.set("n", undefined);
+  const names = new Set<string>(["b"]);
+  ((view: Set<string | null>) => { view.add(null); })(names);
+  const twins = (): SharedPair => [{ a: 1 }, 2];
+  const pair = twins(), kept: SharedPair = [{ a: 5 }, 6], loose: [Shared | undefined, number | undefined] = pair;
+  loose[0] = undefined; loose[1] = undefined;
+  const grouped: SharedRows<Shared> = new Map();
+  const add = <T>(rows: SharedRows<T>, key: string, item: T) => { rows.set(key, [...(rows.get(key) ?? []), item]); return rows.get(key)!.length; };
+  console.log("shared-entries", [...table].map(([key, row]) => key + gone(row)).join(), [...counts.values()].map(String).join(),
+    [...names].map(String).join(), gone(pair[0]), String(pair[1]), gone(kept[0]), add(grouped, "k", { a: 1 }), add(grouped, "k", { a: 2 }));
+}
+
+{
+  interface Branch { note: string; up: Branch | null; k: number }
+  interface Link { n: number; next?: Link }
+  const clear = (view: { note: string | undefined }) => { view.note = undefined; };
+  const rename = (view: { note: string }) => { view.note += "!"; };
+  const root: Branch = { note: "root", up: null, k: 1 }, leaf: Branch = { note: "leaf", up: root, k: 2 };
+  rename(leaf); clear(root); rename(leaf);
+  const zero = (view: { n: number | undefined }) => { view.n = undefined; };
+  const chain: Link = { n: 1, next: { n: 2, next: { n: 3 } } };
+  zero(chain.next!);
+  let total = "";
+  for (let at: Link | undefined = chain; at; at = at.next) total += String(at.n) + ";";
+  const list: Link[] = [{ n: 1 }, { n: 2 }];
+  zero(list[0]!);
+  console.log("shared-fields", String(leaf.up!.note), leaf.note, leaf.k, total, JSON.stringify(list));
+}
+
+{
+  interface Bud { tag: "bud"; v: number; note: string }
+  interface Stem { tag: "stem"; w: number; note: string; next: Plant | null }
+  type Plant = Stem | Bud;
+  const clear = (view: { note: string | undefined }) => { view.note = undefined; };
+  const rename = (view: { note: string }) => { view.note += "!"; };
+  const show = (plant: Plant | null): string => plant === null ? "null"
+    : plant.tag === "bud" ? plant.v + String(plant.note) : plant.w + String(plant.note) + show(plant.next);
+  const bud: Bud = { tag: "bud", v: 4, note: "b" }, stem: Stem = { tag: "stem", w: 2, note: "s", next: bud };
+  const plants: Plant[] = [bud, { tag: "stem", w: 1, note: "t", next: stem }], box: { plant: Plant } = { plant: bud };
+  let held: Plant = bud, maybe: Plant | null = null, only: Bud = { tag: "bud", v: 9, note: "o" };
+  const before = show(held) + show(maybe) + show(only);
+  rename(plants[0]!); clear(bud); rename(plants[1]!);
+  const between = show(held);
+  held = stem; maybe = bud; only = bud;
+  clear(held);
+  console.log("shared-arms", before, between, plants.map(show).join(), show(box.plant), show(held), show(maybe), show(only),
+    held === stem, only === bud, plants[0] === box.plant);
+}
+
+{
+  type Step = (n: number) => number;
+  interface Stage { run: Step; n: number; next?: Stage }
+  const first: Step = n => n + 7, second: Step = n => n + 8;
+  const stage: { run: Step; n: number } = { run: n => n + 1, n: 1 };
+  let current: { run: Step; n: number } = stage;
+  const seen = [current.run(1)];
+  const swap = (step: Step) => { current = { run: step, n: 2 }; };
+  swap(first); seen.push(current.run(1)); swap(second); seen.push(current.run(1));
+  current = stage; current.n = 6; current.run = second;
+  seen.push(stage.run(1), stage.n);
+  let chain: Stage = { run: first, n: 1 };
+  chain = { run: second, n: 2, next: chain };
+  let steps: [Step, Step] = [first, second];
+  steps = [second, first];
+  let table: Record<string, Step> = { a: first };
+  table = { a: second, b: n => n + 3 };
+  console.log("function-slots", seen.join(), current === stage, chain.run(1), chain.next!.run(1), steps.map(step => step(1)).join(), table.a!(1), table["b"]!(1));
+}
+
+{
+  const reader = 3 as any as ReadableStreamDefaultReader;
+  let failure = "none";
+  try { reader.read(); } catch (error) { failure = String(error instanceof TypeError); }
+  console.log("wrong-reader", typeof reader, failure);
+}

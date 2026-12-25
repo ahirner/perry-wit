@@ -157,9 +157,6 @@ pub uninterp spec fn numeral(key: Seq<u8>) -> bool;
 pub broadcast proof fn interned<K: Kind>(t: &Table<K>, a: NameId, b: NameId)
     ensures #[trigger] t.spelling(a) == #[trigger] t.spelling(b) ==> a == b,
 {}
-pub uninterp spec fn array_position(key: Seq<u8>) -> Option<u32>;
-#[verifier::external_body]
-pub fn array_index(key: &[u8]) -> Option<u32> returns array_position(key@) { unimplemented!() }
 
 #[derive(Clone, Copy)]
 pub struct Supplied<'a, V> { pub args: &'a [V], pub spread: Option<usize> }

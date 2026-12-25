@@ -110,6 +110,8 @@ try { view.getUint8(0); } catch (e) { console.log("detached view", e instanceof 
   delete holed[1];
   Reflect.setPrototypeOf(holed, Object.create(Array.prototype, { 1: { value: 6 } }));
   for (const source of [listed, holed]) console.log("iterated source", new Int16Array(source).join(), Uint8Array.from(source).join(), new Uint8Array(source).join());
+  const changing: any[] = [{ valueOf() { changing[1] = 7; return 1; } }, 2];
+  console.log("source snapshot", new Uint8Array(changing).join(), new Uint8Array(changing).join());
   const joined = new Uint8Array([1, 2]);
   Object.defineProperty(joined, "join", { value: () => "own" });
   const plain = new Uint8Array([1, 2]);

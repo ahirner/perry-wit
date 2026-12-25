@@ -638,3 +638,26 @@ function tupleLabel(): string { return "x"; }
   values.add("s");
   console.log("any-entries", JSON.stringify(list), mixed.get("list") === list, mixed.get("text").length, [...values].join());
 }
+{
+  const show = (rows: any[][]): string => rows.map(row => row.join()).join("|");
+  const numbers = [[1]], texts = [["x"]];
+  const before = show(numbers) + show(texts);
+  numbers.push([2]); (numbers[0] as any).push("z"); texts.push(["y"]);
+  const entries = new Map([["k", [1, 2]]]), list = [3, 4];
+  entries.set("k", list);
+  (list as any)[0] = "text";
+  console.log("nested-arrays", before, show(numbers), show(texts), entries.get("k")!.join());
+}
+
+{
+  type Pair = [number, string];
+  const shorten = (pair: Pair) => { pair.pop(); return pair; };
+  const whole: Pair = [1, "a"], alias = whole, rows: Pair[] = [[2, "b"], whole], holder: { pair: Pair } = { pair: [3, "c"] };
+  const same = shorten(whole) === alias;
+  rows[0]!.reverse(); holder.pair.push("d" as never);
+  const loose: (number | string)[] = holder.pair;
+  loose[0] = "z";
+  const entries = Object.entries({ k: 1 });
+  entries[0]!.push("tail" as never);
+  console.log("stored-tuples", same, JSON.stringify(rows), alias.length, JSON.stringify(holder), loose === holder.pair, JSON.stringify(entries));
+}

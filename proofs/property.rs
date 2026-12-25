@@ -1,5 +1,5 @@
 verus! {
-broadcast use { naming::shared_name, crate::adapters::interned, crate::subscriptions::ordering::fact_unique, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_any_succ, crate::law::any_here, Seq::<_>::lemma_take_len };
+broadcast use { naming::shared_name, crate::adapters::interned, crate::index::positions_are_unique, crate::subscriptions::ordering::fact_unique, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_any_succ, crate::law::any_here, Seq::<_>::lemma_take_len };
 use crate::{Reader, subscriptions::{Moment, history, reads_stay_current}};
 
 mod naming {
@@ -11,7 +11,7 @@ impl Property {
         match (self, k) {
             (Property::Any | Property::Argument(_), _) => true,
             (Property::Field(n), Name::Text(s)) => s == t.spelling(n),
-            (Property::Item(i), Name::Text(s)) => crate::array_position(s) == Some(i),
+            (Property::Item(i), Name::Text(s)) => crate::array_position(s, i),
             (Property::Element, Name::Text(s)) => crate::numeral(s),
             (Property::Index, Name::Text(_)) => true,
             (Property::Symbol(n), Name::Symbol(m)) => n == m,

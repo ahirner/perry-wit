@@ -37,6 +37,7 @@ pub(super) struct Family {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Status {
     Waiting(usize),
+    Forced,
     Current(usize),
     Stale(usize),
 }
@@ -59,14 +60,14 @@ impl Binding {
     pub(super) fn child(&self) -> Option<usize> {
         match self.status {
             Status::Current(child) | Status::Stale(child) => Some(child),
-            Status::Waiting(_) => None,
+            Status::Waiting(_) | Status::Forced => None,
         }
     }
 
     fn stop_waiting(&mut self) -> bool {
         let waiting = matches!(self.status, Status::Waiting(_));
         if waiting {
-            self.status = Status::Waiting(usize::MAX);
+            self.status = Status::Forced;
         }
         waiting
     }
@@ -74,7 +75,7 @@ impl Binding {
     fn ready(&mut self, call: &Operation, values: &HMap<Value, ValueState>) -> bool {
         let start = match self.status {
             Status::Current(_) => return false,
-            Status::Stale(_) => return true,
+            Status::Stale(_) | Status::Forced => return true,
             Status::Waiting(start) => start,
         };
         for i in start..call.get_num_operands() {

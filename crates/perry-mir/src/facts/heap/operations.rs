@@ -155,10 +155,16 @@ impl Solver {
             OperationKind::Mutate(Mutation::Hole)
                 | OperationKind::Intrinsic(Intrinsic::JsonDelete | Intrinsic::JsonReflectDelete)
         );
-        self.analysis.has_array_properties |= kind
-            == OperationKind::Intrinsic(Intrinsic::JsonPropertyWrite)
-            || Operation::get_op::<crate::ArraySetOp>(op, ctx)
-                .is_some_and(|store| store.keys(ctx) == crate::ArrayKeys::Numbers);
+        self.analysis.has_array_properties |= matches!(
+            kind,
+            OperationKind::Intrinsic(
+                Intrinsic::JsonPropertyWrite
+                    | Intrinsic::JsonDefineProperty
+                    | Intrinsic::JsonDefineProperties
+                    | Intrinsic::JsonReflectDefineProperty
+            )
+        ) || Operation::get_op::<crate::ArraySetOp>(op, ctx)
+            .is_some_and(|store| store.keys(ctx) == crate::ArrayKeys::Numbers);
         if let Some(input) = kind.aliased_operand() {
             let input = operation.get_operand(input);
             if has_aggregate
