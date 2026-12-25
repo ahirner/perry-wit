@@ -562,7 +562,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let call = site
                     .source_call(expr)
                     .ok_or_else(|| internal!("solved call requires a call expression"))?;
-                return self.invoke_site(ctx, target, call);
+                return self.invoke_site(ctx, target, call, required);
             }
             (
                 Promise {

@@ -172,6 +172,49 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.eval_callable(s, call, Ty::DYNAMIC, Some(Ty::DYNAMIC), &arg_tys, spread)
     }
 
+    /// A call of the built-in method `name` that guest code may have replaced. The result has
+    /// the type that the built-in gives it.
+    fn eval_replaceable_method(
+        &mut self,
+        s: &mut EvalState,
+        call: SourceCall<'h>,
+        object: &'h Expr,
+        receiver: Ty,
+        name: &str,
+    ) -> Result<Ty> {
+        let homes = Homes::of(self.prototypes(self.types.kind(receiver)));
+        let (Some(template), Some(original), Some(args), crate::source::Callee::Value(member)) = (
+            self.member_function(receiver, BuiltinKey::Name(name))?,
+            self.index.builtin_at(homes, name),
+            call.args.plain(),
+            call.callee,
+        ) else {
+            return self.eval_dynamic_method(s, call, object, receiver, name);
+        };
+        let Some(mut inputs) = self.reachable_call_inputs(s, call, Some((template, receiver)))?
+        else {
+            return Ok(Ty::NEVER);
+        };
+        self.place_entries(s.inst, template, receiver, &mut inputs.0);
+        self.dynamic_property_plan(s.inst, member, Homes::ALL, name)?;
+        self.make_dynamic(receiver);
+        self.record_coercion(s.inst, object, receiver, Ty::DYNAMIC);
+        self.coerce_arguments(s.inst, args, &inputs.0, Ty::DYNAMIC);
+        self.boxed_dispatcher();
+        if inputs.0.contains(&Ty::BOTTOM) {
+            return Ok(Ty::BOTTOM);
+        }
+        let original = self.boxed_arm(original.uncaptured(), s.inst)?;
+        let (direct, result) =
+            self.request_member(s.inst, call.site, template, Some(receiver), inputs)?;
+        self.record_site(
+            s.inst,
+            call.site,
+            SiteResolution::Call(CallTarget::Builtin { direct, original }),
+        );
+        Ok(result)
+    }
+
     pub(super) fn eval_method_call(
         &mut self,
         s: &mut EvalState,
@@ -304,17 +347,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         self.check_timer_member(stripped, byte_offset)?;
 
-        let weak_ref = self.native_weak_ref(stripped);
-        if (self.native_sequence(stripped) || weak_ref) && !self.runs_natively(s.inst) {
-            use origins::Probe;
-            let field = self.types.intern_name(name);
-            let origin = self.operand(object).origin;
-            if self.has_property(s.inst, origin, Probe::Prototype(field))
-                || weak_ref
-                    && self.has_property(s.inst, origin, Probe::Method(Property::Field(field)))
-            {
-                return self.eval_dynamic_method(s, call, object, stripped, name);
-            }
+        if self.hides_builtin(s.inst, object, stripped, Some(name)) {
+            return self.eval_replaceable_method(s, call, object, stripped, name);
         }
         if let Some(template) = self.member_function(stripped, BuiltinKey::Name(name))? {
             if self.native_error(stripped)
@@ -332,7 +366,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.place_entries(s.inst, template, stripped, &mut inputs.0);
             return self.member_call(s.inst, call.site, template, Some(stripped), inputs);
         }
-        if !self.types.may_reference(stripped) && crate::engine::boundary::prototype_method(name) {
+        let prototypes = Homes::of(self.prototypes(self.types.kind(stripped)));
+        if prototypes.intersects(Homes::of(&[
+            Home::ArrayBufferPrototype,
+            Home::DataViewPrototype,
+            Home::TypedArrayPrototype,
+        ])) || !self.types.may_reference(stripped)
+            && crate::engine::boundary::prototype_method(name)
+        {
             return self.eval_dynamic_method(s, call, object, stripped, name);
         }
         let (arg_tys, spread) = self.call_inputs(s, call.args)?;

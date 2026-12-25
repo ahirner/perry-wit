@@ -691,14 +691,7 @@ export function propertyKey(key: unknown): any {
   return typeof value === "symbol" ? value : "" + value;
 }
 
-/**
- * Whether `key` names an element of the byte view `holder` or none: a canonical numeric
- * string, whose [[Get]] and [[Set]] never reach the prototype. A DataView has no elements.
- */
-function numericKey(holder: unknown, key: unknown): boolean {
-  return isUint8Array(holder) && typeof key === "string" && (key === "-0" || "" + +key === key);
-}
-
+declare function json_is_element_key(holder: unknown, key: unknown): boolean;
 declare function json_own_data(target: unknown, key: unknown): any;
 declare function json_property_read(target: unknown, key: unknown, resolve: boolean): any;
 declare function json_property_write(target: unknown, key: unknown, value: unknown, resolve: boolean): any;
@@ -731,7 +724,11 @@ export function assignProperty(target: unknown, name: unknown, value: unknown): 
   return value;
 }
 
-export function assignPropertyWithLength(target: unknown, name: unknown, value: unknown): any {
+export function assignIndexedProperty(target: unknown, name: unknown, value: unknown): any {
+  if (isObject(value) && json_is_element_key(target, name)) {
+    json_property_write(target, name, primitive(value, "number"), false);
+    return value;
+  }
   if (Array.isArray(target) && name === "length" && isObject(value)) {
     const own: any = Object.getOwnPropertyDescriptor(target, "length");
     if (own !== undefined && own.writable) {
@@ -749,11 +746,9 @@ export function ordinarySet(target: unknown, key: unknown, value: unknown, self:
   let holder: any = target;
   let own: any = undefined;
   while (holder !== null) {
-    // A byte view's [[Set]] writes its own element, converting the value, and ignores an index
-    // it lacks; for another receiver only an element it has continues as an own data property.
-    const indexed = numericKey(holder, name);
+    const indexed = json_is_element_key(holder, name);
     if (indexed && holder === self) {
-      holder[name] = value;
+      holder[name] = primitive(value, "number");
       return true;
     }
     own = Object.getOwnPropertyDescriptor(holder, name);
@@ -774,12 +769,12 @@ export function ordinarySet(target: unknown, key: unknown, value: unknown, self:
   }
   const existing: any = Object.getOwnPropertyDescriptor(self, name);
   if (existing === undefined) {
-    return Reflect.defineProperty(self, name, { value: value, writable: true, enumerable: true, configurable: true });
+    return defineOwn(self, name, { value, writable: true, enumerable: true, configurable: true }, true);
   }
   if (!("value" in existing) || !existing.writable) {
     return false;
   }
-  return Reflect.defineProperty(self, name, arrayDescriptor(self, name, { value: value }));
+  return defineOwn(self, name, { value }, true);
 }
 
 export function setSuper(target: unknown, key: unknown, value: unknown, receiver: unknown): any {
@@ -836,19 +831,25 @@ function arrayLength(value: unknown): number {
   return next;
 }
 
-/** Coerce `fields.value` in ArraySetLength's order before the native definition runs. */
-export function arrayDescriptor(target: unknown, name: unknown, fields: any): any {
-  if (
-    Array.isArray(target) &&
-    name === "length" &&
-    isObject(fields) &&
-    "value" in fields &&
-    !("get" in fields) &&
-    !("set" in fields)
-  ) {
-    fields.value = arrayLength(fields.value);
+/** An array length converts before validation. A typed element converts only after
+ * its attributes and index have been accepted, even if conversion detaches the view. */
+function defineOwn(target: any, name: any, fields: any, reflect: boolean): boolean {
+  let element: any = undefined;
+  if (isObject(fields) && "value" in fields && !("get" in fields) && !("set" in fields)) {
+    if (name === "length" && Array.isArray(target)) {
+      fields.value = arrayLength(fields.value);
+    } else if (json_is_element_key(target, name) && isObject(fields.value)) {
+      element = fields.value;
+      delete fields.value;
+    }
   }
-  return fields;
+  if (reflect) {
+    if (!Reflect.defineProperty(target, name, fields)) return false;
+  } else {
+    Object.defineProperty(target, name, fields);
+  }
+  if (element !== undefined) target[name] = primitive(element, "number");
+  return true;
 }
 
 /** Object.defineProperty. */
@@ -857,7 +858,8 @@ export function defineProperty(target, key, attributes): any {
     return Object.defineProperty(target, key, attributes);
   }
   const name: any = propertyKey(key);
-  return Object.defineProperty(target, name, arrayDescriptor(target, name, descriptor(attributes)));
+  defineOwn(target, name, descriptor(attributes), false);
+  return target;
 }
 
 /**
@@ -880,7 +882,7 @@ export function defineProperties(target, properties): any {
   }
   for (let i = 0; i < pairs.length; i += 2) {
     const key: any = pairs[i];
-    Object.defineProperty(target, key, arrayDescriptor(target, key, pairs[i + 1]));
+    defineOwn(target, key, pairs[i + 1], false);
   }
   return target;
 }
@@ -1250,11 +1252,11 @@ function bytesReceiver(receiver: unknown, constructor: unknown): void {
  */
 function madeBytes(receiver: any, name: string, length: number): any {
   const result: any = new receiver(length);
-  const view = asUint8Array(result);
-  if (view === undefined) {
+  const count = json_typed_array_length(result);
+  if (count < 0) {
     throw new TypeError("Method " + name + " called on incompatible receiver " + shown(result));
   }
-  if (view.length < length) {
+  if (count < length) {
     throw new TypeError("Derived TypedArray constructor created an array which was too small");
   }
   return result;
@@ -1275,16 +1277,12 @@ function sourceValues(source: unknown): any {
 /** `result` with `length` values of `values` written in turn, each passed through `map` on `self`. */
 function written<R, V, F, S>(result: R, values: V, length: number, map: F, self: S, offset: number = 0): R {
   for (let k = 0; k < length; k++) {
-    result[offset + k] = toNumber(map === undefined ? values[k] : Reflect.apply(map, self, [values[k], k]));
+    const value = map === undefined ? values[k] : Reflect.apply(map, self, [values[k], k]);
+    result[offset + k] = typeof value === "object" || typeof value === "function"
+      ? primitive(value, "number")
+      : value;
   }
   return result;
-}
-
-/** The Uint8Array of the values of `source`, each passed through `map` called on `self`. */
-function bytesOf<T, F, S>(source: T, map: F, self: S): Uint8Array {
-  const values = sourceValues(source);
-  const length = lengthOf(values);
-  return written(bytes_new(length), values, length, map, self);
 }
 
 /**
@@ -1293,10 +1291,7 @@ function bytesOf<T, F, S>(source: T, map: F, self: S): Uint8Array {
  */
 export function typedArrayFrom(receiver: unknown, constructor: unknown, source: unknown, map: unknown, self: unknown): unknown {
   bytesReceiver(receiver, constructor);
-  checkFrom(map);
-  const values = sourceValues(source);
-  const length = lengthOf(values);
-  return written(madeBytes(receiver, "%TypedArray%.from", length), values, length, map, self);
+  return typedFrom(source, map, self, size => madeBytes(receiver, "%TypedArray%.from", size));
 }
 
 /** %TypedArray%.of on `receiver`, which `constructor` tells is a constructor, its arguments in `items`. */

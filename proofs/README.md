@@ -7,6 +7,7 @@
 | Scope | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
 | [Least joins](law.rs) | R1 | A least upper bound equals one operand exactly when that operand covers the other. | Each domain supplies a partial order. |
+| [Stored projections](law.rs) | R1 | Two members of sets that contain only projected values are equal when their projections agree. | Each domain supplies its projection. |
 | [Monotone updates](../runtime/abi/src/join.rs) | R2 | `is_subset_of` tests the order. `advance` stores the least join and reports whether the value changed. | Checked instances include intervals, integers, absence, delivery phases, widths, demand and their optional forms. |
 | [Integer coverage](numeric.rs) | R2 | Coverage selects the narrowest fitting 8, 16, 32 or 64-bit integer, preferring unsigned for nonnegative intervals. It returns `None` exactly when none fits. The envelope is the largest interval that stays inside every integer range containing the input. | The use of the envelope by MIR widening remains open. |
 | [Integer joins](numeric.rs) | R2 | `exact_common` returns the least integer range containing both domains when one exists. The wrapping order places `U64` above every integer. | The caller chooses between value preservation and wrapping. |
@@ -24,12 +25,13 @@
 | [Array keys](arrays.rs) | R2 | An instance key names the element that the caller asks for whenever the storage of the array lets it, and the stored element otherwise. The type that a replaced iterator yields holds for everything the array can store later. For a declared array it is the declared element. | The solver supplies the storage. It counts annotated parameters without functions as declared. |
 | [Array placement](arrays.rs) | R2 | A variable or collection entry whose type code gives declares the arrays it holds. An entry type inferred from its arrays leaves them undeclared, so that later writes can widen them. A call unites its argument with the parameter unless one of them is declared, whatever they hold. | The solver tells a given type from an inferred one, unites the locations and keeps an array apart from the arrays inside it. |
 | [Array sharing](arrays.rs) | R1 | An array can share element storage with the instance that its key selects, whatever that instance has stored since another array created it. An array filled from a view of another can stand in for it, whatever code stores there later. | The model of storage leaves out nullish and nested elements. |
-| [Absent entries](absence.rs) | R2 | Growing storage takes the least type that admits its absences and the written ones. Objects share a type that admits both their absences only if their storage grows or already admits the same ones, so each of them can hold what code writes through that type. | The storage of `Map` and `Set` entries grows. The solver finds the objects that a write reaches. |
+| [Absent entries](absence.rs) | R2 | Growing storage takes the least type that admits its absences and the written ones. Objects share a type if and only if none of them loses an absence that code writes through it. Iterators only read, so they always share. A pattern admits `undefined` if and only if its source can end before the position. | The storage of `Map` and `Set` entries grows. The solver finds the objects that a write reaches and names the length of a tuple. |
 | [Payload projection](carrier.rs) | R2 | Projection lists admitted tags in order and preserves whether each carries a payload. | The caller supplies the carrier and cases. |
 | [Payload storage](carrier.rs) | R2 | A payload with a matching slot keeps its original case index, type and slot in declaration order. | Heap analysis supplies the slot map. Alias propagation and emitted dispatch have separate obligations. |
 | [JSON field plans](record.rs) | R2 | Each source field in a successful plan maps to a target by name or tuple index. Every populated slot identifies its source and both types. | Target-only fields, conversions and recursive plans require separate checks. |
 | [JSON absence](../crates/perry-mir/src/attrs/absence.rs) | R3 | Schema admission requires every possible marker to have an allowed [serialized form](native.rs). Null survives. Undefined and omitted values yield omission in objects, null in arrays and no text at the root. | The caller supplies the position and marker sets. Codec execution and numeric conversion remain open. |
 | [Marker decoding](native.rs) | R2 | Decoding recognizes a marker exactly when its tag or payload matches the representation’s encoding. | The encoding comes from `Absent::bits`. Memory access and generated tests remain outside the check. |
+| [Specialized helpers](implementations.rs) | R2 | Calls to a helper and to its selected variant link one function, also across entries. A second variant for the same helper or a variant of a variant fails. | The linker collects the calls. Relocation and stack bounds apply the same selection outside the check. |
 
 ### Property observations
 
@@ -43,7 +45,8 @@
 | [Unreported changes](property.rs) | R3 | A body can run without a call edge if it is boxed, a constructor or a host entry. Such a body consults the index about every object that it did not create. Any body consults the index about exposed objects. | The solver supplies the visibility of an object and whether its name is symbolic. |
 | [Lasting denials](property.rs) | R3 | A reader with unreported changes that was denied a property or prototype question runs again, at the latest once any guest write answers it. This holds after any history of lookups, publications, runs and retirements. | The solver changes the index and its subscriptions only through these operations. |
 | [Method probes](property.rs) | R3 | A match that preserves its origin takes priority over opaque matches. For a residual presence or prototype query without a match, the change index determines the answer. | A match loses its origin when its key names every text or every symbol. The solver supplies candidate rows, traverses prototypes and applies the answer. |
-| [Runtime lookup](holder.rs) | R2 | A readable lookup selects the nearest own entry along the permitted chain. A byte view claiming the key stops inheritance. | [Heap reads](adapters.rs) supply ownership and a parent of strictly lower rank. Interpreting an explicit null prototype is part of the adapter. |
+| [Built-in members](property.rs) | R3 | Before a built-in member is used without a lookup, a question is denied that any guest write able to hide the member would answer. Without a name, only a replaced prototype hides it. *Lasting denials* then covers later writes. | The solver supplies the kind of the receiver and whether guest code can reach objects of that kind. An array with members of its own moves to general storage. The runtime rejects such writes to a promise. A function that replaces a built-in method returns a value of the same type, and the call raises a `TypeError` for another one. Reads in modules that the compiler provides, class instances and ordinary objects that adopt a built-in prototype are outside. |
+| [Runtime lookup](holder.rs) | R2 | A readable lookup selects the nearest own entry along the permitted chain. An inherited lookup that misses a numeric key on a typed array stops there and identifies that array. | [Heap reads](adapters.rs) supply ownership and a parent of strictly lower rank. Interpreting an explicit null prototype is part of the adapter. |
 
 ### Scheduling
 
@@ -99,6 +102,15 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Changes::probe` | Consult the index only after a reentry | Method probes |
 | `Changes::probe` | Answer a prototype question from the candidate rows only | Method probes |
 | `Change::covers` | Let a write to an unknown key answer prototype questions | Installation lookup |
+| `Probe::guarding` | Ask only about the prototype of a built-in that is not an array | Built-in members |
+| `Probe::guarding` | Ask nothing without a name | Built-in members |
+| `Probe::guarding` | Ask nothing about objects that guest code can reach | Built-in members |
+| `Facts::reaches` | Test the reachable prototypes without subscribing | `object_test::exports_observe_changes_that_other_exports_made` |
+| `Solver::mutate` | Leave the prototypes of a written object unmarked | `object_test::exports_observe_changes_that_other_exports_made` |
+| `Solver::presence` | Count the built-in method itself as one that hides it | `lower::tests::nullable_property_guards_follow_control_flow` |
+| `Solver::hides_builtin` | Ask in modules that the compiler provides | `node.buffer.conversions` |
+| `std_json_instanceof` | Compare the class of the value and ignore its prototype | `object_test::exports_observe_changes_that_other_exports_made` |
+| `invoke_replaceable` | Call the built-in without comparing it with the member that the receiver holds | `cases/prototypes.ts` |
 | `Solver::may_resolve_natively` | Judge an array by its class only | `object_test::exports_observe_changes_that_other_exports_made` |
 | `Ty::array_key` | Keep the element type although the storage is dynamic | Array keys |
 | `Ty::array_key` | Name the stored element although the storage admits the other one | Array keys |
@@ -110,13 +122,16 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Alignment::merges` | Unite an undeclared argument with a declared parameter | Array placement |
 | `AbsenceStorage::after` | Keep the absences of growing storage | Absent entries |
 | `AbsenceStorage::shares` | Share fixed storage that admits different absences | Absent entries |
+| `AbsenceStorage::shares` | Keep iterators apart whose collections admit different absences | Absent entries |
+| `Absence::beyond` | Admit `undefined` for every element of a tuple | Absent entries |
+| `Absence::beyond` | Admit no absence for a source without a fixed length | Absent entries |
 | `Body::is_detached` | Count only host entries as bodies without a call edge | Unreported changes |
 | `Property::unresolved` | Return argument keys unchanged | Key projection |
 | `Property::unresolved` | Map argument keys to the first index | Key projection |
 | `Selector::erases_origin` | Treat `Any` as an identified key | Method probes |
 | `Changes::record` | Add an entry without announcing its row | Lasting denials |
 | `exclusive_data` | Ignore an overlapping deletion | Direct reads |
-| `lookup_holder` | Continue past a byte view that claims the key | Runtime lookup |
+| `lookup_holder` | Skip a typed array that claims the key or report the receiver in its place | Runtime lookup |
 | `lookup_chain` | Stop after the first prototype link | `object_test::property_reads_preserve_identity_effects_and_absence` |
 | `opaque_invocation` | Record the reentry as a write of an unknown value to every data key | `component_test::heterogeneous_variants_keep_only_the_active_payload` |
 | `Transfer::offer` | Export the key without projecting it | Descriptor closure |
@@ -147,6 +162,12 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Queue::revisit` | Ignore a changed demand on a joined promise | Dependency routing |
 | `Queue::pop` | Leave the popped job marked as queued | MIR queue |
 | `Queue::pop` | Run dry while calls wait | MIR queue |
+| `Implementations::visit` | Link the function that the call names instead of the selected one | Specialized helpers |
+| `Implementations::visit` | Ignore the functions of earlier entries | Specialized helpers |
+| `Implementations::select` | Record the generic helper only | Specialized helpers |
+| `Implementations::select` | Redirect the variant to the generic helper | Specialized helpers |
+| `Implementations::assign` | Accept a second variant | Specialized helpers |
+| `Library::fixed_stack_bound` | Follow calls to the generic helper instead of the selected variant | `link::libraries::tests::specialized_calls_share_one_body_and_count_its_stack_frame` |
 | `Queue::wait` | Add a call that waits already | MIR queue |
 | `ephemeron::buckets` | Leave no room beyond the live entries | Weak tables |
 | `deliver_demand` | Deliver no demand to the return sites | `optimization_test::integers::bitwise_operands_compute_in_32_bit_registers` |

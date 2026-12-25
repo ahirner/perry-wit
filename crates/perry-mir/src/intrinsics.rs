@@ -8,6 +8,7 @@
 use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract, ResultType, Signature, Ty, TypePattern};
 use crate::types::{ArrayType, JsonType, OptionalType};
+use perry_abi::layout::ElementKind;
 use pliron::{
     builtin::types::IntegerType,
     common_traits::Verify,
@@ -56,18 +57,44 @@ impl TypePattern for Operand {
 
 /// Native operations on a typed array's numeric elements.
 pub struct TypedArrayOps {
+    pub element: ElementKind,
     pub get: ValueIntrinsic,
     pub set: VoidIntrinsic,
     pub length: ValueIntrinsic,
     pub iter_length: ValueIntrinsic,
-    subarray: Intrinsic,
-    copy: Intrinsic,
+    range: Intrinsic,
     fill: Intrinsic,
     set_from: Intrinsic,
     join: Intrinsic,
 }
 
 impl TypedArrayOps {
+    pub fn bigint(&self) -> bool {
+        self.element.bigint()
+    }
+    const fn new(home: crate::BuiltinHome, range: Intrinsic) -> Self {
+        let element = ElementKind::from_descriptor(home.descriptor()).unwrap();
+        Self {
+            element,
+            get: if element.bigint() {
+                ValueIntrinsic::TypedArrayBigIntGet
+            } else {
+                ValueIntrinsic::TypedArrayGet
+            },
+            set: if element.bigint() {
+                VoidIntrinsic::TypedArrayBigIntSet
+            } else {
+                VoidIntrinsic::TypedArraySet
+            },
+            length: ValueIntrinsic::TypedArrayLength,
+            iter_length: ValueIntrinsic::TypedArrayCheckedLength,
+            range,
+            fill: Intrinsic::TypedArrayFill,
+            set_from: Intrinsic::TypedArraySetFrom,
+            join: Intrinsic::TypedArrayJoin,
+        }
+    }
+
     /// The physical operation corresponding to a boxed typed-array intrinsic.
     pub fn overload(boxed: Intrinsic) -> Option<fn(&Self) -> Intrinsic> {
         use Intrinsic::*;
@@ -75,9 +102,9 @@ impl TypedArrayOps {
             JsonTypedArrayBytes => |_| TypedArrayBytes,
             JsonTypedArrayLength => |ops| ops.length.kind(),
             JsonTypedArrayCheckedLength => |ops| ops.iter_length.kind(),
-            JsonTypedArraySubarray => |ops| ops.subarray,
-            JsonTypedArrayCopy => |ops| ops.copy,
+            JsonTypedArrayRange => |ops| ops.range,
             JsonTypedArrayFill => |ops| ops.fill,
+            JsonTypedArrayBigIntFill => |_| TypedArrayBigIntFill,
             JsonTypedArraySetFrom => |ops| ops.set_from,
             JsonTypedArrayJoin => |ops| ops.join,
             _ => return None,
@@ -85,35 +112,51 @@ impl TypedArrayOps {
     }
 }
 
-impl crate::ValueKind {
-    pub fn typed_array(self) -> Option<&'static TypedArrayOps> {
-        use Intrinsic::*;
-        Some(match self {
-            Self::Bytes => &TypedArrayOps {
-                get: ValueIntrinsic::BytesGet,
-                set: VoidIntrinsic::BytesSet,
-                length: ValueIntrinsic::BytesLength,
-                iter_length: ValueIntrinsic::BytesCheckedLength,
-                subarray: BytesSubarray,
-                copy: BytesCopy,
-                fill: BytesFill,
-                set_from: BytesSetFrom,
-                join: BytesJoin,
-            },
-            Self::Int32Array => &TypedArrayOps {
-                get: ValueIntrinsic::Int32ArrayGet,
-                set: VoidIntrinsic::Int32ArraySet,
-                length: ValueIntrinsic::Int32ArrayLength,
-                iter_length: ValueIntrinsic::Int32ArrayCheckedLength,
-                subarray: Int32ArraySubarray,
-                copy: Int32ArrayCopy,
-                fill: Int32ArrayFill,
-                set_from: Int32ArraySetFrom,
-                join: Int32ArrayJoin,
-            },
-            _ => return None,
-        })
-    }
+macro_rules! typed_arrays {
+    ($($kind:ident => $prototype:ident, $range:ident;)*) => {
+        impl crate::ValueKind {
+            pub fn typed_array(self) -> Option<&'static TypedArrayOps> {
+                use Intrinsic::*;
+                Some(match self {
+                    Self::Bytes => &TypedArrayOps {
+                        element: ElementKind::Uint8,
+                        get: ValueIntrinsic::BytesGet,
+                        set: VoidIntrinsic::BytesSet,
+                        length: ValueIntrinsic::BytesLength,
+                        iter_length: ValueIntrinsic::BytesCheckedLength,
+                        range: BytesRange,
+                        fill: BytesFill,
+                        set_from: BytesSetFrom,
+                        join: BytesJoin,
+                    },
+                    $(Self::$kind => &const {
+                        TypedArrayOps::new(crate::BuiltinHome::$prototype, $range)
+                    },)*
+                    _ => return None,
+                })
+            }
+        }
+
+        impl Intrinsic {
+            pub fn returns_typed_array(self) -> bool {
+                matches!(self.result_kinds(), [Ty::Bytes $(| Ty::$kind)*])
+            }
+        }
+    };
+}
+
+typed_arrays! {
+    Uint8ClampedArray => Uint8ClampedArrayPrototype, Uint8ClampedArrayRange;
+    Int8Array => Int8ArrayPrototype, Int8ArrayRange;
+    Uint16Array => Uint16ArrayPrototype, Uint16ArrayRange;
+    Int16Array => Int16ArrayPrototype, Int16ArrayRange;
+    Uint32Array => Uint32ArrayPrototype, Uint32ArrayRange;
+    Int32Array => Int32ArrayPrototype, Int32ArrayRange;
+    Float16Array => Float16ArrayPrototype, Float16ArrayRange;
+    Float32Array => Float32ArrayPrototype, Float32ArrayRange;
+    Float64Array => Float64ArrayPrototype, Float64ArrayRange;
+    BigInt64Array => BigInt64ArrayPrototype, BigInt64ArrayRange;
+    BigUint64Array => BigUint64ArrayPrototype, BigUint64ArrayRange;
 }
 
 /// The [Operand] an `intrinsics!` operand name denotes.

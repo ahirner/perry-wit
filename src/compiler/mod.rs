@@ -210,7 +210,6 @@ fn compile_resolved(
     bind::finalize_exports(&ctx, &mir, &mut exports)?;
     let stdout = uses_stdout(&ctx, &mir);
     let stderr = imports.contains("wasi:cli/stderr@0.3.0");
-    let error_views = perry_mir::error_views(&ctx, mir.get_operation());
     let exports = Exports::Canonical {
         memory_checks: options.memory_checks,
         exports,
@@ -224,10 +223,9 @@ fn compile_resolved(
         core,
         layouts.byte_stream.as_ref(),
         &link::canonical::Requirements::for_world(layouts.world),
-        |module, name| match module {
+        |module, _| match module {
             "wasi:cli/stdout@0.3.0" => !stdout,
             "wasi:cli/stderr@0.3.0" => !stderr,
-            perry_codegen::HELPER_MODULE => !error_views && link::error_view_entry(name).is_some(),
             _ => false,
         },
     )?;
@@ -269,17 +267,13 @@ pub(crate) fn compile_core_sources(
     } else {
         Exports::Raw
     };
-    let error_views = perry_mir::error_views(&ctx, mir.get_operation());
     let core = perry_codegen::compile(ctx, mir, &exports, analyses, None)?;
     let (core, _) = finish(
         core,
         None,
         &link::canonical::Requirements::default(),
         |module, name| {
-            (module == perry_codegen::HELPER_MODULE
-                && !error_views
-                && link::error_view_entry(name).is_some())
-                || name.ends_with(component::reactions::ANCHOR)
+            name.ends_with(component::reactions::ANCHOR)
                 || (module == "$root"
                     && matches!(
                         name,
@@ -317,7 +311,7 @@ fn optimize(
 }
 
 fn finish(
-    core: Vec<u8>,
+    core: perry_codegen::Unlinked,
     streams: Option<&perry_codegen::boundary::CanonicalAnchor>,
     canonical: &link::canonical::Requirements,
     stub_runtime_import: impl Fn(&str, &str) -> bool,

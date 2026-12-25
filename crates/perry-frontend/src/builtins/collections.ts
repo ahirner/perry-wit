@@ -1,5 +1,3 @@
-declare function json_has_brand(value: unknown, name: string): boolean;
-
 function incompatibleCollection<T>(receiver: T, member: string): never {
   throw new TypeError("Method " + member + " called on incompatible receiver " + shown(receiver));
 }

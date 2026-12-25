@@ -142,6 +142,13 @@ pub(super) fn bind(
     };
     let builtin = global(&new.callee, unresolved);
     if matches!(builtin, Some("DataView" | "WeakRef"))
+        || builtin.is_some_and(|name| {
+            perry_hir::ir::typed_array_kind_for_name(name).is_some()
+                && new
+                    .args
+                    .as_ref()
+                    .is_some_and(|args| args.len() > 1 || args.iter().any(|a| a.spread.is_some()))
+        })
         || builtin == Some("URL")
             && new
                 .args

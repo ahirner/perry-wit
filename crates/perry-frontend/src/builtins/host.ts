@@ -55,6 +55,7 @@ declare function text_encode(text: string): Uint8Array;
 declare function url_append(params: URLSearchParams, name: string, value: string): void;
 declare function url_new(input: string, base: string | undefined): URL;
 declare function url_get(url: URL, part: number): string;
+declare function url_search_params(url: URL): URLSearchParams;
 declare function writable_get_writer(stream: WritableStream): WritableStreamDefaultWriter;
 declare function writable_locked(stream: WritableStream): boolean;
 declare function writer_close(writer: WritableStreamDefaultWriter): Promise<void>;
@@ -105,7 +106,18 @@ export function decodeBase64<V>(value: V): string {
   return atob(text(value, []));
 }
 
-export function urlString(this: unknown) { return url_get(this, 0); }
+export function urlHref(this: unknown) { return url_get(this, 0); }
+export function urlProtocol(this: unknown) { return url_get(this, 1); }
+export function urlPathname(this: unknown) { return url_get(this, 2); }
+export function urlUsername(this: unknown) { return url_get(this, 3); }
+export function urlPassword(this: unknown) { return url_get(this, 4); }
+export function urlHash(this: unknown) { return url_get(this, 5); }
+export function urlSearch(this: unknown) { return url_get(this, 6); }
+export function urlHost(this: unknown) { return url_get(this, 7); }
+export function urlHostname(this: unknown) { return url_get(this, 8); }
+export function urlPort(this: unknown) { return url_get(this, 9); }
+export function urlOrigin(this: unknown) { return url_get(this, 10); }
+export function urlSearchParams(this: unknown) { return url_search_params(this); }
 export function searchParamsGet(this: unknown, name: string) { return params_get(this, textOr(name, "undefined")); }
 export function searchParamsGetAll(this: unknown, name: string) { return params_get_all(this, textOr(name, "undefined")); }
 export function searchParamsAppend(this: unknown, name: string, value: string) { url_append(this, textOr(name, "undefined"), textOr(value, "undefined")); }

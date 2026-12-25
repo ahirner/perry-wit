@@ -402,6 +402,24 @@ pub(crate) fn contract() -> Contract {
                 fact_limits: FactLimits::Narrow,
             }),
         ),
+        (
+            "map-entries-reinserted-while-iterated-twice",
+            Case::Collection(CollectionCase {
+                kind: CollectionKind::MapEntries,
+                initial_count: 8,
+                actions: vec![
+                    CollectionAction::InsertBatch {
+                        start_key: 0,
+                        count: 32,
+                    },
+                    step(0, 0, InLoopMutation::DeleteAndReinsert),
+                    CollectionAction::NewIter { slot: 0 },
+                    CollectionAction::NewIter { slot: 0 },
+                ],
+                permuted: false,
+                fact_limits: FactLimits::Default,
+            }),
+        ),
     ];
     Contract::equivalence(
         "ecma.collection.iterators",

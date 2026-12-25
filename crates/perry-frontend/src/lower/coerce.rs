@@ -421,11 +421,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     ctx,
                     target,
                     array,
-                    |b, ctx| {
-                        let absent = b.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
-                        let bytes = vec![value, absent, absent];
-                        Ok(b.intrinsic(ctx, Intrinsic::JsonBytesNew, bytes))
-                    },
+                    |b, ctx| Ok(b.intrinsic(ctx, Intrinsic::JsonArrayBytes, vec![value])),
                     |b, ctx| b.fit(ctx, value, target),
                 );
             }

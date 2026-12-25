@@ -2,6 +2,67 @@
 use super::*;
 use crate::source::constructors;
 
+/// A stored global object can reach every intrinsic unless all reads of the
+/// local are named property accesses. Calling a method exposes it as `this`.
+#[derive(Default)]
+pub(super) struct GlobalReceivers<'h> {
+    bindings: Vec<(LocalId, &'h Expr)>,
+    names: Vec<(LocalId, &'h str)>,
+    escapes: BitSet,
+}
+
+impl<'h> GlobalReceivers<'h> {
+    fn bind(&mut self, local: LocalId, value: &'h Expr) {
+        if hir_compat::global_name(value) == Some("globalThis") {
+            self.bindings.push((local, value));
+        }
+    }
+
+    fn observe(&mut self, expr: &'h Expr, receiver: Option<&'h str>) {
+        match (expr, receiver) {
+            (Expr::LocalGet(id), Some(name)) => self.names.push((*id, name)),
+            (Expr::LocalSet(id, value), Some(name)) => {
+                self.bind(*id, value);
+                self.names.push((*id, name));
+            }
+            (Expr::LocalGet(id) | Expr::Update { id, .. }, _) => {
+                self.escapes.insert(*id as usize);
+            }
+            (Expr::Call { callee, .. } | Expr::CallSpread { callee, .. }, _)
+                if let Some((Expr::LocalGet(id) | Expr::LocalSet(id, _), _)) =
+                    hir_compat::member(callee) =>
+            {
+                self.escapes.insert(*id as usize);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn keys(self, index: &ModuleIndex<'h>) -> FxHashMap<ExprIdx, Vec<&'h str>> {
+        let mut keys = FxHashMap::<_, BTreeSet<_>>::default();
+        for &(local, _) in &self.bindings {
+            if !self.escapes.contains(local as usize) {
+                keys.entry(local).or_default();
+            }
+        }
+        for (local, name) in self.names {
+            if let Some(names) = keys.get_mut(&local) {
+                names.insert(name);
+            }
+        }
+        self.bindings
+            .into_iter()
+            .filter_map(|(local, expr)| {
+                let names = keys.get(&local)?;
+                Some((
+                    index.expressions.index(expr)?,
+                    names.iter().copied().collect(),
+                ))
+            })
+            .collect()
+    }
+}
+
 impl<'h> ModuleIndex<'h> {
     pub(super) fn scan_params(
         &mut self,
@@ -124,12 +185,13 @@ impl<'h> ModuleIndex<'h> {
                         }
                     }
                     if let Some(init) = init {
+                        scan.globals.bind(*id, init);
                         self.scan_expr(scan, init, owner);
                     }
                     scan.defined_locals.insert(*id as usize);
                 }
                 Stmt::Throw(value @ Expr::LocalGet(_)) => {
-                    self.scan_operand(scan, value, owner, LocalFlags::TYPED_USE);
+                    self.scan_operand(scan, value, owner, LocalFlags::TYPED_USE, None);
                 }
                 Stmt::Return(Some(val), _) => {
                     if matches!(val, Expr::Array(items, _) if items.is_empty()) {
@@ -260,7 +322,7 @@ impl<'h> ModuleIndex<'h> {
         expr: &'h Expr,
         owner: TemplateId,
     ) {
-        self.scan_operand(scan, expr, owner, LocalFlags::INSPECT_TYPED);
+        self.scan_operand(scan, expr, owner, LocalFlags::INSPECT_TYPED, None);
     }
 
     fn scan_operand(
@@ -269,7 +331,9 @@ impl<'h> ModuleIndex<'h> {
         expr: &'h Expr,
         owner: TemplateId,
         use_kind: LocalFlags,
+        receiver: Option<&'h str>,
     ) {
+        scan.globals.observe(expr, receiver);
         let view = &mut self.views[owner];
         view.freezes_objects |= matches!(
             expr,
@@ -558,6 +622,7 @@ impl<'h> ModuleIndex<'h> {
                     } else {
                         LocalFlags::TYPED_USE
                     },
+                    None,
                 );
             }
         } else if let Expr::IndexGet { object, index, .. } = expr
@@ -566,13 +631,20 @@ impl<'h> ModuleIndex<'h> {
             self.scan_expr(scan, object, owner);
         } else if let Some(reference) = hir_compat::Reference::of(expr) {
             // The HIR of an ordinary assignment also contains a clone of its receiver.
-            for operand in reference.operands() {
+            self.scan_operand(
+                scan,
+                reference.object,
+                owner,
+                LocalFlags::INSPECT_TYPED,
+                reference.key.name(),
+            );
+            for operand in reference.operands().skip(1) {
                 self.scan_expr(scan, operand, owner);
             }
         } else if let Expr::StringCoerce(value) | Expr::TemplateStringCoerce(value) = expr
             && matches!(value.as_ref(), Expr::LocalGet(_))
         {
-            self.scan_operand(scan, value, owner, LocalFlags::TYPED_USE);
+            self.scan_operand(scan, value, owner, LocalFlags::TYPED_USE, None);
         } else {
             let outer = scan.static_home;
             if let Expr::StaticFieldSet { class_name, .. }

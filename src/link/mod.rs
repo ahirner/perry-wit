@@ -11,7 +11,7 @@ use std::{
 };
 
 use parsed::ParsedModule;
-use perry_codegen::{HELPER_MODULE, boundary::CanonicalAnchor};
+use perry_codegen::{HELPER_MODULE, Unlinked, boundary::CanonicalAnchor};
 use perry_wit_diagnostics::{Diagnostic, Result, ensure_internal, internal};
 use wasm_encoder::reencode::{self, Reencode};
 use wasm_encoder::{
@@ -23,6 +23,7 @@ use wasmparser::Validator;
 
 pub(crate) mod canonical;
 mod data_relocations;
+mod implementations;
 pub(crate) mod libraries;
 mod parsed;
 mod signatures;
@@ -60,7 +61,7 @@ const CANON_MODULE: &str = "perry:canon";
 #[cfg(test)]
 fn link_helpers(core_wasm: Vec<u8>) -> Result<Vec<u8>> {
     Ok(link_helpers_with(
-        core_wasm,
+        tests::unlinked(core_wasm),
         None,
         &canonical::Requirements::default(),
         |_, _| false,
@@ -73,7 +74,7 @@ fn link_helpers(core_wasm: Vec<u8>) -> Result<Vec<u8>> {
 /// these go through imports, which a program where no error can become dynamic stubs with a trap
 /// ([perry_mir::error_views]). Each import is named apart from its entry, which the library
 /// would otherwise call directly.
-pub(crate) fn error_view_entry(name: &str) -> Option<&'static str> {
+fn error_view_entry(name: &str) -> Option<&'static str> {
     Some(match name {
         "std_error_view_properties" => "std_error_properties",
         "std_error_view_text" => "std_error_text",
@@ -81,31 +82,12 @@ pub(crate) fn error_view_entry(name: &str) -> Option<&'static str> {
     })
 }
 
-/// Routes to own-only entry points when no prototype chain can hold anything but the frozen
-/// built-ins, so per-function dead-code elimination drops `inherited_element`, `ancestors`, and
-/// `builtin_prototype` from the single `perry-std` artifact. A user prototype can hold index keys
-/// and conversion methods; `tags` keeps the object renderings, which also read the installed
-/// `Symbol.toStringTag` members.
-fn entry_alias(name: &str, user_prototypes: bool, tags: bool) -> &str {
-    if let Some(entry) = error_view_entry(name) {
-        return entry;
-    }
-    match name {
-        "std_json_index" if !user_prototypes => "std_json_index_own",
-        "std_json_for_in_keys" if !user_prototypes => "std_json_for_in_keys_own",
-        "std_json_array_join" if !user_prototypes => "std_json_array_join_own",
-        "std_json_iterator_next" if !user_prototypes => "std_json_iterator_next_own",
-        "std_json_object_to_string" if !tags => "std_json_object_to_string_plain",
-        "std_json_display" if !tags => "std_json_display_plain",
-        "std_json_string" if !tags => "std_json_string_plain",
-        "std_json_to_number" if !tags => "std_json_to_number_plain",
-        other => other,
-    }
-}
-
 /// Link runtime and standard-library calls and rewrite canonical stream placeholders for `core_wasm`.
 pub(crate) fn link_helpers_with(
-    core_wasm: Vec<u8>,
+    Unlinked {
+        wasm: core_wasm,
+        features,
+    }: Unlinked,
     streams: Option<&CanonicalAnchor>,
     canonical: &canonical::Requirements,
     stub_runtime_import: impl Fn(&str, &str) -> bool,
@@ -147,26 +129,17 @@ pub(crate) fn link_helpers_with(
         .iter()
         .any(|(_, (_, name))| name.starts_with("perry_gc_") || name.starts_with("perry_roots_"));
 
-    let links = |names: &[&str]| {
-        helper_imports
-            .iter()
-            .any(|(_, (_, name))| names.contains(name))
+    // Std reexports the complete bytes library. Reuse its code and static
+    // data when a program already needs dynamic values.
+    let uses_std = helper_imports
+        .iter()
+        .any(|(_, (id, _))| *id == LibraryId::Std);
+    let library = |id| match id {
+        LibraryId::Bytes if uses_std => LibraryId::Std,
+        _ => id,
     };
-    let user_prototypes = links(&[
-        "std_json_set_prototype",
-        "std_json_create",
-        "std_json_create_with",
-        "std_json_link_prototype",
-        "std_json_construct_result",
-        "std_json_construct_receiver",
-    ]);
-    let tags = user_prototypes || links(&["std_json_install_to_string_tag"]);
-    let unpaired = links(&["perry_string_surrogate"]);
-    for (_, callee) in &mut helper_imports {
-        let name = entry_alias(callee.1, user_prototypes, tags);
-        if name != callee.1 {
-            *callee = (LibraryId::for_entry(name)?, name);
-        }
+    for (_, (id, _)) in &mut helper_imports {
+        *id = library(*id);
     }
 
     struct PreparedLibrary<'a> {
@@ -198,9 +171,7 @@ pub(crate) fn link_helpers_with(
                 let weak = entry == "perry_ephemeron"
                     || pending.contains(&schedule((LibraryId::Runtime, "perry_ephemeron")));
                 let mut lib = Library::parse(id.for_memory(collectible, weak))?;
-                if !unpaired {
-                    lib.specialize_exports("_utf8")?;
-                }
+                lib.specialize_exports(&features)?;
                 let type_indices = vec![None; lib.module.types.len()];
                 slot.insert(PreparedLibrary {
                     id,
@@ -228,14 +199,18 @@ pub(crate) fn link_helpers_with(
                 output: &mut signatures,
             };
             // A byte-stream placeholder can resolve to the same import as an unused console branch.
-            if stub_runtime_import(module, name) {
+            if stub_runtime_import(module, name)
+                || (module == HELPER_MODULE
+                    && !features.error_views
+                    && error_view_entry(name).is_some())
+            {
                 prep.stubs
                     .push((orig, type_indices.resolve(ty).map_err(wasm_err)?));
                 continue;
             }
             if module == HELPER_MODULE {
-                let name = entry_alias(name, user_prototypes, tags);
-                let callee = (LibraryId::for_entry(name)?, name);
+                let name = error_view_entry(name).unwrap_or(name);
+                let callee = (library(LibraryId::for_entry(name)?), name);
                 pending.insert(schedule(callee));
                 prep.helper_calls.push((orig, callee));
                 continue;
@@ -385,6 +360,11 @@ pub(crate) fn link_helpers_with(
             prep.helper_defined_indices
                 .insert(orig, current_helper_func_idx);
             current_helper_func_idx += 1;
+        }
+        for (&original, &variant) in &prep.lib.implementations.0 {
+            if let Some(&index) = prep.helper_defined_indices.get(&variant) {
+                prep.helper_defined_indices.insert(original, index);
+            }
         }
         for entry in &prep.entries {
             let orig_idx = prep

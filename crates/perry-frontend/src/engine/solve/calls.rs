@@ -456,7 +456,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                     NativeTypedArray
                     | NativeArrayIterator
-                    | Intrinsic(perry_mir::Intrinsic::JsonIsTypedArray, _) => {
+                    | Intrinsic(
+                        perry_mir::Intrinsic::JsonIsTypedArray
+                        | perry_mir::Intrinsic::JsonIsBigIntArray,
+                        _,
+                    ) => {
                         let ([operand], [receiver]) = (args, arg_tys.as_slice()) else {
                             return Err(Diagnostic::internal("array test takes one receiver"));
                         };
@@ -466,13 +470,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                         }
                         let native =
                             builtins::typed_array(self.ctx, self.decls, self.types.kind(ty));
-                        if let Intrinsic(op, _) = runtime_call
-                            && native.is_none()
-                        {
-                            if let Some(known) = self.types.builtin_test(self.ctx, ty, |name| {
-                                perry_mir::ValueKind::builtin(name)
-                                    .and_then(perry_mir::ValueKind::typed_array)
-                                    .is_some()
+                        if let Intrinsic(op, _) = runtime_call {
+                            let test = |kind: perry_mir::ValueKind| {
+                                kind.typed_array().is_some_and(|ops| {
+                                    op == perry_mir::Intrinsic::JsonIsTypedArray || ops.bigint()
+                                })
+                            };
+                            if let Some(known) = native.map(test).or_else(|| {
+                                self.types.builtin_test(self.ctx, ty, |name| {
+                                    perry_mir::ValueKind::builtin(name).is_some_and(test)
+                                })
                             }) {
                                 return Ok(self.fold_bool(s.inst, expr, known));
                             }
@@ -747,7 +754,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return self.class_call(s.inst, call, template, Some(class), &inputs);
                 }
                 (
-                    self.eval_index(s, callee, receiver, index, offset)?,
+                    self.eval_index(s, callee, object, receiver, index, offset)?,
                     Some(receiver),
                 )
             }
@@ -781,8 +788,8 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn add_boxed_arm(&mut self, arm: DispatchArm) -> BoxedId {
         let prototype = self.index.view(arm.identity.template).function_prototype();
-        self.facts.flags.homes.insert(Homes::instance(prototype));
-        self.facts.flags.homes.insert(Homes::instance("Function"));
+        self.facts.reach(Homes::instance(prototype));
+        self.facts.reach(Homes::instance("Function"));
         self.boxed.push(arm)
     }
 

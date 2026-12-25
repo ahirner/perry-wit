@@ -187,17 +187,16 @@ fn refuse(throw: bool, message: Message, detail: &[u8]) -> bool {
 }
 
 /// The integrity level that restricts the own property `name` of `value`: none for an element of
-/// a byte view, which stays writable and configurable at every level.
+/// a typed array, which stays writable and configurable at every level.
 pub(super) fn property_integrity(value: Json, name: Name) -> Integrity {
-    match view::typed_array_length(value) {
-        Some(length) if !matches!(element_key(name, length), ElementKey::Property) => {
-            Integrity::Extensible
-        }
-        _ => crate::weak::integrity(value),
+    if names_view_element(value, name) {
+        Integrity::Extensible
+    } else {
+        crate::weak::integrity(value)
     }
 }
 
-/// [[DefineOwnProperty]] of a byte view element: only a writable, enumerable and configurable
+/// [[DefineOwnProperty]] of a typed array element: only a writable, enumerable and configurable
 /// data property, whose value converts as an element write does. False when refused or after
 /// a raise.
 fn define_element(
@@ -207,8 +206,9 @@ fn define_element(
     desc: &Descriptor,
     throw: bool,
 ) -> bool {
-    let ElementKey::Element(index) = element else {
-        return refuse(throw, Message::InvalidTypedArrayIndex, b"");
+    let index = match element {
+        ElementKey::Index(index) if index < elements.length() => index,
+        _ => return refuse(throw, Message::InvalidTypedArrayIndex, b""),
     };
     let current = Current::Data {
         enumerable: true,
@@ -228,13 +228,8 @@ fn define_element(
     if !ok {
         return refuse(throw, Message::RedefineProperty, name);
     }
-    if let Some(value) = desc.value {
-        let Some(number) = to_number(value) else {
-            return false;
-        };
-        elements.set(index, number);
-    }
-    true
+    desc.value
+        .is_none_or(|value| view::store_element(elements, index, value).is_some())
 }
 
 /// Ordinary array elements stay in the dense buffer. Exceptional descriptors
@@ -366,8 +361,7 @@ fn define(object: Json, key: Json, desc: &Descriptor, throw: bool) -> bool {
     }
     if let Some(elements) = view::typed_elements(object)
         && let Some(text) = name.bytes()
-        && let element @ (ElementKey::Element(_) | ElementKey::Invalid) =
-            element_key(name, elements.length())
+        && let element @ (ElementKey::Index(_) | ElementKey::Invalid) = element_key(name)
     {
         return define_element(elements, text, element, desc, throw);
     }

@@ -64,8 +64,9 @@ const view=new DataView(sibling.buffer,sibling.byteOffset,sibling.byteLength);
 trace.push(view.getUint32(0,true),view.getUint32(0),view.byteOffset,view.byteLength);
 view.setUint32(0,0x12345678,true);
 trace.push(view.getUint32(0),sibling[0],sibling[3]);
+const copy=new Uint8Array(bytes.buffer.slice(1,5));
 sibling[2]=0xff;
-trace.push(view.getUint32(0,true));
+trace.push(view.getUint32(0,true),copy[2],bytes.buffer.slice(-2).byteLength,bytes.buffer.slice(3,1).byteLength);
 view.setUint32(0,-2);
 trace.push(sibling[0],sibling[3]);
 try{view.setUint32(1,42);trace.push(1);}catch{trace.push(2);}

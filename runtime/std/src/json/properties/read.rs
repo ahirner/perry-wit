@@ -1,5 +1,4 @@
 use super::{
-    holder::lookup_holder,
     prototypes::{default_prototype, explicit_prototype},
     *,
 };
@@ -170,7 +169,8 @@ pub(crate) fn read(value: Json, name: Name, mode: Read) -> Json {
     if tag(value) == SYMBOL && name.bytes() == Some(b"description") {
         return symbols::std_symbol_description(value);
     }
-    let Some((holder, entry)) = lookup_holder(value, name, !matches!(mode, Read::Own)) else {
+    let Lookup::Found(holder, entry) = lookup_holder(value, name, !matches!(mode, Read::Own))
+    else {
         return null_mut();
     };
     if let Some(data) = entry.data_value() {

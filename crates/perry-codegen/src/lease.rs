@@ -100,7 +100,7 @@ fn derived(ctx: &Context, members: &[Ptr<Operation>]) -> Option<HashSet<Value>> 
             } else if let Some(builtin) = intrinsic(ctx, user) {
                 match builtin {
                     // Views of the leased object.
-                    Intrinsic::ReadValue | Intrinsic::BytesSubarray => work.push(result()),
+                    Intrinsic::ReadValue | Intrinsic::BytesRange => work.push(result()),
                     // Reads and copies.
                     Intrinsic::ReadDone
                     | Intrinsic::BytesLength

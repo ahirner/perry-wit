@@ -279,6 +279,19 @@ fn install_parent(value: Json, parent: Json) -> bool {
     true
 }
 
+/// A subclass shares its prototype with the result of slice and subarray.
+/// An intervening ordinary prototype need not be the constructor's prototype.
+pub(in crate::json) fn inherit_typed_array_prototype(source: Json, result: Json) {
+    let mut current = source;
+    while let Some(parent) = explicit_prototype(current) {
+        if tag(parent) == OBJECT && tag(object_member(parent, b"constructor")) == FUNCTION {
+            install_parent(result, parent);
+            break;
+        }
+        current = parent;
+    }
+}
+
 /// Whether the built-in constructor behind `callee` converts or rejects `argument` before it reads
 /// the prototype of `new.target`.
 #[unsafe(no_mangle)]
@@ -291,7 +304,9 @@ pub(crate) extern "C" fn std_json_reads_prototype_last(callee: Json, argument: J
         .and_then(|mut bound| bound.nth(1))
         .unwrap_or(argument);
     let builds = |names: &[&[u8]]| (names.iter()).any(|name| prototype == builtin_prototype(name));
-    builds(&[b"Number", b"String", b"Date", b"DataView"])
+    let typed_array = explicit_prototype(prototype) == Some(builtin_prototype(b"%TypedArray%"));
+    builds(&[b"Number", b"String", b"Date", b"ArrayBuffer", b"DataView"])
+        || typed_array && !is_object(argument)
         || builds(&[b"Promise"]) && tag(argument) != FUNCTION
         || builds(&[b"WeakRef"]) && crate::weak::identity(argument).is_none()
 }
@@ -471,7 +486,10 @@ pub(crate) unsafe extern "C" fn std_json_has_brand(value: Json, name: *mut u8) -
 pub(crate) unsafe extern "C" fn std_json_instanceof(value: Json, name: *mut u8) -> bool {
     let name = unsafe { crate::runtime::bytes(name) };
     if REGISTRY.load(Relaxed).is_null() {
-        return is_object(value) && (name == b"Object" || brand(value) == name);
+        return is_object(value)
+            && ancestors(value)
+                .last()
+                .is_some_and(|root| is_object(root) && (name == b"Object" || brand(root) == name));
     }
     std_json_has_prototype(value, builtin_prototype(name))
 }

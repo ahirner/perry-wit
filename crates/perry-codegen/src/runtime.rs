@@ -16,12 +16,13 @@ pub(crate) enum W {
     I64,
     F64,
     F64Bits,
+    ElementKind,
 }
 
 impl W {
     fn mir(self, ctx: &mut Context) -> TypeHandle {
         match self {
-            W::I32 => IntegerType::get(ctx, 32, Signedness::Signless).into(),
+            W::I32 | W::ElementKind => IntegerType::get(ctx, 32, Signedness::Signless).into(),
             W::I64 | W::F64Bits => IntegerType::get(ctx, 64, Signedness::Signless).into(),
             W::F64 => FP64Type::get(ctx).into(),
         }
@@ -58,7 +59,7 @@ macro_rules! runtime_functions {
                 }
             }
 
-            fn params(self) -> &'static [W] {
+            pub(crate) fn params(self) -> &'static [W] {
                 match self {
                     $(Self::$variant => runtime_functions!(@params
                         $(($($param),*))? $($(($($operand),*))+)?),)*
@@ -79,6 +80,7 @@ macro_rules! runtime_functions {
     (@result) => { None };
     (@result () $($alias:tt)*) => { None };
     (@result ($result:ident) $($alias:tt)*) => { Some(runtime_functions!(@carrier $result)) };
+    (@carrier ElementKind) => { W::ElementKind };
     (@carrier I64) => { W::I64 };
     (@carrier F64) => { W::F64 };
     (@carrier F64Bits) => { W::F64Bits };
@@ -125,6 +127,7 @@ impl Runtime {
             };
         }
         match self {
+            Self::StdJsonNumberCall if !bigint_values => Self::StdJsonToNumber.name(),
             Self::JsonOrder if !bigint_values => "std_json_order_numeric",
             Self::JsonAdd if !bigint_values => "std_json_add_numeric",
             Self::JsonSub if !bigint_values => "std_json_sub_numeric",

@@ -49,7 +49,7 @@ export function reflectDeleteProperty(target: unknown, key: unknown): boolean {
 export function reflectDefineProperty(target: unknown, key: unknown, attributes: unknown): boolean {
   checkReflectTarget(target, "defineProperty");
   const name: any = propertyKey(key);
-  return Reflect.defineProperty(target, name, arrayDescriptor(target, name, descriptor(attributes)));
+  return defineOwn(target, name, descriptor(attributes), true);
 }
 
 export function reflectGetOwnPropertyDescriptor(target: unknown, key: unknown): any {

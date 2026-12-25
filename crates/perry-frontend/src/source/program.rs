@@ -96,8 +96,9 @@ impl<'s> Callee<'s> {
     fn of(expr: &'s Expr, types: &[perry_hir::types::Type]) -> Self {
         use crate::hir_compat::MemberKey::Named;
         if super::constructors::by_value(types) {
-            if let Some(name @ ("URL" | "DataView" | "WeakRef")) =
-                crate::hir_compat::global_name(expr)
+            if let Some(name) = crate::hir_compat::global_name(expr)
+                && (matches!(name, "URL" | "DataView" | "WeakRef")
+                    || perry_hir::ir::typed_array_kind_for_name(name).is_some())
                 && let Some(function) = crate::engine::boundary::script_member(
                     &[crate::engine::boundary::Home::Global],
                     crate::engine::boundary::BuiltinKey::Name(name),
@@ -283,26 +284,15 @@ impl<'s> SourceCall<'s> {
                 &[][..],
                 0,
             ),
-            Expr::TypedArrayNew {
-                kind: perry_hir::ir::TYPED_ARRAY_KIND_INT32,
-                arg,
-            } => (
-                Callee::Constructor("int32ArrayNew"),
-                Arguments::Plain(arg.as_deref().map_or(&[][..], std::slice::from_ref)),
-                &[][..],
-                0,
-            ),
-            Expr::New {
-                class_name,
-                args,
-                byte_offset,
-                ..
-            } if class_name == "Uint8Array" => (
-                Callee::Constructor("uint8ArrayNew"),
-                Arguments::Plain(args),
-                &[][..],
-                *byte_offset,
-            ),
+            Expr::TypedArrayNew { kind, arg } => {
+                let function = crate::engine::boundary::typed_array_constructor(*kind)?;
+                (
+                    Callee::Constructor(function),
+                    Arguments::Plain(arg.as_deref().map_or(&[][..], std::slice::from_ref)),
+                    &[][..],
+                    0,
+                )
+            }
             Expr::ArrayFrom(items, _) | Expr::IteratorToArray(items) => (
                 Callee::Builtin("arrayFromItems"),
                 Arguments::Plain(std::slice::from_ref(items)),

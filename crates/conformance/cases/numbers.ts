@@ -163,6 +163,7 @@ for (const digits of [0.9, NaN, 100, 101, -1]) {
   const n: any = holder.n;
   const big: any = holder.big;
   const wide: any = holder.wide;
+  console.log("dynamic-bigint-equality", wide === BigInt(String(wide)), wide === -wide, wide === -12345n);
   const key: string = ["toFixed", "x"][Number(n === 0)];
   const typed = (x: any): string => typeof x === "bigint" ? (x * 2n).toString(16) : "number";
   console.log("dynamic-number", n.toFixed(2), n[key](1), n.toString(2), n.toString(), big.toString(16), big.toString(),
