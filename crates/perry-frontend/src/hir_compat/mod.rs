@@ -725,6 +725,7 @@ impl VisitMut for LocalTypeNames {
 const ASYNC_GENERATOR: &str = "perry:async-generator";
 const SOURCE_ANNOTATION: &str = "perry:annotation";
 pub(crate) const INTERSECTION: &str = "perry:intersection";
+pub(crate) const PLAIN: &str = "perry:plain";
 
 /// Carry annotations erased by Perry on their declaration's surviving type-parameter list.
 fn preserve_annotation(

@@ -75,14 +75,21 @@ pub(super) struct Prepared<'h> {
     bindings: crate::engine::types::IdxVec<Ty, Result<BindingType>>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct View {
+    input: bool,
+    /// The host reads and writes the declared layout of a record, which the guest can widen.
+    plain: bool,
+}
+
 pub(super) struct Preparing<'h> {
     source: &'h mut crate::engine::types::TypeTable,
-    wit_input: bool,
-    resolved: [Vec<Option<BindingType>>; 2],
+    view: View,
+    resolved: [[Vec<Option<BindingType>>; 2]; 2],
     timer: Option<TypeHandle>,
     /// A record guards recursion through the aliases above it.
     applications: Vec<Option<InstanceKey>>,
-    projections: HashMap<(ShapeKey, bool), Option<TypeHandle>>,
+    projections: HashMap<(ShapeKey, View), Option<TypeHandle>>,
 }
 
 pub(super) struct Shapes<'h, T = Prepared<'h>> {
@@ -105,6 +112,14 @@ pub(super) fn identifier(name: &str) -> Result<Identifier> {
         .map_err(|_| unsupported!("{name} is not a valid identifier"))
 }
 
+impl Preparing<'_> {
+    fn stored_layout(&self, declared: PropertiesId) -> Option<PropertiesId> {
+        (!self.view.plain)
+            .then(|| self.source.declared_layout(declared))
+            .flatten()
+    }
+}
+
 impl<'h> Shapes<'h, Preparing<'h>> {
     pub(super) fn new(
         module: pliron::builtin::ops::ModuleOp,
@@ -121,7 +136,7 @@ impl<'h> Shapes<'h, Preparing<'h>> {
             specialization,
             types: Preparing {
                 source: layouts.0,
-                wit_input: false,
+                view: View::default(),
                 resolved: Default::default(),
                 timer: None,
                 applications: Vec::new(),
@@ -436,7 +451,7 @@ impl<'h> Shapes<'h, Preparing<'_>> {
         class: Option<(InstanceKey, crate::shapes::ClassShape<'h>)>,
     ) -> Result<TypeHandle> {
         let props = if class.is_none() {
-            self.types.source.declared_layout(props).unwrap_or(props)
+            self.types.stored_layout(props).unwrap_or(props)
         } else {
             props
         };
@@ -464,7 +479,7 @@ impl<'h> Shapes<'h, Preparing<'_>> {
             fields.sort_unstable_by_key(|p| self.types.source.name_str(p.name));
             ShapeKey::Structural(self.types.source.intern_properties(&fields))
         };
-        let identity = (identity, self.types.wit_input);
+        let identity = (identity, self.types.view);
         if let Some(slot) = self.types.projections.get_mut(&identity) {
             if let Some(record) = *slot {
                 return Ok(record);
@@ -496,7 +511,7 @@ impl<'h> Shapes<'h, Preparing<'_>> {
             None => self.mir_record(ctx, fields)?,
         };
         self.types.projections.insert(identity, Some(record.into()));
-        if !self.types.wit_input
+        if self.types.view == View::default()
             && let Some((_, class)) = class
         {
             self.class_records.insert(record.into(), class);

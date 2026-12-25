@@ -127,7 +127,7 @@ The HIR boundary separates constructor captures from source parameters and argum
 
 ### Export adaptation
 
-Each WIT export binds to a witness specialization. A boundary adapter converts arguments and results whose layout in the program differs from the Canonical ABI. It rejects a declared record whose layout the program widened. Internal calls retain the solved guest type.
+Each WIT export binds to a witness specialization. A boundary adapter converts arguments and results whose layout in the program differs from the Canonical ABI. The host always sees the declared layout: exports and imports copy a record that the program widened, field by field, and a value that its declared field cannot hold throws a `TypeError`. Internal calls retain the solved guest type.
 
 ### Exceptions
 

@@ -9,12 +9,13 @@ impl Shapes<'_, Preparing<'_>> {
         ctx: &Context,
         ty: Ty,
     ) -> Result<BindingType> {
-        let view = usize::from(self.types.wit_input);
-        if let Some(&Some(binding)) = self.types.resolved[view].get(ty.index()) {
+        let View { input, plain } = self.types.view;
+        let [input, plain] = [input, plain].map(usize::from);
+        if let Some(&Some(binding)) = self.types.resolved[input][plain].get(ty.index()) {
             return Ok(binding);
         }
         let binding = self.project_type(ctx, ty, &mut Vec::new())?;
-        let column = &mut self.types.resolved[view];
+        let column = &mut self.types.resolved[input][plain];
         if column.len() <= ty.index() {
             column.resize(ty.index() + 1, None);
         }
@@ -69,14 +70,20 @@ impl Shapes<'_, Preparing<'_>> {
         ty: Ty,
         visiting: &mut Vec<LocId>,
     ) -> Result<BindingType> {
+        if let TyKind::Generic { base, args } = self.types.source.kind(ty)
+            && base.get(ctx) == crate::hir_compat::PLAIN
+            && let &[inner] = self.types.source.ty_slice(args)
+        {
+            let view = View {
+                plain: true,
+                ..self.types.view
+            };
+            return self.project_view(ctx, inner, visiting, view);
+        }
         let facts = self.specialization;
         let promise = |this: &mut Self, inner, visiting: &mut Vec<LocId>| -> Result<TypeHandle> {
             let inner = if inner == Ty::BOTTOM { Ty::VOID } else { inner };
-            Ok(PromiseType::get(
-                ctx,
-                this.project_view(ctx, inner, visiting, this.types.wit_input)?,
-            )
-            .into())
+            Ok(PromiseType::get(ctx, this.project_type(ctx, inner, visiting)?.carrier).into())
         };
         let dict = |this: &mut Self, inner, visiting: &mut Vec<LocId>| -> Result<TypeHandle> {
             let value = this.project_type(ctx, inner, visiting)?.carrier;
@@ -189,9 +196,7 @@ impl Shapes<'_, Preparing<'_>> {
                 self.positional_record(ctx, RecordKind::Tuple, fields)?
                     .into()
             }
-            TyKind::Object { props, index: None }
-                if self.types.source.declared_layout(props).is_some() =>
-            {
+            TyKind::Object { props, index: None } if self.types.stored_layout(props).is_some() => {
                 self.declared_record(ctx, props, None)?
             }
             TyKind::Object { props, index } => {
@@ -262,12 +267,12 @@ impl Shapes<'_, Preparing<'_>> {
                 _ => perry_wit_diagnostics::bail_internal!("missing value layout"),
             },
         };
-        let carrier = if self.types.wit_input
+        let carrier = if self.types.view.input
             && perry_mir::absence(ctx, carrier)
                 .is_some_and(|states| states.admits(perry_mir::Absent::Null))
         {
             super::super::coerce::admitting(ctx, carrier, perry_mir::Absence::Undefined)
-        } else if self.types.wit_input && carrier.deref(ctx).is::<perry_mir::BytesType>() {
+        } else if self.types.view.input && carrier.deref(ctx).is::<perry_mir::BytesType>() {
             perry_mir::ByteInputType::get(ctx).into()
         } else {
             carrier
@@ -280,11 +285,11 @@ impl Shapes<'_, Preparing<'_>> {
         ctx: &Context,
         ty: Ty,
         visiting: &mut Vec<LocId>,
-        wit_input: bool,
-    ) -> Result<TypeHandle> {
-        let previous = std::mem::replace(&mut self.types.wit_input, wit_input);
+        view: View,
+    ) -> Result<BindingType> {
+        let previous = std::mem::replace(&mut self.types.view, view);
         let binding = self.project_type(ctx, ty, visiting);
-        self.types.wit_input = previous;
-        binding.map(|binding| binding.carrier)
+        self.types.view = previous;
+        binding
     }
 }

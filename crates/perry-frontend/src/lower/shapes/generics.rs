@@ -55,7 +55,7 @@ impl<'h> Shapes<'h, Preparing<'_>> {
             })?;
             (written, value)
         };
-        let application = (ShapeKey::Application(key), self.types.wit_input);
+        let application = (ShapeKey::Application(key), self.types.view);
         if let Some(&Some(ty)) = self.types.projections.get(&application) {
             return Ok(ty);
         }

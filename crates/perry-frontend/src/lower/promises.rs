@@ -197,7 +197,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let promise = self.as_promise_value(ctx, promise)?;
         let source = promise.get_type(ctx);
         let desired: TypeHandle = PromiseType::get(ctx, target).into();
-        if source == desired && action == Adoption::Observe {
+        if source == desired && action != Adoption::Resolve {
             return Ok(promise);
         }
         let key = (source, target, action);
@@ -229,7 +229,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                     b.defer_observation(ctx)?;
                 }
                 let awaited = b.emit_value(AwaitOp::new(ctx, arg).to_diag(ctx)?, ctx);
-                let fitted = b.fit(ctx, awaited, target)?;
+                let fitted = match action {
+                    Adoption::Import => b.boundary_fit(ctx, awaited, target)?,
+                    _ => b.fit(ctx, awaited, target)?,
+                };
                 b.emit(ReturnOp::new(ctx, vec![fitted]), ctx);
             }
             self.shapes

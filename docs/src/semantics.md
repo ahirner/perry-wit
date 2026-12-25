@@ -61,7 +61,7 @@ Synchronous `using` declarations release owned WIT resources and call local clas
 ## JSON
 
 - `JSON.parse` decodes into the expected static target type (retaining extra object properties for serialization) or into a dynamic JSON value. Reviver callbacks are compile errors.
-- Only an expected type at the `JSON.parse` call validates the document, as in `const config: Config = JSON.parse(text)`. A cast (`value as T`) or typed binding of an existing dynamic value keeps the object, so identity and mutations stay shared. A later read returns what the object holds, whatever `T` declares.
+- Only an expected type at the `JSON.parse` call validates the document, as in `const config: Config = JSON.parse(text)` or `JSON.parse(text) as Config`. A cast (`value as T`) or typed binding of an existing dynamic value keeps the object, so identity and mutations stay shared. A later read returns what the object holds, whatever `T` declares.
 - `JSON.stringify` accepts a synchronous replacer or an array of property names. The third argument sets indentation to at most ten spaces or the first ten UTF-16 code units of a string.
 
 ## Dates

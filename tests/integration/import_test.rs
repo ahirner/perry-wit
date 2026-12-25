@@ -265,6 +265,107 @@ async fn async_record_returns_join_local_and_imported_arrays() -> Result<()> {
     Ok(())
 }
 
+#[derive(ComponentType, Lift, Lower, Clone, Debug, PartialEq)]
+#[component(record)]
+struct Entry {
+    label: String,
+    size: f64,
+}
+
+#[derive(ComponentType, Lift, Debug, PartialEq)]
+#[component(variant)]
+enum Choice {
+    #[component(name = "one")]
+    One(Entry),
+    #[component(name = "none")]
+    None,
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn hosts_exchange_the_declared_layout_of_a_widened_record() -> Result<()> {
+    let bytes = MemoryChecked.component(
+        r#"
+        package test:imports;
+        interface service {
+            record entry { label: string, size: f64 }
+            current: func() -> entry;
+            load: async func() -> entry;
+            store: func(entries: list<entry>) -> f64;
+        }
+        world app {
+            import service;
+            use service.{entry};
+            variant choice { one(entry), none }
+            export run: async func(widen: bool) -> result<string, string>;
+            export entries: func(added: entry) -> result<list<entry>, string>;
+            export choose: func(one: bool) -> result<choice, string>;
+        }
+    "#,
+        "app",
+        "widened.ts",
+        r#"
+        import { current, load, store } from 'test:imports/service';
+        import type { Choice, Entry } from './types/world';
+        function clear(entry: any) { entry.label = null; }
+        const kept: Entry = { label: 'kept', size: 1 };
+        export async function run(widen: boolean): Promise<string> {
+            const first = current();
+            const second = await load();
+            const total = store([first, second, kept]);
+            clear(first);
+            clear(second);
+            if (widen) clear(kept);
+            let failure = 'none';
+            try { store([kept]); } catch (error) { failure = (error as Error).name; }
+            return [total, JSON.stringify([first, second]), failure].join('|');
+        }
+        export function entries(added: Entry): Entry[] { return [kept, added]; }
+        export function choose(one: boolean): Choice {
+            return one ? { tag: 'one', val: kept } : { tag: 'none' };
+        }
+    "#,
+    )?;
+    let engine = async_engine()?;
+    let component = Component::new(&engine, bytes)?;
+    let mut linker = Linker::<()>::new(&engine);
+    let entry = |label: &str, size| Entry {
+        label: label.into(),
+        size,
+    };
+    let mut host = linker.instance("test:imports/service")?;
+    host.func_wrap("current", move |_, (): ()| Ok((entry("current", 2.0),)))?;
+    host.func_wrap_concurrent("load", move |_, (): ()| {
+        Box::pin(async move { Ok((entry("loaded", 3.0),)) })
+    })?;
+    host.func_wrap("store", |_, (entries,): (Vec<Entry>,)| {
+        assert!(entries.iter().all(|entry| !entry.label.is_empty()));
+        Ok((entries.iter().map(|entry| entry.size).sum::<f64>(),))
+    })?;
+    let mut store = Store::new(&engine, ());
+    let instance = linker.instantiate_async(&mut store, &component).await?;
+    let run = instance.get_typed_func::<(bool,), (Result<String, String>,)>(&mut store, "run")?;
+    let entries = instance
+        .get_typed_func::<(Entry,), (Result<Vec<Entry>, String>,)>(&mut store, "entries")?;
+    let choose =
+        instance.get_typed_func::<(bool,), (Result<Choice, String>,)>(&mut store, "choose")?;
+    let cleared = r#"[{"label":null,"size":2},{"label":null,"size":3}]"#;
+    for (widen, failure) in [(false, "none"), (true, "TypeError")] {
+        let (text,) = run.call_async(&mut store, (widen,)).await?;
+        assert_eq!(text, Ok(format!("6|{cleared}|{failure}")));
+        let (all,) = entries.call_async(&mut store, (entry("new", 4.0),)).await?;
+        let (one,) = choose.call_async(&mut store, (true,)).await?;
+        let (none,) = choose.call_async(&mut store, (false,)).await?;
+        assert_eq!(none, Ok(Choice::None));
+        if widen {
+            assert!(all.is_err() && one.is_err());
+        } else {
+            assert_eq!(all, Ok(vec![entry("kept", 1.0), entry("new", 4.0)]));
+            assert_eq!(one, Ok(Choice::One(entry("kept", 1.0))));
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn detached_imports_acknowledge_cancellation_before_task_cleanup() -> Result<()> {
     use std::sync::{

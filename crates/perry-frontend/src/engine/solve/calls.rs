@@ -200,7 +200,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.types.wit_type(self.ctx, v, WitView::Reference)
             })
         };
-        match result {
+        let ty = match result {
             ImportResult::Value(value) | ImportResult::Resource(_, value) => reference(value),
             ImportResult::Throws(result) => reference(result.ok),
             ImportResult::Async(value) => {
@@ -211,7 +211,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.types.promise(ty)
                 }
             }
-        }
+        };
+        self.locate_tuples(ty)
     }
 
     pub(super) fn resource_call(

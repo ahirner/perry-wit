@@ -219,7 +219,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 {
                     if let Some(declared) = self.instances[id].declared_result {
                         let awaited = self.awaited_type(id, declared);
-                        (self.keeps_declaration(stored, awaited), declared)
+                        (self.keeps_declaration(stored, awaited), awaited)
                     } else {
                         let result = self.boundary_type(stored, result);
                         (result == stored, result)
@@ -228,17 +228,30 @@ impl<'h, 'a> Solver<'h, 'a> {
                     (true, result.unwrap_or(Ty::VOID))
                 };
                 let inputs = self.instances[id].args;
-                let received = self.types.representation(inputs);
-                let [inputs, received] =
-                    [inputs, received].map(|ty| self.stored_type(ty, &mut Vec::new()));
-                if kept && inputs == received {
+                let kept = kept
+                    && self
+                        .types
+                        .tuple_slice(inputs)
+                        .to_vec()
+                        .into_iter()
+                        .all(|input| {
+                            let declared = self.types.representation(input);
+                            let stored = self.stored_type(input, &mut Vec::new());
+                            self.keeps_declaration(stored, declared)
+                        });
+                if kept {
                     return ExportRoot::Function(id);
                 }
                 self.instances[id].is_witness = false;
+                let params = self.types.ty_slice(params).to_vec();
+                let params: Vec<_> = params
+                    .into_iter()
+                    .map(|ty| self.types.plain(self.ctx, ty))
+                    .collect();
                 ExportRoot::Adapter {
                     target: Target::Function(id),
-                    params,
-                    result,
+                    params: self.types.type_list(&params),
+                    result: self.types.plain(self.ctx, result),
                 }
             }
         }

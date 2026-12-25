@@ -57,7 +57,11 @@ impl Shapes<'_, Preparing<'_>> {
         if family == UnionFamily::Scalar {
             let mut cases = Vec::with_capacity(members.len());
             for member in members {
-                let ty = self.project_view(ctx, *member, visiting, false)?;
+                let view = View {
+                    input: false,
+                    ..self.types.view
+                };
+                let ty = self.project_view(ctx, *member, visiting, view)?.carrier;
                 ensure_diag!(
                     self.class_of_type(ctx, ty).is_none(),
                     codes::UNSUPPORTED_TYPE,
@@ -133,11 +137,7 @@ impl Shapes<'_, Preparing<'_>> {
             let record = self.types.source.result_record(payloads);
             return Ok(self.project_type(ctx, record, visiting)?.carrier);
         }
-        if let Some(props) = known(
-            &mut records
-                .iter()
-                .map(|&id| self.types.source.declared_layout(id)),
-        ) {
+        if let Some(props) = known(&mut records.iter().map(|&id| self.types.stored_layout(id))) {
             return self.declared_record(ctx, props, None);
         }
         let mut cases = indexmap::IndexMap::with_capacity(records.len());

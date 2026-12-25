@@ -101,7 +101,13 @@ impl Shapes<'_, Preparing<'_>> {
             ("ReadableStream", &[arg]) if matches!(self.types.source.kind(arg), TyKind::Named(id) if id.get(ctx) == "Uint8Array") => {
                 perry_mir::ReadableType::get(ctx).into()
             }
-            ("WitInput", &[arg]) => self.project_view(ctx, arg, visiting, true)?,
+            ("WitInput", &[arg]) => {
+                let view = View {
+                    input: true,
+                    ..self.types.view
+                };
+                self.project_view(ctx, arg, visiting, view)?.carrier
+            }
             ("PromiseSettledResult", &[_]) => perry_mir::JsonType::get(ctx).into(),
             ("WeakRef", &[_]) => perry_mir::WeakRefType::get(ctx).into(),
             ("ReadonlyArray" | "Array", &[arg]) => ArrayType::get(ctx, carrier(self, arg)?).into(),

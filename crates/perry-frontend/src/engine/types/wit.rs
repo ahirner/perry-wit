@@ -13,6 +13,8 @@ pub(crate) enum WitView {
     Definition,
     Boundary,
     Input,
+    Argument,
+    Returned,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -61,6 +63,13 @@ impl TypeTable {
             }
         }
         self.object(&fields, None)
+    }
+
+    pub(crate) fn plain(&mut self, ctx: &Context, ty: Ty) -> Ty {
+        self.generic(
+            shapes::TypeName::new(ctx, crate::hir_compat::PLAIN.into()),
+            &[ty],
+        )
     }
 
     pub(crate) fn wit_input(&mut self, ctx: &Context, ty: Ty) -> Ty {
@@ -134,9 +143,17 @@ impl TypeTable {
         if let Some(&ty) = self.wit_shapes.get(&key) {
             return ty;
         }
-        if view == WitView::Input {
-            let boundary = self.wit_type(ctx, value, WitView::Boundary);
-            let ty = self.wit_input(ctx, boundary);
+        let source = match view {
+            WitView::Input | WitView::Returned => Some(WitView::Boundary),
+            WitView::Argument => Some(WitView::Input),
+            _ => None,
+        };
+        if let Some(source) = source {
+            let source = self.wit_type(ctx, value, source);
+            let ty = match view {
+                WitView::Input => self.wit_input(ctx, source),
+                _ => self.plain(ctx, source),
+            };
             self.wit_shapes.insert(key, ty);
             return ty;
         }
@@ -287,10 +304,10 @@ impl TypeTable {
                 continue;
             };
             for &value in params {
-                self.wit_type(ctx, value, WitView::Input);
+                self.wit_type(ctx, value, WitView::Argument);
             }
             if let Some(value) = signature.result {
-                self.wit_type(ctx, value, WitView::Boundary);
+                self.wit_type(ctx, value, WitView::Returned);
             }
         }
     }
