@@ -315,7 +315,6 @@ pub(crate) struct ModuleIndex<'h> {
     pub(super) class_member_activation: FxHashMap<TemplateId, (ClassId, ClassHome)>,
     pub(crate) locals: hir_compat::Locals<'h>,
     pub(crate) capture_free_templates: BitSet,
-    pub(crate) returns_empty_list: BitSet,
     pub(super) locations: IdxVec<LocId, ()>,
     pub(crate) max_func_id: FuncId,
 }

@@ -192,9 +192,6 @@ impl<'h> ModuleIndex<'h> {
                     self.scan_operand(scan, value, owner, LocalFlags::TYPED_USE, None);
                 }
                 Stmt::Return(Some(val), _) => {
-                    if matches!(val, Expr::Array(items, _) if items.is_empty()) {
-                        self.returns_empty_list.insert(owner.index());
-                    }
                     self.scan_expr(scan, val, owner);
                 }
                 _ if let Some(branch) = self.locals.normalized_statements(stmt) => {

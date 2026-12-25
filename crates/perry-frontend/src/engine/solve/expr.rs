@@ -244,12 +244,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .normalize_for_storage(self.ctx, self.decls, escaping);
             let joined = self.types.join(existing, incoming);
             let joined = self.shared_slot(s.inst, joined);
-            let next = if self.boxed_members(joined) {
-                Ty::DYNAMIC
-            } else {
-                joined
-            };
-            self.write_local_value(s, lidx, next)?;
+            self.write_local_value(s, lidx, joined)?;
         }
         if let Some(cur) = self.read_local_value(s.inst, lidx) {
             self.record_coercion(s.inst, value, val_ty, cur);

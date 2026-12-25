@@ -71,13 +71,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Target::Constructor(owner) => {
                         constructors.entry(owner).or_insert(params);
                     }
-                    Target::Function(id) if self.index.returns_empty_list.contains(id.index()) => {
-                        let ty = result.map(|r| r.ty);
-                        let previous = self.list_exports.entry(id).or_insert(ty);
-                        if *previous != ty {
-                            *previous = None;
-                        }
-                    }
                     _ => {}
                 }
                 Ok((target, params, result))
@@ -158,7 +151,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if !adapter {
                 request.witness = Some(match decl {
                     ExportDeclaration::Source(name) => Export::Source(name),
-                    _ => Export::Wit(result),
+                    _ => Export::Wit,
                 });
             }
             self.request_instance(request)

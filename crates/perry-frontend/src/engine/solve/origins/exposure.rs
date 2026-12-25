@@ -266,10 +266,7 @@ impl Solver<'_, '_> {
                 if solver.needs_array_properties(owner, stored, value.origin) {
                     solver.facts.set(root, Ty::DYNAMIC);
                 } else if changed {
-                    let recursive = matches!(solver.types.kind(array), TyKind::Cell { .. })
-                        && solver.types.kind(value.ty).is_array_cell()
-                        && value.origin == Provenance::one(base);
-                    solver.write_cell(loc, if recursive { array } else { value.ty });
+                    solver.write_cell(loc, value.ty);
                 }
             }
             if !changed {

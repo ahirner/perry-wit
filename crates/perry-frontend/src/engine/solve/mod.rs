@@ -78,7 +78,6 @@ type InstanceKey = (
     CaptureOwner,
     ArgumentKey,
     ArgumentKey,
-    Option<Ty>,
     Ty,
     Invocation,
 );
@@ -158,7 +157,7 @@ impl ModuleIndex<'_> {
 #[derive(Clone, Copy)]
 enum Export<'a> {
     Source(&'a str),
-    Wit(Option<Ty>),
+    Wit,
 }
 
 struct InstanceReq<'a> {
@@ -273,7 +272,6 @@ struct Solver<'h, 'a> {
     facts: Facts,
     worklist: Worklist,
     instances: IdxVec<InstanceId, Instance>,
-    list_exports: HashMap<TemplateId, Option<Ty>>,
     instance_index: HashMap<InstanceKey, InstanceId>,
     template_counts: IdxVec<TemplateId, u16>,
     dispatch_arms: DispatchArms,
@@ -398,7 +396,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             exception_displays: Default::default(),
             payload_uses: Default::default(),
             instances: IdxVec::default(),
-            list_exports: HashMap::default(),
             instance_index: HashMap::with_capacity_and_hasher(64, Default::default()),
             template_counts: index.views.filled(0),
             dispatch_arms: DispatchArms::default(),

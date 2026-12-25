@@ -65,7 +65,6 @@ pub(crate) struct Instance {
     pub(crate) is_witness: bool,
     /// Some request for this instance had no caller, as those of exports do.
     pub(crate) hosted: bool,
-    pub(crate) list_result: Option<Ty>,
     pub(crate) template: TemplateId,
     pub(crate) receiver: Option<Receiver>,
     pub(crate) capture_owner: CaptureOwner,

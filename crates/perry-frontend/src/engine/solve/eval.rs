@@ -324,11 +324,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         if info.shared() {
             self.write_loc(loc, value);
         } else {
-            let value = self.join_arms(self.facts[loc], value);
-            s.local_changed |= self.facts.join(self.types, loc, value);
+            let before = self.facts[loc];
+            let value = self.join_arms(before, value);
+            self.facts.join(self.types, loc, value);
             if self.facts[loc] == Ty::DYNAMIC {
                 self.make_dynamic(value);
             }
+            self.box_members(loc);
+            s.local_changed |= self.facts[loc] != before;
         }
         Ok(())
     }
@@ -808,7 +811,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Some(e) => self.eval_operand(s, e, declared)?,
                     None => Value::scalar(Ty::VOID),
                 };
-                let (mut ty, origin) = if self.index.view(self.instances[s.inst].template).is_async
+                let (ty, origin) = if self.index.view(self.instances[s.inst].template).is_async
                     && let Some(expr) = value
                 {
                     self.async_result(s.inst, expr, returned, *offset)?
@@ -833,11 +836,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if self.pending_runtime_value(s.inst, ty) {
                     s.deferred = true;
                     return Ok(RETURN);
-                }
-                if matches!(value, Some(Expr::Array(elements, _)) if elements.is_empty())
-                    && let Some(list) = self.instances[s.inst].list_result
-                {
-                    ty = list;
                 }
                 if self.instances[s.inst].is_witness {
                     self.observe_promise_rejections(s.inst, std::slice::from_ref(&ty));

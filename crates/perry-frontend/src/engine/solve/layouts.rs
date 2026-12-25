@@ -657,15 +657,13 @@ impl Solver<'_, '_> {
         {
             let (a, x) = self.facts.read_layout(a);
             let (b, y) = self.facts.read_layout(b);
-            let call = alignment == Alignment::Call;
-            let cells = [left, right].map(|ty| self.types.kind(ty).is_array_cell()) == [true; 2];
             // Equal elements agree for now. If a projected write
             // changes one side, both reads above will be reconsidered before
             // fixing a common layout. Either call may need a new signature.
             if a == b
                 || x == Ty::BOTTOM
                 || y == Ty::BOTTOM
-                || x == y && (call || cells)
+                || x == y && alignment == Alignment::Call
                 || seen.contains(&(a.min(b), a.max(b)))
             {
                 return;

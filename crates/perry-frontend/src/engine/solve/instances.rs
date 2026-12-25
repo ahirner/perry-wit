@@ -113,43 +113,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         matches!(self.types.kind(ty), TyKind::Regex(_))
     }
 
-    fn specialized_argument(&mut self, ty: Ty, declared: Option<Ty>) -> bool {
-        match self.types.kind(ty) {
-            _ if self.native_sequence(ty)
-                && declared
-                    .and_then(|d| builtins::iterable_parameter(self.ctx, self.decls, self.types, d))
-                    .is_some() =>
-            {
-                true
-            }
-            TyKind::Object { index: None, .. }
-            | TyKind::Tuple(_)
-            | TyKind::ClassInst(_)
-            | TyKind::Generic { .. }
-            | TyKind::Dynamic
-            | TyKind::Union(_) => self.types.may_reference(ty),
-            TyKind::ClassConstructor(_) | TyKind::Func(_) | TyKind::Promise(..) => true,
-            TyKind::Array(_) if declared.is_some_and(|ty| !self.fixes_slot(ty)) => true,
-            TyKind::Array(seed) => {
-                let actual = self
-                    .types
-                    .tracked_array(ty)
-                    .map_or(seed, |loc| self.facts[loc]);
-                declared.is_some_and(|annotation| {
-                    matches!(self.types.kind(annotation),
-                        TyKind::Array(expected) if actual != expected
-                            && self.types.same_shape(actual, expected, true)
-                            && self.types.accepts(actual, expected)
-                    )
-                })
-            }
-            TyKind::Regex(_) => {
-                declared.is_none_or(|d| self.types.is_open(d) || self.regex_annotation(d))
-            }
-            _ => self.types.has_tracked_array(ty) && self.types.contains_func(ty),
-        }
-    }
-
     fn annotated_argument(
         &mut self,
         declared: Ty,
@@ -306,66 +269,25 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return declared;
                 }
                 let wide = self.types.widened(value);
-                let switch =
-                    local.is_some_and(|row| row.flags.contains(LocalFlags::SWITCH_PARAMETER));
-                if wide != value && switch { value } else { wide }
+                match local {
+                    Some(row)
+                        if wide != value && row.flags.contains(LocalFlags::SWITCH_PARAMETER) =>
+                    {
+                        value
+                    }
+                    Some(row)
+                        if self.types.fixes_layout(row.declared)
+                            && !self.types.may_reference(wide) =>
+                    {
+                        self.stored_layout(row.declared, wide)
+                    }
+                    _ => wide,
+                }
             })
             .collect();
         let args = widened.as_slice();
-        let is_monomorphic_plain = matches!(view.kind, TemplateKind::Function)
-            && !args.iter().any(|&ty| self.types.widened(ty) != ty)
-            && view.type_params.is_empty()
-            && !args.iter().enumerate().any(|(i, &ty)| {
-                let annotation = view
-                    .params
-                    .get(i)
-                    .and_then(|param| index.local_idx(param.id))
-                    .map(|local| index.locals.rows[local].declared);
-                self.specialized_argument(ty, annotation)
-            })
-            && view.params.iter().all(|p| {
-                let declared = (index.param_local(p).ok())
-                    .and_then(|id| index.locals.rows.get(id))
-                    .map(|row| row.declared);
-                !matches!(p.ty, HirType::Any | HirType::Unknown)
-                    && declared.is_some_and(|ty| self.types.fixes_layout(ty))
-                    && !p.is_rest
-                    && p.default.is_none()
-            });
-        let canonical_buf: Vec<Ty>;
-        let args = if is_monomorphic_plain
-            && receiver.is_none()
-            && capture_owner.is_none()
-            && explicit_type_args.is_empty()
-            && !view.params.is_empty()
-        {
-            let mut declared = self.declared_arguments(template)?;
-            for (slot, &actual) in declared.iter_mut().zip(args) {
-                *slot = self.stored_layout(*slot, actual);
-            }
-            canonical_buf = declared;
-            canonical_buf.as_slice()
-        } else {
-            args
-        };
         let inputs = self.types.tuple(args);
         let args_key = self.argument_key(inputs, caller);
-        let list_result = if self.index.returns_empty_list.contains(template.index())
-            && !view.explicit_return
-        {
-            let result = match witness {
-                Some(Export::Wit(result)) => result,
-                Some(Export::Source(_)) => None,
-                None => self.list_exports.get(&template).copied().flatten(),
-            };
-            caller
-                .and_then(|id| self.instances.get(id))
-                .filter(|i| i.template == template)
-                .and_then(|i| i.list_result)
-                .or_else(|| result.filter(|&ty| matches!(self.types.kind(ty), TyKind::Array(_))))
-        } else {
-            None
-        };
         let receiver_key = receiver.map(|receiver| match receiver {
             Receiver::Object(ty) => Receiver::Object(self.argument_key(ty, caller)),
             Receiver::Class(class) => Receiver::Class(class),
@@ -401,7 +323,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.capture_key(capture_owner, caller, &mut Vec::new()),
             args_key,
             type_arguments_key,
-            list_result,
             argc,
             invocation,
         );
@@ -620,7 +541,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.facts.alloc(initial)
             };
 
-        let keep_original = first_instance && (witness.is_some() || is_monomorphic_plain);
+        let keep_original =
+            first_instance && (witness.is_some() || matches!(view.kind, TemplateKind::Function));
         let emitted_func_id = if keep_original {
             view.func_id
         } else {
@@ -643,7 +565,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             activation,
             is_witness: witness.is_some(),
             hosted: caller.is_none(),
-            list_result,
             template,
             receiver: param_receiver,
             capture_owner,
