@@ -77,7 +77,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
         hint: &str,
     ) -> Result<Value> {
-        if Kind::of(ctx, value.get_type(ctx)).is_none_or(Kind::converts_natively) {
+        let ty = present_type(ctx, value.get_type(ctx));
+        let scalar = |ty| Kind::of(ctx, ty).is_none_or(|kind| kind.scalar().is_some());
+        let native = match Kind::of(ctx, ty) {
+            Some(Kind::ValueUnion) => (perry_mir::variant_cases(ctx, ty).to_diag(ctx)?.iter())
+                .all(|(_, payload)| payload.is_none_or(scalar)),
+            kind => kind.is_none_or(Kind::converts_natively),
+        };
+        if native {
             return Ok(value);
         }
         let value = self.box_json(ctx, value)?;

@@ -68,6 +68,7 @@ In the [model of types](form.rs), named types, type parameters, classes, variant
 | [Dense arrays](../runtime/abi/src/layout/native.rs) | R2 | The dense lengths and indices are exactly those whose slots fit. Overwrites keep the dense prefix, appends extend it by one, and gaps or `u32::MAX` require another path. Every length and every index that can be written has one 32-bit word, whether its register is signed or not. | The property store supplies the prefix and handles sparse writes to dynamic arrays. |
 | [Number keys](keys.rs) | R2 | A write can name a property exactly when the range of its key contains a number that is no array index. It stays within the elements exactly when dense storage holds every index in the range. | MIR supplies the range. Generated code compares a key that can miss the elements, and the runtime looks up its property. An index beyond the longest dense array throws `RangeError`. |
 | [String length](native.rs) | R2 | `prefix + count × width` succeeds exactly through 1,073,741,823 bytes or 536,870,888 UTF-16 units. | Callers supply the spans, repetition count and unit. |
+| [Primitive conversion](../crates/perry-mir/src/types/kinds/catalog.rs) | R2 | An operation converts its operand itself only when the kind of the operand rules out methods of the program. | MIR types supply the kind. The members of a value union are tested outside the check. |
 | [Variant selection](carrier.rs) | R2 | Selected cases must agree on the present type. The least carrier includes every required absence. Empty cases require `undefined`. | The caller supplies surviving tags, lawful equality and a finite iterator. |
 | [Payload projection](carrier.rs) | R2 | Projection lists admitted tags in order and preserves whether each carries a payload. | The caller supplies the carrier and cases. |
 | [JSON field plans](record.rs) | R2 | Each source field in a successful plan maps to a target by name or tuple index. Every populated slot identifies its source and both types. | Target-only fields, conversions and recursive plans require separate checks. |
@@ -136,6 +137,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | Owner | Defect | Must fail |
 | --- | --- | --- |
 | `Selector::answers_other_keys` | Answer no for a recorded reentry | Key overlap |
+| `ValueKind::converts_natively` | Convert a value union or a caught value natively | Primitive conversion |
 | `Changes::probe` | Report a match that preserves its origin as opaque | Method probes |
 | `Changes::observes` | Subscribe a miss to the named row only | Installation lookup |
 | `Changes::install` | Ignore prototype writes | Indirect writes |

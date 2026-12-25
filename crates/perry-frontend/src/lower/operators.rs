@@ -500,7 +500,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             {
                 ty
             }
-            Some(Kind::Json | Kind::BigInt) => JsonType::get(ctx).into(),
+            Some(Kind::Json | Kind::Exception | Kind::BigInt) => JsonType::get(ctx).into(),
             _ => {
                 let value = self.convert_number(ctx, value, Intrinsic::JsonToNumber)?;
                 return calculate(self, ctx, value, false);

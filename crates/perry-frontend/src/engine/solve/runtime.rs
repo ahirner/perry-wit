@@ -453,6 +453,9 @@ impl<'h> Solver<'h, '_> {
                 *conversion = Some(target);
             } else {
                 self.convert_to_primitive(reader, *operand)?;
+                if self.native_error(*operand) {
+                    *operand = Ty::DYNAMIC;
+                }
             }
             if *operand == Ty::NEVER {
                 break;

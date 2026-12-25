@@ -765,7 +765,6 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
   const cell: any = { y: 1 }, row: any[] = [1, "x"];
   cell.y = two();
   row[0] = two();
-  let caught = "";
-  try { throw two(); } catch (error: any) { caught = [error + 1, error * 2, error > 1].join(); }
-  console.log("converted-objects", cell.y + 1, cell.y > 1, -cell.y, row[0] + 1, row[0] < row[1], caught, calls);
+  const caught = (value: any) => { try { throw value; } catch (error: any) { return `${error + error},${typeof -error}`; } };
+  console.log("converted-objects", cell.y + 1, cell.y > 1, -cell.y, row[0] + 1, row[0] < row[1], caught(two()), caught("a"), caught(2n), calls);
 }
