@@ -28,14 +28,13 @@ pub(crate) fn scalar_equality(
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum CellKind {
     Array,
-    LocalArray,
     Promise,
 }
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl CellKind {
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.is_array()))]
     pub(crate) fn is_array(self) -> bool {
-        matches!(self, Self::Array | Self::LocalArray)
+        matches!(self, Self::Array)
     }
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.is_promise()))]
     pub(crate) fn is_promise(self) -> bool {

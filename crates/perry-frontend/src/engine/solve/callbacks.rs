@@ -198,9 +198,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut result = Ty::BOTTOM;
         let mut needs_recv = false;
         let mut arms = Vec::with_capacity(identities.len());
-        for &input in inputs {
-            self.invalidate_local_array(input);
-        }
         for &identity in identities {
             let (arm, ret) = self.select_call_arm(s, identity, receiver, inputs, origin)?;
             result = self.types.join(result, ret);

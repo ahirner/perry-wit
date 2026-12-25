@@ -336,17 +336,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(())
     }
 
-    pub(super) fn invalidate_local_array(&mut self, ty: Ty) {
-        let (stripped, _) = self.types.strip_nullish(ty);
-        if let TyKind::Cell {
-            loc,
-            kind: CellKind::LocalArray,
-        } = self.types.kind(stripped)
-        {
-            self.write_loc(loc, Ty::OPEN);
-        }
-    }
-
     pub(super) fn write_cell(&mut self, elem_loc: LocId, val_ty: Ty) {
         if val_ty == Ty::BOTTOM {
             return;
@@ -597,13 +586,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(());
             }
             let cell_kind = if matches!(init_expr, Expr::Array(items, _) if items.is_empty()) {
-                if is_inferred || infer_functions {
-                    Some(CellKind::Array)
-                } else if bare_array {
-                    Some(CellKind::LocalArray)
-                } else {
-                    None
-                }
+                (is_inferred || infer_functions || bare_array).then_some(CellKind::Array)
             } else if needs_context
                 && self
                     .index
@@ -625,7 +608,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.write_local_value(s, lidx, cell)?;
                 return Ok(());
             }
-            let initial = self.eval_operand(s, init_expr, (!is_inferred).then_some(declared))?;
+            let contextual = !is_inferred || local.flags.contains(LocalFlags::ASSERTED);
+            let initial = self.eval_operand(s, init_expr, contextual.then_some(declared))?;
             self.bind_value(s.inst, lidx, initial);
             if !local.reassigned() || matches!(local.role, Some(hir_compat::Binding::Temporary)) {
                 self.bind_keys(lidx, init_expr, origins::KeySource::Initializer);

@@ -165,7 +165,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .or(entry)
                 .and_then(|ty| self.types.literal_context(ty));
             let ty = self.eval_expected(s, expr, context)?;
-            self.invalidate_local_array(ty);
             let ty = self.escaping_type(s.inst, ty);
             // An object the runtime module makes, such as an iterator result, holds values the
             // program already reaches.
@@ -940,11 +939,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Some(s.inst),
                 self.index.view(identity.template).is_async,
             );
-            if !self.index.in_runtime(identity.template) {
-                for &input in inputs {
-                    self.invalidate_local_array(input);
-                }
-            }
             let (arm, result) = self.select_call_arm(s, identity, receiver, inputs, invocation)?;
             let function = if self.facts.query(s.inst, Flag::Escape(identity.template)) {
                 FunctionTarget::Closure(arm.target)

@@ -304,11 +304,7 @@ impl Facts {
         let TyKind::Union(span) = types.kind(rebuilt) else {
             return rebuilt;
         };
-        if !types
-            .ty_slice(span)
-            .iter()
-            .any(|&ty| types.object_layout(ty).is_some())
-        {
+        if !types.ty_slice(span).iter().any(|&ty| types.has_layout(ty)) {
             return rebuilt;
         }
         let members = types.items(span);
@@ -374,12 +370,36 @@ impl Facts {
             {
                 self.write(types, *rep, element);
                 *ty = self.join_list_views(types, *ty, member, *rep);
+            } else if let Some((peer, array)) = kept
+                .iter()
+                .enumerate()
+                .find_map(|(at, &peer)| Some((at, self.join_elements(types, peer, member)?)))
+            {
+                kept[peer] = array;
             } else {
                 kept.push(member);
             }
         }
         kept.extend(groups.into_iter().map(|(_, ty)| ty));
         types.union(&kept)
+    }
+
+    /// Merge two arrays whose elements differ only in the locations of their layouts.
+    fn join_elements(&mut self, types: &mut TypeTable, left: Ty, right: Ty) -> Option<Ty> {
+        let (TyKind::Array(a), TyKind::Array(b)) = (types.kind(left), types.kind(right)) else {
+            return None;
+        };
+        if !types.has_layout(a) || !types.has_layout(b) {
+            return None;
+        }
+        let element = types.join(a, b);
+        let element = self.join_layouts(types, element);
+        let alternatives = |ty| match types.kind(ty) {
+            TyKind::Union(members) => types.ty_slice(members).len(),
+            _ => 1,
+        };
+        let same = [a, b].map(alternatives) == [alternatives(element); 2];
+        same.then(|| types.array(element))
     }
 
     pub(super) fn finish(mut self) -> ResolvedFacts {

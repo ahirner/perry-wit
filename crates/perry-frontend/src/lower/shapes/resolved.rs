@@ -226,7 +226,7 @@ impl Shapes<'_, Preparing<'_>> {
                 visiting.push(loc);
                 let elem = facts.locations[loc];
                 let carrier = match kind {
-                    CellKind::Array | CellKind::LocalArray => {
+                    CellKind::Array => {
                         ArrayType::get(ctx, self.project_type(ctx, elem, visiting)?.carrier).into()
                     }
                     CellKind::Promise => promise(self, elem, visiting)?,

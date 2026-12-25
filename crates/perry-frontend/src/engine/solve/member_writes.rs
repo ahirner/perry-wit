@@ -30,16 +30,24 @@ impl<'h, 'a> Solver<'h, 'a> {
         let key_type = self.eval_key(s, key)?;
         let entry = shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
             .index_signature(receiver);
-        let element = match self.types.kind(receiver) {
-            TyKind::Array(element) if self.is_index(key_type) => {
-                matches!(value, Expr::Array(..)).then_some(element)
+        let slot = match (self.types.kind(receiver), key.name()) {
+            (TyKind::Array(element), _) if self.is_index(key_type) => Some(element),
+            (TyKind::ClassInst(id), Some(name)) => {
+                let ClassInst { class, args, .. } = self.class_insts[id];
+                let field = (self.index.class(class).fields.iter()).find(|(f, _)| f.name == name);
+                field.map(|&(field, annotation)| {
+                    self.field_annotation(class, args, field, annotation)
+                })
             }
-            _ => entry,
+            (TyKind::Object { .. } | TyKind::Named(_) | TyKind::Generic { .. }, Some(name))
+                if self.types.record_layout(receiver).is_none() =>
+            {
+                builtins::property_type(self.ctx, self.decls, self.types, receiver, name)
+            }
+            _ => None,
         };
-        let ty = match element {
-            Some(element) => self.eval_expected(s, value, Some(element))?,
-            None => self.eval_expr(s, value)?,
-        };
+        let context = (slot.or(entry)).and_then(|ty| self.types.literal_context(ty));
+        let ty = self.eval_expected(s, value, context)?;
         let property = match key {
             hir_compat::MemberKey::Computed(index, _) => {
                 self.indexed_property(receiver, hir_compat::tuple_position(index), key_type)
@@ -219,22 +227,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         ty: Ty,
     ) -> Ty {
         let existing = self.facts[loc];
-        let mut storage = self.types.normalize_for_storage(self.ctx, self.decls, ty);
-        if matches!(value, Expr::Array(items, _) if items.is_empty())
-            && let TyKind::Cell { loc: element, .. } = self.types.kind(ty)
-        {
-            match self.types.kind(existing) {
-                TyKind::Cell { loc: prior, kind } if kind.is_array() => {
-                    self.facts.merge_layouts(self.types, prior, element);
-                    storage = existing;
-                }
-                TyKind::Array(declared) => {
-                    self.write_cell(element, declared);
-                    storage = existing;
-                }
-                _ => {}
-            }
-        }
+        let storage = self.types.normalize_for_storage(self.ctx, self.decls, ty);
         self.require_layout(self.facts[loc], ty);
         if self.needs_array_properties(inst_id, existing, self.operand(value).origin) {
             self.facts.set(loc, Ty::DYNAMIC);

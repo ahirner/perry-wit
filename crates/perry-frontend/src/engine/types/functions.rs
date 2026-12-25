@@ -220,6 +220,7 @@ impl TypeTable {
         let mut accepts =
             |types: &mut Self, wanted, value| types.accepts_in(wanted, value, context, visiting);
         match (self.kind(expected), self.kind(actual)) {
+            (wanted, kind) if wanted == kind => true,
             (_, TyKind::Union(items)) => self
                 .items(items)
                 .all(|item| accepts(self, expected, self[item])),

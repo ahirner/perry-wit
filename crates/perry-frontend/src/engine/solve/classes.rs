@@ -323,6 +323,23 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
+    pub(super) fn field_annotation(
+        &mut self,
+        class: ClassId,
+        arguments: Ty,
+        field: &perry_hir::ir::ClassField,
+        annotation: Ty,
+    ) -> Ty {
+        let scope = TypeScope {
+            declaration: GenericOwner::Class(class),
+            arguments,
+        };
+        match field.ty {
+            HirType::Any | HirType::Unknown | HirType::Function(_) => Ty::OPEN,
+            _ => self.index.substitute(self.types, annotation, &[scope]),
+        }
+    }
+
     pub(super) fn request_class_inst(
         &mut self,
         class: ClassId,
@@ -342,16 +359,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let cinfo = self.index.class(class);
         let hir_class = cinfo.declaration;
 
-        let scope = TypeScope {
-            declaration: GenericOwner::Class(class),
-            arguments: inputs,
-        };
         let fields: Vec<_> = (cinfo.fields.iter())
-            .map(|(field, annotation)| {
-                let ty = match field.ty {
-                    HirType::Any | HirType::Unknown | HirType::Function(_) => Ty::OPEN,
-                    _ => self.index.substitute(self.types, *annotation, &[scope]),
-                };
+            .map(|&(field, annotation)| {
+                let ty = self.field_annotation(class, inputs, field, annotation);
                 let kind = self.types.kind(ty);
                 if self.index.hierarchy_annotation(self.decls, kind) {
                     Ty::DYNAMIC

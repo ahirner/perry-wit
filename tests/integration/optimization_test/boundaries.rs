@@ -365,19 +365,62 @@ export function run(x: number) {{
 }
 
 #[test]
-fn typed_array_operations_keep_native_operands() -> Result<()> {
-    let source = r#"
-export function run(n: number) {
-    const ints = new Int32Array([n, -257]);
-    const mapped = Array.from(ints, (value, index) => value + index);
-    ints.set([9], 1);
-    return mapped[0] + mapped[1] + ints[1] + ints.byteOffset + ints.byteLength + ints.buffer.byteLength;
-}
-"#;
-    let core = perry_wit::compile_core(source, "case.ts")?;
-    let names = crate::world::function_names(&core)?;
-    assert!(!names.iter().any(|name| name.starts_with("std_json_")));
-    assert_eq!(Program::from_wasm(core).number("run", 3.0), -228.0);
+fn declared_storage_keeps_native_operands() -> Result<()> {
+    let table = "interface Table { rows?: Map<string, number>; names?: Record<string, number> }";
+    let list = "interface List { rows: ([string, number] | null)[] }
+        function pass(list: List): List { return { rows: list.rows }; }";
+    for (declarations, body, expected) in [
+        (
+            "",
+            "const ints = new Int32Array([n, -257]);
+             const mapped = Array.from(ints, (value, index) => value + index);
+             ints.set([9], 1);
+             return mapped[0] + mapped[1] + ints[1] + ints.byteOffset + ints.byteLength
+                 + ints.buffer.byteLength;",
+            -228.0,
+        ),
+        (
+            table,
+            "const table: Table = {}; table.rows = new Map(); table.rows.set('a', n);
+             return (table.rows.get('a') ?? 0) + 1;",
+            4.0,
+        ),
+        (
+            table,
+            "const table: Table = { rows: new Map() }; table.names = {}; table.names['a'] = n;
+             return table.names['a'] + 1;",
+            4.0,
+        ),
+        (
+            "class Table { rows?: Map<string, number> }",
+            "const table = new Table(); table.rows = new Map(); table.rows.set('a', n);
+             return (table.rows.get('a') ?? 0) + 1;",
+            4.0,
+        ),
+        (
+            "",
+            "const values = JSON.parse('[1, 2]') as number[]; let sum = n;
+             for (const value of values) sum += value; return sum;",
+            6.0,
+        ),
+        (
+            list,
+            "const rows: ([string, number] | null)[] = JSON.parse('[[\"a\", 1], null]');
+             const row = pass({ rows }).rows[0]; return row ? row[1] + n : 0;",
+            4.0,
+        ),
+    ] {
+        let source = format!("{declarations} export function run(n: number): number {{ {body} }}");
+        let core = perry_wit::compile_core(&source, "case.ts")?;
+        let names = crate::world::function_names(&core)?;
+        let dynamic = names.iter().find(|name| name.starts_with("std_json_"));
+        assert_eq!(dynamic, None, "{body}");
+        assert_eq!(
+            Program::from_wasm(core).number("run", 3.0),
+            expected,
+            "{body}"
+        );
+    }
     Ok(())
 }
 

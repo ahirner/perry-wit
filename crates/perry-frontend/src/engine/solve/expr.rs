@@ -575,11 +575,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let Some(template) = self.index.template_of_func(*func_id) else {
                     return Ok(Ty::OPEN);
                 };
-                for local in self.index.closure_references(template) {
-                    if let Some(ty) = self.read_local_value(s.inst, local) {
-                        self.invalidate_local_array(ty);
-                    }
-                }
                 let identity = self.closure_identity(s.inst, template);
                 let ty = self.types.func(identity);
                 if self.index.view(template).captures_this && s.receiver.is_some() {
