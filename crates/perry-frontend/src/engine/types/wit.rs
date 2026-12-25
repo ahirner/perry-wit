@@ -306,8 +306,14 @@ impl TypeTable {
             for &value in params {
                 self.wit_type(ctx, value, WitView::Argument);
             }
-            if let Some(value) = signature.result {
+            for &value in params.iter().chain(&signature.result) {
                 self.wit_type(ctx, value, WitView::Returned);
+                let payloads = value
+                    .result()
+                    .map_or([None; 2], |result| [result.ok, result.err]);
+                for payload in payloads.into_iter().flatten() {
+                    self.wit_type(ctx, payload, WitView::Returned);
+                }
             }
         }
     }
