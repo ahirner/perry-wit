@@ -85,7 +85,7 @@ The counted accesses total O(A + S + ΔP). From empty rows, a constant bound on 
 
 ## Mutations
 
-A mutation puts one defect into the function that owns a decision. The last column names the guarantee above that must reject it, or the integration test for a decision outside the proofs.
+A mutation puts one defect into the function that owns a decision. The last column names the guarantee above that must reject it, or the integration test for a decision outside the proofs. *Work only* and *space only* defects verify under `--cfg ignore_work` and `--cfg ignore_space`.
 
 | Owner | Defect | Must fail |
 | --- | --- | --- |
@@ -169,8 +169,6 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Absent::decode` | Read a numeric marker from the payload | Marker decoding |
 | `heap_operation` | For a variant payload read, pair the storage slots with only the admitted payloads, in order | `component_test::variant_payloads_share_numeric_storage_across_tags` |
 | `push_input` | Discard the context type of a written property value | `component_test::named_list_callbacks_preserve_wit_record_fields` |
-
-Verify the unchanged sources first, then apply one defect in a disposable checkout and leave `proofs/` as it is. The diagnostic must point at the contract of the named guarantee. A timeout decides nothing. A work defect verifies only with `--cfg ignore_work`, and a space defect only with `--cfg ignore_space`. Other rejected defects fail in all three modes. For a named test, run `cargo test --test integration -- --exact NAME` before and after.
 
 ## Verification
 
