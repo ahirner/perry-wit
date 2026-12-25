@@ -330,10 +330,7 @@ impl<'h> Solver<'h, '_> {
         let Some(loc) = self.local_location(site.owner, local) else {
             return Provenance::UNKNOWN;
         };
-        self.facts
-            .subscriptions
-            .read(site.owner, Fact::Storage(loc));
-        self.facts.values[loc].origin
+        self.subscribed_value(site.owner, loc).0.origin
     }
 
     pub(super) fn spread_element(&mut self, site: Site, source: &Expr) -> Value {

@@ -242,9 +242,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             } else if preserve
                 && !self.index.in_runtime(template)
                 && self.array_annotation(declared)
-                && self
-                    .facts
-                    .array_boundary(inst_id, self.facts.values[return_loc].origin)
+                && let origin = self.subscribed_value(inst_id, return_loc).0.origin
+                && self.facts.array_boundary(inst_id, origin)
             {
                 Ty::DYNAMIC
             } else if preserve {
