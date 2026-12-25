@@ -486,7 +486,7 @@ impl<'h> Solver<'h, '_> {
         mut visit: impl FnMut(&mut Self, Site) -> Value,
     ) -> Provenance {
         let mut keys = None;
-        if !self.observations.bindings.0.is_empty() {
+        if self.observations.bindings.iter().next().is_some() {
             perry_hir::walker::walk_expr_children(expr, &mut |child| {
                 if keys.is_none() {
                     keys = self.enumeration(child);

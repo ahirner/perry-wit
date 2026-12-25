@@ -696,7 +696,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     queue.push(target);
                 }
             }
-            for (_, entry) in &self.inst_sites[caller].0 {
+            for (_, entry) in self.inst_sites[caller].iter() {
                 self.for_each_site_target(
                     entry,
                     |target| {
@@ -723,7 +723,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.enqueue(id);
                 }
             } else if self.inst_superseded.insert(idx) {
-                self.inst_sites[id].0.clear();
+                self.inst_sites[id].clear();
                 self.facts.origins.retire_instance(id);
                 retired = true;
             }

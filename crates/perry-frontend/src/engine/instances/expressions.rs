@@ -20,7 +20,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     locals.push((local, storage));
                 }
             }
-            for &(index, site) in &self.solved.inst_sites[instance].0 {
+            for (index, &site) in self.solved.inst_sites[instance].iter() {
                 let mut site = site;
                 match site.resolution {
                     Some(SiteResolution::Call(target) | SiteResolution::Forward { target, .. }) => {

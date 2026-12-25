@@ -10,42 +10,8 @@ use perry_hir::{
 use std::collections::HashMap;
 
 pub(crate) use super::types::ExprIdx;
-
-pub(super) struct SiteRows<V, K = ExprIdx>(pub(super) Vec<(K, V)>);
-
-impl<V, K> Default for SiteRows<V, K> {
-    fn default() -> Self {
-        Self(Vec::new())
-    }
-}
-
-impl<V, K: Copy + Ord> SiteRows<V, K> {
-    pub(super) fn get(&self, site: K) -> Option<&V> {
-        lookup(&self.0, site)
-    }
-
-    pub(super) fn get_mut(&mut self, site: K) -> Option<&mut V> {
-        let pos = self.0.binary_search_by_key(&site, |r| r.0).ok()?;
-        Some(&mut self.0.get_mut(pos)?.1)
-    }
-
-    pub(super) fn entry(&mut self, site: K, initial: impl FnOnce() -> V) -> &mut V {
-        let pos = self
-            .0
-            .binary_search_by_key(&site, |r| r.0)
-            .unwrap_or_else(|pos| {
-                self.0.insert(pos, (site, initial()));
-                pos
-            });
-        &mut self.0[pos].1
-    }
-    pub(super) fn set(&mut self, site: K, value: V)
-    where
-        V: Copy,
-    {
-        *self.entry(site, || value) = value;
-    }
-}
+mod rows;
+pub(crate) use rows::SiteRows;
 
 #[derive(Clone, Copy)]
 enum SourcePlan {

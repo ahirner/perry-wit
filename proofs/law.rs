@@ -14,6 +14,19 @@ pub broadcast proof fn tail_contains<T>(s: Seq<T>, x: T)
     if t.contains(x) { assert(s[t.index_of(x) + 1] == x); }
 }
 
+pub broadcast proof fn inserts<T>(s: Seq<T>, i: int, x: T)
+    requires 0 <= i <= s.len(),
+    ensures (#[trigger] s.insert(i, x)).to_set() =~= s.to_set().insert(x),
+{
+    broadcast use Seq::<_>::to_set_ensures;
+    let t = s.insert(i, x);
+    assert(t[i] == x);
+    assert forall |y: T| s.contains(y) implies t.contains(y) by {
+        let j = s.index_of(y);
+        assert(t[if j < i { j } else { j + 1 }] == y);
+    }
+}
+
 pub broadcast proof fn any_here<T>(s: Seq<T>, i: int, p: spec_fn(T) -> bool)
     requires 0 <= i < s.len(),
     ensures (#[trigger] s.take(i).any(p)) || p(s[i]) ==> s.any(p),

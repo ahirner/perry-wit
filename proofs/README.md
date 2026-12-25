@@ -30,6 +30,7 @@
 | [List items](unions.rs) | R2 | The item type of a list admits every item of each value that the type of the list admits. | Values outside the model have no items. |
 | [Slots](slots.rs) | R2 | Storing a value keeps everything that the slot admits and adds every value that passes the slot's check. A slot that holds only `null` or `undefined` checks nothing. | Generated code performs the check. |
 | [Object locations](locations.rs) | R2 | Merging two locations and writing to one lose no value or object that a location admits, and aliases stay aliases. A location of a whole object admits each object of every layout written to it. | See [Trusted contracts](#trusted-contracts). The solver decides which objects meet. |
+| [Creation sites](rows.rs) | R2 | A site that has a row keeps it, whichever rows are added later. The location of the objects that an expression creates is part of its row. | The solver reads and fills the contents of a row. |
 | [Absence tests](absence.rs) | R2 | A branch retains exactly the admitted states consistent with its test. Strict tests group omitted values with `undefined`. Loose tests also include `null`. | MIR supplies the input states and the branch outcome. |
 
 ### Trusted contracts
