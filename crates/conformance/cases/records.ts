@@ -717,3 +717,13 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
   try { reader.read(); } catch (error) { failure = String(error instanceof TypeError); }
   console.log("wrong-reader", typeof reader, failure);
 }
+
+{
+  const inferred: any = { a: 1, b: 2 }, renamed: any = {};
+  for (const name of ["c", "a"]) renamed[name] = name;
+  console.log("inferred-slots", JSON.stringify(Object.assign(inferred, renamed)), inferred.a);
+  const counted = { a: 1 }, row = [1, 2];
+  counted.a = JSON.parse('"x"');
+  row[0] = JSON.parse('"y"');
+  console.log("inferred-writes", counted.a, row[0]);
+}

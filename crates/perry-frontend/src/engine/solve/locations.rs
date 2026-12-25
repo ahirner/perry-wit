@@ -10,6 +10,8 @@ pub(super) struct Locations {
     parents: IdxVec<LocId, LocId>,
     /// The locations that hold the layout of an object. The others hold the type of its items.
     pub(super) objects: BitSet,
+    /// The locations of declared types. Only their slots check a dynamic value.
+    pub(super) annotated: BitSet,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -91,6 +93,13 @@ impl Facts {
             self.values.itemize(root, items);
             self.mark(Fact::Storage(root));
         }
+    }
+
+    /// The type that a value written to `slot` of the object at `loc` has to fit.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).values.valid(loc), ensures final(self).values.keeps(&old(self).values), out == if final(self).values.declared(loc) { slot } else { Ty::OPEN }))]
+    pub(super) fn annotation(&mut self, loc: LocId, slot: Ty) -> Ty {
+        self.values.root(loc);
+        slot
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(changed => requires old(self).values.valid(loc), ensures final(self).values.keeps(&old(self).values)))]

@@ -155,6 +155,7 @@ impl Solver<'_, '_> {
             *self.facts.records.slot(ty) = Some(loc);
         }
         if known.is_none() {
+            self.facts.values.annotated.insert(loc.index());
             let layout = layout(self);
             self.facts.write(self.types, loc, layout);
         }
@@ -369,6 +370,7 @@ impl Solver<'_, '_> {
         let Some(loc) = self.record_location(object) else {
             return declared;
         };
+        let declared = self.facts.annotation(loc, declared);
         let layout = self.facts.read_storage(reader, loc).1;
         let stored = builtins::property_type(self.ctx, self.decls, self.types, layout, property);
         stored.map_or(declared, |stored| self.stored_layout(declared, stored))
@@ -414,7 +416,8 @@ impl Solver<'_, '_> {
                 .position(|field| self.types.name_str(field.name) == property)?,
         };
         let declared = self.types.children(self.types.kind(layout)).nth(position)?;
-        let stored = self.contained(reader, loc, (declared, declared), value);
+        let annotation = self.facts.annotation(loc, declared);
+        let stored = self.contained(reader, loc, (annotation, declared), value);
         let mut slots = 0..;
         let layout = self.types.map_children(layout, |_, slot| {
             if slots.next() == Some(position) {
