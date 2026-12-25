@@ -170,6 +170,8 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `heap_operation` | For a variant payload read, pair the storage slots with only the admitted payloads, in order | `component_test::variant_payloads_share_numeric_storage_across_tags` |
 | `push_input` | Discard the context type of a written property value | `component_test::named_list_callbacks_preserve_wit_record_fields` |
 
+A guarantee keeps excluding the defects in its rows, so a change to a function body needs only the usual proof and test runs. After a change to a contract, shared law or adapter, challenge the affected guarantees with a few defects that fit: their rows, a new one in the changed decision, or candidates from `cargo mutants --workspace --list --in-diff changes.diff`. Add a row when the proofs had accepted the defect.
+
 Verify the unchanged sources first, then apply one defect in a disposable checkout and leave `proofs/` as it is. The diagnostic must point at the contract of the named guarantee. A timeout decides nothing. A work defect verifies only with `--cfg ignore_work`, and a space defect only with `--cfg ignore_space`. Other rejected defects fail in all three modes. For a named test, run `cargo test --test integration -- --exact NAME` before and after.
 
 ## Verification

@@ -6,30 +6,50 @@ description: Develop, simplify and review Verus proofs for Perry's
 
 # Develop Verus proofs
 
-1. Trace an observable gap in `proofs/README.md` from producer to
-   consumer. Record an independent oracle’s result. For new laws,
-   have a separate agent withhold defects until verification.
-2. Specify each decision without calling it. Derive results, changes
-   and preserved facts from inputs and prior state. For example,
-   predict which readers must wake before inspecting the new queue.
-3. Simplify production first. Give each decision one owner. Remove
-   duplicate state and traversals. Prefer types that exclude invalid
-   states. Revisit the representation if proofs outgrow guarantees.
-4. Prove shared laws on the Rust Cargo runs. Show that callers meet
-   preconditions. Preserve guarantees and trust boundaries. Search
-   pinned vstd first. Prefer type invariants, scoped broadcasts and
-   shared trait contracts.
-5. Bound work, including retries and misses, by distinct inputs,
-   dependencies and necessary outputs. Bound space by live data.
-6. When a decision, law or adapter changes, replay its README
-   mutations. Mutate the decision, not the law. Require the intended
-   diagnostic. Try bypassing measured accessors. Cost mutants must
-   preserve results. Add missed defects before revising.
-7. Keep execution witnesses. A violation needs a program contradicting
-   the law. Repair only when asked.
-8. Delete redundant proofs and reverify. Update README levels and
-   boundaries. Report production, inline proof, dedicated proof and
-   test deltas, compiler costs, lost guarantees and added trust.
+[`proofs/README.md`](../../../proofs/README.md) lists every guarantee with its
+level and boundary.
+
+1. **Find the gap.** Reduce the defect to a program that Node contradicts,
+   through `perry-conformance` or an integration test. Read the Boundary
+   column first and trace the fact from producer to consumer. *Dense arrays*
+   verified while the frontend dropped a constant loop limit and boxed the
+   whole array, because its boundary trusted the frontend's bounds.
+2. **Simplify what obstructs a proof.** Preserve behavior. Give each decision
+   one owner. Replace ambiguous state, catch-all matches and implicit panics
+   with types that exclude invalid states. An inventory once kept its exports
+   as a local list, wildcard marks and a cut into a second list. `Transfer`
+   derives them from the keys.
+3. **State the law.** Describe what must be observable without calling the
+   decision or repeating its condition. *Lasting denials* names the reader
+   that must run again after any history of publications. *Descriptor closure*
+   demands the least extension, so it rejects an extra export as well as a
+   missing one. Generalize a law in `proofs/law.rs` before adding a narrow one.
+4. **Check the Rust that Cargo builds.** Include the production file through
+   `checked!` in `proofs/verify.rs`. A copied model reaches only R1. Show that
+   callers meet preconditions. Keep trusted contracts in `proofs/adapters.rs`
+   and name them in the Boundary column. Search the pinned vstd before writing
+   a lemma. Lemmas for a module-level `broadcast use` belong in `law.rs` or a
+   child module.
+5. **Reject the bug before fixing it.** Give the failing law and its witness
+   their own commit. On a pull request, let the `verus` job report the
+   rejection before pushing the repair, because a new push cancels the run.
+   Where a proof is infeasible, a failing integration test takes its place.
+   A review ends with the failing law.
+6. **Bound cost by the program being compiled.** Choose the bound before
+   reading the implementation. Descriptor transfer may read ΔP entries, one
+   per newly enabled pair of distinct export and consumer. Guard cost clauses
+   with `work()` or `space()` from `proofs/verify.rs`. `BoundedGrowth`
+   contracts measure the growth of compiled programs.
+7. **Challenge a new or changed law** as described under
+   [Mutations](../../../proofs/README.md#mutations).
+8. **Run real programs.** After a solver or lowering change, run jq-ts and Zod
+   from `tests/upstream` before polishing proofs. jq-ts has failed to compile
+   on a tree whose proofs, contracts and integration tests all passed. A new
+   failure returns to step 1.
+9. **Finish.** Delete redundant proofs and reverify. Update README levels and
+   boundaries. Report line deltas for production, inline contracts, proofs and
+   tests, compiler instructions and peak memory, component size, lost
+   guarantees and added trust.
 
 ## Verus references
 
