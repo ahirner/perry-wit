@@ -27,12 +27,6 @@ impl<V, K: Copy + Ord> SiteRows<V, K> {
             }
         }
     }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).ready(), ensures final(self).ready(), final(self).keeps(old(self))))]
-    pub(crate) fn clear(&mut self) {
-        self.sites.clear();
-        self.rows.clear();
-    }
 }
 
 #[cfg(not(verus_keep_ghost))]

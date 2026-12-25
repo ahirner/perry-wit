@@ -723,7 +723,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.enqueue(id);
                 }
             } else if self.inst_superseded.insert(idx) {
-                self.inst_sites[id].clear();
                 self.facts.origins.retire_instance(id);
                 retired = true;
             }

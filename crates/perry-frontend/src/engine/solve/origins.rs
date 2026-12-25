@@ -209,8 +209,8 @@ impl Observations {
     }
 
     pub(super) fn clear(&mut self) {
-        self.bindings.clear();
-        self.alternatives.clear();
+        self.bindings = SiteRows::default();
+        self.alternatives = SiteRows::default();
         self.entries.clear();
         for site in self.evaluated.drain(..) {
             self.operands[site] = None;
