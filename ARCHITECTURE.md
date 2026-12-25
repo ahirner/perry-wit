@@ -121,7 +121,7 @@ A free type parameter binds the original argument shape. Matching generic declar
 
 ### Classes
 
-Each ordinary class evaluation owns one constructor and prototype. Direct construction, `super`, dynamic construction, and WIT resource signatures constrain the same open parameter slots, including the element cell of an open rest parameter. Only class type arguments specialize a generic class.
+Each ordinary class evaluation owns one constructor and prototype. Direct construction, `super`, dynamic construction, and WIT resource signatures constrain the same open parameter slots, including the element cell of an open rest parameter. Only class type arguments specialize a generic class. A class that dynamic code reaches has one instance for all of them. A call of a method uses the class directly unless the program assigns a property of that name to an instance.
 
 For `constructor(x) { this.stored = x }`, inference records a direct argument store. The executing call supplies the actual value. A method returning `this.stored` can carry that dependency through a recursive wrapper. The caller substitutes the receiver set and subscribes to each allocation and its matching slot. A narrower read requires a common primitive tag, direct construction and an ordinary prototype on every unexposed receiver. Exposure, an overlapping wildcard or inconsistent stores keep the shared representation. The proof preserves the accessor call and its effects.
 
