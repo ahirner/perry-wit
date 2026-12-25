@@ -4,16 +4,6 @@ use crate::engine::types::{LocId, Ty, TyKind, VariantCase, known};
 use crate::shapes::generics::{Resolver, UnionFamily};
 
 impl Shapes<'_, Preparing<'_>> {
-    fn runtime_properties(&self, props: PropertiesId) -> impl Iterator<Item = (&str, Ty)> {
-        let types = &self.types.source;
-
-        types
-            .object_slice(props)
-            .iter()
-            .filter(|p| !types.is_zero_sized_func(p.ty, &self.specialization.capture_free))
-            .map(|p| (types.name_str(p.name), p.ty))
-    }
-
     pub(super) fn solved_union(
         &mut self,
         ctx: &Context,
@@ -116,6 +106,7 @@ impl Shapes<'_, Preparing<'_>> {
                 return Ok(perry_mir::JsonType::get(ctx).into());
             }
         }
+        let capture_free = &self.specialization.capture_free;
         let records = members
             .iter()
             .map(|&ty| {
@@ -133,7 +124,7 @@ impl Shapes<'_, Preparing<'_>> {
                     })
             })
             .collect::<Result<Vec<_>>>()?;
-        if let Some(payloads) = self.result_payloads(&records) {
+        if let Some(payloads) = self.types.source.result_payloads(&records, capture_free) {
             let record = self.types.source.result_record(payloads);
             return Ok(self.project_type(ctx, record, visiting)?.carrier);
         }
@@ -142,7 +133,7 @@ impl Shapes<'_, Preparing<'_>> {
         }
         let mut cases = indexmap::IndexMap::with_capacity(records.len());
         for props in records {
-            let Some((tag, payload)) = self.variant_case(props) else {
+            let Some((tag, payload)) = self.types.source.variant_case(props, capture_free) else {
                 return Ok(perry_mir::JsonType::get(ctx).into());
             };
             if cases.insert(tag, payload).is_some() {
@@ -162,126 +153,6 @@ impl Shapes<'_, Preparing<'_>> {
             let record = resolver.record(arm, 0)?;
             resolver.types.declared_layout(record)
         }))
-    }
-
-    pub(super) fn plan_union_records(&mut self, ctx: &Context) {
-        let mut groups = pliron::utils::union_find::UnionFind::default();
-        let mut roots = Vec::new();
-        let mut labels = std::collections::HashSet::new();
-        let mut records = Vec::new();
-        'unions: for ty in self.types.source.take_unions() {
-            let mut resolver = Resolver::new(ctx, self.decls, self.types.source);
-            records.clear();
-            for member in resolver.flatten(&[ty], 0) {
-                if member.absence().is_some() {
-                    continue;
-                }
-                let Some(record) = resolver.record(member, 0) else {
-                    continue 'unions;
-                };
-                records.push(record);
-            }
-            if let Some((&first, rest)) = records.split_first()
-                && self.has_discriminant(&records, &mut labels)
-            {
-                roots.push(first);
-                for &arm in rest {
-                    groups.union(first, arm);
-                }
-            }
-        }
-        let mut merged = std::collections::HashSet::new();
-        for first in roots {
-            if !merged.insert(groups.find(first)) {
-                continue;
-            }
-            let arms = groups.set_members(first);
-            let types = &mut self.types.source;
-            let layouts: Vec<_> = (arms.iter())
-                .map(|&arm| types.declared_layout(arm).unwrap_or(arm))
-                .collect();
-            let slots = types.shared_slots(&layouts);
-            let layout = types.intern_properties(&slots);
-            for (&arm, layout_of_arm) in arms.iter().zip(layouts) {
-                let stored = types.as_stored(layout_of_arm, &slots);
-                types.set_declared_layout(arm, layout);
-                types.set_declared_layout(stored, layout);
-            }
-        }
-    }
-
-    fn has_discriminant(
-        &self,
-        records: &[PropertiesId],
-        labels: &mut std::collections::HashSet<crate::shapes::TypeName>,
-    ) -> bool {
-        let Some((first, rest)) = records.split_first() else {
-            return false;
-        };
-        if rest.is_empty()
-            || records
-                .iter()
-                .all(|&props| self.variant_case(props).is_some())
-        {
-            return false;
-        }
-        let types = &self.types.source;
-        types.object_slice(*first).iter().any(|candidate| {
-            let TyKind::Literal(label) = types.kind(candidate.ty) else {
-                return false;
-            };
-            if candidate.optional {
-                return false;
-            }
-            labels.clear();
-            labels.insert(label);
-            rest.iter().all(|&props| {
-                let Some((_, field)) = types.matching_field(props, 0, candidate.name) else {
-                    return false;
-                };
-                !field.optional && matches!(types.kind(field.ty), TyKind::Literal(label) if labels.insert(label))
-            })
-        })
-    }
-
-    fn result_payloads(&self, alternatives: &[PropertiesId]) -> Option<[Option<Ty>; 2]> {
-        use perry_mir::{RESULT_PAYLOADS, RESULT_TAG};
-        if alternatives.len() != 2
-            && !matches!(alternatives, [props] if self.runtime_properties(*props).count() == 1)
-        {
-            return None;
-        }
-        let mut payloads = [None; 2];
-        for &props in alternatives {
-            let mut tagged = false;
-            for (name, ty) in self.runtime_properties(props) {
-                if name == RESULT_TAG && ty == Ty::BOOLEAN {
-                    tagged = true;
-                } else {
-                    let slot = RESULT_PAYLOADS.iter().position(|&field| field == name)?;
-                    if payloads[slot].replace(ty).is_some() {
-                        return None;
-                    }
-                }
-            }
-            if !tagged {
-                return None;
-            }
-        }
-        Some(payloads)
-    }
-
-    fn variant_case(&self, props: PropertiesId) -> Option<VariantCase> {
-        let mut tag = None;
-        let mut payload = None;
-        for (name, ty) in self.runtime_properties(props) {
-            match (name, self.types.source.kind(ty)) {
-                ("tag", TyKind::Literal(name)) => tag = Some(name),
-                ("val", _) => payload = Some(ty),
-                _ => return None,
-            }
-        }
-        Some((tag?, payload))
     }
 
     pub(super) fn variant_layout(

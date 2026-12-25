@@ -1120,9 +1120,15 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(loc) = *loc
                 && let Some(declared) = self.types.closed_record(declared)
                 && let Some(layout) = self.types.closed_record(self.facts.resolve(loc).1)
+                && let layout = self.shared_record(layout).unwrap_or(layout)
                 && layout != declared
             {
                 self.types.set_declared_layout(declared, layout);
+            }
+        }
+        for (record, shared) in self.shared_records.iter_enumerated() {
+            if let Some(shared) = *shared {
+                self.types.set_declared_layout(record, shared);
             }
         }
         let facts = self.facts.finish();

@@ -163,6 +163,10 @@ impl TypeTable {
             decls,
             layout: &storage,
         };
+        if actual == Ty::DYNAMIC {
+            return algebra::accepts(self, expected, actual, algebra::Context::Result)
+                .unwrap_or_else(|| self.may_reference(expected));
+        }
         self.accepts_in(expected, actual, Some(&context), &mut Vec::new())
     }
 
@@ -182,6 +186,9 @@ impl TypeTable {
             return accepted;
         }
         if let Some(context) = context {
+            if actual == Ty::DYNAMIC {
+                return true;
+            }
             let pair = (
                 context.resolve(self, expected),
                 context.resolve(self, actual),
@@ -194,27 +201,6 @@ impl TypeTable {
                 let fits = self.accepts_in(pair.0, pair.1, Some(context), visiting);
                 visiting.pop();
                 return fits;
-            }
-        }
-        if actual == Ty::DYNAMIC
-            && let Some(context) = context
-        {
-            // Generator objects and heterogeneous JS unions keep their original boxed value.
-            if crate::engine::builtins::generator(context.ctx, context.decls, self, expected)
-                .is_some()
-            {
-                return true;
-            }
-            if let TyKind::Union(arms) = self.kind(expected) {
-                let members = self.ty_slice(arms).to_vec();
-                let mut resolver =
-                    shapes::generics::Resolver::new(context.ctx, context.decls, self);
-                let members = resolver.flatten(&members, 0);
-                if resolver.union_family(&members, |_| false)
-                    == shapes::generics::UnionFamily::Boxed
-                {
-                    return true;
-                }
             }
         }
         let mut accepts =

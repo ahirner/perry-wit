@@ -273,6 +273,8 @@ struct Solver<'h, 'a> {
     worklist: Worklist,
     instances: IdxVec<InstanceId, Instance>,
     instance_index: HashMap<InstanceKey, InstanceId>,
+    shared_records:
+        IdxVec<crate::engine::types::PropertiesId, Option<crate::engine::types::PropertiesId>>,
     template_counts: IdxVec<TemplateId, u16>,
     dispatch_arms: DispatchArms,
     boxed: IdxVec<BoxedId, DispatchArm>,
@@ -397,6 +399,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             payload_uses: Default::default(),
             instances: IdxVec::default(),
             instance_index: HashMap::with_capacity_and_hasher(64, Default::default()),
+            shared_records: IdxVec::default(),
             template_counts: index.views.filled(0),
             dispatch_arms: DispatchArms::default(),
             boxed: Default::default(),
@@ -464,7 +467,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             self.run_worklist()?;
         }
-        while self.settle_empty_storage() {
+        while self.settle_empty_storage() || self.share_records(init_inst) {
             self.run_worklist()?;
         }
         self.verify_fixed_point()?;

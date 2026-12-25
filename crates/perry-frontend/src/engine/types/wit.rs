@@ -55,6 +55,65 @@ impl WitKey {
 }
 
 impl TypeTable {
+    fn runtime_properties(
+        &self,
+        props: PropertiesId,
+        capture_free: &BitSet,
+    ) -> impl Iterator<Item = (&str, Ty)> {
+        self.object_slice(props)
+            .iter()
+            .filter(|p| !self.is_zero_sized_func(p.ty, capture_free))
+            .map(|p| (self.name_str(p.name), p.ty))
+    }
+
+    pub(crate) fn result_payloads(
+        &self,
+        alternatives: &[PropertiesId],
+        capture_free: &BitSet,
+    ) -> Option<[Option<Ty>; 2]> {
+        use perry_mir::{RESULT_PAYLOADS, RESULT_TAG};
+        if alternatives.len() != 2
+            && !matches!(alternatives, [props] if self.runtime_properties(*props, capture_free).count() == 1)
+        {
+            return None;
+        }
+        let mut payloads = [None; 2];
+        for &props in alternatives {
+            let mut tagged = false;
+            for (name, ty) in self.runtime_properties(props, capture_free) {
+                if name == RESULT_TAG && ty == Ty::BOOLEAN {
+                    tagged = true;
+                } else {
+                    let slot = RESULT_PAYLOADS.iter().position(|&field| field == name)?;
+                    if payloads[slot].replace(ty).is_some() {
+                        return None;
+                    }
+                }
+            }
+            if !tagged {
+                return None;
+            }
+        }
+        Some(payloads)
+    }
+
+    pub(crate) fn variant_case(
+        &self,
+        props: PropertiesId,
+        capture_free: &BitSet,
+    ) -> Option<VariantCase> {
+        let mut tag = None;
+        let mut payload = None;
+        for (name, ty) in self.runtime_properties(props, capture_free) {
+            match (name, self.kind(ty)) {
+                ("tag", TyKind::Literal(name)) => tag = Some(name),
+                ("val", _) => payload = Some(ty),
+                _ => return None,
+            }
+        }
+        Some((tag?, payload))
+    }
+
     pub(crate) fn result_record(&mut self, payloads: [Option<Ty>; 2]) -> Ty {
         let mut fields = vec![self.property(perry_mir::RESULT_TAG, Ty::BOOLEAN, false)];
         for (name, payload) in perry_mir::RESULT_PAYLOADS.into_iter().zip(payloads) {

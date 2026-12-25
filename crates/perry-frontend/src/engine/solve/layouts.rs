@@ -173,6 +173,105 @@ impl Solver<'_, '_> {
         Some((entry, loc))
     }
 
+    /// The records that the arms of a union are stored as, unless each arm is a variant.
+    fn union_records(&mut self, union: Ty) -> Vec<PropertiesId> {
+        let mut arms = self.flattened(union);
+        arms.retain(|arm| arm.absence().is_none());
+        let mut records = Vec::with_capacity(arms.len());
+        let mut locations = Vec::with_capacity(arms.len());
+        for arm in arms {
+            let Some(record) =
+                shapes::generics::Resolver::new(self.ctx, self.decls, self.types).record(arm, 0)
+            else {
+                return Vec::new();
+            };
+            let declared = self.types.record_type(record);
+            records.push(record);
+            locations.push(
+                (self.types.object_layout(arm))
+                    .or_else(|| self.facts.object_location(self.types, declared)),
+            );
+        }
+        let capture_free = &self.index.capture_free_templates;
+        if records.len() < 2
+            || self.types.result_payloads(&records, capture_free).is_some()
+            || (records.iter()).all(|&arm| self.types.variant_case(arm, capture_free).is_some())
+        {
+            return Vec::new();
+        }
+        for (record, loc) in records.iter_mut().zip(locations) {
+            if let Some(loc) = loc
+                && let Some(stored) = self.types.closed_record(self.facts.resolve(loc).1)
+            {
+                *record = stored;
+            }
+        }
+        records
+    }
+
+    /// The arms of a union share one record. A field has one slot in it, whichever arms have it.
+    pub(super) fn share_records(&mut self, reader: InstanceId) -> bool {
+        let mut groups = pliron::utils::union_find::UnionFind::default();
+        let mut firsts = Vec::new();
+        for union in self.types.unions().to_vec() {
+            let arms = self.union_records(union);
+            let Some((&first, rest)) = arms.split_first() else {
+                continue;
+            };
+            for &arm in rest {
+                groups.union(first, arm);
+            }
+            firsts.push(first);
+        }
+        self.shared_records = IdxVec::default();
+        for first in firsts {
+            if self.shared_record(first).is_some() {
+                continue;
+            }
+            let arms = groups.set_members(first);
+            let mut slots = self.types.shared_slots(arms);
+            for slot in &mut slots {
+                slot.ty = self.shared_slot(reader, slot.ty);
+                if matches!(self.types.kind(slot.ty), TyKind::Union(_))
+                    && self.boxed_members(slot.ty)
+                {
+                    slot.ty = Ty::DYNAMIC;
+                }
+            }
+            let shared = self.types.intern_properties(&slots);
+            for &arm in arms {
+                *self.shared_records.slot(arm) = Some(shared);
+            }
+        }
+        let mut changed = false;
+        for loc in self.facts.object_roots() {
+            let Some(record) = self.types.closed_record(self.facts.resolve(loc).1) else {
+                continue;
+            };
+            let Some(shared) = self.shared_record(record) else {
+                continue;
+            };
+            let slots = self.types.object_slice(shared).to_vec();
+            let stored = self.types.as_stored(record, &slots);
+            if stored != record {
+                let mut fields = ChildPairs::fields(record, stored);
+                while let Some((field, slot)) = fields.next_left(self.types) {
+                    if slot.is_some_and(|slot| slot.ty != field.ty) {
+                        self.make_dynamic(field.ty);
+                    }
+                }
+                let stored = self.types.record_type(stored);
+                self.facts.write(self.types, loc, stored);
+                changed = true;
+            }
+        }
+        changed || !self.facts.pending.is_empty()
+    }
+
+    pub(super) fn shared_record(&self, record: PropertiesId) -> Option<PropertiesId> {
+        self.shared_records.get(record).copied().flatten()
+    }
+
     pub(super) fn record_location(&mut self, ty: Ty) -> Option<LocId> {
         if let Some(loc) = self.types.record_layout(ty) {
             return self.facts.holds_object(loc).then_some(loc);
@@ -240,6 +339,17 @@ impl Solver<'_, '_> {
             })
     }
 
+    pub(super) fn arms_field(&mut self, reader: InstanceId, arms: &[Ty], property: &str) -> Ty {
+        let mut stored = Ty::BOTTOM;
+        for &arm in arms {
+            let declared = builtins::property_type(self.ctx, self.decls, self.types, arm, property)
+                .unwrap_or(Ty::VOID);
+            let field = self.stored_field(reader, arm, property, declared);
+            stored = self.types.join(stored, field);
+        }
+        stored
+    }
+
     pub(super) fn stored_field(
         &mut self,
         reader: InstanceId,
@@ -247,6 +357,10 @@ impl Solver<'_, '_> {
         property: &str,
         declared: Ty,
     ) -> Ty {
+        let arms = self.flattened(object);
+        if arms.len() > 1 {
+            return self.arms_field(reader, &arms, property);
+        }
         if let Some((_, loc)) = self.entry_location(object) {
             let absences = self.types.strip_nullish(declared).1;
             let entry = self.facts.read_storage(reader, loc).1;
@@ -267,6 +381,16 @@ impl Solver<'_, '_> {
         property: Option<&str>,
         value: Ty,
     ) -> Option<Ty> {
+        let arms = self.flattened(object);
+        if arms.len() > 1 {
+            let mut stored = None;
+            for arm in arms {
+                if let Some(slot) = self.write_field(reader, arm, property, value) {
+                    stored = Some(self.types.join(stored.unwrap_or(Ty::BOTTOM), slot));
+                }
+            }
+            return stored;
+        }
         if let Some((declared, loc)) = self.entry_location(object) {
             let stored = self.stored_layout(declared, value);
             self.write_joined(reader, loc, stored);

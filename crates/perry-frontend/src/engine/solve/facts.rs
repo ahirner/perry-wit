@@ -183,6 +183,12 @@ impl Facts {
         loc
     }
 
+    pub(super) fn object_roots(&self) -> Vec<LocId> {
+        (self.values.ids())
+            .filter(|&loc| self.resolve(loc).0 == loc && self.values.objects.contains(loc.index()))
+            .collect()
+    }
+
     pub(super) fn holds_object(&self, loc: LocId) -> bool {
         let (root, _) = self.resolve(loc);
         self.values.objects.contains(root.index())

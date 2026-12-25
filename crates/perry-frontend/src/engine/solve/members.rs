@@ -636,7 +636,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .with_fallback_span(self.hir.locations.member_span(byte_offset)));
         }
         if let Some(path) = crate::narrowing::path(object)
-            && let Some((payload, tags)) = self.guarded_property(&path, stripped, property)
+            && let Some((payload, tags)) = self.guarded_property(s.inst, &path, stripped, property)
         {
             if property == "val" {
                 self.site_mut(s.inst, site)?.narrowed = Some(payload);
@@ -715,6 +715,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn guarded_property(
         &mut self,
+        reader: InstanceId,
         path: &crate::narrowing::Path<'h>,
         receiver: Ty,
         property: &str,
@@ -726,27 +727,26 @@ impl<'h, 'a> Solver<'h, 'a> {
         let TyKind::Union(arms) = self.types.kind(shape) else {
             return None;
         };
-        let mut result = Ty::BOTTOM;
-        let mut excluded = false;
-        let mut tags = Vec::new();
-        for id in self.types.items(arms) {
-            let arm = self.types[id];
-            if guards.clone().any(|(name, label, equal)| {
+        let mut kept = self.types.ty_slice(arms).to_vec();
+        let arms = kept.len();
+        kept.retain(|&arm| {
+            !guards.clone().any(|(name, label, equal)| {
                 builtins::property_type(self.ctx, self.decls, self.types, arm, name)
                     .is_some_and(|ty| matches!(self.types.kind(ty), TyKind::Literal(tag) if (tag.get(self.ctx) == label) != equal))
-            }) {
-                excluded = true;
-            } else {
-                if property == "val" {
-                    tags.push(builtins::property_type(self.ctx, self.decls, self.types, arm, "tag")
-                        .unwrap_or(Ty::OPEN));
-                }
-                let ty = builtins::property_type(self.ctx, self.decls, self.types, arm, property)
-                    .unwrap_or(Ty::VOID);
-                result = self.types.join(result, ty);
+            })
+        });
+        drop(guards);
+        let mut tags = Vec::new();
+        if property == "val" {
+            for &arm in &kept {
+                tags.push(
+                    builtins::property_type(self.ctx, self.decls, self.types, arm, "tag")
+                        .unwrap_or(Ty::OPEN),
+                );
             }
         }
-        (excluded && result != Ty::BOTTOM).then_some((result, tags))
+        let result = self.arms_field(reader, &kept, property);
+        (kept.len() < arms && result != Ty::BOTTOM).then_some((result, tags))
     }
 
     pub(super) fn dynamic_property_plan(

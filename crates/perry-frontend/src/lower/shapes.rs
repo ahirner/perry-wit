@@ -155,7 +155,6 @@ impl<'h> Shapes<'h, Preparing<'h>> {
 
     pub(super) fn prepare(mut self, ctx: &Context) -> Shapes<'h> {
         self.types.source.intern_imports(ctx, self.decls.world);
-        self.plan_union_records(ctx);
         let mut bindings = crate::engine::types::IdxVec::default();
         for ty in self.types.source.ids() {
             let value = self.resolved_binding(ctx, ty);

@@ -178,8 +178,8 @@ impl TypeTable {
         *self.record_layouts.slot(id) = Some(layout);
     }
 
-    pub(crate) fn take_unions(&mut self) -> Vec<Ty> {
-        std::mem::take(&mut self.unions)
+    pub(in crate::engine) fn unions(&self) -> &[Ty] {
+        &self.unions
     }
 
     pub(crate) fn named_field(

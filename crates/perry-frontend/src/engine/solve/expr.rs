@@ -14,6 +14,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         let target = (self.types.literal_context(target)).filter(|&ty| ty != Ty::DYNAMIC)?;
         let &(arm, props, index) = self.literal_arms(expr, written, target).first()?;
         let location = index.is_none().then(|| self.declared_location(arm, props));
+        let target = if self.boxed_members(target) {
+            arm
+        } else {
+            target
+        };
         Some((target, location))
     }
 
@@ -47,8 +52,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         let shape = self.shape_of(target);
         let record = self.types.object(written, None);
         let fresh = self.fresh_result_type(expr, record);
-        let fresh =
-            (self.types).rewrite(fresh, &mut |_, ty| (ty == Ty::DYNAMIC).then_some(Ty::NEVER));
         let mut arms = Vec::new();
         for arm in self.types.alternatives(&shape).to_vec() {
             let shape = self.shape_of(arm);

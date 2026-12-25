@@ -64,9 +64,19 @@ impl TypeTable {
     }
 
     /// The record with each field as `slots` store it.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures fieldwise(props(arm), props(out)), reads(props(out), _slots@)))]
-    pub(crate) fn as_stored(&mut self, arm: PropertiesId, _slots: &[ObjectProp]) -> PropertiesId {
-        arm
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires distinct(slots@), ensures fieldwise(props(arm), props(out)), reads(props(out), slots@)))]
+    pub(crate) fn as_stored(&mut self, arm: PropertiesId, slots: &[ObjectProp]) -> PropertiesId {
+        let mut fields: Vec<ObjectProp> = Vec::new();
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant boxes(props(arm), slots@, fields@), decreases props(arm).len() - fields.len()))]
+        while fields.len() < self.object_slice(arm).len() {
+            let mut field = self.object_slice(arm)[fields.len()];
+            match field_index(slots, fields.len(), field.name) {
+                Some(at) if slots[at].ty == Ty::DYNAMIC => field.ty = Ty::DYNAMIC,
+                _ => {}
+            }
+            fields.push(field);
+        }
+        self.intern_properties(&fields)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires distinct(fields@), ensures crate::records::fields(out) == Some(fields@)))]

@@ -1,7 +1,7 @@
 use crate::{adapters::{Kind, form, layout, props}, form::{distinct, joins, names, within, laws::{fieldwise, placed}}};
 verus! {
-broadcast use { crate::adapters::sound, laws::joined_types, laws::put, laws::added, laws::kept, laws::stays, laws::grown };
-use laws::{fields, record, grows, joined, joining, matched, one, paired, pairs, reads, stored};
+broadcast use { crate::adapters::sound, laws::joined_types, laws::boxed, laws::put, laws::added, laws::kept, laws::stays, laws::grown };
+use laws::{boxes, fields, record, grows, joined, joining, matched, one, paired, pairs, reads, stored};
 pub(super) open spec fn located(f: Seq<ObjectProp>, name: NameId, found: Option<usize>) -> bool {
     match found { Some(i) => i < f.len() && f[i as int].name == name, None => forall |j: int| 0 <= j < f.len() ==> #[trigger] f[j].name != name }
 }
@@ -15,6 +15,19 @@ pub(crate) open spec fn grows(a: Seq<ObjectProp>, b: Seq<ObjectProp>) -> bool {
 /// A record reads a boxed slot as a boxed value.
 pub(crate) open spec fn reads(f: Seq<ObjectProp>, slots: Seq<ObjectProp>) -> bool {
     forall |i: int, k: int| 0 <= i < f.len() && 0 <= k < slots.len() && (#[trigger] f[i]).name == (#[trigger] slots[k]).name && slots[k].ty == Ty::DYNAMIC ==> f[i].ty == Ty::DYNAMIC
+}
+/// The first fields of a record, each with the type of its slot if the slot is boxed.
+pub(crate) open spec fn boxes(a: Seq<ObjectProp>, slots: Seq<ObjectProp>, b: Seq<ObjectProp>) -> bool {
+    &&& b.len() <= a.len() && reads(b, slots)
+    &&& forall |i: int| #![trigger b[i]] 0 <= i < b.len() ==> b[i] == a[i] || b[i] == (ObjectProp { ty: Ty::DYNAMIC, ..a[i] })
+}
+pub(crate) broadcast proof fn boxed(a: Seq<ObjectProp>, slots: Seq<ObjectProp>, b: Seq<ObjectProp>)
+    requires #[trigger] boxes(a, slots, b), a.len() == b.len(),
+    ensures fieldwise(a, b),
+{
+    broadcast use { crate::form::laws::constants, crate::form::laws::alone };
+    assert(labels(a) =~= labels(b)) by { assert forall |i: int| 0 <= i < a.len() implies labels(a)[i] == #[trigger] labels(b)[i] by { assert(b[i].name == a[i].name); } }
+    assert forall |i: int| 0 <= i < a.len() implies placed(#[trigger] a[i], b) by { assert(b[i].name == a[i].name); }
 }
 pub(crate) broadcast proof fn put(p: ObjectProp, a: Seq<ObjectProp>, k: int, q: ObjectProp)
     requires 0 <= k < a.len(), p.name == q.name, p.optional ==> q.optional, within(p.ty, q.ty),
