@@ -787,3 +787,24 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
   console.log("named-slots", root.outer.length, root.outer[1]!.name, Object.keys(root.seen).join(), root.seen.leaf === stack[1],
     all[2]!.b, entries.get("plain")!.b, Object.keys(all.length > 2 ? wide : plain).join());
 }
+
+{
+  interface Finding { span?: { end: number } }
+  interface Report { ok: boolean; findings: Finding[] }
+  interface Analysis extends Report { warnings: Finding[] }
+  class Failure extends Error { readonly span: { end: number }; constructor(m: string, s: { end: number }) { super(m); this.span = s } }
+  const failure = (e: unknown): Failure | null => e instanceof Failure ? e : null
+  const toFinding = (e: unknown): Finding | null => { const f = failure(e); if (!f) return null; return { span: f.span } }
+  const check = (e: unknown): Report => { try { throw e } catch (x) { const f = toFinding(x); if (f) return { ok: false, findings: [f] }; throw x } }
+  const warn = (item: { span: { end: number } }): Finding | null => ({ span: item.span })
+  const collect = (all: { span: { end: number } }[]): Finding[] => { const out: Finding[] = []; for (const f of [warn(all[0]!)]) if (f) out.push(f); return out }
+  const analyze = (e: unknown, items: { span: { end: number } }[]): Analysis => {
+    const c = check(e)
+    if (!c.ok) return { ...c, warnings: [] }
+    const warnings = collect(items)
+    return { ok: true, findings: warnings, warnings }
+  }
+  const rejected = analyze(new Failure("l", { end: 3 }), [{ span: { end: 2 } }])
+  rejected.warnings.push({ span: { end: 4 } })
+  console.log("rethrown-report", JSON.stringify(rejected), rejected.findings.length)
+}

@@ -82,8 +82,19 @@ pub(crate) open spec fn calls(ty: Ty) -> bool { exists |i: int| 0 <= i < alterna
 /// The type holds functions, and each of them is known.
 pub(crate) open spec fn enumerated(ty: Ty) -> bool { known(ty) && calls(ty) }
 pub(crate) open spec fn joins(a: Ty, b: Ty, j: Ty) -> bool {
-    within(a, j) && within(b, j) && (known(a) && known(b) ==> known(j)) && (j == Ty::BOTTOM ==> a == j && b == j)
+    within(a, j) && within(b, j) && (known(a) && known(b) ==> known(j)) && (j == Ty::BOTTOM ==> a == j && b == j) && gathers(a, b, j)
 }
+pub(crate) open spec fn has(s: Seq<Ty>, ty: Ty) -> bool { exists |i: int| 0 <= i < s.len() && #[trigger] s[i] == ty }
+/// A join names no object that neither type names.
+pub(crate) open spec fn gathers(a: Ty, b: Ty, j: Ty) -> bool {
+    j == Ty::DYNAMIC || forall |i: int| 0 <= i < alternatives(j).len() && form::<TyKind>(#[trigger] alternatives(j)[i]).refers()
+        ==> has(alternatives(a), alternatives(j)[i]) || has(alternatives(b), alternatives(j)[i])
+}
+/// Two types of one object are the same type.
+pub(crate) proof fn one_description(a: Ty, b: Ty)
+    requires layout(a).is_some(), layout(a) == layout(b),
+    ensures a == b,
+{}
 
 /// The value is an object or a function.
 pub(crate) open spec fn identified(v: Content) -> bool {
