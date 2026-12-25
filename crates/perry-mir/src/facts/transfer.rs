@@ -491,6 +491,9 @@ impl Solver {
                     self.work.insert(Work::Argument(id, index, position));
                 }
             }
+            if first && has_aggregate && next.is_none() {
+                self.work.wait(id, index);
+            }
             if let Some(child) = next {
                 if has_aggregate {
                     self.heap_call_results(ctx, id, index, child, op)?;

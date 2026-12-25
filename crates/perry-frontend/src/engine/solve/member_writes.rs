@@ -24,10 +24,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             hir_compat::MemberKey::Computed(index, _) => {
                 self.indexed_property(receiver, hir_compat::tuple_position(index), key_type)
             }
-            // Compiled built-in method calls require the original prototype member.
             hir_compat::MemberKey::Named(name, _) => (self.native_properties(receiver)
                 && !(name == "length" && self.type_may_be_array(receiver))
-                && self.builtin_member(receiver, name).is_none())
+                && (self.native_weak_ref(receiver)
+                    || self.builtin_member(receiver, name).is_none()))
             .then_some(Ty::DYNAMIC),
         };
         if self.may_be_object(ty)

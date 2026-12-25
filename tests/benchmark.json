@@ -408,7 +408,7 @@
     "helper_functions": 156,
     "optimization": {
       "cleanup_rounds": 6,
-      "constraint_visits": 1209,
+      "constraint_visits": 1210,
       "numeric_contexts": 26,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
@@ -420,13 +420,13 @@
   },
   {
     "workload": "HTTP handler with error paths",
-    "bytes": 80503,
-    "core_bytes": 71752,
+    "bytes": 80511,
+    "core_bytes": 71760,
     "defined_functions": 210,
     "helper_functions": 175,
     "optimization": {
       "cleanup_rounds": 5,
-      "constraint_visits": 1507,
+      "constraint_visits": 1508,
       "numeric_contexts": 30,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
@@ -438,8 +438,8 @@
   },
   {
     "workload": "example: merge_docs",
-    "bytes": 137606,
-    "core_bytes": 131140,
+    "bytes": 137614,
+    "core_bytes": 131148,
     "defined_functions": 261,
     "helper_functions": 254,
     "optimization": {
@@ -762,7 +762,7 @@
     "helper_functions": 44,
     "optimization": {
       "cleanup_rounds": 3,
-      "constraint_visits": 203,
+      "constraint_visits": 204,
       "numeric_contexts": 12,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,

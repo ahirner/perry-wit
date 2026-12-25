@@ -141,7 +141,7 @@ pub(super) fn bind(
         return Ok(());
     };
     let builtin = global(&new.callee, unresolved);
-    if builtin == Some("DataView")
+    if matches!(builtin, Some("DataView" | "WeakRef"))
         || builtin == Some("URL")
             && new
                 .args

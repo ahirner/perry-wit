@@ -1,5 +1,6 @@
 //! Interned solver types, canonical unions, and monotone joins.
 mod algebra;
+pub(super) mod arrays;
 mod fields;
 pub(super) use fields::field_storage;
 mod functions;
@@ -8,7 +9,7 @@ mod literals;
 mod records;
 mod unions;
 use algebra::{MAX_TYPE_DEPTH, Mode};
-use perry_mir::join::Monotone;
+use perry_mir::{AbsenceStorage, join::Monotone};
 use records::Pairing;
 mod rewrite;
 pub(super) use rewrite::{ChildPairs, Slot, TypeContext, try_map_slots};
@@ -40,8 +41,8 @@ enum TypeKey {
     Kind(TyKind),
     Layout(TyKind, LocId),
     // Mutable inputs retain their storage obligations when the current element equals
-    // that of a fixed array. Only inferred inputs can grow from later writes.
-    ArrayInput { element: Ty, inferred: bool },
+    // that of a fixed array. Only undeclared inputs can grow from later writes.
+    ArrayInput { element: Ty, declared: bool },
 }
 
 #[derive(Default)]
@@ -57,6 +58,8 @@ pub(crate) struct TypeTable {
     scratch: Vec<Ty>,
     pub(crate) applications: HashMap<shapes::generics::InstanceKey, shapes::generics::Application>,
     wit_shapes: HashMap<wit::WitKey, Ty>,
+    /// The built-in generic types whose storage grows with what code writes into it.
+    pub(in crate::engine) collections: Vec<shapes::TypeName>,
 }
 
 /// An interned list remains immutable while the table grows.
@@ -320,8 +323,8 @@ impl TypeTable {
     pub(crate) fn array(&mut self, element: Ty) -> Ty {
         self.intern_kind(TyKind::Array(element))
     }
-    pub(super) fn array_storage_key(&mut self, element: Ty, inferred: bool) -> Ty {
-        self.intern(TypeKey::ArrayInput { element, inferred })
+    pub(super) fn array_storage_key(&mut self, element: Ty, declared: bool) -> Ty {
+        self.intern(TypeKey::ArrayInput { element, declared })
     }
 
     pub(crate) fn cell(&mut self, loc: LocId, kind: CellKind) -> Ty {
@@ -453,6 +456,15 @@ impl TypeTable {
         {
             let element = self.join(left, right);
             self.array(element)
+        } else if let (TyKind::Generic { base, args: left }, TyKind::Generic { args: right, .. }) =
+            (self.kind(a), self.kind(b))
+            && self.same_shape(a, b, false)
+        {
+            let mut args = self.ty_slice(left).to_vec();
+            for (arg, other) in args.iter_mut().zip(self.ty_slice(right).to_vec()) {
+                *arg = self.join(*arg, other);
+            }
+            self.generic(base, &args)
         } else if let Some(mut pairs) = self.paired_tuples(self.kind(a), self.kind(b)) {
             let layout = match (self.tuple_layout(a), self.tuple_layout(b)) {
                 (Some(l), Some(r)) if l != r => return self.union(&[a, b]),
@@ -532,6 +544,31 @@ impl TypeTable {
                             .any(|&other| self.same_shape(value, other, false))
                     })
                 });
+            }
+            (
+                TyKind::Generic { base, args: l },
+                TyKind::Generic {
+                    base: other,
+                    args: r,
+                },
+            ) => {
+                let storage = if self.collections.contains(&base) {
+                    AbsenceStorage::Growing
+                } else {
+                    AbsenceStorage::Fixed
+                };
+                let present = |ty| {
+                    self.alternatives(ty)
+                        .iter()
+                        .filter(|t| t.absence().is_none())
+                };
+                let (l, r) = (self.ty_slice(l), self.ty_slice(r));
+                return base == other
+                    && l.len() == r.len()
+                    && l.iter().zip(r).all(|(l, r)| {
+                        present(l).eq(present(r))
+                            && storage.shares(self.contents(*l).absent, self.contents(*r).absent)
+                    });
             }
             (TyKind::Promise(l, _), TyKind::Promise(r, _)) => {
                 let can_widen = self.is_nullish_only(l)

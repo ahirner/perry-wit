@@ -9,9 +9,21 @@ export function reflectApply(target: unknown, receiver: unknown, list: unknown):
   return Reflect.apply(target, receiver, argumentList(target, list));
 }
 
+declare function json_is_builtin_constructor(value: unknown): boolean;
+declare function json_reads_prototype_last(callee: unknown, argument: unknown): boolean;
+
 export function reflectConstruct(target: unknown, list: unknown, newTarget: unknown = undefined): any {
   const requested = arguments.length < 3 ? target : newTarget;
-  return Reflect.construct(target, constructArguments(target, list, requested), requested);
+  const args = constructArguments(target, list, requested);
+  const constructor = json_function_target(target);
+  const derived = requested !== target && requested !== constructor && json_is_builtin_constructor(constructor);
+  const last = derived && json_reads_prototype_last(target, args[0]);
+  let prototype: unknown;
+  if (derived && !last) prototype = ordinaryGet(requested, "prototype", requested);
+  const result = Reflect.construct(target, args, requested);
+  if (last) prototype = ordinaryGet(requested, "prototype", requested);
+  if (isObject(prototype)) json_set_prototype(result, prototype);
+  return result;
 }
 
 export function reflectGet(target: unknown, key: unknown, receiver: unknown = undefined): any {

@@ -68,10 +68,12 @@ checked!(requirements, "../crates/perry-mir/src/facts/requirements.rs", "require
 checked!(json, "../runtime/abi/src/json/tags.rs");
 use json::{Absent, ValueClass};
 checked!(native, "../runtime/abi/src/layout/native.rs", "native.rs");
+checked!(ephemeron, "../runtime/abi/src/ephemeron.rs", "ephemeron.rs");
 checked!(absence, "../crates/perry-mir/src/attrs/absence.rs", "absence.rs");
 use absence::Absence;
 checked!(carrier, "../crates/perry-mir/src/optional/carrier.rs", "carrier.rs");
 checked!(record, "../crates/perry-mir/src/json_copy/record.rs", "record.rs");
+checked!(arrays, "../crates/perry-frontend/src/engine/types/arrays.rs", "arrays.rs");
 checked!(records, "../crates/perry-frontend/src/engine/types/records.rs", "records.rs");
 mod properties {
     use crate::adapters::heap_reads::*;

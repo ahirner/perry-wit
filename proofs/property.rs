@@ -1,6 +1,6 @@
 verus! {
 broadcast use { naming::shared_name, crate::adapters::interned, crate::subscriptions::ordering::fact_unique, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_any_succ, crate::law::any_here, Seq::<_>::lemma_take_len };
-use crate::Reader;
+use crate::{Reader, subscriptions::{Moment, history, reads_stay_current}};
 
 mod naming {
 use super::*;
@@ -102,18 +102,34 @@ spec fn seen(t: &TypeTable, key: Selector, rows: Seq<Row>) -> bool { rows.any(|r
 spec fn named(t: &TypeTable, residual: bool, key: Selector, rows: Seq<Row>) -> bool {
     rows.any(|r: Row| sees(t, key, r.0) && !(residual && anonymous(r.0)))
 }
-spec fn reentered(rows: Seq<Row>) -> bool { rows.any(|r: Row| r.0 == Selector::Reentry) }
-spec fn scanned(t: &TypeTable, residual: bool, key: Selector, rows: Seq<Row>, opaque: bool, reentry: bool) -> bool {
-    opaque == seen(t, key, rows) && !named(t, residual, key, rows) && reentry == reentered(rows)
+spec fn scanned(t: &TypeTable, residual: bool, key: Selector, rows: Seq<Row>, opaque: bool) -> bool {
+    opaque == seen(t, key, rows) && !named(t, residual, key, rows)
 }
 
-spec fn conflict(t: &TypeTable, kind: Change, q: Property) -> spec_fn(Edit) -> bool { |e: Edit| kind == e.0 && overlap(t, e.1, q) }
+pub(super) open spec fn covers(change: Change, asked: Change) -> bool { change == asked || change is Prototype && asked is Indirect }
+spec fn conflict(t: &TypeTable, kind: Change, q: Property) -> spec_fn(Edit) -> bool { |e: Edit| covers(e.0, kind) && overlap(t, e.1, q) }
 spec fn matched(t: &TypeTable, row: Seq<Edit>, kind: Change, q: Property) -> bool { row.any(conflict(t, kind, q)) }
+
+spec fn written(field: Selector, native: bool) -> Option<Edit> {
+    match field { Selector::Member(_, k) => Some((Change::Indirect, k)), Selector::Prototype => Some((if native { Change::Prototype } else { Change::Indirect }, Property::Any)), _ => None }
+}
+spec fn asked(key: Selector) -> Option<Edit> {
+    match key { Selector::Has(k) => Some((Change::Indirect, k)), Selector::Prototype => Some((Change::Prototype, Property::Any)), _ => None }
+}
+spec fn answerable(q: Edit) -> bool { q.1 is Field || q.1 is Symbol || q.0 is Prototype }
+/// The body can run without a call edge.
+pub(super) closed spec fn detached(body: Body) -> bool { body.invocation.dispatched() || body.constructor || body.hosted }
+/// Whether another body can read what this body writes.
+spec fn shared(site: Body, base: Provenance) -> bool { !site.invocation.native(site.runtime) && !(base matches Provenance::Known(m) && m is Empty) }
+/// No call edge carries the changes of an object to the body that reads it.
+pub(super) closed spec fn unreported(reader: Body, exposed: bool, symbolic: bool) -> bool { exposed || symbolic && detached(reader) }
 
 impl Changes {
     spec fn row(self, i: int) -> Seq<Edit> { if i < self.0@.len() { self.0@[i]@ } else { seq![] } }
     spec fn stored(self, name: Option<NameId>) -> Seq<Edit> { self.row(Fact::Property(name).key().1 as int) }
-    spec fn holds(self, e: Edit) -> bool { self.stored(e.1.bucket()).contains(e) }
+    spec fn moment(self, subs: Subscriptions, jobs: Set<Reader>, ran: Set<Reader>) -> Moment<Edit> {
+        Moment { ran, rows: |f: Fact| match f { Fact::Property(name) => self.stored(name), _ => seq![] }, subs, jobs }
+    }
     pub(super) closed spec fn valid(self) -> bool {
         forall |i: int, j: int| 0 <= i < self.0@.len() && 0 <= j < self.0@[i]@.len() ==> {
             let p = (#[trigger] self.0@[i]@[j]).1;
@@ -126,7 +142,7 @@ impl Changes {
     pub(super) closed spec fn observed(self, t: &TypeTable, kind: Change, q: Property, a: Subscriptions, b: Subscriptions, owner: InstanceId, out: bool) -> bool {
         &&& b.ready() && b.active_site == a.active_site && b.cache == a.cache
         &&& forall |f: Fact, r: Reader| #[trigger] a.readers(f).contains(r) ==> b.readers(f).contains(r)
-        &&& if q is Field || q is Symbol {
+        &&& if answerable((kind, q)) {
             &&& out == (self.known(t, kind, q, None) || self.known(t, kind, q, q.bucket()))
             &&& !out ==> self.awaits(q, b, a.current(owner))
         } else { out }
@@ -135,42 +151,61 @@ impl Changes {
         b.readers(Fact::Property(None)).contains(r) && b.readers(Fact::Property(q.bucket())).contains(r)
     }
     pub(super) closed spec fn recorded(self, z: Self, kind: Change, key: Property, a: Subscriptions, b: Subscriptions, p: Set<Reader>, q: Set<Reader>) -> bool {
-        let e = (kind, canonical(key));
-        &&& z.valid() && b.ready() && forall |x: Edit| #[trigger] z.holds(x) <==> self.holds(x) || x == e
-        &&& if self.holds(e) { a == b && p == q } else { a.announced(b, Fact::Property(key.bucket()), None, p, q, true) }
+        let f = Fact::Property(key.bucket());
+        &&& z.valid() && a.published(b, f, self.stored(key.bucket()), z.stored(key.bucket()), (kind, canonical(key)), p, q)
+        &&& forall |n: Option<NameId>| n != key.bucket() ==> #[trigger] z.stored(n) == self.stored(n)
     }
-    pub(super) closed spec fn installed(self, z: Self, site: Writer, base: Provenance, local: Option<OriginId>, field: Selector,
+    pub(super) closed spec fn installed(self, z: Self, site: Body, base: Provenance, native: bool, field: Selector,
         a: Subscriptions, b: Subscriptions, p: Set<Reader>, q: Set<Reader>) -> bool {
-        let key = match field { Selector::Member(_, k) => Some(k), Selector::Prototype => Some(Property::Any), _ => None };
-        let boxed = site.invocation.dispatched() || site.constructor;
-        let escapes = base is Open || (base matches Provenance::Known(m) && !(m is Empty) && local.is_none() && boxed);
-        if key.is_some() && escapes && !site.invocation.native(site.runtime) {
-            self.recorded(z, Change::Indirect, key.unwrap(), a, b, p, q)
+        if written(field, native).is_some() && shared(site, base) {
+            self.recorded(z, written(field, native).unwrap().0, written(field, native).unwrap().1, a, b, p, q)
         } else { z == self && a == b && p == q }
     }
     pub(super) closed spec fn probed(self, t: &TypeTable, reader: InstanceId, residual: bool, key: Selector, rows: Seq<Row>,
         a: Subscriptions, b: Subscriptions, out: Option<CallProbe>) -> bool {
         &&& (out == Some(CallProbe::Known)) == named(t, residual, key, rows)
-        &&& match key {
-            Selector::Has(name) if residual && reentered(rows) && !seen(t, key, rows) => self.observed(t, Change::Indirect, name, a, b, reader, out.is_some()),
+        &&& match asked(key) {
+            Some((kind, name)) if residual && !seen(t, key, rows) => self.observed(t, kind, name, a, b, reader, out.is_some()),
             _ => a == b && out.is_some() == seen(t, key, rows),
         }
     }
 }
 
-proof fn installations_are_seen(t: &TypeTable, c: Changes, kind: Change, p: Property, q: Property)
-    requires c.valid(), c.holds((kind, p)), overlap(t, p, q),
-    ensures q.bucket().is_some() ==> c.known(t, kind, q, None) || c.known(t, kind, q, q.bucket()),
+proof fn records_publish(c: Changes, z: Changes, kind: Change, key: Property, a: Subscriptions, b: Subscriptions, p: Set<Reader>, q: Set<Reader>, ran: Set<Reader>)
+    requires c.recorded(z, kind, key, a, b, p, q),
+    ensures c.moment(a, p, ran).precedes(z.moment(b, q, ran)), z.stored(key.bucket()).contains((kind, canonical(key))),
 {
-    let s = c.stored(p.bucket());
-    assert(conflict(t, kind, q)(s[s.index_of((kind, p))]));
+    let (m, n) = (c.moment(a, p, ran), z.moment(b, q, ran));
+    let f = Fact::Property(key.bucket());
+    assert forall |g: Fact| g != f implies #[trigger] (n.rows)(g) == (m.rows)(g) by { if let Fact::Property(name) = g { assert(z.stored(name) == c.stored(name)); } }
+    assert(m.publishes(n, f, (kind, canonical(key))));
 }
 
-proof fn installation_wakes(t: &TypeTable, c: Changes, z: Changes, kind: Change, k: Property, q: Property, owner: InstanceId,
-    s0: Subscriptions, s1: Subscriptions, s2: Subscriptions, p1: Set<Reader>, p2: Set<Reader>)
-    requires c.valid(), c.observed(t, kind, q, s0, s1, owner, false), c.recorded(z, kind, k, s1, s2, p1, p2), overlap(t, canonical(k), q),
-    ensures p2.contains(s0.current(owner)), z.holds((kind, canonical(k))),
+/// A reader that was denied a question and lives on runs again, at the latest once any guest write answers it. Between
+/// the two, the solver can run and retire readers in any order.
+proof fn denials_last(t: &TypeTable, body: Body, exposed: bool, symbolic: bool, c: Changes, d: Changes, z: Changes, h: Seq<Moment<Edit>>, rows: Seq<Row>, key: Selector, owner: InstanceId,
+    site: Body, base: Provenance, native: bool, field: Selector, a: Subscriptions, s: Subscriptions, b: Subscriptions, p: Set<Reader>, w: Set<Reader>)
+    requires
+        asked(key) matches Some(q) && answerable(q), unreported(body, exposed, symbolic), c.probed(t, owner, unreported(body, exposed, symbolic), key, rows, a, h[0].subs, None),
+        history(h), h[0] == c.moment(h[0].subs, h[0].jobs, set![]), h.last() == d.moment(s, p, h.last().ran),
+        d.installed(z, site, base, native, field, s, b, p, w), shared(site, base),
+        written(field, native) matches Some(k) && covers(k.0, asked(key).unwrap().0) && overlap(t, canonical(k.1), asked(key).unwrap().1),
+    ensures w.contains(a.current(owner)) || h.last().ran.contains(a.current(owner)),
 {
-    if c.holds((kind, canonical(k))) { installations_are_seen(t, c, kind, canonical(k), q); }
+    let ((kind, q), (change, k)) = (asked(key).unwrap(), written(field, native).unwrap());
+    let (r, e) = (a.current(owner), (change, canonical(k)));
+    let facts = set![Fact::Property(None), Fact::Property(q.bucket())];
+    let ran = h.last().ran;
+    records_publish(d, z, change, k, s, b, p, w, ran);
+    let g = h.push(z.moment(b, w, ran));
+    assert forall |i: int| 0 <= i < g.len() - 1 implies #[trigger] g[i].precedes(g[i + 1]) by { if i < h.len() - 1 { assert(h[i].precedes(h[i + 1])); } }
+    reads_stay_current(g, r, facts);
+    let row = z.stored(k.bucket());
+    assert(conflict(t, kind, q)(row[row.index_of(e)]));
+    if !w.contains(r) && !ran.contains(r) {
+        assert(facts.contains(Fact::Property(k.bucket())));
+        assert((g.last().rows)(Fact::Property(k.bucket())) == (h[0].rows)(Fact::Property(k.bucket())));
+        assert(c.known(t, kind, q, k.bucket()));
+    }
 }
 }

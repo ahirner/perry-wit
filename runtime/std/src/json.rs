@@ -17,6 +17,7 @@ mod writer;
 use perry_rt_sys::{number::Number, static_text};
 pub(crate) use properties::{ErrorField, error_field};
 pub(crate) use reflection::std_json_display;
+pub(crate) use symbols::unregistered_symbol;
 pub(crate) use view::typed_array_length;
 
 use crate::runtime::{TYPE_ERROR, from_static, raise, scalars_length};

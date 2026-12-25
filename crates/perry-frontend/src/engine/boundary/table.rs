@@ -527,6 +527,7 @@ builtins! {
     Global, Class(TypedArrayPrototype), 0, Throws("Abstract class TypedArray not directly constructable");
     Global, Class(Uint8ArrayPrototype), 3, Script("uint8ArrayNew"), call "uint8ArrayCall";
     Global, Class(DataViewPrototype), 1, Script("dataViewNew"), call "dataViewCall";
+    Global, Class(WeakRefPrototype), 1, Script("weakRefNew"), call "weakRefCall";
     Global, Class(URLPrototype), 1, Script("urlNew"), call "urlCall";
     Global, Name("atob"), 1, Script("decodeBase64");
     Global, Name("fetch"), 1, Script("fetchRequest");
@@ -799,6 +800,7 @@ builtins! {
     WeakSetPrototype, Name("add"), 1, Script("weakSetAdd");
     WeakSetPrototype, Name("delete"), 1, Script("weakSetDelete");
     WeakSetPrototype, Name("has"), 1, Script("weakSetHas");
+    WeakRefPrototype, Name("deref"), 0, Script("weakRefDeref");
     MapPrototype, Getter("size"), 0, Script("mapSize");
     SetPrototype, Getter("size"), 0, Script("setSize");
     MapPrototype, Name("set"), 2, Script("mapSet");

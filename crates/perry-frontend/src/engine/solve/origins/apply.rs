@@ -206,7 +206,10 @@ impl Solver<'_, '_> {
                     return Some(Callee::Supplied);
                 }
                 facts.subscriptions.read(reader, Fact::Origin(id));
-                return None;
+                if !self.instances[reader].hosted {
+                    return None;
+                }
+                false
             }
         };
         (local == (probe == CallProbe::Known)).then_some(Callee::Local)

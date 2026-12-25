@@ -103,3 +103,77 @@ console.log(JSON.stringify(decoded));
   cell.push("text");
   console.log("any-array-writes", JSON.stringify(cell), typeof cell[0]);
 }
+{
+  const declared: string[] = ["a"];
+  const keys = Object.keys({ k: 1 }), list = ["x"], held = ["y"];
+  const hold: any = { held };
+  const show = (values: string[]) => values.join("-");
+  console.log("shared-helper", declared.join("-"), keys.join("-"), list.join("-"), held.join("-"), show(declared), show(keys));
+  keys.push(Symbol.for("s") as any);
+  (function widen() { (list as any).push(5); })();
+  (function widen(holder: any) { holder.held.push(6); })(hold);
+  console.log("widened-helper", keys.length, typeof keys[1], list.join("-"), held.join("-"), declared.join("-"), show(declared));
+}
+{
+  const kept = { list: [1] };
+  const keep = (values: any) => { kept.list = values; };
+  const flags = [5], words = [7];
+  keep(flags); keep(words);
+  (flags as any)[1] = true; (words as any)[1] = "s";
+  console.log("diverging-arguments", JSON.stringify(kept.list), JSON.stringify(flags), (kept.list as any) === words);
+}
+{
+  const rows: { key: string }[] = [{ key: "b" }];
+  const index = (items: { key: string }[]) => new Map(items.map(row => [row.key, row] as const));
+  const table = index(rows), partial = index(rows);
+  table.set("y", rows[0]); partial.set("z", rows[5]);
+  const ordered: { key: string }[] = [...table.values()].toSorted((a, b) => a.key < b.key ? -1 : 1);
+  const pick = (first: boolean) => first ? table : partial;
+  console.log("collection-versions", ordered.length, ordered[0] === rows[0], pick(true) === table,
+    [...pick(false).values()].map(row => row?.key ?? "none").join());
+}
+{
+  const scaled = (next: (x: number) => number[], k: number) => (x: number) => next(x * k);
+  const list = scaled(scaled(x => [x], 2), 3)(1);
+  list.push(parseInt("4503599627370497"));
+  console.log("unreached-dispatch", list.join());
+}
+{
+  type Count = { n: number };
+  const rows: Count[] = [{ n: 1 }, { n: 2 }], groups = new Map<string, Count[]>(), last = new Map<string, Count>();
+  const hold: any = { rows, groups, last };
+  const assign = (target: any, key: string, value: unknown) => { target[key] = value; };
+  assign(hold, ["no", "te"].join(""), "none");
+  const copy = rows.slice();
+  groups.set("all", copy).set("some", rows.filter(row => row.n > 1));
+  copy.push({ n: 3 });
+  const all = groups.get("all")!, spread = [...all];
+  groups.set("twice", [...all, ...spread]);
+  last.set("size", { n: groups.size });
+  last.set("copy", { ...last.get("size")! });
+  console.log("stored-layouts", all === copy, [...groups.values()].map(group => group.length).join(), last.get("copy")!.n);
+}
+{
+  type Keyed = { key: string };
+  const flag = Number("1") === 1;
+  const rows = new Map<string, Keyed>(), partial = new Map<string, Keyed | undefined>();
+  const names = new Set<string>(["a"]), nullable = new Set<string | null>();
+  (flag ? rows : partial).set("gone", undefined);
+  (flag ? names : nullable).add(null);
+  const read = (table: Map<string, Keyed>) => { for (const row of table.values()) return row.key; return "none"; };
+  let outcome = "";
+  try { outcome = read(rows); } catch (error) { outcome = (error as Error).name; }
+  console.log("shared-collections", outcome, [...names].map(name => name === null).join(), nullable.size);
+}
+{
+  const groups = new Map([["x", ["a"]]]), second = ["b"];
+  groups.set("y", second);
+  (second as any).push(1);
+  const kept = { list: [[1]] };
+  const keep = (values: any) => { kept.list = values; };
+  const numbers = [[5]], words = [[7]];
+  keep(numbers); keep(words);
+  (numbers as any)[0][1] = true; (words as any)[0][1] = "s";
+  console.log("inferred-entries", [...groups.values()].map(group => group.map(item => typeof item).join()).join("|"),
+    groups.get("y") === second, JSON.stringify(kept.list), JSON.stringify(numbers));
+}

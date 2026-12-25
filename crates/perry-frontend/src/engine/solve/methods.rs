@@ -33,6 +33,40 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(ret)
     }
 
+    /// Give the arguments that a call of `template` stores in the collection `receiver` the
+    /// storage of its entries.
+    fn place_entries(
+        &mut self,
+        inst: InstanceId,
+        template: TemplateId,
+        receiver: Ty,
+        inputs: &mut [Ty],
+    ) {
+        let (Some(call), Some(kind), TyKind::Generic { args, .. }) = (
+            self.index.view(template).property_call,
+            self.collection_kind(receiver),
+            self.types.kind(receiver),
+        ) else {
+            return;
+        };
+        let Some(entry) = kind.entry(self.types.ty_slice(args)) else {
+            return;
+        };
+        for (position, input) in inputs.iter_mut().enumerate() {
+            if call.write_slot(position).is_some()
+                && let Some(entry) = entry.key_value().get(position).copied()
+                && self.types.has_layout(*input)
+            {
+                let place = Placement::Entry {
+                    inferred: self.types.has_layout(entry),
+                };
+                if place.declares() {
+                    *input = self.placed_storage(place, inst, entry, *input, None);
+                }
+            }
+        }
+    }
+
     pub(super) fn request_member(
         &mut self,
         inst_id: InstanceId,
@@ -270,9 +304,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         self.check_timer_member(stripped, byte_offset)?;
 
-        if self.native_sequence(stripped) && !self.runs_natively(s.inst) {
-            let probe = origins::Probe::Prototype(self.types.intern_name(name));
-            if self.has_property(s.inst, self.operand(object).origin, probe) {
+        let weak_ref = self.native_weak_ref(stripped);
+        if (self.native_sequence(stripped) || weak_ref) && !self.runs_natively(s.inst) {
+            use origins::Probe;
+            let field = self.types.intern_name(name);
+            let origin = self.operand(object).origin;
+            if self.has_property(s.inst, origin, Probe::Prototype(field))
+                || weak_ref
+                    && self.has_property(s.inst, origin, Probe::Method(Property::Field(field)))
+            {
                 return self.eval_dynamic_method(s, call, object, stripped, name);
             }
         }
@@ -284,10 +324,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             {
                 return self.eval_dynamic_method(s, call, object, stripped, name);
             }
-            let Some(inputs) = self.reachable_call_inputs(s, call, Some((template, stripped)))?
+            let Some(mut inputs) =
+                self.reachable_call_inputs(s, call, Some((template, stripped)))?
             else {
                 return Ok(Ty::NEVER);
             };
+            self.place_entries(s.inst, template, stripped, &mut inputs.0);
             return self.member_call(s.inst, call.site, template, Some(stripped), inputs);
         }
         if !self.types.may_reference(stripped) && crate::engine::boundary::prototype_method(name) {

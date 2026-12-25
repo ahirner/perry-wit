@@ -36,7 +36,10 @@ pub(super) struct Family {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Status {
+    /// The argument at this position has no value yet.
     Waiting(usize),
+    /// The call gets a context although an argument never gets a value.
+    Forced,
     Current(usize),
     Stale(usize),
 }
@@ -59,14 +62,22 @@ impl Binding {
     pub(super) fn child(&self) -> Option<usize> {
         match self.status {
             Status::Current(child) | Status::Stale(child) => Some(child),
-            Status::Waiting(_) => None,
+            Status::Waiting(_) | Status::Forced => None,
         }
+    }
+
+    fn stop_waiting(&mut self) -> bool {
+        let waiting = matches!(self.status, Status::Waiting(_));
+        if waiting {
+            self.status = Status::Forced;
+        }
+        waiting
     }
 
     fn ready(&mut self, call: &Operation, values: &HMap<Value, ValueState>) -> bool {
         let start = match self.status {
             Status::Current(_) => return false,
-            Status::Stale(_) => return true,
+            Status::Stale(_) | Status::Forced => return true,
             Status::Waiting(start) => start,
         };
         for i in start..call.get_num_operands() {
@@ -164,6 +175,17 @@ impl Body {
 }
 
 impl Solver {
+    pub(super) fn bind_unreached(&mut self, ctx: &Context, id: usize, index: usize) -> Result<()> {
+        let Constraint::Op { op, .. } = self.analysis.body(id).constraints[index] else {
+            return Ok(());
+        };
+        let link = self.analysis.states[id].calls.get_mut(&op);
+        if link.is_some_and(Binding::stop_waiting) {
+            self.process(ctx, id, index)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn admit(
         &mut self,
         ctx: &Context,

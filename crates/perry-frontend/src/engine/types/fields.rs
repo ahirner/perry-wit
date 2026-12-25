@@ -1,18 +1,6 @@
 use super::{Absence, Ty, TypeTable};
 
 impl Ty {
-    pub(in crate::engine) fn widens_array(self, declared: bool) -> bool {
-        self != Self::DYNAMIC || !declared
-    }
-
-    pub(in crate::engine) fn array_input(self, stored: Ty, declared: bool, callable: bool) -> Ty {
-        if !callable && self.widens_array(declared) {
-            self
-        } else {
-            stored
-        }
-    }
-
     pub(crate) fn is_nullish_or_never(self) -> bool {
         self == Self::NEVER || self.absence().is_some()
     }
@@ -29,7 +17,7 @@ impl Ty {
 pub(crate) struct Contents {
     pub(super) reference: bool,
     pub(super) function: bool,
-    pub(super) absent: Option<Absence>,
+    pub(in crate::engine) absent: Option<Absence>,
 }
 
 pub(super) fn with_absences(t: &mut TypeTable, ty: Ty, states: Option<Absence>) -> Ty {

@@ -405,18 +405,21 @@ impl<'h, 'a> Solver<'h, 'a> {
             invocation,
         );
         if let Some(&id) = self.instance_index.get(&key) {
-            self.require_layout(inputs, self.instances[id].args);
+            self.connect_inputs(inputs, self.instances[id].args);
             if let Some(scope) = self.type_bindings[id].first()
                 && scope.declaration == declaration
             {
-                self.require_layout(type_arguments, scope.arguments);
+                self.connect_inputs(type_arguments, scope.arguments);
             }
             if let (Some(Receiver::Object(actual)), Some(Receiver::Object(original))) =
                 (receiver, self.instances[id].receiver)
             {
-                self.require_layout(actual, original);
+                self.connect_inputs(actual, original);
             }
             self.instances[id].is_witness |= witness.is_some();
+            if caller.is_none() && !std::mem::replace(&mut self.instances[id].hosted, true) {
+                self.enqueue(id);
+            }
             return Ok(id);
         }
 
@@ -643,6 +646,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let inst_id = self.instances.push(Instance {
             activation,
             is_witness: witness.is_some(),
+            hosted: caller.is_none(),
             list_result,
             template,
             receiver: param_receiver,

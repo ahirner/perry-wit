@@ -1,16 +1,18 @@
 use crate::json::tag;
 use core::{ptr, slice};
 use perry_rt_sys::{
-    TYPE_ERROR, alloc_zeroed,
-    ephemeron::Entry,
+    TYPE_ERROR, alloc_shaped, alloc_zeroed,
+    ephemeron::{self, Entry},
     json::{
         FROZEN, NODE_FLAGS, NON_EXTENSIBLE, SEALED,
-        kind::{FUNCTION, OBJECT, SYMBOL},
+        kind::{FUNCTION, OBJECT},
         new_node, set_word, word,
     },
     messages::{self, Message},
     object, raise_static,
 };
+
+const POINTERS: &[u32] = &[size_of::<*mut Entry>() as u32, 1, 0];
 
 #[repr(C)]
 pub(crate) struct Collection {
@@ -20,10 +22,51 @@ pub(crate) struct Collection {
     pub(crate) is_set: bool,
 }
 
-fn identity(key: *mut u8) -> Option<*mut u8> {
-    (crate::json::is_object(key)
-        || !key.is_null() && unsafe { word(key, 0) == SYMBOL && word(key, 12) == 0 })
-    .then(|| crate::json::identity(key))
+pub(crate) fn identity(key: *mut u8) -> Option<*mut u8> {
+    (crate::json::is_object(key) || crate::json::unregistered_symbol(key))
+        .then(|| crate::json::identity(key))
+}
+
+fn keep_alive(key: *mut u8) {
+    let slot = perry_rt_sys::kept_objects();
+    if slot.is_null() {
+        return;
+    }
+    // SAFETY: only this task uses the slot. No guest code runs during insertion.
+    let kept = unsafe { &mut *rooted_table(slot) };
+    if kept.entry(key).is_none() {
+        kept.insert(key, ptr::null_mut(), |entry| {
+            // SAFETY: every field of a kept entry is a strong pointer or null.
+            unsafe {
+                let link = alloc_shaped(size_of::<Entry>() as u32, POINTERS).cast::<Entry>();
+                link.write(entry);
+                link
+            }
+        });
+    }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_weak_ref_new(target: *mut u8, invalid_target: *mut u8) -> *mut Entry {
+    let Some(key) = identity(target) else {
+        perry_rt_sys::raise_string(TYPE_ERROR, invalid_target);
+        return ptr::null_mut();
+    };
+    keep_alive(key);
+    // A native value can outlive the particular JSON view passed to the constructor.
+    perry_rt_sys::weak_entry(Entry {
+        key,
+        value: target,
+        next: ptr::null_mut(),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_weak_ref_deref(reference: &Entry) -> *mut u8 {
+    if !reference.key.is_null() {
+        keep_alive(reference.key);
+    }
+    reference.value
 }
 
 #[unsafe(no_mangle)]
@@ -47,6 +90,17 @@ fn new_collection(is_set: bool) -> *mut Collection {
         })
     };
     result
+}
+
+unsafe fn rooted_table(slot: *mut *mut u8) -> *mut Collection {
+    let slot = slot.cast::<*mut Collection>();
+    // SAFETY: the runtime slot is reserved for a table in the current allocation domain.
+    unsafe {
+        if (*slot).is_null() {
+            *slot = std_weak_new();
+        }
+        *slot
+    }
 }
 
 impl Collection {
@@ -79,13 +133,35 @@ impl Collection {
             .map_or(ptr::null_mut(), |entry| unsafe { (**entry).value })
     }
 
-    fn insert(&mut self, key: *mut u8, value: *mut u8) {
+    /// The entries that still have a key.
+    fn live(&self) -> impl Iterator<Item = &'static mut Entry> + use<> {
+        let heads: &[*mut Entry] = if self.capacity == 0 {
+            &[]
+        } else {
+            // SAFETY: the collector keeps `capacity` bucket heads alive with the table.
+            unsafe { slice::from_raw_parts(self.buckets, self.capacity) }
+        };
+        heads
+            .iter()
+            .flat_map(|&head| {
+                let mut link = head;
+                core::iter::from_fn(move || {
+                    // SAFETY: a chain links live entries of this table.
+                    let entry = unsafe { link.as_mut() }?;
+                    link = entry.next;
+                    Some(entry)
+                })
+            })
+            .filter(|entry| !entry.key.is_null())
+    }
+
+    fn insert(&mut self, key: *mut u8, value: *mut u8, allocate: impl FnOnce(Entry) -> *mut Entry) {
         if self.count >= self.capacity {
-            self.resize((self.capacity * 2).max(8));
+            self.rehash(ephemeron::buckets(self.live().count()));
         }
         let bucket = self.bucket(key);
         unsafe {
-            *bucket = perry_rt_sys::weak_entry(Entry {
+            *bucket = allocate(Entry {
                 key,
                 value,
                 next: *bucket,
@@ -94,30 +170,19 @@ impl Collection {
         self.count += 1;
     }
 
-    fn resize(&mut self, capacity: usize) {
-        let previous = if self.capacity == 0 {
-            &[]
-        } else {
-            unsafe { slice::from_raw_parts(self.buckets, self.capacity) }
-        };
-        const STRIDE: usize = size_of::<*mut Entry>();
-        self.buckets =
-            unsafe { alloc_zeroed((capacity * STRIDE) as u32, &[STRIDE as u32, 1, 0]).cast() };
+    fn rehash(&mut self, capacity: usize) {
+        let live = self.live();
+        let bytes = capacity * size_of::<*mut Entry>();
+        self.buckets = unsafe { alloc_zeroed(bytes as u32, POINTERS).cast() };
         self.capacity = capacity;
         self.count = 0;
-        for &head in previous {
-            let mut link = head;
-            while let Some(entry) = unsafe { link.as_mut() } {
-                link = entry.next;
-                if !entry.key.is_null() {
-                    let bucket = self.bucket(entry.key);
-                    unsafe {
-                        entry.next = *bucket;
-                        *bucket = entry;
-                    }
-                    self.count += 1;
-                }
+        for entry in live {
+            let bucket = self.bucket(entry.key);
+            unsafe {
+                entry.next = *bucket;
+                *bucket = entry;
             }
+            self.count += 1;
         }
     }
 }
@@ -179,12 +244,9 @@ pub(crate) fn native_properties<const CREATE: bool>(key: *mut u8) -> *mut u8 {
     }
     // SAFETY: no guest code runs between the lookup and insertion.
     unsafe {
-        let table = perry_rt_sys::property_table().cast::<*mut Collection>();
-        if (*table).is_null() {
-            *table = std_weak_new();
-        }
+        let table = rooted_table(perry_rt_sys::property_table());
         let graph = new_node(OBJECT);
-        (**table).insert(key, graph);
+        (*table).insert(key, graph, perry_rt_sys::weak_entry);
         graph
     }
 }
@@ -302,7 +364,7 @@ pub(crate) extern "C" fn std_weak_set(
             (**slot).value = value;
         }
     } else {
-        collection.insert(key, value);
+        collection.insert(key, value, perry_rt_sys::weak_entry);
     }
     collection
 }
