@@ -298,6 +298,21 @@ impl Facts {
 
     /// Whether two storage locations can be unified into one backing array layout without
     /// widening a declared array into `Ty::DYNAMIC`.
+    /// Flattening can collect adjacent levels in one union. A nullish-only
+    /// leaf has no nested position to align with a parent's child. Merging
+    /// them through fresh formal locations would grow another level per call.
+    pub(super) fn span_levels(
+        &mut self,
+        types: &TypeTable,
+        (a, x): (LocId, Ty),
+        (b, y): (LocId, Ty),
+    ) -> bool {
+        types.is_nullish_only(x) && types.has_layout(y)
+            || types.is_nullish_only(y) && types.has_layout(x)
+            || types.contains_cell(x, b, |l| self.read_layout(l))
+            || types.contains_cell(y, a, |l| self.read_layout(l))
+    }
+
     pub(super) fn can_share_locations(
         &mut self,
         types: &mut TypeTable,
@@ -309,15 +324,9 @@ impl Facts {
         if ra == rb {
             return true;
         }
-        // Flattening can collect adjacent levels in one union. A nullish-only
-        // leaf has no nested position to align with a parent's child. Merging
-        // them through fresh formal locations would grow another level per call.
         if !self.can_widen(ra, vb)
             || !self.can_widen(rb, va)
-            || types.is_nullish_only(va) && types.has_layout(vb)
-            || types.is_nullish_only(vb) && types.has_layout(va)
-            || types.contains_cell(va, rb, |l| self.read_layout(l))
-            || types.contains_cell(vb, ra, |l| self.read_layout(l))
+            || self.span_levels(types, (ra, va), (rb, vb))
         {
             return false;
         }
@@ -576,12 +585,6 @@ impl Subscriptions {
         match self.rows[kind].get(id) {
             Some(row) => !row.readers.is_empty(),
             None => false,
-        }
-    }
-
-    pub(super) fn retain(&mut self, mut live: impl FnMut(Reader) -> bool) {
-        for row in self.rows.iter_mut().flatten() {
-            row.readers.retain(|reader| live(*reader));
         }
     }
 

@@ -46,7 +46,7 @@ use crate::{
 use eval::first_type_var_name;
 pub(crate) use facts::ProgramFlags;
 mod events;
-use super::types::arrays::Placement;
+use super::types::arrays::{Alignment, Placement};
 use events::{DynamicSource, Fact, Flag, Point};
 use facts::Facts;
 pub(crate) use ir::*;

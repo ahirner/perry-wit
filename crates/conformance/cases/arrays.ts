@@ -312,6 +312,17 @@ console.log("group-by", grouped.get("low")?.length, grouped.get("high")?.length,
     try { Reflect.construct(WeakRef, [value], ctor); }
     catch (error) { console.log("weak-ref-construction", (error as Error).name, reads); }
   }
+  const order: string[] = [];
+  const observed = function() {}.bind(null);
+  Object.defineProperty(observed, "prototype", { get() { order.push("prototype"); return Promise.prototype; } });
+  Reflect.construct(Promise, [() => { order.push("executor"); }], observed);
+  const ordered = (name: string) => ({ valueOf() { order.push(name); return 1; } });
+  Reflect.construct(Number, [ordered("value")], observed);
+  const buffer = Reflect.construct(ArrayBuffer, [ordered("length")], observed);
+  Reflect.construct(Uint8Array, [buffer, ordered("offset")], observed);
+  try { Reflect.construct(Uint16Array, [-1], observed); }
+  catch (error) { order.push((error as Error).name); }
+  console.log("construction-order", order.join());
   for (const invalid of [() => (WeakRef as any)(target), () => new WeakRef(1 as any),
     () => new WeakRef(Symbol.for("registered")),
     () => deref.call(Object.create(WeakRef.prototype))]) {

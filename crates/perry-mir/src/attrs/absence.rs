@@ -76,3 +76,29 @@ impl Absence {
         }
     }
 }
+
+/// What happens to storage when code writes an absence that its type excludes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AbsenceStorage {
+    /// The write fails.
+    Fixed,
+    /// The type of the storage grows.
+    Growing,
+}
+
+impl AbsenceStorage {
+    /// The absences of storage that has `own` and into which code writes `written`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.stores(own, written, out)))]
+    pub fn after(self, own: Option<Absence>, written: Option<Absence>) -> Option<Absence> {
+        match self {
+            Self::Fixed => own,
+            Self::Growing => own.join(written),
+        }
+    }
+
+    /// Whether objects that store the absences `a` and `b` can share one type that admits both.
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.shareable(a, b)))]
+    pub fn shares(self, a: Option<Absence>, b: Option<Absence>) -> bool {
+        matches!(self, Self::Growing) || a.is_subset_of(b) && b.is_subset_of(a)
+    }
+}

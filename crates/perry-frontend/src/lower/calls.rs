@@ -171,10 +171,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         args: Arguments<'s>,
     ) -> Result<Value> {
-        if let Arguments::Packed(list) = args {
-            return self.expression(ctx, list);
-        }
         let element = JsonType::get(ctx).into();
+        if let Arguments::Packed(list) = args {
+            let values = self.expression(ctx, list)?;
+            let packed = ArrayType::get(ctx, element).into();
+            return self.fit(ctx, values, packed);
+        }
         if let Some(args) = args.plain() {
             let values = self.dynamic_arguments(ctx, args)?;
             return Ok(self.emit_value(ArrayNewOp::new(ctx, element, values), ctx));

@@ -23,6 +23,14 @@ pub(super) fn native_kind(ctx: &Context, decls: &Declarations<'_>, kind: TyKind)
     Kind::builtin(name.get(ctx))
 }
 
+pub(super) fn collections(ctx: &Context, decls: &Declarations<'_>) -> Vec<shapes::TypeName> {
+    ["Map", "Set", "WeakMap", "WeakSet"]
+        .map(|name| shapes::TypeName::new(ctx, name.into()))
+        .into_iter()
+        .filter(|&name| decls.unshadowed(name))
+        .collect()
+}
+
 pub(super) fn typed_array(ctx: &Context, decls: &Declarations<'_>, kind: TyKind) -> Option<Kind> {
     native_kind(ctx, decls, kind).filter(|kind| kind.typed_array().is_some())
 }
