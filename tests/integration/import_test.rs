@@ -221,7 +221,7 @@ async fn async_record_returns_join_local_and_imported_arrays() -> Result<()> {
         r#"
         package test:imports;
         interface service { load: async func() -> list<string>; }
-        world app { import service; export run: async func(local: bool) -> string; }
+        world app { import service; export run: async func(local: bool) -> result<string, string>; }
     "#,
         "app",
         "async-record.ts",
@@ -257,10 +257,10 @@ async fn async_record_returns_join_local_and_imported_arrays() -> Result<()> {
         })?;
     let mut store = Store::new(&engine, ());
     let instance = linker.instantiate_async(&mut store, &component).await?;
-    let run = instance.get_typed_func::<(bool,), (String,)>(&mut store, "run")?;
+    let run = instance.get_typed_func::<(bool,), (Result<String, String>,)>(&mut store, "run")?;
     for (local, expected) in [(true, "cached"), (false, "loaded")] {
         let (name,) = run.call_async(&mut store, (local,)).await?;
-        assert_eq!(name, expected);
+        assert_eq!(name.as_deref(), Ok(expected));
     }
     Ok(())
 }

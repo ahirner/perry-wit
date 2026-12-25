@@ -33,31 +33,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(ret)
     }
 
-    /// Give the arguments that a call of `template` stores in the collection `receiver` the
-    /// storage of its entries.
-    fn place_entries(
-        &mut self,
-        inst: InstanceId,
-        template: TemplateId,
-        receiver: Ty,
-        inputs: &mut [Ty],
-    ) {
-        let (Some(call), TyKind::Generic { args, .. }) = (
-            self.index.view(template).property_call,
-            self.types.kind(receiver),
-        ) else {
-            return;
-        };
-        for (position, input) in inputs.iter_mut().enumerate() {
-            if call.write_slot(position).is_some()
-                && let Some(&entry) = self.types.ty_slice(args).get(position)
-                && self.types.has_layout(*input)
-            {
-                *input = self.placed_storage(Placement::Entry, inst, entry, *input, None);
-            }
-        }
-    }
-
     pub(super) fn request_member(
         &mut self,
         inst_id: InstanceId,
@@ -67,7 +42,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         inputs: (Vec<Ty>, Option<usize>),
     ) -> Result<(InstanceId, Ty)> {
         let view = self.index.view(template);
-        let (args, given) = self.call_parameters(inst_id, view, inputs);
+        let (args, given) = self.call_parameters(view, inputs);
         self.request_call(InstanceReq {
             invocation: Invocation::Member,
             ..InstanceReq::new(template, view.accepted_inputs(&args), Some(inst_id))
@@ -77,19 +52,19 @@ impl<'h, 'a> Solver<'h, 'a> {
         })
     }
 
-    /// The array of the elements of the tuple `expr` of type `ty`, which lowering copies the
-    /// tuple into where code reads it as one; another value reads as it is.
-    pub(super) fn tuple_elements(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) -> Ty {
+    pub(super) fn tuple_elements(&mut self, ty: Ty) -> Ty {
         let (present, absences) = self.types.strip_nullish(ty);
         let TyKind::Tuple(span) = self.types.kind(present) else {
             return ty;
         };
+        let Some(loc) = self.types.record_layout(present) else {
+            return ty;
+        };
+        self.facts.store_list(self.types, loc);
         let element = self.types.union_span(span);
         let array = self.types.array(element);
-        let array = self.types.with_absences(array, absences);
-        let conversion = ValueCoercion::Elements(array);
-        self.record_conversion(inst, expr, conversion);
-        array
+        let array = self.types.array_at(array, loc);
+        self.types.with_absences(array, absences)
     }
 
     /// `f.call(receiver, ...args)` and `f.apply(receiver, args)` call the known functions `f`
@@ -159,7 +134,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         self.make_dynamic(obj_ty);
         self.record_coercion(s.inst, object, obj_ty, Ty::DYNAMIC);
-        let (arg_tys, spread) = self.call_inputs(s, call.args)?;
+        let (arg_tys, spread) = self.call_inputs(s, call.args, None)?;
         self.eval_callable(s, call, Ty::DYNAMIC, Some(Ty::DYNAMIC), &arg_tys, spread)
     }
 
@@ -181,11 +156,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         ) else {
             return self.eval_dynamic_method(s, call, object, receiver, name);
         };
-        let Some(mut inputs) = self.reachable_call_inputs(s, call, Some((template, receiver)))?
-        else {
+        let Some(inputs) = self.reachable_call_inputs(s, call, Some((template, receiver)))? else {
             return Ok(Ty::NEVER);
         };
-        self.place_entries(s.inst, template, receiver, &mut inputs.0);
         self.dynamic_property_plan(s.inst, member, Homes::ALL, name)?;
         self.make_dynamic(receiver);
         self.record_coercion(s.inst, object, receiver, Ty::DYNAMIC);
@@ -256,27 +229,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .member_function(present, BuiltinKey::Name(name))?
                 .is_some()
         {
-            if matches!(
-                name,
-                "push"
-                    | "pop"
-                    | "shift"
-                    | "unshift"
-                    | "splice"
-                    | "sort"
-                    | "reverse"
-                    | "fill"
-                    | "copyWithin"
-            ) {
-                return Err(self.annotate_expr_error(
-                    s,
-                    Diagnostic::unsupported(format!(
-                        "Array.prototype.{name}, which changes its receiver, is not supported on a tuple yet"
-                    )),
-                    byte_offset,
-                ));
-            }
-            self.tuple_elements(s.inst, object, obj_ty)
+            self.tuple_elements(obj_ty)
         } else {
             obj_ty
         };
@@ -348,12 +301,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             {
                 return self.eval_dynamic_method(s, call, object, stripped, name);
             }
-            let Some(mut inputs) =
-                self.reachable_call_inputs(s, call, Some((template, stripped)))?
+            let Some(inputs) = self.reachable_call_inputs(s, call, Some((template, stripped)))?
             else {
                 return Ok(Ty::NEVER);
             };
-            self.place_entries(s.inst, template, stripped, &mut inputs.0);
             return self.member_call(s.inst, call.site, template, Some(stripped), inputs);
         }
         let prototypes = Homes::of(self.prototypes(self.types.kind(stripped)));
@@ -366,7 +317,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return self.eval_dynamic_method(s, call, object, stripped, name);
         }
-        let (arg_tys, spread) = self.call_inputs(s, call.args)?;
+        let class = self.resolve_class_inst(s.inst, stripped, byte_offset)?;
+        let method = class.and_then(|id| {
+            let class = self.class_insts[id].class;
+            self.index.prototype_member(class, name, MemberKind::Method)
+        });
+        let context = method.map(|template| (template, Ty::VOID));
+        let (arg_tys, spread) = self.call_inputs(s, call.args, context)?;
         if let Some(args) = call.args.plain()
             && hir_compat::is_array_insertion(name)
         {
@@ -393,15 +350,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             self.check_host_arguments(s, name, &arg_tys, byte_offset)?;
         }
-        let class = self.resolve_class_inst(s.inst, stripped, byte_offset)?;
-        if let Some(cinst_id) = class
-            && let Some(method_tid) = self.index.prototype_member(
-                self.class_insts[cinst_id].class,
-                name,
-                MemberKind::Method,
-            )
-        {
-            return self.class_call(s.inst, call, method_tid, Some(cinst_id), &arg_tys);
+        if let Some(method) = method {
+            return self.class_call(s.inst, call, method, class, &arg_tys);
         }
 
         let member = self.member_type(s.inst, callee, stripped, name, class)?;

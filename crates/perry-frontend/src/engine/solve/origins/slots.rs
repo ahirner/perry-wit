@@ -283,33 +283,6 @@ impl Facts {
         );
         (delivery, found)
     }
-
-    pub(super) fn field_layout(
-        &mut self,
-        types: &mut TypeTable,
-        reader: InstanceId,
-        base: OriginId,
-        key: Selector,
-        mut layout: Ty,
-    ) -> Ty {
-        self.subscriptions.read(reader, Fact::Origin(base));
-        for (field, slot) in self.origins.scan(Target::Named(base), key) {
-            if !key.overlaps(field, types) {
-                continue;
-            }
-            self.subscriptions.read(reader, Fact::Storage(slot));
-            let ty = self.values[slot].ty;
-            layout = if matches!(key, Selector::CollectionKey | Selector::CollectionValue)
-                && types.may_reference(layout)
-                && !types.same_shape(layout, ty, true)
-            {
-                Ty::DYNAMIC
-            } else {
-                field_storage(types, layout, ty)
-            };
-        }
-        layout
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

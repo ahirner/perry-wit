@@ -45,7 +45,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             };
             let slot = self.local(ctx, local)?;
             let ready = self.emit_value(perry_mir::GlobalInitializedOp::new(ctx, slot), ctx);
-            self.require_initialized(ctx, ready, &hir_compat::tdz_message(name));
+            let missing = self.not(ctx, ready);
+            let message = hir_compat::tdz_message(name);
+            self.raise_if(ctx, missing, ErrorKind::ReferenceError, &message);
             return Ok(result);
         }
         if hir_compat::redundant_brand(expr) {

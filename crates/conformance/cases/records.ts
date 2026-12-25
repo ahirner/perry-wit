@@ -607,3 +607,28 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
   console.log("from-missing", said(() => Collected.from(null as any)), said(() => ArrayValue.from(undefined)),
     said(() => Short.from(null as any)), said(() => Uint8Array.from(undefined as any)));
 }
+{
+  const ring: any = { v: 1, next: undefined };
+  const other: any = { v: 2, next: undefined };
+  ring.next = other;
+  other.next = ring;
+  const self = { v: 1, next: null as any };
+  self.next = self;
+  self.v = 5;
+  const parsed: any = { next: undefined, prev: null };
+  parsed.next = JSON.parse("1");
+  parsed.prev = JSON.parse('"p"');
+  console.log("vacant-fields", ring.next.next.v, ring.next.next === ring, self.next.v, parsed.next, parsed.prev);
+}
+{
+  interface Point { x: number }
+  const wide = { x: 1, label: "wide" };
+  const points: Point[] = [wide];
+  const pair: [Point, number] = [wide, 2];
+  const named: Record<string, Point> = {};
+  named.a = wide;
+  const byName = new Map<string, Point>([["a", wide]]);
+  points[0].x = 3;
+  const kept: Point[] = [pair[0], named.a, byName.get("a")!, { point: wide }.point];
+  console.log("stored-objects", kept.every((point) => point === wide && point.x === 3), JSON.stringify(points), JSON.stringify(named));
+}

@@ -55,24 +55,6 @@ impl ValueCoercion {
                 let value = read(b, ctx, ty)?;
                 b.fit(ctx, value, b.shapes.resolved_binding(to)?.carrier)
             }
-            Self::Elements(array) => {
-                let array = b.shapes.resolved_binding(array)?.carrier;
-                let value = read(b, ctx, Some(array))?;
-                // A tuple narrowed to present, as an optional chain's is, is stored optional.
-                let value = if b.is_optional(ctx, value) && perry_mir::absence(ctx, array).is_none()
-                {
-                    b.defined(ctx, value)?
-                } else {
-                    value
-                };
-                match perry_mir::typed::<ArrayType>(ctx, array) {
-                    Some(target) => {
-                        let element = target.deref(ctx).element();
-                        b.array_of(ctx, value, element)
-                    }
-                    None => b.fit(ctx, value, array),
-                }
-            }
         }
     }
 }

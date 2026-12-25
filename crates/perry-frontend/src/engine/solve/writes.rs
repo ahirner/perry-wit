@@ -100,16 +100,17 @@ impl<'h> Solver<'h, '_> {
                 }
                 Write::Local(id) => guards.invalidate_binding(id),
                 Write::Reentry | Write::Property(..) => {
-                    guards.invalidate_writes(|id, path, tag| {
+                    guards.invalidate_writes(|root, path, tag| {
+                        let local = root.and_then(|id| self.index.locals.row(id));
                         let rebinding = write == Write::Reentry
-                            && self.index.locals.row(id).is_some_and(|info| {
+                            && local.is_some_and(|info| {
                                 info.can_change_during_reentry(self.instances[inst].template)
                             });
                         rebinding
                             || (!path.is_empty() || tag.is_some())
                                 && self.overwrites_path(
                                     inst,
-                                    id,
+                                    root,
                                     path.iter().copied().chain(tag),
                                     write,
                                 )
@@ -178,16 +179,34 @@ impl<'h> Solver<'h, '_> {
         if let Some((id, name, source)) = replacement {
             self.guards.store(id, name, source);
         }
-        if let Expr::LocalSet(id, value) = expr {
+        let assigned = match (expr, hir_compat::Reference::of(expr)) {
+            (Expr::LocalSet(id, value), _) => {
+                Some((crate::narrowing::Path::local(*id), value.as_ref()))
+            }
+            (
+                _,
+                Some(hir_compat::Reference {
+                    object,
+                    key: hir_compat::MemberKey::Named(name, _),
+                    access: hir_compat::Access::Assign(value),
+                }),
+            ) if !self.calls_accessor(inst, expr) => {
+                crate::narrowing::path(object).map(|path| (path.field(name), value))
+            }
+            _ => None,
+        };
+        if let Some((path, value)) = assigned {
             let ty = self.operand(value).ty;
             // An unresolved assignment contributes no value yet. Replaying
             // the body reconstructs these guards when its operand grows.
             for state in [Absence::Null, Absence::Undefined] {
                 if ty == Ty::BOTTOM || !self.types.may_be_absent(ty, state) {
-                    self.guards
-                        .exclude(crate::narrowing::Path::local(*id), state);
+                    self.guards.exclude(path.clone(), state);
                 }
             }
+        }
+        if let Expr::LocalSet(id, value) = expr {
+            let ty = self.operand(value).ty;
             let tag = self.types.typeof_tag(self.ctx, ty);
             self.guards.assigned(
                 *id,

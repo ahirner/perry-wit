@@ -88,12 +88,27 @@ impl TypeTable {
         }
     }
 
+    pub(crate) fn wit_input_parts(&mut self, ctx: &Context, shape: Ty) -> Ty {
+        if matches!(self.kind(shape), TyKind::Named(name) if name.get(ctx) == "Uint8Array") {
+            return self.union(&[Ty::STRING, shape]);
+        }
+        self.map_children(shape, |types, part| types.wit_input(ctx, part))
+    }
+
     /// Bind nominal declarations before projecting futures whose payloads can name them.
     pub(in crate::engine) fn bind_imports(
         &mut self,
         ctx: &Context,
         decls: &shapes::Declarations<'_>,
     ) {
+        let regex = shapes::TypeName::new(ctx, "RegExp".into());
+        if decls.unshadowed(regex) {
+            let ty = self.regex(perry_mir::RegexShape {
+                global: None,
+                captures: None,
+            });
+            self.wit_shapes.insert(WitKey::Local(regex), ty);
+        }
         let mut definitions = Vec::new();
         for (name, value) in decls.imported_types() {
             if WitView::reference(value) == WitView::Reference {

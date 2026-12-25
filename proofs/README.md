@@ -25,6 +25,9 @@
 | [Type joins](joins.rs) | R2 | A join admits every value of both types without converting it. Bounded joins and joins of thrown values do too. | Termination is not proved. The depth limit and the comparison of shapes only choose between results that satisfy the law. |
 | [Type coverage](algebra.rs) | R2 | A positive answer means that the wide type admits every value of the narrow one. The summary of a type reports exactly whether it holds references and whether it lists functions. | A negative answer can be conservative. |
 | [Absent members](fields.rs) | R2 | Adding absences keeps every value and admits the added states. Removing them loses only the states that the result reports. | The caller names the states. |
+| [List items](unions.rs) | R2 | The item type of a list admits every item of each value that the type of the list admits. | Values outside the model have no items. |
+| [Slots](slots.rs) | R2 | Storing a value keeps everything that the slot admits and adds every value that passes the slot's check. A slot that holds only `null` or `undefined` checks nothing. | Generated code performs the check. |
+| [Object locations](locations.rs) | R2 | Merging two locations and writing to one lose no value or object that a location admits, and aliases stay aliases. A location of a whole object admits each object of every layout written to it. | See [Trusted contracts](#trusted-contracts). The solver decides which objects meet. |
 | [Absence tests](absence.rs) | R2 | A branch retains exactly the admitted states consistent with its test. Strict tests group omitted values with `undefined`. Loose tests also include `null`. | MIR supplies the input states and the branch outcome. |
 
 ### Trusted contracts
@@ -40,8 +43,8 @@ Verus assumes the contracts in [the adapters](adapters.rs). [CI](../scripts/chec
 | `interned`, `array_index` | Equal spellings share one name, and the index that a spelling denotes never changes. |
 | `Table::pairable` | The answer for a pair of types never changes. |
 | `Table::contains_ty`, `Table::same_shape`, `Table::depth`, `Table::intern_symbol`, `supplied` | None: the proofs hold for any result. |
-| `Facts::join_layouts` | The result covers the type that it was given. Every location still admits what it admitted, and the same locations stay checked. |
-| `Facts::mark`, `Facts::nests` | Neither changes what a location admits or whether it is checked. |
+| `Facts::join_layouts` | The result covers the type that it was given. Every location still admits the values and objects that it admitted, and aliases stay aliases. |
+| `Facts::mark`, `Facts::nests` | Neither changes a location. |
 | `Invocation::runs_natively`, `Invocation::boxed` | The answer depends only on the invocation and on whether the runtime owns the caller. |
 | `lowering::Value`, `lowering::FunctionBuilder`, `lowering::FunctionBuilder::view` | A view of a value under another type refers to the same object. |
 | `heap_reads::tag`, `heap_reads::nullish`, `heap_reads::checked`, `heap_reads::local`, `heap_reads::names_view_element`, `heap_reads::prototype` | Lookups change nothing on the heap. A tag tells absent values from live ones, and a prototype has a strictly lower rank than its object. |
@@ -50,7 +53,7 @@ Verus assumes the contracts in [the adapters](adapters.rs). [CI](../scripts/chec
 | `BitSet`, `BitSet::default`, `BitSet::contains`, `BitSet::insert`, `BitSet::remove`, `HSet`, `HSet::default`, `HSet::insert`, `HSet::remove` | Sets of indices or keys. |
 | `<[T]>::binary_search`, `std::slice::from_ref`, `std::mem::take` | The documented behavior of the standard library. Searched keys have a total order. |
 
-Two facts belong to the [model of types](form.rs). Named types, type parameters, classes, variants, timers and WIT carriers admit values that the model leaves open. An array with its own storage admits every array, and the constraints on that storage type its elements.
+In the [model of types](form.rs), named types, type parameters, classes, variants, timers and WIT carriers admit values that the model leaves open.
 
 ### Representation
 
@@ -61,7 +64,6 @@ Two facts belong to the [model of types](form.rs). Named types, type parameters,
 | [Number keys](keys.rs) | R2 | A write can name a property exactly when the range of its key contains a number that is no array index. It stays within the elements exactly when dense storage holds every index in the range. | MIR supplies the range. Generated code compares a key that can miss the elements, and the runtime looks up its property. An index beyond the longest dense array throws `RangeError`. |
 | [String length](native.rs) | R2 | `prefix + count × width` succeeds exactly through 1,073,741,823 bytes or 536,870,888 UTF-16 units. | Callers supply the spans, repetition count and unit. |
 | [Variant selection](carrier.rs) | R2 | Selected cases must agree on the present type. The least carrier includes every required absence. Empty cases require `undefined`. | The caller supplies surviving tags, lawful equality and a finite iterator. |
-| [Array views](arrays.rs) | R2 | An array can share element storage with the instance that its key selects, whatever that instance has stored since another array created it: a declared array never meets one that stores dynamic values. An array filled by iterating a declared array can stand in for it, whether or not the iterator may have been replaced. So can an array that a variable or a collection entry with that declaration keeps, whatever code stores in the array later. | The solver supplies the storage and says where code keeps an array. For iteration, it counts annotated parameters without functions as declared. Sharing also depends on nullish and nested elements, which the law leaves out. |
 | [Payload projection](carrier.rs) | R2 | Projection lists admitted tags in order and preserves whether each carries a payload. | The caller supplies the carrier and cases. |
 | [JSON field plans](record.rs) | R2 | Each source field in a successful plan maps to a target by name or tuple index. Every populated slot identifies its source and both types. | Target-only fields, conversions and recursive plans require separate checks. |
 | [JSON absence](../crates/perry-mir/src/attrs/absence.rs) | R3 | Schema admission requires every possible marker to have an allowed [serialized form](native.rs). Null survives. Undefined and omitted values yield omission in objects, null in arrays and no text at the root. | The caller supplies the position and marker sets. Codec execution and numeric conversion remain open. |
@@ -147,10 +149,6 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `std_json_instanceof` | Compare the class of the value and ignore its prototype | `object_test::exports_observe_changes_that_other_exports_made` |
 | `invoke_replaceable` | Call the built-in without comparing it with the member that the receiver holds | `cases/prototypes.ts` |
 | `Solver::may_resolve_natively` | Judge an array by its class only | `object_test::exports_observe_changes_that_other_exports_made` |
-| `Ty::array_key` | Keep the element type although the storage is dynamic | Array views |
-| `Ty::array_key` | Mark an undeclared array with a known element type as declared | Array views |
-| `Ty::yielded` | Yield dynamic elements for a declared array | Array views |
-| `Placement::declares` | Leave the arrays in collection entries undeclared | Array views |
 | `Solver::align_layouts` | Keep the arguments of one instance apart once they differ | `ecma.command.inferred-arrays` |
 | `Body::misses_changes` | Count only host entries as bodies without a call edge | Unreported changes |
 | `Property::unresolved` | Return argument keys unchanged | Key projection |

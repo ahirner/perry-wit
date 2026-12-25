@@ -137,13 +137,41 @@ impl<'s> FunctionBuilder<'s, '_> {
         )
     }
 
-    /// A fresh `[first, second]` tuple.
-    pub(crate) fn pair(&mut self, ctx: &mut Context, first: Value, second: Value) -> Result<Value> {
-        let (first_ty, second_ty) = (first.get_type(ctx), second.get_type(ctx));
-        let tuple_rec =
-            self.shapes
-                .positional_record(ctx, RecordKind::Tuple, [first_ty, second_ty])?;
-        Ok(self.emit_value(AllocOp::new(ctx, tuple_rec, vec![first, second]), ctx))
+    pub(in crate::lower) fn pair(
+        &mut self,
+        ctx: &mut Context,
+        fields: [Value; 2],
+        expected: Option<TypeHandle>,
+    ) -> Result<Value> {
+        let expected = expected.map(|ty| present_type(ctx, ty));
+        let list = expected.and_then(|ty| match perry_mir::typed::<ArrayType>(ctx, ty) {
+            Some(array) => Some(array.deref(ctx).element()),
+            None => ty.deref(ctx).is::<JsonType>().then_some(ty),
+        });
+        if let Some(element) = list {
+            let items = self.fit_all(ctx, fields, [element; 2])?;
+            return Ok(self.emit_value(ArrayNewOp::new(ctx, element, items), ctx));
+        }
+        let record = expected.and_then(|ty| perry_mir::typed::<RecordType>(ctx, ty));
+        let slots = record.and_then(|record| {
+            let record = record.deref(ctx);
+            Some([record.field("_0")?.1, record.field("_1")?.1])
+        });
+        let slots = slots.unwrap_or_else(|| fields.map(|field| field.get_type(ctx)));
+        let tuple = (self.shapes).positional_record(ctx, RecordKind::Tuple, slots)?;
+        let fields = self.fit_all(ctx, fields, slots)?;
+        Ok(self.emit_value(AllocOp::new(ctx, tuple, fields), ctx))
+    }
+
+    fn fit_all(
+        &mut self,
+        ctx: &mut Context,
+        values: [Value; 2],
+        types: [TypeHandle; 2],
+    ) -> Result<Vec<Value>> {
+        (values.into_iter().zip(types))
+            .map(|(value, ty)| self.fit(ctx, value, ty))
+            .collect()
     }
 
     pub(super) fn new_collection_cursor(

@@ -436,7 +436,7 @@ impl<'h> Shapes<'h, Preparing<'_>> {
         class: Option<(InstanceKey, crate::shapes::ClassShape<'h>)>,
     ) -> Result<TypeHandle> {
         let props = if class.is_none() {
-            self.types.source.record_layout(props).unwrap_or(props)
+            self.types.source.declared_layout(props).unwrap_or(props)
         } else {
             props
         };

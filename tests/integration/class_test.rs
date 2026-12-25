@@ -142,7 +142,7 @@ export function collected(): number {
     if (pair.values.length !== 2 || empty.values.length !== 0 || word.values[0] !== "abc") return -1;
     return pair.values[0] + pair.values[1];
 }
-export function views() {
+export function views(): number {
     const patched = new Int32Array([1, 2]);
     const plain = new Int32Array([3, 4]);
     new Patch(patched);

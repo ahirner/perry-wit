@@ -174,7 +174,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let element = JsonType::get(ctx).into();
         if let Arguments::Packed(list) = args {
             let list = self.expression(ctx, list)?;
-            return self.fit(ctx, list, ArrayType::get(ctx, element).into());
+            return self.array_of(ctx, list, element);
         }
         if let Some(args) = args.plain() {
             let values = self.dynamic_arguments(ctx, args)?;
@@ -732,7 +732,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             let copy = self
                 .runtime_call(ctx, Runtime::CloneData, &[boxed])?
                 .ok_or_else(|| internal!("missing dynamic clone"))?;
-            return self.fit(ctx, copy, ty);
+            return if ty.deref(ctx).is::<JsonType>() {
+                Ok(copy)
+            } else {
+                self.decode_json(ctx, copy, ty)
+            };
         }
         if element.is_some() {
             let copy = self.emit_value(ConcatOp::from_sources(ctx, vec![val]), ctx);
@@ -898,7 +902,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let input = match perry_mir::typed::<ArrayType>(ctx, array.get_type(ctx)) {
             Some(ty) if ty.deref(ctx).element() == promise => return Ok(array),
             Some(_) => Input::Array(array, Holes::Dense),
-            None => self.iterable_input(ctx, array)?,
+            None => self.iterable_input(ctx, array, None)?,
         };
         self.collect_items(ctx, input, |b, ctx, item, _, _| {
             let value = match plan {

@@ -133,16 +133,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             } else {
                 self.truthy(ctx, value)?
             };
-            let valid = self.new_block(ctx, "executor_callable");
-            let invalid = self.new_block(ctx, "executor_absent");
-            self.branch(ctx, callable, valid, invalid);
-            self.switch_to(invalid);
-            self.raise_error(
-                ctx,
-                ErrorKind::TypeError,
-                "Promise executor is not a function",
-            );
-            self.switch_to(valid);
+            let invalid = self.not(ctx, callable);
+            let message = "Promise executor is not a function";
+            self.raise_if(ctx, invalid, ErrorKind::TypeError, message);
         }
         let settled = self.shapes.specialization.locations[value_loc];
         let settled = self

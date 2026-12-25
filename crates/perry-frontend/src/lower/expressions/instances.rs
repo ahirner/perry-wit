@@ -70,6 +70,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             // change an array's element layout or reinterpret another object.
             if perry_mir::value_tag(ctx, present_type(ctx, target)).is_some() {
                 b.fit(ctx, value, target).map(Some)
+            } else if value.get_type(ctx).deref(ctx).is::<JsonType>()
+                && perry_mir::JsonSchema::supports_descriptor(ctx, target)
+            {
+                b.decode_json(ctx, value, target).map(Some)
             } else if perry_mir::absence(ctx, target).is_none() {
                 b.defined(ctx, value).map(Some)
             } else {
@@ -282,13 +286,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let current = self.load(ctx, slot)?;
                 let missing = self.absence_match(ctx, current, Absence::Undefined)?;
                 let duplicate = self.not(ctx, missing);
-                let next = self.enter_case(ctx, duplicate);
-                self.raise_error(
-                    ctx,
-                    ErrorKind::ReferenceError,
-                    "Super constructor may only be called once",
-                );
-                self.switch_to(next);
+                let message = "Super constructor may only be called once";
+                self.raise_if(ctx, duplicate, ErrorKind::ReferenceError, message);
                 self.store(ctx, slot, instance);
                 self.initialize_class_fields(ctx, instance, class)?;
                 instance

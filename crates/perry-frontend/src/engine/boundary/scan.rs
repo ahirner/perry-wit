@@ -145,11 +145,9 @@ impl<'h> ModuleIndex<'h> {
                                 scan.types.intern_hir(scan.ctx, ty, true);
                         }
                         self.locals.rows[local].role = iteration;
-                        if !matches!(iteration, Some(hir_compat::Binding::Element)) {
-                            scan.bindings
-                                .slot(activation)
-                                .push((local, Binding::Local(name)));
-                        }
+                        scan.bindings
+                            .slot(activation)
+                            .push((local, Binding::Local(name)));
                         local
                     });
                     if existing.is_some() && !lexical {
@@ -436,14 +434,14 @@ impl<'h> ModuleIndex<'h> {
             Expr::JsonParseTyped { ty, .. } => self
                 .expressions
                 .annotations
-                .set(site, scan.types.intern_hir(scan.ctx, ty, true)),
+                .set(site, scan.types.type_argument(scan.ctx, ty)),
             _ if let Some(constructor) = constructors::collection(expr)
                 && !constructor.types.is_empty() =>
             {
                 let args: Vec<_> = constructor
                     .types
                     .iter()
-                    .map(|ty| scan.types.intern_hir(scan.ctx, ty, true))
+                    .map(|ty| scan.types.type_argument(scan.ctx, ty))
                     .collect();
                 let base = crate::shapes::TypeName::new(scan.ctx, constructor.name.into());
                 self.expressions
@@ -494,7 +492,7 @@ impl<'h> ModuleIndex<'h> {
             if let Some(ty) = type_args.first() {
                 self.expressions
                     .annotations
-                    .set(site, scan.types.intern_hir(scan.ctx, ty, true));
+                    .set(site, scan.types.type_argument(scan.ctx, ty));
             }
             let offset = *byte_offset;
             use perry_mir::SettleKind;

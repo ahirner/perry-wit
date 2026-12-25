@@ -1,4 +1,4 @@
-use crate::{shape::RegexShape, algebra::grouped, adapters::{before, form, items, ordered}, law::Order, form::{Content, admits, all_known, named, plain, any, alternatives, canonical, carried, fits, held, holds_all, known, single, within}};
+use crate::{shape::RegexShape, algebra::grouped, adapters::{before, form, items, ordered}, law::Order, form::{Content, admits, itemizes, all_known, named, plain, any, alternatives, canonical, carried, fits, held, holds_all, known, single, within}};
 verus! {
 broadcast use { crate::adapters::sound, crate::form::laws::lists, crate::law::dominated, crate::law::reflexive, laws::grown };
 use laws::inserted;

@@ -34,12 +34,13 @@ impl TypeTable {
         finish(self, flat)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match form::<TyKind>(ty) { TyKind::Array(e) => out == e, TyKind::Tuple(l) => holds_all(items(l), out), _ => true }))]
-    pub(super) fn element(&mut self, ty: Ty) -> Ty {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures itemizes(ty, out)))]
+    pub(in crate::engine) fn element(&mut self, ty: Ty) -> Ty {
         match self.kind(ty) {
+            TyKind::Bottom | TyKind::Never | TyKind::Open => ty,
             TyKind::Array(element) => element,
             TyKind::Tuple(span) => self.union_span(span),
-            _ => Ty::NEVER,
+            _ => Ty::DYNAMIC,
         }
     }
 }

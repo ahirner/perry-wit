@@ -954,6 +954,7 @@ world boundary {
     record packet { bytes: list<u8>, parts: list<list<u8>> }
     record named { name: option<string>, bytes: option<list<u8>> }
     export decode: func(text: string) -> result<string, string>;
+    export parse: func(text: string) -> result<string, string>;
     export fields: func(text: string) -> fields;
     export packet: func(text: string) -> packet;
     export maybe: func(text: string) -> option<list<u8>>;
@@ -998,10 +999,17 @@ export function decode(text: string) {
         return JSON.stringify(decoded) + ":" + JSON.stringify(again);
     } catch (e) { throw "invalid schema"; }
 }
+export function parse(text: string) {
+    try {
+        const parsed: Document = JSON.parse(text);
+        return JSON.stringify(parsed);
+    } catch (e) { throw "invalid schema"; }
+}
 "#,
     )?;
     let good = r#"{"rows":[{"count":1,"label":"é","active":true}],"title":"ok"}"#;
-    component.check("decode", (good,), &Ok::<_, String>(r#"{"rows":[{"count":99,"label":"é","active":true}],"title":"ok"}:{"rows":[{"count":1,"label":"é","active":true}],"title":"ok"}"#.to_owned()))?;
+    component.check("decode", (good,), &Ok::<_, String>(r#"{"rows":[{"count":99,"label":"é","active":true}],"title":"ok"}:{"rows":[{"count":99,"label":"é","active":true}],"title":"ok"}"#.to_owned()))?;
+    component.check("parse", (good,), &Ok::<_, String>(good.to_owned()))?;
     let invalid_schema = Err::<String, _>("invalid schema".to_owned());
     for invalid in [
         "null",
@@ -1011,7 +1019,7 @@ export function decode(text: string) {
         r#"{"rows":[{"count":null,"label":"x","active":true}],"title":"x"}"#,
         r#"{"rows":[{"count":1,"label":false,"active":true}],"title":"x"}"#,
     ] {
-        component.check("decode", (invalid,), &invalid_schema)?;
+        component.check("parse", (invalid,), &invalid_schema)?;
     }
     let fields = Fields {
         names: vec!["a".into(), "é".into()],

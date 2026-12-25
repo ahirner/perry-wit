@@ -94,6 +94,7 @@ impl Shapes<'_, Preparing<'_>> {
             }));
         }
         Ok(Some(match (name, arguments) {
+            ("Iterable", _) => perry_mir::JsonType::get(ctx).into(),
             (name, _) if crate::engine::builtins::GeneratorKind::from_name(name).is_some() => {
                 perry_mir::JsonType::get(ctx).into()
             }

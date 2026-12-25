@@ -255,12 +255,7 @@ pub(crate) type DispatchArms = Interned<ArmsId, Box<[DispatchArm]>>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ValueCoercion {
     Tag(FuncIdentity, Ty),
-    Widen {
-        from: Ty,
-        to: Ty,
-    },
-    /// A tuple read as the array `Ty` of its elements, which lowering copies it into.
-    Elements(Ty),
+    Widen { from: Ty, to: Ty },
 }
 
 impl ValueCoercion {
@@ -271,11 +266,12 @@ impl ValueCoercion {
         capture_free: &BitSet,
         escaping: &BitSet,
     ) -> Option<Self> {
-        if from == to || !types.is_tagged_func_union(to, capture_free, escaping) {
-            return None;
-        }
+        let tagged = types.is_tagged_func_union(to, capture_free, escaping);
         match types.kind(from) {
-            TyKind::Func(id) if id.zero_sized(capture_free) => Some(Self::Tag(id, to)),
+            TyKind::Func(id) if id.zero_sized(capture_free) && (tagged || from == to) => {
+                Some(Self::Tag(id, to))
+            }
+            _ if from == to || !tagged => None,
             TyKind::Func(id) if escaping.contains(id.template.index()) => {
                 Some(Self::Widen { from, to })
             }
@@ -290,7 +286,7 @@ impl ValueCoercion {
     }
 
     pub(crate) fn reads_operand(self) -> bool {
-        matches!(self, Self::Widen { .. } | Self::Elements(_))
+        matches!(self, Self::Widen { .. })
     }
 }
 
@@ -480,6 +476,7 @@ pub(crate) struct SiteEntry {
     pub(crate) throw_payload: Option<Ty>,
     pub(crate) erased: bool,
     pub(crate) resolution: Option<SiteResolution>,
+    pub(in crate::engine) layout: Option<LocId>,
     pub(crate) conversion: Option<ValueCoercion>,
 }
 
@@ -550,6 +547,8 @@ pub(crate) struct Solved {
     pub(in crate::engine) live_helpers: std::collections::BTreeSet<HelperId>,
     pub(crate) escaping_env_templates: BitSet,
 
+    pub(crate) objects: BitSet,
+    pub(crate) declared: IdxVec<Ty, Option<LocId>>,
     pub(crate) self_nested_locs: BitSet,
     pub(crate) flags: super::ProgramFlags,
     pub(in crate::engine) builtins: Vec<super::super::InstalledBuiltin>,

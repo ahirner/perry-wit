@@ -96,7 +96,6 @@ checked!(fields, "../crates/perry-frontend/src/engine/types/fields.rs", "fields.
 checked!(unions, "../crates/perry-frontend/src/engine/types/unions.rs", "unions.rs");
 checked!(algebra, "../crates/perry-frontend/src/engine/types/algebra.rs", "algebra.rs");
 checked!(joins, "../crates/perry-frontend/src/engine/types/joins.rs", "joins.rs");
-checked!(arrays, "../crates/perry-frontend/src/engine/types/arrays.rs", "arrays.rs");
 checked!(slots, "../crates/perry-frontend/src/engine/types/slots.rs", "slots.rs");
 checked!(records, "../crates/perry-frontend/src/engine/types/records.rs", "records.rs");
 mod properties {

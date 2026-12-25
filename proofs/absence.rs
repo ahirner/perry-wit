@@ -7,9 +7,6 @@ impl Order for Absence {
 }
 pub open spec fn state(v: Absent) -> Absence { if v is Null { Absence::Null } else { Absence::Undefined } }
 pub open spec fn holds(states: Option<Absence>, v: Absent) -> bool { Some(state(v)).le(states) }
-pub open spec fn shared(declared: Option<Absence>, stored: Option<Absence>, out: Option<Absence>) -> bool {
-    forall |v: Absent| #[trigger] holds(out, v) == (holds(declared, v) || holds(stored, v))
-}
 pub open spec fn refined(a: Absence, test: Absence, truth: bool, out: Option<Absence>) -> bool {
     forall |v: Absent| #[trigger] holds(out, v) == (holds(Some(a), v) && holds(Some(test), v) == truth)
 }

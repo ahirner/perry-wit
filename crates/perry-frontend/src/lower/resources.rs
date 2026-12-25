@@ -85,7 +85,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                 );
             }
         }
-        let result = match target.try_map(|id| self.signatures.solved.instance(id))? {
+        let target = target.try_map(|id| self.signatures.solved.instance(id))?;
+        if let Target::Function(signature) = target {
+            for (arg, param) in args.iter_mut().zip(&signature.params) {
+                *arg = self.boundary_fit(ctx, *arg, param.binding.carrier)?;
+            }
+        }
+        let result = match target {
             // An async adapter returns the value its target's promise settles with.
             Target::Function(id) | Target::Static(_, id) | Target::Method(_, id) => self
                 .call_values(ctx, id, args.into_iter())?

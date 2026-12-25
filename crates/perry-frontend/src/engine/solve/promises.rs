@@ -45,7 +45,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if actual == Ty::DYNAMIC {
             return promise;
         }
-        let fulfilled = self.result_layout(reader, declared, actual);
+        let fulfilled = self.stored_layout(declared, actual);
         let reason = self.promise_reason(reader, promise);
         self.types.promise_rejecting(fulfilled, reason)
     }
@@ -217,8 +217,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return Ok(None);
         }
-        let Some(item) = builtins::iterated_element(self.ctx, self.decls, self.types, source)
-        else {
+        let Some(item) = self.iterated_item(source) else {
             return Ok(None);
         };
         let mut item = self.element_read(reader, operand, source, item);

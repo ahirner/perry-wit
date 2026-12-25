@@ -56,6 +56,14 @@ impl TypeTable {
         true
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == vacant(ty)))]
+    pub(crate) fn is_nullish_only(&self, ty: Ty) -> bool {
+        self.alternatives(&ty).iter().all(
+            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == ty.absence().is_some()))]
+            |ty: &Ty| -> bool { ty.absence().is_some() },
+        )
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.reference == refers(ty), out.function == calls(ty)))]
     pub(crate) fn contents(&self, ty: Ty) -> Contents {
         let mut flags = Contents {
@@ -79,7 +87,6 @@ impl TypeTable {
 pub(super) enum Context {
     Inferred,
     Result,
-    Storage,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures context is Result && out == Some(true) ==> within(actual, expected)))]
@@ -93,7 +100,7 @@ pub(super) fn accepts(
         return Some(true);
     }
     if expected == Ty::DYNAMIC {
-        return Some(context != Context::Storage);
+        return Some(true);
     }
     let wanted = types.kind(expected).scalar();
     let source = types.kind(actual);
@@ -101,9 +108,8 @@ pub(super) fn accepts(
     if wanted.is_none() && expected != Ty::NEVER {
         return None;
     }
-    if context == Context::Storage
-        || (context == Context::Inferred
-            && matches!(source, TyKind::BooleanLiteral(_) | TyKind::NumberLiteral(_)))
+    if context == Context::Inferred
+        && matches!(source, TyKind::BooleanLiteral(_) | TyKind::NumberLiteral(_))
     {
         return Some(false);
     }

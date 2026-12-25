@@ -215,6 +215,44 @@ impl TypeContext for TypeTable {
 }
 
 impl TypeTable {
+    pub(in crate::engine) fn paired_slots(
+        &self,
+        left: TyKind,
+        right: TyKind,
+    ) -> Option<ChildPairs> {
+        let (a, b) = match (left, right) {
+            (TyKind::Object { props: a, .. }, TyKind::Object { props: b, .. }) => (a, b),
+            (TyKind::Generic { .. }, _) => return ChildPairs::new(left, right),
+            _ => return self.paired_tuples(left, right),
+        };
+        let (fields, others) = (self.object_slice(a), self.object_slice(b));
+        let same = fields.len() == others.len()
+            && (fields.iter().enumerate())
+                .all(|(i, field)| self.matching_field(b, i, field.name).is_some());
+        same.then(|| ChildPairs::new(left, right)).flatten()
+    }
+
+    /// Whether two layouts can describe one object. They need the same slots, and no slot can
+    /// hold literals that exclude each other, as the tags of two union arms do.
+    pub(in crate::engine) fn describe_one_object(&self, left: TyKind, right: TyKind) -> bool {
+        let Some(mut slots) = self.paired_slots(left, right) else {
+            return false;
+        };
+        while let Some((left, right)) = slots.next_match(self) {
+            let [left, right] = [&left, &right].map(|ty| self.alternatives(ty));
+            let literal = |ty: &Ty| {
+                matches!(
+                    self.kind(*ty),
+                    TyKind::Literal(_) | TyKind::NumberLiteral(_) | TyKind::BooleanLiteral(_)
+                )
+            };
+            if left.iter().chain(right).all(literal) && !left.iter().any(|ty| right.contains(ty)) {
+                return false;
+            }
+        }
+        true
+    }
+
     pub(in crate::engine) fn paired_tuples(
         &self,
         left: TyKind,
@@ -239,7 +277,7 @@ impl TypeTable {
         }
     }
 
-    fn dynamic_any(&mut self, ty: Ty) -> Ty {
+    pub(super) fn dynamic_any(&mut self, ty: Ty) -> Ty {
         if ty == Ty::OPEN {
             return Ty::DYNAMIC;
         }

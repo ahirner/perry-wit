@@ -23,7 +23,7 @@ impl<'h> Solver<'h, '_> {
                 }
             } else {
                 spread.get_or_insert(values.len());
-                let element = self.types.listed(value.ty);
+                let element = self.listed_element(site, value.ty);
                 let origin = match mode {
                     ArgumentMode::Spread => self.iterator_item(site, value, None),
                     ArgumentMode::Indexed if element.is_none() => {

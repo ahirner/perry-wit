@@ -3,12 +3,14 @@ use super::{
 };
 use perry_mir::join::Monotone;
 
-pub(super) const MAX_TYPE_DEPTH: u8 = 16;
+pub(in crate::engine) const MAX_TYPE_DEPTH: u8 = 16;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
     Plain,
     Bounded,
+    /// Two layouts of one object pair whatever they hold.
+    Layout,
     Reasons,
 }
 
@@ -18,19 +20,21 @@ fn merge(types: &mut TypeTable, a: Ty, b: Ty, mode: Mode) -> (Ty, bool) {
     if let Some(joined) = immediate(types, a, b) {
         return (joined, false);
     }
+    let one = matches!(mode, Mode::Layout);
     let joined = if matches!(mode, Mode::Reasons) {
         types.union(&[a, b])
-    } else if let Some(record) = records::join_records(types, a, b) {
+    } else if let Some(record) = records::join_records(types, a, b, one) {
         record
     } else {
-        types.join_distinct(a, b)
+        types.join_distinct(a, b, one)
     };
     if matches!(mode, Mode::Plain) {
         return (joined, false);
     }
     let prior = types.depth(a);
     let depth = types.depth(joined);
-    if prior > 0
+    if !one
+        && prior > 0
         && depth > prior
         && types.alternatives(&joined).binary_search(&a).is_err()
         && types.contains_ty(joined, a)
@@ -66,6 +70,12 @@ impl TypeTable {
         merge(self, old, value, Mode::Bounded)
     }
 
+    #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(old, out.0), within(value, out.0)))]
+    pub(crate) fn join_layout(&mut self, old: Ty, value: Ty) -> (Ty, bool) {
+        merge(self, old, value, Mode::Layout)
+    }
+
     /// Keep each thrown representation distinct: the catch receives the actual payload.
     #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(old, out), within(value, out)))]
@@ -83,7 +93,7 @@ impl TypeTable {
 
     #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires settles(a, b, None), ensures joins(a, b, out)))]
-    fn join_distinct(&mut self, a: Ty, b: Ty) -> Ty {
+    fn join_distinct(&mut self, a: Ty, b: Ty, one: bool) -> Ty {
         match (self.kind(a), self.kind(b)) {
             (TyKind::Union(_), _) | (_, TyKind::Union(_)) => self.join_members(a, b),
             (TyKind::Caught(left), TyKind::Caught(right)) => {
@@ -115,22 +125,20 @@ impl TypeTable {
                 },
             ) if base == other
                 && self.ty_slice(left).len() == self.ty_slice(right).len()
-                && self.same_shape(a, b, false) =>
+                && self.layout(a) == self.layout(b)
+                && (one || self.layout(a).is_some() || self.same_shape(a, b, false)) =>
             {
                 let args = self.join_each(left, right);
                 let args = self.type_list(&args);
-                self.intern_kind(TyKind::Generic { base, args })
+                self.rebuild(a, self.kind(a), TyKind::Generic { base, args })
             }
             (TyKind::Tuple(left), TyKind::Tuple(right))
                 if self.ty_slice(left).len() == self.ty_slice(right).len()
-                    && (self.layout(a).is_none()
-                        || self.layout(b).is_none()
-                        || self.layout(a) == self.layout(b)) =>
+                    && self.layout(a) == self.layout(b) =>
             {
                 let items = self.join_each(left, right);
                 let items = self.type_list(&items);
-                let stored = if self.layout(a).is_some() { a } else { b };
-                self.rebuild(stored, self.kind(stored), TyKind::Tuple(items))
+                self.rebuild(a, self.kind(a), TyKind::Tuple(items))
             }
             // A tuple that meets another list widens to the array of their elements, as
             // TypeScript types the literal outside a tuple context.

@@ -12,18 +12,23 @@ use perry_hir::{
 };
 use perry_mir::join::Monotone;
 
-/// Access path rooted at a local through property reads, such as `x` or `x.a.b`.
+/// Access path rooted at a local or at `this` through property reads, such as `x` or `x.a.b`.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
-pub(crate) struct Path<'s>(LocalId, Vec<&'s str>);
+pub(crate) struct Path<'s>(Option<LocalId>, Vec<&'s str>);
 
 impl<'s> Path<'s> {
     /// The path of the local itself.
     pub(crate) fn local(id: LocalId) -> Self {
-        Self(id, Vec::new())
+        Self(Some(id), Vec::new())
     }
 
-    /// The local the path starts at.
-    fn root(&self) -> LocalId {
+    pub(crate) fn field(mut self, name: &'s str) -> Self {
+        self.1.push(name);
+        self
+    }
+
+    /// The local the path starts at, or `None` for `this`.
+    fn root(&self) -> Option<LocalId> {
         self.0
     }
 }
@@ -31,14 +36,11 @@ impl<'s> Path<'s> {
 /// The access path `expr` reads, or `None` when it is not a local or a property chain on one.
 pub(crate) fn path(expr: &Expr) -> Option<Path<'_>> {
     match expr {
-        Expr::LocalGet(id) => Some(Path(*id, vec![])),
+        Expr::LocalGet(id) => Some(Path::local(*id)),
+        Expr::This => Some(Path(None, Vec::new())),
         Expr::PropertyGet {
             object, property, ..
-        } => {
-            let mut path = path(object)?;
-            path.1.push(property.as_str());
-            Some(path)
-        }
+        } => Some(path(object)?.field(property)),
         _ => None,
     }
 }
@@ -324,11 +326,12 @@ impl<'s> Guards<'s> {
                 }
                 return;
             }
-            Expr::LocalGet(local) if truth => {
-                self.exclude(Path::local(*local), Absence::Both);
+            _ => {
+                if truth && let Some(path) = path(test) {
+                    self.exclude(path, Absence::Both);
+                }
                 return;
             }
-            _ => return,
         };
         match op {
             CompareOp::Eq => self.equality(left, right, truth),
@@ -412,14 +415,14 @@ impl<'s> Guards<'s> {
 
     pub(crate) fn invalidate_binding(&mut self, local: LocalId) {
         self.invalidate(|guard| {
-            guard.path.root() == local && guard.fact != Fact::Assigned
+            guard.path.root() == Some(local) && guard.fact != Fact::Assigned
                 || matches!(guard.fact, Fact::Present(key, _) if key == local)
         });
     }
 
     pub(crate) fn invalidate_writes(
         &mut self,
-        mut affected: impl FnMut(LocalId, &[&str], Option<&str>) -> bool,
+        mut affected: impl FnMut(Option<LocalId>, &[&str], Option<&str>) -> bool,
     ) {
         self.invalidate(|guard| {
             let tag = match guard.fact {

@@ -129,7 +129,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .filter(|_| view.takes_receiver())
             .map(Receiver::Object);
         let (parameters, given) = if source.is_some() {
-            self.call_parameters(s.inst, view, (arg_tys, spread))
+            self.call_parameters(view, (arg_tys, spread))
         } else {
             (arg_tys.into(), Some(arg_tys.len()))
         };

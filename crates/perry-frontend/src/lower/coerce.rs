@@ -128,10 +128,17 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let locations = &self.shapes.locations;
         use crate::engine::types::LocalFlags;
-        let dynamic_or_asserted = if let Some((Expr::LocalGet(id), _)) = hir_compat::member(site) {
+        let object = hir_compat::member(site).map(|(object, _)| object);
+        let root = std::iter::successors(object, |&part| {
+            hir_compat::member(part).map(|(object, _)| object)
+        })
+        .last();
+        let dynamic_or_asserted = if let Some(Expr::LocalGet(id)) = root {
             let info = self.shapes.specialization.instances.local(*id)?;
             info.declared_dynamic()
-                || info.flags.contains(LocalFlags::NON_NULL_ASSERTION) && !info.reassigned()
+                || matches!(object, Some(Expr::LocalGet(_)))
+                    && info.flags.contains(LocalFlags::NON_NULL_ASSERTION)
+                    && !info.reassigned()
         } else {
             false
         };
@@ -268,6 +275,15 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let Some(stored) = self.stored_object(ctx, value, target) {
             return Ok(stored);
         }
+        if let (Some(from), Some(to)) = (
+            perry_mir::typed::<RecordType>(ctx, ty),
+            perry_mir::typed::<RecordType>(ctx, wanted),
+        ) && from.deref(ctx).kind() == RecordKind::Callable
+            && to.deref(ctx).kind() == RecordKind::Callable
+        {
+            let function = self.copy_record(ctx, value, to, Self::fit)?;
+            return self.fit(ctx, function, target);
+        }
         if wanted.deref(ctx).is::<JsonType>() {
             let boxed = self.box_json(ctx, value)?;
             return self.fit(ctx, boxed, target);
@@ -382,6 +398,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         target: TypeHandle,
     ) -> Result<Value> {
         let ty = value.get_type(ctx);
+        if perry_mir::can_widen(ctx, ty, target) {
+            return self.fit(ctx, value, target);
+        }
         let elements =
             |ty| perry_mir::typed::<ArrayType>(ctx, ty).map(|array| array.deref(ctx).element());
         if let (Some(from), Some(to)) = (elements(ty), elements(target))
@@ -395,10 +414,46 @@ impl<'s> FunctionBuilder<'s, '_> {
             )?;
             return self.fit(ctx, converted, target);
         }
+        let slots = |ty| {
+            let record = perry_mir::typed::<RecordType>(ctx, ty)?;
+            let record = record.deref(ctx);
+            record
+                .is_tuple()
+                .then(|| record.fields().ok().map(<[_]>::to_vec))?
+        };
+        if let (Some(slots), Some(element)) = (slots(ty), elements(target)) {
+            let mut items = Vec::with_capacity(slots.len());
+            for (slot, _) in &slots {
+                let item = self.record_field(ctx, value, slot)?;
+                items.push(self.boundary_fit(ctx, item, element)?);
+            }
+            return Ok(self.emit_value(ArrayNewOp::new(ctx, element, items), ctx));
+        }
+        if elements(ty).is_some()
+            && let Some(slots) = slots(target)
+            && let Some(record) = perry_mir::typed::<RecordType>(ctx, target)
+        {
+            let length = self.array_length(ctx, value);
+            let expected = self.number(ctx, slots.len() as f64);
+            let differs = self.compare(ctx, CompareKind::Ne, length, expected);
+            let message = "The array does not have the length of its tuple type";
+            self.raise_if(ctx, differs, ErrorKind::TypeError, message);
+            let mut items = Vec::with_capacity(slots.len());
+            for (index, (_, slot)) in slots.into_iter().enumerate() {
+                let index = self.number(ctx, index as f64);
+                let item = self.array_value(ctx, value, index)?;
+                items.push(self.boundary_fit(ctx, item, slot)?);
+            }
+            return Ok(self.emit_value(AllocOp::new(ctx, record, items), ctx));
+        }
         // An absent dynamic value is the dynamic value `undefined`, which converts as one.
         if optional_value(ctx, ty).is_some_and(|payload| payload.deref(ctx).is::<JsonType>()) {
             let boxed = self.box_json(ctx, value)?;
             return self.boundary_fit(ctx, boxed, target);
+        }
+        if optional_value(ctx, ty).is_some() && optional_value(ctx, target).is_none() {
+            let present = self.defined(ctx, value)?;
+            return self.boundary_fit(ctx, present, target);
         }
         if ty.deref(ctx).is::<JsonType>() && ty != target {
             if target.deref(ctx).is::<BytesType>() {
@@ -427,6 +482,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             if let Some(parts) = self.dynamic_parts(ctx, target)? {
                 let decoded = self.decode_json(ctx, value, parts)?;
                 return self.boundary_fit(ctx, decoded, target);
+            }
+            if matches!(Kind::of(ctx, target), Some(Kind::Array | Kind::Record)) {
+                return self.decode_json(ctx, value, target);
             }
         }
         if ty != target

@@ -185,3 +185,9 @@ stack.push(4); stack.push(5);
 for (let i = 0; i < 4; i++) popped = popped * 10 + (stack.pop() ?? 0);
 stack.push(6);
 console.log("kept-keys", kept[minus], popped, stack.size, stack.items.length, stack.items[-2], JSON.stringify({ ...stack.items }), JSON.stringify(stack.items));
+{
+  const values: number[] = [10, 20];
+  const segments: number[][] = [values, values];
+  delete segments[0];
+  console.log("spread-after-delete", segments.length, 0 in segments, [1].concat(...segments.slice(1)).join());
+}

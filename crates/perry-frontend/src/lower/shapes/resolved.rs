@@ -89,16 +89,24 @@ impl Shapes<'_, Preparing<'_>> {
         };
         let source = &self.types.source;
         let kind = source.kind(ty);
-        let kind = if let Some(loc) = source.list_layout(ty)
-            && (!matches!(kind, TyKind::Tuple(_)) || facts.locations[loc] != Ty::BOTTOM)
-        {
-            TyKind::Cell {
+        let kind = match source.object_layout(ty) {
+            Some(loc) if facts.objects.contains(loc.index()) => source.kind(facts.locations[loc]),
+            Some(loc) => TyKind::Cell {
                 loc,
                 kind: CellKind::Array,
-            }
-        } else {
-            kind
+            },
+            None => kind,
         };
+        if let Some(loc) = facts.declared.get(ty).copied().flatten()
+            && !facts.objects.contains(loc.index())
+            && !matches!(kind, TyKind::Tuple(_) | TyKind::Cell { .. })
+            && !visiting.contains(&loc)
+        {
+            visiting.push(loc);
+            let carrier = dict(self, facts.locations[loc], visiting)?;
+            visiting.pop();
+            return Ok(BindingType::plain(carrier));
+        }
         let carrier = match kind {
             TyKind::Open | TyKind::Bottom => return Err(missing_type_annotation()),
             TyKind::Never => perry_mir::NeverType::get(ctx).into(),
@@ -182,7 +190,7 @@ impl Shapes<'_, Preparing<'_>> {
                     .into()
             }
             TyKind::Object { props, index: None }
-                if self.types.source.record_layout(props).is_some() =>
+                if self.types.source.declared_layout(props).is_some() =>
             {
                 self.declared_record(ctx, props, None)?
             }

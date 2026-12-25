@@ -126,7 +126,7 @@ fn range_queries_follow_actual_wrap_points() -> Result<()> {
         let mut program = Program::new(&source);
         let names = crate::world::function_names(&program.wasm)?;
         assert!(
-            names.contains(&"read"),
+            names.iter().any(|name| name.starts_with("read")),
             "inspect the retained helper and named runtime roots"
         );
         for name in names {

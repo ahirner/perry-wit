@@ -771,18 +771,21 @@ export function run() {
  return 0;
 }
 export function retained() {
- for(const input of ['{"tag":"ok","val":{"n":1},"extra":true,"extra":7}',
-                     '{"extra":7,"val":{"n":1},"tag":"ok"}']) {
+ for(const [input,expected,keys] of [
+   ['{"tag":"ok","val":{"n":1},"extra":true,"extra":7}','{"tag":"ok","val":{"n":1},"extra":7}','["tag","val","extra"]'],
+   ['{"extra":7,"val":{"n":1},"tag":"ok"}','{"extra":7,"val":{"n":1},"tag":"ok"}','["extra","val","tag"]']]) {
    const cursor:Choice = JSON.parse(input);
    const graph = JSON.parse(input);
-   const decoded:Choice = graph;
-   for(const choice of [cursor,decoded]) {
-     if(JSON.stringify(choice,(key,value) => value)!=='{"tag":"ok","val":{"n":1},"extra":7}') return 1;
+   const held:Choice = graph;
+   for(const choice of [cursor,held]) {
+     const text = choice===held ? expected : '{"tag":"ok","val":{"n":1},"extra":7}';
+     if(JSON.stringify(choice,(key,value) => value)!==text) return 1;
      const boxed:Box = {value:choice};
-     if(JSON.stringify(Object.keys(boxed.value))!=='["tag","val","extra"]') return 2;
-     const copy:Choice = boxed.value;
-     if(JSON.stringify(copy)!=='{"tag":"ok","val":{"n":1},"extra":7}') return 3;
+     if(JSON.stringify(Object.keys(boxed.value))!==(choice===held ? keys : '["tag","val","extra"]')) return 2;
+     const same:Choice = boxed.value;
+     if(same!==choice || JSON.stringify(same)!==text) return 3;
    }
+   if(held!==graph) return 9;
  }
  const empty:MaybeChoice = JSON.parse('{"val":{"n":2},"tag":"empty","extra":7}');
  if(JSON.stringify(empty,(key,value) => value)!=='{"tag":"empty","val":{"n":2},"extra":7}') return 4;
@@ -878,7 +881,7 @@ export function identity() {
  if(cast!==item || item.id!==2 || item.list.length!==2) return 3;
  const wider = error.cause as (number|undefined)[];
  numbers.push(4);
- if(wider.length!==3) return 4;
+ if(wider!==first || wider.length!==4) return 4;
  const names = ["a"];
  const raw = {names};
  const held: Box = {value:raw};

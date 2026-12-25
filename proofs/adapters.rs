@@ -276,15 +276,15 @@ pub fn integer_literal(number: f64) -> Option<i128> returns whole(number) { unim
 pub assume_specification<T>[ std::slice::from_ref::<T> ](x: &T) -> (s: &[T]) ensures s@ == seq![*x];
 pub assume_specification<T: Default>[ std::mem::take::<T> ](x: &mut T) -> (out: T) ensures out == *old(x);
 pub trait Storage: Sized { spec fn keeps(&self, before: &Self) -> bool; spec fn covered(a: Ty, b: Ty) -> bool; }
-pub struct Facts<L> { pub values: L, pub self_nested: BitSet, pub declared: BitSet, pub declared_arrays: BitSet }
+pub struct Facts<L> { pub values: L, pub self_nested: BitSet }
 impl<L: Storage> Facts<L> {
     #[verifier::external_body]
-    pub fn mark<F>(&mut self, fact: F) ensures final(self).values == old(self).values, final(self).declared == old(self).declared { unimplemented!() }
+    pub fn mark<F>(&mut self, fact: F) ensures final(self).values == old(self).values { unimplemented!() }
     #[verifier::external_body]
-    pub fn nests<K: Kind>(&mut self, types: &Table<K>, a: LocId, b: LocId) -> bool ensures final(self).values == old(self).values, final(self).declared == old(self).declared { unimplemented!() }
+    pub fn nests<K: Kind>(&mut self, types: &Table<K>, a: LocId, b: LocId) -> bool ensures final(self).values == old(self).values { unimplemented!() }
     #[verifier::external_body]
     pub fn join_layouts<K: Kind>(&mut self, types: &mut Table<K>, ty: Ty) -> (out: Ty)
-        ensures final(self).values.keeps(&old(self).values), final(self).declared == old(self).declared, L::covered(ty, out)
+        ensures final(self).values.keeps(&old(self).values), L::covered(ty, out)
     { unimplemented!() }
 }
 }

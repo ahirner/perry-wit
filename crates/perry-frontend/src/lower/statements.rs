@@ -467,7 +467,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             .storage(self.frame.owner, id)
     }
 
-    fn declared_local(
+    pub(super) fn declared_local(
         &mut self,
         ctx: &Context,
         storage: Option<crate::engine::Storage>,

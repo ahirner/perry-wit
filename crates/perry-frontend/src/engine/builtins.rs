@@ -14,13 +14,11 @@ use perry_mir::{
 use pliron::context::Context;
 
 pub(super) fn native_kind(ctx: &Context, decls: &Declarations<'_>, kind: TyKind) -> Option<Kind> {
-    let TyKind::Named(name) = kind else {
-        return None;
-    };
-    if !decls.unshadowed(name) {
-        return None;
+    match kind {
+        TyKind::Regex(_) => Some(Kind::Regex),
+        TyKind::Named(name) if decls.unshadowed(name) => Kind::builtin(name.get(ctx)),
+        _ => None,
     }
-    Kind::builtin(name.get(ctx))
 }
 
 pub(super) fn typed_array(ctx: &Context, decls: &Declarations<'_>, kind: TyKind) -> Option<Kind> {
@@ -99,6 +97,16 @@ pub(crate) fn iterable_parameter(
         return types.ty_slice(args).first().copied();
     }
     None
+}
+
+pub(crate) fn dynamic_view(
+    ctx: &Context,
+    decls: &Declarations<'_>,
+    types: &TypeTable,
+    ty: Ty,
+) -> bool {
+    generator(ctx, decls, types, ty).is_some()
+        || iterable_parameter(ctx, decls, types, ty).is_some()
 }
 
 pub(crate) fn iterated_element(
@@ -529,14 +537,6 @@ pub(crate) fn property_type(
         }
         TyKind::Object { .. } => field(types),
         kind if let Some((id, gargs)) = kind.nominal() => {
-            let base_name = id.get(ctx);
-            if base_name == "WitInput"
-                && let Some(args) = gargs
-                && let &[inner] = types.ty_slice(args)
-            {
-                let field = property_type(ctx, decls, types, inner, property)?;
-                return Some(types.wit_input(ctx, field));
-            }
             if let Some(ty) = field(types) {
                 return Some(ty);
             }

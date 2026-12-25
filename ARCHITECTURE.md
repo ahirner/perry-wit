@@ -69,7 +69,9 @@ Lowering chooses a local, a module slot or a shared cell. A [binding](docs/src/s
 
 ### Storage origins
 
-**Possible aliases constrain layout. Sharing a layout supplies no evidence of aliasing.** A logical type determines which operations a value permits. A specialization key keeps logical structure, independent of which arguments refer to the same object. A value location in `Facts` holds a logical type and its provenance. A scalar can depend on a field without referencing the object that owns it. Only physical layout locations can merge.
+**Possible aliases constrain layout. Sharing a layout supplies no evidence of aliasing.** A logical type determines which operations a value permits. A specialization key keeps logical structure, independent of which arguments refer to the same object. A value location in `Facts` holds a logical type and its provenance. A scalar can depend on a field without referencing the object that owns it.
+
+Each record, tuple, array and collection has one layout location, chosen where the program creates the object. Its type names the logical fields and that location. All objects of a declared record type share one, as do the objects of a class instance. A write through any view goes to the location of the object, so every reader sees the widened slot. Only layout locations can merge. Arrays that meet in one place merge theirs and share the wider element. Records merge if their fields match and no literal field tells them apart, which keeps the arms of a tagged union separate. A tuple that meets an array becomes a list. Objects that cannot share a location are boxed there, as is a slot that would contain its own object.
 
 An origin names an allocation, an input, a deferred read or a call outcome. An open set retains its known members. Empty sets and singletons fit in the value. Larger sets share interned slices of occupied bitmap words. Each object has slots for fields, tuple positions, array elements and other projections. Stores join the evaluated value into every possible destination. Replacing a field preserves references previously read from it. An unknown key overlaps future keys. A read subscribes to the object even before the first matching store.
 
@@ -87,7 +89,7 @@ An allocation travels with the return, throw or store that reaches it. A fresh r
 
 For `rows.push([a, "x"])`, the element slot of `rows` receives the tuple, and its first position holds a reference to `a`. A write through a wider view of `rows[0][0]` requires the allocator, call signatures, stores and reads to agree on the representation of `undefined`. Another list using that representation retains its own contents. Lowering receives the resolved layouts. The origin graph ends at inference.
 
-A structural annotation can describe a view of an existing record. Arguments and results keep the original object, including any extra fields. If a conditional selects between two records, both allocations must support the shared field layout. The compiler checks the actual allocations after substitution. A fresh literal can take its destination layout at construction.
+A structural annotation can describe a view of an existing record. Arguments and results keep the original object, including any extra fields. If a conditional selects between two records, both allocations must support the shared field layout. The compiler checks the actual allocations after substitution. A fresh literal takes the layout of its destination at construction. Storing or casting an existing object never copies it. Spread, `JSON.parse` with an expected type and export adapters create new objects and convert each item.
 
 ### Property access
 
@@ -101,7 +103,7 @@ Checking presence, inspecting a descriptor and deleting a key do not read the pr
 
 ### Narrowing
 
-The solver invalidates guards on a binding when an assignment replaces it. A property write invalidates guards on overlapping paths through any alias. Accessors contribute the writes of the functions they invoke. For a fresh, unexposed object, a read can reuse a previous store while the physical slot accommodates all reachable writes.
+The solver invalidates guards on a binding when an assignment replaces it. A property write invalidates guards on overlapping paths through any alias. An assignment of a present value then narrows the path that it wrote, unless a getter or setter lies on that path. Accessors contribute the writes of the functions they invoke. For a fresh, unexposed object, a read can reuse a previous store while the physical slot accommodates all reachable writes.
 
 Calls project writes at the earliest job in which they can occur. A queued write constrains storage immediately and affects guards after suspension. A guard must hold on every incoming path. A write after a conditional `await` can still be synchronous along a path that skipped the suspension.
 
@@ -113,7 +115,7 @@ The frontend retains intersection operands through alias expansion and type argu
 
 `ChildPairs` matches fields by name, tuple slots and parameters by position, arrays by element and promises by fulfillment. Rebuilding the left type preserves its unmatched positions. A record index or callable result has its own slot. Record joins preserve field flags and JavaScript enumeration order.
 
-`require_layout` aligns corresponding mutable positions on assignment, joins and calls. Both sides subscribe to their layout roots. Equal elements inferred from writes can remain independent until their requirements diverge. A nullish-only leaf has no embedded layout to align with a parent. Recursive records reuse their declaration's field layouts. Tuple annotations and `as const` supply positional context. A compatible list view overlaps all tuple positions. Checking an annotation or pairing a formal with an argument creates no write.
+`require_layout` aligns corresponding mutable positions on assignment, joins and calls. Both sides subscribe to their layout roots. A nullish-only leaf has no embedded layout to align with a parent. Recursive records reuse their declaration's field layouts. Tuple annotations and `as const` supply positional context. A compatible list view overlaps all tuple positions. Checking an annotation or pairing a formal with an argument creates no write.
 
 A free type parameter binds the original argument shape. Matching generic declarations pair their arguments directly. Other aliases expand under their own bindings with a bounded budget. Caller variables remain symbolic until substitution. Record fields and array method parameters give fresh literals context before conversion. A concrete element type constrains the layout of an empty literal. A callable signature leaves the layout to the functions stored there.
 
@@ -127,7 +129,7 @@ The HIR boundary separates constructor captures from source parameters and argum
 
 ### Export adaptation
 
-Each WIT export binds to a witness specialization. A boundary adapter checks and converts inferred results when the Canonical ABI requires a narrower representation. Internal calls retain the solved guest type.
+Each WIT export binds to a witness specialization. A boundary adapter converts arguments and results whose layout in the program differs from the Canonical ABI. It rejects a declared record whose layout the program widened. Internal calls retain the solved guest type.
 
 ### Exceptions
 

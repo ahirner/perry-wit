@@ -202,6 +202,8 @@ pub(crate) struct Specialization<'s> {
     pub(crate) flags: solve::ProgramFlags,
     pub(crate) builtins: Vec<InstalledBuiltin>,
     pub(crate) locations: types::IdxVec<types::LocId, types::Ty>,
+    pub(crate) objects: BitSet,
+    pub(crate) declared: types::IdxVec<types::Ty, Option<types::LocId>>,
     pub(crate) capture_free: BitSet,
 
     pub(crate) instances: InstancePlans<'s>,
@@ -333,6 +335,8 @@ pub(crate) fn lower_module<'r>(
         flags: solved.flags,
         builtins: solved.builtins,
         locations: solved.locations,
+        objects: solved.objects,
+        declared: solved.declared,
         capture_free,
 
         instances,

@@ -22,7 +22,7 @@ impl<'h> Solver<'h, '_> {
             let TyKind::Array(next) = self.types.kind(source) else {
                 return Some(false);
             };
-            if !self.is_shaped_as(next, *element.get_or_insert(next)) {
+            if next != *element.get_or_insert(next) {
                 return Some(false);
             }
         }
@@ -39,14 +39,12 @@ impl<'h> Solver<'h, '_> {
     /// The logical element guides fresh inputs. A callable annotation has no fixed layout,
     /// so its written identities determine how to represent each slot.
     pub(super) fn array_context(&mut self, reader: InstanceId, array: Ty, element: Ty) -> Ty {
-        if self.types.annotates_function(element)
-            && let Some(loc) = self.types.array_storage_loc(array)
-            && let stored = self.facts.read_storage(reader, loc).1
-            && self.types.contains_func(stored)
-        {
-            stored
-        } else {
-            element
+        match self.types.array_storage_loc(array) {
+            Some(loc) => match self.facts.read_storage(reader, loc).1 {
+                Ty::BOTTOM => element,
+                stored => stored,
+            },
+            None => element,
         }
     }
 
@@ -66,22 +64,24 @@ impl<'h> Solver<'h, '_> {
                 return Ok(Ty::BOTTOM);
             }
             self.mark_escaping_env(ty);
-            let mut stored = ty;
             if boxed {
                 self.make_dynamic(ty);
                 self.record_coercion(s.inst, item, ty, Ty::DYNAMIC);
-            } else if let Some(slot) = slot {
-                if self.types.has_func(slot) && self.types.has_func(ty) {
-                    stored = self.types.join(slot, ty);
-                }
-                self.store_element(s.inst, item, ty, stored);
             }
-            slots.push(stored);
+            slots.push(slot.map_or(ty, |slot| self.slot_layout(s.inst, (slot, slot), ty)));
         }
         if boxed {
             return Ok(self.array_object(s.inst, expr));
         }
         let ty = self.types.tuple(&slots);
+        let ty = self.located(s.inst, expr, ty, ty);
+        let layout = self.resolve_cell_read(s.inst, ty);
+        if let TyKind::Tuple(fields) = self.types.kind(layout) {
+            for (i, item) in items.iter().enumerate() {
+                let slot = self.types.ty_slice(fields)[i];
+                self.record_coercion(s.inst, item, self.operand(item).ty, slot);
+            }
+        }
         self.record_site(s.inst, expr, SiteResolution::ResultType(ty));
         Ok(ty)
     }
@@ -127,7 +127,7 @@ impl<'h> Solver<'h, '_> {
         let elem_tys = match element {
             Some(element) if element != Ty::OPEN => elements
                 .iter()
-                .map(|e| self.contextual_literal(s, e, element))
+                .map(|e| self.eval_expected(s, e, Some(element)))
                 .collect::<Result<Vec<_>>>()?,
             _ => self.eval_args(s, elements)?,
         };
@@ -200,12 +200,9 @@ impl<'h> Solver<'h, '_> {
                 }
                 perry_hir::ir::ArrayElement::Spread(e) => {
                     let input = self.eval_expr(s, e)?;
-                    let input = self.tuple_elements(s.inst, e, input);
+                    let input = self.tuple_elements(input);
                     let src = self.resolve_cell_read(s.inst, input);
-                    let element = self
-                        .iteration_of(s.inst, src, e)?
-                        .element()
-                        .unwrap_or(Ty::OPEN);
+                    let element = self.items_of(s.inst, src, e)?.unwrap_or(Ty::OPEN);
                     if self.types.has_func(element) {
                         functions.push((e, input, true));
                     }

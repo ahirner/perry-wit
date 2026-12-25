@@ -246,11 +246,16 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let value = self.expression(ctx, input)?;
         let text = self.display(ctx, value)?;
-        match expected
-            .filter(|ty| !ty.deref(ctx).is::<JsonType>() && JsonSchema::supports_cursor(ctx, *ty))
-        {
-            Some(target) => self.decode_json(ctx, text, target),
-            None => Ok(self.intrinsic(ctx, Intrinsic::JsonParse, vec![text])),
+        let target = expected.filter(|ty| {
+            !ty.deref(ctx).is::<JsonType>() && JsonSchema::supports_descriptor(ctx, *ty)
+        });
+        if let Some(target) = target.filter(|&ty| JsonSchema::supports_cursor(ctx, ty)) {
+            return self.decode_json(ctx, text, target);
+        }
+        let parsed = self.intrinsic(ctx, Intrinsic::JsonParse, vec![text]);
+        match target {
+            Some(target) => self.decode_json(ctx, parsed, target),
+            None => Ok(parsed),
         }
     }
 

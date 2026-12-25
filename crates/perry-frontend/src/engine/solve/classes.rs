@@ -69,7 +69,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         if class_name == "Promise" && class.is_none() {
             return self.eval_new_promise(s, expr, args, byte_offset);
         }
-        let arg_tys = self.eval_args(s, args)?;
+        let constructor = class.and_then(|id| self.index.class(id).ctor);
+        let context = constructor.map(|template| (template, Ty::VOID));
+        let (arg_tys, _) = self.call_inputs(s, Arguments::Plain(args), context)?;
         if let Some(cid) = class {
             for capture in captures {
                 self.eval_coerced(s, capture, Ty::DYNAMIC)?;
@@ -243,7 +245,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let slots = instance.activation.locations();
         let view = self.index.view(instance.template);
         let args = match call {
-            Construction::Super(_, spread) => self.call_parameters(reader, view, (args, spread)).0,
+            Construction::Super(_, spread) => self.call_parameters(view, (args, spread)).0,
             _ => args.into(),
         };
         for (i, (slot, param)) in slots.zip(view.source_params()).enumerate() {
@@ -271,14 +273,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                     &self.type_bindings[ctor],
                 )
             });
-            if declared.is_some_and(|ty| !self.types.fixes_layout(ty)) {
-                self.write_joined(reader, slot, self.types.widened(source));
+            if let Some(declared) = declared.filter(|&ty| !self.fixes_slot(ty)) {
+                let value = self.types.widened(source);
+                let stored = self.stored_layout(declared, value);
+                self.write_joined(reader, slot, stored);
                 if let Some(expr) = direct.and_then(|exprs| exprs.get(i)) {
                     let parameter = self.facts.read_storage(reader, slot).1;
                     self.record_coercion(reader, expr, source, parameter);
                 }
             }
-            self.constrain_slot_layout(reader, slot, source);
+            let target = self.facts.read_storage(reader, slot).1;
+            self.require_layout(target, source);
         }
     }
 
@@ -341,30 +346,23 @@ impl<'h, 'a> Solver<'h, 'a> {
             declaration: GenericOwner::Class(class),
             arguments: inputs,
         };
-        let field_locs =
-            self.facts
-                .alloc_locations(cinfo.fields.iter().map(|(field, annotation)| {
-                    let ty = match field.ty {
-                        HirType::Any | HirType::Unknown | HirType::Function(_) => Ty::OPEN,
-                        _ => self.index.substitute(self.types, *annotation, &[scope]),
-                    };
-                    if self
-                        .index
-                        .hierarchy_annotation(self.decls, self.types.kind(ty))
-                    {
-                        Ty::DYNAMIC
-                    } else if self.types.fixes_layout(ty) {
-                        ty
-                    } else {
-                        Ty::BOTTOM
-                    }
-                }));
-        for loc in field_locs.locations() {
-            let ty = self.facts[loc];
-            if ty != Ty::BOTTOM && self.types.may_reference(ty) {
-                self.facts.declare(loc, ty);
-            }
-        }
+        let fields: Vec<_> = (cinfo.fields.iter())
+            .map(|(field, annotation)| {
+                let ty = match field.ty {
+                    HirType::Any | HirType::Unknown | HirType::Function(_) => Ty::OPEN,
+                    _ => self.index.substitute(self.types, *annotation, &[scope]),
+                };
+                let kind = self.types.kind(ty);
+                if self.index.hierarchy_annotation(self.decls, kind) {
+                    Ty::DYNAMIC
+                } else if self.fixes_slot(ty) {
+                    ty
+                } else {
+                    Ty::BOTTOM
+                }
+            })
+            .collect();
+        let field_locs = self.facts.alloc_locations(fields.into_iter());
         let next_idx = self.class_insts.len();
         let emitted_name = if !self.class_insts.iter().any(|c| c.class == class) {
             hir_class.name.clone()

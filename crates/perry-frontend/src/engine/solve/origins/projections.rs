@@ -1,5 +1,6 @@
 //! Reads follow explicit prototype links. Copies and writes use only the receiver's slots.
 use super::*;
+use crate::engine::types::PropertiesId;
 
 fn member_part(kind: MemberKind) -> Part {
     match kind {
@@ -18,7 +19,7 @@ impl Property {
     }
 }
 
-impl Solver<'_, '_> {
+impl<'h> Solver<'h, '_> {
     pub(in crate::engine::solve) fn project(
         &mut self,
         owner: InstanceId,
@@ -687,54 +688,17 @@ impl Solver<'_, '_> {
         answer
     }
 
-    pub(in crate::engine::solve) fn collection_view(
-        &mut self,
-        reader: InstanceId,
-        base: OriginId,
-        key: Selector,
-        declared: Ty,
-    ) -> Ty {
-        self.facts.subscriptions.read(reader, Fact::Origin(base));
-        let Some(slot) = self.facts.origins.lookup(base, key) else {
-            return declared;
-        };
-        let item = self.subscribed_value(reader, slot).0;
-        if self.needs_array_properties(reader, declared, item.origin) {
-            return Ty::DYNAMIC;
-        }
-        self.types.admitting(declared, item.ty)
-    }
-
-    pub(in crate::engine::solve) fn field_layout(
-        &mut self,
-        reader: InstanceId,
-        base: OriginId,
-        key: Selector,
-        initial: Ty,
-    ) -> Ty {
-        self.facts
-            .field_layout(self.types, reader, base, key, initial)
-    }
-
-    pub(in crate::engine::solve) fn projected_fields<'a>(
+    pub(in crate::engine::solve) fn allocations(
         &mut self,
         reader: InstanceId,
         expr: &Expr,
-        fields: impl IntoIterator<Item = (Selector, &'a mut Ty)>,
-        project: fn(&mut Self, InstanceId, OriginId, Selector, Ty) -> Ty,
     ) -> Provenance {
         let Some(index) = self.index.expressions.index(expr) else {
             return Provenance::EMPTY;
         };
-        let bases = self.at_expression(reader, index, expr, |solver, site| {
+        self.at_expression(reader, index, expr, |solver, site| {
             Value::dynamic(solver.facts.allocation(site))
-        });
-        for (key, ty) in fields {
-            self.for_origins(bases, |solver, base| {
-                *ty = project(solver, reader, base, key, *ty);
-            });
-        }
-        bases
+        })
     }
 
     // A record's physical layout need not include later own properties.
@@ -787,17 +751,57 @@ impl Solver<'_, '_> {
     pub(in crate::engine::solve) fn closed_object(
         &mut self,
         reader: InstanceId,
-        expr: &Expr,
-        mut props: Vec<ObjectProp>,
+        expr: &'h Expr,
+        props: Vec<ObjectProp>,
+        expected: Option<Ty>,
     ) -> Ty {
-        let bases = self.projected_fields(
-            reader,
-            expr,
-            props
-                .iter_mut()
-                .map(|field| (Member(Data, Property::Field(field.name)), &mut field.ty)),
-            Self::field_layout,
-        );
+        let (ty, layout, entry) = self.object_storage(reader, expr, props, expected);
+        let fields = self.index.expressions.object_fields(expr);
+        for (i, (name, value)) in fields.into_iter().flatten().enumerate() {
+            let slot = match layout {
+                Some(props) => self
+                    .types
+                    .named_field(props, i, name)
+                    .map(|field| field.1.ty),
+                None => Some(entry),
+            };
+            if let Some(slot) = slot {
+                self.record_coercion(reader, value, self.operand(value).ty, slot);
+            }
+        }
+        ty
+    }
+
+    fn object_storage(
+        &mut self,
+        reader: InstanceId,
+        expr: &'h Expr,
+        mut props: Vec<ObjectProp>,
+        expected: Option<Ty>,
+    ) -> (Ty, Option<PropertiesId>, Ty) {
+        let destination = self.destination(expr, &props, expected);
+        if let Some((target, None)) = destination {
+            for field in props {
+                self.write_field(reader, target, None, field.ty);
+            }
+            let location = self.entry_location(target);
+            let entry = location.map_or(target, |(_, loc)| self.facts.read_storage(reader, loc).1);
+            return (target, None, entry);
+        }
+        if let Some((_, Some(loc))) = destination
+            && let Some(layout) = self.located_record(reader, loc)
+        {
+            let written = std::mem::replace(&mut props, self.types.object_slice(layout).to_vec());
+            for value in written {
+                if let Some(field) = props.iter_mut().find(|field| field.name == value.name) {
+                    field.ty = self.slot_layout(reader, (field.ty, field.ty), value.ty);
+                }
+            }
+        }
+        let bases = self.allocations(reader, expr);
+        self.for_origins(bases, |solver, base| {
+            solver.facts.subscriptions.read(reader, Fact::Origin(base));
+        });
         if !props.is_empty() {
             let origins = &self.facts.origins;
             if origins
@@ -818,29 +822,60 @@ impl Solver<'_, '_> {
                 for field in props {
                     self.make_dynamic(field.ty);
                 }
-                return Ty::DYNAMIC;
+                return (Ty::DYNAMIC, None, Ty::DYNAMIC);
             }
         }
-        self.types.object(&props, None)
+        let record = self.types.object(&props, None);
+        let ty = match destination {
+            Some((target, Some(loc))) => {
+                self.creation_location(reader, expr, Some(loc));
+                self.facts.write(self.types, loc, record);
+                return (target, self.located_record(reader, loc), target);
+            }
+            _ if props.is_empty() || self.types.is_open(record) => record,
+            _ => self.located(reader, expr, record, record),
+        };
+        let layout = match self.types.record_layout(ty) {
+            Some(loc) => self.located_record(reader, loc),
+            None => self.types.closed_record(ty),
+        };
+        (ty, layout, ty)
+    }
+
+    fn located_record(&mut self, reader: InstanceId, loc: LocId) -> Option<PropertiesId> {
+        let layout = self.facts.read_storage(reader, loc).1;
+        self.types.closed_record(layout)
     }
 
     pub(in crate::engine::solve) fn overwrites_path<'s>(
         &mut self,
         reader: InstanceId,
-        root: LocalId,
-        fields: impl Iterator<Item = &'s str>,
+        root: Option<LocalId>,
+        fields: impl Iterator<Item = &'s str> + Clone,
         write: Write,
     ) -> bool {
-        let Some(local) = self.index.local_idx(root) else {
-            return true;
-        };
-        if self.index.locals.rows[local].owner != self.instances[reader].template {
-            return true;
+        if let Write::Property(_, key) = write
+            && !fields.clone().any(|name| {
+                key.overlaps(Property::Field(self.types.intern_name(name)), self.types)
+                    || name == "length" && key.overlaps(Property::Element, self.types)
+            })
+        {
+            return false;
         }
-        let Some(loc) = self.local_location(reader, local) else {
-            return true;
+        let mut path = if let Some(root) = root {
+            let Some(local) = self.index.local_idx(root) else {
+                return true;
+            };
+            if self.index.locals.rows[local].owner != self.instances[reader].template {
+                return true;
+            }
+            let Some(loc) = self.local_location(reader, local) else {
+                return true;
+            };
+            self.subscribed_value(reader, loc).0.origin
+        } else {
+            self.receiver_origin(reader)
         };
-        let mut path = self.subscribed_value(reader, loc).0.origin;
         for name in fields {
             let Provenance::Known(Members::One(base)) = path else {
                 return true;

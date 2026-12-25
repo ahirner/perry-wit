@@ -426,3 +426,59 @@ function replaced(value: any, slot: any) { slot = value; return slot; }
 function given<A, B>(first: A, second?: B): number { return arguments.length + (second === undefined ? 10 : 20); }
 console.log("omitted-arguments", fallback(JSON.parse("1")), fallback(2, undefined), fallback(3, 4),
   replaced(JSON.parse("\"text\""), 2), replaced(5, undefined), given("x"), given("x", undefined), given("x", 1));
+interface Link {
+  id: number;
+  next: Link | null;
+}
+class Chain {
+  head: Link | null = null;
+  size = 0;
+  push(id: number): number {
+    const link: Link = { id, next: null };
+    if (!this.head) {
+      this.head = link;
+    } else {
+      let last = this.head;
+      while (last.next) last = last.next;
+      last.next = link;
+    }
+    this.size++;
+    return this.head.id;
+  }
+  cleared(link: Link): boolean {
+    this.head = link;
+    this.clear();
+    return this.head === null;
+  }
+  clear(): void {
+    this.head = null;
+  }
+}
+const chain = new Chain();
+chain.push(4);
+console.log("assigned-field", chain.push(5), chain.head!.next!.id, chain.size, chain.cleared({ id: 1, next: null }));
+function assigned(holder: { link: Link | null }, alias: { link: Link | null }): string {
+  if (!holder.link) holder.link = { id: 6, next: null };
+  const first = holder.link.id;
+  holder.link = { id: 7, next: null };
+  alias.link = null;
+  return first + ":" + (holder.link === null);
+}
+const holder = { link: null };
+console.log("assigned-alias", assigned(holder, holder), assigned({ link: null }, holder));
+class Stepping {
+  at = 0;
+  get current(): Link | null {
+    return this.at === 0 ? { id: 8, next: null } : null;
+  }
+  step(): boolean | number {
+    if (!this.current) return -1;
+    this.at++;
+    try {
+      return this.current!.id;
+    } catch (error) {
+      return error instanceof TypeError;
+    }
+  }
+}
+console.log("getter-after-test", new Stepping().step());

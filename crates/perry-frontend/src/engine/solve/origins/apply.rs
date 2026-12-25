@@ -641,7 +641,6 @@ impl Solver<'_, '_> {
                 .allocate_at(edge, site);
             let promise = self.facts.allocation(site);
             let ty = self.awaited_type(caller, result.ty);
-            self.constrain_record(caller, result.origin, ty);
             self.store(caller, promise, Selector::Fulfilled, Value { ty, ..result });
             self.store(caller, promise, Selector::Rejected, thrown);
             promise
@@ -680,7 +679,6 @@ impl Solver<'_, '_> {
                     Settler::Reject(_) => self.store(caller, dest, Selector::Rejected, value),
                 }
             }
-            self.constrain_record(caller, result.origin, result.ty);
             result.origin
         }
     }

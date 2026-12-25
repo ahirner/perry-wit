@@ -1235,7 +1235,7 @@ fn check_probes<T>(rows: usize, keys: usize, read: impl FnOnce() -> T) -> T {
 }
 
 #[test]
-fn named_field_layout_only_visits_applicable_slots() {
+fn named_fields_only_visit_applicable_slots() {
     for (width, mixed) in [8, 16, 32, 64, 128, 256]
         .into_iter()
         .flat_map(|n| [(n, false), (n, true)])
@@ -1270,10 +1270,6 @@ fn named_field_layout_only_visits_applicable_slots() {
             let expected = if i < width { Ty::INT32 } else { Ty::BOTTOM };
             // Head, exact match and at most one computed write. Probe the key and its deletion.
             let rows = 1 + usize::from(i < width) + usize::from(mixed);
-            let layout = check_probes(rows, 2, || {
-                facts.field_layout(&mut types, reader, base, key, Ty::BOTTOM)
-            });
-            assert_eq!(layout, expected);
             let missing = (width..2 * width).contains(&i);
             let selected = check_probes(if missing { 1 } else { rows }, 2 + 4, || {
                 facts.origins.exclusive(&types, target, field)
@@ -1300,14 +1296,11 @@ fn named_field_layout_only_visits_applicable_slots() {
         let computed = Member(Data, Property::Any);
         let write = facts.slot(target, computed);
         facts.subscriptions.active_site = Some((reader, None));
-        let layout = |facts: &mut Facts, types: &mut TypeTable| {
-            facts.field_layout(types, reader, base, name, Ty::INT32)
-        };
-        assert_eq!(layout(&mut facts, &mut types), Ty::INT32);
+        let (_, found) = facts.projections(&types, reader, target, name);
+        assert!(!found.map(|(_, v)| v.ty).any(|ty| ty == Ty::STRING));
         facts.pending.cancel(Reader::Body(reader));
         facts.write(&mut types, write, Ty::STRING);
         assert!(Reader::Body(reader).pending(&facts.pending));
-        assert_ne!(layout(&mut facts, &mut types), Ty::INT32);
         let (_, mut found) = facts.projections(&types, reader, target, name);
         assert!(found.any(|(k, v)| k == computed && v.ty == Ty::STRING));
     }

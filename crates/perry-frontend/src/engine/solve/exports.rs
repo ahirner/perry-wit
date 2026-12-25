@@ -17,7 +17,7 @@ pub(super) enum Seed {
     Check {
         id: InstanceId,
         params: TypeListId,
-        result: Ty,
+        result: Option<Ty>,
     },
     Infer {
         target: Target<InstanceId>,
@@ -113,7 +113,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         let result_class = output
             .and_then(|p| self.resources.get(&p.resource?))
             .is_some();
-        let mut list_result = false;
         let mut adapter = result_class || !matches!(target, Target::Function(_));
         let receiver = match target {
             Target::Method(owner, _) | Target::Destructor(owner, _) => {
@@ -130,9 +129,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ExportDeclaration::Source(_) => args = self.declared_arguments(tid)?,
                 ExportDeclaration::Destructor(_) => (),
                 ExportDeclaration::Function(..) => {
-                    // A callback can return a list with wider physical storage.
-                    // Preserve that list until the boundary converts its elements.
-                    list_result = view.explicit_return && self.types.kind(view.result).is_array();
                     for (i, &p) in inputs
                         .iter()
                         .skip(usize::from(receiver.is_some()))
@@ -153,12 +149,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                         } else {
                             p.ty
                         };
-                        args.push(self.instantiate_annotated_class(ty, 0, None)?);
+                        let ty = self.instantiate_annotated_class(ty, 0, None)?;
+                        args.push(self.locate_tuples(ty));
                     }
                 }
             }
             let mut request = InstanceReq::new(tid, &args, None).receiver(receiver);
-            if !adapter && !list_result {
+            if !adapter {
                 request.witness = Some(match decl {
                     ExportDeclaration::Source(name) => Export::Source(name),
                     _ => Export::Wit(result),
@@ -166,26 +163,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             self.request_instance(request)
         })?;
-        let mut params = || {
-            args.clear();
-            args.extend(inputs.iter().map(|p| p.ty));
-            self.types.type_list(&args)
-        };
+        let params: Vec<_> = inputs.iter().map(|p| p.ty).collect();
+        let params = self.types.type_list(&params);
         if let Target::Function(id) = target
             && !adapter
         {
-            return Ok(match result {
-                Some(result) if list_result || self.instances[id].declared_result.is_none() => {
-                    Seed::Check {
-                        id,
-                        params: params(),
-                        result,
-                    }
-                }
-                _ => Seed::Ready(ExportRoot::Function(id)),
-            });
+            return Ok(Seed::Check { id, params, result });
         }
-        let params = params();
         if !result_class
             && result.is_some()
             && let Some(id) = target.result_function()
@@ -239,11 +223,25 @@ impl<'h, 'a> Solver<'h, 'a> {
             Seed::Check { id, params, result } => {
                 let inferred = self.facts[self.instances[id].return_loc];
                 let inferred = self.awaited_type(id, inferred);
-                let normalized = self.resolve_tracked_arrays(inferred, &mut Vec::new());
-                let result = self.instances[id]
-                    .declared_result
-                    .unwrap_or_else(|| self.boundary_type(normalized, result));
-                if result == normalized || self.types.is_open(normalized) {
+                let stored = self.stored_type(inferred, &mut Vec::new());
+                let (kept, result) = if let Some(result) = result
+                    && !self.types.is_open(stored)
+                {
+                    if let Some(declared) = self.instances[id].declared_result {
+                        let awaited = self.awaited_type(id, declared);
+                        (self.keeps_declaration(stored, awaited), declared)
+                    } else {
+                        let result = self.boundary_type(stored, result);
+                        (result == stored, result)
+                    }
+                } else {
+                    (true, result.unwrap_or(Ty::VOID))
+                };
+                let inputs = self.instances[id].args;
+                let received = self.types.representation(inputs);
+                let [inputs, received] =
+                    [inputs, received].map(|ty| self.stored_type(ty, &mut Vec::new()));
+                if kept && inputs == received {
                     return ExportRoot::Function(id);
                 }
                 self.instances[id].is_witness = false;
@@ -256,20 +254,46 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    fn resolve_tracked_arrays(&mut self, ty: Ty, visiting: &mut Vec<LocId>) -> Ty {
-        if let Some(loc) = self.types.array_storage_loc(ty) {
-            let (root, elem) = self.facts.resolve(loc);
-            if visiting.contains(&root) {
-                return Ty::OPEN;
-            }
-            visiting.push(root);
-            let elem = self.resolve_tracked_arrays(elem, visiting);
-            visiting.pop();
-            return self.types.array(elem);
+    fn keeps_declaration(&mut self, stored: Ty, declared: Ty) -> bool {
+        let layout = self.stored_type(declared, &mut Vec::new());
+        self.types.is_open(layout) || {
+            let plain = self.boundary_type(Ty::DYNAMIC, declared);
+            let [stored, plain] = [stored, plain].map(|ty| {
+                (self.types).rewrite(ty, &mut |types, ty| {
+                    let wide = types.widened(ty);
+                    (wide != ty).then_some(wide)
+                })
+            });
+            stored == plain
         }
-        self.map_children(ty, |solver, child| {
-            solver.resolve_tracked_arrays(child, visiting)
-        })
+    }
+
+    fn stored_type(&mut self, ty: Ty, visiting: &mut Vec<LocId>) -> Ty {
+        let arms = self.flattened(ty);
+        let ty = if arms.len() > 1 {
+            self.types.union(&arms)
+        } else if let TyKind::Promise(value, _) = self.types.kind(ty) {
+            self.types.promise(value)
+        } else {
+            ty
+        };
+        let loc = (self.types.array_storage_loc(ty)).or_else(|| self.record_location(ty));
+        let Some(loc) = loc else {
+            return self.map_children(ty, |solver, child| solver.stored_type(child, visiting));
+        };
+        let (root, layout) = self.facts.resolve(loc);
+        if visiting.contains(&root) {
+            return Ty::OPEN;
+        }
+        visiting.push(root);
+        let stored = if self.facts.holds_object(root) {
+            self.map_children(layout, |solver, child| solver.stored_type(child, visiting))
+        } else {
+            let element = self.stored_type(layout, visiting);
+            self.types.array(element)
+        };
+        visiting.pop();
+        stored
     }
 
     /// Adapt dynamic parts at the boundary. The guest can keep its own storage,
@@ -280,9 +304,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let (present, absence) = self.types.strip_nullish(inferred);
         let dynamic = present == Ty::DYNAMIC;
-        let wit = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-            .structure(declared)
-            .unwrap_or(declared);
+        let wit = self.shape_of(declared);
         if !dynamic
             && absence == Some(Absence::Undefined)
             && present != Ty::NEVER

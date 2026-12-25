@@ -37,7 +37,7 @@ use super::builtins;
 use super::types::{
     BoxedId, CaptureOwner, CellKind, ClassId, ClassInstId, DispatcherId, FuncIdentity, Idx, IdxVec,
     InstanceId, InvocationId, LocId, LocalIdx, LocationSpan, ObjectProp, Pool, Rebinding,
-    TemplateId, Ty, TyKind, TypeContext, TypeTable, field_storage, grown, placed,
+    TemplateId, Ty, TyKind, TypeContext, TypeTable, placed,
 };
 use crate::{
     Absence, hir_compat,
@@ -47,7 +47,6 @@ use crate::{
 use eval::first_type_var_name;
 pub(crate) use facts::ProgramFlags;
 mod events;
-use super::types::arrays::Placement;
 use events::{DynamicSource, Fact, Flag, Point};
 use facts::Facts;
 pub(crate) use ir::*;
@@ -514,9 +513,20 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     fn write_loc(&mut self, loc: LocId, value: Ty) {
+        let value = self.join_arms(self.facts[loc], value);
         self.facts.write(self.types, loc, value);
         if self.facts[loc] == Ty::DYNAMIC {
             self.make_dynamic(value);
+        }
+        self.box_members(loc);
+    }
+
+    /// Makes a location dynamic if its members have no common native representation.
+    fn box_members(&mut self, loc: LocId) {
+        let stored = self.facts[loc];
+        if matches!(self.types.kind(stored), TyKind::Union(_)) && self.boxed_members(stored) {
+            self.make_dynamic(stored);
+            self.facts.write(self.types, loc, Ty::DYNAMIC);
         }
     }
 
@@ -525,11 +535,21 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn write_joined(&mut self, reader: InstanceId, loc: LocId, value: Ty) {
         self.write_loc(loc, value);
         let (root, joined) = self.facts.resolve(loc);
+        let shared = self.shared_slot(reader, joined);
+        if shared != joined {
+            self.facts.set(root, shared);
+        }
+    }
+
+    pub(super) fn shared_slot(&mut self, reader: InstanceId, joined: Ty) -> Ty {
+        let joined = self.join_arms(joined, joined);
+        let joined = self.facts.join_layouts(self.types, joined);
         if matches!(self.types.kind(joined), TyKind::Union(_))
-            && (self.escaping_type(reader, joined) == Ty::DYNAMIC
-                || self.array_receiver(reader, joined) == Ty::DYNAMIC)
+            && self.escaping_type(reader, joined) == Ty::DYNAMIC
         {
-            self.facts.set(root, Ty::DYNAMIC);
+            Ty::DYNAMIC
+        } else {
+            joined
         }
     }
 

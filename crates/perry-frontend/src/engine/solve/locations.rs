@@ -1,4 +1,4 @@
-use super::{Fact, Facts, LocId, Ty, TypeTable, Value};
+use super::{BitSet, Fact, Facts, LocId, Ty, TypeTable, Value};
 use crate::engine::types::{Idx, IdxVec};
 #[cfg(not(verus_keep_ghost))]
 use {super::Provenance, crate::engine::types::LocationSpan};
@@ -8,6 +8,8 @@ use {super::Provenance, crate::engine::types::LocationSpan};
 pub(super) struct Locations {
     rows: IdxVec<LocId, Value>,
     parents: IdxVec<LocId, LocId>,
+    /// The locations that hold the layout of an object. The others hold the type of its items.
+    pub(super) objects: BitSet,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -15,7 +17,7 @@ impl Locations {
     #[cfg_attr(verus_keep_ghost, verus_spec(root => requires old(self).valid(loc), ensures final(self).keeps(old(self)), final(self).leads(loc, root), final(self).reads(old(self))))]
     pub(super) fn root(&mut self, loc: LocId) -> LocId {
         let mut root = loc;
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.valid(root), self.valid(loc), self.rep(root) == self.rep(loc), self.rows == old(self).rows, self.parents@.len() == old(self).parents@.len(), forall |i: LocId| old(self).valid(i) ==> #[trigger] self.rep(i) == old(self).rep(i), decreases root.at()))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.valid(root), self.valid(loc), self.rep(root) == self.rep(loc), self.rows == old(self).rows, self.parents@.len() == old(self).parents@.len(), forall |i: nat| i < old(self).parents@.len() ==> #[trigger] end(self.parents@, i) == end(old(self).parents@, i), decreases root.at()))]
         while self.parents[root] != root {
             let next = self.parents[self.parents[root]];
             self.parents[root] = next;
@@ -29,17 +31,23 @@ impl Locations {
         self.parents[alias] = root;
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(changed => requires old(self).leads(root, root), within(old(self).ty(root), ty), ensures final(self).keeps(old(self)), final(self).leads(root, root), final(self).ty(root) == ty))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(changed => requires old(self).leads(root, root), within(old(self).ty(root), ty), ensures final(self).keeps(old(self)), final(self).leads(root, root), final(self).ty(root) == ty, final(self).stores(old(self), root, ty)))]
     fn replace(&mut self, root: LocId, ty: Ty) -> bool {
         let changed = self.rows[root].ty != ty;
         self.rows[root].ty = ty;
         changed
     }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).leads(root, root), old(self).whole(root), itemizes(old(self).ty(root), items), ensures final(self).keeps(old(self)), final(self).follows(old(self)), !final(self).whole(root)))]
+    fn itemize(&mut self, root: LocId, items: Ty) {
+        self.objects.remove(root.index());
+        self.rows[root].ty = items;
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Facts {
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).values.valid(loc), ensures final(self).values.keeps(&old(self).values), within(value, final(self).values.ty(loc))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).values.valid(loc), ensures final(self).values.keeps(&old(self).values), final(self).values.stores(&old(self).values, loc, value)))]
     pub(super) fn write(&mut self, types: &mut TypeTable, loc: LocId, value: Ty) {
         let root = self.values.root(loc);
         if self.join(types, root, value) {
@@ -47,37 +55,58 @@ impl Facts {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(changed => requires old(self).values.leads(root, root), ensures final(self).values.keeps(&old(self).values), within(value, final(self).values.ty(root))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(changed => requires old(self).values.leads(root, root), ensures final(self).values.keeps(&old(self).values), final(self).values.stores(&old(self).values, root, value)))]
     pub(super) fn join(&mut self, types: &mut TypeTable, root: LocId, value: Ty) -> bool {
-        if self.declared.contains(root.index()) {
-            return false;
-        }
-        let (next, nested) = types.join_bounded(self.values.rows[root].ty, value);
+        let current = self.values.rows[root].ty;
+        let (next, nested) = if self.values.objects.contains(root.index()) {
+            types.join_layout(current, value)
+        } else {
+            types.join_bounded(current, value)
+        };
         if nested {
             self.self_nested.insert(root.index());
         }
-        let next = self.join_layouts(types, next);
-        self.values.replace(root, next)
+        self.values.replace(root, next);
+        let merged = self.join_layouts(types, next);
+        let root = self.values.root(root);
+        if self.values.rows[root].ty == next {
+            self.values.replace(root, merged);
+        }
+        self.values.rows[root].ty != current
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).values.valid(loc), ensures final(self).values.keeps(&old(self).values), forall |v: Content| #[trigger] admits(layout, v) ==> final(self).values.describes(loc, v)))]
+    pub(super) fn write_object(&mut self, types: &mut TypeTable, loc: LocId, layout: Ty) {
+        let root = self.values.root(loc);
+        let stored = if self.values.objects.contains(root.index()) {
+            layout
+        } else {
+            types.element(layout)
+        };
+        self.write(types, root, stored);
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).values.valid(loc), ensures final(self).values.keeps(&old(self).values), final(self).values.follows(&old(self).values), !final(self).values.whole(loc)))]
+    pub(super) fn store_list(&mut self, types: &mut TypeTable, loc: LocId) {
+        let root = self.values.root(loc);
+        if self.values.objects.contains(root.index()) {
+            let items = types.element(self.values.rows[root].ty);
+            self.values.itemize(root, items);
+            self.mark(Fact::Storage(root));
+        }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(changed => requires old(self).values.valid(loc), ensures final(self).values.keeps(&old(self).values)))]
     pub(super) fn settle(&mut self, loc: LocId, value: Ty) -> bool {
         let root = self.values.root(loc);
-        if self.values.rows[root].ty != Ty::BOTTOM || self.declared.contains(root.index()) {
+        if self.values.rows[root].ty != Ty::BOTTOM {
             return false;
         }
         self.set(root, value);
         true
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).values.valid(loc), ensures final(self).values.keeps(&old(self).values)))]
-    pub(super) fn declare(&mut self, loc: LocId, value: Ty) {
-        let root = self.values.root(loc);
-        self.set(root, value);
-        self.declared.insert(root.index());
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).values.leads(root, root), ensures final(self).values.keeps(&old(self).values), final(self).values.ty(root) == value))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).values.leads(root, root), within(old(self).values.ty(root), value), ensures final(self).values.keeps(&old(self).values), final(self).values.stores(&old(self).values, root, value)))]
     pub(super) fn set(&mut self, root: LocId, value: Ty) {
         if self.values.replace(root, value) {
             self.mark(Fact::Storage(root));
@@ -100,6 +129,11 @@ impl Facts {
         for loc in [root, alias] {
             debug_assert_eq!(self.values[loc].origin, Provenance::Pending);
         }
+        if self.values.objects.contains(root.index()) != self.values.objects.contains(alias.index())
+        {
+            self.store_list(types, root);
+            self.store_list(types, alias);
+        }
         let merged = self.values.rows[alias].ty;
         let self_nested = self.nests(types, root, alias);
         self.values.link(alias, root);
@@ -114,9 +148,6 @@ impl Facts {
         }
         if self.self_nested.contains(alias.index()) {
             self.self_nested.insert(root.index());
-        }
-        if self.declared_arrays.contains(alias.index()) {
-            self.declared_arrays.insert(root.index());
         }
     }
 }

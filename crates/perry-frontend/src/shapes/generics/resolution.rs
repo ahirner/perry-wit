@@ -228,14 +228,15 @@ impl<'a, 'h> Resolver<'a, 'h> {
             return None;
         }
         let Some(declaration) = self.decls.declaration(base) else {
-            if query == Query::Record
+            if matches!(query, Query::Record | Query::Union)
                 && args.is_none()
                 && let Some(value) = self.decls.foreign_type(self.ctx, base)
             {
                 let ty =
                     self.types
                         .wit_type(self.ctx, value, crate::engine::types::WitView::Definition);
-                return Some((ty, depth));
+                let union = matches!(self.types.kind(ty), TyKind::Union(_));
+                return (query == Query::Record || union).then_some((ty, depth));
             }
             if !query.aliases_only()
                 && self.decls.unshadowed(base)
@@ -291,11 +292,6 @@ impl<'a, 'h> Resolver<'a, 'h> {
         (!self.reads_class_fields && self.native_base.is_none()).then_some(shape)
     }
 
-    pub(crate) fn plain_record(mut self, ty: Ty) -> Option<Ty> {
-        let shape = self.plain(ty)?;
-        self.types.closed_record(shape).map(|_| shape)
-    }
-
     pub(crate) fn typeof_tag(&mut self, member: Ty) -> Option<&'static str> {
         let layout = self.structure(member).unwrap_or(member);
         self.types.typeof_tag(self.ctx, layout)
@@ -328,6 +324,7 @@ impl<'a, 'h> Resolver<'a, 'h> {
         enum Storage {
             Value,
             Array,
+            Tuple(Ty),
             Dictionary,
             Builtin(TypeName),
         }
@@ -344,7 +341,8 @@ impl<'a, 'h> Resolver<'a, 'h> {
                 return UnionFamily::Boxed;
             }
             let next = match self.types.kind(layout) {
-                TyKind::Array(_) | TyKind::Tuple(_) => Storage::Array,
+                TyKind::Array(_) => Storage::Array,
+                TyKind::Tuple(_) => Storage::Tuple(layout),
                 TyKind::Cell { kind, .. } if kind.is_array() => Storage::Array,
                 TyKind::Object { index: Some(_), .. } => Storage::Dictionary,
                 TyKind::Object { .. } => Storage::Value,
@@ -490,6 +488,17 @@ impl<'a, 'h> Resolver<'a, 'h> {
         if matches!(base, "Exclude" | "Extract" | "NonNullable") {
             let target = self.utility_type(base, arguments, depth)?;
             return self.resolve(target, query, depth + 1);
+        }
+        if base == "WitInput" {
+            let &[value] = arguments else {
+                return None;
+            };
+            let resolved = self.resolve(value, query, depth + 1);
+            let (shape, depth) = resolved.unwrap_or((value, depth + 1));
+            let parts = self.types.wit_input_parts(self.ctx, shape);
+            let union = matches!(self.types.kind(parts), TyKind::Union(_));
+            let known = resolved.is_some() || parts != value;
+            return (known && (query != Query::Union || union)).then_some((parts, depth));
         }
         if query.aliases_only() {
             return None;
@@ -638,7 +647,7 @@ impl<'a, 'h> Resolver<'a, 'h> {
         let TyKind::Object { props, index } = self.types.kind(ty) else {
             return None;
         };
-        let layout = self.types.record_layout(props).unwrap_or(props);
+        let layout = self.types.declared_layout(props).unwrap_or(props);
         self.types
             .named_field(layout, 0, property)
             .map(|(_, p)| (p.ty, p.optional))

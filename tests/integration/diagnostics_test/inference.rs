@@ -178,22 +178,9 @@ fn function_arguments_check_declared_results_and_locate_escaping_values() -> any
     let source = format!(
         "{array_callback} export function run() {{return first(n => n > 0 ? [[n]] : [n].map(x => [String(x)]));}}"
     );
-    for case in [
-        source.as_str(),
-        "export function run():number { new Promise<()=>number>(resolve => resolve(() => 'wrong'));return 1; }",
-    ] {
-        let err = perry_wit::compile_core(case, "wrong-result.ts").unwrap_err();
-        assert_eq!(err.primary().code(), codes::TYPE_MISMATCH, "{err}");
-        assert!(err.primary().message().contains("callback result"), "{err}");
-    }
-    let source = "export function run():number { new Promise<number>(resolve => resolve(Promise.resolve('wrong')));return 1; }";
-    let err = perry_wit::compile_core(source, "adoption.ts").unwrap_err();
+    let err = perry_wit::compile_core(&source, "wrong-result.ts").unwrap_err();
     assert_eq!(err.primary().code(), codes::TYPE_MISMATCH, "{err}");
-    assert_eq!(
-        err.primary().span().context("adopted promise")?.start_byte,
-        source.find("Promise.resolve").unwrap(),
-        "{err}"
-    );
+    assert!(err.primary().message().contains("callback result"), "{err}");
     let wrong_alias = r#"
         function keep(x) { return x }
         function read(get: () => number[]) { return get()[0] }
@@ -366,15 +353,20 @@ fn unresolved_parameter_patterns_keep_the_source_location() -> anyhow::Result<()
 }
 
 #[test]
-fn nested_layout_widening_preserves_the_declared_element_contract() {
-    for source in [
-        r#"
+fn values_outside_an_annotation_widen_their_slot() -> anyhow::Result<()> {
+    use crate::node_oracle::assert_numbers;
+    for (source, expected) in [
+        (
+            r#"
         class Holder {
             #row: number[] = [1]
-            append() { this.#row.push("wrong") }
+            append() { this.#row.push("wrong"); return this.#row }
         }
-        export function run(): number { new Holder().append(); return 0 }"#,
-        r#"
+        export function run(): number { return new Holder().append()[1] === "wrong" ? 1 : 0 }"#,
+            1.0,
+        ),
+        (
+            r#"
         export function run(): number {
             const xs: number[] = [1]
             const rows: Array<[number[], string]> = []
@@ -382,22 +374,104 @@ fn nested_layout_widening_preserves_the_declared_element_contract() {
             const wider: (number | undefined)[] = rows[0][0]
             wider[0] = undefined
             xs.push("wrong")
-            return xs.length
+            return xs[0] === undefined && xs[1] === "wrong" ? xs.length : 0
         }"#,
-        r#"
+            2.0,
+        ),
+        (
+            r#"
         export function run(): number {
             const box: {value:unknown} = {value:{xs:[1]}}
             const typed = box.value as {xs:number[]}
             const saved:any = box.value
             saved.xs[0] = undefined
             typed.xs.push("wrong")
-            return typed.xs.length
+            return saved.xs[1] === "wrong" ? typed.xs.length : 0
         }"#,
+            2.0,
+        ),
+        (
+            "export function run():number { let x; x=1; for (let i=0; i<3; i++) x=[x]; return JSON.stringify(x)==='[[[1]]]' ? 1 : 0; }",
+            1.0,
+        ),
+        (
+            "function wrap(n) { return n === 0 ? 0 : [wrap(n - 1)]; } export function run():number { return JSON.stringify(wrap(2))==='[[0]]' ? 1 : 0; }",
+            1.0,
+        ),
+        (
+            "export function run():number { const numbers:number[]=[1]; const names:string[]=['a']; const either:number[] | string[] = numbers.length > 0 ? names : numbers; names.push('b'); return either===names && [1].concat(...[numbers, numbers]).length===3 ? either.length : 0; }",
+            2.0,
+        ),
+        (
+            "interface Pair { a:number; b:number } function check(a:number, b:number):number { return a+b; } export function run():number { const pair:Pair={a:1, b:'x'}; return check(pair.a, pair.b)==='1x' ? 1 : 0; }",
+            1.0,
+        ),
+        (
+            "interface Vector { x:number; y:number } type X=Pick<Vector,'x'>; export function run():number { const v:X & Partial<Vector>={y:4}; return v.x===undefined ? v.y : 0; }",
+            4.0,
+        ),
+        (
+            "interface Item { value:number|null } export function run():number { const item:Item={}; return item.value===undefined ? 1 : 0; }",
+            1.0,
+        ),
+        (
+            "function build():Map<string,string> { const base=JSON.parse('{\"y\":\"v\"}'); return {x: base.y}; } export function run():number { return JSON.stringify(build())==='{\"x\":\"v\"}' ? 1 : 0; }",
+            1.0,
+        ),
+        (
+            "export function run():number { new Promise<()=>number>(resolve => resolve(() => 'wrong')); new Promise<number>(resolve => resolve(Promise.resolve('wrong'))); return 1; }",
+            1.0,
+        ),
+        (
+            "function wrap<T>(value:T):number { return value; } class Box<T> { value:T; constructor(value:T) { this.value=value; } asNumber():number { return this.value; } } export function run():number { return wrap('bad')==='bad' && new Box('bad').asNumber()==='bad' ? 1 : 0; }",
+            1.0,
+        ),
+        (
+            "function size<T>(value:T):number { return value.length; } export function run():number { return ['abc'].map((v, i, group:(string|null)[]) => size(group[0]))[0]; }",
+            3.0,
+        ),
+        (
+            "export function run():number { const pair:[number,string]=[1,'a']; return pair.pop()==='a' ? pair.length : 0; }",
+            1.0,
+        ),
     ] {
-        let error = perry_wit::compile_core(source, "element.ts").unwrap_err();
-        assert_eq!(error.primary().code(), codes::TYPE_MISMATCH, "{error}");
-        assert!(error.primary().message().contains("string"), "{error}");
+        assert_numbers(source, &[("run", &[], expected)])?;
     }
+    let shapes = r#"type Shape = { tag: "a"; val: number } | { tag: "b"; val: string };"#;
+    for writer in ["flip", "flag ? flip : (): void => {}", "() => flip()"] {
+        let source = format!(
+            r#"{shapes}
+export function run(n: number): number {{
+  const flag = n === 1;
+  let local: Shape = {{ tag: "a", val: 1 }};
+  const flip = (): void => {{ local = {{ tag: "b", val: "x" }}; }};
+  const writer = {writer};
+  let total = 0;
+  if (local.tag === "a") {{
+    for (let i = 0; i < 2; i++) {{ total += local.val; writer(); }}
+  }}
+  return total === "1x" ? 1 : 0;
+}}"#
+        );
+        assert_numbers(&source, &[("run", &[1.0], 1.0)])?;
+    }
+    for (call, expected) in [("count(1)", 0.0), ("flip()", 1.0), ("invoke(flip)", 1.0)] {
+        let source = format!(
+            r#"{shapes}
+let current: Shape = {{ tag: "a", val: 1 }};
+function count(n: number): number {{ return n > 0 ? count(n - 1) : 0; }}
+function invoke(f: () => void): void {{ f(); }}
+function flip(): void {{ current = {{ tag: "b", val: "x" }}; }}
+export function run(): number {{
+  switch (current.tag) {{
+    case "a": {call}; return current.val === "x" ? 1 : 0;
+    default: return current.val.length;
+  }}
+}}"#
+        );
+        assert_numbers(&source, &[("run", &[], expected)])?;
+    }
+    Ok(())
 }
 
 #[test]
@@ -471,21 +545,12 @@ fn generic_specialization_budget_is_per_function() -> anyhow::Result<()> {
             .err()
             .context("expected the per-function specialization budget to be exhausted")?;
         assert_eq!(error.primary().code(), codes::UNSUPPORTED_CONSTRUCT);
-        assert!(
-            error.to_string().contains(&format!(
-                "256 distinct argument lists reached for {function}"
-            )),
-            "{error}"
-        );
-        assert_eq!(
-            error
-                .primary()
-                .notes()
-                .iter()
-                .any(|note| note.message().contains("grows type argument T")),
-            grows,
-            "{error}"
-        );
+        let expected = if grows {
+            format!("each recursive call of {function} nests the previous type of argument T")
+        } else {
+            format!("256 distinct argument lists reached for {function}")
+        };
+        assert!(error.to_string().contains(&expected), "{error}");
     }
     Ok(())
 }
@@ -513,7 +578,6 @@ fn generic_property_reads_require_a_live_argument_guard() -> anyhow::Result<()> 
         "#,
         "if (message !== undefined) return size(message); return 0;",
         "return [message].map(v => { if (v === null) return 0; v = null; return size(v); })[0];",
-        "return ['abc'].map((v, i, group: (string | null)[]) => size(group[0]))[0];",
     ] {
         let source = format!(
             "function size<T>(value:T):number {{return value.length;}} export function run(message:string|null):number {{ {body} }}"
@@ -582,7 +646,7 @@ fn inference_engine_diagnostics_strip_internal_names_and_bound_recursion() -> an
     assert!(
         poly.primary()
             .message()
-            .contains("generic specialization limit"),
+            .contains("each recursive call of wrap nests the previous type"),
         "{poly}"
     );
 
@@ -601,13 +665,8 @@ fn inference_engine_diagnostics_strip_internal_names_and_bound_recursion() -> an
             codes::MISSING_TYPE_ANNOTATION,
         ),
         (
-            "function wrap(n) { return n === 0 ? 0 : [wrap(n - 1)]; }\nexport function run(): number { return JSON.stringify(wrap(2)).length; }\n",
-            "self_nest_union.js",
-            codes::MISSING_TYPE_ANNOTATION,
-        ),
-        (
-            "export function run(): number { let x; x = 1; for (let i = 0; i < 3; i++) x = [x]; return JSON.stringify(x).length; }\n",
-            "self_nest_loop.js",
+            "function tree(n) { return n === 0 ? null : { next: tree(n - 1) }; }\nexport function run(): number { return JSON.stringify(tree(2)).length; }\n",
+            "self_nest_record.js",
             codes::MISSING_TYPE_ANNOTATION,
         ),
     ] {

@@ -53,7 +53,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let val = self.admit_holes(ctx, val, element)?;
             return self.dense_spread(ctx, val);
         }
-        let input = self.iterable_input(ctx, val)?;
+        let input = self.iterable_input(ctx, val, element)?;
         self.collect_items(ctx, input, |b, ctx, item, _, _| {
             Ok(ArrayOutput::Item(if let Some(ty) = element {
                 b.fit(ctx, item, ty)?
@@ -82,6 +82,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.collect_items(ctx, Input::Array(value, holes), |b, ctx, item, _, _| {
                 b.fit(ctx, item, element).map(ArrayOutput::Item)
             })
+        } else if ty.deref(ctx).is::<JsonType>() {
+            self.decode_json(ctx, value, target)
         } else {
             self.fit(ctx, value, target)
         }
@@ -199,11 +201,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<ArrayOutput> {
         if spread {
             let items = self.spread_value(ctx, expr, Some(element))?;
-            Ok(ArrayOutput::Items(self.fit(
-                ctx,
-                items,
-                ArrayType::get(ctx, element).into(),
-            )?))
+            Ok(ArrayOutput::Items(self.array_of(ctx, items, element)?))
         } else {
             let value = self.expression_with(ctx, expr, Some(element))?;
             Ok(ArrayOutput::Item(self.fit(ctx, value, element)?))

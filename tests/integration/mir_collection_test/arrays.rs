@@ -372,5 +372,6 @@ export function numberKeys(n: number) {
     for _ in 0..20 {
         assert_eq!(program.throwing("numberKeys", 50.0), (1366.0, 0));
     }
-    assert!(program.counter(Counter::LiveBytes) < 1024);
+    let live = program.counter(Counter::LiveBytes);
+    assert!(live < 1024, "{live} live bytes");
 }

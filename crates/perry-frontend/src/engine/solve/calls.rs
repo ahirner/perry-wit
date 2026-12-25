@@ -78,7 +78,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         ) {
             return None;
         }
-        let receiver = self.types.strip_nullish(*types.first()?).0;
+        let collection = self.types.strip_nullish(*types.first()?).0;
+        if op == NewCollectionEntry {
+            self.store_entry(inst, collection, &types[1..]);
+        }
+        let receiver = self.resolve_cell_read(inst, collection);
         let slot = hir_compat::collection_slot(op, args);
         match self.types.kind(receiver) {
             TyKind::Bottom => Some(Ty::BOTTOM),
@@ -135,7 +139,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         type_args
             .iter()
             .map(|ta| {
-                let t = self.types.intern_hir(self.ctx, ta, true);
+                let t = self.types.type_argument(self.ctx, ta);
                 self.index.substitute(self.types, t, bindings)
             })
             .collect()
@@ -148,18 +152,19 @@ impl<'h, 'a> Solver<'h, 'a> {
         pairs: impl Iterator<Item = (&'b str, &'h Expr)>,
         expected: Option<Ty>,
     ) -> Result<Ty> {
-        let fields = expected.and_then(|ty| {
-            shapes::generics::Resolver::new(self.ctx, self.decls, self.types).record(ty, 0)
+        let fields = expected.and_then(|ty| self.contextual_fields(expr, ty));
+        let entry = expected.and_then(|ty| {
+            let present = self.types.strip_nullish(ty).0;
+            self.entry_location(present).map(|(entry, _)| entry)
         });
         let mut props: Vec<crate::engine::types::ObjectProp> = Vec::new();
         for (position, (name, expr)) in pairs.enumerate() {
             let context = fields
                 .and_then(|props| self.types.named_field(props, position, name))
-                .and_then(|(_, field)| self.types.literal_context(field.ty));
+                .map(|(_, field)| field.ty)
+                .or(entry)
+                .and_then(|ty| self.types.literal_context(ty));
             let ty = self.eval_expected(s, expr, context)?;
-            let ty = context
-                .and_then(|target| self.contextual_array(expr, ty, target))
-                .unwrap_or(ty);
             self.invalidate_local_array(ty);
             let ty = self.escaping_type(s.inst, ty);
             // An object the runtime module makes, such as an iterator result, holds values the
@@ -181,7 +186,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if props.iter().any(|p| p.ty == Ty::BOTTOM) {
             return Ok(Ty::BOTTOM);
         }
-        Ok(self.closed_object(s.inst, expr, props))
+        Ok(self.closed_object(s.inst, expr, props, expected))
     }
 
     pub(super) fn import_result(
@@ -275,7 +280,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.eval_coerced(s, value, Ty::DYNAMIC)
                     })?
                 };
-                let (inputs, spread) = self.call_inputs(s, call.args)?;
+                let (inputs, spread) = self.call_inputs(s, call.args, None)?;
                 return self.eval_callable(s, call, callee, Some(this), &inputs, spread);
             }
             crate::source::Callee::New {
@@ -396,7 +401,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         use crate::shapes::Imported;
         if self.index.builtin(callee).is_some() {
             let value = self.eval_expr(s, callee)?;
-            let (inputs, spread) = self.call_inputs(s, call.args)?;
+            let (inputs, spread) = self.call_inputs(s, call.args, None)?;
             return self.eval_callable(s, call, value, None, &inputs, spread);
         }
         let binding = self
@@ -502,7 +507,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                         return Ok(self.fold_bool(s.inst, expr, matches));
                     }
                     CopyArraySlots(first, _) => {
-                        return Ok(self.resolve_cell_read(s.inst, self.operand(first).ty));
+                        let copy = self.resolve_cell_read(s.inst, self.operand(first).ty);
+                        return self.fresh_array(s.inst, expr, copy);
                     }
                     CaptureFree => {
                         let known = arg_tys.first().is_some_and(|&ty| {
@@ -545,8 +551,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                             let row =
                                 self.types
                                     .tuple(&[Ty::DYNAMIC, values, Ty::BOOLEAN, Ty::NUMBER]);
-                            let array = self.types.array(row);
-                            self.constrain_array_element(input, array);
+                            if let Some(loc) = self.types.array_storage_loc(input) {
+                                self.write_cell(loc, row);
+                            }
                             row
                         } else {
                             row
@@ -744,7 +751,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && let Some(template) =
                         self.member_function(receiver, BuiltinKey::Symbol("iterator"))?
                 {
-                    let inputs = self.call_inputs(s, call.args)?;
+                    let inputs = self.call_inputs(s, call.args, None)?;
                     return self.member_call(s.inst, call.site, template, Some(receiver), inputs);
                 }
                 if self.index.expressions.is_dispose_key(index)
@@ -768,7 +775,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             _ => (self.eval_expr(s, callee)?, None),
         };
-        let Some((arg_tys, spread)) = self.reachable_call_inputs(s, call, None)? else {
+        let context = match self.types.kind(callee_ty) {
+            TyKind::Func(function) => Some((function.template, Ty::VOID)),
+            _ => None,
+        };
+        let Some((arg_tys, spread)) = self.reachable_call_inputs(s, call, context)? else {
             return Ok(Ty::NEVER);
         };
         self.eval_callable(s, call, callee_ty, receiver, &arg_tys, spread)
@@ -969,7 +980,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         s: &mut EvalState,
         args: Arguments<'h>,
     ) -> Result<Vec<Ty>> {
-        Ok(self.call_inputs(s, args)?.0)
+        Ok(self.call_inputs(s, args, None)?.0)
+    }
+
+    fn parameter_context(&mut self, template: TemplateId, position: usize) -> Option<Ty> {
+        let param = self.index.view(template).source_params().nth(position)?;
+        let local = self.index.local_idx(param.id).filter(|_| !param.is_rest)?;
+        let declared = self.index.locals.rows[local].declared;
+        let declared = self.index.substitute(self.types, declared, &[]);
+        self.types.literal_context(declared)
     }
 
     /// One input per argument, a tuple spread giving its elements and an array spread its
@@ -978,10 +997,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         s: &mut EvalState,
         args: Arguments<'h>,
+        context: Option<(TemplateId, Ty)>,
     ) -> Result<(Vec<Ty>, Option<usize>)> {
         let mut inputs = (Vec::new(), None);
         for (expr, mode) in args.inputs() {
-            self.push_input(s, &mut inputs, expr, mode, None)?;
+            self.push_input(s, &mut inputs, expr, mode, context)?;
         }
         Ok(inputs)
     }
@@ -1029,6 +1049,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 _ => None,
             }
         });
+        let target = target.or_else(|| {
+            let (template, _) = context.filter(|_| inputs.1.is_none())?;
+            self.parameter_context(template, inputs.0.len())
+        });
         let ty = match self.literal_type(expr) {
             Some(literal) => {
                 self.complete_value(s.inst, expr, literal);
@@ -1037,7 +1061,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             None if mode == ArgumentMode::Single
                 && let Some(target) = target =>
             {
-                self.contextual_literal(s, expr, target)?
+                self.eval_expected(s, expr, Some(target))?
             }
             None => self.eval_expr(s, expr)?,
         };
@@ -1071,7 +1095,6 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn call_parameters<'i>(
         &mut self,
-        reader: InstanceId,
         view: &TemplateView<'_>,
         (inputs, spread): (impl Into<Cow<'i, [Ty]>>, Option<usize>),
     ) -> (Cow<'i, [Ty]>, Option<usize>) {
@@ -1082,52 +1105,15 @@ impl<'h, 'a> Solver<'h, 'a> {
             if given.is_some() {
                 inputs.to_mut().resize(width, Ty::VOID);
             } else {
-                inputs = Cow::Owned(self.spread_parameters(reader, &inputs, prefix.len(), view));
+                let start = prefix.len();
+                let mut expanded = self.spread_inputs(&inputs, start, width);
+                if view.source_params().any(|param| param.is_rest) {
+                    expanded.extend_from_slice(&inputs[start..]);
+                }
+                inputs = Cow::Owned(expanded);
             }
         }
         (inputs, given)
-    }
-
-    /// A spread can supply any of its elements to each remaining parameter. For an array
-    /// parameter, retain the element layouts of the alternatives that are themselves arrays.
-    fn spread_parameters(
-        &mut self,
-        reader: InstanceId,
-        inputs: &[Ty],
-        spread: usize,
-        view: &TemplateView<'_>,
-    ) -> Vec<Ty> {
-        let mut expanded = self.spread_inputs(inputs, spread, view.fixed_params());
-        for (actual, param) in expanded.iter_mut().zip(view.params).skip(spread) {
-            let Some(local) = self.index.local_idx(param.id) else {
-                continue;
-            };
-            let TyKind::Array(declared) = self.types.kind(self.index.locals.rows[local].declared)
-            else {
-                continue;
-            };
-            let mut element = Ty::BOTTOM;
-            for ty in self.types.alternatives(actual).to_vec() {
-                let item = match self.types.array_storage_loc(ty) {
-                    Some(loc) => self.facts.read_storage(reader, loc).1,
-                    None => match self.types.kind(ty) {
-                        TyKind::Dynamic => Ty::DYNAMIC,
-                        TyKind::Array(item) => item,
-                        _ => continue,
-                    },
-                };
-                if let Some(layout) = self.shared_array_element(declared, item) {
-                    element = self.types.join(element, layout);
-                }
-            }
-            if element != Ty::BOTTOM {
-                *actual = self.types.array(element);
-            }
-        }
-        if view.source_params().any(|p| p.is_rest) {
-            expanded.extend_from_slice(&inputs[spread..]);
-        }
-        expanded
     }
 
     /// The inputs of `width` positional parameters bound from a call whose inputs from `spread`

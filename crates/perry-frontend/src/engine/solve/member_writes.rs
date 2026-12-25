@@ -28,13 +28,17 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(ty);
         }
         let key_type = self.eval_key(s, key)?;
-        let ty = if self.is_index(key_type)
-            && let TyKind::Array(element) = self.types.kind(receiver)
-            && matches!(value, Expr::Array(..) | Expr::Object(..))
-        {
-            self.contextual_literal(s, value, element)?
-        } else {
-            self.eval_expr(s, value)?
+        let entry = shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+            .index_signature(receiver);
+        let element = match self.types.kind(receiver) {
+            TyKind::Array(element) if self.is_index(key_type) => {
+                matches!(value, Expr::Array(..)).then_some(element)
+            }
+            _ => entry,
+        };
+        let ty = match element {
+            Some(element) => self.eval_expected(s, value, Some(element))?,
+            None => self.eval_expr(s, value)?,
         };
         let property = match key {
             hir_compat::MemberKey::Computed(index, _) => {
@@ -105,10 +109,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if let Some(name) = key.name() {
             self.assign_property(s, expr, receiver, name, value, ty)?;
-        } else if let Some(entry) = property.or_else(|| {
-            shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-                .index_signature(receiver)
-        }) {
+        } else if let hir_compat::MemberKey::Computed(index, _) = key
+            && let position = hir_compat::tuple_position(index).map(|i| i.to_string())
+            && let Some(stored) = self.write_field(s.inst, receiver, position.as_deref(), ty)
+        {
+            self.record_coercion(s.inst, value, ty, stored);
+        } else if let Some(entry) = property.or(entry) {
             self.record_coercion(s.inst, value, ty, entry);
         } else if self.is_index(key_type) || key_type == Ty::DYNAMIC {
             self.coerce_array_write(s.inst, receiver, std::slice::from_ref(value), &[ty]);
@@ -152,7 +158,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<()> {
         let val_ty = self.escaping_type(s.inst, val_ty);
         let field_ty = match self.types.kind(obj_def) {
-            TyKind::Object { index, .. } => {
+            TyKind::Object { .. } => {
                 let declared =
                     builtins::property_type(self.ctx, self.decls, self.types, obj_def, property);
                 let Some(declared) = declared else {
@@ -160,17 +166,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.record_coercion(s.inst, value, val_ty, Ty::DYNAMIC);
                     return Ok(());
                 };
-                if index.is_none()
-                    && val_ty != Ty::BOTTOM
-                    && self.types.is_nullish_only(declared)
-                    && !self.types.accepts(declared, val_ty)
-                {
-                    Ty::DYNAMIC
-                } else if self.types.has_func(declared) || self.types.has_func(val_ty) {
-                    field_storage(self.types, declared, val_ty)
-                } else {
-                    declared
-                }
+                (self.write_field(s.inst, obj_def, Some(property), val_ty)).unwrap_or(declared)
             }
             TyKind::ClassInst(class) => {
                 if let Some(loc) = self.class_field_loc(class, property) {
@@ -195,6 +191,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let target =
                     builtins::property_type(self.ctx, self.decls, self.types, obj_def, property)
                         .unwrap_or(val_ty);
+                let target =
+                    (self.write_field(s.inst, obj_def, Some(property), val_ty)).unwrap_or(target);
                 self.clear_site(s.inst, site);
                 self.record_coercion(s.inst, value, val_ty, target);
                 return Ok(());
@@ -237,7 +235,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 _ => {}
             }
         }
-        self.constrain_slot_layout(inst_id, loc, ty);
+        self.require_layout(self.facts[loc], ty);
         if self.needs_array_properties(inst_id, existing, self.operand(value).origin) {
             self.facts.set(loc, Ty::DYNAMIC);
         } else if !self.types.is_open(storage) || self.types.is_open(existing) {

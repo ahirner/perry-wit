@@ -275,6 +275,18 @@ impl Solver<'_, '_> {
             if !changed {
                 return;
             }
+            if matches!(key, Member(Data, _) | Selector::Absent(_))
+                && let Some(loc) = solver.allocation_record(base)
+            {
+                let layout = solver.facts.resolve(loc).1;
+                let fields = (solver.types.record_fields(layout)).map(<[_]>::to_vec);
+                for field in fields.into_iter().flatten() {
+                    if key.overlaps(Member(Data, Property::Field(field.name)), solver.types) {
+                        let name = solver.types.name_str(field.name).to_owned();
+                        solver.write_slot(owner, loc, &name, value.ty);
+                    }
+                }
+            }
             let aliases_field = match key {
                 Member(Data, Property::Index)
                 | Member(Data, Property::Element)
@@ -295,8 +307,8 @@ impl Solver<'_, '_> {
                     {
                         continue;
                     }
-                    let needed = field_storage(solver.types, solver.facts[loc], value.ty);
-                    solver.facts.write(solver.types, loc, needed);
+                    let stored = solver.stored_layout(solver.facts[loc], value.ty);
+                    solver.write_loc(loc, stored);
                 }
             }
             if solver.facts.origins.objects[base].visibility.exposed() {

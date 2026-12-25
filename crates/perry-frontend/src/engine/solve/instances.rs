@@ -1,6 +1,6 @@
 //! Specialize function and class instances.
 use super::*;
-use crate::engine::types::ChildPairs;
+use crate::engine::types::{ChildPairs, MAX_TYPE_DEPTH};
 
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn declared_arguments(&mut self, template: TemplateId) -> Result<Vec<Ty>> {
@@ -42,11 +42,14 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Ty> {
         let kind = self.types.kind(ty);
         let resolved = match kind {
-            TyKind::Array(_) | TyKind::Promise(..) | TyKind::Union(_) | TyKind::Generic { .. } => {
-                self.try_map_children(ty, |s, child| {
-                    s.instantiate_annotated_class(child, byte_offset, caller)
-                })?
-            }
+            TyKind::Array(_)
+            | TyKind::Tuple(_)
+            | TyKind::Object { .. }
+            | TyKind::Promise(..)
+            | TyKind::Union(_)
+            | TyKind::Generic { .. } => self.try_map_children(ty, |s, child| {
+                s.instantiate_annotated_class(child, byte_offset, caller)
+            })?,
             _ => ty,
         };
         let Some((base, args)) = self.types.kind(resolved).nominal() else {
@@ -108,9 +111,6 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn regex_annotation(&self, ty: Ty) -> bool {
         matches!(self.types.kind(ty), TyKind::Regex(_))
-            || self.types.kind(ty).nominal().is_some_and(|(name, _)| {
-                self.decls.unshadowed(name) && name.get(self.ctx) == "RegExp"
-            })
     }
 
     fn specialized_argument(&mut self, ty: Ty, declared: Option<Ty>) -> bool {
@@ -123,15 +123,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 true
             }
             TyKind::Object { index: None, .. }
+            | TyKind::Tuple(_)
             | TyKind::ClassInst(_)
             | TyKind::Generic { .. }
             | TyKind::Dynamic
-            | TyKind::Union(_)
-                if declared.is_some_and(|d| self.identity_view(d, ty)) =>
-            {
-                true
-            }
+            | TyKind::Union(_) => self.types.may_reference(ty),
             TyKind::ClassConstructor(_) | TyKind::Func(_) | TyKind::Promise(..) => true,
+            TyKind::Array(_) if declared.is_some_and(|ty| !self.fixes_slot(ty)) => true,
             TyKind::Array(seed) => {
                 let actual = self
                     .types
@@ -140,7 +138,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 declared.is_some_and(|annotation| {
                     matches!(self.types.kind(annotation),
                         TyKind::Array(expected) if actual != expected
-                            && self.facts.can_share_elements(self.types, actual, expected)
+                            && self.types.same_shape(actual, expected, true)
                             && self.types.accepts(actual, expected)
                     )
                 })
@@ -158,7 +156,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         value: Ty,
         caller: Option<InstanceId>,
     ) -> Option<Ty> {
-        let element = self.constrain_array_element(value, declared);
         if let Some(reader) = caller {
             if let Some(promise) = self.contextual_promise(reader, declared, value) {
                 return Some(promise);
@@ -174,7 +171,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 Some(declared)
             }
-            TyKind::Array(Ty::DYNAMIC) if element.is_some() || value == declared => Some(declared),
+            TyKind::Array(Ty::DYNAMIC) if value == declared => Some(declared),
+            _ if value == Ty::DYNAMIC
+                && builtins::dynamic_view(self.ctx, self.decls, self.types, declared) =>
+            {
+                Some(declared)
+            }
             _ => None,
         }
     }
@@ -235,9 +237,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             receiver
         };
-        let receiver = match (receiver, caller) {
-            (Some(Receiver::Object(ty)), Some(reader)) => {
-                Some(Receiver::Object(self.array_receiver(reader, ty)))
+        let receiver = match receiver {
+            Some(Receiver::Object(ty)) => {
+                Some(Receiver::Object(self.facts.join_layouts(self.types, ty)))
             }
             _ => receiver,
         };
@@ -268,7 +270,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     match index.parameter_use(template, param) {
                         ParameterUse::Unused => return Ty::DYNAMIC,
                         ParameterUse::Dynamic => {
-                            self.constrain_array_element(ty, Ty::DYNAMIC);
                             self.make_dynamic(ty);
                             return Ty::DYNAMIC;
                         }
@@ -283,7 +284,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 } else {
                     ty
                 };
-                let value = self.shared_array_argument(ty);
+                let value = self.facts.join_layouts(self.types, ty);
                 if let Some(declared) = settle
                     && let Some(reader) = caller
                 {
@@ -291,7 +292,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     if self.types.is_promise_ty(actual) {
                         return self.promise_layout(reader, declared, actual);
                     }
-                    return self.result_layout(reader, declared, actual);
+                    return self.stored_layout(declared, actual);
                 }
                 let local = view
                     .params
@@ -340,7 +341,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             let mut declared = self.declared_arguments(template)?;
             for (slot, &actual) in declared.iter_mut().zip(args) {
-                *slot = self.declared_storage(caller, *slot, actual);
+                *slot = self.stored_layout(*slot, actual);
             }
             canonical_buf = declared;
             canonical_buf.as_slice()
@@ -423,10 +424,23 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(id);
         }
 
+        if self.types.depth(args_key.0) > MAX_TYPE_DEPTH
+            && let Some(param) = self.growing_parameter(template, args_key, caller)
+        {
+            let name = hir_compat::function_label(&view.name);
+            let err = Diagnostic::unsupported(format!(
+                "each recursive call of {name} nests the previous type of argument {param}"
+            ));
+            return Err(self.hir.locations.annotate_call(err, call_byte_offset));
+        }
         if self.template_counts[template] >= INSTANCE_BUDGET {
             self.refresh_reachability();
             if self.template_counts[template] >= INSTANCE_BUDGET {
-                return Err(self.budget_error(template, args_key, caller, call_byte_offset));
+                let name = hir_compat::function_label(&view.name);
+                let err = Diagnostic::unsupported(format!(
+                    "generic specialization limit of {INSTANCE_BUDGET} distinct argument lists reached for {name}"
+                ));
+                return Err(self.hir.locations.annotate_call(err, call_byte_offset));
             }
         }
         let first_instance = self.template_counts[template] == 0;
@@ -493,9 +507,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 // into the same parameter slots and the same rest element cell.
                 if view.class_capture(p_idx).is_some() && self.array_annotation(declared) {
                     Ty::DYNAMIC
-                } else if self.types.fixes_layout(declared)
-                    && (!param.is_rest || matches!(self.types.kind(declared), TyKind::Array(_)))
-                {
+                } else if self.fixes_slot(declared) {
                     declared
                 } else if param.is_rest {
                     self.types
@@ -538,21 +550,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 if incoming == Ty::OPEN || incoming == Ty::BOTTOM {
                     declared
-                } else if self.types.widened(incoming) != incoming
-                    || self.specialized_argument(incoming, Some(declared))
-                {
+                } else if self.types.widened(incoming) != incoming {
                     incoming
-                } else if self.types.fixes_layout(declared) {
-                    self.declared_storage(caller, declared, incoming)
                 } else {
-                    incoming
+                    self.stored_layout(declared, incoming)
                 }
             };
-            // A generic annotation takes its type arguments here; a closed one took its element
-            // above, at every call.
-            if let Some(incoming) = supplied.filter(|_| !param.is_rest) {
-                self.constrain_array_element(incoming, declared);
-            }
             let bound_ty = if param.default.is_some()
                 && supplied.is_none_or(|ty| self.types.may_be_undefined(ty))
             {
@@ -598,24 +601,24 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             None
         };
-        let return_loc = if view.is_async && explicit_return.is_none() {
-            let inner_loc = self.facts.alloc(Ty::BOTTOM);
-            let cell = self.types.cell(inner_loc, CellKind::Promise);
-            self.facts.alloc(cell)
-        } else {
-            let initial = explicit_return.filter(|&ty| {
-                view.body.is_empty()
-                    || ((witness.is_some() || invocation.boxed())
-                        && !self.types.annotates_function(ty))
-            });
-            let initial = initial.unwrap_or(Ty::BOTTOM);
-            let initial = if let TyKind::Promise(value, _) = self.types.kind(initial) {
-                self.types.promise_rejecting(value, Ty::BOTTOM)
+        let promised = |ty| matches!(self.types.kind(ty), TyKind::Promise(..));
+        let return_loc =
+            if view.is_async && !view.body.is_empty() && explicit_return.is_none_or(promised) {
+                let inner_loc = self.facts.alloc(Ty::BOTTOM);
+                let cell = self.types.cell(inner_loc, CellKind::Promise);
+                self.facts.alloc(cell)
             } else {
-                initial
+                let initial = explicit_return.filter(|&ty| {
+                    view.body.is_empty() || invocation.boxed() && !self.types.annotates_function(ty)
+                });
+                let initial = initial.unwrap_or(Ty::BOTTOM);
+                let initial = if let TyKind::Promise(value, _) = self.types.kind(initial) {
+                    self.types.promise_rejecting(value, Ty::BOTTOM)
+                } else {
+                    initial
+                };
+                self.facts.alloc(initial)
             };
-            self.facts.alloc(initial)
-        };
 
         let keep_original = first_instance && (witness.is_some() || is_monomorphic_plain);
         let emitted_func_id = if keep_original {
@@ -636,13 +639,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             format!("{}_instance_{emitted_func_id}", view.raw_name())
         };
         let activation = self.facts.alloc_locations(local_slots.into_iter());
-        if invocation.boxed() {
-            for loc in activation.locations().take(view.params.len()) {
-                if self.facts[loc] == Ty::DYNAMIC {
-                    self.facts.declare(loc, Ty::DYNAMIC);
-                }
-            }
-        }
         let inst_id = self.instances.push(Instance {
             activation,
             is_witness: witness.is_some(),
@@ -671,39 +667,23 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(inst_id)
     }
 
-    fn budget_error(
+    fn growing_parameter(
         &mut self,
         template: TemplateId,
-        next_args: ArgumentKey,
+        next: ArgumentKey,
         caller: Option<InstanceId>,
-        call_byte_offset: u32,
-    ) -> Diagnostic {
-        let view = self.index.view(template);
-        let name = hir_compat::function_label(&view.name);
-        let mut err = Diagnostic::unsupported(format!(
-            "generic specialization limit of {INSTANCE_BUDGET} distinct argument lists reached for {name}"
-        ));
-        if let Some(caller_inst) = caller
-            .map(|c| &self.instances[c])
-            .filter(|i| i.template == template)
-        {
-            let prev = self.argument_key(caller_inst.args, None);
-            let prev_args = self.types.tuple_slice(prev.0);
-            let next_args = self.types.tuple_slice(next_args.0);
-            for (idx, (&prev, &next)) in prev_args.iter().zip(next_args).enumerate() {
-                if prev != next && self.types.contains_ty(next, prev) {
-                    let param_name = view
-                        .params
-                        .get(idx)
-                        .and_then(|p| first_type_var_name(&p.ty))
-                        .or_else(|| view.type_params.get(idx).map(|tp| tp.name.as_str()))
-                        .or_else(|| view.params.get(idx).map(|p| p.name.as_str()))
-                        .unwrap_or("T");
-                    err = err.with_note(format!("this recursive call grows type argument {param_name} by nesting its previous type"));
-                    break;
-                }
-            }
+    ) -> Option<&str> {
+        let caller = &self.instances[caller?];
+        if caller.template != template {
+            return None;
         }
-        self.hir.locations.annotate_call(err, call_byte_offset)
+        let previous = self.argument_key(caller.args, None);
+        let [previous, next] = [previous, next].map(|key| self.types.tuple_slice(key.0));
+        let index = (previous.iter().zip(next)).position(|(&previous, &next)| {
+            previous != next && self.types.contains_ty(next, previous)
+        })?;
+        let view = self.index.view(template);
+        let param = view.params.get(index)?;
+        Some(first_type_var_name(&param.ty).unwrap_or(&param.name))
     }
 }

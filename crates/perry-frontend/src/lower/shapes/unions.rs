@@ -136,7 +136,7 @@ impl Shapes<'_, Preparing<'_>> {
         if let Some(props) = known(
             &mut records
                 .iter()
-                .map(|&id| self.types.source.record_layout(id)),
+                .map(|&id| self.types.source.declared_layout(id)),
         ) {
             return self.declared_record(ctx, props, None);
         }
@@ -160,7 +160,7 @@ impl Shapes<'_, Preparing<'_>> {
         let mut resolver = Resolver::new(ctx, self.decls, self.types.source);
         known(&mut members.iter().map(|&arm| {
             let record = resolver.record(arm, 0)?;
-            resolver.types.record_layout(record)
+            resolver.types.declared_layout(record)
         }))
     }
 
@@ -190,14 +190,18 @@ impl Shapes<'_, Preparing<'_>> {
                 }
             }
         }
+        let mut merged = std::collections::HashSet::new();
         for first in roots {
-            if self.types.source.record_layout(first).is_some() {
+            if !merged.insert(groups.find(first)) {
                 continue;
             }
             let arms = groups.set_members(first);
             let layout = self.merge_fields(arms);
             for &arm in arms {
-                self.types.source.set_record_layout(arm, layout);
+                let types = &mut self.types.source;
+                let stored = types.declared_layout(arm).unwrap_or(arm);
+                types.set_declared_layout(arm, layout);
+                types.set_declared_layout(stored, layout);
             }
         }
     }
@@ -240,7 +244,8 @@ impl Shapes<'_, Preparing<'_>> {
         let types = &mut self.types.source;
         let mut fields = indexmap::IndexMap::new();
         for &record in records {
-            for field in types.object_slice(record) {
+            let layout = types.declared_layout(record).unwrap_or(record);
+            for field in types.object_slice(layout) {
                 let (alternatives, required) =
                     fields.entry(field.name).or_insert_with(|| (Vec::new(), 0));
                 alternatives.push(field.ty);

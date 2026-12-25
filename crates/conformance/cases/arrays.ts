@@ -619,3 +619,22 @@ function tupleLabel(): string { return "x"; }
   tail.push(5);
   console.log("own-array-members", assigned.join(), defined.slice(1) as any, written.map(x => x) as any, defined.sort((a, b) => a - b).join(), tail.join());
 }
+{
+  const numbers: number[] = [1, 2];
+  const names: string[] = ["x"];
+  const either: number[] | string[] = numbers.length > 1 ? numbers : names;
+  numbers.push(5);
+  let later: number[] | string[] = numbers;
+  later = names;
+  names.push("y");
+  console.log("lists-that-meet", either.length, either.join(), later === names, later.map(String).join("|"), names.join("-"));
+  const mixed = new Map<string, any>();
+  const list: number[] = [];
+  mixed.set("list", list);
+  mixed.set("text", "q");
+  list.push(1);
+  mixed.get("list").push("z");
+  const values = new Set<any>([1]);
+  values.add("s");
+  console.log("any-entries", JSON.stringify(list), mixed.get("list") === list, mixed.get("text").length, [...values].join());
+}

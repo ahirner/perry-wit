@@ -4,7 +4,7 @@ verus! {
 /// A value at run time. An object of a composite kind lists what code can read from it.
 pub(crate) enum Content {
     Undefined, Null, Boolean(bool), Number(u64), BigInt(int), String(TypeName), Symbol(nat), Function(FuncIdentity), Regex(bool, (u8, bool)),
-    Array(Seq<Content>), Tuple(Seq<Content>), Record(Seq<NameId>, Seq<Content>), Dictionary(Seq<NameId>, Seq<Content>),
+    Array(Seq<Content>), Record(Seq<NameId>, Seq<Content>), Dictionary(Seq<NameId>, Seq<Content>),
     Collection(TypeName, Seq<Seq<Content>>), Promise(bool, Box<Content>), Caught(Box<Content>), Other(nat),
 }
 use crate::adapters::NameId;
@@ -38,9 +38,8 @@ pub(crate) open spec fn fits(ty: Ty, v: Content) -> bool decreases v, 0nat {
         (TyKind::Regex(s), Content::Regex(global, captures)) => (RegexShape { global: Some(global), captures: Some(captures) }).le(s),
         (TyKind::Cell { kind, .. }, Content::Array(_)) => kind.is_array(),
         (TyKind::Cell { kind, .. }, Content::Promise(..)) => kind.is_promise(),
-        (TyKind::Array(e), Content::Array(s)) => layout(ty).is_some() || forall |i: int| 0 <= i < s.len() ==> admits(e, #[trigger] s[i]),
-        (TyKind::Tuple(l), Content::Array(s)) => layout(ty).is_some() && s.len() == items(l).len(),
-        (TyKind::Tuple(l), Content::Tuple(s)) => layout(ty).is_none() && s.len() == items(l).len() && forall |i: int| 0 <= i < s.len() ==> admits(items(l)[i], #[trigger] s[i]),
+        (TyKind::Array(e), Content::Array(s)) => forall |i: int| 0 <= i < s.len() ==> admits(e, #[trigger] s[i]),
+        (TyKind::Tuple(l), Content::Array(s)) => s.len() == items(l).len() && forall |i: int| 0 <= i < s.len() ==> admits(items(l)[i], #[trigger] s[i]),
         (TyKind::Object { props: p, index: None }, Content::Record(n, s)) => names(props(p)) == n.to_set() && n.len() == s.len()
             && forall |i: int| 0 <= i < s.len() ==> field_fits(props(p), n[i], #[trigger] s[i]),
         (TyKind::Object { index: Some(e), .. }, Content::Dictionary(_, s)) => forall |i: int| 0 <= i < s.len() ==> admits(e, #[trigger] s[i]),
@@ -53,6 +52,10 @@ pub(crate) open spec fn fits(ty: Ty, v: Content) -> bool decreases v, 0nat {
         _ => false,
     }
 }
+pub(crate) open spec fn parts(v: Content) -> Seq<Content> { match v { Content::Array(s) | Content::Record(_, s) | Content::Dictionary(_, s) => s, Content::Collection(_, s) => s.flatten(), _ => seq![] } }
+pub(crate) open spec fn all_within(s: Seq<Content>, ty: Ty) -> bool { forall |i: int| 0 <= i < s.len() ==> admits(ty, #[trigger] s[i]) }
+/// The type admits everything that a value of the other type holds.
+pub(crate) open spec fn itemizes(ty: Ty, item: Ty) -> bool { forall |v: Content| #[trigger] admits(ty, v) ==> all_within(parts(v), item) }
 pub(crate) open spec fn names(p: Seq<ObjectProp>) -> Set<NameId> { p.map_values(|f: ObjectProp| f.name).to_set() }
 pub(crate) open spec fn field_fits(p: Seq<ObjectProp>, name: NameId, v: Content) -> bool decreases v, 3nat {
     exists |j: int| 0 <= j < p.len() && (#[trigger] p[j]).name == name && (p[j].optional && v is Undefined || admits(p[j].ty, v))
@@ -67,6 +70,8 @@ pub(crate) open spec fn holds_all(from: Seq<Ty>, ty: Ty) -> bool { forall |i: in
 
 pub(crate) open spec fn lacking(states: Option<Absence>, v: Content) -> bool { states matches Some(s) && (v is Undefined && !(s is Null) || v is Null && !(s is Undefined)) }
 
+/// The type holds nothing but `null` and `undefined`.
+pub(crate) open spec fn vacant(ty: Ty) -> bool { forall |i: int| 0 <= i < alternatives(ty).len() ==> (#[trigger] alternatives(ty)[i]).absence().is_some() }
 pub(crate) open spec fn plain(ty: Ty) -> bool { match form::<TyKind>(ty) { TyKind::Func(_) | TyKind::Void | TyKind::Null | TyKind::Never => true, _ => false } }
 pub(crate) open spec fn named(s: Seq<Ty>) -> bool { forall |i: int| 0 <= i < s.len() ==> plain(#[trigger] s[i]) }
 /// The type holds no function except those that it lists.
@@ -90,15 +95,14 @@ pub(crate) open spec fn accepts(ty: Ty, v: Content) -> bool { admits(ty, v) || i
 pub(crate) mod laws {
     use super::*;
     /// Another record has the field, and it holds what the field holds.
-    pub(crate) open spec fn placed(p: ObjectProp, y: Seq<ObjectProp>) -> bool { exists |k: int| 0 <= k < y.len() && p.name == (#[trigger] y[k]).name && p.optional == y[k].optional && within(p.ty, y[k].ty) }
+    pub(crate) open spec fn placed(p: ObjectProp, y: Seq<ObjectProp>) -> bool { exists |k: int| 0 <= k < y.len() && p.name == (#[trigger] y[k]).name && (p.optional ==> y[k].optional) && within(p.ty, y[k].ty) }
     pub(crate) open spec fn fieldwise(x: Seq<ObjectProp>, y: Seq<ObjectProp>) -> bool { names(x) == names(y) && forall |i: int| 0 <= i < x.len() ==> placed(#[trigger] x[i], y) }
     pub(crate) open spec fn pairwise(x: Seq<Ty>, y: Seq<Ty>) -> bool { x.len() == y.len() && forall |i: int| 0 <= i < x.len() ==> within(#[trigger] x[i], y[i]) }
     /// Both types have one representation, and each part of the second holds what the same part of the first holds.
     pub(crate) open spec fn widens(a: Ty, j: Ty) -> bool {
-        let stored = layout(a).is_some() == layout(j).is_some();
         match (form::<TyKind>(a), form::<TyKind>(j)) {
-            (TyKind::Array(x), TyKind::Array(y)) => stored && within(x, y),
-            (TyKind::Tuple(x), TyKind::Tuple(y)) => stored && pairwise(items(x), items(y)),
+            (TyKind::Array(_) | TyKind::Tuple(_), TyKind::Array(y)) => itemizes(a, y),
+            (TyKind::Tuple(x), TyKind::Tuple(y)) => pairwise(items(x), items(y)),
             (TyKind::Generic { base: b, args: x }, TyKind::Generic { base: c, args: y }) => b == c && pairwise(items(x), items(y)),
             (TyKind::Promise(x, r), TyKind::Promise(y, q)) => within(x, y) && within(r, q),
             (TyKind::Caught(x), TyKind::Caught(y)) => within(x, y),
@@ -112,7 +116,7 @@ pub(crate) mod laws {
     {
         let j = choose |j: int| 0 <= j < x.len() && (#[trigger] x[j]).name == name && (x[j].optional && v is Undefined || admits(x[j].ty, v));
         assert(placed(x[j], y));
-        let k = choose |k: int| 0 <= k < y.len() && x[j].name == (#[trigger] y[k]).name && x[j].optional == y[k].optional && within(x[j].ty, y[k].ty);
+        let k = choose |k: int| 0 <= k < y.len() && x[j].name == (#[trigger] y[k]).name && (x[j].optional ==> y[k].optional) && within(x[j].ty, y[k].ty);
         assert(admits(x[j].ty, v) ==> admits(y[k].ty, v));
         assert(y[k].name == name);
     }
@@ -120,8 +124,8 @@ pub(crate) mod laws {
         assert forall |v: Content| admits(a, v) implies admits(j, v) by {
             alone(a, v); alone(j, v);
             match (form::<TyKind>(a), form::<TyKind>(j), v) {
-                (TyKind::Array(x), TyKind::Array(y), Content::Array(s)) => { if layout(a).is_none() { assert forall |i: int| 0 <= i < s.len() implies admits(y, #[trigger] s[i]) by { assert(admits(x, s[i])); } } }
-                (TyKind::Tuple(x), TyKind::Tuple(y), Content::Tuple(s)) => { assert forall |i: int| 0 <= i < s.len() implies admits(items(y)[i], #[trigger] s[i]) by { assert(admits(items(x)[i], s[i])); } }
+                (TyKind::Array(_) | TyKind::Tuple(_), TyKind::Array(y), Content::Array(s)) => { assert(all_within(parts(v), y)); }
+                (TyKind::Tuple(x), TyKind::Tuple(y), Content::Array(s)) => { assert forall |i: int| 0 <= i < s.len() implies admits(items(y)[i], #[trigger] s[i]) by { assert(admits(items(x)[i], s[i])); } }
                 (TyKind::Generic { args: x, .. }, TyKind::Generic { args: y, .. }, Content::Collection(_, s)) => {
                     assert forall |i: int, k: int| 0 <= i < s.len() && 0 <= k < s[i].len() implies admits(items(y)[i], #[trigger] s[i][k]) by { assert(admits(items(x)[i], s[i][k])); }
                 }
@@ -133,7 +137,6 @@ pub(crate) mod laws {
                     assert(names(x) == names(y));
                     assert(fits(j, v));
                 }
-                (TyKind::Tuple(_), TyKind::Tuple(_), Content::Array(_)) => { assert(fits(j, v)); }
                 _ => { assert(!fits(a, v)); }
             }
         }

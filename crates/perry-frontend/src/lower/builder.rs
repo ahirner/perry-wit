@@ -494,14 +494,21 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.record_field(ctx, cell, "ready")?
         };
         let name = self.shapes.types.source.name_str(name);
-        self.require_initialized(ctx, ready, &hir_compat::tdz_message(name));
+        let missing = self.not(ctx, ready);
+        let message = hir_compat::tdz_message(name);
+        self.raise_if(ctx, missing, ErrorKind::ReferenceError, &message);
         Ok(())
     }
 
-    pub(super) fn require_initialized(&mut self, ctx: &mut Context, ready: Value, message: &str) {
-        let missing = self.not(ctx, ready);
-        let next = self.enter_case(ctx, missing);
-        self.raise_error(ctx, ErrorKind::ReferenceError, message);
+    pub(super) fn raise_if(
+        &mut self,
+        ctx: &mut Context,
+        failed: Value,
+        kind: ErrorKind,
+        message: &str,
+    ) {
+        let next = self.enter_case(ctx, failed);
+        self.raise_error(ctx, kind, message);
         self.switch_to(next);
     }
 

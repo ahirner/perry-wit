@@ -1,6 +1,5 @@
 //! Interned solver types, canonical unions, and monotone joins.
 mod algebra;
-pub(super) mod arrays;
 mod fields;
 mod functions;
 mod idx;
@@ -8,13 +7,13 @@ mod joins;
 mod literals;
 mod records;
 mod slots;
-pub(super) use slots::{field_storage, grown, placed};
+pub(super) use slots::placed;
 mod unions;
-use joins::MAX_TYPE_DEPTH;
+pub(in crate::engine) use joins::MAX_TYPE_DEPTH;
 use perry_mir::join::Monotone;
 use records::Pairing;
 mod rewrite;
-pub(super) use rewrite::{ChildPairs, Slot, TypeContext, try_map_slots};
+pub(super) use rewrite::{ChildPairs, TypeContext};
 mod wit;
 use super::BitSet;
 use crate::{Absence, shapes};
@@ -42,9 +41,7 @@ struct TypeInfo {
 enum TypeKey {
     Kind(TyKind),
     Layout(TyKind, LocId),
-    // Mutable inputs retain their storage obligations when the current element equals
-    // that of a fixed array. Only undeclared inputs can grow from later writes.
-    ArrayInput { element: Ty, declared: bool },
+    ArrayInput(Ty),
 }
 
 #[derive(Default)]
@@ -107,7 +104,7 @@ impl TypeTable {
         let (kind, layout) = match key {
             TypeKey::Kind(kind) => (kind, None),
             TypeKey::Layout(kind, loc) => (kind, Some(loc)),
-            TypeKey::ArrayInput { element, .. } => (TyKind::Array(element), None),
+            TypeKey::ArrayInput(element) => (TyKind::Array(element), None),
         };
         let mut open = matches!(kind, TyKind::Bottom | TyKind::Open | TyKind::TypeVar(_));
         let mut may_store_promise = matches!(
@@ -178,11 +175,11 @@ impl TypeTable {
         &self.properties[id]
     }
 
-    pub(crate) fn record_layout(&self, id: PropertiesId) -> Option<PropertiesId> {
+    pub(crate) fn declared_layout(&self, id: PropertiesId) -> Option<PropertiesId> {
         self.record_layouts.get(id).copied().flatten()
     }
 
-    pub(crate) fn set_record_layout(&mut self, id: PropertiesId, layout: PropertiesId) {
+    pub(crate) fn set_declared_layout(&mut self, id: PropertiesId, layout: PropertiesId) {
         *self.record_layouts.slot(id) = Some(layout);
     }
 
@@ -230,7 +227,7 @@ impl TypeTable {
         self.entries[ty].layout
     }
 
-    fn depth(&self, ty: Ty) -> u8 {
+    pub(in crate::engine) fn depth(&self, ty: Ty) -> u8 {
         self.entries[ty].depth
     }
 
@@ -240,14 +237,17 @@ impl TypeTable {
             .filter(|_| matches!(self.kind(ty), TyKind::Array(_)))
     }
 
-    pub(crate) fn tuple_layout(&self, ty: Ty) -> Option<LocId> {
-        self.entries[ty]
-            .layout
-            .filter(|_| matches!(self.kind(ty), TyKind::Tuple(_)))
+    pub(crate) fn record_layout(&self, ty: Ty) -> Option<LocId> {
+        self.layout(ty).filter(|_| {
+            matches!(
+                self.kind(ty),
+                TyKind::Tuple(_) | TyKind::Object { .. } | TyKind::Generic { .. }
+            )
+        })
     }
 
-    pub(super) fn tuple_shape(&mut self, ty: Ty) -> Option<Ty> {
-        self.tuple_layout(ty)?;
+    pub(super) fn slot_shape(&mut self, ty: Ty) -> Option<Ty> {
+        self.record_layout(ty)?;
         Some(self.intern_kind(self.kind(ty)))
     }
 
@@ -270,13 +270,16 @@ impl TypeTable {
         }
     }
 
-    pub(crate) fn list_layout(&self, ty: Ty) -> Option<LocId> {
-        self.array_storage_loc(ty).or_else(|| self.tuple_layout(ty))
+    pub(crate) fn object_layout(&self, ty: Ty) -> Option<LocId> {
+        self.array_storage_loc(ty)
+            .or_else(|| self.record_layout(ty))
     }
 
     pub(super) fn array_at(&mut self, ty: Ty, loc: LocId) -> Ty {
         match self.kind(ty) {
-            kind @ TyKind::Tuple(_) => self.intern(TypeKey::Layout(kind, loc)),
+            kind @ (TyKind::Tuple(_)
+            | TyKind::Object { index: None, .. }
+            | TyKind::Generic { .. }) => self.intern(TypeKey::Layout(kind, loc)),
             TyKind::Array(element) if self.tracked_array(ty).is_some() => {
                 self.tracked_array_ty(element, loc)
             }
@@ -284,18 +287,10 @@ impl TypeTable {
         }
     }
 
-    pub(super) fn array_at_state(&mut self, ty: Ty, state: Ty, loc: LocId) -> Ty {
-        if self.tracked_array(ty).is_some() {
-            self.tracked_array_ty(state, loc)
-        } else {
-            self.array_at(ty, loc)
-        }
-    }
-
     pub(super) fn representation(&mut self, ty: Ty) -> Ty {
         self.rewrite(ty, &mut |types, item| {
-            if types.tuple_layout(item).is_some() {
-                Some(types.intern_kind(types.kind(item)))
+            if let Some(shape) = types.slot_shape(item) {
+                Some(shape)
             } else if types.tracked_array(item).is_some()
                 && let TyKind::Array(inner) = types.kind(item)
             {
@@ -327,8 +322,9 @@ impl TypeTable {
     pub(crate) fn array(&mut self, element: Ty) -> Ty {
         self.intern_kind(TyKind::Array(element))
     }
-    pub(super) fn array_storage_key(&mut self, element: Ty, declared: bool) -> Ty {
-        self.intern(TypeKey::ArrayInput { element, declared })
+
+    pub(super) fn array_storage_key(&mut self, element: Ty) -> Ty {
+        self.intern(TypeKey::ArrayInput(element))
     }
 
     pub(crate) fn cell(&mut self, loc: LocId, kind: CellKind) -> Ty {
@@ -373,8 +369,18 @@ impl TypeTable {
         }
     }
 
+    /// The slot of an optional field stores `undefined` without its type naming it.
     pub(crate) fn intern_properties(&mut self, props: &[ObjectProp]) -> PropertiesId {
-        self.properties.intern(props)
+        let mut props = props.to_vec();
+        for field in props.iter_mut().filter(|field| field.optional) {
+            let present = self
+                .partition_absences(field.ty, perry_mir::Absence::Undefined)
+                .0;
+            if present != Ty::NEVER {
+                field.ty = present;
+            }
+        }
+        self.properties.intern(&props)
     }
 
     pub(crate) fn record_type(&mut self, props: PropertiesId) -> Ty {
@@ -467,7 +473,7 @@ impl TypeTable {
             }
             (TyKind::Tuple(l), TyKind::Tuple(r)) => {
                 return self.ty_slice(l).len() == self.ty_slice(r).len()
-                    && (widen_fields || self.tuple_layout(a) == self.tuple_layout(b));
+                    && (widen_fields || self.layout(a) == self.layout(b));
             }
             _ if widen_fields
                 && self.array_storage_loc(a).is_some()
@@ -594,12 +600,6 @@ impl TypeTable {
         res
     }
 
-    pub(crate) fn is_nullish_only(&self, ty: Ty) -> bool {
-        self.alternatives(&ty)
-            .iter()
-            .all(|ty| ty.absence().is_some())
-    }
-
     pub(crate) fn may_be_undefined(&self, ty: Ty) -> bool {
         self.may_be_absent(ty, Absence::Undefined)
     }
@@ -621,15 +621,6 @@ impl TypeTable {
 
     pub(crate) fn with_absences(&mut self, ty: Ty, states: impl Into<Option<Absence>>) -> Ty {
         fields::with_absences(self, ty, states.into())
-    }
-
-    /// The type `declared` of a slot with the absences of the `stored` value.
-    pub(crate) fn admitting(&mut self, declared: Ty, stored: Ty) -> Ty {
-        let Some(state) = self.strip_nullish(stored).1 else {
-            return declared;
-        };
-        let (present, admitted) = self.strip_nullish(declared);
-        self.with_absences(present, state.stored_in(admitted))
     }
 
     pub(crate) fn exclude_absences(&mut self, ty: Ty, excluded: Absence) -> Ty {
@@ -685,7 +676,10 @@ impl TypeTable {
         }
         let cell = match kind {
             TyKind::Cell { loc, kind: ck } => Some((loc, ck)),
-            _ => self.tracked_array(ty).map(|loc| (loc, CellKind::Array)),
+            _ => self
+                .tracked_array(ty)
+                .or_else(|| self.record_layout(ty))
+                .map(|loc| (loc, CellKind::Array)),
         };
         if let Some((loc, ck)) = cell {
             let (loc, elem) = resolve(loc);
@@ -775,6 +769,12 @@ impl TypeTable {
             &|loc, _, _| (loc == target).then_some(true),
             &|_| false,
         )
+    }
+
+    /// An explicit type argument. Its `any` holds any value.
+    pub(crate) fn type_argument(&mut self, ctx: &Context, ty: &HirType) -> Ty {
+        let ty = self.intern_hir(ctx, ty, true);
+        self.dynamic_any(ty)
     }
 
     pub(crate) fn intern_hir(&mut self, ctx: &Context, ty: &HirType, explicit: bool) -> Ty {
@@ -904,7 +904,7 @@ impl TypeTable {
         replace: &mut impl FnMut(&mut TypeTable, Ty) -> Option<Ty>,
     ) -> Ty {
         // A tuple can have a list layout as well as layouts in its slots.
-        let tuple = self.tuple_layout(ty).is_some();
+        let tuple = self.record_layout(ty).is_some();
         if !tuple && let Some(bound) = replace(self, ty) {
             return bound;
         }

@@ -81,6 +81,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(Ty::STRING)
     }
 
+    pub(super) fn calls_accessor(&self, inst: InstanceId, access: &Expr) -> bool {
+        let resolution = (self.index.expressions.index(access))
+            .and_then(|site| self.inst_sites[inst].get(site)?.resolution);
+        matches!(resolution, Some(SiteResolution::Accessor(_)))
+            || hir_compat::Reference::of(access)
+                .is_some_and(|reference| self.calls_accessor(inst, reference.object))
+    }
+
     fn guarded_read(&mut self, path: &crate::narrowing::Path<'h>, mut ty: Ty) -> Ty {
         if let Some(excluded) = self.guards.excluded(path) {
             ty = self.types.exclude_absences(ty, excluded);
@@ -209,8 +217,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(Ty::BOTTOM);
             }
             if declared.is_none()
-                && let Some(elem) =
-                    builtins::iterated_element(self.ctx, self.decls, self.types, source)
+                && let Some(elem) = self.iterated_item(source)
             {
                 match (kind, self.types.kind(elem)) {
                     (Set, _) => parameters[0] = self.element_read(s.inst, init, source, elem),
@@ -228,33 +235,20 @@ impl<'h, 'a> Solver<'h, 'a> {
         if parameters.contains(&Ty::BOTTOM) {
             return Ok(Ty::BOTTOM);
         }
+        let mut stored = None;
         let ty = if let Some(ty) = declared {
             if !weak
                 && let TyKind::Generic { base, args } = self.types.kind(ty)
                 && let Some(entry) = kind.entry(self.types.ty_slice(args))
             {
-                let mut fields = entry.key_value();
-                let fields = &mut fields[..self.types.ty_slice(args).len()];
-                self.projected_fields(
-                    s.inst,
-                    expr,
-                    Selector::COLLECTION.into_iter().zip(&mut *fields),
-                    Self::collection_view,
-                );
-                self.types.generic(base, fields)
-            } else {
-                ty
+                let entry = &entry.key_value()[..self.types.ty_slice(args).len()];
+                stored = Some(self.entry_layout(base, entry));
             }
+            ty
         } else if weak {
             self.types.named(self.ctx, constructor.name)
         } else {
             let base = shapes::TypeName::new(self.ctx, kind.name().into());
-            self.projected_fields(
-                s.inst,
-                expr,
-                Selector::COLLECTION.into_iter().zip(&mut parameters),
-                Self::field_layout,
-            );
             let parameters = parameters.map(|t| {
                 if self.types.has_func(t) {
                     self.make_dynamic(t);
@@ -267,6 +261,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             });
             self.types
                 .generic(base, &parameters[..if kind == Map { 2 } else { 1 }])
+        };
+        let ty = if weak {
+            ty
+        } else {
+            self.located(s.inst, expr, ty, stored.unwrap_or(ty))
         };
         let plan = if let Some(input) = input {
             let initializer = self.index.runtime_template(match kind {
@@ -307,9 +306,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn boxed_members(&mut self, ty: Ty) -> bool {
         use crate::shapes::generics::{Resolver, UnionFamily};
         let ty = if matches!(self.types.kind(ty), TyKind::Named(_)) {
-            Resolver::new(self.ctx, self.decls, self.types)
-                .structure(ty)
-                .unwrap_or(ty)
+            self.shape_of(ty)
         } else {
             ty
         };
@@ -470,7 +467,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return Ok(field);
         }
-        let indexed = builtins::index_type(self.ctx, self.decls, self.types, receiver, position);
+        let indexed = builtins::index_type(self.ctx, self.decls, self.types, receiver, position)
+            .map(|declared| self.stored_field(s.inst, receiver, "", declared));
         let inherited = self.types.kind(receiver).is_array()
             && self.is_index(idx_ty)
             && self.may_inherit_elements(s.inst, object);
@@ -653,9 +651,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.make_dynamic(stripped);
         }
         if let Some(ty) = self.member_type(s.inst, site, stripped, property, class)? {
-            if class.is_none()
-                && !self.guards.is_empty()
+            if !self.guards.is_empty()
                 && !matches!(ty, Ty::DYNAMIC | Ty::BOTTOM | Ty::OPEN)
+                && !self.calls_accessor(s.inst, site)
                 && let Some(path) = crate::narrowing::path(site)
             {
                 let narrowed = self.guarded_read(&path, ty);
@@ -688,7 +686,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     );
                     shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
                         .property(declared, property)
-                        .is_some_and(|(_, optional)| optional)
+                        .is_some()
                 }),
                 _ => false,
             };
@@ -935,6 +933,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Some(ret));
         }
         let ty = builtins::property_type(self.ctx, self.decls, self.types, stripped, property);
+        let ty = ty.map(|declared| self.stored_field(inst, stripped, property, declared));
         if ty.is_none()
             && let Some(homes) = self.builtin_member(stripped, property)
         {
@@ -1092,6 +1091,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         s: &mut EvalState,
         expr: &'h Expr,
         parts: &'h [perry_hir::ir::ObjectPart],
+        expected: Option<Ty>,
     ) -> Result<Ty> {
         if parts
             .iter()
@@ -1165,7 +1165,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else if is_dynamic {
             Ok(Ty::DYNAMIC)
         } else {
-            Ok(self.closed_object(s.inst, expr, props))
+            Ok(self.closed_object(s.inst, expr, props, expected))
         }
     }
 }

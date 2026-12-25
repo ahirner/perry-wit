@@ -274,9 +274,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             Write => ("write", "to"),
         };
         let missing = self.not(ctx, held);
-        let next = self.enter_case(ctx, missing);
-        self.raise_error(ctx,ErrorKind::TypeError,&format!("Cannot {verb} private member {} {preposition} an object whose class did not declare it",name.text));
-        self.switch_to(next);
+        let message = format!(
+            "Cannot {verb} private member {} {preposition} an object whose class did not declare it",
+            name.text
+        );
+        self.raise_if(ctx, missing, ErrorKind::TypeError, &message);
         if name.setter_only() && access == Read {
             self.raise_error(
                 ctx,
@@ -648,13 +650,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             This::Derived { slot, .. } => {
                 let value = self.load(ctx, slot)?;
                 let missing = self.absence_match(ctx, value, Absence::Undefined)?;
-                let next = self.enter_case(ctx, missing);
-                self.raise_error(
-                    ctx,
-                    ErrorKind::ReferenceError,
-                    hir_compat::THIS_BEFORE_SUPER,
-                );
-                self.switch_to(next);
+                let message = hir_compat::THIS_BEFORE_SUPER;
+                self.raise_if(ctx, missing, ErrorKind::ReferenceError, message);
                 Ok(value)
             }
             This::Unbound => self.absent_literal(ctx, Absent::Undefined, None),
