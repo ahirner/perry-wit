@@ -55,13 +55,19 @@ impl Probe {
         }
     }
 
-    /// The question to deny before a built-in member is used without a lookup.
+    /// The question to deny before a built-in member of `receiver` is used without a lookup.
     /// Without a name, only the prototype matters.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures guards(reached, array, member, out)))]
-    pub(super) fn guarding(member: Option<NameId>, array: bool, reached: bool) -> Option<Self> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires forall |t: Ty| #[trigger] reached.requires((t,)), forall |t: Ty| #[trigger] holds_members.requires((t,)), ensures forall |t: Ty| #[trigger] types.members(receiver).contains(t) ==> reached.ensures((t,), false) || guards(false, member, out) || holds_members.ensures((t,), false) && guards(true, member, out)))]
+    pub(super) fn guarding(
+        types: &TypeTable,
+        receiver: Ty,
+        member: Option<NameId>,
+        reached: impl Fn(Ty) -> bool,
+        holds_members: impl Fn(Ty) -> bool,
+    ) -> Option<Self> {
         match member {
-            _ if !reached => None,
-            Some(name) if !array => Some(Self::Hiding(name)),
+            _ if !reached(receiver) => None,
+            Some(name) if holds_members(receiver) => Some(Self::Hiding(name)),
             Some(name) => Some(Self::Prototype(Property::Field(name))),
             None => Some(Self::Prototype(Property::Any)),
         }

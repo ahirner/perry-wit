@@ -388,20 +388,23 @@ impl<'h, 'a> Solver<'h, 'a> {
         receiver: Ty,
         name: Option<&str>,
     ) -> bool {
-        let kind = self.types.kind(receiver);
-        // The runtime rejects own properties and other prototypes of a promise.
-        if !self.may_be_object(receiver)
-            || kind.is_promise()
-            || self.runs_natively(reader)
-            || self.index.embedded(self.instances[reader].template)
-        {
+        if self.runs_natively(reader) || self.index.embedded(self.instances[reader].template) {
             return false;
         }
-        let prototypes = Homes::of(self.prototypes(kind));
-        let array = kind.is_array() || matches!(kind, TyKind::Tuple(_));
-        let reached = self.facts.reaches(reader, prototypes);
         let member = name.map(|name| self.types.intern_name(name));
-        origins::Probe::guarding(member, array, reached)
+        let homes = self.facts.reached(reader);
+        // The runtime rejects own properties and other prototypes of a promise.
+        let reached = |ty| {
+            let kind = self.types.kind(ty);
+            self.may_be_object(ty)
+                && !kind.is_promise()
+                && homes.intersects(Homes::of(self.prototypes(kind)))
+        };
+        let holds_members = |ty| {
+            let kind = self.types.kind(ty);
+            !kind.is_array() && !matches!(kind, TyKind::Tuple(_))
+        };
+        origins::Probe::guarding(self.types, receiver, member, reached, holds_members)
             .is_some_and(|probe| self.has_property(reader, self.operand(object).origin, probe))
     }
 

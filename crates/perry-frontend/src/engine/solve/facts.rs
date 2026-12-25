@@ -105,10 +105,10 @@ impl Facts {
         }
     }
 
-    pub(super) fn reaches(&mut self, reader: InstanceId, homes: Homes) -> bool {
+    pub(super) fn reached(&mut self, reader: InstanceId) -> Homes {
         self.subscriptions
             .read(reader, Fact::Source(DynamicSource::ReachedPrototype));
-        self.flags.homes.intersects(homes)
+        self.flags.homes
     }
 
     pub(super) fn modified(&mut self, kind: Change, key: Property) {
