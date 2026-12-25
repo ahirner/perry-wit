@@ -768,3 +768,22 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
   const caught = (value: any) => { try { throw value; } catch (error: any) { return `${error + error},${typeof -error}`; } };
   console.log("converted-objects", cell.y + 1, cell.y > 1, -cell.y, row[0] + 1, row[0] < row[1], caught(two()), caught("a"), caught(2n), calls);
 }
+
+{
+  type Scopes = Scope[];
+  interface Scope { name: string; outer: Scopes; seen: Seen }
+  type Seen = Record<string, Scope>;
+  interface Counts { [key: string]: number }
+  const scope = (name: string): Scope => ({ name, outer: [], seen: {} });
+  const root = scope("root"), stack = [root], seen: { [key: string]: Scope } = { root };
+  root.outer = stack;
+  root.seen = seen;
+  stack.push(scope("leaf"));
+  seen.leaf = stack[1]!;
+  const wide: Counts = { a: 1 }, plain: Record<string, number> = { b: 2 };
+  const all: Counts[] = [plain], entries = new Map([["wide", wide], ["plain", plain]]);
+  all.push(wide, plain);
+  plain.b = 3;
+  console.log("named-slots", root.outer.length, root.outer[1]!.name, Object.keys(root.seen).join(), root.seen.leaf === stack[1],
+    all[2]!.b, entries.get("plain")!.b, Object.keys(all.length > 2 ? wide : plain).join());
+}
