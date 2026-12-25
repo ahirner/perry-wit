@@ -67,11 +67,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     ),
                     ExportDeclaration::Source(_) => (inputs.extend([]), None),
                 };
-                match target {
-                    Target::Constructor(owner) => {
-                        constructors.entry(owner).or_insert(params);
-                    }
-                    _ => {}
+                if let Target::Constructor(owner) = target {
+                    constructors.entry(owner).or_insert(params);
                 }
                 Ok((target, params, result))
             })?);

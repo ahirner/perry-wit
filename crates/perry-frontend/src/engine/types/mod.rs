@@ -31,7 +31,6 @@ struct TypeInfo {
     open: bool,
     has_type_parameter: bool,
     has_layout: bool,
-    has_tracked_array: bool,
     may_store_promise: bool,
     layout: Option<LocId>,
     depth: u8,
@@ -112,8 +111,6 @@ impl TypeTable {
             TyKind::Promise(..) | TyKind::Named(_) | TyKind::Generic { .. }
         );
         let mut has_layout = layout.is_some() || kind.is_array_cell();
-        let mut has_tracked_array =
-            layout.is_some() || matches!(kind, TyKind::Cell {kind,..} if kind == CellKind::Array);
         let mut depth: u8 = 0;
         let mut has_type_parameter = matches!(kind, TyKind::TypeVar(_));
         for child in self.children(kind) {
@@ -121,7 +118,6 @@ impl TypeTable {
             has_type_parameter |= meta.has_type_parameter;
             if Self::stores_children(kind) {
                 has_layout |= meta.has_layout;
-                has_tracked_array |= meta.has_tracked_array;
             }
             if !matches!(kind, TyKind::Signature { .. }) {
                 open |= meta.open && !matches!(kind, TyKind::Caught(_));
@@ -138,7 +134,6 @@ impl TypeTable {
             open,
             has_type_parameter,
             has_layout,
-            has_tracked_array,
             depth,
             may_store_promise,
         });
@@ -253,10 +248,6 @@ impl TypeTable {
 
     pub(super) fn has_layout(&self, ty: Ty) -> bool {
         self.entries[ty].has_layout
-    }
-
-    pub(crate) fn has_tracked_array(&self, ty: Ty) -> bool {
-        self.entries[ty].has_tracked_array
     }
 
     pub(super) fn tracked_array_ty(&mut self, element: Ty, loc: LocId) -> Ty {

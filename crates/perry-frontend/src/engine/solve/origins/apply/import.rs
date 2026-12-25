@@ -643,15 +643,12 @@ impl Solver<'_, '_> {
                 }
                 cacheable = false;
                 self.store(caller, base, key, value);
-                match key {
-                    // Only demand travels back. Keep the argument in the caller until substitution.
-                    Selector::Sent => {
-                        let sent = self.facts.slot(Target::Named(object), key);
-                        if self.facts.read_storage(caller, sent).1 != Ty::BOTTOM {
-                            self.facts.write(self.types, slot, Ty::VOID);
-                        }
+                // Only demand travels back. Keep the argument in the caller until substitution.
+                if key == Selector::Sent {
+                    let sent = self.facts.slot(Target::Named(object), key);
+                    if self.facts.read_storage(caller, sent).1 != Ty::BOTTOM {
+                        self.facts.write(self.types, slot, Ty::VOID);
                     }
-                    _ => {}
                 }
                 continue;
             }

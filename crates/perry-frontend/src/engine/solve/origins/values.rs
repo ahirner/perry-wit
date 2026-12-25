@@ -717,18 +717,12 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(in crate::engine::solve) fn constrain_references(&mut self, origin: Provenance, view: Ty) {
-        if !matches!(
-            self.types.kind(view),
-            TyKind::Array(_) | TyKind::Cell { .. }
-        ) {
+        if self.types.array_storage_loc(view).is_none() {
             return;
         }
         self.for_origins(origin, |solver, id| {
             if let Some(layout) = solver.allocation_layout(id) {
-                if solver.types.array_storage_loc(view).is_some() {
-                    solver.require_layout(view, layout);
-                } else {
-                }
+                solver.require_layout(view, layout);
             }
         });
     }
