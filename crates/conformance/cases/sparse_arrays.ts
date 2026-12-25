@@ -191,3 +191,22 @@ console.log("kept-keys", kept[minus], popped, stack.size, stack.items.length, st
   delete segments[0];
   console.log("spread-after-delete", segments.length, 0 in segments, [1].concat(...segments.slice(1)).join());
 }
+{
+  const defined: number[] = [1];
+  Object.defineProperty(defined, "-1", { value: 42, enumerable: true, writable: true, configurable: true });
+  Object.defineProperties(defined, { "-4": { value: 10 } });
+  Reflect.set(defined, "-2", 7);
+  Object.assign(defined, { "-3": 8 });
+  console.log("defined-keys", (defined as any)[-1], -1 in defined, (defined as any)[-4], (defined as any)[-2],
+    (defined as any)[-3], defined.length, Object.keys(defined).join());
+  const refusals: string[] = [];
+  const frozen: any = Object.freeze([1]), closed: any = Object.preventExtensions([1]);
+  for (const write of [() => { frozen[-1] = 99; }, () => { closed[1.5] = 1; }]) {
+    try { write(); refusals.push("stored"); } catch (error) { refusals.push((error as Error).name); }
+  }
+  let seen = 0;
+  const watched: any = [1];
+  Object.defineProperty(watched, "-1", { get() { return seen + 10; }, set(value) { seen = value; } });
+  watched[-1] = 5;
+  console.log("guarded-keys", refusals.join(), frozen[-1], closed[1.5], watched[-1], seen);
+}

@@ -576,10 +576,12 @@ world boundary {
   export extremes: func() -> list<s64>;
   export describe-wide: func(value: u64) -> string;
   export throw-wide: func(value: s64) -> result<s64, s64>;
+  record cell { byte: u8, small: s16, count: u32, wide: u64 }
+  export assign: func(value: cell, exact: bool) -> result<cell, string>;
 }"#
     );
     let source = r#"
-import type { Point } from './types/world';
+import type { Cell, Point } from './types/world';
 interface Packet { signed: bigint; unsigned: bigint; optional: bigint | undefined }
 type Answer = { ok: true; value: Packet } | { ok: false; error: string };
 export function echo(value: Packet) {
@@ -595,6 +597,14 @@ export function onAxis(x: number | null): Point | null {
 }
 export function describeWide(value: bigint) { return typeof value + ':' + String(value); }
 export function throwWide(value: bigint): bigint { throw -value; }
+export function assign(value: Cell, exact: boolean): Cell {
+  const view: any = value;
+  view.byte = view.byte;
+  view.small = -7;
+  view.count = 4294967295;
+  view.wide = exact ? 9n : 9;
+  return value;
+}
 "#;
     let mut instance = Instance::compile(WIT, source)?;
     for optional in [None, Some(9_007_199_254_740_993)] {
@@ -626,6 +636,16 @@ export function throwWide(value: bigint): bigint { throw -value; }
         (9_007_199_254_740_993i64,),
         &Err::<i64, _>(-9_007_199_254_740_993i64),
     )?;
+    let cell = |small, count, wide| Cell {
+        byte: 2,
+        small,
+        count,
+        wide,
+    };
+    for (exact, expected) in [(true, Some(cell(-7, u32::MAX, 9))), (false, None)] {
+        let result: Result<Cell, String> = instance.call("assign", (cell(3, 1, 4), exact))?;
+        assert_eq!(result.ok(), expected);
+    }
     Ok(())
 }
 

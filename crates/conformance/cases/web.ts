@@ -298,4 +298,6 @@ try {
   const computed = address.href;
   set!.call(address, "/called");
   console.log("url-pathname", typed, computed, get!.call(address), get!.name, set!.name, set!.length);
+  (address as any).toString = () => "https://b.example/own";
+  console.log("url-own-text", new URL(address).href, address.href);
 }
