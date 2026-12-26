@@ -808,3 +808,17 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
   rejected.warnings.push({ span: { end: 4 } })
   console.log("rethrown-report", JSON.stringify(rejected), rejected.findings.length)
 }
+
+{
+  interface Tree<T> { value: T; kids: Tree<T>[] }
+  interface Nest<T> { value: T; next: Nest<T[]> | null }
+  class Box<T> { value: T; constructor(value: T) { this.value = value; } }
+  const depth = <T>(tree: Tree<T>): number => tree.kids.reduce((most, kid) => Math.max(most, depth(kid)), 0) + 1;
+  const open = <T>(box: Box<T>): T => box.value;
+  const values = <V>(entries: Record<string, V>): V[] => Object.keys(entries).map(key => entries[key]!);
+  const tree: Tree<number> = { value: 1, kids: [{ value: 2, kids: [] }] };
+  tree.kids.push({ value: 3, kids: [tree.kids[0]!] });
+  const nest: Nest<number> = { value: 1, next: { value: [2], next: { value: [[3]], next: null } } };
+  console.log("generic-records", depth(tree), depth({ value: "leaf", kids: [] }), open(new Box(3)) + 1, open(new Box("b")),
+    values({ a: 1, b: 2 }).join(), nest.value, nest.next!.value[0], nest.next!.next!.value[0]![0]);
+}
