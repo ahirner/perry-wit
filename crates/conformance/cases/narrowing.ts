@@ -510,3 +510,7 @@ marks.forEach(mark);
 console.log("shared-alias", JSON.stringify(marks), aliased.tags.length);
 const either = (value: string[] | Named): string => Array.isArray(value) ? "list" + listed(value) : label(value);
 console.log("literal-arm", either(["x"]), either({ name: "y", tags: [] }));
+type Cell = { tag: "scalar"; val: string | number } | { tag: "flag"; val: boolean } | { tag: "empty" };
+const cells: Cell[] = [{ tag: "scalar", val: "s" }, { tag: "scalar", val: 2 }, { tag: "flag", val: true }, { tag: "empty" }];
+const shown = (cell: Cell): string => cell.tag === "scalar" ? typeof cell.val + cell.val : cell.tag === "flag" ? String(cell.val) : "none";
+console.log("scalar-payload", cells.map(shown).join());

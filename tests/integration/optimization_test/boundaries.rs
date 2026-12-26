@@ -409,6 +409,14 @@ fn declared_storage_keeps_native_operands() -> Result<()> {
              const row = pass({ rows }).rows[0]; return row ? row[1] + n : 0;",
             4.0,
         ),
+        (
+            "type Body = string | Uint8Array; interface Message { body: Body }",
+            "const messages: Message[] = [{ body: new Uint8Array([n]) }, { body: 'ab' }];
+             messages[1].body = messages[0].body; messages[0].body = 'text'; let sum = 0;
+             for (const { body } of messages) sum += typeof body === 'string' ? body.length : body[0];
+             return sum;",
+            7.0,
+        ),
     ] {
         let source = format!("{declarations} export function run(n: number): number {{ {body} }}");
         let core = perry_wit::compile_core(&source, "case.ts")?;
