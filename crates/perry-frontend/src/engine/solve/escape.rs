@@ -109,16 +109,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    pub(super) fn is_tagged_func_union_in(&mut self, ty: Ty, reader: InstanceId) -> bool {
+    pub(super) fn is_tagged_func_union(&mut self, ty: Ty, reader: InstanceId) -> bool {
         if !matches!(self.types.kind(ty), TyKind::Union(_)) {
             return false;
         }
         self.track_function_escapes(ty, reader);
-        self.types.is_tagged_func_union(
-            ty,
-            &self.index.capture_free_templates,
-            &self.facts.escaping,
-        )
+        let (capture_free, escaping) = (&self.index.capture_free_templates, &self.facts.escaping);
+        self.types
+            .functions::<_, ()>(ty, |id| {
+                (id.zero_sized(capture_free) || escaping.contains(id.template.index()))
+                    .then_some(())
+            })
+            .is_some()
     }
 
     pub(super) fn mark_escaping_env(&mut self, ty: Ty) {

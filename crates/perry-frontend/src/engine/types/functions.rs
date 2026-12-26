@@ -61,21 +61,6 @@ impl TypeTable {
         Some((choices, absent))
     }
 
-    pub(crate) fn is_tagged_func_union(
-        &self,
-        ty: Ty,
-        capture_free: &BitSet,
-        escaping_env: &BitSet,
-    ) -> bool {
-        matches!(self.kind(ty), TyKind::Union(_))
-            && self
-                .functions::<_, ()>(ty, |id| {
-                    (id.zero_sized(capture_free) || escaping_env.contains(id.template.index()))
-                        .then_some(())
-                })
-                .is_some()
-    }
-
     pub(in crate::engine) fn function_choices(&self, ty: Ty) -> Option<Vec<FuncIdentity>> {
         self.functions(ty, Some).map(|(choices, _)| choices)
     }

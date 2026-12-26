@@ -84,16 +84,6 @@ impl<'h> Solver<'h, '_> {
         unknown: Ty,
         ty: &'h HirType,
     ) -> Ty {
-        self.interpret_within(arguments, unknown, None, ty)
-    }
-
-    fn interpret_within(
-        &mut self,
-        arguments: &Arguments<'h>,
-        unknown: Ty,
-        within: Option<Rc<Within>>,
-        ty: &'h HirType,
-    ) -> Ty {
         if let Some(ty) = Ty::primitive(ty) {
             return ty;
         }
@@ -103,7 +93,7 @@ impl<'h> Solver<'h, '_> {
         let scope = Scope {
             arguments: arguments.clone(),
             unknown,
-            within,
+            within: None,
         };
         let outer = self.types.enter_write(true);
         let ty = self.resolve(&scope, ty, false);

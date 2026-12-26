@@ -531,7 +531,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if matches!(
                 self.types.layout(init_ty),
                 Some(Layout::Function(Callee::Body(_)))
-            ) || self.is_tagged_func_union_in(init_ty, s.inst)
+            ) || self.is_tagged_func_union(init_ty, s.inst)
             {
                 self.write_local_value(s, lidx, init_ty)?;
             } else if defer_storage || keep_declared {
