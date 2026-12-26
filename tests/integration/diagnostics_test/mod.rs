@@ -361,27 +361,16 @@ fn namespace_errors_distinguish_missing_members_from_computed_access() {
         "src/helper.ts",
         "export function present(): number { return 1; }",
     )];
-    let ns_missing = api::compile_core(&program_with(
-        "src/main.ts",
+    for source in [
         "import * as helper from './helper'; export function run(): number { return helper.missing(); }",
-        helper,
-    ))
-    .unwrap_err();
-    assert_eq!(
-        ns_missing.primary().kind(),
-        ErrorKind::Module,
-        "{ns_missing}"
-    );
-    assert_eq!(
-        ns_missing.primary().code(),
-        codes::UNKNOWN_EXPORT,
-        "{ns_missing}"
-    );
-    assert!(
-        ns_missing.primary().message().contains("missing"),
-        "{ns_missing}"
-    );
-    assert!(ns_missing.primary().span().is_some(), "{ns_missing}");
+        "import path from 'node:path'; export function run(): string { return path.missing.sep; }",
+    ] {
+        let error = api::compile_core(&program_with("src/main.ts", source, helper)).unwrap_err();
+        assert_eq!(error.primary().kind(), ErrorKind::Module, "{error}");
+        assert_eq!(error.primary().code(), codes::UNKNOWN_EXPORT, "{error}");
+        assert!(error.primary().message().contains("missing"), "{error}");
+        assert!(error.primary().span().is_some(), "{error}");
+    }
 
     let ns_computed = api::compile_core(&program_with(
         "src/main.ts",
