@@ -1,5 +1,5 @@
 verus! {
-broadcast use { naming::shared_name, crate::adapters::interned, crate::index::positions_are_unique, crate::subscriptions::ordering::fact_unique, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_any_succ, crate::law::any_here, Seq::<_>::lemma_take_len };
+broadcast use { naming::shared_name, naming::lengthening, crate::adapters::interned, crate::index::positions_are_unique, crate::subscriptions::ordering::fact_unique, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_any_succ, crate::law::any_here, Seq::<_>::lemma_take_len };
 use crate::{Reader, subscriptions::{Moment, history, reads_stay_current}};
 
 mod naming {
@@ -45,6 +45,33 @@ pub(crate) open spec fn overlap(t: &TypeTable, a: Property, b: Property) -> bool
 pub(crate) open spec fn lengthens(t: &TypeTable, key: Property, n: u32) -> bool {
     key.names(t, Name::Text(crate::length_key())) || exists |i: u32| n <= i && #[trigger] overlap(t, key, Property::Item(i))
 }
+    pub(crate) broadcast proof fn lengthening(t: &TypeTable, key: Property, n: u32)
+        ensures #[trigger] lengthens(t, key, n) == match key {
+            Property::Field(name) => { let (s, i) = (t.spelling(name), crate::index::read(t.spelling(name)) as u32); s == crate::length_key() || crate::array_position(s, i) && n <= i },
+            Property::Item(i) => n <= i,
+            Property::Symbol(_) | Property::AnySymbol => false,
+            _ => true,
+        },
+    {
+        broadcast use crate::index::positions_are_unique;
+        match key {
+            Property::Field(name) => {
+                let (s, i) = (t.spelling(name), crate::index::read(t.spelling(name)) as u32);
+                if crate::array_position(s, i) { shared_name(t, key, Property::Item(i)); assert(overlap(t, key, Property::Item(i))); }
+                assert forall |j: u32| #[trigger] overlap(t, key, Property::Item(j)) implies crate::array_position(s, j) && j == i by {
+                    let k = choose |k: Name| #[trigger] key.names(t, k) && Property::Item(j).names(t, k);
+                    assert(k == Name::Text(s));
+                }
+            },
+            Property::Item(i) => {
+                assert(overlap(t, key, key));
+                assert(crate::length_key()[0] == 108);
+                assert(!crate::array_position(crate::length_key(), i));
+            },
+            Property::Symbol(_) | Property::AnySymbol => {},
+            _ => assert(overlap(t, key, Property::Item(u32::MAX))),
+        }
+    }
     pub(crate) broadcast proof fn shared_name(t: &TypeTable, a: Property, b: Property)
         ensures
             a matches Property::Field(n) && b.names(t, Name::Text(t.spelling(n))) ==> #[trigger] meets(t, a, b),

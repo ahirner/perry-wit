@@ -135,7 +135,8 @@ pub use perry_abi::builtin::Home as BuiltinHome;
 pub use perry_abi::collections as iteration;
 pub use perry_abi::json::function;
 pub use perry_abi::json::{
-    Absent, PrivateAccess, TypeOf, ValueClass, array_index, member as property_flags, numeric_index,
+    Absent, PrivateAccess, TypeOf, ValueClass, array_index, member as property_flags, names_length,
+    numeric_index,
 };
 pub use perry_abi::layout::array::{byte_lengths, dense_capacity, dense_indices, dense_lengths};
 pub use perry_abi::layout::exception::error_statuses;

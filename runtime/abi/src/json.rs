@@ -134,7 +134,7 @@ pub fn numeric_index(value: f64) -> Option<u32> {
 }
 
 mod index;
-pub use index::array_index;
+pub use index::{array_index, names_length};
 
 /// The length of the leading run of `bytes` that needs no escape, eight bytes at a time.
 pub fn unescaped_prefix(bytes: &[u8]) -> usize {

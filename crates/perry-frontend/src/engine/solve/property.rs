@@ -342,6 +342,21 @@ impl Property {
             _ => self == other,
         }
     }
+
+    /// The least length of a list that keeps its length whatever this key names.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |n: u32| n < u32::MAX ==> (n < out) == #[trigger] lengthens(types, self, n)))]
+    fn extent(self, types: &TypeTable) -> u32 {
+        match self {
+            Self::Field(name) if perry_mir::names_length(types.bytes(name)) => u32::MAX,
+            Self::Field(name) => match perry_mir::array_index(types.bytes(name)) {
+                Some(position) => position.saturating_add(1),
+                None => 0,
+            },
+            Self::Item(position) => position.saturating_add(1),
+            Self::Symbol(_) | Self::AnySymbol => 0,
+            Self::Argument(_) | Self::Element | Self::Index | Self::Any => u32::MAX,
+        }
+    }
 }
 
 impl Write {
@@ -394,16 +409,20 @@ impl Selector {
             _ => self == other,
         }
     }
-}
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Selector {
     /// The least length of a list that this write neither resizes nor leaves with a hole.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |n: u32| n < u32::MAX ==> (n < out) == #[trigger] reshapes(_types, self, n)))]
-    pub(super) fn extent(self, _types: &TypeTable) -> u32 {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |n: u32| n < u32::MAX ==> (n < out) == #[trigger] reshapes(types, self, n)))]
+    pub(super) fn extent(self, types: &TypeTable) -> u32 {
         match self {
-            Self::Member(_, Property::Item(position)) => position.saturating_add(1),
-            _ => u32::MAX,
+            Self::Member(_, key) => key.extent(types),
+            Self::Absent(key) | Self::Reconfigured(key) => {
+                if key.overlaps(Property::Element, types) {
+                    u32::MAX
+                } else {
+                    key.extent(types)
+                }
+            }
+            _ => 0,
         }
     }
 }

@@ -28,7 +28,7 @@ pub open spec fn space() -> bool { !cfg!(ignore_space) }
 }
 
 checked!(index, "../runtime/abi/src/json/index.rs", "index.rs");
-use index::{array_index, array_position, length_key};
+use index::{array_index, array_position, length_key, names_length};
 checked!(join, "../runtime/abi/src/join.rs", "join.rs");
 checked!(execution, "../crates/perry-frontend/src/narrowing/execution.rs", "execution.rs");
 use execution::{Delivery, Execution};
