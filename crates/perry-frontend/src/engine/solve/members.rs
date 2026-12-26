@@ -144,7 +144,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             if ty == Ty::BOTTOM {
                 return Ok(Ty::VOID);
             }
-            if local.infers_assignments() {
+            let declared = self.declared_local(s.inst, lidx);
+            if local.infers_assignments()
+                || local.declared_dynamic()
+                || self.types.declares_undefined(declared)
+            {
                 self.write_local_value(s, lidx, Ty::VOID)?;
                 ty = self.types.with_absences(ty, Absence::Undefined);
             }

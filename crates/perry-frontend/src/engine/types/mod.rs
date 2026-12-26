@@ -446,6 +446,11 @@ impl TypeTable {
         self.may_be_absent(ty, Absence::Undefined)
     }
 
+    /// Whether the source declares that a slot of the type `ty` can hold `undefined`.
+    pub(in crate::engine) fn declares_undefined(&self, ty: Ty) -> bool {
+        ty != Ty::OPEN && self.may_be_undefined(ty)
+    }
+
     pub(in crate::engine) fn may_be_absent(&self, ty: Ty, states: Absence) -> bool {
         self.alternatives(ty).iter().any(|&member| {
             matches!(

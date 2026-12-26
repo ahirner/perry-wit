@@ -644,6 +644,8 @@ impl<'h> Solver<'h, '_> {
             } else if self.fixes_slot(declared) {
                 let stored = self.realize(Ty::BOTTOM, declared);
                 self.write_loc(slot, stored);
+            } else if field.init.is_none() && self.types.declares_undefined(declared) {
+                self.write_loc(slot, Ty::VOID);
             }
         }
     }
