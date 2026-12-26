@@ -1,10 +1,14 @@
-use crate::{Absent, absence::holds, law::Order};
+use crate::{absence::holds, law::Order};
 use vstd::std_specs::{cmp::PartialEqSpec, hash::{hash_set_inv, obeys_key_model}};
 verus! {
 broadcast use { crate::law::dominated, crate::law::reflexive, Seq::<_>::lemma_filter_map_take_succ, Seq::<_>::lemma_take_len };
 pub(crate) open spec fn exact<T: PartialEq>() -> bool { T::obeys_eq_spec() && forall |x: T, y: T| #[trigger] x.eq_spec(&y) <==> x == y }
 #[verifier::prophetic]
 pub(crate) open spec fn finite<I: Iterator>(it: I) -> bool { it.obeys_prophetic_iter_laws() && it.decrease().is_some() }
+/// The marker holds the states that the type has, and a dynamic present value holds any. The type takes every absence that one of them can hold.
+pub(crate) open spec fn held(absent: Option<Absence>, boxed: bool, value: Absent, out: Option<Holder>) -> bool {
+    match out { Some(Holder::Marker) => holds(absent, value), Some(Holder::Payload) => boxed, None => !boxed && !holds(absent, value) }
+}
 pub(crate) open spec fn admitted<T>(present: Option<T>, absent: Option<Absence>, payload: Option<Carrier<T>>) -> bool {
     match payload { Some(p) => present == Some(p.present) && p.absent.le(absent), None => holds(absent, Absent::Undefined) }
 }
