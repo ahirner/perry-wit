@@ -77,6 +77,8 @@ pub(crate) open spec fn lacking(states: Option<Absence>, v: Content) -> bool { s
 pub(crate) open spec fn absent(ty: Ty) -> Option<Absence> { match form::<TyKind>(ty) { TyKind::Void => Some(Absence::Undefined), TyKind::Null => Some(Absence::Null), _ => None } }
 /// The type holds `null` or `undefined` and nothing else.
 pub(crate) open spec fn nullish(ty: Ty) -> bool { forall |i: int| 0 <= i < alternatives(ty).len() ==> absent(#[trigger] alternatives(ty)[i]).is_some() }
+/// The type holds no value that is present.
+pub(crate) open spec fn vacant(ty: Ty) -> bool { nullish(ty) || form::<TyKind>(ty) is Never || form::<TyKind>(ty) is Bottom }
 pub(crate) open spec fn runs(ty: Ty) -> bool { form::<TyKind>(ty) matches TyKind::At(o) && crate::adapters::runs::<TyKind>(o).is_some() }
 pub(crate) open spec fn plain(ty: Ty) -> bool { runs(ty) || form::<TyKind>(ty) is Void || form::<TyKind>(ty) is Null || form::<TyKind>(ty) is Never }
 pub(crate) open spec fn named(s: Seq<Ty>) -> bool { forall |i: int| 0 <= i < s.len() ==> plain(#[trigger] s[i]) }
