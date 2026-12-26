@@ -924,3 +924,13 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
       rest.at?.getTime(), rest.failure?.name, Object.keys(rest).join());
   }
 }
+
+{
+  class Settings { static depth = 4; static label = () => "deep"; }
+  const twice = Object.assign((n: number) => n * 2, { unit: "px" });
+  const { depth, ...others } = Settings;
+  const copied = { ...Settings }, { ...plain } = (n: number) => n;
+  const { message, ...failure } = Object.assign(new Error("lost"), { code: 7 });
+  console.log("copied-functions", copied.depth, copied.label(), depth, others.label(), { ...twice }.unit,
+    Object.keys(plain).length, message, JSON.stringify(failure));
+}

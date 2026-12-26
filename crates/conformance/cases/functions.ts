@@ -56,3 +56,11 @@
   console.log("function-boxed", typeof thrown, thrown(4), thrown === double, refused.name);
   Promise.reject(double).catch((reason) => console.log("function-rejected", reason(5)));
 }
+
+{
+  class Dial { turns = 2; get position() { return 1; } }
+  const dial = new Dial();
+  let refused = false;
+  try { (dial as any).position = 5; } catch (error) { refused = error instanceof TypeError; }
+  console.log("getter-only", refused, dial.position, dial.turns);
+}
