@@ -107,6 +107,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::BOOLEAN);
         }
         self.clear_site(s.inst, site);
+        self.make_dynamic(receiver);
         self.reach_homes(receiver);
         self.observe_reflectively(
             s.inst,

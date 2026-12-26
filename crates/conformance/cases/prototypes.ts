@@ -1399,3 +1399,14 @@ export {};
   console.log("replaced-methods", sum, meter.read(), plain.read(), loud.read(), new Loud().read(), face.read(),
     boxes.map((b) => b.get()).join(), box.get() * 2);
 }
+
+{
+  class Signal {
+    send() {}
+    get level() {
+      return 1;
+    }
+  }
+  const has = (value: object, names: string[]) => [names[0] in value, "send" in value, "level" in value].join();
+  console.log("tested-members", has(new Signal(), ["level"]), has({ send() {} }, ["send"]), "send" in Signal);
+}
