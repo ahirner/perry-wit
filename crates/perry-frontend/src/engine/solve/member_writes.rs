@@ -29,18 +29,19 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let key_type = self.eval_key(s, key)?;
         let declared = self.declared_type(receiver);
-        let entry = shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-            .index_signature(declared);
+        let entry = match self.types.kind(declared) {
+            TyKind::Object { index, .. } => index,
+            _ => None,
+        };
         let slot = match (self.types.kind(receiver), key.name()) {
             (kind, _) if kind.is_array() && self.is_index(key_type) => self.array_context(receiver),
             (TyKind::ClassInst(id), Some(name)) => {
-                let ClassInst { class, args, .. } = self.class_insts[id];
-                let fields = &self.index.class(class).declaration.fields;
+                let fields = &self.class_declaration(id).fields;
                 let field = fields.iter().find(|field| field.name == name);
-                field.map(|field| self.field_annotation(class, args, field))
+                field.map(|field| self.field_annotation(id, field))
             }
-            (TyKind::Object { .. } | TyKind::Named(_) | TyKind::Generic { .. }, Some(name)) => {
-                builtins::property_type(self.ctx, self.decls, self.types, declared, name)
+            (TyKind::Object { .. }, Some(name)) => {
+                builtins::property_type(self.types, declared, name)
             }
             _ => None,
         };
@@ -166,8 +167,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let val_ty = self.escaping_type(val_ty);
         let field_ty = match self.types.kind(obj_def) {
             TyKind::Object { .. } => {
-                let declared =
-                    builtins::property_type(self.ctx, self.decls, self.types, obj_def, property);
+                let declared = builtins::property_type(self.types, obj_def, property);
                 let Some(declared) = declared else {
                     self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
                     self.record_coercion(s.inst, value, val_ty, Ty::DYNAMIC);
@@ -200,8 +200,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             _ => {
                 let target =
-                    builtins::property_type(self.ctx, self.decls, self.types, obj_def, property)
-                        .unwrap_or(val_ty);
+                    builtins::property_type(self.types, obj_def, property).unwrap_or(val_ty);
                 let target = (self.write_field(obj_def, Some(property), val_ty)).unwrap_or(target);
                 self.clear_site(s.inst, site);
                 self.record_coercion(s.inst, value, val_ty, target);

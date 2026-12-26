@@ -13,24 +13,6 @@ struct Outer {
 }
 
 impl<'h> Solver<'h, '_> {
-    pub(super) fn structural_annotation(&self, ty: Ty) -> bool {
-        use shapes::generics::Declaration;
-        self.types.kind(ty).nominal().is_some_and(|(name, _)| {
-            matches!(
-                self.decls.declaration(name),
-                Some(Declaration::Alias(_) | Declaration::Interface(_))
-            ) || self.decls.foreign_type(self.ctx, name).is_some()
-                || self.decls.unshadowed(name)
-                    && shapes::generics::record_utility(name.get(self.ctx))
-        })
-    }
-
-    pub(super) fn shape_of(&mut self, ty: Ty) -> Ty {
-        shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-            .structure(ty)
-            .unwrap_or(ty)
-    }
-
     /// The type of a value that `ty` describes. Its objects are those that `current` names in
     /// the same places, or new ones.
     pub(super) fn realize(&mut self, current: Ty, ty: Ty) -> Ty {
@@ -57,14 +39,6 @@ impl<'h> Solver<'h, '_> {
         }
         if let Some(object) = self.declared_object(ty) {
             return object;
-        }
-        if self.structural_annotation(ty) {
-            let shape = self.shape_of(ty);
-            return match self.types.kind(shape) {
-                TyKind::Variant(_) => ty,
-                _ if shape == ty => ty,
-                _ => self.realize_within(current, shape, within),
-            };
         }
         let list = matches!(kind, TyKind::Array(item) if !self.holds_integers(item));
         let owns_layout = list
@@ -96,19 +70,8 @@ impl<'h> Solver<'h, '_> {
         (self.types.integer_domain(ty)).is_some()
     }
 
-    pub(super) fn declared_object(&mut self, ty: Ty) -> Option<Ty> {
-        if self.types.object_of(ty).is_some() {
-            return matches!(self.types.kind(ty), TyKind::Object { .. }).then_some(ty);
-        }
-        if let Some(object) = self.types.declared(ty) {
-            return Some(object);
-        }
-        let shape = if self.structural_annotation(ty) {
-            self.shape_of(ty)
-        } else {
-            ty
-        };
-        let TyKind::Object { props, index } = self.types.form(shape) else {
+    fn declared_object(&mut self, ty: Ty) -> Option<Ty> {
+        let TyKind::Object { props, index } = self.types.form(ty) else {
             return None;
         };
         if self.types.is_partial(ty)
@@ -116,26 +79,18 @@ impl<'h> Solver<'h, '_> {
         {
             return None;
         }
-        let known = self.types.declared(shape);
-        let object = known.unwrap_or_else(|| {
-            let object = self.types.allocate(TyKind::Bottom, ty);
-            self.types.share(object);
-            object
-        });
-        for described in [ty, shape] {
-            self.types.declare(described, object);
+        if let Some(object) = self.types.declared(ty) {
+            return Some(object);
         }
-        if known.is_none() {
-            let layout = self.map_children(shape, |solver, slot| solver.realize(Ty::BOTTOM, slot));
-            self.types.store(object, self.types.form(layout));
-        }
-        Some(object)
+        let object = self.types.allocate(TyKind::Bottom, Ty::OPEN);
+        self.types.share(object);
+        self.declare_layout(object, ty);
+        Some(self.types.canonical(object))
     }
 
     pub(super) fn declared_entry(&mut self, ty: Ty) -> Option<Ty> {
         let declared = self.declared_type(ty);
-        let shape = self.shape_of(declared);
-        match self.types.kind(shape) {
+        match self.types.kind(declared) {
             TyKind::Object { props, index } if self.types.object_slice(props).is_empty() => index,
             _ => None,
         }
@@ -435,11 +390,10 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn iterable_record(&self, kind: TyKind) -> Option<IterableRecord> {
-        let (name, _) = kind.nominal()?;
-        if !self.decls.unshadowed(name) {
+        let TyKind::Generic { base, .. } = kind else {
             return None;
-        }
-        IterableRecord::from_type_name(name.get(self.ctx))
+        };
+        IterableRecord::from_type_name(base.get(self.ctx))
     }
 
     pub(super) fn collection_kind(&self, ty: Ty) -> Option<crate::source::CollectionKind> {
@@ -471,18 +425,15 @@ impl<'h> Solver<'h, '_> {
         if !self.types.fixes_layout(ty) {
             return false;
         }
-        let shape = self.shape_of(ty);
         self.types.integer_domain(ty).is_some()
-            || self.types.alternatives(shape).iter().all(|&member| {
+            || self.types.alternatives(ty).iter().all(|&member| {
                 !self.types.may_reference(member) || self.types.kind(member).native().is_some()
             })
     }
 
     /// The type of a slot declared as `declared` that receives `value`. A value keeps its objects.
     pub(super) fn stored_layout(&mut self, declared: Ty, value: Ty) -> Ty {
-        if value == Ty::DYNAMIC
-            && builtins::dynamic_view(self.ctx, self.decls, self.types, declared)
-        {
+        if value == Ty::DYNAMIC && builtins::dynamic_view(self.ctx, self.types, declared) {
             return declared;
         }
         if self.types.is_open(declared) {
@@ -495,12 +446,11 @@ impl<'h> Solver<'h, '_> {
             return declared;
         }
         if self.fixes_slot(declared) {
-            let shape = self.shape_of(declared);
-            let base = (self.types).normalize_for_storage(shape);
+            let base = (self.types).normalize_for_storage(declared);
             if self.types.covers_alternatives(base, value) {
-                return shape;
+                return declared;
             }
-            return placed(self.types, shape, value);
+            return placed(self.types, declared, value);
         }
         value
     }

@@ -115,22 +115,31 @@ pub trait Kind: Sized {
     spec fn object(self) -> Option<ObjectId>;
     spec fn union(self) -> bool;
     spec fn layout(self) -> bool;
+    /// The kind has slots, whose types can become one with others.
+    spec fn slotted(self) -> bool;
 }
-pub trait Contents: Kind { spec fn same(a: Ty, b: Ty) -> bool; }
+/// The kind with the types that its slots have once all merges are done.
+pub uninterp spec fn settled<K: Kind>(kind: K) -> K;
+pub trait Contents: Kind {
+    spec fn same(a: Ty, b: Ty) -> bool;
+    /// Only the names of the types in the slots differ.
+    spec fn alike(self, other: Self) -> bool;
+}
 #[verifier::external_body]
 pub broadcast proof fn built_in<K: Kind>(i: u32) requires i < K::built_in().len(), ensures #[trigger] form::<K>(Ty(i)) == K::built_in()[i as int] {}
 #[verifier::external_body]
 pub broadcast proof fn sound<K: Kind>(ty: Ty) ensures (#[trigger] form::<K>(ty)).sound() {}
 #[verifier::external_body]
 pub proof fn unique<K: Kind>(a: Ty, b: Ty) requires form::<K>(a) == form::<K>(b), ensures a == b {}
-/// Merged objects have one type, and a type that names them follows.
+/// Merged objects have one type, and each type with a slot for one of them follows.
 #[verifier::external_body]
 pub broadcast proof fn follows<K: Contents>(t: &Table<K>, ty: Ty)
     ensures
         #![trigger t.now(ty)]
         K::same(ty, t.now(ty)), t.now(t.now(ty)) == t.now(ty), t.look(ty).sound(),
         form::<K>(ty).object().is_some() ==> form::<K>(t.now(ty)).object().is_some(),
-        form::<K>(ty).object().is_none() && !form::<K>(ty).union() ==> t.now(ty) == ty,
+        form::<K>(ty).object().is_none() && !form::<K>(ty).slotted() ==> t.now(ty) == ty,
+        form::<K>(ty).slotted() && !form::<K>(ty).union() ==> form::<K>(ty).alike(form(t.now(ty))),
         form::<K>(t.now(ty)).object() matches Some(o) ==> t.layout(o).layout(),
 {}
 pub struct Objects { pub outgrown: Vec<Ty> }
@@ -177,7 +186,10 @@ impl<K: Contents> Table<K> {
     #[verifier::external_body]
     pub fn intern_properties(&mut self, fields: &[ObjectProp]) -> (out: PropertiesId) ensures props(out) == fields@, final(self).objects == old(self).objects { unimplemented!() }
     #[verifier::external_body]
-    pub fn intern_kind(&mut self, kind: K) -> (out: Ty) requires kind.sound(), ensures form::<K>(out) == kind, final(self).objects == old(self).objects { unimplemented!() }
+    pub fn intern_kind(&mut self, kind: K) -> (out: Ty)
+        requires kind.sound(),
+        ensures exists |ty: Ty| #[trigger] form::<K>(ty) == kind && out == final(self).now(ty), final(self).objects == old(self).objects,
+    { unimplemented!() }
     #[verifier::external_body]
     pub fn intern_symbol(&mut self, ctx: &context::Context, name: TypeName) -> NameId { unimplemented!() }
 }

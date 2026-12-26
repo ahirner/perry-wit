@@ -1,22 +1,6 @@
-//! Source schemas to the existing MIR representation contracts.
+//! The machine records of functions and their captures.
 use super::*;
-use crate::engine::types::WitView;
 use crate::engine::types::{FuncIdentity, Idx, func_tag};
-
-impl Shapes<'_, Preparing<'_>> {
-    pub(super) fn foreign_value_type(
-        &mut self,
-        ctx: &Context,
-        entry: &crate::wit::Foreign,
-    ) -> Result<TypeHandle> {
-        let (value, view) = match entry {
-            crate::wit::Foreign::Type(value) => (*value, WitView::Boundary),
-            crate::wit::Foreign::Input(value) => (*value, WitView::Input),
-        };
-        let ty = self.types.source.wit_type(ctx, value, view);
-        Ok(self.resolved_binding(ctx, ty)?.carrier)
-    }
-}
 
 impl<T> Shapes<'_, T> {
     pub(in crate::lower) fn callable_environment(

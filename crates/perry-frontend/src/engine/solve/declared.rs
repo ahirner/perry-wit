@@ -3,23 +3,35 @@ use super::*;
 use perry_hir::types::TypeParam;
 
 /// The type arguments of a body by the names of their parameters, the innermost first.
-pub(super) type Arguments<'h> = Vec<(&'h str, Ty)>;
+pub(super) type Arguments<'h> = std::rc::Rc<[(&'h str, Ty)]>;
 
 impl<'h> Solver<'h, '_> {
-    pub(super) fn written_in(&mut self, arguments: &[(&'h str, Ty)], ty: &HirType) -> Ty {
-        let names = shapes::Names::new(self.ctx, self.decls, arguments);
-        self.types.written(names, ty)
+    pub(super) fn written_in(&mut self, arguments: &Arguments<'h>, ty: &'h HirType) -> Ty {
+        self.interpret(arguments, Ty::DYNAMIC, ty)
     }
 
-    pub(super) fn written(&mut self, body: impl Into<Option<InstanceId>>, ty: &HirType) -> Ty {
-        let arguments: &[_] = body.into().map_or(&[], |id| &self.type_bindings[id]);
-        let names = shapes::Names::new(self.ctx, self.decls, arguments);
-        self.types.written(names, ty)
+    pub(super) fn written(&mut self, body: impl Into<Option<InstanceId>>, ty: &'h HirType) -> Ty {
+        let arguments = self.arguments_in(body.into());
+        self.written_in(&arguments, ty)
     }
 
-    pub(super) fn declared_in(&mut self, arguments: &[(&'h str, Ty)], local: LocalIdx) -> Ty {
-        let names = shapes::Names::new(self.ctx, self.decls, arguments);
-        self.index.locals.rows[local].declared(self.types, names)
+    fn arguments_in(&self, body: Option<InstanceId>) -> Arguments<'h> {
+        body.map_or_else(Default::default, |id| self.type_bindings[id].clone())
+    }
+
+    /// The type that the declaration of `local` gives to it. Values decide a type that HIR
+    /// infers as unknown.
+    pub(super) fn declared_in(&mut self, arguments: &Arguments<'h>, local: LocalIdx) -> Ty {
+        let row = self.index.locals.rows[local];
+        if !row.annotated() {
+            return self.interpret(arguments, Ty::OPEN, row.written);
+        }
+        let ty = self.written_in(arguments, row.written);
+        if row.flags.is_explicit() && !row.flags.contains(LocalFlags::PARAM) {
+            self.types.local_annotation(ty)
+        } else {
+            ty
+        }
     }
 
     pub(super) fn declared_local(
@@ -27,9 +39,8 @@ impl<'h> Solver<'h, '_> {
         body: impl Into<Option<InstanceId>>,
         local: LocalIdx,
     ) -> Ty {
-        let arguments: &[_] = body.into().map_or(&[], |id| &self.type_bindings[id]);
-        let names = shapes::Names::new(self.ctx, self.decls, arguments);
-        self.index.locals.rows[local].declared(self.types, names)
+        let arguments = self.arguments_in(body.into());
+        self.declared_in(&arguments, local)
     }
 
     pub(super) fn type_arguments(
@@ -44,7 +55,7 @@ impl<'h> Solver<'h, '_> {
         })
     }
 
-    pub(super) fn class_arguments(&self, class: ClassInstId) -> Arguments<'h> {
+    pub(super) fn class_arguments(&self, class: ClassInstId) -> Vec<(&'h str, Ty)> {
         let ClassInst { class, args, .. } = self.class_insts[class];
         let parameters = &self.index.class(class).declaration.type_params;
         self.type_arguments(parameters, args).collect()
@@ -70,7 +81,7 @@ impl<'h> Solver<'h, '_> {
         if let Expr::LocalGet(id) = expr {
             let local = self.index.local_idx(*id)?;
             let row = self.index.locals.rows[local];
-            if row.declared_dynamic() {
+            if row.declared_dynamic() || self.names_no_layout(row.written, 0) {
                 return Some(Ty::DYNAMIC);
             }
             if let Some(source) = row.source {
@@ -92,13 +103,17 @@ impl<'h> Solver<'h, '_> {
         }
         let (object, key) = hir_compat::member(expr)?;
         let object = self.annotated_type(body, object)?;
+        let object = match self.types.kind(object) {
+            TyKind::ClassInst(class) => self.class_annotation(class),
+            _ => self.declared_type(object),
+        };
         let member = match key {
             hir_compat::MemberKey::Named(name, _) => {
-                builtins::property_type(self.ctx, self.decls, self.types, object, name)
+                builtins::property_type(self.types, object, name)
             }
             hir_compat::MemberKey::Computed(index, _) => {
                 let position = hir_compat::tuple_position(index);
-                builtins::index_type(self.ctx, self.decls, self.types, object, position)
+                builtins::index_type(self.types, object, position)
             }
         }?;
         Some(if member == Ty::OPEN {
@@ -108,8 +123,8 @@ impl<'h> Solver<'h, '_> {
         })
     }
 
-    /// The declared types of the bindings that no value reached.
-    pub(super) fn unreached_bindings(&mut self, live: &BitSet) -> HashMap<LocId, Ty> {
+    /// The declared types of the bindings and class fields that no value reached.
+    pub(super) fn unreached_slots(&mut self, live: &BitSet) -> HashMap<LocId, Ty> {
         let mut declared = HashMap::default();
         for body in self.instances.ids().filter(|id| live.contains(id.index())) {
             for &(local, _) in self.index.bindings(self.instances[body].template) {
@@ -118,6 +133,14 @@ impl<'h> Solver<'h, '_> {
                 {
                     let written = self.index.locals.rows[local].written;
                     declared.insert(slot, self.written(body, written));
+                }
+            }
+        }
+        for class in self.class_insts.ids() {
+            let slots = self.class_insts[class].field_locs.locations();
+            for (field, slot) in self.class_declaration(class).fields.iter().zip(slots) {
+                if self.types.is_unsettled(self.held(slot)) {
+                    declared.insert(slot, self.field_annotation(class, field));
                 }
             }
         }

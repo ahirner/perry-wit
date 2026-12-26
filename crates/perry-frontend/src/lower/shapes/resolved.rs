@@ -10,12 +10,11 @@ impl Shapes<'_, Preparing<'_>> {
         ty: Ty,
     ) -> Result<BindingType> {
         let ty = self.types.source.canonical(ty);
-        let input = usize::from(self.types.input);
-        if let Some(&Some(binding)) = self.types.resolved[input].get(ty.index()) {
+        if let Some(&Some(binding)) = self.types.resolved.get(ty.index()) {
             return Ok(binding);
         }
         let binding = self.project_type(ctx, ty, &mut Vec::new())?;
-        let column = &mut self.types.resolved[input];
+        let column = &mut self.types.resolved;
         if column.len() <= ty.index() {
             column.resize(ty.index() + 1, None);
         }
@@ -89,7 +88,6 @@ impl Shapes<'_, Preparing<'_>> {
         kind: TyKind,
         visiting: &mut Vec<Ty>,
     ) -> Result<BindingType> {
-        let facts = self.specialization;
         let promise = |this: &mut Self, inner, visiting: &mut Vec<Ty>| -> Result<TypeHandle> {
             let inner = if inner == Ty::BOTTOM { Ty::VOID } else { inner };
             Ok(PromiseType::get(ctx, this.project_type(ctx, inner, visiting)?.carrier).into())
@@ -149,8 +147,7 @@ impl Shapes<'_, Preparing<'_>> {
                 self.variant_layout(ctx, cases, visiting)?
             }
             TyKind::Generic { base: id, .. }
-                if matches!(id.get(ctx).as_str(), "WeakMap" | "WeakSet")
-                    && self.decls.symbol(id).is_none() =>
+                if matches!(id.get(ctx).as_str(), "WeakMap" | "WeakSet") =>
             {
                 perry_mir::WeakCollectionType::get(ctx).into()
             }
@@ -162,11 +159,7 @@ impl Shapes<'_, Preparing<'_>> {
             }
             TyKind::Native(home) => perry_mir::native_value_type(ctx, home)
                 .ok_or_else(|| self.unsupported_name(home.name()))?,
-            TyKind::Named(id) => self.named(ctx, id)?,
-            TyKind::ClassInst(id) => self.named(
-                ctx,
-                TypeName::new(ctx, facts.bodies.classes[id].name.to_owned()),
-            )?,
+            TyKind::ClassInst(id) => self.class_record(ctx, id)?,
             TyKind::Array(elem) => {
                 ArrayType::get(ctx, self.project_type(ctx, elem, visiting)?.carrier).into()
             }
@@ -182,7 +175,7 @@ impl Shapes<'_, Preparing<'_>> {
             }
             TyKind::Object { props, index: None } => {
                 let props = self.types.source.carrier(ty).unwrap_or(props);
-                self.declared_record(ctx, props, None)?
+                self.structural_record(ctx, props)?
             }
             TyKind::Object {
                 props,
@@ -198,13 +191,15 @@ impl Shapes<'_, Preparing<'_>> {
             TyKind::Caught(_) => perry_mir::ExceptionType::get(ctx).into(),
             TyKind::Generic { base, args } => {
                 let name = base.get(ctx);
-                let declaration = self.decls.declaration(base);
-                if (declaration.is_none() || name == "WitInput")
-                    && let Some(carrier) = self.builtin_generic(ctx, name, args, visiting)?
-                {
-                    carrier
-                } else {
-                    self.generic(ctx, (base, args), declaration)?
+                match self.builtin_generic(ctx, name, args, visiting)? {
+                    Some(carrier) => carrier,
+                    None if self.types.source.ty_slice(args).is_empty() => {
+                        return Err(self.unsupported_name(name));
+                    }
+                    None => bail_diag!(
+                        codes::UNSUPPORTED_TYPE,
+                        "unresolved generic type {name} is not supported yet"
+                    ),
                 }
             }
             TyKind::Union(span) => {
@@ -222,29 +217,6 @@ impl Shapes<'_, Preparing<'_>> {
                 _ => perry_wit_diagnostics::bail_internal!("missing value layout"),
             },
         };
-        let carrier = if self.types.input
-            && perry_mir::absence(ctx, carrier)
-                .is_some_and(|states| states.admits(perry_mir::Absent::Null))
-        {
-            super::super::coerce::admitting(ctx, carrier, perry_mir::Absence::Undefined)
-        } else if self.types.input && carrier.deref(ctx).is::<perry_mir::BytesType>() {
-            perry_mir::ByteInputType::get(ctx).into()
-        } else {
-            carrier
-        };
         Ok(BindingType::plain(carrier))
-    }
-
-    pub(super) fn project_input(
-        &mut self,
-        ctx: &Context,
-        ty: Ty,
-        visiting: &mut Vec<Ty>,
-        input: bool,
-    ) -> Result<BindingType> {
-        let previous = std::mem::replace(&mut self.types.input, input);
-        let binding = self.project_type(ctx, ty, visiting);
-        self.types.input = previous;
-        binding
     }
 }

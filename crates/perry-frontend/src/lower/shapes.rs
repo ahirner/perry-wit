@@ -18,9 +18,9 @@ use std::collections::HashMap;
 
 mod collection_types;
 use crate::engine::types::{ObjectProp, PropertiesId, Ty, TyKind};
-use crate::shapes::{Declarations, TypeName, generics::InstanceKey};
+use crate::shapes::Declarations;
+use crate::source::InstanceClass;
 
-mod generics;
 mod representation;
 mod resolved;
 mod unions;
@@ -66,7 +66,7 @@ impl BindingType {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum ShapeKey {
-    Application(InstanceKey),
+    Class(crate::engine::types::ClassInstId),
     Structural(PropertiesId),
 }
 
@@ -77,13 +77,9 @@ pub(super) struct Prepared<'h> {
 
 pub(super) struct Preparing<'h> {
     source: &'h mut crate::engine::types::TypeTable,
-    /// The host's input types, which accept `undefined` for `null` and any bytes.
-    input: bool,
-    resolved: [Vec<Option<BindingType>>; 2],
+    resolved: Vec<Option<BindingType>>,
     timer: Option<TypeHandle>,
-    /// A record guards recursion through the aliases above it.
-    applications: Vec<Option<InstanceKey>>,
-    projections: HashMap<(ShapeKey, bool), Option<TypeHandle>>,
+    projections: HashMap<ShapeKey, Option<TypeHandle>>,
 }
 
 pub(super) struct Shapes<'h, T = Prepared<'h>> {
@@ -96,7 +92,7 @@ pub(super) struct Shapes<'h, T = Prepared<'h>> {
         HashMap<(TypeHandle, TypeHandle, crate::source::Adoption), Identifier>,
     pub(super) decls: &'h Declarations<'h>,
     callables: crate::engine::BitSet,
-    pub(super) class_records: HashMap<TypeHandle, crate::shapes::ClassShape<'h>>,
+    pub(super) class_records: HashMap<TypeHandle, &'h InstanceClass<'h>>,
     pub(super) locations: &'h crate::hir_compat::Locations<'h>,
     pub(super) bindings: super::bindings::Bindings<'h>,
 }
@@ -122,10 +118,8 @@ impl<'h> Shapes<'h, Preparing<'h>> {
             specialization,
             types: Preparing {
                 source: layouts.0,
-                input: false,
-                resolved: Default::default(),
+                resolved: Vec::new(),
                 timer: None,
-                applications: Vec::new(),
                 projections: HashMap::new(),
             },
             module,
@@ -242,7 +236,7 @@ impl<'h, T> Shapes<'h, T> {
         &self,
         ctx: &Context,
         ty: TypeHandle,
-    ) -> Option<crate::shapes::ClassShape<'h>> {
+    ) -> Option<&'h InstanceClass<'h>> {
         let inner = crate::lower::present_type(ctx, ty);
         self.class_records.get(&inner).copied()
     }
@@ -258,13 +252,6 @@ impl<'h, T> Shapes<'h, T> {
             .instances
             .expressions()
             .symbol(self.decls, expr)
-    }
-}
-
-impl Shapes<'_, Preparing<'_>> {
-    pub(super) fn named(&mut self, ctx: &Context, name: TypeName) -> Result<TypeHandle> {
-        self.resolve_named(ctx, name)
-            .map_err(|error| error.with_fallback_span(self.locations.type_span(name.get(ctx))))
     }
 }
 
@@ -376,27 +363,6 @@ impl Shapes<'_> {
 }
 
 impl<'h> Shapes<'h, Preparing<'_>> {
-    fn resolve_named(&mut self, ctx: &Context, id: TypeName) -> Result<TypeHandle> {
-        if let Some(declaration) = self.decls.declaration(id) {
-            let args = self.types.source.type_list(&[]);
-            return self.generic(ctx, (id, args), Some(declaration));
-        }
-        let name = id.get(ctx);
-        if let Some(entry) = self.decls.symbol(id).and_then(|s| s.foreign) {
-            return self.foreign_value_type(ctx, entry);
-        }
-        if self.decls.world.function(name).is_some() {
-            bail_diag!(
-                codes::TYPE_MISMATCH,
-                "foreign function cannot be used as a value type"
-            );
-        }
-        if let Some(entry) = self.decls.world.foreign().get(name.as_str()) {
-            return self.foreign_value_type(ctx, entry);
-        }
-        Err(self.unsupported_name(name))
-    }
-
     fn unsupported_name(&self, name: &str) -> Diagnostic {
         diag!(codes::UNSUPPORTED_TYPE, "type {name} is not supported yet")
             .with_fallback_span(self.locations.type_span(name))
@@ -425,41 +391,50 @@ impl<'h> Shapes<'h, Preparing<'_>> {
             .collect()
     }
 
-    fn declared_record(
+    fn structural_record(&mut self, ctx: &Context, props: PropertiesId) -> Result<TypeHandle> {
+        let mut fields = self.types.source.object_slice(props).to_vec();
+        let capture_free = &self.specialization.capture_free;
+        fields.retain(|p| p.optional || !self.types.source.is_zero_sized_func(p.ty, capture_free));
+        for field in &mut fields {
+            field.readonly = false;
+        }
+        fields.sort_unstable_by_key(|p| self.types.source.name_str(p.name));
+        let identity = ShapeKey::Structural(self.types.source.intern_properties(&fields));
+        self.record(ctx, identity, &fields)
+    }
+
+    fn class_record(
         &mut self,
         ctx: &Context,
-        props: PropertiesId,
-        class: Option<(InstanceKey, crate::shapes::ClassShape<'h>)>,
+        id: crate::engine::types::ClassInstId,
     ) -> Result<TypeHandle> {
-        let mut fields = self.types.source.object_slice(props).to_vec();
-        let identity = if let Some((key, class)) = class {
-            if !matches!(class, crate::shapes::ClassShape::Instance(c) if c.direct_constructor) {
-                for field in &mut fields {
-                    field.optional = true;
-                }
-            }
-            // A field whose type only values determine, and that no value reached, holds nothing:
-            // values written to it would have given it their type.
-            for field in &mut fields {
-                if self.types.source.is_open(field.ty)
-                    || matches!(self.types.source.kind(field.ty), TyKind::Signature { .. })
-                {
-                    field.ty = Ty::VOID;
-                }
-            }
-            ShapeKey::Application(key)
-        } else {
-            let capture_free = &self.specialization.capture_free;
-            fields.retain(|p| {
-                p.optional || !self.types.source.is_zero_sized_func(p.ty, capture_free)
-            });
-            for field in &mut fields {
-                field.readonly = false;
-            }
-            fields.sort_unstable_by_key(|p| self.types.source.name_str(p.name));
-            ShapeKey::Structural(self.types.source.intern_properties(&fields))
-        };
-        let identity = (identity, self.types.input);
+        let class = &self.specialization.bodies.classes[id];
+        if class.mode.reflective() {
+            return Ok(perry_mir::JsonType::get(ctx).into());
+        }
+        let fields: Vec<_> = (class.fields.iter())
+            .map(|&(field, ty)| {
+                // A field whose type only values determine, and that no value reached, holds
+                // nothing: values written to it would have given it their type.
+                let unknown = self.types.source.is_open(ty)
+                    || matches!(self.types.source.kind(ty), TyKind::Signature { .. });
+                let ty = if unknown { Ty::VOID } else { ty };
+                let optional = !class.direct_constructor;
+                self.types.source.property(&field.name, ty, optional)
+            })
+            .collect();
+        let record = self.record(ctx, ShapeKey::Class(id), &fields)?;
+        self.class_records.insert(record, class);
+        Ok(record)
+    }
+
+    /// The record of `identity`, which its own fields can name.
+    fn record(
+        &mut self,
+        ctx: &Context,
+        identity: ShapeKey,
+        fields: &[ObjectProp],
+    ) -> Result<TypeHandle> {
         if let Some(slot) = self.types.projections.get_mut(&identity) {
             if let Some(record) = *slot {
                 return Ok(record);
@@ -472,11 +447,11 @@ impl<'h> Shapes<'h, Preparing<'_>> {
             return Ok(record.into());
         }
         self.types.projections.insert(identity, None);
-        let fields = self.record_fields(ctx, &fields, &mut Vec::new());
+        let fields = self.record_fields(ctx, fields, &mut Vec::new());
         let recursive = self.types.projections.remove(&identity).flatten();
         let fields = fields?;
-        let record = match recursive {
-            Some(record) => {
+        let record = match (recursive, identity) {
+            (Some(record), _) => {
                 let name = TypedHandle::<RecordType>::from_handle(record, ctx)
                     .to_diag(ctx)?
                     .deref(ctx)
@@ -484,18 +459,13 @@ impl<'h> Shapes<'h, Preparing<'_>> {
                     .clone();
                 RecordType::get(ctx, name, Some(fields)).to_diag(ctx)?
             }
-            None if class.is_some() => self
+            (None, ShapeKey::Class(_)) => self
                 .records
                 .fresh(ctx, RecordKind::Object, Some(fields))
                 .to_diag(ctx)?,
-            None => self.mir_record(ctx, fields)?,
+            (None, ShapeKey::Structural(_)) => self.mir_record(ctx, fields)?,
         };
         self.types.projections.insert(identity, Some(record.into()));
-        if !self.types.input
-            && let Some((_, class)) = class
-        {
-            self.class_records.insert(record.into(), class);
-        }
         Ok(record.into())
     }
 }

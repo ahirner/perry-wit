@@ -1,7 +1,6 @@
 //! Object locations. Every object has one layout, and its slots may name any object.
 use super::{
-    BitSet, ChildPairs, Idx, IdxVec, NameId, ObjectId, PropertiesId, Ty, TyKind, TypeContext,
-    TypeTable,
+    BitSet, ChildPairs, Idx, IdxVec, NameId, ObjectId, PropertiesId, Ty, TyKind, TypeTable,
 };
 use crate::shapes::TypeName;
 use rustc_hash::FxHashMap as HashMap;
@@ -23,7 +22,6 @@ struct Object {
     shared: bool,
     /// The machine record, with the fields of every object that meets this one in a slot.
     carrier: Option<PropertiesId>,
-    unions: Vec<Ty>,
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -49,6 +47,8 @@ struct Signature {
 pub(super) struct Objects {
     rows: IdxVec<ObjectId, Object>,
     incoming: Vec<(Ty, TyKind)>,
+    /// Unions whose members became one with others before they were interned.
+    pub(super) stale: Vec<Ty>,
     settling: bool,
     pub(super) outgrown: Vec<Ty>,
     /// The object that every value of a declared record type is.
@@ -64,10 +64,6 @@ impl Objects {
         self.rows[object].layout
     }
 
-    pub(super) fn hold(&mut self, object: ObjectId, union: Ty) {
-        self.rows[object].unions.push(union);
-    }
-
     pub(super) fn observe(&self, ty: Ty, seen: &Cell<u32>) {
         let epoch = self.epoch.get() + 1;
         if !self.writing.get() && seen.replace(epoch) != epoch {
@@ -75,7 +71,7 @@ impl Objects {
         }
     }
 
-    fn change(&self, ty: Ty) {
+    pub(super) fn change(&self, ty: Ty) {
         self.epoch.set(self.epoch.get() + 1);
         self.accesses.borrow_mut().push(Access::Changed(ty));
     }
@@ -90,7 +86,6 @@ impl TypeTable {
             annotation,
             shared: false,
             carrier: None,
-            unions: Vec::new(),
         });
         ty
     }
@@ -151,15 +146,51 @@ impl TypeTable {
     }
 
     pub(in crate::engine) fn annotation(&self, ty: Ty) -> Ty {
-        self.object_of(ty)
-            .map_or(Ty::OPEN, |object| self.objects.rows[object].annotation)
+        let Some(object) = self.object_of(ty) else {
+            return Ty::OPEN;
+        };
+        let row = &self.objects.rows[object];
+        self.objects.observe(row.ty, &self.entries[row.ty].seen);
+        self.canonical(row.annotation)
     }
 
     pub(in crate::engine) fn annotate(&mut self, ty: Ty, annotation: Ty) {
-        if let Some(object) = self.object_of(ty)
-            && self.objects.rows[object].annotation == Ty::OPEN
+        let Some(object) = self.object_of(ty) else {
+            return;
+        };
+        let row = &mut self.objects.rows[object];
+        if row.annotation == Ty::OPEN && annotation != Ty::OPEN {
+            row.annotation = annotation;
+            let ty = row.ty;
+            self.objects.change(ty);
+        }
+    }
+
+    /// Values of either declared type can be the object, so each of its slots has both types.
+    fn join_annotations(&mut self, object: Ty, other: Ty) {
+        let held = self.annotation(object);
+        if held == other || other == Ty::OPEN {
+            return;
+        }
+        if held == Ty::OPEN {
+            return self.annotate(object, other);
+        }
+        let (left, right) = (self.form(held), self.form(other));
+        let one_layout = left.lists() && right.lists()
+            || !matches!(left, TyKind::Signature { .. }) && ChildPairs::new(left, right).is_some();
+        let joined = if one_layout {
+            let joined = self.join_layouts(left, right);
+            self.intern_kind(joined)
+        } else {
+            self.union(&[held, other])
+        };
+        if let Some(object) = self.object_of(object)
+            && self.canonical(held) != joined
         {
-            self.objects.rows[object].annotation = annotation;
+            let row = &mut self.objects.rows[object];
+            row.annotation = joined;
+            let ty = row.ty;
+            self.objects.change(ty);
         }
     }
 
@@ -170,6 +201,18 @@ impl TypeTable {
 
     pub(in crate::engine) fn declare(&mut self, ty: Ty, object: Ty) {
         *self.objects.declared.slot(ty) = Some(object);
+    }
+
+    /// The object of a description that became `current` is also the object of `current`.
+    pub(super) fn inherit_declared(&mut self, ty: Ty, current: Ty) {
+        if let Some(object) = self.declared(ty) {
+            match self.declared(current) {
+                Some(other) => {
+                    self.link(object, other);
+                }
+                None => self.declare(current, object),
+            }
+        }
     }
 
     pub(in crate::engine) fn is_shared(&self, ty: Ty) -> bool {
@@ -216,8 +259,7 @@ impl TypeTable {
     /// Make the objects one that two types name in the same place. Returns whether there were
     /// two.
     pub(in crate::engine) fn connect(&mut self, left: Ty, right: Ty) -> bool {
-        self.write(|types| types.connect_slots(left, right));
-        let merged = !self.objects.incoming.is_empty();
+        let merged = self.write(|types| types.connect_slots(left, right));
         self.settle();
         merged
     }
@@ -229,26 +271,34 @@ impl TypeTable {
         })
     }
 
-    fn connect_slots(&mut self, left: Ty, right: Ty) {
+    /// Make two objects one, whatever their layouts are so far.
+    pub(in crate::engine) fn unite(&mut self, left: Ty, right: Ty) {
+        self.link(left, right);
+        self.settle();
+    }
+
+    fn connect_slots(&mut self, left: Ty, right: Ty) -> bool {
+        let mut merged = false;
         let [left, right] = [left, right].map(|ty| self.alternatives(ty).to_vec());
         for &a in &left {
             for &b in &right {
                 match (self.form(a), self.form(b)) {
                     (TyKind::At(_), TyKind::At(_)) => {
                         if let Some(peer) = self.peer(&[a], 1, b) {
-                            self.link(peer, b);
+                            merged |= self.link(peer, b);
                         }
                     }
                     (a, b) => {
                         if let Some(mut slots) = ChildPairs::new(a, b) {
                             while let Some((a, b)) = slots.next_match(self) {
-                                self.connect_slots(a, b);
+                                merged |= self.connect_slots(a, b);
                             }
                         }
                     }
                 }
             }
         }
+        merged
     }
 
     /// Make objects with equal layouts one, so that equal types have one machine layout.
@@ -368,13 +418,13 @@ impl TypeTable {
         })
     }
 
-    /// Make two objects one, with the slots of both.
-    pub(super) fn link(&mut self, left: Ty, right: Ty) {
+    /// Make two objects one, with the slots of both. Returns whether there were two.
+    pub(super) fn link(&mut self, left: Ty, right: Ty) -> bool {
         let (Some(left), Some(right)) = (self.object_of(left), self.object_of(right)) else {
-            return;
+            return false;
         };
         if left == right {
-            return;
+            return false;
         }
         let (root, alias) = if left.index() < right.index() {
             (left, right)
@@ -385,23 +435,25 @@ impl TypeTable {
         let retired = &mut self.objects.rows[alias];
         let (layout, ty) = (retired.layout, retired.ty);
         let (annotation, shared) = (retired.annotation, retired.shared);
-        let unions = std::mem::take(&mut retired.unions);
-        let row = &mut self.objects.rows[root];
-        row.shared |= shared;
-        if row.annotation == Ty::OPEN {
-            row.annotation = annotation;
-        }
-        self.entries[ty].current.set(kept);
+        self.objects.rows[root].shared |= shared;
         self.objects.incoming.push((kept, layout));
-        self.objects.change(ty);
-        self.regroup(unions);
+        self.replace(ty, kept);
+        self.write(|types| types.join_annotations(kept, annotation));
+        true
     }
 
     pub(super) fn settle(&mut self) {
         if std::mem::replace(&mut self.objects.settling, true) {
             return;
         }
-        while let Some((ty, layout)) = self.objects.incoming.pop() {
+        loop {
+            if let Some(union) = self.objects.stale.pop() {
+                self.refresh(union);
+                continue;
+            }
+            let Some((ty, layout)) = self.objects.incoming.pop() else {
+                break;
+            };
             let TyKind::At(object) = self.form(ty) else {
                 continue;
             };
@@ -410,10 +462,15 @@ impl TypeTable {
             if self.form(ty) != TyKind::At(object) || self.objects.rows[object].layout != current {
                 self.objects.incoming.push((ty, next));
             } else if next != current {
-                self.objects.rows[object].layout = next;
-                self.objects.change(self.objects.rows[object].ty);
-                let unions = self.objects.rows[object].unions.clone();
-                self.regroup(unions);
+                let row = &mut self.objects.rows[object];
+                row.layout = next;
+                let ty = row.ty;
+                self.objects.change(ty);
+                for holder in self.entries[ty].holders.clone() {
+                    if matches!(self.entries[holder].kind, TyKind::Union(_)) {
+                        self.refresh(holder);
+                    }
+                }
             }
         }
         self.objects.settling = false;
@@ -429,28 +486,9 @@ impl TypeTable {
             return layout;
         }
         let described = self.intern_kind(layout);
-        let described = self.map_children(described, |types, slot| types.canonical(slot));
         let layout = self.entries[described].kind;
         self.objects.rows[object].layout = layout;
         layout
-    }
-
-    /// Unions that name an object follow each change of its layout.
-    fn regroup(&mut self, unions: Vec<Ty>) {
-        for union in unions {
-            let TyKind::Union(members) = self.entries[union].kind else {
-                continue;
-            };
-            if self.canonical(union) != union {
-                continue;
-            }
-            let members = self.members[members].to_vec();
-            let current = self.union(&members);
-            if current != union && self.canonical(union) == union {
-                self.entries[union].current.set(current);
-                self.objects.change(union);
-            }
-        }
     }
 
     pub(in crate::engine) fn take_outgrown(&mut self) -> Option<Ty> {
@@ -494,4 +532,43 @@ impl TypeTable {
         }
         false
     }
+}
+
+#[test]
+fn descriptions_of_one_object_stay_one_type() {
+    let mut types = TypeTable::new();
+    let [left, right] =
+        [Ty::NUMBER, Ty::STRING].map(|slot| types.allocate(TyKind::Array(slot), Ty::OPEN));
+    let describe = |types: &mut TypeTable, list| {
+        let rows = types.array(list);
+        let choice = types.union(&[list, Ty::NULL]);
+        let field = types.property("choice", choice, false);
+        (rows, types.object(&[field], None))
+    };
+    let (rows, record) = describe(&mut types, left);
+    let (others, other) = describe(&mut types, right);
+    let [first, second] = [Ty::BOOLEAN, Ty::NUMBER].map(|slot| {
+        let field = types.property("only", slot, false);
+        let layout = types.object(&[field], None);
+        types.allocate(types.form(layout), layout)
+    });
+    types.declare(record, first);
+    types.declare(other, second);
+
+    assert!(types.connect(left, right));
+    assert_eq!(types.canonical(rows), types.canonical(others));
+    assert_eq!(types.canonical(record), types.canonical(other));
+    assert_eq!(
+        types.canonical(first),
+        types.canonical(second),
+        "two objects of one declared type"
+    );
+    let (later, described) = describe(&mut types, right);
+    assert_eq!(types.canonical(rows), later);
+    assert_eq!(types.canonical(record), described);
+
+    let declared = types.annotation(first);
+    let slots: Vec<_> = types.children(types.kind(declared)).collect();
+    let both = types.union(&[Ty::BOOLEAN, Ty::NUMBER]);
+    assert_eq!(slots, [both], "lost a declared type");
 }

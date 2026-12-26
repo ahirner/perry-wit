@@ -5,50 +5,18 @@ use crate::engine::types::ChildPairs;
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn declared_arguments(&mut self, template: TemplateId) -> Result<Vec<Ty>> {
         let view = self.index.view(template);
-        let mut arguments = declared::Arguments::new();
+        let mut arguments: Vec<(&'h str, Ty)> = Vec::new();
         for parameter in view.type_params {
             let bound = (parameter.constraint.as_deref()).or(parameter.default.as_deref());
-            let bound = bound.map_or(Ty::OPEN, |ty| self.written_in(&arguments, ty));
+            let bound = bound.map_or(Ty::OPEN, |ty| {
+                self.written_in(&arguments.as_slice().into(), ty)
+            });
             arguments.push((&parameter.name, bound));
         }
+        let arguments = arguments.into();
         (view.params.iter())
-            .map(|param| {
-                let ty = self.declared_in(&arguments, self.index.param_local(param)?);
-                self.instantiate_annotated_class(ty, 0, None)
-            })
+            .map(|param| Ok(self.declared_in(&arguments, self.index.param_local(param)?)))
             .collect()
-    }
-
-    pub(super) fn instantiate_annotated_class(
-        &mut self,
-        ty: Ty,
-        byte_offset: u32,
-        caller: Option<InstanceId>,
-    ) -> Result<Ty> {
-        let kind = self.types.kind(ty);
-        let resolved = match kind {
-            TyKind::Array(_)
-            | TyKind::Tuple(_)
-            | TyKind::Object { .. }
-            | TyKind::Promise(..)
-            | TyKind::Union(_)
-            | TyKind::Generic { .. } => self.try_map_children(ty, |s, child| {
-                s.instantiate_annotated_class(child, byte_offset, caller)
-            })?,
-            _ => ty,
-        };
-        let Some((base, args)) = self.types.kind(resolved).nominal() else {
-            return Ok(resolved);
-        };
-        let Some(class) = self.decls.symbol(base).and_then(|s| s.class_id()) else {
-            return Ok(resolved);
-        };
-        if self.index.class(class).hierarchy {
-            return Ok(Ty::DYNAMIC);
-        }
-        let args = args.map_or_else(Vec::new, |s| self.types.ty_slice(s).to_vec());
-        let instance = self.request_class_inst(class, &args, byte_offset, caller)?;
-        Ok(self.types.class_inst(instance))
     }
 
     /// Signatures describe calls. Storage for a function holds its identity and captures.
@@ -106,9 +74,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 Some(declared)
             }
-            _ if value == Ty::DYNAMIC
-                && builtins::dynamic_view(self.ctx, self.decls, self.types, declared) =>
-            {
+            _ if value == Ty::DYNAMIC && builtins::dynamic_view(self.ctx, self.types, declared) => {
                 Some(declared)
             }
             _ => None,
@@ -148,7 +114,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         });
         let settle = if settle.is_some()
             && let (Some(&input), Some(reader)) = (args.first(), caller)
-            && self.may_have_then(reader, input, call_byte_offset)?
+            && self.may_have_then(reader, input)?
         {
             None
         } else {
@@ -192,10 +158,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(owner) = capture_owner.instance() {
             outer.extend_from_slice(&self.type_bindings[owner]);
         }
-        let mut dynamic: declared::Arguments<'h> = (view.type_params.iter())
+        let mut dynamic: Vec<_> = (view.type_params.iter())
             .map(|p| (p.name.as_str(), Ty::DYNAMIC))
             .collect();
         dynamic.extend_from_slice(&outer);
+        let dynamic: declared::Arguments<'h> = dynamic.into();
         // Switch parameters keep their literal arguments; dynamic parameters take their declared
         // type; others take the widened type.
         let widened: Vec<Ty> = args
@@ -275,7 +242,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         // An argument the call does not infer takes the parameter's default, as TypeScript
         // does; a witness, which has no call, also takes its constraint.
-        let mut type_bindings = declared::Arguments::with_capacity(arguments.len() + outer.len());
+        let mut type_bindings: Vec<(&'h str, Ty)> =
+            Vec::with_capacity(arguments.len() + outer.len());
         for (slot, parameter) in arguments.iter_mut().zip(view.type_params) {
             let fallback = match witness {
                 Some(_) => (parameter.constraint.as_deref()).or(parameter.default.as_deref()),
@@ -284,11 +252,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             if *slot == Ty::OPEN
                 && let Some(default) = fallback
             {
-                *slot = self.written_in(&type_bindings, default);
+                *slot = self.written_in(&type_bindings.as_slice().into(), default);
             }
             type_bindings.push((&parameter.name, *slot));
         }
         type_bindings.extend(outer);
+        let type_bindings: declared::Arguments<'h> = type_bindings.into();
         let type_arguments = self.types.tuple(&arguments);
         let type_arguments_key = self.argument_key(type_arguments);
         let mut key: InstanceKey = (
@@ -310,7 +279,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if let Some(&id) = self.instance_index.get(&key) {
             self.types.connect(inputs, self.instances[id].args);
-            for (&argument, (_, bound)) in arguments.iter().zip(&self.type_bindings[id]) {
+            for (&argument, (_, bound)) in arguments.iter().zip(&*self.type_bindings[id].clone()) {
                 self.types.connect(argument, *bound);
             }
             if let (Some(Receiver::Object(actual)), Some(Receiver::Object(original))) =
@@ -452,17 +421,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             Some(Ty::DYNAMIC)
         } else if view.explicit_return {
             let ret = self.written_in(&type_bindings, view.result);
-            // A return annotation resolves like a parameter's, so a subclass of a built-in is
-            // dynamic here too.
-            let ret = self.instantiate_annotated_class(ret, 0, None)?;
-            let ret = if self.types.kind(ret).nominal().is_some() {
-                crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-                    .structure(ret)
-                    .filter(|&layout| layout == Ty::OPEN || self.types.annotates_function(layout))
-                    .unwrap_or(ret)
-            } else {
-                ret
-            };
             (!self.types.is_open(ret)).then_some(ret)
         } else {
             None

@@ -772,9 +772,7 @@ impl<'h> Solver<'h, '_> {
             );
         }
         for (field, part) in DESCRIPTOR_FIELDS {
-            if let Some(ty) =
-                builtins::property_type(self.ctx, self.decls, self.types, descriptor.ty, field)
-            {
+            if let Some(ty) = builtins::property_type(self.types, descriptor.ty, field) {
                 let field = self.types.intern_name(field);
                 if descriptor.ty == Ty::DYNAMIC
                     && !self.has_property(site.owner, descriptor.origin, Probe::Field(field))

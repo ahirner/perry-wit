@@ -19,7 +19,6 @@ impl<'h> ModuleIndex<'h> {
             world,
             locations,
         )?;
-        types.bind_imports(ctx, &decls);
         let local_ids = declarations.locals.len().max(1);
         let mut idx = Self {
             functions: Vec::with_capacity(bodies.functions.len() + 1),
@@ -156,7 +155,6 @@ impl<'h> ModuleIndex<'h> {
                 cid,
                 ClassInfo {
                     declaration: class,
-                    ty: scan.types.named(scan.ctx, &class.name),
                     field_init: None,
                     ctor: None,
                     direct_constructor: hir_compat::direct_constructor(class),

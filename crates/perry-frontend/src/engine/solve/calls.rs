@@ -47,7 +47,6 @@ impl TemplateView<'_> {
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn resource_owner(&self, ty: Ty) -> Option<u32> {
         match self.types.kind(ty) {
-            TyKind::Named(id) => self.decls.resource(self.ctx, id),
             TyKind::WitCarrier(handle) => {
                 perry_mir::typed::<perry_mir::ResourceType>(self.ctx, handle)
                     .map(|r| r.deref(self.ctx).key())
@@ -138,7 +137,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    pub(super) fn eval_type_args(&mut self, inst_id: InstanceId, type_args: &[HirType]) -> Vec<Ty> {
+    pub(super) fn eval_type_args(
+        &mut self,
+        inst_id: InstanceId,
+        type_args: &'h [HirType],
+    ) -> Vec<Ty> {
         if type_args.is_empty() {
             return Vec::new();
         }
@@ -566,9 +569,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     MapStorage(source) => {
                         let input = self.operand(source).ty;
                         let storage = self.settled(input);
-                        let row =
-                            builtins::iterated_element(self.ctx, self.decls, self.types, storage)
-                                .unwrap_or(Ty::BOTTOM);
+                        let row = builtins::iterated_element(self.ctx, self.types, storage)
+                            .unwrap_or(Ty::BOTTOM);
                         // A classifier that never returns needs a concrete representation for the empty Map.
                         let row = if row == Ty::NEVER {
                             let values = self.types.array(Ty::DYNAMIC);
@@ -769,7 +771,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return self.member_call(s.inst, call.site, template, Some(receiver), inputs);
                 }
                 if self.index.expressions.is_dispose_key(index)
-                    && let Some(class) = self.resolve_class_inst(s.inst, receiver, offset)?
+                    && let Some(class) = self.class_of(receiver)
                     && let Some(template) = self.disposal_template(class)
                 {
                     let inputs = self.call_argument_types(s, call.args)?;

@@ -1,4 +1,4 @@
-use crate::{Absence, adapters::{Contents, Kind, NameId, ObjectProp, before, float, form, items, ordered, props, root, whole}, law::Order};
+use crate::{Absence, adapters::{Contents, Kind, NameId, ObjectProp, before, float, form, items, ordered, props, root, settled, whole}, law::Order};
 verus! {
 
 /// A value at run time. An object is the location that holds it.
@@ -16,6 +16,9 @@ impl Kind for TyKind {
     open(crate) spec fn sound(self) -> bool { match self { TyKind::Union(l) => canonical(items(l)), TyKind::Object { props: p, .. } => distinct(props(p)), _ => true } }
     open(crate) spec fn object(self) -> Option<ObjectId> { match self { TyKind::At(o) => Some(o), _ => None } }
     open(crate) spec fn union(self) -> bool { self is Union }
+    open(crate) spec fn slotted(self) -> bool {
+        self.lists() || self is Object || self is Generic || self is Promise || self is Signature || self is Caught || self is Union
+    }
     open(crate) spec fn layout(self) -> bool { self is Bottom || self.lists() || self is Object || self is Generic || self is Promise }
 }
 impl Contents for TyKind {
@@ -23,6 +26,15 @@ impl Contents for TyKind {
     open(crate) spec fn same(a: Ty, b: Ty) -> bool {
         &&& forall |v: Content| #![trigger admits(a, v)] #![trigger admits(b, v)] admits(a, v) == admits(b, v)
         &&& (a == Ty::BOTTOM) == (b == Ty::BOTTOM) && known(a) == known(b) && refers(a) == refers(b) && calls(a) == calls(b) && vacant(a) == vacant(b)
+    }
+    open(crate) spec fn alike(self, other: Self) -> bool {
+        match (self, other) {
+            (TyKind::Promise(v, r), TyKind::Promise(w, q)) => Self::same(v, w) && Self::same(r, q),
+            (TyKind::Generic { base: b, args: x }, TyKind::Generic { base: c, args: y }) => b == c && items(x).len() == items(y).len(),
+            (TyKind::Array(_), TyKind::Array(_)) | (TyKind::Tuple(_), TyKind::Tuple(_)) | (TyKind::Object { .. }, TyKind::Object { .. })
+            | (TyKind::Signature { .. }, TyKind::Signature { .. }) | (TyKind::Caught(_), TyKind::Caught(_)) => true,
+            _ => false,
+        }
     }
 }
 pub(crate) open spec fn alternatives(ty: Ty) -> Seq<Ty> { match form::<TyKind>(ty) { TyKind::Union(l) => items(l), _ => seq![ty] } }
@@ -44,8 +56,8 @@ pub(crate) open spec fn fits(ty: Ty, v: Content) -> bool decreases v, 0nat {
         (TyKind::Regex(s), Content::Regex(global, captures)) => (RegexShape { global: Some(global), captures: Some(captures) }).le(s),
         (TyKind::Caught(reason), Content::Caught(v)) => admits(reason, *v),
         (TyKind::At(o), Content::Object(r)) => root(o) == r,
-        (TyKind::Timer | TyKind::Native(_) | TyKind::Integer(_) | TyKind::Named(_) | TyKind::WitCarrier(_) | TyKind::Variant(_) | TyKind::ClassConstructor(_) | TyKind::ClassInst(_)
-        | TyKind::Array(_) | TyKind::Tuple(_) | TyKind::Object { .. } | TyKind::Generic { .. } | TyKind::Promise(..), Content::Other(kind, _)) => form::<TyKind>(ty) == kind,
+        (TyKind::Timer | TyKind::Native(_) | TyKind::Integer(_) | TyKind::WitCarrier(_) | TyKind::Variant(_) | TyKind::ClassConstructor(_) | TyKind::ClassInst(_)
+        | TyKind::Array(_) | TyKind::Tuple(_) | TyKind::Object { .. } | TyKind::Generic { .. } | TyKind::Promise(..), Content::Other(kind, _)) => settled(form::<TyKind>(ty)) == kind,
         _ => false,
     }
 }

@@ -43,9 +43,9 @@ Verus assumes the contracts in [the adapters](adapters.rs). [CI](../scripts/chec
 | Contracts | Assumption |
 | --- | --- |
 | `Table::canonical`, `Table::form`, `Table::choices`, `Table::kind`, `Table::ty_slice`, `Table::object_slice`, `Table::bytes`, `Table::numeric` | One type table serves a compilation. The kind, members and spellings of an interned entry never change. |
-| `Table::intern_kind`, `Table::type_list`, `Table::intern_properties` | Interning returns an entry with the contents that it was given. |
+| `Table::intern_kind`, `Table::type_list`, `Table::intern_properties` | Interning returns what an entry with the given contents leads to. |
 | `unique` | Equal kinds share one type. |
-| `follows` | A type leads to one type in one step. Both admit the same values, once all merges are done. Only the type of an object or a union leads to another one, and an object leads to an object. |
+| `follows` | A type leads to one type in one step. Both admit the same values, once all merges are done. A type without slots leads to itself, an object leads to an object, and any other type leads to one that differs only in the types of its slots. A union can lead to any type. |
 | `Table::link` | The two types name one object from now on. |
 | `Table::peer` | The answer is one of the given members, and both types name objects. |
 | `Table::link`, `Table::settle` | The list of types to box only grows. |

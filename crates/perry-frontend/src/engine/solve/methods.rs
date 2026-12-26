@@ -235,13 +235,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::BOTTOM);
         }
         let (stripped, _) = self.types.strip_nullish(obj_ty);
-        let stripped = self.member_receiver(stripped);
 
         if self.hir.declarations.using_sites.contains(&byte_offset)
             && matches!(name, "__perry_using_check__" | "__perry_dispose__")
         {
             let resource = self.resource_owner(stripped);
-            let class = self.resolve_class_inst(s.inst, stripped, byte_offset)?;
+            let class = self.class_of(stripped);
             let disposer = class.and_then(|id| self.disposal_template(id));
             if name == "__perry_using_check__" {
                 if !matches!(call.args.plain(), Some([Expr::Bool(false)])) {
@@ -313,7 +312,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return self.eval_dynamic_method(s, call, object, stripped, name);
         }
-        let class = self.resolve_class_inst(s.inst, stripped, byte_offset)?;
+        let class = self.class_of(stripped);
         let method = class.and_then(|id| {
             let class = self.class_insts[id].class;
             self.index.prototype_member(class, name, MemberKind::Method)

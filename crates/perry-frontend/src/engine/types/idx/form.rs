@@ -46,8 +46,6 @@ pub(crate) enum TyKind {
     Native(BuiltinHome),
     /// A number or bigint that the host takes in this domain.
     Integer(Integer),
-    /// A declared type by its name.
-    Named(TypeName),
     Literal(TypeName),
     Regex(RegexShape),
     WitCarrier(pliron::r#type::TypeHandle),

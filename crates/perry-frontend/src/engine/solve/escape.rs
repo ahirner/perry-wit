@@ -151,7 +151,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Some(ValueKind::Number) => &[Home::NumberPrototype],
                 Some(ValueKind::Boolean) => &[Home::BooleanPrototype],
                 Some(ValueKind::BigInt) => &[Home::BigIntPrototype],
-                _ => (self.decls.native_home(self.ctx, kind)).map_or(&[], Home::chain),
+                _ => (kind.home(self.ctx)).map_or(&[], Home::chain),
             },
         }
     }
@@ -273,22 +273,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.observe_exception(reason);
                         pending.push(value);
                         continue;
-                    }
-                    kind if let Some((name, _)) = kind.nominal()
-                        && let Some(class) = self.decls.symbol(name).and_then(|s| s.class_id()) =>
-                    {
-                        fixed = false;
-                        if let Some((reader, _)) = self.facts.subscriptions.active_site {
-                            self.facts
-                                .subscriptions
-                                .read(reader, Fact::ClassInstances(class));
-                        }
-                        for (id, instance) in self.class_insts.iter_enumerated() {
-                            if instance.class == class {
-                                pending.push(self.types.class_inst(id));
-                            }
-                        }
-                        self.index.class(class).identity_template()
                     }
                     TyKind::Object { .. }
                     | TyKind::Array(_)

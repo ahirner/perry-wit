@@ -5,7 +5,7 @@ use super::solve::{PropertyCall, SiteResolution};
 pub(crate) use super::types::LocalFlags;
 use super::types::{
     BindingSpan, Capture, CaptureSpan, ClassId, Idx, IdxVec, InitialValue, LocId, LocalIdx,
-    LocalInfo, LocalStorage, NameId, Pool, Rebinding, Sharing, TemplateId, Ty, TypeTable,
+    LocalInfo, LocalStorage, NameId, Pool, Rebinding, Sharing, TemplateId, TypeTable,
 };
 use crate::hir_compat;
 use crate::source::{ClassHome, MemberKind, NamedMember};
@@ -241,7 +241,6 @@ type Descriptor = smallvec::SmallVec<[(MemberKind, TemplateId); 1]>;
 
 pub(crate) struct ClassInfo<'h> {
     pub(crate) declaration: &'h perry_hir::ir::Class,
-    pub(crate) ty: Ty,
     pub(crate) field_init: Option<TemplateId>,
     pub(crate) ctor: Option<TemplateId>,
     pub(super) direct_constructor: bool,
@@ -326,16 +325,6 @@ impl<'h> ModuleIndex<'h> {
                 TemplateKind::Builtin(row) => Some((id, row)),
                 _ => None,
             })
-    }
-
-    pub(super) fn hierarchy_annotation(
-        &self,
-        decls: &crate::shapes::Declarations<'_>,
-        kind: super::types::TyKind,
-    ) -> bool {
-        kind.nominal()
-            .and_then(|(name, _)| decls.symbol(name)?.class_id())
-            .is_some_and(|id| self.class(id).hierarchy)
     }
 
     pub(super) fn builtin(&self, expr: &Expr) -> Option<TemplateId> {

@@ -6,10 +6,10 @@ use perry_mir::{ResourceAction, ResourceOp};
 
 impl<'s> FunctionBuilder<'s, '_> {
     fn resource_carrier(&self, id: ClassInstId) -> Result<TypeHandle> {
-        Ok(self
-            .shapes
-            .resolved_binding(self.shapes.specialization.bodies.classes[id].ty)?
-            .carrier)
+        let class = &self.shapes.specialization.bodies.classes[id];
+        let instance = (class.instance)
+            .ok_or_else(|| internal!("missing instance of resource {}", class.name))?;
+        Ok(self.shapes.resolved_binding(instance)?.carrier)
     }
 
     fn resource_conversion(

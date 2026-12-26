@@ -1,7 +1,6 @@
 //! Optional, scalar, and discriminated union layouts shared by declarations and solver types.
 use super::*;
-use crate::engine::types::{Ty, TyKind, VariantCase, known};
-use crate::shapes::generics::{Resolver, UnionFamily};
+use crate::engine::types::{Ty, TyKind, UnionFamily, VariantCase, known};
 
 impl Shapes<'_, Preparing<'_>> {
     pub(super) fn solved_union(
@@ -10,12 +9,12 @@ impl Shapes<'_, Preparing<'_>> {
         types: &[Ty],
         visiting: &mut Vec<Ty>,
     ) -> Result<TypeHandle> {
-        let mut members = Resolver::new(ctx, self.decls, self.types.source).flatten(types, 0);
+        let mut members = types.to_vec();
         let mut absence = None;
         members.retain(Ty::excluding(perry_mir::Absence::Both, &mut absence));
         let classes = &self.specialization.bodies.classes;
-        let family = Resolver::new(ctx, self.decls, self.types.source)
-            .union_family(&members, |id| classes[id].mode.reflective());
+        let family =
+            (self.types.source).union_family(ctx, &members, |id| classes[id].mode.reflective());
         if family == UnionFamily::Boxed {
             return Ok(perry_mir::JsonType::get(ctx).into());
         }
@@ -47,7 +46,7 @@ impl Shapes<'_, Preparing<'_>> {
         if family == UnionFamily::Scalar {
             let mut cases = Vec::with_capacity(members.len());
             for member in members {
-                let ty = self.project_input(ctx, *member, visiting, false)?.carrier;
+                let ty = self.project_type(ctx, *member, visiting)?.carrier;
                 ensure_diag!(
                     self.class_of_type(ctx, ty).is_none(),
                     codes::UNSUPPORTED_TYPE,
@@ -103,18 +102,12 @@ impl Shapes<'_, Preparing<'_>> {
         let records = members
             .iter()
             .map(|&ty| {
-                let ty = match self.types.source.kind(ty) {
-                    TyKind::ClassInst(id) => self.specialization.bodies.classes[id].ty,
-                    _ => ty,
-                };
-                Resolver::new(ctx, self.decls, self.types.source)
-                    .record(ty, 0)
-                    .ok_or_else(|| {
-                        Diagnostic::new(
-                            codes::UNSUPPORTED_TYPE,
-                            "unions other than tagged object types are not supported yet",
-                        )
-                    })
+                self.types.source.closed_record(ty).ok_or_else(|| {
+                    Diagnostic::new(
+                        codes::UNSUPPORTED_TYPE,
+                        "unions other than tagged object types are not supported yet",
+                    )
+                })
             })
             .collect::<Result<Vec<_>>>()?;
         if let Some(payloads) = self.types.source.result_payloads(&records, capture_free) {
@@ -122,7 +115,7 @@ impl Shapes<'_, Preparing<'_>> {
             return Ok(self.project_type(ctx, record, visiting)?.carrier);
         }
         if let Some(props) = known(&mut members.iter().map(|&arm| self.types.source.carrier(arm))) {
-            return self.declared_record(ctx, props, None);
+            return self.structural_record(ctx, props);
         }
         let mut cases = indexmap::IndexMap::with_capacity(records.len());
         for props in records {

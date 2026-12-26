@@ -604,13 +604,11 @@ pub(crate) struct InstanceFunction<'s> {
 }
 
 pub(crate) struct InstanceClass<'s> {
-    pub(crate) ty: crate::engine::types::Ty,
+    /// The type of its instances, if code can hold one.
+    pub(crate) instance: Option<crate::engine::types::Ty>,
     pub(crate) declaration: &'s Class,
     pub(crate) name: String,
-    pub(crate) fields: Vec<(
-        &'s perry_hir::ir::ClassField,
-        Option<crate::engine::types::Ty>,
-    )>,
+    pub(crate) fields: Vec<(&'s perry_hir::ir::ClassField, crate::engine::types::Ty)>,
     pub(crate) mode: crate::engine::solve::ClassMode,
     pub(crate) per_evaluation: bool,
     /// A presence-only read installs the member without constructing its function.

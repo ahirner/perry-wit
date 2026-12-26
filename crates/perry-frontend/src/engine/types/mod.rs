@@ -1,5 +1,7 @@
 //! Interned solver types, canonical unions, and monotone joins.
 mod algebra;
+mod families;
+pub(crate) use families::UnionFamily;
 mod fields;
 mod functions;
 mod idx;
@@ -16,15 +18,15 @@ mod rewrite;
 pub(super) use rewrite::{ChildPairs, TypeContext};
 mod wit;
 use super::BitSet;
-use crate::{Absence, hir_compat, shapes};
+use crate::{Absence, shapes};
 pub(crate) use idx::*;
 pub(crate) use literals::comparison;
-use perry_hir::types::Type as HirType;
 use pliron::context::Context;
 use std::cell::Cell;
 use std::collections::HashMap;
 use unions::insert_type;
 pub(crate) use wit::WitView;
+pub(super) use wit::host_input;
 
 struct TypeInfo {
     kind: TyKind,
@@ -35,6 +37,8 @@ struct TypeInfo {
     open: bool,
     partial: bool,
     names_object: bool,
+    /// The types with this one in a slot, if this one can still be replaced.
+    holders: Vec<Ty>,
 }
 
 #[derive(Default)]
@@ -47,7 +51,6 @@ pub(crate) struct TypeTable {
     cases: Interned<CasesId, Box<[VariantCase]>>,
     names: Interned<NameId, Box<str>>,
     scratch: Vec<Ty>,
-    pub(crate) applications: HashMap<shapes::generics::InstanceKey, shapes::generics::Application>,
     wit_shapes: HashMap<wit::WitKey, Ty>,
 }
 
@@ -91,7 +94,7 @@ impl TypeTable {
 
     fn intern_kind(&mut self, kind: TyKind) -> Ty {
         if let Some(&ty) = self.kind_index.get(&kind) {
-            return ty;
+            return self.canonical(ty);
         }
         let mut open = matches!(kind, TyKind::Bottom | TyKind::Open);
         let mut partial = matches!(kind, TyKind::Open);
@@ -113,18 +116,51 @@ impl TypeTable {
             open,
             partial,
             names_object,
+            holders: Vec::new(),
         });
         self.kind_index.insert(kind, ty);
-        if let TyKind::Union(members) = kind
-            && names_object
-        {
-            for &member in &self.members[members] {
-                if let TyKind::At(object) = self.entries[member].kind {
-                    self.objects.hold(object, ty);
-                }
-            }
+        let children: Vec<_> = self.children(kind).collect();
+        let mut stale = false;
+        for child in children {
+            let current = self.canonical(child);
+            stale |= current != child;
+            self.entries[current].holders.push(ty);
         }
-        ty
+        if stale && matches!(kind, TyKind::Union(_)) {
+            self.objects.stale.push(ty);
+        } else if stale {
+            self.refresh(ty);
+        }
+        self.canonical(ty)
+    }
+
+    /// Name the slots of `ty` by their current types, so that equal types are one.
+    fn refresh(&mut self, ty: Ty) {
+        if self.canonical(ty) != ty {
+            return;
+        }
+        let current = match self.entries[ty].kind {
+            TyKind::Union(members) => {
+                let members = self.members[members].to_vec();
+                self.union(&members)
+            }
+            _ => self.map_children(ty, |types, slot| types.canonical(slot)),
+        };
+        let current = self.canonical(current);
+        if current != ty && self.canonical(ty) == ty {
+            self.replace(ty, current);
+        }
+    }
+
+    fn replace(&mut self, ty: Ty, current: Ty) {
+        self.entries[ty].current.set(current);
+        if self.entries[ty].names_object {
+            self.objects.change(ty);
+        }
+        self.inherit_declared(ty, current);
+        for holder in std::mem::take(&mut self.entries[ty].holders) {
+            self.refresh(holder);
+        }
     }
 
     pub(crate) fn ids(&self) -> impl Iterator<Item = Ty> + use<> {
@@ -218,11 +254,26 @@ impl TypeTable {
         self.names.intern(name)
     }
 
-    pub(crate) fn named(&mut self, ctx: &Context, name: &str) -> Ty {
-        self.intern_kind(TyKind::Named(shapes::TypeName::new(ctx, name.into())))
+    pub(crate) fn integer(&mut self, domain: perry_mir::Integer) -> Ty {
+        self.intern_kind(TyKind::Integer(domain))
     }
 
-    /// An instance of the built-in class with the prototype `home`.
+    pub(in crate::engine) fn function_type(
+        &mut self,
+        params: &[ObjectProp],
+        result: Ty,
+        is_async: bool,
+        is_generator: bool,
+    ) -> Ty {
+        let params = self.intern_properties(params);
+        self.intern_kind(TyKind::Signature {
+            params,
+            result,
+            is_async,
+            is_generator,
+        })
+    }
+
     pub(crate) fn native(&mut self, home: perry_mir::BuiltinHome) -> Ty {
         self.intern_kind(match home {
             perry_mir::BuiltinHome::RegExpPrototype => TyKind::Regex(Default::default()),
@@ -475,97 +526,6 @@ impl TypeTable {
         }
     }
 
-    /// The type that the source writes as `ty`.
-    pub(crate) fn written(&mut self, names: shapes::Names<'_, '_>, ty: &HirType) -> Ty {
-        self.written_with(names, Ty::DYNAMIC, ty)
-    }
-
-    /// The type that HIR infers as `ty`, where `unknown` leaves the type to the values.
-    pub(crate) fn inferred(&mut self, names: shapes::Names<'_, '_>, ty: &HirType) -> Ty {
-        self.written_with(names, Ty::OPEN, ty)
-    }
-
-    fn written_with(&mut self, names: shapes::Names<'_, '_>, unknown: Ty, ty: &HirType) -> Ty {
-        if let Some(ty) = Ty::primitive(ty) {
-            return ty;
-        }
-        let ctx = names.ctx;
-        let written = |types: &mut Self, ty: &HirType| types.written_with(names, unknown, ty);
-        match ty {
-            HirType::Unknown => unknown,
-            HirType::TypeVar(name) => names.argument(name).unwrap_or(Ty::OPEN),
-            HirType::StringLiteral(value) => self.literal(ctx, value),
-            HirType::Named(name) => {
-                if let Some(argument) = names.argument(name) {
-                    return argument;
-                }
-                let id = shapes::TypeName::new(ctx, name.clone());
-                if let Some(home) = perry_mir::BuiltinHome::class(name)
-                    && names.decls.unshadowed(id)
-                {
-                    return self.native(home);
-                }
-                if let Some(domain) = names.decls.integer_spec(ctx, id) {
-                    return self.intern_kind(TyKind::Integer(domain));
-                }
-                self.wit_shapes
-                    .get(&wit::WitKey::Local(id))
-                    .copied()
-                    .unwrap_or_else(|| self.intern_kind(TyKind::Named(id)))
-            }
-            HirType::Function(signature) => {
-                let params: Vec<_> = (signature.params.iter())
-                    .map(|(name, ty, optional)| {
-                        let ty = written(self, ty);
-                        self.property(name, ty, *optional)
-                    })
-                    .collect();
-                let params = self.intern_properties(&params);
-                let result = written(self, &signature.return_type);
-                self.intern_kind(TyKind::Signature {
-                    params,
-                    result,
-                    is_async: signature.is_async,
-                    is_generator: signature.is_generator,
-                })
-            }
-            HirType::Array(item) => {
-                let item = written(self, item);
-                self.array(item)
-            }
-            HirType::Promise(value) => {
-                let value = written(self, value);
-                self.promise(value)
-            }
-            HirType::Tuple(items) => {
-                let items: Vec<Ty> = items.iter().map(|item| written(self, item)).collect();
-                self.tuple(&items)
-            }
-            HirType::Union(arms) => {
-                let arms: Vec<Ty> = arms.iter().map(|arm| written(self, arm)).collect();
-                self.union(&arms)
-            }
-            HirType::Generic { base, type_args } => {
-                let base = shapes::TypeName::new(ctx, base.clone());
-                let args: Vec<Ty> = type_args.iter().map(|arg| written(self, arg)).collect();
-                self.generic(base, &args)
-            }
-            HirType::Object(object) => {
-                let fields: Vec<ObjectProp> = hir_compat::properties(object)
-                    .map(|(name, field)| ObjectProp {
-                        name: self.intern_name(name),
-                        ty: written(self, &field.ty),
-                        optional: field.optional,
-                        readonly: field.readonly,
-                    })
-                    .collect();
-                let index = (object.index_signature.as_deref()).map(|entry| written(self, entry));
-                self.object(&fields, index)
-            }
-            _ => Ty::OPEN,
-        }
-    }
-
     pub(super) fn rewrite(
         &mut self,
         ty: Ty,
@@ -608,9 +568,6 @@ pub(crate) fn func_tag(ident: FuncIdentity) -> String {
 #[test]
 fn scalar_bounds_preserve_bits_and_context() {
     let ctx = Context::new();
-    let world = crate::wit::WorldTypes::default();
-    let declarations =
-        shapes::Declarations::new(&ctx, &[], &[], &[], &[], &world, &Default::default()).unwrap();
     let mut types = TypeTable::new();
     let yes = types.boolean_literal(true);
     let no = types.boolean_literal(false);
@@ -626,7 +583,7 @@ fn scalar_bounds_preserve_bits_and_context() {
     );
     assert_eq!(types.union(&[no, yes, no]), Ty::BOOLEAN);
     assert!(!types.accepts(Ty::BOOLEAN, yes));
-    assert!(types.accepts_result(&ctx, &declarations, Ty::BOOLEAN, yes));
+    assert!(types.accepts_result(Ty::BOOLEAN, yes));
     assert!(!types.covers_alternatives(yes, no));
     let one = types.number_literal(1.0);
     for (n, bound) in [
@@ -649,7 +606,7 @@ fn scalar_bounds_preserve_bits_and_context() {
         let fits = bound == Ty::INT32;
         assert_eq!(types.covers_alternatives(Ty::INT32, value), fits);
         assert!(!types.accepts(bound, value));
-        let mut accepts = |ty| types.accepts_result(&ctx, &declarations, ty, value);
+        let mut accepts = |ty| types.accepts_result(ty, value);
         assert_eq!(accepts(Ty::INT32), fits);
         assert!(accepts(Ty::NUMBER));
     }

@@ -42,7 +42,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if !self.types.has_func(item.ty)
                 && !matches!(arg, Expr::Closure { .. } | Expr::FuncRef(_))
             {
-                let names = builtins::iterated_element(self.ctx, self.decls, self.types, item.ty)
+                let names = builtins::iterated_element(self.ctx, self.types, item.ty)
                     .unwrap_or(Ty::DYNAMIC);
                 self.read_listed_keys(s.inst, names);
             }
@@ -229,7 +229,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok((helper, needs_recv, result))
     }
 
-    /// A fresh return retains literal values that its writable object layout widens.
+    /// The type of the value that `expr` makes. The slots of the object `stored` also hold
+    /// what other code writes there.
     pub(super) fn fresh_result_type(&mut self, expr: &'h Expr, stored: Ty) -> Ty {
         match expr {
             Expr::Null => return Ty::NULL,
@@ -252,7 +253,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 continue;
             };
             let ty = field.ty;
-            let value = self.fresh_result_type(operand, ty);
+            let written = if self.types.object_of(stored).is_some() {
+                Some(self.operand(operand).ty).filter(|&ty| ty != Ty::BOTTOM)
+            } else {
+                None
+            };
+            let value = self.fresh_result_type(operand, written.unwrap_or(ty));
             if value != ty || refined.is_some() {
                 refined.get_or_insert_with(|| self.types.object_slice(props).to_vec())[at].ty =
                     value;

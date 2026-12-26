@@ -191,13 +191,14 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.class_this(ctx);
         }
         let class_name = class.name.as_str();
-        let rec_ty = self.shapes.resolved_binding(class.ty)?.carrier;
+        let instance =
+            (class.instance).ok_or_else(|| internal!("missing instance of {class_name}"))?;
+        let rec_ty = self.shapes.resolved_binding(instance)?.carrier;
         let rec = TypedHandle::<RecordType>::from_handle(rec_ty, ctx)
             .map_err(|_| internal!("expected class record for {class_name}"))?;
-        let fields: Vec<_> = crate::shapes::ClassShape::Instance(class)
-            .fields()
+        let fields: Vec<_> = (class.fields.iter())
             .zip(rec.deref(ctx).fields().to_diag(ctx)?)
-            .map(|((field, _), (_, ty))| (field, *ty))
+            .map(|(&(field, _), (_, ty))| (field, *ty))
             .collect();
         let mut operands = Vec::with_capacity(fields.len());
         let mut order = Vec::new();
@@ -659,7 +660,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(super) fn is_proven_this_class(&self, ctx: &Context, class_name: &str) -> bool {
-        matches!(self.frame.this,This::Bound(value) if self.shapes.class_of_type(ctx,value.get_type(ctx)).is_some_and(|class|class.name()==class_name))
+        matches!(self.frame.this,This::Bound(value) if self.shapes.class_of_type(ctx,value.get_type(ctx)).is_some_and(|class|class.name==class_name))
     }
 }
 

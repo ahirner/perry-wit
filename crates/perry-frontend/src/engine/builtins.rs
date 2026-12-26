@@ -1,11 +1,6 @@
 //! Built-in expression, method, property, and constructor typing over dense `Ty`.
 use super::types::{Ty, TyKind, TypeTable};
-use crate::engine::types::WitView;
-use crate::{
-    Absence,
-    shapes::{self, Declarations},
-    source::CollectionKind,
-};
+use crate::{Absence, shapes, source::CollectionKind};
 use perry_hir::ir::{BinaryOp, Expr, LogicalOp};
 use perry_mir::{
     BinaryKind, BuiltinHome as Home, ValueIntrinsic as Intrinsic, ValueKind as Kind,
@@ -39,71 +34,38 @@ impl GeneratorKind {
     }
 }
 
-pub(crate) fn generator(
-    ctx: &Context,
-    decls: &Declarations<'_>,
-    types: &TypeTable,
-    ty: Ty,
-) -> Option<(GeneratorKind, Ty)> {
+pub(crate) fn generator(ctx: &Context, types: &TypeTable, ty: Ty) -> Option<(GeneratorKind, Ty)> {
     let TyKind::Generic { base, args } = types.kind(ty) else {
         return None;
     };
     let kind = GeneratorKind::from_name(base.get(ctx))?;
-    decls.unshadowed(base).then(|| {
-        (
-            kind,
-            types.ty_slice(args).first().copied().unwrap_or(Ty::DYNAMIC),
-        )
-    })
+    let yielded = types.ty_slice(args).first().copied().unwrap_or(Ty::DYNAMIC);
+    Some((kind, yielded))
 }
 
-fn sequence_element(
-    ctx: &Context,
-    decls: &Declarations<'_>,
-    types: &mut TypeTable,
-    ty: Ty,
-    position: Option<usize>,
-) -> Option<Ty> {
-    let layout = shapes::generics::Resolver::new(ctx, decls, types).structure(ty)?;
-    if let (TyKind::Tuple(items), Some(i)) = (types.kind(layout), position) {
+fn sequence_element(types: &mut TypeTable, ty: Ty, position: Option<usize>) -> Option<Ty> {
+    if let (TyKind::Tuple(items), Some(i)) = (types.kind(ty), position) {
         return Some(types.ty_slice(items).get(i).copied().unwrap_or(Ty::VOID));
     }
-    types.listed(layout)
+    types.listed(ty)
 }
 
-pub(crate) fn iterable_parameter(
-    ctx: &Context,
-    decls: &Declarations<'_>,
-    types: &TypeTable,
-    ty: Ty,
-) -> Option<Ty> {
+pub(crate) fn iterable_parameter(ctx: &Context, types: &TypeTable, ty: Ty) -> Option<Ty> {
     if let TyKind::Generic { base, args } = types.kind(ty)
         && base.get(ctx) == "Iterable"
-        && decls.unshadowed(base)
     {
         return types.ty_slice(args).first().copied();
     }
     None
 }
 
-pub(crate) fn dynamic_view(
-    ctx: &Context,
-    decls: &Declarations<'_>,
-    types: &TypeTable,
-    ty: Ty,
-) -> bool {
-    generator(ctx, decls, types, ty).is_some()
-        || iterable_parameter(ctx, decls, types, ty).is_some()
+pub(crate) fn dynamic_view(ctx: &Context, types: &TypeTable, ty: Ty) -> bool {
+    generator(ctx, types, ty).is_some() || iterable_parameter(ctx, types, ty).is_some()
 }
 
-pub(crate) fn iterated_element(
-    ctx: &Context,
-    decls: &Declarations<'_>,
-    types: &mut TypeTable,
-    ty: Ty,
-) -> Option<Ty> {
+pub(crate) fn iterated_element(ctx: &Context, types: &mut TypeTable, ty: Ty) -> Option<Ty> {
     let (ty, _) = types.strip_nullish(ty);
-    if let Some(element) = sequence_element(ctx, decls, types, ty, None) {
+    if let Some(element) = sequence_element(types, ty, None) {
         return Some(element);
     }
     match types.kind(ty) {
@@ -112,7 +74,7 @@ pub(crate) fn iterated_element(
         TyKind::Union(span) => {
             let mut elems = Vec::new();
             for id in types.items(span) {
-                elems.push(iterated_element(ctx, decls, types, types[id])?);
+                elems.push(iterated_element(ctx, types, types[id])?);
             }
             (!elems.is_empty()).then(|| types.union(&elems))
         }
@@ -123,10 +85,10 @@ pub(crate) fn iterated_element(
         TyKind::Generic { base, args } => {
             let name = base.get(ctx);
             let arguments = types.ty_slice(args);
-            if let Some(item) = iterable_parameter(ctx, decls, types, ty) {
+            if let Some(item) = iterable_parameter(ctx, types, ty) {
                 return Some(item);
             }
-            if let Some((GeneratorKind::Sync, yielded)) = generator(ctx, decls, types, ty) {
+            if let Some((GeneratorKind::Sync, yielded)) = generator(ctx, types, ty) {
                 return Some(if types.may_reference(yielded) {
                     Ty::DYNAMIC
                 } else {
@@ -487,24 +449,8 @@ pub(crate) fn leaf_expr_type(ctx: &Context, types: &mut TypeTable, expr: &Expr) 
     }
 }
 
-pub(crate) fn property_type(
-    ctx: &Context,
-    decls: &Declarations<'_>,
-    types: &mut TypeTable,
-    source: Ty,
-    property: &str,
-) -> Option<Ty> {
+pub(crate) fn property_type(types: &mut TypeTable, source: Ty, property: &str) -> Option<Ty> {
     let (stripped, _) = types.strip_nullish(source);
-    let field = |types: &mut TypeTable| {
-        let (ty, optional) =
-            shapes::generics::Resolver::new(ctx, decls, types).property(stripped, property)?;
-        let ty = types.integer_domain(ty).map_or(ty, Ty::integer_value);
-        Some(if optional {
-            types.with_absences(ty, Absence::Undefined)
-        } else {
-            ty
-        })
-    };
     match types.kind(stripped) {
         TyKind::Dynamic | TyKind::Func(_) => Some(Ty::DYNAMIC),
         TyKind::Symbol if property == "description" => {
@@ -516,47 +462,42 @@ pub(crate) fn property_type(
         kind if property == "length" && matches!(kind, TyKind::Array(_) | TyKind::Tuple(_)) => {
             Some(Ty::NUMBER)
         }
-        TyKind::Object { .. } => field(types),
-        kind if let Some((id, gargs)) = kind.nominal() => {
-            if let Some(ty) = field(types) {
-                return Some(ty);
-            }
-            if gargs.is_none()
-                && let Some(resolved) = decls.foreign_type(ctx, id)
-            {
-                let rty = types.wit_type(ctx, resolved, WitView::Definition);
-                if rty != stripped
-                    && let Some(found) = property_type(ctx, decls, types, rty, property)
-                {
-                    return Some(found);
-                }
-            }
-            None
+        TyKind::Object { props, index } => {
+            let declared = types.named_field(props, 0, property);
+            let (ty, optional) = match declared {
+                Some((_, field)) => (field.ty, field.optional),
+                None => (index?, true),
+            };
+            let ty = types.integer_domain(ty).map_or(ty, Ty::integer_value);
+            Some(if optional {
+                types.with_absences(ty, Absence::Undefined)
+            } else {
+                ty
+            })
         }
         TyKind::Union(span) => {
-            if let Some(ty) = field(types) {
-                return Some(ty);
-            }
+            let arms: Vec<_> = types.items(span).map(|arm| types[arm]).collect();
+            let records =
+                (arms.iter()).all(|&arm| matches!(types.kind(arm), TyKind::Object { .. }));
             let mut answer = Ty::BOTTOM;
-            for id in types.items(span) {
-                let value = property_type(ctx, decls, types, types[id], property)?;
-                answer = types.join(answer, value);
+            let mut absent = false;
+            for arm in arms {
+                match property_type(types, arm, property) {
+                    Some(value) => answer = types.join(answer, value),
+                    None if records => absent = true,
+                    None => return None,
+                }
             }
-            Some(answer)
+            let answer = types.with_absences(answer, absent.then_some(Absence::Undefined));
+            (answer != Ty::BOTTOM && answer != Ty::VOID).then_some(answer)
         }
         _ => None,
     }
 }
 
-pub(crate) fn index_type(
-    ctx: &Context,
-    decls: &Declarations<'_>,
-    types: &mut TypeTable,
-    object: Ty,
-    position: Option<usize>,
-) -> Option<Ty> {
+pub(crate) fn index_type(types: &mut TypeTable, object: Ty, position: Option<usize>) -> Option<Ty> {
     let (stripped, _) = types.strip_nullish(object);
-    if let Some(element) = sequence_element(ctx, decls, types, stripped, position) {
+    if let Some(element) = sequence_element(types, stripped, position) {
         return Some(element);
     }
     match types.kind(stripped) {
@@ -565,9 +506,7 @@ pub(crate) fn index_type(
         kind if let Some(ops) = kind.typed_array() => {
             Some(if ops.bigint() { Ty::BIGINT } else { Ty::NUMBER })
         }
-        TyKind::Generic { .. } | TyKind::Named(_) | TyKind::Object { .. } => {
-            shapes::generics::Resolver::new(ctx, decls, types).index_signature(stripped)
-        }
+        TyKind::Object { index, .. } => index,
         _ => None,
     }
 }

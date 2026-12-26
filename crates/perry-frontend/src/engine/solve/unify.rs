@@ -1,9 +1,11 @@
 //! Infer type arguments by matching the written parameter types against the arguments.
 //! A free parameter binds the argument itself, including any nested origins.
 use super::*;
-use crate::shapes::generics::Declaration;
+use crate::shapes::Declaration;
 use perry_hir::types::TypeParam;
 use std::collections::VecDeque;
+
+const MATCHED_PATTERNS: usize = 4096;
 
 /// A written type, whose names mean what its scope binds them to.
 #[derive(Clone, Copy)]
@@ -158,7 +160,7 @@ impl<'h> Solver<'h, '_> {
                 continue;
             }
             // Arguments that grow in each step would otherwise add scopes without end.
-            let limit = shapes::generics::ARGUMENT_LIMIT;
+            let limit = MATCHED_PATTERNS;
             if matcher.seen.contains(&(pattern, actual)) || matcher.seen.len() == limit {
                 continue;
             }
@@ -220,8 +222,7 @@ impl<'h> Solver<'h, '_> {
         if actual == Ty::DYNAMIC {
             return Some(actual);
         }
-        let layout = self.shape_of(actual);
-        self.types.listed(layout)
+        self.types.listed(actual)
     }
 
     /// An index signature takes the values of every field that no other pattern names.
@@ -233,8 +234,7 @@ impl<'h> Solver<'h, '_> {
         index: Option<&'h HirType>,
         actual: Ty,
     ) {
-        let layout = self.shape_of(actual);
-        let TyKind::Object { props, index: held } = self.types.kind(layout) else {
+        let TyKind::Object { props, index: held } = self.types.kind(actual) else {
             if actual == Ty::DYNAMIC {
                 for ty in fields.map(|(_, ty)| ty).chain(index) {
                     matcher.push(ty, scope, actual);
@@ -309,11 +309,11 @@ impl<'h> Solver<'h, '_> {
         let mut covered = vec![false; alternatives.len()];
         for arm in others {
             let ty = self.expected(matcher, arm);
-            let shape = self.shape_of(ty);
             for (&alternative, covered) in alternatives.iter().zip(&mut covered) {
-                let layout = self.shape_of(alternative);
                 let same = self.types.alternatives(ty).contains(&alternative);
-                if same || self.types.may_reference(layout) && self.types.pairs(shape, layout) {
+                if same
+                    || self.types.may_reference(alternative) && self.types.pairs(ty, alternative)
+                {
                     *covered = true;
                     matcher.push(arm.ty, arm.scope, alternative);
                 }
@@ -356,7 +356,7 @@ impl<'h> Solver<'h, '_> {
             };
             names.push((&parameter.name, argument));
         }
-        self.written_in(&names, pattern.ty)
+        self.written_in(&names.into(), pattern.ty)
     }
 
     fn match_name(
@@ -373,7 +373,7 @@ impl<'h> Solver<'h, '_> {
                 matcher.push(ty, scope, actual);
             }
         } else if let Some(declaration) = declaration {
-            if let Some(arguments) = self.applied(declaration, name, actual) {
+            if let Some(arguments) = self.written_arguments(declaration, name, actual) {
                 for (ty, argument) in written.iter().zip(arguments) {
                     matcher.push(ty, scope, argument);
                 }
@@ -419,8 +419,8 @@ impl<'h> Solver<'h, '_> {
     }
 
     /// The type arguments of a value that has the type `name` itself.
-    fn applied(
-        &mut self,
+    fn written_arguments(
+        &self,
         declaration: Declaration<'_>,
         name: shapes::TypeName,
         actual: Ty,
@@ -429,15 +429,9 @@ impl<'h> Solver<'h, '_> {
             (declaration, self.types.kind(actual))
         {
             let instance = &self.class_insts[id];
-            return (class.class_id() == Some(instance.class))
+            return (crate::source::ClassId::of(class) == Some(instance.class))
                 .then(|| self.types.tuple_slice(instance.args).to_vec());
         }
-        let declared = self.declared_type(actual);
-        match self.types.kind(declared) {
-            TyKind::Generic { base, args } if base == name => {
-                Some(self.types.ty_slice(args).to_vec())
-            }
-            _ => None,
-        }
+        self.arguments_of(name, actual)
     }
 }

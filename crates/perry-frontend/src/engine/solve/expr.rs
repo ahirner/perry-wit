@@ -19,11 +19,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.types.is_open(object) || self.boxed_members(target) {
             return (!self.types.is_open(object)).then_some((object, object));
         }
-        let shape = self.shape_of(target);
         let mut objects = Vec::new();
-        for arm in self.types.alternatives(shape).to_vec() {
-            let shape = self.shape_of(arm);
-            if matches!(self.types.kind(shape), TyKind::Object { .. }) {
+        for arm in self.types.alternatives(target).to_vec() {
+            if matches!(self.types.kind(arm), TyKind::Object { .. }) {
                 objects.push(self.realize(Ty::BOTTOM, arm));
             }
         }
@@ -36,8 +34,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         expected: Ty,
     ) -> Option<PropertiesId> {
         let expected = self.declared_type(expected);
-        let record =
-            shapes::generics::Resolver::new(self.ctx, self.decls, self.types).record(expected, 0);
+        let record = self.types.closed_record(expected);
         if record.is_some() {
             return record;
         }
@@ -58,12 +55,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         written: &[ObjectProp],
         target: Ty,
     ) -> Vec<(Ty, PropertiesId, Option<Ty>)> {
-        let shape = self.shape_of(target);
         let record = self.types.object(written, None);
         let fresh = self.fresh_result_type(expr, record);
         let mut arms = Vec::new();
-        for arm in self.types.alternatives(shape).to_vec() {
-            let shape = self.shape_of(arm);
+        for arm in self.types.alternatives(target).to_vec() {
+            let shape = self.declared_type(arm);
             let TyKind::Object { props, index } = self.types.kind(shape) else {
                 continue;
             };
@@ -72,7 +68,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 fields.iter().any(|declared| declared.name == field.name)
             };
             if (index.is_some() || written.iter().all(named))
-                && self.types.accepts_result(self.ctx, self.decls, arm, fresh)
+                && self.types.accepts_result(arm, fresh)
             {
                 arms.push((arm, props, index));
             }
@@ -184,14 +180,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let previous = s.current_span;
         s.current_span = self.hir.locations.expression_span(expr).or(previous);
-        let result = self.eval_value(s, expr, expected).and_then(|mut ty| {
-            if matches!(self.types.kind(ty), TyKind::Generic { .. })
-                && let Some(scalar) =
-                    shapes::generics::Resolver::new(self.ctx, self.decls, self.types).plain(ty)
-                && (self.types.kind(scalar).scalar().is_some() || scalar == Ty::SYMBOL)
-            {
-                ty = scalar;
-            }
+        let result = self.eval_value(s, expr, expected).and_then(|ty| {
             let ty = self.created(s.inst, expr, ty);
             let value = self.complete_value(s.inst, expr, ty);
             consume(self, value)
@@ -759,7 +748,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 self.eval_expected(s, body, expected)
             }
-            Expr::Await(promise, byte_offset) => self.eval_await(s, expr, promise, *byte_offset),
+            Expr::Await(promise, _) => self.eval_await(s, expr, promise),
             Expr::ProcessNextTick { .. } => Err(self.annotate_expr_error(
                 s,
                 Diagnostic::unsupported("process.nextTick is not supported"),

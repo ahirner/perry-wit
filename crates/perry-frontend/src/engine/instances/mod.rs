@@ -239,7 +239,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         let orig = class.declaration;
         let own_init = instantiated.and_then(|i| i.initializer);
         let mut cls = InstanceClass {
-            ty: instantiated.map_or(class.ty, |instance| instance.ty),
+            instance: instantiated.map(|instance| instance.ty),
             declaration: orig,
             name: instantiated.map_or(&orig.name, |i| &i.emitted_name).clone(),
             fields: Vec::new(),
@@ -252,8 +252,6 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             direct_constructor: false,
         };
         let Some(cinst) = instantiated else {
-            cls.fields
-                .extend(orig.fields.iter().map(|field| (field, None)));
             return Ok(cls);
         };
         if cls.mode.reflective() {
@@ -274,7 +272,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     Some(if cls.mode.reflective() {
                         Ty::DYNAMIC
                     } else {
-                        cls.ty
+                        cinst.ty
                     }),
                 )
             })
@@ -289,7 +287,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 cls.direct_constructor = false;
                 continue;
             } else if self.is_resolved(resolved) {
-                Some(resolved)
+                resolved
             } else if matches!(self.types.kind(resolved), TyKind::Array(_)) {
                 return Err(diag!(
                     codes::MISSING_TYPE_ANNOTATION,
@@ -299,7 +297,9 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     "Add a concrete element type annotation to field '{}'.",
                     field.name
                 )));
-            } else if resolved == Ty::BOTTOM && matches!(field.ty, HirType::Any | HirType::Unknown)
+            } else if cinst.constructed
+                && resolved == Ty::BOTTOM
+                && matches!(field.ty, HirType::Any | HirType::Unknown)
             {
                 return Err(diag!(
                     codes::MISSING_TYPE_ANNOTATION,
@@ -310,7 +310,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     "Add a concrete type annotation to this binding, parameter, or function return.",
                 ));
             } else {
-                None
+                self.solved.declared.get(&loc).copied().unwrap_or(resolved)
             };
             cls.fields.push((field, storage));
         }

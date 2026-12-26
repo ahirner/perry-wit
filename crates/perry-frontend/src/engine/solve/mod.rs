@@ -12,6 +12,7 @@ mod eval;
 mod exception;
 mod layouts;
 mod locations;
+mod names;
 pub(crate) use exception::ExceptionDisplays;
 use exception::PayloadUse;
 mod exports;
@@ -273,6 +274,7 @@ struct Solver<'h, 'a> {
     class_insts: IdxVec<ClassInstId, ClassInst>,
     class_index: HashMap<(ClassId, ArgumentKey), ClassInstId>,
     type_bindings: IdxVec<InstanceId, declared::Arguments<'h>>,
+    names: names::NamedTypes<'h>,
     present_receivers: BitSet,
     result_contracts: std::collections::BTreeSet<ResultContract<'h>>,
     /// Types of fresh callback results before writable fields widen their literals.
@@ -395,6 +397,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             class_insts: IdxVec::default(),
             class_index: HashMap::with_capacity_and_hasher(16, Default::default()),
             type_bindings: IdxVec::default(),
+            names: Default::default(),
             present_receivers: BitSet::default(),
             result_contracts: Default::default(),
             callback_results: HashMap::default(),
@@ -903,10 +906,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 None
             };
             let actual = logical.map_or(actual, |element| self.types.array(element));
-            if !self
-                .types
-                .accepts_result(self.ctx, self.decls, contract.expected, actual)
-            {
+            if !self.types.accepts_result(contract.expected, actual) {
                 return Err(self.hir.locations.annotate_call(
                     diag!(
                         codes::TYPE_MISMATCH,

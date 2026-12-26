@@ -91,7 +91,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             inst.args,
         );
         let view = self.index.view(template);
-        if let TemplateKind::Settler { kind, site, offset } = view.kind {
+        if let TemplateKind::Settler { kind, site, .. } = view.kind {
             let arg = self
                 .types
                 .tuple_slice(args_ty)
@@ -117,7 +117,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     {
                         (crate::source::Settlement::Direct(arg), Ty::BOTTOM)
                     } else {
-                        self.adoption(inst_id, arg, offset, crate::source::Adoption::Resolve)?
+                        self.adoption(inst_id, arg, crate::source::Adoption::Resolve)?
                     };
                     let payload = plan.value();
                     let value = self.escaping_type(payload);
@@ -168,13 +168,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                     "field initializer needs its class receiver",
                 ));
             };
-            let args = self.class_insts[id].args;
             for field in &self.index.class(owner).declaration.fields {
                 let Some(init) = &field.init else { continue };
                 let loc = self.class_field_loc(id, &field.name).ok_or_else(|| {
                     Diagnostic::internal("declared field missing from instance layout")
                 })?;
-                let declared = self.field_annotation(owner, args, field);
+                let declared = self.field_annotation(id, field);
                 let declared = self.types.literal_context(declared);
                 let ty = self.eval_expected(&mut s, init, declared)?;
                 let ty = self.escaping_type(ty);
@@ -462,11 +461,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         let local = self.index.locals.rows[lidx];
         let is_inferred = !local.flags.is_explicit();
         let declared = self.declared_local(s.inst, lidx);
-        let declared = if !is_inferred {
-            self.instantiate_annotated_class(declared, 0, Some(s.inst))?
-        } else {
-            declared
-        };
         let regex = !is_inferred && self.regex_annotation(declared);
         // A definition in a block or function makes a class each time it runs, which an
         // annotation does not tell apart: the binding holds what it stores.
@@ -528,15 +522,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             } else {
                 init_ty
             };
-            let is_kind = |ty, kind| self.types.kind(ty).native() == Some(kind);
             let keep_declared = !is_i64_cast
                 && needs_context
                 && (init_ty == Ty::DYNAMIC
                     && (!is_inferred || local.flags.contains(LocalFlags::ASSERTED))
                     && !self.types.annotates_function(declared)
-                    || regex && !matches!(self.types.kind(init_ty), TyKind::Regex(_))
-                    || (is_kind(declared, perry_mir::ValueKind::Reader)
-                        && !is_kind(init_ty, perry_mir::ValueKind::ByobReader)))
+                    || regex && !matches!(self.types.kind(init_ty), TyKind::Regex(_)))
                 && !self.types.is_open(declared)
                 && !evaluated_class;
             if matches!(self.types.kind(init_ty), TyKind::Func(_))
@@ -702,7 +693,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let (ty, origin) = if self.index.view(self.instances[s.inst].template).is_async
                     && let Some(expr) = value
                 {
-                    self.async_result(s.inst, expr, returned, *offset)?
+                    self.async_result(s.inst, expr, returned)?
                 } else {
                     (returned.ty, returned.origin)
                 };
@@ -1019,7 +1010,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             live_helpers.insert(id);
         });
         let builtins = self.installed_builtins(&live_instances);
-        let declared = self.unreached_bindings(&live_instances);
+        let declared = self.unreached_slots(&live_instances);
         let facts = self.facts.finish(self.types);
         Solved {
             function_ids: self.function_ids,

@@ -581,7 +581,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
             }
             Expr::New { byte_offset, .. }
-                if let Some(class) = self.shapes.symbol(expr).and_then(|s| s.instance()) =>
+                if let Some(class) = self.shapes.symbol(expr).and_then(|s| s.instance) =>
             {
                 self.class_new(ctx, class, expr)
                     .map_err(|error| self.shapes.annotate_call(error, *byte_offset))?

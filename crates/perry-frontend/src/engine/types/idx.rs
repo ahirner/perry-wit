@@ -323,8 +323,21 @@ impl TyKind {
         self,
         ctx: &pliron::context::Context,
     ) -> Option<perry_mir::iteration::IteratorView> {
-        let (name, _) = self.nominal()?;
-        perry_mir::iteration::IteratorView::from_name(name.get(ctx))
+        let Self::Generic { base, .. } = self else {
+            return None;
+        };
+        perry_mir::iteration::IteratorView::from_name(base.get(ctx))
+    }
+
+    /// The prototype of a built-in instance.
+    pub(crate) fn home(self, ctx: &pliron::context::Context) -> Option<perry_mir::BuiltinHome> {
+        match self {
+            Self::Native(home) => Some(home),
+            Self::Generic { base, .. } => (perry_mir::BuiltinHome::prototype(base.get(ctx)))
+                .first()
+                .copied(),
+            _ => None,
+        }
     }
 
     /// The kind of a built-in instance.
@@ -338,14 +351,6 @@ impl TyKind {
 
     pub(crate) fn typed_array(self) -> Option<&'static perry_mir::TypedArrayOps> {
         self.native()?.typed_array()
-    }
-
-    pub(crate) fn nominal(self) -> Option<(shapes::TypeName, Option<TypeListId>)> {
-        match self {
-            Self::Named(id) => Some((id, None)),
-            Self::Generic { base, args } => Some((base, Some(args))),
-            _ => None,
-        }
     }
 }
 
@@ -519,7 +524,7 @@ impl LocalInfo<'_> {
     }
 
     /// Whether the source writes the type, which HIR infers otherwise.
-    fn annotated(&self) -> bool {
+    pub(in crate::engine) fn annotated(&self) -> bool {
         if self.flags.contains(LocalFlags::PARAM) {
             self.flags.contains(LocalFlags::PARAM_ANNOTATED)
         } else {
@@ -539,23 +544,6 @@ impl LocalInfo<'_> {
 
     pub(crate) fn declared_dynamic(&self) -> bool {
         self.flags.is_explicit() && self.annotated() && self.untyped()
-    }
-
-    /// The type that the declaration gives to the binding.
-    pub(in crate::engine) fn declared(
-        &self,
-        types: &mut super::TypeTable,
-        names: shapes::Names<'_, '_>,
-    ) -> Ty {
-        if !self.annotated() {
-            return types.inferred(names, self.written);
-        }
-        let ty = types.written(names, self.written);
-        if self.flags.is_explicit() && !self.flags.contains(LocalFlags::PARAM) {
-            types.local_annotation(ty)
-        } else {
-            ty
-        }
     }
 
     pub(crate) fn starts_undefined(&self) -> bool {

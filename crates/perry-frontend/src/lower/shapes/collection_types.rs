@@ -104,21 +104,8 @@ impl Shapes<'_, Preparing<'_>> {
             {
                 perry_mir::ReadableType::get(ctx).into()
             }
-            ("WitInput", &[arg]) => self.project_input(ctx, arg, visiting, true)?.carrier,
             ("PromiseSettledResult", &[_]) => perry_mir::JsonType::get(ctx).into(),
             ("WeakRef", &[_]) => perry_mir::WeakRefType::get(ctx).into(),
-            ("ReadonlyArray" | "Array", &[arg]) => ArrayType::get(ctx, carrier(self, arg)?).into(),
-            ("Readonly", &[arg]) => carrier(self, arg)?,
-            ("Record", &[key, _]) if self.types.source.widened(key) != Ty::STRING => {
-                perry_mir::JsonType::get(ctx).into()
-            }
-            ("Record", &[key, value]) => {
-                let key = carrier(self, key)?;
-                let value = carrier(self, value)?;
-                let entry =
-                    self.positional_record(ctx, RecordKind::DictionaryEntry, [key, value])?;
-                ArrayType::get(ctx, entry.into()).into()
-            }
             ("Record", _) => bail_diag!(
                 codes::TYPE_MISMATCH,
                 "{name} needs key and value type arguments"

@@ -26,7 +26,7 @@ impl TypeTable {
         self.join(boxed_reason(reason), boxed_reason(value))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures if inner == Ty::BOTTOM { out == inner } else { form::<TyKind>(out) matches TyKind::Promise(v, r) && v == inner && within(reason, r) }))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures if inner == Ty::BOTTOM { out == inner } else { form::<TyKind>(out) matches TyKind::Promise(v, r) && within(inner, v) && within(v, inner) && within(reason, r) }))]
     pub(in crate::engine) fn promise_rejecting(&mut self, inner: Ty, reason: Ty) -> Ty {
         if inner == Ty::BOTTOM {
             return Ty::BOTTOM;

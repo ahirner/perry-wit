@@ -138,7 +138,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                         } else {
                             p.ty
                         };
-                        let ty = self.instantiate_annotated_class(ty, 0, None)?;
                         args.push(self.realize(Ty::BOTTOM, ty));
                     }
                 }
@@ -218,7 +217,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                 {
                     if let Some(declared) = self.instances[id].declared_result {
                         let awaited = self.awaited_type(declared);
-                        (self.keeps_declaration(stored, awaited), awaited)
+                        let converts =
+                            (self.types).holds(awaited, &mut TypeTable::is_text_or_bytes);
+                        let outbound = if converts {
+                            self.boundary_type(Ty::DYNAMIC, awaited, &mut Vec::new())
+                        } else {
+                            awaited
+                        };
+                        (self.keeps_declaration(stored, awaited), outbound)
                     } else {
                         let result = self.boundary_type(stored, result, &mut Vec::new());
                         (result == stored, result)
@@ -272,7 +278,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let layout = match self.types.kind(ty) {
             TyKind::Promise(value, _) => self.types.promise(value),
-            TyKind::Named(_) => self.shape_of(ty),
             _ => self.types.layout(ty),
         };
         outer.push(ty);
@@ -292,7 +297,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let (present, absence) = self.types.strip_nullish(inferred);
         let dynamic = present == Ty::DYNAMIC;
-        let wit = self.shape_of(declared);
+        let wit = self.declared_type(declared);
+        if self.types.is_text_or_bytes(wit) {
+            let absence = self.types.strip_nullish(wit).1;
+            let bytes = self.types.host_bytes(self.ctx);
+            return self.types.with_absences(bytes, absence);
+        }
         if !dynamic
             && absence == Some(Absence::Undefined)
             && present != Ty::NEVER
@@ -326,7 +336,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 })
             }
             (_, TyKind::Native(Home::Uint8ArrayPrototype)) if dynamic => {
-                self.types.outbound_bytes(self.ctx)
+                self.types.host_bytes(self.ctx)
             }
             _ if dynamic => declared,
             (left @ (TyKind::Array(_) | TyKind::Object { index: None, .. }), right)
@@ -336,6 +346,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                     target.map_or(value, |target| solver.boundary_type(value, target, outer))
                 })
             }
+            (TyKind::Union(_), TyKind::Union(_)) => self.map_children(inferred, |solver, arm| {
+                let choices = solver.types.alternatives(wit).iter().copied();
+                let peer = { choices }.find(|&choice| solver.types.pairs(arm, choice));
+                peer.map_or(arm, |peer| solver.boundary_type(arm, peer, outer))
+            }),
             _ => inferred,
         };
         outer.pop();
@@ -364,7 +379,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Some(id)
                         if let Some(&(_, class)) = active.iter().find(|(key, _)| *key == id) =>
                     {
-                        self.index.class(class).ty
+                        let instance = self.class_instance(class, &[], None);
+                        self.types.class_inst(instance)
                     }
                     Some(id) if let Some(declaration) = pending.remove(&id) => {
                         let instance = self.exported_class(

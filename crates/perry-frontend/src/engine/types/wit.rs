@@ -2,7 +2,7 @@
 use super::*;
 use crate::wit::{WitValue, WorldTypes};
 use perry_contract::{
-    names::{NamedType, canonical_type},
+    names::canonical_type,
     types::{Contract, Scalar, project},
 };
 use perry_mir::BuiltinHome;
@@ -11,30 +11,15 @@ use wit_parser::Type;
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
 pub(crate) enum WitView {
     Reference,
-    Definition,
     Boundary,
     Input,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum WitKey {
-    Local(shapes::TypeName),
-    Type {
-        resolve: *const wit_parser::Resolve,
-        ty: Type,
-        view: WitView,
-    },
-}
-
-impl WitView {
-    fn reference(value: WitValue<'_>) -> Self {
-        match perry_contract::type_kind(value.resolve, value.ty) {
-            None | Some(wit_parser::TypeDefKind::Type(_) | wit_parser::TypeDefKind::Future(_)) => {
-                Self::Definition
-            }
-            _ => Self::Reference,
-        }
-    }
+pub(super) struct WitKey {
+    resolve: *const wit_parser::Resolve,
+    ty: Type,
+    view: WitView,
 }
 
 impl WitKey {
@@ -45,10 +30,40 @@ impl WitKey {
             }
             _ => value.ty,
         };
-        Self::Type {
+        Self {
             resolve: value.resolve,
             ty,
             view,
+        }
+    }
+}
+
+/// The type that the host takes in place of `ty`: also `undefined` for `null`, and also text
+/// for bytes.
+pub(in crate::engine) fn host_input<C: TypeContext + ?Sized>(
+    types: &mut C,
+    ctx: &Context,
+    ty: Ty,
+    slot: &mut impl FnMut(&mut C, Ty) -> Ty,
+) -> Ty {
+    match types.types().form(ty) {
+        TyKind::Native(BuiltinHome::Uint8ArrayPrototype) => types.types().union(&[Ty::STRING, ty]),
+        TyKind::WitCarrier(handle) if handle.deref(ctx).is::<perry_mir::BytesType>() => {
+            types.types().host_bytes(ctx)
+        }
+        TyKind::Promise(value, _) => {
+            let value = slot(types, value);
+            types.types().promise(value)
+        }
+        // A stream takes the chunks that the host reads from it.
+        TyKind::Generic { base, .. } if base.get(ctx) == "ReadableStream" => ty,
+        _ => {
+            let input = types.map_children(ty, slot);
+            let absent = types.types().strip_nullish(input).1;
+            let null = absent.filter(|states| states.admits(perry_mir::Absent::Null));
+            types
+                .types()
+                .with_absences(input, null.map(|_| Absence::Undefined))
         }
     }
 }
@@ -123,104 +138,32 @@ impl TypeTable {
         self.object(&fields, None)
     }
 
-    pub(crate) fn outbound_bytes(&mut self, ctx: &Context) -> Ty {
-        let bytes = self.intern_kind(TyKind::WitCarrier(perry_mir::BytesType::get(ctx).into()));
-        self.wit_input(ctx, bytes)
+    pub(in crate::engine) fn host_bytes(&mut self, ctx: &Context) -> Ty {
+        self.intern_kind(TyKind::WitCarrier(
+            perry_mir::ByteInputType::get(ctx).into(),
+        ))
     }
 
-    pub(crate) fn wit_input(&mut self, ctx: &Context, ty: Ty) -> Ty {
-        let (present, absent) = self.strip_nullish(ty);
-        match self.kind(present) {
-            TyKind::Promise(inner, _) => {
-                let inner = self.wit_input(ctx, inner);
-                let promise = self.promise(inner);
-                self.with_absences(promise, absent)
-            }
-            TyKind::Named(_)
-            | TyKind::Native(_)
-            | TyKind::Generic { .. }
-            | TyKind::Object { .. }
-            | TyKind::Array(_)
-            | TyKind::Tuple(_)
-            | TyKind::Variant(_)
-            | TyKind::Union(_)
-            | TyKind::WitCarrier(_)
-            | TyKind::ClassInst(_)
-            | TyKind::At(_) => {
-                let input = self.generic(shapes::TypeName::new(ctx, "WitInput".into()), &[present]);
-                self.with_absences(input, absent)
-            }
-            _ => ty,
-        }
-    }
-
-    pub(crate) fn wit_input_parts(&mut self, ctx: &Context, shape: Ty) -> Ty {
-        if self.kind(shape) == TyKind::Native(BuiltinHome::Uint8ArrayPrototype) {
-            return self.union(&[Ty::STRING, shape]);
-        }
-        self.map_children(shape, |types, part| types.wit_input(ctx, part))
-    }
-
-    /// Bind nominal declarations before projecting futures whose payloads can name them.
-    pub(in crate::engine) fn bind_imports(
-        &mut self,
-        ctx: &Context,
-        decls: &shapes::Declarations<'_>,
-    ) {
-        let mut definitions = Vec::new();
-        for (name, value) in decls.imported_types() {
-            if WitView::reference(value) == WitView::Reference {
-                let ty = self.intern_kind(TyKind::Named(name));
-                self.wit_shapes
-                    .insert(WitKey::new(value, WitView::Reference), ty);
-            } else if perry_contract::is_future(value.resolve, value.ty) {
-                definitions.push((name, value));
-            }
-        }
-        for (name, value) in definitions {
-            let ty = self.wit_type(ctx, value, WitView::Definition);
-            self.wit_shapes.insert(WitKey::Local(name), ty);
-        }
+    /// Whether `ty` holds text and bytes. WIT has one type for both, a list of bytes.
+    pub(in crate::engine) fn is_text_or_bytes(&self, ty: Ty) -> bool {
+        let present = (self.alternatives(ty).iter()).filter(|arm| arm.absence().is_none());
+        let bytes = |&arm| self.form(arm) == TyKind::Native(BuiltinHome::Uint8ArrayPrototype);
+        matches!(present.collect::<Vec<_>>()[..], [&a, &b] if (a == Ty::STRING && bytes(&b)) || (b == Ty::STRING && bytes(&a)))
     }
 
     pub(crate) fn wit_type(&mut self, ctx: &Context, value: WitValue<'_>, view: WitView) -> Ty {
-        let view = match view {
-            WitView::Reference => WitView::reference(value),
-            view => view,
-        };
         let key = WitKey::new(value, view);
         if let Some(&ty) = self.wit_shapes.get(&key) {
             return ty;
         }
         if view == WitView::Input {
             let source = self.wit_type(ctx, value, WitView::Boundary);
-            let ty = self.wit_input(ctx, source);
+            let ty = self.boundary_input(ctx, source);
             self.wit_shapes.insert(key, ty);
             return ty;
         }
-        let named = |table: &mut Self, id| {
-            let name = NamedType::get(value.resolve, id)?.qualified();
-            Some(table.named(ctx, &name))
-        };
-        if view == WitView::Reference
-            && let Type::Id(id) = value.ty
-            && let Some(ty) = named(self, id)
-        {
-            self.wit_shapes.insert(key, ty);
-            return ty;
-        }
-        let child_view = if view == WitView::Definition {
-            WitView::Reference
-        } else {
-            view
-        };
-        let definition = if view == WitView::Definition {
-            value.canonical().ty
-        } else {
-            value.ty
-        };
-        let contract = project(value.resolve, definition, |&ty| {
-            self.wit_type(ctx, WitValue { ty, ..value }, child_view)
+        let contract = project(value.resolve, value.ty, |&ty| {
+            self.wit_type(ctx, WitValue { ty, ..value }, view)
         });
         let ty = match contract {
             Contract::Alias(ty) => ty,
@@ -231,13 +174,9 @@ impl TypeTable {
             Contract::ErrorContext => Ty::OPEN,
             Contract::Resource { id, .. } => {
                 let id = canonical_type(value.resolve, id);
-                if view == WitView::Boundary {
-                    self.intern_kind(TyKind::WitCarrier(
-                        perry_mir::ResourceType::get(ctx, id.index() as u32).into(),
-                    ))
-                } else {
-                    named(self, id).unwrap_or(Ty::OPEN)
-                }
+                self.intern_kind(TyKind::WitCarrier(
+                    perry_mir::ResourceType::get(ctx, id.index() as u32).into(),
+                ))
             }
             Contract::Bytes if view == WitView::Boundary => {
                 self.intern_kind(TyKind::WitCarrier(perry_mir::BytesType::get(ctx).into()))
@@ -255,7 +194,7 @@ impl TypeTable {
             }
             Contract::Future(item) => {
                 let value = item.unwrap_or(Ty::VOID);
-                if matches!(view, WitView::Reference | WitView::Definition) {
+                if view == WitView::Reference {
                     // Lifting a closed Canonical ABI future rejects it with a native Error.
                     let reason = self.native(BuiltinHome::ErrorPrototype);
                     self.promise_rejecting(value, reason)
@@ -325,6 +264,12 @@ impl TypeTable {
         };
         self.wit_shapes.insert(key, ty);
         ty
+    }
+
+    fn boundary_input(&mut self, ctx: &Context, ty: Ty) -> Ty {
+        host_input(self, ctx, ty, &mut |types, slot| {
+            types.boundary_input(ctx, slot)
+        })
     }
 
     /// The declared type of an import's parameter. A resource method takes a WIT result as a

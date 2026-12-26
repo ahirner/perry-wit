@@ -252,7 +252,7 @@ impl<'h> Solver<'h, '_> {
             .any(|&ty| self.native_sequence(ty));
         let replaceable = sequence
             || self.may_be_object(source)
-                && builtins::iterated_element(self.ctx, self.decls, self.types, source).is_none();
+                && builtins::iterated_element(self.ctx, self.types, source).is_none();
         replaceable
             && self.has_property(
                 caller,
@@ -296,7 +296,7 @@ impl<'h> Solver<'h, '_> {
             }
         }
         if overridden
-            || builtins::dynamic_view(self.ctx, self.decls, self.types, source)
+            || builtins::dynamic_view(self.ctx, self.types, source)
             || matches!(source, Ty::DYNAMIC | Ty::OPEN)
                 && (self
                     .facts
@@ -332,7 +332,7 @@ impl<'h> Solver<'h, '_> {
 
     /// The type of the items that the native iteration of `source` yields.
     pub(super) fn iterated_item(&mut self, source: Ty) -> Option<Ty> {
-        builtins::iterated_element(self.ctx, self.decls, self.types, source)
+        builtins::iterated_element(self.ctx, self.types, source)
     }
 
     pub(super) fn items_of(

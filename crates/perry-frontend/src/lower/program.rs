@@ -183,15 +183,8 @@ pub(crate) fn build_module<'r>(
     if specialization.flags.error_views() {
         perry_mir::mark_error_views(ctx, module.get_operation());
     }
-    let decls = decls.with_classes(
-        ctx,
-        bodies
-            .classes
-            .iter()
-            .map(crate::shapes::ClassShape::Instance),
-    );
+    let decls = decls.with_instances(ctx, bodies.classes.iter());
     let (mut types, records) = layouts;
-    types.applications.retain(|_, app| !app.reads_class_fields);
     let shapes = Shapes::new(
         module,
         &decls,

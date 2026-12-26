@@ -125,13 +125,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Option<Ty> {
         if let Some(record) = self.record_shape(receiver) {
             if let Some(n) = position
-                && let Some(field) = builtins::property_type(
-                    self.ctx,
-                    self.decls,
-                    self.types,
-                    record,
-                    &n.to_string(),
-                )
+                && let Some(field) = builtins::property_type(self.types, record, &n.to_string())
             {
                 return Some(field);
             }

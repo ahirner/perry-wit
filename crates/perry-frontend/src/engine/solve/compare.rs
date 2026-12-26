@@ -36,15 +36,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_site(s.inst, expr, SiteResolution::FixedTypeOf(tag));
             return Ok(self.types.literal(self.ctx, tag.name()));
         }
-        let mut resolver = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
         let mut result = Ty::BOTTOM;
-        for member in resolver.flatten(&[op_ty], 0) {
-            let Some(tag) = resolver.typeof_tag(member) else {
+        for member in self.types.alternatives(op_ty).to_vec() {
+            let Some(tag) = self.types.typeof_tag(member) else {
                 result = Ty::STRING;
                 break;
             };
-            let tag = resolver.types.literal(self.ctx, tag);
-            result = resolver.types.join(result, tag);
+            let tag = self.types.literal(self.ctx, tag);
+            result = self.types.join(result, tag);
         }
         Ok(result)
     }
@@ -66,18 +65,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                 })
                 .unwrap_or(ty);
         }
-        let mut resolver = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
-        let mut members = resolver.flatten(&[ty], 0);
+        let mut members = self.types.alternatives(ty).to_vec();
         let original = members.len();
         members.retain(|&member| {
-            resolver
-                .typeof_tag(member)
+            (self.types.typeof_tag(member))
                 .is_none_or(|tag| guards.clone().all(|(guard, equal)| (tag == guard) == equal))
         });
         if members.len() == original {
             ty
         } else {
-            resolver.types.union(&members)
+            self.types.union(&members)
         }
     }
 
@@ -146,15 +143,10 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn narrow_array(&mut self, ty: Ty, truth: bool) -> Ty {
-        let mut resolver = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
-        let alternatives = resolver.flatten(&[ty], 0);
         let mut narrowed = Ty::BOTTOM;
-        for member in alternatives {
-            let layout = resolver.structure(member).unwrap_or(member);
-            match resolver.types.instance_test(self.ctx, layout, "Array") {
-                Some(is_array) if is_array != truth => continue,
-                Some(true) => narrowed = resolver.types.join(narrowed, layout),
-                _ => narrowed = resolver.types.join(narrowed, member),
+        for member in self.types.alternatives(ty).to_vec() {
+            if (self.types.instance_test(self.ctx, member, "Array")) != Some(!truth) {
+                narrowed = self.types.join(narrowed, member);
             }
         }
         narrowed
@@ -317,13 +309,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .is_some_and(|local| local.flags.contains(LocalFlags::PARAM))
         {
             let state = if loose { Absence::Both } else { state };
-            let mut resolver =
-                crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
-            let alternatives = resolver.flatten(&[ty], 0);
-            !alternatives.is_empty()
-                && alternatives
-                    .into_iter()
-                    .all(|member| !resolver.types.may_be_absent(member, state))
+            !self.types.may_be_absent(ty, state)
         } else {
             false
         };
