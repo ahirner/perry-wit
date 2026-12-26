@@ -16,6 +16,16 @@ struct Packet {
     values: Vec<f64>,
 }
 
+#[derive(ComponentType, Lift, Debug, Default, PartialEq)]
+#[component(record)]
+struct Gaps {
+    text: Option<String>,
+    number: Option<f64>,
+    flag: Option<bool>,
+    bytes: Option<Vec<u8>>,
+    packet: Option<Packet>,
+}
+
 #[derive(ComponentType, Lift, Debug, PartialEq)]
 #[component(record)]
 struct CompletionError {
@@ -34,6 +44,8 @@ fn typed_imports_preserve_results_bytes_and_module_initialization() -> Result<()
             exchange: func(input: packet) -> result<packet, string>;
             wide: func(value: s64) -> s64;
             observe: func(value: string);
+            record gaps { text: option<string>, number: option<f64>, flag: option<bool>, bytes: option<list<u8>>, packet: option<packet> }
+            omit: func(flat: gaps, stored: list<gaps>);
         }
         world app {
             import service;
@@ -44,7 +56,7 @@ fn typed_imports_preserve_results_bytes_and_module_initialization() -> Result<()
         "app",
         "imports.ts",
         r#"
-        import { initialize, exchange, wide, observe } from 'test:imports/service';
+        import { initialize, exchange, wide, observe, omit } from 'test:imports/service';
         const initial = initialize();
         let effects = 0;
         const step = 1;
@@ -72,6 +84,8 @@ fn typed_imports_preserve_results_bytes_and_module_initialization() -> Result<()
                 }
                 else { text = result.error; }
             }
+            const gaps = { text: null, number: null, flag: null, bytes: null, packet: null };
+            omit(gaps, [gaps]);
             observe(text);
             return text + ':' + wide(9007199254740993n);
         }
@@ -96,6 +110,10 @@ fn typed_imports_preserve_results_bytes_and_module_initialization() -> Result<()
         Ok((result,))
     })?;
     host.func_wrap("wide", |_, (value,): (i64,)| Ok((-value,)))?;
+    host.func_wrap("omit", |_, (flat, stored): (Gaps, Vec<Gaps>)| {
+        assert_eq!((flat, stored), (Gaps::default(), vec![Gaps::default()]));
+        Ok(())
+    })?;
     host.func_wrap("observe", |mut store, (value,): (String,)| {
         store.data_mut().1 = value;
         Ok(())
