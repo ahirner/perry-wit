@@ -115,6 +115,7 @@ export {};
       class Base { size() { return point.x + unit; } }
       class Label extends Base {
         text: string;
+        wrap = (text: string) => tag + text + unit;
         constructor(prefix: string) { super(); this.text = prefix + tag; }
         read() { return this.text + tag + ++point.x; }
       }
@@ -124,7 +125,7 @@ export {};
   }
   const { Label } = outer();
   const label = new Label("<");
-  console.log("returned-class", label.read(), label.size(), new Label("[").read());
+  console.log("returned-class", label.read(), label.size(), new Label("[").read(), label.wrap("-"));
 }
 
 {

@@ -329,16 +329,23 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(());
         }
         let cinfo = self.index.class(self.class_insts[cinst_id].class);
-        let mut activate = |template| {
+        let mut activate = |template, owner| {
             self.request_instance(
                 InstanceReq::new(template, &[], caller)
                     .receiver(Some(Receiver::Class(cinst_id)))
+                    .owner(owner)
                     .given(None)
                     .at(byte_offset),
             )
         };
-        let initializer = cinfo.field_init.map(&mut activate).transpose()?;
-        let constructor = cinfo.ctor.map(activate).transpose()?;
+        let constructor = (cinfo.ctor)
+            .map(|template| activate(template, CaptureOwner::None))
+            .transpose()?;
+        // The constructor's parameters hold what the initializers capture.
+        let scope = constructor.map_or(CaptureOwner::None, CaptureOwner::Instance);
+        let initializer = (cinfo.field_init)
+            .map(|template| activate(template, scope))
+            .transpose()?;
         let instance = &mut self.class_insts[cinst_id];
         instance.initializer = initializer;
         instance.ctor_inst = constructor;
