@@ -832,3 +832,23 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
   bags.push(bag, { v: { q: 1 }, n: 5 });
   console.log("any-fields", JSON.stringify(bags), made(2).v + 1, bags[0]!.v.length);
 }
+
+{
+  const sum = (values: Iterable<number>) => {
+    let total = 0;
+    for (const value of values) total += value;
+    return total;
+  };
+  const custom: any = { [Symbol.iterator]: () => [5, 6].values() };
+  class Held {
+    view: Iterable<number>;
+    constructor(view: Iterable<number>) {
+      this.view = view;
+    }
+  }
+  const pick = (own: boolean): Iterable<number> => (own ? custom : [1, 2]);
+  let slot: Iterable<number> = custom;
+  const first = sum(slot);
+  slot = [3, 4];
+  console.log("iterable-slots", first, sum(slot), sum(pick(true)), sum(pick(false)), sum(new Held(custom).view), sum(new Held([7]).view));
+}
