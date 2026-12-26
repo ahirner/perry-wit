@@ -102,6 +102,7 @@ checked!(unions, "../crates/perry-frontend/src/engine/types/unions.rs", "unions.
 checked!(algebra, "../crates/perry-frontend/src/engine/types/algebra.rs", "algebra.rs");
 checked!(joins, "../crates/perry-frontend/src/engine/types/joins.rs", "joins.rs");
 checked!(slots, "../crates/perry-frontend/src/engine/types/slots.rs", "slots.rs");
+checked!(storage, "../crates/perry-frontend/src/engine/types/storage.rs", "storage.rs");
 checked!(records, "../crates/perry-frontend/src/engine/types/records.rs", "records.rs");
 mod properties {
     use crate::adapters::heap_reads::*;

@@ -20,6 +20,9 @@ pub type HashMap<K, V> = std::collections::HashMap<K, V>;
 verus! {
 global size_of usize == 8;
 
+#[allow(non_upper_case_globals)]
+impl BuiltinHome { pub const Uint8ArrayPrototype: Self = Self(0); }
+
 pub trait Idx: Copy {
     spec fn at(self) -> usize;
     #[verifier::when_used_as_spec(at)]
