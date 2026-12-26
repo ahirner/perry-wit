@@ -83,3 +83,44 @@ export {};
     flag(() => parsed.on), each(keep([1, 2, 3], (n: number) => n > 1), (n: number) => n * n).join(),
     tagged((item: { kind: string; x: number }) => item.kind + item.x), pair((a: number, b: number) => a * b));
 }
+
+{
+  let text: any = "9";
+  const before = text++;
+  let when: any = new Date(4);
+  when++;
+  let wrapped: any = { valueOf: () => 6 };
+  const step = () => --wrapped;
+  let none: any = null;
+  none++;
+  console.log("updated-any", before, text, typeof text, when, step(), wrapped, none);
+}
+
+{
+  function outer() {
+    const tag = "T";
+    function inner() {
+      const point = { x: 1 };
+      const unit = "px";
+      class Base { size() { return point.x + unit; } }
+      class Label extends Base {
+        text: string;
+        constructor(prefix: string) { super(); this.text = prefix + tag; }
+        read() { return this.text + tag + ++point.x; }
+      }
+      return { Label };
+    }
+    return inner();
+  }
+  const { Label } = outer();
+  const label = new Label("<");
+  console.log("returned-class", label.read(), label.size(), new Label("[").read());
+}
+
+{
+  const items = [{ tag: "A" }, { tag: "B" }];
+  const source: Iterable<{ tag: string }> = { [Symbol.iterator]: () => items[Symbol.iterator]() };
+  const copied: { tag: string }[] = [];
+  for (const item of source) copied.push(item);
+  console.log("iterable-records", [...source, { tag: "C" }].map((item) => item.tag).join(), copied[0] === items[0]);
+}
