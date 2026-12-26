@@ -236,9 +236,7 @@ impl<'h> Solver<'h, '_> {
 
     pub(super) fn native_sequence(&self, ty: Ty) -> bool {
         let kind = self.types.kind(ty);
-        kind.is_array()
-            || matches!(kind, TyKind::Tuple(_))
-            || builtins::typed_array(self.ctx, self.decls, kind).is_some()
+        kind.is_array() || matches!(kind, TyKind::Tuple(_)) || kind.typed_array().is_some()
     }
 
     pub(super) fn iterator_overridden(
@@ -445,7 +443,7 @@ impl<'h> Solver<'h, '_> {
     ) -> Result<Ty> {
         let mut conversions = [None; 2];
         for (operand, conversion) in operands.iter_mut().zip(&mut conversions) {
-            if let Some(domain) = self.types.integer_domain(self.ctx, self.decls, *operand) {
+            if let Some(domain) = self.types.integer_domain(*operand) {
                 *operand = Ty::integer_value(domain);
             } else if let Some(target) = self.primitive_member(reader, *operand, hint)? {
                 *operand = self.read_slot(reader, self.instances[target].return_loc);

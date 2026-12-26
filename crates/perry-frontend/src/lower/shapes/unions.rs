@@ -71,7 +71,7 @@ impl Shapes<'_, Preparing<'_>> {
             matches!(
                 self.types.source.kind(member),
                 TyKind::Array(_) | TyKind::Promise(..) | TyKind::Generic { .. }
-            ) || matches!(types.kind(member), TyKind::Named(name) if self.decls.unshadowed(name) && perry_mir::ValueKind::builtin(name.get(ctx)).is_some())
+            ) || matches!(types.kind(member), TyKind::Native(home) if perry_mir::ValueKind::of_home(home).is_some())
         }) && !members.is_empty()
         {
             let carriers = members

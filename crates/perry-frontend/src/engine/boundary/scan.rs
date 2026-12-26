@@ -77,11 +77,12 @@ impl<'h> ModuleIndex<'h> {
         );
         for param in params {
             let mut flags = hir_compat::declaration_flags(scan.declarations, param.id);
-            let annotation = scan.types.intern_hir(scan.ctx, &param.ty, true);
+            let annotation = scan.types.intern_hir(scan.ctx, scan.decls, &param.ty, true);
             let declared = if flags.contains(LocalFlags::PARAM_ANNOTATED) {
                 annotation
             } else {
-                scan.types.intern_hir(scan.ctx, &param.ty, false)
+                scan.types
+                    .intern_hir(scan.ctx, scan.decls, &param.ty, false)
             };
             flags.insert(LocalFlags::PARAM);
             let local = self.ensure_local(param.id, owner, declared, flags);
@@ -127,7 +128,9 @@ impl<'h> ModuleIndex<'h> {
                         if module_root && iteration.is_none() {
                             flags.insert(LocalFlags::MODULE);
                         }
-                        let ty_id = scan.types.intern_hir(scan.ctx, ty, flags.is_explicit());
+                        let ty_id =
+                            scan.types
+                                .intern_hir(scan.ctx, scan.decls, ty, flags.is_explicit());
                         let declared = if flags.is_explicit() {
                             scan.types.local_annotation(ty_id)
                         } else {
@@ -141,7 +144,7 @@ impl<'h> ModuleIndex<'h> {
                             );
                         }
                         if !flags.is_explicit() {
-                            let inferred = scan.types.intern_hir(scan.ctx, ty, true);
+                            let inferred = scan.types.intern_hir(scan.ctx, scan.decls, ty, true);
                             let read = init.as_ref().filter(|_| inferred == Ty::OPEN);
                             self.locals.rows[local].annotation = read
                                 .and_then(|init| self.annotated_type(scan, init))
@@ -237,7 +240,7 @@ impl<'h> ModuleIndex<'h> {
                     let end = self.expressions.end();
                     if let Some(catch) = catch {
                         if let Some((id, _)) = &catch.param {
-                            let err_ty = scan.types.named(scan.ctx, "Error");
+                            let err_ty = scan.types.native(Home::ErrorPrototype);
                             self.ensure_local(
                                 *id,
                                 owner,
@@ -476,14 +479,14 @@ impl<'h> ModuleIndex<'h> {
             Expr::JsonParseTyped { ty, .. } => self
                 .expressions
                 .annotations
-                .set(site, scan.types.type_argument(scan.ctx, ty)),
+                .set(site, scan.types.type_argument(scan.ctx, scan.decls, ty)),
             _ if let Some(constructor) = constructors::collection(expr)
                 && !constructor.types.is_empty() =>
             {
                 let args: Vec<_> = constructor
                     .types
                     .iter()
-                    .map(|ty| scan.types.type_argument(scan.ctx, ty))
+                    .map(|ty| scan.types.type_argument(scan.ctx, scan.decls, ty))
                     .collect();
                 let base = crate::shapes::TypeName::new(scan.ctx, constructor.name.into());
                 self.expressions
@@ -534,7 +537,7 @@ impl<'h> ModuleIndex<'h> {
             if let Some(ty) = type_args.first() {
                 self.expressions
                     .annotations
-                    .set(site, scan.types.type_argument(scan.ctx, ty));
+                    .set(site, scan.types.type_argument(scan.ctx, scan.decls, ty));
             }
             let offset = *byte_offset;
             use perry_mir::SettleKind;
@@ -599,7 +602,9 @@ impl<'h> ModuleIndex<'h> {
                     js_name: hir_compat::strip_module_prefix(name).into(),
                     func_id: *func_id,
                     params,
-                    result: scan.types.intern_hir(scan.ctx, signature.result, true),
+                    result: scan
+                        .types
+                        .intern_hir(scan.ctx, scan.decls, signature.result, true),
                     body,
                     type_params: signature.type_params,
                     generator: signature.generator,

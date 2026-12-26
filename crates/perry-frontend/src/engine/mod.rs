@@ -427,7 +427,6 @@ impl<'s> InstancePlans<'s> {
 mod tests {
     use super::types::{Access, TemplateId, Ty, TyKind, TypeTable};
     use crate::Absence;
-    use perry_hir::types::Type as HirType;
     use pliron::context::Context;
     use std::collections::BTreeMap;
 
@@ -447,13 +446,8 @@ mod tests {
     fn a_union_follows_the_layouts_of_its_objects() {
         let mut table = TypeTable::new();
         let ctx = Context::new();
-        let [one, two, wide] = [
-            HirType::StringLiteral("one".into()),
-            HirType::StringLiteral("two".into()),
-            HirType::String,
-        ]
-        .map(|tag| {
-            let tag = table.intern_hir(&ctx, &tag, true);
+        let tags = ["one", "two"].map(|tag| table.literal(&ctx, tag));
+        let [one, two, wide] = [tags[0], tags[1], Ty::STRING].map(|tag| {
             let field = table.property("kind", tag, false);
             let record = table.object(&[field], None);
             table.form(record)
@@ -474,7 +468,6 @@ mod tests {
 
     #[test]
     fn type_table_canonical_unions_and_joins() {
-        let ctx = Context::new();
         let mut table = TypeTable::new();
 
         let u1 = table.union(&[Ty::STRING, Ty::NUMBER]);
@@ -541,10 +534,6 @@ mod tests {
         assert_eq!(table.join(resolved, pending), joined);
         assert_eq!(table.canonical(pending), table.canonical(resolved));
         assert_eq!(table.kind(joined), TyKind::Promise(nullable, u1));
-
-        let hir_u = HirType::Union(vec![HirType::String, HirType::Number, HirType::Void]);
-        let interned = table.intern_hir(&ctx, &hir_u, true);
-        assert_eq!(interned, u3);
 
         // Verify name interning roundtrips cleanly across many distinct identifiers.
         for i in 0..200u32 {

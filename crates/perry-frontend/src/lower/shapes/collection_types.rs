@@ -98,7 +98,10 @@ impl Shapes<'_, Preparing<'_>> {
             (name, _) if crate::engine::builtins::GeneratorKind::from_name(name).is_some() => {
                 perry_mir::JsonType::get(ctx).into()
             }
-            ("ReadableStream", &[arg]) if matches!(self.types.source.kind(arg), TyKind::Named(id) if id.get(ctx) == "Uint8Array") => {
+            ("ReadableStream", &[arg])
+                if self.types.source.kind(arg)
+                    == TyKind::Native(perry_mir::BuiltinHome::Uint8ArrayPrototype) =>
+            {
                 perry_mir::ReadableType::get(ctx).into()
             }
             ("WitInput", &[arg]) => self.project_input(ctx, arg, visiting, true)?.carrier,

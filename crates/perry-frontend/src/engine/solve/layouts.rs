@@ -15,15 +15,14 @@ struct Outer {
 impl<'h> Solver<'h, '_> {
     pub(super) fn structural_annotation(&self, ty: Ty) -> bool {
         use shapes::generics::Declaration;
-        !self.holds_integers(ty)
-            && self.types.kind(ty).nominal().is_some_and(|(name, _)| {
-                matches!(
-                    self.decls.declaration(name),
-                    Some(Declaration::Alias(_) | Declaration::Interface(_))
-                ) || self.decls.foreign_type(self.ctx, name).is_some()
-                    || self.decls.unshadowed(name)
-                        && shapes::generics::record_utility(name.get(self.ctx))
-            })
+        self.types.kind(ty).nominal().is_some_and(|(name, _)| {
+            matches!(
+                self.decls.declaration(name),
+                Some(Declaration::Alias(_) | Declaration::Interface(_))
+            ) || self.decls.foreign_type(self.ctx, name).is_some()
+                || self.decls.unshadowed(name)
+                    && shapes::generics::record_utility(name.get(self.ctx))
+        })
     }
 
     pub(super) fn shape_of(&mut self, ty: Ty) -> Ty {
@@ -94,7 +93,7 @@ impl<'h> Solver<'h, '_> {
     }
 
     fn holds_integers(&self, ty: Ty) -> bool {
-        (self.types.integer_domain(self.ctx, self.decls, ty)).is_some()
+        (self.types.integer_domain(ty)).is_some()
     }
 
     pub(super) fn declared_object(&mut self, ty: Ty) -> Option<Ty> {
@@ -414,7 +413,7 @@ impl<'h> Solver<'h, '_> {
                 Ty::OPEN
             } else {
                 let value = self.realize(slot, value);
-                (self.types).normalize_for_storage(self.ctx, self.decls, value)
+                (self.types).normalize_for_storage(value)
             };
             self.types.store(arm, TyKind::Array(item));
         }
@@ -473,13 +472,9 @@ impl<'h> Solver<'h, '_> {
             return false;
         }
         let shape = self.shape_of(ty);
-        self.types
-            .integer_domain(self.ctx, self.decls, ty)
-            .is_some()
+        self.types.integer_domain(ty).is_some()
             || self.types.alternatives(shape).iter().all(|&member| {
-                !self.types.may_reference(member)
-                    || builtins::native_kind(self.ctx, self.decls, self.types.kind(member))
-                        .is_some()
+                !self.types.may_reference(member) || self.types.kind(member).native().is_some()
             })
     }
 
@@ -495,13 +490,13 @@ impl<'h> Solver<'h, '_> {
         }
         let integers =
             matches!(self.types.kind(declared), TyKind::Array(item) if self.holds_integers(item));
-        let domain = self.types.integer_domain(self.ctx, self.decls, declared);
+        let domain = self.types.integer_domain(declared);
         if integers || domain.is_some_and(|domain| value == Ty::integer_value(domain)) {
             return declared;
         }
         if self.fixes_slot(declared) {
             let shape = self.shape_of(declared);
-            let base = (self.types).normalize_for_storage(self.ctx, self.decls, shape);
+            let base = (self.types).normalize_for_storage(shape);
             if self.types.covers_alternatives(base, value) {
                 return shape;
             }

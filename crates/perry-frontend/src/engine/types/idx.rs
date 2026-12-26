@@ -327,6 +327,19 @@ impl TyKind {
         perry_mir::iteration::IteratorView::from_name(name.get(ctx))
     }
 
+    /// The kind of a built-in instance.
+    pub(crate) fn native(self) -> Option<perry_mir::ValueKind> {
+        match self {
+            Self::Regex(_) => Some(perry_mir::ValueKind::Regex),
+            Self::Native(home) => perry_mir::ValueKind::of_home(home),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn typed_array(self) -> Option<&'static perry_mir::TypedArrayOps> {
+        self.native()?.typed_array()
+    }
+
     pub(crate) fn nominal(self) -> Option<(shapes::TypeName, Option<TypeListId>)> {
         match self {
             Self::Named(id) => Some((id, None)),
@@ -337,6 +350,23 @@ impl TyKind {
 }
 
 impl Ty {
+    /// The type of a primitive annotation.
+    pub(crate) fn primitive(ty: &perry_hir::types::Type) -> Option<Self> {
+        use perry_hir::types::Type;
+        Some(match ty {
+            Type::Never => Self::NEVER,
+            Type::Void => Self::VOID,
+            Type::Null => Self::NULL,
+            Type::Boolean => Self::BOOLEAN,
+            Type::Number => Self::NUMBER,
+            Type::Int32 => Self::INT32,
+            Type::BigInt => Self::BIGINT,
+            Type::String => Self::STRING,
+            Type::Symbol => Self::SYMBOL,
+            _ => return None,
+        })
+    }
+
     pub(crate) fn integer_value(domain: perry_contract::types::Integer) -> Self {
         if domain.bits() == 64 {
             Self::BIGINT

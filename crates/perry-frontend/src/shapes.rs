@@ -128,6 +128,24 @@ impl<'h> Declarations<'h> {
             .is_none_or(|symbol| symbol.declaration().is_none() && symbol.foreign.is_none())
     }
 
+    /// The prototype of a built-in object.
+    pub(crate) fn native_home(
+        &self,
+        ctx: &Context,
+        kind: crate::engine::types::TyKind,
+    ) -> Option<perry_mir::BuiltinHome> {
+        use crate::engine::types::TyKind;
+        match kind {
+            TyKind::Native(home) => Some(home),
+            TyKind::Generic { base, .. } if self.unshadowed(base) => {
+                perry_mir::BuiltinHome::prototype(base.get(ctx))
+                    .first()
+                    .copied()
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn declaration(&self, id: TypeName) -> Option<generics::Declaration<'h>> {
         self.symbol(id)?.declaration()
     }

@@ -2,7 +2,7 @@
 use super::{ScalarEquality, Ty, TyKind, TypeTable, known, scalar_equality};
 use crate::shapes;
 use perry_hir::ir::CompareOp;
-use perry_mir::CompareKind;
+use perry_mir::{BuiltinHome as Home, CompareKind};
 use pliron::context::Context;
 use std::collections::HashSet;
 
@@ -64,10 +64,11 @@ impl TypeTable {
     /// The `typeof` tag of one alternative, when its static type decides it. Every built-in
     /// value type, such as `Uint8Array` or `Date`, is an object, except `Error`, which also
     /// carries a caught value of any kind.
-    pub(crate) fn typeof_tag(&self, ctx: &Context, ty: Ty) -> Option<&'static str> {
+    pub(crate) fn typeof_tag(&self, ty: Ty) -> Option<&'static str> {
         let kind = self.kind(ty);
-        if let TyKind::Named(name) = kind
-            && perry_mir::ValueKind::builtin(name.get(ctx))
+        if let TyKind::Native(_) = kind
+            && kind
+                .native()
                 .is_some_and(|kind| kind != perry_mir::ValueKind::Exception)
         {
             return Some(perry_mir::TypeOf::Object.name());
@@ -97,29 +98,34 @@ impl TypeTable {
                     .is_some_and(|view| class == "NativeCursor" || class == view.brand()),
             );
         }
-        if !builtin_class(class) {
-            return None;
-        }
-        self.builtin_test(ctx, ty, |name| name == class)
+        let class = Home::class(class).filter(|&home| has_instance_type(home))?;
+        self.builtin_test(ctx, ty, |home| home == class)
     }
 
     pub(crate) fn builtin_test(
         &self,
         ctx: &Context,
         ty: Ty,
-        matches: impl Fn(&str) -> bool,
+        matches: impl Fn(Home) -> bool,
     ) -> Option<bool> {
         known(
             &mut self.alternatives(ty).iter().map(|&t| match self.kind(t) {
-                TyKind::Array(_) | TyKind::Tuple(_) => Some(matches("Array")),
-                TyKind::Regex(_) => Some(matches("RegExp")),
-                _ if self.is_promise_ty(t) => Some(matches("Promise")),
+                TyKind::Array(_) | TyKind::Tuple(_) => Some(matches(Home::ArrayPrototype)),
+                TyKind::Regex(_) => Some(matches(Home::RegExpPrototype)),
+                _ if self.is_promise_ty(t) => Some(matches(Home::PromisePrototype)),
                 TyKind::ClassInst(_) => None,
                 _ if self.caught_reason(t).is_some() => None,
-                kind => match kind.nominal() {
-                    Some((name, _)) if builtin_class(name.get(ctx)) => Some(matches(name.get(ctx))),
-                    _ => self.typeof_tag(ctx, t).map(|_| false),
-                },
+                kind => {
+                    let home = match kind {
+                        TyKind::Native(home) => Some(home),
+                        TyKind::Generic { base, .. } => Home::class(base.get(ctx)),
+                        _ => None,
+                    };
+                    match home.filter(|&home| has_instance_type(home)) {
+                        Some(home) => Some(matches(home)),
+                        None => self.typeof_tag(t).map(|_| false),
+                    }
+                }
             }),
         )
     }
@@ -187,9 +193,13 @@ fn literal_comparison_stops_at_the_decisive_pair() {
     }
 }
 
-/// Whether `name` is a built-in class whose instances have a type of their own.
-fn builtin_class(name: &str) -> bool {
-    matches!(name, "Array" | "Map" | "Set" | "RegExp" | "Promise")
-        || perry_mir::ValueKind::builtin(name)
-            .is_some_and(|kind| kind != perry_mir::ValueKind::Exception)
+/// Whether the instances of the built-in class with the prototype `home` have a type of their
+/// own.
+fn has_instance_type(home: Home) -> bool {
+    use Home::{ArrayPrototype, MapPrototype, PromisePrototype, SetPrototype};
+    matches!(
+        home,
+        ArrayPrototype | MapPrototype | SetPrototype | PromisePrototype
+    ) || perry_mir::ValueKind::of_home(home)
+        .is_some_and(|kind| kind != perry_mir::ValueKind::Exception)
 }

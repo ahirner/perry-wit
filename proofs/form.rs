@@ -44,7 +44,7 @@ pub(crate) open spec fn fits(ty: Ty, v: Content) -> bool decreases v, 0nat {
         (TyKind::Regex(s), Content::Regex(global, captures)) => (RegexShape { global: Some(global), captures: Some(captures) }).le(s),
         (TyKind::Caught(reason), Content::Caught(v)) => admits(reason, *v),
         (TyKind::At(o), Content::Object(r)) => root(o) == r,
-        (TyKind::Timer | TyKind::Named(_) | TyKind::TypeVar(_) | TyKind::WitCarrier(_) | TyKind::Variant(_) | TyKind::ClassConstructor(_) | TyKind::ClassInst(_)
+        (TyKind::Timer | TyKind::Native(_) | TyKind::Integer(_) | TyKind::Named(_) | TyKind::TypeVar(_) | TyKind::WitCarrier(_) | TyKind::Variant(_) | TyKind::ClassConstructor(_) | TyKind::ClassInst(_)
         | TyKind::Array(_) | TyKind::Tuple(_) | TyKind::Object { .. } | TyKind::Generic { .. } | TyKind::Promise(..), Content::Other(kind, _)) => form::<TyKind>(ty) == kind,
         _ => false,
     }

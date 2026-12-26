@@ -5,6 +5,7 @@ use perry_contract::{
     names::{NamedType, canonical_type},
     types::{Contract, Scalar, project},
 };
+use perry_mir::BuiltinHome;
 use wit_parser::Type;
 
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
@@ -136,6 +137,7 @@ impl TypeTable {
                 self.with_absences(promise, absent)
             }
             TyKind::Named(_)
+            | TyKind::Native(_)
             | TyKind::Generic { .. }
             | TyKind::Object { .. }
             | TyKind::Array(_)
@@ -153,7 +155,7 @@ impl TypeTable {
     }
 
     pub(crate) fn wit_input_parts(&mut self, ctx: &Context, shape: Ty) -> Ty {
-        if matches!(self.kind(shape), TyKind::Named(name) if name.get(ctx) == "Uint8Array") {
+        if self.kind(shape) == TyKind::Native(BuiltinHome::Uint8ArrayPrototype) {
             return self.union(&[Ty::STRING, shape]);
         }
         self.map_children(shape, |types, part| types.wit_input(ctx, part))
@@ -165,14 +167,6 @@ impl TypeTable {
         ctx: &Context,
         decls: &shapes::Declarations<'_>,
     ) {
-        let regex = shapes::TypeName::new(ctx, "RegExp".into());
-        if decls.unshadowed(regex) {
-            let ty = self.regex(perry_mir::RegexShape {
-                global: None,
-                captures: None,
-            });
-            self.wit_shapes.insert(WitKey::Local(regex), ty);
-        }
         let mut definitions = Vec::new();
         for (name, value) in decls.imported_types() {
             if WitView::reference(value) == WitView::Reference {
@@ -251,9 +245,9 @@ impl TypeTable {
             Contract::ByteStream if view == WitView::Boundary => {
                 self.intern_kind(TyKind::WitCarrier(perry_mir::ReadableType::get(ctx).into()))
             }
-            Contract::Bytes => self.named(ctx, "Uint8Array"),
+            Contract::Bytes => self.native(BuiltinHome::Uint8ArrayPrototype),
             Contract::ByteStream => {
-                let bytes = self.named(ctx, "Uint8Array");
+                let bytes = self.native(BuiltinHome::Uint8ArrayPrototype);
                 self.generic(
                     shapes::TypeName::new(ctx, "ReadableStream".into()),
                     &[bytes],
@@ -263,7 +257,7 @@ impl TypeTable {
                 let value = item.unwrap_or(Ty::VOID);
                 if matches!(view, WitView::Reference | WitView::Definition) {
                     // Lifting a closed Canonical ABI future rejects it with a native Error.
-                    let reason = self.named(ctx, "Error");
+                    let reason = self.native(BuiltinHome::ErrorPrototype);
                     self.promise_rejecting(value, reason)
                 } else {
                     self.promise(value)

@@ -133,7 +133,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             kind,
             TyKind::Array(_) | TyKind::Tuple(_) | TyKind::String | TyKind::Literal(_)
         ) || collection
-            || builtins::typed_array(self.ctx, self.decls, kind).is_some())
+            || kind.typed_array().is_some())
             || self.iterator_overridden(reader, source, operand)
         {
             return Ok(None);

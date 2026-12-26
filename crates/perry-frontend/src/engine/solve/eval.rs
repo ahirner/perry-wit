@@ -23,7 +23,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             |solver, reason, arm| solver.types.join_reasons(reason, arm),
             |_| Ty::BOXED_REASON,
         )
-        .unwrap_or_else(|| self.types.named(self.ctx, "Error"))
+        .unwrap_or_else(|| self.types.native(Home::ErrorPrototype))
     }
 
     pub(super) fn caught_reason(&mut self, value: Ty) -> Option<Ty> {
@@ -121,9 +121,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     };
                     let payload = plan.value();
                     let value = self.escaping_type(payload);
-                    let value = self
-                        .types
-                        .normalize_for_storage(self.ctx, self.decls, value);
+                    let value = self.types.normalize_for_storage(value);
                     self.settle_promise(promise, value, reason);
                     Settler::Resolve(plan)
                 }
@@ -489,7 +487,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let is_i64_cast = is_inferred
             && self
                 .types
-                .integer_domain(self.ctx, self.decls, declared)
+                .integer_domain(declared)
                 .is_some_and(|domain| domain.bits() == 64);
         if is_i64_cast {
             self.write_local_value(s, lidx, declared)?;
@@ -532,7 +530,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             } else {
                 init_ty
             };
-            let is_kind = |t, k| matches!(self.types.kind(t), TyKind::Named(id) if perry_mir::ValueKind::builtin(id.get(self.ctx)) == Some(k));
+            let is_kind = |ty, kind| self.types.kind(ty).native() == Some(kind);
             let keep_declared = !is_i64_cast
                 && needs_context
                 && (init_ty == Ty::DYNAMIC
@@ -559,8 +557,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 } else if matches!(init_expr, Expr::Undefined) && local.starts_undefined() {
                     Ty::BOTTOM
                 } else {
-                    self.types
-                        .normalize_for_storage(self.ctx, self.decls, init_ty)
+                    self.types.normalize_for_storage(init_ty)
                 };
                 self.write_local_value(s, lidx, stored)?;
             }
@@ -745,7 +742,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let norm = if matches!(self.types.kind(ty), TyKind::BooleanLiteral(_)) {
                     ty
                 } else {
-                    self.types.normalize_for_storage(self.ctx, self.decls, ty)
+                    self.types.normalize_for_storage(ty)
                 };
                 let norm = self.escaping_type(norm);
                 let callable = declared.filter(|&ty| self.types.annotates_function(ty));
@@ -891,7 +888,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.invalidate_writes(s.inst, stmt);
                     let thrown = std::mem::replace(&mut self.raised, Value::pending(Ty::BOTTOM));
                     // Native operations can throw without an explicit HIR call.
-                    let native = self.types.named(self.ctx, "Error");
+                    let native = self.types.native(Home::ErrorPrototype);
                     let reason = self.types.join_reasons(thrown.ty, native);
                     if let Some((id, _)) = &catch.param {
                         self.guards.invalidate_binding(*id);

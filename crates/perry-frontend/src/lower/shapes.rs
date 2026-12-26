@@ -385,9 +385,6 @@ impl<'h> Shapes<'h, Preparing<'_>> {
         if let Some(entry) = self.decls.symbol(id).and_then(|s| s.foreign) {
             return self.foreign_value_type(ctx, entry);
         }
-        if let Some(ty) = perry_mir::builtin_value_type(ctx, name) {
-            return Ok(ty);
-        }
         if self.decls.world.function(name).is_some() {
             bail_diag!(
                 codes::TYPE_MISMATCH,
@@ -397,7 +394,12 @@ impl<'h> Shapes<'h, Preparing<'_>> {
         if let Some(entry) = self.decls.world.foreign().get(name.as_str()) {
             return self.foreign_value_type(ctx, entry);
         }
-        bail_diag!(codes::UNSUPPORTED_TYPE, "type {name} is not supported yet")
+        Err(self.unsupported_name(name))
+    }
+
+    fn unsupported_name(&self, name: &str) -> Diagnostic {
+        diag!(codes::UNSUPPORTED_TYPE, "type {name} is not supported yet")
+            .with_fallback_span(self.locations.type_span(name))
     }
 
     fn record_fields(

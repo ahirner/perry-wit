@@ -166,7 +166,7 @@ impl<'h> ModuleIndex<'h> {
                     fields: class
                         .fields
                         .iter()
-                        .map(|f| (f, scan.types.intern_hir(ctx, &f.ty, true)))
+                        .map(|f| (f, scan.types.intern_hir(ctx, scan.decls, &f.ty, true)))
                         .collect(),
                     members: Vec::new(),
                     descriptors: Default::default(),
@@ -359,7 +359,7 @@ impl<'h> ModuleIndex<'h> {
                 .locations
                 .append_locations(std::iter::repeat_n((), fields.clone().count()));
             for (field, loc) in fields.zip(class.static_fields.locations()) {
-                let declared = scan.types.intern_hir(scan.ctx, &field.ty, true);
+                let declared = scan.types.intern_hir(scan.ctx, scan.decls, &field.ty, true);
                 let id = idx.locals.next_id();
                 let local = idx.locals.insert(LocalInfo {
                     sharing: Sharing::Shared,

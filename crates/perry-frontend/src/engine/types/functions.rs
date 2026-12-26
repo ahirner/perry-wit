@@ -8,7 +8,7 @@ struct Structure<'a, 'h> {
 
 impl Structure<'_, '_> {
     fn resolve(&self, types: &mut TypeTable, ty: Ty) -> Ty {
-        if let Some(domain) = types.integer_domain(self.ctx, self.decls, ty) {
+        if let Some(domain) = types.integer_domain(ty) {
             return Ty::integer_value(domain);
         }
         shapes::generics::Resolver::new(self.ctx, self.decls, types)

@@ -225,6 +225,15 @@ impl TypeTable {
     pub(crate) fn named(&mut self, ctx: &Context, name: &str) -> Ty {
         self.intern_kind(TyKind::Named(shapes::TypeName::new(ctx, name.into())))
     }
+
+    /// An instance of the built-in class with the prototype `home`.
+    pub(crate) fn native(&mut self, home: perry_mir::BuiltinHome) -> Ty {
+        self.intern_kind(match home {
+            perry_mir::BuiltinHome::RegExpPrototype => TyKind::Regex(Default::default()),
+            home => TyKind::Native(home),
+        })
+    }
+
     pub(crate) fn caught_value(&mut self, reason: Ty) -> Ty {
         self.intern_kind(TyKind::Caught(reason))
     }
@@ -345,22 +354,17 @@ impl TypeTable {
         &self.members[span]
     }
 
-    pub(crate) fn integer_domain(
-        &self,
-        ctx: &Context,
-        decls: &shapes::Declarations<'_>,
-        ty: Ty,
-    ) -> Option<perry_contract::types::Integer> {
-        let TyKind::Named(name) = self.kind(ty) else {
-            return None;
-        };
-        decls.integer_spec(ctx, name)
+    pub(crate) fn integer_domain(&self, ty: Ty) -> Option<perry_mir::Integer> {
+        match self.kind(ty) {
+            TyKind::Integer(domain) => Some(domain),
+            _ => None,
+        }
     }
 
-    fn normalize_atom(&self, ctx: &Context, decls: &shapes::Declarations<'_>, ty: Ty) -> Ty {
+    fn normalize_atom(&self, ty: Ty) -> Ty {
         if ty == Ty::INT32
             || self
-                .integer_domain(ctx, decls, ty)
+                .integer_domain(ty)
                 .is_some_and(|domain| domain.bits() < 64)
         {
             Ty::NUMBER
@@ -369,19 +373,14 @@ impl TypeTable {
         }
     }
 
-    pub(crate) fn normalize_for_storage(
-        &mut self,
-        ctx: &Context,
-        decls: &shapes::Declarations<'_>,
-        ty: Ty,
-    ) -> Ty {
+    pub(crate) fn normalize_for_storage(&mut self, ty: Ty) -> Ty {
         let TyKind::Union(span) = self.kind(ty) else {
-            return self.normalize_atom(ctx, decls, ty);
+            return self.normalize_atom(ty);
         };
         let mut flat = std::mem::take(&mut self.scratch);
         flat.clear();
         for &m in self.ty_slice(span) {
-            insert_type(&mut flat, self.normalize_atom(ctx, decls, m));
+            insert_type(&mut flat, self.normalize_atom(m));
         }
         let res = unions::intern(self, &flat);
         self.scratch = flat;
@@ -482,30 +481,42 @@ impl TypeTable {
     }
 
     /// An explicit type argument. Its `any` holds any value.
-    pub(crate) fn type_argument(&mut self, ctx: &Context, ty: &HirType) -> Ty {
-        let ty = self.intern_hir(ctx, ty, true);
+    pub(crate) fn type_argument(
+        &mut self,
+        ctx: &Context,
+        decls: &shapes::Declarations<'_>,
+        ty: &HirType,
+    ) -> Ty {
+        let ty = self.intern_hir(ctx, decls, ty, true);
         self.dynamic_any(ty)
     }
 
-    pub(crate) fn intern_hir(&mut self, ctx: &Context, ty: &HirType, explicit: bool) -> Ty {
+    pub(crate) fn intern_hir(
+        &mut self,
+        ctx: &Context,
+        decls: &shapes::Declarations<'_>,
+        ty: &HirType,
+        explicit: bool,
+    ) -> Ty {
+        if let Some(ty) = Ty::primitive(ty) {
+            return ty;
+        }
         match ty {
             HirType::Unknown if explicit => Ty::DYNAMIC,
-            HirType::Any | HirType::Unknown => Ty::OPEN,
-            HirType::Never => Ty::NEVER,
-            HirType::Void => Ty::VOID,
-            HirType::Null => Ty::NULL,
-            HirType::Boolean => Ty::BOOLEAN,
-            HirType::Number => Ty::NUMBER,
-            HirType::Int32 => Ty::INT32,
-            HirType::BigInt => Ty::BIGINT,
-            HirType::String => Ty::STRING,
-            HirType::Symbol => Ty::SYMBOL,
             HirType::TypeVar(name) => {
                 self.intern_kind(TyKind::TypeVar(shapes::TypeName::new(ctx, name.clone())))
             }
             HirType::StringLiteral(value) => self.literal(ctx, value),
             HirType::Named(name) => {
                 let id = shapes::TypeName::new(ctx, name.clone());
+                if let Some(home) = perry_mir::BuiltinHome::class(name)
+                    && decls.unshadowed(id)
+                {
+                    return self.native(home);
+                }
+                if let Some(domain) = decls.integer_spec(ctx, id) {
+                    return self.intern_kind(TyKind::Integer(domain));
+                }
                 self.wit_shapes
                     .get(&wit::WitKey::Local(id))
                     .copied()
@@ -516,12 +527,12 @@ impl TypeTable {
                     .params
                     .iter()
                     .map(|(name, ty, optional)| {
-                        let ty = self.intern_hir(ctx, ty, explicit);
+                        let ty = self.intern_hir(ctx, decls, ty, explicit);
                         self.property(name, ty, *optional)
                     })
                     .collect();
                 let params = self.intern_properties(&params);
-                let result = self.intern_hir(ctx, &signature.return_type, explicit);
+                let result = self.intern_hir(ctx, decls, &signature.return_type, explicit);
                 self.intern_kind(TyKind::Signature {
                     params,
                     result,
@@ -530,24 +541,24 @@ impl TypeTable {
                 })
             }
             HirType::Array(i) => {
-                let t = self.intern_hir(ctx, i, explicit);
+                let t = self.intern_hir(ctx, decls, i, explicit);
                 self.array(t)
             }
             HirType::Promise(i) => {
-                let t = self.intern_hir(ctx, i, explicit);
+                let t = self.intern_hir(ctx, decls, i, explicit);
                 self.promise(t)
             }
             HirType::Tuple(v) => {
                 let items: Vec<Ty> = v
                     .iter()
-                    .map(|i| self.intern_hir(ctx, i, explicit))
+                    .map(|i| self.intern_hir(ctx, decls, i, explicit))
                     .collect();
                 self.tuple(&items)
             }
             HirType::Union(v) => {
                 let items: Vec<Ty> = v
                     .iter()
-                    .map(|m| self.intern_hir(ctx, m, explicit))
+                    .map(|m| self.intern_hir(ctx, decls, m, explicit))
                     .collect();
                 self.union(&items)
             }
@@ -555,7 +566,7 @@ impl TypeTable {
                 let base_id = shapes::TypeName::new(ctx, base.clone());
                 let args: Vec<Ty> = type_args
                     .iter()
-                    .map(|a| self.intern_hir(ctx, a, explicit))
+                    .map(|a| self.intern_hir(ctx, decls, a, explicit))
                     .collect();
                 self.generic(base_id, &args)
             }
@@ -574,7 +585,7 @@ impl TypeTable {
                         let info = obj.properties.get(name)?;
                         Some(ObjectProp {
                             name: self.intern_name(name),
-                            ty: self.intern_hir(ctx, &info.ty, explicit),
+                            ty: self.intern_hir(ctx, decls, &info.ty, explicit),
                             optional: info.optional,
                             readonly: info.readonly,
                         })
@@ -583,9 +594,10 @@ impl TypeTable {
                 let index = obj
                     .index_signature
                     .as_deref()
-                    .map(|i| self.intern_hir(ctx, i, explicit));
+                    .map(|i| self.intern_hir(ctx, decls, i, explicit));
                 self.object(&props, index)
             }
+            _ => Ty::OPEN,
         }
     }
 
@@ -657,7 +669,7 @@ fn scalar_bounds_preserve_bits_and_context() {
     let yes = types.boolean_literal(true);
     let no = types.boolean_literal(false);
     assert_eq!(
-        types.normalize_for_storage(&ctx, &declarations, yes),
+        types.normalize_for_storage(yes),
         Ty::BOOLEAN,
         "unwidened boolean literal"
     );

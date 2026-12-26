@@ -149,7 +149,7 @@ impl Shapes<'_, Preparing<'_>> {
                 let cases = self.types.source.variant_cases(span).to_vec();
                 self.variant_layout(ctx, cases, visiting)?
             }
-            TyKind::Named(id) | TyKind::Generic { base: id, .. }
+            TyKind::Generic { base: id, .. }
                 if matches!(id.get(ctx).as_str(), "WeakMap" | "WeakSet")
                     && self.decls.symbol(id).is_none() =>
             {
@@ -160,15 +160,15 @@ impl Shapes<'_, Preparing<'_>> {
                 "type TypeVar({:?}) is not supported yet",
                 id.get(ctx)
             ),
-            TyKind::Named(id) => {
-                if let Some(domain) = self.decls.integer_spec(ctx, id) {
-                    return Ok(BindingType::integer(
-                        ctx,
-                        perry_mir::integer_type(ctx, domain),
-                    ));
-                }
-                self.named(ctx, id)?
+            TyKind::Integer(domain) => {
+                return Ok(BindingType::integer(
+                    ctx,
+                    perry_mir::integer_type(ctx, domain),
+                ));
             }
+            TyKind::Native(home) => perry_mir::native_value_type(ctx, home)
+                .ok_or_else(|| self.unsupported_name(home.name()))?,
+            TyKind::Named(id) => self.named(ctx, id)?,
             TyKind::ClassInst(id) => self.named(
                 ctx,
                 TypeName::new(ctx, facts.bodies.classes[id].name.to_owned()),

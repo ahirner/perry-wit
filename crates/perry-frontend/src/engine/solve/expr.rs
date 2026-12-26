@@ -253,9 +253,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else if declared.is_none_or(|ty| !self.fixes_slot(ty)) {
             let placed = declared.map_or(val_ty, |declared| self.stored_layout(declared, val_ty));
             let escaping = self.escaping_type(placed);
-            let incoming = self
-                .types
-                .normalize_for_storage(self.ctx, self.decls, escaping);
+            let incoming = self.types.normalize_for_storage(escaping);
             let joined = self.types.join(existing, incoming);
             let joined = self.shared_slot(joined);
             self.write_local_value(s, lidx, joined)?;
@@ -399,7 +397,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.convert_to_primitive(s.inst, pattern)?;
                     }
                     self.convert_to_primitive(s.inst, flags)?;
-                    let error = self.types.named(self.ctx, "Error");
+                    let error = self.types.native(Home::ErrorPrototype);
                     self.raise_type(error);
                 }
             }
@@ -954,10 +952,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     if let Some(&init_ty) = arg_tys.get(1) {
                         self.demand_response_init_hooks(s.inst, init_ty)?;
                     }
-                    return Ok(self.types.named(self.ctx, "Response"));
+                    return Ok(self.types.native(Home::ResponsePrototype));
                 }
                 if hir_compat::is_writable_to_web(expr) {
-                    return Ok(self.types.named(self.ctx, "WritableStream"));
+                    return Ok(self.types.native(Home::WritableStreamPrototype));
                 }
                 if let Some(obj) = object {
                     let obj_ty = self.eval_expr(s, obj)?;

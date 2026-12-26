@@ -56,7 +56,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 && self.native_properties(receiver))
             .then_some(Ty::DYNAMIC),
         };
-        let typed = |ty| builtins::typed_array(self.ctx, self.decls, self.types.kind(ty)).is_some();
+        let typed = |ty| self.types.kind(ty).typed_array().is_some();
         let native_element = typed(receiver) && self.is_index(key_type) && property.is_none();
         if !native_element && self.may_be_object(ty) && !self.runs_natively(s.inst) {
             let dynamic = receiver == Ty::DYNAMIC;
@@ -229,7 +229,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         value: &Expr,
         ty: Ty,
     ) -> Ty {
-        let storage = self.types.normalize_for_storage(self.ctx, self.decls, ty);
+        let storage = self.types.normalize_for_storage(ty);
         if !self.types.is_open(storage) || self.types.is_open(self.held(loc)) {
             self.write_loc(loc, storage);
         }

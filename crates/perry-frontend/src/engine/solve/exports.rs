@@ -315,7 +315,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             {
                 declared
             }
-            (TyKind::Array(item), TyKind::Named(name)) if name.get(self.ctx) == "Uint8Array" => {
+            (TyKind::Array(item), TyKind::Native(Home::Uint8ArrayPrototype)) => {
                 let item = self.boundary_type(item, Ty::NUMBER, outer);
                 self.types.array(item)
             }
@@ -326,7 +326,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     solver.boundary_type(Ty::DYNAMIC, part, outer)
                 })
             }
-            (_, TyKind::Named(name)) if dynamic && name.get(self.ctx) == "Uint8Array" => {
+            (_, TyKind::Native(Home::Uint8ArrayPrototype)) if dynamic => {
                 self.types.outbound_bytes(self.ctx)
             }
             _ if dynamic => declared,

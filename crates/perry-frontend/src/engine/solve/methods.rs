@@ -206,7 +206,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 )
             {
                 self.eval_args(s, args)?;
-                return Ok(self.types.named(self.ctx, "WritableStream"));
+                return Ok(self.types.native(Home::WritableStreamPrototype));
             }
         }
         let key = hir_compat::MemberKey::Named(name, byte_offset);

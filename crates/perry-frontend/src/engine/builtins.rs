@@ -8,22 +8,10 @@ use crate::{
 };
 use perry_hir::ir::{BinaryOp, Expr, LogicalOp};
 use perry_mir::{
-    BinaryKind, ValueIntrinsic as Intrinsic, ValueKind as Kind,
+    BinaryKind, BuiltinHome as Home, ValueIntrinsic as Intrinsic, ValueKind as Kind,
     iteration::{IterableRecord, IteratorView},
 };
 use pliron::context::Context;
-
-pub(super) fn native_kind(ctx: &Context, decls: &Declarations<'_>, kind: TyKind) -> Option<Kind> {
-    match kind {
-        TyKind::Regex(_) => Some(Kind::Regex),
-        TyKind::Named(name) if decls.unshadowed(name) => Kind::builtin(name.get(ctx)),
-        _ => None,
-    }
-}
-
-pub(super) fn typed_array(ctx: &Context, decls: &Declarations<'_>, kind: TyKind) -> Option<Kind> {
-    native_kind(ctx, decls, kind).filter(|kind| kind.typed_array().is_some())
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GeneratorKind {
@@ -41,10 +29,9 @@ pub(crate) enum GeneratorRequest {
 
 impl GeneratorKind {
     pub(crate) fn from_name(name: &str) -> Option<Self> {
-        use perry_mir::BuiltinHome;
-        if name == BuiltinHome::GeneratorPrototype.name() {
+        if name == Home::GeneratorPrototype.name() {
             Some(Self::Sync)
-        } else if name == BuiltinHome::AsyncGeneratorPrototype.name() {
+        } else if name == Home::AsyncGeneratorPrototype.name() {
             Some(Self::Async)
         } else {
             None
@@ -130,7 +117,7 @@ pub(crate) fn iterated_element(
             (!elems.is_empty()).then(|| types.union(&elems))
         }
         TyKind::Literal(_) => Some(Ty::STRING),
-        kind if let Some(ops) = typed_array(ctx, decls, kind).and_then(Kind::typed_array) => {
+        kind if let Some(ops) = kind.typed_array() => {
             Some(if ops.bigint() { Ty::BIGINT } else { Ty::NUMBER })
         }
         TyKind::Generic { base, args } => {
@@ -182,13 +169,13 @@ pub(crate) fn iterator_view(
     }
 }
 
-pub(crate) fn native_ty(ctx: &Context, types: &mut TypeTable, kind: Kind) -> Ty {
+pub(crate) fn native_ty(types: &mut TypeTable, kind: Kind) -> Ty {
     match kind {
         Kind::String => Ty::STRING,
         Kind::Number => Ty::NUMBER,
         Kind::Boolean => Ty::BOOLEAN,
         Kind::BigInt => Ty::BIGINT,
-        other => types.named(ctx, other.label()),
+        other => other.home().map_or(Ty::OPEN, |home| types.native(home)),
     }
 }
 
@@ -467,7 +454,7 @@ fn signature_value(ctx: &Context, types: &mut TypeTable, value: pliron::r#type::
     } else {
         match Kind::of(ctx, present) {
             Some(Kind::Json) => Ty::DYNAMIC,
-            Some(kind) => native_ty(ctx, types, kind),
+            Some(kind) => native_ty(types, kind),
             None if present.deref(ctx).is::<perry_mir::NeverType>() => Ty::NEVER,
             None => Ty::OPEN,
         }
@@ -489,17 +476,12 @@ pub(crate) fn leaf_expr_type(ctx: &Context, types: &mut TypeTable, expr: &Expr) 
             use perry_hir::types::Type;
             let ty = perry_hir::analysis::infer_expr_type(expr, &());
             match &ty {
-                Type::Boolean
-                | Type::Number
-                | Type::BigInt
-                | Type::Symbol
-                | Type::String
-                | Type::Null
-                | Type::Never
-                | Type::Void => types.intern_hir(ctx, &ty, false),
-                Type::Named(name) if Kind::builtin(name).is_some() => types.named(ctx, name),
+                Type::Named(name) => match Home::class(name) {
+                    Some(home) if Kind::of_home(home).is_some() => types.native(home),
+                    _ => Ty::OPEN,
+                },
                 Type::Array(element) if **element == Type::String => types.array(Ty::STRING),
-                _ => Ty::OPEN,
+                ty => Ty::primitive(ty).unwrap_or(Ty::OPEN),
             }
         }
     }
@@ -516,9 +498,7 @@ pub(crate) fn property_type(
     let field = |types: &mut TypeTable| {
         let (ty, optional) =
             shapes::generics::Resolver::new(ctx, decls, types).property(stripped, property)?;
-        let ty = types
-            .integer_domain(ctx, decls, ty)
-            .map_or(ty, Ty::integer_value);
+        let ty = types.integer_domain(ty).map_or(ty, Ty::integer_value);
         Some(if optional {
             types.with_absences(ty, Absence::Undefined)
         } else {
@@ -530,7 +510,7 @@ pub(crate) fn property_type(
         TyKind::Symbol if property == "description" => {
             Some(types.with_absences(Ty::STRING, Absence::Undefined))
         }
-        kind if typed_array(ctx, decls, kind).is_some() && property == "length" => Some(Ty::NUMBER),
+        kind if kind.typed_array().is_some() && property == "length" => Some(Ty::NUMBER),
         TyKind::Regex(_) if property == "lastIndex" => Some(Ty::NUMBER),
         TyKind::String | TyKind::Literal(_) if property == "length" => Some(Ty::NUMBER),
         kind if property == "length" && matches!(kind, TyKind::Array(_) | TyKind::Tuple(_)) => {
@@ -582,7 +562,7 @@ pub(crate) fn index_type(
     match types.kind(stripped) {
         TyKind::Dynamic | TyKind::Func(_) => Some(Ty::DYNAMIC),
         TyKind::String => Some(Ty::STRING),
-        kind if let Some(ops) = typed_array(ctx, decls, kind).and_then(Kind::typed_array) => {
+        kind if let Some(ops) = kind.typed_array() => {
             Some(if ops.bigint() { Ty::BIGINT } else { Ty::NUMBER })
         }
         TyKind::Generic { .. } | TyKind::Named(_) | TyKind::Object { .. } => {

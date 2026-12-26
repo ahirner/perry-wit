@@ -220,7 +220,9 @@ impl<'h> TemplateView<'h> {
             js_name: "".into(),
             func_id: f.id,
             params: &f.params,
-            result: scan.types.intern_hir(scan.ctx, signature.result, true),
+            result: scan
+                .types
+                .intern_hir(scan.ctx, scan.decls, signature.result, true),
             body: &f.body,
             type_params: signature.type_params,
             generator: signature.generator,

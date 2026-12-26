@@ -26,6 +26,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     shapes::TypeName::new(self.ctx, tp.name.clone()),
                     self.types.intern_hir(
                         self.ctx,
+                        self.decls,
                         tp.constraint.as_deref().or(tp.default.as_deref())?,
                         true,
                     ),
@@ -295,7 +296,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if *slot == Ty::OPEN
                 && let Some(default) = fallback
             {
-                *slot = self.types.intern_hir(self.ctx, default, true);
+                *slot = self.types.intern_hir(self.ctx, self.decls, default, true);
             }
         }
         let type_arguments = self.types.tuple(&arguments);
@@ -427,9 +428,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 {
                     let extra_args = self.types.items(items).skip(p_idx);
                     let elem = extra_args.clone().fold(Ty::BOTTOM, |acc, id| {
-                        let norm =
-                            self.types
-                                .normalize_for_storage(self.ctx, self.decls, self.types[id]);
+                        let norm = self.types.normalize_for_storage(self.types[id]);
                         self.types.join(acc, norm)
                     });
                     let elem = self.escaping_type(elem);

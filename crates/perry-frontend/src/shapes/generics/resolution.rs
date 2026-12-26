@@ -1,6 +1,7 @@
 use super::*;
 
 use crate::engine::types::{ClassInstId, ObjectProp, PropertiesId};
+use perry_mir::BuiltinHome as Home;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UnionFamily {
@@ -73,13 +74,13 @@ impl<'a, 'h> Resolver<'a, 'h> {
             }
             _ => declaration,
         };
-        let bindings = declaration.bind(
-            self.ctx,
-            base.get(self.ctx),
-            self.types,
-            args,
-            self.symbolic,
-        )?;
+        let expansion = Expansion {
+            ctx: self.ctx,
+            decls: self.decls,
+            remaining: ARGUMENT_LIMIT,
+            symbolic: self.symbolic,
+        };
+        let bindings = declaration.bind(expansion, base.get(self.ctx), self.types, args)?;
         let key = if bindings.len() == self.types.ty_slice(args).len() {
             written
         } else {
@@ -122,12 +123,14 @@ impl<'a, 'h> Resolver<'a, 'h> {
         depth: usize,
     ) -> Result<Ty> {
         let mut expansion = Expansion {
+            ctx: self.ctx,
+            decls: self.decls,
             remaining: ARGUMENT_LIMIT,
             symbolic: self.symbolic,
         };
         let interface = match declaration {
             Declaration::Alias(alias) => {
-                return expansion.substitute(self.ctx, self.types, &alias.ty, bindings);
+                return expansion.substitute(self.types, &alias.ty, bindings);
             }
             Declaration::Class(class) => {
                 expansion.remaining = usize::MAX;
@@ -136,9 +139,7 @@ impl<'a, 'h> Resolver<'a, 'h> {
                     .map(|(field, solved)| {
                         let ty = match solved {
                             Some(ty) => ty,
-                            None => {
-                                expansion.substitute(self.ctx, self.types, &field.ty, bindings)?
-                            }
+                            None => expansion.substitute(self.types, &field.ty, bindings)?,
                         };
                         Ok(self.types.property(&field.name, ty, false))
                     })
@@ -165,13 +166,9 @@ impl<'a, 'h> Resolver<'a, 'h> {
         };
         for parent in &interface.extends {
             let parent = expansion
-                .substitute(self.ctx, self.types, parent, bindings)
+                .substitute(self.types, parent, bindings)
                 .map_err(|_| unresolved())?;
-            if let TyKind::Named(name) = self.types.kind(parent)
-                && self.decls.unshadowed(name)
-                && perry_mir::ValueKind::builtin(name.get(self.ctx))
-                    == Some(perry_mir::ValueKind::Exception)
-            {
+            if self.types.kind(parent) == TyKind::Native(Home::ErrorPrototype) {
                 for name in ["name", "message", "stack"] {
                     merge(self.types.property(name, Ty::STRING, name == "stack"));
                 }
@@ -210,7 +207,7 @@ impl<'a, 'h> Resolver<'a, 'h> {
         }
         for field in &interface.properties {
             let ty = expansion
-                .substitute(self.ctx, self.types, &field.ty, bindings)
+                .substitute(self.types, &field.ty, bindings)
                 .map_err(|_| unresolved())?;
             merge(self.types.property(&field.name, ty, field.optional));
         }
@@ -261,8 +258,8 @@ impl<'a, 'h> Resolver<'a, 'h> {
             return Some((target, depth));
         }
         let union = matches!(self.types.kind(target), TyKind::Union(_));
-        let native = (self.types.kind(target).nominal())
-            .is_some_and(|(name, _)| self.decls.unshadowed(name));
+        let native = matches!(self.types.kind(target), TyKind::Generic { base, .. }
+            if self.decls.unshadowed(base));
         let resolved = match self.resolve(target, query, depth + 1) {
             None if native && query == Query::Record => (target, depth),
             resolved => resolved?,
@@ -299,7 +296,7 @@ impl<'a, 'h> Resolver<'a, 'h> {
 
     pub(crate) fn typeof_tag(&mut self, member: Ty) -> Option<&'static str> {
         let layout = self.structure(member).unwrap_or(member);
-        self.types.typeof_tag(self.ctx, layout)
+        self.types.typeof_tag(layout)
     }
 
     pub(crate) fn boxed_member(&self, ty: Ty, reflective: impl Fn(ClassInstId) -> bool) -> bool {
@@ -331,7 +328,7 @@ impl<'a, 'h> Resolver<'a, 'h> {
             Array,
             Tuple(Ty),
             Dictionary,
-            Builtin(TypeName),
+            Builtin(Home),
         }
         let mut storage = None;
         let mut result = UnionFamily::Aggregate;
@@ -350,16 +347,15 @@ impl<'a, 'h> Resolver<'a, 'h> {
                 TyKind::Tuple(_) => Storage::Tuple(layout),
                 TyKind::Object { index: Some(_), .. } => Storage::Dictionary,
                 TyKind::Object { .. } => Storage::Value,
-                TyKind::Named(name) | TyKind::Generic { base: name, .. }
-                    if self.decls.unshadowed(name)
-                        && perry_mir::ValueKind::builtin(name.get(self.ctx)).is_some() =>
+                kind if let Some(home) = self.decls.native_home(self.ctx, kind)
+                    && perry_mir::ValueKind::of_home(home).is_some() =>
                 {
-                    Storage::Builtin(name)
+                    Storage::Builtin(home)
                 }
                 kind if kind.scalar().is_some()
                     || self
                         .types
-                        .integer_domain(self.ctx, self.decls, member)
+                        .integer_domain(member)
                         .is_some_and(|domain| domain.bits() <= 32) =>
                 {
                     result = UnionFamily::Scalar;

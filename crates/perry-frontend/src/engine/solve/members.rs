@@ -374,13 +374,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         let kind = self.types.kind(receiver);
         kind.is_array()
             || self.iterable_record(kind).is_some()
-            || kind.nominal().is_some_and(|(name, _)| {
-                self.decls.unshadowed(name)
-                    && matches!(
-                        perry_mir::ValueKind::builtin(name.get(self.ctx)),
-                        Some(k) if k.typed_array().is_some()
-                            || matches!(k, Date | ByteBuffer | DataView | Url | WeakCollection | WeakRef)
-                    )
+            || self.decls.native_home(self.ctx, kind).is_some_and(|home| {
+                perry_mir::ValueKind::of_home(home).is_some_and(|kind| {
+                    kind.typed_array().is_some()
+                        || matches!(
+                            kind,
+                            Date | ByteBuffer | DataView | Url | WeakCollection | WeakRef
+                        )
+                })
             })
     }
 
@@ -600,7 +601,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.check_timer_member(stripped, byte_offset)?;
         if matches!(property, "payload" | "val")
             && (self.types.caught_reason(stripped).is_some()
-                || stripped == self.types.named(self.ctx, "Error"))
+                || stripped == self.types.native(Home::ErrorPrototype))
         {
             return Err(Diagnostic::unsupported(format!(
                 "property {property} is not supported on Error yet"
@@ -698,7 +699,10 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn lacks_dynamic_form(&self, ty: Ty) -> bool {
         self.resource_owner(ty).is_some()
-            || builtins::native_kind(self.ctx, self.decls, self.types.kind(ty))
+            || self
+                .types
+                .kind(ty)
+                .native()
                 .is_some_and(perry_mir::ValueKind::is_temporal)
     }
 
@@ -825,7 +829,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if stripped == Ty::OPEN || boxed {
             self.record_site(inst, site, SiteResolution::DynamicMember(None));
         }
-        let bytes_union = matches!(self.types.kind(stripped), TyKind::Union(span) if self.types.ty_slice(span).iter().any(|&member| matches!(self.types.kind(member), TyKind::Named(name) if name.get(self.ctx) == "Uint8Array")));
+        let bytes_union = matches!(self.types.kind(stripped), TyKind::Union(span) if self.types.ty_slice(span).iter().any(|&member| self.types.kind(member) == TyKind::Native(Home::Uint8ArrayPrototype)));
         let constructor = self
             .types
             .alternatives(stripped)
@@ -1119,9 +1123,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(key) = hir_compat::static_property(part) {
                 self.record_coercion(s.inst, val_expr, val_ty, Ty::DYNAMIC);
                 let val_ty = self.escaping_type(val_ty);
-                let norm = self
-                    .types
-                    .normalize_for_storage(self.ctx, self.decls, val_ty);
+                let norm = self.types.normalize_for_storage(val_ty);
                 let field = self.types.property(key, norm, false);
                 if let Some(ex) = props.iter_mut().find(|p| p.name == field.name) {
                     ex.ty = match val_expr {

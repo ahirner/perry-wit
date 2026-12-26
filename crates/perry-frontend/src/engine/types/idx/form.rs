@@ -1,6 +1,6 @@
 use super::{CasesId, ClassInstId, FuncIdentity, ObjectId, PropertiesId, Ty, TypeListId};
 use crate::{shapes::TypeName, source::ClassId};
-use perry_mir::{Absent, RegexShape, ValueClass, ValueKind};
+use perry_mir::{Absent, BuiltinHome, Integer, RegexShape, ValueClass, ValueKind};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScalarEquality {
@@ -42,6 +42,11 @@ pub(crate) enum TyKind {
     String,
     Symbol,
     Timer,
+    /// An instance of the built-in class with this prototype, which takes no type arguments.
+    Native(BuiltinHome),
+    /// A number or bigint that the host takes in this domain.
+    Integer(Integer),
+    /// A declared type by its name.
     Named(TypeName),
     Literal(TypeName),
     Regex(RegexShape),

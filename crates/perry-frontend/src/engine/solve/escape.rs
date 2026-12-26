@@ -151,10 +151,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Some(ValueKind::Number) => &[Home::NumberPrototype],
                 Some(ValueKind::Boolean) => &[Home::BooleanPrototype],
                 Some(ValueKind::BigInt) => &[Home::BigIntPrototype],
-                _ => kind
-                    .nominal()
-                    .filter(|(name, _)| self.decls.unshadowed(*name))
-                    .map_or(&[], |(name, _)| Home::prototype(name.get(self.ctx))),
+                _ => (self.decls.native_home(self.ctx, kind)).map_or(&[], Home::chain),
             },
         }
     }

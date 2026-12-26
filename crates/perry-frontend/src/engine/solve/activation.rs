@@ -140,9 +140,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let kind = self.types.kind(receiver);
         let string = matches!(kind, TyKind::String | TyKind::Literal(_));
-        let sequence = string
-            || kind.is_array()
-            || builtins::typed_array(self.ctx, self.decls, kind).is_some();
+        let sequence = string || kind.is_array() || kind.typed_array().is_some();
         ((string || self.native_properties(receiver))
             && key != Ty::BOTTOM
             && (!sequence || position.is_none() && !matches!(self.key(key), Key::Number)))

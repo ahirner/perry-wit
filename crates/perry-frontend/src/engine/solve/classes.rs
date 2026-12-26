@@ -120,10 +120,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             self.check_host_arguments(s, class_name, &arg_tys, byte_offset)?;
         }
-        Ok(if class_name == "SuppressedError" {
-            self.types.named(self.ctx, "Error")
-        } else {
-            self.types.named(self.ctx, class_name)
+        Ok(match Home::class(class_name) {
+            Some(home) => self.types.native(home),
+            None if class_name == "SuppressedError" => self.types.native(Home::ErrorPrototype),
+            None => self.types.named(self.ctx, class_name),
         })
     }
 

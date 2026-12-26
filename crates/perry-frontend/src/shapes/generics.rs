@@ -43,13 +43,15 @@ pub(crate) enum Declaration<'a> {
     Class(crate::shapes::ClassShape<'a>),
 }
 
-struct Expansion {
+struct Expansion<'a, 'h> {
+    ctx: &'a Context,
+    decls: &'a Declarations<'h>,
     remaining: usize,
     symbolic: bool,
 }
 
-impl Expansion {
-    fn validate(&mut self, types: &TypeTable, ctx: &Context, ty: Ty) -> Result<Ty> {
+impl Expansion<'_, '_> {
+    fn validate(&mut self, types: &TypeTable, ty: Ty) -> Result<Ty> {
         ensure_unsupported!(
             self.remaining > 1,
             "generic type arguments expand indefinitely"
@@ -62,12 +64,12 @@ impl Expansion {
             return Err(diag!(
                 codes::TYPE_MISMATCH,
                 "unresolved type argument {}",
-                name.get(ctx)
+                name.get(self.ctx)
             ));
         }
         if !matches!(kind, TyKind::Variant(_)) {
             for child in types.children(kind) {
-                self.validate(types, ctx, child)?;
+                self.validate(types, child)?;
             }
         }
         Ok(ty)
@@ -75,14 +77,13 @@ impl Expansion {
 
     fn substitute(
         &mut self,
-        ctx: &Context,
         types: &mut TypeTable,
         source: &HirType,
         bindings: &[(TypeName, Ty)],
     ) -> Result<Ty> {
-        let declared = types.intern_hir(ctx, source, true);
+        let declared = types.intern_hir(self.ctx, self.decls, source, true);
         let bound = types.substitute(declared, bindings);
-        self.validate(types, ctx, bound)
+        self.validate(types, bound)
     }
 }
 
@@ -106,11 +107,10 @@ impl<'a> Declaration<'a> {
 
     fn bind(
         self,
-        ctx: &Context,
+        mut expansion: Expansion<'_, '_>,
         base: &str,
         types: &mut TypeTable,
         arguments: TypeListId,
-        symbolic: bool,
     ) -> Result<Vec<(TypeName, Ty)>> {
         let parameters = self.parameters();
         ensure_diag!(
@@ -119,15 +119,10 @@ impl<'a> Declaration<'a> {
             "too many type arguments for {base}"
         );
         let mut bindings = Vec::with_capacity(parameters.len());
-        let mut expansion = Expansion {
-            remaining: ARGUMENT_LIMIT,
-            symbolic,
-        };
         for (index, parameter) in parameters.iter().enumerate() {
             let argument = match types.ty_slice(arguments).get(index) {
-                Some(&argument) => expansion.validate(types, ctx, argument)?,
+                Some(&argument) => expansion.validate(types, argument)?,
                 None => expansion.substitute(
-                    ctx,
                     types,
                     parameter
                         .default
@@ -143,7 +138,10 @@ impl<'a> Declaration<'a> {
                     &bindings,
                 )?,
             };
-            bindings.push((TypeName::new(ctx, parameter.name.clone()), argument));
+            bindings.push((
+                TypeName::new(expansion.ctx, parameter.name.clone()),
+                argument,
+            ));
         }
         Ok(bindings)
     }
