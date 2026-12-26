@@ -327,6 +327,12 @@ impl TypeTable {
         self.describe(Layout::Tuple(span))
     }
     pub(crate) fn collection(&mut self, class: Collection, slots: &[Ty]) -> Ty {
+        let stream = perry_mir::BuiltinHome::ReadableStreamPrototype;
+        if class == Collection::Native(stream)
+            && *slots == [self.native(perry_mir::BuiltinHome::Uint8ArrayPrototype)]
+        {
+            return self.native(stream);
+        }
         let slots = self.type_list(slots);
         self.collection_of(class, slots)
     }
