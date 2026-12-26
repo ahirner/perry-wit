@@ -18,7 +18,7 @@ use crate as solve;
 mod adapters;
 mod law;
 use adapters::*;
-mod types { pub(crate) use crate::{adapters::*, dense::materialize, form::TyKind, TypeTable}; }
+mod types { pub(crate) use crate::{adapters::*, dense::materialize, form::{Layout, TyKind}, TypeTable}; }
 mod shapes { pub(crate) use crate::adapters::TypeName; }
 mod source { pub(crate) use crate::adapters::ClassId; }
 use vstd::prelude::verus;
@@ -28,7 +28,7 @@ pub open spec fn space() -> bool { !cfg!(ignore_space) }
 }
 
 checked!(index, "../runtime/abi/src/json/index.rs", "index.rs");
-use index::{array_index, array_position};
+use index::{array_index, array_position, length_key, names_length};
 checked!(join, "../runtime/abi/src/join.rs", "join.rs");
 checked!(execution, "../crates/perry-frontend/src/narrowing/execution.rs", "execution.rs");
 use execution::{Delivery, Execution};
@@ -95,7 +95,7 @@ use shape::RegexShape;
 checked!(catalog, "../crates/perry-mir/src/types/kinds/catalog.rs");
 use catalog::ValueKind;
 checked!(form, "../crates/perry-frontend/src/engine/types/idx/form.rs", "form.rs");
-use form::TyKind;
+use form::{Layout, TyKind};
 type TypeTable = adapters::Table<TyKind>;
 checked!(fields, "../crates/perry-frontend/src/engine/types/fields.rs", "fields.rs");
 checked!(unions, "../crates/perry-frontend/src/engine/types/unions.rs", "unions.rs");

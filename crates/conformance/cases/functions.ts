@@ -1,0 +1,58 @@
+{
+  type Rule = (value: string) => string;
+  interface Hooks { before?: Rule; after: Rule | null }
+  const run = (task?: () => number) => task ? task() : -1;
+  const once = <T>(make: () => T) => () => make();
+  const apply = <A, B>(step: (input: A) => B, input: A): B => step(input);
+  const wrap = (text: string, hooks: Hooks) => {
+    const before = hooks.before?.(text) ?? text;
+    return hooks.after ? hooks.after(before) : before;
+  };
+  const loud: Rule = text => text.toUpperCase();
+  const plain: Hooks = { after: null };
+  const marked: Hooks = { before: text => text + "!", after: loud };
+  console.log("function-slots", run(), run(() => 2), once(() => 1)() + 1, once(() => "x")(),
+    apply((x: number) => x + 1, 4), apply(text => text + "b", "a"), wrap("a", plain), wrap("a", marked),
+    marked.after === loud, plain.after === marked.after);
+  Promise.resolve(() => 3).then(make => console.log("function-promise", make() + 1));
+}
+
+{
+  type Callback = () => number;
+  class Hooks {
+    before?: Callback;
+    after: Callback | undefined;
+  }
+  const bare = new Hooks();
+  const set = new Hooks();
+  set.before = () => 1;
+  set.after = () => 2;
+  const chosen = (given: boolean) => {
+    let callback: Callback | undefined;
+    if (given) callback = () => 3;
+    return callback;
+  };
+  const listed = (given: boolean) => {
+    let items: any;
+    if (given) items = [1];
+    return items;
+  };
+  console.log("function-unset", bare.before?.(), typeof bare.after, set.before() + set.after(), chosen(true)?.(), chosen(false)?.(), listed(true)?.length, listed(false)?.length);
+}
+
+{
+  const double = (n: number) => n * 2;
+  const caught = (raise: () => void): any => {
+    try {
+      raise();
+    } catch (reason) {
+      return reason;
+    }
+  };
+  const thrown = caught(() => {
+    throw double;
+  });
+  const refused = caught(() => structuredClone(double));
+  console.log("function-boxed", typeof thrown, thrown(4), thrown === double, refused.name);
+  Promise.reject(double).catch((reason) => console.log("function-rejected", reason(5)));
+}

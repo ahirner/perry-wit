@@ -1,5 +1,5 @@
 /// The array index a key names (a canonical decimal below 2³² − 1), if any.
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |i: u32| out == Some(i) <==> #[trigger] array_position(key@, i)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match out { Some(i) => array_position(key@, i), None => forall |i: u32| !#[trigger] array_position(key@, i) }))]
 pub fn array_index(key: &[u8]) -> Option<u32> {
     if key.is_empty() || key.len() > 10 || (key[0] == b'0' && key.len() > 1) {
         return None;
@@ -18,4 +18,9 @@ pub fn array_index(key: &[u8]) -> Option<u32> {
     } else {
         None
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == (key@ =~= length_key())))]
+pub fn names_length(key: &[u8]) -> bool {
+    matches!(key, [b'l', b'e', b'n', b'g', b't', b'h'])
 }

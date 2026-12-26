@@ -1,15 +1,12 @@
 //! Instance facts attached to their original expression sites.
 use super::*;
 use crate::engine::solve::{CallTarget, FunctionTarget, FunctionValue, SiteResolution};
-use crate::engine::types::{CaptureConversionSpan, FuncIdentity, Pool};
-use crate::engine::{ClosureValue, EnvironmentField, solve::ValueCoercion};
 use crate::source::CallerKind;
 
 impl<'h> InstancePlanner<'h, '_, '_> {
     pub(super) fn finalize_bodies(&mut self) -> Result<()> {
         let mut rows = Vec::new();
         let mut locals = Vec::new();
-        let mut conversions = Pool::default();
         for instance in self.solved.instances.ids() {
             if !self.solved.live_instances.contains(instance.index()) {
                 continue;
@@ -55,13 +52,9 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                         }
                     }
                     Some(SiteResolution::Closure(ident)) => {
-                        let elided = site.conversion.is_some_and(|c| !c.reads_operand());
-                        site.resolution = if self.is_env_template(ident.template) && !elided {
-                            Some(SiteResolution::Environment(self.closure_value(
-                                instance,
-                                ident,
-                                &mut conversions,
-                            )?))
+                        site.resolution = if self.is_env_template(ident.template) {
+                            self.environment(ident)?;
+                            Some(SiteResolution::Environment(ident))
                         } else {
                             None
                         };
@@ -75,7 +68,8 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                             self.plans.builtin_value_reads.insert(arm.index());
                         }
                         let env = if self.is_env_template(identity.template) {
-                            Some(self.closure_value(instance, identity, &mut conversions)?)
+                            self.environment(identity)?;
+                            Some(identity)
                         } else {
                             None
                         };
@@ -91,8 +85,8 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     _ => {}
                 }
                 if site.narrowed.is_some()
-                    || site.erased
-                    || site.conversion.is_some()
+                    || site.function.is_some()
+                    || site.protocol
                     || site.resolution.is_some()
                     || site.throw_payload.is_some()
                 {
@@ -106,50 +100,6 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 instance,
             );
         }
-        self.plans.capture_conversions = conversions;
         Ok(())
-    }
-
-    fn closure_value(
-        &mut self,
-        instance: InstanceId,
-        ident: FuncIdentity,
-        pool: &mut Pool<CaptureConversionSpan, (LocalId, ValueCoercion)>,
-    ) -> Result<ClosureValue> {
-        let layout = self.environment(ident)?;
-        let conversions = if matches!(ident.capture_owner, CaptureOwner::Template(..)) {
-            pool.extend(
-                self.plans.environment_fields[layout.fields]
-                    .iter()
-                    .filter_map(|field| {
-                        let &EnvironmentField::Capture {
-                            local,
-                            ty,
-                            cell: false,
-                        } = field
-                        else {
-                            return None;
-                        };
-                        let (_, source) = self.local_value(
-                            CaptureOwner::Instance(instance),
-                            self.index.local_idx(local)?,
-                        )?;
-                        let conversion = ValueCoercion::into_union(
-                            self.types,
-                            source,
-                            ty,
-                            &self.index.capture_free_templates,
-                            &self.solved.escaping_env_templates,
-                        )?;
-                        Some((local, conversion))
-                    }),
-            )
-        } else {
-            Default::default()
-        };
-        Ok(ClosureValue {
-            identity: ident,
-            conversions,
-        })
     }
 }

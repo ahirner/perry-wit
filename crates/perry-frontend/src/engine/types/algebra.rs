@@ -61,12 +61,17 @@ impl TypeTable {
         true
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == vacant(ty)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == nullish(ty)))]
     pub(crate) fn is_nullish_only(&self, ty: Ty) -> bool {
         self.alternatives(ty).iter().all(
-            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == ty.absence().is_some()))]
+            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == absent(*ty).is_some()))]
             |ty: &Ty| -> bool { ty.absence().is_some() },
         )
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == vacant(ty)))]
+    pub(crate) fn is_vacant(&self, ty: Ty) -> bool {
+        matches!(ty, Ty::BOTTOM | Ty::NEVER) || self.is_nullish_only(ty)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.reference == refers(ty), out.function == calls(ty)))]
@@ -77,11 +82,11 @@ impl TypeTable {
             absent: None,
         };
         let members = self.alternatives(ty);
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant flags.reference == (exists |i: int| 0 <= i < it.index@ && form::<TyKind>(#[trigger] members@[i]).refers()), flags.function == (exists |i: int| 0 <= i < it.index@ && form::<TyKind>(#[trigger] members@[i]) is Func)))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant flags.reference == (exists |i: int| 0 <= i < it.index@ && form::<TyKind>(#[trigger] members@[i]).refers()), flags.function == (exists |i: int| 0 <= i < it.index@ && runs(#[trigger] members@[i]))))]
         for &member in members {
             let kind = self.form(member);
             flags.reference |= kind.refers();
-            flags.function |= kind.function().is_some();
+            flags.function |= self.callee(member).is_some();
             flags.absent = flags.absent.join(member.absence());
         }
         flags

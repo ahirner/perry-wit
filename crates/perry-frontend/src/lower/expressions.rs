@@ -1,5 +1,6 @@
 //! Expressions: the dispatch over HIR expressions, and locals, literals and member reads.
 use super::*;
+use crate::engine::solve::SiteResolution;
 use crate::lower::classes::StaticField;
 use perry_mir::join::Monotone;
 
@@ -430,18 +431,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Expr::JsonParse(text) => self.parse_json_text(ctx, text, expected)?,
             Expr::JsonParseTyped { text, ty, .. } => {
-                let target = if matches!(ty, HirType::Any | HirType::Unknown) {
-                    expected.unwrap_or_else(|| JsonType::get(ctx).into())
-                } else {
-                    self.shapes
-                        .resolved_binding(
-                            self.shapes
-                                .specialization
-                                .instances
-                                .expressions()
-                                .annotation(expr)?,
-                        )?
-                        .expected_type(ctx)
+                let target = match self.site(expr)?.resolution {
+                    Some(SiteResolution::ResultType(target))
+                        if !matches!(ty, HirType::Any | HirType::Unknown) =>
+                    {
+                        self.shapes.resolved_binding(target)?.expected_type(ctx)
+                    }
+                    _ => expected.unwrap_or_else(|| JsonType::get(ctx).into()),
                 };
                 let parsed = self.parse_json_text(ctx, text, Some(target))?;
                 let decoded = self.fit(ctx, parsed, target)?;
@@ -585,7 +581,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
             }
             Expr::New { byte_offset, .. }
-                if let Some(class) = self.shapes.symbol(expr).and_then(|s| s.instance()) =>
+                if let Some(class) = self.shapes.symbol(expr).and_then(|s| s.instance) =>
             {
                 self.class_new(ctx, class, expr)
                     .map_err(|error| self.shapes.annotate_call(error, *byte_offset))?
@@ -743,7 +739,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Option<Value>> {
         if matches!(
             self.local_storage(id),
-            Some(crate::engine::Storage::ErasedFunction(_))
+            Some(crate::engine::Storage::ErasedFunction { .. })
         ) {
             self.discard_function_operand(ctx, value)?;
             return Ok(None);

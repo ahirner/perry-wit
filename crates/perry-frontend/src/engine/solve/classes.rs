@@ -38,24 +38,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.index.expressions.symbol(self.decls, expr)?.class_id()
     }
 
-    pub(super) fn resolve_class_inst(
-        &mut self,
-        inst_id: InstanceId,
-        stripped: Ty,
-        byte_offset: u32,
-    ) -> Result<Option<ClassInstId>> {
-        match self.types.kind(stripped) {
-            TyKind::ClassInst(id) => Ok(Some(id)),
-            TyKind::Named(id) => self
-                .decls
-                .symbol(id)
-                .and_then(|s| s.class_id())
-                .map(|cid| self.request_class_inst(cid, &[], byte_offset, Some(inst_id)))
-                .transpose(),
-            _ => Ok(None),
-        }
-    }
-
     pub(super) fn eval_new(
         &mut self,
         s: &mut EvalState,
@@ -120,10 +102,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             self.check_host_arguments(s, class_name, &arg_tys, byte_offset)?;
         }
-        Ok(if class_name == "SuppressedError" {
-            self.types.named(self.ctx, "Error")
-        } else {
-            self.types.named(self.ctx, class_name)
+        Ok(match Home::class(class_name) {
+            Some(home) => self.types.native(home),
+            None if class_name == "SuppressedError" => self.types.native(Home::ErrorPrototype),
+            None => {
+                let name = shapes::TypeName::new(self.ctx, class_name.to_owned());
+                self.types.collection(Collection::Unknown(name), &[])
+            }
         })
     }
 
@@ -148,7 +133,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             let mut bindings = vec![Ty::OPEN; count];
             if let Some(ctor_tid) = self.index.class(cid).ctor {
                 let ctor_view = self.index.view(ctor_tid);
-                self.unify_params(ctor_view, arg_tys, GenericOwner::Class(cid), &mut bindings)?;
+                let parameters = &self.index.class(cid).declaration.type_params;
+                self.unify_params(ctor_view, arg_tys, (parameters, &[]), &mut bindings);
             }
             bindings
         } else {
@@ -266,13 +252,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Construction::Dynamic(_) => Ty::DYNAMIC,
                 _ => args.get(i).copied().unwrap_or(Ty::VOID),
             };
-            let declared = self.index.local_idx(param.id).map(|local| {
-                self.index.substitute(
-                    self.types,
-                    self.index.locals.rows[local].declared,
-                    &self.type_bindings[ctor],
-                )
-            });
+            let declared =
+                (self.index.local_idx(param.id)).map(|local| self.declared_local(ctor, local));
             if let Some(declared) = declared.filter(|&ty| !self.fixes_slot(ty)) {
                 let value = self.types.widened(source);
                 let stored = self.stored_layout(declared, value);
@@ -325,24 +306,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.reflective_instance(reader, class) {
             Ty::DYNAMIC
         } else {
-            self.types.class_inst(class)
-        }
-    }
-
-    pub(super) fn field_annotation(
-        &mut self,
-        class: ClassId,
-        arguments: Ty,
-        field: &perry_hir::ir::ClassField,
-        annotation: Ty,
-    ) -> Ty {
-        let scope = TypeScope {
-            declaration: GenericOwner::Class(class),
-            arguments,
-        };
-        match field.ty {
-            HirType::Any | HirType::Unknown | HirType::Function(_) => Ty::OPEN,
-            _ => self.index.substitute(self.types, annotation, &[scope]),
+            self.class_insts[class].ty
         }
     }
 
@@ -353,52 +317,22 @@ impl<'h, 'a> Solver<'h, 'a> {
         byte_offset: u32,
         caller: Option<InstanceId>,
     ) -> Result<ClassInstId> {
-        let inputs = self.types.tuple(type_args);
-        // A class instance keeps its identity as later writes refine its fields' array storage.
-        let args_key = self.argument_key(inputs);
-        let key = (class, args_key);
-        if let Some(&id) = self.class_index.get(&key) {
-            self.types.connect(inputs, self.class_insts[id].args);
-            return Ok(id);
+        let id = self.class_instance(class, type_args, None);
+        self.settle_names();
+        self.initialize_class(id, byte_offset, caller)?;
+        Ok(id)
+    }
+
+    pub(super) fn initialize_class(
+        &mut self,
+        cinst_id: ClassInstId,
+        byte_offset: u32,
+        caller: Option<InstanceId>,
+    ) -> Result<()> {
+        if std::mem::replace(&mut self.class_insts[cinst_id].constructed, true) {
+            return Ok(());
         }
-        let cinfo = self.index.class(class);
-        let hir_class = cinfo.declaration;
-
-        let fields: Vec<_> = (cinfo.fields.iter())
-            .map(|&(field, annotation)| {
-                let ty = self.field_annotation(class, inputs, field, annotation);
-                let kind = self.types.kind(ty);
-                if self.index.hierarchy_annotation(self.decls, kind) {
-                    Ty::DYNAMIC
-                } else if self.fixes_slot(ty) {
-                    self.realize(Ty::BOTTOM, ty)
-                } else {
-                    Ty::BOTTOM
-                }
-            })
-            .collect();
-        let field_locs = self.facts.alloc_locations(fields.into_iter());
-        let next_idx = self.class_insts.len();
-        let emitted_name = if !self.class_insts.iter().any(|c| c.class == class) {
-            hir_class.name.clone()
-        } else {
-            format!("{}__inst_{next_idx}", hir_class.name)
-        };
-
-        let cinst_id = self.class_insts.push(ClassInst {
-            ty: self.types.named(self.ctx, &emitted_name),
-            class,
-            args: inputs,
-            field_locs,
-            initializer: None,
-            parent: None,
-            mode: ClassMode::Native,
-            ctor_inst: None,
-            emitted_name,
-        });
-        self.class_index.insert(key, cinst_id);
-        self.facts.mark(Fact::ClassInstances(class));
-
+        let cinfo = self.index.class(self.class_insts[cinst_id].class);
         let mut activate = |template| {
             self.request_instance(
                 InstanceReq::new(template, &[], caller)
@@ -412,7 +346,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let instance = &mut self.class_insts[cinst_id];
         instance.initializer = initializer;
         instance.ctor_inst = constructor;
-        Ok(cinst_id)
+        Ok(())
     }
 
     pub(super) fn materialize_class(

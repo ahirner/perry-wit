@@ -966,6 +966,7 @@ export function create(prototype, properties): any {
 }
 
 declare function json_copy_keys(source: unknown): unknown[];
+declare function json_typed_array_range(source: unknown, start: number, end: number, copied: number | undefined): any;
 declare function json_set(object: unknown, key: unknown, value: unknown): void;
 
 /** Snapshot keys, then check each property after the preceding getter and setter have run. */
@@ -991,11 +992,19 @@ export function cloneData(source: any): any {
 }
 
 function cloneValue(source: any, copies: Map<unknown, unknown>): any {
+  if (typeof source === "function" || typeof source === "symbol") {
+    const error: any = new Error("The value could not be cloned");
+    error.name = "DataCloneError";
+    throw error;
+  }
   if (source === null || typeof source !== "object") return source;
   const cached = copies.get(source);
   if (cached !== undefined) return cached;
-  const target: any = Array.isArray(source) ? new Array(source.length) : {};
+  const elements = json_typed_array_checked_length(source);
+  const target: any = elements >= 0 ? json_typed_array_range(source, 0, elements, elements)
+    : Array.isArray(source) ? new Array(source.length) : {};
   copies.set(source, target);
+  if (elements >= 0) return target;
   const keys = Object.keys(source);
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];

@@ -54,11 +54,17 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     /// Iteration reads the slots of a tuple as the items of one list.
     pub(super) fn as_list(&mut self, ty: Ty) -> Ty {
+        self.reshape(ty, u32::MAX)
+    }
+
+    /// Makes each shorter tuple a list.
+    pub(super) fn reshape(&mut self, ty: Ty, extent: u32) -> Ty {
         for arm in self.types.alternatives(ty).to_vec() {
             if self.types.object_of(arm).is_some()
-                && matches!(self.types.kind(arm), TyKind::Tuple(_))
+                && let Some(Layout::Tuple(slots)) = self.types.layout(arm)
+                && self.types.ty_slice(slots).len() < extent as usize
             {
-                self.types.store(arm, TyKind::Array(Ty::NEVER));
+                self.types.store(arm, Layout::Array(Ty::NEVER));
             }
         }
         self.types.canonical(ty)
@@ -96,8 +102,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             if mode != ArgumentMode::Single
                 && (matches!(expr, Expr::IndexGet { .. })
                     || self.types.strip_nullish(ty).1.is_some()
-                    || (self.types.instance_test(self.ctx, ty, "Array") != Some(true)
-                        && !matches!(self.types.kind(ty), TyKind::Tuple(_))))
+                    || (self.types.instance_test(ty, "Array") != Some(true)
+                        && !matches!(self.types.layout(ty), Some(Layout::Tuple(_)))))
             {
                 non_sequence_apply = true;
             }
@@ -193,7 +199,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             if matches!(object, Expr::GlobalGet(0))
                 && matches!(name, "log" | "info" | "debug" | "error" | "warn")
             {
-                self.eval_args(s, args)?;
+                for (arg, ty) in args.iter().zip(self.eval_args(s, args)?) {
+                    self.box_function(s.inst, arg, ty);
+                }
                 return Ok(Ty::VOID);
             }
             if name == "toWeb"
@@ -206,7 +214,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 )
             {
                 self.eval_args(s, args)?;
-                return Ok(self.types.named(self.ctx, "WritableStream"));
+                return Ok(self.types.native(Home::WritableStreamPrototype));
             }
         }
         let key = hir_compat::MemberKey::Named(name, byte_offset);
@@ -221,7 +229,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.eval_object(s, object, key)?
         };
         let present = self.types.strip_nullish(obj_ty).0;
-        let obj_ty = if matches!(self.types.kind(present), TyKind::Tuple(_))
+        let obj_ty = if matches!(self.types.layout(present), Some(Layout::Tuple(_)))
             && self
                 .member_function(present, BuiltinKey::Name(name))?
                 .is_some()
@@ -235,13 +243,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::BOTTOM);
         }
         let (stripped, _) = self.types.strip_nullish(obj_ty);
-        let stripped = self.member_receiver(stripped);
 
         if self.hir.declarations.using_sites.contains(&byte_offset)
             && matches!(name, "__perry_using_check__" | "__perry_dispose__")
         {
             let resource = self.resource_owner(stripped);
-            let class = self.resolve_class_inst(s.inst, stripped, byte_offset)?;
+            let class = self.types.class_of(stripped);
             let disposer = class.and_then(|id| self.disposal_template(id));
             if name == "__perry_using_check__" {
                 if !matches!(call.args.plain(), Some([Expr::Bool(false)])) {
@@ -313,7 +320,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return self.eval_dynamic_method(s, call, object, stripped, name);
         }
-        let class = self.resolve_class_inst(s.inst, stripped, byte_offset)?;
+        let class = self.types.class_of(stripped);
         let method = class.and_then(|id| {
             let class = self.class_insts[id].class;
             self.index.prototype_member(class, name, MemberKind::Method)
@@ -375,7 +382,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             });
         }
         let is_known_js_cb_method = matches!(name, "then" | "catch" | "finally" | "groupBy");
-        let is_collection = matches!(self.types.kind(stripped), TyKind::Array(_))
+        let is_collection = matches!(self.types.layout(stripped), Some(Layout::Array(_)))
             || self.collection_kind(stripped).is_some();
         let skip_host_cb = is_collection || (self.types.is_open(stripped) && is_known_js_cb_method);
         if hir_compat::has_source_offset(byte_offset) && !skip_host_cb {

@@ -171,6 +171,17 @@ pub(crate) fn member(callee: &Expr) -> Option<(&Expr, MemberKey<'_>)> {
     }
 }
 
+/// The binding or function whose declaration decides the type of a read.
+pub(crate) fn declared_source(mut read: &Expr) -> Option<&Expr> {
+    loop {
+        read = match read {
+            Expr::LocalGet(_) | Expr::FuncRef(_) => return Some(read),
+            Expr::Call { callee, .. } => callee,
+            _ => member(read)?.0,
+        };
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Access<'h> {
     Read,

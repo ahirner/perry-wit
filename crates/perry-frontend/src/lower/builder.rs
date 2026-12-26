@@ -167,6 +167,9 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             Body::Native(body) => {
                 use crate::engine::NativeBody;
                 let args = self.entry.deref(ctx).arguments().collect::<Vec<_>>();
+                if signature.await_initialization {
+                    self.await_initialization(ctx)?;
+                }
                 match body {
                     NativeBody::Export { target, wit_result } => {
                         self.export_adapter(ctx, *target, *wit_result, args)?
@@ -189,22 +192,27 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             self.bind_argument(ctx, param, value)?;
         }
         if signature.await_initialization {
-            let promise = self.intrinsic(ctx, Intrinsic::ModuleInitialize, vec![]);
-            let await_ = AwaitOp::new(ctx, promise).to_diag(ctx)?;
-            self.emit_value(await_, ctx);
+            self.await_initialization(ctx)?;
         }
         if matches!(signature.body, Body::Initializer(_)) {
             self.initialize_function_meta(ctx);
             self.initialize_builtins(ctx)?;
             for id in self.shapes.specialization.instances.static_fields() {
                 let storage = self.local_storage(id);
-                if !matches!(storage, Some(crate::engine::Storage::ErasedFunction(_))) {
+                if !matches!(storage, Some(crate::engine::Storage::ErasedFunction { .. })) {
                     self.binding(ctx, id, None, storage)?;
                 }
             }
         }
         self.statements(ctx, statements)?;
         self.implicit_return(ctx);
+        Ok(())
+    }
+
+    fn await_initialization(&mut self, ctx: &mut Context) -> Result<()> {
+        let promise = self.intrinsic(ctx, Intrinsic::ModuleInitialize, vec![]);
+        let await_ = AwaitOp::new(ctx, promise).to_diag(ctx)?;
+        self.emit_value(await_, ctx);
         Ok(())
     }
 

@@ -207,7 +207,7 @@ impl<'h> Solver<'h, '_> {
         }
         if let Expr::LocalSet(id, value) = expr {
             let ty = self.operand(value).ty;
-            let tag = self.types.typeof_tag(self.ctx, ty);
+            let tag = self.types.typeof_tag(ty);
             self.guards.assigned(
                 *id,
                 value,

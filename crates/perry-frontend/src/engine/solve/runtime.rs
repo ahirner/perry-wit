@@ -237,8 +237,8 @@ impl<'h> Solver<'h, '_> {
     pub(super) fn native_sequence(&self, ty: Ty) -> bool {
         let kind = self.types.kind(ty);
         kind.is_array()
-            || matches!(kind, TyKind::Tuple(_))
-            || builtins::typed_array(self.ctx, self.decls, kind).is_some()
+            || matches!(kind, TyKind::Layout(Layout::Tuple(_)))
+            || kind.typed_array().is_some()
     }
 
     pub(super) fn iterator_overridden(
@@ -254,7 +254,7 @@ impl<'h> Solver<'h, '_> {
             .any(|&ty| self.native_sequence(ty));
         let replaceable = sequence
             || self.may_be_object(source)
-                && builtins::iterated_element(self.ctx, self.decls, self.types, source).is_none();
+                && builtins::iterated_element(self.types, source).is_none();
         replaceable
             && self.has_property(
                 caller,
@@ -276,29 +276,30 @@ impl<'h> Solver<'h, '_> {
         if source.is_nullish_or_never() {
             return Ok(Iteration::Native(Some(Ty::NEVER)));
         }
-        let view = self.types.kind(source).iterator_view(self.ctx);
-        let read = if matches!(view, Some(perry_mir::iteration::IteratorView::Array(_)))
-            && self.facts.has_source(caller, DynamicSource::SparseArrays)
-        {
-            let layout = self.types.layout(source);
-            self.types.map_children(layout, |types, item| {
-                types.with_absences(item, Absence::Undefined)
-            })
-        } else {
-            source
+        let view = self.types.kind(source).iterator_view();
+        let sparse = matches!(view, Some(perry_mir::iteration::IteratorView::Array(_)))
+            && self.facts.has_source(caller, DynamicSource::SparseArrays);
+        let read = match self.types.layout(source) {
+            Some(layout) if sparse => {
+                let layout = (self.types).map_layout(layout, |types, item| {
+                    types.with_absences(item, Absence::Undefined)
+                });
+                self.types.describe(layout)
+            }
+            _ => source,
         };
         let element = self.iterated_item(read);
         let mut overridden = self.iterator_overridden(caller, source, operand);
         if let TyKind::Union(arms) = self.types.kind(source) {
             for id in self.types.items(arms) {
-                if let Some(view) = self.types.kind(self.types[id]).iterator_view(self.ctx) {
+                if let Some(view) = self.types.kind(self.types[id]).iterator_view() {
                     self.read_home(caller, view.home());
                     overridden = true;
                 }
             }
         }
         if overridden
-            || builtins::dynamic_view(self.ctx, self.decls, self.types, source)
+            || self.types.kind(source).is_dynamic_view()
             || matches!(source, Ty::DYNAMIC | Ty::OPEN)
                 && (self
                     .facts
@@ -317,14 +318,7 @@ impl<'h> Solver<'h, '_> {
         }
         if overridden {
             self.reach_homes(source);
-            self.record_conversion(
-                caller,
-                operand,
-                ValueCoercion::Widen {
-                    from: source,
-                    to: Ty::DYNAMIC,
-                },
-            );
+            self.site_mut(caller, operand)?.protocol = true;
         }
         if !overridden && source != Ty::DYNAMIC {
             return Ok(Iteration::Native(element));
@@ -334,7 +328,7 @@ impl<'h> Solver<'h, '_> {
 
     /// The type of the items that the native iteration of `source` yields.
     pub(super) fn iterated_item(&mut self, source: Ty) -> Option<Ty> {
-        builtins::iterated_element(self.ctx, self.decls, self.types, source)
+        builtins::iterated_element(self.types, source)
     }
 
     pub(super) fn items_of(
@@ -374,7 +368,7 @@ impl<'h> Solver<'h, '_> {
         if !self.may_be_object(ty) {
             return false;
         }
-        if let TyKind::Object { props, index: None } = self.types.kind(ty)
+        if let Some(Layout::Object { props, index: None }) = self.types.layout(ty)
             && let Some(mut fields) = self.index.expressions.object_fields(expr)
         {
             return fields.any(|(name, value)| {
@@ -445,7 +439,7 @@ impl<'h> Solver<'h, '_> {
     ) -> Result<Ty> {
         let mut conversions = [None; 2];
         for (operand, conversion) in operands.iter_mut().zip(&mut conversions) {
-            if let Some(domain) = self.types.integer_domain(self.ctx, self.decls, *operand) {
+            if let Some(domain) = self.types.integer_domain(*operand) {
                 *operand = Ty::integer_value(domain);
             } else if let Some(target) = self.primitive_member(reader, *operand, hint)? {
                 *operand = self.read_slot(reader, self.instances[target].return_loc);
@@ -513,7 +507,7 @@ impl<'h> Solver<'h, '_> {
         {
             return Ok(None);
         }
-        let date = self.types.instance_test(self.ctx, ty, "Date") == Some(true);
+        let date = self.types.instance_test(ty, "Date") == Some(true);
         let keys: &[&str] = match hint {
             "number" => &["valueOf", "toString"],
             "default" if !date => &["valueOf", "toString"],

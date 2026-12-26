@@ -28,9 +28,10 @@
 | [Unions](unions.rs) | R2 | A union admits every value of its members and names no other object or function, in one sorted form without repetition. A union of absences and types that list their functions lists its functions as well. | Scalars, regular expressions and thrown values of one kind merge. Promises beside other values and more than 256 objects become dynamic. |
 | [Type joins](joins.rs) | R2 | A join admits every value of both types without converting it, and names no object or function that neither names. A slot that becomes dynamic boxes every object and function that it held. | Termination is not proved. |
 | [Type coverage](algebra.rs) | R2 | A positive answer means that the wide type admits every value of the narrow one. The summary of a type reports exactly whether it holds references and whether it lists functions. | A negative answer can be conservative. |
-| [Absent members](fields.rs) | R2 | Adding absences keeps every value and admits the added states. Removing them loses only the states that the result reports, and adds nothing. | The caller names the states. |
+| [Absent members](fields.rs) | R2 | Adding absences keeps every value and admits the added states. Removing them reports exactly the named states that the type admits. The rest of the type has none of them, unless it admits every value. | The caller names the states. |
 | [List items](unions.rs) | R2 | The item type of a list holds the values of each of its slots, and names no other object. | Every other type has dynamic items. |
-| [Slots](slots.rs) | R2 | Storing a value keeps everything that the slot admits and adds every value that passes the slot's check. A slot that holds only `null` or `undefined` checks nothing. | Generated code performs the check. |
+| [Indexed items](unions.rs) | R2 | An index uses the item slot of a layout, or else the boxed form of the value. The type of the item stays unknown only while the value has no type or layout. | The solver supplies the slot. Lowering boxes the receiver. |
+| [Slots](slots.rs) | R2 | Storing a value keeps everything that the slot admits and adds every value that passes the slot's check. A slot that holds no present value checks nothing. | Generated code performs the check. |
 | [Stored types](locations.rs) | R2 | A write changes one slot. The slot then holds what it held and the new value, names no other object, and wakes its readers if it changed. | `Facts::set` replaces a type. The solver uses it to box a slot and to type a caught value. |
 | [Creation sites](rows.rs) | R2 | A site that has a row keeps it, whichever rows are added later. The location of the objects that an expression creates is part of its row. | The solver reads and fills the contents of a row. |
 | [Function ids](function_ids.rs) | R2 | Each id is given out once, whether it names a function of the source or one that the compiler adds. | The caller passes an id of the source as an original. |
@@ -43,9 +44,10 @@ Verus assumes the contracts in [the adapters](adapters.rs). [CI](../scripts/chec
 | Contracts | Assumption |
 | --- | --- |
 | `Table::canonical`, `Table::form`, `Table::choices`, `Table::kind`, `Table::ty_slice`, `Table::object_slice`, `Table::bytes`, `Table::numeric` | One type table serves a compilation. The kind, members and spellings of an interned entry never change. |
-| `Table::intern_kind`, `Table::type_list`, `Table::intern_properties` | Interning returns an entry with the contents that it was given. |
+| `Table::intern_kind`, `Table::type_list`, `Table::intern_properties` | Interning returns what an entry with the given contents leads to. |
 | `unique` | Equal kinds share one type. |
-| `follows` | A type leads to one type in one step. Both admit the same values, once all merges are done. Only the type of an object or a union leads to another one, and an object leads to an object. |
+| `follows` | A type leads to one type in one step. Both admit the same values, once all merges are done. A type without slots leads to itself, an object leads to an object, and any other type leads to one that differs only in the types of its slots. A union can lead to any type. |
+| `Table::callee` | An object is one function from its creation on, or never a function. |
 | `Table::link` | The two types name one object from now on. |
 | `Table::peer` | The answer is one of the given members, and both types name objects. |
 | `Table::link`, `Table::settle` | The list of types to box only grows. |
@@ -62,7 +64,7 @@ Verus assumes the contracts in [the adapters](adapters.rs). [CI](../scripts/chec
 | `BitSet`, `BitSet::default`, `BitSet::contains`, `BitSet::insert`, `BitSet::remove`, `HSet`, `HSet::default`, `HSet::insert`, `HSet::remove` | Sets of indices or keys. |
 | `<[T]>::binary_search`, `std::slice::from_ref`, `std::mem::take` | The documented behavior of the standard library. Searched keys have a total order. |
 
-The [model of types](form.rs) names an object by the location that it ends up in. Merges only move objects to that location. A description, a named type, a type parameter, a class, a variant, a timer or a WIT carrier admits values that no other type admits.
+The [model of types](form.rs) names an object by the location that it ends up in. Merges only move objects to that location. A description, a named type, a type parameter, a variant, a timer or a WIT carrier admits values that no other type admits.
 
 ### Representation
 
@@ -88,6 +90,7 @@ The [model of types](form.rs) names an object by the location that it ends up in
 | --- | --- | --- | --- |
 | [Array indices](index.rs) | R2 | A key names an array index exactly when it is the decimal spelling of a number below 2^32 − 1. No key names two indices. | Whether another key names a number follows from converting it to a number and back, which the runtime does outside the check. |
 | [Key overlap](property.rs) | R2 | Overlap accounts for shared text or symbol names and compatible index positions. Distinct concrete indices stay disjoint. Selector matching respects descriptor parts. A stored selector that can match a different key is reported as such. | The [name adapter](adapters.rs) supplies interned spellings and numeric names. |
+| [Reshaped tuples](property.rs) | R2 | A write reshapes a tuple if and only if it can name its length or an item past its end, or can remove or redefine an item. | The solver supplies the key and the tuples that the write can reach. |
 | [Direct reads](../crates/perry-frontend/src/engine/solve/property.rs) | R2 | A direct read requires an exact data slot. A conflicting member, overlapping deletion or reconfiguration, prototype change, integrity constraint or reentry blocks it. | The slot index supplies every relevant candidate. |
 | [Key projection](../crates/perry-frontend/src/engine/solve/property.rs) | R3 | Projection maps an unresolved argument to `Any`, which covers every name. Concrete keys retain their identity. | Installation and descriptor transfer share this [law](property.rs). Substituting actual arguments happens outside it. |
 | [Indirect writes](property.rs) | R3 | Every non-native write to an object records its key, whichever body created the object. A prototype write covers every key. On a possible built-in it also answers prototype questions, which a write to an unknown key does not. A fresh entry announces its row. | The solver supplies the writer, the origins and whether the receiver may be a built-in. The invocation adapter classifies calls. |
@@ -143,6 +146,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | Owner | Defect | Must fail |
 | --- | --- | --- |
 | `Selector::answers_other_keys` | Answer no for a recorded reentry | Key overlap |
+| `Selector::extent` | Let a write to any name resize every tuple | Reshaped tuples |
 | `ValueKind::converts_natively` | Convert a value union or a caught value natively | Primitive conversion |
 | `Changes::probe` | Report a match that preserves its origin as opaque | Method probes |
 | `Changes::observes` | Subscribe a miss to the named row only | Installation lookup |
@@ -167,6 +171,10 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Solver::may_resolve_natively` | Judge an array by its class only | `object_test::exports_observe_changes_that_other_exports_made` |
 | `Solver::request_instance` | Keep the arguments of a found instance apart from those of its parameters | `cases/text.ts` |
 | `Solver::request_instance` | Specialize for each empty list | `diagnostics_test::inference::generic_specialization_budget_is_per_function` |
+| `Ty::absence` | Name no absence | Absent members |
+| `sift` | Keep every member | Absent members |
+| `placed` | Let a slot without a present value check a dynamic value | Slots |
+| `Solver::fixes_slot` | Let `never` or `null` fix the layout of a slot | `cases/narrowing.ts` |
 | `Absence::beyond` | Admit `undefined` for every element of a tuple | Absent elements |
 | `Absence::beyond` | Admit no absence for a source without a fixed length | Absent elements |
 | `Body::is_detached` | Count only host entries as bodies without a call edge | Unreported changes |
@@ -280,6 +288,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Dictionary::set` | Append a row for a key that the dictionary has | `cases/inferred_dictionaries.ts` |
 | `Dictionary::remove` | Ignore the deletion | `cases/inferred_dictionaries.ts` |
 | `TypeTable::element` | Report no items for a tuple | List items |
+| `TypeTable::item` | Leave the item of a union unknown | Indexed items |
 | `with_absences` | Omit `null` when both states are added | Absent members |
 | `TypeTable::partition_absences` | Report only the last removed state | Absent members |
 | `TypeTable::join_fields` | Join a field with itself or drop a field that only the right record has | Object layouts |

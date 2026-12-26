@@ -4,7 +4,7 @@ use super::{
 };
 use crate::engine::{
     boundary::Home,
-    types::{EdgeId, ExprIdx, Ty, TyKind, TypeTable},
+    types::{EdgeId, ExprIdx, Layout, Ty, TypeTable},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -118,10 +118,10 @@ impl PropertyCall {
     ) -> Option<Ty> {
         let position = supplied(&inputs.0, inputs.1).1?;
         self.write_slot(position)?;
-        let TyKind::Generic { args, .. } = types.kind(receiver) else {
+        let Some(Layout::Collection { slots, .. }) = types.layout(receiver) else {
             return None;
         };
-        types.literal_context(*types.ty_slice(args).get(position)?)
+        types.literal_context(*types.ty_slice(slots).get(position)?)
     }
 }
 

@@ -13,25 +13,6 @@ struct Outer {
 }
 
 impl<'h> Solver<'h, '_> {
-    pub(super) fn structural_annotation(&self, ty: Ty) -> bool {
-        use shapes::generics::Declaration;
-        !self.holds_integers(ty)
-            && self.types.kind(ty).nominal().is_some_and(|(name, _)| {
-                matches!(
-                    self.decls.declaration(name),
-                    Some(Declaration::Alias(_) | Declaration::Interface(_))
-                ) || self.decls.foreign_type(self.ctx, name).is_some()
-                    || self.decls.unshadowed(name)
-                        && shapes::generics::record_utility(name.get(self.ctx))
-            })
-    }
-
-    pub(super) fn shape_of(&mut self, ty: Ty) -> Ty {
-        shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-            .structure(ty)
-            .unwrap_or(ty)
-    }
-
     /// The type of a value that `ty` describes. Its objects are those that `current` names in
     /// the same places, or new ones.
     pub(super) fn realize(&mut self, current: Ty, ty: Ty) -> Ty {
@@ -42,8 +23,7 @@ impl<'h> Solver<'h, '_> {
     }
 
     fn realize_within(&mut self, current: Ty, ty: Ty, within: &mut Vec<(Ty, Ty)>) -> Ty {
-        let kind = self.types.form(ty);
-        match kind {
+        let layout = match self.types.form(ty) {
             TyKind::Union(_) => {
                 let mut arms = self.types.alternatives(ty).to_vec();
                 for arm in &mut arms {
@@ -51,26 +31,19 @@ impl<'h> Solver<'h, '_> {
                 }
                 return self.types.union(&arms);
             }
-            TyKind::Signature { .. } => return Ty::BOTTOM,
-            TyKind::At(_) => return ty,
-            _ if self.types.is_partial(ty) => return ty,
-            _ => {}
-        }
+            TyKind::Layout(Layout::Function(_)) => return Ty::BOTTOM,
+            TyKind::Layout(layout) if !self.types.is_partial(ty) => layout,
+            _ => return ty,
+        };
         if let Some(object) = self.declared_object(ty) {
             return object;
         }
-        if self.structural_annotation(ty) {
-            let shape = self.shape_of(ty);
-            return match self.types.kind(shape) {
-                TyKind::Variant(_) => ty,
-                _ if shape == ty => ty,
-                _ => self.realize_within(current, shape, within),
-            };
-        }
-        let list = matches!(kind, TyKind::Array(item) if !self.holds_integers(item));
-        let owns_layout = list
-            || matches!(kind, TyKind::Tuple(_) | TyKind::Promise(..))
-            || self.iterable_record(kind).is_some();
+        let owns_layout = match layout {
+            Layout::Array(item) => !self.holds_integers(item),
+            Layout::Tuple(_) | Layout::Promise(..) => true,
+            Layout::Collection { class, .. } => class.record().is_some(),
+            Layout::Object { .. } | Layout::Function(_) | Layout::Instance { .. } => false,
+        };
         if !owns_layout {
             return ty;
         }
@@ -82,34 +55,24 @@ impl<'h> Solver<'h, '_> {
         }
         let peer = (self.types.alternatives(current).iter().copied())
             .find(|&arm| self.types.object_of(arm).is_some() && self.types.pairs(ty, arm));
-        let object = peer.unwrap_or_else(|| self.types.allocate(TyKind::Bottom, ty));
+        let object = peer.unwrap_or_else(|| self.types.allocate(None, ty));
         self.types.annotate(object, ty);
         within.push((ty, object));
-        let layout = self.map_slots(ty, self.types.kind(object), |solver, slot, held| {
+        let held = self.types.layout(object);
+        let layout = self.map_slots(layout, held, |solver, slot, held| {
             solver.realize_within(held.unwrap_or(Ty::BOTTOM), slot, within)
         });
         within.pop();
-        self.types.store(object, self.types.form(layout));
+        self.types.store(object, layout);
         object
     }
 
     fn holds_integers(&self, ty: Ty) -> bool {
-        (self.types.integer_domain(self.ctx, self.decls, ty)).is_some()
+        (self.types.integer_domain(ty)).is_some()
     }
 
-    pub(super) fn declared_object(&mut self, ty: Ty) -> Option<Ty> {
-        if self.types.object_of(ty).is_some() {
-            return matches!(self.types.kind(ty), TyKind::Object { .. }).then_some(ty);
-        }
-        if let Some(object) = self.types.declared(ty) {
-            return Some(object);
-        }
-        let shape = if self.structural_annotation(ty) {
-            self.shape_of(ty)
-        } else {
-            ty
-        };
-        let TyKind::Object { props, index } = self.types.form(shape) else {
+    fn declared_object(&mut self, ty: Ty) -> Option<Ty> {
+        let TyKind::Layout(Layout::Object { props, index }) = self.types.form(ty) else {
             return None;
         };
         if self.types.is_partial(ty)
@@ -117,27 +80,21 @@ impl<'h> Solver<'h, '_> {
         {
             return None;
         }
-        let known = self.types.declared(shape);
-        let object = known.unwrap_or_else(|| {
-            let object = self.types.allocate(TyKind::Bottom, ty);
-            self.types.share(object);
-            object
-        });
-        for described in [ty, shape] {
-            self.types.declare(described, object);
+        if let Some(object) = self.types.declared(ty) {
+            return Some(object);
         }
-        if known.is_none() {
-            let layout = self.map_children(shape, |solver, slot| solver.realize(Ty::BOTTOM, slot));
-            self.types.store(object, self.types.form(layout));
-        }
-        Some(object)
+        let object = self.types.allocate(None, Ty::OPEN);
+        self.types.share(object);
+        self.declare_layout(object, ty);
+        Some(self.types.canonical(object))
     }
 
     pub(super) fn declared_entry(&mut self, ty: Ty) -> Option<Ty> {
         let declared = self.declared_type(ty);
-        let shape = self.shape_of(declared);
-        match self.types.kind(shape) {
-            TyKind::Object { props, index } if self.types.object_slice(props).is_empty() => index,
+        match self.types.layout(declared) {
+            Some(Layout::Object { props, index }) if self.types.object_slice(props).is_empty() => {
+                index
+            }
             _ => None,
         }
     }
@@ -168,19 +125,20 @@ impl<'h> Solver<'h, '_> {
         &mut self,
         inst: InstanceId,
         expr: &Expr,
-        layout: TyKind,
+        layout: Layout,
     ) -> Result<Ty> {
-        let entry = self.site_mut(inst, expr)?;
-        let object = match entry.object {
-            Some(object) => object,
-            None => {
-                let object = self.types.allocate(TyKind::Bottom, Ty::OPEN);
-                self.site_mut(inst, expr)?.object = Some(object);
-                object
-            }
-        };
+        let object = self.site_object(inst, expr)?;
         self.types.store(object, layout);
         Ok(self.types.canonical(object))
+    }
+
+    fn site_object(&mut self, inst: InstanceId, expr: &Expr) -> Result<Ty> {
+        if let Some(object) = self.site_mut(inst, expr)?.object {
+            return Ok(object);
+        }
+        let object = self.types.allocate(None, Ty::OPEN);
+        self.site_mut(inst, expr)?.object = Some(object);
+        Ok(object)
     }
 
     /// The array that the expression creates. It also holds what code writes into it later.
@@ -193,7 +151,7 @@ impl<'h> Solver<'h, '_> {
         if self.array_reconfigured(inst, expr) {
             return Ok(self.array_object(inst, expr));
         }
-        let array = self.constructed(inst, expr, TyKind::Array(Ty::BOTTOM))?;
+        let array = self.constructed(inst, expr, Layout::Array(Ty::BOTTOM))?;
         self.push_element(array, element);
         self.site_mut(inst, expr)?.resolution = Some(SiteResolution::TypedArray(array));
         Ok(array)
@@ -206,17 +164,20 @@ impl<'h> Solver<'h, '_> {
         expr: &Expr,
         declared: Ty,
     ) -> Result<Ty> {
-        let object = self.constructed(inst, expr, TyKind::Bottom)?;
+        let object = self.site_object(inst, expr)?;
         self.types.annotate(object, declared);
-        let layout = self.map_slots(declared, self.types.kind(object), |solver, slot, held| {
-            let held = held.unwrap_or(Ty::BOTTOM);
-            if slot == Ty::DYNAMIC {
-                held
-            } else {
-                solver.realize(held, slot)
-            }
-        });
-        self.types.store(object, self.types.form(layout));
+        if let Some(layout) = self.types.layout(declared) {
+            let held = self.types.layout(object);
+            let layout = self.map_slots(layout, held, |solver, slot, held| {
+                let held = held.unwrap_or(Ty::BOTTOM);
+                if slot == Ty::DYNAMIC {
+                    held
+                } else {
+                    solver.realize(held, slot)
+                }
+            });
+            self.types.store(object, layout);
+        }
         Ok(self.types.canonical(object))
     }
 
@@ -228,8 +189,8 @@ impl<'h> Solver<'h, '_> {
 
     pub(super) fn annotate_lists(&mut self, declared: Ty, value: Ty) {
         let [declared, value] = [declared, value].map(|ty| self.types.strip_nullish(ty).0);
-        if let TyKind::Array(item) = self.types.kind(declared)
-            && let TyKind::Array(slot) = self.types.kind(value)
+        if let Some(Layout::Array(item)) = self.types.layout(declared)
+            && let Some(Layout::Array(slot)) = self.types.layout(value)
             && self.types.object_of(value).is_some()
             && self.types.annotation(value) == Ty::OPEN
         {
@@ -258,8 +219,7 @@ impl<'h> Solver<'h, '_> {
         if shared { arms } else { Vec::new() }
     }
 
-    /// Whether `slot` holds `object` without a record between, which alone has a recursive
-    /// machine layout.
+    /// Whether `slot` holds `object` without a record between.
     fn nests(&self, slot: Ty, object: Ty) -> bool {
         let mut seen = BitSet::default();
         let mut pending = vec![slot];
@@ -268,7 +228,7 @@ impl<'h> Solver<'h, '_> {
                 if arm == object {
                     return true;
                 }
-                if self.types.closed_record(arm).is_none() && seen.insert(arm.index()) {
+                if !self.types.has_record(arm) && seen.insert(arm.index()) {
                     pending.extend(self.types.children(self.types.kind(arm)));
                 }
             }
@@ -280,11 +240,10 @@ impl<'h> Solver<'h, '_> {
     pub(super) fn choose_formats(&mut self) -> bool {
         for object in self.types.objects() {
             self.box_slots(object);
-            if self.types.closed_record(object).is_some() {
+            if self.types.has_record(object) {
                 continue;
             }
-            let layout = self.types.layout(object);
-            let boxed = self.map_children(layout, |solver, slot| {
+            self.map_object(object, |solver, slot| {
                 if solver.nests(slot, object) {
                     solver.make_dynamic(slot);
                     Ty::DYNAMIC
@@ -292,9 +251,6 @@ impl<'h> Solver<'h, '_> {
                     slot
                 }
             });
-            if boxed != layout {
-                self.types.store(object, self.types.form(boxed));
-            }
         }
         self.types.link_equal();
         self.share_records();
@@ -338,8 +294,11 @@ impl<'h> Solver<'h, '_> {
                 self.types.carry(arm, carrier);
                 let stored = self.types.as_stored(record, &slots);
                 if stored != record {
-                    let layout = self.types.record_type(stored);
-                    self.types.store(arm, self.types.form(layout));
+                    let layout = Layout::Object {
+                        props: stored,
+                        index: None,
+                    };
+                    self.types.store(arm, layout);
                 }
             }
         }
@@ -353,12 +312,16 @@ impl<'h> Solver<'h, '_> {
     ) -> Option<Ty> {
         let mut stored = None;
         for arm in self.types.alternatives(object).to_vec() {
-            let position = match self.types.kind(arm) {
-                TyKind::Tuple(_) => property.and_then(|name| name.parse().ok()),
-                TyKind::Object { props, index } if self.types.object_slice(props).is_empty() => {
+            let position = match self.types.layout(arm) {
+                Some(Layout::Tuple(_)) => property.and_then(|name| name.parse().ok()),
+                Some(Layout::Object { props, index })
+                    if self.types.object_slice(props).is_empty() =>
+                {
                     index.map(|_| 0)
                 }
-                TyKind::Object { props, index: None } => property.and_then(|name| {
+                Some(
+                    Layout::Object { props, index: None } | Layout::Instance { fields: props, .. },
+                ) => property.and_then(|name| {
                     self.types
                         .named_field(props, 0, name)
                         .map(|(position, _)| position)
@@ -376,27 +339,32 @@ impl<'h> Solver<'h, '_> {
 
     fn write_slot(&mut self, object: Ty, position: usize, value: Ty) -> Option<Ty> {
         self.types.object_of(object)?;
-        let slot = self.types.children(self.types.kind(object)).nth(position)?;
-        let annotation = self.types.form(self.types.annotation(object));
-        let declared = match (annotation, self.types.kind(object)) {
-            (TyKind::Open, _) => Ty::OPEN,
-            (TyKind::Generic { args, .. }, TyKind::Generic { .. }) => {
-                self.types.ty_slice(args)[position]
+        let layout = self.types.layout(object)?;
+        let slot = self.types.children(layout).nth(position)?;
+        let annotation = self.types.annotation(object);
+        let declared = match (self.types.layout(annotation), layout) {
+            _ if annotation == Ty::OPEN => Ty::OPEN,
+            (Some(Layout::Collection { slots, .. }), Layout::Collection { .. }) => {
+                self.types.ty_slice(slots)[position]
+            }
+            (Some(Layout::Instance { fields, .. }), _) => {
+                self.types.object_slice(fields)[position].ty
             }
             _ => slot,
         };
         self.annotate_lists(declared, value);
-        let stored = self.slot_layout((declared, slot), value);
+        let stored = match layout {
+            Layout::Instance { .. } if value == Ty::DYNAMIC => value,
+            _ => self.slot_layout((declared, slot), value),
+        };
         let mut slots = 0..;
-        let layout = self.types.layout(object);
-        let layout = self.types.map_children(layout, |_, slot| {
+        self.map_object(object, |_, slot| {
             if slots.next() == Some(position) {
                 stored
             } else {
                 slot
             }
         });
-        self.types.store(object, self.types.form(layout));
         self.types.children(self.types.kind(object)).nth(position)
     }
 
@@ -414,9 +382,9 @@ impl<'h> Solver<'h, '_> {
                 Ty::OPEN
             } else {
                 let value = self.realize(slot, value);
-                (self.types).normalize_for_storage(self.ctx, self.decls, value)
+                (self.types).normalize_for_storage(value)
             };
-            self.types.store(arm, TyKind::Array(item));
+            self.types.store(arm, Layout::Array(item));
         }
         pushed
     }
@@ -427,20 +395,16 @@ impl<'h> Solver<'h, '_> {
         for arm in self.types.alternatives(collection).to_vec() {
             if self.types.object_of(arm).is_some() {
                 let mut slots = slots.iter().copied();
-                let layout = self.types.layout(arm);
-                let layout =
-                    (self.types).map_children(layout, |_, slot| slots.next().unwrap_or(slot));
-                self.types.store(arm, self.types.form(layout));
+                self.map_object(arm, |_, slot| slots.next().unwrap_or(slot));
             }
         }
     }
 
     pub(super) fn iterable_record(&self, kind: TyKind) -> Option<IterableRecord> {
-        let (name, _) = kind.nominal()?;
-        if !self.decls.unshadowed(name) {
-            return None;
+        match kind {
+            TyKind::Layout(Layout::Collection { class, .. }) => class.record(),
+            _ => None,
         }
-        IterableRecord::from_type_name(name.get(self.ctx))
     }
 
     pub(super) fn collection_kind(&self, ty: Ty) -> Option<crate::source::CollectionKind> {
@@ -454,7 +418,7 @@ impl<'h> Solver<'h, '_> {
     pub(super) fn array_annotation(&mut self, declared: Ty) -> bool {
         let present = self.types.strip_nullish(declared).0;
         let kind = self.types.kind(present);
-        kind.is_array() || matches!(kind, TyKind::Tuple(_))
+        kind.is_array() || matches!(kind, TyKind::Layout(Layout::Tuple(_)))
     }
 
     pub(super) fn needs_array_properties(
@@ -469,43 +433,34 @@ impl<'h> Solver<'h, '_> {
     /// Whether the annotation of a slot fixes its layout. A primitive and a native object have
     /// one layout in the whole program. Every other object fixes its own.
     pub(super) fn fixes_slot(&mut self, ty: Ty) -> bool {
-        if !self.types.fixes_layout(ty) {
+        if !self.types.fixes_layout(ty) || self.types.is_vacant(ty) {
             return false;
         }
-        let shape = self.shape_of(ty);
-        self.types
-            .integer_domain(self.ctx, self.decls, ty)
-            .is_some()
-            || self.types.alternatives(shape).iter().all(|&member| {
-                !self.types.may_reference(member)
-                    || builtins::native_kind(self.ctx, self.decls, self.types.kind(member))
-                        .is_some()
+        self.types.integer_domain(ty).is_some()
+            || self.types.alternatives(ty).iter().all(|&member| {
+                !self.types.may_reference(member) || self.types.kind(member).native().is_some()
             })
     }
 
     /// The type of a slot declared as `declared` that receives `value`. A value keeps its objects.
     pub(super) fn stored_layout(&mut self, declared: Ty, value: Ty) -> Ty {
-        if value == Ty::DYNAMIC
-            && builtins::dynamic_view(self.ctx, self.decls, self.types, declared)
-        {
+        if value == Ty::DYNAMIC && self.types.kind(declared).is_dynamic_view() {
             return declared;
         }
         if self.types.is_open(declared) {
             return value;
         }
-        let integers =
-            matches!(self.types.kind(declared), TyKind::Array(item) if self.holds_integers(item));
-        let domain = self.types.integer_domain(self.ctx, self.decls, declared);
+        let integers = matches!(self.types.layout(declared), Some(Layout::Array(item)) if self.holds_integers(item));
+        let domain = self.types.integer_domain(declared);
         if integers || domain.is_some_and(|domain| value == Ty::integer_value(domain)) {
             return declared;
         }
         if self.fixes_slot(declared) {
-            let shape = self.shape_of(declared);
-            let base = (self.types).normalize_for_storage(self.ctx, self.decls, shape);
+            let base = (self.types).normalize_for_storage(declared);
             if self.types.covers_alternatives(base, value) {
-                return shape;
+                return declared;
             }
-            return placed(self.types, shape, value);
+            return placed(self.types, declared, value);
         }
         value
     }
@@ -548,14 +503,17 @@ impl<'h> Solver<'h, '_> {
     /// own, and so does an object that nothing was written to.
     fn described(&mut self, ty: Ty, outer: &mut Outer) -> Ty {
         let ty = self.types.canonical(ty);
+        if let Some(callee) = self.types.callee(ty) {
+            let Callee::Body(identity) = callee else {
+                return ty;
+            };
+            let capture_owner = self.described_owner(identity.capture_owner, outer);
+            return self.types.func(FuncIdentity {
+                capture_owner,
+                ..identity
+            });
+        }
         match self.types.form(ty) {
-            TyKind::Func(identity) => {
-                let capture_owner = self.described_owner(identity.capture_owner, outer);
-                self.types.func(FuncIdentity {
-                    capture_owner,
-                    ..identity
-                })
-            }
             TyKind::Caught(reason) => {
                 let reason = self.described(reason, outer);
                 self.types.caught_value(reason)
@@ -563,17 +521,17 @@ impl<'h> Solver<'h, '_> {
             TyKind::At(_) if self.types.is_shared(ty) => ty,
             TyKind::At(_) if outer.objects.contains(&ty) => Ty::OPEN,
             TyKind::At(_) => {
-                let layout = self.types.layout(ty);
-                let slots = self.types.form(layout);
-                if !outer.shares_empty && self.types.children(slots).any(|slot| slot == Ty::BOTTOM)
+                let Some(layout) = self.types.layout(ty) else {
+                    return Ty::BOTTOM;
+                };
+                if !outer.shares_empty && self.types.children(layout).any(|slot| slot == Ty::BOTTOM)
                 {
                     return ty;
                 }
                 outer.objects.push(ty);
-                let layout =
-                    self.map_children(layout, |solver, slot| solver.described(slot, outer));
+                let layout = self.map_layout(layout, |solver, slot| solver.described(slot, outer));
                 outer.objects.pop();
-                layout
+                self.types.describe(layout)
             }
             _ => self.map_children(ty, |solver, slot| solver.described(slot, outer)),
         }

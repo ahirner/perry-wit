@@ -19,11 +19,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.types.is_open(object) || self.boxed_members(target) {
             return (!self.types.is_open(object)).then_some((object, object));
         }
-        let shape = self.shape_of(target);
         let mut objects = Vec::new();
-        for arm in self.types.alternatives(shape).to_vec() {
-            let shape = self.shape_of(arm);
-            if matches!(self.types.kind(shape), TyKind::Object { .. }) {
+        for arm in self.types.alternatives(target).to_vec() {
+            if matches!(self.types.layout(arm), Some(Layout::Object { .. })) {
                 objects.push(self.realize(Ty::BOTTOM, arm));
             }
         }
@@ -36,8 +34,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         expected: Ty,
     ) -> Option<PropertiesId> {
         let expected = self.declared_type(expected);
-        let record =
-            shapes::generics::Resolver::new(self.ctx, self.decls, self.types).record(expected, 0);
+        let record = self.types.closed_record(expected);
         if record.is_some() {
             return record;
         }
@@ -58,13 +55,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         written: &[ObjectProp],
         target: Ty,
     ) -> Vec<(Ty, PropertiesId, Option<Ty>)> {
-        let shape = self.shape_of(target);
         let record = self.types.object(written, None);
         let fresh = self.fresh_result_type(expr, record);
         let mut arms = Vec::new();
-        for arm in self.types.alternatives(shape).to_vec() {
-            let shape = self.shape_of(arm);
-            let TyKind::Object { props, index } = self.types.kind(shape) else {
+        for arm in self.types.alternatives(target).to_vec() {
+            let shape = self.declared_type(arm);
+            let Some(Layout::Object { props, index }) = self.types.layout(shape) else {
                 continue;
             };
             let named = |field: &ObjectProp| {
@@ -72,7 +68,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 fields.iter().any(|declared| declared.name == field.name)
             };
             if (index.is_some() || written.iter().all(named))
-                && self.types.accepts_result(self.ctx, self.decls, arm, fresh)
+                && self.types.accepts_result(arm, fresh)
             {
                 arms.push((arm, props, index));
             }
@@ -184,16 +180,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let previous = s.current_span;
         s.current_span = self.hir.locations.expression_span(expr).or(previous);
-        let result = self.eval_value(s, expr, expected).and_then(|mut ty| {
-            if matches!(self.types.kind(ty), TyKind::Generic { .. })
-                && let Some(scalar) =
-                    shapes::generics::Resolver::new(self.ctx, self.decls, self.types).plain(ty)
-                && (self.types.kind(scalar).scalar().is_some() || scalar == Ty::SYMBOL)
-            {
-                ty = scalar;
-            }
+        let result = self.eval_value(s, expr, expected).and_then(|ty| {
             let ty = self.created(s.inst, expr, ty);
             let value = self.complete_value(s.inst, expr, ty);
+            self.record_function(s.inst, expr, value.ty);
             consume(self, value)
         });
         s.current_span = previous;
@@ -202,6 +192,27 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.finish_writes(s.inst, site, expr);
         }
         result
+    }
+
+    fn record_function(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) {
+        let Some(site) = self.index.expressions.index(expr) else {
+            return;
+        };
+        let function = match self.types.callee(ty) {
+            Some(Callee::Body(identity))
+                if identity.zero_sized(&self.index.capture_free_templates) =>
+            {
+                Some(identity)
+            }
+            _ => None,
+        };
+        if function.is_some() {
+            self.inst_sites[inst]
+                .entry(site, SiteEntry::default)
+                .function = function;
+        } else if let Some(entry) = self.inst_sites[inst].get_mut(site) {
+            entry.function = None;
+        }
     }
 
     pub(super) fn eval_coerced(
@@ -222,11 +233,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         value: &'h Expr,
     ) -> Result<Ty> {
         let declared = local
-            .map(|id| self.index.locals.rows[id])
-            .filter(|row| row.flags.is_explicit())
-            .map(|row| {
-                (self.index).substitute(self.types, row.declared, &self.type_bindings[s.inst])
-            });
+            .filter(|&local| self.index.locals.rows[local].flags.is_explicit())
+            .map(|local| self.declared_local(s.inst, local));
         let context = declared.or_else(|| {
             let held = self.read_local_value(s.inst, local?)?;
             (self.types.names_object(held)).then(|| self.declared_type(held))
@@ -253,9 +261,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else if declared.is_none_or(|ty| !self.fixes_slot(ty)) {
             let placed = declared.map_or(val_ty, |declared| self.stored_layout(declared, val_ty));
             let escaping = self.escaping_type(placed);
-            let incoming = self
-                .types
-                .normalize_for_storage(self.ctx, self.decls, escaping);
+            let incoming = self.types.normalize_for_storage(escaping);
             let joined = self.types.join(existing, incoming);
             let joined = self.shared_slot(joined);
             self.write_local_value(s, lidx, joined)?;
@@ -399,7 +405,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.convert_to_primitive(s.inst, pattern)?;
                     }
                     self.convert_to_primitive(s.inst, flags)?;
-                    let error = self.types.named(self.ctx, "Error");
+                    let error = self.types.native(Home::ErrorPrototype);
                     self.raise_type(error);
                 }
             }
@@ -462,6 +468,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let input = self.eval_operand(s, source, None)?;
             let native = self.types.kind(input.ty).is_array();
             self.plan_runtime_call(s.inst, Runtime::CloneData)?;
+            self.box_function(s.inst, source, input.ty);
             if native && !self.array_reconfigured(s.inst, expr) {
                 self.record_site(s.inst, expr, SiteResolution::TypedArray(input.ty));
                 return Ok(input.ty);
@@ -547,7 +554,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     for &local in self.index.template_captures(step) {
                         let info = self.index.locals.rows[local];
                         if info.owner == self.instances[s.inst].template
-                            && info.declared == Ty::OPEN
+                            && info.untyped()
                             && info.rebinding == Rebinding::External
                         {
                             self.write_local_value(s, local, Ty::DYNAMIC)?;
@@ -764,7 +771,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 self.eval_expected(s, body, expected)
             }
-            Expr::Await(promise, byte_offset) => self.eval_await(s, expr, promise, *byte_offset),
+            Expr::Await(promise, _) => self.eval_await(s, expr, promise),
             Expr::ProcessNextTick { .. } => Err(self.annotate_expr_error(
                 s,
                 Diagnostic::unsupported("process.nextTick is not supported"),
@@ -854,8 +861,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Expr::JsonParseWithReviver(_, reviver) = expr {
                     self.eval_expr(s, reviver)?;
                 }
-                if matches!(expr, Expr::JsonParseTyped { .. }) {
-                    let ty = self.index.expressions.annotation(expr)?;
+                if let Expr::JsonParseTyped { ty, .. } = expr {
+                    let ty = self.written(s.inst, ty);
+                    let ty = self.types.dynamic_any(ty);
+                    self.record_site(s.inst, expr, SiteResolution::ResultType(ty));
                     Ok(ty)
                 } else {
                     let context = expected.and_then(|ty| self.types.literal_context(ty));
@@ -954,10 +963,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     if let Some(&init_ty) = arg_tys.get(1) {
                         self.demand_response_init_hooks(s.inst, init_ty)?;
                     }
-                    return Ok(self.types.named(self.ctx, "Response"));
+                    return Ok(self.types.native(Home::ResponsePrototype));
                 }
                 if hir_compat::is_writable_to_web(expr) {
-                    return Ok(self.types.named(self.ctx, "WritableStream"));
+                    return Ok(self.types.native(Home::WritableStreamPrototype));
                 }
                 if let Some(obj) = object {
                     let obj_ty = self.eval_expr(s, obj)?;

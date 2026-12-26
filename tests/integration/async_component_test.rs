@@ -49,10 +49,11 @@ export async function jsonBody(text:string) {
   if(view!==text || value.escaped!=='é')throw 2;
   return JSON.stringify(value);
 }
-// A dynamic or undefined result converts to its WIT type after the promise settles.
+const fields: string[] = await setTimeout(1, ['name']);
+// A dynamic or undefined result converts to its WIT type after the module state and the promise settle.
 export async function jsonField(text:string) {
   const value=await new Response(text).json();
-  return value.name;
+  return value[fields[0]];
 }
 async function finishAdopt(label:string, fail:boolean) {
   await setTimeout(1);

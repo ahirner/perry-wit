@@ -1,7 +1,16 @@
 //! Index-typed vectors, dense IDs, and canonical type keys.
-use crate::shapes;
+use crate::{
+    engine::builtins::GeneratorKind,
+    shapes::{self, TypeName},
+    source::CollectionKind,
+};
 use indexmap::IndexMap;
 use perry_hir::types::LocalId;
+use perry_mir::{
+    BuiltinHome,
+    iteration::{IterableRecord, IteratorView},
+};
+use pliron::context::Context;
 
 mod keys;
 mod words;
@@ -249,7 +258,6 @@ span_type!(
     ExceptionSpan,
     LocalPlanSpan,
     EnvFieldSpan,
-    CaptureConversionSpan,
     CaptureSpan,
     LocationSpan,
     KeySpan,
@@ -315,28 +323,121 @@ impl TemplateId {
     }
 }
 
-mod form;
-pub(crate) use form::{INITIAL_KINDS, ScalarEquality, TyKind, scalar_equality};
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Collection {
+    Native(BuiltinHome),
+    Iterator(IteratorView),
+    Iterable,
+    Unknown(TypeName),
+}
 
-impl TyKind {
-    pub(crate) fn iterator_view(
-        self,
-        ctx: &pliron::context::Context,
-    ) -> Option<perry_mir::iteration::IteratorView> {
-        let (name, _) = self.nominal()?;
-        perry_mir::iteration::IteratorView::from_name(name.get(ctx))
+impl Collection {
+    pub(crate) fn named(ctx: &Context, name: TypeName) -> Self {
+        match BuiltinHome::class(name.get(ctx)) {
+            Some(home) => Self::Native(home),
+            None if name.get(ctx) == "Iterable" => Self::Iterable,
+            None => Self::Unknown(name),
+        }
     }
 
-    pub(crate) fn nominal(self) -> Option<(shapes::TypeName, Option<TypeListId>)> {
+    pub(crate) fn record(self) -> Option<IterableRecord> {
         match self {
-            Self::Named(id) => Some((id, None)),
-            Self::Generic { base, args } => Some((base, Some(args))),
-            _ => None,
+            Self::Native(home) => CollectionKind::of_home(home).map(IterableRecord::Collection),
+            Self::Iterator(view) => Some(IterableRecord::Iterator(view)),
+            Self::Iterable | Self::Unknown(_) => None,
+        }
+    }
+
+    fn home(self) -> Option<BuiltinHome> {
+        match self {
+            Self::Native(home) => Some(home),
+            Self::Iterator(view) => Some(view.home()),
+            Self::Iterable | Self::Unknown(_) => None,
         }
     }
 }
 
+mod form;
+pub(crate) use form::{Callee, INITIAL_KINDS, Layout, ScalarEquality, TyKind, scalar_equality};
+
+impl From<Layout> for TyKind {
+    fn from(layout: Layout) -> Self {
+        Self::Layout(layout)
+    }
+}
+
+impl TyKind {
+    pub(crate) fn iterator_view(self) -> Option<IteratorView> {
+        match self {
+            Self::Layout(Layout::Collection {
+                class: Collection::Iterator(view),
+                ..
+            }) => Some(view),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn generator(self) -> Option<(GeneratorKind, TypeListId)> {
+        let Self::Layout(Layout::Collection {
+            class: Collection::Native(home),
+            slots,
+        }) = self
+        else {
+            return None;
+        };
+        Some((GeneratorKind::of_home(home)?, slots))
+    }
+
+    /// A dynamic object whose elements have a known type.
+    pub(crate) fn is_dynamic_view(self) -> bool {
+        self.generator().is_some()
+            || matches!(
+                self,
+                Self::Layout(Layout::Collection {
+                    class: Collection::Iterable,
+                    ..
+                })
+            )
+    }
+
+    pub(crate) fn home(self) -> Option<BuiltinHome> {
+        match self {
+            Self::Native(home) => Some(home),
+            Self::Layout(Layout::Collection { class, .. }) => class.home(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn native(self) -> Option<perry_mir::ValueKind> {
+        match self {
+            Self::Regex(_) => Some(perry_mir::ValueKind::Regex),
+            Self::Native(home) => perry_mir::ValueKind::of_home(home),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn typed_array(self) -> Option<&'static perry_mir::TypedArrayOps> {
+        self.native()?.typed_array()
+    }
+}
+
 impl Ty {
+    pub(crate) fn primitive(ty: &perry_hir::types::Type) -> Option<Self> {
+        use perry_hir::types::Type;
+        Some(match ty {
+            Type::Never => Self::NEVER,
+            Type::Void => Self::VOID,
+            Type::Null => Self::NULL,
+            Type::Boolean => Self::BOOLEAN,
+            Type::Number => Self::NUMBER,
+            Type::Int32 => Self::INT32,
+            Type::BigInt => Self::BIGINT,
+            Type::String => Self::STRING,
+            Type::Symbol => Self::SYMBOL,
+            _ => return None,
+        })
+    }
+
     pub(crate) fn integer_value(domain: perry_contract::types::Integer) -> Self {
         if domain.bits() == 64 {
             Self::BIGINT
@@ -429,7 +530,7 @@ impl Sharing {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct LocalInfo {
+pub(crate) struct LocalInfo<'h> {
     pub(crate) sharing: Sharing,
     pub(crate) rebinding: Rebinding,
     pub(crate) capture: Capture,
@@ -439,13 +540,15 @@ pub(crate) struct LocalInfo {
     pub(crate) span: Option<swc_common::Span>,
     pub(crate) id: LocalId,
     pub(crate) owner: TemplateId,
-    pub(crate) declared: Ty,
-    pub(crate) annotation: Ty,
+    pub(crate) written: &'h perry_hir::types::Type,
+    /// The initializer that gives an unannotated binding its declared type. It reads only
+    /// bindings defined before this one.
+    pub(in crate::engine) source: Option<&'h perry_hir::ir::Expr>,
     pub(crate) storage: LocalStorage,
     pub(crate) flags: LocalFlags,
 }
 
-impl LocalInfo {
+impl LocalInfo<'_> {
     pub(in crate::engine) fn share(&mut self) {
         if self.sharing == Sharing::Direct {
             self.sharing = Sharing::Shared;
@@ -486,17 +589,25 @@ impl LocalInfo {
         self.rebinding == Rebinding::External || self.owner != reader && self.reassigned()
     }
 
+    pub(in crate::engine) fn annotated(&self) -> bool {
+        if self.flags.contains(LocalFlags::PARAM) {
+            self.flags.contains(LocalFlags::PARAM_ANNOTATED)
+        } else {
+            self.flags.is_explicit() || self.flags.contains(LocalFlags::STATIC_FIELD)
+        }
+    }
+
+    pub(in crate::engine) fn untyped(&self) -> bool {
+        use perry_hir::types::Type;
+        matches!(self.written, Type::Any | Type::Unknown)
+    }
+
     pub(in crate::engine) fn implicit_parameter(&self) -> bool {
-        self.flags.contains(LocalFlags::PARAM)
-            && !self.flags.contains(LocalFlags::PARAM_ANNOTATED)
-            && self.declared == Ty::OPEN
+        self.flags.contains(LocalFlags::PARAM) && !self.annotated() && self.untyped()
     }
 
     pub(crate) fn declared_dynamic(&self) -> bool {
-        self.flags.is_explicit()
-            && (!self.flags.contains(LocalFlags::PARAM)
-                || self.flags.contains(LocalFlags::PARAM_ANNOTATED))
-            && matches!(self.declared, Ty::OPEN | Ty::DYNAMIC)
+        self.flags.is_explicit() && self.annotated() && self.untyped()
     }
 
     pub(crate) fn starts_undefined(&self) -> bool {

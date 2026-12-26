@@ -36,7 +36,7 @@ fn unsupported_forms_are_rejected_with_located_diagnostics() {
             (2, 10),
         ),
         (
-            "export function run(x: number): void {\n  (x as any)[0] = 1;\n}",
+            "export function run(x: number): void {\n  (x as any).y = 1;\n}",
             "own properties of a statically typed number are not supported",
             (2, 3),
         ),

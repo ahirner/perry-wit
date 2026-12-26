@@ -808,3 +808,88 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
   rejected.warnings.push({ span: { end: 4 } })
   console.log("rethrown-report", JSON.stringify(rejected), rejected.findings.length)
 }
+
+{
+  interface Tree<T> { value: T; kids: Tree<T>[] }
+  interface Nest<T> { value: T; next: Nest<T[]> | null }
+  class Box<T> { value: T; constructor(value: T) { this.value = value; } }
+  const depth = <T>(tree: Tree<T>): number => tree.kids.reduce((most, kid) => Math.max(most, depth(kid)), 0) + 1;
+  const open = <T>(box: Box<T>): T => box.value;
+  const values = <V>(entries: Record<string, V>): V[] => Object.keys(entries).map(key => entries[key]!);
+  const tree: Tree<number> = { value: 1, kids: [{ value: 2, kids: [] }] };
+  tree.kids.push({ value: 3, kids: [tree.kids[0]!] });
+  const nest: Nest<number> = { value: 1, next: { value: [2], next: { value: [[3]], next: null } } };
+  console.log("generic-records", depth(tree), depth({ value: "leaf", kids: [] }), open(new Box(3)) + 1, open(new Box("b")),
+    values({ a: 1, b: 2 }).join(), nest.value, nest.next!.value[0], nest.next!.next!.value[0]![0]);
+}
+
+{
+  interface Bag { v: any; n: number }
+  const made = (v: any): Bag => ({ v, n: 2 });
+  const bags: Bag[] = JSON.parse('[{"v":[1,2],"n":3},{"v":"s","n":4}]');
+  const bag = made(1);
+  bag.v = "x";
+  bags.push(bag, { v: { q: 1 }, n: 5 });
+  console.log("any-fields", JSON.stringify(bags), made(2).v + 1, bags[0]!.v.length);
+}
+
+{
+  const sum = (values: Iterable<number>) => {
+    let total = 0;
+    for (const value of values) total += value;
+    return total;
+  };
+  const custom: any = { [Symbol.iterator]: () => [5, 6].values() };
+  class Held {
+    view: Iterable<number>;
+    constructor(view: Iterable<number>) {
+      this.view = view;
+    }
+  }
+  const pick = (own: boolean): Iterable<number> => (own ? custom : [1, 2]);
+  let slot: Iterable<number> = custom;
+  const first = sum(slot);
+  slot = [3, 4];
+  console.log("iterable-slots", first, sum(slot), sum(pick(true)), sum(pick(false)), sum(new Held(custom).view), sum(new Held([7]).view));
+}
+
+{
+  class Entry {
+    parts = new Map<bigint, Date>();
+    limit: number = 1;
+  }
+  const entries = new Map<number, Entry>();
+  const entryAt = (id: number): Entry => {
+    const entry = entries.get(id);
+    if (entry === undefined) throw new Error("no entry");
+    return entry;
+  };
+  class Settings {
+    timeout: number;
+    constructor(options: any) {
+      this.timeout = options.timeout;
+    }
+  }
+  const reasons = [];
+  try {
+    reasons.push(entryAt(1).limit);
+  } catch (error) {
+    reasons.push((error as Error).message);
+  }
+  const given: any[] = [{ timeout: 5 }, {}, { timeout: [1, 2] }];
+  for (const options of given) reasons.push(typeof new Settings(options).timeout);
+  console.log("class-fields", entries.size, reasons.join());
+}
+
+{
+  interface Labeled<T> extends Array<T> {
+    label?: string;
+  }
+  type Nested = number | Labeled<Nested>;
+  const depth = (value: Nested): number =>
+    typeof value === "number" ? 0 : 1 + Math.max(0, ...value.map(depth));
+  type Settings = null | Partial<{ limit: number; inherited: Settings }>;
+  const limit = (settings: Settings): number =>
+    settings === null ? 0 : settings.limit ?? limit(settings.inherited ?? null);
+  console.log("aliases-without-slots", depth([1, [2, [3]]]), limit({ inherited: { limit: 4 } }));
+}

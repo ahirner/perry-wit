@@ -109,7 +109,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let matches = self
                 .shapes
                 .class_of_type(ctx, value.get_type(ctx))
-                .and_then(crate::shapes::ClassShape::class_id)
+                .and_then(|class| crate::source::ClassId::of(class.declaration))
                 == Some(id);
             return Ok(self.boolean(ctx, matches));
         }

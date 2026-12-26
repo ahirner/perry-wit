@@ -306,8 +306,9 @@ impl<'h> Solver<'h, '_> {
             && let Some(loc) = self.local_location(inst, local)
         {
             self.facts.write_origin(loc, value.origin);
-            if (!self.index.in_runtime(info.owner) || !self.types.fixes_layout(info.declared))
-                && self.needs_array_properties(inst, info.declared, value.origin)
+            let declared = self.declared_local(inst, local);
+            if (!self.index.in_runtime(info.owner) || !self.types.fixes_layout(declared))
+                && self.needs_array_properties(inst, declared, value.origin)
             {
                 self.write_loc(loc, Ty::DYNAMIC);
             }
@@ -642,6 +643,7 @@ impl<'h> Solver<'h, '_> {
             ty = scalar;
         }
         self.constrain_references(origin, ty);
+        self.note_receiver(owner, expr, ty);
         let value = Value { ty, origin };
         let observed = &mut self.observations;
         if observed.operands.slot(index).replace(value).is_none() {
@@ -714,7 +716,7 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(in crate::engine::solve) fn constrain_references(&mut self, origin: Provenance, view: Ty) {
-        if !matches!(self.types.kind(view), TyKind::Array(_)) {
+        if !matches!(self.types.layout(view), Some(Layout::Array(_))) {
             return;
         }
         self.for_origins(origin, |solver, id| {
@@ -770,9 +772,7 @@ impl<'h> Solver<'h, '_> {
             );
         }
         for (field, part) in DESCRIPTOR_FIELDS {
-            if let Some(ty) =
-                builtins::property_type(self.ctx, self.decls, self.types, descriptor.ty, field)
-            {
+            if let Some(ty) = builtins::property_type(self.types, descriptor.ty, field) {
                 let field = self.types.intern_name(field);
                 if descriptor.ty == Ty::DYNAMIC
                     && !self.has_property(site.owner, descriptor.origin, Probe::Field(field))
@@ -1033,13 +1033,14 @@ impl<'h> Solver<'h, '_> {
             _ => None,
         };
         if let Some((id, value)) = append {
-            let base = self.local_origin(site, id);
-            self.mutate(
-                reader,
-                Value::dynamic(base),
-                Member(Data, Property::Element),
-                value,
-            );
+            let list = (self.index.local_idx(id))
+                .and_then(|local| self.read_local_value(reader, local))
+                .unwrap_or(Ty::DYNAMIC);
+            let base = Value {
+                ty: list,
+                origin: self.local_origin(site, id),
+            };
+            self.mutate(reader, base, Member(Data, Property::Element), value);
             return Provenance::EMPTY;
         }
         if let Expr::Call { callee, args, .. } = expr
@@ -1192,12 +1193,12 @@ impl<'h> Solver<'h, '_> {
             if let Some((object, hir_compat::MemberKey::Named(name, _))) = hir_compat::member(expr)
             {
                 let base = self.input_at(site, object);
-                if let TyKind::ClassInst(class) = self.types.kind(base.ty)
+                if let Some(class) = self.types.class_of(base.ty)
                     && self
                         .index
                         .class(self.class_insts[class].class)
                         .direct_constructor
-                    && self.class_field_loc(class, name).is_some()
+                    && self.instance_field(class, name).is_some()
                 {
                     return Provenance::field(base.origin, self.types.intern_name(name));
                 }
@@ -1292,7 +1293,7 @@ impl<'h> Solver<'h, '_> {
                     site,
                     base,
                     items,
-                    matches!(self.types.kind(ty), TyKind::Tuple(_)),
+                    matches!(self.types.layout(ty), Some(Layout::Tuple(_))),
                 );
                 base
             }
@@ -1347,7 +1348,7 @@ impl<'h> Solver<'h, '_> {
                 );
                 base
             }
-            Expr::New { args, .. } if matches!(self.types.kind(ty), TyKind::Array(_)) => {
+            Expr::New { args, .. } if matches!(self.types.layout(ty), Some(Layout::Array(_))) => {
                 let base = self.facts.allocation(site);
                 if matches!(args.as_slice(), [item] if matches!(self.types.widened(self.input_at(site,item).ty), Ty::NUMBER | Ty::INT32))
                 {

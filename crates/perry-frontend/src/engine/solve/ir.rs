@@ -2,9 +2,8 @@
 use super::super::BitSet;
 use super::super::plans::ExprIdx;
 use super::super::types::{
-    ArmsId, CaptureOwner, ClassId, ClassInstId, DispatcherId, FuncIdentity, Idx, IdxVec,
-    InstanceId, Interned, LocId, LocationSpan, TemplateId, TimerId, Ty, TyKind, TypeListId,
-    TypeTable,
+    ArmsId, CaptureOwner, ClassId, ClassInstId, DispatcherId, FuncIdentity, IdxVec, InstanceId,
+    Interned, LocId, LocationSpan, TemplateId, TimerId, Ty, TypeListId,
 };
 use super::super::types::{LocalInfo, LocalStorage};
 use super::Invocation;
@@ -17,7 +16,7 @@ impl CaptureOwner {
     pub(in crate::engine) fn location(
         mut self,
         instances: &IdxVec<InstanceId, Instance>,
-        local: LocalInfo,
+        local: LocalInfo<'_>,
         collapsed: Option<LocId>,
     ) -> Option<LocId> {
         let slot = match local.storage {
@@ -115,7 +114,7 @@ pub(crate) struct ClassInst {
     pub(crate) ty: Ty,
     pub(crate) class: ClassId,
     pub(crate) args: Ty,
-    pub(crate) field_locs: LocationSpan,
+    pub(crate) constructed: bool,
     pub(crate) initializer: Option<InstanceId>,
     pub(crate) parent: Option<ClassInstId>,
     pub(crate) mode: ClassMode,
@@ -251,44 +250,6 @@ pub(in crate::engine) struct Helpers {
 
 pub(crate) type DispatchArms = Interned<ArmsId, Box<[DispatchArm]>>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ValueCoercion {
-    Tag(FuncIdentity, Ty),
-    Widen { from: Ty, to: Ty },
-}
-
-impl ValueCoercion {
-    pub(crate) fn into_union(
-        types: &TypeTable,
-        from: Ty,
-        to: Ty,
-        capture_free: &BitSet,
-        escaping: &BitSet,
-    ) -> Option<Self> {
-        let tagged = types.is_tagged_func_union(to, capture_free, escaping);
-        match types.kind(from) {
-            TyKind::Func(id) if id.zero_sized(capture_free) && (tagged || from == to) => {
-                Some(Self::Tag(id, to))
-            }
-            _ if from == to || !tagged => None,
-            TyKind::Func(id) if escaping.contains(id.template.index()) => {
-                Some(Self::Widen { from, to })
-            }
-            TyKind::Union(_)
-                if types.is_tagged_func_union(from, capture_free, escaping)
-                    && types.func_members(from).ne(types.func_members(to)) =>
-            {
-                Some(Self::Widen { from, to })
-            }
-            _ => None,
-        }
-    }
-
-    pub(crate) fn reads_operand(self) -> bool {
-        matches!(self, Self::Widen { .. })
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum FunctionValue {
     Typed(FuncIdentity),
@@ -380,11 +341,11 @@ pub(crate) enum SiteResolution {
     ClassValue(ClassInstId, Option<super::BoxedId>),
     ClassNew(ClassInstId),
     Closure(FuncIdentity),
-    Environment(super::super::ClosureValue),
+    Environment(FuncIdentity),
     /// A dynamic `FUNCTION` value created at this site; planning fills its environment.
     Boxed {
         arm: crate::engine::types::BoxedId,
-        env: Option<super::super::ClosureValue>,
+        env: Option<FuncIdentity>,
     },
     ResultType(Ty),
     VariantTags(TypeListId),
@@ -472,10 +433,12 @@ impl SiteResolution {
 pub(crate) struct SiteEntry {
     pub(crate) narrowed: Option<Ty>,
     pub(crate) throw_payload: Option<Ty>,
-    pub(crate) erased: bool,
+    /// The function that the expression evaluates to, if its value needs no storage.
+    pub(crate) function: Option<FuncIdentity>,
+    /// The iteration protocol reads the value, which takes its dynamic form.
+    pub(crate) protocol: bool,
     pub(crate) resolution: Option<SiteResolution>,
     pub(crate) object: Option<Ty>,
-    pub(crate) conversion: Option<ValueCoercion>,
 }
 
 pub(in crate::engine) type InstanceSites = super::super::plans::SiteRows<SiteEntry>;
@@ -488,7 +451,7 @@ impl SiteEntry {
         }
     }
 
-    pub(crate) fn environment(self) -> Option<super::super::ClosureValue> {
+    pub(crate) fn environment(self) -> Option<FuncIdentity> {
         match self.resolution {
             Some(SiteResolution::Environment(value)) => Some(value),
             _ => None,
@@ -508,8 +471,8 @@ impl SiteEntry {
 }
 
 pub(crate) enum ExportRoot {
-    Function(InstanceId),
-    Adapter {
+    Source(InstanceId),
+    Wit {
         target: hir_compat::Target<InstanceId>,
         params: super::super::types::TypeListId,
         result: Ty,
@@ -540,6 +503,8 @@ pub(crate) struct Solved {
     pub(in crate::engine) live_helpers: std::collections::BTreeSet<HelperId>,
     pub(crate) escaping_env_templates: BitSet,
     pub(crate) flags: super::ProgramFlags,
+    pub(in crate::engine) declared: rustc_hash::FxHashMap<LocId, Ty>,
+    pub(in crate::engine) present_receivers: BitSet,
     pub(in crate::engine) builtins: Vec<super::super::InstalledBuiltin>,
     /// Per instance, the [super::Runtime] functions its code calls, a bit each.
     pub(crate) generated_calls: super::GeneratedCalls,

@@ -379,8 +379,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let id = iteration.binding;
         let item = match self.local_storage(id) {
-            Some(crate::engine::Storage::ErasedFunction(_)) => None,
-            storage => Some(self.declared_local(ctx, storage, id)?.carrier),
+            Some(crate::engine::Storage::ErasedFunction { .. }) => None,
+            storage => Some(self.declared_local(ctx, storage)?.carrier),
         };
         self.with_runtime_site(source, |b| b.iterable_input(ctx, value, item))
     }
@@ -426,6 +426,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                 if let Some(record) = collections::iterable_record(ctx, value.get_type(ctx)) =>
             {
                 Input::Cursor(LiveCursor::open(self, ctx, value, record)?, item)
+            }
+            _ if crate::lower::value_unions::is_value_union(ctx, value.get_type(ctx)) => {
+                let boxed = self.box_json(ctx, value)?;
+                Input::Dynamic(self.dynamic_input(ctx, boxed, false)?)
             }
             _ => bail_unsupported!(
                 "synchronous for...of requires a dense typed array or string; this receiver has no supported iterator"

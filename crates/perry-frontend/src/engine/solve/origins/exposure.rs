@@ -108,7 +108,7 @@ impl Solver<'_, '_> {
             Origin::Alloc(_) => {
                 let affects = match self.allocation_site(base) {
                     Some(SiteResolution::ResultType(ty))
-                        if matches!(self.types.kind(ty), TyKind::Tuple(_)) =>
+                        if matches!(self.types.layout(ty), Some(Layout::Tuple(_))) =>
                     {
                         self.affects_array(key)
                     }
@@ -140,9 +140,22 @@ impl Solver<'_, '_> {
         }
     }
 
+    pub(in crate::engine::solve) fn mutate(
+        &mut self,
+        owner: InstanceId,
+        base: Value,
+        key: Selector,
+        value: Value,
+    ) {
+        if base.ty == Ty::DYNAMIC && !self.runs_natively(owner) {
+            self.reshape_dynamic(key);
+        }
+        self.publish_write(owner, base, key, value);
+    }
+
     /// The effect carries the element after conversion to a fixed array view.
     /// The assignment expression itself still returns its original operand.
-    pub(in crate::engine::solve) fn mutate(
+    pub(super) fn publish_write(
         &mut self,
         owner: InstanceId,
         base: Value,
@@ -151,7 +164,7 @@ impl Solver<'_, '_> {
     ) {
         if key == Member(Data, Property::Element) && value.ty == Ty::DYNAMIC {
             let array = self.types.strip_nullish(base.ty).0;
-            if let TyKind::Array(element) = self.types.kind(array)
+            if let Some(Layout::Array(element)) = self.types.layout(array)
                 && self.types.object_of(array).is_none()
                 && self.types.fixes_layout(element)
             {
@@ -273,6 +286,12 @@ impl Solver<'_, '_> {
             if let Some(property) = key.reconfigured() {
                 solver.reconfigure(base, property);
             }
+            if let Origin::Input(input, Port::Parameter(_) | Port::Receiver) =
+                solver.facts.origins.objects[base].name
+                && solver.instances[input].invocation.boxed()
+            {
+                solver.reshape_dynamic(key);
+            }
             let changed = solver.facts.write_slot(solver.types, slot, value);
             // An erased key and payload invalidate a proof without supplying a layout.
             if (solver.types.may_reference(value.ty) || changed)
@@ -289,17 +308,6 @@ impl Solver<'_, '_> {
             if !changed {
                 return;
             }
-            if matches!(key, Member(Data, _) | Selector::Absent(_))
-                && let Some(object) = solver.allocation_record(base)
-            {
-                let fields = (solver.types.record_fields(object)).map(<[_]>::to_vec);
-                for field in fields.into_iter().flatten() {
-                    if key.overlaps(Member(Data, Property::Field(field.name)), solver.types) {
-                        let name = solver.types.name_str(field.name).to_owned();
-                        solver.write_field(object, Some(&name), value.ty);
-                    }
-                }
-            }
             let aliases_field = match key {
                 Member(Data, Property::Index)
                 | Member(Data, Property::Element)
@@ -308,20 +316,21 @@ impl Solver<'_, '_> {
                 Member(Data, Property::Field(_)) => value.ty == Ty::VOID,
                 _ => false,
             };
-            if aliases_field
-                && let Some(SiteResolution::ClassNew(class)) = solver.allocation_site(base)
-            {
-                let instance = &solver.class_insts[class];
-                let fields = &solver.index.class(instance.class).fields;
-                for (&(field, _), loc) in fields.iter().zip(instance.field_locs.locations()) {
-                    let name = solver.types.intern_name(&field.name);
-                    if hir_compat::hidden_field(field)
-                        || !key.overlaps(Member(Data, Property::Field(name)), solver.types)
-                    {
-                        continue;
+            let object = match solver.allocation_site(base) {
+                Some(SiteResolution::ClassNew(class)) if aliases_field => {
+                    Some(solver.class_insts[class].ty)
+                }
+                _ if matches!(key, Member(Data, _) | Selector::Absent(_)) => {
+                    solver.allocation_record(base)
+                }
+                _ => None,
+            };
+            if let Some(object) = object {
+                for field in solver.own_fields(object) {
+                    if key.overlaps(Member(Data, Property::Field(field.name)), solver.types) {
+                        let name = solver.types.name_str(field.name).to_owned();
+                        solver.write_field(object, Some(&name), value.ty);
                     }
-                    let stored = solver.stored_layout(solver.held(loc), value.ty);
-                    solver.write_loc(loc, stored);
                 }
             }
             if solver.facts.origins.objects[base].visibility.exposed() {

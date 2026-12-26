@@ -5,7 +5,7 @@ use crate::engine::types::{IdxVec, LocalFlags, LocalIdx, LocalInfo, TemplateId};
 
 #[derive(Default)]
 pub(crate) struct Locals<'h> {
-    pub(crate) rows: IdxVec<LocalIdx, LocalInfo>,
+    pub(crate) rows: IdxVec<LocalIdx, LocalInfo<'h>>,
     ids: Vec<LocalSlot>,
     elements: Vec<Element<'h>>,
 }
@@ -200,10 +200,10 @@ impl<'h> Locals<'h> {
         }
     }
 
-    pub(crate) fn row(&self, id: LocalId) -> Option<&LocalInfo> {
+    pub(crate) fn row(&self, id: LocalId) -> Option<&LocalInfo<'h>> {
         Some(&self.rows[self.index(id)?])
     }
-    pub(crate) fn insert(&mut self, row: LocalInfo) -> LocalIdx {
+    pub(crate) fn insert(&mut self, row: LocalInfo<'h>) -> LocalIdx {
         let id = row.id as usize;
         let index = self.rows.push(row);
         self.reserve_ids(id + 1);

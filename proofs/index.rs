@@ -1,6 +1,6 @@
 verus! {
 broadcast use { Seq::<_>::lemma_take_len, spelling::digits_read_back, spelling::powers_fit, spelling::positions_are_unique, spelling::positions_are_short, spelling::canonicals_are_positions };
-pub use spelling::{array_position, decimal, positions_are_unique, read};
+pub use spelling::{array_position, decimal, length_key, positions_are_unique, read};
 use spelling::{digits, power};
 mod spelling {
 use super::*;
@@ -8,6 +8,7 @@ pub open spec fn decimal(v: nat) -> Seq<u8> decreases v {
     if v < 10 { seq![(48 + v) as u8] } else { decimal(v / 10).push((48 + v % 10) as u8) }
 }
 pub open spec fn array_position(key: Seq<u8>, i: u32) -> bool { i < u32::MAX && key == decimal(i as nat) }
+pub open spec fn length_key() -> Seq<u8> { seq![b'l', b'e', b'n', b'g', b't', b'h'] }
 pub open spec fn read(s: Seq<u8>) -> nat decreases s.len() {
     if s.len() == 0 { 0 } else { (read(s.drop_last()) * 10 + s.last() - 48) as nat }
 }

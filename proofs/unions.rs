@@ -1,4 +1,4 @@
-use crate::{algebra::grouped, adapters::{before, form, items, ordered}, law::Order, form::{Content, admits, all_known, named, plain, any, alternatives, canonical, carried, fits, gathers, holds_all, known, lists, nameable, single, within}};
+use crate::{algebra::grouped, adapters::{before, form, items, ordered}, law::Order, form::{Content, admits, all_known, named, plain, any, alternatives, canonical, carried, fits, gathers, holds_all, known, lists, nameable, single, vacant, within}};
 verus! {
 broadcast use { crate::adapters::sound, crate::form::laws::lists, crate::law::dominated, crate::law::reflexive, laws::grown, laws::taken };
 use laws::inserted;
@@ -16,6 +16,14 @@ spec fn flattens(from: Seq<Ty>, n: int, flat: Seq<Ty>) -> bool {
 pub(super) open spec fn reduces(members: Seq<Ty>, ty: Ty) -> bool {
     &&& ty != Ty::BOTTOM && (named(members) ==> known(ty)) && forall |v: Content| #![trigger any(members, v)] #![trigger admits(ty, v)] any(members, v) ==> admits(ty, v)
     &&& lists(ty) ==> forall |v: Content| #[trigger] admits(ty, v) && nameable(v) ==> any(members, v)
+}
+/// An item comes from the slot, if there is one. It is unknown only if the type has no value or layout yet or admits every value.
+pub(super) open spec fn reads(t: &TypeTable, ty: Ty, slot: Option<Ty>, item: Item) -> bool {
+    match item {
+        Item::Slot(from) => slot == Some(from),
+        Item::Boxed => slot is None,
+        Item::Unknown => slot is None && t.now(ty) != Ty::DYNAMIC && (t.look(ty) is Bottom || vacant(t.now(ty)) || forall |v: Content| #[trigger] admits(t.now(ty), v)),
+    }
 }
 impl Merged {
     spec fn valid(&self) -> bool { grouped(self.number, ValueKind::Number) && grouped(self.boolean, ValueKind::Boolean) && grouped(self.string, ValueKind::String) }

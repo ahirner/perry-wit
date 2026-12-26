@@ -8,7 +8,8 @@ use super::boundary::{ModuleIndex, TemplateKind};
 use super::solve::Invocation;
 use super::solve::{ClassInst, Receiver, SiteEntry, Solved};
 use super::types::{
-    CaptureOwner, ClassId, Idx, IdxVec, InstanceId, LocId, LocalFlags, Ty, TyKind, TypeTable,
+    Callee, CaptureOwner, ClassId, Idx, IdxVec, InstanceId, Layout, LocId, LocalFlags, Ty,
+    TypeTable,
 };
 use perry_hir::types::{FuncId, LocalId, Type as HirType};
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
@@ -60,6 +61,7 @@ pub(super) fn build<'h, 'r>(
     planner.finalize_bodies()?;
     let mut plans = planner.plans;
     plans.decisions.expressions = std::mem::take(&mut index.expressions);
+    plans.decisions.expressions.present_receivers = solved.present_receivers.clone();
     plans.locals = std::mem::take(&mut index.locals);
     Ok((bodies, plans, exports))
 }
@@ -169,8 +171,8 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         for (i, witness) in roots.into_iter().enumerate() {
             use crate::engine::{NativeBody, NativeFunction, NativeParam, solve::ExportRoot};
             exports.push(witness.try_map(|decl, root| match root {
-                ExportRoot::Function(id) => self.plans.targets.instance(id),
-                ExportRoot::Adapter {
+                ExportRoot::Source(id) => self.plans.targets.instance(id),
+                ExportRoot::Wit {
                     target,
                     params,
                     result,
@@ -238,7 +240,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         let orig = class.declaration;
         let own_init = instantiated.and_then(|i| i.initializer);
         let mut cls = InstanceClass {
-            ty: instantiated.map_or(class.ty, |instance| instance.ty),
+            instance: instantiated.map(|instance| instance.ty),
             declaration: orig,
             name: instantiated.map_or(&orig.name, |i| &i.emitted_name).clone(),
             fields: Vec::new(),
@@ -251,8 +253,6 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             direct_constructor: false,
         };
         let Some(cinst) = instantiated else {
-            cls.fields
-                .extend(class.fields.iter().map(|(field, _)| (*field, None)));
             return Ok(cls);
         };
         if cls.mode.reflective() {
@@ -273,7 +273,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     Some(if cls.mode.reflective() {
                         Ty::DYNAMIC
                     } else {
-                        cls.ty
+                        cinst.ty
                     }),
                 )
             })
@@ -282,14 +282,20 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             return Ok(cls);
         }
         cls.direct_constructor = class.direct_constructor;
-        for (&(field, annotation), loc) in class.fields.iter().zip(cinst.field_locs.locations()) {
-            let resolved = self.solved.locations[loc];
+        let declared = self.types.annotation(cinst.ty);
+        for field in &orig.fields {
+            let Some(resolved) = self.types.instance_field(cinst.ty, &field.name) else {
+                return Err(perry_wit_diagnostics::internal!(
+                    "field '{}' missing from its instance layout",
+                    field.name
+                ));
+            };
             let storage = if self.is_zero_sized_func(resolved) {
                 cls.direct_constructor = false;
                 continue;
             } else if self.is_resolved(resolved) {
-                (resolved != annotation).then_some(resolved)
-            } else if matches!(self.types.kind(resolved), TyKind::Array(_)) {
+                resolved
+            } else if matches!(self.types.layout(resolved), Some(Layout::Array(_))) {
                 return Err(diag!(
                     codes::MISSING_TYPE_ANNOTATION,
                     "an empty array literal needs a declared element type"
@@ -298,7 +304,9 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     "Add a concrete element type annotation to field '{}'.",
                     field.name
                 )));
-            } else if resolved == Ty::BOTTOM && matches!(field.ty, HirType::Any | HirType::Unknown)
+            } else if cinst.constructed
+                && resolved == Ty::BOTTOM
+                && matches!(field.ty, HirType::Any | HirType::Unknown)
             {
                 return Err(diag!(
                     codes::MISSING_TYPE_ANNOTATION,
@@ -308,8 +316,10 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 .with_help(
                     "Add a concrete type annotation to this binding, parameter, or function return.",
                 ));
+            } else if self.types.is_unsettled(resolved) {
+                (self.types.instance_field(declared, &field.name)).unwrap_or(resolved)
             } else {
-                None
+                resolved
             };
             cls.fields.push((field, storage));
         }
@@ -351,7 +361,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         } else if let Some(partial) = inst.partial_record_result {
             super::InstanceResult::Value(partial)
         } else {
-            super::InstanceResult::Source
+            super::InstanceResult::Value(inst.declared_result.unwrap_or(Ty::OPEN))
         };
         if !inst.is_witness
             && let Some(caller) = inst.caller
@@ -372,7 +382,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         let captures_frame = inst.capture_owner.is_some()
             || needs_frame(inst.template)
             || self.types.tuple_slice(inst.args).iter().any(
-                |&arg| matches!(self.types.kind(arg), TyKind::Func(id) if needs_frame(id.template)),
+                |&arg| matches!(self.types.layout(arg), Some(Layout::Function(Callee::Body(id))) if needs_frame(id.template)),
             );
         let inline = constructed.is_none() && !is_env_fn && captures_frame;
         self.plans.targets.instances[inst_id] = Some(inst.emitted_func_id);
@@ -388,7 +398,6 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             } else {
                 inst.emitted_name.clone().into()
             },
-            is_exported: inst.is_witness,
             builtin_arm: (inst.invocation == Invocation::Builtin).then_some(inst_id),
         })
     }

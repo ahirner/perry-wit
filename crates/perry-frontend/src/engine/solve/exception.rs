@@ -14,10 +14,10 @@ impl<'h> Solver<'h, '_> {
     pub(super) fn observe_exception(&mut self, reason: Ty) {
         for ty in self.types.alternatives(reason).to_vec() {
             match self.types.kind(ty) {
-                TyKind::Object { .. } | TyKind::Array(_) => self.mark_exception_observed(ty),
-                TyKind::Dynamic | TyKind::Open | TyKind::TypeVar(_) => {
-                    self.mark_exception_observed(Ty::OPEN)
+                TyKind::Layout(Layout::Object { .. } | Layout::Array(_)) => {
+                    self.mark_exception_observed(ty)
                 }
+                TyKind::Dynamic | TyKind::Open => self.mark_exception_observed(Ty::OPEN),
                 _ => {}
             }
         }
@@ -43,6 +43,7 @@ impl<'h> Solver<'h, '_> {
         expr: &'h Expr,
         reason: Ty,
     ) -> Result<()> {
+        self.box_function(s.inst, expr, reason);
         let receiver = self.exception_payload(s.inst, reason);
         self.site_mut(s.inst, expr)?.throw_payload = receiver;
         Ok(())
@@ -59,13 +60,18 @@ impl<'h> Solver<'h, '_> {
         self.facts
             .subscriptions
             .read(reader, Fact::Exception(receiver));
-        let eligible = match self.types.kind(receiver) {
-            TyKind::Array(_) => true,
-            TyKind::Object { props, index: None } => {
+        let eligible = match self.types.layout(receiver) {
+            Some(Layout::Array(_)) => true,
+            Some(Layout::Object { props, index: None }) => {
                 self.types.object_slice(props).iter().all(|field| {
                     match self.types.name_str(field.name) {
                         "__proto__" => false,
-                        "toString" => matches!(self.types.kind(field.ty), TyKind::Func(_)),
+                        "toString" => {
+                            matches!(
+                                self.types.layout(field.ty),
+                                Some(Layout::Function(Callee::Body(_)))
+                            )
+                        }
                         _ => true,
                     }
                 })
@@ -114,15 +120,15 @@ impl<'h> Solver<'h, '_> {
             {
                 continue;
             }
-            let method = match self.types.kind(receiver) {
-                TyKind::Array(_) => {
+            let method = match self.types.layout(receiver) {
+                Some(Layout::Array(_)) => {
                     let Some(target) = self.primitive_member(s.inst, receiver, "string")? else {
                         self.observe_exception(receiver);
                         continue;
                     };
                     Some(CallTarget::Method(FunctionTarget::Direct(target)))
                 }
-                TyKind::Object { props, .. } => {
+                Some(Layout::Object { props, .. }) => {
                     if let Some((_, hook)) = self.types.named_field(props, 0, "toString") {
                         let origin = calls::CallOrigin::Callback(
                             expr.byte_offset().unwrap_or_default(),
@@ -153,11 +159,7 @@ impl<'h> Solver<'h, '_> {
         let symbol = self.types.alternatives(reasons).iter().any(|&ty| {
             matches!(
                 self.types.kind(ty),
-                TyKind::Symbol
-                    | TyKind::BoxedReason
-                    | TyKind::Dynamic
-                    | TyKind::Open
-                    | TyKind::TypeVar(_)
+                TyKind::Symbol | TyKind::BoxedReason | TyKind::Dynamic | TyKind::Open
             )
         });
         if let Some(SiteResolution::DisplayException {

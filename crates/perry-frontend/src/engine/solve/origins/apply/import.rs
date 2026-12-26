@@ -653,7 +653,7 @@ impl Solver<'_, '_> {
                 continue;
             }
             self.import_effect(delivery, |solver| {
-                solver.mutate(caller, Value::dynamic(base), key, value);
+                solver.publish_write(caller, Value::dynamic(base), key, value);
             });
         }
         if cacheable

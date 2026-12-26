@@ -19,7 +19,6 @@ impl<'h> ModuleIndex<'h> {
             world,
             locations,
         )?;
-        types.bind_imports(ctx, &decls);
         let local_ids = declarations.locals.len().max(1);
         let mut idx = Self {
             functions: Vec::with_capacity(bodies.functions.len() + 1),
@@ -39,7 +38,7 @@ impl<'h> ModuleIndex<'h> {
             .filter(|row| !matches!(row.key, BuiltinKey::Field(_)))
         {
             let template = idx.add_template(TemplateView {
-                result: Ty::DYNAMIC,
+                result: &HirType::Unknown,
                 ..TemplateView::synthetic(TemplateKind::Builtin(builtin), builtin.key.name())
             });
             if builtin.home == Home::Global
@@ -109,7 +108,6 @@ impl<'h> ModuleIndex<'h> {
             bindings: IdxVec::default(),
             defined_locals: BitSet::default(),
             external_uses: Vec::new(),
-            receivers: Vec::new(),
         };
         idx.scan_stmts(&mut scan, &bodies.init, init_tid);
 
@@ -157,24 +155,17 @@ impl<'h> ModuleIndex<'h> {
                 cid,
                 ClassInfo {
                     declaration: class,
-                    ty: scan.types.named(scan.ctx, &class.name),
                     field_init: None,
                     ctor: None,
                     direct_constructor: hir_compat::direct_constructor(class),
                     parent: None,
                     hierarchy: crate::source::has_parent(class),
-                    fields: class
-                        .fields
-                        .iter()
-                        .map(|f| (f, scan.types.intern_hir(ctx, &f.ty, true)))
-                        .collect(),
                     members: Vec::new(),
                     descriptors: Default::default(),
                     static_fields: Default::default(),
                     per_evaluation: false,
                 },
             );
-            idx.register_type_params(scan.ctx, GenericOwner::Class(cid), &class.type_params);
             let class_js_name: &'h str = match scan.declarations.class_name(cid.0) {
                 Some(name) => hir_compat::display_name(name),
                 None if class.name.starts_with("__anon_class_") => "",
@@ -252,13 +243,6 @@ impl<'h> ModuleIndex<'h> {
             }
         }
 
-        for (site, object) in std::mem::take(&mut scan.receivers) {
-            if let Some(ty) = idx.annotated_type(&mut scan, object)
-                && (ty == Ty::DYNAMIC || !scan.types.may_be_absent(ty, perry_mir::Absence::Null))
-            {
-                idx.expressions.present_receivers.insert(site.index());
-            }
-        }
         idx.global_keys = scan.globals.keys(&idx);
         let mut references = idx.views.filled(BTreeSet::new());
         for (template, id, access, forward) in scan.external_uses {
@@ -359,7 +343,6 @@ impl<'h> ModuleIndex<'h> {
                 .locations
                 .append_locations(std::iter::repeat_n((), fields.clone().count()));
             for (field, loc) in fields.zip(class.static_fields.locations()) {
-                let declared = scan.types.intern_hir(scan.ctx, &field.ty, true);
                 let id = idx.locals.next_id();
                 let local = idx.locals.insert(LocalInfo {
                     sharing: Sharing::Shared,
@@ -371,8 +354,8 @@ impl<'h> ModuleIndex<'h> {
                     span: None,
                     id,
                     owner: TemplateId::INIT,
-                    declared,
-                    annotation: declared,
+                    written: &field.ty,
+                    source: None,
                     storage: LocalStorage::Module(loc),
                     flags: LocalFlags::STATIC_FIELD,
                 });

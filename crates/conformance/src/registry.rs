@@ -616,6 +616,10 @@ export function run(x: number): {value: number, trace: number[]} {
         ("ecma.command.text", include_str!("../cases/text.ts")),
         ("ecma.command.records", include_str!("../cases/records.ts")),
         (
+            "ecma.command.functions",
+            include_str!("../cases/functions.ts"),
+        ),
+        (
             "ecma.command.prototypes",
             include_str!("../cases/prototypes.ts"),
         ),

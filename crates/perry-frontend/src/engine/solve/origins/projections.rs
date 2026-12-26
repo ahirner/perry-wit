@@ -355,9 +355,9 @@ impl<'h> Solver<'h, '_> {
         self.types
             .alternatives(ty)
             .iter()
-            .any(|&member| match self.types.kind(member) {
-                TyKind::ClassInst(id) => self.class_resolves_natively(self.class_insts[id].class),
-                _ => self.types.builtin_test(self.ctx, member, |_| true) != Some(false),
+            .any(|&member| match self.types.class_of(member) {
+                Some(id) => self.class_resolves_natively(self.class_insts[id].class),
+                None => self.types.builtin_test(member, |_| true) != Some(false),
             })
     }
 
@@ -577,9 +577,12 @@ impl<'h> Solver<'h, '_> {
         use hir_compat::MemberKey::*;
         let receiver = self.types.strip_nullish(receiver).0;
         let kind = self.types.kind(receiver);
-        let indexed = matches!(kind, TyKind::Object { index: Some(_), .. });
-        let named = matches!(kind, TyKind::Object { .. } | TyKind::ClassInst(_));
-        let sequence = matches!(kind, TyKind::Array(_));
+        let indexed = matches!(kind, TyKind::Layout(Layout::Object { index: Some(_), .. }));
+        let named = matches!(
+            kind,
+            TyKind::Layout(Layout::Object { .. } | Layout::Instance { .. })
+        );
+        let sequence = matches!(kind, TyKind::Layout(Layout::Array(_)));
         let position = match key {
             Named(name, _) => match perry_mir::array_index(name.as_bytes()) {
                 Some(i) => i as usize,
@@ -753,8 +756,8 @@ impl<'h> Solver<'h, '_> {
         let destination = self.destination(expr, &props, expected);
         let dictionary = destination.is_some_and(|(_, object)| {
             matches!(
-                self.types.kind(object),
-                TyKind::Object { index: Some(_), .. }
+                self.types.layout(object),
+                Some(Layout::Object { index: Some(_), .. })
             )
         });
         if !dictionary && self.reflects_fields(reader, expr, &props) {
@@ -773,11 +776,13 @@ impl<'h> Solver<'h, '_> {
                 }
                 (ty, object)
             }
-            None if props.is_empty() || self.types.is_open(written) => (written, written),
-            None => {
-                let object = self.constructed(reader, expr, self.types.form(written))?;
-                (object, object)
-            }
+            None => match self.types.layout(written) {
+                Some(layout) if !props.is_empty() && !self.types.is_open(written) => {
+                    let object = self.constructed(reader, expr, layout)?;
+                    (object, object)
+                }
+                _ => (written, written),
+            },
         };
         self.coerce_fields(reader, expr, object);
         Ok(ty)
@@ -786,8 +791,8 @@ impl<'h> Solver<'h, '_> {
     fn coerce_fields(&mut self, reader: InstanceId, expr: &'h Expr, object: Ty) {
         let fields = self.index.expressions.object_fields(expr);
         for (i, (name, value)) in fields.into_iter().flatten().enumerate() {
-            let slot = match self.types.kind(object) {
-                TyKind::Object { props, index } => {
+            let slot = match self.types.layout(object) {
+                Some(Layout::Object { props, index }) => {
                     let field = self.types.named_field(props, i, name);
                     field.map(|(_, field)| field.ty).or(index)
                 }

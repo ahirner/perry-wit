@@ -1,4 +1,4 @@
-use super::{Ty, TyKind, TypeListId, TypeTable, algebra};
+use super::{Layout, Ty, TyKind, TypeListId, TypeTable, algebra};
 use perry_mir::{RegexShape, ValueKind, join::Monotone};
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -38,15 +38,34 @@ impl TypeTable {
     }
 
     #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match old(self).look(ty) { TyKind::Bottom | TyKind::Never | TyKind::Open => out == ty, TyKind::Array(slot) => out == slot, TyKind::Tuple(slots) => holds_all(items(slots), out) && gathers(items(slots), out), _ => out == Ty::DYNAMIC }))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match old(self).look(ty) { TyKind::Bottom | TyKind::Never | TyKind::Open => out == ty, TyKind::Layout(Layout::Array(slot)) => out == slot, TyKind::Layout(Layout::Tuple(slots)) => holds_all(items(slots), out) && gathers(items(slots), out), _ => out == Ty::DYNAMIC }))]
     pub(in crate::engine) fn element(&mut self, ty: Ty) -> Ty {
         match self.kind(ty) {
             TyKind::Bottom | TyKind::Never | TyKind::Open => ty,
-            TyKind::Array(element) => element,
-            TyKind::Tuple(span) => self.union_span(span),
+            TyKind::Layout(Layout::Array(element)) => element,
+            TyKind::Layout(Layout::Tuple(span)) => self.union_span(span),
             _ => Ty::DYNAMIC,
         }
     }
+
+    /// Where an index into `ty` finds its item, given the slot that its layout has for items.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures reads(self, ty, slot, out)))]
+    pub(in crate::engine) fn item(&self, ty: Ty, slot: Option<Ty>) -> Item {
+        match (slot, self.kind(ty)) {
+            (Some(slot), _) => Item::Slot(slot),
+            (None, TyKind::Bottom | TyKind::Never | TyKind::Open) => Item::Unknown,
+            (None, _) => Item::Boxed,
+        }
+    }
+}
+
+/// How an item is read and written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::engine) enum Item {
+    Slot(Ty),
+    /// Only the boxed form of the object can find the item.
+    Boxed,
+    Unknown,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(requires canonical(old(members)@), ensures canonical(final(members)@), forall |v: Content| #[trigger] any(final(members)@, v) == (any(old(members)@, v) || admits(ty, v)), named(old(members)@) && known(ty) ==> named(final(members)@)))]
@@ -148,7 +167,7 @@ fn reduce(t: &mut TypeTable, members: &mut Vec<Ty>) -> Ty {
             t.link(peer, ty);
             continue;
         }
-        if kind.refers() && kind.function().is_none() {
+        if kind.refers() && t.callee(ty).is_none() {
             objects += 1;
         }
         members[kept] = ty;

@@ -38,7 +38,8 @@ pub(crate) struct Constructor<'a> {
 }
 
 fn collection_kind(name: &str) -> Option<CollectionKind> {
-    CollectionKind::from_type_name(name.strip_prefix("Weak").unwrap_or(name))
+    let home = perry_mir::BuiltinHome::class(name.strip_prefix("Weak").unwrap_or(name))?;
+    CollectionKind::of_home(home)
 }
 
 #[derive(Clone, Copy)]

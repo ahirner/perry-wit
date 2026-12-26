@@ -125,13 +125,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Option<Ty> {
         if let Some(record) = self.record_shape(receiver) {
             if let Some(n) = position
-                && let Some(field) = builtins::property_type(
-                    self.ctx,
-                    self.decls,
-                    self.types,
-                    record,
-                    &n.to_string(),
-                )
+                && let Some(field) = builtins::property_type(self.types, record, &n.to_string())
             {
                 return Some(field);
             }
@@ -140,9 +134,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let kind = self.types.kind(receiver);
         let string = matches!(kind, TyKind::String | TyKind::Literal(_));
-        let sequence = string
-            || kind.is_array()
-            || builtins::typed_array(self.ctx, self.decls, kind).is_some();
+        let sequence = string || kind.is_array() || kind.typed_array().is_some();
         ((string || self.native_properties(receiver))
             && key != Ty::BOTTOM
             && (!sequence || position.is_none() && !matches!(self.key(key), Key::Number)))
@@ -202,7 +194,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let mut homes = Homes::default();
         for &alternative in self.types.alternatives(ty) {
-            let TyKind::ClassConstructor(class) = self.types.kind(alternative) else {
+            let Some(Layout::Function(Callee::Constructor(class))) = self.types.layout(alternative)
+            else {
                 return Homes::ALL;
             };
             homes.insert(self.constructor_homes(class));
@@ -476,7 +469,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.types.alternatives(ty).iter().any(|&alternative| {
             alternative == Ty::DYNAMIC
                 || self.native_error(alternative)
-                || matches!(self.types.kind(alternative), TyKind::ClassInst(_))
+                || self.types.class_of(alternative).is_some()
         })
     }
 
@@ -524,6 +517,25 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn note_dynamic_mutation(&mut self, reader: InstanceId) {
         if !self.runs_natively(reader) {
             self.facts.flags.mutates_dynamic = true;
+        }
+    }
+
+    /// A write to a dynamic object can reach every tuple that dynamic code reaches.
+    pub(super) fn reshape_dynamic(&mut self, write: property::Selector) {
+        let extent = write.extent(self.types);
+        if extent <= self.dynamic_extent {
+            return;
+        }
+        self.dynamic_extent = extent;
+        let reached = (self.types.ids()).filter(|ty| self.dynamic_types.contains(ty.index()));
+        for ty in reached.collect::<Vec<_>>() {
+            self.settle_dynamic_tuple(ty);
+        }
+    }
+
+    pub(super) fn settle_dynamic_tuple(&mut self, reached: Ty) {
+        if !self.private_rows.contains(reached.index()) {
+            self.reshape(reached, self.dynamic_extent);
         }
     }
 

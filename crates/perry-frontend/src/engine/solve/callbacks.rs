@@ -42,8 +42,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if !self.types.has_func(item.ty)
                 && !matches!(arg, Expr::Closure { .. } | Expr::FuncRef(_))
             {
-                let names = builtins::iterated_element(self.ctx, self.decls, self.types, item.ty)
-                    .unwrap_or(Ty::DYNAMIC);
+                let names = builtins::iterated_element(self.types, item.ty).unwrap_or(Ty::DYNAMIC);
                 self.read_listed_keys(s.inst, names);
             }
             item
@@ -104,7 +103,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             && !self.types.is_promise_ty(ty)
         {
             let promise = SiteEntry::promise(&self.inst_sites, identity.capture_owner, site)?;
-            if let TyKind::Promise(target, _) = self.types.kind(promise) {
+            if let Some(Layout::Promise(target, _)) = self.types.layout(promise) {
                 self.record_coercion(s.inst, value, ty, target);
             }
         }
@@ -229,7 +228,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok((helper, needs_recv, result))
     }
 
-    /// A fresh return retains literal values that its writable object layout widens.
+    /// The slots of the object `stored` also hold what other code writes there.
     pub(super) fn fresh_result_type(&mut self, expr: &'h Expr, stored: Ty) -> Ty {
         match expr {
             Expr::Null => return Ty::NULL,
@@ -240,7 +239,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(literal) = self.literal_type(expr) {
             return literal;
         }
-        let TyKind::Object { props, index } = self.types.kind(stored) else {
+        let Some(Layout::Object { props, index }) = self.types.layout(stored) else {
             return stored;
         };
         let Some(pairs) = self.index.expressions.object_fields(expr) else {
@@ -252,7 +251,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 continue;
             };
             let ty = field.ty;
-            let value = self.fresh_result_type(operand, ty);
+            let written = if self.types.object_of(stored).is_some() {
+                Some(self.operand(operand).ty).filter(|&ty| ty != Ty::BOTTOM)
+            } else {
+                None
+            };
+            let value = self.fresh_result_type(operand, written.unwrap_or(ty));
             if value != ty || refined.is_some() {
                 refined.get_or_insert_with(|| self.types.object_slice(props).to_vec())[at].ty =
                     value;

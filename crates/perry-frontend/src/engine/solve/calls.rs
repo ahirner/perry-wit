@@ -47,7 +47,6 @@ impl TemplateView<'_> {
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn resource_owner(&self, ty: Ty) -> Option<u32> {
         match self.types.kind(ty) {
-            TyKind::Named(id) => self.decls.resource(self.ctx, id),
             TyKind::WitCarrier(handle) => {
                 perry_mir::typed::<perry_mir::ResourceType>(self.ctx, handle)
                     .map(|r| r.deref(self.ctx).key())
@@ -86,8 +85,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         let slot = hir_compat::collection_slot(op, args);
         match self.types.kind(receiver) {
             TyKind::Bottom => Some(Ty::BOTTOM),
-            TyKind::Tuple(_) if op == RetireCollectionEntry => Some(Ty::VOID),
-            TyKind::Tuple(fields) => {
+            TyKind::Layout(Layout::Tuple(_)) if op == RetireCollectionEntry => Some(Ty::VOID),
+            TyKind::Layout(Layout::Tuple(fields)) => {
                 let field = *self.types.ty_slice(fields).get(slot?)?;
                 if op == SetCollectionSlot {
                     self.record_coercion(inst, args.get(2)?, *types.get(2)?, field);
@@ -96,11 +95,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Some(field)
                 }
             }
-            TyKind::Generic {
-                base,
-                args: parameters,
-            } => {
-                let kind = crate::source::CollectionKind::from_type_name(base.get(self.ctx))?;
+            TyKind::Layout(Layout::Collection {
+                class: Collection::Native(home),
+                slots: parameters,
+            }) => {
+                let kind = crate::source::CollectionKind::of_home(home)?;
                 let entry = kind.entry(self.types.ty_slice(parameters))?;
                 if op == SetCollectionSlot {
                     return Some(Ty::VOID);
@@ -125,6 +124,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     let rows = self.types.array(row);
                     let rows = self.created(inst, site, rows);
                     let row = self.types.element_slot(rows)?;
+                    self.private_rows.insert(row.index());
                     let entry: Vec<_> = (self.types.children(self.types.kind(row)))
                         .take(self.types.ty_slice(parameters).len())
                         .collect();
@@ -138,16 +138,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    pub(super) fn eval_type_args(&mut self, inst_id: InstanceId, type_args: &[HirType]) -> Vec<Ty> {
+    pub(super) fn eval_type_args(
+        &mut self,
+        inst_id: InstanceId,
+        type_args: &'h [HirType],
+    ) -> Vec<Ty> {
         if type_args.is_empty() {
             return Vec::new();
         }
-        let bindings = &self.type_bindings[inst_id];
-        type_args
-            .iter()
-            .map(|ta| {
-                let t = self.types.type_argument(self.ctx, ta);
-                self.index.substitute(self.types, t, bindings)
+        (type_args.iter())
+            .map(|ty| {
+                let ty = self.written(inst_id, ty);
+                self.types.dynamic_any(ty)
             })
             .collect()
     }
@@ -178,10 +180,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if !self.runs_natively(s.inst) {
                 self.place(ty)?;
             }
-            self.site_mut(s.inst, expr)?.erased = self
-                .types
-                .is_zero_sized_func(ty, &self.index.capture_free_templates);
-            let ty = self.types.normalize_for_storage(self.ctx, self.decls, ty);
+            let ty = self.types.normalize_for_storage(ty);
             // A repeated key keeps its first position and takes the last value.
             let property = self.types.property(name, ty, false);
             match props.iter_mut().find(|p| p.name == property.name) {
@@ -212,7 +211,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             ImportResult::Throws(result) => reference(result.ok),
             ImportResult::Async(value) => {
                 let ty = reference(value);
-                if matches!(self.types.kind(ty), TyKind::Promise(..)) {
+                if matches!(self.types.layout(ty), Some(Layout::Promise(..))) {
                     ty
                 } else {
                     self.types.promise(ty)
@@ -332,7 +331,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                         return Ok(Ty::BOTTOM);
                     }
                     if new_target.is_none()
-                        && let TyKind::ClassConstructor(class) = self.types.kind(ty)
+                        && let Some(Layout::Function(Callee::Constructor(class))) =
+                            self.types.layout(ty)
                     {
                         let id = self.construct_class(
                             class,
@@ -504,19 +504,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                         if ty == Ty::BOTTOM {
                             return Ok(Ty::BOTTOM);
                         }
-                        let native =
-                            builtins::typed_array(self.ctx, self.decls, self.types.kind(ty));
                         if let Intrinsic(op, _) = runtime_call {
-                            let test = |kind: perry_mir::ValueKind| {
-                                kind.typed_array().is_some_and(|ops| {
+                            let tested = self.types.builtin_test(ty, |home| {
+                                let ops = perry_mir::ValueKind::of_home(home)
+                                    .and_then(perry_mir::ValueKind::typed_array);
+                                ops.is_some_and(|ops| {
                                     op == perry_mir::Intrinsic::JsonIsTypedArray || ops.bigint()
                                 })
-                            };
-                            if let Some(known) = native.map(test).or_else(|| {
-                                self.types.builtin_test(self.ctx, ty, |name| {
-                                    perry_mir::ValueKind::builtin(name).is_some_and(test)
-                                })
-                            }) {
+                            });
+                            if let Some(known) = tested {
                                 return Ok(self.fold_bool(s.inst, expr, known));
                             }
                             self.record_site(s.inst, expr, SiteResolution::ResolvedIntrinsic(op));
@@ -527,7 +523,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 && !self.iterator_overridden(s.inst, ty, operand)
                                 && !self.may_inherit_elements(s.inst, operand)
                         } else {
-                            native.is_some()
+                            self.types.kind(ty).typed_array().is_some()
                         };
                         return Ok(self.fold_bool(s.inst, expr, known));
                     }
@@ -573,8 +569,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let input = self.operand(source).ty;
                         let storage = self.settled(input);
                         let row =
-                            builtins::iterated_element(self.ctx, self.decls, self.types, storage)
-                                .unwrap_or(Ty::BOTTOM);
+                            builtins::iterated_element(self.types, storage).unwrap_or(Ty::BOTTOM);
                         // A classifier that never returns needs a concrete representation for the empty Map.
                         let row = if row == Ty::NEVER {
                             let values = self.types.array(Ty::DYNAMIC);
@@ -587,21 +582,19 @@ impl<'h, 'a> Solver<'h, 'a> {
                         } else {
                             row
                         };
-                        let TyKind::Tuple(fields) = self.types.kind(row) else {
+                        let Some(Layout::Tuple(fields)) = self.types.layout(row) else {
                             return Ok(Ty::BOTTOM);
                         };
                         let &[key, value, _, _] = self.types.ty_slice(fields) else {
                             return Err(Diagnostic::internal("invalid Map storage row"));
                         };
-                        let name = shapes::TypeName::new(self.ctx, "Map".into());
-                        return Ok(self.types.generic(name, &[key, value]));
+                        let map = Collection::Native(Home::MapPrototype);
+                        return Ok(self.types.collection(map, &[key, value]));
                     }
                     Iterator(input, view) => {
                         let source = self.settled(self.operand(input).ty);
                         let home = view.home();
-                        if let Some(view) =
-                            builtins::iterator_view(self.ctx, self.types, source, view)
-                        {
+                        if let Some(view) = builtins::iterator_view(self.types, source, view) {
                             let iterator = self.created(s.inst, expr, view);
                             self.share_slots(source, iterator);
                             return Ok(iterator);
@@ -613,9 +606,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                     Is(class) => {
                         // Whether the instance's types prove the value an instance of the class.
-                        let known = arg_tys.first().is_some_and(|&ty| {
-                            self.types.instance_test(self.ctx, ty, class) == Some(true)
-                        });
+                        let known = arg_tys
+                            .first()
+                            .is_some_and(|&ty| self.types.instance_test(ty, class) == Some(true));
                         return Ok(self.fold_bool(s.inst, expr, known));
                     }
                     Intrinsic(op, _) => {
@@ -627,8 +620,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         if op == perry_mir::Intrinsic::JsonHasBrand
                             && let [input, Expr::String(class)] = args
                             && let Some(known) =
-                                self.types
-                                    .instance_test(self.ctx, self.operand(input).ty, class)
+                                self.types.instance_test(self.operand(input).ty, class)
                         {
                             return Ok(self.fold_bool(s.inst, expr, known));
                         }
@@ -649,10 +641,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             if common == Some(TyKind::Bottom) {
                                 return Ok(Ty::BOTTOM);
                             }
-                            let resolved = common
-                                .and_then(|kind| builtins::typed_array(self.ctx, self.decls, kind))
-                                .and_then(perry_mir::ValueKind::typed_array)
-                                .map_or(op, select);
+                            let resolved = common.and_then(TyKind::typed_array).map_or(op, select);
                             self.record_site(
                                 s.inst,
                                 expr,
@@ -695,7 +684,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         return Ok(Ty::VOID);
                     }
                     Throw(..) => {
-                        let error = self.types.named(self.ctx, "Error");
+                        let error = self.types.native(Home::ErrorPrototype);
                         self.raise_type(error);
                         return Ok(Ty::NEVER);
                     }
@@ -732,7 +721,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     let inner = if text {
                         Ty::STRING
                     } else {
-                        self.types.named(self.ctx, "Uint8Array")
+                        self.types.native(Home::Uint8ArrayPrototype)
                     };
                     return Ok(self.types.promise(inner));
                 }
@@ -757,7 +746,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if binding.is_none() && hir_compat::is_source_extern(name, byte_offset) {
                 self.check_host_arguments(s, name, &arg_tys, byte_offset)?;
             }
-            return Ok(self.types.intern_hir(self.ctx, return_type, true));
+            return Ok(self.written(None, return_type));
         }
         let (callee_ty, receiver) = match hir_compat::member(callee) {
             Some((object, hir_compat::MemberKey::Named(property, _))) => {
@@ -778,7 +767,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return self.member_call(s.inst, call.site, template, Some(receiver), inputs);
                 }
                 if self.index.expressions.is_dispose_key(index)
-                    && let Some(class) = self.resolve_class_inst(s.inst, receiver, offset)?
+                    && let Some(class) = self.types.class_of(receiver)
                     && let Some(template) = self.disposal_template(class)
                 {
                     let inputs = self.call_argument_types(s, call.args)?;
@@ -798,8 +787,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             _ => (self.eval_expr(s, callee)?, None),
         };
-        let context = match self.types.kind(callee_ty) {
-            TyKind::Func(function) => Some((function.template, Ty::VOID)),
+        let context = match self.types.layout(callee_ty) {
+            Some(Layout::Function(Callee::Body(function))) => Some((function.template, Ty::VOID)),
             _ => None,
         };
         let Some((arg_tys, spread)) = self.reachable_call_inputs(s, call, context)? else {
@@ -957,7 +946,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let (helper, receiver, result) =
                 self.callback_dispatcher(s, callee, &identities, inputs, receiver, invocation)?;
             (FunctionTarget::Dispatcher(helper).call(receiver), result)
-        } else if let TyKind::Func(identity) = self.types.kind(callee) {
+        } else if let Some(Layout::Function(Callee::Body(identity))) = self.types.layout(callee) {
             self.capture_at_call(
                 identity,
                 Some(s.inst),
@@ -1007,8 +996,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn parameter_context(&mut self, template: TemplateId, position: usize) -> Option<Ty> {
         let param = self.index.view(template).source_params().nth(position)?;
         let local = self.index.local_idx(param.id).filter(|_| !param.is_rest)?;
-        let declared = self.index.locals.rows[local].declared;
-        let declared = self.index.substitute(self.types, declared, &[]);
+        let declared = self.declared_local(None, local);
         self.types.literal_context(declared)
     }
 
@@ -1090,8 +1078,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         if mode != ArgumentMode::Single && ty != Ty::BOTTOM {
             let (present, _) = self.types.strip_nullish(ty);
             let present = self.settled(present);
-            match self.types.kind(present) {
-                TyKind::Tuple(span) => expanded.extend_from_slice(self.types.ty_slice(span)),
+            match self.types.layout(present) {
+                Some(Layout::Tuple(span)) => expanded.extend_from_slice(self.types.ty_slice(span)),
                 _ => {
                     first_spread.get_or_insert(expanded.len());
                     let element = if mode == ArgumentMode::Indexed {
@@ -1189,20 +1177,21 @@ impl<'h, 'a> Solver<'h, 'a> {
             .source_params()
             .map(|param| {
                 let local = index.param_local(param)?;
-                Ok((param.name.as_str(), index.locals.rows[local].declared))
+                Ok((param.name.as_str(), self.declared_local(target, local)))
             })
             .chain(resolve.map(|ty| Ok(("value", ty))));
-        for (param, &actual) in params.zip(arg_tys) {
-            let (name, declared) = param?;
-            let expected = self
-                .index
-                .substitute(self.types, declared, &self.type_bindings[target]);
-            let TyKind::Signature {
+        for (param, &actual) in params.collect::<Vec<_>>().into_iter().zip(arg_tys) {
+            let (name, expected) = param?;
+            if self.types.is_nullish_only(actual) {
+                continue;
+            }
+            let expected = self.types.strip_nullish(expected).0;
+            let Some(Layout::Function(Callee::Declared {
                 params,
                 result: exp_ret,
                 is_async,
                 is_generator,
-            } = self.types.kind(expected)
+            })) = self.types.layout(expected)
             else {
                 continue;
             };
@@ -1250,7 +1239,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 let mut inputs = expected_inputs.iter().copied();
                 for cb_p in cb_view.source_params() {
-                    let declared = self.types.intern_hir(self.ctx, &cb_p.ty, true);
+                    let declared = self.written(None, &cb_p.ty);
                     if cb_p.is_rest {
                         for value in inputs.by_ref() {
                             let array = self.types.array(value);

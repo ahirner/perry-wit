@@ -366,6 +366,10 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
         "CLI closed record layouts and nested objects",
     ),
     cli(
+        "ecma.command.functions",
+        "Optional function parameters and fields, results that callbacks decide and promises of functions",
+    ),
+    cli(
         "ecma.command.prototypes",
         "Symbol identity, own properties, frozen built-ins and their constructor statics, Reflect, integrity levels, error accessors, function names, classes defined in functions, private fields through subclasses, subclasses of Array and Error in blocks and dynamic values through generators, closures and parsed arrays",
     ),

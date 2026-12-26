@@ -98,11 +98,17 @@ macro_rules! objects {
                 }
             }
 
-            pub fn prototype(name: &str) -> &'static [Self] {
+            pub fn class(name: &str) -> Option<Self> {
                 match name {
-                    $($name $(| $alias)* => Self::$proto.chain(),)*
-                    _ => IteratorView::from_name(name).map_or(&[], |view| view.home().chain()),
+                    $($name $(| $alias)* => Some(Self::$proto),)*
+                    _ => None,
                 }
+            }
+
+            pub fn prototype(name: &str) -> &'static [Self] {
+                Self::class(name)
+                    .or_else(|| IteratorView::from_name(name).map(IteratorView::home))
+                    .map_or(&[], Self::chain)
             }
 
             pub const fn chain(self) -> &'static [Self] {

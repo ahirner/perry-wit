@@ -1,15 +1,11 @@
 //! Source declarations used by type inference and MIR lowering.
 
 use perry_contract::types::{INTEGERS, Integer};
-use perry_hir::types::Type as HirType;
 use perry_wit_diagnostics::Result;
 use pliron::context::Context;
-use std::collections::{HashMap, HashSet};
-pub(crate) mod generics;
+use std::collections::HashMap;
 pub(crate) mod imports;
-mod records;
 pub(crate) use imports::Imported;
-pub(crate) use records::ClassShape;
 pub(crate) type TypeName = pliron::uniqued_any::Uniqued<String>;
 
 #[derive(Default)]
@@ -17,21 +13,40 @@ pub(crate) struct Symbol<'h> {
     interface: Option<&'h perry_hir::ir::Interface>,
     alias: Option<&'h perry_hir::ir::TypeAlias>,
     pub(crate) reflective: Option<&'h crate::source::InstanceClass<'h>>,
-    class: Option<ClassShape<'h>>,
+    class: Option<&'h perry_hir::ir::Class>,
+    pub(crate) instance: Option<&'h crate::source::InstanceClass<'h>>,
     pub(crate) import: Option<Imported<'h>>,
     pub(crate) foreign: Option<&'h crate::wit::Foreign<'h>>,
     integer: Option<Integer>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Declaration<'h> {
+    Interface(&'h perry_hir::ir::Interface),
+    Alias(&'h perry_hir::ir::TypeAlias),
+    Class(&'h perry_hir::ir::Class),
+}
+
+impl<'h> Declaration<'h> {
+    pub(crate) fn parameters(self) -> &'h [perry_hir::types::TypeParam] {
+        match self {
+            Self::Interface(interface) => &interface.type_params,
+            Self::Alias(alias) => &alias.type_params,
+            Self::Class(class) => &class.type_params,
+        }
+    }
+}
+
 impl<'h> Symbol<'h> {
     pub(crate) fn class_id(&self) -> Option<crate::source::ClassId> {
-        self.class?.class_id()
+        crate::source::ClassId::of(self.class?)
     }
-    pub(crate) fn instance(&self) -> Option<&'h crate::source::InstanceClass<'h>> {
-        match self.class? {
-            ClassShape::Instance(c) => Some(c),
-            ClassShape::Source(_) => None,
-        }
+
+    pub(crate) fn declaration(&self) -> Option<Declaration<'h>> {
+        self.interface
+            .map(Declaration::Interface)
+            .or_else(|| self.class.map(Declaration::Class))
+            .or_else(|| self.alias.map(Declaration::Alias))
     }
 }
 
@@ -95,24 +110,30 @@ impl<'h> Declarations<'h> {
                 }
             }
         }
-        Ok(declarations.with_classes(ctx, classes.iter().map(ClassShape::Source)))
+        for class in classes {
+            if !crate::hir_compat::is_object_literal(&class.name) {
+                declarations.entry(ctx, &class.name).class = Some(class);
+            }
+        }
+        Ok(declarations)
     }
 
-    pub(crate) fn with_classes(
+    pub(crate) fn with_instances(
         mut self,
         ctx: &Context,
-        classes: impl Iterator<Item = ClassShape<'h>>,
+        instances: impl Iterator<Item = &'h crate::source::InstanceClass<'h>>,
     ) -> Self {
-        for class in classes.filter(|c| !crate::hir_compat::is_object_literal(c.name())) {
-            if let ClassShape::Instance(c) = class
-                && c.mode.reflective()
-            {
-                self.entry(ctx, &c.declaration.name)
-                    .reflective
-                    .get_or_insert(c);
-                self.entry(ctx, class.name()).reflective.get_or_insert(c);
+        for instance in instances {
+            for name in [&instance.declaration.name, &instance.name] {
+                if instance.mode.reflective() {
+                    self.entry(ctx, name).reflective.get_or_insert(instance);
+                }
             }
-            self.entry(ctx, class.name()).class = Some(class);
+            if !crate::hir_compat::is_object_literal(&instance.name) {
+                let symbol = self.entry(ctx, &instance.name);
+                symbol.class = Some(instance.declaration);
+                symbol.instance = Some(instance);
+            }
         }
         self
     }
@@ -123,12 +144,7 @@ impl<'h> Declarations<'h> {
             .or_default()
     }
 
-    pub(crate) fn unshadowed(&self, name: TypeName) -> bool {
-        self.symbol(name)
-            .is_none_or(|symbol| symbol.declaration().is_none() && symbol.foreign.is_none())
-    }
-
-    pub(crate) fn declaration(&self, id: TypeName) -> Option<generics::Declaration<'h>> {
+    pub(crate) fn declaration(&self, id: TypeName) -> Option<Declaration<'h>> {
         self.symbol(id)?.declaration()
     }
 
@@ -136,18 +152,7 @@ impl<'h> Declarations<'h> {
         self.symbols.get(&id)
     }
 
-    pub(crate) fn integer_spec(&self, ctx: &Context, mut id: TypeName) -> Option<Integer> {
-        let mut seen = HashSet::new();
-        while self.declaration(id).is_some() {
-            let alias = self.symbol(id)?.alias?;
-            let HirType::Named(target) = &alias.ty else {
-                return None;
-            };
-            if !alias.type_params.is_empty() || !seen.insert(id) {
-                return None;
-            }
-            id = TypeName::new(ctx, target.clone());
-        }
+    pub(crate) fn integer_spec(&self, ctx: &Context, id: TypeName) -> Option<Integer> {
         if let Some(domain) = self.symbol(id).and_then(|s| s.integer) {
             return Some(domain);
         }
@@ -156,7 +161,11 @@ impl<'h> Declarations<'h> {
         }
     }
 
-    fn foreign_entry(&self, ctx: &Context, id: TypeName) -> Option<&crate::wit::Foreign<'h>> {
+    pub(crate) fn foreign_entry(
+        &self,
+        ctx: &Context,
+        id: TypeName,
+    ) -> Option<&crate::wit::Foreign<'h>> {
         self.symbol(id).and_then(|s| s.foreign).or_else(|| {
             let name = id.get(ctx);
             self.world
@@ -164,17 +173,6 @@ impl<'h> Declarations<'h> {
                 .get(name.as_str())
                 .filter(|_| perry_mir::ValueKind::builtin(name).is_none())
         })
-    }
-
-    pub(crate) fn imported_types(
-        &self,
-    ) -> impl Iterator<Item = (TypeName, crate::wit::WitValue<'h>)> {
-        self.symbols
-            .iter()
-            .filter_map(|(&name, symbol)| match symbol.foreign? {
-                crate::wit::Foreign::Type(value) => Some((name, *value)),
-                _ => None,
-            })
     }
 
     pub(crate) fn foreign_type(

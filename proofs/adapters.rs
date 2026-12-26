@@ -12,7 +12,7 @@ macro_rules! ids {
         }
     )* } };
 }
-ids!(ClassId InstanceId InvocationId LocId TemplateId Ty ExprIdx InventoryId NameId OriginId OriginSetId LocalIdx TypeName TypeListId PropertiesId CasesId ClassInstId FuncIdentity ObjectId);
+ids!(ClassId InstanceId InvocationId LocId TemplateId Ty ExprIdx InventoryId NameId OriginId OriginSetId LocalIdx TypeName TypeListId PropertiesId CasesId ClassInstId FuncIdentity ObjectId BuiltinHome Collection);
 pub type LocalId = u32;
 
 pub type HashMap<K, V> = std::collections::HashMap<K, V>;
@@ -110,36 +110,51 @@ pub uninterp spec fn props(list: PropertiesId) -> Seq<ObjectProp>;
 /// The object that an object is once all merges are done.
 pub uninterp spec fn root(object: ObjectId) -> nat;
 pub trait Kind: Sized {
+    type Layout;
+    type Callee;
+    /// The kind of an object with this layout, or of one that holds nothing yet.
+    spec fn held(layout: Option<Self::Layout>) -> Self;
+    spec fn callee(self) -> Option<Self::Callee>;
     spec fn built_in() -> Seq<Self>;
     spec fn sound(self) -> bool;
     spec fn object(self) -> Option<ObjectId>;
     spec fn union(self) -> bool;
-    spec fn layout(self) -> bool;
+    /// The kind has slots, whose types can become one with others.
+    spec fn slotted(self) -> bool;
 }
-pub trait Contents: Kind { spec fn same(a: Ty, b: Ty) -> bool; }
+/// The function that an object is from its creation on.
+pub uninterp spec fn runs<K: Kind>(object: ObjectId) -> Option<K::Callee>;
+/// The kind with the types that its slots have once all merges are done.
+pub uninterp spec fn settled<K: Kind>(kind: K) -> K;
+pub trait Contents: Kind {
+    spec fn same(a: Ty, b: Ty) -> bool;
+    /// Only the names of the types in the slots differ.
+    spec fn alike(self, other: Self) -> bool;
+}
 #[verifier::external_body]
 pub broadcast proof fn built_in<K: Kind>(i: u32) requires i < K::built_in().len(), ensures #[trigger] form::<K>(Ty(i)) == K::built_in()[i as int] {}
 #[verifier::external_body]
 pub broadcast proof fn sound<K: Kind>(ty: Ty) ensures (#[trigger] form::<K>(ty)).sound() {}
 #[verifier::external_body]
 pub proof fn unique<K: Kind>(a: Ty, b: Ty) requires form::<K>(a) == form::<K>(b), ensures a == b {}
-/// Merged objects have one type, and a type that names them follows.
+/// Merged objects have one type, and each type with a slot for one of them follows.
 #[verifier::external_body]
 pub broadcast proof fn follows<K: Contents>(t: &Table<K>, ty: Ty)
     ensures
         #![trigger t.now(ty)]
         K::same(ty, t.now(ty)), t.now(t.now(ty)) == t.now(ty), t.look(ty).sound(),
         form::<K>(ty).object().is_some() ==> form::<K>(t.now(ty)).object().is_some(),
-        form::<K>(ty).object().is_none() && !form::<K>(ty).union() ==> t.now(ty) == ty,
-        form::<K>(t.now(ty)).object() matches Some(o) ==> t.layout(o).layout(),
+        form::<K>(ty).object().is_none() && !form::<K>(ty).slotted() ==> t.now(ty) == ty,
+        form::<K>(ty).slotted() && !form::<K>(ty).union() ==> form::<K>(ty).alike(form(t.now(ty))),
+        form::<K>(t.now(ty)).object() matches Some(o) ==> K::held(t.row(o)).callee() == runs::<K>(o),
 {}
 pub struct Objects { pub outgrown: Vec<Ty> }
 pub struct Table<K> { pub scratch: Vec<Ty>, pub objects: Objects, pub kinds: PhantomData<K> }
 impl<K: Contents> Table<K> {
     pub uninterp spec fn spelling(&self, name: NameId) -> Seq<u8>;
     pub uninterp spec fn now(&self, ty: Ty) -> Ty;
-    pub uninterp spec fn layout(&self, object: ObjectId) -> K;
-    pub open spec fn look(&self, ty: Ty) -> K { match form::<K>(self.now(ty)).object() { Some(o) => self.layout(o), None => form(self.now(ty)) } }
+    pub uninterp spec fn row(&self, object: ObjectId) -> Option<K::Layout>;
+    pub open spec fn look(&self, ty: Ty) -> K { match form::<K>(self.now(ty)).object() { Some(o) => K::held(self.row(o)), None => form(self.now(ty)) } }
     pub open spec fn names(&self, ty: Ty) -> bool { form::<K>(self.now(ty)).object().is_some() }
     pub open spec fn extends(&self, before: &Self) -> bool { before.objects.outgrown@.is_prefix_of(self.objects.outgrown@) }
     #[verifier::external_body]
@@ -154,6 +169,10 @@ impl<K: Contents> Table<K> {
     pub fn choices(&self, ty: Ty) -> (out: (&Ty, K)) ensures *out.0 == self.now(ty), out.1 == form::<K>(self.now(ty)) { unimplemented!() }
     #[verifier::external_body]
     pub fn kind(&self, ty: Ty) -> K returns self.look(ty) { unimplemented!() }
+    #[verifier::external_body]
+    pub fn callee(&self, ty: Ty) -> Option<K::Callee>
+        returns match form::<K>(self.now(ty)).object() { Some(o) => runs::<K>(o), None => None },
+    { unimplemented!() }
     #[verifier::external_body]
     pub fn peer(&self, members: &[Ty], count: usize, ty: Ty) -> (out: Option<Ty>)
         requires count <= members@.len(),
@@ -177,7 +196,10 @@ impl<K: Contents> Table<K> {
     #[verifier::external_body]
     pub fn intern_properties(&mut self, fields: &[ObjectProp]) -> (out: PropertiesId) ensures props(out) == fields@, final(self).objects == old(self).objects { unimplemented!() }
     #[verifier::external_body]
-    pub fn intern_kind(&mut self, kind: K) -> (out: Ty) requires kind.sound(), ensures form::<K>(out) == kind, final(self).objects == old(self).objects { unimplemented!() }
+    pub fn intern_kind(&mut self, kind: K) -> (out: Ty)
+        requires kind.sound(),
+        ensures exists |ty: Ty| #[trigger] form::<K>(ty) == kind && out == final(self).now(ty), final(self).objects == old(self).objects,
+    { unimplemented!() }
     #[verifier::external_body]
     pub fn intern_symbol(&mut self, ctx: &context::Context, name: TypeName) -> NameId { unimplemented!() }
 }

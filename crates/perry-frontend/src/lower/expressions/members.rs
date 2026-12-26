@@ -212,7 +212,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .shapes
                 .class_records
                 .get(&record.into())
-                .and_then(|class| class.fields().nth(index))
+                .and_then(|class| class.fields.get(index))
             {
                 Member::definition(field, ty)
             } else {

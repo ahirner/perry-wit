@@ -1,4 +1,4 @@
-use super::{Ty, TyKind, TypeListId, TypeTable, algebra::immediate};
+use super::{Layout, Ty, TyKind, TypeListId, TypeTable, algebra::immediate};
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(ty, out)))]
 pub(super) fn boxed_reason(ty: Ty) -> Ty {
@@ -26,12 +26,12 @@ impl TypeTable {
         self.join(boxed_reason(reason), boxed_reason(value))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures if inner == Ty::BOTTOM { out == inner } else { form::<TyKind>(out) matches TyKind::Promise(v, r) && v == inner && within(reason, r) }))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures if inner == Ty::BOTTOM { out == inner } else { form::<TyKind>(out) matches TyKind::Layout(Layout::Promise(v, r)) && within(inner, v) && within(v, inner) && within(reason, r) }))]
     pub(in crate::engine) fn promise_rejecting(&mut self, inner: Ty, reason: Ty) -> Ty {
         if inner == Ty::BOTTOM {
             return Ty::BOTTOM;
         }
-        self.intern_kind(TyKind::Promise(inner, boxed_reason(reason)))
+        self.intern_kind(TyKind::Layout(Layout::Promise(inner, boxed_reason(reason))))
     }
 
     /// The type of a slot that also receives `value`. A slot that becomes dynamic boxes what it
@@ -58,31 +58,30 @@ impl TypeTable {
 
     /// The layout of an object that has both layouts. Each slot holds the values of both.
     #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires of_one_object(left, right), ensures out.sound(), widens(final(self).objects.outgrown@, left, out), widens(final(self).objects.outgrown@, right, out), final(self).extends(old(self))))]
-    pub(super) fn join_layouts(&mut self, left: TyKind, right: TyKind) -> TyKind {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires of_one_object(left, right), ensures TyKind::Layout(out).sound(), widens(final(self).objects.outgrown@, left, out), widens(final(self).objects.outgrown@, right, out), final(self).extends(old(self))))]
+    pub(super) fn join_layouts(&mut self, left: Layout, right: Layout) -> Layout {
         match (left, right) {
-            (TyKind::Bottom, layout) | (layout, TyKind::Bottom) => layout,
-            (TyKind::Array(a), TyKind::Array(b)) => TyKind::Array(self.grow(a, b)),
-            (TyKind::Tuple(a), TyKind::Tuple(b))
+            (Layout::Array(a), Layout::Array(b)) => Layout::Array(self.grow(a, b)),
+            (Layout::Tuple(a), Layout::Tuple(b))
                 if self.ty_slice(a).len() == self.ty_slice(b).len() =>
             {
-                TyKind::Tuple(self.join_each(a, b))
+                Layout::Tuple(self.join_each(a, b))
             }
-            (TyKind::Array(items), TyKind::Tuple(slots))
-            | (TyKind::Tuple(slots), TyKind::Array(items)) => {
-                TyKind::Array(self.join_items(slots, items))
+            (Layout::Array(items), Layout::Tuple(slots))
+            | (Layout::Tuple(slots), Layout::Array(items)) => {
+                Layout::Array(self.join_items(slots, items))
             }
-            (TyKind::Tuple(a), TyKind::Tuple(b)) => {
+            (Layout::Tuple(a), Layout::Tuple(b)) => {
                 let items = self.join_items(a, Ty::NEVER);
-                TyKind::Array(self.join_items(b, items))
+                Layout::Array(self.join_items(b, items))
             }
             (
-                TyKind::Object { props, index },
-                TyKind::Object {
+                Layout::Object { props, index },
+                Layout::Object {
                     props: other,
                     index: entry,
                 },
-            ) => TyKind::Object {
+            ) => Layout::Object {
                 props: self.join_fields(props, other),
                 index: match (index, entry) {
                     (Some(a), Some(b)) => Some(self.grow(a, b)),
@@ -90,12 +89,16 @@ impl TypeTable {
                     (None, None) => None,
                 },
             },
-            (TyKind::Generic { base, args }, TyKind::Generic { args: others, .. }) => {
-                let args = self.join_each(args, others);
-                TyKind::Generic { base, args }
+            (Layout::Collection { class, slots }, Layout::Collection { slots: others, .. }) => {
+                let slots = self.join_each(slots, others);
+                Layout::Collection { class, slots }
             }
-            (TyKind::Promise(value, reason), TyKind::Promise(other, cause)) => {
-                TyKind::Promise(self.grow(value, other), self.join_reasons(reason, cause))
+            (Layout::Instance { class, fields }, Layout::Instance { fields: others, .. }) => {
+                let fields = self.join_fields(fields, others);
+                Layout::Instance { class, fields }
+            }
+            (Layout::Promise(value, reason), Layout::Promise(other, cause)) => {
+                Layout::Promise(self.grow(value, other), self.join_reasons(reason, cause))
             }
             _ => unreachable!(),
         }

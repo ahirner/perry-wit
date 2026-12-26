@@ -57,7 +57,18 @@ macro_rules! value_types {
             }
 
             pub fn builtin(name: &str) -> Option<Self> {
-                match Home::prototype(name).first()? {
+                Self::of_home(*Home::prototype(name).first()?)
+            }
+
+            pub const fn home(self) -> Option<Home> {
+                match self {
+                    $(Self::$variant => value_types!(@home [$($home),*]),)*
+                    _ => None,
+                }
+            }
+
+            pub fn of_home(home: Home) -> Option<Self> {
+                match home {
                     $($(Home::$home => Some(Self::$variant),)*)*
                     home if home.wraps_primitive() => Some(Self::Json),
                     _ => None,
@@ -78,8 +89,8 @@ macro_rules! value_types {
             $(ty.is::<$ty>() ||)* $(ty.is::<$structure>() ||)* false
         }
 
-        pub fn builtin_value_type(ctx: &Context, name: &str) -> Option<TypeHandle> {
-            match ValueKind::builtin(name)? {
+        pub fn native_value_type(ctx: &Context, home: Home) -> Option<TypeHandle> {
+            match ValueKind::of_home(home)? {
                 $(ValueKind::$variant => Some($ty::get(ctx).into()),)*
                 _ => None,
             }
@@ -87,6 +98,8 @@ macro_rules! value_types {
     };
     (@label [$label:literal] [$($home:ident),*]) => { $label };
     (@label [] [$home:ident]) => { Home::$home.name() };
+    (@home [$home:ident]) => { Some(Home::$home) };
+    (@home [$($home:ident),*]) => { None };
     (@descriptor [$kind:ident] [$($home:ident),*]) => { descriptor::$kind };
     (@descriptor [] [$home:ident]) => { Home::$home.descriptor() };
 }

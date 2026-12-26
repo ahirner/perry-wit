@@ -1,6 +1,6 @@
 //! Project specialized storage types into MIR carriers.
 use super::*;
-use crate::engine::types::{Idx, Ty, TyKind};
+use crate::engine::types::{Callee, Idx, Layout, Ty, TyKind};
 use perry_mir::ValueKind as Kind;
 
 impl Shapes<'_, Preparing<'_>> {
@@ -10,12 +10,11 @@ impl Shapes<'_, Preparing<'_>> {
         ty: Ty,
     ) -> Result<BindingType> {
         let ty = self.types.source.canonical(ty);
-        let input = usize::from(self.types.input);
-        if let Some(&Some(binding)) = self.types.resolved[input].get(ty.index()) {
+        if let Some(&Some(binding)) = self.types.resolved.get(ty.index()) {
             return Ok(binding);
         }
         let binding = self.project_type(ctx, ty, &mut Vec::new())?;
-        let column = &mut self.types.resolved[input];
+        let column = &mut self.types.resolved;
         if column.len() <= ty.index() {
             column.resize(ty.index() + 1, None);
         }
@@ -33,7 +32,6 @@ impl Shapes<'_> {
         let ty = match function.result {
             crate::engine::InstanceResult::Value(ty) => ty,
             crate::engine::InstanceResult::ErasedFunction => Ty::VOID,
-            crate::engine::InstanceResult::Source => declaration.result,
         };
         self.solved_result(ty, declaration.is_async)
     }
@@ -48,8 +46,8 @@ impl Shapes<'_> {
                 .then(|| self.resolved_binding(ty))
                 .transpose();
         }
-        let inner = match self.types.source.kind(ty) {
-            TyKind::Promise(inner, _) => inner,
+        let inner = match self.types.source.layout(ty) {
+            Some(Layout::Promise(inner, _)) => inner,
             _ => ty,
         };
         let settled = self
@@ -68,7 +66,7 @@ impl Shapes<'_, Preparing<'_>> {
     ) -> Result<BindingType> {
         let source = &self.types.source;
         let kind = source.kind(ty);
-        let object = source.object_of(ty).is_some() && source.closed_record(ty).is_none();
+        let object = source.object_of(ty).is_some() && !source.has_record(ty);
         if object {
             let ty = source.canonical(ty);
             if visiting.contains(&ty) {
@@ -90,7 +88,6 @@ impl Shapes<'_, Preparing<'_>> {
         kind: TyKind,
         visiting: &mut Vec<Ty>,
     ) -> Result<BindingType> {
-        let facts = self.specialization;
         let promise = |this: &mut Self, inner, visiting: &mut Vec<Ty>| -> Result<TypeHandle> {
             let inner = if inner == Ty::BOTTOM { Ty::VOID } else { inner };
             Ok(PromiseType::get(ctx, this.project_type(ctx, inner, visiting)?.carrier).into())
@@ -120,8 +117,7 @@ impl Shapes<'_, Preparing<'_>> {
                 ));
             }
             TyKind::Symbol
-            | TyKind::ClassConstructor(_)
-            | TyKind::Signature { .. }
+            | TyKind::Layout(Layout::Function(Callee::Constructor(_) | Callee::Declared { .. }))
             | TyKind::Dynamic => perry_mir::JsonType::get(ctx).into(),
             TyKind::Timer => {
                 if let Some(timer) = self.types.timer {
@@ -149,35 +145,20 @@ impl Shapes<'_, Preparing<'_>> {
                 let cases = self.types.source.variant_cases(span).to_vec();
                 self.variant_layout(ctx, cases, visiting)?
             }
-            TyKind::Named(id) | TyKind::Generic { base: id, .. }
-                if matches!(id.get(ctx).as_str(), "WeakMap" | "WeakSet")
-                    && self.decls.symbol(id).is_none() =>
-            {
-                perry_mir::WeakCollectionType::get(ctx).into()
+            TyKind::Integer(domain) => {
+                return Ok(BindingType::integer(
+                    ctx,
+                    perry_mir::integer_type(ctx, domain),
+                ));
             }
-            TyKind::TypeVar(id) => bail_diag!(
-                codes::UNSUPPORTED_TYPE,
-                "type TypeVar({:?}) is not supported yet",
-                id.get(ctx)
-            ),
-            TyKind::Named(id) => {
-                if let Some(domain) = self.decls.integer_spec(ctx, id) {
-                    return Ok(BindingType::integer(
-                        ctx,
-                        perry_mir::integer_type(ctx, domain),
-                    ));
-                }
-                self.named(ctx, id)?
-            }
-            TyKind::ClassInst(id) => self.named(
-                ctx,
-                TypeName::new(ctx, facts.bodies.classes[id].name.to_owned()),
-            )?,
-            TyKind::Array(elem) => {
+            TyKind::Native(home) => perry_mir::native_value_type(ctx, home)
+                .ok_or_else(|| self.unsupported_name(home.name()))?,
+            TyKind::Layout(Layout::Instance { class: id, .. }) => self.class_record(ctx, id)?,
+            TyKind::Layout(Layout::Array(elem)) => {
                 ArrayType::get(ctx, self.project_type(ctx, elem, visiting)?.carrier).into()
             }
-            TyKind::Promise(inner, _) => promise(self, inner, visiting)?,
-            TyKind::Tuple(span) => {
+            TyKind::Layout(Layout::Promise(inner, _)) => promise(self, inner, visiting)?,
+            TyKind::Layout(Layout::Tuple(span)) => {
                 let elements = self.types.source.ty_slice(span).to_vec();
                 let fields = elements
                     .into_iter()
@@ -186,14 +167,14 @@ impl Shapes<'_, Preparing<'_>> {
                 self.positional_record(ctx, RecordKind::Tuple, fields)?
                     .into()
             }
-            TyKind::Object { props, index: None } => {
+            TyKind::Layout(Layout::Object { props, index: None }) => {
                 let props = self.types.source.carrier(ty).unwrap_or(props);
-                self.declared_record(ctx, props, None)?
+                self.structural_record(ctx, props)?
             }
-            TyKind::Object {
+            TyKind::Layout(Layout::Object {
                 props,
                 index: Some(index),
-            } => {
+            }) => {
                 if self.types.source.object_slice(props).is_empty() {
                     dict(self, index, visiting)?
                 } else {
@@ -202,16 +183,8 @@ impl Shapes<'_, Preparing<'_>> {
             }
             TyKind::Union(_) if let Some(callable) = self.callable_type(ctx, ty)? => callable,
             TyKind::Caught(_) => perry_mir::ExceptionType::get(ctx).into(),
-            TyKind::Generic { base, args } => {
-                let name = base.get(ctx);
-                let declaration = self.decls.declaration(base);
-                if (declaration.is_none() || name == "WitInput")
-                    && let Some(carrier) = self.builtin_generic(ctx, name, args, visiting)?
-                {
-                    carrier
-                } else {
-                    self.generic(ctx, (base, args), declaration)?
-                }
+            TyKind::Layout(Layout::Collection { class, slots }) => {
+                self.collection_carrier(ctx, class, slots, visiting)?
             }
             TyKind::Union(span) => {
                 let members = self.types.source.ty_slice(span).to_vec();
@@ -228,29 +201,6 @@ impl Shapes<'_, Preparing<'_>> {
                 _ => perry_wit_diagnostics::bail_internal!("missing value layout"),
             },
         };
-        let carrier = if self.types.input
-            && perry_mir::absence(ctx, carrier)
-                .is_some_and(|states| states.admits(perry_mir::Absent::Null))
-        {
-            super::super::coerce::admitting(ctx, carrier, perry_mir::Absence::Undefined)
-        } else if self.types.input && carrier.deref(ctx).is::<perry_mir::BytesType>() {
-            perry_mir::ByteInputType::get(ctx).into()
-        } else {
-            carrier
-        };
         Ok(BindingType::plain(carrier))
-    }
-
-    pub(super) fn project_input(
-        &mut self,
-        ctx: &Context,
-        ty: Ty,
-        visiting: &mut Vec<Ty>,
-        input: bool,
-    ) -> Result<BindingType> {
-        let previous = std::mem::replace(&mut self.types.input, input);
-        let binding = self.project_type(ctx, ty, visiting);
-        self.types.input = previous;
-        binding
     }
 }
