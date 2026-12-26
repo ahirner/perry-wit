@@ -54,25 +54,20 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     /// Iteration reads the slots of a tuple as the items of one list.
     pub(super) fn as_list(&mut self, ty: Ty) -> Ty {
+        self.reshape(ty, u32::MAX)
+    }
+
+    /// Makes each shorter tuple a list.
+    pub(super) fn reshape(&mut self, ty: Ty, extent: u32) -> Ty {
         for arm in self.types.alternatives(ty).to_vec() {
             if self.types.object_of(arm).is_some()
-                && matches!(self.types.layout(arm), Some(Layout::Tuple(_)))
+                && let Some(Layout::Tuple(slots)) = self.types.layout(arm)
+                && self.types.ty_slice(slots).len() < extent as usize
             {
                 self.types.store(arm, Layout::Array(Ty::NEVER));
             }
         }
         self.types.canonical(ty)
-    }
-
-    /// Only a list takes a write to a slot that its literal did not have.
-    pub(super) fn written_sequence(&mut self, ty: Ty, position: Option<usize>) -> Ty {
-        let fixed = self.types.alternatives(ty).iter().all(|&arm| {
-            let Some(Layout::Tuple(slots)) = self.types.layout(arm) else {
-                return true;
-            };
-            position.is_some_and(|position| position < self.types.ty_slice(slots).len())
-        });
-        if fixed { ty } else { self.as_list(ty) }
     }
 
     /// `f.call(receiver, ...args)` and `f.apply(receiver, args)` call the known functions `f`

@@ -1033,13 +1033,14 @@ impl<'h> Solver<'h, '_> {
             _ => None,
         };
         if let Some((id, value)) = append {
-            let base = self.local_origin(site, id);
-            self.mutate(
-                reader,
-                Value::dynamic(base),
-                Member(Data, Property::Element),
-                value,
-            );
+            let list = (self.index.local_idx(id))
+                .and_then(|local| self.read_local_value(reader, local))
+                .unwrap_or(Ty::DYNAMIC);
+            let base = Value {
+                ty: list,
+                origin: self.local_origin(site, id),
+            };
+            self.mutate(reader, base, Member(Data, Property::Element), value);
             return Provenance::EMPTY;
         }
         if let Expr::Call { callee, args, .. } = expr

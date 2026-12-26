@@ -396,6 +396,17 @@ impl Selector {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Selector {
+    /// The least length of a list that this write neither resizes nor leaves with a hole.
+    pub(super) fn extent(self, _types: &TypeTable) -> u32 {
+        match self {
+            Self::Member(_, Property::Item(position)) => position.saturating_add(1),
+            _ => u32::MAX,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Value {
     pub(super) ty: Ty,

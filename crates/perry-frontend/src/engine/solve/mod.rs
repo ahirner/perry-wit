@@ -261,7 +261,8 @@ struct Solver<'h, 'a> {
     pending_class_methods: Vec<(TemplateId, ClassId, ClassHome)>,
     string_iterator_home: Option<MemberRead>,
     dynamic_types: BitSet,
-    resizes_dynamic: bool,
+    /// The least length of a tuple that keeps its shape under every write of dynamic code.
+    dynamic_extent: u32,
     /// The rows of collections, which only `runtime.ts` changes.
     private_rows: BitSet,
     dynamic_pending: Vec<Ty>,
@@ -387,7 +388,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             pending_class_methods: Vec::new(),
             string_iterator_home: None,
             dynamic_types: BitSet::default(),
-            resizes_dynamic: false,
+            dynamic_extent: 0,
             private_rows: BitSet::default(),
             dynamic_pending: Vec::new(),
             helpers: Helpers::default(),

@@ -140,9 +140,22 @@ impl Solver<'_, '_> {
         }
     }
 
+    pub(in crate::engine::solve) fn mutate(
+        &mut self,
+        owner: InstanceId,
+        base: Value,
+        key: Selector,
+        value: Value,
+    ) {
+        if base.ty == Ty::DYNAMIC && !self.runs_natively(owner) {
+            self.reshape_dynamic(key);
+        }
+        self.publish_write(owner, base, key, value);
+    }
+
     /// The effect carries the element after conversion to a fixed array view.
     /// The assignment expression itself still returns its original operand.
-    pub(in crate::engine::solve) fn mutate(
+    pub(super) fn publish_write(
         &mut self,
         owner: InstanceId,
         base: Value,
@@ -273,13 +286,11 @@ impl Solver<'_, '_> {
             if let Some(property) = key.reconfigured() {
                 solver.reconfigure(base, property);
             }
-            if let Member(Data, property) | Selector::Absent(property) = key
-                && let Origin::Input(input, Port::Parameter(_) | Port::Receiver) =
-                    solver.facts.origins.objects[base].name
+            if let Origin::Input(input, Port::Parameter(_) | Port::Receiver) =
+                solver.facts.origins.objects[base].name
                 && solver.instances[input].invocation.boxed()
-                && solver.affects_array(property)
             {
-                solver.resize_dynamic_tuples();
+                solver.reshape_dynamic(key);
             }
             let changed = solver.facts.write_slot(solver.types, slot, value);
             // An erased key and payload invalidate a proof without supplying a layout.
