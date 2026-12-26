@@ -24,7 +24,7 @@ pub(crate) struct Contents {
     pub(super) absent: Option<Absence>,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(ty, out), ty != Ty::BOTTOM ==> out != Ty::BOTTOM && lacks(states, out), known(ty) ==> known(out)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(ty, out), if ty == Ty::BOTTOM { out == ty } else { out != Ty::BOTTOM && lacks(states, out) }, known(ty) ==> known(out)))]
 pub(super) fn with_absences(t: &mut TypeTable, ty: Ty, states: Option<Absence>) -> Ty {
     match states {
         None => ty,

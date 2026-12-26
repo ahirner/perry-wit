@@ -13,6 +13,7 @@ mod objects;
 mod records;
 mod slots;
 pub(super) use arguments::{element, parameters};
+pub(super) use records::Read;
 pub(super) use slots::placed;
 mod unions;
 pub(in crate::engine) use objects::Access;
@@ -259,6 +260,10 @@ impl TypeTable {
 
     pub(crate) fn name_str(&self, id: NameId) -> &str {
         &self.names[id]
+    }
+
+    pub(crate) fn name_id(&self, name: &str) -> Option<NameId> {
+        self.names.id(name)
     }
 
     pub(crate) fn intern_name(&mut self, name: &str) -> NameId {

@@ -1,4 +1,26 @@
-use super::{Layout, NameId, ObjectProp, PropertiesId, Ty, TyKind, TypeTable};
+use super::{
+    Layout, NameId, ObjectProp, PropertiesId, Ty, TyKind, TypeTable, arguments::element, fields,
+};
+use perry_mir::Absence;
+
+/// How code reads a named member of a record, or of any record of a union.
+pub(in crate::engine) enum Read {
+    Field(Ty),
+    Absent,
+    /// Only the boxed form of the object can find the member.
+    Boxed,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Ty {
+    pub(crate) fn integer_value(domain: perry_mir::Integer) -> Self {
+        if domain.bits() == 64 {
+            Self::BIGINT
+        } else {
+            Self::NUMBER
+        }
+    }
+}
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl TypeTable {
@@ -17,6 +39,55 @@ impl TypeTable {
             Some(Layout::Object { props, index: None }) => Some(props),
             _ => None,
         }
+    }
+
+    /// `added` tells whether a prototype or a write can add a member that no record lists.
+    #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures finds(old(self), ty, name, added, out)))]
+    pub(in crate::engine) fn read_field(
+        &mut self,
+        ty: Ty,
+        name: Option<NameId>,
+        added: bool,
+        permitted: bool,
+    ) -> Read {
+        let mut values: Vec<Ty> = Vec::new();
+        let mut absent = None;
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int| 0 <= i < it.index@ ==> collected(self, #[trigger] alternatives(self.now(ty))[i], name, values@, absent), values@.len() > 0 ==> exists |i: int| 0 <= i < it.index@ && lists(self.look(#[trigger] alternatives(self.now(ty))[i]), name)))]
+        for &arm in self.alternatives(ty) {
+            let Some(Layout::Object { props, index }) = self.layout(arm) else {
+                return Read::Boxed;
+            };
+            let fields = self.object_slice(props);
+            let field = match name {
+                Some(name) => field_index(fields, 0, name),
+                None => None,
+            };
+            let (slot, optional) = match field {
+                Some(at) => (Some(fields[at].ty), fields[at].optional),
+                None => (index, true),
+            };
+            if let Some(slot) = slot {
+                values.push(match self.kind(slot) {
+                    TyKind::Integer(domain) => Ty::integer_value(domain),
+                    _ => slot,
+                });
+            }
+            if optional {
+                absent = Some(Absence::Undefined);
+            }
+        }
+        if values.is_empty() {
+            return if added {
+                Read::Boxed
+            } else if permitted {
+                Read::Absent
+            } else {
+                Read::Field(Ty::DYNAMIC)
+            };
+        }
+        let read = element(self, &values);
+        Read::Field(fields::with_absences(self, read, absent))
     }
 
     /// A slot for every field of either record. A field that one record lacks is optional.

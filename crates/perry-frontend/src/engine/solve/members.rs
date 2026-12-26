@@ -654,10 +654,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::DYNAMIC);
         }
         if self.record_shape(stripped).is_some() {
-            if self.has_field(s.inst, object, property) {
-                self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
-                return Ok(Ty::DYNAMIC);
-            }
+            let added = self.has_field(s.inst, object, property);
             let permits_absence = match object {
                 Expr::LocalGet(id) => self.index.local_idx(*id).is_some_and(|local| {
                     let info = self.index.locals.rows[local];
@@ -670,11 +667,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }),
                 _ => false,
             };
-            if permits_absence || self.hir.locations.permits_missing_property(byte_offset) {
-                self.record_site(s.inst, site, SiteResolution::MissingProperty);
-                return Ok(Ty::VOID);
-            }
-            return Ok(Ty::DYNAMIC);
+            let permitted =
+                permits_absence || self.hir.locations.permits_missing_property(byte_offset);
+            let name = self.types.name_id(property);
+            let (resolution, ty) = match self.types.read_field(stripped, name, added, permitted) {
+                Read::Field(ty) => return Ok(ty),
+                Read::Absent => (SiteResolution::MissingProperty, Ty::VOID),
+                Read::Boxed => (SiteResolution::DynamicMember(None), Ty::DYNAMIC),
+            };
+            self.record_site(s.inst, site, resolution);
+            return Ok(ty);
         }
         if stripped == Ty::OPEN || self.lacks_dynamic_form(stripped) {
             return Ok(Ty::OPEN);

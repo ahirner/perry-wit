@@ -39,8 +39,8 @@ use super::builtins;
 use super::types::{
     Access, BoxedId, Callee, CaptureOwner, ClassId, ClassInstId, Collection, DispatcherId,
     FuncIdentity, Idx, IdxVec, InstanceId, InvocationId, Item, Layout, LocId, LocalIdx,
-    LocationSpan, ObjectProp, Pool, Rebinding, TemplateId, Ty, TyKind, TypeContext, TypeTable,
-    element, parameters, placed,
+    LocationSpan, ObjectProp, Pool, Read, Rebinding, TemplateId, Ty, TyKind, TypeContext,
+    TypeTable, element, parameters, placed,
 };
 use crate::{
     Absence, hir_compat,

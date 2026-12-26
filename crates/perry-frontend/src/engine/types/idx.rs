@@ -429,14 +429,6 @@ impl Ty {
             _ => return None,
         })
     }
-
-    pub(crate) fn integer_value(domain: perry_contract::types::Integer) -> Self {
-        if domain.bits() == 64 {
-            Self::BIGINT
-        } else {
-            Self::NUMBER
-        }
-    }
 }
 
 #[derive(Clone, Copy, Default, Debug)]

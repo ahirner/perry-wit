@@ -1,11 +1,24 @@
-use crate::{adapters::{form, props}, form::{distinct, within}, joins::laws::{later, stores}};
+use crate::{adapters::{form, props}, form::{Content, admits, alternatives, distinct, within}, joins::laws::{later, stores}};
 verus! {
-broadcast use { crate::adapters::sound, crate::form::laws::lists, later, laws::pushed, laws::shared, laws::complete };
-pub(crate) use laws::{carries, covers, extended, joined, lacks, placed};
+broadcast use { crate::adapters::sound, crate::form::laws::lists, later, laws::pushed, laws::shared, laws::complete, laws::collects, laws::answered, laws::appended };
+pub(crate) use laws::{answers, carries, collected, covers, extended, is_record, joined, lacks, lists, placed};
 pub(super) open spec fn located(f: Seq<ObjectProp>, name: NameId, found: Option<usize>) -> bool {
     match found { Some(i) => i < f.len() && f[i as int].name == name, None => lacks(f, name) }
 }
 pub(crate) open spec fn record(kind: TyKind) -> Option<PropertiesId> { match kind { TyKind::Layout(Layout::Object { props, index: None }) => Some(props), _ => None } }
+/// A read gives what each record holds under the name, and `undefined` for a record that lacks the member. It uses
+/// a slot only if a record has one.
+pub(super) open spec fn finds(t: &TypeTable, ty: Ty, name: Option<NameId>, added: bool, out: Read) -> bool {
+    let arms = alternatives(t.now(ty));
+    match out {
+        Read::Field(read) => {
+            &&& exists |i: int| 0 <= i < arms.len() && lists(t.look(#[trigger] arms[i]), name)
+            &&& forall |i: int| 0 <= i < arms.len() ==> answers(t, #[trigger] arms[i], name, read)
+        },
+        Read::Absent => !added && forall |i: int| 0 <= i < arms.len() ==> t.look(#[trigger] arms[i]) is Layout && !lists(t.look(arms[i]), name),
+        Read::Boxed => added || exists |i: int| 0 <= i < arms.len() && !is_record(t.look(#[trigger] arms[i])),
+    }
+}
 /// Each field keeps its type, or is boxed because its slot is. A record reads a boxed slot as a boxed value.
 pub(crate) open spec fn boxes(a: Seq<ObjectProp>, slots: Seq<ObjectProp>, b: Seq<ObjectProp>) -> bool {
     &&& b.len() <= a.len() && forall |i: int| #![trigger b[i]] 0 <= i < b.len() ==> b[i] == a[i] || b[i] == (ObjectProp { ty: Ty::DYNAMIC, ..a[i] })
@@ -13,6 +26,42 @@ pub(crate) open spec fn boxes(a: Seq<ObjectProp>, slots: Seq<ObjectProp>, b: Seq
 }
 pub(crate) mod laws {
     use super::*;
+    pub(crate) open spec fn is_record(kind: TyKind) -> bool { kind matches TyKind::Layout(Layout::Object { .. }) }
+    pub(crate) open spec fn named(f: Seq<ObjectProp>, name: Option<NameId>) -> bool { exists |k: int| 0 <= k < f.len() && name == Some((#[trigger] f[k]).name) }
+    pub(crate) open spec fn lists(kind: TyKind, name: Option<NameId>) -> bool { kind matches TyKind::Layout(Layout::Object { props: p, index }) && (index is Some || named(props(p), name)) }
+    /// Each slot that the record has for the name is read, and `undefined` if the record can lack the member.
+    pub(crate) open spec fn holds(kind: TyKind, name: Option<NameId>, read: spec_fn(Ty) -> bool, undefined: bool) -> bool {
+        kind matches TyKind::Layout(Layout::Object { props: p, index }) && {
+            &&& forall |k: int| 0 <= k < props(p).len() && name == Some((#[trigger] props(p)[k]).name) ==> read(props(p)[k].ty) && (props(p)[k].optional ==> undefined)
+            &&& !named(props(p), name) ==> undefined && (index matches Some(slot) ==> read(slot))
+        }
+    }
+    /// An integer slot reads as a number.
+    pub(crate) open spec fn answers(t: &TypeTable, arm: Ty, name: Option<NameId>, read: Ty) -> bool {
+        holds(t.look(arm), name, |slot: Ty| t.look(slot) is Integer || within(slot, read), read == Ty::BOTTOM || admits(read, Content::Undefined))
+    }
+    pub(crate) open spec fn collected(t: &TypeTable, arm: Ty, name: Option<NameId>, values: Seq<Ty>, absent: Option<Absence>) -> bool {
+        &&& holds(t.look(arm), name, |slot: Ty| t.look(slot) is Integer || values.contains(slot), absent == Some(Absence::Undefined))
+        &&& lists(t.look(arm), name) ==> values.len() > 0
+    }
+    pub(crate) broadcast proof fn appended(values: Seq<Ty>, value: Ty)
+        ensures (#[trigger] values.push(value)).contains(value),
+    { assert(values.push(value)[values.len() as int] == value); }
+    pub(crate) broadcast proof fn collects(t: &TypeTable, arm: Ty, name: Option<NameId>, values: Seq<Ty>, absent: Option<Absence>, value: Ty)
+        requires #[trigger] collected(t, arm, name, values, absent),
+        ensures
+            collected(t, arm, name, values, Some(Absence::Undefined)),
+            collected(t, arm, name, #[trigger] values.push(value), absent), collected(t, arm, name, values.push(value), Some(Absence::Undefined)),
+    {
+        assert forall |x: Ty| values.contains(x) implies #[trigger] values.push(value).contains(x) by { assert(values.push(value)[values.index_of(x)] == x); }
+    }
+    pub(crate) broadcast proof fn answered(t: &TypeTable, arm: Ty, name: Option<NameId>, values: Seq<Ty>, absent: Option<Absence>, read: Ty)
+        requires
+            #[trigger] collected(t, arm, name, values, absent),
+            forall |i: int| 0 <= i < values.len() ==> within(#[trigger] values[i], read),
+            absent == Some(Absence::Undefined) ==> read == Ty::BOTTOM || admits(read, Content::Undefined),
+        ensures #[trigger] answers(t, arm, name, read),
+    {}
 pub(crate) open spec fn lacks(f: Seq<ObjectProp>, name: NameId) -> bool { forall |j: int| 0 <= j < f.len() ==> (#[trigger] f[j]).name != name }
 /// The slot holds what the field holds. It can be absent if the field can, and code writes it if it writes the field.
 pub(crate) open spec fn covers(list: Seq<Ty>, x: ObjectProp, y: ObjectProp) -> bool { x.name == y.name && (x.optional ==> y.optional) && (y.readonly ==> x.readonly) && stores(list, x.ty, y.ty) }

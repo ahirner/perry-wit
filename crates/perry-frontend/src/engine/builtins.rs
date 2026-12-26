@@ -1,5 +1,5 @@
 //! Built-in expression, method, property, and constructor typing over dense `Ty`.
-use super::types::{Callee, Collection, Layout, Ty, TyKind, TypeTable};
+use super::types::{Callee, Collection, Layout, Read, Ty, TyKind, TypeTable};
 use crate::Absence;
 use perry_hir::ir::{BinaryOp, Expr, LogicalOp};
 use perry_mir::{
@@ -444,33 +444,19 @@ pub(crate) fn property_type(types: &mut TypeTable, source: Ty, property: &str) -
                     .map_or(field.ty, Ty::integer_value),
             )
         }
-        TyKind::Layout(Layout::Object { props, index }) => {
-            let declared = types.named_field(props, 0, property);
-            let (ty, optional) = match declared {
-                Some((_, field)) => (field.ty, field.optional),
-                None => (index?, true),
-            };
-            let ty = types.integer_domain(ty).map_or(ty, Ty::integer_value);
-            Some(if optional {
-                types.with_absences(ty, Absence::Undefined)
-            } else {
-                ty
-            })
+        TyKind::Layout(Layout::Object { .. }) | TyKind::Union(_)
+            if let Read::Field(ty) =
+                types.read_field(stripped, types.name_id(property), true, true) =>
+        {
+            Some(ty)
         }
         TyKind::Union(span) => {
             let arms: Vec<_> = types.items(span).map(|arm| types[arm]).collect();
-            let records =
-                (arms.iter()).all(|&arm| matches!(types.layout(arm), Some(Layout::Object { .. })));
             let mut answer = Ty::BOTTOM;
-            let mut absent = false;
             for arm in arms {
-                match property_type(types, arm, property) {
-                    Some(value) => answer = types.join(answer, value),
-                    None if records => absent = true,
-                    None => return None,
-                }
+                let value = property_type(types, arm, property)?;
+                answer = types.join(answer, value);
             }
-            let answer = types.with_absences(answer, absent.then_some(Absence::Undefined));
             (answer != Ty::BOTTOM && answer != Ty::VOID).then_some(answer)
         }
         _ => None,
