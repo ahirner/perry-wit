@@ -259,6 +259,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Absence::refine` | Keep all states after a false loose test | Absence tests |
 | `immediate` | Join a 32-bit integer and another number as a 32-bit integer | Type joins |
 | `immediate` | Keep one boolean or string literal for both | Type joins |
+| `immediate` | Join two string literals as a string, or leave a literal next to a string | Type joins |
 | `TypeTable::join` | Keep the left type for two objects | Type joins |
 | `TypeTable::grow` | Forget to box what the slot held | Type joins |
 | `TypeTable::outgrow` | Box objects only | Type joins |
