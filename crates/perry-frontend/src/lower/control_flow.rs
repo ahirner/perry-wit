@@ -427,6 +427,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             {
                 Input::Cursor(LiveCursor::open(self, ctx, value, record)?, item)
             }
+            _ if crate::lower::value_unions::is_value_union(ctx, value.get_type(ctx)) => {
+                let boxed = self.box_json(ctx, value)?;
+                Input::Dynamic(self.dynamic_input(ctx, boxed, false)?)
+            }
             _ => bail_unsupported!(
                 "synchronous for...of requires a dense typed array or string; this receiver has no supported iterator"
             ),

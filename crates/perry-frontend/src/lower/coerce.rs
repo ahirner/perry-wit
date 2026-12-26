@@ -329,17 +329,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.emit_value(perry_mir::VariantPayloadOp::new(ctx, value, wanted), ctx);
             return self.fit(ctx, payload, target);
         }
-        if target.deref(ctx).is::<perry_mir::ByteInputType>() {
-            let convert = if ty.deref(ctx).is::<StringType>() {
-                Some(Intrinsic::StringByteInput)
-            } else if ty.deref(ctx).is::<BytesType>() {
-                Some(Intrinsic::BytesByteInput)
-            } else {
-                None
-            };
-            if let Some(convert) = convert {
-                return Ok(self.intrinsic(ctx, convert, vec![value]));
-            }
+        if target.deref(ctx).is::<perry_mir::ByteInputType>()
+            && let Some(view) = self.byte_input(ctx, value, target)?
+        {
+            return Ok(view);
         }
         if target.deref(ctx).is::<ExceptionType>() {
             let payload = self.box_json(ctx, value)?;
@@ -361,6 +354,40 @@ impl<'s> FunctionBuilder<'s, '_> {
             codes::TYPE_MISMATCH,
             "value type {actual} differs from the expected type {expected}"
         )
+    }
+
+    /// The view through which the host reads text or bytes.
+    fn byte_input(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        view: TypeHandle,
+    ) -> Result<Option<Value>> {
+        let ty = value.get_type(ctx);
+        let convert = if ty.deref(ctx).is::<StringType>() {
+            Intrinsic::StringByteInput
+        } else if ty.deref(ctx).is::<BytesType>() {
+            Intrinsic::BytesByteInput
+        } else if crate::lower::value_unions::is_value_union(ctx, ty) {
+            let member = |b: &mut Self, ctx: &mut Context, member| {
+                let member = b.fit(ctx, value, member)?;
+                b.fit(ctx, member, view)
+            };
+            let tag = self.emit_value(perry_mir::VariantTagOp::new(ctx, value), ctx);
+            let text = self.string(ctx, perry_mir::ValueClass::String.type_of().name());
+            let is_text = self.compare(ctx, CompareKind::Eq, tag, text);
+            let chosen = self.choose(
+                ctx,
+                view,
+                is_text,
+                |b, ctx| member(b, ctx, StringType::get(ctx).into()),
+                |b, ctx| member(b, ctx, BytesType::get(ctx).into()),
+            )?;
+            return Ok(Some(chosen));
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(self.intrinsic(ctx, convert, vec![value])))
     }
 
     fn fit_present(

@@ -769,6 +769,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             return Ok(copy);
         }
+        if ty.deref(ctx).is::<perry_mir::BytesType>() {
+            return Ok(self.intrinsic(ctx, Intrinsic::BytesCopy, vec![val]));
+        }
         Ok(val)
     }
 

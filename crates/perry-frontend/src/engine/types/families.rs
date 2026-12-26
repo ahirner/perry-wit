@@ -29,14 +29,14 @@ impl TypeTable {
     ) -> UnionFamily {
         #[derive(PartialEq)]
         enum Storage {
-            Value,
+            Record,
             Array,
             Tuple(Ty),
             Dictionary,
             Builtin(Home),
         }
         let mut storage = None;
-        let mut result = UnionFamily::Aggregate;
+        let mut scalar = false;
         for &member in members {
             let kind = self.kind(member);
             if self.caught_reason(member).is_some()
@@ -49,7 +49,7 @@ impl TypeTable {
                 TyKind::Layout(Layout::Array(_)) => Storage::Array,
                 TyKind::Layout(Layout::Tuple(_)) => Storage::Tuple(member),
                 TyKind::Layout(Layout::Object { index: Some(_), .. }) => Storage::Dictionary,
-                TyKind::Layout(Layout::Object { .. }) => Storage::Value,
+                TyKind::Layout(Layout::Object { .. }) => Storage::Record,
                 _ if let Some(home) = kind.home()
                     && perry_mir::ValueKind::of_home(home).is_some() =>
                 {
@@ -58,8 +58,8 @@ impl TypeTable {
                 _ if kind.scalar().is_some()
                     || matches!(kind, TyKind::Integer(domain) if domain.bits() <= 32) =>
                 {
-                    result = UnionFamily::Scalar;
-                    Storage::Value
+                    scalar = true;
+                    continue;
                 }
                 _ => continue,
             };
@@ -68,6 +68,12 @@ impl TypeTable {
             }
             storage = Some(next);
         }
-        result
+        match storage {
+            _ if !scalar => UnionFamily::Aggregate,
+            None | Some(Storage::Record | Storage::Builtin(Home::Uint8ArrayPrototype)) => {
+                UnionFamily::Scalar
+            }
+            Some(_) => UnionFamily::Boxed,
+        }
     }
 }

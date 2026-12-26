@@ -137,8 +137,11 @@ pub fn projected_cases(
     source: TypeHandle,
     result: TypeHandle,
 ) -> Result<Vec<(String, bool)>> {
+    let subset = [source, result]
+        .iter()
+        .all(|ty| ty.deref(ctx).is::<crate::ValueUnionType>());
     let source = VariantType::of(ctx, source)?;
-    if result.deref(ctx).is::<crate::ValueUnionType>() {
+    if subset {
         let members = VariantType::of(ctx, result)?;
         let members = members.cases();
         if !members
