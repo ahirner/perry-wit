@@ -127,9 +127,9 @@ pub use json_schema::JsonSchema;
 pub use liveness::{LiveSet, LiveValues};
 pub use locals::{LoadOp, LocalOp, StoreOp, UndefOp};
 pub use optional::{
-    IsAbsentOp, NullOp, OmittedOp, OptionalCastOp, ToNumberOp, ToStringOp, UndefinedOp, UnwrapOp,
-    WrapOp, absence, admits_undefined, field_order_may_change, new_absent, optional_parts,
-    optional_value, present_type, stored_absence, void_type,
+    Holder, IsAbsentOp, NullOp, OmittedOp, OptionalCastOp, ToNumberOp, ToStringOp, UndefinedOp,
+    UnwrapOp, WrapOp, absence, absence_holder, admits_undefined, field_order_may_change,
+    new_absent, optional_parts, optional_value, present_type, stored_absence, void_type,
 };
 pub use perry_abi::builtin::Home as BuiltinHome;
 pub use perry_abi::collections as iteration;

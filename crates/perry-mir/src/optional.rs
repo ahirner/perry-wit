@@ -10,6 +10,7 @@ use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OptionalPayload, OutputContract, ResultType, Ty};
 use crate::{attrs::Absence, types::OptionalType};
 pub(crate) use carrier::Carrier;
+pub use carrier::Holder;
 use perry_abi::layout::descriptor::Absent;
 use pliron::{
     builtin::attributes::UnitAttr,
@@ -49,6 +50,12 @@ pub fn present_type(ctx: &Context, ty: TypeHandle) -> TypeHandle {
 /// The absence states (`null`, `undefined` or both) of an optional type, if `ty` is one.
 pub fn absence(ctx: &Context, ty: TypeHandle) -> Option<Absence> {
     Carrier::of(ctx, ty).absent
+}
+
+pub fn absence_holder(ctx: &Context, ty: TypeHandle, value: Absent) -> Option<Holder> {
+    let carrier = Carrier::of(ctx, ty);
+    let boxed = carrier.present.deref(ctx).is::<crate::JsonType>();
+    carrier.holder(boxed, value)
 }
 
 /// Whether `ty` accepts an absent property or an explicit `undefined` value.

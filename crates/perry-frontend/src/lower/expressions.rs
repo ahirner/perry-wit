@@ -2,7 +2,7 @@
 use super::*;
 use crate::engine::solve::SiteResolution;
 use crate::lower::classes::StaticField;
-use perry_mir::join::Monotone;
+use perry_mir::Holder;
 
 mod instances;
 mod members;
@@ -709,26 +709,30 @@ impl<'s> FunctionBuilder<'s, '_> {
         marker: Absent,
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
-        if expected.is_some_and(|ty| ty.deref(ctx).is::<JsonType>()) {
-            let literal = match marker {
-                Absent::Null => Intrinsic::JsonNull,
-                Absent::Undefined | Absent::Omitted => Intrinsic::JsonUndefined,
-            };
-            return Ok(self.intrinsic(ctx, literal, vec![]));
-        }
-        let state = Absence::matching(marker, false);
         let ty = expected.unwrap_or_else(|| {
+            let state = Absence::matching(marker, false);
             perry_mir::OptionalType::get_with(ctx, NeverType::get(ctx).into(), state).into()
         });
-        ensure_diag!(
-            absence(ctx, ty).is_some_and(|states| state.is_subset_of(states)),
-            codes::TYPE_MISMATCH,
-            "{} is not admitted by the declared type",
-            marker.text()
-        );
-        let op = perry_mir::new_absent(ctx, marker, ty);
-        self.append_operation(ctx, op);
-        Ok(op.deref(ctx).get_result(0))
+        match perry_mir::absence_holder(ctx, ty, marker) {
+            Some(Holder::Marker) => {
+                let op = perry_mir::new_absent(ctx, marker, ty);
+                self.append_operation(ctx, op);
+                Ok(op.deref(ctx).get_result(0))
+            }
+            Some(Holder::Payload) => {
+                let literal = match marker {
+                    Absent::Null => Intrinsic::JsonNull,
+                    Absent::Undefined | Absent::Omitted => Intrinsic::JsonUndefined,
+                };
+                let value = self.intrinsic(ctx, literal, vec![]);
+                self.fit(ctx, value, ty)
+            }
+            None => bail_diag!(
+                codes::TYPE_MISMATCH,
+                "{} is not admitted by the declared type",
+                marker.text()
+            ),
+        }
     }
 
     fn assign_binding(

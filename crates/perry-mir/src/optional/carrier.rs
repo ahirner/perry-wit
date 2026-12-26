@@ -1,4 +1,4 @@
-use crate::{Absence, join::Monotone};
+use crate::{Absence, Absent, join::Monotone};
 use std::{collections::HashSet, hash::Hash};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -7,8 +7,23 @@ pub(crate) struct Carrier<T> {
     pub absent: Option<Absence>,
 }
 
+/// Where a value of a type holds an absence: beside its present value, or in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holder {
+    Marker,
+    Payload,
+}
+
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<T: Eq + Copy> Carrier<T> {
+    pub(crate) fn holder(self, boxed: bool, value: Absent) -> Option<Holder> {
+        match self.absent {
+            Some(states) if states.admits(value) => Some(Holder::Marker),
+            None if boxed => Some(Holder::Payload),
+            _ => None,
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(requires exact::<T>(), returns admitted(Some(self.present), self.absent, payload)))]
     pub(crate) fn admits_payload(self, payload: Option<Self>) -> bool {
         match payload {
