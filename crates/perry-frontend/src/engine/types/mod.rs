@@ -483,10 +483,15 @@ impl TypeTable {
             .chain(last)
     }
 
+    /// Whether a type is as settled as what its slots hold. The declaration of a class settles
+    /// the fields of its instances.
     fn stores_children(kind: TyKind) -> bool {
         !matches!(
             kind,
-            TyKind::Function(Callee::Declared { .. }) | TyKind::Variant(_) | TyKind::Caught(_)
+            TyKind::Function(Callee::Declared { .. })
+                | TyKind::Variant(_)
+                | TyKind::Caught(_)
+                | TyKind::Instance { .. }
         )
     }
 

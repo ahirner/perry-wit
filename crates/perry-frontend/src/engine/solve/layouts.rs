@@ -342,7 +342,12 @@ impl<'h> Solver<'h, '_> {
             _ => slot,
         };
         self.annotate_lists(declared, value);
-        let stored = self.slot_layout((declared, slot), value);
+        let field = self.types.class_of(object).is_some();
+        let stored = if field && value == Ty::DYNAMIC {
+            value
+        } else {
+            self.slot_layout((declared, slot), value)
+        };
         let mut slots = 0..;
         let layout = self.types.layout(object);
         let layout = self.types.map_children(layout, |_, slot| {
