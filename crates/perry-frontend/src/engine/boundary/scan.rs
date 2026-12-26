@@ -2,7 +2,6 @@
 use super::*;
 use crate::source::constructors;
 
-/// The type of a caught value in a handler that no exception reaches.
 static CAUGHT: std::sync::LazyLock<HirType> =
     std::sync::LazyLock::new(|| HirType::Named("Error".into()));
 

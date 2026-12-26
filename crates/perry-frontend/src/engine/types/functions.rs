@@ -147,7 +147,6 @@ impl TypeTable {
         self.accepts_in(expected, actual, algebra::Context::Result, &mut Vec::new())
     }
 
-    /// The type that the source declares for `ty`, whose slots values can have widened.
     fn declaration(&self, ty: Ty) -> Ty {
         match self.annotation(ty) {
             Ty::OPEN => self.integer_domain(ty).map_or(ty, Ty::integer_value),

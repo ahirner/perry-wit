@@ -147,7 +147,7 @@ impl TypeTable {
         ))
     }
 
-    /// Whether `ty` holds text and bytes. WIT has one type for both, a list of bytes.
+    /// WIT has one type for both, a list of bytes.
     pub(in crate::engine) fn is_text_or_bytes(&self, ty: Ty) -> bool {
         let present = (self.alternatives(ty).iter()).filter(|arm| arm.absence().is_none());
         let bytes = |&arm| self.form(arm) == TyKind::Native(BuiltinHome::Uint8ArrayPrototype);

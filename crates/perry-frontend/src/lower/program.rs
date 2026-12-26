@@ -167,7 +167,6 @@ impl<'s> Signature<'s> {
     }
 }
 
-/// The implementation of an export, if the host can call it without an adapter.
 fn direct_export(
     signatures: &indexmap::IndexMap<FuncId, Signature<'_>>,
     adapter: FuncId,

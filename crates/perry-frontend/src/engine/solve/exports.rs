@@ -140,7 +140,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         })
     }
 
-    /// Decide in which type each result leaves for the host.
     pub(super) fn bind_results(&mut self, exports: &mut Witnesses<'_, ExportRoot>) {
         for witness in exports {
             let Witness::Export(
@@ -186,8 +185,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         })
     }
 
-    /// The type in which the host passes a value of the declared type `ty`. The slots of a
-    /// declared record can have widened in the guest.
+    /// The slots of a declared record can have widened in the guest.
     fn inbound(&mut self, ty: Ty, host: Ty) -> Ty {
         let written = self.declared_type(ty);
         if self.types.is_text_or_bytes(written) {
@@ -201,8 +199,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// The type in which `ty` leaves for the host type `host`. A native part keeps its
-    /// representation, and a dynamic part takes that of the host.
+    /// A native part keeps its representation, and a dynamic part takes that of the host.
     fn outbound(&mut self, ty: Ty, host: Ty) -> Ty {
         let (present, absence) = self.types.strip_nullish(ty);
         let (wanted, admitted) = self.types.strip_nullish(host);
@@ -248,7 +245,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// Map each part of `ty` that `host` has in the same place.
     fn map_pairs(&mut self, ty: Ty, host: Ty, map: fn(&mut Self, Ty, Ty) -> Ty) -> Ty {
         match (self.types.kind(ty), self.types.kind(host)) {
             (TyKind::Layout(layout), TyKind::Layout(other))
@@ -290,8 +286,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// The layout of `ty` without the absences that its declared type excludes. Dynamic code can
-    /// have written them.
+    /// Dynamic code can have written an absence that the declared type excludes.
     fn declared_slots(&mut self, ty: Ty, layout: Layout) -> Layout {
         let declared = self.types.layout(self.types.annotation(ty));
         self.map_slots(layout, declared, |solver, slot, declared| match declared {

@@ -1,4 +1,3 @@
-//! How a slot stores the choice between its alternatives.
 use super::*;
 use perry_mir::BuiltinHome as Home;
 

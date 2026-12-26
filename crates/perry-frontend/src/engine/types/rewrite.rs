@@ -173,7 +173,6 @@ pub(in crate::engine) trait TypeContext {
         self.map_slots(layout, None, |ctx, slot, _| map(ctx, slot))
     }
 
-    /// Map each slot of `layout` along with the slot of `other` in the same place.
     fn map_slots(
         &mut self,
         layout: Layout,
@@ -187,7 +186,7 @@ pub(in crate::engine) trait TypeContext {
         mapped
     }
 
-    /// Store what `map` makes of each slot of an object. Returns whether a slot changed.
+    /// Returns whether a slot changed.
     fn map_object(&mut self, object: Ty, map: impl FnMut(&mut Self, Ty) -> Ty) -> bool {
         let Some(layout) = self.types().layout(object) else {
             return false;
@@ -251,7 +250,6 @@ impl TypeTable {
         }
     }
 
-    /// An explicit type argument, whose `any` holds any value.
     pub(in crate::engine) fn dynamic_any(&mut self, ty: Ty) -> Ty {
         if ty == Ty::OPEN {
             return Ty::DYNAMIC;

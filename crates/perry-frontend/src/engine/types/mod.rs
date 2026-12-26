@@ -36,7 +36,6 @@ struct TypeInfo {
     seen: Cell<u32>,
     open: bool,
     partial: bool,
-    /// The type names an object that a write can change.
     names_object: bool,
     /// The types with this one in a slot, if this one can still be replaced.
     holders: Vec<Ty>,
@@ -438,7 +437,6 @@ impl TypeTable {
         self.may_be_absent(ty, Absence::Undefined)
     }
 
-    /// Whether the source declares that a slot of the type `ty` can hold `undefined`.
     pub(in crate::engine) fn declares_undefined(&self, ty: Ty) -> bool {
         ty != Ty::OPEN && self.may_be_undefined(ty)
     }
@@ -480,8 +478,7 @@ impl TypeTable {
             .chain(last)
     }
 
-    /// Whether a type is as settled as what its slots hold. The declaration of a class settles
-    /// the fields of its instances.
+    /// The declaration of a class settles the fields of its instances.
     fn stores_children(kind: TyKind) -> bool {
         !matches!(
             kind,

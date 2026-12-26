@@ -32,7 +32,7 @@ pub(crate) struct Expressions<'h> {
     pub(super) controls: SiteRows<ExprIdx>,
     /// The type argument of a promise that `new` makes.
     pub(super) settled: SiteRows<&'h perry_hir::types::Type>,
-    /// Receivers that are declared without `null`, or reached through `any`.
+    /// Receivers that can be `null` though no declaration says so.
     pub(super) present_receivers: super::BitSet,
 }
 

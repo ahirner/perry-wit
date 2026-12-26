@@ -20,7 +20,6 @@ pub(crate) struct Symbol<'h> {
     integer: Option<Integer>,
 }
 
-/// What the source declares under a name of a type.
 #[derive(Clone, Copy)]
 pub(crate) enum Declaration<'h> {
     Interface(&'h perry_hir::ir::Interface),

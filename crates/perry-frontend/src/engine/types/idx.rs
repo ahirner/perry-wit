@@ -323,14 +323,11 @@ impl TemplateId {
     }
 }
 
-/// The class of an object whose slots hold the types of its elements.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Collection {
     Native(BuiltinHome),
     Iterator(IteratorView),
-    /// Any object that iterates over elements of one type.
     Iterable,
-    /// A name that nothing declares.
     Unknown(TypeName),
 }
 
@@ -380,7 +377,6 @@ impl TyKind {
         }
     }
 
-    /// The generator class of a declared type, with what it yields.
     pub(crate) fn generator(self) -> Option<(GeneratorKind, TypeListId)> {
         let Self::Layout(Layout::Collection {
             class: Collection::Native(home),
@@ -404,7 +400,6 @@ impl TyKind {
             )
     }
 
-    /// The prototype of a built-in instance.
     pub(crate) fn home(self) -> Option<BuiltinHome> {
         match self {
             Self::Native(home) => Some(home),
@@ -413,7 +408,6 @@ impl TyKind {
         }
     }
 
-    /// The kind of a built-in instance.
     pub(crate) fn native(self) -> Option<perry_mir::ValueKind> {
         match self {
             Self::Regex(_) => Some(perry_mir::ValueKind::Regex),
@@ -428,7 +422,6 @@ impl TyKind {
 }
 
 impl Ty {
-    /// The type of a primitive annotation.
     pub(crate) fn primitive(ty: &perry_hir::types::Type) -> Option<Self> {
         use perry_hir::types::Type;
         Some(match ty {
@@ -596,7 +589,6 @@ impl LocalInfo<'_> {
         self.rebinding == Rebinding::External || self.owner != reader && self.reassigned()
     }
 
-    /// Whether the source writes the type, which HIR infers otherwise.
     pub(in crate::engine) fn annotated(&self) -> bool {
         if self.flags.contains(LocalFlags::PARAM) {
             self.flags.contains(LocalFlags::PARAM_ANNOTATED)
@@ -605,7 +597,6 @@ impl LocalInfo<'_> {
         }
     }
 
-    /// Whether values alone decide the type.
     pub(in crate::engine) fn untyped(&self) -> bool {
         use perry_hir::types::Type;
         matches!(self.written, Type::Any | Type::Unknown)

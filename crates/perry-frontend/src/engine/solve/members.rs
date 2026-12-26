@@ -1051,7 +1051,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.observe_reflectively(s.inst, op, Some(&operands))
     }
 
-    /// The type that the field `name` holds in the instances of `class`.
     pub(super) fn instance_field(&self, class: ClassInstId, name: &str) -> Option<Ty> {
         self.types.instance_field(self.class_insts[class].ty, name)
     }

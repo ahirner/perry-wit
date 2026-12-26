@@ -195,8 +195,6 @@ fn literal_comparison_stops_at_the_decisive_pair() {
     }
 }
 
-/// Whether the instances of the built-in class with the prototype `home` have a type of their
-/// own.
 fn has_instance_type(home: Home) -> bool {
     use Home::{ArrayPrototype, MapPrototype, PromisePrototype, SetPrototype};
     matches!(

@@ -841,7 +841,7 @@ fn classify_hir_error(message: &str) -> perry_wit_diagnostics::Code {
     }
 }
 
-/// The fields of an object type in source order, or by name where HIR keeps no order.
+/// In source order, or by name where HIR keeps no order.
 pub(crate) fn properties(
     object: &perry_hir::types::ObjectType,
 ) -> impl Iterator<Item = (&str, &perry_hir::types::PropertyInfo)> {
@@ -855,7 +855,6 @@ pub(crate) fn properties(
     (names.into_iter()).filter_map(|name| Some((name.as_str(), object.properties.get(name)?)))
 }
 
-/// Whether the written type `ty` names one of the type parameters.
 pub(crate) fn mentions(
     ty: &perry_hir::types::Type,
     parameters: &[perry_hir::types::TypeParam],

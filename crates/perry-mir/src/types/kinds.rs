@@ -60,7 +60,6 @@ macro_rules! value_types {
                 Self::of_home(*Home::prototype(name).first()?)
             }
 
-            /// The prototype of the one built-in class whose instances have this kind.
             pub const fn home(self) -> Option<Home> {
                 match self {
                     $(Self::$variant => value_types!(@home [$($home),*]),)*
@@ -68,7 +67,6 @@ macro_rules! value_types {
                 }
             }
 
-            /// The kind of the instances that inherit from `home`.
             pub fn of_home(home: Home) -> Option<Self> {
                 match home {
                     $($(Home::$home => Some(Self::$variant),)*)*

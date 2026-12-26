@@ -27,12 +27,10 @@ pub(crate) fn scalar_equality(
     })
 }
 
-/// What a call of a function runs.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Callee {
     Body(FuncIdentity),
     Constructor(ClassId),
-    /// Any function with the signature. Only a declared type has this callee.
     Declared {
         params: PropertiesId,
         result: Ty,
@@ -41,7 +39,6 @@ pub(crate) enum Callee {
     },
 }
 
-/// What one object holds. Its slots can name any object.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Layout {
     Array(Ty),
@@ -88,7 +85,6 @@ pub(crate) enum TyKind {
     String,
     Symbol,
     Timer,
-    /// An instance of the built-in class with this prototype, which takes no type arguments.
     Native(BuiltinHome),
     /// A number or bigint that the host takes in this domain.
     Integer(Integer),
@@ -98,7 +94,7 @@ pub(crate) enum TyKind {
     Variant(CasesId),
     /// The object at a location. [TypeTable::kind](super::TypeTable::kind) reads its layout.
     At(ObjectId),
-    /// What an object holds. Without a location it describes a value or a declared type.
+    /// Without a location it describes a value or a declared type.
     Layout(Layout),
     /// An unknown thrown value whose exception owner already holds its boxed representation.
     BoxedReason,

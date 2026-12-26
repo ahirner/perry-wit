@@ -430,7 +430,6 @@ impl<'h> Shapes<'h, Preparing<'_>> {
         Ok(record)
     }
 
-    /// The record of `identity`, which its own fields can name.
     fn record(
         &mut self,
         ctx: &Context,

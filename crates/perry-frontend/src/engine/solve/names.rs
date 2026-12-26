@@ -13,12 +13,9 @@ use std::rc::Rc;
 
 /// How often a declaration can apply itself to new arguments before the result is dynamic.
 const NESTED_APPLICATIONS: usize = 4;
-/// How far the ancestors of an interface are followed.
 const INHERITED_DEPTH: usize = 32;
-/// How deep two recursive records are compared.
 const MATCHED_DEPTH: usize = 8;
 
-/// A declaration and the tuple of its arguments.
 type Application = (TypeName, Ty);
 
 /// The declarations whose bodies a written type is part of, the innermost first.
@@ -30,7 +27,6 @@ pub(super) struct Within {
 #[derive(Clone)]
 struct Scope<'h> {
     arguments: Arguments<'h>,
-    /// What `unknown` stands for.
     unknown: Ty,
     within: Option<Rc<Within>>,
 }
@@ -52,7 +48,7 @@ impl Scope<'_> {
     }
 }
 
-/// What an object stands for that a name refers to before its slots are known.
+/// The source of the slots of an object until [`Solver::settle_names`] resolves them.
 enum Body<'h> {
     Written(Scope<'h>, &'h HirType),
     Interface(Scope<'h>, &'h Interface),
@@ -65,7 +61,6 @@ enum Selected {
     All,
 }
 
-/// An alias whose target is being resolved.
 struct Active {
     application: Application,
     names_itself: bool,
@@ -79,12 +74,10 @@ pub(super) struct NamedTypes<'h> {
     active: Vec<Active>,
     objects: Vec<(Ty, Body<'h>)>,
     classes: Vec<ClassInstId>,
-    /// Where each class instance was named.
     pub(super) class_scopes: IdxVec<ClassInstId, Option<Rc<Within>>>,
 }
 
 impl<'h> Solver<'h, '_> {
-    /// The type written as `ty`, where the names in `arguments` stand for their types.
     pub(super) fn interpret(
         &mut self,
         arguments: &Arguments<'h>,
@@ -119,7 +112,6 @@ impl<'h> Solver<'h, '_> {
         self.types.canonical(ty)
     }
 
-    /// Give every object and class instance that a name introduced its slots.
     pub(super) fn settle_names(&mut self) {
         let outer = self.types.enter_write(true);
         loop {
@@ -134,8 +126,8 @@ impl<'h> Solver<'h, '_> {
         self.types.enter_write(outer);
     }
 
-    /// The type written as `ty`. In the target of an alias that names itself, `placed` makes
-    /// each list and record an object, whose slots can then name the alias.
+    /// In the target of an alias that names itself, `placed` makes each list and record an object,
+    /// whose slots can then name the alias.
     fn resolve(&mut self, scope: &Scope<'h>, ty: &'h HirType, placed: bool) -> Ty {
         if let Some(ty) = Ty::primitive(ty) {
             return ty;
@@ -207,7 +199,6 @@ impl<'h> Solver<'h, '_> {
             .collect()
     }
 
-    /// Whether a written type has slots of its own, rather than those of its target.
     fn has_slots(&self, ty: &HirType) -> bool {
         match ty {
             HirType::Array(_) | HirType::Tuple(_) | HirType::Object(_) | HirType::Promise(_) => {
@@ -291,7 +282,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// The parameters with their arguments. A missing argument takes the default.
     fn bound(&mut self, parameters: &'h [TypeParam], arguments: &[Ty]) -> Vec<(&'h str, Ty)> {
         let mut bound: Vec<(&'h str, Ty)> = Vec::with_capacity(parameters.len());
         for (position, parameter) in parameters.iter().enumerate() {
@@ -318,7 +308,7 @@ impl<'h> Solver<'h, '_> {
         (name, self.types.tuple(&arguments))
     }
 
-    /// What the application stands for, also if its arguments became one with other objects.
+    /// The arguments can have become one with other objects since the name was applied.
     fn applied(&mut self, application: Application) -> Option<Ty> {
         if let Some(&ty) = self.names.applications.get(&application) {
             return Some(self.types.canonical(ty));
@@ -331,7 +321,6 @@ impl<'h> Solver<'h, '_> {
         Some(self.types.canonical(ty))
     }
 
-    /// The arguments with which the declaration `name` stands for `ty`.
     pub(super) fn arguments_of(&self, name: TypeName, ty: Ty) -> Option<Vec<Ty>> {
         let ty = self.types.canonical(ty);
         let (&(_, arguments), _) = (self.names.applications.iter())
@@ -404,8 +393,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// Whether the interface has a record layout. Lists, errors and instances of subclasses
-    /// have one of their own.
     fn extends_records(&self, interface: &Interface, depth: usize) -> bool {
         (interface.extends.iter()).all(|parent| self.names_record(parent, depth + 1))
     }
@@ -425,7 +412,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// A type that the host, the language or a WIT file provides.
     fn provided(&mut self, name: &'h str, id: TypeName, arguments: Vec<Ty>) -> Ty {
         if arguments.is_empty() {
             let imported = self.decls.symbol(id).is_some_and(|s| s.foreign.is_some());
@@ -489,7 +475,6 @@ impl<'h> Solver<'h, '_> {
         self.declare_layout(object, declared);
     }
 
-    /// Give `object` the slots that `declared` describes.
     pub(super) fn declare_layout(&mut self, object: Ty, declared: Ty) {
         if self.types.object_of(declared).is_some() {
             return self.types.unite(object, declared);
@@ -533,7 +518,6 @@ impl<'h> Solver<'h, '_> {
         self.types.object(&fields, index)
     }
 
-    /// The fields and the index signature with which the source declares `ty`.
     fn declared_fields(&mut self, ty: Ty) -> Option<(PropertiesId, Option<Ty>)> {
         let ty = self.types.canonical(ty);
         let waiting =
@@ -562,7 +546,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// The fields of a record or a class instance that its own keys list.
     pub(super) fn own_fields(&self, ty: Ty) -> Vec<ObjectProp> {
         let (props, class) = match self.types.layout(ty) {
             Some(Layout::Object { props, .. }) => (props, None),
@@ -598,7 +581,7 @@ impl<'h> Solver<'h, '_> {
         ty
     }
 
-    /// The instance of a class for `arguments`. Its fields follow with [Self::settle_names].
+    /// The fields follow with [Self::settle_names].
     pub(super) fn class_instance(
         &mut self,
         class: ClassId,
@@ -672,7 +655,6 @@ impl<'h> Solver<'h, '_> {
         self.types.store(object, layout);
     }
 
-    /// The type that the host takes in place of `ty`.
     fn host_input(&mut self, ty: Ty) -> Ty {
         if self.types.class_of(ty).is_some() {
             return ty;
@@ -688,8 +670,7 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// Whether `selected` values of `ty` match `pattern`. One object can stand for several
-    /// declared records, of which only some match.
+    /// One object can stand for several declared records, of which only some match.
     fn matches(&mut self, selected: Selected, ty: Ty, pattern: Ty, depth: usize) -> bool {
         let members = self.types.alternatives(ty).to_vec();
         let patterns = self.types.alternatives(pattern).to_vec();
@@ -853,7 +834,6 @@ fn class_parameters<'h>(class: ClassId, index: &ModuleIndex<'h>) -> &'h [TypePar
     &index.class(class).declaration.type_params
 }
 
-/// A type of the language that is a record made from the records it is applied to.
 fn record_utility(name: &str) -> bool {
     matches!(
         name,

@@ -53,7 +53,7 @@ pub(super) struct Objects {
     pub(super) stale: Vec<Ty>,
     settling: bool,
     pub(super) outgrown: Vec<Ty>,
-    /// The object of each function expression and class. Its layout never changes.
+    /// The layout of these objects never changes.
     functions: HashMap<Callee, Ty>,
     /// The object that every value of a declared record type is.
     declared: IdxVec<Ty, Option<Ty>>,
@@ -112,7 +112,7 @@ impl TypeTable {
         function
     }
 
-    /// The function that `ty` is. No write changes it, so this logs no read.
+    /// No write changes the function of an object, so this logs no read.
     pub(crate) fn callee(&self, ty: Ty) -> Option<Callee> {
         match self.objects.layout(self.object_of(ty)?) {
             Some(Layout::Function(callee)) => Some(callee),
@@ -120,7 +120,6 @@ impl TypeTable {
         }
     }
 
-    /// The object that every instance of `class` is, whose fields hold nothing yet.
     pub(in crate::engine) fn instance(&mut self, class: ClassInstId, names: &[&str]) -> Ty {
         let fields: Vec<_> = (names.iter())
             .map(|name| self.property(name, Ty::BOTTOM, false))
@@ -140,7 +139,6 @@ impl TypeTable {
         Layout::Instance { class, fields }
     }
 
-    /// The type of the field `name` in a class instance or in the description of one.
     pub(crate) fn instance_field(&self, ty: Ty, name: &str) -> Option<Ty> {
         let Some(Layout::Instance { fields, .. }) = self.layout(ty) else {
             return None;
@@ -149,7 +147,7 @@ impl TypeTable {
         Some(self.canonical(field.ty))
     }
 
-    /// The class instance that `ty` is. No write changes it, so this logs no read.
+    /// No write changes the class of an object, so this logs no read.
     pub(crate) fn class_of(&self, ty: Ty) -> Option<ClassInstId> {
         match self.objects.layout(self.object_of(ty)?) {
             Some(Layout::Instance { class, .. }) => Some(class),
@@ -194,7 +192,6 @@ impl TypeTable {
             .collect()
     }
 
-    /// The type of each object that a write can change and that no other object replaced.
     pub(crate) fn objects(&self) -> Vec<Ty> {
         (self.objects.rows.iter())
             .filter(|row| !matches!(row.layout, Some(Layout::Function(_))))
@@ -203,7 +200,6 @@ impl TypeTable {
             .collect()
     }
 
-    /// A value with the layout, without a location.
     pub(in crate::engine) fn describe(&mut self, layout: Layout) -> Ty {
         self.intern_kind(TyKind::Layout(layout))
     }
@@ -285,7 +281,6 @@ impl TypeTable {
         *self.objects.declared.slot(ty) = Some(object);
     }
 
-    /// The object of a description that became `current` is also the object of `current`.
     pub(super) fn inherit_declared(&mut self, ty: Ty, current: Ty) {
         if let Some(object) = self.declared(ty) {
             match self.declared(current) {
@@ -504,7 +499,7 @@ impl TypeTable {
         })
     }
 
-    /// Make two objects one, with the slots of both. Returns whether there were two.
+    /// Returns whether there were two objects.
     pub(super) fn link(&mut self, left: Ty, right: Ty) -> bool {
         let (Some(left), Some(right)) = (self.object_of(left), self.object_of(right)) else {
             return false;

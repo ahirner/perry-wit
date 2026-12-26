@@ -98,7 +98,6 @@ macro_rules! objects {
                 }
             }
 
-            /// The prototype of the built-in class `name`.
             pub fn class(name: &str) -> Option<Self> {
                 match name {
                     $($name $(| $alias)* => Some(Self::$proto),)*

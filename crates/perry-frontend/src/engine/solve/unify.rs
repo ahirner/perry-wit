@@ -7,7 +7,6 @@ use std::collections::VecDeque;
 
 const MATCHED_PATTERNS: usize = 4096;
 
-/// A written type, whose names mean what its scope binds them to.
 #[derive(Clone, Copy)]
 struct Pattern<'h> {
     ty: &'h HirType,
@@ -20,13 +19,11 @@ impl PartialEq for Pattern<'_> {
     }
 }
 
-/// The body of a generic declaration under the arguments of one application.
 struct Scope<'h> {
     parameters: &'h [TypeParam],
     arguments: Vec<Pattern<'h>>,
 }
 
-/// The parameters to infer, and what they and the names around them stand for so far.
 struct Matcher<'h, 'b> {
     parameters: &'h [TypeParam],
     bindings: &'b mut [Ty],
@@ -38,7 +35,6 @@ struct Matcher<'h, 'b> {
 }
 
 impl<'h> Matcher<'h, '_> {
-    /// The written type that a name stands for, outside the declarations that rename it.
     fn target(&self, mut pattern: Pattern<'h>) -> Pattern<'h> {
         while let HirType::TypeVar(name) | HirType::Named(name) = pattern.ty
             && let Scope {
@@ -62,7 +58,6 @@ impl<'h> Matcher<'h, '_> {
         (pattern.scope == 0).then_some(position)
     }
 
-    /// The scope of the body of a declaration that `scope` applies to `written`.
     fn apply(
         &mut self,
         parameters: &'h [TypeParam],
@@ -332,7 +327,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// The type of a pattern whose own parameters are open.
     fn expected(&mut self, matcher: &Matcher<'h, '_>, pattern: Pattern<'h>) -> Ty {
         let Scope {
             parameters,
@@ -418,7 +412,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// The type arguments of a value that has the type `name` itself.
     fn written_arguments(
         &self,
         declaration: Declaration<'_>,

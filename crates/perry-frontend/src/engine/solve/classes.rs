@@ -323,7 +323,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(id)
     }
 
-    /// Evaluate the field initializers and the constructor of a class once.
     pub(super) fn initialize_class(
         &mut self,
         cinst_id: ClassInstId,

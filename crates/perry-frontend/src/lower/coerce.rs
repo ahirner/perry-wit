@@ -356,7 +356,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         )
     }
 
-    /// The view through which the host reads text or bytes.
     fn byte_input(
         &mut self,
         ctx: &mut Context,

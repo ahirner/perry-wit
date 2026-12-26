@@ -302,7 +302,6 @@ pub(crate) struct ModuleIndex<'h> {
     pub(crate) locals: hir_compat::Locals<'h>,
     pub(crate) capture_free_templates: BitSet,
     pub(super) locations: IdxVec<LocId, ()>,
-    /// The objects of member accesses.
     pub(super) receivers: BitSet,
     pub(crate) max_func_id: FuncId,
 }

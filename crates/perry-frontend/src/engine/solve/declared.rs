@@ -19,8 +19,7 @@ impl<'h> Solver<'h, '_> {
         body.map_or_else(Default::default, |id| self.type_bindings[id].clone())
     }
 
-    /// The type that the declaration of `local` gives to it. Values decide a type that HIR
-    /// infers as unknown.
+    /// Values decide a type that HIR infers as unknown.
     pub(super) fn declared_in(&mut self, arguments: &Arguments<'h>, local: LocalIdx) -> Ty {
         let row = self.index.locals.rows[local];
         if !row.annotated() {
@@ -61,7 +60,6 @@ impl<'h> Solver<'h, '_> {
         self.type_arguments(parameters, args).collect()
     }
 
-    /// Records a receiver that can be `null` though no declaration says so.
     pub(super) fn note_receiver(&mut self, body: InstanceId, expr: &Expr, ty: Ty) {
         let Some(site) = self.index.expressions.index(expr) else {
             return;
@@ -80,8 +78,8 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// Whether `expr` calls a built-in method of a value without slots. Such a method returns
-    /// no value of the program, so that the library declares its result.
+    /// A built-in method of a value without slots returns no value of the program, so that the
+    /// library declares its result.
     fn library_result(
         &mut self,
         body: InstanceId,
@@ -103,7 +101,6 @@ impl<'h> Solver<'h, '_> {
             }))
     }
 
-    /// The type that a declaration gives to the value of `expr`.
     fn annotated_type(&mut self, body: InstanceId, expr: &Expr) -> Option<Ty> {
         if let Expr::LocalGet(id) = expr {
             let row = self.index.locals.rows[self.index.local_idx(*id)?];
@@ -138,7 +135,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// The declared types of the bindings that no value reached.
     pub(super) fn unreached_slots(&mut self, live: &BitSet) -> HashMap<LocId, Ty> {
         let mut declared = HashMap::default();
         for body in self.instances.ids().filter(|id| live.contains(id.index())) {

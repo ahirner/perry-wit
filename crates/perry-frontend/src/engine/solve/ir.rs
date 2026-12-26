@@ -114,7 +114,6 @@ pub(crate) struct ClassInst {
     pub(crate) ty: Ty,
     pub(crate) class: ClassId,
     pub(crate) args: Ty,
-    /// Whether code constructs the class, rather than only naming its type.
     pub(crate) constructed: bool,
     pub(crate) initializer: Option<InstanceId>,
     pub(crate) parent: Option<ClassInstId>,
@@ -471,8 +470,6 @@ impl SiteEntry {
     }
 }
 
-/// The implementation of an export. The host passes `params` to an export of the world and
-/// takes `result`.
 pub(crate) enum ExportRoot {
     Source(InstanceId),
     Wit {
@@ -506,7 +503,6 @@ pub(crate) struct Solved {
     pub(in crate::engine) live_helpers: std::collections::BTreeSet<HelperId>,
     pub(crate) escaping_env_templates: BitSet,
     pub(crate) flags: super::ProgramFlags,
-    /// The declared types of the bindings and class fields that no value reached.
     pub(in crate::engine) declared: rustc_hash::FxHashMap<LocId, Ty>,
     pub(in crate::engine) present_receivers: BitSet,
     pub(in crate::engine) builtins: Vec<super::super::InstalledBuiltin>,
