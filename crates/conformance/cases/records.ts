@@ -760,6 +760,16 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
 }
 
 {
+  type Entry = { name: string; tags: string[]; size?: number };
+  const partial = { name: "a" };
+  const entries: Entry[] = [partial as Entry];
+  const held: { entry: Entry } = { entry: { name: "b" } as Entry };
+  const before = [entries[0].size, held.entry.tags].map(String).join();
+  held.entry.tags = ["x"];
+  console.log("lacking-members", before, held.entry.size ?? "none", held.entry.tags.length);
+}
+
+{
   let calls = "";
   const two = () => ({ valueOf() { calls += "v"; return 2; } });
   const cell: any = { y: 1 }, row: any[] = [1, "x"];

@@ -655,22 +655,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if self.record_shape(stripped).is_some() {
             let added = self.has_field(s.inst, object, property);
-            let permits_absence = match object {
-                Expr::LocalGet(id) => self.index.local_idx(*id).is_some_and(|local| {
-                    let info = self.index.locals.rows[local];
-                    if info.declared_dynamic() || info.implicit_parameter() {
-                        return true;
-                    }
-                    let declared = self.declared_local(s.inst, local);
-                    let declared = self.declared_type(declared);
-                    builtins::property_type(self.types, declared, property).is_some()
-                }),
-                _ => false,
-            };
-            let permitted =
-                permits_absence || self.hir.locations.permits_missing_property(byte_offset);
             let name = self.types.name_id(property);
-            let (resolution, ty) = match self.types.read_field(stripped, name, added, permitted) {
+            let (resolution, ty) = match self.types.read_field(stripped, name, added) {
                 Read::Field(ty) => return Ok(ty),
                 Read::Absent => (SiteResolution::MissingProperty, Ty::VOID),
                 Read::Boxed => (SiteResolution::DynamicMember(None), Ty::DYNAMIC),

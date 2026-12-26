@@ -13,6 +13,7 @@ pub(in crate::engine) enum Read {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Ty {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns integer_type(domain)))]
     pub(crate) fn integer_value(domain: perry_mir::Integer) -> Self {
         if domain.bits() == 64 {
             Self::BIGINT
@@ -49,7 +50,6 @@ impl TypeTable {
         ty: Ty,
         name: Option<NameId>,
         added: bool,
-        permitted: bool,
     ) -> Read {
         let mut values: Vec<Ty> = Vec::new();
         let mut absent = None;
@@ -78,13 +78,7 @@ impl TypeTable {
             }
         }
         if values.is_empty() {
-            return if added {
-                Read::Boxed
-            } else if permitted {
-                Read::Absent
-            } else {
-                Read::Field(Ty::DYNAMIC)
-            };
+            return if added { Read::Boxed } else { Read::Absent };
         }
         let read = element(self, &values);
         Read::Field(fields::with_absences(self, read, absent))

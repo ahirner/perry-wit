@@ -416,11 +416,6 @@ impl<'s> Locations<'s> {
             .or_else(|| self.offset_span(byte_offset, 1))
     }
 
-    pub(crate) fn permits_missing_property(&self, byte_offset: u32) -> bool {
-        matches!(self.members.get(&byte_offset), Some((_, Access::Optional)))
-            || self.is_javascript(byte_offset)
-    }
-
     pub(crate) fn asserted_receiver(&self, byte_offset: u32) -> bool {
         matches!(self.members.get(&byte_offset), Some((_, Access::Asserted)))
     }

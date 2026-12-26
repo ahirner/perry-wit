@@ -296,26 +296,6 @@ fn type_errors_preserve_source_spans_and_field_names() {
         "{error}"
     );
 
-    for (source, code) in [
-        (
-            "export function run(): number { const item = {x: 4}; const other = {y: 3}; const bad: number | undefined = other.x; const {x, ...rest} = item; return bad === undefined ? x : -1; }",
-            codes::TYPE_MISMATCH,
-        ),
-        (
-            "function limit(options: {start:number}) {return options.end ?? options.start;} export function run():number {return limit({start:2});}",
-            codes::TYPE_MISMATCH,
-        ),
-    ] {
-        let error = api::compile_core(&Program {
-            source: source.as_bytes().into(),
-            modules: vec![],
-        })
-        .unwrap_err();
-        assert_eq!(error.primary().code(), code, "{error}");
-        assert!(error.primary().span().is_some(), "{error}");
-        assert!(!error.primary().message().contains("_0"), "{error}");
-    }
-
     for source in [
         "export function run(): string { return atob(); }",
         "export function run(): string { return new URL().href; }",

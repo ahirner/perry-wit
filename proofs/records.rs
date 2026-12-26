@@ -1,7 +1,7 @@
 use crate::{adapters::{form, props}, form::{Content, admits, alternatives, distinct, within}, joins::laws::{later, stores}};
 verus! {
 broadcast use { crate::adapters::sound, crate::form::laws::lists, later, laws::pushed, laws::shared, laws::complete, laws::collects, laws::answered, laws::appended };
-pub(crate) use laws::{answers, carries, collected, covers, extended, is_record, joined, lacks, lists, placed};
+pub(crate) use laws::{answers, carries, collected, covers, extended, integer_type, is_record, joined, lacks, lists, placed};
 pub(super) open spec fn located(f: Seq<ObjectProp>, name: NameId, found: Option<usize>) -> bool {
     match found { Some(i) => i < f.len() && f[i as int].name == name, None => lacks(f, name) }
 }
@@ -19,11 +19,11 @@ pub(super) open spec fn finds(t: &TypeTable, ty: Ty, name: Option<NameId>, added
         Read::Boxed => added || exists |i: int| 0 <= i < arms.len() && !is_record(t.look(#[trigger] arms[i])),
     }
 }
-/// Each field keeps its type, or is boxed because its slot is. A record reads a boxed slot as a boxed value.
+/// Exactly the fields with a boxed slot are boxed. The others keep their types.
 pub(crate) open spec fn boxes(a: Seq<ObjectProp>, slots: Seq<ObjectProp>, b: Seq<ObjectProp>) -> bool {
-    &&& b.len() <= a.len() && forall |i: int| #![trigger b[i]] 0 <= i < b.len() ==> b[i] == a[i] || b[i] == (ObjectProp { ty: Ty::DYNAMIC, ..a[i] })
-    &&& forall |i: int, k: int| 0 <= i < b.len() && 0 <= k < slots.len() && (#[trigger] b[i]).name == (#[trigger] slots[k]).name && slots[k].ty == Ty::DYNAMIC ==> b[i].ty == Ty::DYNAMIC
+    b.len() <= a.len() && forall |i: int| #![trigger b[i]] 0 <= i < b.len() ==> b[i] == if boxed(slots, a[i].name) { ObjectProp { ty: Ty::DYNAMIC, ..a[i] } } else { a[i] }
 }
+pub(crate) open spec fn boxed(slots: Seq<ObjectProp>, name: NameId) -> bool { exists |k: int| 0 <= k < slots.len() && (#[trigger] slots[k]).name == name && slots[k].ty == Ty::DYNAMIC }
 pub(crate) mod laws {
     use super::*;
     pub(crate) open spec fn is_record(kind: TyKind) -> bool { kind matches TyKind::Layout(Layout::Object { .. }) }
@@ -36,12 +36,13 @@ pub(crate) mod laws {
             &&& !named(props(p), name) ==> undefined && (index matches Some(slot) ==> read(slot))
         }
     }
-    /// An integer slot reads as a number.
+    pub(crate) open spec fn integer_type(domain: crate::numeric::Integer) -> Ty { if domain.width() == 64 { Ty::BIGINT } else { Ty::NUMBER } }
+    pub(crate) open spec fn read_as(t: &TypeTable, slot: Ty) -> Ty { match t.look(slot) { TyKind::Integer(domain) => integer_type(domain), _ => slot } }
     pub(crate) open spec fn answers(t: &TypeTable, arm: Ty, name: Option<NameId>, read: Ty) -> bool {
-        holds(t.look(arm), name, |slot: Ty| t.look(slot) is Integer || within(slot, read), read == Ty::BOTTOM || admits(read, Content::Undefined))
+        holds(t.look(arm), name, |slot: Ty| within(read_as(t, slot), read), read == Ty::BOTTOM || admits(read, Content::Undefined))
     }
     pub(crate) open spec fn collected(t: &TypeTable, arm: Ty, name: Option<NameId>, values: Seq<Ty>, absent: Option<Absence>) -> bool {
-        &&& holds(t.look(arm), name, |slot: Ty| t.look(slot) is Integer || values.contains(slot), absent == Some(Absence::Undefined))
+        &&& holds(t.look(arm), name, |slot: Ty| values.contains(read_as(t, slot)), absent == Some(Absence::Undefined))
         &&& lists(t.look(arm), name) ==> values.len() > 0
     }
     pub(crate) broadcast proof fn appended(values: Seq<Ty>, value: Ty)

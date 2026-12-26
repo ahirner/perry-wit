@@ -274,6 +274,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `boxed_reason` | Reduce a dynamic reason to `null` | Type joins |
 | `TypeTable::contents` | Ignore functions, or report the last member only | Type summary |
 | `parameters` | Take the inputs after a spread for one argument each | Arguments |
+| `TypeTable::read_field` | Answer with a slot that no record has | Named members |
 | `reduce` | Drop a member that is one object with another without merging them | Unions |
 | `reduce` | Count functions as objects | Unions |
 | `Merged::absorb` | Drop a scalar or keep the first thrown value only | Unions |
