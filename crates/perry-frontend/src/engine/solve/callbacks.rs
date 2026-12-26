@@ -147,8 +147,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .type_args(&type_args)
                 .at(byte_offset),
         )?;
-        let supplied = given.map_or(parameters.as_ref(), |_| arg_tys);
-        self.check_callback_params(s.inst, target, supplied, byte_offset)?;
         Ok((
             DispatchArm {
                 link: ArmLink::End,

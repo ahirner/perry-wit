@@ -28,7 +28,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .type_args(&explicit)
                 .at(call.offset),
         )?;
-        self.check_callback_params(inst_id, target, inputs, call.offset)?;
         let call_target = FunctionTarget::Direct(target).call(receiver.is_some());
         self.record_site(inst_id, call.site, SiteResolution::Call(call_target));
         Ok(ret)
@@ -141,11 +140,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             Vec::new()
         };
         let instance = self.request_class_inst(cid, &class_args, byte_offset, caller)?;
-        if let Some(reader) = caller
-            && let Some(ctor) = self.class_insts[instance].ctor_inst
-        {
-            self.check_callback_params(reader, ctor, arg_tys, byte_offset)?;
-        }
         // Dynamic code that reaches the constructor object constructs with any arguments.
         if let Some(reader) = caller
             && (hierarchy || self.is_constructor_escaped(cid, reader))

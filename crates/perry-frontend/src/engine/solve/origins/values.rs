@@ -162,7 +162,7 @@ impl<'h> Solver<'h, '_> {
     /// Only actual values can settle to open. Layouts, suspended images and
     /// reserved but unwritten slots are outside this domain.
     pub(in crate::engine::solve) fn settle_references(&mut self) -> bool {
-        let live = self.analysis_instances();
+        let live = self.live_instances(|_| {});
         let frames = self
             .instances
             .iter_enumerated()

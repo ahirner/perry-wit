@@ -116,20 +116,7 @@ impl TypeTable {
     }
 
     pub(in crate::engine) fn accepts(&mut self, expected: Ty, actual: Ty) -> bool {
-        self.accepts_in(
-            expected,
-            actual,
-            algebra::Context::Inferred,
-            &mut Vec::new(),
-        )
-    }
-
-    pub(in crate::engine) fn accepts_result(&mut self, expected: Ty, actual: Ty) -> bool {
-        if actual == Ty::DYNAMIC {
-            return algebra::accepts(self, expected, actual, algebra::Context::Result)
-                .unwrap_or_else(|| self.may_reference(expected));
-        }
-        self.accepts_in(expected, actual, algebra::Context::Result, &mut Vec::new())
+        self.accepts_in(expected, actual, &mut Vec::new())
     }
 
     fn declaration(&self, ty: Ty) -> Ty {
@@ -139,40 +126,30 @@ impl TypeTable {
         }
     }
 
-    fn accepts_in(
-        &mut self,
-        expected: Ty,
-        actual: Ty,
-        context: algebra::Context,
-        visiting: &mut Vec<(Ty, Ty)>,
-    ) -> bool {
-        if let Some(accepted) = algebra::accepts(self, expected, actual, context) {
+    fn accepts_in(&mut self, mut expected: Ty, actual: Ty, visiting: &mut Vec<(Ty, Ty)>) -> bool {
+        if let Some(accepted) = algebra::accepts(self, expected, actual) {
             return accepted;
         }
-        let structural = context == algebra::Context::Result;
-        let mut expected = expected;
-        if structural {
-            if expected == Ty::OPEN
-                || actual == Ty::DYNAMIC
-                || self.declared(expected) == Some(self.canonical(actual))
-            {
-                return true;
-            }
-            let pair = (self.canonical(expected), self.canonical(actual));
-            if visiting.contains(&pair) {
-                return true;
-            }
-            visiting.push(pair);
-            expected = self.declaration(expected);
-            let value = self
-                .integer_domain(actual)
-                .map_or(actual, Ty::integer_value);
-            if value != actual {
-                return self.accepts_in(expected, value, context, visiting);
-            }
+        if expected == Ty::OPEN
+            || actual == Ty::DYNAMIC
+            || self.declared(expected) == Some(self.canonical(actual))
+        {
+            return true;
+        }
+        let pair = (self.canonical(expected), self.canonical(actual));
+        if visiting.contains(&pair) {
+            return true;
+        }
+        visiting.push(pair);
+        expected = self.declaration(expected);
+        let value = self
+            .integer_domain(actual)
+            .map_or(actual, Ty::integer_value);
+        if value != actual {
+            return self.accepts_in(expected, value, visiting);
         }
         let mut accepts =
-            |types: &mut Self, wanted, value| types.accepts_in(wanted, value, context, visiting);
+            |types: &mut Self, wanted, value| types.accepts_in(wanted, value, visiting);
         match (self.kind(expected), self.kind(actual)) {
             (wanted, kind) if wanted == kind => true,
             (_, TyKind::Union(items)) => self
@@ -187,7 +164,7 @@ impl TypeTable {
                     index: keyed,
                 }),
                 TyKind::Layout(Layout::Object { props, index }),
-            ) if structural => {
+            ) => {
                 let mut fields = ChildPairs::fields(required, props);
                 while let Some((field, value)) = fields.next_left(self) {
                     let fits = match value {

@@ -86,14 +86,6 @@ type InstanceKey = (
     Invocation,
 );
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-struct ResultContract<'h> {
-    byte_offset: u32,
-    inst: InstanceId,
-    expected: Ty,
-    param_name: &'h str,
-}
-
 /// What a reader observes of a property, from least to most.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum MemberRead {
@@ -195,7 +187,6 @@ struct EvalState {
     receiver: Option<Receiver>,
     returned: Ty,
     has_return_value: bool,
-    contract_result: Option<Ty>,
     local_changed: bool,
     deferred: bool,
     current_span: Option<swc_common::Span>,
@@ -208,7 +199,6 @@ impl EvalState {
             receiver,
             returned: Ty::BOTTOM,
             has_return_value: false,
-            contract_result: None,
             local_changed: false,
             deferred: false,
             current_span: None,
@@ -281,9 +271,6 @@ struct Solver<'h, 'a> {
     type_bindings: IdxVec<InstanceId, declared::Arguments<'h>>,
     names: names::NamedTypes<'h>,
     present_receivers: BitSet,
-    result_contracts: std::collections::BTreeSet<ResultContract<'h>>,
-    /// Types of fresh callback results before writable fields widen their literals.
-    callback_results: HashMap<InstanceId, Ty>,
     function_ids: super::function_ids::FunctionIds,
     generated_calls: GeneratedCalls,
     /// Whether the program stores a dynamic value in a property, a descriptor or a prototype.
@@ -406,8 +393,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             type_bindings: IdxVec::default(),
             names: Default::default(),
             present_receivers: BitSet::default(),
-            result_contracts: Default::default(),
-            callback_results: HashMap::default(),
             function_ids: super::function_ids::FunctionIds::after(index.max_func_id),
             generated_calls: GeneratedCalls::default(),
             places_dynamic: false,
@@ -422,7 +407,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<(InstanceId, hir_compat::Witnesses<'r, ExportRoot>)> {
         let (init_inst, mut exports) = self.seed_roots(witnesses, resources)?;
         self.run_worklist()?;
-        let live = self.analysis_instances();
+        let live = self.live_instances(|_| {});
         if !self.instances.iter_enumerated().any(|(id, inst)| {
             live.contains(id.index())
                 && matches!(
@@ -452,7 +437,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.run_worklist()?;
         }
         self.verify_fixed_point()?;
-        self.verify_contracts()?;
         self.bind_results(&mut exports);
         Ok((init_inst, exports))
     }
@@ -598,18 +582,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    fn analysis_instances(&self) -> BitSet {
-        self.live_instances(
-            self.result_contracts.iter().map(|contract| contract.inst),
-            |_| {},
-        )
-    }
-
-    fn live_instances(
-        &self,
-        additional_roots: impl Iterator<Item = InstanceId>,
-        mut helper: impl FnMut(HelperId),
-    ) -> BitSet {
+    fn live_instances(&self, mut helper: impl FnMut(HelperId)) -> BitSet {
         let mut live = BitSet::default();
         let mut queue = Vec::new();
         let roots = self
@@ -626,8 +599,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             .is_class_member()
                     })
                     .map(|arm| arm.target),
-            )
-            .chain(additional_roots);
+            );
         for id in roots {
             let idx = id.index();
             if live.insert(idx) {
@@ -688,7 +660,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     fn refresh_reachability(&mut self) {
-        let live = self.analysis_instances();
+        let live = self.live_instances(|_| {});
         let mut retired = false;
         self.template_counts.as_mut_slice().fill(0);
         for id in self.instances.ids() {
@@ -815,7 +787,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if !cfg!(any(test, debug_assertions)) {
             return Ok(());
         }
-        let live = self.analysis_instances();
+        let live = self.live_instances(|_| {});
         let prev_inst_count = self.instances.len();
         let prev_loc_count = self.facts.len();
         let prev_object_count = self.types.object_count();
@@ -891,36 +863,5 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Some(result)
             }
         }
-    }
-
-    fn verify_contracts(&mut self) -> Result<()> {
-        for contract in &self.result_contracts {
-            let inst = &self.instances[contract.inst];
-            let actual = self
-                .callback_results
-                .get(&contract.inst)
-                .copied()
-                .unwrap_or(self.held(inst.return_loc));
-            let logical = if inst.declared_result.is_none()
-                && matches!(self.types.layout(actual), Some(Layout::Array(_)))
-            {
-                self.facts
-                    .written_elements(self.types, self.facts.values[inst.return_loc].origin)
-            } else {
-                None
-            };
-            let actual = logical.map_or(actual, |element| self.types.array(element));
-            if !self.types.accepts_result(contract.expected, actual) {
-                return Err(self.hir.locations.annotate_call(
-                    diag!(
-                        codes::TYPE_MISMATCH,
-                        "callback result does not match the declared result of parameter '{}'",
-                        contract.param_name
-                    ),
-                    contract.byte_offset,
-                ));
-            }
-        }
-        Ok(())
     }
 }

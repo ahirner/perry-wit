@@ -50,7 +50,7 @@ impl TypeTable {
                     form.widened(ty)
                 };
                 if options.binary_search(&carrier).is_err()
-                    || !matches!(accepts(self, carrier, ty, Context::Result), Some(true))
+                    || !matches!(accepts(self, carrier, ty), Some(true))
                 {
                     return false;
                 }
@@ -91,19 +91,8 @@ impl TypeTable {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Context {
-    Inferred,
-    Result,
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures context is Result && out == Some(true) ==> within(actual, expected)))]
-pub(super) fn accepts(
-    types: &TypeTable,
-    expected: Ty,
-    actual: Ty,
-    context: Context,
-) -> Option<bool> {
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == Some(true) ==> within(actual, expected)))]
+pub(super) fn accepts(types: &TypeTable, expected: Ty, actual: Ty) -> Option<bool> {
     let (expected, actual) = (types.canonical(expected), types.canonical(actual));
     if expected == actual || actual == Ty::NEVER {
         return Some(true);
@@ -116,11 +105,6 @@ pub(super) fn accepts(
     let given = source.scalar()?;
     if wanted.is_none() && expected != Ty::NEVER {
         return None;
-    }
-    if context == Context::Inferred
-        && matches!(source, TyKind::BooleanLiteral(_) | TyKind::NumberLiteral(_))
-    {
-        return Some(false);
     }
     if wanted == Some(given) && matches!(given, ValueKind::Number | ValueKind::Boolean) {
         let joined = immediate(types, expected, actual)?;

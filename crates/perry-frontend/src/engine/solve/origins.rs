@@ -510,53 +510,6 @@ impl Facts {
         Provenance::one(self.intern(Origin::Input(owner, port)))
     }
 
-    /// Read a completed projection without creating facts. A free input has no
-    /// checking evidence here, except for the unique module frame.
-    pub(super) fn written_elements(&self, types: &mut TypeTable, origin: Provenance) -> Option<Ty> {
-        let origins = &self.origins;
-        let mut element = Ty::BOTTOM;
-        if origin.is_open() {
-            return None;
-        }
-        for origin in origins.ids(origin) {
-            let objects = match origins.objects[origin].name {
-                Origin::Alloc(_) => Provenance::one(origin),
-                Origin::Load(_, key, bases) => {
-                    let Members::One(base) = bases else {
-                        return None;
-                    };
-                    let Origin::Input(_, Port::Binding(local)) = origins.objects[base].name else {
-                        return None;
-                    };
-                    let binding = origins.find(Origin::Alloc(Site::new(
-                        origins.module?,
-                        Operation::Binding(local),
-                    )))?;
-                    self.values[origins.lookup(binding, key)?].origin
-                }
-                Origin::Input(..) | Origin::Invoke(_) => return None,
-            };
-            if objects.is_open() || objects.members() == Members::Empty {
-                return None;
-            }
-            for object in origins.ids(objects) {
-                if !matches!(origins.objects[object].name, Origin::Alloc(_)) {
-                    return None;
-                }
-                let owner = origins.owner(origins.objects[object].name);
-                let mut targets = Provenance::one(object).targets(owner);
-                while let Some(target) = targets.next(origins) {
-                    for (key, slot) in origins.entries(origins.head(target)) {
-                        if key.overlaps(Member(Data, Property::Element), types) {
-                            element = types.join(element, self.values[slot].ty);
-                        }
-                    }
-                }
-            }
-        }
-        (element != Ty::BOTTOM).then_some(element)
-    }
-
     fn slot(&mut self, target: Target, key: Selector) -> LocId {
         if let Some(row) = self.origins.slots.get(&(target, key)) {
             return row.slot;

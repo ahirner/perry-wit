@@ -67,9 +67,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let fields = self.types.object_slice(props);
                 fields.iter().any(|declared| declared.name == field.name)
             };
-            if (index.is_some() || written.iter().all(named))
-                && self.types.accepts_result(arm, fresh)
-            {
+            if (index.is_some() || written.iter().all(named)) && self.types.accepts(arm, fresh) {
                 arms.push((arm, props, index));
             }
         }

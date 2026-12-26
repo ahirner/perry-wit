@@ -150,7 +150,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         self.seed_inputs(inst_id);
         let mut s = EvalState::new(inst_id, receiver);
-        s.contract_result = self.callback_results.get(&inst_id).map(|_| Ty::NEVER);
 
         for (p_idx, param) in view.params.iter().enumerate() {
             if let Some(local) = self.index.local_idx(param.id)
@@ -184,15 +183,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
 
         let falls_through = self.eval_stmts(&mut s, view.body)? & FALLTHROUGH != 0;
-        if let Some(mut result) = s.contract_result {
-            if falls_through {
-                result = self.types.union(&[result, Ty::VOID]);
-            }
-            if view.is_async {
-                result = self.types.promise(result);
-            }
-            self.callback_results.insert(inst_id, result);
-        }
         if s.local_changed {
             self.enqueue(inst_id);
         }
@@ -721,15 +711,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if self.instances[s.inst].is_witness {
                     self.observe_promise_rejections(std::slice::from_ref(&ty));
                 }
-                if let Some(inferred) = s.contract_result {
-                    let returned = value.as_ref().map_or(ty, |e| self.fresh_result_type(e, ty));
-                    let returned = if returned == Ty::BOTTOM {
-                        Ty::OPEN
-                    } else {
-                        returned
-                    };
-                    s.contract_result = Some(self.types.union(&[inferred, returned]));
-                }
                 let norm = if matches!(self.types.kind(ty), TyKind::BooleanLiteral(_)) {
                     ty
                 } else {
@@ -992,16 +973,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn finish(mut self, init_inst: InstanceId) -> Solved {
         let mut live_helpers = std::collections::BTreeSet::new();
-        // Builtins installed on shared prototypes can be observed through a computed key.
-        let analyzed = if self.result_contracts.is_empty() {
-            BitSet::default()
-        } else {
-            self.analysis_instances()
-        };
-        let installed = self
-            .boxed_builtin_targets()
-            .filter(|id| analyzed.contains(id.index()));
-        let live_instances = self.live_instances(installed, |id| {
+        let live_instances = self.live_instances(|id| {
             live_helpers.insert(id);
         });
         let builtins = self.installed_builtins(&live_instances);
