@@ -893,3 +893,11 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
     settings === null ? 0 : settings.limit ?? limit(settings.inherited ?? null);
   console.log("aliases-without-slots", depth([1, [2, [3]]]), limit({ inherited: { limit: 4 } }));
 }
+
+{
+  const twice = <T>(value: T) => ({ left: value, right: value });
+  const deeper = <T>(value: T) => twice(twice(twice(twice(value))));
+  const shared = deeper(deeper(deeper(deeper(deeper(deeper({ leaf: 1 }))))));
+  const middle = shared.left.right.left.right;
+  console.log("shared-parts", shared.left === shared.right, middle === shared.right.left.right.left);
+}
