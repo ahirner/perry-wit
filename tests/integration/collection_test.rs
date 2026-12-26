@@ -1,5 +1,6 @@
 //! Observable array, Map, and Set semantics compared against Node.
 use crate::node_oracle::assert_numbers;
+use anyhow::Context;
 
 #[test]
 fn handler_lookup_precedes_arguments_and_delegation_saves_only_next() -> anyhow::Result<()> {
@@ -1264,4 +1265,37 @@ export function run() {
  return 0 in pair[0] ? -1 : pair[0].length; }";
     let (results, _) = crate::core_program::Program::new(tuple).call("run", &[]);
     assert_eq!(results[0].unwrap_f64(), 3.0);
+}
+
+#[test]
+fn every_write_that_resizes_a_tuple_reaches_its_typed_view() -> anyhow::Result<()> {
+    for view in ["pair.slots", "hidden(pair).slots"] {
+        for (edit, expected) in [
+            ("slots.push(5)", 313.0),
+            ("slots.pop()", 111.0),
+            ("slots.unshift(7)", 373.0),
+            ("slots.splice(0, 1)", 121.0),
+            ("slots.length = 1", 111.0),
+            ("slots[n + 2] = 1", 413.0),
+            ("delete slots[1]", 211.0),
+        ] {
+            let source = format!(
+                r#"
+interface Pair {{ slots: [number, number] }}
+const hidden = (value: any): any => JSON.parse("true") ? value : null;
+const first = (pair: Pair) => pair.slots[0];
+export function run(n: number) {{
+    const pair: Pair = {{ slots: [n, 2] }};
+    if (first(pair) !== n) return -1;
+    const slots: any = {view};
+    {edit};
+    return pair.slots.length * 100 + first(pair) * 10 + Object.keys(pair.slots).length;
+}}
+"#
+            );
+            assert_numbers(&source, &[("run", &[1.], expected)])
+                .with_context(|| format!("{edit} through {view}"))?;
+        }
+    }
+    Ok(())
 }
