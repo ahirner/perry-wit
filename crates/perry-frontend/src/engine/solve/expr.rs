@@ -230,19 +230,37 @@ impl<'h, 'a> Solver<'h, 'a> {
         local: Option<LocalIdx>,
         value: &'h Expr,
     ) -> Result<Ty> {
-        let declared = local
-            .filter(|&local| self.index.locals.rows[local].flags.is_explicit())
-            .map(|local| self.declared_local(s.inst, local));
+        let declared = local.and_then(|local| self.explicit_local(s.inst, local));
         let context = declared.or_else(|| {
             let held = self.read_local_value(s.inst, local?)?;
             (self.types.names_object(held)).then(|| self.declared_type(held))
         });
         let stored = self.eval_operand(s, value, context)?;
+        if let Some(local) = local {
+            self.store_local(s, local, stored, declared)?;
+            if let Some(held) = self.read_local_value(s.inst, local) {
+                self.record_coercion(s.inst, value, stored.ty, held);
+            }
+        }
+        Ok(stored.ty)
+    }
+
+    fn explicit_local(&mut self, inst: InstanceId, local: LocalIdx) -> Option<Ty> {
+        (self.index.locals.rows[local].flags.is_explicit())
+            .then(|| self.declared_local(inst, local))
+    }
+
+    fn store_local(
+        &mut self,
+        s: &mut EvalState,
+        lidx: LocalIdx,
+        stored: Value,
+        declared: Option<Ty>,
+    ) -> Result<()> {
         let val_ty = stored.ty;
-        let Some(lidx) = local else { return Ok(val_ty) };
         self.bind_value(s.inst, lidx, stored);
         let Some(existing) = self.read_local_value(s.inst, lidx) else {
-            return Ok(val_ty);
+            return Ok(());
         };
         let local = &self.index.locals.rows[lidx];
         if local.declared_dynamic() {
@@ -264,10 +282,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let joined = self.shared_slot(joined);
             self.write_local_value(s, lidx, joined)?;
         }
-        if let Some(cur) = self.read_local_value(s.inst, lidx) {
-            self.record_coercion(s.inst, value, val_ty, cur);
-        }
-        Ok(val_ty)
+        Ok(())
     }
 
     /// Strict operators evaluate left to right before invoking either conversion.
@@ -1077,11 +1092,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::Update { id, .. } => {
                 let prev = self.eval_local_get(s, *id, None)?;
                 let updated = self.coerce_numeric(s.inst, prev)?;
-                if let Some(lidx) = self.index.local_idx(*id) {
-                    self.bind_value(s.inst, lidx, Value::scalar(updated));
-                    if !self.index.locals.rows[lidx].flags.is_explicit() {
-                        self.write_local_value(s, lidx, updated)?;
-                    }
+                if let Some(local) = self.index.local_idx(*id) {
+                    let declared = self.explicit_local(s.inst, local);
+                    self.store_local(s, local, Value::scalar(updated), declared)?;
                 }
                 Ok(updated)
             }
