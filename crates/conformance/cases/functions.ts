@@ -39,3 +39,20 @@
   };
   console.log("function-unset", bare.before?.(), typeof bare.after, set.before() + set.after(), chosen(true)?.(), chosen(false)?.(), listed(true)?.length, listed(false)?.length);
 }
+
+{
+  const double = (n: number) => n * 2;
+  const caught = (raise: () => void): any => {
+    try {
+      raise();
+    } catch (reason) {
+      return reason;
+    }
+  };
+  const thrown = caught(() => {
+    throw double;
+  });
+  const refused = caught(() => structuredClone(double));
+  console.log("function-boxed", typeof thrown, thrown(4), thrown === double, refused.name);
+  Promise.reject(double).catch((reason) => console.log("function-rejected", reason(5)));
+}
