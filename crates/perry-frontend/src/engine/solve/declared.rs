@@ -61,7 +61,7 @@ impl<'h> Solver<'h, '_> {
         self.type_arguments(parameters, args).collect()
     }
 
-    /// Records a receiver whose declared type has no `null`, though other code can store one.
+    /// Records a receiver that can be `null` though no declaration says so.
     pub(super) fn note_receiver(&mut self, body: InstanceId, expr: &Expr, ty: Ty) {
         let Some(site) = self.index.expressions.index(expr) else {
             return;
@@ -70,25 +70,48 @@ impl<'h> Solver<'h, '_> {
         if self.index.receivers.contains(site.index())
             && absence.is_some_and(|states| states.admits(perry_mir::Absent::Null))
             && !self.present_receivers.contains(site.index())
-            && let Some(declared) = self.annotated_type(body, expr)
-            && (declared == Ty::DYNAMIC || !self.types.may_be_absent(declared, Absence::Null))
+            && !self.library_result(body, site, expr)
+            && !self.annotated_type(body, expr).is_some_and(|declared| {
+                !matches!(declared, Ty::DYNAMIC | Ty::OPEN)
+                    && self.types.may_be_absent(declared, Absence::Null)
+            })
         {
             self.present_receivers.insert(site.index());
         }
     }
 
+    /// Whether `expr` calls a built-in method of a value without slots. Such a method returns
+    /// no value of the program, so that the library declares its result.
+    fn library_result(
+        &mut self,
+        body: InstanceId,
+        site: crate::engine::types::ExprIdx,
+        expr: &Expr,
+    ) -> bool {
+        let resolution = (self.inst_sites[body].get(site)).and_then(|entry| entry.resolution);
+        let library = match resolution {
+            Some(SiteResolution::ResolvedIntrinsic(_)) => true,
+            Some(SiteResolution::Call(target)) => matches!(target.callee(),
+                Some(FunctionTarget::Direct(id)) if self.index.in_runtime(self.instances[id].template)),
+            _ => false,
+        };
+        library
+            && matches!(expr, Expr::Call { callee, .. }
+            if hir_compat::member(callee).is_some_and(|(object, _)| {
+                let object = self.operand(object).ty;
+                object != Ty::DYNAMIC && self.types.layout(object).is_none()
+            }))
+    }
+
+    /// The type that a declaration gives to the value of `expr`.
     fn annotated_type(&mut self, body: InstanceId, expr: &Expr) -> Option<Ty> {
         if let Expr::LocalGet(id) = expr {
-            let local = self.index.local_idx(*id)?;
-            let row = self.index.locals.rows[local];
-            if row.declared_dynamic() || self.names_no_layout(row.written, 0) {
-                return Some(Ty::DYNAMIC);
-            }
-            if let Some(source) = row.source {
-                return self.annotated_type(body, source);
-            }
-            let declared = self.written(body, row.written);
-            return (declared != Ty::OPEN).then_some(declared);
+            let row = self.index.locals.rows[self.index.local_idx(*id)?];
+            return match row.source {
+                Some(source) => self.annotated_type(body, source),
+                None if self.names_no_layout(row.written, 0) => None,
+                None => Some(self.written(body, row.written)),
+            };
         }
         if let Expr::Call { callee, .. } = expr {
             if let Expr::FuncRef(id) = callee.as_ref() {
@@ -104,7 +127,7 @@ impl<'h> Solver<'h, '_> {
         let (object, key) = hir_compat::member(expr)?;
         let object = self.annotated_type(body, object)?;
         let object = self.declared_type(object);
-        let member = match key {
+        match key {
             hir_compat::MemberKey::Named(name, _) => {
                 builtins::property_type(self.types, object, name)
             }
@@ -112,12 +135,7 @@ impl<'h> Solver<'h, '_> {
                 let position = hir_compat::tuple_position(index);
                 builtins::index_type(self.types, object, position)
             }
-        }?;
-        Some(if member == Ty::OPEN {
-            Ty::DYNAMIC
-        } else {
-            member
-        })
+        }
     }
 
     /// The declared types of the bindings that no value reached.
