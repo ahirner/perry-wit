@@ -170,6 +170,8 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Solver::request_instance` | Specialize for each empty list | `diagnostics_test::inference::generic_specialization_budget_is_per_function` |
 | `Ty::absence` | Name no absence | Absent members |
 | `sift` | Keep every member | Absent members |
+| `placed` | Let a slot without a present value check a dynamic value | Slots |
+| `Solver::fixes_slot` | Let `never` or `null` fix the layout of a slot | `cases/narrowing.ts` |
 | `Absence::beyond` | Admit `undefined` for every element of a tuple | Absent elements |
 | `Absence::beyond` | Admit no absence for a source without a fixed length | Absent elements |
 | `Body::is_detached` | Count only host entries as bodies without a call edge | Unreported changes |

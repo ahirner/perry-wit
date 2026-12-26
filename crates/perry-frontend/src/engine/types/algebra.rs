@@ -69,6 +69,11 @@ impl TypeTable {
         )
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == vacant(ty)))]
+    pub(crate) fn is_vacant(&self, ty: Ty) -> bool {
+        matches!(ty, Ty::BOTTOM | Ty::NEVER) || self.is_nullish_only(ty)
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.reference == refers(ty), out.function == calls(ty)))]
     pub(crate) fn contents(&self, ty: Ty) -> Contents {
         let mut flags = Contents {

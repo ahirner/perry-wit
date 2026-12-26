@@ -1,4 +1,4 @@
-use crate::{adapters::{form, items}, form::{Content, admits, all_known, named, plain, any, alternatives, calls, fits, canonical, carried, holds_all, integral, joins, known, refers, runs, absent, nullish, within}};
+use crate::{adapters::{form, items}, form::{Content, admits, all_known, named, plain, any, alternatives, calls, fits, canonical, carried, holds_all, integral, joins, known, refers, runs, absent, nullish, vacant, within}};
 verus! {
 broadcast use { crate::adapters::sound, crate::form::laws::lists };
 /// Without an answer, both types are present and differ.

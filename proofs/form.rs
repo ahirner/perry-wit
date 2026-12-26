@@ -117,7 +117,7 @@ pub(crate) mod laws {
     pub(crate) broadcast proof fn constants(ty: Ty)
         ensures
             #![trigger form::<TyKind>(ty)]
-            ty == Ty::BOTTOM ==> form::<TyKind>(ty) is Bottom, ty == Ty::OPEN ==> form::<TyKind>(ty) is Open, ty == Ty::DYNAMIC ==> form::<TyKind>(ty) is Dynamic,
+            ty == Ty::BOTTOM <==> form::<TyKind>(ty) is Bottom, ty == Ty::OPEN ==> form::<TyKind>(ty) is Open, ty == Ty::DYNAMIC ==> form::<TyKind>(ty) is Dynamic,
             ty == Ty::NEVER <==> form::<TyKind>(ty) is Never, ty == Ty::VOID <==> form::<TyKind>(ty) is Void, ty == Ty::NULL <==> form::<TyKind>(ty) is Null,
             ty == Ty::BOOLEAN ==> form::<TyKind>(ty) is Boolean, ty == Ty::NUMBER ==> form::<TyKind>(ty) is Number, ty == Ty::INT32 ==> form::<TyKind>(ty) is Int32,
             ty == Ty::STRING ==> form::<TyKind>(ty) is String, ty == Ty::BOXED_REASON ==> form::<TyKind>(ty) is BoxedReason,
@@ -125,8 +125,8 @@ pub(crate) mod laws {
         broadcast use crate::adapters::built_in;
         use crate::adapters::unique;
         if ty.0 < 15 { assert(form::<TyKind>(Ty(ty.0)) == INITIAL_KINDS@[ty.0 as int]); }
-        assert(form::<TyKind>(Ty(3)) is Never && form::<TyKind>(Ty(4)) is Void && form::<TyKind>(Ty(5)) is Null);
-        match form::<TyKind>(ty) { TyKind::Never => unique::<TyKind>(ty, Ty::NEVER), TyKind::Void => unique::<TyKind>(ty, Ty::VOID), TyKind::Null => unique::<TyKind>(ty, Ty::NULL), _ => {} }
+        assert(form::<TyKind>(Ty(0)) is Bottom && form::<TyKind>(Ty(3)) is Never && form::<TyKind>(Ty(4)) is Void && form::<TyKind>(Ty(5)) is Null);
+        match form::<TyKind>(ty) { TyKind::Bottom => unique::<TyKind>(ty, Ty::BOTTOM), TyKind::Never => unique::<TyKind>(ty, Ty::NEVER), TyKind::Void => unique::<TyKind>(ty, Ty::VOID), TyKind::Null => unique::<TyKind>(ty, Ty::NULL), _ => {} }
     }
     pub(crate) broadcast proof fn listed(s: Seq<Ty>, v: Content) ensures #[trigger] any(s, v) == exists |i: int| 0 <= i < s.len() && fits(#[trigger] s[i], v) {}
     pub(crate) broadcast proof fn spread(ty: Ty, v: Content) ensures #[trigger] admits(ty, v) == any(alternatives(ty), v) {}

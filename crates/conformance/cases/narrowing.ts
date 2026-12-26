@@ -533,3 +533,17 @@ console.log("scalar-payload", cells.map(shown).join());
     pick(1).size, size(() => pick(0)["size"]), rows[1].size, rows.map((row) => size(() => row.size)).join(), rows.find((row) => row !== null).size);
   later(3).then(async (value) => console.log("declared-receiver", value.size, (await later(5)).size));
 }
+
+{
+  const parse = (text: string): any => JSON.parse(text);
+  const unmatched = (shape: Shape): string => {
+    switch (shape.tag) {
+      case "circle": case "label": return shape.tag;
+      default: { const rest: never = shape; return JSON.stringify(rest); }
+    }
+  };
+  let cleared: null = null;
+  cleared = parse("7");
+  const failed = async (): Promise<never> => parse("[1]") as never;
+  failed().then((value) => console.log("unchecked", unmatched(parse('{"tag":"square"}')), cleared, JSON.stringify(value)));
+}

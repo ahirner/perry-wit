@@ -433,7 +433,7 @@ impl<'h> Solver<'h, '_> {
     /// Whether the annotation of a slot fixes its layout. A primitive and a native object have
     /// one layout in the whole program. Every other object fixes its own.
     pub(super) fn fixes_slot(&mut self, ty: Ty) -> bool {
-        if !self.types.fixes_layout(ty) {
+        if !self.types.fixes_layout(ty) || self.types.is_vacant(ty) {
             return false;
         }
         self.types.integer_domain(ty).is_some()
