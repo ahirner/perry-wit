@@ -64,7 +64,7 @@ pub struct TypedArrayOps {
     pub set: VoidIntrinsic,
     pub length: ValueIntrinsic,
     pub iter_length: ValueIntrinsic,
-    range: Intrinsic,
+    pub range: ValueIntrinsic,
     fill: Intrinsic,
     set_from: Intrinsic,
     join: Intrinsic,
@@ -74,7 +74,7 @@ impl TypedArrayOps {
     pub fn bigint(&self) -> bool {
         self.element.bigint()
     }
-    const fn new(home: crate::BuiltinHome, range: Intrinsic) -> Self {
+    const fn new(home: crate::BuiltinHome, range: ValueIntrinsic) -> Self {
         let element = ElementKind::from_descriptor(home.descriptor()).unwrap();
         Self {
             element,
@@ -104,7 +104,7 @@ impl TypedArrayOps {
             JsonTypedArrayBytes => |_| TypedArrayBytes,
             JsonTypedArrayLength => |ops| ops.length.kind(),
             JsonTypedArrayCheckedLength => |ops| ops.iter_length.kind(),
-            JsonTypedArrayRange => |ops| ops.range,
+            JsonTypedArrayRange => |ops| ops.range.kind(),
             JsonTypedArrayFill => |ops| ops.fill,
             JsonTypedArrayBigIntFill => |_| TypedArrayBigIntFill,
             JsonTypedArraySetFrom => |ops| ops.set_from,
@@ -126,13 +126,13 @@ macro_rules! typed_arrays {
                         set: VoidIntrinsic::BytesSet,
                         length: ValueIntrinsic::BytesLength,
                         iter_length: ValueIntrinsic::BytesCheckedLength,
-                        range: BytesRange,
+                        range: ValueIntrinsic::BytesRange,
                         fill: BytesFill,
                         set_from: BytesSetFrom,
                         join: BytesJoin,
                     },
                     $(Self::$kind => &const {
-                        TypedArrayOps::new(crate::BuiltinHome::$prototype, $range)
+                        TypedArrayOps::new(crate::BuiltinHome::$prototype, ValueIntrinsic::$range)
                     },)*
                     _ => return None,
                 })

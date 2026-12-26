@@ -724,41 +724,22 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let element =
             perry_mir::typed::<ArrayType>(ctx, ty).map(|array| array.deref(ctx).element());
-        let decides = present_type(ctx, element.unwrap_or(ty));
-        if decides.deref(ctx).is::<JsonType>()
-            || crate::lower::value_unions::is_value_union(ctx, decides)
+        if present_type(ctx, element.unwrap_or(ty))
+            .deref(ctx)
+            .is::<JsonType>()
         {
             let boxed = self.box_json(ctx, val)?;
             let copy = self
                 .runtime_call(ctx, Runtime::CloneData, &[boxed])?
                 .ok_or_else(|| internal!("missing dynamic clone"))?;
-            return if ty.deref(ctx).is::<JsonType>() {
-                Ok(copy)
-            } else {
+            return if element.is_some() {
                 self.decode_json(ctx, copy, ty)
+            } else {
+                Ok(copy)
             };
         }
-        if element.is_some() {
-            let copy = self.emit_value(ConcatOp::from_sources(ctx, vec![val]), ctx);
-            self.intrinsic_void(ctx, VoidIntrinsic::JsonSpread, vec![copy, val]);
-            if perry_mir::typed::<ArrayType>(ctx, decides).is_none()
-                && perry_mir::typed::<RecordType>(ctx, decides).is_none()
-            {
-                return Ok(copy);
-            }
-            let zero = self.number(ctx, 0.0);
-            let limit = self.array_length(ctx, copy);
-            self.index_loop(ctx, "clone", zero, limit, |b, ctx, index, next, _| {
-                let filled = b.emit_value(perry_mir::ArrayPresentOp::new(ctx, copy, index), ctx);
-                let present = b.new_block(ctx, "present");
-                b.branch(ctx, filled, present, next);
-                b.switch_to(present);
-                let item = b.element_at(ctx, copy, index)?;
-                let item = b.clone_structured_value(ctx, item)?;
-                b.emit(ArraySetOp::new(ctx, copy, index, item), ctx);
-                Ok(())
-            })?;
-            return Ok(copy);
+        if let Some(element) = element {
+            return self.clone_array(ctx, val, element);
         }
         if let Some(rec) = perry_mir::typed::<RecordType>(ctx, ty) {
             let copy = self.copy_record(ctx, val, rec, |b, ctx, value, _| {
@@ -769,10 +750,80 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             return Ok(copy);
         }
-        if ty.deref(ctx).is::<perry_mir::BytesType>() {
-            return Ok(self.intrinsic(ctx, Intrinsic::BytesCopy, vec![val]));
+        if crate::lower::value_unions::is_value_union(ctx, ty) {
+            return self.clone_value_union(ctx, val);
         }
-        Ok(val)
+        self.clone_native(ctx, val)
+    }
+
+    fn clone_array(
+        &mut self,
+        ctx: &mut Context,
+        array: Value,
+        element: TypeHandle,
+    ) -> Result<Value> {
+        let copy = self.emit_value(ConcatOp::from_sources(ctx, vec![array]), ctx);
+        self.intrinsic_void(ctx, VoidIntrinsic::JsonSpread, vec![copy, array]);
+        if Kind::of(ctx, present_type(ctx, element)).is_none_or(|kind| kind.scalar().is_some()) {
+            return Ok(copy);
+        }
+        let zero = self.number(ctx, 0.0);
+        let limit = self.array_length(ctx, copy);
+        self.index_loop(ctx, "clone", zero, limit, |b, ctx, index, next, _| {
+            let filled = b.emit_value(perry_mir::ArrayPresentOp::new(ctx, copy, index), ctx);
+            let present = b.new_block(ctx, "present");
+            b.branch(ctx, filled, present, next);
+            b.switch_to(present);
+            let item = b.element_at(ctx, copy, index)?;
+            let item = b.clone_structured_value(ctx, item)?;
+            b.emit(ArraySetOp::new(ctx, copy, index, item), ctx);
+            Ok(())
+        })?;
+        Ok(copy)
+    }
+
+    fn clone_value_union(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
+        let ty = value.get_type(ctx);
+        let object = perry_mir::ValueClass::Object.type_of().name();
+        let Some(payload) = perry_mir::VariantType::of(ctx, ty)
+            .to_diag(ctx)?
+            .case(object)
+            .flatten()
+        else {
+            return Ok(value);
+        };
+        let tag = self.emit_value(perry_mir::VariantTagOp::new(ctx, value), ctx);
+        let object = self.string(ctx, object);
+        let test = self.compare(ctx, CompareKind::Eq, tag, object);
+        self.choose(
+            ctx,
+            ty,
+            test,
+            |b, ctx| {
+                let object = b.fit(ctx, value, payload)?;
+                let copy = b.clone_structured_value(ctx, object)?;
+                b.fit(ctx, copy, ty)
+            },
+            |_, _| Ok(value),
+        )
+    }
+
+    fn clone_native(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
+        let kind = kind(ctx, value)?;
+        if let Some(ops) = kind.typed_array() {
+            let start = self.number(ctx, 0.0);
+            let end = self.intrinsic(ctx, ops.length, vec![value]);
+            let copied = self.optional(ctx, end);
+            return Ok(self.intrinsic(ctx, ops.range, vec![value, start, end, copied]));
+        }
+        Ok(match kind {
+            Kind::Date => {
+                let time = self.intrinsic(ctx, Intrinsic::DateTime, vec![value]);
+                self.intrinsic(ctx, Intrinsic::DateFromTime, vec![time])
+            }
+            Kind::Regex => self.intrinsic(ctx, Intrinsic::RegexClone, vec![value]),
+            _ => value,
+        })
     }
 
     fn narrow_result_expected(

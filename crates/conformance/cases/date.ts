@@ -99,3 +99,13 @@ console.log("constructor", typeof called, called.slice(-37), typeof DateValue, D
   DateValue.parse("2020-01-02T00:00:00Z"), DateValue.UTC(2020, 0), constructed instanceof Date, constructed.toISOString(), typeof DateValue(0),
   typeof DateValue.call(constructed), Date.prototype.constructor === Date, Object.getPrototypeOf(constructed) === Date.prototype,
   Object.getOwnPropertyNames(Date).join());
+
+{
+  const date = new Date(3);
+  const source = { list: [1, { date, tags: new Set(["a"]) }], date, pattern: /a/g };
+  const copy = structuredClone(source);
+  date.setTime(9);
+  const nested = copy.list[1] as { date: Date; tags: Set<string> };
+  console.log("cloned dates", copy.date.getTime(), nested.date.getTime(), nested.tags.has("a"),
+    copy.list.length, copy.pattern === source.pattern, copy.pattern.source);
+}
