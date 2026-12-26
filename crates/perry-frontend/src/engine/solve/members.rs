@@ -471,7 +471,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let result = match item {
             Item::Slot(slot) => slot,
             Item::Boxed => Ty::DYNAMIC,
-            Item::Unknown => Ty::OPEN,
+            Item::Builtin | Item::Unknown => Ty::OPEN,
         };
         Ok(
             if position.is_some() && matches!(self.types.layout(receiver), Some(Layout::Tuple(_))) {

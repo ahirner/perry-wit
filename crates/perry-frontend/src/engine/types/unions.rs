@@ -54,6 +54,15 @@ impl TypeTable {
         match (slot, self.kind(ty)) {
             (Some(slot), _) => Item::Slot(slot),
             (None, TyKind::Bottom | TyKind::Never | TyKind::Open) => Item::Unknown,
+            (
+                None,
+                TyKind::Native(_)
+                | TyKind::Regex(_)
+                | TyKind::Timer
+                | TyKind::Variant(_)
+                | TyKind::WitCarrier(_)
+                | TyKind::Layout(Layout::Promise(..)),
+            ) => Item::Builtin,
             (None, _) => Item::Boxed,
         }
     }
@@ -65,6 +74,8 @@ pub(in crate::engine) enum Item {
     Slot(Ty),
     /// Only the boxed form of the object can find the item.
     Boxed,
+    /// The compiler links a built-in member only for a constant key.
+    Builtin,
     Unknown,
 }
 

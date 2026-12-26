@@ -22,6 +22,7 @@ pub(super) open spec fn reads(t: &TypeTable, ty: Ty, slot: Option<Ty>, item: Ite
     match item {
         Item::Slot(from) => slot == Some(from),
         Item::Boxed => slot is None,
+        Item::Builtin => slot is None && !(t.look(ty) is Union),
         Item::Unknown => slot is None && t.now(ty) != Ty::DYNAMIC && (t.look(ty) is Bottom || vacant(t.now(ty)) || forall |v: Content| #[trigger] admits(t.now(ty), v)),
     }
 }
