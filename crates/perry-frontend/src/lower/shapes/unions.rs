@@ -1,6 +1,6 @@
 //! Optional, scalar, and discriminated union layouts shared by declarations and solver types.
 use super::*;
-use crate::engine::types::{Ty, TyKind, UnionFamily, VariantCase, known};
+use crate::engine::types::{Layout, Ty, TyKind, UnionFamily, VariantCase, known};
 
 impl Shapes<'_, Preparing<'_>> {
     pub(super) fn solved_union(
@@ -67,8 +67,8 @@ impl Shapes<'_, Preparing<'_>> {
         }
         if members.iter().all(|&member| {
             matches!(
-                self.types.source.kind(member),
-                TyKind::Array(_) | TyKind::Promise(..) | TyKind::Collection { .. }
+                self.types.source.layout(member),
+                Some(Layout::Array(_) | Layout::Promise(..) | Layout::Collection { .. })
             ) || matches!(types.kind(member), TyKind::Native(home) if perry_mir::ValueKind::of_home(home).is_some())
         }) && !members.is_empty()
         {

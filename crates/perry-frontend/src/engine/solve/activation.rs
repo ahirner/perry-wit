@@ -194,7 +194,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let mut homes = Homes::default();
         for &alternative in self.types.alternatives(ty) {
-            let TyKind::Function(Callee::Constructor(class)) = self.types.kind(alternative) else {
+            let Some(Layout::Function(Callee::Constructor(class))) = self.types.layout(alternative)
+            else {
                 return Homes::ALL;
             };
             homes.insert(self.constructor_homes(class));

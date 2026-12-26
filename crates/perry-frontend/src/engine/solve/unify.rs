@@ -135,7 +135,7 @@ impl<'h> Solver<'h, '_> {
                 };
                 // An array that holds nothing is TypeScript's `never[]`, which any other
                 // argument outranks.
-                let undecided = matches!(self.types.kind(actual), TyKind::Array(Ty::NEVER))
+                let undecided = matches!(self.types.layout(actual), Some(Layout::Array(Ty::NEVER)))
                     || (self.types).holds(actual, &mut |_, ty| matches!(ty, Ty::BOTTOM | Ty::OPEN));
                 if skip_open && undecided {
                     continue;
@@ -182,9 +182,9 @@ impl<'h> Solver<'h, '_> {
                     matcher.push(item, scope, element);
                 }
             }
-            HirType::Promise(value) => match self.types.kind(actual) {
-                TyKind::Promise(Ty::BOTTOM, _) => matcher.push(value, scope, Ty::VOID),
-                TyKind::Promise(actual, _) => matcher.push(value, scope, actual),
+            HirType::Promise(value) => match self.types.layout(actual) {
+                Some(Layout::Promise(Ty::BOTTOM, _)) => matcher.push(value, scope, Ty::VOID),
+                Some(Layout::Promise(actual, _)) => matcher.push(value, scope, actual),
                 _ if dynamic => matcher.push(value, scope, actual),
                 _ => {}
             },
@@ -234,7 +234,7 @@ impl<'h> Solver<'h, '_> {
         index: Option<&'h HirType>,
         actual: Ty,
     ) {
-        let TyKind::Object { props, index: held } = self.types.kind(actual) else {
+        let Some(Layout::Object { props, index: held }) = self.types.layout(actual) else {
             if actual == Ty::DYNAMIC {
                 for ty in fields.map(|(_, ty)| ty).chain(index) {
                     matcher.push(ty, scope, actual);
@@ -271,7 +271,7 @@ impl<'h> Solver<'h, '_> {
         actual: Ty,
     ) {
         let inputs = signature.params.iter().map(|(_, ty, _)| ty);
-        let TyKind::Function(Callee::Body(identity)) = self.types.kind(actual) else {
+        let Some(Layout::Function(Callee::Body(identity))) = self.types.layout(actual) else {
             if actual == Ty::DYNAMIC {
                 for ty in inputs.chain([signature.return_type.as_ref()]) {
                     matcher.push(ty, scope, actual);
@@ -406,7 +406,7 @@ impl<'h> Solver<'h, '_> {
                     self.match_fields(matcher, scope, std::iter::empty(), Some(value), actual);
                 }
                 _ => {
-                    if let TyKind::Collection { class, slots } = self.types.kind(actual)
+                    if let Some(Layout::Collection { class, slots }) = self.types.layout(actual)
                         && class == Collection::named(self.ctx, name)
                     {
                         for (ty, &argument) in written.iter().zip(self.types.ty_slice(slots)) {

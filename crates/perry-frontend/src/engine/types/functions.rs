@@ -31,8 +31,10 @@ impl TypeTable {
         ty: Ty,
         escaping_env: &BitSet,
     ) -> Option<FuncIdentity> {
-        match self.kind(ty) {
-            TyKind::Function(Callee::Body(id)) if !escaping_env.contains(id.template.index()) => {
+        match self.layout(ty) {
+            Some(Layout::Function(Callee::Body(id)))
+                if !escaping_env.contains(id.template.index()) =>
+            {
                 Some(id)
             }
             _ => None,
@@ -103,8 +105,7 @@ impl TypeTable {
         self.alternatives(ty).iter().any(|&item| {
             matches!(
                 self.kind(item),
-                TyKind::Function(Callee::Body(_))
-                    | TyKind::Function(Callee::Declared { .. })
+                TyKind::Layout(Layout::Function(Callee::Body(_) | Callee::Declared { .. }))
                     | TyKind::Dynamic
                     | TyKind::Open
                     | TyKind::BoxedReason
@@ -117,9 +118,11 @@ impl TypeTable {
     /// own, as the functions a binding holds decide that.
     pub(crate) fn annotates_function(&self, ty: Ty) -> bool {
         let form = self.form(ty);
-        matches!(form, TyKind::Function(Callee::Declared { .. }))
-            || Self::stores_children(form)
-                && (self.children(form)).any(|child| self.annotates_function(child))
+        matches!(
+            form,
+            TyKind::Layout(Layout::Function(Callee::Declared { .. }))
+        ) || Self::stores_children(form)
+            && (self.children(form)).any(|child| self.annotates_function(child))
     }
 
     /// Whether `ty` is a set of function identities, possibly absent.
@@ -195,11 +198,11 @@ impl TypeTable {
                 .items(items)
                 .any(|item| accepts(self, self[item], actual)),
             (
-                TyKind::Object {
+                TyKind::Layout(Layout::Object {
                     props: required,
                     index: keyed,
-                },
-                TyKind::Object { props, index },
+                }),
+                TyKind::Layout(Layout::Object { props, index }),
             ) if structural => {
                 let mut fields = ChildPairs::fields(required, props);
                 while let Some((field, value)) = fields.next_left(self) {
@@ -227,17 +230,25 @@ impl TypeTable {
                 })
             }
             (
-                wanted @ TyKind::Collection { class, .. },
-                kind @ TyKind::Collection { class: other, .. },
+                wanted @ TyKind::Layout(Layout::Collection { class, .. }),
+                kind @ TyKind::Layout(Layout::Collection { class: other, .. }),
             ) if class == other => self.accepts_slots(wanted, kind, accepts),
-            (wanted @ TyKind::Array(_), kind @ TyKind::Array(_))
-            | (wanted @ TyKind::Tuple(_), kind @ TyKind::Tuple(_)) => {
-                self.accepts_slots(wanted, kind, accepts)
-            }
-            (TyKind::Promise(wanted, _), TyKind::Promise(Ty::BOTTOM, _)) => {
-                accepts(self, wanted, Ty::VOID)
-            }
-            (TyKind::Promise(wanted, _), TyKind::Promise(value, _)) => accepts(self, wanted, value),
+            (
+                wanted @ TyKind::Layout(Layout::Array(_)),
+                kind @ TyKind::Layout(Layout::Array(_)),
+            )
+            | (
+                wanted @ TyKind::Layout(Layout::Tuple(_)),
+                kind @ TyKind::Layout(Layout::Tuple(_)),
+            ) => self.accepts_slots(wanted, kind, accepts),
+            (
+                TyKind::Layout(Layout::Promise(wanted, _)),
+                TyKind::Layout(Layout::Promise(Ty::BOTTOM, _)),
+            ) => accepts(self, wanted, Ty::VOID),
+            (
+                TyKind::Layout(Layout::Promise(wanted, _)),
+                TyKind::Layout(Layout::Promise(value, _)),
+            ) => accepts(self, wanted, value),
             _ => false,
         }
     }

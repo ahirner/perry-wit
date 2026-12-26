@@ -265,7 +265,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if !matches!(
             self.types.kind(written),
-            TyKind::Array(_) | TyKind::Object { index: None, .. } | TyKind::Union(_)
+            TyKind::Layout(Layout::Array(_) | Layout::Object { index: None, .. })
+                | TyKind::Union(_)
         ) {
             return ty;
         }
@@ -294,12 +295,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         if outer.contains(&ty) {
             return Ty::OPEN;
         }
-        let layout = match self.types.kind(ty) {
-            TyKind::Promise(value, _) => self.types.promise(value),
-            _ => self.types.layout(ty),
+        let current = match self.types.layout(ty) {
+            Some(Layout::Promise(value, _)) => self.types.promise(value),
+            Some(layout) => self.types.describe(layout),
+            _ => ty,
         };
         outer.push(ty);
-        let stored = self.map_children(layout, |solver, child| solver.stored_type(child, outer));
+        let stored = self.map_children(current, |solver, child| solver.stored_type(child, outer));
         outer.pop();
         stored
     }
@@ -326,8 +328,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             && present != Ty::NEVER
             && (self.types.kind(wit).scalar().is_some()
                 || matches!(
-                    self.types.kind(wit),
-                    TyKind::Array(_) | TyKind::Object { .. }
+                    self.types.layout(wit),
+                    Some(Layout::Array(_) | Layout::Object { .. })
                 ))
         {
             return self.boundary_type(present, declared, outer);
@@ -342,27 +344,29 @@ impl<'h, 'a> Solver<'h, 'a> {
             {
                 declared
             }
-            (TyKind::Array(item), TyKind::Native(Home::Uint8ArrayPrototype)) => {
+            (TyKind::Layout(Layout::Array(item)), TyKind::Native(Home::Uint8ArrayPrototype)) => {
                 let item = self.boundary_type(item, Ty::NUMBER, outer);
                 self.types.array(item)
             }
-            (_, TyKind::Array(_) | TyKind::Object { index: None, .. } | TyKind::Union(_))
-                if dynamic =>
-            {
-                self.map_children(wit, |solver, part| {
-                    solver.boundary_type(Ty::DYNAMIC, part, outer)
-                })
-            }
+            (
+                _,
+                TyKind::Layout(Layout::Array(_) | Layout::Object { index: None, .. })
+                | TyKind::Union(_),
+            ) if dynamic => self.map_children(wit, |solver, part| {
+                solver.boundary_type(Ty::DYNAMIC, part, outer)
+            }),
             (_, TyKind::Native(Home::Uint8ArrayPrototype)) if dynamic => {
                 self.types.host_bytes(self.ctx)
             }
             _ if dynamic => declared,
-            (left @ (TyKind::Array(_) | TyKind::Object { index: None, .. }), right)
-                if ChildPairs::new(left, right).is_some() =>
+            (TyKind::Layout(left), TyKind::Layout(right))
+                if matches!(left, Layout::Array(_) | Layout::Object { index: None, .. })
+                    && ChildPairs::new(left, right).is_some() =>
             {
-                self.map_slots(inferred, right, |solver, value, target| {
+                let adapted = self.map_slots(left, Some(right), |solver, value, target| {
                     target.map_or(value, |target| solver.boundary_type(value, target, outer))
-                })
+                });
+                self.types.describe(adapted)
             }
             (TyKind::Union(_), TyKind::Union(_)) => self.map_children(inferred, |solver, arm| {
                 let choices = solver.types.alternatives(wit).iter().copied();

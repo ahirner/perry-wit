@@ -1,5 +1,5 @@
 //! Built-in expression, method, property, and constructor typing over dense `Ty`.
-use super::types::{Callee, Collection, Ty, TyKind, TypeTable};
+use super::types::{Callee, Collection, Layout, Ty, TyKind, TypeTable};
 use crate::Absence;
 use perry_hir::ir::{BinaryOp, Expr, LogicalOp};
 use perry_mir::{
@@ -33,7 +33,7 @@ impl GeneratorKind {
 }
 
 fn sequence_element(types: &mut TypeTable, ty: Ty, position: Option<usize>) -> Option<Ty> {
-    if let (TyKind::Tuple(items), Some(i)) = (types.kind(ty), position) {
+    if let (TyKind::Layout(Layout::Tuple(items)), Some(i)) = (types.kind(ty), position) {
         return Some(types.ty_slice(items).get(i).copied().unwrap_or(Ty::VOID));
     }
     types.listed(ty)
@@ -58,10 +58,10 @@ pub(crate) fn iterated_element(types: &mut TypeTable, ty: Ty) -> Option<Ty> {
         kind if let Some(ops) = kind.typed_array() => {
             Some(if ops.bigint() { Ty::BIGINT } else { Ty::NUMBER })
         }
-        TyKind::Collection {
+        TyKind::Layout(Layout::Collection {
             class: Collection::Iterable,
             slots,
-        } => types.ty_slice(slots).first().copied(),
+        }) => types.ty_slice(slots).first().copied(),
         kind if let Some((generator, slots)) = kind.generator() => {
             let yielded = types.ty_slice(slots).first().copied();
             let yielded = yielded.unwrap_or(Ty::DYNAMIC);
@@ -73,7 +73,7 @@ pub(crate) fn iterated_element(types: &mut TypeTable, ty: Ty) -> Option<Ty> {
                 }
             })
         }
-        TyKind::Collection { class, slots } => {
+        TyKind::Layout(Layout::Collection { class, slots }) => {
             let arguments = types.ty_slice(slots);
             let item = match class.record()?.view() {
                 IteratorView::Array(method) => {
@@ -94,8 +94,10 @@ pub(crate) fn iterator_view(types: &mut TypeTable, source: Ty, view: IteratorVie
     let source = types.strip_nullish(source).0;
     let iterator = Collection::Iterator(view);
     match (view, types.kind(source)) {
-        (IteratorView::Array(_), TyKind::Array(elem)) => Some(types.collection(iterator, &[elem])),
-        (IteratorView::Collection(view), TyKind::Collection { class, slots })
+        (IteratorView::Array(_), TyKind::Layout(Layout::Array(elem))) => {
+            Some(types.collection(iterator, &[elem]))
+        }
+        (IteratorView::Collection(view), TyKind::Layout(Layout::Collection { class, slots }))
             if class.record() == Some(IterableRecord::Collection(view.source())) =>
         {
             view.source().entry(types.ty_slice(slots))?;
@@ -194,7 +196,7 @@ impl Binary {
             || self.concatenates()
                 && operands
                     .iter()
-                    .any(|&ty| matches!(types.kind(ty), TyKind::Object { .. }))
+                    .any(|&ty| matches!(types.layout(ty), Some(Layout::Object { .. })))
         {
             return if !self.concatenates()
                 && operands
@@ -426,17 +428,19 @@ pub(crate) fn leaf_expr_type(ctx: &Context, types: &mut TypeTable, expr: &Expr) 
 pub(crate) fn property_type(types: &mut TypeTable, source: Ty, property: &str) -> Option<Ty> {
     let (stripped, _) = types.strip_nullish(source);
     match types.kind(stripped) {
-        TyKind::Dynamic | TyKind::Function(Callee::Body(_)) => Some(Ty::DYNAMIC),
+        TyKind::Dynamic | TyKind::Layout(Layout::Function(Callee::Body(_))) => Some(Ty::DYNAMIC),
         TyKind::Symbol if property == "description" => {
             Some(types.with_absences(Ty::STRING, Absence::Undefined))
         }
         kind if kind.typed_array().is_some() && property == "length" => Some(Ty::NUMBER),
         TyKind::Regex(_) if property == "lastIndex" => Some(Ty::NUMBER),
         TyKind::String | TyKind::Literal(_) if property == "length" => Some(Ty::NUMBER),
-        kind if property == "length" && matches!(kind, TyKind::Array(_) | TyKind::Tuple(_)) => {
+        kind if property == "length"
+            && matches!(kind, TyKind::Layout(Layout::Array(_) | Layout::Tuple(_))) =>
+        {
             Some(Ty::NUMBER)
         }
-        TyKind::Instance { fields, .. } => {
+        TyKind::Layout(Layout::Instance { fields, .. }) => {
             let (_, field) = types.named_field(fields, 0, property)?;
             Some(
                 types
@@ -444,7 +448,7 @@ pub(crate) fn property_type(types: &mut TypeTable, source: Ty, property: &str) -
                     .map_or(field.ty, Ty::integer_value),
             )
         }
-        TyKind::Object { props, index } => {
+        TyKind::Layout(Layout::Object { props, index }) => {
             let declared = types.named_field(props, 0, property);
             let (ty, optional) = match declared {
                 Some((_, field)) => (field.ty, field.optional),
@@ -460,7 +464,7 @@ pub(crate) fn property_type(types: &mut TypeTable, source: Ty, property: &str) -
         TyKind::Union(span) => {
             let arms: Vec<_> = types.items(span).map(|arm| types[arm]).collect();
             let records =
-                (arms.iter()).all(|&arm| matches!(types.kind(arm), TyKind::Object { .. }));
+                (arms.iter()).all(|&arm| matches!(types.layout(arm), Some(Layout::Object { .. })));
             let mut answer = Ty::BOTTOM;
             let mut absent = false;
             for arm in arms {
@@ -483,12 +487,12 @@ pub(crate) fn index_type(types: &mut TypeTable, object: Ty, position: Option<usi
         return Some(element);
     }
     match types.kind(stripped) {
-        TyKind::Dynamic | TyKind::Function(Callee::Body(_)) => Some(Ty::DYNAMIC),
+        TyKind::Dynamic | TyKind::Layout(Layout::Function(Callee::Body(_))) => Some(Ty::DYNAMIC),
         TyKind::String => Some(Ty::STRING),
         kind if let Some(ops) = kind.typed_array() => {
             Some(if ops.bigint() { Ty::BIGINT } else { Ty::NUMBER })
         }
-        TyKind::Object { index, .. } => index,
+        TyKind::Layout(Layout::Object { index, .. }) => index,
         _ => None,
     }
 }

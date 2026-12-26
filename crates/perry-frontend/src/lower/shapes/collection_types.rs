@@ -1,6 +1,6 @@
 //! MIR records of `Map`, `Set`, their live views, dictionaries and pairs.
 use super::*;
-use crate::engine::types::{Collection, TyKind, TypeListId};
+use crate::engine::types::{Collection, Layout, TyKind, TypeListId};
 use crate::lower::collections::CollectionLayout;
 use perry_mir::BuiltinHome::{
     ReadableStreamPrototype, Uint8ArrayPrototype, WeakMapPrototype, WeakRefPrototype,
@@ -83,7 +83,7 @@ impl Shapes<'_, Preparing<'_>> {
                 {
                     Ok(perry_mir::ReadableType::get(ctx).into())
                 }
-                _ if (TyKind::Collection { class, slots }).is_dynamic_view() => {
+                _ if (TyKind::Layout(Layout::Collection { class, slots })).is_dynamic_view() => {
                     Ok(perry_mir::JsonType::get(ctx).into())
                 }
                 _ => Err(self.unsupported_collection(ctx, class, arguments.len())),

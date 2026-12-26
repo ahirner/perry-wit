@@ -96,8 +96,8 @@ impl<'h> Solver<'h, '_> {
                 return (view.explicit_return).then(|| self.written(None, view.result));
             }
             let callee = self.annotated_type(body, callee)?;
-            return match self.types.kind(callee) {
-                TyKind::Function(Callee::Declared { result, .. }) => Some(result),
+            return match self.types.layout(callee) {
+                Some(Layout::Function(Callee::Declared { result, .. })) => Some(result),
                 _ => None,
             };
         }

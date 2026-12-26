@@ -105,7 +105,7 @@ impl TypeTable {
             let info = &self.entries[child];
             if !matches!(
                 kind,
-                TyKind::Function(Callee::Declared { .. }) | TyKind::Caught(_)
+                TyKind::Layout(Layout::Function(Callee::Declared { .. })) | TyKind::Caught(_)
             ) {
                 open |= info.open;
                 partial |= info.partial;
@@ -206,7 +206,7 @@ impl TypeTable {
                 if info.names_object {
                     self.objects.observe(this, &info.seen);
                 }
-                self.objects.layout(object)
+                (self.objects.layout(object)).map_or(TyKind::Bottom, TyKind::Layout)
             }
             (_, kind) => kind,
         }
@@ -218,8 +218,8 @@ impl TypeTable {
         (0..self.members[list].len()).map(move |i| TypeItem(list, i))
     }
     pub(crate) fn tuple_slice(&self, ty: Ty) -> &[Ty] {
-        match self.kind(ty) {
-            TyKind::Tuple(span) => self.ty_slice(span),
+        match self.layout(ty) {
+            Some(Layout::Tuple(span)) => self.ty_slice(span),
             _ => &[],
         }
     }
@@ -274,7 +274,7 @@ impl TypeTable {
         is_generator: bool,
     ) -> Ty {
         let params = self.intern_properties(params);
-        self.intern_kind(TyKind::Function(Callee::Declared {
+        self.describe(Layout::Function(Callee::Declared {
             params,
             result,
             is_async,
@@ -304,7 +304,7 @@ impl TypeTable {
         self.intern_kind(TyKind::Regex(shape))
     }
     pub(crate) fn array(&mut self, element: Ty) -> Ty {
-        self.intern_kind(TyKind::Array(element))
+        self.describe(Layout::Array(element))
     }
 
     pub(crate) fn promise(&mut self, inner: Ty) -> Ty {
@@ -323,7 +323,7 @@ impl TypeTable {
 
     pub(crate) fn tuple(&mut self, items: &[Ty]) -> Ty {
         let span = self.type_list(items);
-        self.intern_kind(TyKind::Tuple(span))
+        self.describe(Layout::Tuple(span))
     }
     pub(crate) fn collection(&mut self, class: Collection, slots: &[Ty]) -> Ty {
         let slots = self.type_list(slots);
@@ -331,7 +331,7 @@ impl TypeTable {
     }
 
     pub(super) fn collection_of(&mut self, class: Collection, slots: TypeListId) -> Ty {
-        self.intern_kind(TyKind::Collection { class, slots })
+        self.describe(Layout::Collection { class, slots })
     }
     pub(crate) fn property(&mut self, name: &str, ty: Ty, optional: bool) -> ObjectProp {
         ObjectProp {
@@ -356,13 +356,9 @@ impl TypeTable {
         self.properties.intern(&props)
     }
 
-    pub(crate) fn record_type(&mut self, props: PropertiesId) -> Ty {
-        self.intern_kind(TyKind::Object { props, index: None })
-    }
-
     pub(crate) fn object(&mut self, props: &[ObjectProp], index: Option<Ty>) -> Ty {
         let props = self.intern_properties(props);
-        self.intern_kind(TyKind::Object { props, index })
+        self.describe(Layout::Object { props, index })
     }
 
     /// The element type of an array, or the union of the elements of a tuple.
@@ -469,7 +465,8 @@ impl TypeTable {
         self.partition_absences(ty, excluded).0
     }
 
-    pub(crate) fn children(&self, kind: TyKind) -> impl Iterator<Item = Ty> {
+    pub(crate) fn children(&self, kind: impl Into<TyKind>) -> impl Iterator<Item = Ty> {
+        let kind = kind.into();
         let (items, properties, last) = kind.components(self);
         let cases = match kind {
             TyKind::Variant(id) => self.variant_cases(id),
@@ -488,10 +485,9 @@ impl TypeTable {
     fn stores_children(kind: TyKind) -> bool {
         !matches!(
             kind,
-            TyKind::Function(Callee::Declared { .. })
+            TyKind::Layout(Layout::Function(_) | Layout::Instance { .. })
                 | TyKind::Variant(_)
                 | TyKind::Caught(_)
-                | TyKind::Instance { .. }
         )
     }
 
@@ -510,7 +506,7 @@ impl TypeTable {
         let mut present = (self.alternatives(ty).iter()).filter(|ty| ty.absence().is_none());
         present.nth(1).is_some()
             && !self.holds(ty, &mut |types, ty| match types.kind(ty) {
-                TyKind::Object { props, index } => {
+                TyKind::Layout(Layout::Object { props, index }) => {
                     types.object_slice(props).is_empty() && index.is_none()
                 }
                 TyKind::Null
@@ -521,8 +517,7 @@ impl TypeTable {
                 | TyKind::String
                 | TyKind::Dynamic
                 | TyKind::Literal(_)
-                | TyKind::Array(_)
-                | TyKind::Tuple(_)
+                | TyKind::Layout(Layout::Array(_) | Layout::Tuple(_))
                 | TyKind::Union(_) => false,
                 _ => true,
             })

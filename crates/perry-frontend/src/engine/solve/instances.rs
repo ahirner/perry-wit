@@ -138,7 +138,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         ParameterUse::Typed => {}
                     }
                 }
-                if let TyKind::Function(Callee::Body(identity)) = self.types.kind(ty) {
+                if let Some(Layout::Function(Callee::Body(identity))) = self.types.layout(ty) {
                     self.capture_at_call(identity, caller, view.is_async);
                 }
                 let ty = if runtime {
@@ -285,7 +285,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 } else if self.fixes_slot(declared) {
                     declared
                 } else if param.is_rest {
-                    self.types.allocate(TyKind::Array(Ty::NEVER), Ty::OPEN)
+                    self.types.allocate(Layout::Array(Ty::NEVER), Ty::OPEN)
                 } else if view.class_capture(p_idx).is_some() {
                     // The class environment supplies captures, including those after a rest.
                     Ty::DYNAMIC
@@ -294,7 +294,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             } else if param.is_rest {
                 if supplied.is_some()
-                    && let TyKind::Tuple(items) = self.types.kind(inputs)
+                    && let Some(Layout::Tuple(items)) = self.types.layout(inputs)
                 {
                     let extra_args = self.types.items(items).skip(p_idx);
                     let elem = extra_args.clone().fold(Ty::BOTTOM, |acc, id| {
@@ -337,9 +337,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             };
             let bound_ty = if param.is_rest
                 && !self.types.fixes_layout(declared)
-                && let TyKind::Array(element) = self.types.kind(bound_ty)
+                && let Some(Layout::Array(element)) = self.types.layout(bound_ty)
             {
-                self.types.allocate(TyKind::Array(element), Ty::OPEN)
+                self.types.allocate(Layout::Array(element), Ty::OPEN)
             } else {
                 self.realize(Ty::BOTTOM, bound_ty)
             };
@@ -359,10 +359,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             None
         };
-        let promised = |ty| matches!(self.types.kind(ty), TyKind::Promise(..));
+        let promised = |ty| matches!(self.types.layout(ty), Some(Layout::Promise(..)));
         let return_loc =
             if view.is_async && !view.body.is_empty() && explicit_return.is_none_or(promised) {
-                let promise = TyKind::Promise(Ty::BOTTOM, Ty::BOTTOM);
+                let promise = Layout::Promise(Ty::BOTTOM, Ty::BOTTOM);
                 let promise = self.types.allocate(promise, Ty::OPEN);
                 self.facts.alloc(promise)
             } else {
@@ -370,7 +370,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     view.body.is_empty() || invocation.boxed() && !self.types.annotates_function(ty)
                 });
                 let initial = initial.unwrap_or(Ty::BOTTOM);
-                let initial = if let TyKind::Promise(value, _) = self.types.kind(initial) {
+                let initial = if let Some(Layout::Promise(value, _)) = self.types.layout(initial) {
                     self.types.promise_rejecting(value, Ty::BOTTOM)
                 } else {
                     initial

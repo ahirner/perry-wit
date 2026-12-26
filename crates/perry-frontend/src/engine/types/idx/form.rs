@@ -41,6 +41,36 @@ pub(crate) enum Callee {
     },
 }
 
+/// What one object holds. Its slots can name any object.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Layout {
+    Array(Ty),
+    Tuple(TypeListId),
+    Object {
+        props: PropertiesId,
+        index: Option<Ty>,
+    },
+    Collection {
+        class: Collection,
+        slots: TypeListId,
+    },
+    /// Fulfillment value and rejection reason.
+    Promise(Ty, Ty),
+    Function(Callee),
+    Instance {
+        class: ClassInstId,
+        fields: PropertiesId,
+    },
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Layout {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.lists()))]
+    pub(in crate::engine) fn lists(self) -> bool {
+        matches!(self, Self::Array(_) | Self::Tuple(_))
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum TyKind {
     Bottom,
@@ -68,55 +98,38 @@ pub(crate) enum TyKind {
     Variant(CasesId),
     /// The object at a location. [TypeTable::kind](super::TypeTable::kind) reads its layout.
     At(ObjectId),
-    Array(Ty),
+    /// What an object holds. Without a location it describes a value or a declared type.
+    Layout(Layout),
     /// An unknown thrown value whose exception owner already holds its boxed representation.
     BoxedReason,
     /// An exception owner carrying a source-level thrown value.
     Caught(Ty),
-    /// Fulfillment value and rejection reason.
-    Promise(Ty, Ty),
-    Tuple(TypeListId),
     Union(TypeListId),
-    Collection {
-        class: Collection,
-        slots: TypeListId,
-    },
-    Object {
-        props: PropertiesId,
-        index: Option<Ty>,
-    },
-    Function(Callee),
-    /// An instance of a class with its fields. Without a location it describes their declared
-    /// types.
-    Instance {
-        class: ClassInstId,
-        fields: PropertiesId,
-    },
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl TyKind {
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.is_array()))]
     pub(in crate::engine) fn is_array(&self) -> bool {
-        matches!(self, Self::Array(_))
+        matches!(self, Self::Layout(Layout::Array(_)))
     }
 
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.lists()))]
     pub(in crate::engine) fn lists(self) -> bool {
-        matches!(self, Self::Array(_) | Self::Tuple(_))
+        matches!(self, Self::Layout(Layout::Array(_) | Layout::Tuple(_)))
     }
 
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.function()))]
     pub(crate) fn function(self) -> Option<FuncIdentity> {
         match self {
-            Self::Function(Callee::Body(f)) => Some(f),
+            Self::Layout(Layout::Function(Callee::Body(f))) => Some(f),
             _ => None,
         }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.is_promise()))]
     pub(in crate::engine) fn is_promise(&self) -> bool {
-        matches!(self, Self::Promise(..))
+        matches!(self, Self::Layout(Layout::Promise(..)))
     }
 
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.scalar()))]
@@ -139,8 +152,10 @@ impl TyKind {
             Self::Void => Some(Absent::Undefined.class()),
             Self::Null => Some(Absent::Null.class()),
             Self::Symbol => Some(ValueClass::Symbol),
-            Self::Function(Callee::Constructor(_)) => K::Callable.class(),
-            Self::Object { .. } | Self::Tuple(_) | Self::Instance { .. } => K::Record.class(),
+            Self::Layout(Layout::Function(Callee::Constructor(_))) => K::Callable.class(),
+            Self::Layout(Layout::Object { .. } | Layout::Tuple(_) | Layout::Instance { .. }) => {
+                K::Record.class()
+            }
             Self::Regex(_) => K::Regex.class(),
             form if form.is_array() => K::Array.class(),
             _ => self.direct()?.class(),
@@ -155,7 +170,7 @@ impl TyKind {
             Self::String | Self::Literal(_) => Some(K::String),
             Self::Boolean | Self::BooleanLiteral(_) => Some(K::Boolean),
             Self::BigInt => Some(K::BigInt),
-            Self::Function(Callee::Body(_)) => Some(K::Callable),
+            Self::Layout(Layout::Function(Callee::Body(_))) => Some(K::Callable),
             _ => None,
         }
     }
@@ -203,5 +218,5 @@ builtins! {
     SYMBOL => TyKind::Symbol,
     TIMER => TyKind::Timer,
     BOXED_REASON => TyKind::BoxedReason,
-    DYNAMIC_ARRAY => TyKind::Array(Ty::DYNAMIC),
+    DYNAMIC_ARRAY => TyKind::Layout(Layout::Array(Ty::DYNAMIC)),
 }

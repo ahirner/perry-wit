@@ -1,7 +1,7 @@
 //! Object locations. Every object has one layout, and its slots may name any object.
 use super::{
-    BitSet, Callee, ChildPairs, ClassInstId, Collection, Idx, IdxVec, NameId, ObjectId, ObjectProp,
-    PropertiesId, Ty, TyKind, TypeTable,
+    BitSet, Callee, ChildPairs, ClassInstId, Collection, Idx, IdxVec, Layout, NameId, ObjectId,
+    ObjectProp, PropertiesId, Ty, TyKind, TypeContext, TypeTable,
 };
 use rustc_hash::FxHashMap as HashMap;
 use std::cell::{Cell, RefCell};
@@ -14,7 +14,8 @@ pub(in crate::engine) enum Access {
 }
 
 struct Object {
-    layout: TyKind,
+    /// `None` until the object receives a value.
+    layout: Option<Layout>,
     ty: Ty,
     /// The declared type, whose slots check a dynamic value.
     annotation: Ty,
@@ -32,7 +33,7 @@ enum Shape {
     Collection(Collection),
     Record(Vec<(NameId, bool)>, bool),
     Instance(ClassInstId),
-    Other(TyKind),
+    Unknown,
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -47,7 +48,7 @@ struct Signature {
 #[derive(Default)]
 pub(super) struct Objects {
     rows: IdxVec<ObjectId, Object>,
-    incoming: Vec<(Ty, TyKind)>,
+    incoming: Vec<(Ty, Layout)>,
     /// Unions whose members became one with others before they were interned.
     pub(super) stale: Vec<Ty>,
     settling: bool,
@@ -63,12 +64,12 @@ pub(super) struct Objects {
 }
 
 impl Objects {
-    pub(super) fn layout(&self, object: ObjectId) -> TyKind {
+    pub(super) fn layout(&self, object: ObjectId) -> Option<Layout> {
         self.rows[object].layout
     }
 
     pub(super) fn is_function(&self, object: ObjectId) -> bool {
-        matches!(self.layout(object), TyKind::Function(_))
+        matches!(self.layout(object), Some(Layout::Function(_)))
     }
 
     pub(super) fn observe(&self, ty: Ty, seen: &Cell<u32>) {
@@ -85,9 +86,13 @@ impl Objects {
 }
 
 impl TypeTable {
-    pub(in crate::engine) fn allocate(&mut self, layout: TyKind, annotation: Ty) -> Ty {
+    pub(in crate::engine) fn allocate(
+        &mut self,
+        layout: impl Into<Option<Layout>>,
+        annotation: Ty,
+    ) -> Ty {
         let object = self.objects.rows.push(Object {
-            layout,
+            layout: layout.into(),
             ty: Ty::BOTTOM,
             annotation,
             shared: false,
@@ -102,7 +107,7 @@ impl TypeTable {
         if let Some(&function) = self.objects.functions.get(&callee) {
             return function;
         }
-        let function = self.allocate(TyKind::Function(callee), Ty::OPEN);
+        let function = self.allocate(Layout::Function(callee), Ty::OPEN);
         self.objects.functions.insert(callee, function);
         function
     }
@@ -110,7 +115,7 @@ impl TypeTable {
     /// The function that `ty` is. No write changes it, so this logs no read.
     pub(crate) fn callee(&self, ty: Ty) -> Option<Callee> {
         match self.objects.layout(self.object_of(ty)?) {
-            TyKind::Function(callee) => Some(callee),
+            Some(Layout::Function(callee)) => Some(callee),
             _ => None,
         }
     }
@@ -121,24 +126,23 @@ impl TypeTable {
             .map(|name| self.property(name, Ty::BOTTOM, false))
             .collect();
         let layout = self.instance_fields(class, &fields);
-        let instance = self.allocate(self.form(layout), Ty::OPEN);
+        let instance = self.allocate(layout, Ty::OPEN);
         self.share(instance);
         instance
     }
 
-    /// An instance of `class` without a location, as a declaration describes it.
     pub(in crate::engine) fn instance_fields(
         &mut self,
         class: ClassInstId,
         fields: &[ObjectProp],
-    ) -> Ty {
+    ) -> Layout {
         let fields = self.intern_properties(fields);
-        self.intern_kind(TyKind::Instance { class, fields })
+        Layout::Instance { class, fields }
     }
 
     /// The type of the field `name` in a class instance or in the description of one.
     pub(crate) fn instance_field(&self, ty: Ty, name: &str) -> Option<Ty> {
-        let TyKind::Instance { fields, .. } = self.kind(ty) else {
+        let Some(Layout::Instance { fields, .. }) = self.layout(ty) else {
             return None;
         };
         let (_, field) = self.named_field(fields, 0, name)?;
@@ -148,7 +152,7 @@ impl TypeTable {
     /// The class instance that `ty` is. No write changes it, so this logs no read.
     pub(crate) fn class_of(&self, ty: Ty) -> Option<ClassInstId> {
         match self.objects.layout(self.object_of(ty)?) {
-            TyKind::Instance { class, .. } => Some(class),
+            Some(Layout::Instance { class, .. }) => Some(class),
             _ => None,
         }
     }
@@ -174,7 +178,8 @@ impl TypeTable {
 
     /// Whether two types can name one object.
     pub(in crate::engine) fn pairs(&self, ty: Ty, object: Ty) -> bool {
-        self.describe_one_object(self.kind(ty), self.kind(object))
+        (self.layout(ty).zip(self.layout(object)))
+            .is_some_and(|(left, right)| self.describe_one_object(left, right))
     }
 
     /// The unions that name objects.
@@ -192,16 +197,15 @@ impl TypeTable {
     /// The type of each object that a write can change and that no other object replaced.
     pub(crate) fn objects(&self) -> Vec<Ty> {
         (self.objects.rows.iter())
-            .filter(|row| !matches!(row.layout, TyKind::Function(_)))
+            .filter(|row| !matches!(row.layout, Some(Layout::Function(_))))
             .map(|row| row.ty)
             .filter(|&ty| self.canonical(ty) == ty)
             .collect()
     }
 
-    /// The current layout of an object, as a type whose slots name objects.
-    pub(in crate::engine) fn layout(&mut self, ty: Ty) -> Ty {
-        let layout = self.kind(ty);
-        self.intern_kind(layout)
+    /// A value with the layout, without a location.
+    pub(in crate::engine) fn describe(&mut self, layout: Layout) -> Ty {
+        self.intern_kind(TyKind::Layout(layout))
     }
 
     pub(in crate::engine) fn names_object(&self, ty: Ty) -> bool {
@@ -245,15 +249,22 @@ impl TypeTable {
         if held == Ty::OPEN {
             return self.annotate(object, other);
         }
-        let (left, right) = (self.form(held), self.form(other));
-        let one_layout = left.lists() && right.lists()
-            || !matches!(left, TyKind::Function(Callee::Declared { .. }))
-                && ChildPairs::new(left, right).is_some();
-        let joined = if one_layout {
-            let joined = self.join_layouts(left, right);
-            self.intern_kind(joined)
-        } else {
-            self.union(&[held, other])
+        let one_layout = match (self.form(held), self.form(other)) {
+            (TyKind::Layout(left), TyKind::Layout(right))
+                if left.lists() && right.lists()
+                    || !matches!(left, Layout::Function(_))
+                        && ChildPairs::new(left, right).is_some() =>
+            {
+                Some((left, right))
+            }
+            _ => None,
+        };
+        let joined = match one_layout {
+            Some((left, right)) => {
+                let joined = self.join_layouts(left, right);
+                self.describe(joined)
+            }
+            None => self.union(&[held, other]),
         };
         if let Some(object) = self.object_of(object)
             && self.canonical(held) != joined
@@ -298,7 +309,7 @@ impl TypeTable {
     }
 
     /// Join `layout` into the object that `ty` names.
-    pub(in crate::engine) fn store(&mut self, ty: Ty, layout: TyKind) {
+    pub(in crate::engine) fn store(&mut self, ty: Ty, layout: Layout) {
         debug_assert!(
             self.object_of(ty).is_some(),
             "stored a layout in {:?}",
@@ -322,7 +333,7 @@ impl TypeTable {
     /// The element slot of an array object.
     pub(in crate::engine) fn element_slot(&self, ty: Ty) -> Option<Ty> {
         match self.objects.layout(self.object_of(ty)?) {
-            TyKind::Array(slot) => Some(self.canonical(slot)),
+            Some(Layout::Array(slot)) => Some(self.canonical(slot)),
             _ => None,
         }
     }
@@ -359,13 +370,14 @@ impl TypeTable {
                             merged |= self.link(peer, b);
                         }
                     }
-                    (a, b) => {
+                    (TyKind::Layout(a), TyKind::Layout(b)) => {
                         if let Some(mut slots) = ChildPairs::new(a, b) {
                             while let Some((a, b)) = slots.next_match(self) {
                                 merged |= self.connect_slots(a, b);
                             }
                         }
                     }
+                    _ => {}
                 }
             }
         }
@@ -401,23 +413,23 @@ impl TypeTable {
 
     /// The layout of an object, with the class of each object that its slots name.
     fn signature(&self, ty: Ty, classes: &HashMap<Ty, usize>) -> Signature {
-        let layout = self.kind(ty);
+        let layout = self.layout(ty);
         let shape = match layout {
-            TyKind::Array(_) => Shape::List,
-            TyKind::Tuple(_) => Shape::Tuple,
-            TyKind::Promise(..) => Shape::Promise,
-            TyKind::Collection { class, .. } => Shape::Collection(class),
-            TyKind::Object { props, index } => Shape::Record(
+            Some(Layout::Array(_)) => Shape::List,
+            Some(Layout::Tuple(_)) => Shape::Tuple,
+            Some(Layout::Promise(..)) => Shape::Promise,
+            Some(Layout::Collection { class, .. }) => Shape::Collection(class),
+            Some(Layout::Object { props, index }) => Shape::Record(
                 (self.object_slice(props).iter())
                     .map(|field| (field.name, field.optional))
                     .collect(),
                 index.is_some(),
             ),
-            TyKind::Instance { class, .. } => Shape::Instance(class),
-            other => Shape::Other(other),
+            Some(Layout::Instance { class, .. }) => Shape::Instance(class),
+            Some(Layout::Function(_)) | None => Shape::Unknown,
         };
         let mut slots = Vec::new();
-        for slot in self.children(layout) {
+        for slot in layout.into_iter().flat_map(|layout| self.children(layout)) {
             let mut arms: Vec<_> = (self.alternatives(slot).iter())
                 .map(|&arm| classes.get(&arm).copied().ok_or(arm))
                 .collect();
@@ -436,15 +448,15 @@ impl TypeTable {
     }
 
     /// Whether two objects that meet in one slot are one object. Other objects stay choices.
-    pub(super) fn describe_one_object(&self, left: TyKind, right: TyKind) -> bool {
+    pub(super) fn describe_one_object(&self, left: Layout, right: Layout) -> bool {
         match (left, right) {
-            (TyKind::Tuple(a), TyKind::Tuple(b)) => {
+            (Layout::Tuple(a), Layout::Tuple(b)) => {
                 let (a, b) = (self.ty_slice(a), self.ty_slice(b));
                 a.len() == b.len() && !(a.iter().zip(b)).any(|(&a, &b)| self.excludes(a, b))
             }
             (
-                TyKind::Object { props, index },
-                TyKind::Object {
+                Layout::Object { props, index },
+                Layout::Object {
                     props: other,
                     index: entry,
                 },
@@ -458,14 +470,14 @@ impl TypeTable {
                     })
             }
             (
-                TyKind::Collection { class, slots },
-                TyKind::Collection {
+                Layout::Collection { class, slots },
+                Layout::Collection {
                     class: other,
                     slots: others,
                 },
             ) => class == other && self.ty_slice(slots).len() == self.ty_slice(others).len(),
-            (TyKind::Promise(..), TyKind::Promise(..)) => true,
-            (TyKind::Instance { class: a, .. }, TyKind::Instance { class: b, .. }) => a == b,
+            (Layout::Promise(..), Layout::Promise(..)) => true,
+            (Layout::Instance { class: a, .. }, Layout::Instance { class: b, .. }) => a == b,
             _ => left.lists() && right.lists(),
         }
     }
@@ -484,10 +496,11 @@ impl TypeTable {
 
     /// The object among the first `count` members that is one object with `ty`.
     pub(super) fn peer(&self, members: &[Ty], count: usize, ty: Ty) -> Option<Ty> {
-        let layout = self.objects.layout(self.object_of(ty)?);
+        let layout = self.objects.layout(self.object_of(ty)?)?;
         (members[..count].iter().copied()).find(|&member| {
-            self.object_of(member)
-                .is_some_and(|peer| self.describe_one_object(self.objects.layout(peer), layout))
+            (self.object_of(member))
+                .and_then(|peer| self.objects.layout(peer))
+                .is_some_and(|peer| self.describe_one_object(peer, layout))
         })
     }
 
@@ -509,7 +522,9 @@ impl TypeTable {
         let (layout, ty) = (retired.layout, retired.ty);
         let (annotation, shared) = (retired.annotation, retired.shared);
         self.objects.rows[root].shared |= shared;
-        self.objects.incoming.push((kept, layout));
+        self.objects
+            .incoming
+            .extend(layout.map(|layout| (kept, layout)));
         self.replace(ty, kept);
         self.write(|types| types.join_annotations(kept, annotation));
         true
@@ -531,12 +546,15 @@ impl TypeTable {
                 continue;
             };
             let current = self.current_layout(object);
-            let next = self.write(|types| types.join_layouts(current, layout));
+            let next = match current {
+                Some(current) => self.write(|types| types.join_layouts(current, layout)),
+                None => layout,
+            };
             if self.form(ty) != TyKind::At(object) || self.objects.rows[object].layout != current {
                 self.objects.incoming.push((ty, next));
-            } else if next != current {
+            } else if current != Some(next) {
                 let row = &mut self.objects.rows[object];
-                row.layout = next;
+                row.layout = Some(next);
                 let ty = row.ty;
                 self.objects.change(ty);
                 for holder in self.entries[ty].holders.clone() {
@@ -550,18 +568,11 @@ impl TypeTable {
     }
 
     /// The layout of an object, whose slots name merged objects by their one type.
-    fn current_layout(&mut self, object: ObjectId) -> TyKind {
-        let layout = self.objects.rows[object].layout;
-        if self
-            .children(layout)
-            .all(|slot| self.canonical(slot) == slot)
-        {
-            return layout;
-        }
-        let described = self.intern_kind(layout);
-        let layout = self.entries[described].kind;
-        self.objects.rows[object].layout = layout;
-        layout
+    fn current_layout(&mut self, object: ObjectId) -> Option<Layout> {
+        let layout = self.objects.rows[object].layout?;
+        let current = self.map_layout(layout, |types, slot| types.canonical(slot));
+        self.objects.rows[object].layout = Some(current);
+        Some(current)
     }
 
     pub(in crate::engine) fn take_outgrown(&mut self) -> Option<Ty> {
@@ -611,7 +622,7 @@ impl TypeTable {
 fn descriptions_of_one_object_stay_one_type() {
     let mut types = TypeTable::new();
     let [left, right] =
-        [Ty::NUMBER, Ty::STRING].map(|slot| types.allocate(TyKind::Array(slot), Ty::OPEN));
+        [Ty::NUMBER, Ty::STRING].map(|slot| types.allocate(Layout::Array(slot), Ty::OPEN));
     let describe = |types: &mut TypeTable, list| {
         let rows = types.array(list);
         let choice = types.union(&[list, Ty::NULL]);
@@ -623,7 +634,7 @@ fn descriptions_of_one_object_stay_one_type() {
     let [first, second] = [Ty::BOOLEAN, Ty::NUMBER].map(|slot| {
         let field = types.property("only", slot, false);
         let layout = types.object(&[field], None);
-        types.allocate(types.form(layout), layout)
+        types.allocate(types.layout(layout), layout)
     });
     types.declare(record, first);
     types.declare(other, second);

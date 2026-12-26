@@ -145,7 +145,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             kind if kind.is_promise() => &[Home::PromisePrototype],
             TyKind::Regex(_) => &[Home::RegExpPrototype],
             TyKind::Symbol => &[Home::SymbolPrototype],
-            kind if kind.is_array() || matches!(kind, TyKind::Tuple(_)) => &[Home::ArrayPrototype],
+            kind if kind.is_array() || matches!(kind, TyKind::Layout(Layout::Tuple(_))) => {
+                &[Home::ArrayPrototype]
+            }
             _ => match kind.scalar() {
                 Some(ValueKind::String) => &[Home::StringPrototype],
                 Some(ValueKind::Number) => &[Home::NumberPrototype],
@@ -167,24 +169,33 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// Dynamic code can store any declared entry in a collection or dictionary.
     fn open_entries(&mut self, collection: Ty) {
         let declared = self.types.annotation(collection);
-        let layout = self.types.kind(collection);
-        if self.types.object_of(collection).is_none()
-            || !matches!(
-                layout,
-                TyKind::Collection { .. } | TyKind::Object { index: Some(_), .. }
-            )
-            || !(self.types.children(layout)).any(|slot| matches!(slot, Ty::BOTTOM | Ty::NEVER))
+        if self.types.object_of(collection).is_none() {
+            return;
+        }
+        let (Some(declared), Some(layout)) =
+            (self.types.layout(declared), self.types.layout(collection))
+        else {
+            return;
+        };
+        if !matches!(
+            layout,
+            Layout::Collection { .. } | Layout::Object { index: Some(_), .. }
+        ) || !(self.types.children(layout)).any(|slot| matches!(slot, Ty::BOTTOM | Ty::NEVER))
         {
             return;
         }
-        let entry = self.map_slots(declared, layout, |solver, declared, slot| match slot {
-            Some(Ty::BOTTOM | Ty::NEVER) => match solver.realize(Ty::BOTTOM, declared) {
-                Ty::BOTTOM => Ty::DYNAMIC,
-                entry => entry,
+        let entry = self.map_slots(
+            declared,
+            Some(layout),
+            |solver, declared, slot| match slot {
+                Some(Ty::BOTTOM | Ty::NEVER) => match solver.realize(Ty::BOTTOM, declared) {
+                    Ty::BOTTOM => Ty::DYNAMIC,
+                    entry => entry,
+                },
+                _ => slot.unwrap_or(Ty::BOTTOM),
             },
-            _ => slot.unwrap_or(Ty::BOTTOM),
-        });
-        self.types.store(collection, self.types.form(entry));
+        );
+        self.types.store(collection, entry);
     }
 
     /// Record the runtime protocols and boxing requirements of a type. Object
@@ -201,7 +212,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             | TyKind::BoxedReason
             | TyKind::WitCarrier(_)
             | TyKind::Variant(_)
-            | TyKind::Function(Callee::Declared { .. }) => return,
+            | TyKind::Layout(Layout::Function(Callee::Declared { .. })) => return,
             TyKind::String | TyKind::Literal(_) => {
                 debug_assert!(
                     self.facts
@@ -271,30 +282,32 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.observe_exception(reason);
                         continue;
                     }
-                    TyKind::Promise(value, reason) => {
+                    TyKind::Layout(Layout::Promise(value, reason)) => {
                         self.observe_exception(reason);
                         pending.push(value);
                         continue;
                     }
-                    TyKind::Object { .. }
-                    | TyKind::Array(_)
-                    | TyKind::Tuple(_)
-                    | TyKind::Collection { .. } => {
-                        if matches!(kind, TyKind::Object { .. }) {
+                    TyKind::Layout(
+                        Layout::Object { .. }
+                        | Layout::Array(_)
+                        | Layout::Tuple(_)
+                        | Layout::Collection { .. },
+                    ) => {
+                        if matches!(kind, TyKind::Layout(Layout::Object { .. })) {
                             self.mark_exception_observed(alternative);
                         }
-                        if matches!(kind, TyKind::Array(_)) {
+                        if matches!(kind, TyKind::Layout(Layout::Array(_))) {
                             self.facts.add_source(DynamicSource::DynamicArray);
                         }
                         self.open_entries(alternative);
                         pending.extend(self.types.children(self.types.kind(alternative)));
                         continue;
                     }
-                    TyKind::Function(Callee::Body(identity)) => {
+                    TyKind::Layout(Layout::Function(Callee::Body(identity))) => {
                         self.facts.escape(self.index, identity);
                         Some(identity.template)
                     }
-                    TyKind::Instance { class: id, .. } => {
+                    TyKind::Layout(Layout::Instance { class: id, .. }) => {
                         fixed = false;
                         pending.extend(self.types.children(kind));
                         let instance = &self.class_insts[id];
@@ -308,7 +321,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         }
                         self.index.class(class).identity_template()
                     }
-                    TyKind::Function(Callee::Constructor(id)) => {
+                    TyKind::Layout(Layout::Function(Callee::Constructor(id))) => {
                         self.facts.escape_constructor(self.index, id);
                         continue;
                     }
@@ -332,7 +345,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn box_own_methods(&mut self, ty: Ty) {
         for alternative in self.types.alternatives(ty).to_vec() {
             let kind = self.types.kind(alternative);
-            if matches!(kind, TyKind::Object { .. }) {
+            if matches!(kind, TyKind::Layout(Layout::Object { .. })) {
                 let methods: Vec<Ty> = (self.types.children(kind))
                     .filter(|&field| self.types.has_func(field))
                     .collect();
@@ -351,10 +364,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             let kind = self.types.kind(alternative);
             self.facts.reach(self.direct_homes(kind));
             match kind {
-                TyKind::Function(Callee::Body(_)) | TyKind::Function(Callee::Constructor(_)) => {
+                TyKind::Layout(Layout::Function(Callee::Body(_) | Callee::Constructor(_))) => {
                     self.make_dynamic(alternative)
                 }
-                TyKind::Instance { class: id, .. } => {
+                TyKind::Layout(Layout::Instance { class: id, .. }) => {
                     if let Some(parent) = self.class_insts[id].parent {
                         self.reach_homes(self.class_insts[parent].ty);
                     }
@@ -458,7 +471,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.mark_escaping_env(at);
         }
         let array = self.settled(arr_def);
-        let TyKind::Array(elem_ty) = self.types.kind(array) else {
+        let Some(Layout::Array(elem_ty)) = self.types.layout(array) else {
             return;
         };
         for (expr, &ty) in args.iter().zip(arg_tys) {
@@ -490,8 +503,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if dst_ty == Ty::DYNAMIC {
             if matches!(
-                self.types.kind(src_ty),
-                TyKind::Array(Ty::BOTTOM | Ty::NEVER)
+                self.types.layout(src_ty),
+                Some(Layout::Array(Ty::BOTTOM | Ty::NEVER))
             ) {
                 self.push_element(src_ty, Ty::DYNAMIC);
             }

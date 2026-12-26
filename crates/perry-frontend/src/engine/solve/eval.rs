@@ -222,7 +222,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(declared) = declared_result {
             let preserve = !self.instances[inst_id].invocation.boxed();
             if view.is_async
-                && let TyKind::Promise(value, _) = self.types.kind(declared)
+                && let Some(Layout::Promise(value, _)) = self.types.layout(declared)
             {
                 let payload = if preserve || !self.fixes_slot(value) {
                     self.stored_layout(value, returned)
@@ -250,7 +250,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             let result_ty = returned;
             self.instances[inst_id].partial_record_result = (self.types.is_open(result_ty)
-                && matches!(self.types.kind(result_ty), TyKind::Object { .. }))
+                && matches!(self.types.layout(result_ty), Some(Layout::Object { .. })))
             .then_some(result_ty);
             if view.is_async {
                 self.settle_async(inst_id, returned);
@@ -365,7 +365,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn settled(&self, ty: Ty) -> Ty {
         let pending = (self.types.alternatives(ty).iter())
-            .any(|&arm| self.types.kind(arm) == TyKind::Array(Ty::BOTTOM));
+            .any(|&arm| self.types.kind(arm) == TyKind::Layout(Layout::Array(Ty::BOTTOM)));
         if pending { Ty::BOTTOM } else { ty }
     }
 
@@ -437,7 +437,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return;
         };
         let array = self.read_slot(reader, slot);
-        let TyKind::Array(element) = self.types.kind(array) else {
+        let Some(Layout::Array(element)) = self.types.layout(array) else {
             return;
         };
         let mut expanded = false;
@@ -528,8 +528,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     || regex && !matches!(self.types.kind(init_ty), TyKind::Regex(_)))
                 && !self.types.is_open(declared)
                 && !evaluated_class;
-            if matches!(self.types.kind(init_ty), TyKind::Function(Callee::Body(_)))
-                || self.is_tagged_func_union_in(init_ty, s.inst)
+            if matches!(
+                self.types.layout(init_ty),
+                Some(Layout::Function(Callee::Body(_)))
+            ) || self.is_tagged_func_union_in(init_ty, s.inst)
             {
                 self.write_local_value(s, lidx, init_ty)?;
             } else if defer_storage || keep_declared {
@@ -602,8 +604,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Absence::beyond(None, None));
         };
         let source = self.eval_expr(s, source)?;
-        let length = match self.types.kind(source) {
-            TyKind::Tuple(items) => Some(self.types.ty_slice(items).len()),
+        let length = match self.types.layout(source) {
+            Some(Layout::Tuple(items)) => Some(self.types.ty_slice(items).len()),
             _ => None,
         };
         Ok(Absence::beyond(hir_compat::tuple_position(index), length))
@@ -679,7 +681,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let inst = &self.instances[s.inst];
                 let annotation = inst.declared_result;
                 let declared = match annotation.map(|ty| self.types.kind(ty)) {
-                    Some(TyKind::Promise(result, _)) if self.index.view(inst.template).is_async => {
+                    Some(TyKind::Layout(Layout::Promise(result, _)))
+                        if self.index.view(inst.template).is_async =>
+                    {
                         Some(result)
                     }
                     _ => annotation,

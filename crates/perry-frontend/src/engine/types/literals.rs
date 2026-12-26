@@ -1,5 +1,5 @@
 //! Literal types and statically decidable JavaScript tests.
-use super::{Collection, ScalarEquality, Ty, TyKind, TypeTable, known, scalar_equality};
+use super::{Collection, Layout, ScalarEquality, Ty, TyKind, TypeTable, known, scalar_equality};
 use crate::shapes;
 use perry_hir::ir::CompareOp;
 use perry_mir::{BuiltinHome as Home, CompareKind};
@@ -105,18 +105,20 @@ impl TypeTable {
     pub(crate) fn builtin_test(&self, ty: Ty, matches: impl Fn(Home) -> bool) -> Option<bool> {
         known(
             &mut self.alternatives(ty).iter().map(|&t| match self.kind(t) {
-                TyKind::Array(_) | TyKind::Tuple(_) => Some(matches(Home::ArrayPrototype)),
+                TyKind::Layout(Layout::Array(_) | Layout::Tuple(_)) => {
+                    Some(matches(Home::ArrayPrototype))
+                }
                 TyKind::Regex(_) => Some(matches(Home::RegExpPrototype)),
                 _ if self.is_promise_ty(t) => Some(matches(Home::PromisePrototype)),
-                TyKind::Instance { .. } => None,
+                TyKind::Layout(Layout::Instance { .. }) => None,
                 _ if self.caught_reason(t).is_some() => None,
                 kind => {
                     let home = match kind {
                         TyKind::Native(home) => Some(home),
-                        TyKind::Collection {
+                        TyKind::Layout(Layout::Collection {
                             class: Collection::Native(home),
                             ..
-                        } => Some(home),
+                        }) => Some(home),
                         _ => None,
                     };
                     match home.filter(|&home| has_instance_type(home)) {
@@ -135,7 +137,7 @@ impl TypeTable {
             self.common(right, |b| {
                 #[cfg(test)]
                 PAIRS.update(|n| n + 1);
-                use super::TyKind::*;
+                use super::{Layout::Function, TyKind::*};
                 let equal = match (a, b) {
                     (NumberLiteral(x), NumberLiteral(y)) => {
                         let (x, y) = (f64::from_bits(x), f64::from_bits(y));
@@ -143,7 +145,9 @@ impl TypeTable {
                     }
                     _ if !kind.is_equality() => return None,
                     (Void | Null, Void | Null) => loose || a == b,
-                    (Null | Void, Function(_)) | (Function(_), Null | Void) => false,
+                    (Null | Void, Layout(Function(_))) | (Layout(Function(_)), Null | Void) => {
+                        false
+                    }
                     (
                         Literal(_) | NumberLiteral(_) | BooleanLiteral(_),
                         Literal(_) | NumberLiteral(_) | BooleanLiteral(_),

@@ -16,7 +16,7 @@ use pliron::{
 use std::collections::HashMap;
 
 mod collection_types;
-use crate::engine::types::{Callee, ObjectProp, PropertiesId, Ty, TyKind};
+use crate::engine::types::{Callee, Layout, ObjectProp, PropertiesId, Ty};
 use crate::shapes::Declarations;
 use crate::source::InstanceClass;
 
@@ -417,8 +417,8 @@ impl<'h> Shapes<'h, Preparing<'_>> {
                 // nothing: values written to it would have given it their type.
                 let unknown = self.types.source.is_open(ty)
                     || matches!(
-                        self.types.source.kind(ty),
-                        TyKind::Function(Callee::Declared { .. })
+                        self.types.source.layout(ty),
+                        Some(Layout::Function(Callee::Declared { .. }))
                     );
                 let ty = if unknown { Ty::VOID } else { ty };
                 let optional = !class.direct_constructor;

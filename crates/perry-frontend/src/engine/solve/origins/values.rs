@@ -716,7 +716,7 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(in crate::engine::solve) fn constrain_references(&mut self, origin: Provenance, view: Ty) {
-        if !matches!(self.types.kind(view), TyKind::Array(_)) {
+        if !matches!(self.types.layout(view), Some(Layout::Array(_))) {
             return;
         }
         self.for_origins(origin, |solver, id| {
@@ -1292,7 +1292,7 @@ impl<'h> Solver<'h, '_> {
                     site,
                     base,
                     items,
-                    matches!(self.types.kind(ty), TyKind::Tuple(_)),
+                    matches!(self.types.layout(ty), Some(Layout::Tuple(_))),
                 );
                 base
             }
@@ -1347,7 +1347,7 @@ impl<'h> Solver<'h, '_> {
                 );
                 base
             }
-            Expr::New { args, .. } if matches!(self.types.kind(ty), TyKind::Array(_)) => {
+            Expr::New { args, .. } if matches!(self.types.layout(ty), Some(Layout::Array(_))) => {
                 let base = self.facts.allocation(site);
                 if matches!(args.as_slice(), [item] if matches!(self.types.widened(self.input_at(site,item).ty), Ty::NUMBER | Ty::INT32))
                 {

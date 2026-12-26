@@ -332,8 +332,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         if functions {
-            if let (TyKind::Function(Callee::Body(a)), TyKind::Function(Callee::Body(b))) =
-                (self.types.kind(l), self.types.kind(r))
+            if let (
+                TyKind::Layout(Layout::Function(Callee::Body(a))),
+                TyKind::Layout(Layout::Function(Callee::Body(b))),
+            ) = (self.types.kind(l), self.types.kind(r))
                 && (a.template != b.template
                     || !matches!(self.index.view(a.template).kind, TemplateKind::Closure(_)))
             {

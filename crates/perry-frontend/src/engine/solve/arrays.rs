@@ -5,7 +5,7 @@ impl<'h> Solver<'h, '_> {
     /// Native arrays with compatible element layouts can copy their slots, including holes.
     pub(super) fn matching_array_layouts(&mut self, sources: &[Ty]) -> Option<bool> {
         if let [source] = sources
-            && matches!(self.types.kind(*source), TyKind::Array(_))
+            && matches!(self.types.layout(*source), Some(Layout::Array(_)))
         {
             return Some(true);
         }
@@ -15,7 +15,7 @@ impl<'h> Solver<'h, '_> {
             if source == Ty::BOTTOM {
                 return None;
             }
-            let TyKind::Array(next) = self.types.kind(source) else {
+            let Some(Layout::Array(next)) = self.types.layout(source) else {
                 return Some(false);
             };
             if next != *element.get_or_insert(next) {
@@ -63,9 +63,9 @@ impl<'h> Solver<'h, '_> {
         if boxed {
             return Ok(self.array_object(s.inst, expr));
         }
-        let layout = self.types.tuple(&slots);
-        let ty = self.constructed(s.inst, expr, self.types.form(layout))?;
-        if let TyKind::Tuple(fields) = self.types.kind(ty) {
+        let slots = self.types.type_list(&slots);
+        let ty = self.constructed(s.inst, expr, Layout::Tuple(slots))?;
+        if let Some(Layout::Tuple(fields)) = self.types.layout(ty) {
             for (i, item) in items.iter().enumerate() {
                 let slot = self.types.ty_slice(fields)[i];
                 self.record_coercion(s.inst, item, self.operand(item).ty, slot);
@@ -99,10 +99,12 @@ impl<'h> Solver<'h, '_> {
     ) -> Result<Ty> {
         let expected = expected.map(|ty| self.declared_type(ty));
         let element = match expected.map(|ty| self.types.kind(ty)) {
-            Some(TyKind::Tuple(fields)) if elements.len() == self.types.ty_slice(fields).len() => {
+            Some(TyKind::Layout(Layout::Tuple(fields)))
+                if elements.len() == self.types.ty_slice(fields).len() =>
+            {
                 return self.tuple_literal(s, expr, elements, Some(fields));
             }
-            Some(TyKind::Array(item)) if item != Ty::OPEN => Some(item),
+            Some(TyKind::Layout(Layout::Array(item))) if item != Ty::OPEN => Some(item),
             _ => None,
         };
         let elem_tys = (elements.iter())
@@ -126,7 +128,7 @@ impl<'h> Solver<'h, '_> {
     /// what code writes into it, such as a symbol pushed into the keys from `Object.keys`.
     pub(super) fn fresh_array(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) -> Result<Ty> {
         let (present, absence) = self.types.strip_nullish(ty);
-        let TyKind::Array(element) = self.types.kind(present) else {
+        let Some(Layout::Array(element)) = self.types.layout(present) else {
             return Ok(ty);
         };
         let array = self.created_array(inst, expr, element)?;

@@ -51,15 +51,15 @@ pub(in crate::engine) fn host_input<C: TypeContext + ?Sized>(
         TyKind::WitCarrier(handle) if handle.deref(ctx).is::<perry_mir::BytesType>() => {
             types.types().host_bytes(ctx)
         }
-        TyKind::Promise(value, _) => {
+        TyKind::Layout(Layout::Promise(value, _)) => {
             let value = slot(types, value);
             types.types().promise(value)
         }
         // A stream takes the chunks that the host reads from it.
-        TyKind::Collection {
+        TyKind::Layout(Layout::Collection {
             class: Collection::Native(BuiltinHome::ReadableStreamPrototype),
             ..
-        } => ty,
+        }) => ty,
         _ => {
             let input = types.map_children(ty, slot);
             let absent = types.types().strip_nullish(input).1;

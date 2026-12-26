@@ -29,13 +29,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let key_type = self.eval_key(s, key)?;
         let declared = self.declared_type(receiver);
-        let entry = match self.types.kind(declared) {
-            TyKind::Object { index, .. } => index,
+        let entry = match self.types.layout(declared) {
+            Some(Layout::Object { index, .. }) => index,
             _ => None,
         };
         let slot = match (self.types.kind(receiver), key.name()) {
             (kind, _) if kind.is_array() && self.is_index(key_type) => self.array_context(receiver),
-            (TyKind::Object { .. } | TyKind::Instance { .. }, Some(name)) => {
+            (TyKind::Layout(Layout::Object { .. } | Layout::Instance { .. }), Some(name)) => {
                 builtins::property_type(self.types, declared, name)
             }
             _ => None,
@@ -76,7 +76,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut constructor = false;
         let mut inherits_builtin = false;
         for &alternative in self.types.alternatives(receiver) {
-            if let TyKind::Function(Callee::Constructor(class)) = self.types.kind(alternative) {
+            if let Some(Layout::Function(Callee::Constructor(class))) =
+                self.types.layout(alternative)
+            {
                 constructor = true;
                 inherits_builtin |= self.extends_builtin(class);
             }
@@ -160,8 +162,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         val_ty: Ty,
     ) -> Result<()> {
         let val_ty = self.escaping_type(val_ty);
-        let field_ty = match self.types.kind(obj_def) {
-            TyKind::Object { .. } => {
+        let field_ty = match self.types.layout(obj_def) {
+            Some(Layout::Object { .. }) => {
                 let declared = builtins::property_type(self.types, obj_def, property);
                 let Some(declared) = declared else {
                     self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
@@ -170,7 +172,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 (self.write_field(obj_def, Some(property), val_ty)).unwrap_or(declared)
             }
-            TyKind::Instance { class, .. } => {
+            Some(Layout::Instance { class, .. }) => {
                 if self.instance_field(class, property).is_some() {
                     self.write_class_field(s.inst, class, property, value, val_ty)
                 } else if val_ty != Ty::BOTTOM
@@ -292,7 +294,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(());
         }
         self.note_protocol_write(reader, field.expression(), key);
-        if matches!(self.types.kind(receiver), TyKind::Object { .. })
+        if matches!(self.types.layout(receiver), Some(Layout::Object { .. }))
             && (!matches!(self.types.kind(key), TyKind::Literal(_))
                 || self.may_name(key, events::conversion_key))
         {

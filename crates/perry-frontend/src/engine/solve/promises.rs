@@ -5,13 +5,13 @@ use perry_mir::Combinator;
 
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn settle_promise(&mut self, promise: Ty, value: Ty, reason: Ty) {
-        let layout = TyKind::Promise(value, self.types.join_reasons(Ty::BOTTOM, reason));
+        let layout = Layout::Promise(value, self.types.join_reasons(Ty::BOTTOM, reason));
         self.types.store(promise, layout);
     }
 
     pub(super) fn promise_reason(&mut self, ty: Ty) -> Ty {
         match self.types.kind(ty) {
-            TyKind::Promise(_, reason) => reason,
+            TyKind::Layout(Layout::Promise(_, reason)) => reason,
             TyKind::Union(_) => {
                 let mut reason = Ty::BOTTOM;
                 for alt in self.types.alternatives(ty).to_vec() {
@@ -31,7 +31,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut reasons = Vec::new();
         for &value in values {
             self.types.holds(value, &mut |types, ty| {
-                if let TyKind::Promise(_, reason) = types.kind(ty) {
+                if let Some(Layout::Promise(_, reason)) = types.layout(ty) {
                     reasons.push(reason);
                 }
                 false
@@ -64,7 +64,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.record_site(s.inst, expr, SiteResolution::Static(Resolve(plan)));
                 let settled = self.types.promise_rejecting(plan.value(), reason);
                 let promise = self.created(s.inst, expr, settled);
-                if let ([value], TyKind::Promise(slot, _)) = (args, self.types.kind(promise))
+                if let ([value], TyKind::Layout(Layout::Promise(slot, _))) =
+                    (args, self.types.kind(promise))
                     && matches!(plan, Settlement::Direct(_))
                 {
                     self.record_coercion(s.inst, value, first, slot);
@@ -131,7 +132,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let collection = self.collection_kind(source).is_some();
         if !(matches!(
             kind,
-            TyKind::Array(_) | TyKind::Tuple(_) | TyKind::String | TyKind::Literal(_)
+            TyKind::Layout(Layout::Array(_) | Layout::Tuple(_))
+                | TyKind::String
+                | TyKind::Literal(_)
         ) || collection
             || kind.typed_array().is_some())
             || self.iterator_overridden(reader, source, operand)
@@ -211,7 +214,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .index(expr)
             .and_then(|i| self.index.settlers.get(i))
             .ok_or_else(|| Diagnostic::internal("missing promise settlement site"))?;
-        let promise = TyKind::Promise(Ty::BOTTOM, Ty::BOTTOM);
+        let promise = Layout::Promise(Ty::BOTTOM, Ty::BOTTOM);
         let promise = self.constructed(inst, expr, promise)?;
         let [resolve, reject] = settlers.map(|template| {
             self.function_value(
@@ -304,9 +307,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 && (kind.is_array()
                     || matches!(
                         kind,
-                        TyKind::Function(Callee::Body(_))
-                            | TyKind::Tuple(_)
-                            | TyKind::Function(Callee::Constructor(_))
+                        TyKind::Layout(
+                            Layout::Function(Callee::Body(_))
+                                | Layout::Tuple(_)
+                                | Layout::Function(Callee::Constructor(_))
+                        )
                     )));
         };
         Ok(written
@@ -488,7 +493,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn awaited_type(&mut self, ty: Ty) -> Ty {
         match self.types.kind(ty) {
-            TyKind::Promise(value, _) => self.awaited_type(value),
+            TyKind::Layout(Layout::Promise(value, _)) => self.awaited_type(value),
             TyKind::Union(_) => self
                 .try_map_children(ty, |solver, child| {
                     let value = solver.awaited_type(child);

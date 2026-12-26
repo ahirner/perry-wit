@@ -85,8 +85,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         let slot = hir_compat::collection_slot(op, args);
         match self.types.kind(receiver) {
             TyKind::Bottom => Some(Ty::BOTTOM),
-            TyKind::Tuple(_) if op == RetireCollectionEntry => Some(Ty::VOID),
-            TyKind::Tuple(fields) => {
+            TyKind::Layout(Layout::Tuple(_)) if op == RetireCollectionEntry => Some(Ty::VOID),
+            TyKind::Layout(Layout::Tuple(fields)) => {
                 let field = *self.types.ty_slice(fields).get(slot?)?;
                 if op == SetCollectionSlot {
                     self.record_coercion(inst, args.get(2)?, *types.get(2)?, field);
@@ -95,10 +95,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Some(field)
                 }
             }
-            TyKind::Collection {
+            TyKind::Layout(Layout::Collection {
                 class: Collection::Native(home),
                 slots: parameters,
-            } => {
+            }) => {
                 let kind = crate::source::CollectionKind::of_home(home)?;
                 let entry = kind.entry(self.types.ty_slice(parameters))?;
                 if op == SetCollectionSlot {
@@ -210,7 +210,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             ImportResult::Throws(result) => reference(result.ok),
             ImportResult::Async(value) => {
                 let ty = reference(value);
-                if matches!(self.types.kind(ty), TyKind::Promise(..)) {
+                if matches!(self.types.layout(ty), Some(Layout::Promise(..))) {
                     ty
                 } else {
                     self.types.promise(ty)
@@ -330,7 +330,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                         return Ok(Ty::BOTTOM);
                     }
                     if new_target.is_none()
-                        && let TyKind::Function(Callee::Constructor(class)) = self.types.kind(ty)
+                        && let Some(Layout::Function(Callee::Constructor(class))) =
+                            self.types.layout(ty)
                     {
                         let id = self.construct_class(
                             class,
@@ -580,7 +581,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         } else {
                             row
                         };
-                        let TyKind::Tuple(fields) = self.types.kind(row) else {
+                        let Some(Layout::Tuple(fields)) = self.types.layout(row) else {
                             return Ok(Ty::BOTTOM);
                         };
                         let &[key, value, _, _] = self.types.ty_slice(fields) else {
@@ -785,8 +786,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             _ => (self.eval_expr(s, callee)?, None),
         };
-        let context = match self.types.kind(callee_ty) {
-            TyKind::Function(Callee::Body(function)) => Some((function.template, Ty::VOID)),
+        let context = match self.types.layout(callee_ty) {
+            Some(Layout::Function(Callee::Body(function))) => Some((function.template, Ty::VOID)),
             _ => None,
         };
         let Some((arg_tys, spread)) = self.reachable_call_inputs(s, call, context)? else {
@@ -944,7 +945,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let (helper, receiver, result) =
                 self.callback_dispatcher(s, callee, &identities, inputs, receiver, invocation)?;
             (FunctionTarget::Dispatcher(helper).call(receiver), result)
-        } else if let TyKind::Function(Callee::Body(identity)) = self.types.kind(callee) {
+        } else if let Some(Layout::Function(Callee::Body(identity))) = self.types.layout(callee) {
             self.capture_at_call(
                 identity,
                 Some(s.inst),
@@ -1076,8 +1077,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         if mode != ArgumentMode::Single && ty != Ty::BOTTOM {
             let (present, _) = self.types.strip_nullish(ty);
             let present = self.settled(present);
-            match self.types.kind(present) {
-                TyKind::Tuple(span) => expanded.extend_from_slice(self.types.ty_slice(span)),
+            match self.types.layout(present) {
+                Some(Layout::Tuple(span)) => expanded.extend_from_slice(self.types.ty_slice(span)),
                 _ => {
                     first_spread.get_or_insert(expanded.len());
                     let element = if mode == ArgumentMode::Indexed {
@@ -1184,12 +1185,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 continue;
             }
             let expected = self.types.strip_nullish(expected).0;
-            let TyKind::Function(Callee::Declared {
+            let Some(Layout::Function(Callee::Declared {
                 params,
                 result: exp_ret,
                 is_async,
                 is_generator,
-            }) = self.types.kind(expected)
+            })) = self.types.layout(expected)
             else {
                 continue;
             };

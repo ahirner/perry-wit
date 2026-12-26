@@ -56,9 +56,9 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn as_list(&mut self, ty: Ty) -> Ty {
         for arm in self.types.alternatives(ty).to_vec() {
             if self.types.object_of(arm).is_some()
-                && matches!(self.types.kind(arm), TyKind::Tuple(_))
+                && matches!(self.types.layout(arm), Some(Layout::Tuple(_)))
             {
-                self.types.store(arm, TyKind::Array(Ty::NEVER));
+                self.types.store(arm, Layout::Array(Ty::NEVER));
             }
         }
         self.types.canonical(ty)
@@ -97,7 +97,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 && (matches!(expr, Expr::IndexGet { .. })
                     || self.types.strip_nullish(ty).1.is_some()
                     || (self.types.instance_test(ty, "Array") != Some(true)
-                        && !matches!(self.types.kind(ty), TyKind::Tuple(_))))
+                        && !matches!(self.types.layout(ty), Some(Layout::Tuple(_)))))
             {
                 non_sequence_apply = true;
             }
@@ -223,7 +223,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.eval_object(s, object, key)?
         };
         let present = self.types.strip_nullish(obj_ty).0;
-        let obj_ty = if matches!(self.types.kind(present), TyKind::Tuple(_))
+        let obj_ty = if matches!(self.types.layout(present), Some(Layout::Tuple(_)))
             && self
                 .member_function(present, BuiltinKey::Name(name))?
                 .is_some()
@@ -376,7 +376,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             });
         }
         let is_known_js_cb_method = matches!(name, "then" | "catch" | "finally" | "groupBy");
-        let is_collection = matches!(self.types.kind(stripped), TyKind::Array(_))
+        let is_collection = matches!(self.types.layout(stripped), Some(Layout::Array(_)))
             || self.collection_kind(stripped).is_some();
         let skip_host_cb = is_collection || (self.types.is_open(stripped) && is_known_js_cb_method);
         if hir_compat::has_source_offset(byte_offset) && !skip_host_cb {

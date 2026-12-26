@@ -12,11 +12,12 @@ pub(crate) enum UnionFamily {
 impl TypeTable {
     pub(crate) fn boxed_member(&self, ty: Ty, reflective: impl Fn(ClassInstId) -> bool) -> bool {
         match self.kind(ty) {
-            TyKind::Instance { class, .. } => reflective(class),
+            TyKind::Layout(Layout::Instance { class, .. }) => reflective(class),
             TyKind::Symbol
             | TyKind::Dynamic
-            | TyKind::Function(Callee::Constructor(_))
-            | TyKind::Function(Callee::Declared { .. }) => true,
+            | TyKind::Layout(Layout::Function(Callee::Constructor(_) | Callee::Declared { .. })) => {
+                true
+            }
             kind => kind.is_dynamic_view(),
         }
     }
@@ -45,10 +46,10 @@ impl TypeTable {
                 return UnionFamily::Boxed;
             }
             let next = match kind {
-                TyKind::Array(_) => Storage::Array,
-                TyKind::Tuple(_) => Storage::Tuple(member),
-                TyKind::Object { index: Some(_), .. } => Storage::Dictionary,
-                TyKind::Object { .. } => Storage::Value,
+                TyKind::Layout(Layout::Array(_)) => Storage::Array,
+                TyKind::Layout(Layout::Tuple(_)) => Storage::Tuple(member),
+                TyKind::Layout(Layout::Object { index: Some(_), .. }) => Storage::Dictionary,
+                TyKind::Layout(Layout::Object { .. }) => Storage::Value,
                 _ if let Some(home) = kind.home()
                     && perry_mir::ValueKind::of_home(home).is_some() =>
                 {

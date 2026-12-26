@@ -200,7 +200,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             });
             expected.filter(|&ty| {
                 constructor.args.is_empty()
-                    && matches!(self.types.kind(ty), TyKind::Collection { class: declared, .. } if declared == class)
+                    && matches!(self.types.layout(ty), Some(Layout::Collection { class: declared, .. }) if declared == class)
                     && !self.types.is_open(ty)
             })
         };
@@ -437,8 +437,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let is_class = self.types.alternatives(obj_def).iter().any(|&a| {
             matches!(
-                self.types.kind(a),
-                TyKind::Instance { .. } | TyKind::Function(Callee::Constructor(_))
+                self.types.layout(a),
+                Some(Layout::Instance { .. } | Layout::Function(Callee::Constructor(_)))
             )
         });
         let boxed = self.boxed_members(receiver);
@@ -457,7 +457,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if boxed || is_class {
             self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
         }
-        if let TyKind::Array(element) = self.types.kind(receiver)
+        if let Some(Layout::Array(element)) = self.types.layout(receiver)
             && self.is_index(idx_ty)
             && self.guards.presence(site).is_some()
         {
@@ -469,7 +469,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let result = indexed.unwrap_or(if boxed { Ty::DYNAMIC } else { Ty::OPEN });
         Ok(
-            if position.is_some() && matches!(self.types.kind(receiver), TyKind::Tuple(_)) {
+            if position.is_some() && matches!(self.types.layout(receiver), Some(Layout::Tuple(_))) {
                 result
             } else {
                 self.types.with_absences(result, Absence::Undefined)
@@ -801,11 +801,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_site(inst, site, SiteResolution::DynamicMember(None));
         }
         let bytes_union = matches!(self.types.kind(stripped), TyKind::Union(span) if self.types.ty_slice(span).iter().any(|&member| self.types.kind(member) == TyKind::Native(Home::Uint8ArrayPrototype)));
-        let constructor = self
-            .types
-            .alternatives(stripped)
-            .iter()
-            .any(|&a| matches!(self.types.kind(a), TyKind::Function(Callee::Constructor(_))));
+        let constructor = self.types.alternatives(stripped).iter().any(|&a| {
+            matches!(
+                self.types.layout(a),
+                Some(Layout::Function(Callee::Constructor(_)))
+            )
+        });
         let dynamic_receiver = constructor
             || self.regex_annotation(stripped)
                 && self.regexp_modified(inst, property)
@@ -970,8 +971,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         // A delete from an error removes an own property of its dynamic view.
         if self.types.alternatives(obj_ty).iter().any(|&a| {
             matches!(
-                self.types.kind(a),
-                TyKind::Function(Callee::Constructor(_)) | TyKind::Instance { .. }
+                self.types.layout(a),
+                Some(Layout::Function(Callee::Constructor(_)) | Layout::Instance { .. })
             ) || self.native_error(a)
         }) {
             self.make_dynamic(obj_ty);
@@ -1048,8 +1049,8 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn object_props_of(&mut self, stripped: Ty) -> Option<Vec<ObjectProp>> {
-        let props = match self.types.kind(stripped) {
-            TyKind::Object { props, .. } => props,
+        let props = match self.types.layout(stripped) {
+            Some(Layout::Object { props, .. }) => props,
             _ => return None,
         };
         let mut props = self.types.object_slice(props).to_vec();
@@ -1109,7 +1110,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 } else {
                     self.box_own_methods(stripped);
                 }
-                if let TyKind::Object { index: Some(_), .. } = self.types.kind(stripped) {
+                if let Some(Layout::Object { index: Some(_), .. }) = self.types.layout(stripped) {
                     is_dynamic = true;
                     continue;
                 }

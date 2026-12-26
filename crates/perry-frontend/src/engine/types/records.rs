@@ -1,11 +1,20 @@
-use super::{NameId, ObjectProp, PropertiesId, Ty, TyKind, TypeTable};
+use super::{Layout, NameId, ObjectProp, PropertiesId, Ty, TyKind, TypeTable};
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl TypeTable {
+    /// The current layout of an object, or the layout that a type without a location describes.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match out { Some(layout) => self.look(ty) == TyKind::Layout(layout), None => !(self.look(ty) is Layout) }))]
+    pub(crate) fn layout(&self, ty: Ty) -> Option<Layout> {
+        match self.kind(ty) {
+            TyKind::Layout(layout) => Some(layout),
+            _ => None,
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == record(self.look(ty))))]
     pub(crate) fn closed_record(&self, ty: Ty) -> Option<PropertiesId> {
-        match self.kind(ty) {
-            TyKind::Object { props, index: None } => Some(props),
+        match self.layout(ty) {
+            Some(Layout::Object { props, index: None }) => Some(props),
             _ => None,
         }
     }

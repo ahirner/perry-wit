@@ -103,7 +103,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             && !self.types.is_promise_ty(ty)
         {
             let promise = SiteEntry::promise(&self.inst_sites, identity.capture_owner, site)?;
-            if let TyKind::Promise(target, _) = self.types.kind(promise) {
+            if let Some(Layout::Promise(target, _)) = self.types.layout(promise) {
                 self.record_coercion(s.inst, value, ty, target);
             }
         }
@@ -240,7 +240,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(literal) = self.literal_type(expr) {
             return literal;
         }
-        let TyKind::Object { props, index } = self.types.kind(stored) else {
+        let Some(Layout::Object { props, index }) = self.types.layout(stored) else {
             return stored;
         };
         let Some(pairs) = self.index.expressions.object_fields(expr) else {

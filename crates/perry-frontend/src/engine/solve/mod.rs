@@ -38,8 +38,8 @@ use super::boundary::{
 use super::builtins;
 use super::types::{
     Access, BoxedId, Callee, CaptureOwner, ClassId, ClassInstId, Collection, DispatcherId,
-    FuncIdentity, Idx, IdxVec, InstanceId, InvocationId, LocId, LocalIdx, LocationSpan, ObjectProp,
-    Pool, Rebinding, TemplateId, Ty, TyKind, TypeContext, TypeTable, placed,
+    FuncIdentity, Idx, IdxVec, InstanceId, InvocationId, Layout, LocId, LocalIdx, LocationSpan,
+    ObjectProp, Pool, Rebinding, TemplateId, Ty, TyKind, TypeContext, TypeTable, placed,
 };
 use crate::{
     Absence, hir_compat,
@@ -509,13 +509,8 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     fn box_slots(&mut self, object: Ty) {
-        if self.types.object_of(object).is_none() {
-            return;
-        }
-        let layout = self.types.layout(object);
-        let boxed = self.map_children(layout, Self::shared_slot);
-        if boxed != layout {
-            self.types.store(object, self.types.form(boxed));
+        if self.types.object_of(object).is_some() {
+            self.map_object(object, Self::shared_slot);
         }
     }
 
@@ -759,15 +754,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             if self.types.class_of(object).is_some() {
                 continue;
             }
-            let layout = self.types.layout(object);
-            let settled = self.map_children(layout, |_, slot| match slot {
+            changed |= self.map_object(object, |_, slot| match slot {
                 Ty::BOTTOM => Ty::NEVER,
                 _ => slot,
             });
-            if settled != layout {
-                self.types.store(object, self.types.form(settled));
-                changed = true;
-            }
         }
         for class in self.class_insts.ids() {
             for field in &self.class_declaration(class).fields {
@@ -904,7 +894,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .copied()
                 .unwrap_or(self.held(inst.return_loc));
             let logical = if inst.declared_result.is_none()
-                && matches!(self.types.kind(actual), TyKind::Array(_))
+                && matches!(self.types.layout(actual), Some(Layout::Array(_)))
             {
                 self.facts
                     .written_elements(self.types, self.facts.values[inst.return_loc].origin)

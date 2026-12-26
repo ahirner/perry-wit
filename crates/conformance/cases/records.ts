@@ -880,3 +880,16 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
   for (const options of given) reasons.push(typeof new Settings(options).timeout);
   console.log("class-fields", entries.size, reasons.join());
 }
+
+{
+  interface Labeled<T> extends Array<T> {
+    label?: string;
+  }
+  type Nested = number | Labeled<Nested>;
+  const depth = (value: Nested): number =>
+    typeof value === "number" ? 0 : 1 + Math.max(0, ...value.map(depth));
+  type Settings = null | Partial<{ limit: number; inherited: Settings }>;
+  const limit = (settings: Settings): number =>
+    settings === null ? 0 : settings.limit ?? limit(settings.inherited ?? null);
+  console.log("aliases-without-slots", depth([1, [2, [3]]]), limit({ inherited: { limit: 4 } }));
+}

@@ -346,7 +346,7 @@ impl<'h> Solver<'h, '_> {
     }
 
     fn locate(&mut self, body: Body<'h>) -> Ty {
-        let object = self.types.allocate(TyKind::Bottom, Ty::OPEN);
+        let object = self.types.allocate(None, Ty::OPEN);
         self.types.share(object);
         self.names.objects.push((object, body));
         object
@@ -496,8 +496,10 @@ impl<'h> Solver<'h, '_> {
         }
         let declared = self.types.dynamic_any(declared);
         self.types.annotate(object, declared);
-        let record = matches!(self.types.form(declared), TyKind::Object { .. });
-        if record && !self.types.is_partial(declared) {
+        let Some(layout) = self.types.layout(declared) else {
+            return;
+        };
+        if matches!(layout, Layout::Object { .. }) && !self.types.is_partial(declared) {
             match self.types.declared(declared) {
                 Some(known) if known != self.types.canonical(object) => {
                     return self.types.unite(known, object);
@@ -505,8 +507,8 @@ impl<'h> Solver<'h, '_> {
                 _ => self.types.declare(declared, object),
             }
         }
-        let layout = self.map_children(declared, |solver, slot| solver.realize(Ty::BOTTOM, slot));
-        self.types.store(object, self.types.form(layout));
+        let layout = self.map_layout(layout, |solver, slot| solver.realize(Ty::BOTTOM, slot));
+        self.types.store(object, layout);
     }
 
     fn interface_record(&mut self, scope: &Scope<'h>, interface: &'h Interface) -> Ty {
@@ -546,14 +548,14 @@ impl<'h> Solver<'h, '_> {
             self.names.classes.swap_remove(position);
             self.declare_fields(class);
         }
-        let declared = match self.types.form(ty) {
-            TyKind::At(_) if self.types.annotation(ty) == Ty::OPEN => self.types.layout(ty),
-            _ => self.declared_type(ty),
+        let described = match self.types.annotation(ty) {
+            Ty::OPEN => ty,
+            annotation => annotation,
         };
-        match self.types.form(declared) {
-            TyKind::Object { props, index } => Some((props, index)),
-            TyKind::Instance { .. } => {
-                let fields = self.own_fields(declared);
+        match self.types.layout(described)? {
+            Layout::Object { props, index } => Some((props, index)),
+            Layout::Instance { .. } => {
+                let fields = self.own_fields(described);
                 Some((self.types.intern_properties(&fields), None))
             }
             _ => None,
@@ -562,9 +564,11 @@ impl<'h> Solver<'h, '_> {
 
     /// The fields of a record or a class instance that its own keys list.
     pub(super) fn own_fields(&self, ty: Ty) -> Vec<ObjectProp> {
-        let (props, class) = match self.types.kind(ty) {
-            TyKind::Object { props, .. } => (props, None),
-            TyKind::Instance { class, fields } => (fields, Some(self.class_declaration(class))),
+        let (props, class) = match self.types.layout(ty) {
+            Some(Layout::Object { props, .. }) => (props, None),
+            Some(Layout::Instance { class, fields }) => {
+                (fields, Some(self.class_declaration(class)))
+            }
             _ => return Vec::new(),
         };
         let mut fields = self.types.object_slice(props).to_vec();
@@ -641,7 +645,7 @@ impl<'h> Solver<'h, '_> {
 
     fn declare_fields(&mut self, class: ClassInstId) {
         let object = self.class_insts[class].ty;
-        let TyKind::Instance { fields, .. } = self.types.kind(object) else {
+        let Some(Layout::Instance { fields, .. }) = self.types.layout(object) else {
             return;
         };
         let mut declared = self.types.object_slice(fields).to_vec();
@@ -661,10 +665,11 @@ impl<'h> Solver<'h, '_> {
                 Ty::BOTTOM
             };
         }
-        let annotation = self.types.instance_fields(class, &declared);
+        let declared = self.types.instance_fields(class, &declared);
+        let annotation = self.types.describe(declared);
         self.types.annotate(object, annotation);
         let layout = self.types.instance_fields(class, &stored);
-        self.types.store(object, self.types.form(layout));
+        self.types.store(object, layout);
     }
 
     /// The type that the host takes in place of `ty`.

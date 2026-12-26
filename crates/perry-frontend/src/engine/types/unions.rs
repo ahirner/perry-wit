@@ -1,4 +1,4 @@
-use super::{Ty, TyKind, TypeListId, TypeTable, algebra};
+use super::{Layout, Ty, TyKind, TypeListId, TypeTable, algebra};
 use perry_mir::{RegexShape, ValueKind, join::Monotone};
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -38,12 +38,12 @@ impl TypeTable {
     }
 
     #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match old(self).look(ty) { TyKind::Bottom | TyKind::Never | TyKind::Open => out == ty, TyKind::Array(slot) => out == slot, TyKind::Tuple(slots) => holds_all(items(slots), out) && gathers(items(slots), out), _ => out == Ty::DYNAMIC }))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match old(self).look(ty) { TyKind::Bottom | TyKind::Never | TyKind::Open => out == ty, TyKind::Layout(Layout::Array(slot)) => out == slot, TyKind::Layout(Layout::Tuple(slots)) => holds_all(items(slots), out) && gathers(items(slots), out), _ => out == Ty::DYNAMIC }))]
     pub(in crate::engine) fn element(&mut self, ty: Ty) -> Ty {
         match self.kind(ty) {
             TyKind::Bottom | TyKind::Never | TyKind::Open => ty,
-            TyKind::Array(element) => element,
-            TyKind::Tuple(span) => self.union_span(span),
+            TyKind::Layout(Layout::Array(element)) => element,
+            TyKind::Layout(Layout::Tuple(span)) => self.union_span(span),
             _ => Ty::DYNAMIC,
         }
     }

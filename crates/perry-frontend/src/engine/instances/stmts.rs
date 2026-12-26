@@ -66,7 +66,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             Binding::Local(name) => name,
         };
         match resolved {
-            Some(t) if matches!(self.types.kind(t), TyKind::Array(_)) => {
+            Some(t) if matches!(self.types.layout(t), Some(Layout::Array(_))) => {
                 let err = diag!(
                     codes::MISSING_TYPE_ANNOTATION,
                     "an empty array literal needs a declared element type"

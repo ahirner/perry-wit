@@ -5,7 +5,9 @@ use super::{
     scheduling::Worklist,
     sites::{Actuals, Invocation},
 };
-use crate::engine::types::{NameId, OriginId, OriginSetId, Ty, TyKind, TypeTable, materialize};
+use crate::engine::types::{
+    Layout, NameId, OriginId, OriginSetId, Ty, TyKind, TypeTable, materialize,
+};
 use pliron::context::Context;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -405,9 +407,19 @@ impl Value {
         match (self.ty, self.origin) {
             (Ty::BOTTOM, _) => None,
             (Ty::STRING, Provenance::Parameter(i)) => Some(Property::Argument(i)),
-            _ if matches!(receiver, TyKind::Object { index: Some(_), .. }) => Some(Property::Index),
+            _ if matches!(
+                receiver,
+                TyKind::Layout(Layout::Object { index: Some(_), .. })
+            ) =>
+            {
+                Some(Property::Index)
+            }
             _ if number => Some(Property::Element),
-            _ if matches!(receiver, TyKind::Object { .. } | TyKind::Instance { .. }) => {
+            _ if matches!(
+                receiver,
+                TyKind::Layout(Layout::Object { .. } | Layout::Instance { .. })
+            ) =>
+            {
                 Some(Property::Index)
             }
             _ => Some(Property::Any),

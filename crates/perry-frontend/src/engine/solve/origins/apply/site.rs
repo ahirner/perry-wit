@@ -9,7 +9,7 @@ impl<'h> Solver<'h, '_> {
             let value = self.input_at(site, expr);
             if mode == ArgumentMode::Single {
                 values.push(value);
-            } else if let TyKind::Tuple(items) = self.types.kind(value.ty) {
+            } else if let Some(Layout::Tuple(items)) = self.types.layout(value.ty) {
                 let start = values.len();
                 values.extend(
                     self.types

@@ -8,7 +8,7 @@ use super::boundary::{ModuleIndex, TemplateKind};
 use super::solve::Invocation;
 use super::solve::{ClassInst, Receiver, SiteEntry, Solved};
 use super::types::{
-    Callee, CaptureOwner, ClassId, Idx, IdxVec, InstanceId, LocId, LocalFlags, Ty, TyKind,
+    Callee, CaptureOwner, ClassId, Idx, IdxVec, InstanceId, Layout, LocId, LocalFlags, Ty,
     TypeTable,
 };
 use perry_hir::types::{FuncId, LocalId, Type as HirType};
@@ -295,7 +295,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 continue;
             } else if self.is_resolved(resolved) {
                 resolved
-            } else if matches!(self.types.kind(resolved), TyKind::Array(_)) {
+            } else if matches!(self.types.layout(resolved), Some(Layout::Array(_))) {
                 return Err(diag!(
                     codes::MISSING_TYPE_ANNOTATION,
                     "an empty array literal needs a declared element type"
@@ -382,7 +382,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         let captures_frame = inst.capture_owner.is_some()
             || needs_frame(inst.template)
             || self.types.tuple_slice(inst.args).iter().any(
-                |&arg| matches!(self.types.kind(arg), TyKind::Function(Callee::Body(id)) if needs_frame(id.template)),
+                |&arg| matches!(self.types.layout(arg), Some(Layout::Function(Callee::Body(id))) if needs_frame(id.template)),
             );
         let inline = constructed.is_none() && !is_env_fn && captures_frame;
         self.plans.targets.instances[inst_id] = Some(inst.emitted_func_id);

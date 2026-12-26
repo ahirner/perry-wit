@@ -108,7 +108,7 @@ impl Solver<'_, '_> {
             Origin::Alloc(_) => {
                 let affects = match self.allocation_site(base) {
                     Some(SiteResolution::ResultType(ty))
-                        if matches!(self.types.kind(ty), TyKind::Tuple(_)) =>
+                        if matches!(self.types.layout(ty), Some(Layout::Tuple(_))) =>
                     {
                         self.affects_array(key)
                     }
@@ -151,7 +151,7 @@ impl Solver<'_, '_> {
     ) {
         if key == Member(Data, Property::Element) && value.ty == Ty::DYNAMIC {
             let array = self.types.strip_nullish(base.ty).0;
-            if let TyKind::Array(element) = self.types.kind(array)
+            if let Some(Layout::Array(element)) = self.types.layout(array)
                 && self.types.object_of(array).is_none()
                 && self.types.fixes_layout(element)
             {

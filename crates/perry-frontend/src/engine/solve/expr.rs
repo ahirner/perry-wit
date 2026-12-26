@@ -21,7 +21,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let mut objects = Vec::new();
         for arm in self.types.alternatives(target).to_vec() {
-            if matches!(self.types.kind(arm), TyKind::Object { .. }) {
+            if matches!(self.types.layout(arm), Some(Layout::Object { .. })) {
                 objects.push(self.realize(Ty::BOTTOM, arm));
             }
         }
@@ -60,7 +60,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut arms = Vec::new();
         for arm in self.types.alternatives(target).to_vec() {
             let shape = self.declared_type(arm);
-            let TyKind::Object { props, index } = self.types.kind(shape) else {
+            let Some(Layout::Object { props, index }) = self.types.layout(shape) else {
                 continue;
             };
             let named = |field: &ObjectProp| {

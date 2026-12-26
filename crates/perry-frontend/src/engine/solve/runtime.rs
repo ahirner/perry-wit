@@ -236,7 +236,9 @@ impl<'h> Solver<'h, '_> {
 
     pub(super) fn native_sequence(&self, ty: Ty) -> bool {
         let kind = self.types.kind(ty);
-        kind.is_array() || matches!(kind, TyKind::Tuple(_)) || kind.typed_array().is_some()
+        kind.is_array()
+            || matches!(kind, TyKind::Layout(Layout::Tuple(_)))
+            || kind.typed_array().is_some()
     }
 
     pub(super) fn iterator_overridden(
@@ -275,15 +277,16 @@ impl<'h> Solver<'h, '_> {
             return Ok(Iteration::Native(Some(Ty::NEVER)));
         }
         let view = self.types.kind(source).iterator_view();
-        let read = if matches!(view, Some(perry_mir::iteration::IteratorView::Array(_)))
-            && self.facts.has_source(caller, DynamicSource::SparseArrays)
-        {
-            let layout = self.types.layout(source);
-            self.types.map_children(layout, |types, item| {
-                types.with_absences(item, Absence::Undefined)
-            })
-        } else {
-            source
+        let sparse = matches!(view, Some(perry_mir::iteration::IteratorView::Array(_)))
+            && self.facts.has_source(caller, DynamicSource::SparseArrays);
+        let read = match self.types.layout(source) {
+            Some(layout) if sparse => {
+                let layout = (self.types).map_layout(layout, |types, item| {
+                    types.with_absences(item, Absence::Undefined)
+                });
+                self.types.describe(layout)
+            }
+            _ => source,
         };
         let element = self.iterated_item(read);
         let mut overridden = self.iterator_overridden(caller, source, operand);
@@ -365,7 +368,7 @@ impl<'h> Solver<'h, '_> {
         if !self.may_be_object(ty) {
             return false;
         }
-        if let TyKind::Object { props, index: None } = self.types.kind(ty)
+        if let Some(Layout::Object { props, index: None }) = self.types.layout(ty)
             && let Some(mut fields) = self.index.expressions.object_fields(expr)
         {
             return fields.any(|(name, value)| {

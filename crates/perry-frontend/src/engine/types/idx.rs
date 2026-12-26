@@ -361,25 +361,31 @@ impl Collection {
 }
 
 mod form;
-pub(crate) use form::{Callee, INITIAL_KINDS, ScalarEquality, TyKind, scalar_equality};
+pub(crate) use form::{Callee, INITIAL_KINDS, Layout, ScalarEquality, TyKind, scalar_equality};
+
+impl From<Layout> for TyKind {
+    fn from(layout: Layout) -> Self {
+        Self::Layout(layout)
+    }
+}
 
 impl TyKind {
     pub(crate) fn iterator_view(self) -> Option<IteratorView> {
         match self {
-            Self::Collection {
+            Self::Layout(Layout::Collection {
                 class: Collection::Iterator(view),
                 ..
-            } => Some(view),
+            }) => Some(view),
             _ => None,
         }
     }
 
     /// The generator class of a declared type, with what it yields.
     pub(crate) fn generator(self) -> Option<(GeneratorKind, TypeListId)> {
-        let Self::Collection {
+        let Self::Layout(Layout::Collection {
             class: Collection::Native(home),
             slots,
-        } = self
+        }) = self
         else {
             return None;
         };
@@ -391,10 +397,10 @@ impl TyKind {
         self.generator().is_some()
             || matches!(
                 self,
-                Self::Collection {
+                Self::Layout(Layout::Collection {
                     class: Collection::Iterable,
                     ..
-                }
+                })
             )
     }
 
@@ -402,7 +408,7 @@ impl TyKind {
     pub(crate) fn home(self) -> Option<BuiltinHome> {
         match self {
             Self::Native(home) => Some(home),
-            Self::Collection { class, .. } => class.home(),
+            Self::Layout(Layout::Collection { class, .. }) => class.home(),
             _ => None,
         }
     }

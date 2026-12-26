@@ -4,28 +4,28 @@ broadcast use { crate::adapters::sound, crate::form::laws::lists, laws::later, l
 pub(crate) use laws::stores;
 use laws::boxed;
 /// Two layouts that one object can have.
-pub(super) open spec fn of_one_object(a: TyKind, b: TyKind) -> bool {
-    a.sound() && b.sound() && match (a, b) {
-        (TyKind::Object { .. }, TyKind::Object { .. }) | (TyKind::Promise(..), TyKind::Promise(..)) => true,
-        (TyKind::Collection { class: b, slots: x }, TyKind::Collection { class: c, slots: y }) => b == c && items(x).len() == items(y).len(),
-        (TyKind::Instance { class: a, .. }, TyKind::Instance { class: b, .. }) => a == b,
-        _ => a is Bottom || b is Bottom || a.lists() && b.lists(),
+pub(super) open spec fn of_one_object(a: Layout, b: Layout) -> bool {
+    TyKind::Layout(a).sound() && TyKind::Layout(b).sound() && match (a, b) {
+        (Layout::Object { .. }, Layout::Object { .. }) | (Layout::Promise(..), Layout::Promise(..)) => true,
+        (Layout::Collection { class: b, slots: x }, Layout::Collection { class: c, slots: y }) => b == c && items(x).len() == items(y).len(),
+        (Layout::Instance { class: a, .. }, Layout::Instance { class: b, .. }) => a == b,
+        _ => a.lists() && b.lists(),
     }
 }
 pub(super) open spec fn pairwise(list: Seq<Ty>, x: Seq<Ty>, y: Seq<Ty>, n: int) -> bool { n <= x.len() && n <= y.len() && forall |i: int| #![trigger x[i]] #![trigger y[i]] 0 <= i < n ==> stores(list, x[i], y[i]) }
 pub(super) open spec fn all_stored(list: Seq<Ty>, x: Seq<Ty>, n: int, y: Ty) -> bool { forall |i: int| 0 <= i < n ==> stores(list, #[trigger] x[i], y) }
 /// Each slot of the second layout holds what the first layout has in that place.
-pub(crate) open spec fn widens(list: Seq<Ty>, a: TyKind, j: TyKind) -> bool {
+pub(crate) open spec fn widens(list: Seq<Ty>, a: Layout, j: Layout) -> bool {
     match (a, j) {
-        (TyKind::Array(x), TyKind::Array(y)) => stores(list, x, y),
-        (TyKind::Tuple(x), TyKind::Array(y)) => all_stored(list, items(x), items(x).len() as int, y),
-        (TyKind::Tuple(x), TyKind::Tuple(y)) => pairwise(list, items(x), items(y), items(x).len() as int) && items(x).len() == items(y).len(),
-        (TyKind::Collection { class: b, slots: x }, TyKind::Collection { class: c, slots: y }) => b == c && pairwise(list, items(x), items(y), items(x).len() as int) && items(x).len() == items(y).len(),
-        (TyKind::Promise(x, r), TyKind::Promise(y, q)) => stores(list, x, y) && within(r, q),
-        (TyKind::Object { props: x, index: i }, TyKind::Object { props: y, index: k }) =>
+        (Layout::Array(x), Layout::Array(y)) => stores(list, x, y),
+        (Layout::Tuple(x), Layout::Array(y)) => all_stored(list, items(x), items(x).len() as int, y),
+        (Layout::Tuple(x), Layout::Tuple(y)) => pairwise(list, items(x), items(y), items(x).len() as int) && items(x).len() == items(y).len(),
+        (Layout::Collection { class: b, slots: x }, Layout::Collection { class: c, slots: y }) => b == c && pairwise(list, items(x), items(y), items(x).len() as int) && items(x).len() == items(y).len(),
+        (Layout::Promise(x, r), Layout::Promise(y, q)) => stores(list, x, y) && within(r, q),
+        (Layout::Object { props: x, index: i }, Layout::Object { props: y, index: k }) =>
             carries(list, props(x), props(y)) && (i matches Some(e) ==> k matches Some(f) && stores(list, e, f)),
-        (TyKind::Instance { class: b, fields: x }, TyKind::Instance { class: c, fields: y }) => b == c && carries(list, props(x), props(y)),
-        _ => a is Bottom || a == j,
+        (Layout::Instance { class: b, fields: x }, Layout::Instance { class: c, fields: y }) => b == c && carries(list, props(x), props(y)),
+        _ => a == j,
     }
 }
 pub(crate) mod laws {

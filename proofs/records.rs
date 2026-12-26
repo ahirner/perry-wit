@@ -5,7 +5,7 @@ pub(crate) use laws::{carries, covers, extended, joined, lacks, placed};
 pub(super) open spec fn located(f: Seq<ObjectProp>, name: NameId, found: Option<usize>) -> bool {
     match found { Some(i) => i < f.len() && f[i as int].name == name, None => lacks(f, name) }
 }
-pub(crate) open spec fn record(kind: TyKind) -> Option<PropertiesId> { match kind { TyKind::Object { props, index: None } => Some(props), _ => None } }
+pub(crate) open spec fn record(kind: TyKind) -> Option<PropertiesId> { match kind { TyKind::Layout(Layout::Object { props, index: None }) => Some(props), _ => None } }
 /// Each field keeps its type, or is boxed because its slot is. A record reads a boxed slot as a boxed value.
 pub(crate) open spec fn boxes(a: Seq<ObjectProp>, slots: Seq<ObjectProp>, b: Seq<ObjectProp>) -> bool {
     &&& b.len() <= a.len() && forall |i: int| #![trigger b[i]] 0 <= i < b.len() ==> b[i] == a[i] || b[i] == (ObjectProp { ty: Ty::DYNAMIC, ..a[i] })

@@ -1,6 +1,6 @@
 //! Project specialized storage types into MIR carriers.
 use super::*;
-use crate::engine::types::{Callee, Idx, Ty, TyKind};
+use crate::engine::types::{Callee, Idx, Layout, Ty, TyKind};
 use perry_mir::ValueKind as Kind;
 
 impl Shapes<'_, Preparing<'_>> {
@@ -46,8 +46,8 @@ impl Shapes<'_> {
                 .then(|| self.resolved_binding(ty))
                 .transpose();
         }
-        let inner = match self.types.source.kind(ty) {
-            TyKind::Promise(inner, _) => inner,
+        let inner = match self.types.source.layout(ty) {
+            Some(Layout::Promise(inner, _)) => inner,
             _ => ty,
         };
         let settled = self
@@ -117,8 +117,7 @@ impl Shapes<'_, Preparing<'_>> {
                 ));
             }
             TyKind::Symbol
-            | TyKind::Function(Callee::Constructor(_))
-            | TyKind::Function(Callee::Declared { .. })
+            | TyKind::Layout(Layout::Function(Callee::Constructor(_) | Callee::Declared { .. }))
             | TyKind::Dynamic => perry_mir::JsonType::get(ctx).into(),
             TyKind::Timer => {
                 if let Some(timer) = self.types.timer {
@@ -154,12 +153,12 @@ impl Shapes<'_, Preparing<'_>> {
             }
             TyKind::Native(home) => perry_mir::native_value_type(ctx, home)
                 .ok_or_else(|| self.unsupported_name(home.name()))?,
-            TyKind::Instance { class: id, .. } => self.class_record(ctx, id)?,
-            TyKind::Array(elem) => {
+            TyKind::Layout(Layout::Instance { class: id, .. }) => self.class_record(ctx, id)?,
+            TyKind::Layout(Layout::Array(elem)) => {
                 ArrayType::get(ctx, self.project_type(ctx, elem, visiting)?.carrier).into()
             }
-            TyKind::Promise(inner, _) => promise(self, inner, visiting)?,
-            TyKind::Tuple(span) => {
+            TyKind::Layout(Layout::Promise(inner, _)) => promise(self, inner, visiting)?,
+            TyKind::Layout(Layout::Tuple(span)) => {
                 let elements = self.types.source.ty_slice(span).to_vec();
                 let fields = elements
                     .into_iter()
@@ -168,14 +167,14 @@ impl Shapes<'_, Preparing<'_>> {
                 self.positional_record(ctx, RecordKind::Tuple, fields)?
                     .into()
             }
-            TyKind::Object { props, index: None } => {
+            TyKind::Layout(Layout::Object { props, index: None }) => {
                 let props = self.types.source.carrier(ty).unwrap_or(props);
                 self.structural_record(ctx, props)?
             }
-            TyKind::Object {
+            TyKind::Layout(Layout::Object {
                 props,
                 index: Some(index),
-            } => {
+            }) => {
                 if self.types.source.object_slice(props).is_empty() {
                     dict(self, index, visiting)?
                 } else {
@@ -184,7 +183,7 @@ impl Shapes<'_, Preparing<'_>> {
             }
             TyKind::Union(_) if let Some(callable) = self.callable_type(ctx, ty)? => callable,
             TyKind::Caught(_) => perry_mir::ExceptionType::get(ctx).into(),
-            TyKind::Collection { class, slots } => {
+            TyKind::Layout(Layout::Collection { class, slots }) => {
                 self.collection_carrier(ctx, class, slots, visiting)?
             }
             TyKind::Union(span) => {
