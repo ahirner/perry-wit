@@ -64,6 +64,17 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.types.canonical(ty)
     }
 
+    /// Only a list takes a write to a slot that its literal did not have.
+    pub(super) fn written_sequence(&mut self, ty: Ty, position: Option<usize>) -> Ty {
+        let fixed = self.types.alternatives(ty).iter().all(|&arm| {
+            let Some(Layout::Tuple(slots)) = self.types.layout(arm) else {
+                return true;
+            };
+            position.is_some_and(|position| position < self.types.ty_slice(slots).len())
+        });
+        if fixed { ty } else { self.as_list(ty) }
+    }
+
     /// `f.call(receiver, ...args)` and `f.apply(receiver, args)` call the known functions `f`
     /// with `receiver`, as a call of `f` would.
     fn eval_forwarded_call(

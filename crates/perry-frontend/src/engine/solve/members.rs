@@ -527,6 +527,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_site(s.inst, site, SiteResolution::NullishReceiver);
             return Ok(Ty::NEVER);
         }
+        let receiver = match access {
+            Read => receiver,
+            Delete => self.as_list(receiver),
+            Assign(_) | Update { .. } => {
+                let position = key.expression().and_then(hir_compat::tuple_position);
+                self.written_sequence(receiver, position)
+            }
+        };
         match access {
             Assign(value) => {
                 return self.eval_member_assignment(s, site, (object, receiver), key, value);

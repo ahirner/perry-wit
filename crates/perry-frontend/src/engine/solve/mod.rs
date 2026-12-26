@@ -261,6 +261,9 @@ struct Solver<'h, 'a> {
     pending_class_methods: Vec<(TemplateId, ClassId, ClassHome)>,
     string_iterator_home: Option<MemberRead>,
     dynamic_types: BitSet,
+    resizes_dynamic: bool,
+    /// The rows of collections, which only `runtime.ts` changes.
+    private_rows: BitSet,
     dynamic_pending: Vec<Ty>,
     helpers: Helpers,
     collapsed_locals: IdxVec<LocalIdx, Option<LocId>>,
@@ -384,6 +387,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             pending_class_methods: Vec::new(),
             string_iterator_home: None,
             dynamic_types: BitSet::default(),
+            resizes_dynamic: false,
+            private_rows: BitSet::default(),
             dynamic_pending: Vec::new(),
             helpers: Helpers::default(),
             collapsed_locals: index.locals.rows.filled(None),

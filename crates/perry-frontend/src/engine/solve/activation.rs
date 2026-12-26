@@ -517,6 +517,24 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn note_dynamic_mutation(&mut self, reader: InstanceId) {
         if !self.runs_natively(reader) {
             self.facts.flags.mutates_dynamic = true;
+            self.resize_dynamic_tuples();
+        }
+    }
+
+    /// Dynamic code can change the length of every tuple that it reaches.
+    pub(super) fn resize_dynamic_tuples(&mut self) {
+        if std::mem::replace(&mut self.resizes_dynamic, true) {
+            return;
+        }
+        let reached = (self.types.ids()).filter(|ty| self.dynamic_types.contains(ty.index()));
+        for ty in reached.collect::<Vec<_>>() {
+            self.resize_dynamic(ty);
+        }
+    }
+
+    pub(super) fn resize_dynamic(&mut self, reached: Ty) {
+        if self.resizes_dynamic && !self.private_rows.contains(reached.index()) {
+            self.as_list(reached);
         }
     }
 

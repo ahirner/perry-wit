@@ -273,6 +273,14 @@ impl Solver<'_, '_> {
             if let Some(property) = key.reconfigured() {
                 solver.reconfigure(base, property);
             }
+            if let Member(Data, property) | Selector::Absent(property) = key
+                && let Origin::Input(input, Port::Parameter(_) | Port::Receiver) =
+                    solver.facts.origins.objects[base].name
+                && solver.instances[input].invocation.boxed()
+                && solver.affects_array(property)
+            {
+                solver.resize_dynamic_tuples();
+            }
             let changed = solver.facts.write_slot(solver.types, slot, value);
             // An erased key and payload invalidate a proof without supplying a layout.
             if (solver.types.may_reference(value.ty) || changed)

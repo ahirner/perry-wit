@@ -38,7 +38,7 @@ Synchronous `using` declarations release owned WIT resources and call local clas
 - An array holds at most 268,435,327 elements. Writing at a larger array index, setting a larger `length` or calling `new Array(n)` with a larger `n` throws `RangeError`, where Node.js accepts up to 2³² − 1.
 - `structuredClone` of typed data copies each reference on its own, so an object that the source reaches twice becomes two objects. A value under a named key of an array, as in `array.extra`, can stay shared with the original or be missing from the copy.
 - At a WIT `list<T>` boundary, holes lower to `none` when `T` is `option<U>` and trap otherwise.
-- A method such as `push` or `pop` changes the length of a tuple as in Node. On a tuple read from a dynamic object it throws `TypeError`.
+- A method such as `push` or `pop`, a write to `length` or to a further index, and `delete` change a tuple as in Node, also through a dynamic value.
 - An empty array (`[]`) without a declared element type takes it from every value that the program writes to the array, through any alias, function or closure. An array that receives values of different types, declared `any[]` or not, keeps each value as it is.
 
 ## Binary Data
