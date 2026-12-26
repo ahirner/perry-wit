@@ -282,8 +282,14 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             return Ok(cls);
         }
         cls.direct_constructor = class.direct_constructor;
-        for (field, loc) in orig.fields.iter().zip(cinst.field_locs.locations()) {
-            let resolved = self.solved.locations[loc];
+        let declared = self.types.annotation(cinst.ty);
+        for field in &orig.fields {
+            let Some(resolved) = self.types.instance_field(cinst.ty, &field.name) else {
+                return Err(perry_wit_diagnostics::internal!(
+                    "field '{}' missing from its instance layout",
+                    field.name
+                ));
+            };
             let storage = if self.is_zero_sized_func(resolved) {
                 cls.direct_constructor = false;
                 continue;
@@ -310,8 +316,10 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 .with_help(
                     "Add a concrete type annotation to this binding, parameter, or function return.",
                 ));
+            } else if self.types.is_unsettled(resolved) {
+                (self.types.instance_field(declared, &field.name)).unwrap_or(resolved)
             } else {
-                self.solved.declared.get(&loc).copied().unwrap_or(resolved)
+                resolved
             };
             cls.fields.push((field, storage));
         }

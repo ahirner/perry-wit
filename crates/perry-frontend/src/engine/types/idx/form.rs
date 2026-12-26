@@ -84,7 +84,12 @@ pub(crate) enum TyKind {
         index: Option<Ty>,
     },
     Function(Callee),
-    ClassInst(ClassInstId),
+    /// An instance of a class with its fields. Without a location it describes their declared
+    /// types.
+    Instance {
+        class: ClassInstId,
+        fields: PropertiesId,
+    },
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -133,7 +138,7 @@ impl TyKind {
             Self::Null => Some(Absent::Null.class()),
             Self::Symbol => Some(ValueClass::Symbol),
             Self::Function(Callee::Constructor(_)) => K::Callable.class(),
-            Self::Object { .. } | Self::Tuple(_) | Self::ClassInst(_) => K::Record.class(),
+            Self::Object { .. } | Self::Tuple(_) | Self::Instance { .. } => K::Record.class(),
             Self::Regex(_) => K::Regex.class(),
             form if form.is_array() => K::Array.class(),
             _ => self.direct()?.class(),

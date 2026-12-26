@@ -1192,12 +1192,12 @@ impl<'h> Solver<'h, '_> {
             if let Some((object, hir_compat::MemberKey::Named(name, _))) = hir_compat::member(expr)
             {
                 let base = self.input_at(site, object);
-                if let TyKind::ClassInst(class) = self.types.kind(base.ty)
+                if let Some(class) = self.types.class_of(base.ty)
                     && self
                         .index
                         .class(self.class_insts[class].class)
                         .direct_constructor
-                    && self.class_field_loc(class, name).is_some()
+                    && self.instance_field(class, name).is_some()
                 {
                     return Provenance::field(base.origin, self.types.intern_name(name));
                 }

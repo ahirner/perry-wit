@@ -245,7 +245,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut fixed = true;
         while let Some(item) = pending.pop() {
             for alternative in self.types.alternatives(item).to_vec() {
-                let object = self.types.object_of(alternative).is_some();
+                // The parent and the prototype of a class instance are no part of its layout.
+                let object = self.types.object_of(alternative).is_some()
+                    && self.types.class_of(alternative).is_none();
                 if self.dynamic_types.contains(alternative.index())
                     || !visited.insert(alternative.index())
                 {
@@ -292,16 +294,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.facts.escape(self.index, identity);
                         Some(identity.template)
                     }
-                    TyKind::ClassInst(id) => {
+                    TyKind::Instance { class: id, .. } => {
                         fixed = false;
+                        pending.extend(self.types.children(kind));
                         let instance = &self.class_insts[id];
                         let class = instance.class;
                         let parent = instance.parent;
-                        for field in instance.field_locs.locations() {
-                            pending.push(self.held(field));
-                        }
                         if let Some(parent) = parent {
-                            pending.push(self.types.class_inst(parent));
+                            pending.push(self.class_insts[parent].ty);
                         }
                         if self.facts.reads_constructor && self.facts.flags.mutates_dynamic {
                             self.facts.escape_constructor(self.index, class);
@@ -354,7 +354,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 TyKind::Function(Callee::Body(_)) | TyKind::Function(Callee::Constructor(_)) => {
                     self.make_dynamic(alternative)
                 }
-                TyKind::ClassInst(id) => {
+                TyKind::Instance { class: id, .. } => {
                     if let Some(parent) = self.class_insts[id].parent {
                         self.reach_homes(self.class_insts[parent].ty);
                     }
@@ -401,7 +401,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             let value = self.eval_expr(s, object)?;
             if let Some(key) = key.name()
                 && !matches!(object, Expr::PrivateGuard { .. })
-                && self.types.alternatives(value).iter().any(|&ty| matches!(self.types.kind(ty),TyKind::ClassInst(id) if self.class_declaration(id).fields.iter().any(|field|field.name==key && hir_compat::hidden_field(field))))
+                && self.types.alternatives(value).iter().any(|&ty| {
+                    self.types.class_of(ty).is_some_and(|class| {
+                        let mut fields = self.class_declaration(class).fields.iter();
+                        fields.any(|field| field.name == key && hir_compat::hidden_field(field))
+                    })
+                })
             {
                 self.read_dynamic(s.inst, object, value);
                 return Ok(Ty::DYNAMIC);
@@ -555,7 +560,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let alternatives = self.types.alternatives(ty);
         let mixed_class = alternatives
             .iter()
-            .any(|&t| matches!(self.types.kind(t), TyKind::ClassInst(_)))
+            .any(|&t| self.types.class_of(t).is_some())
             && alternatives
                 .iter()
                 .filter(|&&t| t != Ty::NULL && t != Ty::VOID)

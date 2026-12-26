@@ -355,9 +355,9 @@ impl<'h> Solver<'h, '_> {
         self.types
             .alternatives(ty)
             .iter()
-            .any(|&member| match self.types.kind(member) {
-                TyKind::ClassInst(id) => self.class_resolves_natively(self.class_insts[id].class),
-                _ => self.types.builtin_test(self.ctx, member, |_| true) != Some(false),
+            .any(|&member| match self.types.class_of(member) {
+                Some(id) => self.class_resolves_natively(self.class_insts[id].class),
+                None => self.types.builtin_test(self.ctx, member, |_| true) != Some(false),
             })
     }
 
@@ -578,7 +578,7 @@ impl<'h> Solver<'h, '_> {
         let receiver = self.types.strip_nullish(receiver).0;
         let kind = self.types.kind(receiver);
         let indexed = matches!(kind, TyKind::Object { index: Some(_), .. });
-        let named = matches!(kind, TyKind::Object { .. } | TyKind::ClassInst(_));
+        let named = matches!(kind, TyKind::Object { .. } | TyKind::Instance { .. });
         let sequence = matches!(kind, TyKind::Array(_));
         let position = match key {
             Named(name, _) => match perry_mir::array_index(name.as_bytes()) {

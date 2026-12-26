@@ -45,7 +45,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::STRING);
         }
         let receiver = self.types.strip_nullish(ty).0;
-        let Some(class) = self.class_of(receiver) else {
+        let Some(class) = self.types.class_of(receiver) else {
             // A primitive converts as it is, and a built-in object through its `toString`.
             // ToString reads another object's `toString` and `valueOf` as a dynamic value's
             // properties, so its function fields are boxed for generated code to call.
@@ -401,7 +401,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let name = name.get(self.ctx);
             let name = name.as_str();
             let stripped = self.types.strip_nullish(obj_ty).0;
-            let class = self.class_of(stripped);
+            let class = self.types.class_of(stripped);
             if let Some(ty) = self.member_type(s.inst, site, stripped, name, class)? {
                 return Ok(ty);
             }
@@ -438,7 +438,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let is_class = self.types.alternatives(obj_def).iter().any(|&a| {
             matches!(
                 self.types.kind(a),
-                TyKind::ClassInst(_) | TyKind::Function(Callee::Constructor(_))
+                TyKind::Instance { .. } | TyKind::Function(Callee::Constructor(_))
             )
         });
         let boxed = self.boxed_members(receiver);
@@ -597,7 +597,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             return Ok(payload);
         }
-        let class = self.class_of(stripped);
+        let class = self.types.class_of(stripped);
         // `stack` is an accessor that only an error's dynamic view holds (`std_exception_stack`).
         if property == "stack" && self.native_error(stripped) {
             self.make_dynamic(stripped);
@@ -847,14 +847,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                     hir_compat::Access::Update { strict, .. } => Some(strict),
                     _ => None,
                 });
-            if let Some(loc) = self.class_field_loc(class, property) {
-                if self.held(loc) == Ty::BOTTOM {
+            if let Some(mut ty) = self.instance_field(class, property) {
+                if ty == Ty::BOTTOM {
                     self.initialize_class(class, 0, Some(inst))?;
+                    ty = self.instance_field(class, property).unwrap_or(ty);
                 }
-                let ty = self.read_slot(inst, loc);
                 if update.is_some() {
                     let written = self.numeric_result(ty);
-                    self.write_loc(loc, written);
+                    self.write_field(self.class_insts[class].ty, Some(property), written);
                 }
                 if reflective_class {
                     self.make_dynamic(ty);
@@ -971,7 +971,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.types.alternatives(obj_ty).iter().any(|&a| {
             matches!(
                 self.types.kind(a),
-                TyKind::Function(Callee::Constructor(_)) | TyKind::ClassInst(_)
+                TyKind::Function(Callee::Constructor(_)) | TyKind::Instance { .. }
             ) || self.native_error(a)
         }) {
             self.make_dynamic(obj_ty);
@@ -1042,16 +1042,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.observe_reflectively(s.inst, op, Some(&operands))
     }
 
-    pub(super) fn class_field_loc(&self, cinst_id: ClassInstId, property: &str) -> Option<LocId> {
-        let cinst = &self.class_insts[cinst_id];
-        let f_idx = self
-            .index
-            .class(cinst.class)
-            .declaration
-            .fields
-            .iter()
-            .position(|field| field.name == property)?;
-        cinst.field_locs.locations().nth(f_idx)
+    /// The type that the field `name` holds in the instances of `class`.
+    pub(super) fn instance_field(&self, class: ClassInstId, name: &str) -> Option<Ty> {
+        self.types.instance_field(self.class_insts[class].ty, name)
     }
 
     pub(super) fn object_props_of(&mut self, stripped: Ty) -> Option<Vec<ObjectProp>> {

@@ -284,7 +284,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(true);
         }
         let written = self.protocol_write(reader, "then");
-        let field = if let Some(class) = self.class_of(ty) {
+        let field = if let Some(class) = self.types.class_of(ty) {
             let cid = self.class_insts[class].class;
             if [MemberKind::Getter, MemberKind::Method]
                 .into_iter()
@@ -292,8 +292,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             {
                 return Ok(true);
             }
-            self.class_field_loc(class, "then")
-                .map(|loc| self.read_slot(reader, loc))
+            self.instance_field(class, "then")
         } else if let Some(props) = self.object_props_of(ty) {
             props
                 .into_iter()

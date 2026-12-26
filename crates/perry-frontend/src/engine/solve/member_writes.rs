@@ -35,12 +35,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let slot = match (self.types.kind(receiver), key.name()) {
             (kind, _) if kind.is_array() && self.is_index(key_type) => self.array_context(receiver),
-            (TyKind::ClassInst(id), Some(name)) => {
-                let fields = &self.class_declaration(id).fields;
-                let field = fields.iter().find(|field| field.name == name);
-                field.map(|field| self.field_annotation(id, field))
-            }
-            (TyKind::Object { .. }, Some(name)) => {
+            (TyKind::Object { .. } | TyKind::Instance { .. }, Some(name)) => {
                 builtins::property_type(self.types, declared, name)
             }
             _ => None,
@@ -101,7 +96,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let reflective = constructor
             || error
             || native
-            || key.name().is_none() && matches!(self.types.kind(receiver), TyKind::ClassInst(_));
+            || key.name().is_none() && self.types.class_of(receiver).is_some();
         if reflective {
             self.make_dynamic(receiver);
         }
@@ -175,9 +170,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 (self.write_field(obj_def, Some(property), val_ty)).unwrap_or(declared)
             }
-            TyKind::ClassInst(class) => {
-                if let Some(loc) = self.class_field_loc(class, property) {
-                    self.write_class_field(s.inst, class, loc, value, val_ty)
+            TyKind::Instance { class, .. } => {
+                if self.instance_field(class, property).is_some() {
+                    self.write_class_field(s.inst, class, property, value, val_ty)
                 } else if val_ty != Ty::BOTTOM
                     && let Some(setter) =
                         self.request_accessor(s.inst, class, property, Some(val_ty))?
@@ -223,16 +218,19 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         inst_id: InstanceId,
         class: ClassInstId,
-        loc: LocId,
+        name: &str,
         value: &Expr,
         ty: Ty,
     ) -> Ty {
+        let object = self.class_insts[class].ty;
+        let slot = self.instance_field(class, name).unwrap_or(Ty::BOTTOM);
         let storage = self.types.normalize_for_storage(ty);
-        if !self.types.is_open(storage) || self.types.is_open(self.held(loc)) {
-            self.write_loc(loc, storage);
+        if !self.types.is_open(storage) || self.types.is_open(slot) {
+            self.write_field(object, Some(name), storage);
         }
-        if self.needs_array_properties(inst_id, self.held(loc), self.operand(value).origin) {
-            self.facts.set(loc, Ty::DYNAMIC);
+        let stored = self.instance_field(class, name).unwrap_or(storage);
+        if self.needs_array_properties(inst_id, stored, self.operand(value).origin) {
+            self.write_field(object, Some(name), Ty::DYNAMIC);
         }
         if self
             .index
@@ -242,7 +240,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             self.record_coercion(inst_id, value, ty, Ty::DYNAMIC);
         }
-        self.read_slot(inst_id, loc)
+        self.instance_field(class, name).unwrap_or(storage)
     }
 
     pub(super) fn request_accessor(

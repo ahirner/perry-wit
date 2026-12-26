@@ -38,13 +38,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.index.expressions.symbol(self.decls, expr)?.class_id()
     }
 
-    pub(super) fn class_of(&self, ty: Ty) -> Option<ClassInstId> {
-        match self.types.kind(ty) {
-            TyKind::ClassInst(id) => Some(id),
-            _ => None,
-        }
-    }
-
     pub(super) fn eval_new(
         &mut self,
         s: &mut EvalState,
@@ -313,7 +306,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.reflective_instance(reader, class) {
             Ty::DYNAMIC
         } else {
-            self.types.class_inst(class)
+            self.class_insts[class].ty
         }
     }
 

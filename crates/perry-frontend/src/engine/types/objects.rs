@@ -1,6 +1,7 @@
 //! Object locations. Every object has one layout, and its slots may name any object.
 use super::{
-    BitSet, Callee, ChildPairs, Idx, IdxVec, NameId, ObjectId, PropertiesId, Ty, TyKind, TypeTable,
+    BitSet, Callee, ChildPairs, ClassInstId, Idx, IdxVec, NameId, ObjectId, ObjectProp,
+    PropertiesId, Ty, TyKind, TypeTable,
 };
 use crate::shapes::TypeName;
 use rustc_hash::FxHashMap as HashMap;
@@ -31,6 +32,7 @@ enum Shape {
     Promise,
     Generic(TypeName),
     Record(Vec<(NameId, bool)>, bool),
+    Instance(ClassInstId),
     Other(TyKind),
 }
 
@@ -112,6 +114,49 @@ impl TypeTable {
             TyKind::Function(callee) => Some(callee),
             _ => None,
         }
+    }
+
+    /// The object that every instance of `class` is, whose fields hold nothing yet.
+    pub(in crate::engine) fn instance(&mut self, class: ClassInstId, names: &[&str]) -> Ty {
+        let fields: Vec<_> = (names.iter())
+            .map(|name| self.property(name, Ty::BOTTOM, false))
+            .collect();
+        let layout = self.instance_fields(class, &fields);
+        let instance = self.allocate(self.form(layout), Ty::OPEN);
+        self.share(instance);
+        instance
+    }
+
+    /// An instance of `class` without a location, as a declaration describes it.
+    pub(in crate::engine) fn instance_fields(
+        &mut self,
+        class: ClassInstId,
+        fields: &[ObjectProp],
+    ) -> Ty {
+        let fields = self.intern_properties(fields);
+        self.intern_kind(TyKind::Instance { class, fields })
+    }
+
+    /// The type of the field `name` in a class instance or in the description of one.
+    pub(crate) fn instance_field(&self, ty: Ty, name: &str) -> Option<Ty> {
+        let TyKind::Instance { fields, .. } = self.kind(ty) else {
+            return None;
+        };
+        let (_, field) = self.named_field(fields, 0, name)?;
+        Some(self.canonical(field.ty))
+    }
+
+    /// The class instance that `ty` is. No write changes it, so this logs no read.
+    pub(crate) fn class_of(&self, ty: Ty) -> Option<ClassInstId> {
+        match self.objects.layout(self.object_of(ty)?) {
+            TyKind::Instance { class, .. } => Some(class),
+            _ => None,
+        }
+    }
+
+    /// Whether the machine layout of `ty` is a record, which alone can hold itself.
+    pub(crate) fn has_record(&self, ty: Ty) -> bool {
+        self.closed_record(ty).is_some() || self.class_of(ty).is_some()
     }
 
     pub(in crate::engine) fn object_count(&self) -> usize {
@@ -369,6 +414,7 @@ impl TypeTable {
                     .collect(),
                 index.is_some(),
             ),
+            TyKind::Instance { class, .. } => Shape::Instance(class),
             other => Shape::Other(other),
         };
         let mut slots = Vec::new();
@@ -420,6 +466,7 @@ impl TypeTable {
                 },
             ) => base == other && self.ty_slice(args).len() == self.ty_slice(others).len(),
             (TyKind::Promise(..), TyKind::Promise(..)) => true,
+            (TyKind::Instance { class: a, .. }, TyKind::Instance { class: b, .. }) => a == b,
             _ => left.lists() && right.lists(),
         }
     }

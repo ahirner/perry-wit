@@ -103,10 +103,7 @@ impl<'h> Solver<'h, '_> {
         }
         let (object, key) = hir_compat::member(expr)?;
         let object = self.annotated_type(body, object)?;
-        let object = match self.types.kind(object) {
-            TyKind::ClassInst(class) => self.class_annotation(class),
-            _ => self.declared_type(object),
-        };
+        let object = self.declared_type(object);
         let member = match key {
             hir_compat::MemberKey::Named(name, _) => {
                 builtins::property_type(self.types, object, name)
@@ -123,7 +120,7 @@ impl<'h> Solver<'h, '_> {
         })
     }
 
-    /// The declared types of the bindings and class fields that no value reached.
+    /// The declared types of the bindings that no value reached.
     pub(super) fn unreached_slots(&mut self, live: &BitSet) -> HashMap<LocId, Ty> {
         let mut declared = HashMap::default();
         for body in self.instances.ids().filter(|id| live.contains(id.index())) {
@@ -133,14 +130,6 @@ impl<'h> Solver<'h, '_> {
                 {
                     let written = self.index.locals.rows[local].written;
                     declared.insert(slot, self.written(body, written));
-                }
-            }
-        }
-        for class in self.class_insts.ids() {
-            let slots = self.class_insts[class].field_locs.locations();
-            for (field, slot) in self.class_declaration(class).fields.iter().zip(slots) {
-                if self.types.is_unsettled(self.held(slot)) {
-                    declared.insert(slot, self.field_annotation(class, field));
                 }
             }
         }

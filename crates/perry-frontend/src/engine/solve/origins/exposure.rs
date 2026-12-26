@@ -289,17 +289,6 @@ impl Solver<'_, '_> {
             if !changed {
                 return;
             }
-            if matches!(key, Member(Data, _) | Selector::Absent(_))
-                && let Some(object) = solver.allocation_record(base)
-            {
-                let fields = (solver.types.record_fields(object)).map(<[_]>::to_vec);
-                for field in fields.into_iter().flatten() {
-                    if key.overlaps(Member(Data, Property::Field(field.name)), solver.types) {
-                        let name = solver.types.name_str(field.name).to_owned();
-                        solver.write_field(object, Some(&name), value.ty);
-                    }
-                }
-            }
             let aliases_field = match key {
                 Member(Data, Property::Index)
                 | Member(Data, Property::Element)
@@ -308,20 +297,21 @@ impl Solver<'_, '_> {
                 Member(Data, Property::Field(_)) => value.ty == Ty::VOID,
                 _ => false,
             };
-            if aliases_field
-                && let Some(SiteResolution::ClassNew(class)) = solver.allocation_site(base)
-            {
-                let instance = &solver.class_insts[class];
-                let fields = &solver.index.class(instance.class).declaration.fields;
-                for (field, loc) in fields.iter().zip(instance.field_locs.locations()) {
-                    let name = solver.types.intern_name(&field.name);
-                    if hir_compat::hidden_field(field)
-                        || !key.overlaps(Member(Data, Property::Field(name)), solver.types)
-                    {
-                        continue;
+            let object = match solver.allocation_site(base) {
+                Some(SiteResolution::ClassNew(class)) if aliases_field => {
+                    Some(solver.class_insts[class].ty)
+                }
+                _ if matches!(key, Member(Data, _) | Selector::Absent(_)) => {
+                    solver.allocation_record(base)
+                }
+                _ => None,
+            };
+            if let Some(object) = object {
+                for field in solver.own_fields(object) {
+                    if key.overlaps(Member(Data, Property::Field(field.name)), solver.types) {
+                        let name = solver.types.name_str(field.name).to_owned();
+                        solver.write_field(object, Some(&name), value.ty);
                     }
-                    let stored = solver.stored_layout(solver.held(loc), value.ty);
-                    solver.write_loc(loc, stored);
                 }
             }
             if solver.facts.origins.objects[base].visibility.exposed() {

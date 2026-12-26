@@ -212,8 +212,7 @@ impl<'h> Solver<'h, '_> {
         if shared { arms } else { Vec::new() }
     }
 
-    /// Whether `slot` holds `object` without a record between, which alone has a recursive
-    /// machine layout.
+    /// Whether `slot` holds `object` without a record between.
     fn nests(&self, slot: Ty, object: Ty) -> bool {
         let mut seen = BitSet::default();
         let mut pending = vec![slot];
@@ -222,7 +221,7 @@ impl<'h> Solver<'h, '_> {
                 if arm == object {
                     return true;
                 }
-                if self.types.closed_record(arm).is_none() && seen.insert(arm.index()) {
+                if !self.types.has_record(arm) && seen.insert(arm.index()) {
                     pending.extend(self.types.children(self.types.kind(arm)));
                 }
             }
@@ -234,7 +233,7 @@ impl<'h> Solver<'h, '_> {
     pub(super) fn choose_formats(&mut self) -> bool {
         for object in self.types.objects() {
             self.box_slots(object);
-            if self.types.closed_record(object).is_some() {
+            if self.types.has_record(object) {
                 continue;
             }
             let layout = self.types.layout(object);
@@ -312,11 +311,13 @@ impl<'h> Solver<'h, '_> {
                 TyKind::Object { props, index } if self.types.object_slice(props).is_empty() => {
                     index.map(|_| 0)
                 }
-                TyKind::Object { props, index: None } => property.and_then(|name| {
-                    self.types
-                        .named_field(props, 0, name)
-                        .map(|(position, _)| position)
-                }),
+                TyKind::Object { props, index: None } | TyKind::Instance { fields: props, .. } => {
+                    property.and_then(|name| {
+                        self.types
+                            .named_field(props, 0, name)
+                            .map(|(position, _)| position)
+                    })
+                }
                 _ => None,
             };
             if let Some(position) = position
@@ -337,6 +338,7 @@ impl<'h> Solver<'h, '_> {
             (TyKind::Generic { args, .. }, TyKind::Generic { .. }) => {
                 self.types.ty_slice(args)[position]
             }
+            (TyKind::Instance { fields, .. }, _) => self.types.object_slice(fields)[position].ty,
             _ => slot,
         };
         self.annotate_lists(declared, value);

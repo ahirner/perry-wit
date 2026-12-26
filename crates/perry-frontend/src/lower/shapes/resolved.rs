@@ -66,7 +66,7 @@ impl Shapes<'_, Preparing<'_>> {
     ) -> Result<BindingType> {
         let source = &self.types.source;
         let kind = source.kind(ty);
-        let object = source.object_of(ty).is_some() && source.closed_record(ty).is_none();
+        let object = source.object_of(ty).is_some() && !source.has_record(ty);
         if object {
             let ty = source.canonical(ty);
             if visiting.contains(&ty) {
@@ -159,7 +159,7 @@ impl Shapes<'_, Preparing<'_>> {
             }
             TyKind::Native(home) => perry_mir::native_value_type(ctx, home)
                 .ok_or_else(|| self.unsupported_name(home.name()))?,
-            TyKind::ClassInst(id) => self.class_record(ctx, id)?,
+            TyKind::Instance { class: id, .. } => self.class_record(ctx, id)?,
             TyKind::Array(elem) => {
                 ArrayType::get(ctx, self.project_type(ctx, elem, visiting)?.carrier).into()
             }

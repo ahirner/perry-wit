@@ -317,10 +317,6 @@ impl TypeTable {
         self.function(Callee::Constructor(id))
     }
 
-    pub(crate) fn class_inst(&mut self, inst: ClassInstId) -> Ty {
-        self.intern_kind(TyKind::ClassInst(inst))
-    }
-
     pub(crate) fn type_list(&mut self, items: &[Ty]) -> TypeListId {
         self.members.intern(items)
     }

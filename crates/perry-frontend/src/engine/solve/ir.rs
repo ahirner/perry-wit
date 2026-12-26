@@ -114,7 +114,6 @@ pub(crate) struct ClassInst {
     pub(crate) ty: Ty,
     pub(crate) class: ClassId,
     pub(crate) args: Ty,
-    pub(crate) field_locs: LocationSpan,
     /// Whether code constructs the class, rather than only naming its type.
     pub(crate) constructed: bool,
     pub(crate) initializer: Option<InstanceId>,

@@ -407,7 +407,7 @@ impl Value {
             (Ty::STRING, Provenance::Parameter(i)) => Some(Property::Argument(i)),
             _ if matches!(receiver, TyKind::Object { index: Some(_), .. }) => Some(Property::Index),
             _ if number => Some(Property::Element),
-            _ if matches!(receiver, TyKind::Object { .. } | TyKind::ClassInst(_)) => {
+            _ if matches!(receiver, TyKind::Object { .. } | TyKind::Instance { .. }) => {
                 Some(Property::Index)
             }
             _ => Some(Property::Any),

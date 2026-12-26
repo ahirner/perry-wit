@@ -8,6 +8,7 @@ pub(super) open spec fn of_one_object(a: TyKind, b: TyKind) -> bool {
     a.sound() && b.sound() && match (a, b) {
         (TyKind::Object { .. }, TyKind::Object { .. }) | (TyKind::Promise(..), TyKind::Promise(..)) => true,
         (TyKind::Generic { base: b, args: x }, TyKind::Generic { base: c, args: y }) => b == c && items(x).len() == items(y).len(),
+        (TyKind::Instance { class: a, .. }, TyKind::Instance { class: b, .. }) => a == b,
         _ => a is Bottom || b is Bottom || a.lists() && b.lists(),
     }
 }
@@ -23,6 +24,7 @@ pub(crate) open spec fn widens(list: Seq<Ty>, a: TyKind, j: TyKind) -> bool {
         (TyKind::Promise(x, r), TyKind::Promise(y, q)) => stores(list, x, y) && within(r, q),
         (TyKind::Object { props: x, index: i }, TyKind::Object { props: y, index: k }) =>
             carries(list, props(x), props(y)) && (i matches Some(e) ==> k matches Some(f) && stores(list, e, f)),
+        (TyKind::Instance { class: b, fields: x }, TyKind::Instance { class: c, fields: y }) => b == c && carries(list, props(x), props(y)),
         _ => a is Bottom || a == j,
     }
 }

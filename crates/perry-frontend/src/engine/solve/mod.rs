@@ -756,6 +756,9 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn settle_empty_storage(&mut self) -> bool {
         let mut changed = false;
         for object in self.types.objects() {
+            if self.types.class_of(object).is_some() {
+                continue;
+            }
             let layout = self.types.layout(object);
             let settled = self.map_children(layout, |_, slot| match slot {
                 Ty::BOTTOM => Ty::NEVER,
@@ -766,14 +769,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                 changed = true;
             }
         }
-        for instance in self.class_insts.iter() {
-            let fields = &self.index.class(instance.class).declaration.fields;
-            for (field, loc) in fields.iter().zip(instance.field_locs.locations()) {
-                if field.init.is_none() && !matches!(field.ty, HirType::Any | HirType::Unknown) {
-                    changed |= self.facts.settle(loc, Ty::VOID);
+        for class in self.class_insts.ids() {
+            for field in &self.class_declaration(class).fields {
+                if field.init.is_none()
+                    && !matches!(field.ty, HirType::Any | HirType::Unknown)
+                    && self.instance_field(class, &field.name) == Some(Ty::BOTTOM)
+                {
+                    self.write_field(self.class_insts[class].ty, Some(&field.name), Ty::VOID);
+                    changed = true;
                 }
             }
-            let Some(ctor) = instance.ctor_inst else {
+            let Some(ctor) = self.class_insts[class].ctor_inst else {
                 continue;
             };
             let params = self

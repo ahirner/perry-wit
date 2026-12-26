@@ -108,9 +108,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Option<(Ty, &'h str, Absence)> {
         let (present, absent) = self.types.strip_nullish(ty);
         let absent = absent?;
-        let TyKind::ClassInst(id) = self.types.kind(present) else {
-            return None;
-        };
+        let id = self.types.class_of(present)?;
         let instance = &self.class_insts[id];
         let info = self.index.class(instance.class);
         if info.hierarchy || self.reflective_instance(inst, id) {
@@ -173,7 +171,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.make_dynamic(holder);
             self.make_dynamic(value);
             for &alternative in self.types.alternatives(value) {
-                if let TyKind::ClassInst(id) = self.types.kind(alternative) {
+                if let Some(id) = self.types.class_of(alternative) {
                     self.facts
                         .escape_constructor(self.index, self.class_insts[id].class);
                 }
@@ -205,12 +203,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return Ok(self.fold_bool(s.inst, expr, false));
         }
-        Ok(match self.types.kind(value) {
-            TyKind::ClassInst(id) => {
+        Ok(match self.types.class_of(value) {
+            Some(id) => {
                 let declared = self.index.class(self.class_insts[id].class);
                 self.types.boolean_literal(named(declared))
             }
-            _ => Ty::BOOLEAN,
+            None => Ty::BOOLEAN,
         })
     }
 
@@ -235,7 +233,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         // A derived class can install its private names on any object returned by super().
         if !name.is_static
             && !info.per_evaluation
-            && let TyKind::ClassInst(instance) = self.types.kind(value)
+            && let Some(instance) = self.types.class_of(value)
             && self.class_insts[instance].class == id
             && !self.reflective_instance(s.inst, instance)
         {

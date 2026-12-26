@@ -113,7 +113,7 @@ impl TypeTable {
                 TyKind::Array(_) | TyKind::Tuple(_) => Some(matches(Home::ArrayPrototype)),
                 TyKind::Regex(_) => Some(matches(Home::RegExpPrototype)),
                 _ if self.is_promise_ty(t) => Some(matches(Home::PromisePrototype)),
-                TyKind::ClassInst(_) => None,
+                TyKind::Instance { .. } => None,
                 _ if self.caught_reason(t).is_some() => None,
                 kind => {
                     let home = match kind {

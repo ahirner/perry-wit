@@ -19,6 +19,7 @@ impl TyKind {
         match self {
             Self::Array(ty) | Self::Caught(ty) | Self::Promise(ty, _) => (&[], &[], Some(ty)),
             Self::Object { props, index } => (&[], types.object_slice(props), index),
+            Self::Instance { fields, .. } => (&[], types.object_slice(fields), None),
             Self::Function(Callee::Declared { params, result, .. }) => {
                 (&[], types.object_slice(params), Some(result))
             }
@@ -33,7 +34,7 @@ impl TyKind {
         use Slot::*;
         let (items, props, last) = self.components(types);
         match slot {
-            Property(i, name) if matches!(self, Self::Object { .. }) => {
+            Property(i, name) if matches!(self, Self::Object { .. } | Self::Instance { .. }) => {
                 Some(props[super::records::field_index(props, i, name)?].ty)
             }
             Property(i, _) => Some(props.get(i)?.ty),
@@ -53,6 +54,7 @@ impl ChildPairs {
             | (Tuple(_), Tuple(_))
             | (Function(Callee::Declared { .. }), Function(Callee::Declared { .. })) => {}
             (Generic { base: a, .. }, Generic { base: b, .. }) if a == b => {}
+            (Instance { class: a, .. }, Instance { class: b, .. }) if a == b => {}
             _ => return None,
         }
         Some(Self {
@@ -156,8 +158,9 @@ pub(in crate::engine) fn try_map_slots<C: TypeContext + ?Sized, E>(
 ) -> Result<Ty, E> {
     let original = ctx.types().form(ty);
     let mut kind = original;
-    if let TyKind::Object { props, .. } | TyKind::Function(Callee::Declared { params: props, .. }) =
-        &mut kind
+    if let TyKind::Object { props, .. }
+    | TyKind::Instance { fields: props, .. }
+    | TyKind::Function(Callee::Declared { params: props, .. }) = &mut kind
     {
         let mut fields = ctx.types().object_slice(*props).to_vec();
         for (i, field) in fields.iter_mut().enumerate() {

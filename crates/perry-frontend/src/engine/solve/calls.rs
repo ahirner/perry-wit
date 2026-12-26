@@ -768,7 +768,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return self.member_call(s.inst, call.site, template, Some(receiver), inputs);
                 }
                 if self.index.expressions.is_dispose_key(index)
-                    && let Some(class) = self.class_of(receiver)
+                    && let Some(class) = self.types.class_of(receiver)
                     && let Some(template) = self.disposal_template(class)
                 {
                     let inputs = self.call_argument_types(s, call.args)?;

@@ -462,6 +462,14 @@ pub(crate) fn property_type(types: &mut TypeTable, source: Ty, property: &str) -
         kind if property == "length" && matches!(kind, TyKind::Array(_) | TyKind::Tuple(_)) => {
             Some(Ty::NUMBER)
         }
+        TyKind::Instance { fields, .. } => {
+            let (_, field) = types.named_field(fields, 0, property)?;
+            Some(
+                types
+                    .integer_domain(field.ty)
+                    .map_or(field.ty, Ty::integer_value),
+            )
+        }
         TyKind::Object { props, index } => {
             let declared = types.named_field(props, 0, property);
             let (ty, optional) = match declared {

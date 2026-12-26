@@ -242,7 +242,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             && matches!(name, "__perry_using_check__" | "__perry_dispose__")
         {
             let resource = self.resource_owner(stripped);
-            let class = self.class_of(stripped);
+            let class = self.types.class_of(stripped);
             let disposer = class.and_then(|id| self.disposal_template(id));
             if name == "__perry_using_check__" {
                 if !matches!(call.args.plain(), Some([Expr::Bool(false)])) {
@@ -314,7 +314,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return self.eval_dynamic_method(s, call, object, stripped, name);
         }
-        let class = self.class_of(stripped);
+        let class = self.types.class_of(stripped);
         let method = class.and_then(|id| {
             let class = self.class_insts[id].class;
             self.index.prototype_member(class, name, MemberKind::Method)

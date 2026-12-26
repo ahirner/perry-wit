@@ -170,16 +170,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             };
             for field in &self.index.class(owner).declaration.fields {
                 let Some(init) = &field.init else { continue };
-                let loc = self.class_field_loc(id, &field.name).ok_or_else(|| {
-                    Diagnostic::internal("declared field missing from instance layout")
-                })?;
-                let declared = self.field_annotation(id, field);
-                let declared = self.types.literal_context(declared);
+                let declared = self.declared_type(self.class_insts[id].ty);
+                let declared = builtins::property_type(self.types, declared, &field.name)
+                    .and_then(|declared| self.types.literal_context(declared));
                 let ty = self.eval_expected(&mut s, init, declared)?;
                 let ty = self.escaping_type(ty);
                 self.place(ty)?;
                 self.store_initial_field(inst_id, &field.name, self.operand(init));
-                let dest = self.write_class_field(inst_id, id, loc, init, ty);
+                let dest = self.write_class_field(inst_id, id, &field.name, init, ty);
                 self.record_coercion(inst_id, init, ty, dest);
             }
             return Ok(());
@@ -464,8 +462,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         let regex = !is_inferred && self.regex_annotation(declared);
         // A definition in a block or function makes a class each time it runs, which an
         // annotation does not tell apart: the binding holds what it stores.
-        let evaluated_class = matches!(self.types.kind(declared), TyKind::ClassInst(id)
-                    if self.index.class(self.class_insts[id].class).declaration.is_nested);
+        let evaluated_class = (self.types.class_of(declared))
+            .is_some_and(|class| self.class_declaration(class).is_nested);
         let infer_functions = self.types.annotates_function(declared);
         let needs_context = is_inferred
             || self.types.is_open(declared)

@@ -10,11 +10,6 @@ impl TypeTable {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.is_some() == record(self.look(ty)).is_some(), out matches Some(f) ==> f@ == props(record(self.look(ty)).unwrap())))]
-    pub(crate) fn record_fields(&self, ty: Ty) -> Option<&[ObjectProp]> {
-        Some(self.object_slice(self.closed_record(ty)?))
-    }
-
     /// A slot for every field of either record. A field that one record lacks is optional.
     #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires distinct(props(left)), distinct(props(right)), ensures distinct(props(out)), carries(final(self).objects.outgrown@, props(left), props(out)), carries(final(self).objects.outgrown@, props(right), props(out)), final(self).extends(old(self))))]

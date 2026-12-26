@@ -94,6 +94,10 @@ impl TypeTable {
                 let args = self.join_each(args, others);
                 TyKind::Generic { base, args }
             }
+            (TyKind::Instance { class, fields }, TyKind::Instance { fields: others, .. }) => {
+                let fields = self.join_fields(fields, others);
+                TyKind::Instance { class, fields }
+            }
             (TyKind::Promise(value, reason), TyKind::Promise(other, cause)) => {
                 TyKind::Promise(self.grow(value, other), self.join_reasons(reason, cause))
             }

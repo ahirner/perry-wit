@@ -258,7 +258,7 @@ impl<'h> Solver<'h, '_> {
                     let arguments = self.bound(class_parameters(class, self.index), &arguments);
                     let arguments: Vec<_> = arguments.iter().map(|&(_, ty)| ty).collect();
                     let instance = self.class_instance(class, &arguments, scope.inside(id));
-                    self.types.class_inst(instance)
+                    self.class_insts[instance].ty
                 }
                 _ => Ty::DYNAMIC,
             };
@@ -536,49 +536,46 @@ impl<'h> Solver<'h, '_> {
             let (object, body) = self.names.objects.swap_remove(position);
             self.settle_object(object, body);
         }
+        if let Some(class) = self.types.class_of(ty)
+            && let Some(position) = self.names.classes.iter().position(|&id| id == class)
+        {
+            self.names.classes.swap_remove(position);
+            self.declare_fields(class);
+        }
         let declared = match self.types.form(ty) {
-            TyKind::ClassInst(class) => self.class_record(class),
             TyKind::At(_) if self.types.annotation(ty) == Ty::OPEN => self.types.layout(ty),
             _ => self.declared_type(ty),
         };
         match self.types.form(declared) {
             TyKind::Object { props, index } => Some((props, index)),
+            TyKind::Instance { .. } => {
+                let fields = self.own_fields(declared);
+                Some((self.types.intern_properties(&fields), None))
+            }
             _ => None,
         }
     }
 
-    fn class_record(&mut self, class: ClassInstId) -> Ty {
-        let declaration = self.class_declaration(class);
-        let fields: Vec<_> = (declaration.fields.iter())
-            .filter(|field| !hir_compat::hidden_field(field))
-            .map(|field| {
-                let ty = self.declared_field(class, field);
-                self.types.property(&field.name, ty, false)
+    /// The fields of a record or a class instance that its own keys list.
+    pub(super) fn own_fields(&self, ty: Ty) -> Vec<ObjectProp> {
+        let (props, class) = match self.types.kind(ty) {
+            TyKind::Object { props, .. } => (props, None),
+            TyKind::Instance { class, fields } => (fields, Some(self.class_declaration(class))),
+            _ => return Vec::new(),
+        };
+        let mut fields = self.types.object_slice(props).to_vec();
+        fields.retain(|field| {
+            let name = self.types.name_str(field.name);
+            !class.is_some_and(|class| {
+                let mut sources = class.fields.iter().filter(|source| source.name == name);
+                sources.any(hir_compat::hidden_field)
             })
-            .collect();
-        self.types.object(&fields, None)
-    }
-
-    /// The fields of a class with the types that the source declares.
-    pub(super) fn class_annotation(&mut self, class: ClassInstId) -> Ty {
-        let record = self.class_record(class);
-        self.settle_names();
-        self.types.canonical(record)
-    }
-
-    /// The type that the source declares for a field, where the values alone do not decide it.
-    pub(super) fn field_annotation(
-        &mut self,
-        class: ClassInstId,
-        field: &'h perry_hir::ir::ClassField,
-    ) -> Ty {
-        let ty = self.declared_field(class, field);
-        self.settle_names();
-        self.types.canonical(ty)
+        });
+        fields
     }
 
     fn declared_field(&mut self, class: ClassInstId, field: &'h perry_hir::ir::ClassField) -> Ty {
-        if let HirType::Any | HirType::Unknown | HirType::Function(_) = field.ty {
+        if let HirType::Any | HirType::Unknown = field.ty {
             return Ty::OPEN;
         }
         let arguments = self.class_arguments(class);
@@ -608,19 +605,22 @@ impl<'h> Solver<'h, '_> {
             return id;
         }
         let declaration = self.index.class(class).declaration;
-        let fields = declaration.fields.iter().map(|_| Ty::BOTTOM);
-        let field_locs = self.facts.alloc_locations(fields);
+        let mut names: Vec<&str> = Vec::with_capacity(declaration.fields.len());
+        for field in &declaration.fields {
+            if !names.contains(&field.name.as_str()) {
+                names.push(&field.name);
+            }
+        }
         let emitted_name = if self.class_insts.iter().any(|other| other.class == class) {
             format!("{}__inst_{}", declaration.name, self.class_insts.len())
         } else {
             declaration.name.clone()
         };
-        let ty = self.types.class_inst(self.class_insts.next_id());
+        let ty = self.types.instance(self.class_insts.next_id(), &names);
         let id = self.class_insts.push(ClassInst {
             ty,
             class,
             args: arguments,
-            field_locs,
             constructed: false,
             initializer: None,
             parent: None,
@@ -636,22 +636,38 @@ impl<'h> Solver<'h, '_> {
     }
 
     fn declare_fields(&mut self, class: ClassInstId) {
-        let slots = self.class_insts[class].field_locs.locations();
-        for (field, slot) in self.class_declaration(class).fields.iter().zip(slots) {
-            let declared = self.declared_field(class, field);
-            if declared == Ty::DYNAMIC {
-                self.write_loc(slot, declared);
-            } else if self.fixes_slot(declared) {
-                let stored = self.realize(Ty::BOTTOM, declared);
-                self.write_loc(slot, stored);
-            } else if field.init.is_none() && self.types.declares_undefined(declared) {
-                self.write_loc(slot, Ty::VOID);
-            }
+        let object = self.class_insts[class].ty;
+        let TyKind::Instance { fields, .. } = self.types.kind(object) else {
+            return;
+        };
+        let mut declared = self.types.object_slice(fields).to_vec();
+        let mut stored = declared.clone();
+        for (field, slot) in declared.iter_mut().zip(&mut stored) {
+            let name = self.types.name_str(field.name);
+            let mut sources = self.class_declaration(class).fields.iter();
+            let Some(source) = sources.find(|source| source.name == name) else {
+                continue;
+            };
+            field.ty = self.declared_field(class, source);
+            slot.ty = if field.ty == Ty::DYNAMIC || self.fixes_slot(field.ty) {
+                self.realize(Ty::BOTTOM, field.ty)
+            } else if source.init.is_none() && self.types.declares_undefined(field.ty) {
+                Ty::VOID
+            } else {
+                Ty::BOTTOM
+            };
         }
+        let annotation = self.types.instance_fields(class, &declared);
+        self.types.annotate(object, annotation);
+        let layout = self.types.instance_fields(class, &stored);
+        self.types.store(object, self.types.form(layout));
     }
 
     /// The type that the host takes in place of `ty`.
     fn host_input(&mut self, ty: Ty) -> Ty {
+        if self.types.class_of(ty).is_some() {
+            return ty;
+        }
         if self.types.object_of(ty).is_none() {
             return crate::engine::types::host_input(self, self.ctx, ty, &mut Self::host_input);
         }
@@ -720,7 +736,7 @@ impl<'h> Solver<'h, '_> {
                 Some(self.types.union(&kept))
             }
             ("WitInput", &[ty]) => {
-                if self.types.object_of(ty).is_none() {
+                if self.types.object_of(ty).is_none() || self.types.class_of(ty).is_some() {
                     return Some(self.host_input(ty));
                 }
                 let (props, index) = self.declared_fields(ty)?;

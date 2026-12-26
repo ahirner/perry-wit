@@ -468,7 +468,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.types.alternatives(ty).iter().any(|&alternative| {
             alternative == Ty::DYNAMIC
                 || self.native_error(alternative)
-                || matches!(self.types.kind(alternative), TyKind::ClassInst(_))
+                || self.types.class_of(alternative).is_some()
         })
     }
 

@@ -425,9 +425,7 @@ impl<'h> Solver<'h, '_> {
         name: shapes::TypeName,
         actual: Ty,
     ) -> Option<Vec<Ty>> {
-        if let (Declaration::Class(class), TyKind::ClassInst(id)) =
-            (declaration, self.types.kind(actual))
-        {
+        if let (Declaration::Class(class), Some(id)) = (declaration, self.types.class_of(actual)) {
             let instance = &self.class_insts[id];
             return (crate::source::ClassId::of(class) == Some(instance.class))
                 .then(|| self.types.tuple_slice(instance.args).to_vec());

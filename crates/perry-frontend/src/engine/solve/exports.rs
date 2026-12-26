@@ -128,7 +128,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             p.resource.and_then(|id| self.resources.get(&id))
                         {
                             adapter = true;
-                            self.types.class_inst(*resource)
+                            self.class_insts[*resource].ty
                         } else if let Some(local) =
                             (view.params.get(i)).and_then(|param| self.index.local_idx(param.id))
                             && let flags = self.index.locals.rows[local].flags
@@ -398,7 +398,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         if let Some(&(_, class)) = active.iter().find(|(key, _)| *key == id) =>
                     {
                         let instance = self.class_instance(class, &[], None);
-                        self.types.class_inst(instance)
+                        self.class_insts[instance].ty
                     }
                     Some(id) if let Some(declaration) = pending.remove(&id) => {
                         let instance = self.exported_class(
@@ -409,10 +409,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                             inputs,
                             active,
                         )?;
-                        self.types.class_inst(instance)
+                        self.class_insts[instance].ty
                     }
                     Some(id) if let Some(done) = self.resources.get(&id) => {
-                        self.types.class_inst(*done)
+                        self.class_insts[*done].ty
                     }
                     _ => position.ty,
                 };

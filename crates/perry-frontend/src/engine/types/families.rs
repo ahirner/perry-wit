@@ -17,7 +17,7 @@ impl TypeTable {
         reflective: impl Fn(ClassInstId) -> bool,
     ) -> bool {
         match self.kind(ty) {
-            TyKind::ClassInst(id) => reflective(id),
+            TyKind::Instance { class, .. } => reflective(class),
             TyKind::Generic { .. } => crate::engine::builtins::dynamic_view(ctx, self, ty),
             TyKind::Symbol
             | TyKind::Dynamic
