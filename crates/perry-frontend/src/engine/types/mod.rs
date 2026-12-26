@@ -24,6 +24,7 @@ pub(crate) use literals::comparison;
 use pliron::context::Context;
 use std::cell::Cell;
 use std::collections::HashMap;
+pub(in crate::engine) use unions::Item;
 use unions::insert_type;
 pub(crate) use wit::WitView;
 pub(super) use wit::host_input;

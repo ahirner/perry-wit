@@ -47,6 +47,24 @@ impl TypeTable {
             _ => Ty::DYNAMIC,
         }
     }
+
+    /// Where an index into `ty` finds its item, given the slot that its layout has for items.
+    pub(in crate::engine) fn item(&self, _ty: Ty, slot: Option<Ty>, boxed: bool) -> Item {
+        match slot {
+            Some(slot) => Item::Slot(slot),
+            None if boxed => Item::Boxed,
+            None => Item::Unknown,
+        }
+    }
+}
+
+/// How an item is read and written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::engine) enum Item {
+    Slot(Ty),
+    /// Only the boxed form of the object can find the item.
+    Boxed,
+    Unknown,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(requires canonical(old(members)@), ensures canonical(final(members)@), forall |v: Content| #[trigger] any(final(members)@, v) == (any(old(members)@, v) || admits(ty, v)), named(old(members)@) && known(ty) ==> named(final(members)@)))]

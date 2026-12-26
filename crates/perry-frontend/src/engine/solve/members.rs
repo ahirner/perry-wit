@@ -467,7 +467,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.make_dynamic(obj_def);
             return Ok(Ty::DYNAMIC);
         }
-        let result = indexed.unwrap_or(if boxed { Ty::DYNAMIC } else { Ty::OPEN });
+        let result = match self.types.item(receiver, indexed, boxed) {
+            Item::Slot(slot) => slot,
+            Item::Boxed => Ty::DYNAMIC,
+            Item::Unknown => Ty::OPEN,
+        };
         Ok(
             if position.is_some() && matches!(self.types.layout(receiver), Some(Layout::Tuple(_))) {
                 result

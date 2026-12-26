@@ -38,8 +38,9 @@ use super::boundary::{
 use super::builtins;
 use super::types::{
     Access, BoxedId, Callee, CaptureOwner, ClassId, ClassInstId, Collection, DispatcherId,
-    FuncIdentity, Idx, IdxVec, InstanceId, InvocationId, Layout, LocId, LocalIdx, LocationSpan,
-    ObjectProp, Pool, Rebinding, TemplateId, Ty, TyKind, TypeContext, TypeTable, placed,
+    FuncIdentity, Idx, IdxVec, InstanceId, InvocationId, Item, Layout, LocId, LocalIdx,
+    LocationSpan, ObjectProp, Pool, Rebinding, TemplateId, Ty, TyKind, TypeContext, TypeTable,
+    placed,
 };
 use crate::{
     Absence, hir_compat,
