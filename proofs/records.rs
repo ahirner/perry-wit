@@ -19,6 +19,8 @@ pub(super) open spec fn finds(t: &TypeTable, ty: Ty, name: Option<NameId>, added
         Read::Boxed => added || exists |i: int| 0 <= i < arms.len() && !is_record(t.look(#[trigger] arms[i])),
     }
 }
+/// Every value of the type is a record.
+pub(crate) open spec fn all_records(t: &TypeTable, ty: Ty) -> bool { forall |i: int| 0 <= i < alternatives(t.now(ty)).len() ==> is_record(t.look(#[trigger] alternatives(t.now(ty))[i])) }
 /// Exactly the fields with a boxed slot are boxed. The others keep their types.
 pub(crate) open spec fn boxes(a: Seq<ObjectProp>, slots: Seq<ObjectProp>, b: Seq<ObjectProp>) -> bool {
     b.len() <= a.len() && forall |i: int| #![trigger b[i]] 0 <= i < b.len() ==> b[i] == if boxed(slots, a[i].name) { ObjectProp { ty: Ty::DYNAMIC, ..a[i] } } else { a[i] }

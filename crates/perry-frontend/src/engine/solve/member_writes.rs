@@ -212,9 +212,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             _ => {
-                let target =
-                    builtins::property_type(self.types, obj_def, property).unwrap_or(val_ty);
-                let target = (self.write_field(obj_def, Some(property), val_ty)).unwrap_or(target);
+                let slot = builtins::property_type(self.types, obj_def, property)
+                    .or_else(|| self.types.unlisted_slot(obj_def, val_ty));
+                let Some(slot) = slot else {
+                    self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
+                    self.record_coercion(s.inst, value, val_ty, Ty::DYNAMIC);
+                    return Ok(());
+                };
+                let target = (self.write_field(obj_def, Some(property), val_ty)).unwrap_or(slot);
                 self.clear_site(s.inst, site);
                 self.record_coercion(s.inst, value, val_ty, target);
                 return Ok(());
