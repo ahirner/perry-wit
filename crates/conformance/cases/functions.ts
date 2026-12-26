@@ -16,3 +16,26 @@
     marked.after === loud, plain.after === marked.after);
   Promise.resolve(() => 3).then(make => console.log("function-promise", make() + 1));
 }
+
+{
+  type Callback = () => number;
+  class Hooks {
+    before?: Callback;
+    after: Callback | undefined;
+  }
+  const bare = new Hooks();
+  const set = new Hooks();
+  set.before = () => 1;
+  set.after = () => 2;
+  const chosen = (given: boolean) => {
+    let callback: Callback | undefined;
+    if (given) callback = () => 3;
+    return callback;
+  };
+  const listed = (given: boolean) => {
+    let items: any;
+    if (given) items = [1];
+    return items;
+  };
+  console.log("function-unset", bare.before?.(), typeof bare.after, set.before() + set.after(), chosen(true)?.(), chosen(false)?.(), listed(true)?.length, listed(false)?.length);
+}
