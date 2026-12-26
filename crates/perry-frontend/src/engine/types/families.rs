@@ -18,7 +18,7 @@ impl TypeTable {
     ) -> bool {
         match self.kind(ty) {
             TyKind::ClassInst(id) => reflective(id),
-            TyKind::Generic { .. } => crate::engine::builtins::generator(ctx, self, ty).is_some(),
+            TyKind::Generic { .. } => crate::engine::builtins::dynamic_view(ctx, self, ty),
             TyKind::Symbol
             | TyKind::Dynamic
             | TyKind::Function(Callee::Constructor(_))
