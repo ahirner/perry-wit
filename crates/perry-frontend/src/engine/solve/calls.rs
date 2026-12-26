@@ -2,7 +2,6 @@
 use super::*;
 use crate::engine::boundary::{BoxedBuiltin, Builtin, TemplateView};
 use crate::engine::types::WitView;
-use std::borrow::Cow;
 
 #[derive(Clone, Copy)]
 pub(super) enum CallOrigin<'h> {
@@ -1097,44 +1096,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(ty)
     }
 
-    pub(super) fn call_parameters<'i>(
+    pub(super) fn call_parameters(
         &mut self,
         view: &TemplateView<'_>,
-        (inputs, spread): (impl Into<Cow<'i, [Ty]>>, Option<usize>),
-    ) -> (Cow<'i, [Ty]>, Option<usize>) {
-        let mut inputs = inputs.into();
-        let (prefix, given) = sites::supplied(&inputs, spread);
-        let width = view.fixed_params();
-        if prefix.len() < width {
-            if given.is_some() {
-                inputs.to_mut().resize(width, Ty::VOID);
-            } else {
-                let start = prefix.len();
-                let mut expanded = self.spread_inputs(&inputs, start, width);
-                if view.source_params().any(|param| param.is_rest) {
-                    expanded.extend_from_slice(&inputs[start..]);
-                }
-                inputs = Cow::Owned(expanded);
-            }
-        }
-        (inputs, given)
-    }
-
-    /// The inputs of `width` positional parameters bound from a call whose inputs from `spread`
-    /// on stand for any number of arguments: each takes one of them or `undefined`.
-    pub(super) fn spread_inputs(&mut self, inputs: &[Ty], spread: usize, width: usize) -> Vec<Ty> {
-        let (mut expanded, element) = self.spread_types(inputs, spread);
-        let optional = self.types.union(&[element, Ty::VOID]);
-        expanded.resize(width.max(expanded.len()), optional);
-        expanded
-    }
-
-    pub(super) fn spread_types(&mut self, inputs: &[Ty], at: usize) -> (Vec<Ty>, Ty) {
-        let (known, _) = sites::supplied(inputs, Some(at));
-        let element = inputs[known.len()..]
-            .iter()
-            .fold(Ty::BOTTOM, |joined, &ty| self.types.join(joined, ty));
-        (known.to_vec(), element)
+        (inputs, spread): (Vec<Ty>, Option<usize>),
+    ) -> (Vec<Ty>, Option<usize>) {
+        let given = spread.is_none().then_some(inputs.len());
+        (
+            parameters(self.types, inputs, spread, view.fixed_params()),
+            given,
+        )
     }
 
     pub(super) fn check_host_arguments(

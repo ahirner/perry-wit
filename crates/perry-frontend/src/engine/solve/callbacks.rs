@@ -128,13 +128,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let recv = recv_ty
             .filter(|_| view.takes_receiver())
             .map(Receiver::Object);
-        let (parameters, given) = if source.is_some() {
-            self.call_parameters(view, (arg_tys, spread))
-        } else {
-            (arg_tys.into(), Some(arg_tys.len()))
-        };
+        let (parameters, given) = self.call_parameters(view, (arg_tys.to_vec(), spread));
         let call_args = if source.is_some() && !view.kind.is_class_member() {
-            parameters.as_ref()
+            parameters.as_slice()
         } else {
             view.accepted_inputs(&parameters)
         };
@@ -181,8 +177,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     inputs
                 } else {
                     let widest = views.map(TemplateView::fixed_params).max().unwrap_or(0);
-                    expanded = self.spread_inputs(inputs, at, widest);
-                    expanded.as_slice()
+                    expanded = parameters(self.types, inputs.to_vec(), Some(at), widest);
+                    &expanded[..widest.max(at)]
                 }
             }
             _ => inputs,
@@ -205,7 +201,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let arms = self.dispatch_arms.intern(arms.as_slice());
         let arg_tys = match spread {
             Some(at) => {
-                let (mut arguments, element) = self.spread_types(inputs, at);
+                let (known, repeated) = inputs.split_at(at);
+                let mut arguments = known.to_vec();
+                let element = element(self.types, repeated);
                 arguments.push(self.types.array(element));
                 self.types.tuple(&arguments)
             }

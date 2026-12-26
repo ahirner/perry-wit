@@ -97,6 +97,16 @@ export {};
 }
 
 {
+  class Pair {
+    join(first?: any, second?: any, third?: any) { return [first, second, third].map(String).join() + arguments.length; }
+    static size(first?: any, second?: any) { return arguments.length; }
+  }
+  const pair = new Pair(), two = [1, 2];
+  const loose = pair as { join(...parts: unknown[]): string };
+  console.log("spread-method", loose.join(...two, 9), loose.join(0, ...two), (Pair.size as (...parts: number[]) => number)(...two));
+}
+
+{
   function outer() {
     const tag = "T";
     function inner() {

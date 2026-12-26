@@ -274,6 +274,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `TypeTable::covers_alternatives` | Accept a carrier that the wide type lacks | Type coverage |
 | `TypeTable::contents` | Ignore functions, or report the last member only | Type coverage |
 | `accepts` | Accept a value wider than the expected type | Type coverage |
+| `parameters` | Take the inputs after a spread for one argument each | Arguments |
 | `reduce` | Drop a member that is one object with another without merging them | Unions |
 | `reduce` | Count functions as objects | Unions |
 | `Merged::absorb` | Drop a scalar or keep the first thrown value only | Unions |

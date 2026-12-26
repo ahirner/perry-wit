@@ -15,16 +15,17 @@ impl<'h, 'a> Solver<'h, 'a> {
         call: SourceCall<'h>,
         template: TemplateId,
         receiver: Option<ClassInstId>,
-        (inputs, spread): (Vec<Ty>, Option<usize>),
+        inputs: (Vec<Ty>, Option<usize>),
     ) -> Result<Ty> {
-        if inputs.contains(&Ty::BOTTOM) {
+        if inputs.0.contains(&Ty::BOTTOM) {
             return Ok(Ty::BOTTOM);
         }
         let view = self.index.view(template);
-        let args = parameters(self.types, inputs, spread, view.fixed_params());
+        let (args, given) = self.call_parameters(view, inputs);
         let explicit = self.eval_type_args(inst_id, call.type_args);
         let (target, ret) = self.request_call(
             InstanceReq::new(template, view.accepted_inputs(&args), Some(inst_id))
+                .given(given)
                 .receiver(receiver.map(Receiver::Class))
                 .type_args(&explicit)
                 .at(call.offset),
@@ -226,8 +227,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         let slots = instance.activation.locations();
         let view = self.index.view(instance.template);
         let args = match call {
-            Construction::Super(_, spread) => self.call_parameters(view, (args, spread)).0,
-            _ => args.into(),
+            Construction::Super(_, spread) => self.call_parameters(view, (args.to_vec(), spread)).0,
+            _ => args.to_vec(),
         };
         for (i, (slot, param)) in slots.zip(view.source_params()).enumerate() {
             if param.is_rest {
