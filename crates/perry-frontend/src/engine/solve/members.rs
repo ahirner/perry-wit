@@ -1114,12 +1114,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             } else {
                 let (stripped, _) = self.types.strip_nullish(val_ty);
-                // Lowering boxes a spread source, and a boxed error is its dynamic view.
-                if self.native_error(stripped) {
-                    self.make_dynamic(stripped);
-                } else {
-                    self.box_own_methods(stripped);
-                }
+                self.box_own_properties(stripped);
                 if let Some(Layout::Object { index: Some(_), .. }) = self.types.layout(stripped) {
                     is_dynamic = true;
                     continue;

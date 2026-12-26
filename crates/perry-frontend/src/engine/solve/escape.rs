@@ -342,10 +342,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.dynamic_pending = pending;
     }
 
-    /// Makes the functions that the fields of a plain object `ty` hold dynamic, so the object
-    /// keeps them for reflection that lists its own properties. A class instance's methods live
-    /// on its prototype, which own keys do not list.
-    pub(super) fn box_own_methods(&mut self, ty: Ty) {
+    /// Makes dynamic what the runtime needs as an object to list or copy the own properties of
+    /// `ty`: a function, an error, and the functions in the fields of a plain object. A class
+    /// instance's methods live on its prototype, which own keys do not list.
+    pub(super) fn box_own_properties(&mut self, ty: Ty) {
         for alternative in self.types.alternatives(ty).to_vec() {
             let kind = self.types.kind(alternative);
             if matches!(kind, TyKind::Layout(Layout::Object { .. })) {
@@ -355,6 +355,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 for method in methods {
                     self.make_dynamic(method);
                 }
+            } else if matches!(kind, TyKind::Layout(Layout::Function(_)))
+                || self.native_error(alternative)
+            {
+                self.make_dynamic(alternative);
             }
         }
     }

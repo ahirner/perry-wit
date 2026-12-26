@@ -401,7 +401,7 @@ impl<'h> Solver<'h, '_> {
                     perry_mir::Intrinsic::JsonKeys | perry_mir::Intrinsic::JsonNames
                 ) {
                     self.reach_homes(ty);
-                    self.box_own_methods(ty);
+                    self.box_own_properties(ty);
                 } else {
                     self.record_coercion(s.inst, arg, ty, Ty::DYNAMIC);
                 }

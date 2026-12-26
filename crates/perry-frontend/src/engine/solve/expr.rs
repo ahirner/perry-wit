@@ -668,7 +668,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if matches!(ty, Ty::BOTTOM | Ty::NEVER) {
                     return Ok(ty);
                 }
-                self.box_own_methods(ty);
+                self.box_own_properties(ty);
                 let ty = builtins::leaf_expr_type(self.ctx, self.types, expr);
                 self.fresh_array(s.inst, expr, ty)
             }
@@ -825,6 +825,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(src);
                 }
                 let (stripped, _) = self.types.strip_nullish(src);
+                self.box_own_properties(stripped);
                 if stripped == Ty::DYNAMIC || !computed_keys.is_empty() {
                     return Ok(Ty::DYNAMIC);
                 }
