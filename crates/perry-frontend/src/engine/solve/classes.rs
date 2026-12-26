@@ -15,15 +15,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         call: SourceCall<'h>,
         template: TemplateId,
         receiver: Option<ClassInstId>,
-        inputs: &[Ty],
+        (inputs, spread): (Vec<Ty>, Option<usize>),
     ) -> Result<Ty> {
         if inputs.contains(&Ty::BOTTOM) {
             return Ok(Ty::BOTTOM);
         }
         let view = self.index.view(template);
+        let args = parameters(self.types, inputs, spread, view.fixed_params());
         let explicit = self.eval_type_args(inst_id, call.type_args);
         let (target, ret) = self.request_call(
-            InstanceReq::new(template, view.accepted_inputs(inputs), Some(inst_id))
+            InstanceReq::new(template, view.accepted_inputs(&args), Some(inst_id))
                 .receiver(receiver.map(Receiver::Class))
                 .type_args(&explicit)
                 .at(call.offset),

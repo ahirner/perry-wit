@@ -272,7 +272,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(Ty::VOID);
             }
             if let Some(template) = disposer {
-                return self.class_call(s.inst, call, template, class, &[]);
+                return self.class_call(s.inst, call, template, class, (Vec::new(), None));
             }
             if let Some(member) = resource.and_then(|owner| self.decls.world.destructor(owner)) {
                 return Ok(self.import_method(s.inst, expr, member));
@@ -358,7 +358,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.check_host_arguments(s, name, &arg_tys, byte_offset)?;
         }
         if let Some(method) = method {
-            return self.class_call(s.inst, call, method, class, &arg_tys);
+            return self.class_call(s.inst, call, method, class, (arg_tys, spread));
         }
 
         let member = self.member_type(s.inst, callee, stripped, name, class)?;

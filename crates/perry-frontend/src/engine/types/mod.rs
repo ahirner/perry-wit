@@ -1,5 +1,6 @@
 //! Interned solver types, canonical unions, and monotone joins.
 mod algebra;
+mod arguments;
 mod families;
 mod storage;
 pub(crate) use storage::UnionFamily;
@@ -11,6 +12,7 @@ mod literals;
 mod objects;
 mod records;
 mod slots;
+pub(super) use arguments::parameters;
 pub(super) use slots::placed;
 mod unions;
 pub(in crate::engine) use objects::Access;

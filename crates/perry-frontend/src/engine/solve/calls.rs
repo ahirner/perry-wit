@@ -392,7 +392,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return self.member_call(s.inst, call.site, template, None, inputs);
             }
             crate::source::Callee::Static { method, .. } => {
-                let arg_tys = self.call_argument_types(s, call.args)?;
+                let (arg_tys, spread) = self.call_inputs(s, call.args, None)?;
                 if arg_tys.contains(&Ty::BOTTOM) {
                     return Ok(Ty::BOTTOM);
                 }
@@ -426,7 +426,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         return Ok(Ty::DYNAMIC);
                     }
                     if let Some((_, tid)) = member {
-                        return self.class_call(s.inst, call, tid, None, &arg_tys);
+                        return self.class_call(s.inst, call, tid, None, (arg_tys, spread));
                     }
                 }
                 return Ok(Ty::OPEN);
@@ -773,8 +773,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && let Some(class) = self.types.class_of(receiver)
                     && let Some(template) = self.disposal_template(class)
                 {
-                    let inputs = self.call_argument_types(s, call.args)?;
-                    return self.class_call(s.inst, call, template, Some(class), &inputs);
+                    let inputs = self.call_inputs(s, call.args, None)?;
+                    return self.class_call(s.inst, call, template, Some(class), inputs);
                 }
                 (
                     self.eval_index(s, callee, object, receiver, index, offset)?,
@@ -986,14 +986,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_site(s.inst, call.site, SiteResolution::Call(target));
         }
         Ok((result, Some(target)))
-    }
-
-    pub(super) fn call_argument_types(
-        &mut self,
-        s: &mut EvalState,
-        args: Arguments<'h>,
-    ) -> Result<Vec<Ty>> {
-        Ok(self.call_inputs(s, args, None)?.0)
     }
 
     fn parameter_context(&mut self, template: TemplateId, position: usize) -> Option<Ty> {
