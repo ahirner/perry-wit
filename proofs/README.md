@@ -304,6 +304,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `FIRST_HEAD` | Start the heads at the absence markers | Slot words |
 | `Repr::marks_numbers` | Trust the numbers in optional slots | Slot words |
 | `Repr::marks_numbers` | Quiet numbers that share no slot | Slot words |
+| `FunctionLowering::lower_sum` | Encode the payload of a case that never occurs | `import_test::typed_imports_preserve_results_bytes_and_module_initialization` |
 | `heap_operation` | For a variant payload read, pair the storage slots with only the admitted payloads, in order | `component_test::variant_payloads_share_numeric_storage_across_tags` |
 | `push_input` | Discard the context type of a written property value | `component_test::named_list_callbacks_preserve_wit_record_fields` |
 

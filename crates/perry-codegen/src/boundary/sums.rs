@@ -647,14 +647,16 @@ impl<'e> FunctionLowering<'_, 'e> {
                         b.read_native_payload(ctx, payload, value)?
                     }
                 };
-                b.lower_abi(
-                    ctx,
-                    &payload_abi.ty,
-                    BoundaryValue::Native(mir, value),
-                    destination.at(payload_abi.offset),
-                )?;
-                if let Canonical::Flat(values) = destination {
-                    b.coerce_slots(ctx, &mut values[1..], ty.payload_slots()?)?;
+                if !mir.deref(ctx).is::<perry_mir::NeverType>() {
+                    b.lower_abi(
+                        ctx,
+                        &payload_abi.ty,
+                        BoundaryValue::Native(mir, value),
+                        destination.at(payload_abi.offset),
+                    )?;
+                    if let Canonical::Flat(values) = destination {
+                        b.coerce_slots(ctx, &mut values[1..], ty.payload_slots()?)?;
+                    }
                 }
             }
             for slot in layout
