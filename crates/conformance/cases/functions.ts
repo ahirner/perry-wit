@@ -65,3 +65,21 @@ export {};
   try { (dial as any).position = 5; } catch (error) { refused = error instanceof TypeError; }
   console.log("getter-only", refused, dial.position, dial.turns);
 }
+
+{
+  const parsed: any = JSON.parse('{"name":"ada","size":3,"on":true}');
+  const text = (read: () => string) => read().length;
+  const size = (read: () => number | null) => (read() ?? 0) + 1;
+  const flag = (read: () => boolean) => (read() ? "on" : "off");
+  const keep = <T>(items: T[], test: (item: T) => boolean): T[] => {
+    const kept: T[] = [];
+    for (let i = 0; i < items.length; i++) if (test(items[i])) kept.push(items[i]);
+    return kept;
+  };
+  const each = <T, U>(items: T[], change: (item: T) => U): U[] => items.map(change);
+  const tagged = (read: (item: { kind: "point"; x: number }) => string) => read({ kind: "point", x: 4 });
+  const pair = (join: (...parts: number[]) => number) => join(5, 6);
+  console.log("callback-contracts", text(() => parsed.name), size(() => parsed.size), size(() => null),
+    flag(() => parsed.on), each(keep([1, 2, 3], (n: number) => n > 1), (n: number) => n * n).join(),
+    tagged((item: { kind: string; x: number }) => item.kind + item.x), pair((a: number, b: number) => a * b));
+}
