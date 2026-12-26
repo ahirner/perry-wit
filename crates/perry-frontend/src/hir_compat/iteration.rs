@@ -410,7 +410,11 @@ impl<'h> Locals<'h> {
     }
 
     pub(crate) fn is_release(&self, expr: &Expr) -> bool {
-        matches!(expr, Expr::LocalSet(id, value) if self.binding(*id).is_some() && matches!(&**value, Expr::Undefined))
+        let Expr::LocalSet(id, value) = expr else {
+            return false;
+        };
+        let authored = matches!(self.binding(*id), None | Some(Binding::PerIteration { .. }));
+        !authored && matches!(**value, Expr::Undefined)
     }
 
     pub(crate) fn initializer<'a>(&self, id: LocalId, init: Option<&'a Expr>) -> Option<&'a Expr> {

@@ -560,3 +560,15 @@ console.log("scalar-payload", cells.map(shown).join());
   const timer = (set: boolean) => (set ? setTimeout(() => {}, 0) : { set });
   console.log("mixed-storage", told.join(), typeof timer(true), JSON.stringify(timer(false)));
 }
+
+{
+  const seen: (string | undefined)[] = [];
+  for (let name: string | undefined = "a", turn = 0; turn < 2; turn++) {
+    seen.push(name);
+    name = undefined;
+  }
+  let bytes: any = new Uint8Array([1]);
+  const first = bytes[0];
+  bytes = seen.map(String).join();
+  console.log("replaced-values", first, bytes);
+}

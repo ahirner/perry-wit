@@ -506,7 +506,14 @@ pub(crate) fn analyze(
                 {
                     return false;
                 }
-                if let ast::Pat::Ident(name) = &decl.name {
+                if let ast::Pat::Ident(name) = &mut decl.name {
+                    if let Some(annotation) = &mut name.type_ann
+                        && let ast::TsType::TsKeywordType(written) = &mut *annotation.type_ann
+                        && written.kind == ast::TsKeywordTypeKind::TsAnyKeyword
+                    {
+                        // Perry replaces `any` with the type of a `new` expression.
+                        written.kind = ast::TsKeywordTypeKind::TsUnknownKeyword;
+                    }
                     if let Some(init) = &decl.init {
                         self.analysis.name_function(init, name.sym.as_str());
                         if operand(init).asserted_non_null {
