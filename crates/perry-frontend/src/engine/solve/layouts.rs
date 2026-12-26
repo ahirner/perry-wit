@@ -10,6 +10,9 @@ pub(super) struct ArgumentKey(pub(super) Ty);
 struct Outer {
     objects: Vec<Ty>,
     shares_empty: bool,
+    /// The descriptions of objects outside of any cycle, which are alike on every path.
+    acyclic: HashMap<Ty, Ty>,
+    met_cycle: bool,
 }
 
 impl<'h> Solver<'h, '_> {
@@ -519,8 +522,14 @@ impl<'h> Solver<'h, '_> {
                 self.types.caught_value(reason)
             }
             TyKind::At(_) if self.types.is_shared(ty) => ty,
-            TyKind::At(_) if outer.objects.contains(&ty) => Ty::OPEN,
+            TyKind::At(_) if outer.objects.contains(&ty) => {
+                outer.met_cycle = true;
+                Ty::OPEN
+            }
             TyKind::At(_) => {
+                if let Some(&description) = outer.acyclic.get(&ty) {
+                    return description;
+                }
                 let Some(layout) = self.types.layout(ty) else {
                     return Ty::BOTTOM;
                 };
@@ -528,10 +537,16 @@ impl<'h> Solver<'h, '_> {
                 {
                     return ty;
                 }
+                let met_before = std::mem::replace(&mut outer.met_cycle, false);
                 outer.objects.push(ty);
                 let layout = self.map_layout(layout, |solver, slot| solver.described(slot, outer));
                 outer.objects.pop();
-                self.types.describe(layout)
+                let description = self.types.describe(layout);
+                if !outer.met_cycle {
+                    outer.acyclic.insert(ty, description);
+                }
+                outer.met_cycle |= met_before;
+                description
             }
             _ => self.map_children(ty, |solver, slot| solver.described(slot, outer)),
         }
