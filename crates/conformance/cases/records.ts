@@ -913,3 +913,14 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
   box.drop();
   console.log("cleared-field", before, told(box.held));
 }
+
+{
+  interface Entry { at?: Date; failure: Error | null; count: number }
+  const entry = (count: number): Entry =>
+    count > 5 ? { failure: null, count } : { at: new Date(count), failure: new RangeError("e" + count), count };
+  for (const source of [entry(1), entry(6)]) {
+    const copy = { ...source, count: 0 }, { count, ...rest } = source;
+    console.log("copied-builtins", copy.at === source.at, copy.failure === source.failure, copy.count, count,
+      rest.at?.getTime(), rest.failure?.name, Object.keys(rest).join());
+  }
+}
