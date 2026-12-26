@@ -171,8 +171,8 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         for (i, witness) in roots.into_iter().enumerate() {
             use crate::engine::{NativeBody, NativeFunction, NativeParam, solve::ExportRoot};
             exports.push(witness.try_map(|decl, root| match root {
-                ExportRoot::Function(id) => self.plans.targets.instance(id),
-                ExportRoot::Adapter {
+                ExportRoot::Source(id) => self.plans.targets.instance(id),
+                ExportRoot::Wit {
                     target,
                     params,
                     result,
@@ -398,7 +398,6 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             } else {
                 inst.emitted_name.clone().into()
             },
-            is_exported: inst.is_witness,
             builtin_arm: (inst.invocation == Invocation::Builtin).then_some(inst_id),
         })
     }

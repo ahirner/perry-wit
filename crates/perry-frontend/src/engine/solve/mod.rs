@@ -413,7 +413,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         witnesses: Vec<hir_compat::SourceWitness<'r>>,
         resources: hir_compat::ResourceClasses<ClassId>,
     ) -> Result<(InstanceId, hir_compat::Witnesses<'r, ExportRoot>)> {
-        let (init_inst, exports) = self.seed_roots(witnesses, resources)?;
+        let (init_inst, mut exports) = self.seed_roots(witnesses, resources)?;
         self.run_worklist()?;
         let live = self.analysis_instances();
         if !self.instances.iter_enumerated().any(|(id, inst)| {
@@ -446,7 +446,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         self.verify_fixed_point()?;
         self.verify_contracts()?;
-        Ok((init_inst, self.boundary_adapters(exports)))
+        self.bind_results(&mut exports);
+        Ok((init_inst, exports))
     }
 
     pub(super) fn held(&self, loc: LocId) -> Ty {

@@ -462,16 +462,20 @@ fn list_elements_widen_required_fields_at_the_wit_boundary() -> Result<()> {
 interface types { record entry { name: option<string> } }
 world boundary { use types.{entry}; export entries: func() -> list<entry>; }"#
     );
-    for declaration in [
-        "interface Entry { name?: string }",
-        "import type { Entry } from 'test:projection/types';",
+    for (declaration, result) in [
+        ("interface Entry { name?: string }", ": Entry[]"),
+        (
+            "import type { Entry } from 'test:projection/types';",
+            ": Entry[]",
+        ),
+        ("", ""),
     ] {
         for expression in [r#"[make("x")]"#, r#"["x"].map(make)"#] {
             let source = format!(
                 r#"
                 {declaration}
                 function make(name: string): {{ name: string }} {{ return {{ name }} }}
-                export function entries(): Entry[] {{ return {expression} }}
+                export function entries(){result} {{ return {expression} }}
             "#
             );
             let mut guest = Instance::compile(WIT, &source)?;

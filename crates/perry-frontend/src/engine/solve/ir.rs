@@ -471,9 +471,11 @@ impl SiteEntry {
     }
 }
 
+/// The implementation of an export. The host passes `params` to an export of the world and
+/// takes `result`.
 pub(crate) enum ExportRoot {
-    Function(InstanceId),
-    Adapter {
+    Source(InstanceId),
+    Wit {
         target: hir_compat::Target<InstanceId>,
         params: super::super::types::TypeListId,
         result: Ty,

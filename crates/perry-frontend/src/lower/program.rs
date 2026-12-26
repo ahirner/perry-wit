@@ -167,6 +167,36 @@ impl<'s> Signature<'s> {
     }
 }
 
+/// The implementation of an export, if the host can call it without an adapter.
+fn direct_export(
+    signatures: &indexmap::IndexMap<FuncId, Signature<'_>>,
+    adapter: FuncId,
+    specialization: &crate::engine::Specialization,
+) -> Option<FuncId> {
+    use crate::engine::NativeBody;
+    let export = signatures.get(&adapter)?;
+    let Body::Native(&NativeBody::Export {
+        target: hir_compat::Target::Function(instance),
+        ..
+    }) = export.body
+    else {
+        return None;
+    };
+    let id = specialization.instances.targets.instance(instance).ok()?;
+    let target = signatures.get(&id)?;
+    let bindings = |signature: &Signature<'_>| {
+        (signature.params.iter())
+            .map(|param| param.binding)
+            .chain(signature.result)
+            .collect::<Vec<_>>()
+    };
+    (matches!(target.body, Body::Source(_))
+        && target.is_async == export.is_async
+        && target.params.len() == export.params.len()
+        && bindings(target) == bindings(export))
+    .then_some(id)
+}
+
 pub(crate) fn build_module<'r>(
     ctx: &mut Context,
     declarations: &crate::source::ModuleDeclarations,
@@ -319,9 +349,7 @@ pub(crate) fn build_module<'r>(
         signatures.entry(function.id).or_insert(Signature {
             body,
             is_async: declaration.is_async,
-            await_initialization: function.is_exported
-                && declaration.is_async
-                && declarations.has_top_level_await,
+            await_initialization: false,
             name: identifier(&function.name)?,
             params,
             result,
@@ -337,6 +365,27 @@ pub(crate) fn build_module<'r>(
         signatures
             .entry(id)
             .or_insert(Signature::native(&shapes, function).map_err(annotate)?);
+    }
+    let exports = (exports.into_iter())
+        .map(|witness| {
+            witness.try_map(|_, id| {
+                let implementation = direct_export(&signatures, id, specialization);
+                if let Some(direct) = implementation {
+                    signatures.shift_remove(&id);
+                    return Ok(direct);
+                }
+                Ok(id)
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut exported_functions = std::collections::HashSet::new();
+    for witness in &exports {
+        if let hir_compat::Witness::Export(_, id) = witness
+            && let Some(signature) = signatures.get_mut(id)
+        {
+            signature.await_initialization = signature.is_async && declarations.has_top_level_await;
+            exported_functions.insert(*id);
+        }
     }
     let targets = Functions {
         named: &signatures,
@@ -401,11 +450,9 @@ pub(crate) fn build_module<'r>(
     }
     for (&id, signature) in &signatures {
         let name = signature.name.as_ref();
-        let exported = match signature.body {
-            Body::Source(f) | Body::Constructor(_, f) => f.is_exported,
-            Body::Native(body) => matches!(body, crate::engine::NativeBody::Export { .. }),
-            Body::Inline(_) | Body::Initializer(_) | Body::Command => continue,
-        };
+        if matches!(signature.body, Body::Inline(_)) {
+            continue;
+        }
         let func =
             FunctionBuilder::lower_body(ctx, signature, &targets, &mut shapes).map_err(|e| {
                 locations.annotate_caller(
@@ -418,7 +465,7 @@ pub(crate) fn build_module<'r>(
         if let Some((params, results)) = signature.wit_constraints() {
             perry_mir::constrain_signature(ctx, &func, params, results);
         }
-        if exported {
+        if exported_functions.contains(&id) {
             perry_mir::set_exported(ctx, &func);
             functions.insert(id, func);
         }

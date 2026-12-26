@@ -599,7 +599,6 @@ pub(crate) struct InstanceFunction<'s> {
     pub(crate) environment: Option<crate::engine::types::FuncIdentity>,
     pub(crate) receiver: Option<crate::engine::types::Ty>,
     pub(crate) result: crate::engine::InstanceResult,
-    pub(crate) is_exported: bool,
     pub(crate) builtin_arm: Option<crate::engine::types::InstanceId>,
 }
 

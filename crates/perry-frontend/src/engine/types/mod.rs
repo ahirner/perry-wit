@@ -535,17 +535,6 @@ impl TypeTable {
         }
     }
 
-    pub(super) fn rewrite(
-        &mut self,
-        ty: Ty,
-        replace: &mut impl FnMut(&mut TypeTable, Ty) -> Option<Ty>,
-    ) -> Ty {
-        if let Some(bound) = replace(self, ty) {
-            return bound;
-        }
-        self.map_children(ty, |table, child| table.rewrite(child, replace))
-    }
-
     /// Whether the description `haystack` names `needle`, outside the layouts of objects.
     pub(crate) fn contains_ty(&self, haystack: Ty, needle: Ty) -> bool {
         let needle = self.canonical(needle);

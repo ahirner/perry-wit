@@ -1,6 +1,6 @@
 //! Select guest roots and adapt their solved results to the selected world.
 use super::*;
-use crate::engine::types::{ChildPairs, ExportParams, TypeListId, WitView};
+use crate::engine::types::{ChildPairs, ExportParams, WitView};
 use crate::wit::{ResourceId, WitValue};
 use hir_compat::{ExportDeclaration, Target, Witness, Witnesses};
 
@@ -12,26 +12,12 @@ struct Position {
 
 type Parameters = Pool<ExportParams, Position>;
 
-pub(super) enum Seed {
-    Ready(ExportRoot),
-    Check {
-        id: InstanceId,
-        params: TypeListId,
-        result: Option<Ty>,
-    },
-    Infer {
-        target: Target<InstanceId>,
-        params: TypeListId,
-        result: LocId,
-    },
-}
-
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn seed_roots<'r: 'h>(
         &mut self,
         witnesses: Vec<hir_compat::SourceWitness<'r>>,
         mut pending: hir_compat::ResourceClasses<ClassId>,
-    ) -> Result<(InstanceId, Witnesses<'r, Seed>)> {
+    ) -> Result<(InstanceId, Witnesses<'r, ExportRoot>)> {
         let init_inst = self.request_instance(InstanceReq::new(TemplateId::INIT, &[], None))?;
         self.facts.origins.module = Some(init_inst);
         let mut constructors = HashMap::default();
@@ -98,12 +84,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         target: Target<TemplateId>,
         inputs: &[Position],
         output: Option<Position>,
-    ) -> Result<Seed> {
-        let result = output.map(|p| p.ty);
-        let result_class = output
-            .and_then(|p| self.resources.get(&p.resource?))
-            .is_some();
-        let mut adapter = result_class || !matches!(target, Target::Function(_));
+    ) -> Result<ExportRoot> {
         let receiver = match target {
             Target::Method(owner, _) | Target::Destructor(owner, _) => {
                 Some(Receiver::Class(*self.resources.get(&owner).ok_or_else(
@@ -113,28 +94,31 @@ impl<'h, 'a> Solver<'h, 'a> {
             _ => None,
         };
         let mut args = Vec::with_capacity(inputs.len());
+        let mut params: Vec<_> = inputs.iter().map(|p| p.ty).collect();
         let target = target.try_map(|tid| {
             let view = self.index.view(tid);
+            let mut witness = Export::Wit;
             match decl {
-                ExportDeclaration::Source(_) => args = self.declared_arguments(tid)?,
+                ExportDeclaration::Source(name) => {
+                    args = self.declared_arguments(tid)?;
+                    witness = Export::Source(name);
+                }
                 ExportDeclaration::Destructor(_) => (),
                 ExportDeclaration::Function(..) => {
-                    for (i, &p) in inputs
-                        .iter()
-                        .skip(usize::from(receiver.is_some()))
-                        .enumerate()
-                    {
+                    let first = usize::from(receiver.is_some());
+                    for (i, &p) in inputs.iter().skip(first).enumerate() {
                         let ty = if let Some(resource) =
                             p.resource.and_then(|id| self.resources.get(&id))
                         {
-                            adapter = true;
                             self.class_insts[*resource].ty
                         } else if let Some(local) =
                             (view.params.get(i)).and_then(|param| self.index.local_idx(param.id))
                             && let flags = self.index.locals.rows[local].flags
                             && flags.contains(LocalFlags::PARAM_ANNOTATED)
                         {
-                            self.declared_local(None, local)
+                            let declared = self.declared_local(None, local);
+                            params[first + i] = self.inbound(declared, p.ty);
+                            declared
                         } else {
                             p.ty
                         };
@@ -143,240 +127,179 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             let mut request = InstanceReq::new(tid, &args, None).receiver(receiver);
-            if !adapter {
-                request.witness = Some(match decl {
-                    ExportDeclaration::Source(name) => Export::Source(name),
-                    _ => Export::Wit,
-                });
-            }
+            request.witness = Some(witness);
             self.request_instance(request)
         })?;
-        let params: Vec<_> = inputs.iter().map(|p| p.ty).collect();
-        let params = self.types.type_list(&params);
-        if let Target::Function(id) = target
-            && !adapter
-        {
-            return Ok(Seed::Check { id, params, result });
-        }
-        if !result_class
-            && result.is_some()
-            && let Some(id) = target.result_function()
-        {
-            return Ok(Seed::Infer {
+        Ok(match (decl, target) {
+            (ExportDeclaration::Source(_), Target::Function(id)) => ExportRoot::Source(id),
+            _ => ExportRoot::Wit {
                 target,
-                params,
-                result: self.instances[id].return_loc,
-            });
-        }
-        Ok(Seed::Ready(ExportRoot::Adapter {
-            target,
-            params,
-            result: result.unwrap_or(Ty::VOID),
-        }))
-    }
-
-    /// Convert dynamic results after the guest call, once per WIT declaration.
-    pub(super) fn boundary_adapters<'r>(
-        &mut self,
-        exports: Witnesses<'r, Seed>,
-    ) -> Witnesses<'r, ExportRoot> {
-        let mut bound = Vec::with_capacity(exports.len());
-        for witness in exports {
-            bound.push(match witness {
-                Witness::Command(entry) => Witness::Command(entry),
-                Witness::Export(decl, seed) => Witness::Export(decl, self.bind_export(seed)),
-            });
-        }
-        // One implementation can back a direct export and an adapted one.
-        for witness in &bound {
-            if let Witness::Export(_, ExportRoot::Function(id)) = witness {
-                self.instances[*id].is_witness = true;
-            }
-        }
-        bound
-    }
-
-    fn bind_export(&mut self, seed: Seed) -> ExportRoot {
-        match seed {
-            Seed::Ready(root) => root,
-            Seed::Infer {
-                target,
-                params,
-                result,
-            } => ExportRoot::Adapter {
-                target,
-                params,
-                result: self.held(result),
+                params: self.types.type_list(&params),
+                result: output.map_or(Ty::VOID, |p| p.ty),
             },
-            Seed::Check { id, params, result } => {
-                let inferred = self.held(self.instances[id].return_loc);
-                let inferred = self.awaited_type(inferred);
-                let stored = self.stored_type(inferred, &mut Vec::new());
-                let (kept, result) = if let Some(result) = result
-                    && !self.types.is_open(stored)
-                {
-                    if let Some(declared) = self.instances[id].declared_result {
-                        let awaited = self.awaited_type(declared);
-                        let outbound = self.outbound_type(awaited, &mut Vec::new());
-                        (self.keeps_declaration(stored, awaited), outbound)
-                    } else {
-                        let result = self.boundary_type(stored, result, &mut Vec::new());
-                        (result == stored, result)
-                    }
-                } else {
-                    (true, result.unwrap_or(Ty::VOID))
-                };
-                let inputs = self.instances[id].args;
-                let kept = kept
-                    && self
-                        .types
-                        .tuple_slice(inputs)
-                        .to_vec()
-                        .into_iter()
-                        .all(|input| {
-                            let declared = self.declared_type(input);
-                            let stored = self.stored_type(input, &mut Vec::new());
-                            self.keeps_declaration(stored, declared)
-                        });
-                if kept {
-                    return ExportRoot::Function(id);
-                }
-                self.instances[id].is_witness = false;
-                ExportRoot::Adapter {
-                    target: Target::Function(id),
-                    params,
-                    result,
-                }
+        })
+    }
+
+    /// Decide in which type each result leaves for the host.
+    pub(super) fn bind_results(&mut self, exports: &mut Witnesses<'_, ExportRoot>) {
+        for witness in exports {
+            let Witness::Export(
+                ExportDeclaration::Function(entry, _),
+                ExportRoot::Wit { target, result, .. },
+            ) = witness
+            else {
+                continue;
+            };
+            let Some(id) = target.result_function() else {
+                continue;
+            };
+            let mut returned = self.held(self.instances[id].return_loc);
+            if self.index.view(self.instances[id].template).is_async {
+                returned = self.awaited_type(returned);
             }
+            let contract = (entry.function.result)
+                .and_then(|ty| perry_contract::result_type(entry.resolve, ty));
+            let host = match contract {
+                Some(contract) if returned != Ty::DYNAMIC && !self.is_explicit_result(returned) => {
+                    contract.ok.map_or(Ty::VOID, |ty| {
+                        let value = WitValue {
+                            resolve: entry.resolve,
+                            ty,
+                        }
+                        .canonical();
+                        self.types.wit_type(self.ctx, value, WitView::Reference)
+                    })
+                }
+                _ => *result,
+            };
+            *result = self.outbound(returned, host);
         }
     }
 
-    /// The type of a value with the declared type `ty` for the host. The slots of a declared
-    /// record can have widened in the guest.
-    fn outbound_type(&mut self, ty: Ty, outer: &mut Vec<Ty>) -> Ty {
-        if outer.contains(&ty) {
-            return Ty::OPEN;
-        }
+    /// Whether a function returns the cases of a WIT result, rather than the success payload.
+    fn is_explicit_result(&self, ty: Ty) -> bool {
+        self.types.alternatives(ty).iter().any(|&arm| {
+            self.types.closed_record(arm).is_some_and(|props| {
+                (self.types.object_slice(props).iter())
+                    .any(|field| self.types.name_str(field.name) == perry_mir::RESULT_TAG)
+            })
+        })
+    }
+
+    /// The type in which the host passes a value of the declared type `ty`. The slots of a
+    /// declared record can have widened in the guest.
+    fn inbound(&mut self, ty: Ty, host: Ty) -> Ty {
         let written = self.declared_type(ty);
         if self.types.is_text_or_bytes(written) {
-            let absence = self.types.strip_nullish(written).1;
-            let bytes = self.types.host_bytes(self.ctx);
-            return self.types.with_absences(bytes, absence);
+            return host;
         }
-        if !matches!(
-            self.types.kind(written),
-            TyKind::Layout(Layout::Array(_) | Layout::Object { index: None, .. })
-                | TyKind::Union(_)
-        ) {
-            return ty;
-        }
-        outer.push(ty);
-        let outbound = self.map_children(written, |solver, part| solver.outbound_type(part, outer));
-        outer.pop();
-        outbound
-    }
-
-    fn keeps_declaration(&mut self, stored: Ty, declared: Ty) -> bool {
-        let layout = self.stored_type(declared, &mut Vec::new());
-        self.types.is_open(layout) || {
-            let plain = self.boundary_type(Ty::DYNAMIC, declared, &mut Vec::new());
-            let [stored, plain] = [stored, plain].map(|ty| {
-                (self.types).rewrite(ty, &mut |types, ty| {
-                    let wide = types.widened(ty);
-                    (wide != ty).then_some(wide)
-                })
-            });
-            stored == plain
-        }
-    }
-
-    fn stored_type(&mut self, ty: Ty, outer: &mut Vec<Ty>) -> Ty {
-        let ty = self.types.canonical(ty);
-        if outer.contains(&ty) {
-            return Ty::OPEN;
-        }
-        let current = match self.types.layout(ty) {
-            Some(Layout::Promise(value, _)) => self.types.promise(value),
-            Some(layout) => self.types.describe(layout),
+        match self.types.kind(written) {
+            TyKind::Union(_) | TyKind::Layout(Layout::Array(_) | Layout::Object { .. }) => {
+                self.map_pairs(written, host, Self::inbound)
+            }
             _ => ty,
-        };
-        outer.push(ty);
-        let stored = self.map_children(current, |solver, child| solver.stored_type(child, outer));
-        outer.pop();
-        stored
+        }
     }
 
-    /// Adapt dynamic parts at the boundary. The guest can keep its own storage,
-    /// including an ordinary number array for WIT `list<u8>`.
-    fn boundary_type(&mut self, inferred: Ty, declared: Ty, outer: &mut Vec<Ty>) -> Ty {
-        if inferred == Ty::NEVER {
-            return declared;
+    /// The type in which `ty` leaves for the host type `host`. A native part keeps its
+    /// representation, and a dynamic part takes that of the host.
+    fn outbound(&mut self, ty: Ty, host: Ty) -> Ty {
+        let (present, absence) = self.types.strip_nullish(ty);
+        let (wanted, admitted) = self.types.strip_nullish(host);
+        match (absence, admitted) {
+            _ if host == Ty::VOID => return ty,
+            _ if ty == Ty::NEVER || matches!(self.types.kind(wanted), TyKind::WitCarrier(_)) => {
+                return host;
+            }
+            (Some(_), Some(_)) if present == Ty::NEVER => return host,
+            (Some(Absence::Undefined), None) if present != Ty::NEVER => {
+                return self.outbound(present, host);
+            }
+            (None, Some(_)) => {
+                let present = self.outbound(present, wanted);
+                return self.types.with_absences(present, admitted);
+            }
+            _ => {}
         }
-        if outer.contains(&declared) {
-            return Ty::OPEN;
-        }
-        let (present, absence) = self.types.strip_nullish(inferred);
-        let dynamic = present == Ty::DYNAMIC;
-        let wit = self.declared_type(declared);
-        if self.types.is_text_or_bytes(wit) {
-            let absence = self.types.strip_nullish(wit).1;
-            let bytes = self.types.host_bytes(self.ctx);
-            return self.types.with_absences(bytes, absence);
-        }
-        if !dynamic
-            && absence == Some(Absence::Undefined)
-            && present != Ty::NEVER
-            && (self.types.kind(wit).scalar().is_some()
-                || matches!(
-                    self.types.layout(wit),
-                    Some(Layout::Array(_) | Layout::Object { .. })
-                ))
-        {
-            return self.boundary_type(present, declared, outer);
-        }
-        outer.push(declared);
-        let adapted = match (self.types.kind(inferred), self.types.kind(wit)) {
-            // A mutable slot can carry several scalar kinds. Check its active value at the
-            // boundary without narrowing internal callers or relaxing explicit annotations.
-            (_, TyKind::Number | TyKind::Boolean | TyKind::String)
-                if let TyKind::Union(members) = self.types.kind(present)
-                    && self.types.ty_slice(members).contains(&wit) =>
+        match (self.types.kind(present), self.types.kind(wanted)) {
+            (_, TyKind::Native(Home::Uint8ArrayPrototype))
+                if present == Ty::DYNAMIC || self.types.is_text_or_bytes(present) =>
             {
-                declared
+                let bytes = self.types.host_bytes(self.ctx);
+                self.types.with_absences(bytes, admitted)
+            }
+            (TyKind::Dynamic, _)
+            | (TyKind::Layout(Layout::Array(_)), TyKind::Layout(Layout::Tuple(_)))
+            | (TyKind::Layout(Layout::Tuple(_)), TyKind::Layout(Layout::Array(_))) => {
+                self.map_children(host, |solver, part| solver.outbound(Ty::DYNAMIC, part))
+            }
+            // A mutable slot can hold several scalar kinds. The boundary checks its value.
+            (TyKind::Union(members), kind)
+                if kind.scalar().is_some() && self.types.ty_slice(members).contains(&wanted) =>
+            {
+                host
             }
             (TyKind::Layout(Layout::Array(item)), TyKind::Native(Home::Uint8ArrayPrototype)) => {
-                let item = self.boundary_type(item, Ty::NUMBER, outer);
-                self.types.array(item)
+                let item = self.outbound(item, Ty::NUMBER);
+                let list = self.types.array(item);
+                self.types.with_absences(list, absence)
             }
-            (
-                _,
-                TyKind::Layout(Layout::Array(_) | Layout::Object { index: None, .. })
-                | TyKind::Union(_),
-            ) if dynamic => self.map_children(wit, |solver, part| {
-                solver.boundary_type(Ty::DYNAMIC, part, outer)
-            }),
-            (_, TyKind::Native(Home::Uint8ArrayPrototype)) if dynamic => {
-                self.types.host_bytes(self.ctx)
-            }
-            _ if dynamic => declared,
-            (TyKind::Layout(left), TyKind::Layout(right))
-                if matches!(left, Layout::Array(_) | Layout::Object { index: None, .. })
-                    && ChildPairs::new(left, right).is_some() =>
+            _ => self.map_pairs(ty, host, Self::outbound),
+        }
+    }
+
+    /// Map each part of `ty` that `host` has in the same place.
+    fn map_pairs(&mut self, ty: Ty, host: Ty, map: fn(&mut Self, Ty, Ty) -> Ty) -> Ty {
+        match (self.types.kind(ty), self.types.kind(host)) {
+            (TyKind::Layout(layout), TyKind::Layout(other))
+                if ChildPairs::new(layout, other).is_some() =>
             {
-                let adapted = self.map_slots(left, Some(right), |solver, value, target| {
-                    target.map_or(value, |target| solver.boundary_type(value, target, outer))
+                let optional: Vec<_> = match layout {
+                    Layout::Object { props, .. } => (self.types.object_slice(props).iter())
+                        .map(|field| field.optional)
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let mut optional = optional.into_iter();
+                let mapped = self.declared_slots(ty, layout);
+                let mapped = self.map_slots(mapped, Some(other), |solver, slot, part| {
+                    let optional = optional.next() == Some(true);
+                    let Some(part) = part else {
+                        return slot;
+                    };
+                    if !optional {
+                        return map(solver, slot, part);
+                    }
+                    let (present, absence) = solver.types.strip_nullish(slot);
+                    let wanted = solver.types.strip_nullish(part).0;
+                    let present = map(solver, present, wanted);
+                    solver.types.with_absences(present, absence)
                 });
-                self.types.describe(adapted)
+                if mapped == layout {
+                    ty
+                } else {
+                    self.types.describe(mapped)
+                }
             }
-            (TyKind::Union(_), TyKind::Union(_)) => self.map_children(inferred, |solver, arm| {
-                let choices = solver.types.alternatives(wit).iter().copied();
+            (TyKind::Union(_), TyKind::Union(_)) => self.map_children(ty, |solver, arm| {
+                let choices = solver.types.alternatives(host).iter().copied();
                 let peer = { choices }.find(|&choice| solver.types.pairs(arm, choice));
-                peer.map_or(arm, |peer| solver.boundary_type(arm, peer, outer))
+                peer.map_or(arm, |peer| map(solver, arm, peer))
             }),
-            _ => inferred,
-        };
-        outer.pop();
-        adapted
+            _ => ty,
+        }
+    }
+
+    /// The layout of `ty` without the absences that its declared type excludes. Dynamic code can
+    /// have written them.
+    fn declared_slots(&mut self, ty: Ty, layout: Layout) -> Layout {
+        let declared = self.types.layout(self.types.annotation(ty));
+        self.map_slots(layout, declared, |solver, slot, declared| match declared {
+            Some(ty) if !solver.types.may_be_absent(ty, Absence::Both) => {
+                solver.types.exclude_absences(slot, Absence::Both)
+            }
+            _ => slot,
+        })
     }
 
     fn exported_class(
