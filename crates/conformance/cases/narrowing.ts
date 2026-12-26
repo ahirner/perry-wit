@@ -514,3 +514,22 @@ type Cell = { tag: "scalar"; val: string | number } | { tag: "flag"; val: boolea
 const cells: Cell[] = [{ tag: "scalar", val: "s" }, { tag: "scalar", val: 2 }, { tag: "flag", val: true }, { tag: "empty" }];
 const shown = (cell: Cell): string => cell.tag === "scalar" ? typeof cell.val + cell.val : cell.tag === "flag" ? String(cell.val) : "none";
 console.log("scalar-payload", cells.map(shown).join());
+
+{
+  const size = (read: () => any): any => { try { return read(); } catch (e) { return (e as Error).name; } };
+  class Source {
+    #held: { item: any } = { item: null };
+    get held(): { item: any } { return this.#held; }
+    fill(item: any) { this.#held = { item }; }
+    pick(n: number): { size: number } { return n ? { size: n } : (null as any); }
+  }
+  const source = new Source();
+  const before = size(() => source.held.item.size);
+  source.fill({ size: 4 });
+  const pick = (n: number): any => n ? { size: n } : null;
+  const later = async (n: number): Promise<any> => pick(n);
+  const rows: any[] = [null, { size: 2 }];
+  console.log("declared-receiver", before, source.held.item.size, source.pick(1).size, size(() => source.pick(0).size),
+    pick(1).size, size(() => pick(0)["size"]), rows[1].size, rows.map((row) => size(() => row.size)).join(), rows.find((row) => row !== null).size);
+  later(3).then(async (value) => console.log("declared-receiver", value.size, (await later(5)).size));
+}
