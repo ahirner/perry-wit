@@ -1,4 +1,4 @@
-use super::{Layout, Ty, TyKind, TypeTable};
+use super::{Collection, Layout, Ty, TyKind, TypeTable};
 use perry_mir::BuiltinHome;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -15,7 +15,10 @@ pub(super) enum Storage {
     Dictionary,
     Array,
     Tuple(Ty),
+    Collection(Collection),
     Native(BuiltinHome),
+    Regex,
+    Timer,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -27,7 +30,10 @@ impl TyKind {
             Self::Layout(Layout::Object { .. }) => Some(Storage::Dictionary),
             Self::Layout(Layout::Array(_)) => Some(Storage::Array),
             Self::Layout(Layout::Tuple(_)) => Some(Storage::Tuple(ty)),
+            Self::Layout(Layout::Collection { class, .. }) => Some(Storage::Collection(class)),
             Self::Native(home) => Some(Storage::Native(home)),
+            Self::Regex(_) => Some(Storage::Regex),
+            Self::Timer => Some(Storage::Timer),
             _ => None,
         }
     }

@@ -279,10 +279,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let members = self.types.ty_slice(span);
         self.types.union_family(members, reflective) == UnionFamily::Boxed
-            || members.iter().all(|&m| {
-                self.types.instance_test(m, "Array") == Some(true)
-                    || self.collection_kind(m).is_some()
-            })
     }
 
     pub(super) fn record_shape(&mut self, ty: Ty) -> Option<Ty> {

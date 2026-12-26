@@ -547,3 +547,16 @@ console.log("scalar-payload", cells.map(shown).join());
   const failed = async (): Promise<never> => parse("[1]") as never;
   failed().then((value) => console.log("unchecked", unmatched(parse('{"tag":"square"}')), cleared, JSON.stringify(value)));
 }
+
+{
+  const held = (kind: number) =>
+    kind === 0 ? new Map([["k", 1]]) : kind === 1 ? new Date(5) : kind === 2 ? /a(b)/ : [kind];
+  const told = [0, 1, 2, 3].map((kind) => {
+    const value = held(kind);
+    if (value instanceof Map) return value.get("k");
+    if (value instanceof Date) return value.getTime();
+    return value instanceof RegExp ? value.exec("cab")![1] : value[0];
+  });
+  const timer = (set: boolean) => (set ? setTimeout(() => {}, 0) : { set });
+  console.log("mixed-storage", told.join(), typeof timer(true), JSON.stringify(timer(false)));
+}
