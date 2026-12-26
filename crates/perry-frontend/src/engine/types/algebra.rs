@@ -7,8 +7,6 @@ pub(super) fn immediate(types: &TypeTable, a: Ty, b: Ty) -> Option<Ty> {
         _ if a == b => Some(a),
         (Ty::BOTTOM, t) | (t, Ty::BOTTOM) => Some(t),
         (Ty::NEVER, t) | (t, Ty::NEVER) => Some(t),
-        (Ty::OPEN, _) | (_, Ty::OPEN) => Some(Ty::OPEN),
-        (Ty::DYNAMIC, _) | (_, Ty::DYNAMIC) => Some(Ty::DYNAMIC),
         _ => {
             let left = types.form(a);
             let right = types.form(b);
