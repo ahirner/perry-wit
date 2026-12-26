@@ -205,6 +205,23 @@ impl<'s> FunctionBuilder<'s, '_> {
             .ok_or_else(|| internal!("unknown function {}", id))
     }
 
+    pub(super) fn bind_value(
+        &mut self,
+        ctx: &mut Context,
+        id: LocalId,
+        binding: BindingType,
+        value: Value,
+    ) -> Result<()> {
+        if let Some(crate::engine::Storage::Boxed { ty, local }) = self.local_storage(id) {
+            let layout = self.shapes.box_layout(ctx, ty, local)?;
+            return self.declare_cell(ctx, id, layout, value);
+        }
+        let slot = self.declare_slot(ctx, id, LocalBinding::slot(binding.carrier, binding))?;
+        let value = self.fit(ctx, value, binding.carrier)?;
+        self.store(ctx, slot, value);
+        Ok(())
+    }
+
     pub(super) fn bind_argument(
         &mut self,
         ctx: &mut Context,
@@ -215,20 +232,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             program::Parameter::Source(source)
             | program::Parameter::Arguments(source, _)
             | program::Parameter::Capture(source, _) => {
-                if let Some(crate::engine::Storage::Boxed { ty, local }) =
-                    self.local_storage(source.id)
-                {
-                    let layout = self.shapes.box_layout(ctx, ty, local)?;
-                    return self.declare_cell(ctx, source.id, layout, value);
-                }
-                let binding = param.binding;
-                let slot = self.declare_slot(
-                    ctx,
-                    source.id,
-                    LocalBinding::slot(binding.carrier, binding),
-                )?;
-                let value = self.fit(ctx, value, binding.carrier)?;
-                self.store(ctx, slot, value);
+                self.bind_value(ctx, source.id, param.binding, value)?;
             }
             program::Parameter::ClassEnvironment(id) => {
                 self.frame.class_environment = Some((id, value))

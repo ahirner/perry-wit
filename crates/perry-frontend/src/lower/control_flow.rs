@@ -276,8 +276,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let (Some(clause), Some(block)) = (catch, catch_block) {
             let exception = self.catch_exception(ctx, block);
             if let Some((id, _)) = &clause.param {
-                let binding = self.initialized_local(ctx, exception);
-                self.shapes.bindings.insert(*id, binding)?;
+                let binding = match self.local_storage(*id) {
+                    Some(crate::engine::Storage::Value(ty)) => self.shapes.resolved_binding(ty)?,
+                    _ => BindingType::plain(exception.get_type(ctx)),
+                };
+                self.bind_value(ctx, *id, binding, exception)?;
             }
             let handler = rethrow_block.or(self.handler);
             self.with_handler(ctx, handler, finally, |b, ctx| {

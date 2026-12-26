@@ -14,7 +14,7 @@ use swc_common::util::take::Take;
 use swc_common::{DUMMY_SP, GLOBALS, Globals, Mark, SyntaxContext};
 use swc_ecma_transforms_base::resolver;
 use swc_ecma_utils::ExprFactory;
-use swc_ecma_visit::{VisitMut, VisitMutWith};
+use swc_ecma_visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 mod calls;
 mod classes;
@@ -478,6 +478,21 @@ impl VisitMut for Prepare<'_> {
         }
     }
 
+    /// HIR lets a class share only the variables of a declaration.
+    fn visit_mut_catch_clause(&mut self, clause: &mut ast::CatchClause) {
+        if let Some(ast::Pat::Ident(name)) = &clause.param
+            && contains_class(&clause.body)
+        {
+            let prefix = self.analysis.names.prefix("catch");
+            let caught = ast::Ident::new_no_ctxt(format!("{prefix}reason").into(), DUMMY_SP);
+            let value = ast::Expr::from(caught.clone());
+            let shared = value.into_var_decl(ast::VarDeclKind::Let, name.clone().into());
+            clause.body.stmts.insert(0, shared.into());
+            clause.param = Some(caught.into());
+        }
+        clause.visit_mut_children_with(self);
+    }
+
     fn visit_mut_call_expr(&mut self, call: &mut ast::CallExpr) {
         call.visit_mut_children_with(self);
         methods::preserve_arguments(
@@ -510,6 +525,18 @@ impl VisitMut for Prepare<'_> {
         }
         classes::preserve_member(member);
     }
+}
+
+fn contains_class(block: &ast::BlockStmt) -> bool {
+    struct Classes(bool);
+    impl Visit for Classes {
+        fn visit_class(&mut self, _: &ast::Class) {
+            self.0 = true;
+        }
+    }
+    let mut classes = Classes(false);
+    block.visit_with(&mut classes);
+    classes.0
 }
 
 /// How many arrays of one item `value` nests.

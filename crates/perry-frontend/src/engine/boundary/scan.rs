@@ -2,9 +2,6 @@
 use super::*;
 use crate::source::constructors;
 
-static CAUGHT: std::sync::LazyLock<HirType> =
-    std::sync::LazyLock::new(|| HirType::Named("Error".into()));
-
 /// A stored global object can reach every intrinsic unless all reads of the
 /// local are named property accesses. Calling a method exposes it as `this`.
 #[derive(Default)]
@@ -226,13 +223,13 @@ impl<'h> ModuleIndex<'h> {
                     self.scan_stmts(scan, body, owner);
                     let end = self.expressions.end();
                     if let Some(catch) = catch {
-                        if let Some((id, _)) = &catch.param {
-                            self.ensure_local(
-                                *id,
-                                owner,
-                                &CAUGHT,
-                                hir_compat::declaration_flags(scan.declarations, *id),
-                            );
+                        if let Some((id, name)) = &catch.param {
+                            let flags = hir_compat::declaration_flags(scan.declarations, *id);
+                            let local = self.ensure_local(*id, owner, &HirType::Unknown, flags);
+                            scan.bindings
+                                .slot(owner)
+                                .push((local, Binding::Local(name)));
+                            scan.defined_locals.insert(*id as usize);
                         }
                         self.scan_stmts(scan, &catch.body, owner);
                     }

@@ -145,6 +145,27 @@ export {};
 }
 
 {
+  const reads: (() => unknown)[] = [];
+  for (let turn = 0; turn < 2; turn++) {
+    try {
+      throw new RangeError(`turn ${turn}`);
+    } catch (reason) {
+      reads.push(() => (reason as Error).message);
+    }
+    try {
+      throw turn;
+    } catch (reason) {
+      class Holder {
+        held = reason;
+      }
+      reads.push(() => reason, () => new Holder().held);
+      reason = turn ? null : [turn];
+    }
+  }
+  console.log("caught-captures", JSON.stringify(reads.map((read) => read())));
+}
+
+{
   const items = [{ tag: "A" }, { tag: "B" }];
   const source: Iterable<{ tag: string }> = { [Symbol.iterator]: () => items[Symbol.iterator]() };
   const copied: { tag: string }[] = [];
