@@ -75,7 +75,10 @@ impl Shapes<'_, Preparing<'_>> {
                 (Collection::Native(WeakRefPrototype), [_]) => {
                     Ok(perry_mir::WeakRefType::get(ctx).into())
                 }
-                _ if (TyKind::Layout(Layout::Collection { class, slots })).is_dynamic_view() => {
+                _ if (TyKind::Layout(Layout::Collection { class, slots }))
+                    .dynamic_view()
+                    .is_some() =>
+                {
                     Ok(perry_mir::JsonType::get(ctx).into())
                 }
                 _ => Err(self.unsupported_collection(ctx, class, arguments.len())),

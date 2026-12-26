@@ -377,27 +377,19 @@ impl TyKind {
         }
     }
 
-    pub(crate) fn generator(self) -> Option<(GeneratorKind, TypeListId)> {
-        let Self::Layout(Layout::Collection {
-            class: Collection::Native(home),
-            slots,
-        }) = self
-        else {
-            return None;
-        };
-        Some((GeneratorKind::of_home(home)?, slots))
-    }
-
-    /// A dynamic object whose elements have a known type.
-    pub(crate) fn is_dynamic_view(self) -> bool {
-        self.generator().is_some()
-            || matches!(
-                self,
-                Self::Layout(Layout::Collection {
-                    class: Collection::Iterable,
-                    ..
-                })
-            )
+    /// A dynamic object that yields values of a known type.
+    pub(crate) fn dynamic_view(self) -> Option<(GeneratorKind, TypeListId)> {
+        match self {
+            Self::Layout(Layout::Collection {
+                class: Collection::Iterable,
+                slots,
+            }) => Some((GeneratorKind::Sync, slots)),
+            Self::Layout(Layout::Collection {
+                class: Collection::Native(home),
+                slots,
+            }) => Some((GeneratorKind::of_home(home)?, slots)),
+            _ => None,
+        }
     }
 
     pub(crate) fn home(self) -> Option<BuiltinHome> {

@@ -9,7 +9,7 @@ impl TypeTable {
             | TyKind::Layout(Layout::Function(Callee::Constructor(_) | Callee::Declared { .. })) => {
                 true
             }
-            kind => kind.is_dynamic_view(),
+            kind => kind.dynamic_view().is_some(),
         }
     }
 

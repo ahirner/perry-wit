@@ -447,7 +447,7 @@ impl<'h> Solver<'h, '_> {
 
     /// The type of a slot declared as `declared` that receives `value`. A value keeps its objects.
     pub(super) fn stored_layout(&mut self, declared: Ty, value: Ty) -> Ty {
-        if value == Ty::DYNAMIC && self.types.kind(declared).is_dynamic_view() {
+        if value == Ty::DYNAMIC && self.types.kind(declared).dynamic_view().is_some() {
             return declared;
         }
         if self.types.is_open(declared) {

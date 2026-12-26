@@ -58,11 +58,7 @@ pub(crate) fn iterated_element(types: &mut TypeTable, ty: Ty) -> Option<Ty> {
         kind if let Some(ops) = kind.typed_array() => {
             Some(if ops.bigint() { Ty::BIGINT } else { Ty::NUMBER })
         }
-        TyKind::Layout(Layout::Collection {
-            class: Collection::Iterable,
-            slots,
-        }) => types.ty_slice(slots).first().copied(),
-        kind if let Some((generator, slots)) = kind.generator() => {
+        kind if let Some((generator, slots)) = kind.dynamic_view() => {
             let yielded = types.ty_slice(slots).first().copied();
             let yielded = yielded.unwrap_or(Ty::DYNAMIC);
             (generator == GeneratorKind::Sync).then(|| {

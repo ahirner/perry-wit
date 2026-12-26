@@ -299,7 +299,7 @@ impl<'h> Solver<'h, '_> {
             }
         }
         if overridden
-            || self.types.kind(source).is_dynamic_view()
+            || self.types.kind(source).dynamic_view().is_some()
             || matches!(source, Ty::DYNAMIC | Ty::OPEN)
                 && (self
                     .facts
