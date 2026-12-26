@@ -441,7 +441,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Some(Layout::Instance { .. } | Layout::Function(Callee::Constructor(_)))
             )
         });
-        let boxed = self.boxed_members(receiver);
+        let item = self.types.item(receiver, indexed);
+        let boxed = item == Item::Boxed || self.boxed_members(receiver);
         if boxed || is_class {
             self.record_key(s.inst, receiver, (key, idx_ty), MemberRead::Exact);
             if !self.is_index(idx_ty) {
@@ -467,7 +468,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.make_dynamic(obj_def);
             return Ok(Ty::DYNAMIC);
         }
-        let result = match self.types.item(receiver, indexed, boxed) {
+        let result = match item {
             Item::Slot(slot) => slot,
             Item::Boxed => Ty::DYNAMIC,
             Item::Unknown => Ty::OPEN,

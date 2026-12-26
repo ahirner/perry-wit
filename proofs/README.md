@@ -30,6 +30,7 @@
 | [Type coverage](algebra.rs) | R2 | A positive answer means that the wide type admits every value of the narrow one. The summary of a type reports exactly whether it holds references and whether it lists functions. | A negative answer can be conservative. |
 | [Absent members](fields.rs) | R2 | Adding absences keeps every value and admits the added states. Removing them reports exactly the named states that the type admits. The rest of the type has none of them, unless it admits every value. | The caller names the states. |
 | [List items](unions.rs) | R2 | The item type of a list holds the values of each of its slots, and names no other object. | Every other type has dynamic items. |
+| [Indexed items](unions.rs) | R2 | An index uses the item slot of a layout, or else the boxed form of the value. The type of the item stays unknown only while the value has no type or layout. | The solver supplies the slot. Lowering boxes the receiver. |
 | [Slots](slots.rs) | R2 | Storing a value keeps everything that the slot admits and adds every value that passes the slot's check. A slot that holds no present value checks nothing. | Generated code performs the check. |
 | [Stored types](locations.rs) | R2 | A write changes one slot. The slot then holds what it held and the new value, names no other object, and wakes its readers if it changed. | `Facts::set` replaces a type. The solver uses it to box a slot and to type a caught value. |
 | [Creation sites](rows.rs) | R2 | A site that has a row keeps it, whichever rows are added later. The location of the objects that an expression creates is part of its row. | The solver reads and fills the contents of a row. |
@@ -287,6 +288,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Dictionary::set` | Append a row for a key that the dictionary has | `cases/inferred_dictionaries.ts` |
 | `Dictionary::remove` | Ignore the deletion | `cases/inferred_dictionaries.ts` |
 | `TypeTable::element` | Report no items for a tuple | List items |
+| `TypeTable::item` | Leave the item of a union unknown | Indexed items |
 | `with_absences` | Omit `null` when both states are added | Absent members |
 | `TypeTable::partition_absences` | Report only the last removed state | Absent members |
 | `TypeTable::join_fields` | Join a field with itself or drop a field that only the right record has | Object layouts |

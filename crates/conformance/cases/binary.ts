@@ -151,3 +151,18 @@ try { view.getUint8(0); } catch (e) { console.log("detached view", e instanceof 
   original[0] = 5;
   console.log("cloned bytes", copied.join());
 }
+
+{
+  type Data = string | Uint8Array;
+  type Shape = { kind: "circle"; radius: number } | { kind: "square"; side: string };
+  const load = (binary: boolean): Data => binary ? new Uint8Array([1, 2]) : "ab";
+  const first = (data: Data) => data[0];
+  const bytes = load(true);
+  (bytes as Uint8Array)[1] = 7;
+  if (bytes instanceof Uint8Array) bytes[0]++;
+  const make = (round: boolean): Shape =>
+    round ? { kind: "circle", radius: 1 } : { kind: "square", side: "s" };
+  const field = (shape: Shape, key: string) => (shape as any)[key];
+  console.log("union items", first(bytes), first(load(false)), (bytes as Uint8Array)[1],
+    field(make(true), "radius"), field(make(false), "side"), field(make(false), "radius"));
+}

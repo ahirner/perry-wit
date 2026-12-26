@@ -49,12 +49,12 @@ impl TypeTable {
     }
 
     /// Where an index into `ty` finds its item, given the slot that its layout has for items.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures reads(self, _ty, slot, out)))]
-    pub(in crate::engine) fn item(&self, _ty: Ty, slot: Option<Ty>, boxed: bool) -> Item {
-        match slot {
-            Some(slot) => Item::Slot(slot),
-            None if boxed => Item::Boxed,
-            None => Item::Unknown,
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures reads(self, ty, slot, out)))]
+    pub(in crate::engine) fn item(&self, ty: Ty, slot: Option<Ty>) -> Item {
+        match (slot, self.kind(ty)) {
+            (Some(slot), _) => Item::Slot(slot),
+            (None, TyKind::Bottom | TyKind::Never | TyKind::Open) => Item::Unknown,
+            (None, _) => Item::Boxed,
         }
     }
 }

@@ -102,11 +102,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         if reflective {
             self.make_dynamic(receiver);
         }
-        if property == Some(Ty::DYNAMIC)
+        let boxed = property == Some(Ty::DYNAMIC)
+            || property.is_none() && self.boxed_item(receiver, key)
             || receiver == Ty::DYNAMIC
             || self.empty_record(receiver)
-            || reflective
-        {
+            || reflective;
+        if boxed {
             self.record_site(s.inst, expr, SiteResolution::DynamicMember(None));
             self.record_coercion(s.inst, value, ty, Ty::DYNAMIC);
             return Ok(ty);
@@ -124,6 +125,15 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.coerce_array_write(s.inst, receiver, std::slice::from_ref(value), &[ty]);
         }
         Ok(ty)
+    }
+
+    fn boxed_item(&mut self, receiver: Ty, key: hir_compat::MemberKey<'h>) -> bool {
+        let Some(index) = key.expression() else {
+            return false;
+        };
+        let position = hir_compat::tuple_position(index);
+        let slot = builtins::index_type(self.types, receiver, position);
+        self.types.item(receiver, slot) == Item::Boxed
     }
 
     pub(super) fn coerce_numeric(&mut self, reader: InstanceId, ty: Ty) -> Result<Ty> {
