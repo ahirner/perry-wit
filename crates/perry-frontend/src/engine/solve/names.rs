@@ -470,7 +470,11 @@ impl<'h> Solver<'h, '_> {
         match self.utility(name, &arguments) {
             Some(ty) => ty,
             None if record || union_utility(name) => Ty::OPEN,
-            None => self.types.generic(id, &arguments),
+            None if name == "PromiseSettledResult" && arguments.len() == 1 => Ty::DYNAMIC,
+            None => {
+                let class = Collection::named(self.ctx, id);
+                self.types.collection(class, &arguments)
+            }
         }
     }
 

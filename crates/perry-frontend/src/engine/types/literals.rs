@@ -1,5 +1,5 @@
 //! Literal types and statically decidable JavaScript tests.
-use super::{ScalarEquality, Ty, TyKind, TypeTable, known, scalar_equality};
+use super::{Collection, ScalarEquality, Ty, TyKind, TypeTable, known, scalar_equality};
 use crate::shapes;
 use perry_hir::ir::CompareOp;
 use perry_mir::{BuiltinHome as Home, CompareKind};
@@ -80,7 +80,7 @@ impl TypeTable {
     /// `Date` or `Uint8Array`, when every alternative decides it alike: a value of a built-in
     /// type is an instance of its own class only, and a primitive, a function or a plain object
     /// of none. An instance of a source class may extend `class`, which leaves the test open.
-    pub(crate) fn instance_test(&self, ctx: &Context, ty: Ty, class: &str) -> Option<bool> {
+    pub(crate) fn instance_test(&self, ty: Ty, class: &str) -> Option<bool> {
         if self
             .alternatives(ty)
             .iter()
@@ -94,20 +94,15 @@ impl TypeTable {
         ) {
             return Some(
                 self.kind(ty)
-                    .iterator_view(ctx)
+                    .iterator_view()
                     .is_some_and(|view| class == "NativeCursor" || class == view.brand()),
             );
         }
         let class = Home::class(class).filter(|&home| has_instance_type(home))?;
-        self.builtin_test(ctx, ty, |home| home == class)
+        self.builtin_test(ty, |home| home == class)
     }
 
-    pub(crate) fn builtin_test(
-        &self,
-        ctx: &Context,
-        ty: Ty,
-        matches: impl Fn(Home) -> bool,
-    ) -> Option<bool> {
+    pub(crate) fn builtin_test(&self, ty: Ty, matches: impl Fn(Home) -> bool) -> Option<bool> {
         known(
             &mut self.alternatives(ty).iter().map(|&t| match self.kind(t) {
                 TyKind::Array(_) | TyKind::Tuple(_) => Some(matches(Home::ArrayPrototype)),
@@ -118,7 +113,10 @@ impl TypeTable {
                 kind => {
                     let home = match kind {
                         TyKind::Native(home) => Some(home),
-                        TyKind::Generic { base, .. } => Home::class(base.get(ctx)),
+                        TyKind::Collection {
+                            class: Collection::Native(home),
+                            ..
+                        } => Some(home),
                         _ => None,
                     };
                     match home.filter(|&home| has_instance_type(home)) {

@@ -357,7 +357,7 @@ impl<'h> Solver<'h, '_> {
             .iter()
             .any(|&member| match self.types.class_of(member) {
                 Some(id) => self.class_resolves_natively(self.class_insts[id].class),
-                None => self.types.builtin_test(self.ctx, member, |_| true) != Some(false),
+                None => self.types.builtin_test(member, |_| true) != Some(false),
             })
     }
 

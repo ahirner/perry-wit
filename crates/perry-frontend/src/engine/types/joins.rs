@@ -90,9 +90,9 @@ impl TypeTable {
                     (None, None) => None,
                 },
             },
-            (TyKind::Generic { base, args }, TyKind::Generic { args: others, .. }) => {
-                let args = self.join_each(args, others);
-                TyKind::Generic { base, args }
+            (TyKind::Collection { class, slots }, TyKind::Collection { slots: others, .. }) => {
+                let slots = self.join_each(slots, others);
+                TyKind::Collection { class, slots }
             }
             (TyKind::Instance { class, fields }, TyKind::Instance { fields: others, .. }) => {
                 let fields = self.join_fields(fields, others);

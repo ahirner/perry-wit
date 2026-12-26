@@ -7,7 +7,7 @@ use laws::boxed;
 pub(super) open spec fn of_one_object(a: TyKind, b: TyKind) -> bool {
     a.sound() && b.sound() && match (a, b) {
         (TyKind::Object { .. }, TyKind::Object { .. }) | (TyKind::Promise(..), TyKind::Promise(..)) => true,
-        (TyKind::Generic { base: b, args: x }, TyKind::Generic { base: c, args: y }) => b == c && items(x).len() == items(y).len(),
+        (TyKind::Collection { class: b, slots: x }, TyKind::Collection { class: c, slots: y }) => b == c && items(x).len() == items(y).len(),
         (TyKind::Instance { class: a, .. }, TyKind::Instance { class: b, .. }) => a == b,
         _ => a is Bottom || b is Bottom || a.lists() && b.lists(),
     }
@@ -20,7 +20,7 @@ pub(crate) open spec fn widens(list: Seq<Ty>, a: TyKind, j: TyKind) -> bool {
         (TyKind::Array(x), TyKind::Array(y)) => stores(list, x, y),
         (TyKind::Tuple(x), TyKind::Array(y)) => all_stored(list, items(x), items(x).len() as int, y),
         (TyKind::Tuple(x), TyKind::Tuple(y)) => pairwise(list, items(x), items(y), items(x).len() as int) && items(x).len() == items(y).len(),
-        (TyKind::Generic { base: b, args: x }, TyKind::Generic { base: c, args: y }) => b == c && pairwise(list, items(x), items(y), items(x).len() as int) && items(x).len() == items(y).len(),
+        (TyKind::Collection { class: b, slots: x }, TyKind::Collection { class: c, slots: y }) => b == c && pairwise(list, items(x), items(y), items(x).len() as int) && items(x).len() == items(y).len(),
         (TyKind::Promise(x, r), TyKind::Promise(y, q)) => stores(list, x, y) && within(r, q),
         (TyKind::Object { props: x, index: i }, TyKind::Object { props: y, index: k }) =>
             carries(list, props(x), props(y)) && (i matches Some(e) ==> k matches Some(f) && stores(list, e, f)),

@@ -226,11 +226,10 @@ impl TypeTable {
                     values.into_iter().all(|value| accepts(self, wanted, value))
                 })
             }
-            (wanted @ TyKind::Generic { base, .. }, kind @ TyKind::Generic { base: other, .. })
-                if base == other =>
-            {
-                self.accepts_slots(wanted, kind, accepts)
-            }
+            (
+                wanted @ TyKind::Collection { class, .. },
+                kind @ TyKind::Collection { class: other, .. },
+            ) if class == other => self.accepts_slots(wanted, kind, accepts),
             (wanted @ TyKind::Array(_), kind @ TyKind::Array(_))
             | (wanted @ TyKind::Tuple(_), kind @ TyKind::Tuple(_)) => {
                 self.accepts_slots(wanted, kind, accepts)

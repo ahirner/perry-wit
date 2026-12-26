@@ -1,9 +1,8 @@
 //! Object locations. Every object has one layout, and its slots may name any object.
 use super::{
-    BitSet, Callee, ChildPairs, ClassInstId, Idx, IdxVec, NameId, ObjectId, ObjectProp,
+    BitSet, Callee, ChildPairs, ClassInstId, Collection, Idx, IdxVec, NameId, ObjectId, ObjectProp,
     PropertiesId, Ty, TyKind, TypeTable,
 };
-use crate::shapes::TypeName;
 use rustc_hash::FxHashMap as HashMap;
 use std::cell::{Cell, RefCell};
 
@@ -30,7 +29,7 @@ enum Shape {
     List,
     Tuple,
     Promise,
-    Generic(TypeName),
+    Collection(Collection),
     Record(Vec<(NameId, bool)>, bool),
     Instance(ClassInstId),
     Other(TyKind),
@@ -407,7 +406,7 @@ impl TypeTable {
             TyKind::Array(_) => Shape::List,
             TyKind::Tuple(_) => Shape::Tuple,
             TyKind::Promise(..) => Shape::Promise,
-            TyKind::Generic { base, .. } => Shape::Generic(base),
+            TyKind::Collection { class, .. } => Shape::Collection(class),
             TyKind::Object { props, index } => Shape::Record(
                 (self.object_slice(props).iter())
                     .map(|field| (field.name, field.optional))
@@ -459,12 +458,12 @@ impl TypeTable {
                     })
             }
             (
-                TyKind::Generic { base, args },
-                TyKind::Generic {
-                    base: other,
-                    args: others,
+                TyKind::Collection { class, slots },
+                TyKind::Collection {
+                    class: other,
+                    slots: others,
                 },
-            ) => base == other && self.ty_slice(args).len() == self.ty_slice(others).len(),
+            ) => class == other && self.ty_slice(slots).len() == self.ty_slice(others).len(),
             (TyKind::Promise(..), TyKind::Promise(..)) => true,
             (TyKind::Instance { class: a, .. }, TyKind::Instance { class: b, .. }) => a == b,
             _ => left.lists() && right.lists(),

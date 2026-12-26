@@ -30,7 +30,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 Some(declared)
             }
-            _ if value == Ty::DYNAMIC && builtins::dynamic_view(self.ctx, self.types, declared) => {
+            _ if value == Ty::DYNAMIC && self.types.kind(declared).is_dynamic_view() => {
                 Some(declared)
             }
             _ => None,

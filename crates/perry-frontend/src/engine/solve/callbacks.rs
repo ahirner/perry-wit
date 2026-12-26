@@ -42,8 +42,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if !self.types.has_func(item.ty)
                 && !matches!(arg, Expr::Closure { .. } | Expr::FuncRef(_))
             {
-                let names = builtins::iterated_element(self.ctx, self.types, item.ty)
-                    .unwrap_or(Ty::DYNAMIC);
+                let names = builtins::iterated_element(self.types, item.ty).unwrap_or(Ty::DYNAMIC);
                 self.read_listed_keys(s.inst, names);
             }
             item

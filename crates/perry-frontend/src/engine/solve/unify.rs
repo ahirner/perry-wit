@@ -406,10 +406,10 @@ impl<'h> Solver<'h, '_> {
                     self.match_fields(matcher, scope, std::iter::empty(), Some(value), actual);
                 }
                 _ => {
-                    if let TyKind::Generic { base, args } = self.types.kind(actual)
-                        && base == name
+                    if let TyKind::Collection { class, slots } = self.types.kind(actual)
+                        && class == Collection::named(self.ctx, name)
                     {
-                        for (ty, &argument) in written.iter().zip(self.types.ty_slice(args)) {
+                        for (ty, &argument) in written.iter().zip(self.types.ty_slice(slots)) {
                             matcher.push(ty, scope, argument);
                         }
                     }

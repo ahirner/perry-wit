@@ -146,11 +146,6 @@ impl Shapes<'_, Preparing<'_>> {
                 let cases = self.types.source.variant_cases(span).to_vec();
                 self.variant_layout(ctx, cases, visiting)?
             }
-            TyKind::Generic { base: id, .. }
-                if matches!(id.get(ctx).as_str(), "WeakMap" | "WeakSet") =>
-            {
-                perry_mir::WeakCollectionType::get(ctx).into()
-            }
             TyKind::Integer(domain) => {
                 return Ok(BindingType::integer(
                     ctx,
@@ -189,18 +184,8 @@ impl Shapes<'_, Preparing<'_>> {
             }
             TyKind::Union(_) if let Some(callable) = self.callable_type(ctx, ty)? => callable,
             TyKind::Caught(_) => perry_mir::ExceptionType::get(ctx).into(),
-            TyKind::Generic { base, args } => {
-                let name = base.get(ctx);
-                match self.builtin_generic(ctx, name, args, visiting)? {
-                    Some(carrier) => carrier,
-                    None if self.types.source.ty_slice(args).is_empty() => {
-                        return Err(self.unsupported_name(name));
-                    }
-                    None => bail_diag!(
-                        codes::UNSUPPORTED_TYPE,
-                        "unresolved generic type {name} is not supported yet"
-                    ),
-                }
+            TyKind::Collection { class, slots } => {
+                self.collection_carrier(ctx, class, slots, visiting)?
             }
             TyKind::Union(span) => {
                 let members = self.types.source.ty_slice(span).to_vec();

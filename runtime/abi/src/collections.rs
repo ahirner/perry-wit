@@ -29,8 +29,8 @@ impl CollectionKind {
             .find(|k| k.descriptor() == code)
     }
 
-    pub fn from_type_name(name: &str) -> Option<Self> {
-        match Home::prototype(name).first()? {
+    pub fn of_home(home: Home) -> Option<Self> {
+        match home {
             Home::MapPrototype => Some(Self::Map),
             Home::SetPrototype => Some(Self::Set),
             _ => None,
@@ -218,12 +218,6 @@ pub enum IterableRecord {
 }
 
 impl IterableRecord {
-    pub fn from_type_name(name: &str) -> Option<Self> {
-        CollectionKind::from_type_name(name)
-            .map(Self::Collection)
-            .or_else(|| IteratorView::from_name(name).map(Self::Iterator))
-    }
-
     pub fn view(self) -> IteratorView {
         match self {
             Self::Collection(kind) => IteratorView::Collection(kind.default_view()),

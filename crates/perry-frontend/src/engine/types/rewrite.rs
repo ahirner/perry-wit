@@ -23,7 +23,7 @@ impl TyKind {
             Self::Function(Callee::Declared { params, result, .. }) => {
                 (&[], types.object_slice(params), Some(result))
             }
-            Self::Tuple(id) | Self::Union(id) | Self::Generic { args: id, .. } => {
+            Self::Tuple(id) | Self::Union(id) | Self::Collection { slots: id, .. } => {
                 (types.ty_slice(id), &[], None)
             }
             _ => (&[], &[], None),
@@ -53,7 +53,7 @@ impl ChildPairs {
             | (Object { .. }, Object { .. })
             | (Tuple(_), Tuple(_))
             | (Function(Callee::Declared { .. }), Function(Callee::Declared { .. })) => {}
-            (Generic { base: a, .. }, Generic { base: b, .. }) if a == b => {}
+            (Collection { class: a, .. }, Collection { class: b, .. }) if a == b => {}
             (Instance { class: a, .. }, Instance { class: b, .. }) if a == b => {}
             _ => return None,
         }
@@ -177,7 +177,7 @@ pub(in crate::engine) fn try_map_slots<C: TypeContext + ?Sized, E>(
         TyKind::Object {
             index: Some(index), ..
         } => *index = map(ctx, Slot::Terminal, *index)?,
-        TyKind::Tuple(span) | TyKind::Union(span) | TyKind::Generic { args: span, .. } => {
+        TyKind::Tuple(span) | TyKind::Union(span) | TyKind::Collection { slots: span, .. } => {
             let mut items = ctx.types().ty_slice(*span).to_vec();
             for (i, item) in items.iter_mut().enumerate() {
                 *item = map(ctx, Slot::Item(i), *item)?;

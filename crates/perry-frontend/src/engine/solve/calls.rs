@@ -95,11 +95,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Some(field)
                 }
             }
-            TyKind::Generic {
-                base,
-                args: parameters,
+            TyKind::Collection {
+                class: Collection::Native(home),
+                slots: parameters,
             } => {
-                let kind = crate::source::CollectionKind::from_type_name(base.get(self.ctx))?;
+                let kind = crate::source::CollectionKind::of_home(home)?;
                 let entry = kind.entry(self.types.ty_slice(parameters))?;
                 if op == SetCollectionSlot {
                     return Some(Ty::VOID);
@@ -503,7 +503,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             return Ok(Ty::BOTTOM);
                         }
                         if let Intrinsic(op, _) = runtime_call {
-                            let tested = self.types.builtin_test(self.ctx, ty, |home| {
+                            let tested = self.types.builtin_test(ty, |home| {
                                 let ops = perry_mir::ValueKind::of_home(home)
                                     .and_then(perry_mir::ValueKind::typed_array);
                                 ops.is_some_and(|ops| {
@@ -566,8 +566,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     MapStorage(source) => {
                         let input = self.operand(source).ty;
                         let storage = self.settled(input);
-                        let row = builtins::iterated_element(self.ctx, self.types, storage)
-                            .unwrap_or(Ty::BOTTOM);
+                        let row =
+                            builtins::iterated_element(self.types, storage).unwrap_or(Ty::BOTTOM);
                         // A classifier that never returns needs a concrete representation for the empty Map.
                         let row = if row == Ty::NEVER {
                             let values = self.types.array(Ty::DYNAMIC);
@@ -586,15 +586,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let &[key, value, _, _] = self.types.ty_slice(fields) else {
                             return Err(Diagnostic::internal("invalid Map storage row"));
                         };
-                        let name = shapes::TypeName::new(self.ctx, "Map".into());
-                        return Ok(self.types.generic(name, &[key, value]));
+                        let map = Collection::Native(Home::MapPrototype);
+                        return Ok(self.types.collection(map, &[key, value]));
                     }
                     Iterator(input, view) => {
                         let source = self.settled(self.operand(input).ty);
                         let home = view.home();
-                        if let Some(view) =
-                            builtins::iterator_view(self.ctx, self.types, source, view)
-                        {
+                        if let Some(view) = builtins::iterator_view(self.types, source, view) {
                             let iterator = self.created(s.inst, expr, view);
                             self.share_slots(source, iterator);
                             return Ok(iterator);
@@ -606,9 +604,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                     Is(class) => {
                         // Whether the instance's types prove the value an instance of the class.
-                        let known = arg_tys.first().is_some_and(|&ty| {
-                            self.types.instance_test(self.ctx, ty, class) == Some(true)
-                        });
+                        let known = arg_tys
+                            .first()
+                            .is_some_and(|&ty| self.types.instance_test(ty, class) == Some(true));
                         return Ok(self.fold_bool(s.inst, expr, known));
                     }
                     Intrinsic(op, _) => {
@@ -620,8 +618,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         if op == perry_mir::Intrinsic::JsonHasBrand
                             && let [input, Expr::String(class)] = args
                             && let Some(known) =
-                                self.types
-                                    .instance_test(self.ctx, self.operand(input).ty, class)
+                                self.types.instance_test(self.operand(input).ty, class)
                         {
                             return Ok(self.fold_bool(s.inst, expr, known));
                         }

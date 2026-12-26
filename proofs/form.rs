@@ -19,9 +19,9 @@ impl Kind for TyKind {
     open(crate) spec fn object(self) -> Option<ObjectId> { match self { TyKind::At(o) => Some(o), _ => None } }
     open(crate) spec fn union(self) -> bool { self is Union }
     open(crate) spec fn slotted(self) -> bool {
-        self.lists() || self is Object || self is Instance || self is Generic || self is Promise || self is Caught || self matches TyKind::Function(Callee::Declared { .. }) || self is Union
+        self.lists() || self is Object || self is Instance || self is Collection || self is Promise || self is Caught || self matches TyKind::Function(Callee::Declared { .. }) || self is Union
     }
-    open(crate) spec fn layout(self) -> bool { self is Bottom || self.lists() || self is Object || self is Instance || self is Generic || self is Promise || self is Function }
+    open(crate) spec fn layout(self) -> bool { self is Bottom || self.lists() || self is Object || self is Instance || self is Collection || self is Promise || self is Function }
 }
 impl Contents for TyKind {
     /// Both types admit the same values.
@@ -32,7 +32,7 @@ impl Contents for TyKind {
     open(crate) spec fn alike(self, other: Self) -> bool {
         match (self, other) {
             (TyKind::Promise(v, r), TyKind::Promise(w, q)) => Self::same(v, w) && Self::same(r, q),
-            (TyKind::Generic { base: b, args: x }, TyKind::Generic { base: c, args: y }) => b == c && items(x).len() == items(y).len(),
+            (TyKind::Collection { class: b, slots: x }, TyKind::Collection { class: c, slots: y }) => b == c && items(x).len() == items(y).len(),
             (TyKind::Instance { class: a, .. }, TyKind::Instance { class: b, .. }) => a == b,
             (TyKind::Array(_), TyKind::Array(_)) | (TyKind::Tuple(_), TyKind::Tuple(_)) | (TyKind::Object { .. }, TyKind::Object { .. })
             | (TyKind::Function(Callee::Declared { .. }), TyKind::Function(Callee::Declared { .. })) | (TyKind::Caught(_), TyKind::Caught(_)) => true,
@@ -59,7 +59,7 @@ pub(crate) open spec fn fits(ty: Ty, v: Content) -> bool decreases v, 0nat {
         (TyKind::Caught(reason), Content::Caught(v)) => admits(reason, *v),
         (TyKind::At(o), Content::Object(r)) => root(o) == r,
         (TyKind::Timer | TyKind::Native(_) | TyKind::Integer(_) | TyKind::WitCarrier(_) | TyKind::Variant(_) | TyKind::Function(_) | TyKind::Instance { .. }
-        | TyKind::Array(_) | TyKind::Tuple(_) | TyKind::Object { .. } | TyKind::Generic { .. } | TyKind::Promise(..), Content::Other(kind, _)) => settled(form::<TyKind>(ty)) == kind,
+        | TyKind::Array(_) | TyKind::Tuple(_) | TyKind::Object { .. } | TyKind::Collection { .. } | TyKind::Promise(..), Content::Other(kind, _)) => settled(form::<TyKind>(ty)) == kind,
         _ => false,
     }
 }

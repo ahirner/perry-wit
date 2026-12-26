@@ -325,13 +325,13 @@ impl TypeTable {
         let span = self.type_list(items);
         self.intern_kind(TyKind::Tuple(span))
     }
-    pub(crate) fn generic(&mut self, base: shapes::TypeName, args: &[Ty]) -> Ty {
-        let args = self.type_list(args);
-        self.generic_with_args(base, args)
+    pub(crate) fn collection(&mut self, class: Collection, slots: &[Ty]) -> Ty {
+        let slots = self.type_list(slots);
+        self.collection_of(class, slots)
     }
 
-    pub(super) fn generic_with_args(&mut self, base: shapes::TypeName, args: TypeListId) -> Ty {
-        self.intern_kind(TyKind::Generic { base, args })
+    pub(super) fn collection_of(&mut self, class: Collection, slots: TypeListId) -> Ty {
+        self.intern_kind(TyKind::Collection { class, slots })
     }
     pub(crate) fn property(&mut self, name: &str, ty: Ty, optional: bool) -> ObjectProp {
         ObjectProp {

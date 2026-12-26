@@ -56,7 +56,10 @@ pub(in crate::engine) fn host_input<C: TypeContext + ?Sized>(
             types.types().promise(value)
         }
         // A stream takes the chunks that the host reads from it.
-        TyKind::Generic { base, .. } if base.get(ctx) == "ReadableStream" => ty,
+        TyKind::Collection {
+            class: Collection::Native(BuiltinHome::ReadableStreamPrototype),
+            ..
+        } => ty,
         _ => {
             let input = types.map_children(ty, slot);
             let absent = types.types().strip_nullish(input).1;
@@ -187,10 +190,8 @@ impl TypeTable {
             Contract::Bytes => self.native(BuiltinHome::Uint8ArrayPrototype),
             Contract::ByteStream => {
                 let bytes = self.native(BuiltinHome::Uint8ArrayPrototype);
-                self.generic(
-                    shapes::TypeName::new(ctx, "ReadableStream".into()),
-                    &[bytes],
-                )
+                let stream = Collection::Native(BuiltinHome::ReadableStreamPrototype);
+                self.collection(stream, &[bytes])
             }
             Contract::Future(item) => {
                 let value = item.unwrap_or(Ty::VOID);

@@ -94,7 +94,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Ty> {
         self.clear_site(s.inst, expr);
         let ty = self.eval_expr(s, value)?;
-        Ok(match self.types.instance_test(self.ctx, ty, class) {
+        Ok(match self.types.instance_test(ty, class) {
             Some(known) => self.fold_bool(s.inst, expr, known),
             None => Ty::BOOLEAN,
         })
@@ -143,7 +143,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn narrow_array(&mut self, ty: Ty, truth: bool) -> Ty {
         let mut narrowed = Ty::BOTTOM;
         for member in self.types.alternatives(ty).to_vec() {
-            if (self.types.instance_test(self.ctx, member, "Array")) != Some(!truth) {
+            if (self.types.instance_test(member, "Array")) != Some(!truth) {
                 narrowed = self.types.join(narrowed, member);
             }
         }
@@ -186,7 +186,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let named = |c: &crate::engine::boundary::ClassInfo<'_>| c.declaration.name == class;
         if !self.index.classes.values().any(named) {
-            let Some(known) = self.types.instance_test(self.ctx, value, class) else {
+            let Some(known) = self.types.instance_test(value, class) else {
                 return Ok(Ty::BOOLEAN);
             };
             if self.hides_builtin(s.inst, object, value, None) {

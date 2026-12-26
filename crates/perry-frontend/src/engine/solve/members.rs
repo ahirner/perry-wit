@@ -188,10 +188,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         use crate::source::CollectionKind::{Map, Set};
         let kind = constructor.kind;
         let weak = constructor.name != kind.name();
+        let name = shapes::TypeName::new(self.ctx, constructor.name.into());
+        let class = Collection::named(self.ctx, name);
         let declared = if !constructor.types.is_empty() {
             let arguments = self.eval_type_args(s.inst, constructor.types);
-            let base = shapes::TypeName::new(self.ctx, constructor.name.into());
-            Some(self.types.generic(base, &arguments))
+            Some(self.types.collection(class, &arguments))
         } else {
             let expected = expected.map(|ty| {
                 let present = self.types.strip_nullish(ty).0;
@@ -199,7 +200,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             });
             expected.filter(|&ty| {
                 constructor.args.is_empty()
-                    && matches!(self.types.kind(ty), TyKind::Generic { base, .. } if base.get(self.ctx) == constructor.name)
+                    && matches!(self.types.kind(ty), TyKind::Collection { class: declared, .. } if declared == class)
                     && !self.types.is_open(ty)
             })
         };
@@ -225,10 +226,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         };
         let declared = declared.unwrap_or_else(|| {
-            let base = shapes::TypeName::new(self.ctx, constructor.name.into());
             let slots = [Ty::DYNAMIC; 2];
             self.types
-                .generic(base, &slots[..if kind == Map { 2 } else { 1 }])
+                .collection(class, &slots[..if kind == Map { 2 } else { 1 }])
         });
         let ty = if weak {
             self.created(s.inst, expr, declared)
@@ -275,12 +275,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         use crate::engine::types::UnionFamily;
         let reflective = |id: ClassInstId| self.class_insts[id].mode.reflective();
         let TyKind::Union(span) = self.types.kind(ty) else {
-            return self.types.boxed_member(self.ctx, ty, reflective);
+            return self.types.boxed_member(ty, reflective);
         };
         let members = self.types.ty_slice(span);
-        self.types.union_family(self.ctx, members, reflective) == UnionFamily::Boxed
+        self.types.union_family(members, reflective) == UnionFamily::Boxed
             || members.iter().all(|&m| {
-                self.types.instance_test(self.ctx, m, "Array") == Some(true)
+                self.types.instance_test(m, "Array") == Some(true)
                     || self.collection_kind(m).is_some()
             })
     }
@@ -353,7 +353,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let kind = self.types.kind(receiver);
         kind.is_array()
             || self.iterable_record(kind).is_some()
-            || kind.home(self.ctx).is_some_and(|home| {
+            || kind.home().is_some_and(|home| {
                 perry_mir::ValueKind::of_home(home).is_some_and(|kind| {
                     kind.typed_array().is_some()
                         || matches!(
@@ -795,7 +795,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let reflective_class = class.is_some_and(|id| self.reflective_instance(inst, id));
         let boxed = self.boxed_members(stripped)
             || reflective_class
-            || self.types.kind(stripped).iterator_view(self.ctx).is_some()
+            || self.types.kind(stripped).iterator_view().is_some()
                 && self.iterator_member(inst, site, property);
         if stripped == Ty::OPEN || boxed {
             self.record_site(inst, site, SiteResolution::DynamicMember(None));

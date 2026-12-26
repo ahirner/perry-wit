@@ -1,6 +1,6 @@
 //! Built-in expression, method, property, and constructor typing over dense `Ty`.
-use super::types::{Callee, Ty, TyKind, TypeTable};
-use crate::{Absence, shapes, source::CollectionKind};
+use super::types::{Callee, Collection, Ty, TyKind, TypeTable};
+use crate::Absence;
 use perry_hir::ir::{BinaryOp, Expr, LogicalOp};
 use perry_mir::{
     BinaryKind, BuiltinHome as Home, ValueIntrinsic as Intrinsic, ValueKind as Kind,
@@ -23,24 +23,13 @@ pub(crate) enum GeneratorRequest {
 }
 
 impl GeneratorKind {
-    pub(crate) fn from_name(name: &str) -> Option<Self> {
-        if name == Home::GeneratorPrototype.name() {
-            Some(Self::Sync)
-        } else if name == Home::AsyncGeneratorPrototype.name() {
-            Some(Self::Async)
-        } else {
-            None
+    pub(crate) fn of_home(home: Home) -> Option<Self> {
+        match home {
+            Home::GeneratorPrototype => Some(Self::Sync),
+            Home::AsyncGeneratorPrototype => Some(Self::Async),
+            _ => None,
         }
     }
-}
-
-pub(crate) fn generator(ctx: &Context, types: &TypeTable, ty: Ty) -> Option<(GeneratorKind, Ty)> {
-    let TyKind::Generic { base, args } = types.kind(ty) else {
-        return None;
-    };
-    let kind = GeneratorKind::from_name(base.get(ctx))?;
-    let yielded = types.ty_slice(args).first().copied().unwrap_or(Ty::DYNAMIC);
-    Some((kind, yielded))
 }
 
 fn sequence_element(types: &mut TypeTable, ty: Ty, position: Option<usize>) -> Option<Ty> {
@@ -50,20 +39,7 @@ fn sequence_element(types: &mut TypeTable, ty: Ty, position: Option<usize>) -> O
     types.listed(ty)
 }
 
-pub(crate) fn iterable_parameter(ctx: &Context, types: &TypeTable, ty: Ty) -> Option<Ty> {
-    if let TyKind::Generic { base, args } = types.kind(ty)
-        && base.get(ctx) == "Iterable"
-    {
-        return types.ty_slice(args).first().copied();
-    }
-    None
-}
-
-pub(crate) fn dynamic_view(ctx: &Context, types: &TypeTable, ty: Ty) -> bool {
-    generator(ctx, types, ty).is_some() || iterable_parameter(ctx, types, ty).is_some()
-}
-
-pub(crate) fn iterated_element(ctx: &Context, types: &mut TypeTable, ty: Ty) -> Option<Ty> {
+pub(crate) fn iterated_element(types: &mut TypeTable, ty: Ty) -> Option<Ty> {
     let (ty, _) = types.strip_nullish(ty);
     if let Some(element) = sequence_element(types, ty, None) {
         return Some(element);
@@ -74,7 +50,7 @@ pub(crate) fn iterated_element(ctx: &Context, types: &mut TypeTable, ty: Ty) -> 
         TyKind::Union(span) => {
             let mut elems = Vec::new();
             for id in types.items(span) {
-                elems.push(iterated_element(ctx, types, types[id])?);
+                elems.push(iterated_element(types, types[id])?);
             }
             (!elems.is_empty()).then(|| types.union(&elems))
         }
@@ -82,21 +58,24 @@ pub(crate) fn iterated_element(ctx: &Context, types: &mut TypeTable, ty: Ty) -> 
         kind if let Some(ops) = kind.typed_array() => {
             Some(if ops.bigint() { Ty::BIGINT } else { Ty::NUMBER })
         }
-        TyKind::Generic { base, args } => {
-            let name = base.get(ctx);
-            let arguments = types.ty_slice(args);
-            if let Some(item) = iterable_parameter(ctx, types, ty) {
-                return Some(item);
-            }
-            if let Some((GeneratorKind::Sync, yielded)) = generator(ctx, types, ty) {
-                return Some(if types.may_reference(yielded) {
+        TyKind::Collection {
+            class: Collection::Iterable,
+            slots,
+        } => types.ty_slice(slots).first().copied(),
+        kind if let Some((generator, slots)) = kind.generator() => {
+            let yielded = types.ty_slice(slots).first().copied();
+            let yielded = yielded.unwrap_or(Ty::DYNAMIC);
+            (generator == GeneratorKind::Sync).then(|| {
+                if types.may_reference(yielded) {
                     Ty::DYNAMIC
                 } else {
                     yielded
-                });
-            }
-            let view = IterableRecord::from_type_name(name)?.view();
-            let item = match view {
+                }
+            })
+        }
+        TyKind::Collection { class, slots } => {
+            let arguments = types.ty_slice(slots);
+            let item = match class.record()?.view() {
                 IteratorView::Array(method) => {
                     let &[element] = arguments else { return None };
                     method.project([Ty::NUMBER, element])
@@ -111,21 +90,16 @@ pub(crate) fn iterated_element(ctx: &Context, types: &mut TypeTable, ty: Ty) -> 
     }
 }
 
-pub(crate) fn iterator_view(
-    ctx: &Context,
-    types: &mut TypeTable,
-    source: Ty,
-    view: IteratorView,
-) -> Option<Ty> {
+pub(crate) fn iterator_view(types: &mut TypeTable, source: Ty, view: IteratorView) -> Option<Ty> {
     let source = types.strip_nullish(source).0;
-    let name = shapes::TypeName::new(ctx, view.name().into());
+    let iterator = Collection::Iterator(view);
     match (view, types.kind(source)) {
-        (IteratorView::Array(_), TyKind::Array(elem)) => Some(types.generic(name, &[elem])),
-        (IteratorView::Collection(view), TyKind::Generic { base, args })
-            if CollectionKind::from_type_name(base.get(ctx)) == Some(view.source()) =>
+        (IteratorView::Array(_), TyKind::Array(elem)) => Some(types.collection(iterator, &[elem])),
+        (IteratorView::Collection(view), TyKind::Collection { class, slots })
+            if class.record() == Some(IterableRecord::Collection(view.source())) =>
         {
-            view.source().entry(types.ty_slice(args))?;
-            Some(types.generic_with_args(name, args))
+            view.source().entry(types.ty_slice(slots))?;
+            Some(types.collection_of(iterator, slots))
         }
         _ => None,
     }

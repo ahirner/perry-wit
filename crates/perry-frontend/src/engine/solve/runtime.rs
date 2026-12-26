@@ -252,7 +252,7 @@ impl<'h> Solver<'h, '_> {
             .any(|&ty| self.native_sequence(ty));
         let replaceable = sequence
             || self.may_be_object(source)
-                && builtins::iterated_element(self.ctx, self.types, source).is_none();
+                && builtins::iterated_element(self.types, source).is_none();
         replaceable
             && self.has_property(
                 caller,
@@ -274,7 +274,7 @@ impl<'h> Solver<'h, '_> {
         if source.is_nullish_or_never() {
             return Ok(Iteration::Native(Some(Ty::NEVER)));
         }
-        let view = self.types.kind(source).iterator_view(self.ctx);
+        let view = self.types.kind(source).iterator_view();
         let read = if matches!(view, Some(perry_mir::iteration::IteratorView::Array(_)))
             && self.facts.has_source(caller, DynamicSource::SparseArrays)
         {
@@ -289,14 +289,14 @@ impl<'h> Solver<'h, '_> {
         let mut overridden = self.iterator_overridden(caller, source, operand);
         if let TyKind::Union(arms) = self.types.kind(source) {
             for id in self.types.items(arms) {
-                if let Some(view) = self.types.kind(self.types[id]).iterator_view(self.ctx) {
+                if let Some(view) = self.types.kind(self.types[id]).iterator_view() {
                     self.read_home(caller, view.home());
                     overridden = true;
                 }
             }
         }
         if overridden
-            || builtins::dynamic_view(self.ctx, self.types, source)
+            || self.types.kind(source).is_dynamic_view()
             || matches!(source, Ty::DYNAMIC | Ty::OPEN)
                 && (self
                     .facts
@@ -325,7 +325,7 @@ impl<'h> Solver<'h, '_> {
 
     /// The type of the items that the native iteration of `source` yields.
     pub(super) fn iterated_item(&mut self, source: Ty) -> Option<Ty> {
-        builtins::iterated_element(self.ctx, self.types, source)
+        builtins::iterated_element(self.types, source)
     }
 
     pub(super) fn items_of(
@@ -504,7 +504,7 @@ impl<'h> Solver<'h, '_> {
         {
             return Ok(None);
         }
-        let date = self.types.instance_test(self.ctx, ty, "Date") == Some(true);
+        let date = self.types.instance_test(ty, "Date") == Some(true);
         let keys: &[&str] = match hint {
             "number" => &["valueOf", "toString"],
             "default" if !date => &["valueOf", "toString"],

@@ -13,8 +13,7 @@ impl Shapes<'_, Preparing<'_>> {
         let mut absence = None;
         members.retain(Ty::excluding(perry_mir::Absence::Both, &mut absence));
         let classes = &self.specialization.bodies.classes;
-        let family =
-            (self.types.source).union_family(ctx, &members, |id| classes[id].mode.reflective());
+        let family = (self.types.source).union_family(&members, |id| classes[id].mode.reflective());
         if family == UnionFamily::Boxed {
             return Ok(perry_mir::JsonType::get(ctx).into());
         }
@@ -69,7 +68,7 @@ impl Shapes<'_, Preparing<'_>> {
         if members.iter().all(|&member| {
             matches!(
                 self.types.source.kind(member),
-                TyKind::Array(_) | TyKind::Promise(..) | TyKind::Generic { .. }
+                TyKind::Array(_) | TyKind::Promise(..) | TyKind::Collection { .. }
             ) || matches!(types.kind(member), TyKind::Native(home) if perry_mir::ValueKind::of_home(home).is_some())
         }) && !members.is_empty()
         {

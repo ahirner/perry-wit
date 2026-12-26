@@ -107,7 +107,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             None if class_name == "SuppressedError" => self.types.native(Home::ErrorPrototype),
             None => {
                 let name = shapes::TypeName::new(self.ctx, class_name.to_owned());
-                self.types.generic(name, &[])
+                self.types.collection(Collection::Unknown(name), &[])
             }
         })
     }

@@ -96,7 +96,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if mode != ArgumentMode::Single
                 && (matches!(expr, Expr::IndexGet { .. })
                     || self.types.strip_nullish(ty).1.is_some()
-                    || (self.types.instance_test(self.ctx, ty, "Array") != Some(true)
+                    || (self.types.instance_test(ty, "Array") != Some(true)
                         && !matches!(self.types.kind(ty), TyKind::Tuple(_))))
             {
                 non_sequence_apply = true;

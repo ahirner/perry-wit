@@ -10,26 +10,19 @@ pub(crate) enum UnionFamily {
 }
 
 impl TypeTable {
-    pub(crate) fn boxed_member(
-        &self,
-        ctx: &Context,
-        ty: Ty,
-        reflective: impl Fn(ClassInstId) -> bool,
-    ) -> bool {
+    pub(crate) fn boxed_member(&self, ty: Ty, reflective: impl Fn(ClassInstId) -> bool) -> bool {
         match self.kind(ty) {
             TyKind::Instance { class, .. } => reflective(class),
-            TyKind::Generic { .. } => crate::engine::builtins::dynamic_view(ctx, self, ty),
             TyKind::Symbol
             | TyKind::Dynamic
             | TyKind::Function(Callee::Constructor(_))
             | TyKind::Function(Callee::Declared { .. }) => true,
-            _ => false,
+            kind => kind.is_dynamic_view(),
         }
     }
 
     pub(crate) fn union_family(
         &self,
-        ctx: &Context,
         members: &[Ty],
         reflective: impl Fn(ClassInstId) -> bool,
     ) -> UnionFamily {
@@ -46,8 +39,8 @@ impl TypeTable {
         for &member in members {
             let kind = self.kind(member);
             if self.caught_reason(member).is_some()
-                || members.len() > 1 && kind.iterator_view(ctx).is_some()
-                || self.boxed_member(ctx, member, &reflective)
+                || members.len() > 1 && kind.iterator_view().is_some()
+                || self.boxed_member(member, &reflective)
             {
                 return UnionFamily::Boxed;
             }
@@ -56,7 +49,7 @@ impl TypeTable {
                 TyKind::Tuple(_) => Storage::Tuple(member),
                 TyKind::Object { index: Some(_), .. } => Storage::Dictionary,
                 TyKind::Object { .. } => Storage::Value,
-                _ if let Some(home) = kind.home(ctx)
+                _ if let Some(home) = kind.home()
                     && perry_mir::ValueKind::of_home(home).is_some() =>
                 {
                     Storage::Builtin(home)

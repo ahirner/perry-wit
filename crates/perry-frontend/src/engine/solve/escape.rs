@@ -151,7 +151,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Some(ValueKind::Number) => &[Home::NumberPrototype],
                 Some(ValueKind::Boolean) => &[Home::BooleanPrototype],
                 Some(ValueKind::BigInt) => &[Home::BigIntPrototype],
-                _ => (kind.home(self.ctx)).map_or(&[], Home::chain),
+                _ => (kind.home()).map_or(&[], Home::chain),
             },
         }
     }
@@ -171,7 +171,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.types.object_of(collection).is_none()
             || !matches!(
                 layout,
-                TyKind::Generic { .. } | TyKind::Object { index: Some(_), .. }
+                TyKind::Collection { .. } | TyKind::Object { index: Some(_), .. }
             )
             || !(self.types.children(layout)).any(|slot| matches!(slot, Ty::BOTTOM | Ty::NEVER))
         {
@@ -279,7 +279,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     TyKind::Object { .. }
                     | TyKind::Array(_)
                     | TyKind::Tuple(_)
-                    | TyKind::Generic { .. } => {
+                    | TyKind::Collection { .. } => {
                         if matches!(kind, TyKind::Object { .. }) {
                             self.mark_exception_observed(alternative);
                         }

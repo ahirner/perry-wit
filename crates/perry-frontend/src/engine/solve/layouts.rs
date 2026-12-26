@@ -335,8 +335,8 @@ impl<'h> Solver<'h, '_> {
         let annotation = self.types.form(self.types.annotation(object));
         let declared = match (annotation, self.types.kind(object)) {
             (TyKind::Open, _) => Ty::OPEN,
-            (TyKind::Generic { args, .. }, TyKind::Generic { .. }) => {
-                self.types.ty_slice(args)[position]
+            (TyKind::Collection { slots, .. }, TyKind::Collection { .. }) => {
+                self.types.ty_slice(slots)[position]
             }
             (TyKind::Instance { fields, .. }, _) => self.types.object_slice(fields)[position].ty,
             _ => slot,
@@ -392,10 +392,10 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn iterable_record(&self, kind: TyKind) -> Option<IterableRecord> {
-        let TyKind::Generic { base, .. } = kind else {
-            return None;
-        };
-        IterableRecord::from_type_name(base.get(self.ctx))
+        match kind {
+            TyKind::Collection { class, .. } => class.record(),
+            _ => None,
+        }
     }
 
     pub(super) fn collection_kind(&self, ty: Ty) -> Option<crate::source::CollectionKind> {
@@ -435,7 +435,7 @@ impl<'h> Solver<'h, '_> {
 
     /// The type of a slot declared as `declared` that receives `value`. A value keeps its objects.
     pub(super) fn stored_layout(&mut self, declared: Ty, value: Ty) -> Ty {
-        if value == Ty::DYNAMIC && builtins::dynamic_view(self.ctx, self.types, declared) {
+        if value == Ty::DYNAMIC && self.types.kind(declared).is_dynamic_view() {
             return declared;
         }
         if self.types.is_open(declared) {

@@ -1,4 +1,6 @@
-use super::{CasesId, ClassInstId, FuncIdentity, ObjectId, PropertiesId, Ty, TypeListId};
+use super::{
+    CasesId, ClassInstId, Collection, FuncIdentity, ObjectId, PropertiesId, Ty, TypeListId,
+};
 use crate::{shapes::TypeName, source::ClassId};
 use perry_mir::{Absent, BuiltinHome, Integer, RegexShape, ValueClass, ValueKind};
 
@@ -75,9 +77,9 @@ pub(crate) enum TyKind {
     Promise(Ty, Ty),
     Tuple(TypeListId),
     Union(TypeListId),
-    Generic {
-        base: TypeName,
-        args: TypeListId,
+    Collection {
+        class: Collection,
+        slots: TypeListId,
     },
     Object {
         props: PropertiesId,

@@ -1054,7 +1054,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.types
             .alternatives(ty)
             .iter()
-            .any(|&member| self.types.instance_test(self.ctx, member, "Array") == Some(true))
+            .any(|&member| self.types.instance_test(member, "Array") == Some(true))
     }
 }
 

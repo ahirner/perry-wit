@@ -1,7 +1,16 @@
 //! Index-typed vectors, dense IDs, and canonical type keys.
-use crate::shapes;
+use crate::{
+    engine::builtins::GeneratorKind,
+    shapes::{self, TypeName},
+    source::CollectionKind,
+};
 use indexmap::IndexMap;
 use perry_hir::types::LocalId;
+use perry_mir::{
+    BuiltinHome,
+    iteration::{IterableRecord, IteratorView},
+};
+use pliron::context::Context;
 
 mod keys;
 mod words;
@@ -314,27 +323,86 @@ impl TemplateId {
     }
 }
 
+/// The class of an object whose slots hold the types of its elements.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Collection {
+    Native(BuiltinHome),
+    Iterator(IteratorView),
+    /// Any object that iterates over elements of one type.
+    Iterable,
+    /// A name that nothing declares.
+    Unknown(TypeName),
+}
+
+impl Collection {
+    pub(crate) fn named(ctx: &Context, name: TypeName) -> Self {
+        match BuiltinHome::class(name.get(ctx)) {
+            Some(home) => Self::Native(home),
+            None if name.get(ctx) == "Iterable" => Self::Iterable,
+            None => Self::Unknown(name),
+        }
+    }
+
+    pub(crate) fn record(self) -> Option<IterableRecord> {
+        match self {
+            Self::Native(home) => CollectionKind::of_home(home).map(IterableRecord::Collection),
+            Self::Iterator(view) => Some(IterableRecord::Iterator(view)),
+            Self::Iterable | Self::Unknown(_) => None,
+        }
+    }
+
+    fn home(self) -> Option<BuiltinHome> {
+        match self {
+            Self::Native(home) => Some(home),
+            Self::Iterator(view) => Some(view.home()),
+            Self::Iterable | Self::Unknown(_) => None,
+        }
+    }
+}
+
 mod form;
 pub(crate) use form::{Callee, INITIAL_KINDS, ScalarEquality, TyKind, scalar_equality};
 
 impl TyKind {
-    pub(crate) fn iterator_view(
-        self,
-        ctx: &pliron::context::Context,
-    ) -> Option<perry_mir::iteration::IteratorView> {
-        let Self::Generic { base, .. } = self else {
+    pub(crate) fn iterator_view(self) -> Option<IteratorView> {
+        match self {
+            Self::Collection {
+                class: Collection::Iterator(view),
+                ..
+            } => Some(view),
+            _ => None,
+        }
+    }
+
+    /// The generator class of a declared type, with what it yields.
+    pub(crate) fn generator(self) -> Option<(GeneratorKind, TypeListId)> {
+        let Self::Collection {
+            class: Collection::Native(home),
+            slots,
+        } = self
+        else {
             return None;
         };
-        perry_mir::iteration::IteratorView::from_name(base.get(ctx))
+        Some((GeneratorKind::of_home(home)?, slots))
+    }
+
+    /// A dynamic object whose elements have a known type.
+    pub(crate) fn is_dynamic_view(self) -> bool {
+        self.generator().is_some()
+            || matches!(
+                self,
+                Self::Collection {
+                    class: Collection::Iterable,
+                    ..
+                }
+            )
     }
 
     /// The prototype of a built-in instance.
-    pub(crate) fn home(self, ctx: &pliron::context::Context) -> Option<perry_mir::BuiltinHome> {
+    pub(crate) fn home(self) -> Option<BuiltinHome> {
         match self {
             Self::Native(home) => Some(home),
-            Self::Generic { base, .. } => (perry_mir::BuiltinHome::prototype(base.get(ctx)))
-                .first()
-                .copied(),
+            Self::Collection { class, .. } => class.home(),
             _ => None,
         }
     }

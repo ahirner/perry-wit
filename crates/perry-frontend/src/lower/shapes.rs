@@ -2,8 +2,7 @@
 //!
 //! Frontend record identities map to carriers; object construction evaluates fields in source order.
 use crate::lower::{
-    CellLayout, Diagnostic, Result, bail_diag, codes, diag, ensure_diag, missing_type_annotation,
-    unsupported,
+    CellLayout, Diagnostic, Result, codes, diag, ensure_diag, missing_type_annotation, unsupported,
 };
 use perry_mir::{
     ArrayType, OptionalType, PlironResultExt as _, PromiseType, RecordKind, RecordType, StringType,
