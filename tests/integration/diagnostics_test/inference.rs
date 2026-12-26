@@ -585,27 +585,6 @@ fn generic_property_reads_require_a_live_argument_guard() -> anyhow::Result<()> 
 /// and rejected control flow is covered by the frontend's tests.
 
 #[test]
-fn deferred_local_reports_incompatible_native_writes_at_its_declaration() -> anyhow::Result<()> {
-    let source = r#"export function run(flag: boolean): boolean {
-  const regex = /[a]/g;
-  let storage;
-  if (flag) storage = regex;
-  else storage = { marker: 1 };
-  return storage === regex;
-}"#;
-    let error = perry_wit::compile_core(source, "storage.ts")
-        .err()
-        .context("expected unsupported storage")?;
-    let diagnostic = error.primary();
-    assert_eq!(diagnostic.code(), codes::UNSUPPORTED_TYPE, "{error}");
-    assert!(diagnostic.message().contains("local 'storage'"), "{error}");
-    let span = diagnostic.span().context("missing binding location")?;
-    assert_eq!((span.start_line, span.start_column), (3, 7));
-    assert_eq!(source.get(span.start_byte..span.end_byte), Some("storage"));
-    Ok(())
-}
-
-#[test]
 fn inference_engine_diagnostics_strip_internal_names() -> anyhow::Result<()> {
     for call in [
         "Object.keys(host)",

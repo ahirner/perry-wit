@@ -504,30 +504,6 @@ impl TypeTable {
         self.entries[self.canonical(ty)].partial
     }
 
-    pub(crate) fn is_json_encodable_union(&self, ty: Ty) -> bool {
-        let TyKind::Union(_) = self.kind(ty) else {
-            return false;
-        };
-        let mut present = (self.alternatives(ty).iter()).filter(|ty| ty.absence().is_none());
-        present.nth(1).is_some()
-            && !self.holds(ty, &mut |types, ty| match types.kind(ty) {
-                TyKind::Layout(Layout::Object { props, index }) => {
-                    types.object_slice(props).is_empty() && index.is_none()
-                }
-                TyKind::Null
-                | TyKind::Void
-                | TyKind::Boolean
-                | TyKind::Number
-                | TyKind::Int32
-                | TyKind::String
-                | TyKind::Dynamic
-                | TyKind::Literal(_)
-                | TyKind::Layout(Layout::Array(_) | Layout::Tuple(_))
-                | TyKind::Union(_) => false,
-                _ => true,
-            })
-    }
-
     /// Whether inference can still refine a slot of `ty` that holds nothing yet.
     pub(crate) fn is_unsettled(&self, ty: Ty) -> bool {
         self.holds(ty, &mut |types, ty| types.is_open(ty))

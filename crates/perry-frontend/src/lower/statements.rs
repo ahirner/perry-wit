@@ -549,25 +549,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 )
                 .with_help("Add a concrete type annotation to this binding."));
             }
-            Err(error)
-                if !explicit
-                    && local.starts_undefined()
-                    && error.code() == codes::UNSUPPORTED_TYPE =>
-            {
-                if let Some(Storage::Value(ty)) = storage
-                    && self.shapes.types.source.is_json_encodable_union(ty)
-                {
-                    BindingType::plain(perry_mir::JsonType::get(ctx).into())
-                } else if let Some(name) = self.shapes.local_name(id) {
-                    return Err(diag!(
-                        codes::UNSUPPORTED_TYPE,
-                        "local '{name}' receives incompatible write types ({})",
-                        error.message()
-                    ));
-                } else {
-                    return Err(error);
-                }
-            }
             result => result?,
         };
         let declared = binding.carrier;
