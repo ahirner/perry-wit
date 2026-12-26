@@ -1,3 +1,4 @@
+export {};
 {
   type Rule = (value: string) => string;
   interface Hooks { before?: Rule; after: Rule | null }

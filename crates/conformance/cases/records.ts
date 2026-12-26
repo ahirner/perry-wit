@@ -904,7 +904,7 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
 
 {
   class Box {
-    held;
+    held: symbol | null;
     constructor() { this.held = Symbol("held"); }
     drop() { this.held = null; }
   }
