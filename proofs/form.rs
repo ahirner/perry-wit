@@ -26,7 +26,7 @@ impl Contents for TyKind {
     /// Both types admit the same values.
     open(crate) spec fn same(a: Ty, b: Ty) -> bool {
         &&& forall |v: Content| #![trigger admits(a, v)] #![trigger admits(b, v)] admits(a, v) == admits(b, v)
-        &&& (a == Ty::BOTTOM) == (b == Ty::BOTTOM) && known(a) == known(b) && refers(a) == refers(b) && calls(a) == calls(b) && vacant(a) == vacant(b)
+        &&& (a == Ty::BOTTOM) == (b == Ty::BOTTOM) && known(a) == known(b) && refers(a) == refers(b) && calls(a) == calls(b) && nullish(a) == nullish(b)
     }
     open(crate) spec fn alike(self, other: Self) -> bool {
         match (self, other) {
@@ -73,8 +73,10 @@ pub(crate) open spec fn holds_all(from: Seq<Ty>, ty: Ty) -> bool { forall |i: in
 
 pub(crate) open spec fn lacking(states: Option<Absence>, v: Content) -> bool { states matches Some(s) && (v is Undefined && !(s is Null) || v is Null && !(s is Undefined)) }
 
-/// The type holds nothing but `null` and `undefined`.
-pub(crate) open spec fn vacant(ty: Ty) -> bool { forall |i: int| 0 <= i < alternatives(ty).len() ==> (#[trigger] alternatives(ty)[i]).absence().is_some() }
+/// The one state that a type of an absence admits.
+pub(crate) open spec fn absent(ty: Ty) -> Option<Absence> { match form::<TyKind>(ty) { TyKind::Void => Some(Absence::Undefined), TyKind::Null => Some(Absence::Null), _ => None } }
+/// The type holds `null` or `undefined` and nothing else.
+pub(crate) open spec fn nullish(ty: Ty) -> bool { forall |i: int| 0 <= i < alternatives(ty).len() ==> absent(#[trigger] alternatives(ty)[i]).is_some() }
 pub(crate) open spec fn runs(ty: Ty) -> bool { form::<TyKind>(ty) matches TyKind::At(o) && crate::adapters::runs::<TyKind>(o).is_some() }
 pub(crate) open spec fn plain(ty: Ty) -> bool { runs(ty) || form::<TyKind>(ty) is Void || form::<TyKind>(ty) is Null || form::<TyKind>(ty) is Never }
 pub(crate) open spec fn named(s: Seq<Ty>) -> bool { forall |i: int| 0 <= i < s.len() ==> plain(#[trigger] s[i]) }
@@ -114,10 +116,16 @@ pub(crate) mod laws {
         ensures
             #![trigger form::<TyKind>(ty)]
             ty == Ty::BOTTOM ==> form::<TyKind>(ty) is Bottom, ty == Ty::OPEN ==> form::<TyKind>(ty) is Open, ty == Ty::DYNAMIC ==> form::<TyKind>(ty) is Dynamic,
-            ty == Ty::NEVER ==> form::<TyKind>(ty) is Never, ty == Ty::VOID ==> form::<TyKind>(ty) is Void, ty == Ty::NULL ==> form::<TyKind>(ty) is Null,
+            ty == Ty::NEVER <==> form::<TyKind>(ty) is Never, ty == Ty::VOID <==> form::<TyKind>(ty) is Void, ty == Ty::NULL <==> form::<TyKind>(ty) is Null,
             ty == Ty::BOOLEAN ==> form::<TyKind>(ty) is Boolean, ty == Ty::NUMBER ==> form::<TyKind>(ty) is Number, ty == Ty::INT32 ==> form::<TyKind>(ty) is Int32,
             ty == Ty::STRING ==> form::<TyKind>(ty) is String, ty == Ty::BOXED_REASON ==> form::<TyKind>(ty) is BoxedReason,
-    { broadcast use crate::adapters::built_in; if ty.0 < 15 { assert(form::<TyKind>(Ty(ty.0)) == INITIAL_KINDS@[ty.0 as int]); } }
+    {
+        broadcast use crate::adapters::built_in;
+        use crate::adapters::unique;
+        if ty.0 < 15 { assert(form::<TyKind>(Ty(ty.0)) == INITIAL_KINDS@[ty.0 as int]); }
+        assert(form::<TyKind>(Ty(3)) is Never && form::<TyKind>(Ty(4)) is Void && form::<TyKind>(Ty(5)) is Null);
+        match form::<TyKind>(ty) { TyKind::Never => unique::<TyKind>(ty, Ty::NEVER), TyKind::Void => unique::<TyKind>(ty, Ty::VOID), TyKind::Null => unique::<TyKind>(ty, Ty::NULL), _ => {} }
+    }
     pub(crate) broadcast proof fn listed(s: Seq<Ty>, v: Content) ensures #[trigger] any(s, v) == exists |i: int| 0 <= i < s.len() && fits(#[trigger] s[i], v) {}
     pub(crate) broadcast proof fn spread(ty: Ty, v: Content) ensures #[trigger] admits(ty, v) == any(alternatives(ty), v) {}
     pub(crate) broadcast proof fn alone(ty: Ty, v: Content)

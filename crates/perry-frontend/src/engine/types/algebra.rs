@@ -61,10 +61,10 @@ impl TypeTable {
         true
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == vacant(ty)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == nullish(ty)))]
     pub(crate) fn is_nullish_only(&self, ty: Ty) -> bool {
         self.alternatives(ty).iter().all(
-            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == ty.absence().is_some()))]
+            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == absent(*ty).is_some()))]
             |ty: &Ty| -> bool { ty.absence().is_some() },
         )
     }
