@@ -109,9 +109,6 @@ fn word_bits(schema: *mut u8, value: Json) -> Option<u64> {
             (integer as f64 == number && Range::point(integer.into()).fits(domain))
                 .then_some(integer as u64)
         }
-        d::EXCEPTION => {
-            (tag == EXCEPTION).then(|| u64::from(address(unsafe { pointer(value, 8) })))
-        }
         _ => {
             let origin = std_json_native_origin(value, address(schema));
             (!origin.is_null()).then_some(u64::from(address(origin)))
@@ -128,6 +125,7 @@ pub(crate) extern "C" fn std_json_native_origin(value: Json, schema: u32) -> *mu
         match tag(value) {
             VIEW if word(value, 12) & d::SCHEMA_MASK as u32 == schema => pointer(value, 8),
             BIGINT if word(node(schema), 0) == d::JSON_BIGINT => pointer(value, 8),
+            EXCEPTION if word(node(schema), 0) == d::EXCEPTION => pointer(value, 8),
             _ => null_mut(),
         }
     }

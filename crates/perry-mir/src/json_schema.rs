@@ -121,14 +121,7 @@ impl JsonSchema {
                 }
                 Some(Self::ValueUnion(_) | Self::Variant(_)) => true,
                 None if usage == Usage::Cursor => false,
-                None => {
-                    use perry_abi::layout::descriptor as d;
-                    match Self::scalar_descriptor(ctx, ty) {
-                        Some((d::EXCEPTION | d::JSON_DATE, _)) => usage == Usage::Box,
-                        Some(_) => true,
-                        None => false,
-                    }
-                }
+                None => Self::scalar_descriptor(ctx, ty).is_some(),
             }
         })
     }
