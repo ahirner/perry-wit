@@ -9,7 +9,15 @@ pub(super) use traversal::{ArrayOutput, Holes, Input, Span};
 #[derive(Default)]
 pub(super) struct LoopUpdate<'s> {
     pub(super) expression: Option<&'s Expr>,
-    pub(super) cells: Vec<(Value, CellLayout)>,
+    pub(super) variables: Vec<LoopVariable>,
+}
+
+/// A variable of a loop head that a closure or a class captures.
+#[derive(Clone, Copy)]
+pub(super) struct LoopVariable {
+    pub(super) id: LocalId,
+    pub(super) local: LocalBinding,
+    pub(super) boxed: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -440,14 +448,35 @@ impl<'s> FunctionBuilder<'s, '_> {
 
 impl<'s> FunctionBuilder<'s, '_> {
     /// CreatePerIterationEnvironment runs before the first test and before each update.
-    fn next_iteration(&mut self, ctx: &mut Context, cells: &[(Value, CellLayout)]) -> Result<()> {
-        for &(slot, layout) in cells {
-            let old = self.load(ctx, slot)?;
-            let value = self.record_field(ctx, old, "v")?;
-            let fresh = self.new_cell(ctx, layout, value, true);
-            self.store(ctx, slot, fresh);
+    fn next_iteration(&mut self, ctx: &mut Context, variables: &[LoopVariable]) -> Result<()> {
+        for &LoopVariable { local, boxed, .. } in variables {
+            let mut value = self.load(ctx, local.slot)?;
+            if local.cell.is_some() {
+                value = self.record_field(ctx, value, "v")?;
+            }
+            if boxed {
+                value = self.copy_box(ctx, value)?;
+            }
+            if let Some(layout) = local.cell {
+                value = self.new_cell(ctx, layout, value, true);
+            }
+            self.store(ctx, local.slot, value);
         }
         Ok(())
+    }
+
+    fn copy_box(&mut self, ctx: &mut Context, array: Value) -> Result<Value> {
+        let (element, item) = if array.get_type(ctx).deref(ctx).is::<JsonType>() {
+            (JsonType::get(ctx).into(), self.json_get(ctx, array, "0"))
+        } else {
+            let first = self.number(ctx, 0.0);
+            (
+                self.array_element(ctx, array)?,
+                self.element_at(ctx, array, first)?,
+            )
+        };
+        let copy = self.emit_value(ArrayNewOp::new(ctx, element, vec![item]), ctx);
+        self.fit(ctx, copy, array.get_type(ctx))
     }
 
     fn repeat<T>(
@@ -468,8 +497,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let exhausted = shared.map_or(done, |_| self.new_block(ctx, "loop_exhausted"));
         let body_first = matches!(condition, LoopCondition::After(_));
-        self.next_iteration(ctx, &update.cells)?;
+        self.next_iteration(ctx, &update.variables)?;
         self.jump(ctx, if body_first { entered } else { header });
+        let enclosing = self.frame.next_iteration.len();
+        let variables = || update.variables.iter().map(|variable| variable.id);
+        self.frame.next_iteration.extend(variables());
         self.switch_to(header);
         let test = match condition {
             LoopCondition::Before(None | Some(Expr::Bool(true)))
@@ -507,10 +539,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             None => self.jump(ctx, entered),
         }
         self.switch_to(entered);
+        self.frame.next_iteration.truncate(enclosing);
         let output = body(self, ctx, next, done)?;
+        self.frame.next_iteration.extend(variables());
         self.jump(ctx, next);
         self.switch_to(next);
-        self.next_iteration(ctx, &update.cells)?;
+        self.next_iteration(ctx, &update.variables)?;
         if let Some(update) = update.expression {
             self.effect(ctx, update)?;
         }

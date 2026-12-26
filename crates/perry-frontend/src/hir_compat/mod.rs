@@ -439,9 +439,10 @@ impl VisitMut for Prepare<'_> {
         {
             if decl.kind == ast::VarDeclKind::Let {
                 for declarator in &decl.decls {
+                    let nesting = array_nesting(declarator.init.as_deref());
                     crate::source::pattern_bindings(&declarator.name, &mut |id, _| {
                         self.analysis
-                            .record_iteration(id.span, Binding::PerIteration);
+                            .record_iteration(id.span, Binding::PerIteration { nesting });
                     });
                 }
             }
@@ -508,6 +509,20 @@ impl VisitMut for Prepare<'_> {
             _ => member.visit_mut_children_with(self),
         }
         classes::preserve_member(member);
+    }
+}
+
+/// How many arrays of one item `value` nests.
+fn array_nesting(value: Option<&ast::Expr>) -> usize {
+    match value {
+        Some(ast::Expr::Array(array)) => match &array.elems[..] {
+            [Some(item)] if item.spread.is_none() => 1 + array_nesting(Some(&item.expr)),
+            _ => 0,
+        },
+        Some(ast::Expr::Paren(inner)) => array_nesting(Some(&inner.expr)),
+        Some(ast::Expr::TsAs(cast)) => array_nesting(Some(&cast.expr)),
+        Some(ast::Expr::TsSatisfies(cast)) => array_nesting(Some(&cast.expr)),
+        _ => 0,
     }
 }
 

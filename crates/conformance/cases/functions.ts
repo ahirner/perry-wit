@@ -128,6 +128,22 @@ export {};
 }
 
 {
+  const classes: { new (): { read(): string } }[] = [];
+  let writes = 0;
+  for (let i = 0, last = [7]; i < 3; i++, last = [i]) {
+    writes++;
+    classes.push(
+      class {
+        read(): string {
+          return `${i}:${last}:${writes}`;
+        }
+      },
+    );
+  }
+  console.log("loop-class", classes.map((Class) => new Class().read()).join());
+}
+
+{
   const items = [{ tag: "A" }, { tag: "B" }];
   const source: Iterable<{ tag: string }> = { [Symbol.iterator]: () => items[Symbol.iterator]() };
   const copied: { tag: string }[] = [];

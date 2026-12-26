@@ -2,7 +2,7 @@
 use super::*;
 use crate::engine::Storage;
 use crate::engine::types::LocalFlags;
-use crate::lower::control_flow::{LoopCondition, LoopUpdate};
+use crate::lower::control_flow::{LoopCondition, LoopUpdate, LoopVariable};
 
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn statements(&mut self, ctx: &mut Context, statements: &'s [Stmt]) -> Result<()> {
@@ -12,7 +12,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
         }
         let mut rest = statements;
-        let mut loop_cells = Vec::new();
+        let mut loop_variables = Vec::new();
         while let Some((first, tail)) = rest.split_first() {
             // Statements after a completed return or throw are dead, as the solver left them.
             if !self.reachable(ctx, self.block) {
@@ -77,12 +77,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                     rest
                 }
                 None => {
-                    self.statement(ctx, first, None, &mut loop_cells).map_err(
-                        |error| match first {
+                    self.statement(ctx, first, None, &mut loop_variables)
+                        .map_err(|error| match first {
                             Stmt::Let { id, .. } => self.shapes.annotate_local(error, *id),
                             _ => error,
-                        },
-                    )?;
+                        })?;
                     tail
                 }
             };
@@ -95,7 +94,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         statement: &'s Stmt,
         label: Option<&'s str>,
-        loop_cells: &mut Vec<(Value, CellLayout)>,
+        loop_variables: &mut Vec<LoopVariable>,
     ) -> Result<()> {
         let locals = &self.shapes.specialization.instances.locals;
         if let Some(body) = locals.normalized_statements(statement) {
@@ -151,11 +150,17 @@ impl<'s> FunctionBuilder<'s, '_> {
                         }
                     })?;
                 }
-                if matches!(locals.binding(*id), Some(hir_compat::Binding::PerIteration))
+                if let Some(boxed) = locals.boxes_loop_variable(*id, init)
                     && let Some(bindings::Binding::Local(local)) = self.shapes.bindings.get(*id)
-                    && let Some(layout) = local.cell
                 {
-                    loop_cells.push((local.slot, layout));
+                    self.frame.next_iteration.retain(|other| other != id);
+                    if boxed || local.cell.is_some() {
+                        loop_variables.push(LoopVariable {
+                            id: *id,
+                            local,
+                            boxed,
+                        });
+                    }
                 }
             }
             Stmt::Expr(expr) if crate::engine::boundary::inert(expr) => {}
@@ -327,7 +332,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     LoopCondition::Before(condition.as_ref()),
                     LoopUpdate {
                         expression: update.as_ref(),
-                        cells: std::mem::take(loop_cells),
+                        variables: std::mem::take(loop_variables),
                     },
                     body,
                     label,
@@ -358,7 +363,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         | Stmt::DoWhile { .. }
                         | Stmt::Switch { .. }
                 ) {
-                    self.statement(ctx, body, Some(label), loop_cells)?;
+                    self.statement(ctx, body, Some(label), loop_variables)?;
                 } else {
                     let exit = self.new_block(ctx, "labeled_exit");
                     self.frame.controls.push(Control::Labeled {
