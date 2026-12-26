@@ -1,7 +1,8 @@
 //! Interned solver types, canonical unions, and monotone joins.
 mod algebra;
 mod families;
-pub(crate) use families::UnionFamily;
+mod storage;
+pub(crate) use storage::UnionFamily;
 mod fields;
 mod functions;
 mod idx;

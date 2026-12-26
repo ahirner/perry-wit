@@ -1,0 +1,58 @@
+use super::{Layout, Ty, TyKind, TypeTable};
+use perry_mir::BuiltinHome;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnionFamily {
+    Aggregate,
+    Scalar,
+    Boxed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Storage {
+    Record,
+    Dictionary,
+    Array,
+    Tuple(Ty),
+    Native(BuiltinHome),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl TyKind {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.storage(ty)))]
+    pub(super) fn storage(self, ty: Ty) -> Option<Storage> {
+        match self {
+            Self::Layout(Layout::Object { index: None, .. }) => Some(Storage::Record),
+            Self::Layout(Layout::Object { .. }) => Some(Storage::Dictionary),
+            Self::Layout(Layout::Array(_)) => Some(Storage::Array),
+            Self::Layout(Layout::Tuple(_)) => Some(Storage::Tuple(ty)),
+            Self::Native(home) => Some(Storage::Native(home)),
+            _ => None,
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl TypeTable {
+    pub(super) fn shared_storage(&self, members: &[Ty]) -> UnionFamily {
+        let (mut storage, mut scalar) = (None, false);
+        for &member in members {
+            let kind = self.kind(member);
+            scalar |= kind.scalar().is_some()
+                || matches!(kind, TyKind::Integer(domain) if domain.bits() <= 32);
+            if let Some(next) = kind.storage(member) {
+                if matches!(storage, Some(held) if held != next) {
+                    return UnionFamily::Boxed;
+                }
+                storage = Some(next);
+            }
+        }
+        match storage {
+            _ if !scalar => UnionFamily::Aggregate,
+            None | Some(Storage::Record | Storage::Native(BuiltinHome::Uint8ArrayPrototype)) => {
+                UnionFamily::Scalar
+            }
+            Some(_) => UnionFamily::Boxed,
+        }
+    }
+}
