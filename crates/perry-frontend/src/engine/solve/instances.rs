@@ -1,6 +1,5 @@
 //! Specialize function and class instances.
 use super::*;
-use crate::engine::types::ChildPairs;
 
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn declared_arguments(&mut self, template: TemplateId) -> Result<Vec<Ty>> {
@@ -17,49 +16,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         (view.params.iter())
             .map(|param| Ok(self.declared_in(&arguments, self.index.param_local(param)?)))
             .collect()
-    }
-
-    /// Signatures describe calls. Storage for a function holds its identity and captures.
-    pub(super) fn callable_layout(&mut self, declared: Ty, actual: Ty) -> Result<Ty> {
-        if self.types.is_open(actual) || matches!(actual, Ty::DYNAMIC | Ty::NEVER) {
-            return Ok(actual);
-        }
-        let Some(wanted) = self.types.closed_record(declared) else {
-            if matches!(self.types.kind(declared), TyKind::Signature { .. })
-                && !self.types.is_function_set(actual)
-            {
-                return Err(diag!(
-                    codes::TYPE_MISMATCH,
-                    "expected a function in the return value"
-                ));
-            }
-            return Ok(actual);
-        };
-        let fields = self.types.closed_record(actual).ok_or_else(|| {
-            diag!(
-                codes::TYPE_MISMATCH,
-                "expected a record in the return value"
-            )
-        })?;
-        let mut pairs = ChildPairs::fields(wanted, fields);
-        let mut props = Vec::with_capacity(self.types.object_slice(wanted).len());
-        while let Some((mut prop, value)) = pairs.next_left(self.types) {
-            if self.types.annotates_function(prop.ty) {
-                prop.ty = match value {
-                    Some(value) => self.callable_layout(prop.ty, value.ty)?,
-                    None if prop.optional => Ty::VOID,
-                    None => {
-                        return Err(diag!(
-                            codes::MISSING_REQUIRED_FIELD,
-                            "missing required record field '{}'",
-                            self.types.name_str(prop.name)
-                        ));
-                    }
-                };
-            }
-            props.push(prop);
-        }
-        Ok(self.types.object(&props, None))
     }
 
     pub(super) fn regex_annotation(&self, ty: Ty) -> bool {
@@ -182,7 +138,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         ParameterUse::Typed => {}
                     }
                 }
-                if let TyKind::Func(identity) = self.types.kind(ty) {
+                if let TyKind::Function(Callee::Body(identity)) = self.types.kind(ty) {
                     self.capture_at_call(identity, caller, view.is_async);
                 }
                 let ty = if runtime {
@@ -313,28 +269,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         bump_count(&mut self.template_counts, template);
 
-        if let Some(caller) = caller
-            && let Some((param, _)) = view
-                .type_params
-                .iter()
-                .zip(&arguments)
-                .find(|(_, ty)| **ty == Ty::OPEN)
-        {
-            let err = diag!(
-                codes::MISSING_TYPE_ANNOTATION,
-                "cannot infer type argument '{}' for generic function '{}'",
-                param.name,
-                hir_compat::display_name(&view.name)
-            );
-            let err = self.hir.locations.annotate_call(err, call_byte_offset);
-            return Err(attach_inst_chain(
-                &self.instances,
-                self.index,
-                &self.hir.locations,
-                err,
-                caller,
-            ));
-        }
         let activation_slots = self.index.activation_slots(template);
         let mut local_slots = Vec::with_capacity(activation_slots);
         for (p_idx, param) in view.params.iter().enumerate() {

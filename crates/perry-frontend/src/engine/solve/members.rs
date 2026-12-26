@@ -434,7 +434,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let is_class = self.types.alternatives(obj_def).iter().any(|&a| {
             matches!(
                 self.types.kind(a),
-                TyKind::ClassInst(_) | TyKind::ClassConstructor(_)
+                TyKind::ClassInst(_) | TyKind::Function(Callee::Constructor(_))
             )
         });
         let boxed = self.boxed_members(receiver);
@@ -801,7 +801,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .types
             .alternatives(stripped)
             .iter()
-            .any(|&a| matches!(self.types.kind(a), TyKind::ClassConstructor(_)));
+            .any(|&a| matches!(self.types.kind(a), TyKind::Function(Callee::Constructor(_))));
         let dynamic_receiver = constructor
             || self.regex_annotation(stripped)
                 && self.regexp_modified(inst, property)
@@ -967,7 +967,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.types.alternatives(obj_ty).iter().any(|&a| {
             matches!(
                 self.types.kind(a),
-                TyKind::ClassConstructor(_) | TyKind::ClassInst(_)
+                TyKind::Function(Callee::Constructor(_)) | TyKind::ClassInst(_)
             ) || self.native_error(a)
         }) {
             self.make_dynamic(obj_ty);

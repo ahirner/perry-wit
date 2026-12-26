@@ -198,7 +198,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             self.initialize_builtins(ctx)?;
             for id in self.shapes.specialization.instances.static_fields() {
                 let storage = self.local_storage(id);
-                if !matches!(storage, Some(crate::engine::Storage::ErasedFunction(_))) {
+                if !matches!(storage, Some(crate::engine::Storage::ErasedFunction { .. })) {
                     self.binding(ctx, id, None, storage)?;
                 }
             }

@@ -97,7 +97,7 @@ impl<'h> Solver<'h, '_> {
             }
             let callee = self.annotated_type(body, callee)?;
             return match self.types.kind(callee) {
-                TyKind::Signature { result, .. } => Some(result),
+                TyKind::Function(Callee::Declared { result, .. }) => Some(result),
                 _ => None,
             };
         }

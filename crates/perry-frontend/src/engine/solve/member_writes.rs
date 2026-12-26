@@ -81,7 +81,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut constructor = false;
         let mut inherits_builtin = false;
         for &alternative in self.types.alternatives(receiver) {
-            if let TyKind::ClassConstructor(class) = self.types.kind(alternative) {
+            if let TyKind::Function(Callee::Constructor(class)) = self.types.kind(alternative) {
                 constructor = true;
                 inherits_builtin |= self.extends_builtin(class);
             }

@@ -21,8 +21,8 @@ impl TypeTable {
             TyKind::Generic { .. } => crate::engine::builtins::generator(ctx, self, ty).is_some(),
             TyKind::Symbol
             | TyKind::Dynamic
-            | TyKind::ClassConstructor(_)
-            | TyKind::Signature { .. } => true,
+            | TyKind::Function(Callee::Constructor(_))
+            | TyKind::Function(Callee::Declared { .. }) => true,
             _ => false,
         }
     }

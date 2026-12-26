@@ -145,7 +145,7 @@ impl TypeTable {
                     }
                     _ if !kind.is_equality() => return None,
                     (Void | Null, Void | Null) => loose || a == b,
-                    (Null | Void, Func(_)) | (Func(_), Null | Void) => false,
+                    (Null | Void, Function(_)) | (Function(_), Null | Void) => false,
                     (
                         Literal(_) | NumberLiteral(_) | BooleanLiteral(_),
                         Literal(_) | NumberLiteral(_) | BooleanLiteral(_),

@@ -183,6 +183,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let result = self.eval_value(s, expr, expected).and_then(|ty| {
             let ty = self.created(s.inst, expr, ty);
             let value = self.complete_value(s.inst, expr, ty);
+            self.record_function(s.inst, expr, value.ty);
             consume(self, value)
         });
         s.current_span = previous;
@@ -191,6 +192,27 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.finish_writes(s.inst, site, expr);
         }
         result
+    }
+
+    fn record_function(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) {
+        let Some(site) = self.index.expressions.index(expr) else {
+            return;
+        };
+        let function = match self.types.callee(ty) {
+            Some(Callee::Body(identity))
+                if identity.zero_sized(&self.index.capture_free_templates) =>
+            {
+                Some(identity)
+            }
+            _ => None,
+        };
+        if function.is_some() {
+            self.inst_sites[inst]
+                .entry(site, SiteEntry::default)
+                .function = function;
+        } else if let Some(entry) = self.inst_sites[inst].get_mut(site) {
+            entry.function = None;
+        }
     }
 
     pub(super) fn eval_coerced(

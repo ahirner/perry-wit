@@ -116,7 +116,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             Stmt::Let { id, init, .. } => {
                 let init = locals.initializer(*id, init.as_ref());
                 let storage = self.local_storage(*id);
-                if matches!(storage, Some(Storage::ErasedFunction(_))) {
+                if matches!(storage, Some(Storage::ErasedFunction { .. })) {
                     if let Some(expr) = init {
                         self.discard_function_operand(ctx, expr)?;
                     }
@@ -386,7 +386,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 for &id in ids {
                     let storage = match self.local_storage(id) {
                         Some(storage @ Storage::Boxed { .. }) => storage,
-                        Some(Storage::ErasedFunction(_)) => Storage::Boxed {
+                        Some(Storage::ErasedFunction { .. }) => Storage::Boxed {
                             ty: crate::engine::types::Ty::VOID,
                             local: id,
                         },

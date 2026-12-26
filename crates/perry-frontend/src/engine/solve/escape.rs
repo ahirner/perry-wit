@@ -201,7 +201,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             | TyKind::BoxedReason
             | TyKind::WitCarrier(_)
             | TyKind::Variant(_)
-            | TyKind::Signature { .. } => return,
+            | TyKind::Function(Callee::Declared { .. }) => return,
             TyKind::String | TyKind::Literal(_) => {
                 debug_assert!(
                     self.facts
@@ -288,7 +288,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         pending.extend(self.types.children(self.types.kind(alternative)));
                         continue;
                     }
-                    TyKind::Func(identity) => {
+                    TyKind::Function(Callee::Body(identity)) => {
                         self.facts.escape(self.index, identity);
                         Some(identity.template)
                     }
@@ -308,7 +308,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         }
                         self.index.class(class).identity_template()
                     }
-                    TyKind::ClassConstructor(id) => {
+                    TyKind::Function(Callee::Constructor(id)) => {
                         self.facts.escape_constructor(self.index, id);
                         continue;
                     }
@@ -351,7 +351,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             let kind = self.types.kind(alternative);
             self.facts.reach(self.direct_homes(kind));
             match kind {
-                TyKind::Func(_) | TyKind::ClassConstructor(_) => self.make_dynamic(alternative),
+                TyKind::Function(Callee::Body(_)) | TyKind::Function(Callee::Constructor(_)) => {
+                    self.make_dynamic(alternative)
+                }
                 TyKind::ClassInst(id) => {
                     if let Some(parent) = self.class_insts[id].parent {
                         self.reach_homes(self.class_insts[parent].ty);
@@ -432,21 +434,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(self.complete_value(s.inst, object, Ty::DYNAMIC).ty)
     }
 
-    pub(super) fn record_conversion(
-        &mut self,
-        inst_id: InstanceId,
-        expr: &Expr,
-        conversion: ValueCoercion,
-    ) {
-        if let Some(site) = self.index.expressions.index(expr) {
-            self.inst_sites[inst_id]
-                .entry(site, SiteEntry::default)
-                .conversion = Some(conversion);
-        } else {
-            debug_assert!(false, "unindexed operand");
-        }
-    }
-
     pub(super) fn clear_site(&mut self, inst: InstanceId, expr: &Expr) {
         if let Some(site) = self.index.expressions.index(expr)
             && let Some(entry) = self.inst_sites[inst].get_mut(site)
@@ -503,35 +490,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             ) {
                 self.push_element(src_ty, Ty::DYNAMIC);
             }
-            return self.read_dynamic(inst_id, expr, src_ty);
-        }
-        self.clear_value_use(inst_id, expr);
-        if src_ty == Ty::BOTTOM
-            || !matches!(self.types.kind(dst_ty), TyKind::Union(_) | TyKind::Func(_))
-        {
-            return;
-        }
-        self.track_function_escapes(dst_ty, inst_id);
-        self.track_function_escapes(src_ty, inst_id);
-        if let Some(conversion) = ValueCoercion::into_union(
-            self.types,
-            src_ty,
-            dst_ty,
-            &self.index.capture_free_templates,
-            &self.facts.escaping,
-        ) {
-            // A runtime choice converts both arms. A folded choice forwards a single value.
-            if matches!(expr, Expr::Conditional { .. } | Expr::Logical { .. }) {
-                let selected = self
-                    .index
-                    .expressions
-                    .index(expr)
-                    .and_then(|site| self.inst_sites[inst_id].get(site)?.resolution);
-                if !matches!(selected, Some(SiteResolution::Selected(_))) {
-                    return;
-                }
-            }
-            self.record_conversion(inst_id, expr, conversion);
+            self.read_dynamic(inst_id, expr, src_ty);
         }
     }
 
@@ -539,21 +498,12 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// ToPrimitive reads it: its functions become function objects, and an array keeps its
     /// element type.
     pub(super) fn read_dynamic(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) {
-        self.clear_value_use(inst, expr);
         if ty != Ty::BOTTOM {
             self.track_function_escapes(ty, inst);
             if ty != Ty::DYNAMIC && !self.types.is_function_set(ty) {
                 self.expose(self.operand(expr).origin);
             }
             self.make_dynamic(ty);
-        }
-    }
-
-    fn clear_value_use(&mut self, inst: InstanceId, expr: &Expr) {
-        if let Some(id) = self.index.expressions.index(expr)
-            && let Some(entry) = self.inst_sites[inst].get_mut(id)
-        {
-            entry.conversion = None;
         }
     }
 

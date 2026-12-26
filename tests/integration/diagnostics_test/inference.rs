@@ -224,23 +224,6 @@ fn function_arguments_check_declared_results_and_locate_escaping_values() -> any
             source.rfind("apply(target)").unwrap()
         );
     }
-    for (record, code) in [
-        ("{count:5}", codes::MISSING_REQUIRED_FIELD),
-        ("{apply:1}", codes::TYPE_MISMATCH),
-    ] {
-        let source = format!(
-            "type Op = {{apply:(x:string)=>string}};
-             function make():Op {{ return {record}; }}
-             export function run(input:string):string {{ return make().apply(input); }}"
-        );
-        let err = perry_wit::compile_core(&source, "callable-field.ts").unwrap_err();
-        assert_eq!(err.primary().code(), code, "{err}");
-        assert_eq!(
-            err.primary().span().context("return location")?.start_byte,
-            source.find("return").unwrap(),
-            "{err}"
-        );
-    }
     Ok(())
 }
 

@@ -315,14 +315,7 @@ impl<'h> Solver<'h, '_> {
         }
         if overridden {
             self.reach_homes(source);
-            self.record_conversion(
-                caller,
-                operand,
-                ValueCoercion::Widen {
-                    from: source,
-                    to: Ty::DYNAMIC,
-                },
-            );
+            self.site_mut(caller, operand)?.protocol = true;
         }
         if !overridden && source != Ty::DYNAMIC {
             return Ok(Iteration::Native(element));

@@ -645,7 +645,7 @@ impl crate::engine::InstancePlans<'_> {
     pub(crate) fn reference(&self, owner: BodyOwner, expr: &Expr) -> Option<FuncId> {
         match *expr {
             Expr::LocalGet(id) => match self.storage(owner, id) {
-                Some(Storage::ErasedFunction(source)) => source,
+                Some(Storage::ErasedFunction { passed, .. }) => passed,
                 _ => None,
             },
             Expr::FuncRef(id) => Some(id),

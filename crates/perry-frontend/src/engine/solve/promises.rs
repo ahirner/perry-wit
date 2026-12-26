@@ -305,7 +305,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 && (kind.is_array()
                     || matches!(
                         kind,
-                        TyKind::Func(_) | TyKind::Tuple(_) | TyKind::ClassConstructor(_)
+                        TyKind::Function(Callee::Body(_))
+                            | TyKind::Tuple(_)
+                            | TyKind::Function(Callee::Constructor(_))
                     )));
         };
         Ok(written

@@ -27,9 +27,16 @@ impl function_ids::FunctionIds {
 #[derive(Clone, Copy)]
 pub(crate) enum Storage {
     UnusedArgument,
-    ErasedFunction(Option<FuncId>),
+    ErasedFunction {
+        identity: types::FuncIdentity,
+        /// The closure that a parameter passes on.
+        passed: Option<FuncId>,
+    },
     Value(types::Ty),
-    Boxed { ty: types::Ty, local: LocalId },
+    Boxed {
+        ty: types::Ty,
+        local: LocalId,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -115,12 +122,6 @@ pub(crate) struct Environment {
     pub(crate) fields: types::EnvFieldSpan,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct ClosureValue {
-    pub(crate) identity: types::FuncIdentity,
-    pub(crate) conversions: types::CaptureConversionSpan,
-}
-
 #[derive(Default)]
 pub(crate) struct CallTargets<T> {
     instances: types::IdxVec<types::InstanceId, Option<T>>,
@@ -178,10 +179,6 @@ pub(crate) struct InstancePlans<'s> {
     decisions: plans::Decisions<'s>,
     pub(crate) targets: CallTargets<FuncId>,
     pub(crate) locals: crate::hir_compat::Locals<'s>,
-    pub(crate) capture_conversions: types::Pool<
-        types::CaptureConversionSpan,
-        (perry_hir::types::LocalId, solve::ValueCoercion),
-    >,
     pub(crate) environment_fields: types::Pool<types::EnvFieldSpan, EnvironmentField>,
     pub(crate) environments: indexmap::IndexMap<types::FuncIdentity, Environment>,
 }
@@ -259,7 +256,11 @@ impl<'s> Specialization<'s> {
                 .contains_key(&solve::Runtime::StackAccessors)
     }
 
-    pub(crate) fn closure_value(&self, owner: BodyOwner, id: FuncId) -> Option<ClosureValue> {
+    pub(crate) fn closure_value(
+        &self,
+        owner: BodyOwner,
+        id: FuncId,
+    ) -> Option<types::FuncIdentity> {
         let template = self
             .function_templates
             .get(id as usize)

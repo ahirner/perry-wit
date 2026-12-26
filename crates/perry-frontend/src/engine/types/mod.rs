@@ -36,6 +36,7 @@ struct TypeInfo {
     seen: Cell<u32>,
     open: bool,
     partial: bool,
+    /// The type names an object that a write can change.
     names_object: bool,
     /// The types with this one in a slot, if this one can still be replaced.
     holders: Vec<Ty>,
@@ -98,10 +99,14 @@ impl TypeTable {
         }
         let mut open = matches!(kind, TyKind::Bottom | TyKind::Open);
         let mut partial = matches!(kind, TyKind::Open);
-        let mut names_object = matches!(kind, TyKind::At(_));
+        let mut names_object =
+            matches!(kind, TyKind::At(object) if !self.objects.is_function(object));
         for child in self.children(kind) {
             let info = &self.entries[child];
-            if !matches!(kind, TyKind::Signature { .. } | TyKind::Caught(_)) {
+            if !matches!(
+                kind,
+                TyKind::Function(Callee::Declared { .. }) | TyKind::Caught(_)
+            ) {
                 open |= info.open;
                 partial |= info.partial;
             }
@@ -197,7 +202,10 @@ impl TypeTable {
     pub(crate) fn kind(&self, ty: Ty) -> TyKind {
         match self.choices(ty) {
             (&this, TyKind::At(object)) => {
-                self.objects.observe(this, &self.entries[this].seen);
+                let info = &self.entries[this];
+                if info.names_object {
+                    self.objects.observe(this, &info.seen);
+                }
                 self.objects.layout(object)
             }
             (_, kind) => kind,
@@ -266,12 +274,12 @@ impl TypeTable {
         is_generator: bool,
     ) -> Ty {
         let params = self.intern_properties(params);
-        self.intern_kind(TyKind::Signature {
+        self.intern_kind(TyKind::Function(Callee::Declared {
             params,
             result,
             is_async,
             is_generator,
-        })
+        }))
     }
 
     pub(crate) fn native(&mut self, home: perry_mir::BuiltinHome) -> Ty {
@@ -303,10 +311,10 @@ impl TypeTable {
         self.promise_rejecting(inner, Ty::BOXED_REASON)
     }
     pub(crate) fn func(&mut self, identity: FuncIdentity) -> Ty {
-        self.intern_kind(TyKind::Func(identity))
+        self.function(Callee::Body(identity))
     }
     pub(crate) fn class_constructor(&mut self, id: crate::source::ClassId) -> Ty {
-        self.intern_kind(TyKind::ClassConstructor(id))
+        self.function(Callee::Constructor(id))
     }
 
     pub(crate) fn class_inst(&mut self, inst: ClassInstId) -> Ty {
@@ -477,7 +485,7 @@ impl TypeTable {
     fn stores_children(kind: TyKind) -> bool {
         !matches!(
             kind,
-            TyKind::Signature { .. } | TyKind::Variant(_) | TyKind::Caught(_)
+            TyKind::Function(Callee::Declared { .. }) | TyKind::Variant(_) | TyKind::Caught(_)
         )
     }
 

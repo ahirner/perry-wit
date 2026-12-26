@@ -221,12 +221,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             (false, true) => Ty::VOID,
             (false, false) => Ty::NEVER,
         };
-        if let Some(declared) = declared_result.filter(|&ty| !self.types.annotates_function(ty)) {
+        if let Some(declared) = declared_result {
             let preserve = !self.instances[inst_id].invocation.boxed();
             if view.is_async
                 && let TyKind::Promise(value, _) = self.types.kind(declared)
             {
-                let payload = if preserve {
+                let payload = if preserve || !self.fixes_slot(value) {
                     self.stored_layout(value, returned)
                 } else {
                     value
@@ -530,7 +530,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     || regex && !matches!(self.types.kind(init_ty), TyKind::Regex(_)))
                 && !self.types.is_open(declared)
                 && !evaluated_class;
-            if matches!(self.types.kind(init_ty), TyKind::Func(_))
+            if matches!(self.types.kind(init_ty), TyKind::Function(Callee::Body(_)))
                 || self.is_tagged_func_union_in(init_ty, s.inst)
             {
                 self.write_local_value(s, lidx, init_ty)?;
@@ -676,7 +676,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(0);
                 }
             }
-            Stmt::Return(value, offset) => {
+            Stmt::Return(value, _) => {
                 s.has_return_value = true;
                 let inst = &self.instances[s.inst];
                 let annotation = inst.declared_result;
@@ -734,20 +734,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.types.normalize_for_storage(ty)
                 };
                 let norm = self.escaping_type(norm);
-                let callable = declared.filter(|&ty| self.types.annotates_function(ty));
-                let returned = match callable {
-                    Some(expected) => self
-                        .callable_layout(expected, norm)
-                        .map_err(|err| self.annotate_expr_error(s, err, *offset))?,
-                    None => norm,
-                };
-                s.returned = self.types.join(s.returned, returned);
+                s.returned = self.types.join(s.returned, norm);
                 s.returned = self.escaping_type(s.returned);
                 if let Some(e) = value {
                     let inst = &self.instances[s.inst];
                     let dst = match declared {
                         _ if inst.invocation.boxed() => Ty::DYNAMIC,
-                        Some(declared) if callable.is_none() => declared,
+                        Some(declared) if self.types.fixes_layout(declared) => declared,
                         _ => {
                             let async_result = self.index.view(inst.template).is_async;
                             let previous = self.read_slot(s.inst, inst.return_loc);

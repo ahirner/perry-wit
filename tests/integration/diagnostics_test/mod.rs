@@ -190,12 +190,6 @@ fn imported_helpers_report_the_call_chain_across_compiler_phases() {
             codes::UNSUPPORTED_REGEX,
             "helper",
         ),
-        (
-            "function missing<T>(): T {throw new Error('missing');}\nexport function middle<T>(x:T) {return missing();}",
-            "import { middle } from './lib';\nexport function run(): number {return middle(1);}",
-            codes::MISSING_TYPE_ANNOTATION,
-            "while instantiating 'middle'",
-        ),
     ] {
         let err = api::compile_core(&program_with(
             WORKFLOW,

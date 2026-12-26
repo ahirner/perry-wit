@@ -249,7 +249,6 @@ span_type!(
     ExceptionSpan,
     LocalPlanSpan,
     EnvFieldSpan,
-    CaptureConversionSpan,
     CaptureSpan,
     LocationSpan,
     KeySpan,
@@ -316,7 +315,7 @@ impl TemplateId {
 }
 
 mod form;
-pub(crate) use form::{INITIAL_KINDS, ScalarEquality, TyKind, scalar_equality};
+pub(crate) use form::{Callee, INITIAL_KINDS, ScalarEquality, TyKind, scalar_equality};
 
 impl TyKind {
     pub(crate) fn iterator_view(

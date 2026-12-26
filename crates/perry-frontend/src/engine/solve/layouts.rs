@@ -32,7 +32,7 @@ impl<'h> Solver<'h, '_> {
                 }
                 return self.types.union(&arms);
             }
-            TyKind::Signature { .. } => return Ty::BOTTOM,
+            TyKind::Function(Callee::Declared { .. }) => return Ty::BOTTOM,
             TyKind::At(_) => return ty,
             _ if self.types.is_partial(ty) => return ty,
             _ => {}
@@ -493,14 +493,17 @@ impl<'h> Solver<'h, '_> {
     /// own, and so does an object that nothing was written to.
     fn described(&mut self, ty: Ty, outer: &mut Outer) -> Ty {
         let ty = self.types.canonical(ty);
+        if let Some(callee) = self.types.callee(ty) {
+            let Callee::Body(identity) = callee else {
+                return ty;
+            };
+            let capture_owner = self.described_owner(identity.capture_owner, outer);
+            return self.types.func(FuncIdentity {
+                capture_owner,
+                ..identity
+            });
+        }
         match self.types.form(ty) {
-            TyKind::Func(identity) => {
-                let capture_owner = self.described_owner(identity.capture_owner, outer);
-                self.types.func(FuncIdentity {
-                    capture_owner,
-                    ..identity
-                })
-            }
             TyKind::Caught(reason) => {
                 let reason = self.described(reason, outer);
                 self.types.caught_value(reason)

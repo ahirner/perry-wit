@@ -1,6 +1,6 @@
 //! Project specialized storage types into MIR carriers.
 use super::*;
-use crate::engine::types::{Idx, Ty, TyKind};
+use crate::engine::types::{Callee, Idx, Ty, TyKind};
 use perry_mir::ValueKind as Kind;
 
 impl Shapes<'_, Preparing<'_>> {
@@ -117,8 +117,8 @@ impl Shapes<'_, Preparing<'_>> {
                 ));
             }
             TyKind::Symbol
-            | TyKind::ClassConstructor(_)
-            | TyKind::Signature { .. }
+            | TyKind::Function(Callee::Constructor(_))
+            | TyKind::Function(Callee::Declared { .. })
             | TyKind::Dynamic => perry_mir::JsonType::get(ctx).into(),
             TyKind::Timer => {
                 if let Some(timer) = self.types.timer {

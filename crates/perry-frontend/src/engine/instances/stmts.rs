@@ -17,11 +17,11 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             .types
             .erased_function(ty, &self.solved.escaping_env_templates)
         {
-            return Some(Storage::ErasedFunction(
-                flags
-                    .contains(LocalFlags::PARAM)
-                    .then(|| self.index.view(ident.template).func_id),
-            ));
+            let passed = flags.contains(LocalFlags::PARAM);
+            return Some(Storage::ErasedFunction {
+                identity: ident,
+                passed: passed.then(|| self.index.view(ident.template).func_id),
+            });
         }
         if !self.is_resolved(ty) {
             return None;

@@ -17,7 +17,7 @@ use pliron::{
 use std::collections::HashMap;
 
 mod collection_types;
-use crate::engine::types::{ObjectProp, PropertiesId, Ty, TyKind};
+use crate::engine::types::{Callee, ObjectProp, PropertiesId, Ty, TyKind};
 use crate::shapes::Declarations;
 use crate::source::InstanceClass;
 
@@ -267,7 +267,7 @@ impl<'h> Shapes<'h> {
     ) -> Result<BindingType> {
         use crate::engine::Storage;
         let ty = match storage {
-            Storage::UnusedArgument | Storage::ErasedFunction(_) => {
+            Storage::UnusedArgument | Storage::ErasedFunction { .. } => {
                 return Err(Diagnostic::internal("erased value has no storage"));
             }
             Storage::Value(ty) => return self.resolved_binding(ty),
@@ -417,7 +417,10 @@ impl<'h> Shapes<'h, Preparing<'_>> {
                 // A field whose type only values determine, and that no value reached, holds
                 // nothing: values written to it would have given it their type.
                 let unknown = self.types.source.is_open(ty)
-                    || matches!(self.types.source.kind(ty), TyKind::Signature { .. });
+                    || matches!(
+                        self.types.source.kind(ty),
+                        TyKind::Function(Callee::Declared { .. })
+                    );
                 let ty = if unknown { Ty::VOID } else { ty };
                 let optional = !class.direct_constructor;
                 self.types.source.property(&field.name, ty, optional)

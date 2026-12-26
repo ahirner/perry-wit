@@ -63,7 +63,9 @@ impl<'h> Solver<'h, '_> {
                 self.types.object_slice(props).iter().all(|field| {
                     match self.types.name_str(field.name) {
                         "__proto__" => false,
-                        "toString" => matches!(self.types.kind(field.ty), TyKind::Func(_)),
+                        "toString" => {
+                            matches!(self.types.kind(field.ty), TyKind::Function(Callee::Body(_)))
+                        }
                         _ => true,
                     }
                 })

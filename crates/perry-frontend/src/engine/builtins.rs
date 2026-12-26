@@ -1,5 +1,5 @@
 //! Built-in expression, method, property, and constructor typing over dense `Ty`.
-use super::types::{Ty, TyKind, TypeTable};
+use super::types::{Callee, Ty, TyKind, TypeTable};
 use crate::{Absence, shapes, source::CollectionKind};
 use perry_hir::ir::{BinaryOp, Expr, LogicalOp};
 use perry_mir::{
@@ -452,7 +452,7 @@ pub(crate) fn leaf_expr_type(ctx: &Context, types: &mut TypeTable, expr: &Expr) 
 pub(crate) fn property_type(types: &mut TypeTable, source: Ty, property: &str) -> Option<Ty> {
     let (stripped, _) = types.strip_nullish(source);
     match types.kind(stripped) {
-        TyKind::Dynamic | TyKind::Func(_) => Some(Ty::DYNAMIC),
+        TyKind::Dynamic | TyKind::Function(Callee::Body(_)) => Some(Ty::DYNAMIC),
         TyKind::Symbol if property == "description" => {
             Some(types.with_absences(Ty::STRING, Absence::Undefined))
         }
@@ -501,7 +501,7 @@ pub(crate) fn index_type(types: &mut TypeTable, object: Ty, position: Option<usi
         return Some(element);
     }
     match types.kind(stripped) {
-        TyKind::Dynamic | TyKind::Func(_) => Some(Ty::DYNAMIC),
+        TyKind::Dynamic | TyKind::Function(Callee::Body(_)) => Some(Ty::DYNAMIC),
         TyKind::String => Some(Ty::STRING),
         kind if let Some(ops) = kind.typed_array() => {
             Some(if ops.bigint() { Ty::BIGINT } else { Ty::NUMBER })

@@ -32,7 +32,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(in crate::lower) fn erased_operand(&self, expr: &Expr) -> Result<bool> {
-        Ok(self.site(expr)?.erased)
+        Ok(self.site(expr)?.function.is_some())
     }
 
     pub(in crate::lower) fn with_runtime_site<T>(
@@ -81,19 +81,15 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
         };
         self.with_runtime_site(expr, |builder| {
-            if let Some(conversion) = site.conversion {
-                if !conversion.reads_operand() {
-                    builder.discard_function_operand(ctx, expr)?;
-                }
-                conversion
-                    .emit(builder, ctx, |b, ctx, input| {
-                        read(b, ctx, input, true)?
-                            .ok_or_else(|| internal!("missing value operand for conversion"))
-                    })
-                    .map(Some)
-            } else {
-                read(builder, ctx, expected, required)
-            }
+            let Some(identity) = site.function else {
+                let value = read(builder, ctx, expected, required)?;
+                return match value.filter(|_| site.protocol) {
+                    Some(value) => builder.box_json(ctx, value).map(Some),
+                    None => Ok(value),
+                };
+            };
+            builder.discard_function_operand(ctx, expr)?;
+            (required.then(|| builder.function_value(ctx, identity, None, expected))).transpose()
         })
         .map_err(|e| self.shapes.locations.annotate_expression(e, expr))
     }

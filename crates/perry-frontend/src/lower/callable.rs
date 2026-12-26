@@ -1,11 +1,10 @@
 //! MIR representations and operations for finite sets of function identities.
 use super::*;
-use crate::engine::ClosureValue;
 use crate::engine::boundary::{
     BoxedBuiltin, Builtin, BuiltinKey, Constant, Home, Homes, TemplateKind,
 };
 use crate::engine::builtins::{GeneratorKind, GeneratorRequest};
-use crate::engine::solve::{ArmLink, CallTarget, Runtime, ValueCoercion};
+use crate::engine::solve::{ArmLink, CallTarget, Runtime};
 use crate::engine::types::{BoxedId, FuncIdentity, Idx, func_tag};
 
 #[derive(Clone, Copy)]
@@ -30,31 +29,6 @@ impl IteratorCall {
                 Some(Self::Next)
             }
             _ => None,
-        }
-    }
-}
-
-impl ValueCoercion {
-    pub(super) fn emit<'s, 'm>(
-        self,
-        b: &mut FunctionBuilder<'s, 'm>,
-        ctx: &mut Context,
-        read: impl FnOnce(
-            &mut FunctionBuilder<'s, 'm>,
-            &mut Context,
-            Option<TypeHandle>,
-        ) -> Result<Value>,
-    ) -> Result<Value> {
-        match self {
-            Self::Tag(id, to) => {
-                let target = b.shapes.resolved_binding(to)?.carrier;
-                b.function_value(ctx, id, None, Some(target))
-            }
-            Self::Widen { from, to } => {
-                let ty = b.shapes.callable_type(from)?;
-                let value = read(b, ctx, ty)?;
-                b.fit(ctx, value, b.shapes.resolved_binding(to)?.carrier)
-            }
         }
     }
 }
@@ -88,7 +62,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         arm: BoxedId,
-        env: Option<ClosureValue>,
+        env: Option<FuncIdentity>,
     ) -> Result<Value> {
         let spec = self.shapes.specialization;
         let (_, dispatch) = spec.instances.boxed_arm(arm)?;

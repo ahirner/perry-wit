@@ -3,7 +3,7 @@ verus! {
 
 /// A value at run time. An object is the location that holds it.
 pub(crate) enum Content {
-    Undefined, Null, Boolean(bool), Number(u64), BigInt(int), String(TypeName), Symbol(nat), Function(FuncIdentity), Regex(bool, (u8, bool)),
+    Undefined, Null, Boolean(bool), Number(u64), BigInt(int), String(TypeName), Symbol(nat), Regex(bool, (u8, bool)),
     Caught(Box<Content>), Object(nat), Other(TyKind, nat),
 }
 
@@ -12,14 +12,16 @@ pub(crate) open spec fn single(ty: Ty) -> bool { !(form::<TyKind>(ty) is Union) 
 /// The canonical members of a union.
 pub(crate) open spec fn canonical(s: Seq<Ty>) -> bool { ordered(s) && forall |i: int| 0 <= i < s.len() ==> single(#[trigger] s[i]) }
 impl Kind for TyKind {
+    type Callee = Callee;
+    open(crate) spec fn callee(self) -> Option<Callee> { match self { TyKind::Function(c) if !(c is Declared) => Some(c), _ => None } }
     open(crate) spec fn built_in() -> Seq<Self> { INITIAL_KINDS@ }
     open(crate) spec fn sound(self) -> bool { match self { TyKind::Union(l) => canonical(items(l)), TyKind::Object { props: p, .. } => distinct(props(p)), _ => true } }
     open(crate) spec fn object(self) -> Option<ObjectId> { match self { TyKind::At(o) => Some(o), _ => None } }
     open(crate) spec fn union(self) -> bool { self is Union }
     open(crate) spec fn slotted(self) -> bool {
-        self.lists() || self is Object || self is Generic || self is Promise || self is Signature || self is Caught || self is Union
+        self.lists() || self is Object || self is Generic || self is Promise || self is Caught || self matches TyKind::Function(Callee::Declared { .. }) || self is Union
     }
-    open(crate) spec fn layout(self) -> bool { self is Bottom || self.lists() || self is Object || self is Generic || self is Promise }
+    open(crate) spec fn layout(self) -> bool { self is Bottom || self.lists() || self is Object || self is Generic || self is Promise || self is Function }
 }
 impl Contents for TyKind {
     /// Both types admit the same values.
@@ -32,7 +34,7 @@ impl Contents for TyKind {
             (TyKind::Promise(v, r), TyKind::Promise(w, q)) => Self::same(v, w) && Self::same(r, q),
             (TyKind::Generic { base: b, args: x }, TyKind::Generic { base: c, args: y }) => b == c && items(x).len() == items(y).len(),
             (TyKind::Array(_), TyKind::Array(_)) | (TyKind::Tuple(_), TyKind::Tuple(_)) | (TyKind::Object { .. }, TyKind::Object { .. })
-            | (TyKind::Signature { .. }, TyKind::Signature { .. }) | (TyKind::Caught(_), TyKind::Caught(_)) => true,
+            | (TyKind::Function(Callee::Declared { .. }), TyKind::Function(Callee::Declared { .. })) | (TyKind::Caught(_), TyKind::Caught(_)) => true,
             _ => false,
         }
     }
@@ -47,16 +49,15 @@ pub(crate) open spec fn fits(ty: Ty, v: Content) -> bool decreases v, 0nat {
     match (form::<TyKind>(ty), v) {
         (TyKind::Open | TyKind::Dynamic | TyKind::BoxedReason, _) => true,
         (TyKind::Void, Content::Undefined) | (TyKind::Null, Content::Null) | (TyKind::Boolean, Content::Boolean(_)) | (TyKind::Number, Content::Number(_))
-        | (TyKind::BigInt, Content::BigInt(_)) | (TyKind::String, Content::String(_)) | (TyKind::Symbol, Content::Symbol(_)) | (TyKind::Signature { .. }, Content::Function(_)) => true,
+        | (TyKind::BigInt, Content::BigInt(_)) | (TyKind::String, Content::String(_)) | (TyKind::Symbol, Content::Symbol(_)) => true,
         (TyKind::NumberLiteral(a), Content::Number(b)) => a == b,
         (TyKind::Int32, Content::Number(n)) => integral(TyKind::NumberLiteral(n)),
         (TyKind::BooleanLiteral(a), Content::Boolean(b)) => a == b,
         (TyKind::Literal(a), Content::String(b)) => a == b,
-        (TyKind::Func(f), Content::Function(g)) => f == g,
         (TyKind::Regex(s), Content::Regex(global, captures)) => (RegexShape { global: Some(global), captures: Some(captures) }).le(s),
         (TyKind::Caught(reason), Content::Caught(v)) => admits(reason, *v),
         (TyKind::At(o), Content::Object(r)) => root(o) == r,
-        (TyKind::Timer | TyKind::Native(_) | TyKind::Integer(_) | TyKind::WitCarrier(_) | TyKind::Variant(_) | TyKind::ClassConstructor(_) | TyKind::ClassInst(_)
+        (TyKind::Timer | TyKind::Native(_) | TyKind::Integer(_) | TyKind::WitCarrier(_) | TyKind::Variant(_) | TyKind::Function(_) | TyKind::ClassInst(_)
         | TyKind::Array(_) | TyKind::Tuple(_) | TyKind::Object { .. } | TyKind::Generic { .. } | TyKind::Promise(..), Content::Other(kind, _)) => settled(form::<TyKind>(ty)) == kind,
         _ => false,
     }
@@ -71,13 +72,14 @@ pub(crate) open spec fn lacking(states: Option<Absence>, v: Content) -> bool { s
 
 /// The type holds nothing but `null` and `undefined`.
 pub(crate) open spec fn vacant(ty: Ty) -> bool { forall |i: int| 0 <= i < alternatives(ty).len() ==> (#[trigger] alternatives(ty)[i]).absence().is_some() }
-pub(crate) open spec fn plain(ty: Ty) -> bool { match form::<TyKind>(ty) { TyKind::Func(_) | TyKind::Void | TyKind::Null | TyKind::Never => true, _ => false } }
+pub(crate) open spec fn runs(ty: Ty) -> bool { form::<TyKind>(ty) matches TyKind::At(o) && crate::adapters::runs::<TyKind>(o).is_some() }
+pub(crate) open spec fn plain(ty: Ty) -> bool { runs(ty) || form::<TyKind>(ty) is Void || form::<TyKind>(ty) is Null || form::<TyKind>(ty) is Never }
 pub(crate) open spec fn named(s: Seq<Ty>) -> bool { forall |i: int| 0 <= i < s.len() ==> plain(#[trigger] s[i]) }
 /// The type holds no function except those that it lists.
 pub(crate) open spec fn known(ty: Ty) -> bool { named(alternatives(ty)) }
 pub(crate) open spec fn all_known(s: Seq<Ty>) -> bool { forall |i: int| 0 <= i < s.len() ==> known(#[trigger] s[i]) }
 pub(crate) open spec fn refers(ty: Ty) -> bool { exists |i: int| 0 <= i < alternatives(ty).len() && form::<TyKind>(#[trigger] alternatives(ty)[i]).refers() }
-pub(crate) open spec fn calls(ty: Ty) -> bool { exists |i: int| 0 <= i < alternatives(ty).len() && form::<TyKind>(#[trigger] alternatives(ty)[i]) is Func }
+pub(crate) open spec fn calls(ty: Ty) -> bool { exists |i: int| 0 <= i < alternatives(ty).len() && runs(#[trigger] alternatives(ty)[i]) }
 
 /// The value is an object or a function.
 pub(crate) open spec fn identified(v: Content) -> bool {
@@ -92,7 +94,7 @@ pub(crate) open spec fn gathers(from: Seq<Ty>, ty: Ty) -> bool {
 }
 /// A type that is not dynamic lists the objects and functions that it admits.
 pub(crate) open spec fn lists(ty: Ty) -> bool { ty != Ty::DYNAMIC && ty != Ty::OPEN }
-pub(crate) open spec fn nameable(v: Content) -> bool { v is Object || v is Function || v is Other }
+pub(crate) open spec fn nameable(v: Content) -> bool { v is Object || v is Other }
 pub(crate) open spec fn joins(a: Ty, b: Ty, j: Ty) -> bool {
     within(a, j) && within(b, j) && (known(a) && known(b) ==> known(j)) && (j == Ty::BOTTOM ==> a == j && b == j)
         && (lists(j) ==> forall |v: Content| #[trigger] admits(j, v) && nameable(v) ==> admits(a, v) || admits(b, v))

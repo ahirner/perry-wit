@@ -1,6 +1,6 @@
 //! Object locations. Every object has one layout, and its slots may name any object.
 use super::{
-    BitSet, ChildPairs, Idx, IdxVec, NameId, ObjectId, PropertiesId, Ty, TyKind, TypeTable,
+    BitSet, Callee, ChildPairs, Idx, IdxVec, NameId, ObjectId, PropertiesId, Ty, TyKind, TypeTable,
 };
 use crate::shapes::TypeName;
 use rustc_hash::FxHashMap as HashMap;
@@ -51,6 +51,8 @@ pub(super) struct Objects {
     pub(super) stale: Vec<Ty>,
     settling: bool,
     pub(super) outgrown: Vec<Ty>,
+    /// The object of each function expression and class. Its layout never changes.
+    functions: HashMap<Callee, Ty>,
     /// The object that every value of a declared record type is.
     declared: IdxVec<Ty, Option<Ty>>,
     accesses: RefCell<Vec<Access>>,
@@ -62,6 +64,10 @@ pub(super) struct Objects {
 impl Objects {
     pub(super) fn layout(&self, object: ObjectId) -> TyKind {
         self.rows[object].layout
+    }
+
+    pub(super) fn is_function(&self, object: ObjectId) -> bool {
+        matches!(self.layout(object), TyKind::Function(_))
     }
 
     pub(super) fn observe(&self, ty: Ty, seen: &Cell<u32>) {
@@ -79,15 +85,33 @@ impl Objects {
 
 impl TypeTable {
     pub(in crate::engine) fn allocate(&mut self, layout: TyKind, annotation: Ty) -> Ty {
-        let ty = self.intern_kind(TyKind::At(self.objects.rows.next_id()));
-        self.objects.rows.push(Object {
+        let object = self.objects.rows.push(Object {
             layout,
-            ty,
+            ty: Ty::BOTTOM,
             annotation,
             shared: false,
             carrier: None,
         });
+        let ty = self.intern_kind(TyKind::At(object));
+        self.objects.rows[object].ty = ty;
         ty
+    }
+
+    pub(in crate::engine) fn function(&mut self, callee: Callee) -> Ty {
+        if let Some(&function) = self.objects.functions.get(&callee) {
+            return function;
+        }
+        let function = self.allocate(TyKind::Function(callee), Ty::OPEN);
+        self.objects.functions.insert(callee, function);
+        function
+    }
+
+    /// The function that `ty` is. No write changes it, so this logs no read.
+    pub(crate) fn callee(&self, ty: Ty) -> Option<Callee> {
+        match self.objects.layout(self.object_of(ty)?) {
+            TyKind::Function(callee) => Some(callee),
+            _ => None,
+        }
     }
 
     pub(in crate::engine) fn object_count(&self) -> usize {
@@ -121,9 +145,11 @@ impl TypeTable {
             .collect()
     }
 
-    /// The type of each object that no other object replaced.
+    /// The type of each object that a write can change and that no other object replaced.
     pub(crate) fn objects(&self) -> Vec<Ty> {
-        (self.objects.rows.iter().map(|row| row.ty))
+        (self.objects.rows.iter())
+            .filter(|row| !matches!(row.layout, TyKind::Function(_)))
+            .map(|row| row.ty)
             .filter(|&ty| self.canonical(ty) == ty)
             .collect()
     }
@@ -177,7 +203,8 @@ impl TypeTable {
         }
         let (left, right) = (self.form(held), self.form(other));
         let one_layout = left.lists() && right.lists()
-            || !matches!(left, TyKind::Signature { .. }) && ChildPairs::new(left, right).is_some();
+            || !matches!(left, TyKind::Function(Callee::Declared { .. }))
+                && ChildPairs::new(left, right).is_some();
         let joined = if one_layout {
             let joined = self.join_layouts(left, right);
             self.intern_kind(joined)
@@ -267,7 +294,7 @@ impl TypeTable {
     /// Whether the description `ty` names an object that belongs to no declaration.
     pub(in crate::engine) fn names_new_object(&self, ty: Ty) -> bool {
         self.reaches(ty, Self::form, &mut |types, ty| {
-            types.object_of(ty).is_some() && !types.is_shared(ty)
+            types.names_object(ty) && types.object_of(ty).is_some() && !types.is_shared(ty)
         })
     }
 

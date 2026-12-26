@@ -179,9 +179,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             if !self.runs_natively(s.inst) {
                 self.place(ty)?;
             }
-            self.site_mut(s.inst, expr)?.erased = self
-                .types
-                .is_zero_sized_func(ty, &self.index.capture_free_templates);
             let ty = self.types.normalize_for_storage(ty);
             // A repeated key keeps its first position and takes the last value.
             let property = self.types.property(name, ty, false);
@@ -333,7 +330,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         return Ok(Ty::BOTTOM);
                     }
                     if new_target.is_none()
-                        && let TyKind::ClassConstructor(class) = self.types.kind(ty)
+                        && let TyKind::Function(Callee::Constructor(class)) = self.types.kind(ty)
                     {
                         let id = self.construct_class(
                             class,
@@ -792,7 +789,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             _ => (self.eval_expr(s, callee)?, None),
         };
         let context = match self.types.kind(callee_ty) {
-            TyKind::Func(function) => Some((function.template, Ty::VOID)),
+            TyKind::Function(Callee::Body(function)) => Some((function.template, Ty::VOID)),
             _ => None,
         };
         let Some((arg_tys, spread)) = self.reachable_call_inputs(s, call, context)? else {
@@ -950,7 +947,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let (helper, receiver, result) =
                 self.callback_dispatcher(s, callee, &identities, inputs, receiver, invocation)?;
             (FunctionTarget::Dispatcher(helper).call(receiver), result)
-        } else if let TyKind::Func(identity) = self.types.kind(callee) {
+        } else if let TyKind::Function(Callee::Body(identity)) = self.types.kind(callee) {
             self.capture_at_call(
                 identity,
                 Some(s.inst),
@@ -1186,12 +1183,16 @@ impl<'h, 'a> Solver<'h, 'a> {
             .chain(resolve.map(|ty| Ok(("value", ty))));
         for (param, &actual) in params.collect::<Vec<_>>().into_iter().zip(arg_tys) {
             let (name, expected) = param?;
-            let TyKind::Signature {
+            if self.types.is_nullish_only(actual) {
+                continue;
+            }
+            let expected = self.types.strip_nullish(expected).0;
+            let TyKind::Function(Callee::Declared {
                 params,
                 result: exp_ret,
                 is_async,
                 is_generator,
-            } = self.types.kind(expected)
+            }) = self.types.kind(expected)
             else {
                 continue;
             };

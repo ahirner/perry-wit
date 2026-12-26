@@ -148,7 +148,7 @@ fn reduce(t: &mut TypeTable, members: &mut Vec<Ty>) -> Ty {
             t.link(peer, ty);
             continue;
         }
-        if kind.refers() && kind.function().is_none() {
+        if kind.refers() && t.callee(ty).is_none() {
             objects += 1;
         }
         members[kept] = ty;

@@ -37,8 +37,8 @@ use super::boundary::{
 };
 use super::builtins;
 use super::types::{
-    Access, BoxedId, CaptureOwner, ClassId, ClassInstId, DispatcherId, FuncIdentity, Idx, IdxVec,
-    InstanceId, InvocationId, LocId, LocalIdx, LocationSpan, ObjectProp, Pool, Rebinding,
+    Access, BoxedId, Callee, CaptureOwner, ClassId, ClassInstId, DispatcherId, FuncIdentity, Idx,
+    IdxVec, InstanceId, InvocationId, LocId, LocalIdx, LocationSpan, ObjectProp, Pool, Rebinding,
     TemplateId, Ty, TyKind, TypeContext, TypeTable, placed,
 };
 use crate::{

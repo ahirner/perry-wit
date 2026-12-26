@@ -8,7 +8,8 @@ use super::boundary::{ModuleIndex, TemplateKind};
 use super::solve::Invocation;
 use super::solve::{ClassInst, Receiver, SiteEntry, Solved};
 use super::types::{
-    CaptureOwner, ClassId, Idx, IdxVec, InstanceId, LocId, LocalFlags, Ty, TyKind, TypeTable,
+    Callee, CaptureOwner, ClassId, Idx, IdxVec, InstanceId, LocId, LocalFlags, Ty, TyKind,
+    TypeTable,
 };
 use perry_hir::types::{FuncId, LocalId, Type as HirType};
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
@@ -373,7 +374,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         let captures_frame = inst.capture_owner.is_some()
             || needs_frame(inst.template)
             || self.types.tuple_slice(inst.args).iter().any(
-                |&arg| matches!(self.types.kind(arg), TyKind::Func(id) if needs_frame(id.template)),
+                |&arg| matches!(self.types.kind(arg), TyKind::Function(Callee::Body(id)) if needs_frame(id.template)),
             );
         let inline = constructed.is_none() && !is_env_fn && captures_frame;
         self.plans.targets.instances[inst_id] = Some(inst.emitted_func_id);

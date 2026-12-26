@@ -110,6 +110,8 @@ pub uninterp spec fn props(list: PropertiesId) -> Seq<ObjectProp>;
 /// The object that an object is once all merges are done.
 pub uninterp spec fn root(object: ObjectId) -> nat;
 pub trait Kind: Sized {
+    type Callee;
+    spec fn callee(self) -> Option<Self::Callee>;
     spec fn built_in() -> Seq<Self>;
     spec fn sound(self) -> bool;
     spec fn object(self) -> Option<ObjectId>;
@@ -118,6 +120,8 @@ pub trait Kind: Sized {
     /// The kind has slots, whose types can become one with others.
     spec fn slotted(self) -> bool;
 }
+/// The function that an object is from its creation on.
+pub uninterp spec fn runs<K: Kind>(object: ObjectId) -> Option<K::Callee>;
 /// The kind with the types that its slots have once all merges are done.
 pub uninterp spec fn settled<K: Kind>(kind: K) -> K;
 pub trait Contents: Kind {
@@ -140,7 +144,7 @@ pub broadcast proof fn follows<K: Contents>(t: &Table<K>, ty: Ty)
         form::<K>(ty).object().is_some() ==> form::<K>(t.now(ty)).object().is_some(),
         form::<K>(ty).object().is_none() && !form::<K>(ty).slotted() ==> t.now(ty) == ty,
         form::<K>(ty).slotted() && !form::<K>(ty).union() ==> form::<K>(ty).alike(form(t.now(ty))),
-        form::<K>(t.now(ty)).object() matches Some(o) ==> t.layout(o).layout(),
+        form::<K>(t.now(ty)).object() matches Some(o) ==> t.layout(o).layout() && t.layout(o).callee() == runs::<K>(o),
 {}
 pub struct Objects { pub outgrown: Vec<Ty> }
 pub struct Table<K> { pub scratch: Vec<Ty>, pub objects: Objects, pub kinds: PhantomData<K> }
@@ -163,6 +167,10 @@ impl<K: Contents> Table<K> {
     pub fn choices(&self, ty: Ty) -> (out: (&Ty, K)) ensures *out.0 == self.now(ty), out.1 == form::<K>(self.now(ty)) { unimplemented!() }
     #[verifier::external_body]
     pub fn kind(&self, ty: Ty) -> K returns self.look(ty) { unimplemented!() }
+    #[verifier::external_body]
+    pub fn callee(&self, ty: Ty) -> Option<K::Callee>
+        returns match form::<K>(self.now(ty)).object() { Some(o) => runs::<K>(o), None => None },
+    { unimplemented!() }
     #[verifier::external_body]
     pub fn peer(&self, members: &[Ty], count: usize, ty: Ty) -> (out: Option<Ty>)
         requires count <= members@.len(),

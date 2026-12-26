@@ -25,6 +25,20 @@ pub(crate) fn scalar_equality(
     })
 }
 
+/// What a call of a function runs.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Callee {
+    Body(FuncIdentity),
+    Constructor(ClassId),
+    /// Any function with the signature. Only a declared type has this callee.
+    Declared {
+        params: PropertiesId,
+        result: Ty,
+        is_async: bool,
+        is_generator: bool,
+    },
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum TyKind {
     Bottom,
@@ -50,12 +64,6 @@ pub(crate) enum TyKind {
     Regex(RegexShape),
     WitCarrier(pliron::r#type::TypeHandle),
     Variant(CasesId),
-    Signature {
-        params: PropertiesId,
-        result: Ty,
-        is_async: bool,
-        is_generator: bool,
-    },
     /// The object at a location. [TypeTable::kind](super::TypeTable::kind) reads its layout.
     At(ObjectId),
     Array(Ty),
@@ -75,8 +83,7 @@ pub(crate) enum TyKind {
         props: PropertiesId,
         index: Option<Ty>,
     },
-    Func(FuncIdentity),
-    ClassConstructor(ClassId),
+    Function(Callee),
     ClassInst(ClassInstId),
 }
 
@@ -95,7 +102,7 @@ impl TyKind {
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.function()))]
     pub(crate) fn function(self) -> Option<FuncIdentity> {
         match self {
-            Self::Func(f) => Some(f),
+            Self::Function(Callee::Body(f)) => Some(f),
             _ => None,
         }
     }
@@ -125,7 +132,7 @@ impl TyKind {
             Self::Void => Some(Absent::Undefined.class()),
             Self::Null => Some(Absent::Null.class()),
             Self::Symbol => Some(ValueClass::Symbol),
-            Self::ClassConstructor(_) => K::Callable.class(),
+            Self::Function(Callee::Constructor(_)) => K::Callable.class(),
             Self::Object { .. } | Self::Tuple(_) | Self::ClassInst(_) => K::Record.class(),
             Self::Regex(_) => K::Regex.class(),
             form if form.is_array() => K::Array.class(),
@@ -141,7 +148,7 @@ impl TyKind {
             Self::String | Self::Literal(_) => Some(K::String),
             Self::Boolean | Self::BooleanLiteral(_) => Some(K::Boolean),
             Self::BigInt => Some(K::BigInt),
-            Self::Func(_) => Some(K::Callable),
+            Self::Function(Callee::Body(_)) => Some(K::Callable),
             _ => None,
         }
     }

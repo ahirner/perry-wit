@@ -739,7 +739,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Option<Value>> {
         if matches!(
             self.local_storage(id),
-            Some(crate::engine::Storage::ErasedFunction(_))
+            Some(crate::engine::Storage::ErasedFunction { .. })
         ) {
             self.discard_function_operand(ctx, value)?;
             return Ok(None);

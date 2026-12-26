@@ -32,7 +32,9 @@ impl TypeTable {
         escaping_env: &BitSet,
     ) -> Option<FuncIdentity> {
         match self.kind(ty) {
-            TyKind::Func(id) if !escaping_env.contains(id.template.index()) => Some(id),
+            TyKind::Function(Callee::Body(id)) if !escaping_env.contains(id.template.index()) => {
+                Some(id)
+            }
             _ => None,
         }
     }
@@ -101,7 +103,10 @@ impl TypeTable {
         self.alternatives(ty).iter().any(|&item| {
             matches!(
                 self.kind(item),
-                TyKind::Func(_) | TyKind::Signature { .. } | TyKind::Dynamic | TyKind::Open
+                TyKind::Function(Callee::Body(_))
+                    | TyKind::Function(Callee::Declared { .. })
+                    | TyKind::Dynamic
+                    | TyKind::Open
             )
         })
     }
@@ -110,7 +115,7 @@ impl TypeTable {
     /// own, as the functions a binding holds decide that.
     pub(crate) fn annotates_function(&self, ty: Ty) -> bool {
         let form = self.form(ty);
-        matches!(form, TyKind::Signature { .. })
+        matches!(form, TyKind::Function(Callee::Declared { .. }))
             || Self::stores_children(form)
                 && (self.children(form)).any(|child| self.annotates_function(child))
     }
@@ -158,7 +163,10 @@ impl TypeTable {
         let structural = context == algebra::Context::Result;
         let mut expected = expected;
         if structural {
-            if actual == Ty::DYNAMIC || self.declared(expected) == Some(self.canonical(actual)) {
+            if expected == Ty::OPEN
+                || actual == Ty::DYNAMIC
+                || self.declared(expected) == Some(self.canonical(actual))
+            {
                 return true;
             }
             let pair = (self.canonical(expected), self.canonical(actual));
@@ -251,7 +259,7 @@ impl TypeTable {
         exclude_owner: Option<CaptureOwner>,
     ) -> bool {
         self.holds(ty, &mut |types, ty| {
-            matches!(types.form(ty), TyKind::Func(id) if id.template == target && exclude_owner != Some(id.capture_owner))
+            matches!(types.callee(ty), Some(Callee::Body(id)) if id.template == target && exclude_owner != Some(id.capture_owner))
         })
     }
 }

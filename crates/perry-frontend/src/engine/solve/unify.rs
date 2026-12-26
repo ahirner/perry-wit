@@ -271,7 +271,7 @@ impl<'h> Solver<'h, '_> {
         actual: Ty,
     ) {
         let inputs = signature.params.iter().map(|(_, ty, _)| ty);
-        let TyKind::Func(identity) = self.types.kind(actual) else {
+        let TyKind::Function(Callee::Body(identity)) = self.types.kind(actual) else {
             if actual == Ty::DYNAMIC {
                 for ty in inputs.chain([signature.return_type.as_ref()]) {
                     matcher.push(ty, scope, actual);

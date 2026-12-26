@@ -1,4 +1,4 @@
-use super::{NameId, ObjectProp, PropertiesId, Ty, TyKind, TypeTable};
+use super::{Callee, NameId, ObjectProp, PropertiesId, Ty, TyKind, TypeTable};
 
 /// Pool handles let consumers intern types between successive pairs.
 pub(in crate::engine) struct ChildPairs<T = TyKind> {
@@ -19,7 +19,7 @@ impl TyKind {
         match self {
             Self::Array(ty) | Self::Caught(ty) | Self::Promise(ty, _) => (&[], &[], Some(ty)),
             Self::Object { props, index } => (&[], types.object_slice(props), index),
-            Self::Signature { params, result, .. } => {
+            Self::Function(Callee::Declared { params, result, .. }) => {
                 (&[], types.object_slice(params), Some(result))
             }
             Self::Tuple(id) | Self::Union(id) | Self::Generic { args: id, .. } => {
@@ -51,7 +51,7 @@ impl ChildPairs {
             | (Promise(..), Promise(..))
             | (Object { .. }, Object { .. })
             | (Tuple(_), Tuple(_))
-            | (Signature { .. }, Signature { .. }) => {}
+            | (Function(Callee::Declared { .. }), Function(Callee::Declared { .. })) => {}
             (Generic { base: a, .. }, Generic { base: b, .. }) if a == b => {}
             _ => return None,
         }
@@ -65,7 +65,7 @@ impl ChildPairs {
     pub(in crate::engine) fn next_match(&mut self, types: &TypeTable) -> Option<(Ty, Ty)> {
         let (items, props, last) = self.left.components(types);
         let (others, params, tail) = self.right.components(types);
-        let n = if matches!(self.left, TyKind::Signature { .. }) {
+        let n = if matches!(self.left, TyKind::Function(Callee::Declared { .. })) {
             props.len().min(params.len())
         } else {
             props.len()
@@ -156,7 +156,9 @@ pub(in crate::engine) fn try_map_slots<C: TypeContext + ?Sized, E>(
 ) -> Result<Ty, E> {
     let original = ctx.types().form(ty);
     let mut kind = original;
-    if let TyKind::Object { props, .. } | TyKind::Signature { params: props, .. } = &mut kind {
+    if let TyKind::Object { props, .. } | TyKind::Function(Callee::Declared { params: props, .. }) =
+        &mut kind
+    {
         let mut fields = ctx.types().object_slice(*props).to_vec();
         for (i, field) in fields.iter_mut().enumerate() {
             field.ty = map(ctx, Slot::Property(i, field.name), field.ty)?;
@@ -166,7 +168,9 @@ pub(in crate::engine) fn try_map_slots<C: TypeContext + ?Sized, E>(
     match &mut kind {
         TyKind::Array(inner)
         | TyKind::Promise(inner, _)
-        | TyKind::Signature { result: inner, .. } => *inner = map(ctx, Slot::Terminal, *inner)?,
+        | TyKind::Function(Callee::Declared { result: inner, .. }) => {
+            *inner = map(ctx, Slot::Terminal, *inner)?
+        }
         TyKind::Object {
             index: Some(index), ..
         } => *index = map(ctx, Slot::Terminal, *index)?,
@@ -215,7 +219,7 @@ impl TypeTable {
         if ty == Ty::OPEN {
             return Ty::DYNAMIC;
         }
-        if !self.is_open(ty) || matches!(self.kind(ty), TyKind::Signature { .. }) {
+        if !self.is_open(ty) || matches!(self.kind(ty), TyKind::Function(Callee::Declared { .. })) {
             return ty;
         }
         self.map_children(ty, Self::dynamic_any)
@@ -230,12 +234,12 @@ fn unmatched_parameters_never_consume_a_result() {
             .iter()
             .map(|&ty| types.property("x", ty, false))
             .collect::<Vec<_>>();
-        TyKind::Signature {
+        TyKind::Function(Callee::Declared {
             params: types.intern_properties(&params),
             result,
             is_async: false,
             is_generator: false,
-        }
+        })
     };
     let long = signature(&[Ty::NUMBER, Ty::BOOLEAN], Ty::STRING);
     let short = signature(&[Ty::INT32], Ty::VOID);
