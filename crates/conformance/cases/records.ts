@@ -822,3 +822,13 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
   console.log("generic-records", depth(tree), depth({ value: "leaf", kids: [] }), open(new Box(3)) + 1, open(new Box("b")),
     values({ a: 1, b: 2 }).join(), nest.value, nest.next!.value[0], nest.next!.next!.value[0]![0]);
 }
+
+{
+  interface Bag { v: any; n: number }
+  const made = (v: any): Bag => ({ v, n: 2 });
+  const bags: Bag[] = JSON.parse('[{"v":[1,2],"n":3},{"v":"s","n":4}]');
+  const bag = made(1);
+  bag.v = "x";
+  bags.push(bag, { v: { q: 1 }, n: 5 });
+  console.log("any-fields", JSON.stringify(bags), made(2).v + 1, bags[0]!.v.length);
+}

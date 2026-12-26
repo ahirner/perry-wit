@@ -490,6 +490,7 @@ impl<'h> Solver<'h, '_> {
         if self.types.object_of(declared).is_some() {
             return self.types.unite(object, declared);
         }
+        let declared = self.types.dynamic_any(declared);
         self.types.annotate(object, declared);
         let record = matches!(self.types.form(declared), TyKind::Object { .. });
         if record && !self.types.is_partial(declared) {

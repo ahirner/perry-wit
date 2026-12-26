@@ -566,8 +566,7 @@ pub(crate) fn func_tag(ident: FuncIdentity) -> String {
 }
 
 #[test]
-fn scalar_bounds_preserve_bits_and_context() {
-    let ctx = Context::new();
+fn scalar_bounds_preserve_bits() {
     let mut types = TypeTable::new();
     let yes = types.boolean_literal(true);
     let no = types.boolean_literal(false);

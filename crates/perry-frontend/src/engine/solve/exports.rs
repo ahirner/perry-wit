@@ -217,13 +217,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 {
                     if let Some(declared) = self.instances[id].declared_result {
                         let awaited = self.awaited_type(declared);
-                        let converts =
-                            (self.types).holds(awaited, &mut TypeTable::is_text_or_bytes);
-                        let outbound = if converts {
-                            self.boundary_type(Ty::DYNAMIC, awaited, &mut Vec::new())
-                        } else {
-                            awaited
-                        };
+                        let outbound = self.outbound_type(awaited, &mut Vec::new());
                         (self.keeps_declaration(stored, awaited), outbound)
                     } else {
                         let result = self.boundary_type(stored, result, &mut Vec::new());
@@ -255,6 +249,30 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
         }
+    }
+
+    /// The type of a value with the declared type `ty` for the host. The slots of a declared
+    /// record can have widened in the guest.
+    fn outbound_type(&mut self, ty: Ty, outer: &mut Vec<Ty>) -> Ty {
+        if outer.contains(&ty) {
+            return Ty::OPEN;
+        }
+        let written = self.declared_type(ty);
+        if self.types.is_text_or_bytes(written) {
+            let absence = self.types.strip_nullish(written).1;
+            let bytes = self.types.host_bytes(self.ctx);
+            return self.types.with_absences(bytes, absence);
+        }
+        if !matches!(
+            self.types.kind(written),
+            TyKind::Array(_) | TyKind::Object { index: None, .. } | TyKind::Union(_)
+        ) {
+            return ty;
+        }
+        outer.push(ty);
+        let outbound = self.map_children(written, |solver, part| solver.outbound_type(part, outer));
+        outer.pop();
+        outbound
     }
 
     fn keeps_declaration(&mut self, stored: Ty, declared: Ty) -> bool {
