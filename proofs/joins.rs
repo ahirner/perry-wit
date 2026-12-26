@@ -43,7 +43,6 @@ pub(crate) mod laws {
         if y == Ty::DYNAMIC && x != Ty::DYNAMIC {
             assert forall |v: Content| #[trigger] admits(x, v) && identified(v) implies exists |i: int| 0 <= i < b.len() && #[trigger] b[i] != Ty::DYNAMIC && admits(b[i], v) by {
                 let i = choose |i: int| 0 <= i < a.len() && #[trigger] a[i] != Ty::DYNAMIC && admits(a[i], v);
-                assert(b[i] == a[i]);
             }
         }
     }

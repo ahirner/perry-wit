@@ -60,13 +60,10 @@ pub(crate) open spec fn lengthens(t: &TypeTable, key: Property, n: u32) -> bool 
                 if crate::array_position(s, i) { shared_name(t, key, Property::Item(i)); assert(overlap(t, key, Property::Item(i))); }
                 assert forall |j: u32| #[trigger] overlap(t, key, Property::Item(j)) implies crate::array_position(s, j) && j == i by {
                     let k = choose |k: Name| #[trigger] key.names(t, k) && Property::Item(j).names(t, k);
-                    assert(k == Name::Text(s));
                 }
             },
             Property::Item(i) => {
                 assert(overlap(t, key, key));
-                assert(crate::length_key()[0] == 108);
-                assert(!crate::array_position(crate::length_key(), i));
             },
             Property::Symbol(_) | Property::AnySymbol => {},
             _ => assert(overlap(t, key, Property::Item(u32::MAX))),
@@ -256,8 +253,6 @@ proof fn denials_last(t: &TypeTable, body: Body, exposed: bool, symbolic: bool, 
     assert(conflict(t, kind, q)(row[row.index_of(e)]));
     if !w.contains(r) && !ran.contains(r) {
         assert(facts.contains(Fact::Property(k.bucket())));
-        assert((g.last().rows)(Fact::Property(k.bucket())) == (h[0].rows)(Fact::Property(k.bucket())));
-        assert(c.known(t, kind, q, k.bucket()));
     }
 }
 }

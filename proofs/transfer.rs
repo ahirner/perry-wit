@@ -146,7 +146,6 @@ pub(super) broadcast proof fn redelivers(p: Transfer, a: Transfer, b: Transfer, 
     requires #[trigger] p.serving(a, s, e, i), #[trigger] b.offered(z, t, e), a.agrees(b), !crate::work(), i > 0, t == p.row(s).consumers@.items[i - 1], i <= p.row(s).consumers@.items.len(),
     ensures p.serving(z, s, e, i),
 {
-    assert(p.row(s).consumers@.items.contains(t));
     assert forall |d: Edge| #[trigger] z.debt(d) implies p.debt(d) || z.jobs@.contains((d.0, d.2)) by { assert(a.debt(d) || z.jobs@.contains((d.0, d.2))); }
 }
 pub(super) broadcast proof fn drains(a: Transfer, b: Transfer, p: Transfer, z: Transfer, s: InventoryId, k: Key, f: InventoryId, e: Key, n: int)
@@ -196,7 +195,6 @@ pub(super) broadcast proof fn replays(a: Transfer, b: Transfer, c: Transfer, z: 
         assert forall |x: InventoryId, y: InventoryId, e: Key| #[trigger] m.exports.contains((x, e)) && c.linked(x, y) && #[trigger] c.row(x).consumers@.items.contains(y)
             implies m.keys.contains((y, e)) by { assert(b.rows@[x.0 as int].consumers@.items.contains(y) && (a.row(x).consumers@.items.contains(y) || (x == s && y == t))); }
         assert(m.closed(c, None) && m.covers(b) && b.row(s).exports@.items.contains(k));
-        assert(m.covers(c) && m.exports.contains((s, k)));
     }
 }
 pub(super) broadcast proof fn completes(a: Transfer, z: Transfer, s: InventoryId, t: InventoryId, i: int)

@@ -22,7 +22,6 @@ impl Integer {
     pub proof fn wrapping_keeps_values_in_range(self, v: int)
         ensures self.range().lower <= self.wrapped(v) <= self.range().upper, self.range().lower <= v <= self.range().upper <==> self.wrapped(v) == v,
     {
-        lemma_mod_bound(v - self.range().lower, self.patterns());
         if self.range().lower <= v <= self.range().upper { lemma_small_mod((v - self.range().lower) as nat, self.patterns() as nat); }
     }
     pub proof fn wrapping_keeps_residues(self, v: int) ensures self.wrapped(v) % self.patterns() == v % self.patterns() {

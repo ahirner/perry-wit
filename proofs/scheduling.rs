@@ -40,7 +40,6 @@ pub(super) broadcast proof fn forgets(p: Worklist, z: Worklist, job: Reader)
     ensures #[trigger] z@ == #[trigger] p@.remove(job),
 {
     broadcast use numbered, holds;
-    assert(z@ =~= p@.remove(job));
 }
 pub(super) broadcast proof fn starts(p: Worklist)
     requires p.coherent(),
@@ -60,14 +59,11 @@ pub(super) broadcast proof fn turns(p: Worklist, a: Worklist, z: Worklist, k: in
     let (job, kept, more) = (p.pending@[n - 1], a.pending@.len() - n, z.pending@.len() - (n - 1));
     assert(a.pending@.skip(kept).last() == job && a.pending@.drop_last().skip(kept) =~= p.pending@.take(n - 1) && p.pending@.take(n) =~= p.pending@.take(n - 1).push(job));
     let (was, now) = (a.pending@.take(kept), z.pending@.take(more));
-    assert(now =~= if a.marks@.contains(job.index()) { seq![job] + was } else { was });
     assert forall |r: Reader| now.contains(r) == (was.contains(r) || (a.marks@.contains(job.index()) && r == job)) by {
         if was.contains(r) { let i = was.index_of(r); assert(now[more - kept + i] == r); }
         if a.marks@.contains(job.index()) { assert(now[0] == job); }
     }
     assert forall |i: usize| #[trigger] z.marks@.contains(i) implies i == named(i).index() && p.pending@.take(n - 1).contains(named(i)) by {
-        assert(a.marks@.contains(i) && p.pending@.take(n - 1).push(job).contains(named(i)));
-        vstd::seq_lib::lemma_seq_contains_after_push(p.pending@.take(n - 1), job, named(i));
     }
 }
 pub(super) broadcast proof fn ends(p: Worklist, a: Worklist, z: Worklist, n: int)
@@ -94,7 +90,6 @@ pub(super) broadcast proof fn filled(z: Worklist, live: Set<Reader>, n: int)
     ensures z.sound(), z@ =~= live,
 {
     broadcast use holds, numbered, Seq::<_>::to_set_ensures;
-    assert(z.pending@.take(n) =~= z.pending@);
     assert forall |r: Reader| z@.contains(r) == live.contains(r) by { if live.contains(r) { assert(z.pending@[z.pending@.index_of(r)] == r); } }
 }
 }

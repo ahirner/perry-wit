@@ -125,7 +125,6 @@ pub(crate) mod laws {
         broadcast use crate::adapters::built_in;
         use crate::adapters::unique;
         if ty.0 < 15 { assert(form::<TyKind>(Ty(ty.0)) == INITIAL_KINDS@[ty.0 as int]); }
-        assert(form::<TyKind>(Ty(0)) is Bottom && form::<TyKind>(Ty(3)) is Never && form::<TyKind>(Ty(4)) is Void && form::<TyKind>(Ty(5)) is Null);
         match form::<TyKind>(ty) { TyKind::Bottom => unique::<TyKind>(ty, Ty::BOTTOM), TyKind::Never => unique::<TyKind>(ty, Ty::NEVER), TyKind::Void => unique::<TyKind>(ty, Ty::VOID), TyKind::Null => unique::<TyKind>(ty, Ty::NULL), _ => {} }
     }
     pub(crate) broadcast proof fn listed(s: Seq<Ty>, v: Content) ensures #[trigger] any(s, v) == exists |i: int| 0 <= i < s.len() && fits(#[trigger] s[i], v) {}

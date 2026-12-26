@@ -23,7 +23,6 @@ pub broadcast proof fn digits_read_back(s: Seq<u8>, i: int)
 {
     let (short, long) = (s.take(i), s.take(i + 1));
     assert(long.drop_last() == short);
-    assert(forall |j: int| 0 <= j < i ==> short[j] == #[trigger] long[j]);
     assert(long[i] == s[i]);
 }
 proof fn decimals_read_back(v: nat)
@@ -31,7 +30,6 @@ proof fn decimals_read_back(v: nat)
     decreases v,
 {
     reveal_with_fuel(read, 2);
-    reveal_with_fuel(power, 2);
     if v >= 10 { decimals_read_back(v / 10); assert(decimal(v).drop_last() == decimal(v / 10)); }
 }
 proof fn canonicals_are_decimal(s: Seq<u8>)

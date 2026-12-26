@@ -94,7 +94,6 @@ pub mod brackets {
         }
     }
     pub broadcast proof fn knowing_integers_keeps_values(a: Range, precision: Precision) ensures #[trigger] a.known_integers(precision).values() == a.values() {
-        assert(a.known_integers(precision).values() =~= a.values());
     }
     pub broadcast proof fn doubles_reach_their_ends(a: Range, j: Range)
         requires a matches Range::Bounds(i) && i.lower <= i.upper, #[trigger] covers(j.values(), a.doubles()),
@@ -309,10 +308,8 @@ pub mod brackets {
         shifts_are_monotone_in_each_argument();
         products_are_monotone_in_each_argument();
         quotients_are_monotone_in_each_argument();
-        assert(monotone_in_each_argument(op.least()) && monotone_in_each_argument(op.greatest()));
         assert forall |x: int, y: int| #[trigger] op.applies(x, y) && a.values()(x) && b.values()(y) implies i.values()(op.exact(x, y)) by {
             let (p, q) = ((a.lower as int, a.upper as int), (b.lower as int, b.upper as int));
-            corners_bound_box(op.least(), p, q, capped(x), capped(y));
             corners_bound_box(op.greatest(), p, q, capped(x), capped(y));
             corners_bound_box(op.least(), p, q, nearest_modeled(x), nearest_modeled(y));
             if op is Add || op is Sub || op is Mul { results_reach_ends(op, x, y); } else { brackets_hold(op, x, y); }
@@ -324,7 +321,6 @@ pub mod brackets {
     {
         let hull = Interval { lower: min(a.lower as int, 0) as i128, upper: max(a.upper as int, 0) as i128 };
         assert forall |x: i128, y: i128| (x == a.lower || x == a.upper) && (y == b.lower || y == b.upper) implies #[trigger] around(op, hull, x, y) by {
-            quotients_move_toward_zero(x as int, max(y as int, 1));
         }
         assert(cornered(op, a, b, hull));
     }
@@ -333,9 +329,6 @@ pub mod brackets {
         ensures between(0, rust_div(x, y), x), between(0, rust_rem(x, y), x), -y < rust_rem(x, y) < y,
     {
         let v = abs(x) as int;
-        lemma_div_is_ordered_by_denominator(v, 1, y);
-        lemma_div_pos_is_pos(v, y);
-        lemma_mod_bound(v, y);
         lemma_mod_decreases(v as nat, y as nat);
     }
     proof fn quotients_are_monotone_in_each_argument() ensures monotone_in_each_argument(Operator::Div.least()) {
@@ -363,10 +356,8 @@ pub mod brackets {
         ensures 1 <= power(y) <= power(z) <= ceiling(), if z < 127 { power(z) < ceiling() } else { ceiling() < pow2(z as nat) },
     {
         let (a, b) = (max(y, 0) as nat, max(z, 0) as nat);
-        lemma2_to64();
         lemma2_to64_rest();
         lemma_pow2_adds(63, 64);
-        assert(pow2(127) == ceiling() + 1);
         lemma_pow2_unfold(127);
         lemma_pow2_pos(a);
         if a < b { lemma_pow2_strictly_increases(a, b); }
@@ -379,7 +370,6 @@ pub mod brackets {
         ensures x / d == -1 - (-1 - x) / d,
     {
         lemma_fundamental_div_mod(-1 - x, d);
-        lemma_mod_bound(-1 - x, d);
         assert(x == d * (-1 - (-1 - x) / d) + (d - 1 - (-1 - x) % d)) by (nonlinear_arith) requires -1 - x == d * ((-1 - x) / d) + (-1 - x) % d;
         lemma_fundamental_div_mod_converse(x, d, -1 - (-1 - x) / d, d - 1 - (-1 - x) % d);
     }
@@ -391,9 +381,6 @@ pub mod brackets {
         floors_mirror(x, e);
         let v = if x < 0 { -1 - x } else { x };
         lemma_div_is_ordered_by_denominator(v, d, e);
-        lemma_div_is_ordered_by_denominator(v, 1, d);
-        lemma_div_pos_is_pos(v, d);
-        lemma_div_pos_is_pos(v, e);
     }
     proof fn shifts_are_monotone_in_each_argument() ensures monotone_in_each_argument(Operator::Shl.least()), monotone_in_each_argument(Operator::Shr.least()) {
         let (f, g) = (Operator::Shl.least(), Operator::Shr.least());
@@ -423,7 +410,6 @@ pub mod brackets {
         }),
     {
         let (p, q) = (max(y, 1), max(z, 1));
-        quotients_move_toward_zero(a, p); quotients_move_toward_zero(x, p); quotients_move_toward_zero(a, q);
         if a <= x && y == z {
             if a >= 0 { lemma_div_is_ordered(a, x, p); }
             if x < 0 { lemma_div_is_ordered(-x, -a, p); }
@@ -457,7 +443,6 @@ pub mod brackets {
         assert forall |x: int, y: int| modeled(x) && modeled(y) && a.values()(x) && b.values()(y) implies #[trigger] op.returned_by(r, precision, observed, x, y) by {
             knowing_integers_keeps_values(a, precision);
             knowing_integers_keeps_values(b, precision);
-            assert(op.within(x, y));
             assert(op.applies(x, y));
             assert(op.results(a.values(), b.values())(op.exact(x, y)));
             wrapped_operands_give_wrapped_results(op, r, x, y);
@@ -512,8 +497,6 @@ pub mod brackets {
             op.results(a.values(), b.negatives().values())(v) || op.results(a.values(), b.nonnegatives().values())(v),
     {
         let (x, y) = choose |x: int, y: int| #[trigger] op.applies(x, y) && a.values()(x) && b.values()(y) && v == op.exact(x, y);
-        assert(if x < 0 { a.negatives().values()(x) } else { a.nonnegatives().values()(x) });
-        assert(if y < 0 { b.negatives().values()(y) } else { b.nonnegatives().values()(y) });
     }
     pub open spec fn magnitude(v: i128) -> int { if v < 0 { -1 - v } else { v as int } }
     pub open spec fn bounded_by_magnitudes(x: i128, y: i128, m: i128) -> bool {
@@ -531,9 +514,7 @@ pub mod brackets {
     {
         let (x, y, p, q, n) = (x as i128, y as i128, magnitude(x as i128) as i128, magnitude(y as i128) as i128, (-1 - m) as i128);
         assert(p == if x < 0 { !x } else { x } && q == if y < 0 { !y } else { y } && n == !m) by {
-            assert(!x == sub(-1i128, x) && !y == sub(-1i128, y) && !m == sub(-1i128, m)) by (bit_vector);
         }
-        assert(!p == sub(-1i128, p) && !q == sub(-1i128, q)) by (bit_vector);
         assert(match (x < 0, y < 0) {
             (false, false) => 0 <= x & y && x & y <= p && x & y <= q && p <= x | y && q <= x | y && x | y <= m && 0 <= x ^ y && x ^ y <= m,
             (false, true) => 0 <= x & y && x & y <= p && !q <= x | y && x | y <= !0i128 && n <= x ^ y && x ^ y <= !0i128,
@@ -541,7 +522,6 @@ pub mod brackets {
             (true, true) => n <= x & y && x & y <= x && x & y <= y && x <= x | y && y <= x | y && x | y <= !0i128 && 0 <= x ^ y && x ^ y <= m,
         }) by (bit_vector)
             requires m >= 0, m as u128 & add(m as u128, 1) == 0, p == if x < 0 { !x } else { x }, q == if y < 0 { !y } else { y }, n == !m, p <= m, q <= m;
-        assert(!0i128 == -1) by (bit_vector);
     }
     pub broadcast proof fn register_ends_are_filled(r: Integer)
         ensures filled(#[trigger] r.range().upper), r.range().lower == 0 || r.range().lower == -1 - r.range().upper,
@@ -553,7 +533,6 @@ pub mod brackets {
         ensures !#[trigger] op.computed_by(r, a, b, precision, observed),
     {
         let (x, y) = match (a, b) { (Range::Bounds(p), Range::Bounds(q)) => (p.lower as int, if q.lower < 0 { q.lower as int } else { q.upper as int }), _ => arbitrary() };
-        assert(a.values()(x) && b.values()(y));
         assert(!op.returned_by(r, precision, observed, x, y));
     }
     proof fn registers_are_closed(r: Integer, x: i128, y: i128)
@@ -635,32 +614,23 @@ pub mod brackets {
         };
         let (all, rest) = (pow2(m as nat) as int, pow2((m - r.width()) as nat) as int);
         lemma2_to64();
-        lemma2_to64_rest();
         lemma_pow2_strictly_increases(0, m as nat);
         lemma_basic_div(1, all); lemma_basic_div(1, 1 + m); lemma_small_mod(1, (1 + m) as nat); lemma_div_basics(1);
         lemma_pow2_adds((m - r.width()) as nat, r.width());
-        assert(pow2(r.width()) == m);
-        assert(all == rest * m);
         lemma_mod_multiples_basic(rest, m);
         lemma_mod_multiples_vanish(1, x, m);
         r.equal_residues_wrap_alike(x, u);
         let (p, q) = (op.placed(operand, x, y), op.placed(operand, u, y));
         r.wrapping_keeps_residues(p); r.wrapping_keeps_residues(q);
-        assert(m >= 256 && m % 2 == 0 && m % 3 == 1 && m / 2 < m);
         lemma_small_mod(0, m as nat); lemma_small_mod(1, m as nat); lemma_small_mod((m / 2) as nat, m as nat);
-        assert(if (op is Div || op is Shr) && operand is Left { p == 0 && q == m / 2 } else if op is Rem { p == 0 && q == 1 } else { p == 1 && q % m == 0 });
-        assert(p % m != q % m);
-        assert(Range::Unknown.values()(y));
         assert(!op.reads_alike(operand, Some(r), Some(r), x, u, y));
     }
     pub open spec fn low_bits(r: Integer, v: i128) -> u128 { v as u128 & low_bits_mask(r.width()) as u128 }
     proof fn residues_are_low_bits(r: Integer, v: i128) ensures low_bits(r, v) == v as int % r.patterns() {
         let turns = pow2((128 - r.width()) as nat) as int;
         lemma2_to64();
-        lemma2_to64_rest();
         lemma_pow2_adds(64, 64);
         lemma_pow2_adds(r.width(), (128 - r.width()) as nat);
-        assert(pow2(r.width()) == r.patterns());
         assert(v < 0 ==> v as u128 == v + 0x1_0000_0000_0000_0000_0000_0000_0000_0000) by (bit_vector);
         lemma_mod_multiples_vanish(turns, v as int, r.patterns());
         lemma_u128_low_bits_mask_is_mod(v as u128, r.width());
@@ -705,7 +675,6 @@ pub mod brackets {
             r.wrapping_keeps_values_in_range(op.exact(r.wrapped(x), r.wrapped(y)));
         }
         let results = op.results(p.values(), q.values());
-        assert(r.range().bounded() && Interval::CONSECUTIVE_DOUBLES.bounded());
         assert(observed is All || op.stays_between_operands() ==> covers(r.range().values(), results));
         assert(precision is Double ==> covers(Interval::CONSECUTIVE_DOUBLES.values(), results));
         assert(op.returned_by(r, precision, observed, p.lower as int, q.lower as int) && op.returned_by(r, precision, observed, p.upper as int, q.upper as int));
@@ -718,11 +687,9 @@ pub mod brackets {
         requires !op.is_bitwise(), #[trigger] least_around_corners(op, a, b, i), op.stays_bounded(a, b),
         ensures i != Interval::FULL,
     {
-        assert(op.within(a.lower as int, b.lower as int) && op.within(a.upper as int, b.upper as int));
         if op.divides() {
             division_stays_within_the_dividend(op, a, b, i);
         } else {
-            assert(op.least() == op.greatest());
             exact_results_include_corners(op, a, b, choose |j: Interval| j.bounded() && #[trigger] covers(j.values(), op.results(a.values(), b.values())));
         }
     }
@@ -732,7 +699,6 @@ pub mod brackets {
             observed is All ==> i.le(r.range()),
             precision is Double ==> i.le(Interval::CONSECUTIVE_DOUBLES),
     {
-        assert(op.least() == op.greatest());
         computing_registers_hold_results(op, r, a, b, precision, observed);
     }
     pub open spec fn held_by(range: Range, limits: Interval) -> Range { if range.held_in(limits) { range } else { Range::Bounds(limits) } }
@@ -747,7 +713,6 @@ pub mod brackets {
             let (u, v) = (word.wrapped(x), if op.shifts() { y % 32 } else { word.wrapped(y) });
             word.wrapping_keeps_values_in_range(x);
             word.wrapping_keeps_values_in_range(y);
-            assert(left.values()(u) && right.values()(v));
             assert(op.applies(u, v));
             assert(op.results(left.values(), right.values())(op.exact(u, v)));
             word.wrapping_keeps_values_in_range(op.exact(u, v));
@@ -761,8 +726,6 @@ pub mod brackets {
         }),
     {
         let (u, v) = (nearest_modeled(x), nearest_modeled(y));
-        signed(x, y);
-        signed(u, v);
         if op is Mul && x != 0 && y != 0 {
             assert(if (x < 0) == (y < 0) { u * v <= x * y } else { x * y <= u * v }) by (nonlinear_arith)
                 requires x != 0, y != 0, between(0, u, x), between(0, v, y), u != 0, v != 0;
@@ -778,8 +741,6 @@ pub mod brackets {
             Operator::Shl | Operator::Shr => {
                 let p = pow2(y as nat) as int;
                 powers_are_ordered(y, y);
-                lemma_pow2_pos(y as nat);
-                signed(x, p);
                 floors_are_ordered(x, p, p);
                 if y >= 127 {
                     if x > 0 { lemma_mul_inequality(1, x, p); }
@@ -802,17 +763,12 @@ pub mod brackets {
         }
         assert forall |x: int, a: int, y: int, b: int| between(a, y, b) implies #[trigger] between(absorbing_product(x, a), absorbing_product(x, y), absorbing_product(x, b)) by {
             ordered(a, y, x); ordered(y, b, x); ordered(b, y, x); ordered(y, a, x);
-            lemma_mul_is_commutative(x, a);
-            lemma_mul_is_commutative(x, y);
-            lemma_mul_is_commutative(x, b);
         }
     }
     proof fn ordered(a: int, x: int, y: int)
         ensures a <= x ==> if y < 0 { absorbing_product(x, y) <= absorbing_product(a, y) } else { absorbing_product(a, y) <= absorbing_product(x, y) },
     {
         assert(a <= x ==> if y < 0 { x * y <= a * y } else { a * y <= x * y }) by (nonlinear_arith);
-        signed(a, y);
-        signed(x, y);
     }
     pub broadcast proof fn signed(x: int, y: int)
         ensures if x == 0 || y == 0 { #[trigger] (x * y) == 0 } else if (x < 0) == (y < 0) { x * y > 0 } else { x * y < 0 },
@@ -849,7 +805,6 @@ pub mod brackets {
             x == a.lower || x == a.upper, y == b.lower || y == b.upper, covers(j.values(), op.results(a.values(), b.values())),
         ensures around(op, j, x, y),
     {
-        assert(op.within(x as int, y as int));
         brackets_hold(op, x as int, y as int);
         assert(op.applies(x as int, y as int));
         assert(op.results(a.values(), b.values())(op.exact(x as int, y as int)));
