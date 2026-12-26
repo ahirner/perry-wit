@@ -127,11 +127,8 @@ impl TypeTable {
     }
 
     fn accepts_in(&mut self, mut expected: Ty, actual: Ty, visiting: &mut Vec<(Ty, Ty)>) -> bool {
-        if let Some(accepted) = algebra::accepts(self, expected, actual) {
-            return accepted;
-        }
-        if expected == Ty::OPEN
-            || actual == Ty::DYNAMIC
+        if matches!(expected, Ty::OPEN | Ty::DYNAMIC)
+            || matches!(actual, Ty::NEVER | Ty::DYNAMIC)
             || self.declared(expected) == Some(self.canonical(actual))
         {
             return true;
@@ -158,6 +155,9 @@ impl TypeTable {
             (TyKind::Union(items), _) => self
                 .items(items)
                 .any(|item| accepts(self, self[item], actual)),
+            (wanted, kind) if wanted.scalar().is_some() && wanted.scalar() == kind.scalar() => {
+                self.join(expected, actual) == self.canonical(expected)
+            }
             (
                 TyKind::Layout(Layout::Object {
                     props: required,

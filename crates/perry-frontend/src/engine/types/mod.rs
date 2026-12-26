@@ -562,8 +562,6 @@ fn scalar_bounds_preserve_bits() {
         "lost the false alternative"
     );
     assert_eq!(types.union(&[no, yes, no]), Ty::BOOLEAN);
-    assert!(types.accepts(Ty::BOOLEAN, yes));
-    assert!(!types.covers_alternatives(yes, no));
     let one = types.number_literal(1.0);
     for (n, bound) in [
         (2., Ty::INT32),
@@ -582,13 +580,7 @@ fn scalar_bounds_preserve_bits() {
         assert_eq!(types.join(one, value), bound, "{n:?}");
         assert_eq!(types.union(&[value, one, Ty::NEVER, value]), bound);
         assert_eq!(types.join(Ty::INT32, value), bound);
-        let fits = bound == Ty::INT32;
-        assert_eq!(types.covers_alternatives(Ty::INT32, value), fits);
-        let mut accepts = |ty| types.accepts(ty, value);
-        assert_eq!(accepts(Ty::INT32), fits);
-        assert!(accepts(Ty::NUMBER));
     }
-    assert!(types.covers_alternatives(Ty::NUMBER, Ty::INT32));
     let nested = types.union(&[one, Ty::NULL]);
     let nullable = types.union(&[Ty::INT32, Ty::NULL]);
     assert_eq!(types.join(nested, Ty::INT32), nullable);

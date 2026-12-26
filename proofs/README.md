@@ -27,7 +27,7 @@
 | [Type contents](form.rs) | R1 | The kind of a type determines which values it admits. The type of an object admits that object alone. A union admits what its members admit. | See [Trusted contracts](#trusted-contracts). |
 | [Unions](unions.rs) | R2 | A union admits every value of its members and names no other object or function, in one sorted form without repetition. A union of absences and types that list their functions lists its functions as well. | Scalars, regular expressions and thrown values of one kind merge. Promises beside other values and more than 256 objects become dynamic. |
 | [Type joins](joins.rs) | R2 | A join admits every value of both types without converting it, and names no object or function that neither names. A slot that becomes dynamic boxes every object and function that it held. | Termination is not proved. |
-| [Type coverage](algebra.rs) | R2 | A positive answer means that the wide type admits every value of the narrow one. The summary of a type reports exactly whether it holds references and whether it lists functions. | A negative answer can be conservative. |
+| [Type summary](algebra.rs) | R2 | The summary of a type reports exactly whether it holds references and whether it lists functions. | |
 | [Absent members](fields.rs) | R2 | Adding absences keeps every value and admits the added states. Removing them reports exactly the named states that the type admits. The rest of the type has none of them, unless it admits every value. | The caller names the states. |
 | [List items](unions.rs) | R2 | The item type of a list holds the values of each of its slots, and names no other object. | Every other type has dynamic items. |
 | [Indexed items](unions.rs) | R2 | An index uses the item slot of a layout, or else the boxed form of the value. The item of a union always has a type. That of another value stays unknown only without a type or layout, or if the value is a built-in object. | The solver supplies the slot. Lowering boxes the receiver. |
@@ -271,9 +271,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `TypeTable::join_items` | Keep the last item | Object layouts |
 | `TypeTable::join_each` | Join a slot with itself | Object layouts |
 | `boxed_reason` | Reduce a dynamic reason to `null` | Type joins |
-| `TypeTable::covers_alternatives` | Accept a carrier that the wide type lacks | Type coverage |
-| `TypeTable::contents` | Ignore functions, or report the last member only | Type coverage |
-| `accepts` | Accept a value wider than the expected type | Type coverage |
+| `TypeTable::contents` | Ignore functions, or report the last member only | Type summary |
 | `parameters` | Take the inputs after a spread for one argument each | Arguments |
 | `reduce` | Drop a member that is one object with another without merging them | Unions |
 | `reduce` | Count functions as objects | Unions |

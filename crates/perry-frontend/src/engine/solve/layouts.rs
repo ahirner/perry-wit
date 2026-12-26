@@ -460,7 +460,7 @@ impl<'h> Solver<'h, '_> {
         }
         if self.fixes_slot(declared) {
             let base = (self.types).normalize_for_storage(declared);
-            if self.types.covers_alternatives(base, value) {
+            if self.types.join(base, value) == base {
                 return declared;
             }
             return placed(self.types, declared, value);

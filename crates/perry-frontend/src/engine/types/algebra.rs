@@ -32,33 +32,6 @@ pub(super) fn immediate(types: &TypeTable, a: Ty, b: Ty) -> Option<Ty> {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl TypeTable {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out ==> within(narrow, wide)))]
-    pub(crate) fn covers_alternatives(&self, wide: Ty, narrow: Ty) -> bool {
-        let options = self.alternatives(wide);
-        let inputs = self.alternatives(narrow);
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int| 0 <= i < it.index@ ==> within(#[trigger] inputs@[i], wide)))]
-        for &ty in inputs {
-            if options.binary_search(&ty).is_err() && ty != Ty::NEVER {
-                let form = self.form(ty);
-                let carrier = if matches!(form.scalar(), Some(ValueKind::Number)) {
-                    if options.binary_search(&Ty::NUMBER).is_ok() {
-                        Ty::NUMBER
-                    } else {
-                        Ty::INT32
-                    }
-                } else {
-                    form.widened(ty)
-                };
-                if options.binary_search(&carrier).is_err()
-                    || !matches!(accepts(self, carrier, ty), Some(true))
-                {
-                    return false;
-                }
-            }
-        }
-        true
-    }
-
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == nullish(ty)))]
     pub(crate) fn is_nullish_only(&self, ty: Ty) -> bool {
         self.alternatives(ty).iter().all(
@@ -89,29 +62,6 @@ impl TypeTable {
         }
         flags
     }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == Some(true) ==> within(actual, expected)))]
-pub(super) fn accepts(types: &TypeTable, expected: Ty, actual: Ty) -> Option<bool> {
-    let (expected, actual) = (types.canonical(expected), types.canonical(actual));
-    if expected == actual || actual == Ty::NEVER {
-        return Some(true);
-    }
-    if expected == Ty::DYNAMIC {
-        return Some(true);
-    }
-    let wanted = types.form(expected).scalar();
-    let source = types.form(actual);
-    let given = source.scalar()?;
-    if wanted.is_none() && expected != Ty::NEVER {
-        return None;
-    }
-    if wanted == Some(given) && matches!(given, ValueKind::Number | ValueKind::Boolean) {
-        let joined = immediate(types, expected, actual)?;
-        return Some(joined == expected);
-    }
-    let wide = source.widened(actual);
-    Some(expected == wide)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]

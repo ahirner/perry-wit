@@ -783,15 +783,29 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
+    fn narrower(&mut self, left: Ty, right: Ty) -> Option<Ty> {
+        if left == right {
+            return Some(left);
+        }
+        // A join makes two objects one.
+        if self.types.may_reference(left) && self.types.may_reference(right) {
+            return None;
+        }
+        match self.types.join(left, right) {
+            wide if wide == left => Some(right),
+            wide if wide == right => Some(left),
+            _ => None,
+        }
+    }
+
     fn intersection(&mut self, parts: &[Ty]) -> Option<Ty> {
         let mut primitive: Option<Ty> = None;
         let mut fields: Vec<ObjectProp> = Vec::new();
         for &part in parts {
             if self.types.kind(part).scalar().is_some() || part == Ty::SYMBOL {
                 primitive = Some(match primitive {
-                    Some(other) if self.types.covers_alternatives(part, other) => other,
-                    Some(other) if !self.types.covers_alternatives(other, part) => return None,
-                    _ => part,
+                    Some(other) => self.narrower(part, other)?,
+                    None => part,
                 });
             }
         }
@@ -807,11 +821,7 @@ impl<'h> Solver<'h, '_> {
                     fields.push(field);
                     continue;
                 };
-                if self.types.covers_alternatives(shared.ty, field.ty) {
-                    shared.ty = field.ty;
-                } else if !self.types.covers_alternatives(field.ty, shared.ty) {
-                    return None;
-                }
+                shared.ty = self.narrower(shared.ty, field.ty)?;
                 shared.optional &= field.optional;
                 shared.readonly &= field.readonly;
             }
