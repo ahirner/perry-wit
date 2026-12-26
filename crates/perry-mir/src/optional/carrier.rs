@@ -20,7 +20,7 @@ impl<T: Eq + Copy> Carrier<T> {
     pub(crate) fn holder(self, boxed: bool, value: Absent) -> Option<Holder> {
         match self.absent {
             Some(states) if states.admits(value) => Some(Holder::Marker),
-            None if boxed => Some(Holder::Payload),
+            _ if boxed => Some(Holder::Payload),
             _ => None,
         }
     }

@@ -79,6 +79,7 @@ The [model of types](form.rs) names an object by the location that it ends up in
 | [Variant selection](carrier.rs) | R2 | Selected cases must agree on the present type. The least carrier includes every required absence. Empty cases require `undefined`. | The caller supplies surviving tags, lawful equality and a finite iterator. |
 | [Absent elements](absence.rs) | R2 | A pattern admits `undefined` for an element if and only if its source can end before it. | The frontend supplies the position and the length of a tuple. |
 | [Payload projection](carrier.rs) | R2 | Projection lists admitted tags in order and preserves whether each carries a payload. | The caller supplies the carrier and cases. |
+| [Absence storage](carrier.rs) | R2 | A type takes every absence that its marker or a dynamic present value can hold. The marker comes first. | The caller tells whether the present value is dynamic. |
 | [JSON field plans](record.rs) | R2 | Each source field in a successful plan maps to a target by name or tuple index. Every populated slot identifies its source and both types. | Target-only fields, conversions and recursive plans require separate checks. |
 | [JSON absence](../crates/perry-mir/src/attrs/absence.rs) | R3 | Schema admission requires every possible marker to have an allowed [serialized form](native.rs). Null survives. Undefined and omitted values yield omission in objects, null in arrays and no text at the root. | The caller supplies the position and marker sets. Codec execution and numeric conversion remain open. |
 | [Marker decoding](native.rs) | R2 | Decoding recognizes a marker exactly when its bits match the representation’s encoding. | The encoding comes from `Absent::bits`. Memory access and generated tests remain outside the check. |
@@ -258,6 +259,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `filled` | Leave the upper half of a word unfilled | Read bits |
 | `Operator::may_return_negative_zero` | Test the sign of the left factor only | Integer registers |
 | `Absence::refine` | Keep all states after a false loose test | Absence tests |
+| `Carrier::holder` | Ask only the marker of an optional dynamic value | Absence storage |
 | `immediate` | Join a 32-bit integer and another number as a 32-bit integer | Type joins |
 | `immediate` | Keep one boolean or string literal for both | Type joins |
 | `immediate` | Join two string literals as a string, or leave a literal next to a string | Type joins |

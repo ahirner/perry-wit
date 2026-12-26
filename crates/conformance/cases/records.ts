@@ -901,3 +901,15 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
   const middle = shared.left.right.left.right;
   console.log("shared-parts", shared.left === shared.right, middle === shared.right.left.right.left);
 }
+
+{
+  class Box {
+    held;
+    constructor() { this.held = Symbol("held"); }
+    drop() { this.held = null; }
+  }
+  const told = (value: unknown) => (value === null ? "null" : typeof value);
+  const box = new Box(), before = told(box.held);
+  box.drop();
+  console.log("cleared-field", before, told(box.held));
+}
