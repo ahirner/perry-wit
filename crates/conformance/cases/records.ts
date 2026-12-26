@@ -852,3 +852,31 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
   slot = [3, 4];
   console.log("iterable-slots", first, sum(slot), sum(pick(true)), sum(pick(false)), sum(new Held(custom).view), sum(new Held([7]).view));
 }
+
+{
+  class Entry {
+    parts = new Map<bigint, Date>();
+    limit: number = 1;
+  }
+  const entries = new Map<number, Entry>();
+  const entryAt = (id: number): Entry => {
+    const entry = entries.get(id);
+    if (entry === undefined) throw new Error("no entry");
+    return entry;
+  };
+  class Settings {
+    timeout: number;
+    constructor(options: any) {
+      this.timeout = options.timeout;
+    }
+  }
+  const reasons = [];
+  try {
+    reasons.push(entryAt(1).limit);
+  } catch (error) {
+    reasons.push((error as Error).message);
+  }
+  const given: any[] = [{ timeout: 5 }, {}, { timeout: [1, 2] }];
+  for (const options of given) reasons.push(typeof new Settings(options).timeout);
+  console.log("class-fields", entries.size, reasons.join());
+}
