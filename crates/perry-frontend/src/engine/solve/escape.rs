@@ -494,6 +494,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
+    /// A function in a value that is displayed or thrown becomes a function object.
+    pub(super) fn box_function(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) {
+        if self.types.has_func(ty) {
+            self.read_dynamic(inst, expr, ty);
+        }
+    }
+
     /// `expr` of type `ty`, read as a dynamic value that is not kept, as a serializer or
     /// ToPrimitive reads it: its functions become function objects, and an array keeps its
     /// element type.

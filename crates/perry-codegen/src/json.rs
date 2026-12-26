@@ -228,10 +228,15 @@ impl FunctionLowering<'_, '_> {
             self.define(ctx, op, value);
             return Ok(());
         }
+        let stringify = Operation::is_op::<perry_mir::JsonStringifyOp>(op, ctx);
+        let kind = perry_mir::ValueKind::of(ctx, perry_mir::present_type(ctx, ty));
+        perry_wit_diagnostics::ensure_internal!(
+            stringify || kind != Some(perry_mir::ValueKind::Callable),
+            "a function without a dispatcher arm became a dynamic value"
+        );
         let schema = self.layout_descriptor(ctx, ty)?;
         let schema = self.i32_const(ctx, schema as i32);
         let bits = self.json_bits(ctx, ty, value);
-        let stringify = Operation::is_op::<perry_mir::JsonStringifyOp>(op, ctx);
         let runtime = if stringify {
             Runtime::StdJsonStringify
         } else {

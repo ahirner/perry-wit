@@ -193,7 +193,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             if matches!(object, Expr::GlobalGet(0))
                 && matches!(name, "log" | "info" | "debug" | "error" | "warn")
             {
-                self.eval_args(s, args)?;
+                for (arg, ty) in args.iter().zip(self.eval_args(s, args)?) {
+                    self.box_function(s.inst, arg, ty);
+                }
                 return Ok(Ty::VOID);
             }
             if name == "toWeb"

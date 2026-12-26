@@ -107,6 +107,8 @@ impl TypeTable {
                     | TyKind::Function(Callee::Declared { .. })
                     | TyKind::Dynamic
                     | TyKind::Open
+                    | TyKind::BoxedReason
+                    | TyKind::Caught(_)
             )
         })
     }

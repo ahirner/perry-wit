@@ -991,6 +991,11 @@ export function cloneData(source: any): any {
 }
 
 function cloneValue(source: any, copies: Map<unknown, unknown>): any {
+  if (typeof source === "function" || typeof source === "symbol") {
+    const error: any = new Error("The value could not be cloned");
+    error.name = "DataCloneError";
+    throw error;
+  }
   if (source === null || typeof source !== "object") return source;
   const cached = copies.get(source);
   if (cached !== undefined) return cached;

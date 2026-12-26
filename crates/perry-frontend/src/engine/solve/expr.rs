@@ -468,6 +468,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let input = self.eval_operand(s, source, None)?;
             let native = self.types.kind(input.ty).is_array();
             self.plan_runtime_call(s.inst, Runtime::CloneData)?;
+            self.box_function(s.inst, source, input.ty);
             if native && !self.array_reconfigured(s.inst, expr) {
                 self.record_site(s.inst, expr, SiteResolution::TypedArray(input.ty));
                 return Ok(input.ty);
