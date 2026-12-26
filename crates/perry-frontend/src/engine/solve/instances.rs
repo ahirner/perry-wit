@@ -280,15 +280,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             } else if matches!(view.kind, TemplateKind::ClassConstructor(_)) {
                 // The receiver supplies type arguments. Each construction writes its values
                 // into the same parameter slots and the same rest element cell.
-                if view.class_capture(p_idx).is_some() && self.array_annotation(declared) {
+                if view.class_capture(p_idx).is_some() {
                     Ty::DYNAMIC
                 } else if self.fixes_slot(declared) {
                     declared
                 } else if param.is_rest {
                     self.types.allocate(Layout::Array(Ty::NEVER), Ty::OPEN)
-                } else if view.class_capture(p_idx).is_some() {
-                    // The class environment supplies captures, including those after a rest.
-                    Ty::DYNAMIC
                 } else {
                     Ty::BOTTOM
                 }

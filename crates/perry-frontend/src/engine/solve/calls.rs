@@ -333,6 +333,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     if new_target.is_none()
                         && let Some(Layout::Function(Callee::Constructor(class))) =
                             self.types.layout(ty)
+                        && !self.index.class(class).ctor.is_some_and(|constructor| {
+                            self.index.view(constructor).takes_captures()
+                        })
                     {
                         let id = self.construct_class(
                             class,

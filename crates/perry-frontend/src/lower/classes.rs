@@ -377,6 +377,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         captures: &'s [Expr],
     ) -> Result<()> {
         for (index, value) in captures.iter().enumerate() {
+            // HIR registers all captures again after the declaration of each one.
+            if matches!(value, Expr::LocalGet(id) if self.shapes.bindings.get(*id).is_none()) {
+                continue;
+            }
             let value = self.class_capture(ctx, value)?;
             self.json_put(ctx, env, &index.to_string(), value);
         }

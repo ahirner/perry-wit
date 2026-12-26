@@ -150,6 +150,10 @@ impl<'h> TemplateView<'h> {
         position.checked_sub(self.capture_start).map(|i| i as u32)
     }
 
+    pub(super) fn takes_captures(&self) -> bool {
+        self.capture_start < self.params.len()
+    }
+
     pub(crate) fn class_environment(&self) -> Option<ClassId> {
         use TemplateKind::*;
         match self.kind {
