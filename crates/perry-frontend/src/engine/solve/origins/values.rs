@@ -306,8 +306,9 @@ impl<'h> Solver<'h, '_> {
             && let Some(loc) = self.local_location(inst, local)
         {
             self.facts.write_origin(loc, value.origin);
-            if (!self.index.in_runtime(info.owner) || !self.types.fixes_layout(info.declared))
-                && self.needs_array_properties(inst, info.declared, value.origin)
+            let declared = self.declared_local(inst, local);
+            if (!self.index.in_runtime(info.owner) || !self.types.fixes_layout(declared))
+                && self.needs_array_properties(inst, declared, value.origin)
             {
                 self.write_loc(loc, Ty::DYNAMIC);
             }
@@ -642,6 +643,7 @@ impl<'h> Solver<'h, '_> {
             ty = scalar;
         }
         self.constrain_references(origin, ty);
+        self.note_receiver(owner, expr, ty);
         let value = Value { ty, origin };
         let observed = &mut self.observations;
         if observed.operands.slot(index).replace(value).is_none() {

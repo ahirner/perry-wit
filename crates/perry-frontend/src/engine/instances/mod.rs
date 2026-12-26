@@ -60,6 +60,7 @@ pub(super) fn build<'h, 'r>(
     planner.finalize_bodies()?;
     let mut plans = planner.plans;
     plans.decisions.expressions = std::mem::take(&mut index.expressions);
+    plans.decisions.expressions.present_receivers = solved.present_receivers.clone();
     plans.locals = std::mem::take(&mut index.locals);
     Ok((bodies, plans, exports))
 }
@@ -252,7 +253,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         };
         let Some(cinst) = instantiated else {
             cls.fields
-                .extend(class.fields.iter().map(|(field, _)| (*field, None)));
+                .extend(orig.fields.iter().map(|field| (field, None)));
             return Ok(cls);
         };
         if cls.mode.reflective() {
@@ -282,13 +283,13 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             return Ok(cls);
         }
         cls.direct_constructor = class.direct_constructor;
-        for (&(field, annotation), loc) in class.fields.iter().zip(cinst.field_locs.locations()) {
+        for (field, loc) in orig.fields.iter().zip(cinst.field_locs.locations()) {
             let resolved = self.solved.locations[loc];
             let storage = if self.is_zero_sized_func(resolved) {
                 cls.direct_constructor = false;
                 continue;
             } else if self.is_resolved(resolved) {
-                (resolved != annotation).then_some(resolved)
+                Some(resolved)
             } else if matches!(self.types.kind(resolved), TyKind::Array(_)) {
                 return Err(diag!(
                     codes::MISSING_TYPE_ANNOTATION,
@@ -351,7 +352,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         } else if let Some(partial) = inst.partial_record_result {
             super::InstanceResult::Value(partial)
         } else {
-            super::InstanceResult::Source
+            super::InstanceResult::Value(inst.declared_result.unwrap_or(Ty::OPEN))
         };
         if !inst.is_witness
             && let Some(caller) = inst.caller

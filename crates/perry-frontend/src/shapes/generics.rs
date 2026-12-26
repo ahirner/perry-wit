@@ -47,10 +47,9 @@ struct Expansion<'a, 'h> {
     ctx: &'a Context,
     decls: &'a Declarations<'h>,
     remaining: usize,
-    symbolic: bool,
 }
 
-impl Expansion<'_, '_> {
+impl<'h> Expansion<'_, 'h> {
     fn validate(&mut self, types: &TypeTable, ty: Ty) -> Result<Ty> {
         ensure_unsupported!(
             self.remaining > 1,
@@ -58,15 +57,6 @@ impl Expansion<'_, '_> {
         );
         self.remaining -= 1;
         let kind = types.kind(ty);
-        if !self.symbolic
-            && let TyKind::TypeVar(name) = kind
-        {
-            return Err(diag!(
-                codes::TYPE_MISMATCH,
-                "unresolved type argument {}",
-                name.get(self.ctx)
-            ));
-        }
         if !matches!(kind, TyKind::Variant(_)) {
             for child in types.children(kind) {
                 self.validate(types, child)?;
@@ -75,15 +65,15 @@ impl Expansion<'_, '_> {
         Ok(ty)
     }
 
-    fn substitute(
+    fn written(
         &mut self,
         types: &mut TypeTable,
         source: &HirType,
-        bindings: &[(TypeName, Ty)],
+        arguments: &[(&'h str, Ty)],
     ) -> Result<Ty> {
-        let declared = types.intern_hir(self.ctx, self.decls, source, true);
-        let bound = types.substitute(declared, bindings);
-        self.validate(types, bound)
+        let names = Names::new(self.ctx, self.decls, arguments);
+        let ty = types.written(names, source);
+        self.validate(types, ty)
     }
 }
 
@@ -107,11 +97,11 @@ impl<'a> Declaration<'a> {
 
     fn bind(
         self,
-        mut expansion: Expansion<'_, '_>,
+        mut expansion: Expansion<'_, 'a>,
         base: &str,
         types: &mut TypeTable,
         arguments: TypeListId,
-    ) -> Result<Vec<(TypeName, Ty)>> {
+    ) -> Result<Vec<(&'a str, Ty)>> {
         let parameters = self.parameters();
         ensure_diag!(
             types.ty_slice(arguments).len() <= parameters.len(),
@@ -122,7 +112,7 @@ impl<'a> Declaration<'a> {
         for (index, parameter) in parameters.iter().enumerate() {
             let argument = match types.ty_slice(arguments).get(index) {
                 Some(&argument) => expansion.validate(types, argument)?,
-                None => expansion.substitute(
+                None => expansion.written(
                     types,
                     parameter
                         .default
@@ -138,10 +128,7 @@ impl<'a> Declaration<'a> {
                     &bindings,
                 )?,
             };
-            bindings.push((
-                TypeName::new(expansion.ctx, parameter.name.clone()),
-                argument,
-            ));
+            bindings.push((parameter.name.as_str(), argument));
         }
         Ok(bindings)
     }

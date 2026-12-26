@@ -38,7 +38,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             rest = match self.shapes.specialization.instances.locals.element(rest) {
                 Some((element, rest)) => {
                     let element_ty = self
-                        .declared_local(ctx, self.local_storage(element.id), element.id)?
+                        .declared_local(ctx, self.local_storage(element.id))?
                         .carrier;
                     let element_ty = crate::lower::coerce::admitting(
                         ctx,
@@ -471,13 +471,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &Context,
         storage: Option<crate::engine::Storage>,
-        id: LocalId,
     ) -> Result<BindingType> {
         match storage {
             Some(storage) => self.shapes.storage_binding(ctx, storage),
-            None => self
-                .shapes
-                .resolved_binding(self.shapes.specialization.instances.local(id)?.annotation),
+            None => Err(missing_type_annotation()),
         }
     }
 
@@ -541,7 +538,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let flags = local.flags;
         let explicit = flags.is_explicit();
 
-        let mut binding = match self.declared_local(ctx, storage, id) {
+        let mut binding = match self.declared_local(ctx, storage) {
             Err(error)
                 if error.code() == codes::MISSING_TYPE_ANNOTATION
                     && let Some(name) = self.shapes.local_name(id) =>
@@ -557,11 +554,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     && local.starts_undefined()
                     && error.code() == codes::UNSUPPORTED_TYPE =>
             {
-                let ty = match storage {
-                    Some(crate::engine::Storage::Value(ty)) => ty,
-                    _ => self.shapes.specialization.instances.local(id)?.annotation,
-                };
-                if self.shapes.types.source.is_json_encodable_union(ty) {
+                if let Some(Storage::Value(ty)) = storage
+                    && self.shapes.types.source.is_json_encodable_union(ty)
+                {
                     BindingType::plain(perry_mir::JsonType::get(ctx).into())
                 } else if let Some(name) = self.shapes.local_name(id) {
                     return Err(diag!(

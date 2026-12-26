@@ -17,7 +17,7 @@ impl CaptureOwner {
     pub(in crate::engine) fn location(
         mut self,
         instances: &IdxVec<InstanceId, Instance>,
-        local: LocalInfo,
+        local: LocalInfo<'_>,
         collapsed: Option<LocId>,
     ) -> Option<LocId> {
         let slot = match local.storage {
@@ -540,6 +540,9 @@ pub(crate) struct Solved {
     pub(in crate::engine) live_helpers: std::collections::BTreeSet<HelperId>,
     pub(crate) escaping_env_templates: BitSet,
     pub(crate) flags: super::ProgramFlags,
+    /// The declared types of bindings that no value reached.
+    pub(in crate::engine) declared: rustc_hash::FxHashMap<LocId, Ty>,
+    pub(in crate::engine) present_receivers: BitSet,
     pub(in crate::engine) builtins: Vec<super::super::InstalledBuiltin>,
     /// Per instance, the [super::Runtime] functions its code calls, a bit each.
     pub(crate) generated_calls: super::GeneratedCalls,

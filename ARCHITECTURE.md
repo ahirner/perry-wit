@@ -113,13 +113,13 @@ At an opaque call or suspension, the solver checks which bindings other code can
 
 ### Structural inference
 
-The frontend retains intersection operands through alias expansion and type argument substitution. The resolver recovers the underlying scalar for branded primitives and combines [record fields](docs/src/semantics.md#objects) by name. A shared record layout must preserve the slots visible through each alias. A WIT result can project away extra fields and supply omitted optional fields.
+The frontend retains intersection operands through alias expansion. The resolver recovers the underlying scalar for branded primitives and combines [record fields](docs/src/semantics.md#objects) by name. A shared record layout must preserve the slots visible through each alias. A WIT result can project away extra fields and supply omitted optional fields.
 
 `ChildPairs` matches fields by name, tuple slots and parameters by position, arrays by element and promises by fulfillment. Rebuilding the left type preserves its unmatched positions. A record index or callable result has its own slot. Record joins preserve field flags and JavaScript enumeration order.
 
 Assignments, joins and calls connect the objects that both sides name in the same place. Tuple annotations and `as const` supply positional context. A list view of a tuple turns that object into a list. Checking an annotation creates no write.
 
-A free type parameter binds the original argument shape. Matching generic declarations pair their arguments directly. Other aliases expand under their own bindings with a bounded budget. Caller variables remain symbolic until substitution. Record fields and array method parameters give fresh literals context before conversion. A concrete element type constrains the layout of an empty literal. A callable signature leaves the layout to the functions stored there.
+Inference matches the written parameter types against the arguments of a call. A free type parameter binds the argument itself. Two applications of one declaration pair their arguments, and any other declaration matches in a scope that binds its own parameters. Each instance keeps its type arguments by name, and a written type resolves under them, so no solver type contains a type parameter. Record fields and array method parameters give fresh literals context before conversion. A concrete element type constrains the layout of an empty literal. A callable signature leaves the layout to the functions stored there.
 
 ### Classes
 

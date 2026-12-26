@@ -16,7 +16,7 @@ mod rewrite;
 pub(super) use rewrite::{ChildPairs, TypeContext};
 mod wit;
 use super::BitSet;
-use crate::{Absence, shapes};
+use crate::{Absence, hir_compat, shapes};
 pub(crate) use idx::*;
 pub(crate) use literals::comparison;
 use perry_hir::types::Type as HirType;
@@ -34,7 +34,6 @@ struct TypeInfo {
     seen: Cell<u32>,
     open: bool,
     partial: bool,
-    has_type_parameter: bool,
     names_object: bool,
 }
 
@@ -94,13 +93,11 @@ impl TypeTable {
         if let Some(&ty) = self.kind_index.get(&kind) {
             return ty;
         }
-        let mut open = matches!(kind, TyKind::Bottom | TyKind::Open | TyKind::TypeVar(_));
-        let mut partial = matches!(kind, TyKind::Open | TyKind::TypeVar(_));
+        let mut open = matches!(kind, TyKind::Bottom | TyKind::Open);
+        let mut partial = matches!(kind, TyKind::Open);
         let mut names_object = matches!(kind, TyKind::At(_));
-        let mut has_type_parameter = matches!(kind, TyKind::TypeVar(_));
         for child in self.children(kind) {
             let info = &self.entries[child];
-            has_type_parameter |= info.has_type_parameter;
             if !matches!(kind, TyKind::Signature { .. } | TyKind::Caught(_)) {
                 open |= info.open;
                 partial |= info.partial;
@@ -115,7 +112,6 @@ impl TypeTable {
             seen: Cell::default(),
             open,
             partial,
-            has_type_parameter,
             names_object,
         });
         self.kind_index.insert(kind, ty);
@@ -400,7 +396,6 @@ impl TypeTable {
                     | TyKind::Bottom
                     | TyKind::Caught(_)
                     | TyKind::BoxedReason
-                    | TyKind::TypeVar(_)
                     | TyKind::WitCarrier(_)
             ) || member.absence_in(states).is_some()
         })
@@ -480,41 +475,37 @@ impl TypeTable {
         }
     }
 
-    /// An explicit type argument. Its `any` holds any value.
-    pub(crate) fn type_argument(
-        &mut self,
-        ctx: &Context,
-        decls: &shapes::Declarations<'_>,
-        ty: &HirType,
-    ) -> Ty {
-        let ty = self.intern_hir(ctx, decls, ty, true);
-        self.dynamic_any(ty)
+    /// The type that the source writes as `ty`.
+    pub(crate) fn written(&mut self, names: shapes::Names<'_, '_>, ty: &HirType) -> Ty {
+        self.written_with(names, Ty::DYNAMIC, ty)
     }
 
-    pub(crate) fn intern_hir(
-        &mut self,
-        ctx: &Context,
-        decls: &shapes::Declarations<'_>,
-        ty: &HirType,
-        explicit: bool,
-    ) -> Ty {
+    /// The type that HIR infers as `ty`, where `unknown` leaves the type to the values.
+    pub(crate) fn inferred(&mut self, names: shapes::Names<'_, '_>, ty: &HirType) -> Ty {
+        self.written_with(names, Ty::OPEN, ty)
+    }
+
+    fn written_with(&mut self, names: shapes::Names<'_, '_>, unknown: Ty, ty: &HirType) -> Ty {
         if let Some(ty) = Ty::primitive(ty) {
             return ty;
         }
+        let ctx = names.ctx;
+        let written = |types: &mut Self, ty: &HirType| types.written_with(names, unknown, ty);
         match ty {
-            HirType::Unknown if explicit => Ty::DYNAMIC,
-            HirType::TypeVar(name) => {
-                self.intern_kind(TyKind::TypeVar(shapes::TypeName::new(ctx, name.clone())))
-            }
+            HirType::Unknown => unknown,
+            HirType::TypeVar(name) => names.argument(name).unwrap_or(Ty::OPEN),
             HirType::StringLiteral(value) => self.literal(ctx, value),
             HirType::Named(name) => {
+                if let Some(argument) = names.argument(name) {
+                    return argument;
+                }
                 let id = shapes::TypeName::new(ctx, name.clone());
                 if let Some(home) = perry_mir::BuiltinHome::class(name)
-                    && decls.unshadowed(id)
+                    && names.decls.unshadowed(id)
                 {
                     return self.native(home);
                 }
-                if let Some(domain) = decls.integer_spec(ctx, id) {
+                if let Some(domain) = names.decls.integer_spec(ctx, id) {
                     return self.intern_kind(TyKind::Integer(domain));
                 }
                 self.wit_shapes
@@ -523,16 +514,14 @@ impl TypeTable {
                     .unwrap_or_else(|| self.intern_kind(TyKind::Named(id)))
             }
             HirType::Function(signature) => {
-                let params: Vec<_> = signature
-                    .params
-                    .iter()
+                let params: Vec<_> = (signature.params.iter())
                     .map(|(name, ty, optional)| {
-                        let ty = self.intern_hir(ctx, decls, ty, explicit);
+                        let ty = written(self, ty);
                         self.property(name, ty, *optional)
                     })
                     .collect();
                 let params = self.intern_properties(&params);
-                let result = self.intern_hir(ctx, decls, &signature.return_type, explicit);
+                let result = written(self, &signature.return_type);
                 self.intern_kind(TyKind::Signature {
                     params,
                     result,
@@ -540,84 +529,41 @@ impl TypeTable {
                     is_generator: signature.is_generator,
                 })
             }
-            HirType::Array(i) => {
-                let t = self.intern_hir(ctx, decls, i, explicit);
-                self.array(t)
+            HirType::Array(item) => {
+                let item = written(self, item);
+                self.array(item)
             }
-            HirType::Promise(i) => {
-                let t = self.intern_hir(ctx, decls, i, explicit);
-                self.promise(t)
+            HirType::Promise(value) => {
+                let value = written(self, value);
+                self.promise(value)
             }
-            HirType::Tuple(v) => {
-                let items: Vec<Ty> = v
-                    .iter()
-                    .map(|i| self.intern_hir(ctx, decls, i, explicit))
-                    .collect();
+            HirType::Tuple(items) => {
+                let items: Vec<Ty> = items.iter().map(|item| written(self, item)).collect();
                 self.tuple(&items)
             }
-            HirType::Union(v) => {
-                let items: Vec<Ty> = v
-                    .iter()
-                    .map(|m| self.intern_hir(ctx, decls, m, explicit))
-                    .collect();
-                self.union(&items)
+            HirType::Union(arms) => {
+                let arms: Vec<Ty> = arms.iter().map(|arm| written(self, arm)).collect();
+                self.union(&arms)
             }
             HirType::Generic { base, type_args } => {
-                let base_id = shapes::TypeName::new(ctx, base.clone());
-                let args: Vec<Ty> = type_args
-                    .iter()
-                    .map(|a| self.intern_hir(ctx, decls, a, explicit))
-                    .collect();
-                self.generic(base_id, &args)
+                let base = shapes::TypeName::new(ctx, base.clone());
+                let args: Vec<Ty> = type_args.iter().map(|arg| written(self, arg)).collect();
+                self.generic(base, &args)
             }
-            HirType::Object(obj) => {
-                let keys: Vec<&String> = match &obj.property_order {
-                    Some(order) => order.iter().collect(),
-                    None => {
-                        let mut k: Vec<&String> = obj.properties.keys().collect();
-                        k.sort_unstable();
-                        k
-                    }
-                };
-                let props: Vec<ObjectProp> = keys
-                    .into_iter()
-                    .filter_map(|name| {
-                        let info = obj.properties.get(name)?;
-                        Some(ObjectProp {
-                            name: self.intern_name(name),
-                            ty: self.intern_hir(ctx, decls, &info.ty, explicit),
-                            optional: info.optional,
-                            readonly: info.readonly,
-                        })
+            HirType::Object(object) => {
+                let fields: Vec<ObjectProp> = hir_compat::properties(object)
+                    .map(|(name, field)| ObjectProp {
+                        name: self.intern_name(name),
+                        ty: written(self, &field.ty),
+                        optional: field.optional,
+                        readonly: field.readonly,
                     })
                     .collect();
-                let index = obj
-                    .index_signature
-                    .as_deref()
-                    .map(|i| self.intern_hir(ctx, decls, i, explicit));
-                self.object(&props, index)
+                let index = (object.index_signature.as_deref()).map(|entry| written(self, entry));
+                self.object(&fields, index)
             }
             _ => Ty::OPEN,
         }
-    }
-
-    pub(crate) fn substitute(&mut self, ty: Ty, bindings: &[(shapes::TypeName, Ty)]) -> Ty {
-        if bindings.is_empty() {
-            return ty;
-        }
-        self.substitute_with(ty, |_, name| {
-            bindings.iter().find(|(p, _)| *p == name).map(|&(_, ty)| ty)
-        })
-    }
-    pub(super) fn substitute_with(
-        &mut self,
-        ty: Ty,
-        binding: impl Fn(&Self, shapes::TypeName) -> Option<Ty>,
-    ) -> Ty {
-        self.rewrite(ty, &mut |types, ty| match types.kind(ty) {
-            TyKind::TypeVar(name) | TyKind::Named(name) => binding(types, name),
-            _ => None,
-        })
     }
 
     pub(super) fn rewrite(

@@ -21,8 +21,9 @@ mod classes;
 mod dispose;
 pub(crate) use calls::{
     Access, GlobalLookup, LiteralOp, MemberKey, Reference, RuntimeCall, THIS_BEFORE_SUPER,
-    call_arguments, checked_local, class_receiver, clone_arguments, collection_slot, global_name,
-    global_receiver, instance_class, literal_count, member, runtime_call, stringify_options,
+    call_arguments, checked_local, class_receiver, clone_arguments, collection_slot,
+    declared_source, global_name, global_receiver, instance_class, literal_count, member,
+    runtime_call, stringify_options,
 };
 pub(crate) use classes::{
     ClassCaptures, ClassOp, FieldKey, FreshStatics, PrivateName, StaticInit, SuperAccess, class_op,
@@ -837,6 +838,44 @@ fn classify_hir_error(message: &str) -> perry_wit_diagnostics::Code {
         codes::TYPE_MISMATCH
     } else {
         codes::UNSUPPORTED_CONSTRUCT
+    }
+}
+
+/// The fields of an object type in source order, or by name where HIR keeps no order.
+pub(crate) fn properties(
+    object: &perry_hir::types::ObjectType,
+) -> impl Iterator<Item = (&str, &perry_hir::types::PropertyInfo)> {
+    let mut names: Vec<&String> = match &object.property_order {
+        Some(order) => order.iter().collect(),
+        None => object.properties.keys().collect(),
+    };
+    if object.property_order.is_none() {
+        names.sort_unstable();
+    }
+    (names.into_iter()).filter_map(|name| Some((name.as_str(), object.properties.get(name)?)))
+}
+
+/// Whether the written type `ty` names one of the type parameters.
+pub(crate) fn mentions(
+    ty: &perry_hir::types::Type,
+    parameters: &[perry_hir::types::TypeParam],
+) -> bool {
+    use perry_hir::types::Type;
+    let any = |items: &[Type]| items.iter().any(|item| mentions(item, parameters));
+    match ty {
+        Type::TypeVar(name) | Type::Named(name) => parameters.iter().any(|p| p.name == *name),
+        Type::Array(item) | Type::Promise(item) => mentions(item, parameters),
+        Type::Tuple(items) | Type::Union(items) => any(items),
+        Type::Generic { type_args, .. } => any(type_args),
+        Type::Object(object) => {
+            (object.properties.values()).any(|field| mentions(&field.ty, parameters))
+                || (object.index_signature.as_deref()).is_some_and(|ty| mentions(ty, parameters))
+        }
+        Type::Function(function) => {
+            (function.params.iter()).any(|(_, ty, _)| mentions(ty, parameters))
+                || mentions(&function.return_type, parameters)
+        }
+        _ => false,
     }
 }
 

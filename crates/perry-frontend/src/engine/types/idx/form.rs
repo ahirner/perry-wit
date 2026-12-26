@@ -58,7 +58,6 @@ pub(crate) enum TyKind {
         is_async: bool,
         is_generator: bool,
     },
-    TypeVar(TypeName),
     /// The object at a location. [TypeTable::kind](super::TypeTable::kind) reads its layout.
     At(ObjectId),
     Array(Ty),

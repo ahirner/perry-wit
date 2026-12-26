@@ -15,9 +15,7 @@ impl<'h> Solver<'h, '_> {
         for ty in self.types.alternatives(reason).to_vec() {
             match self.types.kind(ty) {
                 TyKind::Object { .. } | TyKind::Array(_) => self.mark_exception_observed(ty),
-                TyKind::Dynamic | TyKind::Open | TyKind::TypeVar(_) => {
-                    self.mark_exception_observed(Ty::OPEN)
-                }
+                TyKind::Dynamic | TyKind::Open => self.mark_exception_observed(Ty::OPEN),
                 _ => {}
             }
         }
@@ -153,11 +151,7 @@ impl<'h> Solver<'h, '_> {
         let symbol = self.types.alternatives(reasons).iter().any(|&ty| {
             matches!(
                 self.types.kind(ty),
-                TyKind::Symbol
-                    | TyKind::BoxedReason
-                    | TyKind::Dynamic
-                    | TyKind::Open
-                    | TyKind::TypeVar(_)
+                TyKind::Symbol | TyKind::BoxedReason | TyKind::Dynamic | TyKind::Open
             )
         });
         if let Some(SiteResolution::DisplayException {

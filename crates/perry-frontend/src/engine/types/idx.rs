@@ -459,7 +459,7 @@ impl Sharing {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct LocalInfo {
+pub(crate) struct LocalInfo<'h> {
     pub(crate) sharing: Sharing,
     pub(crate) rebinding: Rebinding,
     pub(crate) capture: Capture,
@@ -469,13 +469,15 @@ pub(crate) struct LocalInfo {
     pub(crate) span: Option<swc_common::Span>,
     pub(crate) id: LocalId,
     pub(crate) owner: TemplateId,
-    pub(crate) declared: Ty,
-    pub(crate) annotation: Ty,
+    pub(crate) written: &'h perry_hir::types::Type,
+    /// The initializer that gives an unannotated binding its declared type. It reads only
+    /// bindings defined before this one.
+    pub(in crate::engine) source: Option<&'h perry_hir::ir::Expr>,
     pub(crate) storage: LocalStorage,
     pub(crate) flags: LocalFlags,
 }
 
-impl LocalInfo {
+impl LocalInfo<'_> {
     pub(in crate::engine) fn share(&mut self) {
         if self.sharing == Sharing::Direct {
             self.sharing = Sharing::Shared;
@@ -516,17 +518,44 @@ impl LocalInfo {
         self.rebinding == Rebinding::External || self.owner != reader && self.reassigned()
     }
 
+    /// Whether the source writes the type, which HIR infers otherwise.
+    fn annotated(&self) -> bool {
+        if self.flags.contains(LocalFlags::PARAM) {
+            self.flags.contains(LocalFlags::PARAM_ANNOTATED)
+        } else {
+            self.flags.is_explicit() || self.flags.contains(LocalFlags::STATIC_FIELD)
+        }
+    }
+
+    /// Whether values alone decide the type.
+    pub(in crate::engine) fn untyped(&self) -> bool {
+        use perry_hir::types::Type;
+        matches!(self.written, Type::Any | Type::Unknown)
+    }
+
     pub(in crate::engine) fn implicit_parameter(&self) -> bool {
-        self.flags.contains(LocalFlags::PARAM)
-            && !self.flags.contains(LocalFlags::PARAM_ANNOTATED)
-            && self.declared == Ty::OPEN
+        self.flags.contains(LocalFlags::PARAM) && !self.annotated() && self.untyped()
     }
 
     pub(crate) fn declared_dynamic(&self) -> bool {
-        self.flags.is_explicit()
-            && (!self.flags.contains(LocalFlags::PARAM)
-                || self.flags.contains(LocalFlags::PARAM_ANNOTATED))
-            && matches!(self.declared, Ty::OPEN | Ty::DYNAMIC)
+        self.flags.is_explicit() && self.annotated() && self.untyped()
+    }
+
+    /// The type that the declaration gives to the binding.
+    pub(in crate::engine) fn declared(
+        &self,
+        types: &mut super::TypeTable,
+        names: shapes::Names<'_, '_>,
+    ) -> Ty {
+        if !self.annotated() {
+            return types.inferred(names, self.written);
+        }
+        let ty = types.written(names, self.written);
+        if self.flags.is_explicit() && !self.flags.contains(LocalFlags::PARAM) {
+            types.local_annotation(ty)
+        } else {
+            ty
+        }
     }
 
     pub(crate) fn starts_undefined(&self) -> bool {

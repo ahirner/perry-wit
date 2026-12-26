@@ -312,8 +312,8 @@ impl Solver<'_, '_> {
                 && let Some(SiteResolution::ClassNew(class)) = solver.allocation_site(base)
             {
                 let instance = &solver.class_insts[class];
-                let fields = &solver.index.class(instance.class).fields;
-                for (&(field, _), loc) in fields.iter().zip(instance.field_locs.locations()) {
+                let fields = &solver.index.class(instance.class).declaration.fields;
+                for (field, loc) in fields.iter().zip(instance.field_locs.locations()) {
                     let name = solver.types.intern_name(&field.name);
                     if hir_compat::hidden_field(field)
                         || !key.overlaps(Member(Data, Property::Field(name)), solver.types)

@@ -86,7 +86,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let alternative = self.types.alternatives(thrown)[i];
             self.facts.flags.throws_symbol |= matches!(
                 self.types.kind(alternative),
-                TyKind::Symbol | TyKind::Dynamic | TyKind::Open | TyKind::TypeVar(_)
+                TyKind::Symbol | TyKind::Dynamic | TyKind::Open
             );
             if !self.native_error(alternative) {
                 self.make_dynamic(alternative);
@@ -199,7 +199,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             | TyKind::Null
             | TyKind::Timer
             | TyKind::BoxedReason
-            | TyKind::TypeVar(_)
             | TyKind::WitCarrier(_)
             | TyKind::Variant(_)
             | TyKind::Signature { .. } => return,

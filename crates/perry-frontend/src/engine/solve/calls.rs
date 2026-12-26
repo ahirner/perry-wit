@@ -142,12 +142,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         if type_args.is_empty() {
             return Vec::new();
         }
-        let bindings = &self.type_bindings[inst_id];
-        type_args
-            .iter()
-            .map(|ta| {
-                let t = self.types.type_argument(self.ctx, self.decls, ta);
-                self.index.substitute(self.types, t, bindings)
+        (type_args.iter())
+            .map(|ty| {
+                let ty = self.written(inst_id, ty);
+                self.types.dynamic_any(ty)
             })
             .collect()
     }
@@ -750,9 +748,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if binding.is_none() && hir_compat::is_source_extern(name, byte_offset) {
                 self.check_host_arguments(s, name, &arg_tys, byte_offset)?;
             }
-            return Ok(self
-                .types
-                .intern_hir(self.ctx, self.decls, return_type, true));
+            return Ok(self.written(None, return_type));
         }
         let (callee_ty, receiver) = match hir_compat::member(callee) {
             Some((object, hir_compat::MemberKey::Named(property, _))) => {
@@ -1002,8 +998,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn parameter_context(&mut self, template: TemplateId, position: usize) -> Option<Ty> {
         let param = self.index.view(template).source_params().nth(position)?;
         let local = self.index.local_idx(param.id).filter(|_| !param.is_rest)?;
-        let declared = self.index.locals.rows[local].declared;
-        let declared = self.index.substitute(self.types, declared, &[]);
+        let declared = self.declared_local(None, local);
         self.types.literal_context(declared)
     }
 
@@ -1184,14 +1179,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             .source_params()
             .map(|param| {
                 let local = index.param_local(param)?;
-                Ok((param.name.as_str(), index.locals.rows[local].declared))
+                Ok((param.name.as_str(), self.declared_local(target, local)))
             })
             .chain(resolve.map(|ty| Ok(("value", ty))));
-        for (param, &actual) in params.zip(arg_tys) {
-            let (name, declared) = param?;
-            let expected = self
-                .index
-                .substitute(self.types, declared, &self.type_bindings[target]);
+        for (param, &actual) in params.collect::<Vec<_>>().into_iter().zip(arg_tys) {
+            let (name, expected) = param?;
             let TyKind::Signature {
                 params,
                 result: exp_ret,
@@ -1245,7 +1237,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 let mut inputs = expected_inputs.iter().copied();
                 for cb_p in cb_view.source_params() {
-                    let declared = self.types.intern_hir(self.ctx, self.decls, &cb_p.ty, true);
+                    let declared = self.written(None, &cb_p.ty);
                     if cb_p.is_rest {
                         for value in inputs.by_ref() {
                             let array = self.types.array(value);

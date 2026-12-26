@@ -21,7 +21,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 reason
             }
             TyKind::Dynamic => Ty::BOXED_REASON,
-            TyKind::Open | TyKind::TypeVar(_) => Ty::OPEN,
+            TyKind::Open => Ty::OPEN,
             _ => Ty::BOTTOM,
         }
     }

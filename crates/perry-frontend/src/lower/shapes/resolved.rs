@@ -33,7 +33,6 @@ impl Shapes<'_> {
         let ty = match function.result {
             crate::engine::InstanceResult::Value(ty) => ty,
             crate::engine::InstanceResult::ErasedFunction => Ty::VOID,
-            crate::engine::InstanceResult::Source => declaration.result,
         };
         self.solved_result(ty, declaration.is_async)
     }
@@ -155,11 +154,6 @@ impl Shapes<'_, Preparing<'_>> {
             {
                 perry_mir::WeakCollectionType::get(ctx).into()
             }
-            TyKind::TypeVar(id) => bail_diag!(
-                codes::UNSUPPORTED_TYPE,
-                "type TypeVar({:?}) is not supported yet",
-                id.get(ctx)
-            ),
             TyKind::Integer(domain) => {
                 return Ok(BindingType::integer(
                     ctx,

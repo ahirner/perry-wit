@@ -35,10 +35,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             (kind, _) if kind.is_array() && self.is_index(key_type) => self.array_context(receiver),
             (TyKind::ClassInst(id), Some(name)) => {
                 let ClassInst { class, args, .. } = self.class_insts[id];
-                let field = (self.index.class(class).fields.iter()).find(|(f, _)| f.name == name);
-                field.map(|&(field, annotation)| {
-                    self.field_annotation(class, args, field, annotation)
-                })
+                let fields = &self.index.class(class).declaration.fields;
+                let field = fields.iter().find(|field| field.name == name);
+                field.map(|field| self.field_annotation(class, args, field))
             }
             (TyKind::Object { .. } | TyKind::Named(_) | TyKind::Generic { .. }, Some(name)) => {
                 builtins::property_type(self.ctx, self.decls, self.types, declared, name)

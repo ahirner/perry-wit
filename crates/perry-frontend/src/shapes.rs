@@ -35,6 +35,32 @@ impl<'h> Symbol<'h> {
     }
 }
 
+/// The declarations and type arguments that the names in a written type refer to.
+#[derive(Clone, Copy)]
+pub(crate) struct Names<'a, 'h> {
+    pub(crate) ctx: &'a Context,
+    pub(crate) decls: &'a Declarations<'h>,
+    pub(crate) arguments: &'a [(&'h str, crate::engine::types::Ty)],
+}
+
+impl<'a, 'h> Names<'a, 'h> {
+    pub(crate) fn new(
+        ctx: &'a Context,
+        decls: &'a Declarations<'h>,
+        arguments: &'a [(&'h str, crate::engine::types::Ty)],
+    ) -> Self {
+        Self {
+            ctx,
+            decls,
+            arguments,
+        }
+    }
+
+    pub(crate) fn argument(&self, name: &str) -> Option<crate::engine::types::Ty> {
+        (self.arguments.iter()).find_map(|&(parameter, ty)| (parameter == name).then_some(ty))
+    }
+}
+
 pub(crate) struct Declarations<'h> {
     symbols: HashMap<TypeName, Symbol<'h>>,
     pub(crate) world: &'h crate::wit::WorldTypes<'h>,

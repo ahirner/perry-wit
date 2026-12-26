@@ -148,7 +148,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             let mut bindings = vec![Ty::OPEN; count];
             if let Some(ctor_tid) = self.index.class(cid).ctor {
                 let ctor_view = self.index.view(ctor_tid);
-                self.unify_params(ctor_view, arg_tys, GenericOwner::Class(cid), &mut bindings)?;
+                let parameters = &self.index.class(cid).declaration.type_params;
+                self.unify_params(ctor_view, arg_tys, (parameters, &[]), &mut bindings);
             }
             bindings
         } else {
@@ -266,13 +267,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Construction::Dynamic(_) => Ty::DYNAMIC,
                 _ => args.get(i).copied().unwrap_or(Ty::VOID),
             };
-            let declared = self.index.local_idx(param.id).map(|local| {
-                self.index.substitute(
-                    self.types,
-                    self.index.locals.rows[local].declared,
-                    &self.type_bindings[ctor],
-                )
-            });
+            let declared =
+                (self.index.local_idx(param.id)).map(|local| self.declared_local(ctor, local));
             if let Some(declared) = declared.filter(|&ty| !self.fixes_slot(ty)) {
                 let value = self.types.widened(source);
                 let stored = self.stored_layout(declared, value);
@@ -334,15 +330,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         class: ClassId,
         arguments: Ty,
         field: &perry_hir::ir::ClassField,
-        annotation: Ty,
     ) -> Ty {
-        let scope = TypeScope {
-            declaration: GenericOwner::Class(class),
-            arguments,
-        };
+        let parameters = &self.index.class(class).declaration.type_params;
+        let arguments: Vec<_> = self.type_arguments(parameters, arguments).collect();
         match field.ty {
             HirType::Any | HirType::Unknown | HirType::Function(_) => Ty::OPEN,
-            _ => self.index.substitute(self.types, annotation, &[scope]),
+            _ => self.written_in(&arguments, &field.ty),
         }
     }
 
@@ -364,9 +357,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let cinfo = self.index.class(class);
         let hir_class = cinfo.declaration;
 
-        let fields: Vec<_> = (cinfo.fields.iter())
-            .map(|&(field, annotation)| {
-                let ty = self.field_annotation(class, inputs, field, annotation);
+        let fields: Vec<_> = (hir_class.fields.iter())
+            .map(|field| {
+                let ty = self.field_annotation(class, inputs, field);
                 let kind = self.types.kind(ty);
                 if self.index.hierarchy_annotation(self.decls, kind) {
                     Ty::DYNAMIC

@@ -2,6 +2,10 @@
 use super::*;
 use crate::source::constructors;
 
+/// The type of a caught value in a handler that no exception reaches.
+static CAUGHT: std::sync::LazyLock<HirType> =
+    std::sync::LazyLock::new(|| HirType::Named("Error".into()));
+
 /// A stored global object can reach every intrinsic unless all reads of the
 /// local are named property accesses. Calling a method exposes it as `this`.
 #[derive(Default)]
@@ -70,26 +74,13 @@ impl<'h> ModuleIndex<'h> {
         params: &'h [Param],
         owner: TemplateId,
     ) {
-        self.register_type_params(
-            scan.ctx,
-            GenericOwner::Function(owner),
-            self.view(owner).type_params,
-        );
         for param in params {
             let mut flags = hir_compat::declaration_flags(scan.declarations, param.id);
-            let annotation = scan.types.intern_hir(scan.ctx, scan.decls, &param.ty, true);
-            let declared = if flags.contains(LocalFlags::PARAM_ANNOTATED) {
-                annotation
-            } else {
-                scan.types
-                    .intern_hir(scan.ctx, scan.decls, &param.ty, false)
-            };
             flags.insert(LocalFlags::PARAM);
-            let local = self.ensure_local(param.id, owner, declared, flags);
+            let local = self.ensure_local(param.id, owner, &param.ty, flags);
             scan.bindings
                 .slot(owner)
                 .push((local, Binding::Parameter(param)));
-            self.locals.rows[local].annotation = annotation;
             scan.defined_locals.insert(param.id as usize);
         }
     }
@@ -128,27 +119,12 @@ impl<'h> ModuleIndex<'h> {
                         if module_root && iteration.is_none() {
                             flags.insert(LocalFlags::MODULE);
                         }
-                        let ty_id =
-                            scan.types
-                                .intern_hir(scan.ctx, scan.decls, ty, flags.is_explicit());
-                        let declared = if flags.is_explicit() {
-                            scan.types.local_annotation(ty_id)
-                        } else {
-                            ty_id
-                        };
                         let (activation, guarded) = self.locals.declaration(*id, owner);
-                        let local = self.ensure_local(*id, activation, declared, flags);
+                        let local = self.ensure_local(*id, activation, ty, flags);
                         if guarded {
                             self.locals.rows[local].sharing = Sharing::Guarded(
                                 scan.types.intern_name(hir_compat::display_name(name)),
                             );
-                        }
-                        if !flags.is_explicit() {
-                            let inferred = scan.types.intern_hir(scan.ctx, scan.decls, ty, true);
-                            let read = init.as_ref().filter(|_| inferred == Ty::OPEN);
-                            self.locals.rows[local].annotation = read
-                                .and_then(|init| self.annotated_type(scan, init))
-                                .unwrap_or(inferred);
                         }
                         self.locals.rows[local].role = iteration;
                         scan.bindings
@@ -191,6 +167,18 @@ impl<'h> ModuleIndex<'h> {
                     if let Some(init) = init {
                         scan.globals.bind(*id, init);
                         self.scan_expr(scan, init, owner);
+                        let defined = |id: LocalId| scan.defined_locals.contains(id as usize);
+                        let row = &mut self.locals.rows[local];
+                        if matches!(row.written, HirType::Any)
+                            && !row.flags.is_explicit()
+                            && !defined(*id)
+                            && hir_compat::declared_source(init).is_some_and(|root| match root {
+                                Expr::LocalGet(root) => defined(*root),
+                                _ => true,
+                            })
+                        {
+                            row.source = Some(init);
+                        }
                     }
                     scan.defined_locals.insert(*id as usize);
                 }
@@ -240,11 +228,10 @@ impl<'h> ModuleIndex<'h> {
                     let end = self.expressions.end();
                     if let Some(catch) = catch {
                         if let Some((id, _)) = &catch.param {
-                            let err_ty = scan.types.native(Home::ErrorPrototype);
                             self.ensure_local(
                                 *id,
                                 owner,
-                                err_ty,
+                                &CAUGHT,
                                 hir_compat::declaration_flags(scan.declarations, *id),
                             );
                         }
@@ -326,45 +313,6 @@ impl<'h> ModuleIndex<'h> {
         self.scan_operand(scan, expr, owner, LocalFlags::INSPECT_TYPED, None);
     }
 
-    pub(super) fn annotated_type(&self, scan: &mut ScanCtx<'h, '_>, expr: &Expr) -> Option<Ty> {
-        if let Expr::LocalGet(id) = expr {
-            let local = self.locals.row(*id)?;
-            return if local.declared_dynamic() {
-                Some(Ty::DYNAMIC)
-            } else {
-                Some(local.annotation).filter(|&ty| ty != Ty::OPEN)
-            };
-        }
-        if let Expr::Call { callee, .. } = expr {
-            if let Expr::FuncRef(id) = callee.as_ref() {
-                let view = self.view(self.template_of_func(*id)?);
-                return view.explicit_return.then_some(view.result);
-            }
-            let callee = self.annotated_type(scan, callee)?;
-            return match scan.types.kind(callee) {
-                crate::engine::types::TyKind::Signature { result, .. } => Some(result),
-                _ => None,
-            };
-        }
-        let (object, key) = hir_compat::member(expr)?;
-        let object = self.annotated_type(scan, object)?;
-        let (ctx, decls) = (scan.ctx, scan.decls);
-        let member = match key {
-            hir_compat::MemberKey::Named(name, _) => {
-                crate::engine::builtins::property_type(ctx, decls, scan.types, object, name)
-            }
-            hir_compat::MemberKey::Computed(index, _) => {
-                let position = hir_compat::tuple_position(index);
-                crate::engine::builtins::index_type(ctx, decls, scan.types, object, position)
-            }
-        }?;
-        Some(if member == Ty::OPEN {
-            Ty::DYNAMIC
-        } else {
-            member
-        })
-    }
-
     fn scan_operand(
         &mut self,
         scan: &mut ScanCtx<'h, '_>,
@@ -427,7 +375,8 @@ impl<'h> ModuleIndex<'h> {
         }
         let site = self.expressions.register(expr);
         if let Some((object, _)) = hir_compat::member(expr) {
-            scan.receivers.push((site, object));
+            let object = self.expressions.register(object);
+            self.receivers.insert(object.index());
         }
         let name = match expr {
             Expr::ExternFuncRef { name, .. }
@@ -476,23 +425,6 @@ impl<'h> ModuleIndex<'h> {
                 self.expressions
                     .declare(site, SiteResolution::Literal(&Expr::Undefined));
             }
-            Expr::JsonParseTyped { ty, .. } => self
-                .expressions
-                .annotations
-                .set(site, scan.types.type_argument(scan.ctx, scan.decls, ty)),
-            _ if let Some(constructor) = constructors::collection(expr)
-                && !constructor.types.is_empty() =>
-            {
-                let args: Vec<_> = constructor
-                    .types
-                    .iter()
-                    .map(|ty| scan.types.type_argument(scan.ctx, scan.decls, ty))
-                    .collect();
-                let base = crate::shapes::TypeName::new(scan.ctx, constructor.name.into());
-                self.expressions
-                    .annotations
-                    .set(site, scan.types.generic(base, &args));
-            }
             Expr::NativeMethodCall { .. } => self.locals.index_iterator_value(expr),
             _ => {}
         }
@@ -535,9 +467,7 @@ impl<'h> ModuleIndex<'h> {
             && self.settlers.get(site).is_none()
         {
             if let Some(ty) = type_args.first() {
-                self.expressions
-                    .annotations
-                    .set(site, scan.types.type_argument(scan.ctx, scan.decls, ty));
+                self.expressions.settled.set(site, ty);
             }
             let offset = *byte_offset;
             use perry_mir::SettleKind;
@@ -559,7 +489,7 @@ impl<'h> ModuleIndex<'h> {
                 self.ensure_local(
                     *id,
                     owner,
-                    Ty::OPEN,
+                    &HirType::Any,
                     hir_compat::declaration_flags(scan.declarations, *id),
                 );
             }
@@ -602,9 +532,7 @@ impl<'h> ModuleIndex<'h> {
                     js_name: hir_compat::strip_module_prefix(name).into(),
                     func_id: *func_id,
                     params,
-                    result: scan
-                        .types
-                        .intern_hir(scan.ctx, scan.decls, signature.result, true),
+                    result: signature.result,
                     body,
                     type_params: signature.type_params,
                     generator: signature.generator,

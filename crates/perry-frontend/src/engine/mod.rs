@@ -34,7 +34,6 @@ pub(crate) enum Storage {
 
 #[derive(Clone, Copy)]
 pub(crate) enum InstanceResult {
-    Source,
     Value(types::Ty),
     ErasedFunction,
 }
@@ -378,7 +377,7 @@ impl<'s> InstancePlans<'s> {
             .map(|local| local.id)
     }
 
-    pub(crate) fn local(&self, id: perry_hir::types::LocalId) -> Result<&types::LocalInfo> {
+    pub(crate) fn local(&self, id: perry_hir::types::LocalId) -> Result<&types::LocalInfo<'_>> {
         self.locals
             .row(id)
             .ok_or_else(|| perry_wit_diagnostics::internal!("unindexed local {id}"))

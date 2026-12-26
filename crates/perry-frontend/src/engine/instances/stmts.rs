@@ -45,13 +45,14 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         {
             return Ok(Some(Storage::UnusedArgument));
         }
-        let resolved = self
-            .local_value(CaptureOwner::Instance(inst_id), index)
-            .map(|(_, ty)| ty);
+        let slot = self.local_value(CaptureOwner::Instance(inst_id), index);
+        let resolved = slot.map(|(_, ty)| ty);
         let cell = local.cell().then_some(id);
         if let Some(storage) = resolved.and_then(|ty| self.value_storage(ty, cell, local.flags)) {
             return Ok(Some(storage));
         }
+        let declared = slot.and_then(|(slot, _)| self.solved.declared.get(&slot));
+        let declared = Storage::local(declared.copied().unwrap_or(Ty::OPEN), cell);
         let name = match binding {
             Binding::Parameter(param) => {
                 if !inst.is_witness && local.implicit_parameter() {
@@ -60,7 +61,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     .with_help("Add a concrete type annotation to this binding, parameter, or function return.");
                     return Err(self.attach_inst_chain(self.annotate_local(err, id), inst_id));
                 }
-                return Ok(Some(Storage::local(local.declared, cell)));
+                return Ok(Some(declared));
             }
             Binding::Local(name) => name,
         };
@@ -76,10 +77,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 let err = self.annotate_local(err, id);
                 Err(self.attach_inst_chain(err, inst_id))
             }
-            _ => Ok(cell.map(|id| Storage::Boxed {
-                ty: local.declared,
-                local: id,
-            })),
+            _ => Ok(Some(declared)),
         }
     }
 }

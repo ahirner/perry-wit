@@ -11,7 +11,7 @@ use crate::hir_compat;
 use crate::source::{ClassHome, MemberKind, NamedMember};
 use perry_hir::{
     ir::{Expr, Function, Param, Stmt},
-    types::{FuncId, LocalId},
+    types::{FuncId, LocalId, Type as HirType},
     walker::{stmt_any_expr, walk_expr_children},
 };
 use pliron::context::Context;
@@ -87,7 +87,7 @@ pub(crate) struct TemplateView<'h> {
     pub(crate) func_id: FuncId,
     pub(crate) params: &'h [Param],
     capture_start: usize,
-    pub(crate) result: Ty,
+    pub(crate) result: &'h HirType,
     pub(crate) body: &'h [Stmt],
     pub(crate) type_params: &'h [perry_hir::types::TypeParam],
     pub(crate) is_async: bool,
@@ -193,7 +193,7 @@ impl<'h> TemplateView<'h> {
             func_id: 0,
             params: &[],
             capture_start: 0,
-            result: Ty::VOID,
+            result: &HirType::Void,
             body: &[],
             type_params: &[],
             is_async: false,
@@ -209,20 +209,13 @@ impl<'h> TemplateView<'h> {
         }
     }
 
-    fn from_function(
-        kind: TemplateKind,
-        f: &'h Function,
-        explicit_return: bool,
-        scan: &mut ScanCtx<'h, '_>,
-    ) -> Self {
+    fn from_function(kind: TemplateKind, f: &'h Function, explicit_return: bool) -> Self {
         let signature = hir_compat::Signature::function(f);
         Self {
             js_name: "".into(),
             func_id: f.id,
             params: &f.params,
-            result: scan
-                .types
-                .intern_hir(scan.ctx, scan.decls, signature.result, true),
+            result: signature.result,
             body: &f.body,
             type_params: signature.type_params,
             generator: signature.generator,
@@ -254,7 +247,6 @@ pub(crate) struct ClassInfo<'h> {
     pub(super) direct_constructor: bool,
     pub(super) parent: Option<ClassId>,
     pub(super) hierarchy: bool,
-    pub(super) fields: Vec<(&'h perry_hir::ir::ClassField, Ty)>,
     pub(super) members: Vec<(NamedMember<'h>, TemplateId)>,
     descriptors: [FxHashMap<&'h str, Descriptor>; 2],
     pub(super) static_fields: super::types::LocationSpan,
@@ -282,15 +274,8 @@ struct TemplateLayout {
     closure_owner: Option<TemplateId>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum GenericOwner {
-    Function(TemplateId),
-    Class(ClassId),
-}
-
 #[derive(Default)]
 pub(crate) struct ModuleIndex<'h> {
-    pub(super) type_slots: HashMap<(GenericOwner, crate::shapes::TypeName), usize>,
     pub(super) expressions: super::plans::Expressions<'h>,
     pub(super) global_keys: FxHashMap<ExprIdx, Vec<&'h str>>,
     pub(crate) views: IdxVec<TemplateId, TemplateView<'h>>,
@@ -318,6 +303,8 @@ pub(crate) struct ModuleIndex<'h> {
     pub(crate) locals: hir_compat::Locals<'h>,
     pub(crate) capture_free_templates: BitSet,
     pub(super) locations: IdxVec<LocId, ()>,
+    /// The objects of member accesses.
+    pub(super) receivers: BitSet,
     pub(crate) max_func_id: FuncId,
 }
 
@@ -576,18 +563,6 @@ impl<'h> ModuleIndex<'h> {
         self.views.push(view)
     }
 
-    fn register_type_params(
-        &mut self,
-        ctx: &Context,
-        owner: GenericOwner,
-        params: &[perry_hir::types::TypeParam],
-    ) {
-        for (index, p) in params.iter().enumerate() {
-            let name = crate::shapes::TypeName::new(ctx, p.name.clone());
-            self.type_slots.insert((owner, name), index);
-        }
-    }
-
     fn register_member(
         &mut self,
         scan: &mut ScanCtx<'h, '_>,
@@ -596,7 +571,7 @@ impl<'h> ModuleIndex<'h> {
         explicit_return: bool,
     ) -> TemplateId {
         self.max_func_id = self.max_func_id.max(func.id);
-        let mut view = TemplateView::from_function(kind, func, explicit_return, scan);
+        let mut view = TemplateView::from_function(kind, func, explicit_return);
         // Perry makes a method of an object literal that captures nothing a module function.
         view.constructible &= !scan.declarations.is_method_at(func.byte_offset);
         view.embedded = scan.locations.is_embedded(func.byte_offset);
@@ -611,7 +586,7 @@ impl<'h> ModuleIndex<'h> {
         &mut self,
         id: LocalId,
         owner: TemplateId,
-        declared: Ty,
+        written: &'h HirType,
         flags: LocalFlags,
     ) -> LocalIdx {
         if let Some(existing) = self.locals.index(id) {
@@ -635,8 +610,8 @@ impl<'h> ModuleIndex<'h> {
             span: None,
             id,
             owner,
-            declared,
-            annotation: declared,
+            written,
+            source: None,
             storage,
             flags,
         })
@@ -654,7 +629,7 @@ enum Access {
     Assign,
 }
 
-impl LocalInfo {
+impl LocalInfo<'_> {
     fn record_access(&mut self, template: TemplateId, access: Access) {
         match access {
             Access::Read(flags) => self.flags.insert(flags),
@@ -683,5 +658,4 @@ struct ScanCtx<'h, 'a> {
     bindings: IdxVec<TemplateId, Vec<(LocalIdx, Binding<'h>)>>,
     defined_locals: BitSet,
     external_uses: Vec<(TemplateId, LocalId, Access, bool)>,
-    receivers: Vec<(ExprIdx, &'h Expr)>,
 }

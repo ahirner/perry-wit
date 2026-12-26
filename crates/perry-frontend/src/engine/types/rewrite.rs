@@ -210,7 +210,8 @@ impl TypeTable {
         }
     }
 
-    pub(super) fn dynamic_any(&mut self, ty: Ty) -> Ty {
+    /// An explicit type argument, whose `any` holds any value.
+    pub(in crate::engine) fn dynamic_any(&mut self, ty: Ty) -> Ty {
         if ty == Ty::OPEN {
             return Ty::DYNAMIC;
         }

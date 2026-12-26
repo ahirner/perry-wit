@@ -222,11 +222,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         value: &'h Expr,
     ) -> Result<Ty> {
         let declared = local
-            .map(|id| self.index.locals.rows[id])
-            .filter(|row| row.flags.is_explicit())
-            .map(|row| {
-                (self.index).substitute(self.types, row.declared, &self.type_bindings[s.inst])
-            });
+            .filter(|&local| self.index.locals.rows[local].flags.is_explicit())
+            .map(|local| self.declared_local(s.inst, local));
         let context = declared.or_else(|| {
             let held = self.read_local_value(s.inst, local?)?;
             (self.types.names_object(held)).then(|| self.declared_type(held))
@@ -545,7 +542,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     for &local in self.index.template_captures(step) {
                         let info = self.index.locals.rows[local];
                         if info.owner == self.instances[s.inst].template
-                            && info.declared == Ty::OPEN
+                            && info.untyped()
                             && info.rebinding == Rebinding::External
                         {
                             self.write_local_value(s, local, Ty::DYNAMIC)?;
@@ -852,8 +849,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Expr::JsonParseWithReviver(_, reviver) = expr {
                     self.eval_expr(s, reviver)?;
                 }
-                if matches!(expr, Expr::JsonParseTyped { .. }) {
-                    let ty = self.index.expressions.annotation(expr)?;
+                if let Expr::JsonParseTyped { ty, .. } = expr {
+                    let ty = self.written(s.inst, ty);
+                    let ty = self.types.dynamic_any(ty);
+                    self.record_site(s.inst, expr, SiteResolution::ResultType(ty));
                     Ok(ty)
                 } else {
                     let context = expected.and_then(|ty| self.types.literal_context(ty));

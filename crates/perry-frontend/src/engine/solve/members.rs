@@ -138,7 +138,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(self.read_slot(s.inst, loc));
         }
         let Some(mut ty) = self.read_local_value(s.inst, lidx) else {
-            return Ok(local.declared);
+            return Ok(self.declared_local(s.inst, lidx));
         };
         if local.starts_undefined() && !self.guards.was_assigned(id) {
             if ty == Ty::BOTTOM {
@@ -185,10 +185,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let kind = constructor.kind;
         let weak = constructor.name != kind.name();
         let declared = if !constructor.types.is_empty() {
-            let declared = self.index.expressions.annotation(expr)?;
-            let bound = self
-                .index
-                .substitute(self.types, declared, &self.type_bindings[s.inst]);
+            let arguments = self.eval_type_args(s.inst, constructor.types);
+            let base = shapes::TypeName::new(self.ctx, constructor.name.into());
+            let bound = self.types.generic(base, &arguments);
             Some(self.instantiate_annotated_class(bound, 0, Some(s.inst))?)
         } else {
             let expected = expected.map(|ty| {
@@ -669,15 +668,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(Ty::DYNAMIC);
             }
             let permits_absence = match object {
-                Expr::LocalGet(id) => self.index.locals.row(*id).is_some_and(|info| {
+                Expr::LocalGet(id) => self.index.local_idx(*id).is_some_and(|local| {
+                    let info = self.index.locals.rows[local];
                     if info.declared_dynamic() || info.implicit_parameter() {
                         return true;
                     }
-                    let declared = self.index.substitute(
-                        self.types,
-                        info.declared,
-                        &self.type_bindings[s.inst],
-                    );
+                    let declared = self.declared_local(s.inst, local);
                     shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
                         .property(declared, property)
                         .is_some()
@@ -1073,9 +1069,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         let f_idx = self
             .index
             .class(cinst.class)
+            .declaration
             .fields
             .iter()
-            .position(|(f, _)| f.name == property)?;
+            .position(|field| field.name == property)?;
         cinst.field_locs.locations().nth(f_idx)
     }
 

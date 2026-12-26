@@ -169,12 +169,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ));
             };
             let args = self.class_insts[id].args;
-            for &(field, annotation) in &self.index.class(owner).fields {
+            for field in &self.index.class(owner).declaration.fields {
                 let Some(init) = &field.init else { continue };
                 let loc = self.class_field_loc(id, &field.name).ok_or_else(|| {
                     Diagnostic::internal("declared field missing from instance layout")
                 })?;
-                let declared = self.field_annotation(owner, args, field, annotation);
+                let declared = self.field_annotation(owner, args, field);
                 let declared = self.types.literal_context(declared);
                 let ty = self.eval_expected(&mut s, init, declared)?;
                 let ty = self.escaping_type(ty);
@@ -210,6 +210,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     | TemplateKind::ClassMember(_, MemberKind::Setter)
             )
         {
+            self.write_loc(return_loc, Ty::VOID);
             return Ok(());
         }
         let returned = match (s.has_return_value, falls_through) {
@@ -460,11 +461,8 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<()> {
         let local = self.index.locals.rows[lidx];
         let is_inferred = !local.flags.is_explicit();
-        let declared = local.declared;
+        let declared = self.declared_local(s.inst, lidx);
         let declared = if !is_inferred {
-            let declared = self
-                .index
-                .substitute(self.types, declared, &self.type_bindings[s.inst]);
             self.instantiate_annotated_class(declared, 0, Some(s.inst))?
         } else {
             declared
@@ -1006,7 +1004,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(FALLTHROUGH)
     }
 
-    pub(super) fn finish(self, init_inst: InstanceId) -> Solved {
+    pub(super) fn finish(mut self, init_inst: InstanceId) -> Solved {
         let mut live_helpers = std::collections::BTreeSet::new();
         // Builtins installed on shared prototypes can be observed through a computed key.
         let analyzed = if self.result_contracts.is_empty() {
@@ -1021,6 +1019,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             live_helpers.insert(id);
         });
         let builtins = self.installed_builtins(&live_instances);
+        let declared = self.unreached_bindings(&live_instances);
         let facts = self.facts.finish(self.types);
         Solved {
             function_ids: self.function_ids,
@@ -1040,6 +1039,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             live_helpers,
             escaping_env_templates: facts.escaping_env_templates,
             flags: facts.flags,
+            declared,
+            present_receivers: self.present_receivers,
             builtins,
             generated_calls: self.generated_calls,
         }

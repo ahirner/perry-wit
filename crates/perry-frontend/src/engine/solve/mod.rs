@@ -6,6 +6,7 @@ mod callbacks;
 mod calls;
 mod classes;
 mod compare;
+mod declared;
 mod escape;
 mod eval;
 mod exception;
@@ -31,7 +32,7 @@ mod unify;
 mod writes;
 use super::BitSet;
 use super::boundary::{
-    ArgumentsUse, BuiltinKey, GenericOwner, Home, Homes, LocalFlags, ModuleIndex, TemplateKind,
+    ArgumentsUse, BuiltinKey, Home, Homes, LocalFlags, ModuleIndex, TemplateKind,
 };
 use super::builtins;
 use super::types::{
@@ -130,32 +131,6 @@ impl TemplateUse {
 }
 
 #[derive(Clone, Copy)]
-struct TypeScope {
-    declaration: GenericOwner,
-    arguments: Ty,
-}
-
-impl ModuleIndex<'_> {
-    fn substitute(&self, types: &mut TypeTable, ty: Ty, scopes: &[TypeScope]) -> Ty {
-        if scopes.is_empty() {
-            return ty;
-        }
-        types.substitute_with(ty, |types, name| {
-            scopes.iter().find_map(|scope| {
-                let &ordinal = self.type_slots.get(&(scope.declaration, name))?;
-                Some(
-                    types
-                        .tuple_slice(scope.arguments)
-                        .get(ordinal)
-                        .copied()
-                        .unwrap_or(Ty::OPEN),
-                )
-            })
-        })
-    }
-}
-
-#[derive(Clone, Copy)]
 enum Export<'a> {
     Source(&'a str),
     Wit,
@@ -247,7 +222,7 @@ pub(crate) fn solve<'h, 'r: 'h>(
         hir_compat::ResourceClasses<ClassId>,
     ),
     index: &ModuleIndex<'h>,
-    decls: &Declarations,
+    decls: &Declarations<'h>,
     types: &mut TypeTable,
 ) -> Result<(Solved, hir_compat::Witnesses<'r, ExportRoot>)> {
     let mut solver = Solver::new(ctx, hir, index, decls, types);
@@ -268,7 +243,7 @@ struct Solver<'h, 'a> {
     hir: &'h SourceModule<'h>,
     index: &'a ModuleIndex<'h>,
 
-    decls: &'a Declarations<'a>,
+    decls: &'a Declarations<'h>,
     types: &'a mut TypeTable,
     iterator_key: Property,
     facts: Facts,
@@ -297,7 +272,8 @@ struct Solver<'h, 'a> {
 
     class_insts: IdxVec<ClassInstId, ClassInst>,
     class_index: HashMap<(ClassId, ArgumentKey), ClassInstId>,
-    type_bindings: IdxVec<InstanceId, Box<[TypeScope]>>,
+    type_bindings: IdxVec<InstanceId, declared::Arguments<'h>>,
+    present_receivers: BitSet,
     result_contracts: std::collections::BTreeSet<ResultContract<'h>>,
     /// Types of fresh callback results before writable fields widen their literals.
     callback_results: HashMap<InstanceId, Ty>,
@@ -354,7 +330,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         ctx: &'a Context,
         hir: &'h SourceModule<'h>,
         index: &'a ModuleIndex<'h>,
-        decls: &'a Declarations<'a>,
+        decls: &'a Declarations<'h>,
         types: &'a mut TypeTable,
     ) -> Self {
         let mut facts = Facts::new();
@@ -419,6 +395,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             class_insts: IdxVec::default(),
             class_index: HashMap::with_capacity_and_hasher(16, Default::default()),
             type_bindings: IdxVec::default(),
+            present_receivers: BitSet::default(),
             result_contracts: Default::default(),
             callback_results: HashMap::default(),
             function_ids: super::function_ids::FunctionIds::after(index.max_func_id),
@@ -450,7 +427,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && !view.is_generator
                     && view.type_params.is_empty()
                     && view.params.iter().all(|p| !matches!(p.ty, HirType::Any))
-                    && view.result != Ty::OPEN
+                    && !matches!(view.result, HirType::Any | HirType::Unknown)
                 {
                     let args = self.declared_arguments(tid)?;
                     let receiver = view.takes_receiver();
@@ -787,8 +764,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         for instance in self.class_insts.iter() {
-            let fields = &self.index.class(instance.class).fields;
-            for (&(field, _), loc) in fields.iter().zip(instance.field_locs.locations()) {
+            let fields = &self.index.class(instance.class).declaration.fields;
+            for (field, loc) in fields.iter().zip(instance.field_locs.locations()) {
                 if field.init.is_none() && !matches!(field.ty, HirType::Any | HirType::Unknown) {
                     changed |= self.facts.settle(loc, Ty::VOID);
                 }

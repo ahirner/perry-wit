@@ -4,33 +4,17 @@ use crate::engine::types::ChildPairs;
 
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn declared_arguments(&mut self, template: TemplateId) -> Result<Vec<Ty>> {
-        let bindings = self.default_type_param_bindings(template);
-        self.index
-            .view(template)
-            .params
-            .iter()
-            .map(|p| {
-                let declared = self.index.locals.rows[self.index.param_local(p)?].declared;
-                let ty = self.types.substitute(declared, &bindings);
+        let view = self.index.view(template);
+        let mut arguments = declared::Arguments::new();
+        for parameter in view.type_params {
+            let bound = (parameter.constraint.as_deref()).or(parameter.default.as_deref());
+            let bound = bound.map_or(Ty::OPEN, |ty| self.written_in(&arguments, ty));
+            arguments.push((&parameter.name, bound));
+        }
+        (view.params.iter())
+            .map(|param| {
+                let ty = self.declared_in(&arguments, self.index.param_local(param)?);
                 self.instantiate_annotated_class(ty, 0, None)
-            })
-            .collect()
-    }
-
-    fn default_type_param_bindings(&mut self, tid: TemplateId) -> Vec<(shapes::TypeName, Ty)> {
-        let view = self.index.view(tid);
-        view.type_params
-            .iter()
-            .filter_map(|tp| {
-                Some((
-                    shapes::TypeName::new(self.ctx, tp.name.clone()),
-                    self.types.intern_hir(
-                        self.ctx,
-                        self.decls,
-                        tp.constraint.as_deref().or(tp.default.as_deref())?,
-                        true,
-                    ),
-                ))
             })
             .collect()
     }
@@ -114,9 +98,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         matches!(self.types.kind(ty), TyKind::Regex(_))
     }
 
-    fn annotated_argument(&mut self, declared: Ty, value: Ty) -> Option<Ty> {
+    fn annotated_argument(&mut self, declared: Ty, value: Ty, inferred: bool) -> Option<Ty> {
         match self.types.kind(declared) {
-            TyKind::Dynamic => {
+            TyKind::Dynamic if !inferred => {
                 if value != Ty::BOTTOM {
                     self.make_dynamic(value);
                 }
@@ -158,12 +142,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let view = self.index.view(template);
         let runtime = self.index.in_runtime(template);
         let settle = view.kind.resolve_site().and_then(|site| {
-            let ty = *self.index.expressions.annotations.get(site)?;
-            let owner = capture_owner.instance()?;
-            Some(
-                self.index
-                    .substitute(self.types, ty, &self.type_bindings[owner]),
-            )
+            let ty = *self.index.expressions.settled.get(site)?;
+            let ty = self.written(capture_owner.instance()?, ty);
+            Some(self.types.dynamic_any(ty))
         });
         let settle = if settle.is_some()
             && let (Some(&input), Some(reader)) = (args.first(), caller)
@@ -205,6 +186,16 @@ impl<'h, 'a> Solver<'h, 'a> {
             None => Ty::VOID,
         };
         let index = self.index;
+        let mut outer = receiver
+            .and_then(Receiver::class)
+            .map_or_else(Vec::new, |class| self.class_arguments(class));
+        if let Some(owner) = capture_owner.instance() {
+            outer.extend_from_slice(&self.type_bindings[owner]);
+        }
+        let mut dynamic: declared::Arguments<'h> = (view.type_params.iter())
+            .map(|p| (p.name.as_str(), Ty::DYNAMIC))
+            .collect();
+        dynamic.extend_from_slice(&outer);
         // Switch parameters keep their literal arguments; dynamic parameters take their declared
         // type; others take the widened type.
         let widened: Vec<Ty> = args
@@ -241,31 +232,28 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.stored_layout(declared, actual)
                     };
                 }
-                let local = view
-                    .params
-                    .get(i)
-                    .filter(|p| !p.is_rest)
-                    .and_then(|p| index.local_idx(p.id))
-                    .and_then(|id| index.locals.rows.get(id));
-                if let Some(declared) =
-                    local.and_then(|row| self.annotated_argument(row.declared, value))
-                {
+                let wide = self.types.widened(value);
+                let Some(param) = view.params.get(i).filter(|param| !param.is_rest) else {
+                    return wide;
+                };
+                let Some(local) = index.local_idx(param.id) else {
+                    return wide;
+                };
+                let declared = self.declared_in(&dynamic, local);
+                let inferred = hir_compat::mentions(&param.ty, view.type_params);
+                if let Some(declared) = self.annotated_argument(declared, value, inferred) {
                     return declared;
                 }
-                let wide = self.types.widened(value);
-                match local {
-                    Some(row)
-                        if wide != value && row.flags.contains(LocalFlags::SWITCH_PARAMETER) =>
-                    {
-                        value
-                    }
-                    Some(row)
-                        if self.types.fixes_layout(row.declared)
-                            && !self.types.may_reference(wide) =>
-                    {
-                        self.stored_layout(row.declared, wide)
-                    }
-                    _ => wide,
+                let flags = index.locals.rows[local].flags;
+                if wide != value && flags.contains(LocalFlags::SWITCH_PARAMETER) {
+                    value
+                } else if !inferred
+                    && self.types.fixes_layout(declared)
+                    && !self.types.may_reference(wide)
+                {
+                    self.stored_layout(declared, wide)
+                } else {
+                    wide
                 }
             })
             .collect();
@@ -276,7 +264,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             Receiver::Object(ty) => Receiver::Object(self.argument_key(ty)),
             Receiver::Class(class) => Receiver::Class(class),
         });
-        let declaration = GenericOwner::Function(template);
         let mut arguments = vec![Ty::OPEN; view.type_params.len()];
         for (slot, &ty) in arguments.iter_mut().zip(explicit_type_args) {
             if !self.types.is_open(ty) {
@@ -284,21 +271,24 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         if arguments.contains(&Ty::OPEN) {
-            self.unify_params(view, args, declaration, &mut arguments)?;
+            self.unify_params(view, args, (view.type_params, &outer), &mut arguments);
         }
         // An argument the call does not infer takes the parameter's default, as TypeScript
         // does; a witness, which has no call, also takes its constraint.
-        for (slot, tp) in arguments.iter_mut().zip(view.type_params) {
+        let mut type_bindings = declared::Arguments::with_capacity(arguments.len() + outer.len());
+        for (slot, parameter) in arguments.iter_mut().zip(view.type_params) {
             let fallback = match witness {
-                Some(_) => tp.constraint.as_deref().or(tp.default.as_deref()),
-                None => tp.default.as_deref(),
+                Some(_) => (parameter.constraint.as_deref()).or(parameter.default.as_deref()),
+                None => parameter.default.as_deref(),
             };
             if *slot == Ty::OPEN
                 && let Some(default) = fallback
             {
-                *slot = self.types.intern_hir(self.ctx, self.decls, default, true);
+                *slot = self.written_in(&type_bindings, default);
             }
+            type_bindings.push((&parameter.name, *slot));
         }
+        type_bindings.extend(outer);
         let type_arguments = self.types.tuple(&arguments);
         let type_arguments_key = self.argument_key(type_arguments);
         let mut key: InstanceKey = (
@@ -320,10 +310,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if let Some(&id) = self.instance_index.get(&key) {
             self.types.connect(inputs, self.instances[id].args);
-            if let Some(scope) = self.type_bindings[id].first()
-                && scope.declaration == declaration
-            {
-                self.types.connect(type_arguments, scope.arguments);
+            for (&argument, (_, bound)) in arguments.iter().zip(&self.type_bindings[id]) {
+                self.types.connect(argument, *bound);
             }
             if let (Some(Receiver::Object(actual)), Some(Receiver::Object(original))) =
                 (receiver, self.instances[id].receiver)
@@ -378,32 +366,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 caller,
             ));
         }
-        let mut type_bindings = Vec::new();
-        if !arguments.is_empty() {
-            type_bindings.push(TypeScope {
-                declaration,
-                arguments: type_arguments,
-            });
-        }
-        if let Some(class) = receiver.and_then(Receiver::class) {
-            let instance = &self.class_insts[class];
-            let declaration = GenericOwner::Class(instance.class);
-            if !self.types.tuple_slice(instance.args).is_empty() {
-                type_bindings.push(TypeScope {
-                    declaration,
-                    arguments: instance.args,
-                });
-            }
-        }
-        if let Some(owner) = capture_owner.instance() {
-            type_bindings.extend_from_slice(&self.type_bindings[owner]);
-        }
         let activation_slots = self.index.activation_slots(template);
         let mut local_slots = Vec::with_capacity(activation_slots);
         for (p_idx, param) in view.params.iter().enumerate() {
             let local = self.index.param_local(param)?;
-            let declared = self.index.locals.rows[local].declared;
-            let declared = self.index.substitute(self.types, declared, &type_bindings);
+            let declared = self.declared_in(&type_bindings, local);
             let supplied = self.types.tuple_slice(inputs).get(p_idx).copied();
             let bound_ty = if param.arguments_object.is_some() {
                 argc
@@ -484,9 +451,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let explicit_return = if invocation.boxed() && !view.is_async {
             Some(Ty::DYNAMIC)
         } else if view.explicit_return {
-            let ret = self
-                .index
-                .substitute(self.types, view.result, &type_bindings);
+            let ret = self.written_in(&type_bindings, view.result);
             // A return annotation resolves like a parameter's, so a subclass of a built-in is
             // dynamic here too.
             let ret = self.instantiate_annotated_class(ret, 0, None)?;
@@ -556,7 +521,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             emitted_func_id,
             emitted_name,
         });
-        self.type_bindings.push(type_bindings.into_boxed_slice());
+        self.type_bindings.push(type_bindings);
         self.instance_index.insert(key, inst_id);
         self.inst_sites.push(InstanceSites::default());
         self.generated_calls.register_body();

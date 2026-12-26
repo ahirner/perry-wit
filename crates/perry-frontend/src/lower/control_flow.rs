@@ -380,7 +380,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let id = iteration.binding;
         let item = match self.local_storage(id) {
             Some(crate::engine::Storage::ErasedFunction(_)) => None,
-            storage => Some(self.declared_local(ctx, storage, id)?.carrier),
+            storage => Some(self.declared_local(ctx, storage)?.carrier),
         };
         self.with_runtime_site(source, |b| b.iterable_input(ctx, value, item))
     }
