@@ -375,12 +375,16 @@ pub(crate) fn collection_slot(op: perry_mir::Intrinsic, args: &[Expr]) -> Option
     ) {
         return None;
     }
-    let slot = match args.get(1)? {
-        Expr::Number(n) => *n,
-        Expr::Integer(n) => *n as f64,
-        _ => return None,
-    };
-    (slot == slot.trunc() && (0.0..4.0).contains(&slot)).then_some(slot as usize)
+    let slot = literal_count(args.get(1)?)?;
+    (slot < 4).then_some(slot as usize)
+}
+
+pub(crate) fn literal_count(expr: &Expr) -> Option<u32> {
+    match expr {
+        Expr::Number(n) => perry_mir::numeric_index(*n),
+        Expr::Integer(n) => u32::try_from(*n).ok(),
+        _ => None,
+    }
 }
 
 pub(crate) fn checked_local(expr: &Expr) -> Option<(LocalId, &str, Option<&Expr>)> {

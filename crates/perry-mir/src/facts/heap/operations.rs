@@ -74,24 +74,15 @@ impl Solver {
         sparse
     }
 
-    /// A read keeps its allocation facts and the numeric representation shared by its layout.
     fn slot_facts(&mut self, slot: CellId, reader: Work) -> ValueFacts {
-        let layout = self.analysis.heap.layout_root_mut(slot);
-        let heap = &mut self.analysis.heap;
-        heap[slot].readers.insert(reader);
-        if layout != slot {
-            heap[layout].readers.insert(reader);
-        }
-        let mut facts = heap[slot].facts;
-        if heap[layout].layout == Layout::Numeric && !facts.domain.needs_lossless_64() {
-            facts.domain = Fact::Numeric;
-        }
-        facts
+        let slot = &mut self.analysis.heap[slot];
+        slot.readers.insert(reader);
+        slot.facts
     }
 
     fn copy_slot(&mut self, ctx: &Context, from: CellId, to: CellId, reader: Work) -> Result<()> {
         let facts = self.slot_facts(from, reader);
-        self.update_slot(to, facts)?;
+        self.update_slot(to, facts);
         self.copy_aliases(ctx, from, to, reader)
     }
 
@@ -110,17 +101,13 @@ impl Solver {
     ) -> Result<ValueFacts> {
         let mut aliases = self.aliases(base, reader);
         let mut facts = ValueFacts::default();
-        if let Some(result) = result {
-            let slot = self.projected_slots(ctx, base)?.at(position);
-            self.share_layout(slot, result)?;
-        }
         while let Some(object) = aliases.next(&self.analysis.heap) {
             let slot = self.analysis.heap[object].contents.slots().at(position);
             if let Some(result) = result {
                 self.copy_aliases(ctx, slot, result, reader)?;
             }
             let value = self.slot_facts(slot, reader);
-            facts.join(value, Representation::Storage);
+            facts.join(value, Representation::Stored);
         }
         if result.is_some() {
             facts.domain = Fact::Original;
@@ -168,6 +155,16 @@ impl Solver {
             OperationKind::Mutate(Mutation::Hole)
                 | OperationKind::Intrinsic(Intrinsic::JsonDelete | Intrinsic::JsonReflectDelete)
         );
+        self.analysis.has_array_properties |= matches!(
+            kind,
+            OperationKind::Intrinsic(
+                Intrinsic::JsonPropertyWrite
+                    | Intrinsic::JsonDefineProperty
+                    | Intrinsic::JsonDefineProperties
+                    | Intrinsic::JsonReflectDefineProperty
+            )
+        ) || Operation::get_op::<crate::ArraySetOp>(op, ctx)
+            .is_some_and(|store| store.keys(ctx) == crate::ArrayKeys::Numbers);
         if let Some(input) = kind.aliased_operand() {
             let input = operation.get_operand(input);
             if has_aggregate
@@ -205,9 +202,6 @@ impl Solver {
             return Ok(None);
         }
         if Operation::is_op::<crate::JsonCopyOp>(op, ctx) {
-            // Decoding creates fresh storage with the declared JSON numeric contract.
-            // Ordinary numbers may round; fixed-width integer targets remain exact.
-            // The source is read-only and must retain its independently inferred layout.
             let value = operation.get_result(0);
             if let Some(cell) = self.heap_value(ctx, id, value) {
                 let object = self.heap_summary(ctx, value.get_type(ctx))?;
@@ -235,11 +229,6 @@ impl Solver {
                 {
                     let view = VariantType::of(ctx, base.get_type(ctx))?;
                     let ty = result.get_type(ctx);
-                    for (tag, payload) in view.payloads() {
-                        if crate::admits_payload(ctx, ty, Some(payload)) {
-                            self.bind_case(from, tag, to)?;
-                        }
-                    }
                     let mut aliases = self.aliases(from, reader);
                     while let Some(object) = aliases.next(&self.analysis.heap) {
                         let Contents::Fields(allocated, fields) =
@@ -316,7 +305,7 @@ impl Solver {
                         self.grow_array(object, range, reader);
                     }
                     if mutation == Mutation::Truncate {
-                        self.widen_length(object, Range::of(Some(Integer::U32)));
+                        self.widen_length(object, Range::Bounds(crate::dense_lengths()));
                     }
                     if mutation == Mutation::Hole {
                         self.mark_array_holes(object);
@@ -372,7 +361,7 @@ impl Solver {
                             self.grow_array(object, None, reader);
                         }
                     } else {
-                        self.widen_length(object, Range::of(Some(Integer::U32)));
+                        self.widen_length(object, Range::Bounds(crate::dense_lengths()));
                     }
                 }
             }
@@ -428,12 +417,12 @@ impl Solver {
                         let slot = self.analysis.heap[object].contents.slots().start;
                         let mut facts = element_facts;
                         facts.outcome = Outcomes::unknown(ctx, self.analysis.heap[slot].ty);
-                        self.update_slot(slot, facts)?;
+                        self.update_slot(slot, facts);
                         if aggregate(ctx, self.analysis.heap[slot].ty) {
                             self.read_projection(ctx, element, Slot::FIRST, Some(slot), reader)?;
                         }
                     } else {
-                        facts.join(element_facts, Representation::Storage);
+                        facts.join(element_facts, Representation::Stored);
                         if let Some(result) = result {
                             self.read_projection(ctx, element, Slot::FIRST, Some(result), reader)?;
                         }
@@ -506,7 +495,7 @@ impl Solver {
             }
             OperationKind::Branch
             | OperationKind::VariantTag
-            | OperationKind::PresenceTest
+            | OperationKind::PresenceTest { .. }
             | OperationKind::Absent(_)
             | OperationKind::Stringify
             | OperationKind::Rejected

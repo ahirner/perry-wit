@@ -1,61 +1,13 @@
 use crate::join::Monotone;
 
-macro_rules! tags {
-    ($($name:ident = $value:literal as $raw:ident),+;
-        $($ud:ident, $sd:ident => $unsigned:ident = $u:literal, $signed:ident = $s:literal as $int:ident);+ $(;)?) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        #[repr(i32)]
-        pub enum Tag {
-            $($name = $value,)+
-            $($unsigned = $u, $signed = $s,)+
-        }
-        $(
-            #[cfg_attr(verus_keep_ghost, verus_spec)]
-            pub const $raw: i32 = $value;
-        )+
-        $(pub const $unsigned: i32 = $u;
-          pub const $signed: i32 = $s;)+
-
-        impl TryFrom<i32> for Tag {
-            type Error = i32;
-            fn try_from(tag: i32) -> Result<Self, i32> {
-                match tag {
-                    $($value => Ok(Self::$name),)+
-                    $($u => Ok(Self::$unsigned), $s => Ok(Self::$signed),)+
-                    other => Err(other),
-                }
-            }
-        }
-
-        impl Tag {
-            pub fn integer_signed(self) -> Option<bool> {
-                match self {
-                    Self::Signed $(| Self::$signed)+ => Some(true),
-                    Self::Unsigned $(| Self::$unsigned)+ => Some(false),
-                    _ => None,
-                }
-            }
-
-            pub fn fixed(self) -> Option<Integer> {
-                match self {
-                    $(Self::$unsigned => Some(Integer::$unsigned), Self::$signed => Some(Integer::$int),)+
-                    _ => None,
-                }
-            }
-        }
-
+macro_rules! integers {
+    ($($ud:ident, $sd:ident => $unsigned:ident, $int:ident);+ $(;)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         #[repr(u8)]
         #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
-        pub enum Integer { $($unsigned = $u, $int = $s,)+ }
+        pub enum Integer { $($unsigned, $int,)+ }
 
         impl Integer {
-            pub fn kind(self) -> Tag {
-                match self {
-                    $(Self::$unsigned => Tag::$unsigned, Self::$int => Tag::$signed,)+
-                }
-            }
-
             pub fn new(bits: u32, signed: bool) -> Option<Self> {
                 match bits {
                     $($ud::BITS => Some(if signed { Self::$int } else { Self::$unsigned }),)+
@@ -63,12 +15,18 @@ macro_rules! tags {
                 }
             }
 
+            #[cfg_attr(verus_keep_ghost, verus_spec(returns self.width() as u32))]
             pub fn bits(self) -> u32 {
                 match self { $(Self::$unsigned | Self::$int => $ud::BITS,)+ }
             }
 
+            #[cfg_attr(verus_keep_ghost, verus_spec(returns (Interval { lower: 0i128, upper: (self.width() - 1) as i128 })))]
+            pub fn shift_counts(self) -> Interval {
+                Interval::up_to(self.bits() as i128 - 1)
+            }
+
             pub fn signed(self) -> bool {
-                matches!(self.kind().integer_signed(), Some(true))
+                matches!(self, $(Self::$int)|+)
             }
 
             #[cfg_attr(verus_keep_ghost, verus_spec(returns self.range()))]
@@ -113,13 +71,11 @@ macro_rules! tags {
     }
 }
 
-tags! {
-    Float = 0 as FLOAT, Signed = 1 as SIGNED, Unsigned = 2 as UNSIGNED,
-    Undefined = 3 as UNDEFINED, Null = 4 as NULL, Omitted = 5 as OMITTED;
-    u8, i8 => U8 = 6, S8 = 7 as I8;
-    u16, i16 => U16 = 8, S16 = 9 as I16;
-    u32, i32 => U32 = 10, S32 = 11 as I32;
-    u64, i64 => U64 = 12, S64 = 13 as I64;
+integers! {
+    u8, i8 => U8, I8;
+    u16, i16 => U16, I16;
+    u32, i32 => U32, I32;
+    u64, i64 => U64, I64;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,11 +86,13 @@ pub struct Interval {
 }
 
 impl Interval {
+    #[cfg_attr(verus_keep_ghost, verus_spec)]
     pub const FULL: Self = Self {
         lower: i128::MIN,
         upper: i128::MAX,
     };
     /// Every integer in [-2^53, 2^53] is exactly representable in an f64.
+    #[cfg_attr(verus_keep_ghost, verus_spec)]
     pub const CONSECUTIVE_DOUBLES: Self = Self {
         lower: -9_007_199_254_740_992,
         upper: 9_007_199_254_740_992,
@@ -143,6 +101,49 @@ impl Interval {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures exists |j: Interval| #[trigger] least(self, domain.range(), j) && j.narrowest(out)))]
     pub fn include(self, domain: Integer) -> Option<Integer> {
         self.join(domain.limits()).coverage().0
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        out matches Some(r) ==> self.le(r.range()) && (domain.range().le(r.range()) || r.width() == 64 && forall |s: Integer| self.le(#[trigger] s.range()) ==> !domain.range().le(s.range())),
+        out is None ==> forall |s: Integer| !self.le(#[trigger] s.range())))]
+    pub fn register(self, domain: Integer) -> Option<Integer> {
+        match (self.include(domain), self.include(Integer::I64)) {
+            (Some(register), _) | (None, Some(register)) => Some(register),
+            (None, None) => self.include(Integer::U64),
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        out matches Some((n, p)) ==> self.straddles() == 1 && n == self.negatives() && p == self.nonnegatives(),
+        out is None ==> self.straddles() == 0))]
+    pub fn signs(self) -> Option<(Self, Self)> {
+        if self.lower < 0 && self.upper >= 0 {
+            Some((Self { upper: -1, ..self }, Self { lower: 0, ..self }))
+        } else {
+            None
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns (Self { lower: 0i128, upper })))]
+    pub fn up_to(upper: i128) -> Self {
+        Self { lower: 0, upper }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.complemented()))]
+    pub fn complement(self) -> Self {
+        Self {
+            lower: -1 - self.upper,
+            upper: -1 - self.lower,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns if self.lower < 0 { self.complemented() } else { self }))]
+    pub fn magnitudes(self) -> Self {
+        if self.lower < 0 {
+            self.complement()
+        } else {
+            self
+        }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_verify(external))]
@@ -189,10 +190,6 @@ impl crate::join::Monotone for Integer {
 }
 
 impl Integer {
-    pub fn tag(self) -> i32 {
-        self.kind() as i32
-    }
-
     #[cfg_attr(verus_keep_ghost, verus_verify(external))]
     pub fn normalize(self, bits: u64) -> u64 {
         let shift = 64 - self.bits();

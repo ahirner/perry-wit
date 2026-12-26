@@ -1,19 +1,16 @@
 //! Function identities, erased dispatch members, and callback type contracts.
 use super::*;
 
-enum Use<'a> {
-    Result(&'a dyn Fn(LocId) -> Option<Ty>),
-    Storage,
-}
-
 struct Structure<'a, 'h> {
     ctx: &'a Context,
     decls: &'a shapes::Declarations<'h>,
-    usage: Use<'a>,
 }
 
 impl Structure<'_, '_> {
     fn resolve(&self, types: &mut TypeTable, ty: Ty) -> Ty {
+        if let Some(domain) = types.integer_domain(self.ctx, self.decls, ty) {
+            return Ty::integer_value(domain);
+        }
         shapes::generics::Resolver::new(self.ctx, self.decls, types)
             .plain(ty)
             .unwrap_or(ty)
@@ -64,7 +61,7 @@ impl TypeTable {
     ) -> Option<(R, Option<Absence>)> {
         let mut absent = None;
         let mut present = self
-            .alternatives(&ty)
+            .alternatives(ty)
             .iter()
             .copied()
             .filter(Ty::excluding(Absence::Both, &mut absent))
@@ -95,29 +92,17 @@ impl TypeTable {
         self.functions(ty, Some).map(|(choices, _)| choices)
     }
 
-    pub(crate) fn alternatives<'t>(&'t self, ty: &'t Ty) -> &'t [Ty] {
-        match self.kind(*ty) {
-            TyKind::Union(span) => self.ty_slice(span),
-            _ => std::slice::from_ref(ty),
-        }
-    }
-
     pub(in crate::engine) fn common<T: Copy + Eq>(
         &self,
         ty: Ty,
         project: impl Fn(TyKind) -> Option<T>,
     ) -> Option<T> {
-        known(
-            &mut self
-                .alternatives(&ty)
-                .iter()
-                .map(|&t| project(self.kind(t))),
-        )
+        known(&mut self.alternatives(ty).iter().map(|&t| project(self.kind(t))))
     }
 
     pub(crate) fn func_members<'t>(
         &'t self,
-        ty: &'t Ty,
+        ty: Ty,
     ) -> impl Iterator<Item = FuncIdentity> + Clone + 't {
         self.alternatives(ty)
             .iter()
@@ -125,11 +110,11 @@ impl TypeTable {
     }
 
     pub(crate) fn has_func(&self, ty: Ty) -> bool {
-        self.func_members(&ty).next().is_some()
+        self.func_members(ty).next().is_some()
     }
 
     pub(in crate::engine) fn may_call(&self, ty: Ty) -> bool {
-        self.alternatives(&ty).iter().any(|&item| {
+        self.alternatives(ty).iter().any(|&item| {
             matches!(
                 self.kind(item),
                 TyKind::Func(_) | TyKind::Signature { .. } | TyKind::Dynamic | TyKind::Open
@@ -137,17 +122,13 @@ impl TypeTable {
         })
     }
 
-    /// Whether `ty` contains a function identity anywhere in its structure.
-    pub(crate) fn contains_func(&self, ty: Ty) -> bool {
-        matches!(self.kind(ty), TyKind::Func(_))
-            || self.any_child(ty, &mut |child| self.contains_func(child))
-    }
-
     /// Whether the annotation `ty` admits a function anywhere in it: it has no layout of its
     /// own, as the functions a binding holds decide that.
     pub(crate) fn annotates_function(&self, ty: Ty) -> bool {
-        matches!(self.kind(ty), TyKind::Signature { .. })
-            || self.any_child(ty, &mut |child| self.annotates_function(child))
+        let form = self.form(ty);
+        matches!(form, TyKind::Signature { .. })
+            || Self::stores_children(form)
+                && (self.children(form)).any(|child| self.annotates_function(child))
     }
 
     /// Whether `ty` is a set of function identities, possibly absent.
@@ -165,46 +146,13 @@ impl TypeTable {
         decls: &shapes::Declarations<'_>,
         expected: Ty,
         actual: Ty,
-        storage: impl Fn(LocId) -> Option<Ty>,
     ) -> bool {
-        let context = Structure {
-            ctx,
-            decls,
-            usage: Use::Result(&storage),
-        };
+        let context = Structure { ctx, decls };
+        if actual == Ty::DYNAMIC {
+            return algebra::accepts(self, expected, actual, algebra::Context::Result)
+                .unwrap_or_else(|| self.may_reference(expected));
+        }
         self.accepts_in(expected, actual, Some(&context), &mut Vec::new())
-    }
-
-    /// Two views of a stored record must keep the same slots. A result can
-    /// instead project away fields or supply omitted optional fields.
-    pub(in crate::engine) fn shared_record(
-        &mut self,
-        ctx: &Context,
-        decls: &shapes::Declarations<'_>,
-        stored: Ty,
-        next: Ty,
-    ) -> Option<Ty> {
-        if stored == next
-            || [stored, next]
-                .into_iter()
-                .any(|ty| self.kind(ty).nominal().is_none() && self.closed_record(ty).is_none())
-        {
-            return None;
-        }
-        let left = shapes::generics::Resolver::new(ctx, decls, self).plain_record(stored)?;
-        let right = shapes::generics::Resolver::new(ctx, decls, self).plain_record(next)?;
-        let context = Structure {
-            ctx,
-            decls,
-            usage: Use::Storage,
-        };
-        let mut visiting = Vec::new();
-        if self.accepts_in(left, right, Some(&context), &mut visiting) {
-            Some(stored)
-        } else {
-            self.accepts_in(right, left, Some(&context), &mut visiting)
-                .then_some(next)
-        }
     }
 
     fn accepts_in(
@@ -214,59 +162,42 @@ impl TypeTable {
         context: Option<&Structure<'_, '_>>,
         visiting: &mut Vec<(Ty, Ty)>,
     ) -> bool {
-        let (usage, read) = match context.map(|c| &c.usage) {
-            Some(Use::Result(read)) => (algebra::Context::Result, Some(*read)),
-            Some(Use::Storage) => (algebra::Context::Storage, None),
-            None => (algebra::Context::Inferred, None),
+        let usage = match context {
+            Some(_) => algebra::Context::Result,
+            None => algebra::Context::Inferred,
         };
-        let storage = |loc| read.and_then(|get| get(loc));
         if let Some(accepted) = algebra::accepts(self, expected, actual, usage) {
             return accepted;
         }
-        let shared = usage == algebra::Context::Storage;
-        if shared && (self.has_layout(expected) || self.has_layout(actual)) {
-            return false;
-        }
         if let Some(context) = context {
+            if actual == Ty::DYNAMIC || self.declared(expected) == Some(self.canonical(actual)) {
+                return true;
+            }
             let pair = (
                 context.resolve(self, expected),
                 context.resolve(self, actual),
             );
             if pair != (expected, actual) {
-                if visiting.contains(&pair) || visiting.len() >= usize::from(MAX_TYPE_DEPTH) {
+                if visiting.contains(&pair) {
+                    return true;
+                }
+                if visiting.len() >= shapes::generics::ARGUMENT_LIMIT {
                     return false;
                 }
                 visiting.push(pair);
-                let fits = self.accepts_in(pair.0, pair.1, Some(context), visiting);
-                visiting.pop();
-                return fits;
+                return self.accepts_in(pair.0, pair.1, Some(context), visiting);
             }
-        }
-        if actual == Ty::DYNAMIC
-            && !shared
-            && let Some(context) = context
-        {
-            // Generator objects and heterogeneous JS unions keep their original boxed value.
-            if crate::engine::builtins::generator(context.ctx, context.decls, self, expected)
-                .is_some()
-            {
-                return true;
-            }
-            if let TyKind::Union(arms) = self.kind(expected) {
-                let members = self.ty_slice(arms).to_vec();
-                let mut resolver =
-                    shapes::generics::Resolver::new(context.ctx, context.decls, self);
-                let members = resolver.flatten(&members, 0);
-                if resolver.union_family(&members, |_| false)
-                    == shapes::generics::UnionFamily::Boxed
-                {
+            if self.object_of(expected).is_some() {
+                if visiting.contains(&pair) {
                     return true;
                 }
+                visiting.push(pair);
             }
         }
         let mut accepts =
             |types: &mut Self, wanted, value| types.accepts_in(wanted, value, context, visiting);
         match (self.kind(expected), self.kind(actual)) {
+            (wanted, kind) if wanted == kind => true,
             (_, TyKind::Union(items)) => self
                 .items(items)
                 .all(|item| accepts(self, expected, self[item])),
@@ -276,67 +207,61 @@ impl TypeTable {
             (
                 TyKind::Object {
                     props: required,
-                    index: None,
+                    index: keyed,
                 },
                 TyKind::Object { props, index },
             ) if context.is_some() => {
-                if shared
-                    && (index.is_some()
-                        || self.object_slice(required).len() != self.object_slice(props).len())
-                {
-                    return false;
-                }
                 let mut fields = ChildPairs::fields(required, props);
                 while let Some((field, value)) = fields.next_left(self) {
                     let fits = match value {
-                        Some(value) => {
-                            let compatible = if shared {
-                                field.optional == value.optional && field.readonly == value.readonly
-                            } else {
-                                field.optional || !value.optional
-                            };
-                            compatible && accepts(self, field.ty, value.ty)
+                        Some(value) if field.optional => {
+                            let wanted =
+                                self.with_absences(field.ty, perry_mir::Absence::Undefined);
+                            accepts(self, wanted, value.ty)
                         }
-                        None => !shared && field.optional,
+                        Some(value) => !value.optional && accepts(self, field.ty, value.ty),
+                        None => field.optional,
                     };
                     if !fits {
                         return false;
                     }
                 }
-                true
+                keyed.is_none_or(|wanted| {
+                    let mut values: Vec<_> = self
+                        .object_slice(props)
+                        .iter()
+                        .map(|field| field.ty)
+                        .collect();
+                    values.extend(index);
+                    values.into_iter().all(|value| accepts(self, wanted, value))
+                })
             }
-            (TyKind::Array(wanted), TyKind::Array(element)) => {
-                let actual = self
-                    .tracked_array(actual)
-                    .and_then(storage)
-                    .unwrap_or(element);
-                accepts(self, wanted, actual)
+            (wanted @ TyKind::Generic { base, .. }, kind @ TyKind::Generic { base: other, .. })
+                if base == other =>
+            {
+                self.accepts_slots(wanted, kind, accepts)
             }
-            (TyKind::Promise(wanted, _), TyKind::Promise(element, _)) if !shared => {
-                accepts(self, wanted, element)
+            (wanted @ TyKind::Array(_), kind @ TyKind::Array(_))
+            | (wanted @ TyKind::Tuple(_), kind @ TyKind::Tuple(_)) => {
+                self.accepts_slots(wanted, kind, accepts)
             }
-            (TyKind::Array(wanted), TyKind::Cell { loc, kind }) if kind.is_array() => {
-                storage(loc).is_some_and(|value| accepts(self, wanted, value))
+            (TyKind::Promise(wanted, _), TyKind::Promise(Ty::BOTTOM, _)) => {
+                accepts(self, wanted, Ty::VOID)
             }
-            (
-                TyKind::Promise(wanted, _),
-                TyKind::Cell {
-                    loc,
-                    kind: CellKind::Promise,
-                },
-            ) => storage(loc).is_some_and(|element| {
-                accepts(
-                    self,
-                    wanted,
-                    if element == Ty::BOTTOM {
-                        Ty::VOID
-                    } else {
-                        element
-                    },
-                )
-            }),
+            (TyKind::Promise(wanted, _), TyKind::Promise(value, _)) => accepts(self, wanted, value),
             _ => false,
         }
+    }
+
+    fn accepts_slots(
+        &mut self,
+        wanted: TyKind,
+        kind: TyKind,
+        mut accepts: impl FnMut(&mut Self, Ty, Ty) -> bool,
+    ) -> bool {
+        let [wanted, given] = [wanted, kind].map(|kind| self.children(kind).collect::<Vec<_>>());
+        wanted.len() == given.len()
+            && (wanted.into_iter().zip(given)).all(|(wanted, slot)| accepts(self, wanted, slot))
     }
 
     pub(crate) fn contains_func_template(
@@ -345,8 +270,8 @@ impl TypeTable {
         target: TemplateId,
         exclude_owner: Option<CaptureOwner>,
     ) -> bool {
-        self.any_descendant(ty, &mut BitSet::default(), &|ty| {
-            matches!(self.kind(ty), TyKind::Func(id) if id.template == target && exclude_owner != Some(id.capture_owner))
+        self.holds(ty, &mut |types, ty| {
+            matches!(types.form(ty), TyKind::Func(id) if id.template == target && exclude_owner != Some(id.capture_owner))
         })
     }
 }

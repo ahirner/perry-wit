@@ -1,13 +1,7 @@
 //! Optional values: the `undefined` and `null` sentinels of each representation, absence
 //! tests and the optional ops.
-use crate::{
-    function::FunctionLowering,
-    repr::{Carriers, repr},
-};
-use perry_abi::layout::{
-    descriptor::{Absent, Sentinel},
-    numeric,
-};
+use crate::{function::FunctionLowering, repr::repr};
+use perry_abi::layout::descriptor::{Absent, Sentinel};
 use perry_mir::{
     Absence, AggregateViewOp, ErrorKind, IsAbsentOp, OptionalCastOp, ToNumberOp, ToStringOp,
     UnwrapOp, WrapOp, absence, stored_absence,
@@ -32,12 +26,12 @@ impl FunctionLowering<'_, '_> {
         if let Some(kind) = stored_absence(ctx, op) {
             let ty = op.deref(ctx).get_result(0).get_type(ctx);
             let value = self.absent_value(ctx, ty, kind)?;
-            self.define_value(ctx, op, value);
+            self.define(ctx, op, value);
             return Ok(true);
         }
         if perry_mir::is_any::<(WrapOp, AggregateViewOp, OptionalCastOp, UnwrapOp)>(ctx, op) {
             let mir = op.deref(ctx).get_operand(0);
-            let value = self.mapped_value(ctx, mir)?;
+            let value = self.mapped(ctx, mir)?;
             if Operation::is_op::<OptionalCastOp>(op, ctx) {
                 let target = op.deref(ctx).get_result(0).get_type(ctx);
                 self.check_optional_cast(ctx, value, mir.get_type(ctx), target)?;
@@ -45,12 +39,12 @@ impl FunctionLowering<'_, '_> {
                 let absent = self.absence_test(ctx, value, mir.get_type(ctx), Absence::Both)?;
                 self.throw_if(ctx, absent, ErrorKind::TypeError);
             }
-            self.define_value(ctx, op, value);
+            self.define(ctx, op, value);
             return Ok(true);
         }
         if let Some(test) = Operation::get_op::<IsAbsentOp>(op, ctx) {
             let mir = op.deref(ctx).get_operand(0);
-            let value = self.mapped_value(ctx, mir)?;
+            let value = self.mapped(ctx, mir)?;
             let result = self.absence_test(ctx, value, mir.get_type(ctx), test.states(ctx))?;
             self.define(ctx, op, result);
             return Ok(true);
@@ -58,7 +52,7 @@ impl FunctionLowering<'_, '_> {
         let text = Operation::is_op::<ToStringOp>(op, ctx);
         if text || Operation::is_op::<ToNumberOp>(op, ctx) {
             let mir = op.deref(ctx).get_operand(0);
-            let value = self.mapped_value(ctx, mir)?;
+            let value = self.mapped(ctx, mir)?;
             let ty = mir.get_type(ctx);
             let mut result = value;
             if let Some(states) = absence(ctx, ty) {
@@ -66,21 +60,14 @@ impl FunctionLowering<'_, '_> {
                     let matched = self.is_sentinel(ctx, value, ty, marker)?;
                     let converted = if text {
                         let address = self.state.data.string(marker.text());
-                        Carriers::Scalar(self.i32_const(ctx, address as i32))
+                        self.i32_const(ctx, address as i32)
                     } else {
-                        let n = marker.number();
-                        match value {
-                            Carriers::Scalar(_) => Carriers::Scalar(self.f64_const(ctx, n)),
-                            Carriers::Numeric { .. } => Carriers::Numeric {
-                                tag: self.i32_const(ctx, numeric::FLOAT),
-                                payload: self.i64_const(ctx, n.to_bits()),
-                            },
-                        }
+                        self.f64_const(ctx, marker.number())
                     };
-                    result = self.select_carriers(ctx, matched, converted, result)?;
+                    result = self.select(ctx, matched, converted, result);
                 }
             }
-            self.define_value(ctx, op, result);
+            self.define(ctx, op, result);
             return Ok(true);
         }
         Ok(false)
@@ -90,14 +77,14 @@ impl FunctionLowering<'_, '_> {
         &mut self,
         ctx: &mut Context,
         ty: TypeHandle,
-        value: Carriers<Value>,
-    ) -> Result<Carriers<Value>> {
+        value: Value,
+    ) -> Result<Value> {
         if !perry_mir::admits_undefined(ctx, ty) {
             return Ok(value);
         }
         let omitted = self.is_sentinel(ctx, value, ty, Absent::Omitted)?;
         let undefined = self.absent_value(ctx, ty, Absent::Undefined)?;
-        self.select_carriers(ctx, omitted, undefined, value)
+        Ok(self.select(ctx, omitted, undefined, value))
     }
 
     pub(super) fn absent_value(
@@ -105,17 +92,13 @@ impl FunctionLowering<'_, '_> {
         ctx: &mut Context,
         ty: TypeHandle,
         kind: Absent,
-    ) -> Result<Carriers<Value>> {
+    ) -> Result<Value> {
         Ok(match sentinel(ctx, ty, kind)? {
-            Sentinel::Tag(tag) => Carriers::Numeric {
-                tag: self.i32_const(ctx, tag),
-                payload: self.i64_const(ctx, 0),
-            },
             Sentinel::FloatBits(bits) => {
                 let bits = self.i64_const(ctx, bits);
-                Carriers::Scalar(self.num(ctx, NumOpcode::F64ReinterpretI64, vec![bits]))
+                self.num(ctx, NumOpcode::F64ReinterpretI64, vec![bits])
             }
-            Sentinel::Word(word) => Carriers::Scalar(self.i32_const(ctx, word)),
+            Sentinel::Word(word) => self.i32_const(ctx, word),
         })
     }
 
@@ -123,14 +106,13 @@ impl FunctionLowering<'_, '_> {
     pub(crate) fn absence_test(
         &mut self,
         ctx: &mut Context,
-        value: impl Into<Carriers<Value>>,
+        value: Value,
         ty: TypeHandle,
         states: Absence,
     ) -> Result<Value> {
         let Some(test) = absence(ctx, ty).and_then(|a| a.refine(states, true)) else {
             return Ok(self.i32_const(ctx, 0));
         };
-        let value = value.into();
         let (&first, rest) = test
             .sentinels()
             .split_first()
@@ -148,7 +130,7 @@ impl FunctionLowering<'_, '_> {
     pub(crate) fn check_optional_cast(
         &mut self,
         ctx: &mut Context,
-        value: Carriers<Value>,
+        value: Value,
         source: TypeHandle,
         target: TypeHandle,
     ) -> Result<()> {
@@ -164,27 +146,23 @@ impl FunctionLowering<'_, '_> {
     }
 
     pub(crate) fn undefined(&mut self, ctx: &mut Context, ty: TypeHandle) -> Result<Value> {
-        self.absent_value(ctx, ty, Absent::Undefined)?.scalar()
+        self.absent_value(ctx, ty, Absent::Undefined)
     }
 
     pub(super) fn is_sentinel(
         &mut self,
         ctx: &mut Context,
-        value: Carriers<Value>,
+        value: Value,
         ty: TypeHandle,
         kind: Absent,
     ) -> Result<Value> {
-        let value = match value {
-            Carriers::Numeric { tag, .. } => tag,
-            Carriers::Scalar(value) => value,
-        };
         Ok(match sentinel(ctx, ty, kind)? {
             Sentinel::FloatBits(bits) => {
                 let value = self.num(ctx, NumOpcode::I64ReinterpretF64, vec![value]);
                 let sentinel = self.i64_const(ctx, bits);
                 self.num(ctx, NumOpcode::I64Eq, vec![value, sentinel])
             }
-            Sentinel::Word(word) | Sentinel::Tag(word) => {
+            Sentinel::Word(word) => {
                 let sentinel = self.i32_const(ctx, word);
                 self.num(ctx, NumOpcode::I32Eq, vec![value, sentinel])
             }

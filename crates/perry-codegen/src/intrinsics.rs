@@ -5,41 +5,18 @@ use crate::{
     repr::{Repr, repr},
     runtime::{Runtime, W},
 };
-use perry_mir::{Intrinsic, NumericType, absence};
+use perry_mir::{Intrinsic, absence};
 use perry_wit_diagnostics::Result;
 use perry_wit_diagnostics::{codes, ensure_diag, internal};
 use pliron::{
-    builtin::types::FP64Type,
     context::{Context, Ptr},
     operation::Operation,
-    r#type::{TypeHandle, Typed},
+    r#type::Typed,
     value::Value,
 };
 use pliron_wasm::attrs::{MemKind, NumOpcode};
 
 impl FunctionLowering<'_, '_> {
-    fn bytes_from_array(
-        &mut self,
-        ctx: &mut Context,
-        array: Value,
-        element: TypeHandle,
-    ) -> Result<Value> {
-        let len = self.load(ctx, MemKind::I32, array, perry_abi::layout::array::LEN);
-        let data = self.load(ctx, MemKind::I32, array, perry_abi::layout::array::DATA);
-        let buffer = self.alloc(ctx, len);
-        let byte_type =
-            perry_mir::integer_type(ctx, perry_abi::layout::numeric::Integer::U8).into();
-        self.counted_loop(ctx, len, |b, ctx, index| {
-            let slot = b.slot_address(ctx, data, index, element)?;
-            let value = b.load_slot_value(ctx, slot, 0, element)?;
-            let byte = b.cast_value(ctx, value, element, byte_type)?.scalar()?;
-            let target = b.num(ctx, NumOpcode::I32Add, vec![buffer, index]);
-            b.store(ctx, MemKind::I32U8, target, 0, byte);
-            Ok(())
-        })?;
-        Ok(self.runtime(ctx, Runtime::StdBytesAdopt, vec![len, buffer]))
-    }
-
     pub(crate) fn needs_import(&self, interface: &str, what: &str) -> Result<()> {
         ensure_diag!(
             self.state.can_import(interface),
@@ -55,87 +32,13 @@ impl FunctionLowering<'_, '_> {
         op: Ptr<Operation>,
         intrinsic: Intrinsic,
     ) -> Result<()> {
-        if intrinsic == Intrinsic::ParseInt {
-            let str_op = op.deref(ctx).get_operand(0);
-            let str_val = self.mapped(ctx, str_op)?;
-            let (radix_tag, radix_payload) = self.numeric_operand(ctx, op, 1)?;
-            let parsed = self.tagged_call(
-                ctx,
-                Runtime::StdParseInt,
-                vec![str_val, radix_tag, radix_payload],
-            );
-            let res_ty = op.deref(ctx).get_result(0).get_type(ctx);
-            let numeric_ty = NumericType::get(ctx).into();
-            let value = self.cast_value(ctx, parsed, numeric_ty, res_ty)?;
-            self.define_value(ctx, op, value);
-            return Ok(());
-        }
-        // Integer and tagged arguments keep their exact value; floats take the generic paths.
-        let exact_number = |ctx: &Context| {
-            let arg_ty = op.deref(ctx).get_operand(0).get_type(ctx);
-            arg_ty.deref(ctx).is::<NumericType>()
-                || perry_mir::integer_domain(ctx, arg_ty).is_some()
-        };
-        if intrinsic == Intrinsic::NumberInspect
-            || (intrinsic == Intrinsic::NumberToString && exact_number(ctx))
-        {
-            let (tag, payload) = self.numeric_operand(ctx, op, 0)?;
-            let runtime = if intrinsic == Intrinsic::NumberInspect {
-                Runtime::StdNumberInspect
-            } else {
-                Runtime::StdNumberToString
-            };
-            let value = self.runtime(ctx, runtime, vec![tag, payload]);
-            self.define(ctx, op, value);
-            return Ok(());
-        }
-        if intrinsic == Intrinsic::NumberToStringRadix {
-            let (tag, payload) = self.numeric_operand(ctx, op, 0)?;
-            let radix_op = op.deref(ctx).get_operand(1);
-            let radix = self.mapped(ctx, radix_op)?;
-            let value = self.runtime(
-                ctx,
-                Runtime::StdNumberToStringRadix,
-                vec![tag, payload, radix],
-            );
-            self.define(ctx, op, value);
-            return Ok(());
-        }
-        let predicate = match intrinsic {
-            Intrinsic::NumberIsNaN => Some(NumberPredicate::NaN),
-            Intrinsic::NumberIsFinite => Some(NumberPredicate::Finite),
-            Intrinsic::NumberIsInteger => Some(NumberPredicate::Integer),
-            Intrinsic::NumberIsSafeInteger => Some(NumberPredicate::SafeInteger),
-            _ => None,
-        };
-        if let Some(predicate) = predicate
-            && exact_number(ctx)
-        {
-            let result = self.number_predicate(ctx, op, predicate)?;
-            self.define(ctx, op, result);
-            return Ok(());
-        }
         if let Some(value) = self.bitwise_intrinsic(ctx, op, intrinsic)? {
-            self.define_value(ctx, op, value);
+            self.define(ctx, op, value);
             return Ok(());
         }
         if let Some(value) = self.numeric_intrinsic(ctx, op, intrinsic)? {
-            self.define_value(ctx, op, value);
+            self.define(ctx, op, value);
             return Ok(());
-        }
-        if matches!(intrinsic, Intrinsic::BytesFromArray | Intrinsic::MathHypot) {
-            let input = op.deref(ctx).get_operand(0);
-            let element = Self::element_type(ctx, input)?;
-            if !element.deref(ctx).is::<FP64Type>() {
-                let array = self.mapped(ctx, input)?;
-                let value = if intrinsic == Intrinsic::MathHypot {
-                    self.runtime(ctx, Runtime::StdMathHypotNumeric, vec![array])
-                } else {
-                    self.bytes_from_array(ctx, array, element)?
-                };
-                self.define(ctx, op, value);
-                return Ok(());
-            }
         }
         if matches!(
             intrinsic,
@@ -273,6 +176,20 @@ impl FunctionLowering<'_, '_> {
             Intrinsic::StringScalarLength => {
                 let zero = self.i32_const(ctx, 0);
                 Some(self.num(ctx, NumOpcode::I32GeS, vec![args[0], zero]))
+            }
+            Intrinsic::JsonSpread
+                if op
+                    .deref(ctx)
+                    .get_operand(0)
+                    .get_type(ctx)
+                    .deref(ctx)
+                    .is::<perry_mir::ArrayType>() =>
+            {
+                let source = op.deref(ctx).get_operand(1);
+                if self.state.program_facts.may_hold_properties(ctx, source) {
+                    self.runtime_void(ctx, Runtime::StdArrayCopyProperties, args);
+                }
+                None
             }
             Intrinsic::JsonSpread => {
                 let target_ty = op.deref(ctx).get_operand(0).get_type(ctx);
@@ -463,58 +380,12 @@ impl FunctionLowering<'_, '_> {
             if absence(ctx, ty) == Some(perry_mir::Absence::Null) && repr(ctx, ty)? == Repr::Ref {
                 // Helpers use C null pointers; compiled null has a stable distinct sentinel.
                 let absent = self.num(ctx, NumOpcode::I32Eqz, vec![value]);
-                let null = self
-                    .absent_value(ctx, ty, perry_mir::Absent::Null)?
-                    .scalar()?;
+                let null = self.absent_value(ctx, ty, perry_mir::Absent::Null)?;
                 value = self.select(ctx, absent, null, value);
             }
             self.define(ctx, op, value);
         }
         Ok(())
-    }
-
-    /// Evaluate a `Number.is*` predicate on an exact operand: integer tags are finite and
-    /// integral, and only their magnitude decides safety.
-    fn number_predicate(
-        &mut self,
-        ctx: &mut Context,
-        op: Ptr<Operation>,
-        predicate: NumberPredicate,
-    ) -> Result<Value> {
-        let (tag, payload) = self.numeric_operand(ctx, op, 0)?;
-        let float_tag = self.i32_const(ctx, perry_abi::layout::numeric::FLOAT);
-        let f = self.num(ctx, NumOpcode::F64ReinterpretI64, vec![payload]);
-        Ok(match predicate {
-            NumberPredicate::NaN => {
-                let is_float = self.num(ctx, NumOpcode::I32Eq, vec![tag, float_tag]);
-                let is_nan = self.num(ctx, NumOpcode::F64Ne, vec![f, f]);
-                self.num(ctx, NumOpcode::I32And, vec![is_float, is_nan])
-            }
-            NumberPredicate::Finite => {
-                let not_float = self.num(ctx, NumOpcode::I32Ne, vec![tag, float_tag]);
-                let finite = self.f64_is_finite(ctx, f);
-                self.num(ctx, NumOpcode::I32Or, vec![not_float, finite])
-            }
-            NumberPredicate::Integer => {
-                let not_float = self.num(ctx, NumOpcode::I32Ne, vec![tag, float_tag]);
-                let float_int = self.f64_is_integer(ctx, f, false);
-                self.num(ctx, NumOpcode::I32Or, vec![not_float, float_int])
-            }
-            NumberPredicate::SafeInteger => {
-                let float_safe = self.f64_is_integer(ctx, f, true);
-                let min_i64 = self.i64_const(ctx, (-9_007_199_254_740_991i64) as u64);
-                let max_i64 = self.i64_const(ctx, 9_007_199_254_740_991);
-                let ge_min = self.num(ctx, NumOpcode::I64GeS, vec![payload, min_i64]);
-                let le_max = self.num(ctx, NumOpcode::I64LeS, vec![payload, max_i64]);
-                let signed_safe = self.num(ctx, NumOpcode::I32And, vec![ge_min, le_max]);
-                let unsigned_safe = self.num(ctx, NumOpcode::I64LeU, vec![payload, max_i64]);
-                let one = self.i32_const(ctx, 1);
-                let is_signed = self.num(ctx, NumOpcode::I32And, vec![tag, one]);
-                let int_safe = self.select(ctx, is_signed, signed_safe, unsigned_safe);
-                let is_float = self.num(ctx, NumOpcode::I32Eq, vec![tag, float_tag]);
-                self.select(ctx, is_float, float_safe, int_safe)
-            }
-        })
     }
 
     fn f64_is_finite(&mut self, ctx: &mut Context, x: Value) -> Value {
@@ -535,13 +406,4 @@ impl FunctionLowering<'_, '_> {
         let integral = self.num(ctx, NumOpcode::F64Eq, vec![trunc, x]);
         self.num(ctx, NumOpcode::I32And, vec![in_range, integral])
     }
-}
-
-/// The `Number.is*` predicates lowered exactly on integer and tagged operands.
-#[derive(Clone, Copy)]
-enum NumberPredicate {
-    NaN,
-    Finite,
-    Integer,
-    SafeInteger,
 }

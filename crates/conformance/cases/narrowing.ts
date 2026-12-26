@@ -426,3 +426,87 @@ function replaced(value: any, slot: any) { slot = value; return slot; }
 function given<A, B>(first: A, second?: B): number { return arguments.length + (second === undefined ? 10 : 20); }
 console.log("omitted-arguments", fallback(JSON.parse("1")), fallback(2, undefined), fallback(3, 4),
   replaced(JSON.parse("\"text\""), 2), replaced(5, undefined), given("x"), given("x", undefined), given("x", 1));
+interface Link {
+  id: number;
+  next: Link | null;
+}
+class Chain {
+  head: Link | null = null;
+  size = 0;
+  push(id: number): number {
+    const link: Link = { id, next: null };
+    if (!this.head) {
+      this.head = link;
+    } else {
+      let last = this.head;
+      while (last.next) last = last.next;
+      last.next = link;
+    }
+    this.size++;
+    return this.head.id;
+  }
+  cleared(link: Link): boolean {
+    this.head = link;
+    this.clear();
+    return this.head === null;
+  }
+  clear(): void {
+    this.head = null;
+  }
+}
+const chain = new Chain();
+chain.push(4);
+console.log("assigned-field", chain.push(5), chain.head!.next!.id, chain.size, chain.cleared({ id: 1, next: null }));
+function assigned(holder: { link: Link | null }, alias: { link: Link | null }): string {
+  if (!holder.link) holder.link = { id: 6, next: null };
+  const first = holder.link.id;
+  holder.link = { id: 7, next: null };
+  alias.link = null;
+  return first + ":" + (holder.link === null);
+}
+const holder = { link: null };
+console.log("assigned-alias", assigned(holder, holder), assigned({ link: null }, holder));
+class Stepping {
+  at = 0;
+  get current(): Link | null {
+    return this.at === 0 ? { id: 8, next: null } : null;
+  }
+  step(): boolean | number {
+    if (!this.current) return -1;
+    this.at++;
+    try {
+      return this.current!.id;
+    } catch (error) {
+      return error instanceof TypeError;
+    }
+  }
+}
+console.log("getter-after-test", new Stepping().step());
+type Named = { name: string; tags: string[] };
+type Result = { ok: true; value: Named } | { ok: false; error: string[] };
+type Tree = { type: "leaf"; value: number } | { type: "branch"; value: Tree[] };
+type Mark = { kind: "one"; at: Named } | { kind: "many"; at: Named[] } | { kind: "text"; at: string };
+const label = (item: Named): string => { item.tags.push("t"); return item.name + item.tags.length; };
+const listed = (items: string[]): number => items.push("n");
+const settled = (result: Result): string => result.ok ? label(result.value) : "error" + listed(result.error);
+const results: Result[] = [{ ok: true, value: { name: "a", tags: [] } }, { ok: false, error: ["e"] }];
+console.log("shared-slot", results.map(settled).join(), results.map(settled).join(), JSON.stringify(results));
+function grow(tree: Tree): number {
+  if (tree.type === "leaf") return ++tree.value;
+  const total = tree.value.reduce((sum, child) => sum + grow(child), 0);
+  tree.value.push({ type: "leaf", value: total });
+  return total;
+}
+const tree: Tree = { type: "branch", value: [{ type: "leaf", value: 1 }, { type: "branch", value: [{ type: "leaf", value: 2 }] }] };
+console.log("shared-tree", grow(tree), grow(tree), JSON.stringify(tree));
+function mark(target: Mark): void {
+  if (target.kind === "one") label(target.at);
+  else if (target.kind === "many") target.at.forEach(label);
+  else target.at += "!";
+}
+const aliased: Named = { name: "p", tags: [] };
+const marks: Mark[] = [{ kind: "one", at: aliased }, { kind: "many", at: [aliased, { name: "q", tags: [] }] }, { kind: "text", at: "r" }];
+marks.forEach(mark);
+console.log("shared-alias", JSON.stringify(marks), aliased.tags.length);
+const either = (value: string[] | Named): string => Array.isArray(value) ? "list" + listed(value) : label(value);
+console.log("literal-arm", either(["x"]), either({ name: "y", tags: [] }));

@@ -8,35 +8,17 @@ use crate::{
 };
 use perry_hir::ir::{BinaryOp, Expr, LogicalOp};
 use perry_mir::{
-    AbsenceStorage, BinaryKind, ValueIntrinsic as Intrinsic, ValueKind as Kind,
+    BinaryKind, ValueIntrinsic as Intrinsic, ValueKind as Kind,
     iteration::{IterableRecord, IteratorView},
 };
 use pliron::context::Context;
 
 pub(super) fn native_kind(ctx: &Context, decls: &Declarations<'_>, kind: TyKind) -> Option<Kind> {
-    let TyKind::Named(name) = kind else {
-        return None;
-    };
-    if !decls.unshadowed(name) {
-        return None;
+    match kind {
+        TyKind::Regex(_) => Some(Kind::Regex),
+        TyKind::Named(name) if decls.unshadowed(name) => Kind::builtin(name.get(ctx)),
+        _ => None,
     }
-    Kind::builtin(name.get(ctx))
-}
-
-/// How objects of the built-in generic types store absences.
-pub(super) fn absence_storage(
-    ctx: &Context,
-    decls: &Declarations<'_>,
-) -> Vec<(shapes::TypeName, AbsenceStorage)> {
-    let collections = ["Map", "Set", "WeakMap", "WeakSet"];
-    let iterators = IteratorView::ALL.iter().map(|view| view.name());
-    (collections
-        .into_iter()
-        .map(|name| (name, AbsenceStorage::Growing)))
-    .chain(iterators.map(|name| (name, AbsenceStorage::ReadOnly)))
-    .map(|(name, storage)| (shapes::TypeName::new(ctx, name.into()), storage))
-    .filter(|&(name, _)| decls.unshadowed(name))
-    .collect()
 }
 
 pub(super) fn typed_array(ctx: &Context, decls: &Declarations<'_>, kind: TyKind) -> Option<Kind> {
@@ -117,6 +99,16 @@ pub(crate) fn iterable_parameter(
     None
 }
 
+pub(crate) fn dynamic_view(
+    ctx: &Context,
+    decls: &Declarations<'_>,
+    types: &TypeTable,
+    ty: Ty,
+) -> bool {
+    generator(ctx, decls, types, ty).is_some()
+        || iterable_parameter(ctx, decls, types, ty).is_some()
+}
+
 pub(crate) fn iterated_element(
     ctx: &Context,
     decls: &Declarations<'_>,
@@ -148,7 +140,11 @@ pub(crate) fn iterated_element(
                 return Some(item);
             }
             if let Some((GeneratorKind::Sync, yielded)) = generator(ctx, decls, types, ty) {
-                return Some(yielded);
+                return Some(if types.may_reference(yielded) {
+                    Ty::DYNAMIC
+                } else {
+                    yielded
+                });
             }
             let view = IterableRecord::from_type_name(name)?.view();
             let item = match view {
@@ -200,7 +196,7 @@ pub(crate) fn native_ty(ctx: &Context, types: &mut TypeTable, kind: Kind) -> Ty 
 pub(crate) enum Binary {
     Arithmetic(BinaryKind, Intrinsic),
     Power,
-    Bitwise(Intrinsic),
+    Bitwise(Intrinsic, Option<(BinaryKind, Intrinsic)>),
 }
 
 impl From<BinaryOp> for Binary {
@@ -212,12 +208,26 @@ impl From<BinaryOp> for Binary {
             BinaryOp::Div => Self::Arithmetic(BinaryKind::Div, Intrinsic::JsonDiv),
             BinaryOp::Mod => Self::Arithmetic(BinaryKind::Rem, Intrinsic::JsonRem),
             BinaryOp::Pow => Self::Power,
-            BinaryOp::BitAnd => Self::Bitwise(Intrinsic::BitAnd),
-            BinaryOp::BitOr => Self::Bitwise(Intrinsic::BitOr),
-            BinaryOp::BitXor => Self::Bitwise(Intrinsic::BitXor),
-            BinaryOp::Shl => Self::Bitwise(Intrinsic::ShiftLeft),
-            BinaryOp::Shr => Self::Bitwise(Intrinsic::ShiftRight),
-            BinaryOp::UShr => Self::Bitwise(Intrinsic::ShiftRightUnsigned),
+            BinaryOp::BitAnd => Self::Bitwise(
+                Intrinsic::BitAnd,
+                Some((BinaryKind::And, Intrinsic::JsonAnd)),
+            ),
+            BinaryOp::BitOr => {
+                Self::Bitwise(Intrinsic::BitOr, Some((BinaryKind::Or, Intrinsic::JsonOr)))
+            }
+            BinaryOp::BitXor => Self::Bitwise(
+                Intrinsic::BitXor,
+                Some((BinaryKind::Xor, Intrinsic::JsonXor)),
+            ),
+            BinaryOp::Shl => Self::Bitwise(
+                Intrinsic::ShiftLeft,
+                Some((BinaryKind::Shl, Intrinsic::JsonShl)),
+            ),
+            BinaryOp::Shr => Self::Bitwise(
+                Intrinsic::ShiftRight,
+                Some((BinaryKind::Shr, Intrinsic::JsonShr)),
+            ),
+            BinaryOp::UShr => Self::Bitwise(Intrinsic::ShiftRightUnsigned, None),
         }
     }
 }
@@ -254,12 +264,8 @@ impl Binary {
         if operands.contains(&Ty::BOTTOM) {
             return Ty::BOTTOM;
         }
-        if let Self::Bitwise(_) = self {
-            return if operands == [Ty::BIGINT; 2] {
-                Ty::BIGINT
-            } else {
-                Ty::NUMBER
-            };
+        if let Self::Bitwise(_, None) = self {
+            return Ty::NUMBER;
         }
         if operands.contains(&Ty::DYNAMIC)
             || self.concatenates()
@@ -279,10 +285,10 @@ impl Binary {
         }
         let bigint = operands
             .iter()
-            .all(|t| types.alternatives(t).contains(&Ty::BIGINT));
+            .all(|t| types.alternatives(*t).contains(&Ty::BIGINT));
         let string = self.concatenates()
             && operands.iter().any(|t| {
-                types.alternatives(t).iter().any(|&item| {
+                types.alternatives(*t).iter().any(|&item| {
                     types.kind(item).scalar() == Some(Kind::String)
                         || matches!(types.kind(*t), TyKind::Union(_))
                             && types.kind(item).scalar().is_none()
@@ -527,22 +533,11 @@ pub(crate) fn property_type(
         kind if typed_array(ctx, decls, kind).is_some() && property == "length" => Some(Ty::NUMBER),
         TyKind::Regex(_) if property == "lastIndex" => Some(Ty::NUMBER),
         TyKind::String | TyKind::Literal(_) if property == "length" => Some(Ty::NUMBER),
-        kind if property == "length"
-            && (matches!(kind, TyKind::Array(_) | TyKind::Tuple(_))
-                || matches!(kind, TyKind::Cell { kind, .. } if kind.is_array())) =>
-        {
+        kind if property == "length" && matches!(kind, TyKind::Array(_) | TyKind::Tuple(_)) => {
             Some(Ty::NUMBER)
         }
         TyKind::Object { .. } => field(types),
         kind if let Some((id, gargs)) = kind.nominal() => {
-            let base_name = id.get(ctx);
-            if base_name == "WitInput"
-                && let Some(args) = gargs
-                && let &[inner] = types.ty_slice(args)
-            {
-                let field = property_type(ctx, decls, types, inner, property)?;
-                return Some(types.wit_input(ctx, field));
-            }
             if let Some(ty) = field(types) {
                 return Some(ty);
             }

@@ -73,7 +73,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             || self.types.has_func(value.ty)
             || self
                 .types
-                .alternatives(&value.ty)
+                .alternatives(value.ty)
                 .iter()
                 .any(|&ty| matches!(ty, Ty::DYNAMIC | Ty::VOID | Ty::SYMBOL));
         Ok(if silent {
@@ -103,9 +103,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             && let Some(value) = args.and_then(|args| args.first())
             && !self.types.is_promise_ty(ty)
         {
-            let loc = SiteEntry::promise(&self.inst_sites, identity.capture_owner, site)?;
-            let target = self.facts.read_storage(s.inst, loc).1;
-            self.record_coercion(s.inst, value, ty, target);
+            let promise = SiteEntry::promise(&self.inst_sites, identity.capture_owner, site)?;
+            if let TyKind::Promise(target, _) = self.types.kind(promise) {
+                self.record_coercion(s.inst, value, ty, target);
+            }
         }
         if recv_ty.is_none()
             && args.into_iter().flatten().any(|a| {
@@ -129,7 +130,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .filter(|_| view.takes_receiver())
             .map(Receiver::Object);
         let (parameters, given) = if source.is_some() {
-            self.call_parameters(s.inst, view, (arg_tys, spread))
+            self.call_parameters(view, (arg_tys, spread))
         } else {
             (arg_tys.into(), Some(arg_tys.len()))
         };
@@ -198,9 +199,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut result = Ty::BOTTOM;
         let mut needs_recv = false;
         let mut arms = Vec::with_capacity(identities.len());
-        for &input in inputs {
-            self.invalidate_local_array(input);
-        }
         for &identity in identities {
             let (arm, ret) = self.select_call_arm(s, identity, receiver, inputs, origin)?;
             result = self.types.join(result, ret);

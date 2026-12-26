@@ -228,14 +228,15 @@ impl<'a, 'h> Resolver<'a, 'h> {
             return None;
         }
         let Some(declaration) = self.decls.declaration(base) else {
-            if query == Query::Record
+            if matches!(query, Query::Record | Query::Union)
                 && args.is_none()
                 && let Some(value) = self.decls.foreign_type(self.ctx, base)
             {
                 let ty =
                     self.types
                         .wit_type(self.ctx, value, crate::engine::types::WitView::Definition);
-                return Some((ty, depth));
+                let union = matches!(self.types.kind(ty), TyKind::Union(_));
+                return (query == Query::Record || union).then_some((ty, depth));
             }
             if !query.aliases_only()
                 && self.decls.unshadowed(base)
@@ -260,7 +261,12 @@ impl<'a, 'h> Resolver<'a, 'h> {
             return Some((target, depth));
         }
         let union = matches!(self.types.kind(target), TyKind::Union(_));
-        let resolved = self.resolve(target, query, depth + 1)?;
+        let native = (self.types.kind(target).nominal())
+            .is_some_and(|(name, _)| self.decls.unshadowed(name));
+        let resolved = match self.resolve(target, query, depth + 1) {
+            None if native && query == Query::Record => (target, depth),
+            resolved => resolved?,
+        };
         // Flatten aliases only when they expose a union or a utility expansion.
         (query != Query::Union || union || resolved.0 != target).then_some(resolved)
     }
@@ -289,11 +295,6 @@ impl<'a, 'h> Resolver<'a, 'h> {
     pub(crate) fn plain(&mut self, ty: Ty) -> Option<Ty> {
         let shape = self.structure(ty)?;
         (!self.reads_class_fields && self.native_base.is_none()).then_some(shape)
-    }
-
-    pub(crate) fn plain_record(mut self, ty: Ty) -> Option<Ty> {
-        let shape = self.plain(ty)?;
-        self.types.closed_record(shape).map(|_| shape)
     }
 
     pub(crate) fn typeof_tag(&mut self, member: Ty) -> Option<&'static str> {
@@ -328,6 +329,7 @@ impl<'a, 'h> Resolver<'a, 'h> {
         enum Storage {
             Value,
             Array,
+            Tuple(Ty),
             Dictionary,
             Builtin(TypeName),
         }
@@ -344,8 +346,8 @@ impl<'a, 'h> Resolver<'a, 'h> {
                 return UnionFamily::Boxed;
             }
             let next = match self.types.kind(layout) {
-                TyKind::Array(_) | TyKind::Tuple(_) => Storage::Array,
-                TyKind::Cell { kind, .. } if kind.is_array() => Storage::Array,
+                TyKind::Array(_) => Storage::Array,
+                TyKind::Tuple(_) => Storage::Tuple(layout),
                 TyKind::Object { index: Some(_), .. } => Storage::Dictionary,
                 TyKind::Object { .. } => Storage::Value,
                 TyKind::Named(name) | TyKind::Generic { base: name, .. }
@@ -491,6 +493,17 @@ impl<'a, 'h> Resolver<'a, 'h> {
             let target = self.utility_type(base, arguments, depth)?;
             return self.resolve(target, query, depth + 1);
         }
+        if base == "WitInput" {
+            let &[value] = arguments else {
+                return None;
+            };
+            let resolved = self.resolve(value, query, depth + 1);
+            let (shape, depth) = resolved.unwrap_or((value, depth + 1));
+            let parts = self.types.wit_input_parts(self.ctx, shape);
+            let union = matches!(self.types.kind(parts), TyKind::Union(_));
+            let known = resolved.is_some() || parts != value;
+            return (known && (query != Query::Union || union)).then_some((parts, depth));
+        }
         if query.aliases_only() {
             return None;
         }
@@ -537,6 +550,9 @@ impl<'a, 'h> Resolver<'a, 'h> {
             && let &[key, value] = arguments
         {
             let keys = self.flatten(&[key], depth + 1);
+            if keys.contains(&Ty::SYMBOL) {
+                return Some((Ty::DYNAMIC, depth));
+            }
             let mut fields = Vec::new();
             for key in keys {
                 let TyKind::Literal(name) = self.types.kind(key) else {
@@ -638,9 +654,8 @@ impl<'a, 'h> Resolver<'a, 'h> {
         let TyKind::Object { props, index } = self.types.kind(ty) else {
             return None;
         };
-        let layout = self.types.record_layout(props).unwrap_or(props);
         self.types
-            .named_field(layout, 0, property)
+            .named_field(props, 0, property)
             .map(|(_, p)| (p.ty, p.optional))
             .or_else(|| index.map(|ty| (ty, true)))
     }

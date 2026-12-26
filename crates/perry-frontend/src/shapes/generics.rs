@@ -17,6 +17,7 @@ pub(crate) fn record_utility(name: &str) -> bool {
             | "Pick"
             | "Omit"
             | "Record"
+            | "WitInput"
             | crate::hir_compat::INTERSECTION
     )
 }

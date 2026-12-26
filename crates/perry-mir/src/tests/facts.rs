@@ -1,5 +1,5 @@
 use super::*;
-use crate::{ArraySetOp, RecordType, heap::AllocOp, integer_type};
+use crate::{ArraySetOp, integer_type};
 use perry_abi::layout::numeric::Integer as I;
 
 /// The returned value of a single-return function.
@@ -77,7 +77,7 @@ fn program_facts_share_queries_and_scale_with_call_sites() -> Result<()> {
             let effects = facts.effects(&pliron::ident!("run")).unwrap();
             assert!(effects.effects.writes_record);
             assert!(effects.escapes.is_empty());
-            assert!(facts.is_count(ctx, &run, returned));
+            assert!(is_count(&facts, ctx, returned));
             visits.push(facts.constraint_visits);
             &*facts as *const ProgramFacts
         };
@@ -164,7 +164,7 @@ builtin.module @aggregate_facts {
             let facts = facts(ctx, module)?;
             let returned = first::<ReturnOp>(ctx, &run);
             for (value, expected) in returned.deref(ctx).operands().zip(expected) {
-                assert_eq!(facts.is_count(ctx, &run, value), expected, "{mutation}");
+                assert_eq!(is_count(&facts, ctx, value), expected, "{mutation}");
             }
         }
     }
@@ -235,17 +235,15 @@ builtin.module @lengths { ^module():
   }
 }
 "#;
+    let longest = crate::dense_lengths().upper as u32;
     for (mutation, expected) in [
         ("", (2, 2)),
         ("perry.array_set alias[zero] = zero;", (2, 2)),
-        ("perry.array_set alias[index] = zero;", (2, u32::MAX)),
-        ("perry.array_push alias <- zero;", (2, u32::MAX)),
+        ("perry.array_set alias[index] = zero;", (2, longest)),
+        ("perry.array_push alias <- zero;", (2, longest)),
         ("perry.array_hole alias[zero];", (2, 2)),
-        ("extend", (2, u32::MAX)),
-        (
-            "view = perry.json_native alias : perry.json;",
-            (0, u32::MAX),
-        ),
+        ("extend", (2, longest)),
+        ("view = perry.json_native alias : perry.json;", (0, longest)),
     ] {
         let sparse_write = mutation.contains("array_hole") || mutation.contains("alias[index]");
         let ctx = &mut Context::new();
@@ -296,6 +294,7 @@ builtin.module @lengths { ^module():
             }
         }
         canonicalize(module, ctx)?;
+        let run = function(ctx, module, "run");
         let (mut checked, mut length) = (false, false);
         for op in crate::aggregates::operations(ctx, &run) {
             checked |= Operation::is_op::<ArrayGetOp>(op, ctx);
@@ -313,7 +312,7 @@ builtin.module @lengths { ^module():
 }
 
 #[test]
-fn branch_bounds_require_stable_aliased_lengths() -> Result<()> {
+fn bounds_require_stable_aliased_lengths() -> Result<()> {
     // The caller must still inspect shrink after its local length proves constant.
     let fixture = r#"
 builtin.module @bounds { ^module():
@@ -417,6 +416,62 @@ builtin.module @bounds { ^module():
                 .any(|&op| Operation::get_opid(op, ctx) == checked_op);
             assert_eq!(retained, checked, "{checked_op}: {position}: {mutation}");
         }
+        verify_operation(module, ctx)?;
+    }
+    let downward = r#"
+builtin.module @downward { ^module():
+  builtin.func @run: builtin.function <(perry.array <builtin.fp64>) -> ()> {
+    ^entry(items: perry.array <builtin.fp64>):
+      zero = builtin.constant <builtin.double 0.0> : builtin.fp64;
+      one = builtin.constant <builtin.double 1.0> : builtin.fp64;
+      two = builtin.constant <builtin.double 2.0> : builtin.fp64;
+      other = perry.array_new Unassigned (one) : perry.array <builtin.fp64>;
+      length = perry.array_len items : builtin.integer i32;
+      count = perry.numeric_cast length : builtin.fp64;
+      last = perry.binary Sub count, one : builtin.fp64;
+      perry.br ^head(last)
+    ^head(index: builtin.fp64):
+      more = perry.compare Ge index, zero : builtin.integer i1;
+      perry.cond_br if more ^body() else ^exit()
+    ^body():
+      perry.array_set items[index] = zero;
+      below = perry.binary Sub index, one : builtin.fp64;
+      perry.br ^head(below)
+    ^exit():
+      perry.return
+  }
+}
+"#;
+    for (original, replacement, checked) in [
+        ("", "", false),
+        ("Sub index, one", "Sub index, two", false),
+        ("Sub count, one", "Sub count, zero", true),
+        ("Sub index, one", "Add index, one", true),
+        ("Sub index, one", "Sub one, index", true),
+        ("array_len items", "array_len other", true),
+        ("below =", "perry.array_push items <- one; below =", false),
+        (
+            "below =",
+            "perry.array_truncate items, length; below =",
+            true,
+        ),
+        (
+            "below =",
+            "perry.array_truncate other, length; below =",
+            false,
+        ),
+    ] {
+        let ctx = &mut Context::new();
+        let (module, run) = checked_run(ctx, &downward.replacen(original, replacement, 1))?;
+        set_exported(ctx, &run);
+        let numeric = facts(ctx, module)?;
+        crate::ranges::prove_bounds(module, ctx, &numeric, &mut DomInfo::default())?.apply(
+            &mut crate::pipeline::Edits::new(ctx, &mut crate::pipeline::Pending::default()),
+        )?;
+        let retained = crate::aggregates::operations(ctx, &run)
+            .iter()
+            .any(|&op| Operation::is_op::<ArraySetOp>(op, ctx));
+        assert_eq!(retained, checked, "{replacement}");
         verify_operation(module, ctx)?;
     }
     Ok(())
@@ -754,11 +809,11 @@ fn aggregate_summary_bounds_preserve_existing_alias_soundness() -> Result<()> {
         let (module, run) = checked_run(ctx, &text)?;
         let facts = facts(ctx, module)?;
         let array = first::<ArrayNewOp>(ctx, &run).deref(ctx).get_result(0);
-        assert_eq!(facts.array_length(&run, array), Some((1, u32::MAX)));
         assert_eq!(
-            facts.is_count(ctx, &run, returned(ctx, &run, 0)),
-            size <= 32
+            facts.array_length(&run, array),
+            Some((1, crate::dense_lengths().upper as u32))
         );
+        assert_eq!(is_count(&facts, ctx, returned(ctx, &run, 0)), size <= 32);
         assert_eq!(facts.summarized_heap_sets > 0, size > 32);
         // Each op runs once. Overflow opens every alias and its summary, then
         // changes the field read and the return that uses it.
@@ -816,7 +871,7 @@ fn context_summarization_bounds_mixed_integer_and_float_arguments() -> Result<()
     let ctx = &mut Context::new();
     let byte = integer_type(ctx, I::U8).into();
     let float = FP64Type::get(ctx).into();
-    let domains = [[float, float], [byte, float], [float, byte], [byte, byte]];
+    let domains = [[byte, float], [float, byte], [byte, byte]];
     let module = call_family(
         ctx,
         &domains,
@@ -886,211 +941,6 @@ fn specialization_keeps_each_call_result_independent() -> Result<()> {
     assert_eq!(results(implementation.as_ref()), [boolean, float, wide]);
     // The unconstrained export keeps number semantics for every result.
     assert_eq!(results("run"), [boolean, float, float]);
-    Ok(())
-}
-
-#[test]
-fn empty_array_projection_shares_the_fallback_layout_across_calls() -> Result<()> {
-    let ctx = &mut Context::new();
-    let module = parse(
-        ctx,
-        r#"builtin.module @empty_projection { ^module():
-            builtin.func @missing: builtin.function <(perry.optional <perry.record <Row { notes: perry.array <builtin.fp64> }>,Undefined>) -> (builtin.integer i1)> {
-              ^entry(row: perry.optional <perry.record <Row>,Undefined>):
-                absent = perry.is_absent Undefined row : builtin.integer i1;
-                perry.return absent
-            };
-            builtin.func @run: builtin.function <(perry.string) -> (perry.array <builtin.fp64>)> {
-              ^entry(input: perry.string):
-                rows = perry.array_new Unassigned () : perry.array <perry.record <Row>>;
-                zero = builtin.constant <builtin.double 0.0> : builtin.fp64;
-                maybe = perry.array_get rows[zero] : perry.optional <perry.record <Row>,Undefined>;
-                absent = perry.call missing (maybe) : builtin.integer i1;
-                perry.cond_br if absent ^empty() else ^found()
-              ^empty():
-                ten = builtin.constant <builtin.double 10.0> : builtin.fp64;
-                parsed = perry.intrinsic ParseInt (input, ten) : builtin.fp64;
-                fallback = perry.array_new Unassigned (parsed) : perry.array <builtin.fp64>;
-                perry.br ^join(fallback)
-              ^found():
-                row = perry.unwrap maybe : perry.record <Row>;
-                notes = perry.field_get row."notes" : perry.array <builtin.fp64>;
-                perry.br ^join(notes)
-              ^join(items: perry.array <builtin.fp64>):
-                perry.return items
-            }
-        }"#,
-    );
-    set_exported(ctx, &function(ctx, module, "run"));
-    verify_operation(module, ctx)?;
-    specialize(module, ctx, &mut AnalysisManager::default())?;
-    verify_operation(module, ctx)?;
-    let projected = first::<FieldGetOp>(ctx, &function(ctx, module, "run"));
-    assert_eq!(
-        projected.deref(ctx).get_result(0).get_type(ctx),
-        crate::ArrayType::get(ctx, crate::NumericType::get(ctx).into()).into()
-    );
-    Ok(())
-}
-
-#[test]
-fn lossless_representation_verifier_rejects_precision_degradation() -> Result<()> {
-    let ctx = &mut Context::new();
-    let text = r#"
-builtin.module @lossless_check { ^module():
-  builtin.func @run: builtin.function <(perry.string) -> (perry.record <Node { x: builtin.fp64, next: perry.optional <perry.record <Node>,Undefined> }>)> {
-    ^entry(input: perry.string):
-      ten = builtin.constant <builtin.double 10.0> : builtin.fp64;
-      parsed = perry.intrinsic ParseInt (input, ten) : builtin.fp64;
-      none = perry.undefined : perry.optional <perry.record <Node>,Undefined>;
-      marked = perry.wrap parsed : perry.optional <builtin.fp64,Undefined>;
-      broadened = perry.optional_cast marked : perry.optional <builtin.fp64,Both>;
-      value = perry.to_number broadened : builtin.fp64;
-      node = perry.alloc Unassigned (value, none) : perry.record <Node>;
-      loaded = perry.field_get node."x" : builtin.fp64;
-      copy = perry.alloc Unassigned (loaded, none) : perry.record <Node>;
-      linked = perry.wrap node : perry.optional <perry.record <Node>,Undefined>;
-      back = perry.wrap copy : perry.optional <perry.record <Node>,Undefined>;
-      perry.field_set copy."next" = linked;
-      perry.field_set node."next" = back;
-      perry.return copy
-  }
-}
-"#;
-    let module = parse(ctx, text);
-    let run = function(ctx, module, "run");
-    set_exported(ctx, &run);
-    let orig_ret_ty = run.get_type(ctx).deref(ctx).res_types()[0];
-    verify_operation(module, ctx)?;
-
-    let mut analyses = AnalysisManager::default();
-    specialize(module, ctx, &mut analyses)?;
-    verify_operation(module, ctx)?;
-    let facts = analyses.get_analysis::<crate::facts::Specializations>(module, ctx)?;
-    verify_lossless_module(module, ctx, &facts)?;
-
-    let spec_fn = function(ctx, module, "run");
-    let layout = first::<AllocOp>(ctx, &spec_fn)
-        .deref(ctx)
-        .get_result(0)
-        .get_type(ctx);
-    let layout_name = TypedHandle::<RecordType>::from_handle(layout, ctx)?
-        .deref(ctx)
-        .name()
-        .clone();
-    let record = TypedHandle::<RecordType>::from_handle(layout, ctx)?;
-    let (_, next) = record.deref(ctx).field("next").unwrap();
-    assert_eq!(crate::optional_value(ctx, next), Some(layout));
-    let fp64: TypeHandle = FP64Type::get(ctx).into();
-
-    for degraded in [
-        first::<IntrinsicOp>(ctx, &spec_fn),
-        first::<FieldGetOp>(ctx, &spec_fn),
-        first::<crate::ToNumberOp>(ctx, &spec_fn),
-        first::<crate::OptionalCastOp>(ctx, &spec_fn),
-    ] {
-        let result = degraded.deref(ctx).get_result(0);
-        let saved = result.get_type(ctx);
-        let lossy = crate::optional::absence(ctx, saved).map_or(fp64, |absence| {
-            crate::OptionalType::get_with(ctx, fp64, absence).into()
-        });
-        assert_ne!(saved, lossy);
-        result.set_type(ctx, lossy);
-        assert!(
-            verify_lossless_module(module, ctx, &facts).is_err(),
-            "lossy {}",
-            Operation::get_opid(degraded, ctx)
-        );
-        result.set_type(ctx, saved);
-        verify_lossless_module(module, ctx, &facts)?;
-    }
-
-    // 3. Degrading the aggregate return layout back to the unspecialized f64-field record must fail.
-    let arg_types = spec_fn.get_type(ctx).deref(ctx).arg_types();
-    let degraded_sig = FunctionType::get(ctx, arg_types, vec![orig_ret_ty]);
-    spec_fn.set_attr_builtin_func_type(ctx, TypeAttr::new(degraded_sig.into()));
-    assert!(verify_lossless_module(module, ctx, &facts).is_err());
-
-    // A pre-existing incompatible layout must report a type error, including recursive reservations.
-    let ctx = &mut Context::new();
-    let module = parse(ctx, text);
-    set_exported(ctx, &function(ctx, module, "run"));
-    RecordType::get(ctx, layout_name, Some(Vec::new()))?;
-    let result = specialize(module, ctx, &mut AnalysisManager::default());
-    assert!(
-        matches!(result, Err(error) if error.to_string().contains("already exists with different fields"))
-    );
-    Ok(())
-}
-
-#[test]
-fn thrown_aggregates_and_their_recovered_receivers_share_numeric_storage() -> Result<()> {
-    for (receiver, allocation, read) in [
-        (
-            "perry.record <Receiver>",
-            "perry.alloc Unassigned (n) : perry.record <Receiver { value: builtin.fp64 }>",
-            r#"value = perry.field_get restored."value" : builtin.fp64;"#,
-        ),
-        (
-            "perry.array <builtin.fp64>",
-            "perry.array_new Unassigned (n) : perry.array <builtin.fp64>",
-            "zero = builtin.constant <builtin.double 0.0> : builtin.fp64;
-             slot = perry.array_get restored[zero] : perry.optional <builtin.fp64,Undefined>;
-             value = perry.unwrap slot : builtin.fp64;",
-        ),
-    ] {
-        let ctx = &mut Context::new();
-        let module = parse(
-            ctx,
-            &format!(
-                "builtin.module @transport {{
-              ^module():
-                builtin.func @run: builtin.function <(builtin.fp64) -> (builtin.fp64)> {{
-                  ^entry(n: builtin.fp64):
-                    r = {allocation};
-                    held = perry.typed_exception 4 r : perry.exception;
-                    projected = perry.exception_receiver 4 held : perry.optional <{receiver},Null>;
-                    restored = perry.unwrap projected : {receiver};
-                    {read}
-                    perry.return value
-                }}
-            }}"
-            ),
-        );
-        let run = function(ctx, module, "run");
-        let wide: TypeHandle = IntegerType::get(ctx, 64, Signedness::Unsigned).into();
-        constrain_signature(ctx, &run, vec![wide], vec![wide]);
-        set_exported(ctx, &run);
-        canonicalize(module, ctx)?;
-        let run = function(ctx, module, specialized_implementation(ctx, &run).as_ref());
-        let producer = first::<crate::TypedExceptionOp>(ctx, &run)
-            .deref(ctx)
-            .get_operand(0)
-            .get_type(ctx);
-        let consumer = first::<crate::ExceptionReceiverOp>(ctx, &run)
-            .deref(ctx)
-            .get_result(0)
-            .get_type(ctx);
-        let element = if let Some(record) = crate::typed::<RecordType>(ctx, producer) {
-            record.deref(ctx).field("value").expect("value field").1
-        } else {
-            crate::typed::<crate::ArrayType>(ctx, producer)
-                .expect("array")
-                .deref(ctx)
-                .element()
-        };
-        assert!(
-            element.deref(ctx).is::<crate::NumericType>(),
-            "{}",
-            print(ctx, module)
-        );
-        assert_eq!(
-            crate::optional_value(ctx, consumer),
-            Some(producer),
-            "{}",
-            print(ctx, module)
-        );
-    }
     Ok(())
 }
 
@@ -1307,45 +1157,5 @@ fn return_ranges_include_each_converted_branch() -> Result<()> {
             }
         }
     }
-    Ok(())
-}
-
-#[test]
-fn mixed_integer_storage_preserves_wide_values() -> Result<()> {
-    let ctx = &mut Context::new();
-    let module = parse(
-        ctx,
-        r#"builtin.module @mixed { ^module():
-            builtin.func @run: builtin.function <(builtin.fp64, builtin.fp64) -> (perry.record <Cell { early: builtin.fp64, late: builtin.fp64, narrow: builtin.fp64 }>)> {
-              ^entry(x: builtin.fp64, value: builtin.fp64):
-                factor = builtin.constant <builtin.double 1000000001.0> : builtin.fp64;
-                full = perry.binary Mul x, factor : builtin.fp64;
-                cell = perry.alloc Unassigned (full, value, value) : perry.record <Cell>;
-                perry.field_set cell."early" = value;
-                perry.field_set cell."late" = full;
-                perry.field_set cell."narrow" = x;
-                perry.return cell
-            }
-        }"#,
-    );
-    let run = function(ctx, module, "run");
-    set_exported(ctx, &run);
-    let signed = IntegerType::get(ctx, 32, Signedness::Signed).into();
-    let float = FP64Type::get(ctx).into();
-    let results = run.get_type(ctx).deref(ctx).res_types();
-    constrain_signature(ctx, &run, vec![signed, float], results);
-    verify_operation(module, ctx)?;
-    specialize(module, ctx, &mut AnalysisManager::default())?;
-    verify_operation(module, ctx)?;
-    let implementation = function(ctx, module, specialized_implementation(ctx, &run).as_ref());
-    let layout = returned(ctx, &implementation, 0).get_type(ctx);
-    let numeric: TypeHandle = crate::NumericType::get(ctx).into();
-    let cell = TypedHandle::<RecordType>::from_handle(layout, ctx)?;
-    let field = |key| cell.deref(ctx).field(key).unwrap().1;
-    assert_eq!(
-        [field("early"), field("late"), field("narrow")],
-        [numeric, numeric, float],
-        "lost signed integer precision"
-    );
     Ok(())
 }

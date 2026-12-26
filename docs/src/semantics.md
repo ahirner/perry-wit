@@ -18,7 +18,7 @@ Functions specialize on argument types at their call sites, up to 256 specializa
 - Interfaces, type aliases and object literals compile to records with fixed field offsets. Types with the same fields share a layout, while classes and recursive types receive dedicated layouts.
 - In an intersection of closed records, a field is required if any operand requires it. For a `Point` with coordinates `x` and `y`, both `Partial<Point> & Pick<Point, "x">` and the reverse order require `x`. An omitted `y` reads as `undefined`. Shared fields need compatible types.
 - Records keep their declared fields. Dynamic objects support string and symbol keys, data and accessor descriptors, and mutable prototype chains. Reflective classes use the same chain for inherited properties and `instanceof`. `Record<string, V>` dictionaries accept new keys, and `delete` removes dictionary keys and optional properties.
-- Programs run as under `node --frozen-intrinsics`. Adding, changing or deleting a property of a built-in prototype, constructor or function, or changing its prototype, throws `TypeError`. A plain object or array can still shadow an inherited built-in method with an own property, and a function can have its own `call` or `apply`.
+- Programs run as under `node --frozen-intrinsics`. Adding, changing or deleting a property of a built-in prototype, constructor or function, or changing its prototype, throws `TypeError`. Every object except a promise can still shadow an inherited method with an own property, including a built-in object such as a `Map` or `WeakRef`. A function can have its own `call` or `apply`.
 - An empty literal in `const object = {}` or `const object: any = {}` creates a dynamic object. Aliases see later writes, including symbol keys. Use `Record<string, V>` for a typed dictionary or a declared interface for a fixed set of fields.
 - A JavaScript read of an unresolved name checks the global object when the expression runs. If the property is missing, the read throws a catchable `ReferenceError`. The expression `typeof missing` still returns `"undefined"`. TypeScript diagnoses the unresolved name at compile time.
 - `Function.prototype.bind` preserves the first bound receiver and appends later arguments. Construction ignores the bound receiver. Perry can compile supported literal function bodies ahead of time. It cannot compile a function body supplied as a string at runtime.
@@ -34,9 +34,18 @@ Synchronous `using` declarations release owned WIT resources and call local clas
 - Array literals preserve elisions, including trailing holes, and `delete array[i]` turns an in-bounds element into a hole. `in` reports holes as absent, while `Object.keys`, `Object.values`, `Object.entries`, and sparse-skipping array methods (such as `map`) skip holes and visit present `undefined` elements. Methods that visit every index in JavaScript (such as `find`) receive `undefined` at holes.
 - `map`, `slice`, `concat`, `reverse`, and casts of dynamic values (`error.cause as T[]`) preserve holes, while `sort` moves holes to the end. Spreads and iterable copies (`[...a]`, `Array.from`, `toReversed`, `toSorted`, `with`) materialize holes as `undefined`, throwing `TypeError` unless the target element type admits `undefined`.
 - Reading a hole or an index outside the array yields `undefined`. Storing or passing it where the declared type excludes `undefined` throws `TypeError`.
-- Writing at `length` appends. Writing at a larger valid array index grows the array and leaves holes between the old length and the new element. A key such as `"01"` or a known fractional number names an ordinary property and leaves the length unchanged. A numeric write compiled as element access still throws `RangeError` if the index turns out to be negative, fractional or at least 2³² − 1.
+- Writing at `length` appends. Writing at a larger array index grows the array and leaves holes between the old length and the new element. A key such as `"01"`, a negative or fractional number, `NaN`, an infinity or a number from 2³² − 1 names an ordinary property and leaves the length unchanged.
+- An array holds at most 268,435,327 elements. Writing at a larger array index, setting a larger `length` or calling `new Array(n)` with a larger `n` throws `RangeError`, where Node.js accepts up to 2³² − 1.
+- `structuredClone` of typed data copies each reference on its own, so an object that the source reaches twice becomes two objects. A value under a named key of an array, as in `array.extra`, can stay shared with the original or be missing from the copy.
 - At a WIT `list<T>` boundary, holes lower to `none` when `T` is `option<U>` and trap otherwise.
-- Fresh empty arrays (`[]`) infer their element type from `push` calls and numeric-indexed writes across branches, loops, local aliases and helper returns, widening string literals to `string` and preserving nested record and array layouts. Inferred arrays support `.length`, index reads, `Object.keys`, `Array.isArray` and `JSON.stringify` without a replacer. Other uses or empty arrays with zero writes require an explicit element type. `any[]` arrays, including reassigned ones, accept elements of any type.
+- A method such as `push` or `pop` changes the length of a tuple as in Node. On a tuple read from a dynamic object it throws `TypeError`.
+- An empty array (`[]`) without a declared element type takes it from every value that the program writes to the array, through any alias, function or closure. An array that receives values of different types, declared `any[]` or not, keeps each value as it is.
+
+## Binary Data
+
+- An `ArrayBuffer` has a fixed length, so `resizable` is always `false`. `transfer(n)` moves the bytes into a new buffer of `n` bytes and detaches the original. The views of a detached buffer have length 0, their elements read as `undefined`, and `DataView` accessors throw `TypeError`.
+- The twelve typed arrays, from `Uint8Array` to `BigUint64Array` and including `Float16Array`, and `DataView` share the bytes of their buffer. Typed arrays use little-endian order. `DataView` uses big-endian order unless the last argument is `true`.
+- `Math.f16round`, `Float16Array` and `setFloat16` round to the nearest half-precision number and choose the even one of two equally near.
 
 ## Strings
 
@@ -52,8 +61,8 @@ Synchronous `using` declarations release owned WIT resources and call local clas
 
 ## JSON
 
-- `JSON.parse` decodes into the expected static target type (retaining extra object properties for serialization) or into a dynamic JSON value that is validated when assigned to a typed binding. Reviver callbacks are compile errors.
-- A cast (`value as T`) or typed binding of a dynamic value returns the original object when it already has type `T`, such as an `Error` cause or an `unknown` field holding a `T`, so identity and mutations stay shared. Any other dynamic value, including a `JSON.parse` result or an object of a different type, is decoded into a new `T`, and later mutations of either side are not shared.
+- `JSON.parse` decodes into the expected static target type (retaining extra object properties for serialization) or into a dynamic JSON value. Reviver callbacks are compile errors.
+- Only an expected type at the `JSON.parse` call validates the document, as in `const config: Config = JSON.parse(text)` or `JSON.parse(text) as Config`. A cast (`value as T`) or typed binding of an existing dynamic value keeps the object, so identity and mutations stay shared. A later read returns what the object holds, whatever `T` declares.
 - `JSON.stringify` accepts a synchronous replacer or an array of property names. The third argument sets indentation to at most ten spaces or the first ten UTF-16 code units of a string.
 
 ## Dates
@@ -89,7 +98,7 @@ WIT provides fixed-width integers (`u8`..`u64`, `s8`..`s64`) alongside `f32` and
 | WIT type | `.d.ts` type | Guest representation |
 | :--- | :--- | :--- |
 | `u8`, `u16`, `u32`, `s8`, `s16`, `s32` | `number` | Refined `number` (`i32`, `i64` or `f64`) |
-| `u64`, `s64` | `bigint` | `i64` at boundaries, arbitrary-width `bigint` in guest |
+| `u64`, `s64` | `bigint` | `i64` at boundaries and in registers, arbitrary-width `bigint` elsewhere |
 | `f32`, `f64` | `number` | `f64` |
 
 Keeping `u8`..`s32` as `number` in generated `.d.ts` files lets guest code use standard TypeScript arithmetic while giving the compiler range information to emit integer instructions.
@@ -99,13 +108,14 @@ Keeping `u8`..`s32` as `number` in generated `.d.ts` files lets guest code use s
 Each numeric SSA value carries an optional integer type (width, signedness) and a value interval `[min, max]`.
 `ProgramFacts` propagates ranges forward through arithmetic, branches and calls (including recursion), and propagates required register widths and observation requirements backward through the same worklist to a fixed point [[1]](#ref-1).
 
-- **Register selection**: Refined integers whose interval fits in 32 bits lower to `i32`. Wider refined integers lower to `i64`. Unrefined values stay in `f64`.
-- **Bitwise results**: `&`, `|`, `^`, `~`, `<<`, `>>`, and `Math.imul` produce `s32` values and `>>>` produces `u32`, lowering to `i32` instructions even for unrefined `f64` operands (converted via `ToInt32`). When every consumer needs only the low bits, feeding refined arithmetic such as `(a * b) | 0` on `u32` values stays in `i32`, preserving integer wrapping (`a = b = 4294967295` yields `1`, whereas JavaScript rounds before truncating and yields `0`). Uses observing the full value widen to a larger register when overflow is possible, leaving bitwise consumers to truncate at their own use.
+- **Register selection**: Refined integers whose interval fits in 32 bits lower to `i32`. Wider refined integers within ±2<sup>53</sup> lower to `i64`. Every other `number` stays in `f64`, so results beyond ±2<sup>53</sup> round as in JavaScript.
+- **Bitwise results**: `&`, `|`, `^`, `~`, `<<`, `>>`, and `Math.imul` produce `s32` values and `>>>` produces `u32`, lowering to `i32` instructions even for unrefined `f64` operands (converted via `ToInt32`). When every consumer needs only the low bits and the exact result lies within ±2<sup>53</sup>, feeding refined arithmetic such as `(a + b) | 0` on `u32` values stays in `i32`. A product of two `u32` values can round, so `(a * b) | 0` multiplies in `f64` first (`a = b = 4294967295` yields `0`). Uses observing the full value widen to a larger register when overflow is possible, leaving bitwise consumers to truncate at their own use.
+- **`bigint` registers**: Arithmetic, bitwise operators and shifts on `bigint` compute in an `i32` or `i64` register whose range holds every result, and on the heap otherwise. A mask of up to 64 bits, as in `(h * p) & 0xffffffffffffffffn` or `BigInt.asUintN(64, h * p)`, needs only the low bits of its operand, so the whole chain stays in one register. `BigInt(number)` and `Number(bigint)` keep the register while the value is exact.
 - **Register-width intermediates**: Required widths stay at register size (32 or 64 bits) during computation. Narrowing to 8 or 16 bits happens only at the WIT boundary.
 - **Literals**: An integer literal adopts a required width only when its value fits. Larger literals stay in `f64` until converted at the boundary.
-- **Loops**: At a join point, an interval may grow once before widening to the bounds of its register type, or to unbounded endpoints for unrefined numbers. A counter or sum that outgrows its register while its range still expands becomes an `f64` when a use observes its full value.
+- **Loops**: An end that grows and can depend on itself moves to the next bound of an 8, 16, 32 or 64-bit integer, and past those it opens. Every other interval keeps its exact ends at a join point. A counter or sum that outgrows its register while its range still expands becomes an `f64` when a use observes its full value.
 - **Guarded ranges**: Dominating comparisons of integral operands refine index ranges through the numeric solver’s shared arithmetic and integer bounds. Derived arithmetic and cast ranges must fit the result type. Addition and subtraction preserve one-sided bounds, while arithmetic that may produce `NaN` stays unknown.
-- **Bounds checks**: A proof of `0 <= i < length` permits unchecked array stores, `Uint8Array` reads, string indexing, and reads from arrays proven dense across aliases, calls, and concatenations. Array bounds proofs account for mutations through aliases. Byte-view proofs use length comparisons or constructor, copy, and subarray extents, and require the view to stay attached on every path (calls, awaits, foreign operations, and BYOB reads invalidate them).
+- **Bounds checks**: A proof of `0 <= i < length`, from a comparison or by counting down from the length, permits unchecked array stores, `Uint8Array` reads, string indexing, and reads from arrays proven dense across aliases, calls, and concatenations. Array bounds proofs account for mutations through aliases. Byte-view proofs use length comparisons or constructor, copy, and subarray extents, and require the view to stay attached on every path (calls, awaits, buffer transfers, foreign operations, and BYOB reads invalidate them).
 
 #### Type Join
 
@@ -146,13 +156,13 @@ Compiling this pair with `--core-only` emits:
 {{#include numerics-wat.md}}
 
 - **`combine-delta`**: The export adapter `$wit_combine_delta` masks `base` (`i32.and`) and sign-extends `delta` (`i32.extend8_s`). The sum lies in `-128..=382`, so the body adds directly in `i32`.
-- **`scale-bytes`**: The product of two `u32` values is below 2<sup>64</sup>, so `i64.mul` computes it exactly. Converting that exact product to `f64` rounds once, matching JavaScript floating-point multiplication. `/` is floating-point division, so the division stays in `f64`.
+- **`scale-bytes`**: The product of two `u32` values can exceed 2<sup>53</sup>, so `f64.mul` rounds it as JavaScript does. `/` is floating-point division, so the division stays in `f64`.
 
 ### Boundary Conversion
 
 - **Incoming `u8`..`s16`**: The export adapter masks `u8` and `u16` arguments and sign-extends `s8` and `s16` arguments.
 - **Outgoing `u8`..`s32`**: Values convert with JavaScript typed-array semantics (`ToUint8` through `ToInt32`), truncating toward zero, mapping `NaN` and `±Infinity` to `0`, and wrapping modulo 2<sup>N</sup>. Integer and `f64` code paths produce identical results.
-- **`u64`, `s64` (`bigint`)**: A direct WIT import argument also accepts a `number` literal whose value is a safe integer in the declared range. Out-of-range `bigint` returns trap at the boundary. Inside guest code, `+`, `-`, unary `-`, comparisons and `toString()` support arbitrary width. `*`, `/`, `%` and `BigInt(number)` require 64-bit operands.
+- **`u64`, `s64` (`bigint`)**: A direct WIT import argument also accepts a `number` literal whose value is a safe integer in the declared range. Out-of-range `bigint` returns trap at the boundary. Inside guest code, a `bigint` has arbitrary width. `JSON.parse` and `JSON.stringify` read and write record fields declared as `u64` or `s64` with all their digits, where Node throws `TypeError`.
 
 ```wit check=boundaries
 package example:boundaries@0.1.0;

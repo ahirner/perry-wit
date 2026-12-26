@@ -127,3 +127,9 @@ try {
 } catch (error) {
   console.log("invalid input", before, error instanceof TypeError);
 }
+
+{
+  const jobs: Promise<number>[] = [Promise.resolve(7)];
+  const absent: Promise<number> = jobs[3]!;
+  console.log("absent promise", await jobs[0], await absent, absent === undefined);
+}

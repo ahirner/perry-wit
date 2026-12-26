@@ -75,7 +75,7 @@ op_schema! {
     /// Representation conversion with explicit source and destination numeric types.
     /// Widening uses the source signedness. Narrowing wraps. Floating-point inputs
     /// use ToInt32 up to 32 bits and saturate at 64 bits.
-    /// A proven index fits u32 at this cast, even when other uses lie outside the guard.
+    /// A proven index is one of a dense object at this cast, even when other uses lie outside the guard.
     pub NumericCastOp(value) -> infallible;
     name = "perry.numeric_cast";
     format = "$0 ` : ` type($0) opt_attr($perry_proven_index, $UnitAttr, label($index))";
@@ -90,9 +90,7 @@ op_schema! {
             }
             [source, target].into_iter().all(|ty| {
                 let ty = crate::optional::present_type(ctx, ty);
-                ty.deref(ctx).is::<crate::types::NumericType>()
-                    || Ty::Number.matches(ctx, ty)
-                    || crate::integer_domain(ctx, ty).is_some()
+                Ty::Number.matches(ctx, ty) || crate::integer_domain(ctx, ty).is_some()
             })
         })
     };

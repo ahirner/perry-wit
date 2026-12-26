@@ -45,10 +45,7 @@ pub(crate) extern "C" fn std_new_collection_entry(
         let entries = pointer(field_descriptor(schema, 0), d::FIELD_SCHEMA as usize);
         let schema = pointer(entries, 4);
         let count = word(schema, 4);
-        let layout = field_descriptor(schema, count);
-        let origin = allocate_native(word(layout, 0), pointer(layout, 4));
-        let order = (0..count).fold(0, perry_rt_sys::json::append_field);
-        set_word(origin, record::ORDER as usize, order);
+        let origin = native_tuple(schema);
         let entry = scalar_node(VIEW, address(origin));
         set_word(entry, 12, address(schema));
         if !store_field(entry, 0, key) || (map && !store_field(entry, 1, value)) {

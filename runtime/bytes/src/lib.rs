@@ -10,12 +10,12 @@ mod data_view;
 mod element;
 mod typed_array;
 use core::ptr;
-pub use element::{bigint_bits, f16round};
+pub use element::f16round;
 use perry_rt_sys as runtime;
 use perry_rt_sys::layout::ElementKind;
 use perry_rt_sys::{
     ARRAY_DATA, RANGE_ERROR, alloc, bytes as string_bytes,
-    number::{Number, integer, relative},
+    number::{integer, relative, to_int32},
 };
 pub use typed_array::Elements;
 
@@ -150,7 +150,7 @@ pub(crate) unsafe extern "C" fn std_bytes_from_buffer(buffer: *mut u8) -> *mut u
 /// # Safety
 /// `buffer` points to a live buffer for the duration of the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn std_data_view_new(
+pub(crate) unsafe extern "C" fn std_data_view_new(
     buffer: *mut perry_rt_sys::ByteBuffer,
     offset: f64,
     length: f64,
@@ -200,7 +200,7 @@ pub(crate) extern "C" fn std_data_view_length(view: *mut u8) -> f64 {
 }
 
 fn to_uint8(value: f64) -> u8 {
-    Number::Float(value).to_int32() as u8
+    to_int32(value) as u8
 }
 
 fn index(position: f64) -> Option<u32> {
@@ -258,7 +258,7 @@ pub extern "C" fn std_bytes_copy(bytes: *mut u8) -> *mut u8 {
 
 /// `bytes[index]`: the bits of a number, or of `undefined` (an `f64` sNaN payload).
 #[unsafe(no_mangle)]
-pub extern "C" fn std_bytes_get(bytes: *mut u8, position: f64) -> u64 {
+pub(crate) extern "C" fn std_bytes_get(bytes: *mut u8, position: f64) -> u64 {
     Elements::bytes(bytes).get_number(position)
 }
 

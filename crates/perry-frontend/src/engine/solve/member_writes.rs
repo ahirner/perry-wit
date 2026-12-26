@@ -6,28 +6,54 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         s: &mut EvalState,
         expr: &'h Expr,
-        receiver: Ty,
+        (object, receiver): (&'h Expr, Ty),
         key: hir_compat::MemberKey<'h>,
         value: &'h Expr,
     ) -> Result<Ty> {
         let receiver = self.types.strip_nullish(receiver).0;
-        let key_type = self.eval_key(s, key)?;
-        let ty = if self.is_index(key_type)
-            && let TyKind::Array(element) = self.types.kind(receiver)
-            && matches!(value, Expr::Array(..) | Expr::Object(..))
-        {
-            self.contextual_literal(s, value, element)?
-        } else {
-            self.eval_expr(s, value)?
+        let setter = match key.name() {
+            Some(name) => self.member_function(receiver, BuiltinKey::Setter(name))?,
+            None => None,
         };
+        if let Some(template) = setter
+            && !self.hides_builtin(s.inst, object, receiver, key.name())
+        {
+            let ty = self.eval_expr(s, value)?;
+            let target = self.request_instance(
+                InstanceReq::new(template, &[ty], Some(s.inst))
+                    .receiver(Some(Receiver::Object(self.types.widened(receiver)))),
+            )?;
+            let resolution = SiteResolution::Accessor(MemberCall::Set(target));
+            self.record_site(s.inst, expr, resolution);
+            return Ok(ty);
+        }
+        let key_type = self.eval_key(s, key)?;
+        let declared = self.declared_type(receiver);
+        let entry = shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+            .index_signature(declared);
+        let slot = match (self.types.kind(receiver), key.name()) {
+            (kind, _) if kind.is_array() && self.is_index(key_type) => self.array_context(receiver),
+            (TyKind::ClassInst(id), Some(name)) => {
+                let ClassInst { class, args, .. } = self.class_insts[id];
+                let field = (self.index.class(class).fields.iter()).find(|(f, _)| f.name == name);
+                field.map(|&(field, annotation)| {
+                    self.field_annotation(class, args, field, annotation)
+                })
+            }
+            (TyKind::Object { .. } | TyKind::Named(_) | TyKind::Generic { .. }, Some(name)) => {
+                builtins::property_type(self.ctx, self.decls, self.types, declared, name)
+            }
+            _ => None,
+        };
+        let context = (slot.or(entry)).and_then(|ty| self.types.literal_context(ty));
+        let ty = self.eval_expected(s, value, context)?;
         let property = match key {
             hir_compat::MemberKey::Computed(index, _) => {
                 self.indexed_property(receiver, hir_compat::tuple_position(index), key_type)
             }
-            hir_compat::MemberKey::Named(name, _) => (self.native_properties(receiver)
-                && !(name == "length" && self.type_may_be_array(receiver))
-                && (self.native_weak_ref(receiver)
-                    || self.builtin_member(receiver, name).is_none()))
+            hir_compat::MemberKey::Named(name, _) => (!(name == "length"
+                && self.type_may_be_array(receiver))
+                && self.native_properties(receiver))
             .then_some(Ty::DYNAMIC),
         };
         let typed = |ty| builtins::typed_array(self.ctx, self.decls, self.types.kind(ty)).is_some();
@@ -36,7 +62,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let dynamic = receiver == Ty::DYNAMIC;
             let length = self.may_name(key_type, |name| name == "length")
                 && (dynamic || self.type_may_be_array(receiver));
-            let receivers = self.types.alternatives(&receiver);
+            let receivers = self.types.alternatives(receiver);
             if length || receivers.iter().copied().any(typed) {
                 self.facts.flags.coerces_indexed_property = true;
                 self.make_dynamic(ty);
@@ -54,7 +80,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         // from the constructor of the class it extends.
         let mut constructor = false;
         let mut inherits_builtin = false;
-        for &alternative in self.types.alternatives(&receiver) {
+        for &alternative in self.types.alternatives(receiver) {
             if let TyKind::ClassConstructor(class) = self.types.kind(alternative) {
                 constructor = true;
                 inherits_builtin |= self.extends_builtin(class);
@@ -62,7 +88,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         // A write looks the key up along the prototype chain, where a frozen built-in member
         // makes it throw: the chain of a dynamic value, or of a class that extends a built-in.
-        let reaches_builtins = receiver == Ty::DYNAMIC || inherits_builtin;
+        let native = property == Some(Ty::DYNAMIC) && !self.type_may_be_array(receiver);
+        let reaches_builtins = receiver == Ty::DYNAMIC || inherits_builtin || native;
         if reaches_builtins {
             self.record_key(s.inst, receiver, (key, key_type), MemberRead::Integrity);
         }
@@ -73,6 +100,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let error = self.error_write(receiver, key.name());
         let reflective = constructor
             || error
+            || native
             || key.name().is_none() && matches!(self.types.kind(receiver), TyKind::ClassInst(_));
         if reflective {
             self.make_dynamic(receiver);
@@ -88,10 +116,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if let Some(name) = key.name() {
             self.assign_property(s, expr, receiver, name, value, ty)?;
-        } else if let Some(entry) = property.or_else(|| {
-            shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-                .index_signature(receiver)
-        }) {
+        } else if let hir_compat::MemberKey::Computed(index, _) = key
+            && let position = hir_compat::tuple_position(index).map(|i| i.to_string())
+            && let Some(stored) = self.write_field(receiver, position.as_deref(), ty)
+        {
+            self.record_coercion(s.inst, value, ty, stored);
+        } else if let Some(entry) = property.or(entry) {
             self.record_coercion(s.inst, value, ty, entry);
         } else if self.is_index(key_type) || key_type == Ty::DYNAMIC {
             self.coerce_array_write(s.inst, receiver, std::slice::from_ref(value), &[ty]);
@@ -107,10 +137,11 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn numeric_result(&mut self, ty: Ty) -> Ty {
         match ty {
             Ty::BIGINT | Ty::DYNAMIC | Ty::BOTTOM => ty,
-            _ if self.types.alternatives(&ty).contains(&Ty::BIGINT) => {
+            _ if self.types.alternatives(ty).contains(&Ty::BIGINT) => {
                 let (present, _) = self.types.strip_nullish(ty);
                 self.types.join(present, Ty::NUMBER)
             }
+            _ if self.types.may_reference(ty) => Ty::DYNAMIC,
             _ => Ty::NUMBER,
         }
     }
@@ -133,9 +164,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         value: &'h Expr,
         val_ty: Ty,
     ) -> Result<()> {
-        let val_ty = self.escaping_type(s.inst, val_ty);
+        let val_ty = self.escaping_type(val_ty);
         let field_ty = match self.types.kind(obj_def) {
-            TyKind::Object { index, .. } => {
+            TyKind::Object { .. } => {
                 let declared =
                     builtins::property_type(self.ctx, self.decls, self.types, obj_def, property);
                 let Some(declared) = declared else {
@@ -143,17 +174,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.record_coercion(s.inst, value, val_ty, Ty::DYNAMIC);
                     return Ok(());
                 };
-                if index.is_none()
-                    && val_ty != Ty::BOTTOM
-                    && self.types.is_nullish_only(declared)
-                    && !self.types.accepts(declared, val_ty)
-                {
-                    Ty::DYNAMIC
-                } else if self.types.has_func(declared) || self.types.has_func(val_ty) {
-                    field_storage(self.types, declared, val_ty)
-                } else {
-                    declared
-                }
+                (self.write_field(obj_def, Some(property), val_ty)).unwrap_or(declared)
             }
             TyKind::ClassInst(class) => {
                 if let Some(loc) = self.class_field_loc(class, property) {
@@ -169,6 +190,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     );
                     return Ok(());
                 } else {
+                    let name = self.types.intern_name(property);
+                    if self.facts.assigned.insert(name.index()) {
+                        self.facts.mark(Fact::Flag(Flag::Assigned(name)));
+                    }
                     self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
                     self.record_coercion(s.inst, value, val_ty, Ty::DYNAMIC);
                     return Ok(());
@@ -178,6 +203,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let target =
                     builtins::property_type(self.ctx, self.decls, self.types, obj_def, property)
                         .unwrap_or(val_ty);
+                let target = (self.write_field(obj_def, Some(property), val_ty)).unwrap_or(target);
                 self.clear_site(s.inst, site);
                 self.record_coercion(s.inst, value, val_ty, target);
                 return Ok(());
@@ -203,28 +229,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         value: &Expr,
         ty: Ty,
     ) -> Ty {
-        let existing = self.facts[loc];
-        let mut storage = self.types.normalize_for_storage(self.ctx, self.decls, ty);
-        if matches!(value, Expr::Array(items, _) if items.is_empty())
-            && let TyKind::Cell { loc: element, .. } = self.types.kind(ty)
-        {
-            match self.types.kind(existing) {
-                TyKind::Cell { loc: prior, kind } if kind.is_array() => {
-                    self.facts.merge_layouts(self.types, prior, element);
-                    storage = existing;
-                }
-                TyKind::Array(declared) => {
-                    self.write_cell(element, declared);
-                    storage = existing;
-                }
-                _ => {}
-            }
+        let storage = self.types.normalize_for_storage(self.ctx, self.decls, ty);
+        if !self.types.is_open(storage) || self.types.is_open(self.held(loc)) {
+            self.write_loc(loc, storage);
         }
-        self.constrain_slot_layout(inst_id, loc, ty);
-        if self.needs_array_properties(inst_id, existing, self.operand(value).origin) {
+        if self.needs_array_properties(inst_id, self.held(loc), self.operand(value).origin) {
             self.facts.set(loc, Ty::DYNAMIC);
-        } else if !self.types.is_open(storage) || self.types.is_open(existing) {
-            self.write_joined(inst_id, loc, storage);
         }
         if self
             .index
@@ -234,7 +244,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             self.record_coercion(inst_id, value, ty, Ty::DYNAMIC);
         }
-        self.facts.read_storage(inst_id, loc).1
+        self.read_slot(inst_id, loc)
     }
 
     pub(super) fn request_accessor(

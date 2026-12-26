@@ -97,27 +97,6 @@ impl ChildPairs {
             next: 0,
         }
     }
-
-    /// Rebuild only positions of the left type. Look up both inputs by slot,
-    /// so extra fields and parameters on either side cannot shift later matches.
-    pub(in crate::engine) fn map_left<C: TypeContext>(
-        self,
-        ctx: &mut C,
-        left: Ty,
-        previous: Option<Self>,
-        mut map: impl FnMut(&mut C, Ty, Ty, Option<Ty>) -> Ty,
-    ) -> Ty {
-        let Ok(mapped) = try_map_slots(ctx, left, |ctx, slot, child| {
-            let Some(other) = self.right.at(ctx.types(), slot) else {
-                return Ok(child);
-            };
-            let prior = previous
-                .as_ref()
-                .and_then(|p| p.right.at(ctx.types(), slot));
-            Ok::<_, std::convert::Infallible>(map(ctx, child, other, prior))
-        });
-        mapped
-    }
 }
 
 impl ChildPairs<PropertiesId> {
@@ -154,6 +133,20 @@ pub(in crate::engine) trait TypeContext {
     ) -> Result<Ty, E> {
         try_map_slots(self, ty, |ctx, _, child| map(ctx, child))
     }
+
+    /// Map each slot of `ty` along with the slot of `other` in the same place.
+    fn map_slots(
+        &mut self,
+        ty: Ty,
+        other: TyKind,
+        mut map: impl FnMut(&mut Self, Ty, Option<Ty>) -> Ty,
+    ) -> Ty {
+        let Ok(mapped) = try_map_slots(self, ty, |ctx, slot, child| {
+            let peer = other.at(ctx.types(), slot);
+            Ok::<_, std::convert::Infallible>(map(ctx, child, peer))
+        });
+        mapped
+    }
 }
 
 pub(in crate::engine) fn try_map_slots<C: TypeContext + ?Sized, E>(
@@ -161,7 +154,7 @@ pub(in crate::engine) fn try_map_slots<C: TypeContext + ?Sized, E>(
     ty: Ty,
     mut map: impl FnMut(&mut C, Slot, Ty) -> Result<Ty, E>,
 ) -> Result<Ty, E> {
-    let original = ctx.types().kind(ty);
+    let original = ctx.types().form(ty);
     let mut kind = original;
     if let TyKind::Object { props, .. } | TyKind::Signature { params: props, .. } = &mut kind {
         let mut fields = ctx.types().object_slice(*props).to_vec();
@@ -193,19 +186,11 @@ pub(in crate::engine) fn try_map_slots<C: TypeContext + ?Sized, E>(
         }
         _ => {}
     }
-    Ok(ctx.types().rebuild(ty, original, kind))
-}
-
-impl TypeTable {
-    pub(super) fn rebuild(&mut self, ty: Ty, original: TyKind, kind: TyKind) -> Ty {
-        if original == kind {
-            ty
-        } else if let Some(loc) = self.entries[ty].layout {
-            self.intern(super::TypeKey::Layout(kind, loc))
-        } else {
-            self.intern_kind(kind)
-        }
-    }
+    Ok(if original == kind {
+        ty
+    } else {
+        ctx.types().intern_kind(kind)
+    })
 }
 
 impl TypeContext for TypeTable {
@@ -215,20 +200,6 @@ impl TypeContext for TypeTable {
 }
 
 impl TypeTable {
-    pub(in crate::engine) fn paired_tuples(
-        &self,
-        left: TyKind,
-        right: TyKind,
-    ) -> Option<ChildPairs> {
-        let (TyKind::Tuple(a), TyKind::Tuple(b)) = (left, right) else {
-            return None;
-        };
-        if self.ty_slice(a).len() != self.ty_slice(b).len() {
-            return None;
-        }
-        ChildPairs::new(left, right)
-    }
-
     /// The storage that the explicit annotation `ty` of a local binding names. The solver infers
     /// a bare `any` and the element of a bare `any[]` from what the binding stores; an `any`
     /// anywhere else outside a function type holds any value, as `unknown` does.
@@ -239,7 +210,7 @@ impl TypeTable {
         }
     }
 
-    fn dynamic_any(&mut self, ty: Ty) -> Ty {
+    pub(super) fn dynamic_any(&mut self, ty: Ty) -> Ty {
         if ty == Ty::OPEN {
             return Ty::DYNAMIC;
         }
@@ -273,12 +244,7 @@ fn unmatched_parameters_never_consume_a_result() {
     assert_eq!(pairs.next_match(&types), None);
 
     let declared = types.intern_kind(short);
-    let source = ChildPairs::new(short, long).expect("two signatures");
-    let prior = ChildPairs::new(short, short);
-    let mapped = source.map_left(&mut types, declared, prior, |_, left, right, previous| {
-        assert_eq!(previous, Some(left));
-        right
-    });
+    let mapped = types.map_slots(declared, long, |_, slot, peer| peer.unwrap_or(slot));
     assert!(
         types
             .children(types.kind(mapped))
@@ -294,20 +260,30 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
     let extra = types.property("extra", Ty::BOOLEAN, false);
     let left = types.object(&[id, label], None);
     let right = types.object(&[label, id], None);
-    assert!(types.same_shape(left, right, false));
-    assert_eq!(types.join(left, right), left);
+    assert_eq!(types.join(left, right), types.union(&[left, right]));
+    let [one, other] = [left, right].map(|record| {
+        let layout = types.form(record);
+        types.allocate(layout, Ty::OPEN)
+    });
+    let joined = types.join(one, other);
+    assert_eq!(types.canonical(other), joined);
+    assert_eq!(types.layout(joined), left);
     let missing_label = types.property("label", Ty::NULL, true);
     let missing_id = types.property("id", Ty::NULL, false);
     let a = types.object(&[id, missing_label], None);
     let b = types.object(&[label, missing_id], None);
     for (first, second) in [(a, b), (b, a)] {
+        let [first, second] = [first, second].map(|record| {
+            let layout = types.form(record);
+            types.allocate(layout, Ty::OPEN)
+        });
         let joined = types.join(first, second);
         let props = types.closed_record(joined).unwrap();
         let fields = types.object_slice(props);
         for expected in [label, id] {
             let actual = fields.iter().find(|f| f.name == expected.name).unwrap();
             assert_eq!(actual.optional, expected.optional);
-            let cases = types.alternatives(&actual.ty);
+            let cases = types.alternatives(actual.ty);
             assert!(
                 cases.contains(&expected.ty),
                 "lost present field {expected:?} in {cases:?}"
@@ -316,13 +292,6 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
         }
     }
 
-    let more = types.object(&[extra, label, id], None);
-    assert!(!types.same_shape(left, more, true));
-    let mut required = label;
-    required.optional = false;
-    let required = types.object(&[required, id], None);
-    assert!(!types.same_shape(left, required, true));
-
     let a = types.object(&[id, label], Some(Ty::INT32));
     let b = types.object(&[extra, id], Some(Ty::DYNAMIC));
     let mut pairs = ChildPairs::new(types.kind(a), types.kind(b)).expect("two records");
@@ -330,7 +299,7 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
         std::iter::from_fn(|| pairs.next_match(&types))
             .eq([(Ty::NUMBER, Ty::NUMBER), (Ty::INT32, Ty::DYNAMIC)])
     );
-    let projection = ChildPairs::new(types.kind(a), types.kind(b)).unwrap();
-    let mapped = projection.map_left(&mut types, a, None, |_, _, other, _| other);
+    let other = types.kind(b);
+    let mapped = types.map_slots(a, other, |_, slot, peer| peer.unwrap_or(slot));
     assert_eq!(mapped, types.object(&[id, label], Some(Ty::DYNAMIC)));
 }

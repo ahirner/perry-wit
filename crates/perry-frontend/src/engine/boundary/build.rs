@@ -67,7 +67,7 @@ impl<'h> ModuleIndex<'h> {
                                 .push((perry_mir::array_index(name.as_bytes()), entry));
                         }
                     }
-                    BuiltinKey::Getter(name) => {
+                    BuiltinKey::Getter(name) | BuiltinKey::Setter(name) => {
                         has_named = true;
                         idx.builtins_by_name.entry(name).or_default().push(entry);
                         idx.getter_builtins.push(entry);
@@ -109,6 +109,7 @@ impl<'h> ModuleIndex<'h> {
             bindings: IdxVec::default(),
             defined_locals: BitSet::default(),
             external_uses: Vec::new(),
+            receivers: Vec::new(),
         };
         idx.scan_stmts(&mut scan, &bodies.init, init_tid);
 
@@ -251,6 +252,13 @@ impl<'h> ModuleIndex<'h> {
             }
         }
 
+        for (site, object) in std::mem::take(&mut scan.receivers) {
+            if let Some(ty) = idx.annotated_type(&mut scan, object)
+                && (ty == Ty::DYNAMIC || !scan.types.may_be_absent(ty, perry_mir::Absence::Null))
+            {
+                idx.expressions.present_receivers.insert(site.index());
+            }
+        }
         idx.global_keys = scan.globals.keys(&idx);
         let mut references = idx.views.filled(BTreeSet::new());
         for (template, id, access, forward) in scan.external_uses {

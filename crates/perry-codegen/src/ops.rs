@@ -3,10 +3,10 @@
 use crate::{
     function::FunctionLowering,
     module::StaticTable,
-    repr::{Carriers, Repr, i32_type, repr, slot_kind},
+    repr::{Repr, i32_type, repr, slot_kind},
     runtime::Runtime,
 };
-use perry_abi::layout::cell;
+use perry_abi::layout::{array::Elements, cell};
 use perry_mir::{
     Absence, AsyncCallOp, AwaitOp, BinaryOp as MirBinaryOp, BrOp as MirBrOp, CallOp as MirCallOp,
     Combinator, CompareKind, CompareOp as MirCompareOp, ConcatOp, CondBrOp as MirCondBrOp,
@@ -76,7 +76,8 @@ impl FunctionLowering<'_, '_> {
                 let left = self.absence_test(ctx, a, ty, Absence::Both)?;
                 let right = self.absence_test(ctx, b, ty, Absence::Both)?;
                 let either = self.num(ctx, NumOpcode::I32Or, vec![left, right]);
-                let same = self.num(ctx, NumOpcode::I32Eq, vec![a, b]);
+                let bits = [a, b].map(|value| self.slot_bits(ctx, value));
+                let same = self.num(ctx, NumOpcode::I64Eq, bits.to_vec());
                 let i32 = i32_type(ctx);
                 let join = self.new_block(ctx, vec![i32]);
                 self.br_if(ctx, either, (join, vec![same]));
@@ -88,7 +89,7 @@ impl FunctionLowering<'_, '_> {
                 if !kind.is_equality() {
                     bail_unsupported!("narrow the value union before ordered comparisons");
                 }
-                self.value_union_equal(ctx, inner, a, b)?
+                self.value_union_equal(ctx, inner, [a, b])?
             } else {
                 let runtime = if string {
                     Runtime::StringCompare
@@ -166,8 +167,12 @@ impl FunctionLowering<'_, '_> {
             let value = self.operand(ctx, op, 1)?;
             // Local slots have been promoted to SSA. Each remaining store writes a module cell.
             let repr = repr(ctx, op.deref(ctx).get_operand(1).get_type(ctx))?;
-            if self.state.collectible && repr == Repr::Ref {
-                self.runtime_void(ctx, Runtime::GcStoreGlobal, vec![slot, value]);
+            if self.state.collectible && repr.elements() == Elements::References {
+                let reference = self.traced_reference(ctx, value);
+                self.runtime_void(ctx, Runtime::GcStoreGlobal, vec![slot, reference]);
+                if repr == Repr::VALUE_UNION {
+                    self.store(ctx, crate::repr::memory_kind(repr), slot, 0, value);
+                }
             } else {
                 self.store(ctx, crate::repr::memory_kind(repr), slot, 0, value);
                 let one = self.i32_const(ctx, 1);
@@ -208,16 +213,6 @@ impl FunctionLowering<'_, '_> {
             let attr = constant
                 .get_attr_builtin_constant_value(ctx)
                 .ok_or_else(|| Diagnostic::internal("constant without value"))?;
-            if let Some(constant) = attr.downcast_ref::<perry_mir::NumericConstant>() {
-                let (tag, bits) = constant.number().into_numeric();
-                drop(attr);
-                let value = Carriers::Numeric {
-                    tag: self.i32_const(ctx, tag),
-                    payload: self.i64_const(ctx, bits),
-                };
-                self.define_value(ctx, op, value);
-                return Ok(());
-            }
             let value = if let Some(double) = attr.downcast_ref::<FPDoubleAttr>() {
                 let value = f64::from(double.clone());
                 drop(attr);
@@ -243,31 +238,28 @@ impl FunctionLowering<'_, '_> {
         }
         if Operation::get_op::<UndefOp>(op, ctx).is_some() {
             let ty = op.deref(ctx).get_result(0).get_type(ctx);
-            let value = crate::values::carriers(ctx, ty)?.try_map(|ty| Ok(self.zero(ctx, ty)))?;
-            self.define_value(ctx, op, value);
+            let ty = crate::repr::wasm_type(ctx, ty)?;
+            let value = self.zero(ctx, ty);
+            self.define(ctx, op, value);
             return Ok(());
         }
         if let Some(binary) = Operation::get_op::<MirBinaryOp>(op, ctx) {
             let value = self.binary(ctx, op, binary.kind(ctx))?;
-            self.define_value(ctx, op, value);
+            self.define(ctx, op, value);
             return Ok(());
         }
         if let Some(compare) = Operation::get_op::<MirCompareOp>(op, ctx) {
             let ty = op.deref(ctx).get_operand(0).get_type(ctx);
             let kind = compare.kind(ctx);
-            let value = if repr(ctx, ty)? == Repr::Numeric {
-                self.numeric_comparison(ctx, op, kind)?
-            } else {
-                let values = [self.operand(ctx, op, 0)?, self.operand(ctx, op, 1)?];
-                self.compare_payload(ctx, ty, kind, values, Some(op))?
-            };
+            let values = [self.operand(ctx, op, 0)?, self.operand(ctx, op, 1)?];
+            let value = self.compare_payload(ctx, ty, kind, values, Some(op))?;
             self.define(ctx, op, value);
             return Ok(());
         }
         if Operation::get_op::<NumericCastOp>(op, ctx).is_some() {
             let target = op.deref(ctx).get_result(0).get_type(ctx);
             let value = self.cast_operand(ctx, op, 0, target)?;
-            self.define_value(ctx, op, value);
+            self.define(ctx, op, value);
             return Ok(());
         }
         if Operation::get_op::<MirBrOp>(op, ctx).is_some() {
@@ -300,7 +292,7 @@ impl FunctionLowering<'_, '_> {
                 let dest = self.blocks[&op.deref(ctx).get_successor(succ)];
                 let mut args = Vec::new();
                 for value in cond_br.successor_operands(ctx, succ) {
-                    args.extend(self.mapped_value(ctx, value)?.iter());
+                    args.push(self.mapped(ctx, value)?);
                 }
                 Ok((dest, args))
             };
@@ -417,7 +409,7 @@ impl FunctionLowering<'_, '_> {
             let promise = self.operand(ctx, op, 0)?;
             let ty = op.deref(ctx).get_result(0).get_type(ctx);
             let value = self.load_promise_value(ctx, promise, ty)?;
-            self.define_value(ctx, op, value);
+            self.define(ctx, op, value);
             return Ok(());
         }
         if Operation::is_op::<perry_mir::AsyncResultOp>(op, ctx) {

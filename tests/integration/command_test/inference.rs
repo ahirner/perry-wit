@@ -426,6 +426,30 @@ unobserved.check = check
         run.stdout,
         "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 3\n67 1\n41\nundefined true false 2 true\n5 4 present\ntrue\ntrue\n[object Arguments] 0,1 true true\ntrue\nundefined\n4 4\n7 5\n7 7 9 3\n0 1 2 false true true true true\n5 6 1\ntrue false true\nfalse true\n"
     );
+    for (body, expected) in [
+        (
+            r#"let total: any = 0;
+            wrap(wrap(x => { total = [x]; }))(1);
+            total.push("a");
+            const increment = (x: number) => x + 1, steps = [increment, increment];
+            for (const step of steps) total.push(step(1));
+            console.log(JSON.stringify(total));"#,
+            "[1,\"a\",2,2]\n",
+        ),
+        (
+            r#"const seen: number[][] = [];
+            wrap(wrap(x => { const row = [x]; seen.push(row); }))(2);
+            (seen as any)[0].push("z");
+            console.log(JSON.stringify(seen));"#,
+            "[[2,\"z\"]]\n",
+        ),
+    ] {
+        let run = execute(&format!(
+            "const wrap = (next: (x: number) => void) => (x: number) => next(x);\n{body}"
+        ))
+        .await?;
+        assert_eq!(run.stdout, expected, "{}", run.stderr);
+    }
     Ok(())
 }
 
@@ -1089,13 +1113,14 @@ function containsOne(data: Series | Metrics) {
 }
 console.log(containsOne([1]));
 try { containsOne({some: 10}); } catch (e) { console.log(e.name); }
+try { ((data: Metrics) => data.some(n => n === 1))({some: 10}); } catch (e) { console.log(e.name); }
 function keys(unique) { return unique ? new Set([1]) : [1, 2]; }
 for (const unique of [true, false]) {
     const k = keys(unique);
     console.log(k instanceof Set ? k.size : k.length);
 }
 "#,
-            "1\n7 2 2\na\nb\ntrue function\nundefined\ntrue\nTypeError\n1\n2\n",
+            "1\n7 2 2\na\nb\ntrue function\nundefined\ntrue\nTypeError\nTypeError\n1\n2\n",
         ),
         (
             "implicit_conversion_calls_a_computed_method",
@@ -1168,6 +1193,22 @@ try { isFinite(big); } catch (e) { caught = (e as Error).name; }
 console.log(Reflect.apply(Number, null, { 0: "7", length: 1 }), fn.apply(null, args), caught);
 "#,
             "7 7 TypeError\n",
+        ),
+        (
+            "dynamic_bitwise_operators_keep_bigints_apart_from_numbers",
+            r#"
+const values: any[] = [6, 6n, -5n, 18446744073709551617n, "12"];
+for (const a of values) {
+  const row = [];
+  for (const b of values) {
+    try { row.push(a & b, a | b, a ^ b, a >> b, a << b & 255n); } catch (e) { row.push(e.name); }
+  }
+  console.log(row.join(" "));
+}
+const typed = (n: number): number => n | 2n;
+try { typed(3); } catch (e) { console.log(e.name); }
+"#,
+            "TypeError TypeError TypeError TypeError TypeError\nTypeError 6 6 0 0 128 2 -1 -3 192 0 RangeError TypeError\nTypeError 2 -1 -3 -1 192 -5 -5 0 -160 255 RangeError TypeError\nTypeError 0 18446744073709551623 18446744073709551623 288230376151711744 64 18446744073709551617 -5 -18446744073709551622 590295810358705651744 0 RangeError TypeError\nTypeError TypeError TypeError TypeError TypeError\nTypeError\n",
         ),
         (
             "reflective_calls_validate_targets_before_reading_the_list",

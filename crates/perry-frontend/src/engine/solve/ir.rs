@@ -65,7 +65,6 @@ pub(crate) struct Instance {
     pub(crate) is_witness: bool,
     /// Some request for this instance had no caller, as those of exports do.
     pub(crate) hosted: bool,
-    pub(crate) list_result: Option<Ty>,
     pub(crate) template: TemplateId,
     pub(crate) receiver: Option<Receiver>,
     pub(crate) capture_owner: CaptureOwner,
@@ -255,12 +254,7 @@ pub(crate) type DispatchArms = Interned<ArmsId, Box<[DispatchArm]>>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ValueCoercion {
     Tag(FuncIdentity, Ty),
-    Widen {
-        from: Ty,
-        to: Ty,
-    },
-    /// A tuple read as the array `Ty` of its elements, which lowering copies it into.
-    Elements(Ty),
+    Widen { from: Ty, to: Ty },
 }
 
 impl ValueCoercion {
@@ -271,17 +265,18 @@ impl ValueCoercion {
         capture_free: &BitSet,
         escaping: &BitSet,
     ) -> Option<Self> {
-        if from == to || !types.is_tagged_func_union(to, capture_free, escaping) {
-            return None;
-        }
+        let tagged = types.is_tagged_func_union(to, capture_free, escaping);
         match types.kind(from) {
-            TyKind::Func(id) if id.zero_sized(capture_free) => Some(Self::Tag(id, to)),
+            TyKind::Func(id) if id.zero_sized(capture_free) && (tagged || from == to) => {
+                Some(Self::Tag(id, to))
+            }
+            _ if from == to || !tagged => None,
             TyKind::Func(id) if escaping.contains(id.template.index()) => {
                 Some(Self::Widen { from, to })
             }
             TyKind::Union(_)
                 if types.is_tagged_func_union(from, capture_free, escaping)
-                    && types.func_members(&from).ne(types.func_members(&to)) =>
+                    && types.func_members(from).ne(types.func_members(to)) =>
             {
                 Some(Self::Widen { from, to })
             }
@@ -290,7 +285,7 @@ impl ValueCoercion {
     }
 
     pub(crate) fn reads_operand(self) -> bool {
-        matches!(self, Self::Widen { .. } | Self::Elements(_))
+        matches!(self, Self::Widen { .. })
     }
 }
 
@@ -407,7 +402,6 @@ pub(crate) enum SiteResolution {
     ReadFile {
         text: bool,
     },
-    Cell(LocId),
     Generator {
         driver: Option<InstanceId>,
     },
@@ -416,7 +410,7 @@ pub(crate) enum SiteResolution {
     /// The receiver's native element or private field slot answers the presence check.
     NativeSlot,
     Promise {
-        value_loc: LocId,
+        promise: Ty,
         executor: PromiseExecutor,
     },
     Settle(Settler),
@@ -480,6 +474,7 @@ pub(crate) struct SiteEntry {
     pub(crate) throw_payload: Option<Ty>,
     pub(crate) erased: bool,
     pub(crate) resolution: Option<SiteResolution>,
+    pub(crate) object: Option<Ty>,
     pub(crate) conversion: Option<ValueCoercion>,
 }
 
@@ -504,16 +499,11 @@ impl SiteEntry {
         sites: &IdxVec<InstanceId, InstanceSites>,
         owner: CaptureOwner,
         site: ExprIdx,
-    ) -> Result<LocId> {
+    ) -> Result<Ty> {
         let entry = owner.instance().and_then(|inst| sites[inst].get(site));
-        match entry.and_then(|e| e.resolution.as_ref()) {
-            Some(SiteResolution::Promise { value_loc, .. } | SiteResolution::Cell(value_loc)) => {
-                Ok(*value_loc)
-            }
-            _ => Err(Diagnostic::internal(
-                "missing promise constructor for settlement handle",
-            )),
-        }
+        entry.and_then(|entry| entry.object).ok_or_else(|| {
+            Diagnostic::internal("missing promise constructor for settlement handle")
+        })
     }
 }
 
@@ -533,7 +523,7 @@ pub(crate) struct ExceptionDisplay {
 }
 
 pub(crate) struct Solved {
-    pub(in crate::engine) last_func_id: perry_hir::types::FuncId,
+    pub(in crate::engine) function_ids: super::super::function_ids::FunctionIds,
     pub(crate) exception_displays: super::ExceptionDisplays,
     pub(crate) resources: crate::hir_compat::ResourceClasses<ClassInstId>,
     pub(crate) init_inst: InstanceId,
@@ -549,8 +539,6 @@ pub(crate) struct Solved {
     pub(crate) live_instances: BitSet,
     pub(in crate::engine) live_helpers: std::collections::BTreeSet<HelperId>,
     pub(crate) escaping_env_templates: BitSet,
-
-    pub(crate) self_nested_locs: BitSet,
     pub(crate) flags: super::ProgramFlags,
     pub(in crate::engine) builtins: Vec<super::super::InstalledBuiltin>,
     /// Per instance, the [super::Runtime] functions its code calls, a bit each.

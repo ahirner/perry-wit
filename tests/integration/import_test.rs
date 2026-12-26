@@ -16,6 +16,16 @@ struct Packet {
     values: Vec<f64>,
 }
 
+#[derive(ComponentType, Lift, Debug, Default, PartialEq)]
+#[component(record)]
+struct Gaps {
+    text: Option<String>,
+    number: Option<f64>,
+    flag: Option<bool>,
+    bytes: Option<Vec<u8>>,
+    packet: Option<Packet>,
+}
+
 #[derive(ComponentType, Lift, Debug, PartialEq)]
 #[component(record)]
 struct CompletionError {
@@ -34,6 +44,8 @@ fn typed_imports_preserve_results_bytes_and_module_initialization() -> Result<()
             exchange: func(input: packet) -> result<packet, string>;
             wide: func(value: s64) -> s64;
             observe: func(value: string);
+            record gaps { text: option<string>, number: option<f64>, flag: option<bool>, bytes: option<list<u8>>, packet: option<packet> }
+            omit: func(flat: gaps, stored: list<gaps>);
         }
         world app {
             import service;
@@ -44,7 +56,7 @@ fn typed_imports_preserve_results_bytes_and_module_initialization() -> Result<()
         "app",
         "imports.ts",
         r#"
-        import { initialize, exchange, wide, observe } from 'test:imports/service';
+        import { initialize, exchange, wide, observe, omit } from 'test:imports/service';
         const initial = initialize();
         let effects = 0;
         const step = 1;
@@ -72,6 +84,8 @@ fn typed_imports_preserve_results_bytes_and_module_initialization() -> Result<()
                 }
                 else { text = result.error; }
             }
+            const gaps = { text: null, number: null, flag: null, bytes: null, packet: null };
+            omit(gaps, [gaps]);
             observe(text);
             return text + ':' + wide(9007199254740993n);
         }
@@ -96,6 +110,10 @@ fn typed_imports_preserve_results_bytes_and_module_initialization() -> Result<()
         Ok((result,))
     })?;
     host.func_wrap("wide", |_, (value,): (i64,)| Ok((-value,)))?;
+    host.func_wrap("omit", |_, (flat, stored): (Gaps, Vec<Gaps>)| {
+        assert_eq!((flat, stored), (Gaps::default(), vec![Gaps::default()]));
+        Ok(())
+    })?;
     host.func_wrap("observe", |mut store, (value,): (String,)| {
         store.data_mut().1 = value;
         Ok(())
@@ -221,7 +239,7 @@ async fn async_record_returns_join_local_and_imported_arrays() -> Result<()> {
         r#"
         package test:imports;
         interface service { load: async func() -> list<string>; }
-        world app { import service; export run: async func(local: bool) -> string; }
+        world app { import service; export run: async func(local: bool) -> result<string, string>; }
     "#,
         "app",
         "async-record.ts",
@@ -257,10 +275,111 @@ async fn async_record_returns_join_local_and_imported_arrays() -> Result<()> {
         })?;
     let mut store = Store::new(&engine, ());
     let instance = linker.instantiate_async(&mut store, &component).await?;
-    let run = instance.get_typed_func::<(bool,), (String,)>(&mut store, "run")?;
+    let run = instance.get_typed_func::<(bool,), (Result<String, String>,)>(&mut store, "run")?;
     for (local, expected) in [(true, "cached"), (false, "loaded")] {
         let (name,) = run.call_async(&mut store, (local,)).await?;
-        assert_eq!(name, expected);
+        assert_eq!(name.as_deref(), Ok(expected));
+    }
+    Ok(())
+}
+
+#[derive(ComponentType, Lift, Lower, Clone, Debug, PartialEq)]
+#[component(record)]
+struct Entry {
+    label: String,
+    size: f64,
+}
+
+#[derive(ComponentType, Lift, Debug, PartialEq)]
+#[component(variant)]
+enum Choice {
+    #[component(name = "one")]
+    One(Entry),
+    #[component(name = "none")]
+    None,
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn hosts_exchange_the_declared_layout_of_a_widened_record() -> Result<()> {
+    let bytes = MemoryChecked.component(
+        r#"
+        package test:imports;
+        interface service {
+            record entry { label: string, size: f64 }
+            current: func() -> entry;
+            load: async func() -> entry;
+            store: func(entries: list<entry>) -> f64;
+        }
+        world app {
+            import service;
+            use service.{entry};
+            variant choice { one(entry), none }
+            export run: async func(widen: bool) -> result<string, string>;
+            export entries: func(added: entry) -> result<list<entry>, string>;
+            export choose: func(one: bool) -> result<choice, string>;
+        }
+    "#,
+        "app",
+        "widened.ts",
+        r#"
+        import { current, load, store } from 'test:imports/service';
+        import type { Choice, Entry } from './types/world';
+        function clear(entry: any) { entry.label = null; }
+        const kept: Entry = { label: 'kept', size: 1 };
+        export async function run(widen: boolean): Promise<string> {
+            const first = current();
+            const second = await load();
+            const total = store([first, second, kept]);
+            clear(first);
+            clear(second);
+            if (widen) clear(kept);
+            let failure = 'none';
+            try { store([kept]); } catch (error) { failure = (error as Error).name; }
+            return [total, JSON.stringify([first, second]), failure].join('|');
+        }
+        export function entries(added: Entry): Entry[] { return [kept, added]; }
+        export function choose(one: boolean): Choice {
+            return one ? { tag: 'one', val: kept } : { tag: 'none' };
+        }
+    "#,
+    )?;
+    let engine = async_engine()?;
+    let component = Component::new(&engine, bytes)?;
+    let mut linker = Linker::<()>::new(&engine);
+    let entry = |label: &str, size| Entry {
+        label: label.into(),
+        size,
+    };
+    let mut host = linker.instance("test:imports/service")?;
+    host.func_wrap("current", move |_, (): ()| Ok((entry("current", 2.0),)))?;
+    host.func_wrap_concurrent("load", move |_, (): ()| {
+        Box::pin(async move { Ok((entry("loaded", 3.0),)) })
+    })?;
+    host.func_wrap("store", |_, (entries,): (Vec<Entry>,)| {
+        assert!(entries.iter().all(|entry| !entry.label.is_empty()));
+        Ok((entries.iter().map(|entry| entry.size).sum::<f64>(),))
+    })?;
+    let mut store = Store::new(&engine, ());
+    let instance = linker.instantiate_async(&mut store, &component).await?;
+    let run = instance.get_typed_func::<(bool,), (Result<String, String>,)>(&mut store, "run")?;
+    let entries = instance
+        .get_typed_func::<(Entry,), (Result<Vec<Entry>, String>,)>(&mut store, "entries")?;
+    let choose =
+        instance.get_typed_func::<(bool,), (Result<Choice, String>,)>(&mut store, "choose")?;
+    let cleared = r#"[{"label":null,"size":2},{"label":null,"size":3}]"#;
+    for (widen, failure) in [(false, "none"), (true, "TypeError")] {
+        let (text,) = run.call_async(&mut store, (widen,)).await?;
+        assert_eq!(text, Ok(format!("6|{cleared}|{failure}")));
+        let (all,) = entries.call_async(&mut store, (entry("new", 4.0),)).await?;
+        let (one,) = choose.call_async(&mut store, (true,)).await?;
+        let (none,) = choose.call_async(&mut store, (false,)).await?;
+        assert_eq!(none, Ok(Choice::None));
+        if widen {
+            assert!(all.is_err() && one.is_err());
+        } else {
+            assert_eq!(all, Ok(vec![entry("kept", 1.0), entry("new", 4.0)]));
+            assert_eq!(one, Ok(Choice::One(entry("kept", 1.0))));
+        }
     }
     Ok(())
 }

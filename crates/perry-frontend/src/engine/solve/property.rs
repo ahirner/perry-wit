@@ -57,12 +57,11 @@ impl Probe {
 
     /// The question to deny before a built-in member is used without a lookup.
     /// Without a name, only the prototype matters.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures guards(reached, array, member, out)))]
-    pub(super) fn guarding(member: Option<NameId>, array: bool, reached: bool) -> Option<Self> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures guards(reached, member, out)))]
+    pub(super) fn guarding(member: Option<NameId>, reached: bool) -> Option<Self> {
         match member {
             _ if !reached => None,
-            Some(name) if !array => Some(Self::Hiding(name)),
-            Some(name) => Some(Self::Prototype(Property::Field(name))),
+            Some(name) => Some(Self::Hiding(name)),
             None => Some(Self::Prototype(Property::Any)),
         }
     }
@@ -100,7 +99,6 @@ pub(super) enum Write {
     Property(Option<OriginId>, Property),
     Reentry,
     Local(LocalId),
-    Decrement(LocalId),
     Call(InvocationId),
 }
 
@@ -509,6 +507,17 @@ impl Property {
 }
 
 impl Selector {
+    pub(super) fn reconfigured(self) -> Option<Property> {
+        let (Self::Member(Part::Getter | Part::Setter, key) | Self::Reconfigured(key)) = self
+        else {
+            return None;
+        };
+        match key {
+            Property::AnySymbol | Property::Symbol(_) => None,
+            _ => Some(key),
+        }
+    }
+
     pub(super) fn import_key(
         mut self,
         types: &mut TypeTable,

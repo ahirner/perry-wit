@@ -5,18 +5,22 @@ use crate::runtime::{Buffer, bytes};
 use crate::weak::Integrity;
 use core::ptr::{NonNull, null_mut};
 use perry_rt_sys::json::{ARRAY_PROTOTYPE, METADATA, NODE_FLAGS, keys};
-use perry_rt_sys::layout::{ElementKind, array, descriptor as d, record, variant};
+use perry_rt_sys::layout::{
+    ElementKind, array, descriptor as d, numeric::Integer, range::Range, record, variant,
+};
 
 pub(super) mod collections;
+mod lengths;
+mod typed;
+use typed::{elements, read_element};
+
+pub(super) use lengths::valid_length;
+pub(crate) use typed::typed_array_length;
+pub(super) use typed::{store_element, typed_elements};
 
 fn read_slot(origin: *mut u8, offset: u32, schema: *mut u8) -> *mut u8 {
-    let d::NativeValue { bits, tag } = unsafe {
-        d::NativeValue::read(
-            origin.add(offset as usize),
-            d::header(address(schema)).1.elements(),
-        )
-    };
-    reflection::box_slot(bits, tag, schema)
+    let bits = unsafe { *origin.add(offset as usize).cast::<u64>() };
+    reflection::box_slot(bits, schema)
 }
 
 unsafe fn field_descriptor(schema: *mut u8, index: u32) -> *mut u8 {
@@ -64,35 +68,26 @@ pub(super) fn store_field(view: Json, index: u32, value: Json) -> bool {
         let entry = field_descriptor(pointer(view, 12), index);
         let at = slot_address(pointer(view, 8), pointer(view, 12), index);
         let schema = word(entry, d::FIELD_SCHEMA as usize);
-        let Some((repr, bits)) = slot_bits(schema, value) else {
+        let Some(bits) = slot_bits(schema, value) else {
             return false;
         };
-        bits.write(at, repr.elements());
+        at.cast::<u64>().write(bits);
     }
     true
 }
 
 /// The bits of `value` in a slot of the schema `desc` describes; none when the slot's
 /// representation cannot hold `value`.
-fn slot_bits(desc: u32, value: Json) -> Option<(d::Repr, d::NativeValue)> {
+fn slot_bits(desc: u32, value: Json) -> Option<u64> {
     let schema = node(desc & d::SCHEMA_MASK as u32);
     // SAFETY: a schema descriptor names a live schema node.
     let (kind, repr) = unsafe { d::header(desc) };
-    let absent = d::Absent::from_json(tag(value));
-    if repr == d::Repr::Numeric {
-        let (tag, bits) = match absent {
-            Some(missing) => (missing.tag(), 0),
-            None => json_number(value)?.into_numeric(),
-        };
-        return Some((repr, d::NativeValue { tag, bits }));
-    }
-    let bits = match absent {
+    match d::Absent::from_json(tag(value)) {
         Some(missing) if missing.allowed(desc) => missing.bits(repr).map(d::Sentinel::payload),
         Some(d::Absent::Omitted) if kind == d::JSON_VALUE => Some(0),
         _ if kind == d::JSON_VALUE_UNION => union_slot(schema, value),
         _ => word_bits(schema, value),
-    };
-    Some((repr, d::NativeValue::word(bits?)))
+    }
 }
 
 /// The single-word payload of a concrete native slot or value-union case.
@@ -100,10 +95,23 @@ fn word_bits(schema: *mut u8, value: Json) -> Option<u64> {
     let tag = tag(value);
     // SAFETY: the compiler supplies a live schema descriptor.
     match unsafe { word(schema, 0) } {
-        d::NUMBER => json_number(value).map(|number| number.as_f64().to_bits()),
+        d::NUMBER => json_number(value).map(f64::to_bits),
         d::BOOLEAN => (tag == BOOLEAN).then(|| u64::from(std_json_truthy(value))),
         d::STRING => (tag == STRING).then(|| u64::from(address(value))),
         d::JSON_VALUE => Some(u64::from(address(value))),
+        kind @ (d::SIGNED_INT | d::UNSIGNED_INT) => {
+            let domain = Integer::new(unsafe { word(schema, 4) }, kind == d::SIGNED_INT)?;
+            if domain.bits() == 64 {
+                return exact_bits(reflection::bigint(value)?, domain.signed());
+            }
+            let number = json_number(value)?;
+            let integer = number as i64;
+            (integer as f64 == number && Range::point(integer.into()).fits(domain))
+                .then_some(integer as u64)
+        }
+        d::EXCEPTION => {
+            (tag == EXCEPTION).then(|| u64::from(address(unsafe { pointer(value, 8) })))
+        }
         _ => {
             let origin = std_json_native_origin(value, address(schema));
             (!origin.is_null()).then_some(u64::from(address(origin)))
@@ -134,31 +142,36 @@ unsafe fn allocate_native(size: u32, shape: *mut u8) -> *mut u8 {
     }
 }
 
-/// Preserve a value's native identity when storing it in a closed union.
-fn union_slot(schema: *mut u8, value: Json) -> Option<u64> {
-    let name = string_bytes(std_json_type_of(value));
+/// Allocate an empty tuple in the native layout that `schema` describes.
+unsafe fn native_tuple(schema: *mut u8) -> *mut u8 {
     unsafe {
         let count = word(schema, 4);
-        for index in 0..count {
-            let case = field_descriptor(schema, index);
-            let tag = pointer(case, 0);
-            if bytes(tag) != name {
-                continue;
-            }
-            let bits = word_bits(pointer(case, 4), value)?;
-            let layout = field_descriptor(schema, count);
-            let origin = allocate_native(variant::RETAINED_SIZE, pointer(layout, 0));
-            set_word(origin, variant::TAG as usize, address(tag));
-            if word(case, 8) != 0 {
-                set_word(origin, variant::OWNER as usize, bits as u32);
-            }
-            origin
-                .add(variant::VALUE as usize)
-                .cast::<u64>()
-                .write(bits);
-            return Some(u64::from(address(origin)));
-        }
-        None
+        let layout = field_descriptor(schema, count);
+        let tuple = allocate_native(word(layout, 0), pointer(layout, 4));
+        let order = (0..count).fold(0, perry_rt_sys::json::append_field);
+        set_word(tuple, record::ORDER as usize, order);
+        tuple
+    }
+}
+
+fn union_cases(schema: *mut u8) -> impl Iterator<Item = *mut u8> {
+    // SAFETY: the compiler supplies a live union descriptor.
+    unsafe { (0..word(schema, 4)).map(move |index| field_descriptor(schema, index)) }
+}
+
+pub(super) fn union_case(schema: *mut u8, union: u64) -> Option<*mut u8> {
+    // SAFETY: each case holds its name, schema and head.
+    let named = |head| union_cases(schema).find(|&case| unsafe { word(case, 8) } == head);
+    named(d::word_head(union)).or_else(|| named(d::NUMBER_HEAD))
+}
+
+fn union_slot(schema: *mut u8, value: Json) -> Option<u64> {
+    let name = string_bytes(std_json_type_of(value));
+    // SAFETY: each case holds its name, schema and head.
+    unsafe {
+        let case = union_cases(schema).find(|&case| bytes(pointer(case, 0)) == name)?;
+        let bits = word_bits(pointer(case, 4), value)?;
+        Some(d::boxed_word(word(case, 8), bits))
     }
 }
 
@@ -209,6 +222,20 @@ impl ArrayValue {
                 Self::Json(array) => object::length(array),
                 Self::Compiled { origin, .. } => word(origin, array::LEN as usize),
             }
+        }
+    }
+
+    pub(super) fn longest(self) -> u32 {
+        match self {
+            Self::Json(_) => u32::MAX,
+            Self::Compiled { .. } => array::dense_lengths().upper as u32,
+        }
+    }
+
+    pub(super) fn admits(self, value: Json) -> bool {
+        match self {
+            Self::Json(_) => true,
+            Self::Compiled { element, .. } => slot_bits(element, value).is_some(),
         }
     }
 
@@ -270,7 +297,7 @@ impl ArrayValue {
                 ..
             } => (origin, elements, element),
         };
-        let Some((_, bits)) = slot_bits(element, value) else {
+        let Some(bits) = slot_bits(element, value) else {
             return false;
         };
         // SAFETY: a live compiled array of the representation `elements`, which the hole
@@ -279,11 +306,10 @@ impl ArrayValue {
             if index >= word(origin, array::LEN as usize) {
                 perry_rt_sys::array_hole(origin, index, elements);
             }
-            let elements = array::Elements::decode(elements);
-            bits.write(
-                pointer(origin, array::DATA as usize).add((index * elements.stride()) as usize),
-                elements,
-            );
+            pointer(origin, array::DATA as usize)
+                .cast::<u64>()
+                .add(index as usize)
+                .write(bits);
             let holes = pointer(origin, array::HOLES as usize);
             if !holes.is_null() {
                 *holes.add((index / 8) as usize) &= !(1 << (index % 8));
@@ -298,10 +324,9 @@ impl ArrayValue {
 fn indexed_slot(origin: *mut u8, schema: *mut u8, index: u32) -> Option<*mut u8> {
     unsafe {
         if word(schema, 0) == d::ARRAY {
-            let stride = array::Elements::decode(word(schema, 8)).stride();
             let data = pointer(origin, array::DATA as usize);
             return array_present(origin, index)
-                .then(|| read_slot(data, index * stride, pointer(schema, 4)));
+                .then(|| read_slot(data, index * array::SLOT, pointer(schema, 4)));
         }
         if index < word(schema, 4) {
             return Some(field(origin, schema, index));
@@ -368,14 +393,11 @@ pub(crate) extern "C" fn std_json_promise_origin(value: Json) -> *mut u8 {
 pub(crate) unsafe extern "C" fn std_json_promise_value(value: Json) -> Json {
     unsafe {
         let payload = pointer(pointer(value, 12), 4);
-        let slot = pointer(value, 8).add(perry_rt_sys::layout::promise::VALUE as usize);
-        let (_, repr) = d::header(address(payload));
-        let slot = if repr == d::Repr::Numeric {
-            pointer(slot, 0)
-        } else {
-            slot
-        };
-        read_slot(slot, 0, payload)
+        read_slot(
+            pointer(value, 8),
+            perry_rt_sys::layout::promise::VALUE,
+            payload,
+        )
     }
 }
 
@@ -591,184 +613,6 @@ pub(super) fn element(value: Json, index: u32) -> Json {
     own_element(value, index).unwrap_or_else(|| properties::inherited_element(value, index))
 }
 
-fn elements(origin: *mut u8, schema: u32) -> Option<Elements> {
-    Some(Elements {
-        raw: origin,
-        kind: ElementKind::from_descriptor(schema)?,
-    })
-}
-
-// These internal entry points stay out of line so the linker can specialize
-// all callers, including indexed assignment and DefineOwnProperty.
-#[inline(never)]
-#[unsafe(export_name = "std_json_read_typed_element")]
-fn read_element(elements: Elements, index: u32) -> Option<NonNull<u8>> {
-    if elements.kind.bigint() {
-        let integer = elements.get_bigint(index)?;
-        NonNull::new(scalar_node(BIGINT, address(integer.cast())))
-    } else {
-        read_number(elements, index)
-    }
-}
-
-#[unsafe(export_name = "std_json_read_typed_element_number_views")]
-fn read_number(elements: Elements, index: u32) -> Option<NonNull<u8>> {
-    NonNull::new(std_json_from_number(elements.get(index)?))
-}
-
-#[unsafe(export_name = "std_json_read_typed_element_byte_views")]
-fn read_byte(elements: Elements, index: u32) -> Option<NonNull<u8>> {
-    read_number(Elements::bytes(elements.raw), index)
-}
-
-#[inline(never)]
-#[unsafe(export_name = "std_json_write_typed_element")]
-pub(super) fn store_element(elements: Elements, index: u32, value: Json) -> Option<()> {
-    if !elements.kind.bigint() {
-        return store_number(elements, index, value);
-    }
-    let integer = unsafe { reflection::std_json_to_element_bigint(value).as_ref() }?;
-    elements.set_bits(index, crate::bytes::bigint_bits(integer));
-    Some(())
-}
-
-#[unsafe(export_name = "std_json_write_typed_element_number_views")]
-fn store_number(elements: Elements, index: u32, value: Json) -> Option<()> {
-    elements.set(index, to_number(value)?);
-    Some(())
-}
-
-#[unsafe(export_name = "std_json_write_typed_element_byte_views")]
-fn store_byte(elements: Elements, index: u32, value: Json) -> Option<()> {
-    store_number(Elements::bytes(elements.raw), index, value)
-}
-
-pub(super) fn typed_elements(value: Json) -> Option<Elements> {
-    (tag(value) == VIEW)
-        .then(|| unsafe { elements(pointer(value, 8), word(pointer(value, 12), 0)) })?
-}
-
-pub(crate) fn typed_array_length(value: Json) -> Option<u32> {
-    typed_elements(value).map(Elements::length)
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_is_typed_array(value: Json) -> bool {
-    typed_elements(value).is_some()
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_typed_array_length(value: Json) -> f64 {
-    typed_array_length(value).map_or(-1.0, f64::from)
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_typed_array_bytes(value: Json) -> *mut u8 {
-    typed_elements(value).map_or(null_mut(), |elements| elements.raw)
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_typed_array_checked_length(value: Json) -> f64 {
-    typed_elements(value).map_or(-1.0, Elements::checked_length)
-}
-
-/// New views and copies keep the original element descriptor.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_typed_array_range(
-    value: Json,
-    start: f64,
-    end: f64,
-    copy_length: f64,
-) -> Json {
-    let Some(elements) = typed_elements(value) else {
-        return null_mut();
-    };
-    let origin = elements.range(start, end, copy_length);
-    if origin.is_null() {
-        return null_mut();
-    }
-    let result = native_view(address(origin), unsafe { word(value, 12) });
-    properties::inherit_typed_array_prototype(value, result);
-    result
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_is_bigint_array(value: Json) -> bool {
-    typed_elements(value).is_some_and(|elements| elements.kind.bigint())
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_typed_array_bigint_fill(
-    receiver: Json,
-    value: &perry_rt_sys::layout::Integer,
-    start: f64,
-    end: f64,
-) {
-    if let Some(elements) = typed_elements(receiver) {
-        elements.fill_bits(crate::bytes::bigint_bits(value), start, end);
-    }
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_typed_array_fill(
-    receiver: Json,
-    value: f64,
-    start: f64,
-    end: f64,
-) {
-    if let Some(elements) = typed_elements(receiver) {
-        elements.fill(value, start, end);
-    }
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_typed_array_set_from(receiver: Json, source: Json, offset: f64) {
-    if let (Some(target), Some(source)) = (typed_elements(receiver), typed_elements(source)) {
-        target.set_from(source, offset);
-    }
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_typed_array_join(
-    value: Json,
-    length: f64,
-    separator: *mut u8,
-) -> *mut u8 {
-    typed_elements(value).map_or(null_mut(), |elements| {
-        elements.join(length as u32, unsafe { bytes(separator) })
-    })
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn std_json_typed_array_fill_byte_views(
-    receiver: Json,
-    value: f64,
-    start: f64,
-    end: f64,
-) {
-    if let Some(elements) = typed_elements(receiver) {
-        crate::bytes::std_bytes_fill(elements.raw, value, start, end);
-    }
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn std_json_typed_array_set_from_byte_views(receiver: Json, source: Json, offset: f64) {
-    if let (Some(target), Some(source)) = (typed_elements(receiver), typed_elements(source)) {
-        crate::bytes::std_bytes_set_from(target.raw, source.raw, offset);
-    }
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn std_json_typed_array_join_byte_views(
-    value: Json,
-    length: f64,
-    separator: *mut u8,
-) -> *mut u8 {
-    typed_elements(value).map_or(null_mut(), |elements| unsafe {
-        crate::bytes::std_bytes_join(elements.raw, length, separator)
-    })
-}
-
 pub(super) fn indexed_length(value: Json) -> Option<u32> {
     array_length(value)
         .or_else(|| typed_array_length(value))
@@ -955,15 +799,7 @@ pub(super) fn property(value: Json, name: &[u8]) -> Option<*mut u8> {
             {
                 own_element(value, array_index(name)?)
             }
-            d::JSON_DICTIONARY => {
-                let schema = node(count);
-                let data = pointer(origin, array::DATA as usize);
-                (0..word(origin, array::LEN as usize)).rev().find_map(|i| {
-                    let entry = pointer(data, i as usize * 8);
-                    let key = reflection::std_json_display_plain(field(entry, schema, 0));
-                    (bytes(key) == name).then(|| field(entry, schema, 1))
-                })
-            }
+            d::JSON_DICTIONARY => Dictionary::of(value)?.value(name),
             d::JSON_VARIANT => {
                 let case = variant_case(origin, schema)?;
                 match name {
@@ -978,6 +814,82 @@ pub(super) fn property(value: Json, name: &[u8]) -> Option<*mut u8> {
                 }
             }
             _ => None,
+        }
+    }
+}
+
+/// A typed dictionary behind a view: rows of a key and a value.
+#[derive(Clone, Copy)]
+pub(super) struct Dictionary {
+    rows: *mut array::Header,
+    schema: *mut u8,
+}
+
+impl Dictionary {
+    pub(super) fn of(value: Json) -> Option<Self> {
+        let schema = native_schema(value, &[d::JSON_DICTIONARY])?;
+        // SAFETY: the origin of a dictionary view is its live array of rows.
+        let rows = unsafe { pointer(value, 8) }.cast();
+        Some(Self { rows, schema })
+    }
+
+    fn row(self, index: u32) -> (*mut u8, *mut u8) {
+        // SAFETY: `index` is a row of a live dictionary.
+        unsafe {
+            (
+                pointer((*self.rows).data.cast(), index as usize * 8),
+                pointer(self.schema, 4),
+            )
+        }
+    }
+
+    fn position(self, name: &[u8]) -> Option<u32> {
+        // SAFETY: the rows are live.
+        (0..unsafe { (*self.rows).len }).rev().find(|&index| {
+            let (row, entry) = self.row(index);
+            unsafe { bytes(reflection::std_json_display_plain(field(row, entry, 0))) == name }
+        })
+    }
+
+    fn value(self, name: &[u8]) -> Option<Json> {
+        let (row, entry) = self.row(self.position(name)?);
+        Some(field(row, entry, 1))
+    }
+
+    /// Whether the dictionary can hold `value`, which it then does under `key`.
+    pub(super) fn set(self, key: Json, value: Json) -> bool {
+        // SAFETY: the rows and their schema are live.
+        unsafe {
+            let entry = pointer(self.schema, 4);
+            let desc = word(field_descriptor(entry, 1), d::FIELD_SCHEMA as usize);
+            let Some(bits) = slot_bits(desc, value) else {
+                return false;
+            };
+            let row = match self.position(bytes(key)) {
+                Some(index) => self.row(index).0,
+                None => {
+                    let row = native_tuple(entry);
+                    slot_address(row, entry, 0)
+                        .cast::<u64>()
+                        .write(address(key).into());
+                    perry_rt_sys::append_reference(self.rows.cast(), row);
+                    row
+                }
+            };
+            slot_address(row, entry, 1).cast::<u64>().write(bits);
+        }
+        true
+    }
+
+    pub(super) fn remove(self, name: &[u8]) {
+        if let Some(index) = self.position(name) {
+            // SAFETY: `index` is a row, and the later rows move down by one.
+            unsafe {
+                let rows = &mut *self.rows;
+                let at = rows.data.add(index as usize);
+                at.copy_from(at.add(1), (rows.len - index - 1) as usize);
+                rows.len -= 1;
+            }
         }
     }
 }
@@ -1033,121 +945,6 @@ pub(super) fn array_present(origin: *mut u8, index: u32) -> bool {
     unsafe { !array::is_hole(pointer(origin, array::HOLES as usize), index) }
 }
 
-/// Truncate sparse override entries in `graph` above `length`, stopping above the highest
-/// non-configurable element (or any present element when `level >= Sealed`).
-fn kept_length_with(
-    graph: Json,
-    level: Integrity,
-    current: u32,
-    length: u32,
-    present: impl Fn(u32) -> bool,
-    delete_sparse: bool,
-) -> u32 {
-    if level < Integrity::Sealed && graph.is_null() {
-        return length;
-    }
-    let mut i = current;
-    while i > length {
-        i -= 1;
-        if !graph.is_null() {
-            let mut buf = [0u8; 10];
-            let name = Name::from_bytes(properties::index_bytes(i, &mut buf));
-            if let Some(member) = properties::own(graph, name) {
-                let flags = unsafe { object::attributes(graph, member) };
-                if level >= Integrity::Sealed || flags & member::PERMANENT != 0 {
-                    return i + 1;
-                }
-                if delete_sparse {
-                    unsafe { object::remove(graph, member) };
-                }
-                continue;
-            }
-        }
-        if level >= Integrity::Sealed && present(i) {
-            return i + 1;
-        }
-    }
-    length
-}
-
-/// Throw when the integrity level or per-element/length descriptors of the compiled `array`
-/// refuse a method's shortening of it to `length`.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_check_truncate(array: *mut u8, length: u32) {
-    let graph = crate::weak::graph(array);
-    let level = crate::weak::closed(array);
-    // SAFETY: a live compiled array.
-    let current = unsafe { word(array, array::LEN as usize) };
-    if kept_length_with(
-        graph,
-        level,
-        current,
-        length,
-        |index| array_present(array, index),
-        false,
-    ) != length
-    {
-        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::DeleteProperty));
-    } else if !properties::graph_length_writable(graph, level) && length < current {
-        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::AssignReadOnly));
-    }
-}
-
-/// The array length `number` converts to; None after Node's RangeError for another number.
-pub(super) fn valid_length(number: f64) -> Option<u32> {
-    let length = number as u32;
-    if f64::from(length) != number {
-        perry_rt_sys::raise_static!(crate::runtime::RANGE_ERROR, "Invalid array length");
-        return None;
-    }
-    Some(length)
-}
-
-/// `array.length = length` of a compiled array: checks read-only `length`, shortens down to any
-/// non-configurable element, then raises on failure and returns the length compiled code extends
-/// it to with holes.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_array_set_length(
-    array: *mut u8,
-    length: f64,
-    references: bool,
-) -> f64 {
-    let graph = crate::weak::graph(array);
-    let level = crate::weak::closed(array);
-    // SAFETY: a live compiled array.
-    let current = unsafe { word(array, array::LEN as usize) };
-    if !properties::graph_length_writable(graph, level) {
-        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::AssignReadOnly));
-        return f64::from(current);
-    }
-    let Some(length) = valid_length(length) else {
-        return 0.0;
-    };
-    if length < current {
-        let kept = kept_length_with(
-            graph,
-            level,
-            current,
-            length,
-            |index| array_present(array, index),
-            true,
-        );
-        // The collector traces the whole backing allocation, including slots past the new length.
-        // SAFETY: reference slots are eight bytes wide and the removed range was live.
-        unsafe {
-            if references && kept < current {
-                let data = pointer(array, array::DATA as usize).cast::<u64>();
-                core::ptr::write_bytes(data.add(kept as usize), 0, (current - kept) as usize);
-            }
-            set_word(array, array::LEN as usize, kept);
-        }
-        if kept != length {
-            perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::DeleteProperty));
-        }
-    }
-    f64::from(length)
-}
-
 #[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "__perry_helper")]
 unsafe extern "C" {
@@ -1192,7 +989,7 @@ pub(super) fn write_numeric_array(text: &mut Buffer, value: Json) -> bool {
             }
             if array_present(pointer(value, 8), i) {
                 let n = f64::from_bits(*array.data.add(i as usize));
-                writer::append_number(text, Number::Float(n));
+                writer::append_number(text, n);
             } else {
                 text.extend_from_slice(b"null");
             }

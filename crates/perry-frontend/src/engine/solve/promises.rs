@@ -4,66 +4,18 @@ use crate::source::{Adoption, CombinatorInput, Settlement};
 use perry_mir::Combinator;
 
 impl<'h, 'a> Solver<'h, 'a> {
-    pub(super) fn rejection_location(&mut self, value: LocId) -> LocId {
-        *self
-            .promise_rejections
-            .entry(value)
-            .or_insert_with(|| self.facts.alloc(Ty::BOTTOM))
+    pub(super) fn settle_promise(&mut self, promise: Ty, value: Ty, reason: Ty) {
+        let layout = TyKind::Promise(value, self.types.join_reasons(Ty::BOTTOM, reason));
+        self.types.store(promise, layout);
     }
 
-    pub(super) fn reject_cell(&mut self, value: LocId, reason: Ty) {
-        let rejected = self.rejection_location(value);
-        self.write_reason(rejected, reason);
-    }
-
-    pub(super) fn contextual_promise(
-        &mut self,
-        reader: InstanceId,
-        declared: Ty,
-        value: Ty,
-    ) -> Option<Ty> {
-        let (present, absence) = self.types.strip_nullish(declared);
-        let TyKind::Promise(fulfilled, _) = self.types.kind(present) else {
-            return None;
-        };
-        if value == Ty::DYNAMIC {
-            return Some(value);
-        }
-        if self.types.is_open(fulfilled) || !self.types.is_promise_ty(value) {
-            return None;
-        }
-        let (value, _) = self.types.strip_nullish(value);
-        let layout = self.promise_layout(reader, fulfilled, value);
-        Some(self.types.with_absences(layout, absence))
-    }
-
-    pub(super) fn promise_layout(&mut self, reader: InstanceId, declared: Ty, promise: Ty) -> Ty {
-        let actual = self.awaited_type(reader, promise);
-        if actual == Ty::BOTTOM {
-            return actual;
-        }
-        if actual == Ty::DYNAMIC {
-            return promise;
-        }
-        let fulfilled = self.result_layout(reader, declared, actual);
-        let reason = self.promise_reason(reader, promise);
-        self.types.promise_rejecting(fulfilled, reason)
-    }
-
-    pub(super) fn promise_reason(&mut self, reader: InstanceId, ty: Ty) -> Ty {
+    pub(super) fn promise_reason(&mut self, ty: Ty) -> Ty {
         match self.types.kind(ty) {
             TyKind::Promise(_, reason) => reason,
-            TyKind::Cell {
-                loc,
-                kind: CellKind::Promise,
-            } => {
-                let rejected = self.rejection_location(loc);
-                self.facts.read_storage(reader, rejected).1
-            }
             TyKind::Union(_) => {
                 let mut reason = Ty::BOTTOM;
-                for alt in self.types.alternatives(&ty).to_vec() {
-                    let next = self.promise_reason(reader, alt);
+                for alt in self.types.alternatives(ty).to_vec() {
+                    let next = self.promise_reason(alt);
                     reason = self.types.join_reasons(reason, next);
                 }
                 reason
@@ -74,57 +26,19 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// A fixed storage layout can discard the source's rejection type, including in an aggregate.
-    pub(super) fn observe_erased_rejections(&mut self, reader: InstanceId, source: Ty, target: Ty) {
-        if source == target || !self.types.may_store_promise(target) {
-            return;
-        }
-        if let TyKind::Promise(value, allowed) = self.types.kind(target)
-            && self.types.is_promise_ty(source)
-        {
-            let reason = self.promise_reason(reader, source);
-            if self.types.join_reasons(allowed, reason) != allowed {
-                self.observe_exception(reason);
-            }
-            let inner = self.awaited_type(reader, source);
-            if inner != value && self.types.may_store_promise(value) {
-                self.observe_promise_rejections(reader, &[inner]);
-            }
-        } else {
-            self.observe_promise_rejections(reader, &[source]);
-        }
-    }
-
     /// These promises expose their original rejection, including through nested containers.
-    pub(super) fn observe_promise_rejections(&mut self, reader: InstanceId, values: &[Ty]) {
-        let mut pending = values.to_vec();
-        let mut seen = BitSet::default();
-        while let Some(ty) = pending.pop() {
-            if !seen.insert(ty.index()) {
-                continue;
-            }
-            match self.types.kind(ty) {
-                TyKind::Cell { loc, kind } => {
-                    if kind.is_promise() {
-                        let reason = self.promise_reason(reader, ty);
-                        self.observe_exception(reason);
-                    }
-                    pending.push(self.facts.read_storage(reader, loc).1);
+    pub(super) fn observe_promise_rejections(&mut self, values: &[Ty]) {
+        let mut reasons = Vec::new();
+        for &value in values {
+            self.types.holds(value, &mut |types, ty| {
+                if let TyKind::Promise(_, reason) = types.kind(ty) {
+                    reasons.push(reason);
                 }
-                TyKind::Promise(value, reason) => {
-                    self.observe_exception(reason);
-                    pending.push(value);
-                }
-                kind @ (TyKind::Object { .. }
-                | TyKind::Tuple(_)
-                | TyKind::Union(_)
-                | TyKind::Variant(_)
-                | TyKind::Array(_)
-                | TyKind::Generic { .. }) => {
-                    pending.extend(self.types.children(kind));
-                }
-                _ => {}
-            }
+                false
+            });
+        }
+        for reason in reasons {
+            self.observe_exception(reason);
         }
     }
 
@@ -148,7 +62,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             Resolve(_) => {
                 let (plan, reason) = self.adoption(s.inst, first, 0, Adoption::Observe)?;
                 self.record_site(s.inst, expr, SiteResolution::Static(Resolve(plan)));
-                (plan.value(), reason)
+                let settled = self.types.promise_rejecting(plan.value(), reason);
+                let promise = self.created(s.inst, expr, settled);
+                if let ([value], TyKind::Promise(slot, _)) = (args, self.types.kind(promise))
+                    && matches!(plan, Settlement::Direct(_))
+                {
+                    self.record_coercion(s.inst, value, first, slot);
+                }
+                return Ok(promise);
             }
             Reject => {
                 self.record_site(s.inst, expr, SiteResolution::Static(Reject));
@@ -158,7 +79,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 (Ty::NEVER, self.caught_reason(first).unwrap_or(first))
             }
             Combine(combinator, _) => {
-                let source = self.resolve_cell_read(s.inst, first);
+                let source = self.settled(first);
                 if source == Ty::BOTTOM {
                     return Ok(Ty::BOTTOM);
                 }
@@ -217,8 +138,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return Ok(None);
         }
-        let Some(item) = builtins::iterated_element(self.ctx, self.decls, self.types, source)
-        else {
+        let Some(item) = self.iterated_item(source) else {
             return Ok(None);
         };
         let mut item = self.element_read(reader, operand, source, item);
@@ -231,7 +151,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             item = if collection {
                 Ty::DYNAMIC
             } else {
-                self.resolve_cell_read(reader, item)
+                self.settled(item)
             };
         }
         let action = match combinator {
@@ -266,36 +186,33 @@ impl<'h, 'a> Solver<'h, 'a> {
         args: &'h [Expr],
         byte_offset: u32,
     ) -> Result<Ty> {
-        let (value_loc, settlers) = self.settlement(s.inst, expr)?;
+        let (promise, settlers) = self.settlement(s.inst, expr)?;
         let handles = self.settlement_arguments(settlers);
         let exec_ty = self
             .eval_args(s, args)?
             .first()
             .copied()
             .unwrap_or(Ty::VOID);
-        let promise_cell = self.types.cell(value_loc, CellKind::Promise);
         if exec_ty == Ty::BOTTOM {
-            return Ok(promise_cell);
+            return Ok(promise);
         }
         if let Some((executor, _)) =
             self.resolve_callback_call(s, exec_ty, None, &handles, byte_offset)?
         {
-            self.record_executor(s.inst, expr, value_loc, executor, settlers);
+            self.record_executor(s.inst, expr, promise, executor, settlers);
         }
-        Ok(promise_cell)
+        Ok(promise)
     }
 
-    fn settlement(&mut self, inst: InstanceId, expr: &Expr) -> Result<(LocId, [FunctionValue; 2])> {
+    fn settlement(&mut self, inst: InstanceId, expr: &Expr) -> Result<(Ty, [FunctionValue; 2])> {
         let settlers = self
             .index
             .expressions
             .index(expr)
             .and_then(|i| self.index.settlers.get(i))
             .ok_or_else(|| Diagnostic::internal("missing promise settlement site"))?;
-        let (entry, value_loc, _) = self.storage_site(inst, expr, CellKind::Promise)?;
-        entry
-            .resolution
-            .get_or_insert(SiteResolution::Cell(value_loc));
+        let promise = TyKind::Promise(Ty::BOTTOM, Ty::BOTTOM);
+        let promise = self.constructed(inst, expr, promise)?;
         let [resolve, reject] = settlers.map(|template| {
             self.function_value(
                 inst,
@@ -305,7 +222,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 },
             )
         });
-        Ok((value_loc, [resolve?, reject?]))
+        Ok((promise, [resolve?, reject?]))
     }
 
     fn settlement_arguments(&mut self, settlers: [FunctionValue; 2]) -> [Ty; 2] {
@@ -323,12 +240,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         inst: InstanceId,
         expr: &Expr,
-        value_loc: LocId,
+        promise: Ty,
         call: CallTarget,
         settlers: [FunctionValue; 2],
     ) {
         let reason = self.call_throws(inst, call);
-        self.reject_cell(value_loc, reason);
+        self.settle_promise(promise, Ty::BOTTOM, reason);
         let supplied = match call.callee() {
             Some(FunctionTarget::Direct(target) | FunctionTarget::Closure(target)) => self
                 .index
@@ -342,7 +259,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             inst,
             expr,
             SiteResolution::Promise {
-                value_loc,
+                promise,
                 executor: PromiseExecutor { call, handles },
             },
         );
@@ -358,7 +275,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(false);
         }
         if matches!(self.types.kind(ty), TyKind::Union(_)) {
-            for alt in self.types.alternatives(&ty).to_vec() {
+            for alt in self.types.alternatives(ty).to_vec() {
                 if self.may_have_then(reader, alt, offset)? {
                     return Ok(true);
                 }
@@ -381,7 +298,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(true);
             }
             self.class_field_loc(class, "then")
-                .map(|loc| self.facts.read_storage(reader, loc).1)
+                .map(|loc| self.read_slot(reader, loc))
         } else if let Some(props) = self.object_props_of(ty) {
             props
                 .into_iter()
@@ -427,15 +344,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         action: Adoption,
     ) -> Result<Option<(CombinatorInput, Ty)>> {
         if self.types.is_promise_ty(input) {
-            let payload = self.awaited_type(reader, input);
+            let payload = self.awaited_type(input);
             if action == Adoption::Observe || !self.may_have_then(reader, payload, offset)? {
                 return Ok(Some((
                     Settlement::Native(payload),
-                    self.promise_reason(reader, input),
+                    self.promise_reason(input),
                 )));
             }
         } else {
-            let ty = self.resolve_cell_read(reader, input);
+            let ty = self.settled(input);
             if !self.may_have_then(reader, ty, offset)? {
                 return Ok(Some((Settlement::Direct(input), Ty::BOTTOM)));
             }
@@ -577,19 +494,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(Ty::VOID)
     }
 
-    pub(super) fn awaited_type(&mut self, inst: InstanceId, ty: Ty) -> Ty {
+    pub(super) fn awaited_type(&mut self, ty: Ty) -> Ty {
         match self.types.kind(ty) {
-            TyKind::Promise(value, _) => self.awaited_type(inst, value),
-            TyKind::Cell {
-                loc,
-                kind: CellKind::Promise,
-            } => {
-                let value = self.facts.read_storage(inst, loc).1;
-                self.awaited_type(inst, value)
-            }
+            TyKind::Promise(value, _) => self.awaited_type(value),
             TyKind::Union(_) => self
                 .try_map_children(ty, |solver, child| {
-                    let value = solver.awaited_type(inst, child);
+                    let value = solver.awaited_type(child);
                     (value != Ty::BOTTOM).then_some(value).ok_or(())
                 })
                 .unwrap_or(Ty::BOTTOM),

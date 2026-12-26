@@ -1,4 +1,4 @@
-use super::{Demand, Fact, Integer, Range};
+use super::{Demand, Fact, Feedback, Integer, Range, Repr};
 use crate::{Absence, join::Monotone};
 
 /// Promise states possible now or after settlement. No bits means no producer reached the value.
@@ -100,9 +100,13 @@ impl ValueState {
         self.demand.advance(d)
     }
 
-    pub(super) fn update(&mut self, input: ValueFacts, specialize: bool) -> (bool, bool) {
+    pub(super) fn update(
+        &mut self,
+        input: ValueFacts,
+        representation: Representation,
+    ) -> (bool, bool) {
         let before = self.facts();
-        let (_, widened) = self.facts.join(input, Representation::Value { specialize });
+        let (_, widened) = self.facts.merge(input, self.demand, representation);
         (before != self.facts(), widened)
     }
 }
@@ -121,8 +125,9 @@ pub(super) struct ValueFacts {
 
 #[derive(Clone, Copy)]
 pub(super) enum Representation {
-    Value { specialize: bool },
-    Storage,
+    Computed,
+    Merged,
+    Stored,
 }
 
 impl ValueFacts {
@@ -150,70 +155,68 @@ impl ValueFacts {
     }
 
     pub(super) fn joined_domain(self, other: Self) -> Fact {
-        let (integer, extra) = match (self.domain, other.domain) {
+        let integer = match (self.domain, other.domain) {
             (Fact::Bottom, fact) | (fact, Fact::Bottom) => return fact,
-            (Fact::Numeric, _) | (_, Fact::Numeric) => return Fact::Numeric,
-            (Fact::Original, fact) | (fact, Fact::Original) => {
-                return if fact.needs_lossless_64() {
-                    Fact::Numeric
-                } else {
-                    Fact::Original
-                };
-            }
+            (Fact::Original, _) | (_, Fact::Original) => return Fact::Original,
             (Fact::Literal, Fact::Literal) => return Fact::Literal,
-            (Fact::Literal, Fact::Integer(i)) => (i, self.range),
-            (Fact::Integer(i), Fact::Literal) => (i, other.range),
-            (Fact::Integer(a), Fact::Integer(b)) => (a, Range::Bounds(b.limits())),
+            (Fact::Integer(a), Fact::Integer(b)) if let Some(common) = a.exact_common(b) => {
+                return Fact::Integer(common);
+            }
+            (Fact::Literal, Fact::Integer(i)) | (Fact::Integer(i), _) => i,
         };
-        match extra {
+        match self.range.join(other.range) {
             Range::Bottom => Fact::Integer(integer),
-            Range::Unknown => Fact::Numeric,
-            Range::Bounds(interval) => match interval.include(integer) {
-                Some(domain) => Fact::Integer(domain),
-                None => Fact::Numeric,
-            },
+            Range::Unknown => Fact::Original,
+            Range::Bounds(held) => held.register(integer).map_or(Fact::Original, Fact::Integer),
         }
     }
 
-    /// Returns whether facts changed and whether an interval widened. Storage joins widen
-    /// immediately, while SSA values and return summaries allow one exact expansion first.
+    fn held_by(self, demand: Demand) -> Self {
+        match (self.domain, demand, demand.register()) {
+            (Fact::Literal, Demand::Truncated(_), Some(register)) if !self.range.fits(register) => {
+                Self {
+                    domain: Fact::Integer(register),
+                    range: Range::of(Some(register)),
+                    ..self
+                }
+            }
+            _ => self,
+        }
+    }
+
+    pub(super) fn merge(
+        &mut self,
+        other: Self,
+        demand: Demand,
+        representation: Representation,
+    ) -> (bool, bool) {
+        let before = *self;
+        *self = self.held_by(demand);
+        let (_, widened) = self.join(other.held_by(demand), representation);
+        (before != *self, widened)
+    }
+
+    /// Returns whether facts changed and whether an interval widened.
     pub(super) fn join(&mut self, other: Self, representation: Representation) -> (bool, bool) {
         let common = self.joined_domain(other);
-        let (use_original, widen) = match representation {
-            Representation::Value { specialize } => {
-                (!specialize && common == Fact::Numeric, self.expanded)
+        let (domain, feedback) = match (representation, common) {
+            (Representation::Computed, _) => (common, Feedback::Impossible),
+            (Representation::Merged, _) if !self.expanded => (common, Feedback::Impossible),
+            (Representation::Stored, Fact::Integer(integer)) if !Repr::F64.holds(integer) => {
+                (Fact::Original, Feedback::Possible)
             }
-            // A common integer can be wider than every input (e.g. I32 and U32).
-            Representation::Storage => (
-                common.needs_lossless_64()
-                    && !self.domain.needs_lossless_64()
-                    && !other.domain.needs_lossless_64(),
-                true,
-            ),
+            _ => (common, Feedback::Possible),
         };
         let before = *self;
-        self.domain = if use_original { Fact::Original } else { common };
+        self.domain = domain;
         self.presence = self.presence.join(other.presence);
         self.regex = self.regex.join(other.regex);
         self.outcome = self.outcome.join(other.outcome);
 
         let hull = self.range.join(other.range);
-        self.range = match (self.range, hull) {
-            (Range::Bounds(old), Range::Bounds(mut next)) if old != next => {
-                if widen {
-                    let (_, limits) = next.coverage();
-                    if next.lower < old.lower {
-                        next.lower = limits.lower;
-                    }
-                    if next.upper > old.upper {
-                        next.upper = limits.upper;
-                    }
-                }
-                self.expanded = true;
-                Range::Bounds(next)
-            }
-            _ => hull,
-        };
+        self.expanded |=
+            matches!((self.range, hull), (Range::Bounds(old), Range::Bounds(next)) if old != next);
+        self.range = self.range.widen(other.range, feedback);
         (*self != before, self.range != hull)
     }
 }

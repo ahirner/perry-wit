@@ -31,10 +31,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         let result = match variant.payload_type(ctx, tags.as_ref()) {
             Ok(ty) => ty,
             Err(NoConsensus::Empty) => void_type(ctx),
-            Err(NoConsensus::Mixed) => bail_diag!(
-                codes::TYPE_MISMATCH,
-                "narrow a heterogeneous variant by its tag before reading val"
-            ),
+            Err(NoConsensus::Mixed) => {
+                drop(variant);
+                return self.named_property(ctx, value, field);
+            }
         };
         drop(variant);
         Ok(self.emit_value(VariantPayloadOp::new(ctx, value, result), ctx))

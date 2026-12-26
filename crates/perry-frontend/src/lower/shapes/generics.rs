@@ -55,7 +55,7 @@ impl<'h> Shapes<'h, Preparing<'_>> {
             })?;
             (written, value)
         };
-        let application = (ShapeKey::Application(key), self.types.wit_input);
+        let application = (ShapeKey::Application(key), self.types.input);
         if let Some(&Some(ty)) = self.types.projections.get(&application) {
             return Ok(ty);
         }
@@ -64,13 +64,7 @@ impl<'h> Shapes<'h, Preparing<'_>> {
             codes::UNSUPPORTED_TYPE,
             "generic type instantiation expands indefinitely: {base}"
         );
-        let record = match self.types.source.kind(value) {
-            TyKind::Union(arms) => {
-                let arms = self.types.source.ty_slice(arms).to_vec();
-                self.discriminated_record(ctx, &arms)
-            }
-            _ => self.types.source.closed_record(value),
-        };
+        let record = self.types.source.closed_record(value);
         let alias = record.is_none().then_some(key);
         if alias.is_some()
             && self

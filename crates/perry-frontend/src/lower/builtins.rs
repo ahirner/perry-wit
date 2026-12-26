@@ -318,7 +318,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.load(ctx, slot)
             }
             Intrinsic::MathHypot => {
-                let input = self.iterable_input(ctx, array)?;
+                let input = self.iterable_input(ctx, array, None)?;
                 let numbers = self.collect_items(ctx, input, |b, ctx, item, _, _| {
                     b.convert_number(ctx, item, Intrinsic::JsonToNumber)
                         .map(super::control_flow::ArrayOutput::Item)

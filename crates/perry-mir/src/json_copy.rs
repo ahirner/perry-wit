@@ -14,7 +14,7 @@ use pliron::utils::table::{HMap, HSet};
 use pliron::value::Value;
 
 use crate::intrinsics::{Intrinsic, JsonStringifyOp, intrinsic_of};
-use crate::optional::{UnwrapOp, absence, present_type};
+use crate::optional::{UnwrapOp, absence};
 use crate::types::RecordType;
 use crate::{Absent, JsonSchema};
 use perry_abi::layout::descriptor::{COPY_ELEMENT, COPY_FIELD, COPY_ROOT, Repr};
@@ -309,9 +309,7 @@ impl JsonCopyPlan {
                 let mut shapes = HSet::new();
                 for (_, payload) in variant.cases() {
                     let child = if let Some(ty) = *payload {
-                        if !shapes.insert(PayloadShape::of(ctx, ty))
-                            || present_type(ctx, ty).deref(ctx).is::<crate::NumericType>()
-                        {
+                        if !shapes.insert(PayloadShape::of(ctx, ty)) {
                             return None;
                         }
                         contained((ty, ty))

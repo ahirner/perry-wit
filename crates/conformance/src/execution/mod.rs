@@ -517,10 +517,6 @@ impl Executor {
         let path = directory.join("case.ts");
         if matches!(case, Case::Reject { .. }) {
             Ok(Outcome::Compile("expected source-domain rejection".into()))
-        } else if let Case::Aggregate(agg) = case
-            && agg.uses_wide_exact_int()
-        {
-            Ok(agg.expected_outcome())
         } else if matches!(case, Case::Command { .. }) {
             Ok(Outcome::Command(command(
                 Command::new("node")

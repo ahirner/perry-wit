@@ -31,14 +31,14 @@ impl FunctionLowering<'_, '_> {
         );
         let values = operands
             .iter()
-            .map(|mir| self.mapped_value(ctx, *mir))
+            .map(|mir| self.mapped(ctx, *mir))
             .collect::<Result<Vec<_>>>()?;
         let mut references = Vec::new();
-        for (mir, value) in operands.iter().zip(&values) {
+        for (mir, &value) in operands.iter().zip(&values) {
             // A pending host call outlives the activation and captures its own roots.
             let rooted = self.root_frame.slot(mir).is_some() || self.frame_or_static(ctx, mir);
-            if (import.asynchronous || !rooted) && repr(ctx, mir.get_type(ctx))? == Repr::Ref {
-                references.push(value.scalar()?);
+            if (import.asynchronous || !rooted) && is_traced(ctx, mir.get_type(ctx))? {
+                references.push(value);
             }
         }
         let mark = if references.is_empty() {
@@ -84,7 +84,7 @@ impl FunctionLowering<'_, '_> {
             let bytes = self.i32_const(ctx, size as i32);
             self.alloc(ctx, bytes)
         });
-        for (index, ((abi, mir), value)) in
+        for (index, ((abi, mir), &value)) in
             import.params.iter().zip(&operands).zip(&values).enumerate()
         {
             let target = match param_area {
@@ -94,19 +94,19 @@ impl FunctionLowering<'_, '_> {
             if let AbiKind::Future { payload, anchor } = &abi.ty.kind
                 && call.carries_fulfilled(ctx, index)
             {
-                let handle = self.lower_fulfilled_future(ctx, payload, anchor, *mir, *value);
+                let handle = self.lower_fulfilled_future(ctx, payload, anchor, *mir, value);
                 let mut target = target;
                 target.write(self, ctx, MemKind::I32, 0, handle);
             } else {
                 self.lower_abi(
                     ctx,
                     &abi.ty,
-                    BoundaryValue::Native(mir.get_type(ctx), *value),
+                    BoundaryValue::Native(mir.get_type(ctx), value),
                     target,
                 )?;
             }
             if index == 0 && single_move {
-                self.boundary_tx.moved_owner = Some(value.scalar()?);
+                self.boundary_tx.moved_owner = Some(value);
             }
         }
         if let Some(area) = param_area {
@@ -210,7 +210,7 @@ impl FunctionLowering<'_, '_> {
             }
         }
         if single_borrow {
-            let owner = values[0].scalar()?;
+            let owner = values[0];
             self.runtime_void(ctx, Runtime::ResourceBorrowLeave, vec![owner]);
         }
         self.finish_resources(ctx);

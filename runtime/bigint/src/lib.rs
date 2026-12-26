@@ -15,14 +15,11 @@ pub(crate) unsafe extern "C" fn std_bigint_parse(data: *const u8, len: usize) ->
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_bigint_number_order(value: &Integer, tag: i32, bits: u64) -> f64 {
-    let Ok(tag) = runtime::layout::numeric::Tag::try_from(tag) else {
-        perry_rt_sys::raise_static!(runtime::TYPE_ERROR, "Invalid numeric tag");
-        return f64::NAN;
-    };
-    order_number(value, runtime::number::Number::from_numeric(tag, bits))
-        .map_or(f64::NAN, |order| f64::from(order as i8))
+pub(crate) extern "C" fn std_bigint_number_order(value: &Integer, number: f64) -> f64 {
+    order_number(value, number).map_or(f64::NAN, |order| f64::from(order as i8))
 }
+
+const MAX_BITS: u64 = 1 << 30;
 
 fn bigint(value: &Integer) -> BigInt {
     let sign = if value.negative == 0 {
@@ -71,38 +68,28 @@ fn parse_digits(input: &[u8]) -> Option<&'static mut Integer> {
     Some(store(if negative { -value } else { value }))
 }
 
-fn order_number(integer: &Integer, number: runtime::number::Number) -> Option<Ordering> {
-    use runtime::number::Number::*;
-    let value = bigint(integer);
-    Some(match number {
-        Signed(n) => value.cmp(&n.into()),
-        Unsigned(n) => value.cmp(&n.into()),
-        Float(n) if n.is_nan() => return None,
-        Float(n) if n.is_infinite() => 0.0f64.partial_cmp(&n)?,
-        Float(n) => value
-            .cmp(&BigInt::from_f64(n)?)
-            .then_with(|| libm::trunc(n).total_cmp(&n)),
-    })
+fn order_number(integer: &Integer, number: f64) -> Option<Ordering> {
+    if !number.is_finite() {
+        return 0.0f64.partial_cmp(&number);
+    }
+    Some(
+        bigint(integer)
+            .cmp(&BigInt::from_f64(number)?)
+            .then_with(|| libm::trunc(number).total_cmp(&number)),
+    )
 }
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_bigint_from_number(value: f64) -> *mut Integer {
-    if !value.is_finite()
-        || libm::trunc(value) != value
-        || libm::fabs(value) >= 18446744073709551616.0
-    {
+    let integer = BigInt::from_f64(value).filter(|_| libm::trunc(value) == value);
+    let Some(integer) = integer else {
         perry_rt_sys::raise_static!(
             runtime::RANGE_ERROR,
-            "BigInt conversion requires an integer within the 64-bit transport domain"
+            "The number cannot be converted to a BigInt because it is not an integer"
         );
         return ptr::null_mut();
-    }
-    store(BigInt::from(value as i128))
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_bigint_negate(value: &Integer) -> *mut Integer {
-    store(-bigint(value))
+    };
+    store(integer)
 }
 
 macro_rules! binary {
@@ -118,6 +105,33 @@ binary!(std_bigint_add, +);
 #[cfg(not(target_arch = "wasm32"))]
 binary!(std_bigint_sub, -);
 binary!(std_bigint_mul, *);
+binary!(std_bigint_and, &);
+binary!(std_bigint_or, |);
+binary!(std_bigint_xor, ^);
+
+fn shift(value: &Integer, count: &Integer, left: bool) -> *mut Integer {
+    let grows = left == (count.negative == 0) && !value.is_zero();
+    let distance = bigint(count).magnitude().to_u64().unwrap_or(u64::MAX);
+    let value = bigint(value);
+    if !grows {
+        return store(value >> distance);
+    }
+    if distance >= MAX_BITS {
+        perry_rt_sys::raise_static!(runtime::RANGE_ERROR, "Maximum BigInt size exceeded");
+        return ptr::null_mut();
+    }
+    store(value << distance)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_bigint_shl(a: &Integer, b: &Integer) -> *mut Integer {
+    shift(a, b, true)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_bigint_shr(a: &Integer, b: &Integer) -> *mut Integer {
+    shift(a, b, false)
+}
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_bigint_compare(a: &Integer, b: &Integer) -> i32 {
@@ -146,7 +160,7 @@ pub(crate) extern "C" fn std_bigint_rem(a: &Integer, b: &Integer) -> *mut Intege
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_bigint_pow(base: &Integer, power: &Integer) -> *mut Integer {
     if power.negative != 0 {
-        perry_rt_sys::raise_static!(runtime::RANGE_ERROR, "Negative exponent");
+        perry_rt_sys::raise_static!(runtime::RANGE_ERROR, "Exponent must be positive");
         return ptr::null_mut();
     }
     if power.is_zero() {

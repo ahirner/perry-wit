@@ -1,9 +1,11 @@
 /// The array index a key names (a canonical decimal below 2³² − 1), if any.
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |i: u32| out == Some(i) <==> #[trigger] array_position(key@, i)))]
 pub fn array_index(key: &[u8]) -> Option<u32> {
     if key.is_empty() || key.len() > 10 || (key[0] == b'0' && key.len() > 1) {
         return None;
     }
     let mut value = 0u64;
+    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant digits(key@.take(it.index@)), value == read(key@.take(it.index@)), value < power(it.index@ as nat)))]
     for &digit in key {
         let n = digit.wrapping_sub(b'0');
         if n > 9 {

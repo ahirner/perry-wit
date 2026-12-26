@@ -232,7 +232,7 @@ impl<'h> Solver<'h, '_> {
             let Some(loc) = self.local_location(inst, local) else {
                 continue;
             };
-            let ty = self.facts.read_storage(inst, loc).1;
+            let ty = self.read_slot(inst, loc);
             if ty == Ty::BOTTOM {
                 continue;
             }
@@ -330,17 +330,19 @@ impl<'h> Solver<'h, '_> {
         let Some(loc) = self.local_location(site.owner, local) else {
             return Provenance::UNKNOWN;
         };
-        self.facts
-            .subscriptions
-            .read(site.owner, Fact::Storage(loc));
-        self.facts.values[loc].origin
+        self.subscribed_value(site.owner, loc).0.origin
     }
 
     pub(super) fn spread_element(&mut self, site: Site, source: &Expr) -> Value {
         let from = self.input_at(site, source);
         let origin = self.iterator_item(site, from, None);
-        let ty = self.types.listed(from.ty).unwrap_or(Ty::BOTTOM);
+        let ty = self.listed_element(from.ty).unwrap_or(Ty::BOTTOM);
         Value { ty, origin }
+    }
+
+    pub(super) fn listed_element(&mut self, list: Ty) -> Option<Ty> {
+        let stored = self.settled(list);
+        self.types.listed(stored)
     }
 
     fn stored_items(&mut self, site: Site, base: Provenance, items: &[Expr], tuple: bool) {
@@ -481,7 +483,7 @@ impl<'h> Solver<'h, '_> {
         mut visit: impl FnMut(&mut Self, Site) -> Value,
     ) -> Provenance {
         let mut keys = None;
-        if !self.observations.bindings.0.is_empty() {
+        if self.observations.bindings.iter().next().is_some() {
             perry_hir::walker::walk_expr_children(expr, &mut |child| {
                 if keys.is_none() {
                     keys = self.enumeration(child);
@@ -613,94 +615,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    pub(in crate::engine::solve) fn constrain_record(
-        &mut self,
-        reader: InstanceId,
-        origins: Provenance,
-        view: Ty,
-    ) {
-        if origins.members() == Members::Empty {
-            return;
-        }
-        self.constrain_fields(reader, origins, view, &mut Vec::new());
-    }
-
-    fn constrain_fields(
-        &mut self,
-        reader: InstanceId,
-        origins: Provenance,
-        view: Ty,
-        seen: &mut Vec<(OriginId, Ty)>,
-    ) {
-        let view = self.types.strip_nullish(view).0;
-        let layout = match self.types.kind(view) {
-            array @ TyKind::Array(_) => array,
-            _ => {
-                let Some(props) = self.structural_record(view) else {
-                    return;
-                };
-                TyKind::Object { props, index: None }
-            }
-        };
-        self.for_origins(origins, |solver, id| {
-            let object = &solver.facts.origins.objects[id];
-            if !matches!(object.name, Origin::Alloc(_))
-                || matches!(
-                    solver.allocation_site(id),
-                    Some(SiteResolution::ClassNew(_))
-                )
-                || seen.contains(&(id, view))
-            {
-                return;
-            }
-            seen.push((id, view));
-            solver.facts.subscriptions.read(reader, Fact::Origin(id));
-            let mut rows = Cursor::All(object.slots);
-            while let Some((key, slot)) = rows.entry(&solver.facts.origins.slots) {
-                let target = match (key, layout) {
-                    (Member(Data, Property::Field(name)), TyKind::Object { props, .. }) => {
-                        let Some((_, field)) = solver.types.matching_field(props, 0, name) else {
-                            continue;
-                        };
-                        field.ty
-                    }
-                    (
-                        Member(Data, Property::Element) | Member(Data, Property::Item(_)),
-                        TyKind::Array(element),
-                    ) => element,
-                    _ => continue,
-                };
-                let actual = solver.facts.read_storage(reader, slot).1;
-                if target == actual || actual == Ty::BOTTOM {
-                    continue;
-                }
-                let children = solver.facts.values[slot].origin;
-                if children.members() != Members::Empty {
-                    // A checked view can follow a widened carrier without making
-                    // the backing allocation subject to the view's annotation.
-                    if let Some(view) = solver.types.tracked_array(target)
-                        && let Some(base) = solver.types.tracked_array(actual)
-                        && solver.types.kind(target) == solver.types.kind(actual)
-                    {
-                        let observed = solver.facts.read_storage(reader, base).1;
-                        if observed != solver.facts.read_storage(reader, view).1
-                            && solver.facts.can_share_locations(solver.types, view, base)
-                        {
-                            solver.write_loc(view, observed);
-                        }
-                    }
-                    solver.constrain_fields(reader, children, target, seen);
-                } else if matches!(key, Member(Data, Property::Field(_)))
-                    && matches!(solver.types.kind(target), TyKind::Union(_))
-                    && (solver.types.is_nullish_only(actual) || !solver.types.may_reference(target))
-                    && solver.types.accepts(target, actual)
-                {
-                    solver.write_loc(slot, target);
-                }
-            }
-        });
-    }
-
     pub(in crate::engine::solve) fn complete_value(
         &mut self,
         owner: InstanceId,
@@ -800,19 +714,12 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(in crate::engine::solve) fn constrain_references(&mut self, origin: Provenance, view: Ty) {
-        if !matches!(
-            self.types.kind(view),
-            TyKind::Array(_) | TyKind::Cell { .. }
-        ) {
+        if !matches!(self.types.kind(view), TyKind::Array(_)) {
             return;
         }
         self.for_origins(origin, |solver, id| {
             if let Some(layout) = solver.allocation_layout(id) {
-                if solver.types.array_storage_loc(view).is_some() {
-                    solver.require_layout(view, layout);
-                } else {
-                    solver.constrain_array_element(layout, view);
-                }
+                solver.types.connect(view, layout);
             }
         });
     }
@@ -826,13 +733,20 @@ impl<'h> Solver<'h, '_> {
         self.inst_sites[site.owner].get(index)?.resolution
     }
 
+    pub(super) fn allocation_record(&self, id: OriginId) -> Option<Ty> {
+        let Origin::Alloc(site) = self.facts.origins.objects[id].name else {
+            return None;
+        };
+        self.inst_sites[site.owner].get(site.expression()?)?.object
+    }
+
     pub(super) fn allocation_layout(&mut self, id: OriginId) -> Option<Ty> {
         if let Origin::Alloc(Site {
             operation: Operation::Pack(ArgumentPack::Rest { slot, .. }),
             ..
         }) = self.facts.origins.objects[id].name
         {
-            let (_, ty) = self.facts.read_layout(slot);
+            let ty = self.held(slot);
             return Some(self.types.strip_nullish(ty).0);
         }
         match self.allocation_site(id)? {
@@ -1083,7 +997,7 @@ impl<'h> Solver<'h, '_> {
         {
             let base = Value::dynamic(self.class_origin(reader, class, ClassHome::Constructor));
             let key = self.static_key(class, hir_compat::FieldKey::named(field));
-            return self.member_effect(site, base, key, access, ty, None);
+            return self.member_effect(site, base, key, access, ty);
         }
         if let Some(reference) = hir_compat::Reference::of(expr)
             && reference.writes()
@@ -1099,7 +1013,7 @@ impl<'h> Solver<'h, '_> {
             {
                 let mut result = Provenance::Pending;
                 for key in keys {
-                    let output = self.member_effect(site, base, key, reference.access, ty, None);
+                    let output = self.member_effect(site, base, key, reference.access, ty);
                     result = self.facts.origins.join(result, output);
                 }
                 return result;
@@ -1107,14 +1021,7 @@ impl<'h> Solver<'h, '_> {
             let Some(key) = self.property_key(site, base.ty, reference.key) else {
                 return Provenance::Pending;
             };
-            return self.member_effect(
-                site,
-                base,
-                key,
-                reference.access,
-                ty,
-                reference.key.expression(),
-            );
+            return self.member_effect(site, base, key, reference.access, ty);
         }
         let append = match expr {
             Expr::ArrayPush {
@@ -1440,7 +1347,7 @@ impl<'h> Solver<'h, '_> {
                 );
                 base
             }
-            Expr::New { args, .. } if self.types.array_storage_loc(ty).is_some() => {
+            Expr::New { args, .. } if matches!(self.types.kind(ty), TyKind::Array(_)) => {
                 let base = self.facts.allocation(site);
                 if matches!(args.as_slice(), [item] if matches!(self.types.widened(self.input_at(site,item).ty), Ty::NUMBER | Ty::INT32))
                 {

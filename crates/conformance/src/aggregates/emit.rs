@@ -1,6 +1,6 @@
-//! TypeScript emission for [`AggregateCase`], mirrored by the Rust model in the parent module.
+//! TypeScript emission for [`AggregateCase`].
 use super::{
-    AggregateCase, AggregateOp, AggregateShape, ExactIntSeed, Extra, SlotSelector, ValueSource,
+    AggregateCase, AggregateOp, AggregateShape, Extra, SlotSelector, ValueSource, WideInteger,
     int_arith_factor, non_zero_divisor,
 };
 use crate::emit::{CHECKSUM_TS, Emitter};
@@ -189,7 +189,7 @@ impl AggregateCase {
         }
         if self.overflow_origins {
             let item = self.shape.literal(
-                &ValueSource::RuntimeParseInt(ExactIntSeed::TwoPow53Plus1).to_ts_expr(),
+                &ValueSource::RuntimeParseInt(WideInteger::TwoPow53Plus1).to_ts_expr(),
                 &ValueSource::FloatFraction(0).to_ts_expr(),
                 None,
             );
@@ -330,12 +330,12 @@ fn emit_op(e: &mut Emitter, index: usize, op: AggregateOp, n: usize) {
     }
 }
 
-/// Traces whether `JSON.stringify(value)` prints `2^53 + 1` exactly (1), `6` (2), or else (0).
+/// Traces whether `JSON.stringify(value)` prints `2^53` (1), `6` (2), or else (0).
 fn emit_json_probe(e: &mut Emitter, value: &str) {
     e.line(format_args!(
         "const {value}_json: string = JSON.stringify({value});"
     ));
     e.line(format_args!(
-        "trace.push({value}_json === \"9007199254740993\" ? 1 : ({value}_json === \"6\" ? 2 : 0));"
+        "trace.push({value}_json === \"9007199254740992\" ? 1 : ({value}_json === \"6\" ? 2 : 0));"
     ));
 }

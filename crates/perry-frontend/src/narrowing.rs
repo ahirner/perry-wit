@@ -12,18 +12,23 @@ use perry_hir::{
 };
 use perry_mir::join::Monotone;
 
-/// Access path rooted at a local through property reads, such as `x` or `x.a.b`.
+/// Access path rooted at a local or at `this` through property reads, such as `x` or `x.a.b`.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
-pub(crate) struct Path<'s>(LocalId, Vec<&'s str>);
+pub(crate) struct Path<'s>(Option<LocalId>, Vec<&'s str>);
 
 impl<'s> Path<'s> {
     /// The path of the local itself.
     pub(crate) fn local(id: LocalId) -> Self {
-        Self(id, Vec::new())
+        Self(Some(id), Vec::new())
     }
 
-    /// The local the path starts at.
-    fn root(&self) -> LocalId {
+    pub(crate) fn field(mut self, name: &'s str) -> Self {
+        self.1.push(name);
+        self
+    }
+
+    /// The local the path starts at, or `None` for `this`.
+    fn root(&self) -> Option<LocalId> {
         self.0
     }
 }
@@ -31,14 +36,11 @@ impl<'s> Path<'s> {
 /// The access path `expr` reads, or `None` when it is not a local or a property chain on one.
 pub(crate) fn path(expr: &Expr) -> Option<Path<'_>> {
     match expr {
-        Expr::LocalGet(id) => Some(Path(*id, vec![])),
+        Expr::LocalGet(id) => Some(Path::local(*id)),
+        Expr::This => Some(Path(None, Vec::new())),
         Expr::PropertyGet {
             object, property, ..
-        } => {
-            let mut path = path(object)?;
-            path.1.push(property.as_str());
-            Some(path)
-        }
+        } => Some(path(object)?.field(property)),
         _ => None,
     }
 }
@@ -64,14 +66,7 @@ pub(crate) enum Discriminant<'s> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IndexBound {
-    Dense,
-    Length(ExprIdx),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Fact<'s> {
-    Index(IndexBound),
     Tag(Discriminant<'s>, &'s str, bool),
     Array(bool),
     Present(LocalId, Presence),
@@ -222,7 +217,7 @@ impl<'s> Guards<'s> {
             .filter_map(|fact| match fact {
                 Fact::NotNull => Some(Absence::Null),
                 Fact::Defined => Some(Absence::Undefined),
-                Fact::Array(true) => Some(Absence::Both),
+                Fact::Array(true) | Fact::Tag(Discriminant::Property(_), ..) => Some(Absence::Both),
                 _ => None,
             })
             .reduce(Absence::join)
@@ -331,11 +326,12 @@ impl<'s> Guards<'s> {
                 }
                 return;
             }
-            Expr::LocalGet(local) if truth => {
-                self.exclude(Path::local(*local), Absence::Both);
+            _ => {
+                if truth && let Some(path) = path(test) {
+                    self.exclude(path, Absence::Both);
+                }
                 return;
             }
-            _ => return,
         };
         match op {
             CompareOp::Eq => self.equality(left, right, truth),
@@ -406,22 +402,6 @@ impl<'s> Guards<'s> {
             })
     }
 
-    pub(crate) fn bound_index(&mut self, local: LocalId, bound: IndexBound) {
-        self.push(Path::local(local), Fact::Index(bound));
-    }
-
-    pub(crate) fn index_bound(&self, expr: &Expr) -> Option<IndexBound> {
-        let Expr::LocalGet(local) = expr else {
-            return None;
-        };
-        self.facts(&Path::local(*local))
-            .rev()
-            .find_map(|fact| match fact {
-                Fact::Index(limit) => Some(limit),
-                _ => None,
-            })
-    }
-
     pub(crate) fn mark_assigned(&mut self, local: LocalId) {
         if !self.was_assigned(local) {
             self.push(Path::local(local), Fact::Assigned);
@@ -433,22 +413,16 @@ impl<'s> Guards<'s> {
             .any(|fact| matches!(fact, Fact::Assigned))
     }
 
-    /// A numeric decrement preserves an upper bound from `i < array.length`.
-    pub(crate) fn invalidate_binding(&mut self, local: LocalId, decrement: bool) {
+    pub(crate) fn invalidate_binding(&mut self, local: LocalId) {
         self.invalidate(|guard| {
-            (guard.path.root() == local
-                && match guard.fact {
-                    Fact::Assigned => false,
-                    Fact::Index(IndexBound::Length(_)) => !decrement,
-                    _ => true,
-                })
+            guard.path.root() == Some(local) && guard.fact != Fact::Assigned
                 || matches!(guard.fact, Fact::Present(key, _) if key == local)
         });
     }
 
     pub(crate) fn invalidate_writes(
         &mut self,
-        mut affected: impl FnMut(LocalId, &[&str], Option<&str>) -> bool,
+        mut affected: impl FnMut(Option<LocalId>, &[&str], Option<&str>) -> bool,
     ) {
         self.invalidate(|guard| {
             let tag = match guard.fact {

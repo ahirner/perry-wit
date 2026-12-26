@@ -35,20 +35,7 @@ fn frame_candidates(
                     .expect("verified record");
             let record = record.deref(ctx);
             let fields = record.fields().expect("verified fields");
-            let payload_bytes: usize = fields
-                .iter()
-                .map(|(_, ty)| {
-                    if crate::optional::present_type(ctx, *ty)
-                        .deref(ctx)
-                        .is::<crate::types::NumericType>()
-                    {
-                        16
-                    } else {
-                        8
-                    }
-                })
-                .sum();
-            let size = 8 + payload_bytes;
+            let size = 8 + 8 * fields.len();
             if bytes + size > 448
                 || fields
                     .iter()

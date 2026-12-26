@@ -246,11 +246,16 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let value = self.expression(ctx, input)?;
         let text = self.display(ctx, value)?;
-        match expected
-            .filter(|ty| !ty.deref(ctx).is::<JsonType>() && JsonSchema::supports_cursor(ctx, *ty))
-        {
-            Some(target) => self.decode_json(ctx, text, target),
-            None => Ok(self.intrinsic(ctx, Intrinsic::JsonParse, vec![text])),
+        let target = expected.filter(|ty| {
+            !ty.deref(ctx).is::<JsonType>() && JsonSchema::supports_descriptor(ctx, *ty)
+        });
+        if let Some(target) = target.filter(|&ty| JsonSchema::supports_cursor(ctx, ty)) {
+            return self.decode_json(ctx, text, target);
+        }
+        let parsed = self.intrinsic(ctx, Intrinsic::JsonParse, vec![text]);
+        match target {
+            Some(target) => self.decode_json(ctx, parsed, target),
+            None => Ok(parsed),
         }
     }
 
@@ -263,6 +268,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         let target = expected
             .and_then(|ty| perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty)))
             .filter(|r| r.deref(ctx).kind() == RecordKind::Object);
+        let dictionary =
+            expected.filter(|&ty| crate::lower::collections::dict_entry_types(ctx, ty).is_some());
         let object = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
         let json = object.get_type(ctx);
         for (index, part) in parts.iter().enumerate() {
@@ -305,8 +312,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
             }
         }
-        match target {
-            Some(target) => self.decode_json(ctx, object, target.into()),
+        match target.map(Into::into).or(dictionary) {
+            Some(target) => self.decode_json(ctx, object, target),
             None => Ok(object),
         }
     }

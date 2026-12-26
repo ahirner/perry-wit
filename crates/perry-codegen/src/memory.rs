@@ -2,12 +2,12 @@
 use crate::{
     function::FunctionLowering,
     module::StaticTable,
-    repr::{Repr, i32_type, repr},
+    repr::{i32_type, is_traced, repr},
     root_frame::RootFrame,
     runtime::Runtime,
 };
-use perry_abi::layout::{array, roots as root_stack};
-use perry_mir::{AsyncCallOp, CallOp, PlironResultExt as _, RecordType};
+use perry_abi::layout::roots as root_stack;
+use perry_mir::{ArrayPushOp, ArraySetOp, AsyncCallOp, CallOp, PlironResultExt as _, RecordType};
 use perry_wit_diagnostics::Result;
 use perry_wit_diagnostics::bail_internal;
 use pliron::{
@@ -406,7 +406,8 @@ impl FunctionLowering<'_, '_> {
     /// Root `value` until the returned mark is restored.
     pub(super) fn publish_root(&mut self, ctx: &mut Context, value: Value) -> Value {
         let mark = self.reserve_roots(ctx, 1, false);
-        self.store(ctx, MemKind::I32, mark, 0, value);
+        let reference = self.traced_reference(ctx, value);
+        self.store(ctx, MemKind::I32, mark, 0, reference);
         mark
     }
 
@@ -417,7 +418,8 @@ impl FunctionLowering<'_, '_> {
         };
         let mark = self.reserve_roots(ctx, count, false);
         for (offset, &value) in (0..).step_by(4).zip(values) {
-            self.store(ctx, MemKind::I32, mark, offset, value);
+            let reference = self.traced_reference(ctx, value);
+            self.store(ctx, MemKind::I32, mark, offset, reference);
         }
         Ok(mark)
     }
@@ -487,7 +489,7 @@ impl FunctionLowering<'_, '_> {
             |op| self.collection(shared, op) != Collection::None,
             |value| {
                 Ok(!self.frame_or_static(shared, &value)
-                    && repr(shared, value.get_type(shared))? == Repr::Ref)
+                    && is_traced(shared, value.get_type(shared))?)
             },
         )?;
         let size = plan.size();
@@ -518,6 +520,7 @@ impl FunctionLowering<'_, '_> {
                 .is_some_and(|op| Operation::is_op::<pliron::builtin::ops::ConstantOp>(op, ctx))
             {
                 self.root_frame.define(slot);
+                let reference = self.traced_reference(ctx, reference);
                 self.store(ctx, MemKind::I32, base, slot * 4, reference);
             }
         }
@@ -577,7 +580,8 @@ impl FunctionLowering<'_, '_> {
         }
     }
 
-    /// Before `op`: clear dead frame slots and, unless the callee checks itself, collect when due.
+    /// Before `op`: clear dead frame slots and collect when due, unless the callee checks itself or
+    /// an array write checks where it grows the array.
     pub(super) fn safe_point(&mut self, ctx: &mut Context, op: Ptr<Operation>) {
         let collection = self.collection(ctx, op);
         if collection == Collection::None {
@@ -585,20 +589,23 @@ impl FunctionLowering<'_, '_> {
         }
         self.clear_dead_frame_slots(ctx, self.state.live.before(op));
         self.zero_stale_roots(ctx);
-        if collection == Collection::Check {
-            if self.state.resources.is_empty() {
-                self.runtime_void(ctx, Runtime::GcCheck, vec![]);
-            } else {
-                self.state.uses_gc_poll = true;
-                let call = pliron_wasm::ops::CallOp::new(
-                    ctx,
-                    pliron::ident!("perry_gc_poll"),
-                    vec![],
-                    vec![],
-                )
-                .get_operation();
-                self.insert(ctx, call);
-            }
+        if !perry_mir::is_any::<(ArrayPushOp, ArraySetOp)>(ctx, op) {
+            self.collect_when_due(ctx, op);
+        }
+    }
+
+    pub(super) fn collect_when_due(&mut self, ctx: &mut Context, op: Ptr<Operation>) {
+        if self.collection(ctx, op) != Collection::Check {
+            return;
+        }
+        if self.state.resources.is_empty() {
+            self.runtime_void(ctx, Runtime::GcCheck, vec![]);
+        } else {
+            self.state.uses_gc_poll = true;
+            let call =
+                pliron_wasm::ops::CallOp::new(ctx, pliron::ident!("perry_gc_poll"), vec![], vec![])
+                    .get_operation();
+            self.insert(ctx, call);
         }
     }
 
@@ -619,10 +626,9 @@ impl FunctionLowering<'_, '_> {
             .iter()
             .filter_map(|(value, slot)| {
                 (!live.contains(value)
-                    && repr(ctx, value.get_type(ctx)).is_ok_and(|kind| kind == Repr::Ref)
+                    && is_traced(ctx, value.get_type(ctx)).is_ok_and(|traced| traced)
                     && frame.cleared.insert(*value))
-                .then(|| slot.scalar().ok().map(|(offset, _)| offset))
-                .flatten()
+                .then_some(slot.0)
             })
             .collect();
         dead.sort_unstable();
@@ -701,15 +707,10 @@ impl FunctionLowering<'_, '_> {
         capacity: Value,
         element: TypeHandle,
     ) -> Result<Value> {
-        let elements = repr(ctx, element)?.elements();
-        let allocator = if self.state.collectible {
-            Runtime::ArrayNewCollectible
-        } else if elements == array::Elements::Numeric {
-            Runtime::ArrayNewTyped
-        } else {
+        if !self.state.collectible {
             return Ok(self.runtime(ctx, Runtime::ArrayNew, vec![capacity]));
-        };
-        let kind = self.i32_const(ctx, elements as i32);
-        Ok(self.runtime(ctx, allocator, vec![capacity, kind]))
+        }
+        let kind = self.i32_const(ctx, repr(ctx, element)?.elements() as i32);
+        Ok(self.runtime(ctx, Runtime::ArrayNewCollectible, vec![capacity, kind]))
     }
 }

@@ -11,18 +11,9 @@ pub(super) enum PayloadUse {
 }
 
 impl<'h> Solver<'h, '_> {
-    pub(super) fn observe_exception(&mut self, reason: Ty) -> bool {
-        let mut cell_free = true;
-        for i in 0..self.types.alternatives(&reason).len() {
-            let ty = self.types.alternatives(&reason)[i];
+    pub(super) fn observe_exception(&mut self, reason: Ty) {
+        for ty in self.types.alternatives(reason).to_vec() {
             match self.types.kind(ty) {
-                TyKind::Cell { loc, kind } if kind.is_array() => {
-                    cell_free = false;
-                    self.mark_exception_observed(ty);
-                    let (_, element) = self.facts.read_layout(loc);
-                    let receiver = self.types.array(element);
-                    self.mark_exception_observed(receiver);
-                }
                 TyKind::Object { .. } | TyKind::Array(_) => self.mark_exception_observed(ty),
                 TyKind::Dynamic | TyKind::Open | TyKind::TypeVar(_) => {
                     self.mark_exception_observed(Ty::OPEN)
@@ -30,7 +21,14 @@ impl<'h> Solver<'h, '_> {
                 _ => {}
             }
         }
-        cell_free
+    }
+
+    /// An object that replaces another is observed where the other was.
+    pub(super) fn forward_payload(&mut self, ty: Ty) {
+        let current = self.types.canonical(ty);
+        if current != ty && self.payload_uses.get(&ty) == Some(&PayloadUse::Observed) {
+            self.mark_exception_observed(current);
+        }
     }
 
     pub(super) fn mark_exception_observed(&mut self, ty: Ty) {
@@ -54,16 +52,10 @@ impl<'h> Solver<'h, '_> {
         if self.caught_reason(reason).is_some() {
             return None;
         }
-        let receiver = self.resolve_cell_read(reader, reason);
-        self.facts
-            .subscriptions
-            .read(reader, Fact::Exception(reason));
+        let receiver = self.settled(reason);
         self.facts
             .subscriptions
             .read(reader, Fact::Exception(Ty::OPEN));
-        if self.payload_uses.get(&reason) == Some(&PayloadUse::Observed) {
-            self.mark_exception_observed(receiver);
-        }
         self.facts
             .subscriptions
             .read(reader, Fact::Exception(receiver));
@@ -111,9 +103,9 @@ impl<'h> Solver<'h, '_> {
         self.facts
             .subscriptions
             .read(s.inst, Fact::Exception(Ty::OPEN));
-        for i in 0..self.types.alternatives(&reasons).len() {
-            let ty = self.types.alternatives(&reasons)[i];
-            let receiver = self.resolve_cell_read(s.inst, ty);
+        for i in 0..self.types.alternatives(reasons).len() {
+            let ty = self.types.alternatives(reasons)[i];
+            let receiver = self.settled(ty);
             self.facts
                 .subscriptions
                 .read(s.inst, Fact::Exception(receiver));
@@ -140,7 +132,7 @@ impl<'h> Solver<'h, '_> {
                             self.resolve_invocation(s, hook.ty, Some(receiver), &[], origin)?;
                         if target.is_none()
                             || self.may_be_object(result)
-                            || self.types.alternatives(&result).contains(&Ty::SYMBOL)
+                            || self.types.alternatives(result).contains(&Ty::SYMBOL)
                         {
                             self.observe_exception(receiver);
                             continue;
@@ -158,7 +150,7 @@ impl<'h> Solver<'h, '_> {
             }
             cases.push(ExceptionDisplay { receiver, method });
         }
-        let symbol = self.types.alternatives(&reasons).iter().any(|&ty| {
+        let symbol = self.types.alternatives(reasons).iter().any(|&ty| {
             matches!(
                 self.types.kind(ty),
                 TyKind::Symbol

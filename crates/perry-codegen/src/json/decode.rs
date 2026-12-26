@@ -18,7 +18,7 @@ impl FunctionLowering<'_, '_> {
         let ty = op.deref(ctx).get_result(0).get_type(ctx);
         let operand = op.deref(ctx).get_operand(0);
         let from = operand.get_type(ctx);
-        let source = self.mapped_value(ctx, operand)?;
+        let source = self.mapped(ctx, operand)?;
         let schema = self.layout_descriptor(ctx, ty)?;
         let schema = self.i32_const(ctx, schema as i32);
         let copy = Operation::is_op::<perry_mir::JsonCopyOp>(op, ctx);
@@ -32,12 +32,12 @@ impl FunctionLowering<'_, '_> {
             .to_diag(ctx)?
             .ok_or_else(|| internal!("incompatible JSON copy types"))??;
             let plan = self.i32_const(ctx, plan as i32);
-            let (bits, tag) = self.json_carrier_bits(ctx, from, source);
+            let bits = self.json_bits(ctx, from, source);
             let position = self.i32_const(ctx, descriptor::COPY_ROOT);
-            let inputs = [bits, plan, tag, position];
+            let inputs = [bits, plan, position];
             (Runtime::JsonDescriptorCopy, inputs, address, None)
         } else {
-            let scalar = source.scalar()?;
+            let scalar = source;
             let text = from.deref(ctx).is::<perry_mir::StringType>();
             let cursor = text.then(|| self.runtime(ctx, Runtime::JsonCursorBegin, vec![scalar]));
             let bits = self.slot_bits(ctx, cursor.unwrap_or(scalar));
@@ -48,14 +48,13 @@ impl FunctionLowering<'_, '_> {
             } else {
                 Runtime::JsonDescriptorGraph
             };
-            let inputs = [bits, mode, zero, zero];
+            let inputs = [bits, mode, zero];
             (decoder, inputs, self.json_result(false), cursor)
         };
         let out = self.i32_const(ctx, address as i32);
-        let [bits, mode, tag, position] = inputs;
-        let failed = self.runtime(ctx, decoder, vec![schema, bits, mode, tag, position, out]);
-        let bits = self.load(ctx, MemKind::I64, out, descriptor::VALUE_BITS);
-        let tag = self.load(ctx, MemKind::I32, out, descriptor::VALUE_TAG);
+        let [bits, mode, position] = inputs;
+        let failed = self.runtime(ctx, decoder, vec![schema, bits, mode, position, out]);
+        let bits = self.load(ctx, MemKind::I64, out, 0);
         let status = if let Some(input) = cursor {
             self.runtime_void(ctx, Runtime::JsonCursorFinish, vec![input, failed]);
             self.runtime(ctx, Runtime::Status, vec![])
@@ -63,23 +62,15 @@ impl FunctionLowering<'_, '_> {
             failed
         };
         self.throw_status_if(ctx, status, status);
-        if crate::values::is_numeric_type(ctx, ty) {
-            self.define_value(
-                ctx,
-                op,
-                crate::repr::Carriers::Numeric { tag, payload: bits },
-            );
-        } else {
-            let value = self.repack_bits(ctx, bits, crate::repr::wasm_type(ctx, ty)?);
-            self.define(ctx, op, value);
-        }
+        let value = self.repack_bits(ctx, bits, crate::repr::wasm_type(ctx, ty)?);
+        self.define(ctx, op, value);
         Ok(())
     }
 
     fn json_result(&mut self, graph_numbers: bool) -> u32 {
         let data = &mut self.state.data;
         *self.state.json_results[usize::from(graph_numbers)].get_or_insert_with(|| {
-            let mut bytes = vec![0; array::NUMERIC_SLOT as usize];
+            let mut bytes = vec![0; array::SLOT as usize];
             for message in descriptor::failure_messages(graph_numbers) {
                 bytes.extend_from_slice(&data.string(message).to_le_bytes());
             }

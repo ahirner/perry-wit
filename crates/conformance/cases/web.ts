@@ -289,3 +289,15 @@ try {
 } catch (error) {
   console.log("emitter-once-reject", (error as Error).message, emitter.listenerCount("later"));
 }
+{
+  const address = new URL("https://a.example/x");
+  address.pathname = "/typed";
+  const typed = address.href;
+  (address as any)["path" + "name"] = "/computed";
+  const { get, set } = Object.getOwnPropertyDescriptor(URL.prototype, "pathname")!;
+  const computed = address.href;
+  set!.call(address, "/called");
+  console.log("url-pathname", typed, computed, get!.call(address), get!.name, set!.name, set!.length);
+  (address as any).toString = () => "https://b.example/own";
+  console.log("url-own-text", new URL(address).href, address.href);
+}

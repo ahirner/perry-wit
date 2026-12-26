@@ -161,7 +161,7 @@ export function parameters(n: number) {
     return delayed().next().value === n ? calls : -9;
 }
 export function run(n: number) { return sum(n, x => unpack(x)); }
-export function recursive(n: number) { return sum(n, x => countdown(x)); }
+export function recursive(n: number): number { return sum(n, x => countdown(x)); }
 "#,
         &[
             ("run", &[7.0], 60.0),
@@ -383,20 +383,10 @@ fn collections_preserve_evaluation_order_and_key_semantics() -> anyhow::Result<(
         "function unused(): number { return new Map<string, boolean>().size + new Set<string>().size; }",
         "unspecialized-collections.ts",
     )?;
-    let error = perry_wit::compile_core(
-        "export function run():number { const row={value:1,extra:2}; const mixed:(number|{value:number})[]=[row]; return mixed.length; }",
-        "union-layout.ts",
-    ).expect_err("union boxing cannot copy a record to a different layout");
-    assert_eq!(
-        error.primary().code(),
-        perry_wit::codes::TYPE_MISMATCH,
-        "{error}"
-    );
-    assert!(
-        error
-            .to_string()
-            .contains("preserve their layout and identity")
-    );
+    assert_numbers(
+        "export function run():number { const row={value:1,extra:2}; const mixed:(number|{value:number})[]=[row]; (mixed[0] as {value:number}).value=7; return row.value; }",
+        &[("run", &[], 7.0)],
+    )?;
     assert_numbers(
         r#"
 function append(a:number[], value:number, result:number) {a.push(value);return result;}
@@ -861,6 +851,13 @@ export function tupleJoinAliases() {
  if(new ArrayBox(b).first()!==2)return 20;
  return 0;
 }
+export function widenedAlias(): number {
+ function id(x: number[]) { return x; }
+ const values: number[] = [1];
+ const wide: (number | string)[] = id(values);
+ wide[0] = 5;
+ return values[0];
+}
 "#,
         &[
             ("argumentOrder", &[], 0.0),
@@ -877,26 +874,9 @@ export function tupleJoinAliases() {
             ("lateDictionaryWrite", &[], 2.0),
             ("mixedValues", &[0.0], 0.0),
             ("mixedValues", &[129.0], 0.0),
+            ("widenedAlias", &[], 5.0),
         ],
-    )?;
-    let err = perry_wit::compile_core(
-        "function id(x: number[]) { return x; }\n\
-         export function run(): number {\n\
-           const values: number[] = [1];\n\
-           const alias = id(values);\n\
-           const wide: (number | string)[] = alias;\n\
-           wide[0] = 5;\n\
-           return values[0];\n\
-         }",
-        "widened_alias.ts",
     )
-    .expect_err("incompatible element widening must not detach array aliasing");
-    assert_eq!(
-        err.primary().code(),
-        perry_wit::codes::TYPE_MISMATCH,
-        "{err}"
-    );
-    Ok(())
 }
 
 #[test]
@@ -995,7 +975,7 @@ const functions: any = {
     },
     replace(target: any) { target[Symbol.iterator] = function* () { yield 5; }; }
 };
-export function recursive() {
+export function recursive(): number {
     functions[["re", "place"].join("")]({});
     const stack: Scope[] = functions[["de", "fine"].join("")]("f", []);
     return stack[0]!.definitions.get("f")![0]!.closure.length;
@@ -1233,23 +1213,22 @@ export function run() {
  const reversed=values.toReversed();
  if(reversed.length!==3 || !(1 in reversed) || reversed[1]!==undefined)return 7;
  let typed=0;
- try{typed-=[...values].length;}catch(e){if(e instanceof TypeError)typed++;}
+ if([...values].length!==3)return 13;
  const segments:number[][]=[values,values];
  delete segments[0];
- try{typed-=[1].concat(...segments).length;}catch(e){if(e instanceof TypeError)typed++;}
+ if([1].concat(...segments).length!==5)return 14;
  for(const index of [1,9,0.5]){try{const read:number=values[index];typed-=read;}catch(e){if(e instanceof TypeError)typed++;}}
  const widened:(number|undefined)[]=[...values];
- if(typed!==5 || widened[1]!==undefined || !(1 in widened))return 7;
+ if(typed!==3 || widened[1]!==undefined || !(1 in widened))return 7;
  if('01' in values || '-0' in values || !(0 in values) || !('length' in values))return 3;
  delete values['01'];
  delete values[-1];
  delete values[9];
  if(values.length!==3 || values[0]!==10)return 4;
- let caught=0;
- for(const index of [-1,1.5,4294967295,Infinity,NaN]) {
-   try{values[index]=99;}catch(e){if(e instanceof RangeError)caught++;}
- }
- if(caught!==5 || values.length!==3 || 1 in values)return 5;
+ const named:Values=[10,20,30];
+ delete named[1];
+ for(const index of [-1,1.5,4294967295,Infinity,NaN]) named[index]=99;
+ if(named.length!==3 || 1 in named || Object.keys(named).join()!=="0,2,-1,1.5,4294967295,Infinity,NaN")return 5;
  values[1]=7;
  values[4]=99;
  if(3 in alias || alias.length!==5 || alias[4]!==99)return 8;

@@ -62,7 +62,7 @@ impl Shapes<'_, Preparing<'_>> {
         ctx: &Context,
         name: &str,
         args: crate::engine::types::TypeListId,
-        visiting: &mut Vec<crate::engine::types::LocId>,
+        visiting: &mut Vec<Ty>,
     ) -> Result<Option<TypeHandle>> {
         let arguments = self.types.source.ty_slice(args);
         let mut carrier =
@@ -94,13 +94,14 @@ impl Shapes<'_, Preparing<'_>> {
             }));
         }
         Ok(Some(match (name, arguments) {
+            ("Iterable", _) => perry_mir::JsonType::get(ctx).into(),
             (name, _) if crate::engine::builtins::GeneratorKind::from_name(name).is_some() => {
                 perry_mir::JsonType::get(ctx).into()
             }
             ("ReadableStream", &[arg]) if matches!(self.types.source.kind(arg), TyKind::Named(id) if id.get(ctx) == "Uint8Array") => {
                 perry_mir::ReadableType::get(ctx).into()
             }
-            ("WitInput", &[arg]) => self.project_view(ctx, arg, visiting, true)?,
+            ("WitInput", &[arg]) => self.project_input(ctx, arg, visiting, true)?.carrier,
             ("PromiseSettledResult", &[_]) => perry_mir::JsonType::get(ctx).into(),
             ("WeakRef", &[_]) => perry_mir::WeakRefType::get(ctx).into(),
             ("ReadonlyArray" | "Array", &[arg]) => ArrayType::get(ctx, carrier(self, arg)?).into(),

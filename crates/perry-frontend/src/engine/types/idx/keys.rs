@@ -52,6 +52,7 @@ id_type!(
     InstanceId,
     ClassInstId,
     LocId,
+    ObjectId,
     OriginId,
     InventoryId,
     TransferId,

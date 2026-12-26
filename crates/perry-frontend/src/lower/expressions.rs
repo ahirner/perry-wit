@@ -27,6 +27,9 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         match self.instance_operand(ctx, expr, expected, true)? {
             Some(value) => Ok(value),
+            None if expected.is_some_and(|ty| ty.deref(ctx).is::<NeverType>()) => {
+                Ok(self.never_value(ctx))
+            }
             None => self.absent_literal(ctx, Absent::Undefined, expected),
         }
     }
@@ -45,7 +48,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             };
             let slot = self.local(ctx, local)?;
             let ready = self.emit_value(perry_mir::GlobalInitializedOp::new(ctx, slot), ctx);
-            self.require_initialized(ctx, ready, &hir_compat::tdz_message(name));
+            let missing = self.not(ctx, ready);
+            let message = hir_compat::tdz_message(name);
+            self.raise_if(ctx, missing, ErrorKind::ReferenceError, &message);
             return Ok(result);
         }
         if hir_compat::redundant_brand(expr) {
@@ -682,9 +687,23 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let width = u32::try_from(value.bw())
             .map_err(|_| Diagnostic::unsupported("bigint literal too large"))?;
+        Ok(self.bigint_magnitude(ctx, width, value))
+    }
+
+    pub(super) fn bigint_constant(&mut self, ctx: &mut Context, value: u64) -> Value {
+        use pliron::utils::apint::{APInt, bw};
+        self.bigint_magnitude(ctx, u64::BITS, APInt::from_u64(value, bw(64)))
+    }
+
+    fn bigint_magnitude(
+        &mut self,
+        ctx: &mut Context,
+        width: u32,
+        value: pliron::utils::apint::APInt,
+    ) -> Value {
         let ty = IntegerType::get(ctx, width, Signedness::Unsigned);
         let magnitude = IntegerAttr::new(ty, value);
-        Ok(self.emit_value(perry_mir::BigIntConstOp::new(ctx, magnitude), ctx))
+        self.emit_value(perry_mir::BigIntConstOp::new(ctx, magnitude), ctx)
     }
 
     /// Without a contextual type, the literal has no present payload.

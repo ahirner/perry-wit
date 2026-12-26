@@ -209,8 +209,8 @@ impl Observations {
     }
 
     pub(super) fn clear(&mut self) {
-        self.bindings.0.clear();
-        self.alternatives.0.clear();
+        self.bindings = SiteRows::default();
+        self.alternatives = SiteRows::default();
         self.entries.clear();
         for site in self.evaluated.drain(..) {
             self.operands[site] = None;
@@ -680,21 +680,18 @@ impl Facts {
     }
 
     pub(super) fn write_origin(&mut self, loc: LocId, origin: Provenance) -> bool {
-        debug_assert_eq!(loc, self.resolve(loc).0);
         let old = self.values[loc].origin;
         let next = self.origins.join(old, origin);
         if old == next {
             return false;
         }
-        self.values[loc].origin = next;
+        self.values.trace(loc, next);
         self.mark(Fact::Storage(loc));
         true
     }
 
     fn write_slot(&mut self, types: &mut TypeTable, slot: LocId, value: Value) -> bool {
-        let old = self.values[slot];
-        self.write(types, slot, value.ty);
-        self.write_origin(slot, value.origin);
-        old != self.values[slot]
+        let changed = self.write(types, slot, value.ty);
+        self.write_origin(slot, value.origin) || changed
     }
 }

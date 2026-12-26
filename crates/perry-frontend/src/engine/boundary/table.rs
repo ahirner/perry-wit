@@ -62,6 +62,8 @@ impl Constant {
 pub(crate) enum BuiltinKey<'k> {
     Name(&'k str),
     Getter(&'k str),
+    /// The other half of the accessor in the row before it.
+    Setter(&'k str),
     /// A native instance field read by its TypeScript accessor on a typed receiver.
     Field(&'k str),
     Symbol(&'k str),
@@ -73,6 +75,7 @@ impl<'k> BuiltinKey<'k> {
         match self {
             Self::Name(s)
             | Self::Getter(s)
+            | Self::Setter(s)
             | Self::Field(s)
             | Self::Symbol(s)
             | Self::SymbolGetter(s) => s,
@@ -81,7 +84,7 @@ impl<'k> BuiltinKey<'k> {
 
     /// Whether a string property key `name` selects this key.
     pub(crate) fn named(self, name: &str) -> bool {
-        matches!(self, Self::Name(s) | Self::Getter(s) if s == name)
+        matches!(self, Self::Name(s) | Self::Getter(s) | Self::Setter(s) if s == name)
     }
 
     pub(crate) fn is_symbol(self) -> bool {
@@ -101,6 +104,7 @@ impl<'k> BuiltinKey<'k> {
         match self {
             Self::Name(s) | Self::Field(s) => s.trim_matches('%').into(),
             Self::Getter(s) => format!("get {s}").into(),
+            Self::Setter(s) => format!("set {s}").into(),
             Self::Symbol(s) => format!("[Symbol.{s}]").into(),
             Self::SymbolGetter(s) => format!("get [Symbol.{s}]").into(),
         }
@@ -137,6 +141,10 @@ impl Homes {
 
     pub(crate) fn insert(&mut self, other: Self) {
         self.0 |= other.0;
+    }
+
+    pub(crate) fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
     }
 
     pub(crate) fn intersects(self, other: Self) -> bool {
@@ -304,6 +312,71 @@ pub(crate) fn drops_arguments(home: Home, name: &str, supplied: usize) -> bool {
         })
 }
 
+/// The standard members of `home` that have no implementation.
+pub(crate) fn lacks(home: Home, name: &str) -> bool {
+    match home {
+        StringPrototype => matches!(
+            name,
+            "anchor"
+                | "big"
+                | "blink"
+                | "bold"
+                | "fixed"
+                | "fontcolor"
+                | "fontsize"
+                | "isWellFormed"
+                | "italics"
+                | "link"
+                | "matchAll"
+                | "small"
+                | "strike"
+                | "sub"
+                | "substr"
+                | "sup"
+                | "toWellFormed"
+        ),
+        NumberPrototype => matches!(name, "toExponential" | "toLocaleString" | "toPrecision"),
+        BigIntPrototype => name == "toLocaleString",
+        RegExpPrototype => name == "compile",
+        ArrayPrototype => matches!(name, "copyWithin" | "toLocaleString" | "toSpliced"),
+        MapPrototype => matches!(name, "getOrInsert" | "getOrInsertComputed"),
+        DatePrototype => matches!(
+            name,
+            "getYear"
+                | "setYear"
+                | "toGMTString"
+                | "toLocaleDateString"
+                | "toLocaleString"
+                | "toLocaleTimeString"
+                | "toTemporalInstant"
+        ),
+        Uint8ArrayPrototype => matches!(name, "setFromHex" | "toHex"),
+        TypedArrayPrototype => matches!(
+            name,
+            "copyWithin"
+                | "filter"
+                | "find"
+                | "findIndex"
+                | "findLast"
+                | "findLastIndex"
+                | "includes"
+                | "indexOf"
+                | "lastIndexOf"
+                | "map"
+                | "reduce"
+                | "reduceRight"
+                | "reverse"
+                | "some"
+                | "sort"
+                | "toLocaleString"
+                | "toReversed"
+                | "toSorted"
+                | "with"
+        ),
+        _ => false,
+    }
+}
+
 pub(crate) fn host_function(name: &str) -> Option<&'static str> {
     match name {
         "atob" | "btoa" | "encodeURIComponent" | "fetch" => script_member(&[Global], Name(name)),
@@ -325,6 +398,8 @@ pub(crate) fn static_function(class: &str, name: &str) -> Option<&'static str> {
     match (class, name) {
         ("Promise", "allSettled") => return Some("promiseAllSettled"),
         ("Array", "from") => return Some("arrayFromItems"),
+        ("BigInt", "asIntN") => return Some("bigintAsIntN"),
+        ("BigInt", "asUintN") => return Some("bigintAsUintN"),
         ("Uint8Array", "from") => return Some("bytesFrom"),
         ("Uint8Array", "of") => return Some("bytesOfItems"),
         (_, "from" | "of") if perry_hir::ir::typed_array_kind_for_name(class).is_some() => {
@@ -360,7 +435,7 @@ pub(crate) fn prototype_method(name: &str) -> bool {
 }
 
 use BoxedBuiltin::{Data, Script, Throws};
-use BuiltinKey::{Field, Getter, Name, Symbol, SymbolGetter};
+use BuiltinKey::{Field, Getter, Name, Setter, Symbol, SymbolGetter};
 use Home::*;
 use perry_mir::integrity;
 use std::f64::consts;
@@ -542,6 +617,7 @@ builtins! {
     URLPrototype, Getter("href"), 0, Script("urlHref");
     URLPrototype, Getter("protocol"), 0, Script("urlProtocol");
     URLPrototype, Getter("pathname"), 0, Script("urlPathname");
+    URLPrototype, Setter("pathname"), 1, Script("urlSetPathname");
     URLPrototype, Getter("username"), 0, Script("urlUsername");
     URLPrototype, Getter("password"), 0, Script("urlPassword");
     URLPrototype, Getter("hash"), 0, Script("urlHash");

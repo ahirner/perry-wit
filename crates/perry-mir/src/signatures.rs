@@ -66,9 +66,6 @@ type_kinds! {
     Scalar = Ty::Index.get(ctx),
         accepts Ty::Index.matches(ctx, ty);
     Number = FP64Type::get(ctx).into();
-    Numeric = Ty::Number.get(ctx),
-        accepts ty.deref(ctx).is::<crate::types::NumericType>()
-            || Ty::NumberOrInteger.matches(ctx, ty);
     NumberOrInteger = Ty::Number.get(ctx),
         accepts ty.deref(ctx).is::<IntegerType>() || Ty::Number.matches(ctx, ty);
     Bool = Ty::Predicate.get(ctx),
@@ -89,12 +86,6 @@ type_kinds! {
     JsonArray = ArrayType::get(ctx, Ty::Json.get(ctx)).into();
     StringArray = ArrayType::get(ctx, Ty::String.get(ctx)).into();
     NumberArray = ArrayType::get(ctx, Ty::Number.get(ctx)).into();
-    FloatOrTaggedArray = Ty::NumberArray.get(ctx),
-        accepts Ty::NumberArray.matches(ctx, ty) || ty.deref(ctx).downcast_ref::<ArrayType>()
-            .is_some_and(|array| array.element().deref(ctx).is::<crate::types::NumericType>());
-    NumericArray = Ty::NumberArray.get(ctx),
-        accepts ty.deref(ctx).downcast_ref::<ArrayType>()
-            .is_some_and(|array| Ty::Numeric.matches(ctx, array.element()));
     Bytes = BytesType::get(ctx).into();
     Uint8ClampedArray = crate::types::Uint8ClampedArrayType::get(ctx).into();
     Int8Array = crate::types::Int8ArrayType::get(ctx).into();

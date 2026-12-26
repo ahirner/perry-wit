@@ -1,21 +1,19 @@
-use core::cmp::Ordering;
-
 /// Stack arithmetic for bounded decimal parsing and radix formatting. Capacity overflow traps.
 #[derive(Clone)]
-pub struct Big<const N: usize> {
+pub(super) struct Big<const N: usize> {
     limbs: [u32; N],
     len: usize,
 }
 
 impl<const N: usize> Big<N> {
-    pub const fn zero() -> Self {
+    pub(super) const fn zero() -> Self {
         Self {
             limbs: [0; N],
             len: 0,
         }
     }
 
-    pub fn from_u64(value: u64) -> Self {
+    pub(super) fn from_u64(value: u64) -> Self {
         let mut result = Self::zero();
         if value != 0 {
             result.limbs[0] = value as u32;
@@ -28,8 +26,25 @@ impl<const N: usize> Big<N> {
         result
     }
 
-    pub fn is_zero(&self) -> bool {
+    pub(super) fn is_zero(&self) -> bool {
         self.len == 0
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(super) fn to_f64(&self) -> f64 {
+        let (mut head, mut scale, mut dropped) = (0u128, 1.0, false);
+        for &limb in self.limbs[..self.len].iter().rev() {
+            if head >> 64 == 0 {
+                head = head << 32 | u128::from(limb);
+            } else {
+                scale *= (1u64 << 32) as f64;
+                dropped |= limb != 0;
+            }
+        }
+        (head | u128::from(dropped)) as f64 * scale
     }
 
     fn normalize(&mut self) {
@@ -38,7 +53,7 @@ impl<const N: usize> Big<N> {
         }
     }
 
-    pub fn mul_add(&mut self, factor: u32, addend: u32) {
+    pub(super) fn mul_add(&mut self, factor: u32, addend: u32) {
         let mut carry = u64::from(addend);
         for limb in &mut self.limbs[..self.len] {
             let product = u64::from(*limb) * u64::from(factor) + carry;
@@ -52,7 +67,7 @@ impl<const N: usize> Big<N> {
         self.normalize();
     }
 
-    pub fn shl(&mut self, bits: u32) {
+    pub(super) fn shl(&mut self, bits: u32) {
         if self.is_zero() || bits == 0 {
             return;
         }
@@ -80,7 +95,7 @@ impl<const N: usize> Big<N> {
         self.len = len;
     }
 
-    pub fn div_rem_u32(&mut self, divisor: u32) -> u32 {
+    pub(super) fn div_rem_u32(&mut self, divisor: u32) -> u32 {
         let mut remainder = 0u64;
         for limb in self.limbs[..self.len].iter_mut().rev() {
             let value = (remainder << 32) | u64::from(*limb);
@@ -89,65 +104,5 @@ impl<const N: usize> Big<N> {
         }
         self.normalize();
         remainder as u32
-    }
-
-    pub fn compare(&self, other: &Self) -> Ordering {
-        self.len.cmp(&other.len).then_with(|| {
-            self.limbs[..self.len]
-                .iter()
-                .rev()
-                .cmp(other.limbs[..other.len].iter().rev())
-        })
-    }
-
-    pub fn add_assign(&mut self, other: &Self) {
-        let len = self.len.max(other.len);
-        let mut carry = 0u64;
-        for index in 0..len {
-            let left = if index < self.len {
-                u64::from(self.limbs[index])
-            } else {
-                0
-            };
-            let right = if index < other.len {
-                u64::from(other.limbs[index])
-            } else {
-                0
-            };
-            let sum = left + right + carry;
-            self.limbs[index] = sum as u32;
-            carry = sum >> 32;
-        }
-        self.len = len;
-        if carry != 0 {
-            self.limbs[self.len] = carry as u32;
-            self.len += 1;
-        }
-    }
-
-    fn sub_assign(&mut self, other: &Self) {
-        let mut borrow = 0i64;
-        for index in 0..self.len {
-            let right = if index < other.len {
-                i64::from(other.limbs[index])
-            } else {
-                0
-            };
-            let difference = i64::from(self.limbs[index]) - right - borrow;
-            self.limbs[index] = difference as u32;
-            borrow = i64::from(difference < 0);
-        }
-        self.normalize();
-    }
-
-    /// A radix digit's quotient: callers bound the result by the radix.
-    pub fn div_rem_small_quot(&mut self, divisor: &Self) -> u32 {
-        assert!(!divisor.is_zero(), "division by zero");
-        let mut quotient = 0;
-        while self.compare(divisor) != Ordering::Less {
-            self.sub_assign(divisor);
-            quotient += 1;
-        }
-        quotient
     }
 }

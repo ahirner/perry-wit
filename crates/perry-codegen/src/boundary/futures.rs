@@ -135,7 +135,7 @@ impl FunctionLowering<'_, '_> {
         payload: &Option<Arc<AbiType>>,
         anchor: &CanonicalAnchor,
         mir: Value,
-        value: Carriers<Value>,
+        value: Value,
     ) -> Value {
         use pliron::r#type::Typed;
         let constant = match payload {
@@ -145,10 +145,7 @@ impl FunctionLowering<'_, '_> {
                 .map(|bytes| self.state.data.constant(abi.align, bytes)),
         };
         let (source, value) = match constant {
-            Some(address) => (
-                FutureSource::Canonical,
-                Carriers::Scalar(self.i32_const(ctx, address as i32)),
-            ),
+            Some(address) => (FutureSource::Canonical, self.i32_const(ctx, address as i32)),
             None => (FutureSource::Fulfilled(mir.get_type(ctx)), value),
         };
         self.lower_future(ctx, payload, anchor, source, value)
@@ -161,12 +158,12 @@ impl FunctionLowering<'_, '_> {
         payload: &Option<Arc<AbiType>>,
         anchor: &CanonicalAnchor,
         source: FutureSource,
-        value: Carriers<Value>,
+        value: Value,
     ) -> Value {
         self.state.uses_future_writers = true;
         let id = FutureSpec::intern(&mut self.state.future_writers, anchor, payload, source);
         let i32 = i32_type(ctx);
-        let args = value.iter().collect();
+        let args = vec![value];
         let call = CallOp::new(ctx, lower_name(id), args, vec![i32]);
         self.result(ctx, call.get_operation())
     }
@@ -280,15 +277,12 @@ fn emit_read_complete(
 
     let dropped = b.enter_if(ctx, ok);
     let done = b.new_block(ctx, vec![]);
-    let carriers = if let Some(abi) = &spec.payload {
-        let lift_mir = scalar_mir_type(ctx, spec.source);
-        let value = b.lift_abi(ctx, abi, lift_mir, Canonical::Memory(area, 0))?;
-        b.cast_value(ctx, Carriers::Scalar(value), lift_mir, spec.source)?
+    let value = if let Some(abi) = &spec.payload {
+        b.lift_abi(ctx, abi, spec.source, Canonical::Memory(area, 0))?
     } else {
-        let value = b.undefined(ctx, spec.source)?;
-        Carriers::Scalar(value)
+        b.undefined(ctx, spec.source)?
     };
-    let bits = b.pack_promise_carriers(ctx, spec.source, carriers)?;
+    let bits = b.slot_bits(ctx, value);
     b.runtime_void(ctx, Runtime::PromiseResolve, vec![promise, bits]);
     b.br(ctx, done, vec![]);
 
@@ -441,7 +435,7 @@ fn emit_write_start(
     let mut params = vec![i32];
     match spec.source {
         FutureSource::Promise(_) => {}
-        FutureSource::Fulfilled(mir) => params.extend(crate::values::carriers(ctx, mir)?.iter()),
+        FutureSource::Fulfilled(mir) => params.push(wasm_type(ctx, mir)?),
         FutureSource::Canonical => params.push(i32),
     }
     let ty = FunctionType::get(ctx, params, vec![]);
@@ -481,9 +475,7 @@ fn emit_write_start(
             let value = if let Some(promise) = promise {
                 b.load_promise_value(ctx, promise, mir_payload)?
             } else {
-                let block = entry.deref(ctx);
-                let mut fields = block.arguments().skip(1);
-                crate::values::carriers(ctx, mir_payload)?.map(|_| fields.next().unwrap())
+                entry.deref(ctx).get_argument(1)
             };
             let area = if abi.size > 0 {
                 let size = b.i32_const(ctx, abi.size as i32);
@@ -546,7 +538,7 @@ fn emit_lower(
     let i32 = i32_type(ctx);
     let params = match spec.source {
         FutureSource::Promise(_) | FutureSource::Canonical => vec![i32],
-        FutureSource::Fulfilled(mir) => crate::values::carriers(ctx, mir)?.iter().collect(),
+        FutureSource::Fulfilled(mir) => vec![wasm_type(ctx, mir)?],
     };
     let ty = FunctionType::get(ctx, params, vec![i32]);
     let function = FuncOp::new(ctx, lower_name(id), ty);
@@ -561,7 +553,7 @@ fn emit_lower(
     let writer_id = b.i32_const(ctx, id as i32);
     let owner = match spec.source {
         FutureSource::Promise(_) => args[0],
-        FutureSource::Fulfilled(mir) if repr(ctx, mir)? == Repr::Ref => args[0],
+        FutureSource::Fulfilled(mir) if is_traced(ctx, mir)? => b.traced_reference(ctx, args[0]),
         _ => b.i32_const(ctx, 0),
     };
     let frame = b.runtime(

@@ -83,7 +83,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         let json = match operation {
             Binary::Arithmetic(_, boxed) => Some(boxed),
             Binary::Power => Some(Intrinsic::JsonPow),
-            Binary::Bitwise(_) => None,
+            Binary::Bitwise(_, Some((_, boxed))) if result != Ty::NUMBER => Some(boxed),
+            Binary::Bitwise(..) => None,
         };
         if let Some(intrinsic) = json
             && (!matches!(result, Ty::BIGINT | Ty::NUMBER)
@@ -139,7 +140,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let operand = |b: &mut Self, ctx: &mut Context, value: Value| {
             if result == Ty::BIGINT
-                || json.is_none()
+                || matches!(operation, Binary::Bitwise(_, None))
                     && Kind::of(ctx, present_type(ctx, value.get_type(ctx))) == Some(Kind::BigInt)
             {
                 b.defined(ctx, value)
@@ -154,10 +155,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             (
                 (Kind::Number, Kind::Number) | (Kind::BigInt, Kind::BigInt),
                 Binary::Arithmetic(kind, _),
-            ) => return Ok(self.binary(ctx, kind, lhs, rhs)),
+            )
+            | ((Kind::BigInt, Kind::BigInt), Binary::Bitwise(_, Some((kind, _)))) => {
+                return Ok(self.binary(ctx, kind, lhs, rhs));
+            }
             ((Kind::Number, Kind::Number), Binary::Power) => Intrinsic::MathPow,
             ((Kind::BigInt, Kind::BigInt), Binary::Power) => Intrinsic::BigIntPow,
-            ((Kind::Number, Kind::Number), Binary::Bitwise(intrinsic)) => intrinsic,
+            ((Kind::Number, Kind::Number), Binary::Bitwise(intrinsic, _)) => intrinsic,
             ((left, right), _) => bail_diag!(
                 codes::UNSUPPORTED_OPERATOR,
                 "operator {op:?} on {} and {} is not supported yet",
@@ -226,8 +230,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         shared: Ty,
     ) -> Result<Value> {
         let types = &self.shapes.types.source;
-        let several = types.func_members(&ty).nth(1).is_some();
-        let cases: Vec<_> = types.func_members(&shared).collect();
+        let several = types.func_members(ty).nth(1).is_some();
+        let cases: Vec<_> = types.func_members(shared).collect();
         let boolean = IntegerType::get(ctx, 1, Signedness::Signless).into();
         let done = self.result_block(ctx, boolean);
         let no = self.boolean(ctx, false);
@@ -455,7 +459,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let [result] = self.map_numeric(ctx, value, |b, ctx, value, bigint| {
             let value = if bigint {
-                let negative = b.intrinsic(ctx, Intrinsic::BigIntNegate, vec![value]);
+                let zero = b.bigint_literal(ctx, "0")?;
+                let negative = b.binary(ctx, BinaryKind::Sub, zero, value);
                 if *op == UnaryOp::BitNot {
                     let one = b.bigint_literal(ctx, "1")?;
                     b.binary(ctx, BinaryKind::Sub, negative, one)
@@ -495,7 +500,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             {
                 ty
             }
-            Some(Kind::Json | Kind::BigInt) => JsonType::get(ctx).into(),
+            Some(Kind::Json | Kind::Exception | Kind::BigInt) => JsonType::get(ctx).into(),
             _ => {
                 let value = self.convert_number(ctx, value, Intrinsic::JsonToNumber)?;
                 return calculate(self, ctx, value, false);

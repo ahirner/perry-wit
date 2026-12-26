@@ -5,8 +5,6 @@ use crate::{
 use proptest::prelude::*;
 use serde::{Deserialize, Serialize};
 
-const REQUIRES_ELEMENT_TYPE: &str = "an empty array literal needs a declared element type";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Element {
     Number,
@@ -349,33 +347,24 @@ pub(crate) fn contract() -> Contract {
             "string-key-write",
             "const a:any[]=[];a.push(1);a['k' as any]=2;const alias=a;console.log(a[0],alias['k' as any],a.length,Object.keys(a).join(),JSON.stringify(alias));",
         ),
-    ] {
-        witnesses.push((partition, Case::command(source)));
-    }
-    for (partition, source) in [
         (
             "unknown-call",
-            "function mutate(a:number[]):void{a.push(2);}const a:any[]=[];a.push(1);mutate(a);",
+            "function mutate(a:number[]):void{a.push(2);}const a:any[]=[];a.push(1);mutate(a);console.log(JSON.stringify(a));",
         ),
         (
             "closure-capture",
-            "const a:any[]=[];a.push(1);const mutate=()=>{a.push('bad');};mutate();",
+            "const a:any[]=[];a.push(1);const mutate=()=>{a.push('text');};mutate();console.log(JSON.stringify(a));",
         ),
         (
             "reassigned-typed-alias",
-            "const a:any[]=[];let alias=a;a.push(1);const other:string[]=['s'];alias=other;alias.push(2);",
+            "const a:any[]=[];let alias=a;a.push(1);const other:string[]=['s'];alias=other;alias.push(2);console.log(JSON.stringify(a),JSON.stringify(other),alias===other);",
         ),
         (
             "stored-alias",
-            "const a:any[]=[];a.push(1);const holder={items:a};holder.items.push('bad');",
+            "const a:any[]=[];a.push(1);const holder={items:a};holder.items.push('text');console.log(holder.items===a,JSON.stringify(a));",
         ),
     ] {
-        let diagnostic = if partition == "reassigned-typed-alias" {
-            "differs from the expected type"
-        } else {
-            REQUIRES_ELEMENT_TYPE
-        };
-        witnesses.push((partition, Case::reject(source, diagnostic)));
+        witnesses.push((partition, Case::command(source)));
     }
 
     witnesses.push((
@@ -445,16 +434,13 @@ pub(crate) fn dictionary_contract() -> Contract {
             "mutable-element-alias",
             "const d:any={};d['field_'+1]={tags:['ok']};const tags=d['field_'+1].tags;d['field_'+1].tags.push(1);console.log(JSON.stringify(d),JSON.stringify(tags));",
         ),
+        (
+            "declared-value-type",
+            "const d:Record<string,number>={};d['field_'+1]='text' as any;console.log(JSON.stringify(d));",
+        ),
     ] {
         witnesses.push((partition, Case::command(source)));
     }
-    witnesses.push((
-        "declared-value-type",
-        Case::reject(
-            "const d:Record<string,number>={};d['field_'+1]='bad';",
-            "differs from the expected type",
-        ),
-    ));
     witnesses.extend(uniform_witnesses(Storage::Dictionary));
     Contract::equivalence(
         "ecma.object.inferred_storage",

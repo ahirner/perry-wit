@@ -1,6 +1,7 @@
 //! Exposed storage is indexed in the scope that can name it. Calls substitute
 //! those names before a retained operation can reach the caller's objects.
 use super::*;
+use crate::engine::types::PropertiesId;
 
 impl Solver<'_, '_> {
     #[inline]
@@ -73,6 +74,31 @@ impl Solver<'_, '_> {
             || matches!(key, Property::Field(name) if self.types.name_str(name) == "length")
     }
 
+    fn reaches(&self, key: Property, slots: PropertiesId) -> bool {
+        (self.types.object_slice(slots).iter())
+            .any(|slot| key.overlaps(Property::Field(slot.name), self.types))
+    }
+
+    pub(in crate::engine::solve) fn reconfigure_shared(&mut self) {
+        for base in self.facts.origins.objects.ids() {
+            let record =
+                (self.allocation_record(base)).and_then(|object| self.types.carrier(object));
+            let Some(slots) = record else {
+                continue;
+            };
+            let mut rows = Cursor::All(self.facts.origins.objects[base].slots);
+            while let Some((key, _)) = rows.entry(&self.facts.origins.slots) {
+                if key
+                    .reconfigured()
+                    .is_some_and(|key| self.reaches(key, slots))
+                {
+                    self.facts.require_properties(base);
+                    break;
+                }
+            }
+        }
+    }
+
     fn reconfigure(&mut self, base: OriginId, key: Property) {
         match self.facts.origins.objects[base].name {
             Origin::Alloc(Site {
@@ -87,12 +113,7 @@ impl Solver<'_, '_> {
                         self.affects_array(key)
                     }
                     Some(SiteResolution::ResultType(ty)) => {
-                        self.types.closed_record(ty).is_some_and(|fields| {
-                            self.types
-                                .object_slice(fields)
-                                .iter()
-                                .any(|f| key.overlaps(Property::Field(f.name), self.types))
-                        })
+                        (self.types.closed_record(ty)).is_some_and(|slots| self.reaches(key, slots))
                     }
                     Some(SiteResolution::TypedArray(_)) => self.affects_array(key),
                     _ => false,
@@ -131,7 +152,7 @@ impl Solver<'_, '_> {
         if key == Member(Data, Property::Element) && value.ty == Ty::DYNAMIC {
             let array = self.types.strip_nullish(base.ty).0;
             if let TyKind::Array(element) = self.types.kind(array)
-                && self.types.tracked_array(array).is_none()
+                && self.types.object_of(array).is_none()
                 && self.types.fixes_layout(element)
             {
                 value.ty = element;
@@ -150,7 +171,7 @@ impl Solver<'_, '_> {
         let native = key == Selector::Prototype && self.may_resolve_natively(base);
         if !matches!(key, Member(_, Property::Element | Property::Item(_))) {
             let mut written = Homes::default();
-            for &receiver in self.types.alternatives(&base.ty) {
+            for &receiver in self.types.alternatives(base.ty) {
                 written.insert(self.direct_homes(self.types.kind(receiver)));
             }
             self.facts.reach(written);
@@ -249,31 +270,35 @@ impl Solver<'_, '_> {
                     }
                 });
             }
-            if let Member(Getter | Setter, property) | Selector::Reconfigured(property) = key
-                && !matches!(property, Property::AnySymbol | Property::Symbol(_))
-            {
+            if let Some(property) = key.reconfigured() {
                 solver.reconfigure(base, property);
             }
             let changed = solver.facts.write_slot(solver.types, slot, value);
             // An erased key and payload invalidate a proof without supplying a layout.
-            if (changed || solver.types.may_reference(value.ty))
+            if (solver.types.may_reference(value.ty) || changed)
                 && key.overlaps(Member(Data, Property::Element), solver.types)
                 && (key != Member(Data, Property::Any) || value.ty != Ty::DYNAMIC)
                 && let Some(array) = solver.allocation_layout(base)
-                && let Some(loc) = solver.types.array_storage_loc(array)
             {
-                let (root, stored) = solver.facts.read_layout(loc);
-                if solver.needs_array_properties(owner, stored, value.origin) {
-                    solver.facts.set(root, Ty::DYNAMIC);
+                if solver.needs_array_properties(owner, value.ty, value.origin) {
+                    solver.push_element(array, Ty::DYNAMIC);
                 } else if changed {
-                    let recursive = matches!(solver.types.kind(array), TyKind::Cell { .. })
-                        && solver.types.kind(value.ty).is_array_cell()
-                        && value.origin == Provenance::one(base);
-                    solver.write_cell(loc, if recursive { array } else { value.ty });
+                    solver.push_element(array, value.ty);
                 }
             }
             if !changed {
                 return;
+            }
+            if matches!(key, Member(Data, _) | Selector::Absent(_))
+                && let Some(object) = solver.allocation_record(base)
+            {
+                let fields = (solver.types.record_fields(object)).map(<[_]>::to_vec);
+                for field in fields.into_iter().flatten() {
+                    if key.overlaps(Member(Data, Property::Field(field.name)), solver.types) {
+                        let name = solver.types.name_str(field.name).to_owned();
+                        solver.write_field(object, Some(&name), value.ty);
+                    }
+                }
             }
             let aliases_field = match key {
                 Member(Data, Property::Index)
@@ -295,8 +320,8 @@ impl Solver<'_, '_> {
                     {
                         continue;
                     }
-                    let needed = field_storage(solver.types, solver.facts[loc], value.ty);
-                    solver.facts.write(solver.types, loc, needed);
+                    let stored = solver.stored_layout(solver.held(loc), value.ty);
+                    solver.write_loc(loc, stored);
                 }
             }
             if solver.facts.origins.objects[base].visibility.exposed() {

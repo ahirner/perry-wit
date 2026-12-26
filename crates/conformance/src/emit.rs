@@ -5,14 +5,6 @@ use std::fmt;
 /// remain observable in the sum.
 pub(crate) const CHECKSUM_TS: &str = "function checksum(seed: number, trace: number[]): number { let acc = seed; for (let i = 0; i < trace.length; i += 1) { const item = trace[i]; acc += (Number.isNaN(item) ? -55 : item + 0) * ((i % 5) + 1); } return acc; }";
 
-/// Compute the [`CHECKSUM_TS`] value in Rust for model-backed oracle cases.
-pub(crate) fn checksum(seed: f64, trace: &[f64]) -> f64 {
-    trace.iter().enumerate().fold(seed, |acc, (index, &item)| {
-        let term = if item.is_nan() { -55.0 } else { item + 0.0 };
-        acc + term * ((index % 5) as f64 + 1.0)
-    })
-}
-
 /// Source buffer that indents each emitted line to the current block depth.
 #[derive(Default)]
 pub(crate) struct Emitter {

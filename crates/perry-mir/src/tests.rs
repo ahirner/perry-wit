@@ -10,9 +10,7 @@ use crate::{
     effects::Failure,
     facts::{
         FactLimits, ProgramFacts, constrain_signature, specialize, specialized_implementation,
-        verify_lossless_module,
     },
-    heap::FieldGetOp,
     intrinsics::{Combinator, IntrinsicOp, PromiseCombinatorOp},
     liveness::LiveValues,
     pipeline::{canonicalize, pass},
@@ -23,11 +21,11 @@ use pliron::{
     attribute::AttrObj,
     builtin::{
         attr_interfaces::TypedAttrInterface,
-        attributes::{FPDoubleAttr, IntegerAttr, TypeAttr},
+        attributes::{FPDoubleAttr, IntegerAttr},
         op_interfaces::{OneRegionInterface, OneResultInterface, SymbolOpInterface},
         ops::{ConstantOp, FuncOp},
         type_interfaces::FunctionTypeInterface,
-        types::{FP64Type, FunctionType, IntegerType, Signedness},
+        types::{FP64Type, IntegerType, Signedness},
     },
     common_traits::Verify,
     context::{Context, Ptr},
@@ -45,7 +43,7 @@ use pliron::{
     pass::{Analysis, AnalysisManager, Pass, PassResult, Passes},
     printable::Printable,
     result::Result,
-    r#type::{TypeHandle, Typed, TypedHandle},
+    r#type::{TypeHandle, Typed},
     utils::apint::{APInt, bw},
     value::Value,
 };
@@ -110,6 +108,12 @@ fn first<O: Op>(ctx: &Context, function: &FuncOp) -> Ptr<Operation> {
 /// Freshly computed program facts, bypassing any analysis cache.
 fn facts(ctx: &Context, module: Ptr<Operation>) -> Result<ProgramFacts> {
     ProgramFacts::compute(module, ctx, &mut AnalysisManager::default())
+}
+
+fn is_count(facts: &ProgramFacts, ctx: &Context, value: Value) -> bool {
+    facts
+        .integral_interval(ctx, value)
+        .is_some_and(|range| range.lower >= 0)
 }
 
 /// The value SCCP folds `op(lhs, rhs)` to.
@@ -321,7 +325,6 @@ fn verifier_rejects_ill_typed_heap_ops() {
         ("perry.exception", "builtin.fp64", false),
         ("perry.bigint", "builtin.fp64", false),
         ("builtin.integer si8", "builtin.fp64", true),
-        ("perry.numeric", "builtin.fp64", true),
         (POINT, POINT, true),
     ] {
         let text = single_block(&format!("copy = perry.json_copy v : {target};"))
@@ -393,7 +396,11 @@ builtin.module @m {
     let f = function(ctx, module, "f");
     set_exported(ctx, &f);
     let returned = first::<ReturnOp>(ctx, &f);
-    assert!(!facts(ctx, module)?.is_count(ctx, &f, returned.deref(ctx).get_operand(0)));
+    assert!(!is_count(
+        &facts(ctx, module)?,
+        ctx,
+        returned.deref(ctx).get_operand(0)
+    ));
     Ok(())
 }
 
@@ -743,8 +750,7 @@ fn optional_reads_coerce_and_unwrap() {
             );
         }
     }
-    let numeric = "s = perry.undef : perry.string; n = perry.undef : perry.numeric; \
-        i = perry.undef : builtin.integer si32; bytes = perry.undef : perry.bytes;";
+    let numeric = "s = perry.undef : perry.string; i = perry.undef : builtin.integer si32; bytes = perry.undef : perry.bytes;";
     let optional_number = "perry.optional <builtin.fp64,Undefined>";
     for (operation, result, valid) in [
         ("BytesGet (bytes, v)", optional_number, true),
@@ -756,18 +762,15 @@ fn optional_reads_coerce_and_unwrap() {
         ("BytesGet (bytes, v)", "builtin.fp64", false),
         ("BytesGet (bytes)", optional_number, false),
         ("BytesGet (bytes, v, v)", optional_number, false),
-        ("BytesGet (bytes, n)", optional_number, false),
         ("StringCodePointAt (s, v)", optional_number, true),
-        ("ParseInt (s, n)", "builtin.integer si32", true),
-        ("ParseInt (s, i)", "perry.numeric", true),
+        ("ParseInt (s, v)", "builtin.fp64", true),
+        ("ParseInt (s, i)", "builtin.fp64", false),
         ("BytesAt (bytes, i)", "builtin.integer si32", true),
-        ("BytesAt (bytes, i)", "perry.numeric", false),
-        ("NumberToStringRadix (n, v)", "perry.string", true),
-        ("NumberToStringRadix (v, n)", "perry.string", false),
-        ("NumberInspect (n)", "perry.string", false),
+        ("BytesAt (bytes, i)", "perry.string", false),
+        ("NumberToStringRadix (v, v)", "perry.string", true),
+        ("NumberInspect (i)", "perry.string", false),
         ("MathFloor (i)", "builtin.integer si32", true),
         ("MathFloor (i)", "builtin.integer si64", false),
-        ("MathFloor (n)", "perry.numeric", true),
     ] {
         let body = format!("{numeric} r = perry.intrinsic {operation} : {result};");
         assert_eq!(verify_text(&single_block(&body)).is_ok(), valid, "{body}");
@@ -813,7 +816,7 @@ fn may_throw_marks_calls_unwraps_and_writes() {
         [
             "perry.call Any",
             "perry.unwrap TypeError",
-            "perry.array_set RangeError",
+            "perry.array_set Any",
             "perry.intrinsic Any"
         ],
         "array_get, to_number and the rest are pure reads"

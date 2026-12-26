@@ -8,7 +8,7 @@
 use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract, ResultType, Signature, Ty, TypePattern};
 use crate::types::{ArrayType, JsonType, OptionalType};
-use perry_abi::layout::ElementKind;
+use perry_abi::layout::{ElementKind, numeric::Integer, range::Operator};
 use pliron::{
     builtin::types::IntegerType,
     common_traits::Verify,
@@ -49,7 +49,9 @@ impl TypePattern for Operand {
             Operand::Reference => crate::types::is_reference(ctx, ty),
             Operand::Aggregate => {
                 let deref = ty.deref(ctx);
-                deref.is::<crate::types::RecordType>() || deref.is::<crate::types::VariantType>()
+                deref.is::<crate::types::ArrayType>()
+                    || deref.is::<crate::types::RecordType>()
+                    || deref.is::<crate::types::VariantType>()
             }
         }
     }
@@ -377,13 +379,13 @@ impl Intrinsic {
         self.policy().effect == ServiceEffect::Throws
     }
 
-    /// `Math.floor`, `ceil`, `trunc`, `round`, `abs`, `min` and `max`: an integer (or lossless
-    /// numeric) operand type carries over to the result.
+    /// `Math.floor`, `ceil`, `trunc`, `round`, `abs`, `min` and `max`: an integer
+    /// operand type carries over to the result.
     pub(crate) fn preserves_integers(self) -> bool {
         matches!(
             self.policy().numeric,
             Some(
-                BuiltinContract::Round
+                BuiltinContract::IntegerIdentity
                     | BuiltinContract::Abs
                     | BuiltinContract::Min
                     | BuiltinContract::Max
@@ -392,27 +394,34 @@ impl Intrinsic {
     }
 
     /// Bitwise operators and `Math.imul`: operands convert with `ToInt32` or `ToUint32`, so
-    /// the result is a 32-bit integer whatever the operand types.
-    pub(crate) fn int32_operands(self) -> bool {
-        self.policy().numeric == Some(BuiltinContract::Signed32) || self == Self::ShiftRightUnsigned
+    /// the result is a 32-bit integer whatever the operand types. `~x` is `x ^ -1`.
+    pub fn word_operator(self) -> Option<(Operator, Integer)> {
+        Some(match self {
+            Self::MathImul => (Operator::Mul, Integer::I32),
+            Self::BitAnd => (Operator::And, Integer::I32),
+            Self::BitOr => (Operator::Or, Integer::I32),
+            Self::BitXor | Self::BitNot => (Operator::Xor, Integer::I32),
+            Self::ShiftLeft => (Operator::Shl, Integer::I32),
+            Self::ShiftRight => (Operator::Shr, Integer::I32),
+            Self::ShiftRightUnsigned => (Operator::Shr, Integer::U32),
+            _ => return None,
+        })
     }
 }
 
 /// Builtin numeric and value-range contract for `ProgramFacts`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BuiltinContract {
-    /// `Math.floor`, `Math.ceil`, `Math.trunc`, `Math.round`: identity on exact integers.
-    Round,
+    /// `Math.floor`, `Math.ceil`, `Math.trunc`, `Math.round` and conversions between numbers and bigints.
+    IntegerIdentity,
     /// `Math.abs`: preserves integer domain and non-negative bounds when negation cannot overflow.
     Abs,
     /// `Math.min`: preserves common integer domain and elementwise minimum bounds.
     Min,
     /// `Math.max`: preserves common integer domain and elementwise maximum bounds.
     Max,
-    /// Unsigned 32-bit result, such as a byte/buffer length, offset or unsigned shift.
-    UnsignedCount,
-    /// Signed 32-bit result of bitwise operations or `Math.imul`.
-    Signed32,
+    /// Length of a buffer or offset into it.
+    ByteLength,
     /// Unsigned byte read (`0..=255`).
     ByteValue,
     /// Produces or consumes an IEEE-754 `f64` number (`Math.sqrt`, `parseInt`, `parseFloat`, `Number(s)`).
@@ -484,8 +493,7 @@ impl OutputContract for Intrinsic {
             return false;
         };
         self.preserves_integers()
-            && (result.deref(ctx).is::<IntegerType>()
-                || result.deref(ctx).is::<crate::types::NumericType>())
+            && result.deref(ctx).is::<IntegerType>()
             && (Signature {
                 inputs: std::iter::repeat_n(result, inputs.len()),
                 outputs: [result],

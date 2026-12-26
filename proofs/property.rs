@@ -1,5 +1,5 @@
 verus! {
-broadcast use { naming::shared_name, crate::adapters::interned, crate::subscriptions::ordering::fact_unique, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_any_succ, crate::law::any_here, Seq::<_>::lemma_take_len };
+broadcast use { naming::shared_name, crate::adapters::interned, crate::index::positions_are_unique, crate::subscriptions::ordering::fact_unique, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_any_succ, crate::law::any_here, Seq::<_>::lemma_take_len };
 use crate::{Reader, subscriptions::{Moment, history, reads_stay_current}};
 
 mod naming {
@@ -11,7 +11,7 @@ impl Property {
         match (self, k) {
             (Property::Any | Property::Argument(_), _) => true,
             (Property::Field(n), Name::Text(s)) => s == t.spelling(n),
-            (Property::Item(i), Name::Text(s)) => crate::array_position(s) == Some(i),
+            (Property::Item(i), Name::Text(s)) => crate::array_position(s, i),
             (Property::Element, Name::Text(s)) => crate::numeral(s),
             (Property::Index, Name::Text(_)) => true,
             (Property::Symbol(n), Name::Symbol(m)) => n == m,
@@ -117,13 +117,17 @@ spec fn asked(key: Selector) -> Option<Edit> {
     match key { Selector::Has(k) => Some((Change::Indirect, k)), Selector::Prototype => Some((Change::Prototype, Property::Any)), _ => None }
 }
 spec fn answers(t: &TypeTable, e: Edit, key: Selector) -> bool { asked(key) matches Some(q) && covers(e.0, q.0) && overlap(t, e.1, q.1) }
-/// A guest write after which a built-in member no longer answers. An array with members of its own has other storage.
-spec fn hides(t: &TypeTable, e: Edit, array: bool, member: Option<NameId>) -> bool {
-    e == (Change::Prototype, Property::Any) || (!array && e.0 is Indirect && (member matches Some(n) && overlap(t, e.1, Property::Field(n))))
+/// A guest write after which a built-in member no longer answers.
+spec fn hides(t: &TypeTable, e: Edit, member: Option<NameId>) -> bool {
+    e == (Change::Prototype, Property::Any) || e.0 is Indirect && (member matches Some(n) && overlap(t, e.1, Property::Field(n)))
 }
 /// Denying the question rules out every write that hides the member. Dynamic code changes only objects that it can reach.
-pub(super) closed spec fn guards(reached: bool, array: bool, member: Option<NameId>, out: Option<Probe>) -> bool {
-    reached ==> (out matches Some(p) && forall |t: &TypeTable, e: Edit| #[trigger] hides(t, e, array, member) ==> answers(t, e, p.selector()))
+pub(super) closed spec fn guards(reached: bool, member: Option<NameId>, out: Option<Probe>) -> bool {
+    &&& out is Some == reached
+    &&& out matches Some(p) ==> {
+        &&& forall |t: &TypeTable, e: Edit| #[trigger] hides(t, e, member) ==> answers(t, e, p.selector())
+        &&& member is None ==> p is Prototype
+    }
 }
 spec fn answerable(q: Edit) -> bool { q.1 is Field || q.1 is Symbol || q.0 is Prototype }
 /// The body can run without a call edge.

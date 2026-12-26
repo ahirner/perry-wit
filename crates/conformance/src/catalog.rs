@@ -623,7 +623,7 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
         "TypeError with a string message and cause; repeated awaits, all/allSettled/race, rethrow and finally; hidden built-in fields; Unicode messages of 0..32 scalar values",
         &["empty-message", "nul-and-unicode"],
     ),
-    catalog_entry(
+    equiv(
         "ecma.array.inferred_storage",
         "Fresh empty arrays infer uniform or finite mixed elements from visible writes",
         "https://www.typescriptlang.org/docs/handbook/type-inference.html",
@@ -654,12 +654,8 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
             "record-writes",
             "nested-array-writes",
         ],
-        &[
-            ExpectedOutcome::EquivalentExecution,
-            ExpectedOutcome::CompilerRejection,
-        ],
     ),
-    catalog_entry(
+    equiv(
         "ecma.object.inferred_storage",
         "Dynamic objects preserve aliasing across dictionary views",
         "https://tc39.es/ecma262/#sec-object-type",
@@ -681,10 +677,6 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
             "boolean-writes",
             "record-writes",
             "nested-array-writes",
-        ],
-        &[
-            ExpectedOutcome::EquivalentExecution,
-            ExpectedOutcome::CompilerRejection,
         ],
     ),
     equiv(
@@ -728,7 +720,7 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
     ),
     equiv(
         "ecma.aggregate.specialization",
-        "Orthogonal aggregate layout specialization across recursive shapes, exact 64-bit parseInt, origin scaling, and WIT boundaries",
+        "Orthogonal aggregate layout specialization across recursive shapes, parseInt beyond 2^53, origin scaling, and WIT boundaries",
         ECMA262,
         "Product of flat/nested/self-recursive/mutually-recursive/array-bearing records, multi-field/list/option WIT exports, float/NaN/-0.0/int-arith/wide-parseInt value sources, branch joins, shared helpers, array concat/spread, and >32-origin summarization",
         &[

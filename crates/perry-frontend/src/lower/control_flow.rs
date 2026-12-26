@@ -78,7 +78,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             DynamicInput::Cursor { cursor, output } => self.find_item(
                 ctx,
-                Input::Cursor(cursor),
+                Input::Cursor(cursor, Some(JsonType::get(ctx).into())),
                 |b, ctx| Ok(b.number(ctx, f64::INFINITY)),
                 |b, ctx, _, _| Ok(b.boolean(ctx, true)),
                 |b, ctx, item, index| {
@@ -354,7 +354,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         match source {
             Some((id, input)) => self.iterate(ctx, input, |b, ctx, item, _, next, done| {
-                let item = b.yield_value(ctx, item)?;
                 let local = b.initialized_local(ctx, item);
                 b.shapes.bindings.insert(id, local)?;
                 emit_body(b, ctx, next, done)
@@ -378,7 +377,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         if matches!(source, Expr::Array(..)) && matches!(kind(ctx, value)?, Kind::Array) {
             return Ok(Input::Array(value, Holes::Present));
         }
-        self.with_runtime_site(source, |b| b.iterable_input(ctx, value))
+        let id = iteration.binding;
+        let item = match self.local_storage(id) {
+            Some(crate::engine::Storage::ErasedFunction(_)) => None,
+            storage => Some(self.declared_local(ctx, storage, id)?.carrier),
+        };
+        self.with_runtime_site(source, |b| b.iterable_input(ctx, value, item))
     }
 
     pub(super) fn dynamic_input(
@@ -407,7 +411,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         })
     }
 
-    pub(super) fn iterable_input(&mut self, ctx: &mut Context, value: Value) -> Result<Input> {
+    pub(super) fn iterable_input(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        item: Option<TypeHandle>,
+    ) -> Result<Input> {
         Ok(match kind(ctx, value)? {
             Kind::Array => Input::LiveArray(value),
             kind if let Some(ops) = kind.typed_array() => Input::TypedArray(value, ops),
@@ -416,7 +425,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             Kind::Record
                 if let Some(record) = collections::iterable_record(ctx, value.get_type(ctx)) =>
             {
-                Input::Cursor(LiveCursor::open(self, ctx, value, record)?)
+                Input::Cursor(LiveCursor::open(self, ctx, value, record)?, item)
             }
             _ => bail_unsupported!(
                 "synchronous for...of requires a dense typed array or string; this receiver has no supported iterator"

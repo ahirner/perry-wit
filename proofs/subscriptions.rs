@@ -1,6 +1,6 @@
 verus! {
 use crate::{execution::due, law::{Order, least}, before, ordered};
-broadcast use { ordering::fact_unique, ordering::inserts, ordering::writes, crate::law::dominated, Seq::<_>::to_set_ensures, Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_push_to_set_commute, Seq::<_>::lemma_take_len };
+broadcast use { ordering::fact_unique, ordering::writes, crate::law::inserts, crate::law::dominated, Seq::<_>::to_set_ensures, Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_push_to_set_commute, Seq::<_>::lemma_take_len };
 pub(crate) mod ordering {
     use super::*;
     pub(crate) broadcast proof fn fact_unique(a: Fact, b: Fact)
@@ -10,18 +10,6 @@ pub(crate) mod ordering {
         requires 0 <= n < s.len(),
         ensures (#[trigger] s.update(n, x)).take(n + 1) == s.take(n).push(x), s.update(n, x).take(n) == s.take(n),
     { assert(s.update(n, x).take(n + 1) =~= s.take(n).push(x)); assert(s.update(n, x).take(n) =~= s.take(n)); }
-    pub(super) broadcast proof fn inserts(s: Seq<Reader>, i: int, x: Reader)
-        requires 0 <= i <= s.len(),
-        ensures (#[trigger] s.insert(i, x)).to_set() =~= s.to_set().insert(x),
-    {
-        broadcast use Seq::<_>::to_set_ensures;
-        let t = s.insert(i, x);
-        assert(t[i] == x);
-        assert forall |r: Reader| s.contains(r) implies t.contains(r) by {
-            let j = s.index_of(r);
-            assert(t[if j < i { j } else { j + 1 }] == r);
-        }
-    }
 }
 
 proof fn facts_select_rows() ensures crate::law::faithful(|f: Fact| f.key(), |a: Fact, b: Fact| a == b) {}

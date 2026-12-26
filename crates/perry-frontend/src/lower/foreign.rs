@@ -132,7 +132,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let resource_method = kind != ImportKind::Function;
         for (arg, &wit) in args.iter().zip(params) {
-            let ty = if resource_method && let Some(result) = wit.result() {
+            let host = if resource_method && let Some(result) = wit.result() {
                 self.shapes.resource_result_type(ctx, result)?
             } else {
                 self.shapes.wit_carrier(wit, WitView::Input)?
@@ -151,32 +151,36 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.bigint_view(ctx, constant)
             } else if resource_method
                 && matches!(arg, Expr::Undefined)
-                && absence(ctx, ty).is_some_and(|states| states.admits(perry_mir::Absent::Null))
+                && absence(ctx, host).is_some_and(|states| states.admits(perry_mir::Absent::Null))
             {
-                self.absent_literal(ctx, Absent::Null, Some(ty))?
+                self.absent_literal(ctx, Absent::Null, Some(host))?
             } else {
-                self.expression_with(ctx, arg, Some(ty))?
+                self.expression(ctx, arg)?
             };
             let actual = value.get_type(ctx);
-            let value = if perry_mir::accepts_import_input(ctx, actual, ty) {
+            let value = if perry_mir::accepts_import_input(ctx, actual, host) {
                 value
-            } else if optional_value(ctx, ty).is_none()
+            } else if optional_value(ctx, host).is_none()
                 && optional_value(ctx, actual)
-                    .is_some_and(|inner| perry_mir::accepts_import_input(ctx, inner, ty))
+                    .is_some_and(|inner| perry_mir::accepts_import_input(ctx, inner, host))
             {
                 self.defined(ctx, value)?
             } else if optional_value(ctx, actual).is_none()
-                && let Some((inner, states)) = optional_parts(ctx, ty)
+                && let Some((inner, states)) = optional_parts(ctx, host)
                 && perry_mir::accepts_import_input(ctx, actual, inner)
             {
                 let wrapped = perry_mir::OptionalType::get_with(ctx, actual, states).into();
                 self.emit_value(WrapOp::with_type(ctx, value, wrapped), ctx)
             } else {
-                self.fit(ctx, value, ty)?
+                self.boundary_fit(ctx, value, host)?
             };
             values.push(value);
         }
         let outcome = signature.outcome(kind);
+        let guest = (self.site(expr)?.object)
+            .map(|ty| self.shapes.resolved_binding(ty))
+            .transpose()?
+            .map(|binding| binding.carrier);
         let boundary = |wit| self.shapes.wit_carrier(wit, WitView::Boundary);
         let result = match outcome {
             ImportResult::Async(value) => {
@@ -187,7 +191,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let params = values.iter().map(|v| v.get_type(ctx)).collect();
                 let (wrapper, payload) = wrapper(ctx, self.shapes, binding, params, finished)?;
                 let op = AsyncCallOp::new(ctx, wrapper, values, payload);
-                return Ok(Some(self.emit_value(op, ctx)));
+                let promise = self.emit_value(op, ctx);
+                return self.received(ctx, Some(promise), guest);
             }
             ImportResult::Throws(result) => Some(self.shapes.resource_result_type(ctx, result)?),
             ImportResult::Resource(action, value) => {
@@ -196,7 +201,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 };
                 let result = value.map(boundary).transpose()?;
                 let op = self.emit(ResourceOp::new(ctx, action, *input, result), ctx);
-                return Ok(op.get_operation().deref(ctx).results().next());
+                let raw = op.get_operation().deref(ctx).results().next();
+                return self.received(ctx, raw, guest);
             }
             ImportResult::Value(value) => value.map(boundary).transpose()?,
         };
@@ -209,10 +215,25 @@ impl<'s> FunctionBuilder<'s, '_> {
         );
         let op = self.emit(op, ctx);
         let raw = op.get_operation().deref(ctx).results().next();
-        if let (ImportResult::Throws(result), Some(value)) = (outcome, raw) {
-            return self.resource_result(ctx, value, result);
+        match (outcome, raw) {
+            (ImportResult::Throws(result), Some(value)) => {
+                self.resource_result(ctx, value, result, guest)
+            }
+            (ImportResult::Value(_), raw) => self.received(ctx, raw, guest),
+            _ => Ok(raw),
         }
-        Ok(raw)
+    }
+
+    fn received(
+        &mut self,
+        ctx: &mut Context,
+        raw: Option<Value>,
+        guest: Option<TypeHandle>,
+    ) -> Result<Option<Value>> {
+        let (Some(raw), Some(guest)) = (raw, guest) else {
+            return Ok(raw);
+        };
+        self.boundary_fit(ctx, raw, guest).map(Some)
     }
 
     fn resource_result(
@@ -220,6 +241,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         raw: Value,
         result: WitResult<'_>,
+        guest: Option<TypeHandle>,
     ) -> Result<Option<Value>> {
         let tag = self.emit_value(perry_mir::VariantTagOp::new(ctx, raw), ctx);
         let err_tag = self.string(ctx, "err");
@@ -265,6 +287,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.raise_error(ctx, ErrorKind::Any, "");
         }
         self.switch_to(success);
-        result.ok.map(|ty| payload(self, ctx, ty)).transpose()
+        let value = result.ok.map(|ty| payload(self, ctx, ty)).transpose()?;
+        self.received(ctx, value, guest)
     }
 }

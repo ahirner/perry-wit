@@ -8,8 +8,7 @@ use super::boundary::{ModuleIndex, TemplateKind};
 use super::solve::Invocation;
 use super::solve::{ClassInst, Receiver, SiteEntry, Solved};
 use super::types::{
-    CaptureOwner, CellKind, ClassId, Idx, IdxVec, InstanceId, LocId, LocalFlags, Ty, TyKind,
-    TypeTable,
+    CaptureOwner, ClassId, Idx, IdxVec, InstanceId, LocId, LocalFlags, Ty, TyKind, TypeTable,
 };
 use perry_hir::types::{FuncId, LocalId, Type as HirType};
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
@@ -45,7 +44,7 @@ pub(super) fn build<'h, 'r>(
         index,
         types,
         solved,
-        last_func_id: solved.last_func_id,
+        function_ids: solved.function_ids.clone(),
         layouts,
 
         native: Default::default(),
@@ -71,7 +70,7 @@ struct InstancePlanner<'h, 'a, 's> {
     index: &'a ModuleIndex<'h>,
     types: &'a TypeTable,
     solved: &'a Solved,
-    last_func_id: FuncId,
+    function_ids: super::function_ids::FunctionIds,
     layouts: (&'a Context, &'a mut perry_mir::RecordLayouts),
 
     native: Vec<(FuncId, super::NativeFunction)>,
@@ -80,9 +79,7 @@ struct InstancePlanner<'h, 'a, 's> {
 
 impl<'h> InstancePlanner<'h, '_, '_> {
     fn is_resolved(&self, ty: Ty) -> bool {
-        !self
-            .types
-            .is_open_with(ty, |loc| (loc, self.solved.locations[loc]))
+        !self.types.is_unsettled(ty)
     }
 
     fn annotate_local(&self, err: Diagnostic, id: LocalId) -> Diagnostic {
@@ -179,7 +176,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     result,
                 } => {
                     use crate::hir_compat::{ExportDeclaration, Target};
-                    let id = super::fresh_func_id(&mut self.last_func_id)?;
+                    let id = self.function_ids.assign(None)?;
                     let name = crate::hir_compat::adapter_name(i);
                     if let Target::Function(id) = target {
                         let template = self
@@ -269,6 +266,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         cls.constructor = cinst
             .ctor_inst
             .or(own_init)
+            .filter(|id| self.solved.live_instances.contains(id.index()))
             .map(|id| {
                 self.plan_function(
                     id,
@@ -291,13 +289,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 continue;
             } else if self.is_resolved(resolved) {
                 (resolved != annotation).then_some(resolved)
-            } else if matches!(
-                self.types.kind(resolved),
-                TyKind::Cell {
-                    kind: CellKind::Array,
-                    ..
-                }
-            ) {
+            } else if matches!(self.types.kind(resolved), TyKind::Array(_)) {
                 return Err(diag!(
                     codes::MISSING_TYPE_ANNOTATION,
                     "an empty array literal needs a declared element type"
@@ -356,22 +348,6 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             super::InstanceResult::ErasedFunction
         } else if self.is_resolved(ret_ty) {
             super::InstanceResult::Value(ret_ty)
-        } else if self
-            .solved
-            .self_nested_locs
-            .contains(inst.return_loc.index())
-        {
-            let err = diag!(
-                codes::MISSING_TYPE_ANNOTATION,
-                "cannot infer return type of '{}': inferred type nests itself",
-                view.display_name(self.locations)
-            )
-            .with_help("Add a concrete return type annotation to this function.");
-            let err = match self.locations.declaration_span(&view.raw_name()) {
-                Some(span) => err.with_span(span),
-                None => err,
-            };
-            return Err(self.attach_inst_chain(err, inst_id));
         } else if let Some(partial) = inst.partial_record_result {
             super::InstanceResult::Value(partial)
         } else {

@@ -853,11 +853,11 @@ class Scale {
   const invalid: any = { length: 1n };
   const invalidPush = t(() => Array.prototype.push.call(invalid, "A"));
   const last = 4294967294;
-  const indexed = [1];
+  const indexed: any = JSON.parse("[1]");
   indexed[last] = 2;
-  const resized = [1];
+  const resized: any = JSON.parse("[1]");
   resized.length = last;
-  const far: any = new Array(4294967295);
+  const far: any = Reflect.construct(Array, [4294967295]);
   far[4294967294] = "last";
   Object.defineProperty(far, "3000000000", { value: "pinned" });
   const keysBefore = Object.getOwnPropertyNames(far).join();
@@ -898,7 +898,7 @@ class Scale {
     blocked[0], blocked[2], blocked.length,
     invalidPush,
     0 in invalid, typeof invalid.length,
-    indexed.length, indexed[last], resized.length, new Array(last).length,
+    indexed.length, indexed[last], resized.length, Reflect.construct(Array, [last]).length,
     keysBefore,
     truncated,
     far.length,
@@ -1352,5 +1352,50 @@ function makeVault() {
   for (const object of Object.values(objects)) Object.setPrototypeOf(object, null);
   console.log("replaced-prototypes", members(), kinds());
 }
+{
+  const log: string[] = [];
+  const observed = (): any => {
+    const target: any = function () {}.bind(null);
+    Object.defineProperty(target, "prototype", { get() { log.push("prototype"); return null; } });
+    return target;
+  };
+  const input: any = { toString() { log.push("toString"); return "2"; }, valueOf() { log.push("valueOf"); return 2; } };
+  const runs: [string, any, any[]][] = [
+    ["promise", Promise, [(resolve: any) => { log.push("executor"); resolve(1); }]], ["promise-invalid", Promise, [1]],
+    ["error", TypeError, [input]], ["number", Number, [input]], ["string", String, [input]], ["date", Date, [input]],
+    ["array", Array, [-1]], ["buffer", ArrayBuffer, [input]], ["bytes", Uint8Array, [input]], ["bytes-length", Uint8Array, [-1]], ["weak", WeakRef, [1]],
+  ];
+  for (const [name, constructor, args] of runs) {
+    log.length = 0;
+    let end = "made";
+    try { Reflect.construct(constructor, args, observed()); } catch (error) { end = (error as Error).name; }
+    console.log("construct-order", name, log.join(), end);
+  }
+  console.log("error-message", new TypeError(input).message, new Error(input, { cause: 1 }).message);
+  const plain = new Uint8Array(2);
+  const readOnly: string[] = [];
+  const sizeKey: string = JSON.parse('"size"');
+  const table: any = new Map([["a", 1]]);
+  for (const write of [() => { (plain as any).byteLength = 7; }, () => { table[sizeKey] = 7; }, () => { table.tag = 7; }]) {
+    try { write(); readOnly.push("written"); } catch (error) { readOnly.push((error as Error).name); }
+  }
+  console.log("getter-only members", readOnly.join(), Object.keys(plain).join(), table.size, table.tag);
+}
 // A module, so the oracle runs it in strict mode, as every compiled program runs.
 export {};
+
+{
+  class Meter { n = 1; constructor() { this.add = this.add.bind(this); } add(by: number): number { this.n += by; return this.n; } read(): number { return this.n; } }
+  class Loud extends Meter { read(): number { return super.read() + 100; } }
+  class Box<T> { v: T; constructor(v: T) { this.v = v; } get(): T { return this.v; } }
+  const meter = new Meter(), plain = new Meter(), loud: Meter = new Loud(), face: { read(): number } = new Meter();
+  const add = meter.add;
+  const sum = [1, 2].map(add).join();
+  meter.read = () => 7;
+  face.read = () => 8;
+  loud.read = function () { return this.n + 50; };
+  const boxes: any[] = [new Box(3), new Box("three")], box = new Box(1);
+  box.get = () => 4;
+  console.log("replaced-methods", sum, meter.read(), plain.read(), loud.read(), new Loud().read(), face.read(),
+    boxes.map((b) => b.get()).join(), box.get() * 2);
+}

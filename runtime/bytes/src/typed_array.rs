@@ -1,6 +1,6 @@
 use super::{
-    Bytes, ElementKind, allocate_elements, attached, bigint_bits, index, integer,
-    offset_out_of_bounds, range, runtime, slice, std_bytes_copy,
+    Bytes, ElementKind, allocate_elements, attached, index, integer, offset_out_of_bounds, range,
+    runtime, slice, std_bytes_copy,
 };
 use core::ptr;
 use runtime::{
@@ -122,7 +122,7 @@ impl Elements {
             }
             let Some(bits) = self.bits(i) else { continue };
             if self.kind.bigint() {
-                let value = self.kind.integer(bits);
+                let value = Integer::from_bits(bits, self.kind == ElementKind::BigInt64);
                 text.extend_from_slice(runtime::number::format_integer(
                     value.magnitude,
                     value.negative != 0,
@@ -160,7 +160,8 @@ impl Elements {
     }
 
     pub fn get_bigint(self, index: u32) -> Option<*mut Integer> {
-        self.bits(index).map(|bits| self.kind.bigint_value(bits))
+        self.bits(index)
+            .map(|bits| perry_rt_sys::new_integer(bits, self.kind == ElementKind::BigInt64))
     }
 
     pub fn set_bits(self, index: u32, bits: u64) {
@@ -283,7 +284,7 @@ pub(crate) extern "C" fn std_typed_array_bigint_set(
     kind: ElementKind,
 ) {
     if let Some(i) = index(position) {
-        kind.view(view).set_bits(i, bigint_bits(value));
+        kind.view(view).set_bits(i, value.bits());
     }
 }
 
@@ -306,7 +307,7 @@ pub(crate) extern "C" fn std_typed_array_bigint_fill(
     end: f64,
     kind: ElementKind,
 ) {
-    kind.view(view).fill_bits(bigint_bits(value), start, end)
+    kind.view(view).fill_bits(value.bits(), start, end)
 }
 
 #[unsafe(no_mangle)]

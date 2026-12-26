@@ -20,7 +20,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     locals.push((local, storage));
                 }
             }
-            for &(index, site) in &self.solved.inst_sites[instance].0 {
+            for (index, &site) in self.solved.inst_sites[instance].iter() {
                 let mut site = site;
                 match site.resolution {
                     Some(SiteResolution::Call(target) | SiteResolution::Forward { target, .. }) => {
@@ -81,7 +81,6 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                         };
                         site.resolution = Some(SiteResolution::Boxed { arm, env });
                     }
-                    Some(SiteResolution::Cell(_)) => site.resolution = None,
                     Some(SiteResolution::Promise { executor, .. }) => {
                         for handle in executor.handles.into_iter().flatten() {
                             if let FunctionValue::Typed(identity) = handle {

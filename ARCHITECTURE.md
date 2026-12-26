@@ -69,11 +69,17 @@ Lowering chooses a local, a module slot or a shared cell. A [binding](docs/src/s
 
 ### Storage origins
 
-**Possible aliases constrain layout. Sharing a layout supplies no evidence of aliasing.** A logical type determines which operations a value permits. A specialization key keeps logical structure, independent of which arguments refer to the same object. A value location in `Facts` holds a logical type and its provenance. A scalar can depend on a field without referencing the object that owns it. Only physical layout locations can merge.
+**A type names the object, and the object has the layout.** The type of an array, tuple, record, dictionary, collection, iterator or promise is its location. A location holds one layout, whose slots hold types again and can name any object, including the one that owns the slot. A declared type describes a value without naming an object. A slot that receives a described value creates the object. All objects of a declared record type are one location, and an array has the location of the expression that creates it.
+
+A write joins the value into the slot of the object, so every view reads the widened slot. Objects that meet in one slot become one. Their slots join, and every type that named one of them names the object that remains. Records become one if their fields match and no literal field tells them apart, which keeps the arms of a tagged union separate. A tuple that meets an array becomes a list. An iterator and its collection hold the same slots. A slot becomes dynamic if it receives objects without a common native representation or more than 256 objects. Dynamic code writes into the same native storage and throws a `TypeError` for a value that the slot cannot hold.
+
+The specialization key of a call describes the structure of its arguments. A call that finds an existing specialization makes its arguments one with the objects that the parameters name. The argument of a recursive call that contains the argument of an outer call becomes one object with it, which then contains itself.
+
+The solver chooses machine layouts once the types settle. Records that meet in one slot share one physical record with a slot for each field of any of them. Objects with equal layouts share one machine type. A list, tuple, collection or promise that contains itself without a record between them boxes the slot that closes the cycle. A slot that becomes dynamic boxes the values that it held.
 
 An origin names an allocation, an input, a deferred read or a call outcome. An open set retains its known members. Empty sets and singletons fit in the value. Larger sets share interned slices of occupied bitmap words. Each object has slots for fields, tuple positions, array elements and other projections. Stores join the evaluated value into every possible destination. Replacing a field preserves references previously read from it. An unknown key overlaps future keys. A read subscribes to the object even before the first matching store.
 
-An array can share its element layout with another array and still have different holes. Deletions, elisions and writes that can extend the length contribute possible absences to the array's origin. Iteration queries those absences through the same call substitutions as a field read.
+Arrays that are one location can have different holes. Deletions, elisions and writes that can extend the length contribute possible absences to the array's origin. Iteration queries those absences through the same call substitutions as a field read.
 
 A local that saves an unknown object gives it a stable name without proving freshness. Reads project known members and keep an open result for unknown ones. Exposure follows stored references, including later additions. Every exposed object sees the same residual writes in its scope. Looking up one method on an unknown receiver therefore needs no scan of unrelated exposed objects.
 
@@ -85,7 +91,7 @@ An allocation travels with the return, throw or store that reaches it. A fresh r
 
 For `rows.push([a, "x"])`, the element slot of `rows` receives the tuple, and its first position holds a reference to `a`. A write through a wider view of `rows[0][0]` requires the allocator, call signatures, stores and reads to agree on the representation of `undefined`. Another list using that representation retains its own contents. Lowering receives the resolved layouts. The origin graph ends at inference.
 
-A structural annotation can describe a view of an existing record. Arguments and results keep the original object, including any extra fields. If a conditional selects between two records, both allocations must support the shared field layout. The compiler checks the actual allocations after substitution. A fresh literal can take its destination layout at construction.
+An annotation can describe a view of an existing record. Arguments and results keep the original object, including any extra fields. If a conditional selects between two records, both keep their fields and the result names both. A fresh literal takes the layout of its destination at construction. Storing or casting an existing object never copies it. Spread, `JSON.parse` with an expected type and export adapters create new objects and convert each item.
 
 ### Property access
 
@@ -99,7 +105,7 @@ Checking presence, inspecting a descriptor and deleting a key do not read the pr
 
 ### Narrowing
 
-The solver invalidates guards on a binding when an assignment replaces it. A property write invalidates guards on overlapping paths through any alias. Accessors contribute the writes of the functions they invoke. For a fresh, unexposed object, a read can reuse a previous store while the physical slot accommodates all reachable writes.
+The solver invalidates guards on a binding when an assignment replaces it. A property write invalidates guards on overlapping paths through any alias. An assignment of a present value then narrows the path that it wrote, unless a getter or setter lies on that path. Accessors contribute the writes of the functions they invoke. For a fresh, unexposed object, a read can reuse a previous store while the physical slot accommodates all reachable writes.
 
 Calls project writes at the earliest job in which they can occur. A queued write constrains storage immediately and affects guards after suspension. A guard must hold on every incoming path. A write after a conditional `await` can still be synchronous along a path that skipped the suspension.
 
@@ -111,13 +117,13 @@ The frontend retains intersection operands through alias expansion and type argu
 
 `ChildPairs` matches fields by name, tuple slots and parameters by position, arrays by element and promises by fulfillment. Rebuilding the left type preserves its unmatched positions. A record index or callable result has its own slot. Record joins preserve field flags and JavaScript enumeration order.
 
-`require_layout` aligns corresponding mutable positions on assignment, joins and calls. Both sides subscribe to their layout roots. Equal elements inferred from writes can remain independent until their requirements diverge. A nullish-only leaf has no embedded layout to align with a parent. Recursive records reuse their declaration's field layouts. Tuple annotations and `as const` supply positional context. A compatible list view overlaps all tuple positions. Checking an annotation or pairing a formal with an argument creates no write.
+Assignments, joins and calls connect the objects that both sides name in the same place. Tuple annotations and `as const` supply positional context. A list view of a tuple turns that object into a list. Checking an annotation creates no write.
 
 A free type parameter binds the original argument shape. Matching generic declarations pair their arguments directly. Other aliases expand under their own bindings with a bounded budget. Caller variables remain symbolic until substitution. Record fields and array method parameters give fresh literals context before conversion. A concrete element type constrains the layout of an empty literal. A callable signature leaves the layout to the functions stored there.
 
 ### Classes
 
-Each ordinary class evaluation owns one constructor and prototype. Direct construction, `super`, dynamic construction, and WIT resource signatures constrain the same open parameter slots, including the element cell of an open rest parameter. Only class type arguments specialize a generic class.
+Each ordinary class evaluation owns one constructor and prototype. Direct construction, `super`, dynamic construction, and WIT resource signatures constrain the same open parameter slots, including the element cell of an open rest parameter. Only class type arguments specialize a generic class. A class that dynamic code reaches has one instance for all of them. A call of a method uses the class directly unless the program assigns a property of that name to an instance.
 
 For `constructor(x) { this.stored = x }`, inference records a direct argument store. The executing call supplies the actual value. A method returning `this.stored` can carry that dependency through a recursive wrapper. The caller substitutes the receiver set and subscribes to each allocation and its matching slot. A narrower read requires a common primitive tag, direct construction and an ordinary prototype on every unexposed receiver. Exposure, an overlapping wildcard or inconsistent stores keep the shared representation. The proof preserves the accessor call and its effects.
 
@@ -125,7 +131,7 @@ The HIR boundary separates constructor captures from source parameters and argum
 
 ### Export adaptation
 
-Each WIT export binds to a witness specialization. A boundary adapter checks and converts inferred results when the Canonical ABI requires a narrower representation. Internal calls retain the solved guest type.
+Each WIT export binds to a witness specialization. A boundary adapter converts arguments and results whose layout in the program differs from the Canonical ABI. The host always sees the declared layout: exports and imports copy a record that the program widened, field by field, and a value that its declared field cannot hold throws a `TypeError`. Internal calls retain the solved guest type.
 
 ### Exceptions
 
@@ -143,9 +149,9 @@ A built-in’s home identifies the namespace, constructor or prototype that owns
 
 ### Composite layouts
 
-Dictionaries lower to arrays of key-value entry records, allowing MIR heap analysis to track dictionary values uniformly with array elements. Open heap summaries mark parsed JSON, spreads, external inputs, and overflowed alias sets so the optimizer preserves retained JSON fields whenever downstream operations can observe them.
+Dictionaries lower to arrays of key-value entry records, allowing MIR heap analysis to track dictionary values uniformly with array elements. Dynamic code reads, writes and deletes the same entries. Open heap summaries mark parsed JSON, spreads, external inputs, and overflowed alias sets so the optimizer preserves retained JSON fields whenever downstream operations can observe them.
 
-- **Scalar unions** use a tag, a traced reference, and an eight-byte payload. Retention adds a JSON slot.
+- **Scalar unions** use one 64-bit word. A number is its own bits. Other members put a signaling-NaN head for their class above a 32-bit boolean or reference. The collector traces the low half of every such word, so a number whose low half falls inside a live allocation retains that object.
 - **Discriminated object unions** can share a native record. The omitted-property sentinel marks fields absent from an arm.
 - **WIT variants** use their declared case and payload layout.
 - **Arrays, promises, and built-ins** can reuse a native layout when all arms share it.
@@ -153,10 +159,12 @@ Dictionaries lower to arrays of key-value entry records, allowing MIR heap analy
 
 ## Optimization
 
-`ProgramFacts` computes interprocedural numeric refinements (integer domains and intervals), purity and allocation effects, parameter escape provenance, receiver presence, promise outcomes, and heap summaries across recursive call cycles. The numeric analysis propagates ranges forward and bitwidth demand backward [[3]](#ref-3). For shared storage, widening preserves every integer representation that fits the combined range. A stronger demand on a result without a declared integer width schedules a pass over its return sites. Requests that arrive before the pass starts share it.
-Refinements select native `i32`, `i64`, `f64`, or lossless tagged 64-bit `perry.numeric` representations and specialize synchronous and asynchronous callees for known integer arguments. Numeric ranges and heap facts eliminate redundant access checks.
+`ProgramFacts` computes interprocedural numeric refinements (integer domains and intervals), purity and allocation effects, parameter escape provenance, receiver presence, promise outcomes, and heap summaries across recursive call cycles. The numeric analysis propagates ranges forward and the bits that uses read backward [[3]](#ref-3). A `number` uses an integer register while its range stays within ±2<sup>53</sup>. A `bigint` uses one while the register holds every result or every bit that a mask leaves. A stronger demand on a result without a declared integer width schedules a pass over its return sites. Requests that arrive before the pass starts share it.
+Refinements select native `i32`, `i64` or `f64` representations and specialize synchronous and asynchronous callees for known integer arguments. Numeric ranges and heap facts eliminate redundant access checks.
 
-A MIR heap cell shares layout constraints with cells that can hold the same value. Object references travel forward along value flow. Sharing a layout never adds the other cell’s objects to the source. This also applies to the fulfillment slot of a promise.
+The range of an index also classifies an array access. An index that dense storage holds needs no check, and any other array index throws `RangeError`. A number that is no array index names a property in the property object of the array, whose element layout stays the same. A read compares its index with the dense indices only if the program writes such a property and the array can be its target.
+
+Object references travel forward along value flow through MIR heap cells and the fulfillment slots of promises. Records and arrays keep the field and element types that the solver chose.
 
 MIR preparation promotes slots, specializes callees, inlines small leaves and promotes read-only record parameters. Receiver checks and specialization use the same facts. Receiver proofs follow the original operations into the rewritten bodies. Later consumers request generic facts without seeding new specialization roots.
 
@@ -172,7 +180,7 @@ A native descriptor selects a physical representation and a JSON conversion inde
 
 ## Code generation
 
-Optional values reserve sentinel encodings inside the value's own representation: signaling-NaN payloads `0x7ff0000000000001` to `0x7ff0000000000003` for `undefined`, `null`, and omitted properties in `f64`, addresses `0` to `2` for heap references (including value unions), `2` to `4` for booleans, and tags `3` to `5` for two-register `perry.numeric` values. WebAssembly arithmetic produces quiet NaNs exclusively, keeping every computed number disjoint from these sentinels.
+Optional values reserve sentinel encodings inside the value's own representation: signaling-NaN payloads `0x7ff0000000000001` to `0x7ff0000000000003` for `undefined`, `null`, and omitted properties in `f64` and value unions, addresses `0` to `2` for heap references, and `2` to `4` for booleans. WebAssembly arithmetic produces quiet NaNs exclusively, keeping every computed number disjoint from these sentinels. Programs with such values also quiet each `f64` that the host supplies to an export or returns from an import, and binary views quiet each number that they read.
 
 Throwing functions return a WebAssembly multi-value exception status. `try`/`catch`/`finally` blocks branch on non-zero status to shared unwinding blocks while letting `process.exit` bypass user handlers.
 
@@ -188,7 +196,8 @@ A component has one linear memory backed by the `talc` allocator. `perry-wit --e
 
 - **Task regions** apply with memory checks off when emitted MIR contains no resource types and `ProgramFacts` proves bounded allocation without suspension or reentry. Each task-scoped export bump-allocates in chunks growing from 4 KiB to 64 KiB, gives allocations above 16 KiB a dedicated chunk, and frees its region in bulk on exit (`cabi_post_<export>` for synchronous exports, while pure scalar exports bypass task setup).
 - **Fixed instance state** keeps a separate region for a bounded module initializer if later calls preserve all retained references. An export can overwrite bytes in a permanent buffer. Replacing a retained child through an alias requires collection.
-- **Precise collection** otherwise. Small objects allocate from non-moving, size-classed pages with mark bitmaps, swept after each marking, while larger objects receive dedicated pages that are marked during tracing and freed immediately upon collection when dead. Each record type carries a static pointer-offset descriptor so tracing skips opaque byte buffers and scalar payloads. Each activation keeps its references in a root frame on a chunked root stack whose frames never move: a reference is stored where it is defined, in a slot assigned over SSA interference, and slots of dead references are zeroed before the next safe point, so a collection mid-call sees exactly the live roots. Safe points also clear dead references in suspended frames. Task-end collection requires an empty root stack, no live host pins, and no registered tasks. It then runs if forced or due, or if all global roots are null.
+- **Precise collection** otherwise. Small objects allocate from non-moving, size-classed pages with mark bitmaps, swept after each marking, while larger objects receive dedicated pages that are marked during tracing and freed immediately upon collection when dead. Each record type carries a static pointer-offset descriptor so tracing skips opaque byte buffers and scalar payloads. Each activation keeps its references in a root frame on a chunked root stack whose frames never move: a reference is stored where it is defined, in a slot assigned over SSA interference, and slots of dead references are zeroed before the next safe point, so a collection mid-call sees exactly the live roots. The low half of a number in a [value union](#composite-layouts) is the only conservative reference. Safe points also clear dead references in suspended frames. Task-end collection requires an empty root stack, no live host pins, and no registered tasks. It then runs if forced or due, or if all global roots are null.
+- **Weak references** use ephemerons. Tracing reaches the value of a `WeakMap` entry only through a live key and repeats until no entry adds an object. A collection clears the entries and `WeakRef` targets it did not reach. An object that `WeakRef` hands out stays rooted until its task has drained its jobs. The collector contains this pass only in programs that allocate weak entries.
 
 `WeakMap`, `WeakSet` and `WeakRef` share one entry layout. Marking traces the value of an entry once its key is reachable and repeats until it reaches no further key. It then clears the remaining entries, so a value that refers to its own key is collected with it. A full table is rebuilt for twice its live entries. `new WeakRef` and `deref()` add the target to the kept objects of the task, which releases them when it suspends or finishes.
 
@@ -220,13 +229,13 @@ A stream read can outlive its public promise. Releasing a reader lock rejects pe
 
 ## Runtime
 
-A separate Cargo workspace houses the freestanding `#![no_std]` runtime and standard-library crates. Three core layers provide the foundation: `perry-abi` supplies binary layouts, pure algorithms, and the WebAssembly panic handler, `perry-rt-sys` supplies guest imports, checked memory views, and host stand-ins, and `perry-runtime` owns allocation, tasks, promises, and instance state. Freestanding standard-library modules implement text and Unicode handling, compiled DFA/NFA regex matching, JSON parsing and codecs, numeric formatting and parsing (`parseFloat` and `Number(string)`), calendar and `Temporal` math, Web/HTTP/stream APIs, and filesystem I/O.
+A separate Cargo workspace houses the freestanding `#![no_std]` runtime and standard-library crates. Three core layers provide the foundation: `perry-abi` supplies binary layouts, pure algorithms, and the WebAssembly panic handler, `perry-rt-sys` supplies guest imports, checked memory views, and host stand-ins, and `perry-runtime` owns allocation, tasks, promises, and instance state. Freestanding standard-library modules implement text and Unicode handling, compiled DFA/NFA regex matching, JSON parsing and codecs, numeric formatting and parsing (`parseFloat` and `Number(string)`), `bigint` arithmetic, incremental text decoding, binary views, calendar and `Temporal` math, Web/HTTP/stream APIs, and filesystem I/O.
 
 Artifact packages declare their builds in Cargo metadata. `perry-rt-build` compiles each declaration into a `wasm32-unknown-unknown` shared-library module and assembles the WAT JSON codecs. The compiler build script embeds the resulting modules and pinned WASI WIT packages so compilation stays self-contained, with `PERRY_PREBUILT_RUNTIME_DIR` overriding the embedded artifacts.
 
 Runtime release builds optimize each artifact as one unit (`opt-level = 2`, fat LTO, single codegen unit, aborting panics, stripped symbols). The `compact` profile applies size optimization (`opt-level = "z"`) to the bounded runtime, and target-specific Cargo configuration enables position-independent code for WebAssembly dependencies.
 
-During linking, a reachability pass from emitted `"__perry_helper"` imports omits unreachable library functions and element entries while preserving indirect-table offsets. It folds constant library relocation globals into `i32.const`, deduplicates type signatures, and relocates surviving functions into direct local calls sharing linear memory, the scratch stack, and the heap.
+During linking, a reachability pass from emitted `"__perry_helper"` imports omits unreachable library functions and element entries while preserving indirect-table offsets. `bigint` arithmetic, text decoding and binary views are artifacts of their own, so a program links them without the dynamic value library. Calls to a helper and to its specialized variant share one function. It folds constant library relocation globals into `i32.const`, deduplicates type signatures, and relocates surviving functions into direct local calls sharing linear memory, the scratch stack, and the heap.
 
 Runtime crates with native test harnesses run host unit tests in the runtime workspace. All embedded modules are verified end-to-end through the linker, the Wasmtime integration suite, and `perry-conformance`.
 

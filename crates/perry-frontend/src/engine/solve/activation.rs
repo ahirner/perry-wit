@@ -43,8 +43,8 @@ impl KeyQuery<'_> {
 }
 
 pub(super) enum Key {
-    Number(Option<u32>),
-    IndexName(u32),
+    Number,
+    IndexName,
     Name(shapes::TypeName),
     BigInt,
     Other,
@@ -55,10 +55,8 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn key(&self, ty: Ty) -> Key {
         match self.types.kind(ty) {
             TyKind::Literal(name) => perry_mir::array_index(name.get(self.ctx).as_bytes())
-                .map_or(Key::Name(name), Key::IndexName),
-            TyKind::NumberLiteral(bits) => perry_mir::numeric_index(f64::from_bits(bits))
-                .map_or(Key::Other, |i| Key::Number(Some(i))),
-            TyKind::Number | TyKind::Int32 => Key::Number(None),
+                .map_or(Key::Name(name), |_| Key::IndexName),
+            TyKind::NumberLiteral(_) | TyKind::Number | TyKind::Int32 => Key::Number,
             TyKind::BigInt => Key::BigInt,
             TyKind::Symbol
             | TyKind::Void
@@ -74,7 +72,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// Whether ToPropertyKey can produce one of these non-indexed built-in names.
     pub(super) fn may_name(&self, key: Ty, matches: impl Fn(&str) -> bool) -> bool {
         self.types
-            .alternatives(&key)
+            .alternatives(key)
             .iter()
             .any(|&ty| match self.key(ty) {
                 Key::Name(name) => matches(name.get(self.ctx)),
@@ -102,7 +100,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             )
         };
         if self.types.kind(receiver).is_array()
-            && matches!(self.key(name), Key::Number(_))
+            && matches!(self.key(name), Key::Number)
             && (!inherited || !self.may_inherit_elements(s.inst, object))
         {
             self.record_site(s.inst, site, SiteResolution::NativeSlot);
@@ -147,7 +145,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             || builtins::typed_array(self.ctx, self.decls, kind).is_some();
         ((string || self.native_properties(receiver))
             && key != Ty::BOTTOM
-            && (!sequence || position.is_none() && !matches!(self.key(key), Key::Number(_))))
+            && (!sequence || position.is_none() && !matches!(self.key(key), Key::Number)))
         .then_some(Ty::DYNAMIC)
     }
 
@@ -157,6 +155,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         reader: InstanceId,
         observed: MemberRead,
     ) {
+        let kind = self.index.view(template).kind;
+        let observed = match kind {
+            TemplateKind::Builtin(row)
+                if observed == MemberRead::Integrity
+                    && matches!(row.key, BuiltinKey::Setter(_)) =>
+            {
+                MemberRead::Exact
+            }
+            _ => observed,
+        };
         let usage = &mut self.template_uses[template];
         let first = usage.reader.is_none();
         if !usage.observe(reader, observed) {
@@ -164,7 +172,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         self.observed_epoch = self.observed_epoch.wrapping_add(1);
         if first {
-            match self.index.view(template).kind {
+            match kind {
                 TemplateKind::Builtin(row) if row.data().is_none() => {
                     if usage.arm.is_none()
                         || row.action == crate::engine::boundary::BoxedBuiltin::StringIterator
@@ -193,7 +201,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Homes::of(&[Home::ObjectPrototype]);
         }
         let mut homes = Homes::default();
-        for &alternative in self.types.alternatives(&ty) {
+        for &alternative in self.types.alternatives(ty) {
             let TyKind::ClassConstructor(class) = self.types.kind(alternative) else {
                 return Homes::ALL;
             };
@@ -408,7 +416,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             );
         } else if let Some(names) = self
             .types
-            .literal_names(self.ctx, self.types.alternatives(&key))
+            .literal_names(self.ctx, self.types.alternatives(key))
         {
             for name in names {
                 self.record_builtin_reads(reader, observed, true, homes, KeyQuery::Name(name));
@@ -426,7 +434,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn read_listed_keys(&mut self, reader: InstanceId, names: Ty) {
         match self
             .types
-            .literal_names(self.ctx, self.types.alternatives(&names))
+            .literal_names(self.ctx, self.types.alternatives(names))
         {
             Some(listed) => {
                 for name in listed {
@@ -465,7 +473,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// Whether a value of type `ty` may be an error: a dynamic value, a native error or an
     /// instance of a class, which may extend `Error`.
     fn may_be_error(&self, ty: Ty) -> bool {
-        self.types.alternatives(&ty).iter().any(|&alternative| {
+        self.types.alternatives(ty).iter().any(|&alternative| {
             alternative == Ty::DYNAMIC
                 || self.native_error(alternative)
                 || matches!(self.types.kind(alternative), TyKind::ClassInst(_))
@@ -492,7 +500,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .modified(Change::Protocol, Property::symbol(self.types, expr));
             return;
         }
-        for ty in self.types.alternatives(&key).to_vec() {
+        for ty in self.types.alternatives(key).to_vec() {
             let name = if let Some(field) = self.scalar_key(ty) {
                 field
             } else if matches!(ty, Ty::DYNAMIC | Ty::OPEN) {
@@ -521,16 +529,16 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     /// An object key can convert to an index on either access of an update.
     pub(super) fn may_index(&self, key: Ty) -> bool {
-        self.types.alternatives(&key).iter().any(|&item| {
+        self.types.alternatives(key).iter().any(|&item| {
             matches!(
                 self.key(item),
-                Key::Number(_) | Key::IndexName(_) | Key::BigInt | Key::Unknown
+                Key::Number | Key::IndexName | Key::BigInt | Key::Unknown
             )
         })
     }
 
     pub(super) fn is_index(&self, key: Ty) -> bool {
-        matches!(self.key(key), Key::Number(_) | Key::IndexName(_))
+        matches!(self.key(key), Key::Number | Key::IndexName)
     }
 
     /// Records that a value reaches `home` and that the runtime reads each of its built-in
@@ -641,7 +649,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         // A descriptor or an integrity test of a dynamic value shows the attributes of its
         // properties.
         let dynamic_target =
-            target.is_none_or(|target| self.types.alternatives(&target).contains(&Ty::DYNAMIC));
+            target.is_none_or(|target| self.types.alternatives(target).contains(&Ty::DYNAMIC));
         match op {
             JsonDescriptor | JsonDescriptors if dynamic_target => {
                 self.facts.flags.shows_descriptors = true;
@@ -743,6 +751,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             flags.reads_prototype
                                 || flags.uses_global_this
                                 || builtin.home.is_static()
+                                || builtin.key.is_getter()
                         }
                         MemberRead::Presence => true,
                         _ => builtin.data().is_some(),

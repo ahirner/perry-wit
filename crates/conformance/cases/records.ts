@@ -607,3 +607,204 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
   console.log("from-missing", said(() => Collected.from(null as any)), said(() => ArrayValue.from(undefined)),
     said(() => Short.from(null as any)), said(() => Uint8Array.from(undefined as any)));
 }
+{
+  const ring: any = { v: 1, next: undefined };
+  const other: any = { v: 2, next: undefined };
+  ring.next = other;
+  other.next = ring;
+  const self = { v: 1, next: null as any };
+  self.next = self;
+  self.v = 5;
+  const parsed: any = { next: undefined, prev: null };
+  parsed.next = JSON.parse("1");
+  parsed.prev = JSON.parse('"p"');
+  console.log("vacant-fields", ring.next.next.v, ring.next.next === ring, self.next.v, parsed.next, parsed.prev);
+}
+{
+  interface Point { x: number }
+  const wide = { x: 1, label: "wide" };
+  const points: Point[] = [wide];
+  const pair: [Point, number] = [wide, 2];
+  const named: Record<string, Point> = {};
+  named.a = wide;
+  const byName = new Map<string, Point>([["a", wide]]);
+  points[0].x = 3;
+  const kept: Point[] = [pair[0], named.a, byName.get("a")!, { point: wide }.point];
+  console.log("stored-objects", kept.every((point) => point === wide && point.x === 3), JSON.stringify(points), JSON.stringify(named));
+}
+{
+  type Shared = { a: number };
+  type SharedPair = [Shared, number];
+  type ByName<V> = Map<string, V>;
+  type SharedRows<V> = ByName<V[]>;
+  const gone = (row: Shared | undefined) => row === undefined ? "gone" : String(row.a);
+  const put = (map: Map<string, Shared | undefined>, key: string) => { map.set(key, undefined); };
+  const make = (): Map<string, Shared> => new Map<string, Shared>([["x", { a: 1 }]]);
+  const empty = (): ByName<number> => new Map();
+  const table = make(), counts = empty(), wide: Map<string, number | undefined> = counts;
+  put(table, "x"); put(table, "y"); wide.set("n", undefined);
+  const names = new Set<string>(["b"]);
+  ((view: Set<string | null>) => { view.add(null); })(names);
+  const twins = (): SharedPair => [{ a: 1 }, 2];
+  const pair = twins(), kept: SharedPair = [{ a: 5 }, 6], loose: [Shared | undefined, number | undefined] = pair;
+  loose[0] = undefined; loose[1] = undefined;
+  const grouped: SharedRows<Shared> = new Map();
+  const add = <T>(rows: SharedRows<T>, key: string, item: T) => { rows.set(key, [...(rows.get(key) ?? []), item]); return rows.get(key)!.length; };
+  console.log("shared-entries", [...table].map(([key, row]) => key + gone(row)).join(), [...counts.values()].map(String).join(),
+    [...names].map(String).join(), gone(pair[0]), String(pair[1]), gone(kept[0]), add(grouped, "k", { a: 1 }), add(grouped, "k", { a: 2 }));
+}
+
+{
+  interface Branch { note: string; up: Branch | null; k: number }
+  interface Link { n: number; next?: Link }
+  const clear = (view: { note: string | undefined }) => { view.note = undefined; };
+  const rename = (view: { note: string }) => { view.note += "!"; };
+  const root: Branch = { note: "root", up: null, k: 1 }, leaf: Branch = { note: "leaf", up: root, k: 2 };
+  rename(leaf); clear(root); rename(leaf);
+  const zero = (view: { n: number | undefined }) => { view.n = undefined; };
+  const chain: Link = { n: 1, next: { n: 2, next: { n: 3 } } };
+  zero(chain.next!);
+  let total = "";
+  for (let at: Link | undefined = chain; at; at = at.next) total += String(at.n) + ";";
+  const list: Link[] = [{ n: 1 }, { n: 2 }];
+  zero(list[0]!);
+  console.log("shared-fields", String(leaf.up!.note), leaf.note, leaf.k, total, JSON.stringify(list));
+}
+
+{
+  interface Bud { tag: "bud"; v: number; note: string }
+  interface Stem { tag: "stem"; w: number; note: string; next: Plant | null }
+  type Plant = Stem | Bud;
+  const clear = (view: { note: string | undefined }) => { view.note = undefined; };
+  const rename = (view: { note: string }) => { view.note += "!"; };
+  const show = (plant: Plant | null): string => plant === null ? "null"
+    : plant.tag === "bud" ? plant.v + String(plant.note) : plant.w + String(plant.note) + show(plant.next);
+  const bud: Bud = { tag: "bud", v: 4, note: "b" }, stem: Stem = { tag: "stem", w: 2, note: "s", next: bud };
+  const plants: Plant[] = [bud, { tag: "stem", w: 1, note: "t", next: stem }], box: { plant: Plant } = { plant: bud };
+  let held: Plant = bud, maybe: Plant | null = null, only: Bud = { tag: "bud", v: 9, note: "o" };
+  const before = show(held) + show(maybe) + show(only);
+  rename(plants[0]!); clear(bud); rename(plants[1]!);
+  const between = show(held);
+  held = stem; maybe = bud; only = bud;
+  clear(held);
+  console.log("shared-arms", before, between, plants.map(show).join(), show(box.plant), show(held), show(maybe), show(only),
+    held === stem, only === bud, plants[0] === box.plant);
+}
+
+{
+  type Step = (n: number) => number;
+  interface Stage { run: Step; n: number; next?: Stage }
+  const first: Step = n => n + 7, second: Step = n => n + 8;
+  const stage: { run: Step; n: number } = { run: n => n + 1, n: 1 };
+  let current: { run: Step; n: number } = stage;
+  const seen = [current.run(1)];
+  const swap = (step: Step) => { current = { run: step, n: 2 }; };
+  swap(first); seen.push(current.run(1)); swap(second); seen.push(current.run(1));
+  current = stage; current.n = 6; current.run = second;
+  seen.push(stage.run(1), stage.n);
+  let chain: Stage = { run: first, n: 1 };
+  chain = { run: second, n: 2, next: chain };
+  let steps: [Step, Step] = [first, second];
+  steps = [second, first];
+  let table: Record<string, Step> = { a: first };
+  table = { a: second, b: n => n + 3 };
+  console.log("function-slots", seen.join(), current === stage, chain.run(1), chain.next!.run(1), steps.map(step => step(1)).join(), table.a!(1), table["b"]!(1));
+}
+
+{
+  const reader = 3 as any as ReadableStreamDefaultReader;
+  let failure = "none";
+  try { reader.read(); } catch (error) { failure = String(error instanceof TypeError); }
+  console.log("wrong-reader", typeof reader, failure);
+}
+
+{
+  const inferred: any = { a: 1, b: 2 }, renamed: any = {};
+  for (const name of ["c", "a"]) renamed[name] = name;
+  console.log("inferred-slots", JSON.stringify(Object.assign(inferred, renamed)), inferred.a);
+  const counted = { a: 1 }, row = [1, 2];
+  counted.a = JSON.parse('"x"');
+  row[0] = JSON.parse('"y"');
+  console.log("inferred-writes", counted.a, row[0]);
+}
+
+{
+  class Meter { v = 3; get twice() { return this.v * 2; } read() { return "m" + this.v; } }
+  const typed: { x: Meter } = { x: new Meter() }, loose: { x: any } = { x: 1 };
+  const both: { x: any }[] = [typed, loose];
+  const settle = (q: any) => { const read = q(); q = 0; return read + q; };
+  console.log("outgrown-slots", both[0]!.x.read(), typed.x.twice, typed.x.read(), settle(() => "ok"));
+}
+
+{
+  const absent: { x?: number } = {}, removed: any = { x: 1, y: 2 };
+  delete removed.x;
+  for (const heir of [absent, removed]) Object.setPrototypeOf(heir, { x: 5 });
+  const size = (x: number | string | { n: number }) => typeof x === "object" ? x.n : x;
+  const wrap = (x: any, n: number): any => n <= 0 ? x : wrap([x], n - 1);
+  const grow = <T>(value: T, n: number): number => n === 0 ? 0 : 1 + grow([value], n - 1);
+  const cell = { n: 1 };
+  function* cells(): Generator<{ n: number }> { yield cell; yield cell; }
+  for (const found of cells()) found.n++;
+  const full = { x: new Map([["k", 1]]) }, empty = { x: null as any };
+  const pick = (n: number): { x: any } => n ? full : empty;
+  const filled = [1, 2, 3];
+  filled.fill({ tag: "v" } as any, 1);
+  const key = Symbol("key"), keyed: Record<symbol | string, any> = {};
+  keyed[key] = 1;
+  const rows: Array<[number, string]> = [];
+  const push = (to: Array<[number, string]>) => { to.push([3, "b"]); };
+  push(rows);
+  console.log("found-values", absent.x, removed.x, [1, "a", { n: 4 }].map(size).join(), JSON.stringify(wrap({ a: 1 }, 3)),
+    grow(1, 20), cell.n, typeof pick(1).x.set, pick(0).x, JSON.stringify(filled), keyed[key], rows[0]![0] * 2);
+}
+
+{
+  let calls = "";
+  const two = () => ({ valueOf() { calls += "v"; return 2; } });
+  const cell: any = { y: 1 }, row: any[] = [1, "x"];
+  cell.y = two();
+  row[0] = two();
+  const caught = (value: any) => { try { throw value; } catch (error: any) { return `${error + error},${typeof -error}`; } };
+  console.log("converted-objects", cell.y + 1, cell.y > 1, -cell.y, row[0] + 1, row[0] < row[1], caught(two()), caught("a"), caught(2n), calls);
+}
+
+{
+  type Scopes = Scope[];
+  interface Scope { name: string; outer: Scopes; seen: Seen }
+  type Seen = Record<string, Scope>;
+  interface Counts { [key: string]: number }
+  const scope = (name: string): Scope => ({ name, outer: [], seen: {} });
+  const root = scope("root"), stack = [root], seen: { [key: string]: Scope } = { root };
+  root.outer = stack;
+  root.seen = seen;
+  stack.push(scope("leaf"));
+  seen.leaf = stack[1]!;
+  const wide: Counts = { a: 1 }, plain: Record<string, number> = { b: 2 };
+  const all: Counts[] = [plain], entries = new Map([["wide", wide], ["plain", plain]]);
+  all.push(wide, plain);
+  plain.b = 3;
+  console.log("named-slots", root.outer.length, root.outer[1]!.name, Object.keys(root.seen).join(), root.seen.leaf === stack[1],
+    all[2]!.b, entries.get("plain")!.b, Object.keys(all.length > 2 ? wide : plain).join());
+}
+
+{
+  interface Finding { span?: { end: number } }
+  interface Report { ok: boolean; findings: Finding[] }
+  interface Analysis extends Report { warnings: Finding[] }
+  class Failure extends Error { readonly span: { end: number }; constructor(m: string, s: { end: number }) { super(m); this.span = s } }
+  const failure = (e: unknown): Failure | null => e instanceof Failure ? e : null
+  const toFinding = (e: unknown): Finding | null => { const f = failure(e); if (!f) return null; return { span: f.span } }
+  const check = (e: unknown): Report => { try { throw e } catch (x) { const f = toFinding(x); if (f) return { ok: false, findings: [f] }; throw x } }
+  const warn = (item: { span: { end: number } }): Finding | null => ({ span: item.span })
+  const collect = (all: { span: { end: number } }[]): Finding[] => { const out: Finding[] = []; for (const f of [warn(all[0]!)]) if (f) out.push(f); return out }
+  const analyze = (e: unknown, items: { span: { end: number } }[]): Analysis => {
+    const c = check(e)
+    if (!c.ok) return { ...c, warnings: [] }
+    const warnings = collect(items)
+    return { ok: true, findings: warnings, warnings }
+  }
+  const rejected = analyze(new Failure("l", { end: 3 }), [{ span: { end: 2 } }])
+  rejected.warnings.push({ span: { end: 4 } })
+  console.log("rethrown-report", JSON.stringify(rejected), rejected.findings.length)
+}

@@ -1,10 +1,8 @@
-//! Orthogonal generator and exact reference model for aggregate layout specialization,
+//! Orthogonal generator for aggregate layout specialization,
 //! recursive types, `parseInt` value sources, origin-limit scaling, and WIT export boundaries.
 
 use crate::{
-    emit::checksum,
-    execution::{FactLimits, Observation, Outcome, number},
-    program::INPUTS,
+    execution::FactLimits,
     registry::{Case, Contract},
 };
 use proptest::prelude::*;
@@ -117,9 +115,9 @@ impl Extra {
     }
 }
 
-/// Exact 64-bit integer seeds (including values `> 2^53` and radix-wrapping cases).
+/// `parseInt` texts of integers near and beyond `2^53`, including radix-wrapping cases.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ExactIntSeed {
+pub enum WideInteger {
     /// `"9007199254740993"`, radix `10` (`2^53 + 1`)
     TwoPow53Plus1,
     /// `"9007199254740995"`, radix `10` (`2^53 + 3`)
@@ -138,18 +136,7 @@ pub enum ExactIntSeed {
     RadixWrapTwoPow53Plus1,
 }
 
-impl ExactIntSeed {
-    pub fn as_i64(self) -> i64 {
-        match self {
-            Self::TwoPow53Plus1 | Self::RadixWrapTwoPow53Plus1 => 9_007_199_254_740_993,
-            Self::TwoPow53Plus3 => 9_007_199_254_740_995,
-            Self::NegTwoPow53Plus1 => -9_007_199_254_740_993,
-            Self::TwoPow54Plus3 => 18_014_398_509_481_987,
-            Self::I64MaxDec | Self::I64MaxHex => i64::MAX,
-            Self::I64MinDec => i64::MIN,
-        }
-    }
-
+impl WideInteger {
     pub fn text_and_radix(self) -> (&'static str, i64) {
         match self {
             Self::TwoPow53Plus1 => ("9007199254740993", 10),
@@ -182,31 +169,13 @@ pub enum ValueSource {
     /// Widened 64-bit `Fact::Integer` arithmetic returned from a helper `helperIntArith(k)`
     HelperIntArith(i8),
     /// Constant-foldable `parseInt("...", radix)`
-    ConstParseInt(ExactIntSeed),
+    ConstParseInt(WideInteger),
     /// Non-constant-foldable `parseInt(rtStr("..."), rtRadix(radix))`
-    RuntimeParseInt(ExactIntSeed),
+    RuntimeParseInt(WideInteger),
 }
 
 fn int_arith_factor(raw: i8) -> i64 {
     i64::from(raw.rem_euclid(11)) + 2
-}
-
-impl ValueSource {
-    pub fn uses_wide_exact_int(self) -> bool {
-        matches!(self, Self::ConstParseInt(_) | Self::RuntimeParseInt(_))
-    }
-
-    fn eval(self, x: f64) -> RefVal {
-        match self {
-            Self::FloatFraction(k) => RefVal::Float(f64::from(k) * 2.0 + 0.5),
-            Self::NegativeZero => RefVal::Float(-0.0),
-            Self::NanValue => RefVal::Float(f64::NAN),
-            Self::NarrowInt(n) => RefVal::Float(f64::from(n)),
-            Self::BoundaryInput => RefVal::Float(x),
-            Self::IntArith(k) | Self::HelperIntArith(k) => RefVal::Int64(3 * int_arith_factor(k)),
-            Self::ConstParseInt(seed) | Self::RuntimeParseInt(seed) => RefVal::Int64(seed.as_i64()),
-        }
-    }
 }
 
 /// Which slot of an aggregate instance to read or mutate.
@@ -279,141 +248,6 @@ pub struct AggregateCase {
     pub fact_limits: FactLimits,
 }
 
-#[derive(Clone, Copy, Debug)]
-enum RefVal {
-    Int64(i64),
-    Float(f64),
-}
-
-impl RefVal {
-    fn to_f64(self) -> f64 {
-        match self {
-            Self::Int64(n) => n as f64,
-            Self::Float(f) => f,
-        }
-    }
-
-    fn is_nan(self) -> bool {
-        matches!(self, Self::Float(f) if f.is_nan())
-    }
-
-    fn is_neg_zero(self) -> bool {
-        match self {
-            Self::Int64(_) => false,
-            Self::Float(f) => f == 0.0 && f.is_sign_negative(),
-        }
-    }
-
-    fn rem_plus_zero(self, divisor: i64) -> f64 {
-        let r = match self {
-            Self::Int64(n) => (n.wrapping_rem(divisor)) as f64,
-            Self::Float(f) => f % (divisor as f64),
-        };
-        r + 0.0
-    }
-
-    fn eq_val(self, other: Self) -> bool {
-        match (self, other) {
-            (Self::Float(a), _) if a.is_nan() => false,
-            (_, Self::Float(b)) if b.is_nan() => false,
-            (Self::Int64(a), Self::Int64(b)) => a == b,
-            (Self::Float(a), Self::Float(b)) => a == b,
-            (Self::Int64(i), Self::Float(f)) | (Self::Float(f), Self::Int64(i)) => {
-                if !f.is_finite() || f.fract() != 0.0 {
-                    return false;
-                }
-                if f >= 9_223_372_036_854_775_808.0 || f < -9_223_372_036_854_775_808.0 {
-                    return false;
-                }
-                (i as i128) == (f as i128)
-            }
-        }
-    }
-
-    fn lt_val(self, other: Self) -> bool {
-        match (self, other) {
-            (Self::Float(a), _) if a.is_nan() => false,
-            (_, Self::Float(b)) if b.is_nan() => false,
-            (Self::Int64(a), Self::Int64(b)) => a < b,
-            (Self::Float(a), Self::Float(b)) => a < b,
-            (Self::Int64(i), Self::Float(f)) => {
-                if f == f64::INFINITY {
-                    return true;
-                }
-                if f == f64::NEG_INFINITY {
-                    return false;
-                }
-                if f >= 9_223_372_036_854_775_808.0 {
-                    return true;
-                }
-                if f < -9_223_372_036_854_775_808.0 {
-                    return false;
-                }
-                let fl = f.floor();
-                let fl_i = fl as i128;
-                let ii = i as i128;
-                if f.fract() == 0.0 {
-                    ii < fl_i
-                } else {
-                    ii <= fl_i
-                }
-            }
-            (Self::Float(f), Self::Int64(i)) => {
-                if f == f64::NEG_INFINITY {
-                    return true;
-                }
-                if f == f64::INFINITY {
-                    return false;
-                }
-                if f >= 9_223_372_036_854_775_808.0 {
-                    return false;
-                }
-                if f < -9_223_372_036_854_775_808.0 {
-                    return true;
-                }
-                let fl = f.floor();
-                let fl_i = fl as i128;
-                let ii = i as i128;
-                fl_i < ii
-            }
-        }
-    }
-
-    fn json_probe_code(self) -> f64 {
-        if self.eq_val(Self::Int64(9_007_199_254_740_993)) {
-            1.0
-        } else if self.eq_val(Self::Int64(6)) {
-            2.0
-        } else {
-            0.0
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct RefInstance {
-    a: RefVal,
-    b: RefVal,
-    child_a: RefVal,
-    has_child: bool,
-}
-
-impl RefInstance {
-    fn get_slot(&self, slot: SlotSelector) -> RefVal {
-        match slot {
-            SlotSelector::PrimaryA => self.a,
-            SlotSelector::PrimaryB => self.b,
-            SlotSelector::ChildOrOpt => {
-                if self.has_child {
-                    self.child_a
-                } else {
-                    self.a
-                }
-            }
-        }
-    }
-}
-
 fn non_zero_divisor(raw: i8) -> i64 {
     match raw.rem_euclid(6) {
         0 => 2,
@@ -425,177 +259,16 @@ fn non_zero_divisor(raw: i8) -> i64 {
     }
 }
 
-impl AggregateCase {
-    /// Whether this case uses `> 2^53` exact `parseInt` values that Node's IEEE-754 `f64`
-    /// `parseInt` rounds.
-    pub fn uses_wide_exact_int(&self) -> bool {
-        self.overflow_origins
-            || self.instances.iter().any(|inst| {
-                inst.a.uses_wide_exact_int()
-                    || inst.b.uses_wide_exact_int()
-                    || (inst.has_child
-                        && (inst.child_a.uses_wide_exact_int()
-                            || inst.child_b.uses_wide_exact_int()))
-            })
-            || self.ops.iter().any(|op| {
-                matches!(
-                    op,
-                    AggregateOp::MutateSlot { new_source, .. } if new_source.uses_wide_exact_int()
-                )
-            })
-    }
-
-    /// Evaluate the exact expected `Observation` for input `x` using the Rust reference model.
-    pub(crate) fn evaluate(&self, x: f64) -> Observation {
-        let mut insts: Vec<RefInstance> = self
-            .instances
-            .iter()
-            .map(|spec| RefInstance {
-                a: spec.a.eval(x),
-                b: spec.b.eval(x),
-                child_a: spec.child_a.eval(x),
-                has_child: spec.has_child,
-            })
-            .collect();
-
-        let mut trace: Vec<f64> = Vec::new();
-        let n = insts.len();
-
-        for &op in &self.ops {
-            match op {
-                AggregateOp::ReadMod {
-                    inst,
-                    slot,
-                    divisor,
-                } => {
-                    let v = insts[inst % n].get_slot(slot);
-                    let d = non_zero_divisor(divisor);
-                    trace.push(v.rem_plus_zero(d));
-                    trace.push(v.json_probe_code());
-                }
-                AggregateOp::BranchRead {
-                    inst_a,
-                    inst_b,
-                    slot,
-                } => {
-                    let chosen = if x >= 0.0 {
-                        insts[inst_a % n]
-                    } else {
-                        insts[inst_b % n]
-                    };
-                    let v = chosen.get_slot(slot);
-                    trace.push(v.rem_plus_zero(2));
-                    trace.push(v.json_probe_code());
-                    // `makeArithShape(2)` produces a `Shape` whose slots hold `3 * 2 = 6`.
-                    trace.push(2.0);
-                }
-                AggregateOp::MutateSlot {
-                    inst,
-                    slot_b,
-                    new_source,
-                } => {
-                    let v = new_source.eval(x);
-                    let target = &mut insts[inst % n];
-                    if slot_b {
-                        target.b = v;
-                    } else {
-                        target.a = v;
-                    }
-                    trace.push(v.rem_plus_zero(2));
-                }
-                AggregateOp::ArrayConcatSpread { inst_a, inst_b } => {
-                    let ia = insts[inst_a % n];
-                    let ib = insts[inst_b % n];
-                    for v in [ia.a, ia.b, ib.a, ib.b] {
-                        trace.push(v.rem_plus_zero(2));
-                    }
-                }
-                AggregateOp::SharedHelperCall { inst, slot_b } => {
-                    let target = insts[inst % n];
-                    let v = if slot_b { target.b } else { target.a };
-                    trace.push(v.rem_plus_zero(2));
-                }
-                AggregateOp::CompareSlots {
-                    inst_a,
-                    slot_a_b,
-                    inst_b,
-                    slot_b_b,
-                } => {
-                    let va = if slot_a_b {
-                        insts[inst_a % n].b
-                    } else {
-                        insts[inst_a % n].a
-                    };
-                    let vb = if slot_b_b {
-                        insts[inst_b % n].b
-                    } else {
-                        insts[inst_b % n].a
-                    };
-                    trace.push(if va.lt_val(vb) { 1.0 } else { 0.0 });
-                    trace.push(if va.eq_val(vb) { 1.0 } else { 0.0 });
-                }
-                AggregateOp::InspectSpecial { inst, slot_b } => {
-                    let v = if slot_b {
-                        insts[inst % n].b
-                    } else {
-                        insts[inst % n].a
-                    };
-                    let code = if v.is_nan() {
-                        -99.0
-                    } else if v.is_neg_zero() {
-                        -88.0
-                    } else {
-                        v.rem_plus_zero(2)
-                    };
-                    trace.push(code);
-                }
-            }
-        }
-
-        if self.overflow_origins {
-            // Four runtime-parsed `2^53 + 1` records; the last one's `a % 2` is 1.
-            trace.push(1.0);
-        }
-
-        let value = checksum(0.0, &trace);
-        // Boundary-lifted fields follow the checksummed trace, so their WIT lifting is observed.
-        for extra in self.wit_signature.extras().into_iter().flatten() {
-            trace.push(match extra {
-                Extra::Head => insts[0].a.to_f64() + 0.0,
-                Extra::Tail => insts[n - 1].b.to_f64() + 0.0,
-                Extra::Maybe if insts[0].has_child => insts[0].child_a.to_f64() + 0.0,
-                Extra::Maybe => -66.0,
-            });
-        }
-
-        Observation {
-            value: number(value),
-            trace: trace.into_iter().map(number).collect(),
-        }
-    }
-
-    pub(crate) fn expected_outcome(&self) -> Outcome {
-        Outcome::Values {
-            observations: INPUTS.into_iter().map(|x| self.evaluate(x)).collect(),
-            stdout: Vec::new(),
-            stderr: Vec::new(),
-            max_fuel_used: 0,
-            component_bytes: 0,
-            fuel_used: Vec::new(),
-        }
-    }
-}
-
-pub(crate) fn exact_int_seed_strategy() -> impl Strategy<Value = ExactIntSeed> {
+pub(crate) fn wide_integer_strategy() -> impl Strategy<Value = WideInteger> {
     prop_oneof![
-        Just(ExactIntSeed::TwoPow53Plus1),
-        Just(ExactIntSeed::TwoPow53Plus3),
-        Just(ExactIntSeed::NegTwoPow53Plus1),
-        Just(ExactIntSeed::TwoPow54Plus3),
-        Just(ExactIntSeed::I64MaxDec),
-        Just(ExactIntSeed::I64MinDec),
-        Just(ExactIntSeed::I64MaxHex),
-        Just(ExactIntSeed::RadixWrapTwoPow53Plus1),
+        Just(WideInteger::TwoPow53Plus1),
+        Just(WideInteger::TwoPow53Plus3),
+        Just(WideInteger::NegTwoPow53Plus1),
+        Just(WideInteger::TwoPow54Plus3),
+        Just(WideInteger::I64MaxDec),
+        Just(WideInteger::I64MinDec),
+        Just(WideInteger::I64MaxHex),
+        Just(WideInteger::RadixWrapTwoPow53Plus1),
     ]
 }
 
@@ -608,8 +281,8 @@ pub(crate) fn value_source_strategy() -> impl Strategy<Value = ValueSource> {
         1 => Just(ValueSource::BoundaryInput),
         2 => (0..11i8).prop_map(ValueSource::IntArith),
         2 => (0..11i8).prop_map(ValueSource::HelperIntArith),
-        3 => exact_int_seed_strategy().prop_map(ValueSource::ConstParseInt),
-        3 => exact_int_seed_strategy().prop_map(ValueSource::RuntimeParseInt),
+        3 => wide_integer_strategy().prop_map(ValueSource::ConstParseInt),
+        3 => wide_integer_strategy().prop_map(ValueSource::RuntimeParseInt),
     ]
 }
 
@@ -728,17 +401,17 @@ pub(crate) fn contract() -> Contract {
                 wit_signature: WitSignature::ObservationRecord,
                 instances: vec![
                     InstanceSpec {
-                        a: ValueSource::ConstParseInt(ExactIntSeed::RadixWrapTwoPow53Plus1),
+                        a: ValueSource::ConstParseInt(WideInteger::RadixWrapTwoPow53Plus1),
                         b: ValueSource::FloatFraction(0),
-                        child_a: ValueSource::RuntimeParseInt(ExactIntSeed::TwoPow53Plus3),
+                        child_a: ValueSource::RuntimeParseInt(WideInteger::TwoPow53Plus3),
                         child_b: ValueSource::FloatFraction(1),
                         has_child: true,
                     },
                     InstanceSpec {
                         a: ValueSource::FloatFraction(-1),
-                        b: ValueSource::RuntimeParseInt(ExactIntSeed::TwoPow53Plus1),
+                        b: ValueSource::RuntimeParseInt(WideInteger::TwoPow53Plus1),
                         child_a: ValueSource::NarrowInt(7),
-                        child_b: ValueSource::ConstParseInt(ExactIntSeed::TwoPow53Plus1),
+                        child_b: ValueSource::ConstParseInt(WideInteger::TwoPow53Plus1),
                         has_child: true,
                     },
                     InstanceSpec {
@@ -794,13 +467,13 @@ pub(crate) fn contract() -> Contract {
                     InstanceSpec {
                         a: ValueSource::NegativeZero,
                         b: ValueSource::NanValue,
-                        child_a: ValueSource::RuntimeParseInt(ExactIntSeed::I64MaxHex),
+                        child_a: ValueSource::RuntimeParseInt(WideInteger::I64MaxHex),
                         child_b: ValueSource::NarrowInt(9),
                         has_child: true,
                     },
                     InstanceSpec {
                         a: ValueSource::BoundaryInput,
-                        b: ValueSource::ConstParseInt(ExactIntSeed::I64MinDec),
+                        b: ValueSource::ConstParseInt(WideInteger::I64MinDec),
                         child_a: ValueSource::FloatFraction(2),
                         child_b: ValueSource::NarrowInt(4),
                         has_child: false,
@@ -832,7 +505,7 @@ pub(crate) fn contract() -> Contract {
                     AggregateOp::MutateSlot {
                         inst: 1,
                         slot_b: false,
-                        new_source: ValueSource::RuntimeParseInt(ExactIntSeed::TwoPow53Plus1),
+                        new_source: ValueSource::RuntimeParseInt(WideInteger::TwoPow53Plus1),
                     },
                 ],
                 overflow_origins: true,

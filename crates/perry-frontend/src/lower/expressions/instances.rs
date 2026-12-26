@@ -70,6 +70,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             // change an array's element layout or reinterpret another object.
             if perry_mir::value_tag(ctx, present_type(ctx, target)).is_some() {
                 b.fit(ctx, value, target).map(Some)
+            } else if value.get_type(ctx).deref(ctx).is::<JsonType>()
+                && perry_mir::JsonSchema::supports_descriptor(ctx, target)
+            {
+                b.decode_json(ctx, value, target).map(Some)
             } else if perry_mir::absence(ctx, target).is_none() {
                 b.defined(ctx, value).map(Some)
             } else {
@@ -130,7 +134,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         {
             let native = matches!(site, Some(NativeSlot));
             let read = if native {
-                Self::expression
+                Self::defined_operand
             } else {
                 Self::dynamic_operand
             };
@@ -162,7 +166,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             | Some(
                 Accessor(_)
                 | VariantTags(_)
-                | Cell(_)
                 | MissingProperty
                 | DynamicMember(_)
                 | DisplayException { .. },
@@ -235,19 +238,30 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let produced = array.get_type(ctx);
         let storage = present_type(ctx, storage);
+        let present = present_type(ctx, produced);
         let Some(element) = perry_mir::typed::<ArrayType>(ctx, storage) else {
             return Ok(array);
         };
-        if produced == storage || !produced.deref(ctx).is::<ArrayType>() {
+        if present == storage || !present.deref(ctx).is::<ArrayType>() {
             return Ok(array);
         }
         let element = element.deref(ctx).element();
-        use crate::lower::control_flow::{ArrayOutput, Holes, Input};
-        // A built-in's array has no holes.
-        self.collect_items(
+        let target = perry_mir::optional_parts(ctx, produced).map_or(storage, |(_, states)| {
+            perry_mir::OptionalType::get_with(ctx, storage, states).into()
+        });
+        self.map_present(
             ctx,
-            Input::Array(array, Holes::Dense),
-            |b, ctx, item, _, _| b.fit(ctx, item, element).map(ArrayOutput::Item),
+            array,
+            target,
+            |b, ctx, state| b.absent_literal(ctx, state, Some(target)),
+            |b, ctx, array| {
+                use crate::lower::control_flow::{ArrayOutput, Holes, Input};
+                let source = Input::Array(array, Holes::Dense);
+                let stored = b.collect_items(ctx, source, |b, ctx, item, _, _| {
+                    b.fit(ctx, item, element).map(ArrayOutput::Item)
+                })?;
+                b.fit(ctx, stored, target)
+            },
         )
     }
 
@@ -282,13 +296,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let current = self.load(ctx, slot)?;
                 let missing = self.absence_match(ctx, current, Absence::Undefined)?;
                 let duplicate = self.not(ctx, missing);
-                let next = self.enter_case(ctx, duplicate);
-                self.raise_error(
-                    ctx,
-                    ErrorKind::ReferenceError,
-                    "Super constructor may only be called once",
-                );
-                self.switch_to(next);
+                let message = "Super constructor may only be called once";
+                self.raise_if(ctx, duplicate, ErrorKind::ReferenceError, message);
                 self.store(ctx, slot, instance);
                 self.initialize_class_fields(ctx, instance, class)?;
                 instance
@@ -562,15 +571,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let call = site
                     .source_call(expr)
                     .ok_or_else(|| internal!("solved call requires a call expression"))?;
-                return self.invoke_site(ctx, target, call, required);
+                return self.invoke_site(ctx, target, call);
             }
-            (
-                Promise {
-                    value_loc,
-                    executor,
-                },
-                Expr::New { args, .. },
-            ) => self.new_promise(ctx, value_loc, executor, args)?,
+            (Promise { promise, executor }, Expr::New { args, .. }) => {
+                self.new_promise(ctx, promise, executor, args)?
+            }
             (DynamicAwait(target), Expr::Await(operand, _)) => {
                 let value = self.expression(ctx, operand)?;
                 let value = self.box_json(ctx, value)?;

@@ -14,6 +14,19 @@ pub broadcast proof fn tail_contains<T>(s: Seq<T>, x: T)
     if t.contains(x) { assert(s[t.index_of(x) + 1] == x); }
 }
 
+pub broadcast proof fn inserts<T>(s: Seq<T>, i: int, x: T)
+    requires 0 <= i <= s.len(),
+    ensures (#[trigger] s.insert(i, x)).to_set() =~= s.to_set().insert(x),
+{
+    broadcast use Seq::<_>::to_set_ensures;
+    let t = s.insert(i, x);
+    assert(t[i] == x);
+    assert forall |y: T| s.contains(y) implies t.contains(y) by {
+        let j = s.index_of(y);
+        assert(t[if j < i { j } else { j + 1 }] == y);
+    }
+}
+
 pub broadcast proof fn any_here<T>(s: Seq<T>, i: int, p: spec_fn(T) -> bool)
     requires 0 <= i < s.len(),
     ensures (#[trigger] s.take(i).any(p)) || p(s[i]) ==> s.any(p),
@@ -21,19 +34,7 @@ pub broadcast proof fn any_here<T>(s: Seq<T>, i: int, p: spec_fn(T) -> bool)
     if s.take(i).any(p) { let j = choose |j: int| 0 <= j < i && #[trigger] p(s.take(i)[j]); assert(p(s[j])); }
 }
 
-pub broadcast proof fn word_quotient(n: int, d: int)
-    requires d == 8 || d == 16,
-    ensures #[trigger] (n / d) == if d == 16 { n / 16 } else { n / 8 },
-{}
-
 pub open spec fn projected<T>(stored: Set<T>, p: spec_fn(T) -> T) -> bool { forall |x: T| #[trigger] stored.contains(x) ==> p(x) == x }
-pub open spec fn disjoint_classes<T>(s: Set<T>, t: Set<T>, p: spec_fn(T) -> T) -> bool {
-    forall |a: T, b: T| #[trigger] s.contains(a) && #[trigger] t.contains(b) && p(a) == p(b) ==> a == b
-}
-pub broadcast proof fn stored_once<T>(s: Set<T>, t: Set<T>, p: spec_fn(T) -> T)
-    requires projected(s, p), projected(t, p),
-    ensures #[trigger] disjoint_classes(s, t, p),
-{}
 
 pub open spec fn total<T>(s: Seq<T>, f: spec_fn(T) -> nat) -> nat decreases s.len() {
     if s.len() == 0 { 0 } else { total(s.drop_last(), f) + f(s.last()) }
@@ -51,6 +52,26 @@ pub broadcast proof fn total_update<T>(s: Seq<T>, i: int, x: T, f: spec_fn(T) ->
 /// Equal keys select interchangeable requests.
 pub open spec fn faithful<T, K>(key: spec_fn(T) -> K, same: spec_fn(T, T) -> bool) -> bool {
     forall |a: T, b: T| #[trigger] key(a) == #[trigger] key(b) ==> same(a, b)
+}
+
+pub type Cases<T> = spec_fn(T) -> bool;
+pub open spec fn covers<T>(fact: Cases<T>, cases: Cases<T>) -> bool { forall |x: T| #[trigger] cases(x) ==> fact(x) }
+pub open spec fn raises<T>(cases: Cases<T>, question: Cases<T>) -> bool { exists |x: T| #[trigger] cases(x) && question(x) }
+
+pub open spec fn between(a: int, x: int, b: int) -> bool { a <= x <= b || b <= x <= a }
+pub open spec fn monotone_in_each_argument(f: spec_fn(int, int) -> int) -> bool {
+    &&& forall |a: int, x: int, b: int, y: int| between(a, x, b) ==> #[trigger] between(f(a, y), f(x, y), f(b, y))
+    &&& forall |x: int, a: int, y: int, b: int| between(a, y, b) ==> #[trigger] between(f(x, a), f(x, y), f(x, b))
+}
+pub proof fn corners_bound_box(f: spec_fn(int, int) -> int, a: (int, int), b: (int, int), x: int, y: int)
+    requires monotone_in_each_argument(f), a.0 <= x <= a.1, b.0 <= y <= b.1,
+    ensures
+        f(a.0, b.0) <= f(x, y) || f(a.0, b.1) <= f(x, y) || f(a.1, b.0) <= f(x, y) || f(a.1, b.1) <= f(x, y),
+        f(x, y) <= f(a.0, b.0) || f(x, y) <= f(a.0, b.1) || f(x, y) <= f(a.1, b.0) || f(x, y) <= f(a.1, b.1),
+{
+    assert(between(f(a.0, y), f(x, y), f(a.1, y)));
+    assert(between(f(a.0, b.0), f(a.0, y), f(a.0, b.1)));
+    assert(between(f(a.1, b.0), f(a.1, y), f(a.1, b.1)));
 }
 
 pub trait Order: Sized + Structural {

@@ -1,5 +1,4 @@
 //! How MIR types are represented in Wasm values and memory slots.
-pub(crate) use crate::values::Carriers;
 use perry_mir::{ByteInputType, SlotType, TransferType, is_reference_type};
 use perry_wit_diagnostics::Result;
 use perry_wit_diagnostics::bail_internal;
@@ -36,6 +35,9 @@ pub(crate) fn nonzero_i32_constant(ctx: &Context, value: Value) -> Option<i32> {
 pub(crate) fn repr(ctx: &Context, ty: TypeHandle) -> Result<Repr> {
     let ty = perry_mir::present_type(ctx, ty);
     let deref = ty.deref(ctx);
+    if deref.is::<perry_mir::ValueUnionType>() {
+        return Ok(Repr::VALUE_UNION);
+    }
     if is_reference_type(ctx, ty)
         || deref.is::<ByteInputType>()
         || deref.is::<TransferType>()
@@ -61,11 +63,15 @@ pub(crate) fn slot_kind(ctx: &Context, ty: TypeHandle) -> Result<MemKind> {
     Ok(memory_kind(repr(ctx, ty)?))
 }
 
+pub(crate) fn is_traced(ctx: &Context, ty: TypeHandle) -> Result<bool> {
+    Ok(repr(ctx, ty)?.elements() == perry_abi::layout::array::Elements::References)
+}
+
 pub(crate) fn memory_kind(repr: Repr) -> MemKind {
     match repr {
-        Repr::F64 => MemKind::F64,
+        Repr::F64 | Repr::Boxed => MemKind::F64,
         Repr::Integer(domain) if domain.bits() == 64 => MemKind::I64,
-        Repr::Integer(_) | Repr::Bool | Repr::Ref | Repr::Numeric => MemKind::I32,
+        Repr::Integer(_) | Repr::Bool | Repr::Ref => MemKind::I32,
     }
 }
 

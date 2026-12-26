@@ -524,27 +524,24 @@ impl Solver<'_, '_> {
     }
 
     fn synced_slot(
-        &mut self,
-        caller: InstanceId,
+        &self,
         (id, object): (OriginId, OriginId),
         (orig_key, key): (Selector, Selector),
         slot: LocId,
         value: Value,
         class: bool,
     ) -> Option<Expected> {
-        if self.types.has_layout(value.ty)
+        if self.types.names_object(value.ty)
             || matches!(key, Selector::Sent | Member(Getter | Setter, _))
         {
             return None;
         }
         let field = !class && matches!(key, Member(Data, Property::Field(_)));
-        let observe =
-            field || !class && matches!(key, Selector::CollectionKey | Selector::CollectionValue);
         let same = object == id && key == orig_key && self.facts.values[slot] == value;
         if same && (!field || !self.facts.origins.has_overlapping_slots(id)) {
             return Some(Expected::Stored(slot));
         }
-        if !observe && value == Value::pending(Ty::BOTTOM) && !matches!(key, Selector::Capture(_)) {
+        if value == Value::pending(Ty::BOTTOM) && !matches!(key, Selector::Capture(_)) {
             return Some(Expected::Pending);
         }
         let storage = if field {
@@ -553,12 +550,6 @@ impl Solver<'_, '_> {
             self.facts.origins.lookup(object, key)
         };
         let storage = storage.filter(|&loc| self.facts.values[loc] == value)?;
-        if observe && !same {
-            self.facts.subscriptions.read(caller, Fact::Origin(object));
-            self.facts
-                .subscriptions
-                .read(caller, Fact::Storage(storage));
-        }
         Some(Expected::Stored(storage))
     }
 
@@ -639,7 +630,7 @@ impl Solver<'_, '_> {
             let (value, delivery) = self.import_value(app, slot);
             if let Some(object) = dest_alloc {
                 if let Some(expected) =
-                    self.synced_slot(caller, (id, object), (orig_key, key), slot, value, class)
+                    self.synced_slot((id, object), (orig_key, key), slot, value, class)
                 {
                     if cacheable {
                         match self.facts.values[slot].origin {
@@ -652,37 +643,18 @@ impl Solver<'_, '_> {
                 }
                 cacheable = false;
                 self.store(caller, base, key, value);
-                match key {
-                    // Only demand travels back. Keep the argument in the caller until substitution.
-                    Selector::Sent => {
-                        let sent = self.facts.slot(Target::Named(object), key);
-                        if self.facts.read_storage(caller, sent).1 != Ty::BOTTOM {
-                            self.facts.write(self.types, slot, Ty::VOID);
-                        }
+                // Only demand travels back. Keep the argument in the caller until substitution.
+                if key == Selector::Sent {
+                    let sent = self.facts.slot(Target::Named(object), key);
+                    if self.read_slot(caller, sent) != Ty::BOTTOM {
+                        self.facts.write(self.types, slot, Ty::VOID);
                     }
-                    Member(Data, Property::Field(_))
-                    | Selector::CollectionKey
-                    | Selector::CollectionValue
-                        if !class =>
-                    {
-                        let needed = self.field_layout(caller, object, key, value.ty);
-                        if needed != value.ty {
-                            self.write_loc(slot, needed);
-                        }
-                    }
-                    _ => {}
                 }
                 continue;
             }
             self.import_effect(delivery, |solver| {
                 solver.mutate(caller, Value::dynamic(base), key, value);
             });
-            if let Selector::Capture(local) = key
-                && let Some(view) = self.read_local_value(caller, local)
-                && view != value.ty
-            {
-                self.constrain_record(caller, value.origin, view);
-            }
         }
         if cacheable
             && let Some((object, revision)) = start

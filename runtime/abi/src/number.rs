@@ -1,12 +1,10 @@
 //! Numeric tokens and exact integer conversion shared by JSON and text-number built-ins.
 
-use crate::layout::numeric::Tag;
-
 mod big;
 mod decimal;
 #[cfg(test)]
 mod tests;
-pub use big::Big;
+use big::Big;
 pub use decimal::{DecimalLiteral, DecimalSyntax, scan_decimal, split_sign};
 
 /// Decimal facts used to recognize and convert exact integers.
@@ -101,14 +99,6 @@ impl<'a> Digits<'a> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Number {
-    Float(f64),
-    Signed(i64),
-    Unsigned(u64),
-}
-
-/// One bit per possible comparison outcome. Equal nullish values admit equality only.
 #[repr(i32)]
 #[derive(Clone, Copy)]
 pub enum Relation {
@@ -116,7 +106,6 @@ pub enum Relation {
     Equal = 2,
     Greater = 4,
     Unordered = 8,
-    SameAbsence = 16,
 }
 
 impl Relation {
@@ -125,99 +114,11 @@ impl Relation {
     }
 }
 
-impl Number {
-    pub fn same_value(self, other: Self, signed_zero: bool) -> bool {
-        let (a, b) = (self.as_f64(), other.as_f64());
-        if a == 0.0 && b == 0.0 {
-            !signed_zero || a.is_sign_negative() == b.is_sign_negative()
-        } else {
-            self.order(other) == Some(core::cmp::Ordering::Equal) || (a.is_nan() && b.is_nan())
-        }
-    }
-
-    /// Exact order across integer and floating representations, including integers above 2^53.
-    pub fn order(self, other: Self) -> Option<core::cmp::Ordering> {
-        use core::cmp::Ordering::{self, Equal, Greater, Less};
-        fn unsigned_float(integer: u64, float: f64) -> Option<Ordering> {
-            if float.is_nan() {
-                return None;
-            }
-            if float < 0.0 {
-                return Some(Greater);
-            }
-            if float >= u64::MAX as f64 {
-                return Some(Less);
-            }
-            let floor = float as u64;
-            Some(match integer.cmp(&floor) {
-                Equal if (floor as f64) < float => Less,
-                order => order,
-            })
-        }
-        match (self, other) {
-            (Self::Signed(a), Self::Signed(b)) => Some(a.cmp(&b)),
-            (Self::Unsigned(a), Self::Unsigned(b)) => Some(a.cmp(&b)),
-            (Self::Signed(a), Self::Unsigned(b)) => Some(i128::from(a).cmp(&i128::from(b))),
-            (Self::Float(a), Self::Float(b)) => a.partial_cmp(&b),
-            (Self::Signed(a), Self::Float(b)) if a < 0 => {
-                unsigned_float(a.unsigned_abs(), -b).map(Ordering::reverse)
-            }
-            (Self::Signed(a), Self::Float(b)) => unsigned_float(a as u64, b),
-            (Self::Unsigned(a), Self::Float(b)) => unsigned_float(a, b),
-            _ => other.order(self).map(Ordering::reverse),
-        }
-    }
-
-    /// Explicit numeric conversion may round exact integer payloads.
-    pub fn as_f64(self) -> f64 {
-        match self {
-            Self::Float(value) => value,
-            Self::Signed(value) => value as f64,
-            Self::Unsigned(value) => value as f64,
-        }
-    }
-
-    /// ECMAScript ToInt32 over a represented number.
-    pub fn to_int32(self) -> i32 {
-        match self {
-            Number::Signed(value) => value as i32,
-            Number::Unsigned(value) => value as i32,
-            Number::Float(value) => {
-                if value.abs() < (1u64 << 63) as f64 {
-                    return value as i64 as i32;
-                }
-                // Above i64 range only low significand bits survive modulo 2^32.
-                // The exponent of a non-finite value also shifts them all out.
-                let bits = value.to_bits();
-                let shift = ((bits >> 52) & 0x7ff) as u32 - (1023 + 52);
-                let low = (bits as i32).checked_shl(shift).unwrap_or(0);
-                if (bits >> 63) != 0 {
-                    low.wrapping_neg()
-                } else {
-                    low
-                }
-            }
-        }
-    }
-
-    /// The number a tagged payload carries. Fixed-width payloads arrive sign- or zero-extended
-    /// to 64 bits, so they share the exact 64-bit representations.
-    pub fn from_numeric(tag: Tag, bits: u64) -> Self {
-        match (tag.integer_signed(), tag) {
-            (Some(true), _) => Self::Signed(bits as i64),
-            (Some(false), _) => Self::Unsigned(bits),
-            (_, Tag::Null) => Self::Float(0.0),
-            (_, Tag::Undefined | Tag::Omitted) => Self::Float(f64::NAN),
-            _ => Self::Float(f64::from_bits(bits)),
-        }
-    }
-
-    pub fn into_numeric(self) -> (i32, u64) {
-        match self {
-            Self::Float(value) => (crate::layout::numeric::FLOAT, value.to_bits()),
-            Self::Signed(value) => (crate::layout::numeric::SIGNED, value as u64),
-            Self::Unsigned(value) => (crate::layout::numeric::UNSIGNED, value),
-        }
+pub fn same_value(a: f64, b: f64, signed_zero: bool) -> bool {
+    if a == 0.0 && b == 0.0 {
+        !signed_zero || a.is_sign_negative() == b.is_sign_negative()
+    } else {
+        a == b || (a.is_nan() && b.is_nan())
     }
 }
 
@@ -263,58 +164,50 @@ pub fn format_integer(magnitude: u64, negative: bool, radix: u32, digits: &mut [
     &digits[at..]
 }
 
-/// ECMAScript `parseInt(string, radix)` under the 64-bit exact integer contract.
-pub fn parse_integer(input: &str, radix: Number) -> Number {
-    let trimmed = input.trim_start_matches(space).as_bytes();
-    let (negative, mut rest) = split_sign(trimmed);
-    let r = radix.to_int32();
-    let (radix, strip_prefix) = if r == 0 {
-        (10u32, true)
-    } else if !(2..=36).contains(&r) {
-        return Number::Float(f64::NAN);
+/// ECMAScript `ToInt32`.
+pub fn to_int32(value: f64) -> i32 {
+    if value.abs() < (1u64 << 63) as f64 {
+        return value as i64 as i32;
+    }
+    // Above i64 range only low significand bits survive modulo 2^32.
+    // The exponent of a non-finite value also shifts them all out.
+    let bits = value.to_bits();
+    let shift = ((bits >> 52) & 0x7ff) as u32 - (1023 + 52);
+    let low = (bits as i32).checked_shl(shift).unwrap_or(0);
+    if (bits >> 63) != 0 {
+        low.wrapping_neg()
     } else {
-        (r as u32, r == 16)
-    };
-    let radix =
-        if strip_prefix && rest.len() >= 2 && rest[0] == b'0' && matches!(rest[1], b'x' | b'X') {
-            rest = &rest[2..];
-            16
-        } else {
-            radix
-        };
-    let limit = if negative { 1u64 << 63 } else { u64::MAX };
-    let mut count = 0usize;
-    let mut magnitude = 0u64;
-    let mut overflow = false;
-    for &byte in rest {
-        let Some(digit) = ascii_digit(byte, radix) else {
-            break;
-        };
+        low
+    }
+}
+
+fn leading_integer(input: &[u8], radix: u32) -> (f64, usize) {
+    const FINITE_LIMBS: usize = f64::MAX_EXP as usize / 32;
+    let mut value = Big::<{ FINITE_LIMBS + 1 }>::zero();
+    let mut count = 0;
+    for digit in input.iter().map_while(|&byte| ascii_digit(byte, radix)) {
         count += 1;
-        if !overflow {
-            if let Some(next) = magnitude
-                .checked_mul(u64::from(radix))
-                .and_then(|v| v.checked_add(u64::from(digit)))
-                .filter(|&v| v <= limit)
-            {
-                magnitude = next;
-            } else {
-                overflow = true;
-            }
+        if value.len() <= FINITE_LIMBS {
+            value.mul_add(radix, digit);
         }
     }
-    if count == 0 || overflow {
-        Number::Float(f64::NAN)
-    } else if negative {
-        if magnitude == 0 {
-            Number::Float(-0.0)
-        } else {
-            Number::Signed(magnitude.wrapping_neg() as i64)
-        }
-    } else if magnitude <= i64::MAX as u64 {
-        Number::Signed(magnitude as i64)
-    } else {
-        Number::Unsigned(magnitude)
+    (value.to_f64(), count)
+}
+
+/// ECMAScript `parseInt(string, radix)`.
+pub fn parse_integer(input: &str, radix: f64) -> f64 {
+    let trimmed = input.trim_start_matches(space).as_bytes();
+    let (negative, rest) = split_sign(trimmed);
+    let (radix, digits) = match (to_int32(radix), rest) {
+        (0 | 16, [b'0', b'x' | b'X', digits @ ..]) => (16, digits),
+        (0, _) => (10, rest),
+        (radix @ 2..=36, _) => (radix as u32, rest),
+        _ => return f64::NAN,
+    };
+    match leading_integer(digits, radix) {
+        (_, 0) => f64::NAN,
+        (value, _) if negative => -value,
+        (value, _) => value,
     }
 }
 
@@ -334,14 +227,12 @@ pub fn string_to_number(bytes: &[u8]) -> f64 {
             _ => None,
         };
         if let Some(radix) = radix {
-            let mut value = 0.0f64;
-            for &byte in digits {
-                let Some(digit) = ascii_digit(byte, radix) else {
-                    return f64::NAN;
-                };
-                value = value * f64::from(radix) + f64::from(digit);
-            }
-            return value;
+            let (value, count) = leading_integer(digits, radix);
+            return if count == digits.len() {
+                value
+            } else {
+                f64::NAN
+            };
         }
     }
     let (negative, rest) = split_sign(trimmed);

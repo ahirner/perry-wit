@@ -1,6 +1,5 @@
 //! Reads follow explicit prototype links. Copies and writes use only the receiver's slots.
 use super::*;
-use perry_mir::AbsenceStorage;
 
 fn member_part(kind: MemberKind) -> Part {
     match kind {
@@ -19,7 +18,7 @@ impl Property {
     }
 }
 
-impl Solver<'_, '_> {
+impl<'h> Solver<'h, '_> {
     pub(in crate::engine::solve) fn project(
         &mut self,
         owner: InstanceId,
@@ -354,7 +353,7 @@ impl Solver<'_, '_> {
 
     fn type_resolves_natively(&self, ty: Ty) -> bool {
         self.types
-            .alternatives(&ty)
+            .alternatives(ty)
             .iter()
             .any(|&member| match self.types.kind(member) {
                 TyKind::ClassInst(id) => self.class_resolves_natively(self.class_insts[id].class),
@@ -580,17 +579,12 @@ impl Solver<'_, '_> {
         let kind = self.types.kind(receiver);
         let indexed = matches!(kind, TyKind::Object { index: Some(_), .. });
         let named = matches!(kind, TyKind::Object { .. } | TyKind::ClassInst(_));
-        let sequence = matches!(kind, TyKind::Array(_) | TyKind::Cell { .. });
+        let sequence = matches!(kind, TyKind::Array(_));
         let position = match key {
-            Named(name, _) => {
-                if indexed {
-                    return Some(Property::Index);
-                }
-                match perry_mir::array_index(name.as_bytes()) {
-                    Some(i) => i as usize,
-                    None => return Some(Property::Field(self.types.intern_name(name))),
-                }
-            }
+            Named(name, _) => match perry_mir::array_index(name.as_bytes()) {
+                Some(i) => i as usize,
+                None => return Some(Property::Field(self.types.intern_name(name))),
+            },
             Computed(expr, _) => {
                 if matches!(expr, Expr::WellKnownSymbol(_) | Expr::SymbolFor(_)) {
                     return Some(Property::symbol(self.types, expr));
@@ -670,7 +664,7 @@ impl Solver<'_, '_> {
                 let slot = self
                     .facts
                     .slot(Target::Named(base), Selector::Lookup(probe));
-                answer = CallProbe::observed(self.facts.read_storage(reader, slot).1).or(answer);
+                answer = CallProbe::observed(self.read_slot(reader, slot)).or(answer);
                 if answer == Some(Known) {
                     return answer;
                 }
@@ -688,57 +682,17 @@ impl Solver<'_, '_> {
         answer
     }
 
-    pub(in crate::engine::solve) fn collection_view(
-        &mut self,
-        reader: InstanceId,
-        base: OriginId,
-        key: Selector,
-        declared: Ty,
-    ) -> Ty {
-        self.facts.subscriptions.read(reader, Fact::Origin(base));
-        if let Some(slot) = self.facts.origins.lookup(base, key) {
-            let item = self.subscribed_value(reader, slot).0;
-            if self.needs_array_properties(reader, declared, item.origin) {
-                return Ty::DYNAMIC;
-            }
-            let [own, written] = [declared, item.ty].map(|ty| self.types.contents(ty).absent);
-            return self
-                .types
-                .with_absences(declared, AbsenceStorage::Growing.after(own, written));
-        }
-        declared
-    }
-
-    pub(in crate::engine::solve) fn field_layout(
-        &mut self,
-        reader: InstanceId,
-        base: OriginId,
-        key: Selector,
-        initial: Ty,
-    ) -> Ty {
-        self.facts
-            .field_layout(self.types, reader, base, key, initial)
-    }
-
-    pub(in crate::engine::solve) fn projected_fields<'a>(
+    pub(in crate::engine::solve) fn allocations(
         &mut self,
         reader: InstanceId,
         expr: &Expr,
-        fields: impl IntoIterator<Item = (Selector, &'a mut Ty)>,
-        project: fn(&mut Self, InstanceId, OriginId, Selector, Ty) -> Ty,
     ) -> Provenance {
         let Some(index) = self.index.expressions.index(expr) else {
             return Provenance::EMPTY;
         };
-        let bases = self.at_expression(reader, index, expr, |solver, site| {
+        self.at_expression(reader, index, expr, |solver, site| {
             Value::dynamic(solver.facts.allocation(site))
-        });
-        for (key, ty) in fields {
-            self.for_origins(bases, |solver, base| {
-                *ty = project(solver, reader, base, key, *ty);
-            });
-        }
-        bases
+        })
     }
 
     // A record's physical layout need not include later own properties.
@@ -791,60 +745,110 @@ impl Solver<'_, '_> {
     pub(in crate::engine::solve) fn closed_object(
         &mut self,
         reader: InstanceId,
-        expr: &Expr,
-        mut props: Vec<ObjectProp>,
-    ) -> Ty {
-        let bases = self.projected_fields(
-            reader,
-            expr,
-            props
-                .iter_mut()
-                .map(|field| (Member(Data, Property::Field(field.name)), &mut field.ty)),
-            Self::field_layout,
-        );
-        if !props.is_empty() {
-            let origins = &self.facts.origins;
-            if origins
-                .ids(bases)
-                .any(|base| origins.objects[base].properties == Interest::Ready)
-                || origins
-                    .ids(bases)
-                    .any(|base| origins.objects[base].visibility.exposed())
-                    && props.iter().any(|p| {
-                        self.facts.modified_at(
-                            self.types,
-                            reader,
-                            Change::Descriptor,
-                            Property::Field(p.name),
-                        )
-                    })
-            {
+        expr: &'h Expr,
+        props: Vec<ObjectProp>,
+        expected: Option<Ty>,
+    ) -> Result<Ty> {
+        let written = self.types.object(&props, None);
+        let destination = self.destination(expr, &props, expected);
+        let dictionary = destination.is_some_and(|(_, object)| {
+            matches!(
+                self.types.kind(object),
+                TyKind::Object { index: Some(_), .. }
+            )
+        });
+        if !dictionary && self.reflects_fields(reader, expr, &props) {
+            for field in props {
+                self.make_dynamic(field.ty);
+            }
+            self.coerce_fields(reader, expr, Ty::DYNAMIC);
+            return Ok(Ty::DYNAMIC);
+        }
+        let (ty, object) = match destination {
+            Some((ty, object)) => {
+                self.place_at(reader, expr, object);
                 for field in props {
-                    self.make_dynamic(field.ty);
+                    let name = self.types.name_str(field.name).to_owned();
+                    self.write_field(object, Some(&name), field.ty);
                 }
-                return Ty::DYNAMIC;
+                (ty, object)
+            }
+            None if props.is_empty() || self.types.is_open(written) => (written, written),
+            None => {
+                let object = self.constructed(reader, expr, self.types.form(written))?;
+                (object, object)
+            }
+        };
+        self.coerce_fields(reader, expr, object);
+        Ok(ty)
+    }
+
+    fn coerce_fields(&mut self, reader: InstanceId, expr: &'h Expr, object: Ty) {
+        let fields = self.index.expressions.object_fields(expr);
+        for (i, (name, value)) in fields.into_iter().flatten().enumerate() {
+            let slot = match self.types.kind(object) {
+                TyKind::Object { props, index } => {
+                    let field = self.types.named_field(props, i, name);
+                    field.map(|(_, field)| field.ty).or(index)
+                }
+                _ => Some(object),
+            };
+            if let Some(slot) = slot {
+                self.record_coercion(reader, value, self.operand(value).ty, slot);
             }
         }
-        self.types.object(&props, None)
+    }
+
+    /// Whether a descriptor of the new object can reach one of its fields.
+    fn reflects_fields(&mut self, reader: InstanceId, expr: &Expr, props: &[ObjectProp]) -> bool {
+        let bases = self.allocations(reader, expr);
+        self.for_origins(bases, |solver, base| {
+            solver.facts.subscriptions.read(reader, Fact::Origin(base));
+        });
+        let object = |test: fn(&Object) -> bool| {
+            let origins = &self.facts.origins;
+            origins.ids(bases).any(|base| test(&origins.objects[base]))
+        };
+        let reconfigured = object(|object| object.properties == Interest::Ready);
+        let exposed = object(|object| object.visibility.exposed());
+        !props.is_empty()
+            && (reconfigured
+                || exposed
+                    && props.iter().any(|field| {
+                        let field = Property::Field(field.name);
+                        (self.facts).modified_at(self.types, reader, Change::Descriptor, field)
+                    }))
     }
 
     pub(in crate::engine::solve) fn overwrites_path<'s>(
         &mut self,
         reader: InstanceId,
-        root: LocalId,
-        fields: impl Iterator<Item = &'s str>,
+        root: Option<LocalId>,
+        fields: impl Iterator<Item = &'s str> + Clone,
         write: Write,
     ) -> bool {
-        let Some(local) = self.index.local_idx(root) else {
-            return true;
-        };
-        if self.index.locals.rows[local].owner != self.instances[reader].template {
-            return true;
+        if let Write::Property(_, key) = write
+            && !fields.clone().any(|name| {
+                key.overlaps(Property::Field(self.types.intern_name(name)), self.types)
+                    || name == "length" && key.overlaps(Property::Element, self.types)
+            })
+        {
+            return false;
         }
-        let Some(loc) = self.local_location(reader, local) else {
-            return true;
+        let mut path = if let Some(root) = root {
+            let Some(local) = self.index.local_idx(root) else {
+                return true;
+            };
+            if self.index.locals.rows[local].owner != self.instances[reader].template {
+                return true;
+            }
+            let Some(loc) = self.local_location(reader, local) else {
+                return true;
+            };
+            self.subscribed_value(reader, loc).0.origin
+        } else {
+            self.receiver_origin(reader)
         };
-        let mut path = self.subscribed_value(reader, loc).0.origin;
         for name in fields {
             let Provenance::Known(Members::One(base)) = path else {
                 return true;
@@ -931,20 +935,6 @@ impl Solver<'_, '_> {
         self.observations.operand(source)
     }
 
-    fn bounded_index(&self, base: Provenance, index: &Expr) -> bool {
-        match self.guards.index_bound(index) {
-            Some(IndexBound::Dense) => true,
-            Some(IndexBound::Length(source)) => {
-                self.observations.operand(source).is_some_and(|array| {
-                    self.types.kind(array.ty).is_array()
-                        && matches!(array.origin, Provenance::Known(Members::One(_)))
-                        && array.origin == base
-                })
-            }
-            None => false,
-        }
-    }
-
     pub(super) fn member_effect(
         &mut self,
         site: Site,
@@ -952,7 +942,6 @@ impl Solver<'_, '_> {
         key: Property,
         access: hir_compat::Access,
         ty: Ty,
-        index: Option<&Expr>,
     ) -> Provenance {
         let value = match access {
             hir_compat::Access::Read => {
@@ -973,18 +962,9 @@ impl Solver<'_, '_> {
             let runtime = self.index.in_runtime(self.instances[site.owner].template);
             let sparse = match key {
                 Property::Field(name) if self.types.name_str(name) == "length" => {
-                    self.may_be_object(value.ty)
-                        || self.types.widened(value.ty) == Ty::STRING
-                        || !runtime
-                            && matches!(access, hir_compat::Access::Assign(expr) if self.sparse_length(expr, value.ty))
+                    self.may_be_object(value.ty) || self.types.widened(value.ty) == Ty::STRING
                 }
-                _ => {
-                    let bound = index
-                        .and_then(|expr| self.array_position(expr, self.input_at(site, expr).ty));
-                    !index.is_some_and(|expr| self.bounded_index(base.origin, expr))
-                        && (bound.is_some() || !runtime)
-                        && !perry_mir::ArrayExtent::Index(bound).dense()
-                }
+                _ => !runtime && !matches!(key, Property::Element | Property::Item(_)),
             };
             if sparse {
                 if base.origin.is_open() && !runtime {

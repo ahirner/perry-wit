@@ -141,15 +141,16 @@ impl<'h> ModuleIndex<'h> {
                             );
                         }
                         if !flags.is_explicit() {
-                            self.locals.rows[local].annotation =
-                                scan.types.intern_hir(scan.ctx, ty, true);
+                            let inferred = scan.types.intern_hir(scan.ctx, ty, true);
+                            let read = init.as_ref().filter(|_| inferred == Ty::OPEN);
+                            self.locals.rows[local].annotation = read
+                                .and_then(|init| self.annotated_type(scan, init))
+                                .unwrap_or(inferred);
                         }
                         self.locals.rows[local].role = iteration;
-                        if !matches!(iteration, Some(hir_compat::Binding::Element)) {
-                            scan.bindings
-                                .slot(activation)
-                                .push((local, Binding::Local(name)));
-                        }
+                        scan.bindings
+                            .slot(activation)
+                            .push((local, Binding::Local(name)));
                         local
                     });
                     if existing.is_some() && !lexical {
@@ -194,9 +195,6 @@ impl<'h> ModuleIndex<'h> {
                     self.scan_operand(scan, value, owner, LocalFlags::TYPED_USE, None);
                 }
                 Stmt::Return(Some(val), _) => {
-                    if matches!(val, Expr::Array(items, _) if items.is_empty()) {
-                        self.returns_empty_list.insert(owner.index());
-                    }
                     self.scan_expr(scan, val, owner);
                 }
                 _ if let Some(branch) = self.locals.normalized_statements(stmt) => {
@@ -325,6 +323,45 @@ impl<'h> ModuleIndex<'h> {
         self.scan_operand(scan, expr, owner, LocalFlags::INSPECT_TYPED, None);
     }
 
+    pub(super) fn annotated_type(&self, scan: &mut ScanCtx<'h, '_>, expr: &Expr) -> Option<Ty> {
+        if let Expr::LocalGet(id) = expr {
+            let local = self.locals.row(*id)?;
+            return if local.declared_dynamic() {
+                Some(Ty::DYNAMIC)
+            } else {
+                Some(local.annotation).filter(|&ty| ty != Ty::OPEN)
+            };
+        }
+        if let Expr::Call { callee, .. } = expr {
+            if let Expr::FuncRef(id) = callee.as_ref() {
+                let view = self.view(self.template_of_func(*id)?);
+                return view.explicit_return.then_some(view.result);
+            }
+            let callee = self.annotated_type(scan, callee)?;
+            return match scan.types.kind(callee) {
+                crate::engine::types::TyKind::Signature { result, .. } => Some(result),
+                _ => None,
+            };
+        }
+        let (object, key) = hir_compat::member(expr)?;
+        let object = self.annotated_type(scan, object)?;
+        let (ctx, decls) = (scan.ctx, scan.decls);
+        let member = match key {
+            hir_compat::MemberKey::Named(name, _) => {
+                crate::engine::builtins::property_type(ctx, decls, scan.types, object, name)
+            }
+            hir_compat::MemberKey::Computed(index, _) => {
+                let position = hir_compat::tuple_position(index);
+                crate::engine::builtins::index_type(ctx, decls, scan.types, object, position)
+            }
+        }?;
+        Some(if member == Ty::OPEN {
+            Ty::DYNAMIC
+        } else {
+            member
+        })
+    }
+
     fn scan_operand(
         &mut self,
         scan: &mut ScanCtx<'h, '_>,
@@ -386,6 +423,9 @@ impl<'h> ModuleIndex<'h> {
             self.record_local_use(scan, *id, owner, access);
         }
         let site = self.expressions.register(expr);
+        if let Some((object, _)) = hir_compat::member(expr) {
+            scan.receivers.push((site, object));
+        }
         let name = match expr {
             Expr::ExternFuncRef { name, .. }
             | Expr::StaticFieldSet {
@@ -436,14 +476,14 @@ impl<'h> ModuleIndex<'h> {
             Expr::JsonParseTyped { ty, .. } => self
                 .expressions
                 .annotations
-                .set(site, scan.types.intern_hir(scan.ctx, ty, true)),
+                .set(site, scan.types.type_argument(scan.ctx, ty)),
             _ if let Some(constructor) = constructors::collection(expr)
                 && !constructor.types.is_empty() =>
             {
                 let args: Vec<_> = constructor
                     .types
                     .iter()
-                    .map(|ty| scan.types.intern_hir(scan.ctx, ty, true))
+                    .map(|ty| scan.types.type_argument(scan.ctx, ty))
                     .collect();
                 let base = crate::shapes::TypeName::new(scan.ctx, constructor.name.into());
                 self.expressions
@@ -494,7 +534,7 @@ impl<'h> ModuleIndex<'h> {
             if let Some(ty) = type_args.first() {
                 self.expressions
                     .annotations
-                    .set(site, scan.types.intern_hir(scan.ctx, ty, true));
+                    .set(site, scan.types.type_argument(scan.ctx, ty));
             }
             let offset = *byte_offset;
             use perry_mir::SettleKind;

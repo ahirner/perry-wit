@@ -18,6 +18,7 @@ mod frame;
 mod host;
 mod inline;
 pub(crate) mod json;
+mod objects;
 mod operators;
 pub(super) mod program;
 mod promises;

@@ -1,6 +1,6 @@
 //! Project specialized storage types into MIR carriers.
 use super::*;
-use crate::engine::types::{CellKind, Idx, LocId, Ty, TyKind};
+use crate::engine::types::{Idx, Ty, TyKind};
 use perry_mir::ValueKind as Kind;
 
 impl Shapes<'_, Preparing<'_>> {
@@ -9,12 +9,13 @@ impl Shapes<'_, Preparing<'_>> {
         ctx: &Context,
         ty: Ty,
     ) -> Result<BindingType> {
-        let view = usize::from(self.types.wit_input);
-        if let Some(&Some(binding)) = self.types.resolved[view].get(ty.index()) {
+        let ty = self.types.source.canonical(ty);
+        let input = usize::from(self.types.input);
+        if let Some(&Some(binding)) = self.types.resolved[input].get(ty.index()) {
             return Ok(binding);
         }
         let binding = self.project_type(ctx, ty, &mut Vec::new())?;
-        let column = &mut self.types.resolved[view];
+        let column = &mut self.types.resolved[input];
         if column.len() <= ty.index() {
             column.resize(ty.index() + 1, None);
         }
@@ -49,10 +50,6 @@ impl Shapes<'_> {
         }
         let inner = match self.types.source.kind(ty) {
             TyKind::Promise(inner, _) => inner,
-            TyKind::Cell {
-                loc,
-                kind: CellKind::Promise,
-            } => self.specialization.locations[loc],
             _ => ty,
         };
         let settled = self
@@ -67,18 +64,38 @@ impl Shapes<'_, Preparing<'_>> {
         &mut self,
         ctx: &Context,
         ty: Ty,
-        visiting: &mut Vec<LocId>,
+        visiting: &mut Vec<Ty>,
+    ) -> Result<BindingType> {
+        let source = &self.types.source;
+        let kind = source.kind(ty);
+        let object = source.object_of(ty).is_some() && source.closed_record(ty).is_none();
+        if object {
+            let ty = source.canonical(ty);
+            if visiting.contains(&ty) {
+                return Err(missing_type_annotation());
+            }
+            visiting.push(ty);
+        }
+        let binding = self.project_kind(ctx, ty, kind, visiting);
+        if object {
+            visiting.pop();
+        }
+        binding
+    }
+
+    fn project_kind(
+        &mut self,
+        ctx: &Context,
+        ty: Ty,
+        kind: TyKind,
+        visiting: &mut Vec<Ty>,
     ) -> Result<BindingType> {
         let facts = self.specialization;
-        let promise = |this: &mut Self, inner, visiting: &mut Vec<LocId>| -> Result<TypeHandle> {
+        let promise = |this: &mut Self, inner, visiting: &mut Vec<Ty>| -> Result<TypeHandle> {
             let inner = if inner == Ty::BOTTOM { Ty::VOID } else { inner };
-            Ok(PromiseType::get(
-                ctx,
-                this.project_view(ctx, inner, visiting, this.types.wit_input)?,
-            )
-            .into())
+            Ok(PromiseType::get(ctx, this.project_type(ctx, inner, visiting)?.carrier).into())
         };
-        let dict = |this: &mut Self, inner, visiting: &mut Vec<LocId>| -> Result<TypeHandle> {
+        let dict = |this: &mut Self, inner, visiting: &mut Vec<Ty>| -> Result<TypeHandle> {
             let value = this.project_type(ctx, inner, visiting)?.carrier;
             let entry = this.positional_record(
                 ctx,
@@ -86,18 +103,6 @@ impl Shapes<'_, Preparing<'_>> {
                 [StringType::get(ctx).into(), value],
             )?;
             Ok(ArrayType::get(ctx, entry.into()).into())
-        };
-        let source = &self.types.source;
-        let kind = source.kind(ty);
-        let kind = if let Some(loc) = source.list_layout(ty)
-            && (!matches!(kind, TyKind::Tuple(_)) || facts.locations[loc] != Ty::BOTTOM)
-        {
-            TyKind::Cell {
-                loc,
-                kind: CellKind::Array,
-            }
-        } else {
-            kind
         };
         let carrier = match kind {
             TyKind::Open | TyKind::Bottom => return Err(missing_type_annotation()),
@@ -181,50 +186,19 @@ impl Shapes<'_, Preparing<'_>> {
                 self.positional_record(ctx, RecordKind::Tuple, fields)?
                     .into()
             }
-            TyKind::Object { props, index: None }
-                if self.types.source.record_layout(props).is_some() =>
-            {
+            TyKind::Object { props, index: None } => {
+                let props = self.types.source.carrier(ty).unwrap_or(props);
                 self.declared_record(ctx, props, None)?
             }
-            TyKind::Object { props, index } => {
-                let mut fields: Vec<_> = {
-                    let types = &self.types.source;
-                    types
-                        .object_slice(props)
-                        .iter()
-                        .filter(|p| !types.is_zero_sized_func(p.ty, &facts.capture_free))
-                        .copied()
-                        .collect()
-                };
-                if self.types.source.is_open(ty) {
-                    let types = &self.types.source;
-                    fields.sort_unstable_by_key(|p| types.name_str(p.name));
-                }
-                if let Some(index) = index {
-                    if fields.is_empty() {
-                        dict(self, index, visiting)?
-                    } else {
-                        perry_mir::JsonType::get(ctx).into()
-                    }
+            TyKind::Object {
+                props,
+                index: Some(index),
+            } => {
+                if self.types.source.object_slice(props).is_empty() {
+                    dict(self, index, visiting)?
                 } else {
-                    let fields = self.record_fields(ctx, &fields, visiting)?;
-                    self.mir_record(ctx, fields)?.into()
+                    perry_mir::JsonType::get(ctx).into()
                 }
-            }
-            TyKind::Cell { loc, kind } => {
-                if visiting.contains(&loc) {
-                    return Err(missing_type_annotation());
-                }
-                visiting.push(loc);
-                let elem = facts.locations[loc];
-                let carrier = match kind {
-                    CellKind::Array | CellKind::LocalArray => {
-                        ArrayType::get(ctx, self.project_type(ctx, elem, visiting)?.carrier).into()
-                    }
-                    CellKind::Promise => promise(self, elem, visiting)?,
-                };
-                visiting.pop();
-                carrier
             }
             TyKind::Union(_) if let Some(callable) = self.callable_type(ctx, ty)? => callable,
             TyKind::Caught(_) => perry_mir::ExceptionType::get(ctx).into(),
@@ -254,12 +228,12 @@ impl Shapes<'_, Preparing<'_>> {
                 _ => perry_wit_diagnostics::bail_internal!("missing value layout"),
             },
         };
-        let carrier = if self.types.wit_input
+        let carrier = if self.types.input
             && perry_mir::absence(ctx, carrier)
                 .is_some_and(|states| states.admits(perry_mir::Absent::Null))
         {
             super::super::coerce::admitting(ctx, carrier, perry_mir::Absence::Undefined)
-        } else if self.types.wit_input && carrier.deref(ctx).is::<perry_mir::BytesType>() {
+        } else if self.types.input && carrier.deref(ctx).is::<perry_mir::BytesType>() {
             perry_mir::ByteInputType::get(ctx).into()
         } else {
             carrier
@@ -267,16 +241,16 @@ impl Shapes<'_, Preparing<'_>> {
         Ok(BindingType::plain(carrier))
     }
 
-    pub(super) fn project_view(
+    pub(super) fn project_input(
         &mut self,
         ctx: &Context,
         ty: Ty,
-        visiting: &mut Vec<LocId>,
-        wit_input: bool,
-    ) -> Result<TypeHandle> {
-        let previous = std::mem::replace(&mut self.types.wit_input, wit_input);
+        visiting: &mut Vec<Ty>,
+        input: bool,
+    ) -> Result<BindingType> {
+        let previous = std::mem::replace(&mut self.types.input, input);
         let binding = self.project_type(ctx, ty, visiting);
-        self.types.wit_input = previous;
-        binding.map(|binding| binding.carrier)
+        self.types.input = previous;
+        binding
     }
 }

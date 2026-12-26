@@ -1,6 +1,6 @@
 //! Primitive semantics shared by runtime capabilities and value/heap transfer.
 use crate::{
-    attrs::{BinaryKind, ErrorKind},
+    attrs::{ArrayKeys, BinaryKind, ErrorKind},
     calls::{AsyncCallOp, AwaitOp, CallOp, ForwardOp, TimerOp},
     collections::{
         ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayIsDenseOp, ArrayLenOp, ArrayNewOp,
@@ -34,6 +34,7 @@ use crate::{
     variants::{VariantNewOp, VariantPayloadOp, VariantTagOp},
     views::AggregateViewOp,
 };
+use perry_abi::layout::range::Precision;
 use pliron::{
     builtin::{attributes::StringAttr, op_interfaces::BranchOpInterface},
     context::{Context, Ptr},
@@ -41,7 +42,7 @@ use pliron::{
     op::{Op, op_cast},
     operation::Operation,
     result::Result,
-    r#type::{TypeHandle, Typed},
+    r#type::Typed,
     value::Value,
 };
 
@@ -50,10 +51,6 @@ pub(crate) struct Slot(usize);
 
 impl Slot {
     pub(crate) const FIRST: Self = Self(0);
-    pub(crate) fn field_type(self, ctx: &Context, base: TypeHandle) -> Option<TypeHandle> {
-        let record = crate::typed::<RecordType>(ctx, base)?;
-        record.deref(ctx).fields().ok()?.get(self.0).map(|p| p.1)
-    }
     pub(crate) fn index(self) -> usize {
         self.0
     }
@@ -100,7 +97,7 @@ pub(crate) enum OperationKind {
     Binary { op: BinaryKind, bigint: bool },
     Compare,
     Branch,
-    PresenceTest,
+    PresenceTest { element: bool },
     Load,
     GlobalLoad,
     Unknown,
@@ -122,7 +119,11 @@ impl OperationKind {
 
     pub(crate) fn integer_arithmetic(self) -> Option<(BinaryKind, bool)> {
         match self {
-            Self::Binary { op, bigint } if bigint || op.is_ring_operation() => Some((op, bigint)),
+            Self::Binary { op, bigint }
+                if bigint || op.operator().yields_integers(Precision::Double) =>
+            {
+                Some((op, bigint))
+            }
             _ => None,
         }
     }
@@ -235,7 +236,8 @@ primitive_semantics! { _ctx, _this;
         ArrayLenOp => OperationKind::ArrayLength;
         StringLenOp => OperationKind::StringLength;
         UndefinedOp, OmittedOp, NullOp => OperationKind::Absent(Self::MARKER);
-        FieldPresentOp, ArrayPresentOp, ArrayIsDenseOp, IsAbsentOp => OperationKind::PresenceTest;
+        ArrayPresentOp => OperationKind::PresenceTest { element: true };
+        FieldPresentOp, ArrayIsDenseOp, IsAbsentOp => OperationKind::PresenceTest { element: false };
         CompareOp => OperationKind::Compare;
         LoadOp => OperationKind::Load;
         RegexConstOp => OperationKind::Regex(_this.literal(_ctx));
@@ -259,6 +261,8 @@ primitive_semantics! { _ctx, _this;
         ConcatOp => OperationKind::Concat { depth: 1 };
         ConcatSegmentsOp => OperationKind::Concat { depth: 2 };
         NativeJsonOp => OperationKind::Unknown;
+    }
+    (if value_union(_ctx, _this) { Allocation::None } else { Allocation::Atomic }, None, false) {
         VariantNewOp => OperationKind::VariantNew(payload_slot(_ctx, _this));
     }
     (if _this.boxing(_ctx) == crate::JsonBoxing::Runtime { Allocation::Atomic } else { Allocation::None }, None, false) {
@@ -268,7 +272,7 @@ primitive_semantics! { _ctx, _this;
         FieldSetOp => field_slot(_ctx, _this.get_operation().deref(_ctx).get_operand(0), _this.get_attr_perry_set_field(_ctx).as_deref())
             .map_or(OperationKind::Unknown, |slot| OperationKind::Mutate(Mutation::Field { slot }));
     }
-    (Allocation::Atomic, Some(ErrorKind::RangeError), true) {
+    (Allocation::Atomic, refusal(_this.keys(_ctx)), true) {
         ArraySetOp => OperationKind::Mutate(Mutation::Element { index: Some(1) });
     }
     (Allocation::Atomic, None, true) {
@@ -295,6 +299,15 @@ primitive_semantics! { _ctx, _this;
     }
 }
 
+fn value_union(ctx: &Context, op: &VariantNewOp) -> bool {
+    op.get_operation()
+        .deref(ctx)
+        .get_result(0)
+        .get_type(ctx)
+        .deref(ctx)
+        .is::<crate::ValueUnionType>()
+}
+
 fn bigint_result(ctx: &Context, op: &impl Op) -> bool {
     op.get_operation()
         .deref(ctx)
@@ -302,6 +315,14 @@ fn bigint_result(ctx: &Context, op: &impl Op) -> bool {
         .get_type(ctx)
         .deref(ctx)
         .is::<BigIntType>()
+}
+
+fn refusal(keys: ArrayKeys) -> Option<ErrorKind> {
+    match keys {
+        ArrayKeys::Elements => None,
+        ArrayKeys::Indices => Some(ErrorKind::RangeError),
+        ArrayKeys::Numbers => Some(ErrorKind::Any),
+    }
 }
 
 fn payload_slot(ctx: &Context, op: &VariantNewOp) -> Option<Slot> {
@@ -329,6 +350,16 @@ fn field_slot(ctx: &Context, record: Value, field: Option<&StringAttr>) -> Optio
 }
 
 impl OperationKind {
+    pub(crate) fn element_index(self) -> Option<usize> {
+        match self {
+            Self::Project(Projection::Element { .. }) | Self::PresenceTest { element: true } => {
+                Some(1)
+            }
+            Self::Mutate(Mutation::Element { index }) => index,
+            _ => None,
+        }
+    }
+
     /// The operand whose storage result 0 refers to.
     pub(crate) fn aliased_operand(self) -> Option<usize> {
         match self {

@@ -1,7 +1,7 @@
 //! Sparse expression and binding decisions in each emitted body.
 use super::{
     solve::{SiteEntry, SiteResolution, Solved},
-    types::{DeclaredId, IdxVec, InstanceId, LocalIdx, LocalPlanSpan, PlanSpan, Pool},
+    types::{DeclaredId, Idx, IdxVec, InstanceId, LocalIdx, LocalPlanSpan, PlanSpan, Pool},
 };
 use perry_hir::{
     ir::{ClassField, Expr, Stmt},
@@ -10,42 +10,8 @@ use perry_hir::{
 use std::collections::HashMap;
 
 pub(crate) use super::types::ExprIdx;
-
-pub(super) struct SiteRows<V, K = ExprIdx>(pub(super) Vec<(K, V)>);
-
-impl<V, K> Default for SiteRows<V, K> {
-    fn default() -> Self {
-        Self(Vec::new())
-    }
-}
-
-impl<V, K: Copy + Ord> SiteRows<V, K> {
-    pub(super) fn get(&self, site: K) -> Option<&V> {
-        lookup(&self.0, site)
-    }
-
-    pub(super) fn get_mut(&mut self, site: K) -> Option<&mut V> {
-        let pos = self.0.binary_search_by_key(&site, |r| r.0).ok()?;
-        Some(&mut self.0.get_mut(pos)?.1)
-    }
-
-    pub(super) fn entry(&mut self, site: K, initial: impl FnOnce() -> V) -> &mut V {
-        let pos = self
-            .0
-            .binary_search_by_key(&site, |r| r.0)
-            .unwrap_or_else(|pos| {
-                self.0.insert(pos, (site, initial()));
-                pos
-            });
-        &mut self.0[pos].1
-    }
-    pub(super) fn set(&mut self, site: K, value: V)
-    where
-        V: Copy,
-    {
-        *self.entry(site, || value) = value;
-    }
-}
+mod rows;
+pub(crate) use rows::SiteRows;
 
 #[derive(Clone, Copy)]
 enum SourcePlan {
@@ -65,6 +31,8 @@ pub(crate) struct Expressions<'h> {
     pub(super) literals: SiteRows<&'h [ClassField]>,
     pub(super) controls: SiteRows<ExprIdx>,
     pub(super) annotations: SiteRows<super::types::Ty>,
+    /// Member reads whose receiver is declared without `null`, or reached through `any`.
+    pub(super) present_receivers: super::BitSet,
 }
 
 impl<'h> Expressions<'h> {
@@ -77,6 +45,11 @@ impl<'h> Expressions<'h> {
     pub(crate) fn is_dispose_key(&self, index: &Expr) -> bool {
         crate::hir_compat::is_dispose_symbol(index)
             || matches!(index, Expr::LocalGet(id) if self.dispose_aliases.binary_search(id).is_ok())
+    }
+
+    pub(crate) fn declares_present_receiver(&self, expr: &Expr) -> bool {
+        self.index(expr)
+            .is_some_and(|site| self.present_receivers.contains(site.index()))
     }
 
     pub(crate) fn annotation(

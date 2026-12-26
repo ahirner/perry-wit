@@ -45,9 +45,9 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         {
             return Ok(Some(Storage::UnusedArgument));
         }
-        let (loc, resolved) = self
+        let resolved = self
             .local_value(CaptureOwner::Instance(inst_id), index)
-            .unzip();
+            .map(|(_, ty)| ty);
         let cell = local.cell().then_some(id);
         if let Some(storage) = resolved.and_then(|ty| self.value_storage(ty, cell, local.flags)) {
             return Ok(Some(storage));
@@ -65,33 +65,14 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             Binding::Local(name) => name,
         };
         match resolved {
-            Some(t)
-                if let TyKind::Cell { loc, kind } = self.types.kind(t)
-                    && kind.is_array() =>
-            {
-                let mut err = diag!(
+            Some(t) if matches!(self.types.kind(t), TyKind::Array(_)) => {
+                let err = diag!(
                     codes::MISSING_TYPE_ANNOTATION,
                     "an empty array literal needs a declared element type"
                 )
                 .with_help(format!(
                     "Add a concrete element type annotation to '{name}'."
                 ));
-                if self.solved.self_nested_locs.contains(loc.index()) {
-                    err = err.with_note("its inferred element type nests itself");
-                }
-                let err = self.annotate_local(err, id);
-                Err(self.attach_inst_chain(err, inst_id))
-            }
-            Some(Ty::OPEN)
-                if !local.flags.is_explicit()
-                    && loc
-                        .is_some_and(|loc| self.solved.self_nested_locs.contains(loc.index())) =>
-            {
-                let err = diag!(
-                    codes::MISSING_TYPE_ANNOTATION,
-                    "cannot infer type of '{name}': inferred type nests itself"
-                )
-                .with_help("Add a concrete type annotation to this binding.");
                 let err = self.annotate_local(err, id);
                 Err(self.attach_inst_chain(err, inst_id))
             }

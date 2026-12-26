@@ -25,7 +25,6 @@ pub(super) enum DynamicSource {
     DynamicElementWrite,
     SparseArrays,
     ReconfiguredArray,
-    ReachedPrototype,
 }
 
 impl DynamicSource {
@@ -47,6 +46,7 @@ pub(super) enum Fact {
     Source(DynamicSource),
     Flag(Flag),
     Storage(LocId),
+    Object(Ty),
     Inventory(InventoryId),
     Origin(OriginId),
     Effects(InstanceId),
@@ -55,6 +55,7 @@ pub(super) enum Fact {
     Property(Option<NameId>),
     ClassInstances(ClassId),
     Exception(Ty),
+    ReachedPrototype(u8),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -67,10 +68,12 @@ pub(super) enum Flag {
     /// The closure template's values are compared with each other, so each evaluation allocates
     /// an environment that identifies it, even without captures.
     Identity(TemplateId),
+    /// The program assigns the property to a class instance that declares no such field.
+    Assigned(NameId),
 }
 
 /// The number of [Fact] kinds.
-pub(super) const KINDS: usize = 15;
+pub(super) const KINDS: usize = 18;
 
 impl Reader {
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.index()))]
@@ -98,11 +101,14 @@ impl Fact {
         match self {
             Self::Flag(Flag::Escape(id)) => (0, id.index()),
             Self::Storage(id) => (1, id.index()),
+            Self::Object(ty) => (17, ty.index()),
             Self::Flag(Flag::Dynamic(id)) => (2, id.index()),
             Self::Flag(Flag::EscapedConstructor(id)) => (3, id.0 as usize),
             Self::Flag(Flag::Identity(id)) => (4, id.index()),
+            Self::Flag(Flag::Assigned(name)) => (16, name.index()),
             Self::Source(source) => (5, source.index()),
             Self::Exception(ty) => (6, ty.index()),
+            Self::ReachedPrototype(home) => (15, home as usize),
             Self::Origin(id) => (7, id.index()),
             Self::Effects(id) => (8, id.index()),
             Self::Prototypes(id) => (14, id.index()),

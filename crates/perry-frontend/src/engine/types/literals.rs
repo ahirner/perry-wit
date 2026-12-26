@@ -81,7 +81,7 @@ impl TypeTable {
     /// of none. An instance of a source class may extend `class`, which leaves the test open.
     pub(crate) fn instance_test(&self, ctx: &Context, ty: Ty, class: &str) -> Option<bool> {
         if self
-            .alternatives(&ty)
+            .alternatives(ty)
             .iter()
             .any(|&alternative| self.caught_reason(alternative).is_some())
         {
@@ -110,9 +110,8 @@ impl TypeTable {
         matches: impl Fn(&str) -> bool,
     ) -> Option<bool> {
         known(
-            &mut self.alternatives(&ty).iter().map(|&t| match self.kind(t) {
+            &mut self.alternatives(ty).iter().map(|&t| match self.kind(t) {
                 TyKind::Array(_) | TyKind::Tuple(_) => Some(matches("Array")),
-                TyKind::Cell { kind, .. } if kind.is_array() => Some(matches("Array")),
                 TyKind::Regex(_) => Some(matches("RegExp")),
                 _ if self.is_promise_ty(t) => Some(matches("Promise")),
                 TyKind::ClassInst(_) => None,

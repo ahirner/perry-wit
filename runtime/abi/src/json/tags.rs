@@ -18,8 +18,6 @@ pub mod kind {
         ARRAY = 5,
         OBJECT = 6,
         EXCEPTION = 7,
-        INT64 = 9,
-        UINT64 = 10,
         VIEW = 11,
         BIGINT = 12,
         UNDEFINED = 13,
@@ -134,13 +132,14 @@ type_names! {
     FUNCTION => Function = "function",
     SYMBOL => Symbol = "symbol",
     BOOLEAN => Boolean = "boolean",
-    NUMBER | INT64 | UINT64 => Number = "number",
+    NUMBER => Number = "number",
     STRING => String = "string",
     BIGINT => BigInt = "bigint",
     ARRAY | OBJECT | EXCEPTION | VIEW | ITERATOR => Object = "object",
 }
 
 impl ValueClass {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.constant_truth()))]
     pub fn constant_truth(self) -> Option<bool> {
         match self {
             Self::Null | Self::Undefined => Some(false),
