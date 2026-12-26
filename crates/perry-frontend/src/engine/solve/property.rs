@@ -399,6 +399,7 @@ impl Selector {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Selector {
     /// The least length of a list that this write neither resizes nor leaves with a hole.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |n: u32| n < u32::MAX ==> (n < out) == #[trigger] reshapes(_types, self, n)))]
     pub(super) fn extent(self, _types: &TypeTable) -> u32 {
         match self {
             Self::Member(_, Property::Item(position)) => position.saturating_add(1),

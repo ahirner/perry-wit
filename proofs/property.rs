@@ -41,6 +41,10 @@ pub(crate) open spec fn meets(t: &TypeTable, a: Property, b: Property) -> bool {
 pub(crate) open spec fn overlap(t: &TypeTable, a: Property, b: Property) -> bool {
     meets(t, a, b) || (a.positions() && b.positions() && !(a is Item && b is Item && a != b))
 }
+/// A write under a name of the key can change the length of a list of `n` items.
+pub(crate) open spec fn lengthens(t: &TypeTable, key: Property, n: u32) -> bool {
+    key.names(t, Name::Text(crate::length_key())) || exists |i: u32| n <= i && #[trigger] overlap(t, key, Property::Item(i))
+}
     pub(crate) broadcast proof fn shared_name(t: &TypeTable, a: Property, b: Property)
         ensures
             a matches Property::Field(n) && b.names(t, Name::Text(t.spelling(n))) ==> #[trigger] meets(t, a, b),
@@ -53,7 +57,7 @@ pub(crate) open spec fn overlap(t: &TypeTable, a: Property, b: Property) -> bool
         if let Property::Symbol(n) = a { assert(a.names(t, Name::Symbol(n))); }
     }
 }
-pub(crate) use naming::{Name, anonymous, canonical, meets, overlap};
+pub(crate) use naming::{Name, anonymous, canonical, lengthens, meets, overlap};
 
 pub(super) open spec fn sees(t: &TypeTable, query: Selector, stored: Selector) -> bool {
     use Selector::*;
@@ -64,6 +68,14 @@ pub(super) open spec fn sees(t: &TypeTable, query: Selector, stored: Selector) -
         (Member(x, k), Member(y, q) | Own(y, q)) => x == y && overlap(t, k, q),
         (Absent(k), Member(Part::Data, Property::Field(n))) | (Member(Part::Data, Property::Field(n)), Absent(k)) => overlap(t, k, Property::Field(n)),
         _ => stored == query,
+    }
+}
+/// The write can change the length of a list of `n` items or leave a hole in it.
+pub(super) open spec fn reshapes(t: &TypeTable, write: Selector, n: u32) -> bool {
+    match write {
+        Selector::Member(_, k) => lengthens(t, k, n),
+        Selector::Absent(k) | Selector::Reconfigured(k) => lengthens(t, k, n) || overlap(t, k, Property::Element),
+        _ => false,
     }
 }
 pub(super) open spec fn keyed(q: Selector) -> bool {
