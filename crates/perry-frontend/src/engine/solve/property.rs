@@ -59,13 +59,8 @@ impl Probe {
 
     /// The question to deny before a protocol reads the built-in member of a value of type `ty`.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures guards_protocol(ty, key, out)))]
-    pub(super) fn protocol(
-        types: &TypeTable,
-        ty: Ty,
-        key: Property,
-        known_items: bool,
-    ) -> Option<Self> {
-        if ty != Ty::BOTTOM && types.may_reference(ty) && !known_items {
+    pub(super) fn protocol(types: &TypeTable, ty: Ty, key: Property) -> Option<Self> {
+        if ty != Ty::BOTTOM && types.may_reference(ty) {
             Some(Self::Method(key))
         } else {
             None

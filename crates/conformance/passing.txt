@@ -29,6 +29,7 @@ ecma.command.sparse-arrays
 ecma.command.text
 ecma.command.records
 ecma.command.functions
+ecma.command.protocols
 ecma.command.prototypes
 ecma.command.dispose
 ecma.command.numbers

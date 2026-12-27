@@ -247,14 +247,8 @@ impl<'h> Solver<'h, '_> {
         source: Ty,
         operand: &Expr,
     ) -> bool {
-        let sequence = self
-            .types
-            .alternatives(source)
-            .iter()
-            .any(|&ty| self.native_sequence(ty));
-        let known_items = !sequence && builtins::iterated_element(self.types, source).is_some();
         let origin = self.operand(operand).origin;
-        origins::Probe::protocol(self.types, source, self.iterator_key, known_items)
+        origins::Probe::protocol(self.types, source, self.iterator_key)
             .is_some_and(|probe| self.has_property(caller, origin, probe))
     }
 

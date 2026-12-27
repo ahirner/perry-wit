@@ -374,6 +374,10 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
         "Symbol identity, own properties, frozen built-ins and their constructor statics, Reflect, integrity levels, error accessors, function names, classes defined in functions, private fields through subclasses, subclasses of Array and Error in blocks and dynamic values through generators, closures and parsed arrays",
     ),
     cli(
+        "ecma.command.protocols",
+        "Iterators, thenables and string conversions that a program installs on built-in objects and class instances",
+    ),
+    cli(
         "ecma.command.dispose",
         "Disposable class methods and synchronous scope cleanup",
     ),

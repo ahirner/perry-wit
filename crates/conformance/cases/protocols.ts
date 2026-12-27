@@ -1,0 +1,13 @@
+export {};
+
+{
+  const map = new Map([[1, 2]]);
+  const letters = new Set(["a", "b"]);
+  const items = [1, 2].values();
+  (map as any)[Symbol.iterator] = function* () { yield 9; };
+  Object.defineProperty(letters, Symbol.iterator, { value: () => ["c"].values() });
+  (items as any)[Symbol.iterator] = () => ["d"].values();
+  const seen: string[] = [];
+  for (const entry of map) seen.push(String(entry));
+  console.log("installed-iterators", seen.join(), Array.from(letters).join(), [...items].join(), [...new Map([[3, 4]])].join());
+}

@@ -623,6 +623,10 @@ export function run(x: number): {value: number, trace: number[]} {
             "ecma.command.prototypes",
             include_str!("../cases/prototypes.ts"),
         ),
+        (
+            "ecma.command.protocols",
+            include_str!("../cases/protocols.ts"),
+        ),
         ("ecma.command.dispose", include_str!("../cases/dispose.ts")),
         ("ecma.command.numbers", include_str!("../cases/numbers.ts")),
         ("ecma.command.binary", include_str!("../cases/binary.ts")),
