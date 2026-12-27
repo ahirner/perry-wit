@@ -1,4 +1,4 @@
-use super::{Layout, Ty, TyKind, TypeTable, fields::Contents};
+use super::{Ty, TyKind, TypeTable, fields::Contents};
 use perry_mir::{ValueKind, join::Monotone};
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out => requires types.now(a) == a, types.now(b) == b, ensures settles(a, b, out), regroups(a, b, out)))]
@@ -65,10 +65,7 @@ impl TypeTable {
     /// Whether a throw of this alternative needs to know that dynamic code reads what is thrown.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires !(form::<TyKind>(ty) is Union), ensures !out ==> forall |later: &Self| !(#[trigger] later.look(ty)).thrown_as_is()))]
     pub(crate) fn can_be_thrown_as_is(&self, ty: Ty) -> bool {
-        matches!(
-            self.kind(ty),
-            TyKind::Layout(Layout::Record(_) | Layout::Dictionary(_) | Layout::Array(_))
-        )
+        matches!(self.form(ty), TyKind::At(_) | TyKind::Layout(_))
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.record == can_be(self, ty, true), out.other == can_be(self, ty, false)))]

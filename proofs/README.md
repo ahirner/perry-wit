@@ -28,6 +28,7 @@
 | [Unions](unions.rs) | R2 | A union admits every value of its members and names no other object or function, in one sorted form without repetition. A union of absences and types that list their functions lists its functions as well. | Scalars, regular expressions and thrown values of one kind merge. Promises beside other values and more than 256 objects become dynamic. |
 | [Type joins](joins.rs) | R2 | A join admits every value of both types without converting it, and names no object or function that neither names. A slot that becomes dynamic boxes every object and function that it held. | Termination is not proved. |
 | [Type summary](algebra.rs) | R2 | The summary of a type reports exactly whether it holds references and whether it lists functions. | |
+| [Observed throws](../crates/perry-frontend/src/engine/types/algebra.rs) | R2 | A throw keeps a list or a record as it is unless a dynamic reader marked it. An alternative that such a reader leaves unmarked never gets a layout that a throw keeps, whatever writes follow. | The solver supplies what each dynamic reader can receive. |
 | [Absent members](fields.rs) | R2 | Adding absences keeps every value and admits the added states. Removing them reports exactly the named states that the type admits. The rest of the type has none of them, unless it admits every value. | The caller names the states. |
 | [List items](unions.rs) | R2 | The item type of a list holds the values of each of its slots, and names no other object. | Every other type has dynamic items. |
 | [Named members](records.rs) | R2 | A read of a member gives what each record holds under that name, and `undefined` for a record that lacks it. It uses a slot only if a record has one. A write changes every slot that a read of the member uses, and no slot of another member. The one slot of a dictionary holds what each of its members holds. | The solver finds the prototypes and writes that can add a member. |
@@ -154,6 +155,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Selector::needs` | Let a write to any name resize every tuple | Reshaped objects |
 | `Selector::dynamic_needs` | Keep a tuple whose existing item is written | Reshaped objects |
 | `TypeTable::receivers` | Name only the thrown value and not the object that it carries | Reshaped objects |
+| `TypeTable::can_be_thrown_as_is` | Leave out tuples | Observed throws |
 | `ValueKind::converts_natively` | Convert a value union or a caught value natively | Primitive conversion |
 | `Changes::probe` | Report a match that preserves its origin as opaque | Method probes |
 | `Changes::observes` | Subscribe a miss to the named row only | Installation lookup |

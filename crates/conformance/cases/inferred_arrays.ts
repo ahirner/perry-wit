@@ -1,3 +1,5 @@
+export {};
+
 const items: any[] = [];
 const alias = items;
 const secondAlias: any[] = alias;
@@ -207,4 +209,14 @@ console.log(JSON.stringify(decoded));
   const entries = Object.entries({ k: 1 });
   entries[0]!.push("tail" as never);
   console.log("stored-tuples", same, JSON.stringify(rows), alias.length, JSON.stringify(holder), loose === holder.pair, JSON.stringify(entries));
+}
+
+{
+  const pair: [number, string] = [1, "a"];
+  const reasonOf = (promise: unknown): Promise<any> => (promise as any).then(null, (reason: any) => reason);
+  const reason = await reasonOf(Promise.reject(pair));
+  reason[0] = 5;
+  const [settled] = await Promise.allSettled([Promise.reject(pair)]);
+  if (settled.status === "rejected") settled.reason.label = "x";
+  console.log("observed-throws", Array.isArray(reason), reason === pair, pair[0], Object.keys(pair).join());
 }
