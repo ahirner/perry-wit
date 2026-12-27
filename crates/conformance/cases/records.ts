@@ -959,3 +959,10 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
   Object.assign(target, structuredClone(entries), structuredClone(list)[0]);
   console.log("copied-fields", seen.join(), JSON.stringify(target), target.b);
 }
+
+{
+  const early = [1].length === 1;
+  const options = early ? undefined : { silent: true };
+  const own = { ...options };
+  console.log("copied-nothing", JSON.stringify(own), JSON.stringify({ silent: false, depth: 1, ...own }), own.silent);
+}

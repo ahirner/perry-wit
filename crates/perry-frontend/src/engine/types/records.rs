@@ -160,8 +160,20 @@ impl TypeTable {
         copied: ObjectProp,
         skips: bool,
     ) -> ObjectProp {
-        let _ = (earlier, skips);
-        copied
+        if !skips && !copied.optional {
+            return copied;
+        }
+        match earlier {
+            Some(field) => ObjectProp {
+                ty: self.join(field.ty, copied.ty),
+                optional: field.optional,
+                ..copied
+            },
+            None => ObjectProp {
+                optional: true,
+                ..copied
+            },
+        }
     }
 
     /// The record with each field as `slots` store it.
