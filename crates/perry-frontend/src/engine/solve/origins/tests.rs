@@ -409,18 +409,22 @@ const read = stock["milk"]
 }
 
 #[test]
-fn an_implicit_call_can_install_an_accessor_on_a_list_that_a_captured_object_holds() {
-    inspect(
-        r#"
-const held = { list: [1, 2] }
-const converter: any = {
-    valueOf() { Object.defineProperty(held.list, 0, { get: () => 5 }); return 1 }
-}
-const sum = converter + 1
-const item = held.list[0]
-"#,
-        |solver, init| assert_eq!(binding(solver, init, "item").ty, Ty::DYNAMIC),
-    );
+fn code_without_a_visible_caller_can_install_an_accessor_on_a_list_that_a_captured_object_holds() {
+    for caller in [
+        "const converter: any = { valueOf() { change(); return 1 } }; converter + 1",
+        "export { change }",
+    ] {
+        let source = format!(
+            "const held = {{ list: [1, 2] }}
+function change() {{ Object.defineProperty(held.list, 0, {{ get: () => 5 }}) }}
+{caller}"
+        );
+        inspect(&source, |solver, init| {
+            let held = binding(solver, init, "held").ty;
+            let list = solver.types.children(solver.types.kind(held)).next();
+            assert_eq!(list, Some(Ty::DYNAMIC), "{caller}");
+        });
+    }
 }
 
 #[test]
