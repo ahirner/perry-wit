@@ -378,6 +378,40 @@ parsed.inner.name = "x"
 }
 
 #[test]
+fn an_error_holds_the_objects_that_its_constructor_received() {
+    inspect(
+        r#"
+class Failure extends Error {
+  constructor(held: unknown) { super("m", { cause: held }) }
+}
+class Implicit extends TypeError {}
+const held = { a: 1 }
+const options: any = {}
+options.cause = held
+const literal = new Error("m", { cause: held }).cause
+const late = new Error("m", options).cause
+const called = Error("m", { cause: held }).cause
+const derived = new Failure(held).cause
+const implicit = new Implicit("m", options).cause
+const suppressed: any = new SuppressedError(0, held).suppressed
+"#,
+        |solver, init| {
+            let held = binding(solver, init, "held").origin;
+            for name in [
+                "literal",
+                "late",
+                "called",
+                "derived",
+                "implicit",
+                "suppressed",
+            ] {
+                assert_eq!(binding(solver, init, name).origin, held, "{name}");
+            }
+        },
+    );
+}
+
+#[test]
 fn prototype_lookup_follows_replacements_but_copying_skips_inherited_fields() {
     inspect(
         r#"
