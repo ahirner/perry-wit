@@ -1,19 +1,20 @@
 use crate::{adapters::{form, props}, form::{Content, admits, alternatives, distinct, within}, joins::laws::{later, stores}};
 verus! {
 broadcast use { crate::adapters::sound, crate::form::laws::lists, later, laws::pushed, laws::shared, laws::complete, laws::collects, laws::answered, laws::appended };
-pub(crate) use laws::{uses, answers, carries, collected, covers, extended, integer_type, is_record, joined, lacks, lists, placed};
+pub(crate) use laws::{uses, answers, carries, collected, covers, extended, integer_type, is_record, joined, lacking, lacks, lists, placed};
 pub(super) open spec fn located(f: Seq<ObjectProp>, name: NameId, found: Option<usize>) -> bool {
     match found { Some(i) => i < f.len() && f[i as int].name == name, None => lacks(f, name) }
 }
 pub(crate) open spec fn record(kind: TyKind) -> Option<PropertiesId> { match kind { TyKind::Layout(Layout::Record(props)) => Some(props), _ => None } }
 /// A read gives what each record holds under the name, and `undefined` for a record that lacks the member. It uses
-/// a slot only if a record has one.
+/// slots alone only if a record has one and no prototype or write can supply the member where it can be absent.
 pub(super) open spec fn finds(t: &TypeTable, ty: Ty, name: NameId, added: bool, out: Read) -> bool {
     let arms = alternatives(t.now(ty));
     match out {
         Read::Field(read) => {
             &&& exists |i: int| 0 <= i < arms.len() && lists(t.look(#[trigger] arms[i]), name)
             &&& forall |i: int| 0 <= i < arms.len() ==> answers(t, #[trigger] arms[i], name, read)
+            &&& added ==> forall |i: int| 0 <= i < arms.len() ==> !lacking(t.look(#[trigger] arms[i]), name)
         },
         Read::Absent => !added && forall |i: int| 0 <= i < arms.len() ==> t.look(#[trigger] arms[i]) is Layout && !lists(t.look(arms[i]), name),
         Read::Boxed => added || exists |i: int| 0 <= i < arms.len() && !is_record(t.look(#[trigger] arms[i])),
@@ -54,6 +55,10 @@ pub(crate) mod laws {
     pub(crate) open spec fn holds(kind: TyKind, name: NameId, read: spec_fn(Ty) -> bool, undefined: bool) -> bool {
         &&& is_record(kind) && forall |at: int| #[trigger] uses(kind, name, at) ==> read(slot_at(kind, at)) && (at < fields(kind).len() && fields(kind)[at].optional ==> undefined)
         &&& !named(fields(kind), name) ==> undefined
+    }
+    /// An object of the type can be without the member.
+    pub(crate) open spec fn lacking(kind: TyKind, name: NameId) -> bool {
+        !named(fields(kind), name) || exists |at: int| #[trigger] uses(kind, name, at) && fields(kind)[at].optional
     }
     pub(crate) open spec fn integer_type(domain: crate::numeric::Integer) -> Ty { if domain.width() == 64 { Ty::BIGINT } else { Ty::NUMBER } }
     pub(crate) open spec fn read_as(t: &TypeTable, slot: Ty) -> Ty { match t.look(slot) { TyKind::Integer(domain) => integer_type(domain), _ => slot } }
