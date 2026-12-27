@@ -89,6 +89,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     || site.protocol
                     || site.resolution.is_some()
                     || site.throw_payload.is_some()
+                    || site.object.is_some()
                 {
                     rows.push((index, site));
                 }
