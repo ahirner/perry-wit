@@ -344,7 +344,7 @@ impl Property {
     }
 
     /// The least length of a list that keeps its length whatever this key names.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |n: u32| n < u32::MAX ==> (n < out) == #[trigger] lengthens(types, self, n)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |n: u32| n < u32::MAX ==> (out <= n ==> #[trigger] confined(types, self, n as nat)) && (confined(types, self, n as nat) && inhabited(types, self) ==> out <= n)))]
     fn extent(self, types: &TypeTable) -> u32 {
         match self {
             Self::Field(name) if perry_mir::names_length(types.bytes(name)) => u32::MAX,
@@ -410,7 +410,7 @@ impl Selector {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |layout: Layout| compact(layout) ==> (#[trigger] out.met(layout) ==> keeps(types, layout, self)) && (keeps(types, layout, self) && addresses(types, self) ==> out.met(layout))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |layout: Layout| compact(layout) ==> (#[trigger] out.met(layout) ==> keeps(types, layout, self)) && (spares(types, layout, self) ==> out.met(layout))))]
     pub(super) fn needs(self, types: &TypeTable) -> Needs {
         let length = match self {
             Self::Member(_, key) => key.extent(types),

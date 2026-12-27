@@ -1,5 +1,5 @@
 verus! {
-broadcast use { entries::exceeding, naming::shared_name, naming::lengthening, crate::adapters::interned, crate::index::positions_are_unique, crate::subscriptions::ordering::fact_unique, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_any_succ, crate::law::any_here, Seq::<_>::lemma_take_len };
+broadcast use { contents::keeps_what_fits, contents::confines, contents::longest, contents::reaches_items, naming::shared_name, crate::adapters::interned, crate::index::positions_are_unique, crate::subscriptions::ordering::fact_unique, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_any_succ, crate::law::any_here, Seq::<_>::lemma_take_len };
 use crate::{Reader, adapters::items, subscriptions::{Moment, history, reads_stay_current}};
 
 mod naming {
@@ -41,34 +41,6 @@ pub(crate) open spec fn meets(t: &TypeTable, a: Property, b: Property) -> bool {
 pub(crate) open spec fn overlap(t: &TypeTable, a: Property, b: Property) -> bool {
     meets(t, a, b) || (a.positions() && b.positions() && !(a is Item && b is Item && a != b))
 }
-/// A write under a name of the key can change the length of a list of `n` items.
-pub(crate) open spec fn lengthens(t: &TypeTable, key: Property, n: u32) -> bool {
-    key.names(t, Name::Text(crate::length_key())) || exists |i: u32| n <= i && #[trigger] overlap(t, key, Property::Item(i))
-}
-    pub(crate) broadcast proof fn lengthening(t: &TypeTable, key: Property, n: u32)
-        ensures #[trigger] lengthens(t, key, n) == match key {
-            Property::Field(name) => { let (s, i) = (t.spelling(name), crate::index::read(t.spelling(name)) as u32); s == crate::length_key() || crate::array_position(s, i) && n <= i },
-            Property::Item(i) => n <= i,
-            Property::Symbol(_) | Property::AnySymbol => false,
-            _ => true,
-        },
-    {
-        broadcast use crate::index::positions_are_unique;
-        match key {
-            Property::Field(name) => {
-                let (s, i) = (t.spelling(name), crate::index::read(t.spelling(name)) as u32);
-                if crate::array_position(s, i) { shared_name(t, key, Property::Item(i)); assert(overlap(t, key, Property::Item(i))); }
-                assert forall |j: u32| #[trigger] overlap(t, key, Property::Item(j)) implies crate::array_position(s, j) && j == i by {
-                    let k = choose |k: Name| #[trigger] key.names(t, k) && Property::Item(j).names(t, k);
-                }
-            },
-            Property::Item(i) => {
-                assert(overlap(t, key, key));
-            },
-            Property::Symbol(_) | Property::AnySymbol => {},
-            _ => assert(overlap(t, key, Property::Item(u32::MAX))),
-        }
-    }
     pub(crate) broadcast proof fn shared_name(t: &TypeTable, a: Property, b: Property)
         ensures
             a matches Property::Field(n) && b.names(t, Name::Text(t.spelling(n))) ==> #[trigger] meets(t, a, b),
@@ -81,7 +53,7 @@ pub(crate) open spec fn lengthens(t: &TypeTable, key: Property, n: u32) -> bool 
         if let Property::Symbol(n) = a { assert(a.names(t, Name::Symbol(n))); }
     }
 }
-pub(crate) use naming::{Name, anonymous, canonical, lengthens, meets, overlap};
+pub(crate) use naming::{Name, anonymous, canonical, meets, overlap};
 
 pub(super) open spec fn sees(t: &TypeTable, query: Selector, stored: Selector) -> bool {
     use Selector::*;
@@ -94,81 +66,125 @@ pub(super) open spec fn sees(t: &TypeTable, query: Selector, stored: Selector) -
         _ => stored == query,
     }
 }
-/// The write can change the length of a list of `n` items or leave a hole in it.
-pub(super) open spec fn reshapes(t: &TypeTable, write: Selector, n: u32) -> bool {
-    match write {
-        Selector::Member(_, k) => lengthens(t, k, n),
-        Selector::Absent(k) | Selector::Reconfigured(k) => lengthens(t, k, n) || overlap(t, k, Property::Element),
-        _ => false,
-    }
-}
-mod entries {
+mod contents {
 use super::*;
 /// An object as a program can observe it. A plain member is a value that can be written, listed and deleted.
-ghost struct Observed { members: Map<Name, Own>, inherits: bool, extensible: bool }
+ghost struct Observed { members: spec_fn(Name) -> Option<Own>, inherits: bool, extensible: bool }
 ghost enum Own { Plain, Fixed, Accessor }
+/// The name is one of the first `n` items.
+pub(crate) open spec fn item(k: Name, n: nat) -> bool { k matches Name::Text(s) && exists |i: u32| i < n && #[trigger] crate::array_position(s, i) }
+pub(crate) open spec fn touches(t: &TypeTable, key: Property, k: Name) -> bool { key.names(t, k) || key is Element && item(k, u32::MAX as nat) }
 impl Observed {
-    /// The object holds what the entries of a dictionary can hold: plain values under text keys.
-    spec fn lists_entries(self) -> bool {
-        self.extensible && !self.inherits && forall |k: Name| #[trigger] self.members.dom().contains(k) ==> k is Text && self.members[k] is Plain
+    /// The object is `n` items, or entries without `n`.
+    spec fn fits(self, n: Option<nat>) -> bool {
+        &&& !self.inherits && forall |k: Name| #[trigger] self.own(k) is Some ==> self.own(k) == Some(Own::Plain) && k is Text
+        &&& match n { Some(n) => forall |k: Name| (#[trigger] self.own(k) is Some) == item(k, n), None => self.extensible }
     }
-    spec fn with(self, name: Name, own: Own) -> Self { Observed { members: self.members.insert(name, own), ..self } }
+    spec fn own(self, k: Name) -> Option<Own> { (self.members)(k) }
+    spec fn with(self, name: Name, own: Option<Own>) -> Self { Observed { members: |k: Name| if k == name { own } else { self.own(k) }, ..self } }
     /// The write can turn the object into `after`.
     spec fn becomes(self, t: &TypeTable, write: Selector, after: Self) -> bool {
         match write {
-            Selector::Member(Part::Data, key) => exists |k: Name| #[trigger] key.names(t, k) && after == self.with(k, Own::Plain),
-            Selector::Member(_, key) => exists |k: Name| #[trigger] key.names(t, k) && after == self.with(k, Own::Accessor),
-            Selector::Reconfigured(key) => exists |k: Name, own: Own| key.names(t, k) && after == #[trigger] self.with(k, own),
-            Selector::Absent(key) => exists |k: Name| #[trigger] key.names(t, k) && after == (Observed { members: self.members.remove(k), ..self }),
+            Selector::Member(Part::Data, key) => exists |k: Name| #[trigger] touches(t, key, k) && after == self.with(k, Some(Own::Plain)),
+            Selector::Member(_, key) => exists |k: Name| #[trigger] touches(t, key, k) && after == self.with(k, Some(Own::Accessor)),
+            Selector::Reconfigured(key) => exists |k: Name, own: Own| touches(t, key, k) && after == #[trigger] self.with(k, Some(own)),
+            Selector::Absent(key) => exists |k: Name| #[trigger] touches(t, key, k) && after == self.with(k, None),
             Selector::Prototype => after == (Observed { inherits: after.inherits, ..self }),
-            Selector::Integrity => after.inherits == self.inherits && after.members.dom() == self.members.dom(),
+            Selector::Integrity => after == (Observed { extensible: after.extensible, ..self }),
             _ => after == self,
         }
     }
 }
-/// The write can leave a dictionary with more than plain values under text keys.
-pub(crate) closed spec fn exceeds(t: &TypeTable, write: Selector) -> bool {
-    exists |before: Observed, after: Observed| before.lists_entries() && #[trigger] before.becomes(t, write, after) && !after.lists_entries()
+/// Whatever the write leaves is still `n` items, or entries without `n`.
+pub(crate) closed spec fn kept(t: &TypeTable, write: Selector, n: Option<nat>) -> bool {
+    forall |before: Observed, after: Observed| before.fits(n) && #[trigger] before.becomes(t, write, after) ==> after.fits(n)
 }
-pub(crate) broadcast proof fn exceeding(t: &TypeTable, write: Selector)
-    ensures
-        #[trigger] exceeds(t, write) ==> !(write is Absent) && (write matches Selector::Member(Part::Data, key) ==> overlap(t, key, Property::AnySymbol)),
-        addresses(t, write) ==> exceeds(t, write) == match write {
-            Selector::Member(Part::Data, key) => overlap(t, key, Property::AnySymbol),
-            Selector::Member(..) | Selector::Reconfigured(_) | Selector::Prototype | Selector::Integrity => true,
-            _ => false,
-        },
-{
-    let empty = Observed { members: Map::empty(), inherits: false, extensible: true };
-    match write {
-        Selector::Member(Part::Data, key) => if overlap(t, key, Property::AnySymbol) {
-            let k = choose |k: Name| #[trigger] key.names(t, k) && Property::AnySymbol.names(t, k);
-            assert(empty.with(k, Own::Plain).members.dom().contains(k));
-            assert(empty.becomes(t, write, empty.with(k, Own::Plain)));
-        },
-        Selector::Member(_, key) | Selector::Reconfigured(key) => if addresses(t, write) {
-            let k = choose |k: Name| #[trigger] key.names(t, k);
-            assert(empty.with(k, Own::Accessor).members.dom().contains(k));
-            assert(empty.becomes(t, write, empty.with(k, Own::Accessor)));
-        },
-        Selector::Prototype => assert(empty.becomes(t, write, Observed { inherits: true, ..empty })),
-        Selector::Integrity => assert(empty.becomes(t, write, Observed { extensible: false, ..empty })),
-        _ => {},
-    }
-}
+pub(crate) open spec fn inhabited(t: &TypeTable, key: Property) -> bool { exists |k: Name| #[trigger] touches(t, key, k) }
+pub(crate) open spec fn confined(t: &TypeTable, key: Property, n: nat) -> bool { forall |k: Name| #[trigger] touches(t, key, k) ==> item(k, n) }
+pub(crate) open spec fn misses(t: &TypeTable, key: Property, n: nat) -> bool { forall |k: Name| #[trigger] touches(t, key, k) ==> !item(k, n) }
+/// No list needs another storage after the write.
+pub(crate) open spec fn uniform(t: &TypeTable, write: Selector) -> bool { forall |n: nat| #[trigger] kept(t, write, Some(n)) }
+pub(crate) broadcast proof fn longest(t: &TypeTable, write: Selector) ensures #[trigger] uniform(t, write) ==> kept(t, write, Some(u32::MAX as nat)) {}
 /// The key of the write names something.
 pub(crate) open spec fn addresses(t: &TypeTable, write: Selector) -> bool {
-    match write { Selector::Member(_, key) | Selector::Reconfigured(key) => exists |k: Name| #[trigger] key.names(t, k), _ => true }
+    match write { Selector::Member(_, key) | Selector::Reconfigured(key) | Selector::Absent(key) => inhabited(t, key), _ => true }
+}
+pub(crate) open spec fn keeping(t: &TypeTable, write: Selector, n: Option<nat>) -> bool {
+    match write {
+        Selector::Member(Part::Data, key) => match n { Some(n) => confined(t, key, n), None => !overlap(t, key, Property::AnySymbol) },
+        Selector::Member(..) | Selector::Reconfigured(_) | Selector::Prototype => false,
+        Selector::Integrity => n is Some,
+        Selector::Absent(key) => n matches Some(n) ==> misses(t, key, n),
+        _ => true,
+    }
+}
+pub(crate) broadcast proof fn keeps_what_fits(t: &TypeTable, write: Selector, n: Option<nat>)
+    ensures keeping(t, write, n) ==> #[trigger] kept(t, write, n), kept(t, write, n) && addresses(t, write) ==> keeping(t, write, n),
+{
+    let full = Observed { members: |k: Name| if item(k, n.unwrap_or(0)) { Some(Own::Plain) } else { None }, inherits: false, extensible: true };
+    assert(full.fits(n));
+    if addresses(t, write) && !keeping(t, write, n) {
+        match write {
+            Selector::Member(Part::Data, key) => {
+                if n is None { let k = choose |k: Name| #[trigger] key.names(t, k) && Property::AnySymbol.names(t, k); assert(touches(t, key, k)); }
+                let k = choose |k: Name| #[trigger] touches(t, key, k) && if n is Some { !item(k, n->0) } else { k is Symbol };
+                let after = full.with(k, Some(Own::Plain));
+                assert(full.becomes(t, write, after) && after.own(k) is Some);
+            },
+            Selector::Member(_, key) | Selector::Reconfigured(key) => {
+                let k = choose |k: Name| #[trigger] touches(t, key, k);
+                let after = full.with(k, Some(Own::Accessor));
+                assert(full.becomes(t, write, after) && after.own(k) == Some(Own::Accessor));
+            },
+            Selector::Absent(key) => {
+                let k = choose |k: Name| #[trigger] touches(t, key, k) && item(k, n->0);
+                let after = full.with(k, None);
+                assert(full.becomes(t, write, after) && after.own(k) is None);
+            },
+            Selector::Prototype => assert(full.becomes(t, write, Observed { inherits: true, ..full })),
+            _ => assert(full.becomes(t, write, Observed { extensible: false, ..full })),
+        }
+    }
+}
+pub(crate) broadcast proof fn confines(t: &TypeTable, key: Property, n: nat)
+    ensures inhabited(t, key) && n < u32::MAX ==> #[trigger] confined(t, key, n) == match key {
+        Property::Field(name) => item(Name::Text(t.spelling(name)), n),
+        Property::Item(i) => i < n,
+        _ => false,
+    },
+{
+    broadcast use crate::index::positions_are_unique;
+    let next = Name::Text(crate::index::decimal(n));
+    assert(crate::array_position(next->Text_0, n as u32) || n >= u32::MAX);
+    if key.positions() && !(key is Item) && n < u32::MAX { assert(item(next, u32::MAX as nat)); assert(touches(t, key, next)); }
+    if let Property::Field(name) = key { assert(touches(t, key, Name::Text(t.spelling(name)))); }
+}
+pub(crate) broadcast proof fn reaches_items(t: &TypeTable, key: Property)
+    ensures inhabited(t, key) ==> !(#[trigger] misses(t, key, u32::MAX as nat)) == match key {
+        Property::Field(name) => item(Name::Text(t.spelling(name)), u32::MAX as nat),
+        Property::Symbol(_) | Property::AnySymbol => false,
+        _ => true,
+    },
+{
+    broadcast use crate::index::positions_are_unique;
+    let first = Name::Text(crate::index::decimal(0));
+    assert(crate::array_position(first->Text_0, 0));
+    if key.positions() && !(key is Item) { assert(item(first, u32::MAX as nat)); assert(touches(t, key, first)); }
+    if let Property::Field(name) = key { assert(touches(t, key, Name::Text(t.spelling(name)))); }
 }
 }
-use entries::{addresses, exceeds};
+use contents::{addresses, confined, inhabited, kept, misses, uniform};
 /// The layout holds what the write leaves. A dictionary with a dynamic slot is a dynamic object.
 pub(super) open spec fn keeps(t: &TypeTable, layout: Layout, write: Selector) -> bool {
     match layout {
-        Layout::Tuple(slots) => !reshapes(t, write, items(slots).len() as u32),
-        Layout::Dictionary(item) => item == Ty::DYNAMIC || !exceeds(t, write),
+        Layout::Tuple(slots) => kept(t, write, Some(items(slots).len())),
+        Layout::Dictionary(item) => item == Ty::DYNAMIC || kept(t, write, None),
         _ => true,
     }
+}
+/// The object needs no other storage. A deletion or a change of attributes can treat all tuples alike.
+pub(super) open spec fn spares(t: &TypeTable, layout: Layout, write: Selector) -> bool {
+    addresses(t, write) && keeps(t, layout, write) && (layout is Tuple && !(write is Member) ==> uniform(t, write))
 }
 pub(super) open spec fn compact(layout: Layout) -> bool { layout matches Layout::Tuple(slots) ==> items(slots).len() < u32::MAX }
 impl Needs {
