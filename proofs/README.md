@@ -59,7 +59,8 @@ Verus assumes the contracts in [the adapters](adapters.rs). [CI](../scripts/chec
 | `built_in` | The built-in types have the kinds in the constant table that production uses. |
 | `sound` | Every interned kind is sound, also those from code outside the checked modules: union members are sorted, distinct and not unions themselves, and property names are distinct. |
 | `interned` | Equal spellings share one name. |
-| `Table::enter_write`, `Table::intern_symbol`, `supplied` | None: the proofs hold for any result. |
+| `Table::intern_symbol` | The name is spelled like the text of the literal type. |
+| `Table::enter_write` | None: the proofs hold for any result. |
 | `Facts::mark` | It records the fact and changes no slot. |
 | `Invocation::runs_natively`, `Invocation::boxed` | The answer depends only on the invocation and on whether the runtime owns the caller. |
 | `lowering::Value`, `lowering::FunctionBuilder`, `lowering::FunctionBuilder::view` | A view of a value under another type refers to the same object. |
@@ -96,10 +97,10 @@ The [model of types](form.rs) names an object by the location that it ends up in
 | --- | --- | --- | --- |
 | [Array indices](index.rs) | R2 | A key names an array index exactly when it is the decimal spelling of a number below 2^32 − 1. No key names two indices. | Whether another key names a number follows from converting it to a number and back, which the runtime does outside the check. |
 | [Key overlap](property.rs) | R2 | Overlap accounts for shared text or symbol names and compatible index positions. Distinct concrete indices stay disjoint. Selector matching respects descriptor parts. A stored selector that can match a different key is reported as such. | The [name adapter](adapters.rs) supplies interned spellings and numeric names. |
-| [Computed keys](property.rs) | R2 | The recorded key covers every text and every symbol that a value of the key type can name. A number names only numerals. | An object can convert to any name. |
+| [Computed keys](property.rs) | R2 | The recorded key covers every text and every symbol that a value of the key type can name. A number names only numerals, a literal type only its text. A key that a caller passes on covers every name that its argument can have. | An object can convert to any name. The adapter supplies the arguments of the call. |
 | [Reshaped objects](property.rs) | R2 | An object gets another storage if a write can leave it with something that its storage cannot hold. The storage of a tuple holds plain values at its items, that of a dictionary plain values under text keys. A plain write asks for another storage only then, a deletion only if it can name an item. Dynamic code reaches an object through a view, which cannot write the items of a tuple, so every such write asks for a list. A write finds every object that its receiver is or carries as a thrown value. If the type of the receiver leaves one unnamed, the write counts as dynamic. | The solver supplies the key and the objects that dynamic code reaches. Writes that code of the compiler makes and writes to parsed text reach no object that the type leaves unnamed. |
 | [Direct reads](../crates/perry-frontend/src/engine/solve/property.rs) | R2 | A direct read requires an exact data slot. A conflicting member, overlapping deletion or reconfiguration, prototype change, integrity constraint or reentry blocks it. | The slot index supplies every relevant candidate. |
-| [Key projection](../crates/perry-frontend/src/engine/solve/property.rs) | R3 | Projection maps an unresolved argument to `Any`, which covers every name. Concrete keys retain their identity. | Installation and descriptor transfer share this [law](property.rs). Substituting actual arguments happens outside it. |
+| [Key projection](../crates/perry-frontend/src/engine/solve/property.rs) | R3 | Projection maps an unresolved argument to `Any`, which covers every name. Concrete keys retain their identity. | Installation and descriptor transfer share this [law](property.rs). |
 | [Indirect writes](property.rs) | R3 | Every non-native write to an object records its key, whichever body created the object. A prototype write covers every key. On a possible built-in it also answers prototype questions, which a write to an unknown key does not. A fresh entry announces its row. | The solver supplies the writer, the origins and whether the receiver may be a built-in. The invocation adapter classifies calls. |
 | [Installation lookup](property.rs) | R3 | A concrete lookup tests for an overlap in the shared or named row. A prototype question tests the shared row for replaced prototypes. A miss subscribes to the rows it tested. Other queries without a named bucket return true. | The change index starts valid and reader lists start sorted and unique. |
 | [Unreported changes](property.rs) | R3 | A body can run without a call edge if it is boxed, a constructor or a host entry. Such a body consults the index about every object that it did not create. Any body consults the index about exposed objects. | The solver supplies the visibility of an object and whether its name is symbolic. |
@@ -192,6 +193,8 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Body::is_detached` | Count only host entries as bodies without a call edge | Unreported changes |
 | `Value::computed_key` | Record a key that can be a symbol as text | Computed keys |
 | `Value::computed_key` | Take every key of a dictionary for text | Computed keys |
+| `supplied` | Take an argument after an array spread for the one at its position | Computed keys |
+| `Selector::import_key` | Keep the callee's key in a listed member | Computed keys |
 | `TypeTable::converts_to_number` | Take a type that is not a number for one | Computed keys |
 | `Property::unresolved` | Return argument keys unchanged | Key projection |
 | `Property::unresolved` | Map argument keys to the first index | Key projection |

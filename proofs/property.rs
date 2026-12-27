@@ -1,5 +1,5 @@
 verus! {
-broadcast use { crate::form::laws::constants, contents::keeps_what_fits, contents::confines, contents::longest, contents::reaches_items, naming::shared_name, crate::adapters::interned, crate::index::positions_are_unique, crate::subscriptions::ordering::fact_unique, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_any_succ, crate::law::any_here, receivers::records_stay_apart, Seq::<_>::lemma_take_len };
+broadcast use { crate::form::laws::constants, passing::one_text, contents::keeps_what_fits, contents::confines, contents::longest, contents::reaches_items, naming::shared_name, crate::adapters::interned, crate::index::positions_are_unique, crate::subscriptions::ordering::fact_unique, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_any_succ, crate::law::any_here, receivers::records_stay_apart, Seq::<_>::lemma_take_len };
 use crate::{Reader, adapters::items, form::{Content, admits, alternatives, can_be, can_be_one, identified, meet}, subscriptions::{Moment, history, reads_stay_current}};
 
 mod naming {
@@ -68,11 +68,41 @@ pub(super) open spec fn sees(t: &TypeTable, query: Selector, stored: Selector) -
 }
 /// The key converts to the name. An object can convert to any name.
 pub(super) open spec fn spells(v: Content, k: Name) -> bool {
-    match v { Content::Symbol(_) => k is Symbol, Content::Number(_) => k matches Name::Text(s) && crate::numeral(s), _ => k is Text || identified(v) }
+    match v { Content::Symbol(_) => k is Symbol, Content::String(s) => k == Name::Text(crate::adapters::text(s)), Content::Number(_) => k matches Name::Text(s) && crate::numeral(s), _ => k is Text || identified(v) }
 }
 /// The key names every member that an access with a value of the type can reach.
 pub(super) open spec fn names_all(t: &TypeTable, ty: Ty, key: Property) -> bool {
     forall |v: Content, k: Name| #![trigger admits(ty, v), key.names(t, k)] admits(ty, v) && spells(v, k) ==> key.names(t, k)
+}
+/// The arguments before the first array spread.
+pub(super) open spec fn fixed<T>(args: Seq<T>, spread: Option<usize>) -> Seq<T> { match spread { Some(i) if i < args.len() => args.take(i as int), _ => args } }
+/// The key covers every name that the caller can pass for it. It names a parameter of the caller only if the caller
+/// passes that one on.
+pub(super) open spec fn imported(t: &TypeTable, args: Seq<Value>, key: Property, out: Property) -> bool {
+    match key {
+        Property::Argument(i) if i < args.len() => names_all(t, args[i as int].ty, out) && (out matches Property::Argument(j) ==> args[i as int].origin == Provenance::Parameter(j)),
+        Property::Argument(_) => out == Property::Any,
+        _ => out == key,
+    }
+}
+/// The selector is the same except for its key.
+pub(super) open spec fn rekeyed(t: &TypeTable, args: Seq<Value>, s: Selector, out: Selector) -> bool {
+    use Selector::*;
+    match (s, out) {
+        (Member(p, k), Member(q, x)) | (Own(p, k), Own(q, x)) | (Enumerated(p, k), Enumerated(q, x)) => p == q && imported(t, args, k, x),
+        (Absent(k), Absent(x)) | (Reconfigured(k), Reconfigured(x)) => imported(t, args, k, x),
+        _ => s.stored_key() is None && out == s,
+    }
+}
+mod passing {
+use super::*;
+pub(super) broadcast proof fn one_text(t: &TypeTable, ty: Ty, v: Content)
+    requires #[trigger] admits(ty, v),
+    ensures #[trigger] t.look(ty) matches TyKind::Literal(a) ==> v == Content::String(a),
+{
+    broadcast use { crate::adapters::follows, crate::form::laws::alone };
+    assert(admits(t.now(ty), v));
+}
 }
 mod contents {
 use super::*;

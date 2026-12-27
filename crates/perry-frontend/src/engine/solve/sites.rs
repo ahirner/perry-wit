@@ -1,6 +1,6 @@
 use super::{
     BoxedId, InstanceId, InvocationId, LocId, LocalIdx, Provenance, Runtime, Value,
-    property::{Property, Selector},
+    property::{Property, Selector, supplied},
 };
 use crate::engine::{
     boundary::Home,
@@ -136,14 +136,6 @@ pub(super) enum Effect<'a> {
     Read(Ty),
     Write(Ty),
     Sources(&'a [Value]),
-}
-
-/// An array spread stands for any number of arguments. Only the prefix has fixed positions.
-pub(super) fn supplied<T>(args: &[T], spread: Option<usize>) -> (&[T], Option<usize>) {
-    match spread {
-        Some(i) => (&args[..i.min(args.len())], None),
-        None => (args, Some(args.len())),
-    }
 }
 
 impl<'a> Actuals<'a> {

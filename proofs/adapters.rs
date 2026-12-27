@@ -204,9 +204,10 @@ impl<K: Contents> Table<K> {
         ensures exists |ty: Ty| #[trigger] form::<K>(ty) == kind && out == final(self).now(ty), final(self).objects == old(self).objects,
     { unimplemented!() }
     #[verifier::external_body]
-    pub fn intern_symbol(&mut self, ctx: &context::Context, name: TypeName) -> NameId { unimplemented!() }
+    pub fn intern_symbol(&mut self, ctx: &context::Context, name: TypeName) -> (out: NameId) ensures final(self).spelling(out) == text(name) { unimplemented!() }
 }
 pub uninterp spec fn numeral(key: Seq<u8>) -> bool;
+pub uninterp spec fn text(name: TypeName) -> Seq<u8>;
 #[verifier::external_body]
 pub broadcast proof fn interned<K: Contents>(t: &Table<K>, a: NameId, b: NameId)
     ensures #[trigger] t.spelling(a) == #[trigger] t.spelling(b) ==> a == b,
@@ -224,8 +225,6 @@ impl Invocation {
     #[verifier::external_body]
     pub fn boxed(self) -> bool returns self.dispatched() { unimplemented!() }
 }
-#[verifier::external_body]
-pub fn supplied<'a, V>(args: &'a [V], spread: Option<usize>) -> (&'a [V], Option<&'a [V]>) { unimplemented!() }
 }
 pub mod sealed { pub(crate) trait MintIdx: super::Idx { fn from_usize(n: usize) -> Self; } }
 pub mod context { use vstd::prelude::*; verus! { pub struct Context; } }

@@ -98,14 +98,7 @@ impl Origins {
 }
 
 fn has_argument_key(key: Selector) -> bool {
-    matches!(
-        key,
-        Member(_, Property::Argument(_))
-            | Selector::Own(_, Property::Argument(_))
-            | Selector::Enumerated(_, Property::Argument(_))
-            | Selector::Absent(Property::Argument(_))
-            | Selector::Reconfigured(Property::Argument(_))
-    )
+    matches!(key.stored_key(), Some(Property::Argument(_)))
 }
 
 #[derive(Default)]

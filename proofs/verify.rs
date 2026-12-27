@@ -48,7 +48,7 @@ checked!(rows, "../crates/perry-frontend/src/engine/plans/rows.rs", "rows.rs");
 checked!(function_ids, "../crates/perry-frontend/src/engine/function_ids.rs", "function_ids.rs");
 checked!(scheduling, "../crates/perry-frontend/src/engine/solve/scheduling.rs", "scheduling.rs");
 use scheduling::Worklist;
-mod sites { pub(crate) use crate::adapters::{Invocation, supplied}; pub(crate) type Actuals<'a> = crate::adapters::Supplied<'a, crate::property::Value>; }
+mod sites { pub(crate) use crate::adapters::Invocation; pub(crate) type Actuals<'a> = crate::adapters::Supplied<'a, crate::property::Value>; }
 mod facts { pub(crate) use crate::subscriptions::Subscriptions; }
 checked!(transfer, "../crates/perry-frontend/src/engine/solve/origins/inventory/transfer.rs", "transfer.rs");
 

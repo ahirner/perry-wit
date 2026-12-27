@@ -644,6 +644,8 @@ impl Property {
         }
     }
 
+    /// The key that the caller passes for a key parameter of the callee.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures imported(final(types), fixed(call.args@, call.spread), self, out)))]
     pub(super) fn import_property(
         self,
         types: &mut TypeTable,
@@ -653,18 +655,27 @@ impl Property {
         let Self::Argument(index) = self else {
             return self;
         };
-        let (fixed, _) = super::sites::supplied(call.args, call.spread);
-        if let Some(value) = fixed.get(index as usize) {
-            match (types.kind(value.ty), value.origin) {
-                (TyKind::Literal(name), _) => return Self::Field(types.intern_symbol(ctx, name)),
-                (_, Provenance::Parameter(j)) => return Self::Argument(j),
-                _ => {}
-            }
+        let Some(value) = supplied(call.args, call.spread).0.get(index as usize) else {
+            return Self::Any;
+        };
+        match (types.kind(value.ty), value.origin) {
+            (TyKind::Literal(name), _) => Self::Field(types.intern_symbol(ctx, name)),
+            (_, Provenance::Parameter(j)) => Self::Argument(j),
+            _ => Self::Any,
         }
-        self.unresolved()
     }
 }
 
+/// An array spread stands for any number of arguments. Only the prefix has fixed positions.
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.0@ == fixed(args@, spread), out.1 == if spread is None { Some(args.len()) } else { None }))]
+pub(super) fn supplied<T>(args: &[T], spread: Option<usize>) -> (&[T], Option<usize>) {
+    match spread {
+        Some(i) => (&args[..i.min(args.len())], None),
+        None => (args, Some(args.len())),
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Selector {
     pub(super) fn reconfigured(self) -> Option<Property> {
         let (Self::Member(Part::Getter | Part::Setter, key) | Self::Reconfigured(key)) = self
@@ -677,22 +688,38 @@ impl Selector {
         }
     }
 
+    /// The key of the members that the selector stores.
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.stored_key()))]
+    pub(super) fn stored_key(self) -> Option<Property> {
+        match self {
+            Self::Member(_, key)
+            | Self::Own(_, key)
+            | Self::Enumerated(_, key)
+            | Self::Absent(key)
+            | Self::Reconfigured(key) => Some(key),
+            _ => None,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures rekeyed(final(types), fixed(call.args@, call.spread), self, out)))]
     pub(super) fn import_key(
-        mut self,
+        self,
         types: &mut TypeTable,
         ctx: &Context,
         call: Actuals<'_>,
     ) -> Self {
-        let key = match &mut self {
-            Self::Member(_, k) => k,
-            Self::Own(_, k) => k,
-            Self::Enumerated(_, k) => k,
-            Self::Absent(k) => k,
-            Self::Reconfigured(k) => k,
-            _ => return self,
+        let Some(key) = self.stored_key() else {
+            return self;
         };
-        *key = key.import_property(types, ctx, call);
-        self
+        let key = key.import_property(types, ctx, call);
+        match self {
+            Self::Member(part, _) => Self::Member(part, key),
+            Self::Own(part, _) => Self::Own(part, key),
+            Self::Enumerated(part, _) => Self::Enumerated(part, key),
+            Self::Absent(_) => Self::Absent(key),
+            Self::Reconfigured(_) => Self::Reconfigured(key),
+            _ => self,
+        }
     }
 }
 
