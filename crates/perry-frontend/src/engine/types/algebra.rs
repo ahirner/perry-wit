@@ -45,6 +45,17 @@ impl TypeTable {
         matches!(ty, Ty::BOTTOM | Ty::NEVER) || self.is_nullish_only(ty)
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out ==> forall |v: Content| #[trigger] admits(ty, v) ==> !(v is Symbol) && !identified(v)))]
+    pub(crate) fn converts_to_text(&self, ty: Ty) -> bool {
+        self.alternatives(ty).iter().all(
+            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == textual(self.now(*ty))))]
+            |ty: &Ty| -> bool {
+                let kind = self.form(*ty);
+                !kind.refers() && !matches!(kind, TyKind::Symbol)
+            },
+        )
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.reference == refers(ty), out.function == calls(ty)))]
     pub(crate) fn contents(&self, ty: Ty) -> Contents {
         let mut flags = Contents {

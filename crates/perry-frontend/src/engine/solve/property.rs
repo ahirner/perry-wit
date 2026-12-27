@@ -502,12 +502,9 @@ impl Value {
         match (self.ty, self.origin) {
             (Ty::BOTTOM, _) => None,
             (Ty::STRING, Provenance::Parameter(i)) => Some(Property::Argument(i)),
-            _ if matches!(receiver, TyKind::Layout(Layout::Dictionary(_))) => Some(Property::Index),
             _ if number => Some(Property::Element),
-            _ if matches!(
-                receiver,
-                TyKind::Layout(Layout::Record(_) | Layout::Instance { .. })
-            ) =>
+            _ if types.converts_to_text(self.ty)
+                || matches!(receiver, TyKind::Layout(Layout::Dictionary(item)) if item != Ty::DYNAMIC) =>
             {
                 Some(Property::Index)
             }

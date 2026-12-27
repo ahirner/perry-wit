@@ -1,7 +1,7 @@
-use crate::{adapters::{form, items}, form::{Content, admits, all_known, named, plain, any, alternatives, calls, fits, canonical, carried, holds_all, integral, joins, known, refers, runs, absent, nullish, vacant, within}};
+use crate::{adapters::{form, items}, form::{Content, admits, all_known, named, plain, any, alternatives, calls, fits, identified, single, canonical, carried, holds_all, integral, joins, known, refers, runs, absent, nullish, vacant, within}};
 verus! {
-broadcast use { crate::adapters::sound, crate::form::laws::lists, laws::apart };
-pub(crate) use laws::grouped;
+broadcast use { crate::adapters::sound, crate::form::laws::lists, laws::apart, laws::text_only };
+pub(crate) use laws::{grouped, textual};
 /// Without an answer, both types are present and differ.
 pub(crate) open spec fn settles(a: Ty, b: Ty, out: Option<Ty>) -> bool {
     match out { Some(j) => joins(a, b, j), None => a != b && a != Ty::BOTTOM && b != Ty::BOTTOM && a != Ty::NEVER && b != Ty::NEVER }
@@ -12,6 +12,20 @@ pub(super) open spec fn regroups(a: Ty, b: Ty, out: Option<Ty>) -> bool {
 }
 pub(crate) mod laws {
     use super::*;
+    /// A primitive other than a symbol.
+    pub(crate) open spec fn textual(ty: Ty) -> bool { !form::<TyKind>(ty).refers() && !(form::<TyKind>(ty) is Symbol) }
+    pub(crate) broadcast proof fn text_only(t: &TypeTable, ty: Ty, v: Content)
+        requires forall |i: int| 0 <= i < alternatives(t.now(ty)).len() ==> textual(t.now(#[trigger] alternatives(t.now(ty))[i])), admits(ty, v),
+        ensures #![trigger t.now(ty), admits(ty, v)] !(v is Symbol) && !identified(v),
+    {
+        broadcast use crate::adapters::follows;
+        let members = alternatives(t.now(ty));
+        assert(admits(t.now(ty), v));
+        let i = choose |i: int| 0 <= i < members.len() && fits(#[trigger] members[i], v);
+        assert(single(members[i]) ==> alternatives(members[i])[0] == members[i]);
+        assert(admits(members[i], v));
+        assert(admits(t.now(members[i]), v));
+    }
     pub(crate) open spec fn grouped(ty: Ty, kind: ValueKind) -> bool { ty == Ty::NEVER || form::<TyKind>(ty).scalar() == Some(kind) }
     /// Neither of two string literals has the value of the other.
     pub(crate) broadcast proof fn apart(a: Ty, b: Ty)

@@ -183,6 +183,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Absence::beyond` | Admit `undefined` for every element of a tuple | Absent elements |
 | `Absence::beyond` | Admit no absence for a source without a fixed length | Absent elements |
 | `Body::is_detached` | Count only host entries as bodies without a call edge | Unreported changes |
+| `Value::computed_key` | Record a key that can be a symbol as text | Computed keys |
 | `Property::unresolved` | Return argument keys unchanged | Key projection |
 | `Property::unresolved` | Map argument keys to the first index | Key projection |
 | `Selector::erases_origin` | Treat `Any` as an identified key | Method probes |

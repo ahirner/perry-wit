@@ -996,6 +996,26 @@ export function recursive(): number {
 }
 
 #[test]
+fn a_key_of_unknown_type_can_install_an_iterator() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+export function total(flag: number): number {
+    const named: any = {price: 1}, digits: any = () => [4, 2].values();
+    const key: any = flag ? Symbol.iterator : "extra";
+    named[key] = digits;
+    let total = 0;
+    try {
+        for (const item of named) total = total * 10 + item;
+        const [head] = named;
+        return total * 10 + head;
+    } catch (error) { return error instanceof TypeError ? -1 : -2; }
+}
+"#,
+        &[("total", &[1.], 424.), ("total", &[0.], -1.)],
+    )
+}
+
+#[test]
 fn sparse_arrays_preserve_presence_and_iteration() -> anyhow::Result<()> {
     assert_numbers(
         r#"
