@@ -704,7 +704,7 @@ impl<'h> Solver<'h, '_> {
                 };
                 let Some(position) = position else {
                     let key = self.scalar_key(value.ty);
-                    return key.or_else(|| value.computed_key(self.types, kind));
+                    return key.or_else(|| value.computed_key(self.types));
                 };
                 position
             }

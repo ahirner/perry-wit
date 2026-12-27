@@ -16,6 +16,15 @@ impl<'s> FunctionBuilder<'s, '_> {
         )
     }
 
+    /// A symbol stays one, since it equals the key of no entry.
+    fn lookup_key(&mut self, ctx: &mut Context, key: Value) -> Result<Value> {
+        if key.get_type(ctx).deref(ctx).is::<JsonType>() {
+            self.property_key(ctx, key)
+        } else {
+            self.display(ctx, key)
+        }
+    }
+
     fn lookup_entry(
         &mut self,
         ctx: &mut Context,
@@ -40,7 +49,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         key: Value,
         v_ty: TypeHandle,
     ) -> Result<Value> {
-        let key = self.display(ctx, key)?;
+        let key = self.lookup_key(ctx, key)?;
         let opt_v_ty = admitting(ctx, v_ty, perry_mir::Absence::Undefined);
         self.lookup_entry(
             ctx,
@@ -87,7 +96,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         coll: Value,
         key: Value,
     ) -> Result<Value> {
-        let key = self.display(ctx, key)?;
+        let key = self.lookup_key(ctx, key)?;
         self.retain_array(ctx, coll, |b, ctx, entry| {
             let matched = b.matches_key(ctx, entry, key)?;
             Ok(b.not(ctx, matched))

@@ -497,7 +497,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         for ty in self.types.alternatives(key).to_vec() {
             let key = self
                 .scalar_key(ty)
-                .or_else(|| Value::pending(ty).computed_key(self.types, TyKind::Dynamic));
+                .or_else(|| Value::pending(ty).computed_key(self.types));
             if let Some(key) = key {
                 self.facts.modified(Change::Protocol, key);
             }

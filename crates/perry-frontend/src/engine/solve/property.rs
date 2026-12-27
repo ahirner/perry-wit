@@ -563,16 +563,12 @@ pub(super) struct Value {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Value {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(key) ==> names_all(types, self.ty, key)))]
-    pub(super) fn computed_key(self, types: &TypeTable, receiver: TyKind) -> Option<Property> {
+    pub(super) fn computed_key(self, types: &TypeTable) -> Option<Property> {
         match (self.ty, self.origin) {
             (Ty::BOTTOM, _) => None,
             (Ty::STRING, Provenance::Parameter(i)) => Some(Property::Argument(i)),
             _ if types.converts_to_number(self.ty) => Some(Property::Element),
-            _ if types.converts_to_text(self.ty)
-                || matches!(receiver, TyKind::Layout(Layout::Dictionary(item)) if item != Ty::DYNAMIC) =>
-            {
-                Some(Property::Index)
-            }
+            _ if types.converts_to_text(self.ty) => Some(Property::Index),
             _ => Some(Property::Any),
         }
     }

@@ -96,7 +96,7 @@ The [model of types](form.rs) names an object by the location that it ends up in
 | --- | --- | --- | --- |
 | [Array indices](index.rs) | R2 | A key names an array index exactly when it is the decimal spelling of a number below 2^32 − 1. No key names two indices. | Whether another key names a number follows from converting it to a number and back, which the runtime does outside the check. |
 | [Key overlap](property.rs) | R2 | Overlap accounts for shared text or symbol names and compatible index positions. Distinct concrete indices stay disjoint. Selector matching respects descriptor parts. A stored selector that can match a different key is reported as such. | The [name adapter](adapters.rs) supplies interned spellings and numeric names. |
-| [Computed keys](property.rs) | R2 | The recorded key covers every text and every symbol that a value of the key type can name. A number names only numerals. | An access to the entries of a dictionary raises `TypeError` for a symbol. |
+| [Computed keys](property.rs) | R2 | The recorded key covers every text and every symbol that a value of the key type can name. A number names only numerals. | An object can convert to any name. |
 | [Reshaped objects](property.rs) | R2 | An object gets another storage if a write can leave it with something that its storage cannot hold. The storage of a tuple holds plain values at its items, that of a dictionary plain values under text keys. A plain write asks for another storage only then, a deletion only if it can name an item. Dynamic code reaches an object through a view, which cannot write the items of a tuple, so every such write asks for a list. A write finds every object that its receiver is or carries as a thrown value. If the type of the receiver leaves one unnamed, the write counts as dynamic. | The solver supplies the key and the objects that dynamic code reaches. Writes that code of the compiler makes and writes to parsed text reach no object that the type leaves unnamed. |
 | [Direct reads](../crates/perry-frontend/src/engine/solve/property.rs) | R2 | A direct read requires an exact data slot. A conflicting member, overlapping deletion or reconfiguration, prototype change, integrity constraint or reentry blocks it. | The slot index supplies every relevant candidate. |
 | [Key projection](../crates/perry-frontend/src/engine/solve/property.rs) | R3 | Projection maps an unresolved argument to `Any`, which covers every name. Concrete keys retain their identity. | Installation and descriptor transfer share this [law](property.rs). Substituting actual arguments happens outside it. |
@@ -191,6 +191,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Absence::beyond` | Admit no absence for a source without a fixed length | Absent elements |
 | `Body::is_detached` | Count only host entries as bodies without a call edge | Unreported changes |
 | `Value::computed_key` | Record a key that can be a symbol as text | Computed keys |
+| `Value::computed_key` | Take every key of a dictionary for text | Computed keys |
 | `TypeTable::converts_to_number` | Take a type that is not a number for one | Computed keys |
 | `Property::unresolved` | Return argument keys unchanged | Key projection |
 | `Property::unresolved` | Map argument keys to the first index | Key projection |
