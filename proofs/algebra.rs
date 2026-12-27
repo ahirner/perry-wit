@@ -1,6 +1,6 @@
-use crate::{adapters::{form, items}, form::{Content, admits, all_known, named, plain, any, alternatives, calls, fits, identified, single, canonical, covers, can_be, can_be_one, carried, holds_all, integral, joins, known, refers, runs, absent, nullish, vacant, within}};
+use crate::{adapters::{form, items}, form::{Content, admits, all_known, named, plain, any, alternatives, calls, fits, identified, single, canonical, carries, covers, at, can_be, can_be_one, carried, holds_all, integral, joins, known, refers, runs, absent, nullish, vacant, within}};
 verus! {
-broadcast use { crate::adapters::sound, crate::form::laws::lists, laws::apart, laws::text_only };
+broadcast use { crate::adapters::sound, crate::form::laws::lists, laws::apart, laws::text_only, laws::receiving };
 pub(crate) use laws::{grouped, textual};
 /// Without an answer, both types are present and differ.
 pub(crate) open spec fn settles(a: Ty, b: Ty, out: Option<Ty>) -> bool {
@@ -12,6 +12,20 @@ pub(super) open spec fn regroups(a: Ty, b: Ty, out: Option<Ty>) -> bool {
 }
 pub(crate) mod laws {
     use super::*;
+    pub(crate) open spec fn all_named(t: &TypeTable, ty: Ty) -> bool { forall |i: int| 0 <= i < alternatives(t.now(ty)).len() ==> !form::<TyKind>(t.now(#[trigger] alternatives(t.now(ty))[i])).unnamed() }
+    pub(crate) broadcast proof fn receiving(t: &TypeTable, ty: Ty, objects: Ty)
+        requires all_named(t, objects), objects == match form::<TyKind>(t.now(ty)) { TyKind::Caught(thrown) => thrown, _ => ty },
+        ensures #[trigger] covers(t.now(objects), ty),
+    {
+        broadcast use crate::adapters::follows;
+        assert forall |v: Content, r: nat| #[trigger] admits(ty, v) && #[trigger] carries(v, r) implies at(t.now(objects), r) by {
+            let held = if form::<TyKind>(t.now(ty)) is Caught { assert(admits(t.now(ty), v)); *v->Caught_0 } else { v };
+            let members = alternatives(t.now(objects));
+            assert(admits(t.now(objects), held));
+            let i = choose |i: int| 0 <= i < members.len() && fits(#[trigger] members[i], held);
+            assert(carries(held, r));
+        }
+    }
     /// A primitive other than a symbol.
     pub(crate) open spec fn textual(ty: Ty) -> bool { !form::<TyKind>(ty).refers() && !(form::<TyKind>(ty) is Symbol) }
     pub(crate) broadcast proof fn text_only(t: &TypeTable, ty: Ty, v: Content)

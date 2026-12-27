@@ -94,7 +94,15 @@ impl TypeTable {
     /// The type that names every object which a value of `ty` is or carries, unless one can stay unnamed.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(named) ==> covers(self.now(named), ty)))]
     pub(crate) fn receivers(&self, ty: Ty) -> Option<Ty> {
-        if ty == Ty::DYNAMIC { None } else { Some(ty) }
+        let objects = match self.form(ty) {
+            TyKind::Caught(thrown) => thrown,
+            _ => ty,
+        };
+        let named = self.alternatives(objects).iter().all(
+            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == !form::<TyKind>(self.now(*ty)).unnamed()))]
+            |ty: &Ty| -> bool { !self.form(*ty).unnamed() },
+        );
+        if named { Some(objects) } else { None }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == refers(ty)))]

@@ -141,6 +141,15 @@ impl TyKind {
             && !matches!(self, Self::Void | Self::Null | Self::Never | Self::Symbol)
     }
 
+    /// The value can hold an object whose location the type does not name.
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.unnamed()))]
+    pub(crate) fn unnamed(self) -> bool {
+        matches!(
+            self,
+            Self::Open | Self::Dynamic | Self::BoxedReason | Self::Caught(_)
+        )
+    }
+
     /// Whether the value is a record or a class instance, if the kind decides it.
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.is_record()))]
     pub(crate) fn is_record(self) -> Option<bool> {

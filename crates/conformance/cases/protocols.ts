@@ -33,3 +33,12 @@ export {};
   (plain as any).toString = () => "installed";
   console.log("class-text", absent, String(tree), before, String(plain), `${new Field()}`);
 }
+
+{
+  const pair: [number, string] = [1, "a"], sparse: [number, string] = [2, "b"];
+  const table: Record<string, number> = { a: 1 };
+  try { throw pair; } catch (failure: any) { failure.label = "x"; }
+  try { throw sparse; } catch (failure: any) { delete failure[0]; }
+  try { throw table; } catch (failure: any) { Object.defineProperty(failure, "b", { value: 2 }); }
+  console.log("thrown-aggregates", Object.keys(pair).join(), pair[1], 0 in sparse, sparse.length, table.b, Object.keys(table).join());
+}

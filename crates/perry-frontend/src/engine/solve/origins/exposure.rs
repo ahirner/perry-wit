@@ -153,7 +153,12 @@ impl Solver<'_, '_> {
         for ty in self.types.alternatives(base.ty).to_vec() {
             match self.types.receivers(ty) {
                 Some(named) => {
-                    self.reshape(named, key.needs(self.types));
+                    let needs = if named == ty {
+                        key.needs(self.types)
+                    } else {
+                        key.dynamic_needs(self.types)
+                    };
+                    self.reshape(named, needs);
                 }
                 None if self.runs_natively(owner) || self.holds_parsed_text(base.origin) => {}
                 None => self.reshape_dynamic(key),
