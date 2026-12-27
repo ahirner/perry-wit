@@ -173,15 +173,6 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<()> {
         let val_ty = self.escaping_type(val_ty);
         let field_ty = match self.types.layout(obj_def) {
-            Some(Layout::Object { .. }) => {
-                let declared = builtins::property_type(self.types, obj_def, property);
-                let Some(declared) = declared else {
-                    self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
-                    self.record_coercion(s.inst, value, val_ty, Ty::DYNAMIC);
-                    return Ok(());
-                };
-                (self.write_field(obj_def, Some(property), val_ty)).unwrap_or(declared)
-            }
             Some(Layout::Instance { class, .. }) => {
                 if self.instance_field(class, property).is_some() {
                     self.write_class_field(s.inst, class, property, value, val_ty)
@@ -212,17 +203,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             _ => {
-                let slot = builtins::property_type(self.types, obj_def, property)
-                    .or_else(|| self.types.unlisted_slot(obj_def, val_ty));
-                let Some(slot) = slot else {
+                let Some(slot) = builtins::property_type(self.types, obj_def, property) else {
                     self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
                     self.record_coercion(s.inst, value, val_ty, Ty::DYNAMIC);
                     return Ok(());
                 };
-                let target = (self.write_field(obj_def, Some(property), val_ty)).unwrap_or(slot);
-                self.clear_site(s.inst, site);
-                self.record_coercion(s.inst, value, val_ty, target);
-                return Ok(());
+                (self.write_field(obj_def, Some(property), val_ty)).unwrap_or(slot)
             }
         };
         if self

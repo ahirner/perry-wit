@@ -42,15 +42,6 @@ impl TypeTable {
         }
     }
 
-    /// The slot for a write of `value` to a member that no record lists.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures all_records(self, ty) ==> out is None))]
-    pub(in crate::engine) fn unlisted_slot(&self, ty: Ty, value: Ty) -> Option<Ty> {
-        match self.layout(ty) {
-            Some(Layout::Object { .. }) => None,
-            _ => Some(value),
-        }
-    }
-
     /// `added` tells whether a prototype or a write can add a member that no record lists.
     #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures finds(old(self), ty, name, added, out)))]

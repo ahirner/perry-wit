@@ -172,3 +172,10 @@ export {};
   for (const item of source) copied.push(item);
   console.log("iterable-records", [...source, { tag: "C" }].map((item) => item.tag).join(), copied[0] === items[0]);
 }
+
+{
+  const rows = [{ a: 1 }, { b: "x" }];
+  const count = (row: any) => { row.count = 2; };
+  rows.forEach(count);
+  console.log("added-members", JSON.stringify(rows));
+}
