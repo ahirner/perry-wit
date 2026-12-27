@@ -122,6 +122,8 @@ class Tagged { v; constructor(v) { this.v = v; } }
 class Unbuilt { v; constructor(v) { this.v = v; } }
 class Stack { items; constructor(items) { this.items = items; } size() { return this.items.length; } }
 class Bag { items; }
+class Listed { size: number; constructor(items: any) { this.size = items.length; } }
+const classes = { Listed };
 export function run() {
     const counter = new Counter(41);
     return counter.next() + Object.keys(counter).length;
@@ -165,6 +167,11 @@ export function escaped(): number {
     const constructor: any = Tagged;
     return new constructor("s").v.length + new Tagged(7).v;
 }
+export function held(): number {
+    const calls = JSON.parse("{}");
+    calls.one = () => 1;
+    return new classes.Listed([4, 5]).size + calls[["o", "ne"].join("")]();
+}
 export function arrays() {
     const none: Unbuilt | undefined = undefined;
     const tuple = new Bag();
@@ -185,6 +192,7 @@ export function arrays() {
             ("defaulted", &[], 3342.0),
             ("chained", &[], 6.0),
             ("escaped", &[], 8.0),
+            ("held", &[], 3.0),
             ("arrays", &[], 12020.0),
         ],
     )
