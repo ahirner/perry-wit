@@ -1100,7 +1100,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     props.push(field);
                 }
             } else {
-                let (stripped, _) = self.types.strip_nullish(val_ty);
+                let (stripped, nullish) = self.types.strip_nullish(val_ty);
                 self.box_own_properties(stripped);
                 if let Some(Layout::Dictionary(_)) = self.types.layout(stripped) {
                     is_dynamic = true;
@@ -1115,11 +1115,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                             .any(|&ty| self.types.widened(ty) == Ty::STRING);
                     continue;
                 };
-                for sp in fields {
-                    if let Some(ex) = props.iter_mut().find(|p| p.name == sp.name) {
-                        *ex = sp;
-                    } else {
-                        props.push(sp);
+                for field in fields {
+                    let at = props.iter().position(|p| p.name == field.name);
+                    let earlier = at.map(|at| props[at]);
+                    let field = (self.types).copied_field(earlier, field, nullish.is_some());
+                    match at {
+                        Some(at) => props[at] = field,
+                        None => props.push(field),
                     }
                 }
             }

@@ -152,6 +152,18 @@ impl TypeTable {
         self.intern_properties(&fields)
     }
 
+    /// The field of a literal after a copy of `copied`. A source that is nullish `skips` the copy.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures overlays(earlier, copied, skips, out), final(self).extends(old(self))))]
+    pub(in crate::engine) fn copied_field(
+        &mut self,
+        earlier: Option<ObjectProp>,
+        copied: ObjectProp,
+        skips: bool,
+    ) -> ObjectProp {
+        let _ = (earlier, skips);
+        copied
+    }
+
     /// The record with each field as `slots` store it.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires distinct(slots@), ensures props(out).len() == props(arm).len(), boxes(props(arm), slots@, props(out))))]
     pub(crate) fn as_stored(&mut self, arm: PropertiesId, slots: &[ObjectProp]) -> PropertiesId {

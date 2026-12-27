@@ -26,6 +26,14 @@ pub(super) open spec fn changes(kind: TyKind, key: Option<NameId>, at: int, out:
 }
 /// The slot holds what each of the first `n` fields holds.
 pub(crate) open spec fn collects_fields(list: Seq<Ty>, x: Seq<ObjectProp>, n: int, y: Ty) -> bool { forall |i: int| 0 <= i < n ==> stores(list, (#[trigger] x[i]).ty, y) }
+/// The field holds what the copy wrote. Where the copy can leave the literal as it was, the field also holds what the
+/// earlier field held, and it can be absent exactly if that field could.
+pub(super) open spec fn overlays(earlier: Option<ObjectProp>, copied: ObjectProp, skips: bool, out: ObjectProp) -> bool {
+    let leaves = skips || copied.optional;
+    &&& out.name == copied.name && within(copied.ty, out.ty)
+    &&& out.optional == (leaves && (earlier matches Some(field) ==> field.optional))
+    &&& if leaves { earlier matches Some(field) ==> within(field.ty, out.ty) } else { out.ty == copied.ty }
+}
 /// Exactly the fields with a boxed slot are boxed. The others keep their types.
 pub(crate) open spec fn boxes(a: Seq<ObjectProp>, slots: Seq<ObjectProp>, b: Seq<ObjectProp>) -> bool {
     b.len() <= a.len() && forall |i: int| #![trigger b[i]] 0 <= i < b.len() ==> b[i] == if boxed(slots, a[i].name) { ObjectProp { ty: Ty::DYNAMIC, ..a[i] } } else { a[i] }
