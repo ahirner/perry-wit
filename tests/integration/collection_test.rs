@@ -692,7 +692,7 @@ export function lateDictionaryWrite() {
  return +delayed['field_'+1].tags.push(2);
 }
 
-export function dictionaryKeysAfterIteration() {
+export function dictionaryKeysAfterIteration(): number {
  const rows:Record<string,number[]>={};
  for(var key of [] as string[]) {}
  rows[key]=[1];

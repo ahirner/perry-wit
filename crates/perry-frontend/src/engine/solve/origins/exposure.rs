@@ -108,7 +108,10 @@ impl Solver<'_, '_> {
             Origin::Alloc(_) => {
                 let affects = match self.allocation_site(base) {
                     Some(SiteResolution::ResultType(ty))
-                        if matches!(self.types.layout(ty), Some(Layout::Tuple(_))) =>
+                        if matches!(
+                            self.types.layout(ty),
+                            Some(Layout::Tuple(_) | Layout::Array(_))
+                        ) =>
                     {
                         self.affects_array(key)
                     }
@@ -147,7 +150,9 @@ impl Solver<'_, '_> {
         key: Selector,
         value: Value,
     ) {
-        if base.ty == Ty::DYNAMIC && !self.runs_natively(owner) {
+        if base.ty != Ty::DYNAMIC {
+            self.reshape(base.ty, key.needs(self.types));
+        } else if !self.runs_natively(owner) {
             self.reshape_dynamic(key);
         }
         self.publish_write(owner, base, key, value);

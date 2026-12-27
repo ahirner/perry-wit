@@ -175,6 +175,7 @@ impl Needs {
     pub(super) closed spec fn met(self, layout: Layout) -> bool {
         match layout {
             Layout::Tuple(slots) => self.length <= items(slots).len(),
+            Layout::Dictionary(item) => item == Ty::DYNAMIC || !self.properties,
             _ => true,
         }
     }

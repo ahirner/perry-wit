@@ -423,7 +423,12 @@ impl Selector {
             }
             _ => 0,
         };
-        Needs { length }
+        let properties = match self {
+            Self::Member(Data, key) => key.overlaps(Property::AnySymbol, types),
+            Self::Member(..) | Self::Reconfigured(_) | Self::Prototype | Self::Integrity => true,
+            _ => false,
+        };
+        Needs { length, properties }
     }
 }
 
@@ -433,12 +438,17 @@ impl Selector {
 pub(super) struct Needs {
     /// The least length of a list that the write neither resizes nor leaves with a hole.
     length: u32,
+    /// Attributes, accessors, symbol keys, a prototype or an integrity level.
+    properties: bool,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Needs {
     pub(super) fn of_list() -> Self {
-        Self { length: u32::MAX }
+        Self {
+            length: u32::MAX,
+            properties: false,
+        }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |layout: Layout| #[trigger] out.met(layout) == (self.met(layout) && other.met(layout))))]
@@ -448,7 +458,10 @@ impl Needs {
         } else {
             self.length
         };
-        Self { length }
+        Self {
+            length,
+            properties: self.properties || other.properties,
+        }
     }
 
     /// The layout that an object with `layout` has to take.
@@ -457,6 +470,9 @@ impl Needs {
         match layout {
             Layout::Tuple(slots) if types.ty_slice(slots).len() < self.length as usize => {
                 Some(Layout::Array(Ty::NEVER))
+            }
+            Layout::Dictionary(item) if self.properties && item != Ty::DYNAMIC => {
+                Some(Layout::Dictionary(Ty::DYNAMIC))
             }
             _ => None,
         }

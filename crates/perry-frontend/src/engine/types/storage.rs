@@ -13,6 +13,7 @@ pub(crate) enum UnionFamily {
 pub(super) enum Storage {
     Record,
     Dictionary,
+    Dynamic,
     Array,
     Tuple(Ty),
     Collection(Collection),
@@ -27,6 +28,7 @@ impl TyKind {
     pub(super) fn storage(self, ty: Ty) -> Option<Storage> {
         match self {
             Self::Layout(Layout::Record(_)) => Some(Storage::Record),
+            Self::Layout(Layout::Dictionary(Ty::DYNAMIC)) => Some(Storage::Dynamic),
             Self::Layout(Layout::Dictionary(_)) => Some(Storage::Dictionary),
             Self::Layout(Layout::Array(_)) => Some(Storage::Array),
             Self::Layout(Layout::Tuple(_)) => Some(Storage::Tuple(ty)),

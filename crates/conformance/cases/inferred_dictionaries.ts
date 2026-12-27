@@ -82,3 +82,19 @@ export {};
   console.log("named-dictionaries", area({ kind: "circle", radius: 2 }), area({ kind: "square", width: 3, id: 1 }),
     nodes.last.n, JSON.stringify(nodes), counts.done, counts.total + 1);
 }
+
+{
+  const stock = (): Record<string, number> => ({ tea: 3 });
+  const mark = Symbol("mark");
+  const attempt = (change: (items: Record<string, number>) => void) => {
+    const items = stock();
+    try { change(items); } catch (error) { console.log((error as Error).name); }
+    try { items.milk = 1; } catch (error) { console.log((error as Error).name); }
+    console.log("dictionary-properties", JSON.stringify(items), items.milk, Object.isExtensible(items), (items as any)[mark]);
+  };
+  attempt((items) => Object.freeze(items));
+  attempt((items) => Object.defineProperty(items, "milk", { get: () => 7 }));
+  attempt((items) => Object.setPrototypeOf(items, { milk: 5 }));
+  attempt((items) => { (items as any)[mark] = 2; });
+  attempt((items) => Reflect.set(items, "milk", 9));
+}

@@ -171,6 +171,7 @@ impl Shapes<'_, Preparing<'_>> {
                 let props = self.types.source.carrier(ty).unwrap_or(props);
                 self.structural_record(ctx, props)?
             }
+            TyKind::Layout(Layout::Dictionary(Ty::DYNAMIC)) => perry_mir::JsonType::get(ctx).into(),
             TyKind::Layout(Layout::Dictionary(item)) => dict(self, item, visiting)?,
             TyKind::Union(_) if let Some(callable) = self.callable_type(ctx, ty)? => callable,
             TyKind::Caught(_) => perry_mir::ExceptionType::get(ctx).into(),

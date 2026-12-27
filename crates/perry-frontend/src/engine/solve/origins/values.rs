@@ -764,9 +764,9 @@ impl<'h> Solver<'h, '_> {
 
     fn define(&mut self, site: Site, target: Value, k: Property, descriptor: Value) {
         if !self.runs_natively(site.owner) {
-            self.store(
+            self.mutate(
                 site.owner,
-                target.origin,
+                target,
                 Selector::Reconfigured(k),
                 Value::scalar(Ty::VOID),
             );
@@ -842,7 +842,7 @@ impl<'h> Solver<'h, '_> {
                 Provenance::EMPTY
             }
             JsonSetIntegrity => {
-                self.store(reader, object, Selector::Integrity, Value::scalar(Ty::VOID));
+                self.mutate(reader, source, Selector::Integrity, Value::scalar(Ty::VOID));
                 Provenance::EMPTY
             }
             JsonToObject => self.object_coercion(site, object),
