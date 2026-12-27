@@ -310,9 +310,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             return;
         }
-        if let TyKind::Literal(name) = self.types.kind(key) {
-            self.read_name(reader, observed, homes, name.get(self.ctx));
-        } else if let Some(names) = self
+        if let Some(names) = self
             .types
             .literal_names(self.ctx, self.types.alternatives(key))
         {
@@ -320,13 +318,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.read_name(reader, observed, homes, name);
             }
         } else if key == Ty::SYMBOL {
-            self.record_builtin_reads(
-                reader,
-                observed,
-                homes,
-                KeySource::Named,
-                Property::AnySymbol,
-            );
+            let key = Property::AnySymbol;
+            self.record_builtin_reads(reader, observed, homes, KeySource::Named, key);
         } else if !self.runs_natively(reader) {
             self.read_any_key(reader, observed, homes);
         }
@@ -336,32 +329,22 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// `names` selects. The serializer reads no key of a function, and skips a function value as
     /// it skips an absent key, so the list observes built-in getters and `__proto__` only.
     pub(super) fn read_listed_keys(&mut self, reader: InstanceId, names: Ty) {
-        match self
-            .types
-            .literal_names(self.ctx, self.types.alternatives(names))
-        {
-            Some(listed) => {
-                for name in listed {
-                    let key = Property::Field(self.types.intern_name(name));
-                    self.record_builtin_reads(
-                        reader,
-                        MemberRead::Exact,
-                        Homes::ALL,
-                        KeySource::Listed,
-                        key,
-                    );
-                }
+        let listed = (self.types).literal_names(self.ctx, self.types.alternatives(names));
+        let (observed, keys) = match listed {
+            Some(names) => {
+                let fields = names.into_iter().map(|name| self.types.intern_name(name));
+                (MemberRead::Exact, fields.map(Property::Field).collect())
             }
-            None => {
-                self.record_builtin_reads(
-                    reader,
-                    MemberRead::Wildcard,
-                    Homes::ALL,
-                    KeySource::Listed,
-                    Property::Index,
-                );
-            }
+            None => (MemberRead::Wildcard, vec![Property::Index]),
+        };
+        for key in keys {
+            self.record_builtin_reads(reader, observed, Homes::ALL, KeySource::Listed, key);
         }
+    }
+
+    fn list_members(&mut self, reader: InstanceId, key: Property) {
+        let observed = MemberRead::Exact;
+        self.record_builtin_reads(reader, observed, Homes::ALL, KeySource::Named, key);
     }
 
     /// Records that `reader` observes, as `observed` caps, every built-in member under a key it
@@ -523,41 +506,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             JsonDefineProperties | JsonCreateWith => match second {
                 Some(None) => {}
                 Some(Some((_, properties))) => self.read_fields(reader, properties),
-                None => self.record_builtin_reads(
-                    reader,
-                    MemberRead::Wildcard,
-                    Homes::ALL,
-                    KeySource::Computed,
-                    Property::Any,
-                ),
+                None => self.read_any_key(reader, MemberRead::Exact, Homes::ALL),
             },
-            JsonNames if lists => {
-                self.record_builtin_reads(
-                    reader,
-                    MemberRead::Exact,
-                    Homes::ALL,
-                    KeySource::Named,
-                    Property::Index,
-                );
-            }
-            JsonSymbols if lists => {
-                self.record_builtin_reads(
-                    reader,
-                    MemberRead::Exact,
-                    Homes::ALL,
-                    KeySource::Named,
-                    Property::AnySymbol,
-                );
-            }
-            JsonOwnKeys | JsonDescriptors if lists => {
-                self.record_builtin_reads(
-                    reader,
-                    MemberRead::Exact,
-                    Homes::ALL,
-                    KeySource::Named,
-                    Property::Any,
-                );
-            }
+            JsonNames if lists => self.list_members(reader, Property::Index),
+            JsonSymbols if lists => self.list_members(reader, Property::AnySymbol),
+            JsonOwnKeys | JsonDescriptors if lists => self.list_members(reader, Property::Any),
             _ => {}
         }
         let target = operands
@@ -639,15 +592,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             None if self.runs_natively(reader) => {}
-            None => {
-                self.record_builtin_reads(
-                    reader,
-                    MemberRead::Exact,
-                    Homes::ALL,
-                    KeySource::Named,
-                    Property::Any,
-                );
-            }
+            None => self.list_members(reader, Property::Any),
         }
     }
 
