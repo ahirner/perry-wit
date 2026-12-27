@@ -151,8 +151,13 @@ impl Solver<'_, '_> {
                     };
                     self.reshape(named, needs);
                 }
-                None if self.runs_natively(owner) || self.holds_parsed_text(base.origin) => {}
-                None => self.reshape_dynamic(key),
+                None if self.runs_natively(owner) => {}
+                None => {
+                    let text = self.holds_parsed_text(base.origin);
+                    if base.origin.changes_unlisted(text) {
+                        self.reshape_dynamic(key);
+                    }
+                }
             }
         }
         self.publish_write(owner, base, key, value);

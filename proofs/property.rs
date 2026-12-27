@@ -244,6 +244,16 @@ pub(super) open spec fn viewed(t: &TypeTable, layout: Layout, write: Selector) -
 pub(super) open spec fn spares(t: &TypeTable, layout: Layout, write: Selector) -> bool {
     addresses(t, write) && keeps(t, layout, write) && (layout is Tuple && !(write is Member) ==> uniform(t, write))
 }
+pub(super) closed spec fn member(set: OriginSetId, id: OriginId) -> bool { arbitrary() }
+/// An object that no origin names is `None`.
+pub(super) open spec fn lists(origin: Provenance, object: Option<OriginId>) -> bool {
+    match (origin, object) {
+        (Provenance::Known(Members::One(id)) | Provenance::Open(Members::One(id)), Some(o)) => id == o,
+        (Provenance::Known(Members::Set(set)) | Provenance::Open(Members::Set(set)), Some(o)) => member(set, o),
+        _ => false,
+    }
+}
+pub(super) open spec fn may_be(origin: Provenance, object: Option<OriginId>) -> bool { origin is Open || lists(origin, object) }
 pub(super) open spec fn compact(layout: Layout) -> bool { layout matches Layout::Tuple(slots) ==> items(slots).len() < u32::MAX }
 impl Needs {
     pub(super) closed spec fn met(self, layout: Layout) -> bool {

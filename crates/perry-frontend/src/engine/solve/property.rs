@@ -638,6 +638,7 @@ pub(super) enum Members {
     Set(OriginSetId),
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Provenance {
     pub(super) fn members(self) -> Members {
         match self {
@@ -655,6 +656,12 @@ impl Provenance {
 
     pub(super) fn is_open(self) -> bool {
         matches!(self, Self::Open(_))
+    }
+
+    /// Whether a write to the value can change an object that its origin does not list.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures if out { may_be(self, None) } else { forall |object: Option<OriginId>| #[trigger] may_be(self, object) ==> lists(self, object) }))]
+    pub(super) fn changes_unlisted(self, text: bool) -> bool {
+        !text
     }
 }
 
