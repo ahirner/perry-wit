@@ -347,6 +347,10 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
         &["standard-source"],
     ),
     cli(
+        "ecma.command.item-accessors",
+        "Accessors on the items of arrays that built-in functions, rest parameters, clones and patterns create",
+    ),
+    cli(
         "ecma.command.accumulator",
         "Integer products beyond 64 bits beside an unrelated bitwise operation",
     ),

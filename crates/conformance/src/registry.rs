@@ -606,6 +606,10 @@ export function run(x: number): {value: number, trace: number[]} {
             include_str!("../cases/sparse_arrays.ts"),
         ),
         (
+            "ecma.command.item-accessors",
+            include_str!("../cases/item_accessors.ts"),
+        ),
+        (
             "ecma.command.accumulator",
             include_str!("../cases/accumulator.ts"),
         ),

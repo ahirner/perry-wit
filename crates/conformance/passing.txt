@@ -26,6 +26,7 @@ node.timers.promises.lifecycle
 ecma.json.command
 ecma.command.arrays
 ecma.command.sparse-arrays
+ecma.command.item-accessors
 ecma.command.text
 ecma.command.records
 ecma.command.functions
