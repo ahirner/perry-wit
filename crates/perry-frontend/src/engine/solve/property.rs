@@ -415,15 +415,34 @@ impl Property {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Write {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self is Property && changes(types, self, base, field)))]
     pub(super) fn overlaps(self, base: OriginId, field: Property, types: &TypeTable) -> bool {
-        matches!(self, Self::Property(target, key) if (target.is_none() || target == Some(base))
-            && key.overlaps(field, types))
+        match self {
+            Self::Property(target, key) => {
+                (target.is_none() || target == Some(base)) && key.overlaps(field, types)
+            }
+            _ => false,
+        }
     }
 }
 
 use Part::Data;
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Selector {
+    /// The report of a write to `target`. Without a target, the write can change any object.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |t: &TypeTable| #[trigger] reports(t, self, target, out)))]
+    pub(super) fn write(self, open: bool, target: Option<OriginId>) -> Option<Write> {
+        match self {
+            Self::Reentry => Some(Write::Reentry),
+            Self::Member(Data, Property::Any) if open => Some(Write::Reentry),
+            Self::Member(_, key) | Self::Absent(key) => Some(Write::Property(target, key)),
+            Self::Prototype => Some(Write::Property(target, Property::Any)),
+            _ => None,
+        }
+    }
+
     /// What a write to the selected member changes on a receiver of one of the types.
     #[cfg_attr(verus_keep_ghost, verus_spec(returns written(types, receivers@, self, native)))]
     pub(super) fn change(self, types: &TypeTable, receivers: &[Ty], native: bool) -> Option<Edit> {

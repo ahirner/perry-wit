@@ -74,6 +74,23 @@ pub(super) open spec fn spells(v: Content, k: Name) -> bool {
 pub(super) open spec fn names_all(t: &TypeTable, ty: Ty, key: Property) -> bool {
     forall |v: Content, k: Name| #![trigger admits(ty, v), key.names(t, k)] admits(ty, v) && spells(v, k) ==> key.names(t, k)
 }
+/// The write can change what a read of the member of the object gives.
+pub(super) open spec fn changes(t: &TypeTable, write: Write, base: OriginId, member: Property) -> bool {
+    match write {
+        Write::Reentry => true,
+        Write::Property(target, key) => (target matches Some(o) ==> o == base) && overlap(t, key, member),
+        _ => false,
+    }
+}
+/// A write under the selector can change what a read of the member gives.
+pub(super) open spec fn alters(t: &TypeTable, stored: Selector, member: Property) -> bool {
+    match stored { Selector::Reentry | Selector::Prototype => true, Selector::Member(_, k) | Selector::Absent(k) => overlap(t, k, member), _ => false }
+}
+/// Every member that the write alters is reported. Without a target, it alters any object.
+pub(super) open spec fn reports(t: &TypeTable, stored: Selector, target: Option<OriginId>, out: Option<Write>) -> bool {
+    forall |base: OriginId, name: NameId| #![trigger changes(t, out->0, base, Property::Field(name))]
+        (target is None || target == Some(base)) && alters(t, stored, Property::Field(name)) ==> out is Some && changes(t, out->0, base, Property::Field(name))
+}
 /// The arguments before the first array spread.
 pub(super) open spec fn fixed<T>(args: Seq<T>, spread: Option<usize>) -> Seq<T> { match spread { Some(i) if i < args.len() => args.take(i as int), _ => args } }
 /// The key covers every name that the caller can pass for it. It names a parameter of the caller only if the caller

@@ -268,11 +268,7 @@ impl Solver<'_, '_> {
     ) -> Option<Write> {
         match key {
             Selector::Capture(local) => Some(Write::Local(self.index.locals.rows[local].id)),
-            Selector::Reentry => Some(Write::Reentry),
-            Member(Data, Property::Any) if origin.is_open() => Some(Write::Reentry),
-            Member(_, prop) | Selector::Absent(prop) => Some(Write::Property(target, prop)),
-            Selector::Prototype => Some(Write::Property(target, Property::Any)),
-            _ => None,
+            _ => key.write(origin.is_open(), target),
         }
     }
 
