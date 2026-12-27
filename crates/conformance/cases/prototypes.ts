@@ -715,8 +715,10 @@ class Scale {
     static n = 9;
     static get value(): number { return super.value; }
     static set value(n: number) { super.value = n; }
+    static inherited = (step: number) => super.get() + step;
   }
-  console.log("member-home", ChildThis.value++, BaseThis.value, ChildThis.value, new ChildThis().value);
+  console.log("member-home", ChildThis.value++, BaseThis.value, ChildThis.value, new ChildThis().value,
+    ChildThis.inherited(1));
   const dvEnum = new DataView(new ArrayBuffer(4));
   Object.defineProperty(dvEnum, "foo", { value: 7, enumerable: true });
   const bytesNoProto: any = new Uint8Array([5, 6]);
