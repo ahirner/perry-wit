@@ -306,12 +306,6 @@ impl<'h> Solver<'h, '_> {
             && let Some(loc) = self.local_location(inst, local)
         {
             self.facts.write_origin(loc, value.origin);
-            let declared = self.declared_local(inst, local);
-            if (!self.index.in_runtime(info.owner) || !self.types.fixes_layout(declared))
-                && self.needs_array_properties(inst, declared, value.origin)
-            {
-                self.write_loc(loc, Ty::DYNAMIC);
-            }
         }
     }
 
@@ -665,6 +659,24 @@ impl<'h> Solver<'h, '_> {
                 .entry(index, SiteEntry::default)
                 .narrowed = Some(scalar);
             ty = scalar;
+        }
+        if !self.index.in_runtime(self.instances[owner].template)
+            && self.array_annotation(ty)
+            && self.facts.array_boundary(owner, origin)
+        {
+            self.push_element(ty, Ty::DYNAMIC);
+            self.record_coercion(owner, expr, ty, Ty::DYNAMIC);
+            let entry = self.inst_sites[owner].entry(index, SiteEntry::default);
+            // A list has no storage for sparse items.
+            if matches!(
+                expr,
+                Expr::Array(..) | Expr::ArraySpread(_) | Expr::New { .. }
+            ) {
+                entry.resolution = Some(SiteResolution::ResultType(Ty::DYNAMIC));
+            } else {
+                entry.protocol = true;
+            }
+            ty = Ty::DYNAMIC;
         }
         self.constrain_references(origin, ty);
         self.note_receiver(owner, expr, ty);
@@ -1409,7 +1421,19 @@ impl<'h> Solver<'h, '_> {
                 error
             }
             Expr::Object(_) | Expr::New { .. } => self.facts.allocation(site),
-            expr if hir_compat::clone_arguments(expr).is_some() => self.facts.allocation(site),
+            expr if let Some([source]) = hir_compat::clone_arguments(expr) => {
+                let base = self.facts.allocation(site);
+                let source = self.input_at(site, source);
+                if self.array_annotation(source.ty) {
+                    let items = Member(Data, Property::Element);
+                    let origin = self.load(site, source.origin, items);
+                    let ty = Ty::BOTTOM;
+                    self.store(reader, base, items, Value { ty, origin });
+                } else {
+                    self.copy_fields(reader, index, base, source, CopyMode::Spread(&[]));
+                }
+                base
+            }
             Expr::JsonParse(_) if ty == Ty::DYNAMIC => self.facts.allocation(site),
             _ => Provenance::UNKNOWN,
         }

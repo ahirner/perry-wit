@@ -242,10 +242,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         if !self.types.is_open(storage) || self.types.is_open(slot) {
             self.write_field(object, Some(name), storage);
         }
-        let stored = self.instance_field(class, name).unwrap_or(storage);
-        if self.needs_array_properties(inst_id, stored, self.operand(value).origin) {
-            self.write_field(object, Some(name), Ty::DYNAMIC);
-        }
         if self
             .index
             .class(self.class_insts[class].class)

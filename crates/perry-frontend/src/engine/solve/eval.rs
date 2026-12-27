@@ -224,13 +224,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             let result = if !s.has_return_value && !falls_through {
                 Ty::NEVER
-            } else if preserve
-                && !self.index.in_runtime(template)
-                && self.array_annotation(declared)
-                && let origin = self.subscribed_value(inst_id, return_loc).0.origin
-                && self.facts.array_boundary(inst_id, origin)
-            {
-                Ty::DYNAMIC
             } else if preserve {
                 self.stored_layout(declared, returned)
             } else {

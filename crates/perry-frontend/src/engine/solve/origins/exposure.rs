@@ -106,26 +106,17 @@ impl Solver<'_, '_> {
                 ..
             }) if self.affects_array(key) => self.facts.require_properties(base),
             Origin::Alloc(_) => {
-                let affects = match self.allocation_site(base) {
-                    Some(SiteResolution::ResultType(ty))
-                        if matches!(
-                            self.types.layout(ty),
-                            Some(Layout::Tuple(_) | Layout::Array(_))
-                        ) =>
-                    {
-                        self.affects_array(key)
-                    }
-                    Some(SiteResolution::ResultType(ty)) => {
-                        (self.types.closed_record(ty)).is_some_and(|slots| self.reaches(key, slots))
-                    }
-                    Some(SiteResolution::TypedArray(_)) => self.affects_array(key),
+                let object = self.allocated_object(base);
+                let affects = match object.and_then(|object| self.types.layout(object)) {
+                    Some(Layout::Tuple(_) | Layout::Array(_)) => self.affects_array(key),
+                    Some(Layout::Record(slots)) => self.reaches(key, slots),
                     _ => false,
                 };
                 if affects {
                     self.facts.require_properties(base);
                 }
             }
-            Origin::Input(owner, Port::Parameter(_) | Port::Receiver) => {
+            Origin::Input(owner, Port::Parameter(_) | Port::Receiver | Port::Pack(_)) => {
                 let array = self.affects_array(key);
                 if array {
                     self.facts.require_properties(base);
@@ -306,14 +297,20 @@ impl Solver<'_, '_> {
             // Escaping closures and exports can write a capture without a call in the
             // allocating body. Constrain its physical field without importing a foreign port.
             if !matches!(solver.facts.origins.objects[base].name, Origin::Alloc(_))
-                && matches!(key, Member(Data, _) | Selector::Absent(_))
+                && (matches!(key, Member(Data, _) | Selector::Absent(_))
+                    || key.reconfigured().is_some())
             {
                 let targets = solver.denoted_objects(owner, Provenance::one(base));
                 solver.for_origins(targets, |solver, target| {
+                    if let Some(property) = key.reconfigured() {
+                        solver.reconfigure(target, property);
+                        return;
+                    }
                     let storage = solver.facts.slot(Target::Named(target), key);
                     solver.record_timing(Fact::Storage(storage));
-                    let changed = solver.write_loc(storage, value.ty);
-                    solver.constrain_layout(owner, target, key, value, changed);
+                    if solver.write_loc(storage, value.ty) {
+                        solver.constrain_layout(target, key, value.ty);
+                    }
                 });
             }
             if let Some(property) = key.reconfigured() {
@@ -325,17 +322,21 @@ impl Solver<'_, '_> {
             {
                 solver.reshape_dynamic(key);
             }
-            let changed = solver.facts.write_slot(solver.types, slot, value);
-            solver.constrain_layout(owner, base, key, value, changed);
-            if !changed {
+            if !solver.facts.write_slot(solver.types, slot, value) {
                 return;
             }
+            solver.constrain_layout(base, key, value.ty);
             if solver.facts.origins.objects[base].visibility.exposed() {
                 solver.expose(value.origin);
                 solver.observe_exposed_slot(key, value.ty);
             }
         });
         if bases.is_open() {
+            if (key.reconfigured()).is_some_and(|key| self.affects_array(key))
+                && !self.index.in_runtime(self.instances[owner].template)
+            {
+                self.facts.add_source(DynamicSource::ReconfiguredArray);
+            }
             let slot = self.facts.slot(Target::Residual(owner), key);
             self.record_timing(Fact::Storage(slot));
             self.expose(value.origin);
@@ -343,39 +344,29 @@ impl Solver<'_, '_> {
         }
     }
 
-    /// A write through any reference to an allocated object changes the layout of the object.
-    fn constrain_layout(
-        &mut self,
-        writer: InstanceId,
-        target: OriginId,
-        key: Selector,
-        value: Value,
-        changed: bool,
-    ) {
-        // An erased key and payload invalidate a proof without supplying a layout.
-        let writes_items = (key, value.ty) != (Member(Data, Property::Any), Ty::DYNAMIC)
-            && key.overlaps(Member(Data, Property::Element), self.types);
-        // A list can need boxed items although the stored value stays the same.
-        if !changed && !(writes_items && self.types.may_reference(value.ty)) {
-            return;
-        }
-        let object = match self.allocation_site(target) {
+    fn allocated_object(&mut self, id: OriginId) -> Option<Ty> {
+        match self.allocation_site(id) {
             Some(SiteResolution::ClassNew(class)) => Some(self.class_insts[class].ty),
-            _ => (self.allocation_layout(target)).or_else(|| self.allocation_record(target)),
-        };
-        let Some(object) = object else { return };
-        if writes_items {
-            if self.needs_array_properties(writer, value.ty, value.origin) {
-                self.push_element(object, Ty::DYNAMIC);
-            } else if changed {
-                self.push_element(object, value.ty);
-            }
+            _ => (self.allocation_layout(id)).or_else(|| self.allocation_record(id)),
         }
-        if changed && matches!(key, Member(Data, _) | Selector::Absent(_)) {
+    }
+
+    /// A write through any reference to an allocated object changes the layout of the object.
+    fn constrain_layout(&mut self, target: OriginId, key: Selector, value: Ty) {
+        let Some(object) = self.allocated_object(target) else {
+            return;
+        };
+        // An erased key and payload invalidate a proof without supplying a layout.
+        if (key, value) != (Member(Data, Property::Any), Ty::DYNAMIC)
+            && key.overlaps(Member(Data, Property::Element), self.types)
+        {
+            self.push_element(object, value);
+        }
+        if matches!(key, Member(Data, _) | Selector::Absent(_)) {
             for field in self.own_fields(object) {
                 if key.overlaps(Member(Data, Property::Field(field.name)), self.types) {
                     let name = self.types.name_str(field.name).to_owned();
-                    self.write_field(object, Some(&name), value.ty);
+                    self.write_field(object, Some(&name), value);
                 }
             }
         }

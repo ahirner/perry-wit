@@ -489,16 +489,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             let native = self.types.kind(input.ty).is_array();
             self.plan_runtime_call(s.inst, Runtime::CloneData)?;
             self.box_function(s.inst, source, input.ty);
-            if native && !self.array_reconfigured(s.inst, expr) {
+            if native {
                 self.record_site(s.inst, expr, SiteResolution::TypedArray(input.ty));
-                return Ok(input.ty);
-            }
-            if native || input.ty == Ty::DYNAMIC && self.facts.array_boundary(s.inst, input.origin)
-            {
-                self.record_coercion(s.inst, source, input.ty, Ty::DYNAMIC);
-                return Ok(self.array_object(s.inst, expr));
-            }
-            if input.ty == Ty::DYNAMIC {
+            } else if input.ty == Ty::DYNAMIC {
                 self.record_site(s.inst, expr, SiteResolution::DynamicData(DataSource::Clone));
             }
             return Ok(input.ty);
@@ -1044,10 +1037,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             | Expr::ObjectSeal(value)
             | Expr::ObjectPreventExtensions(value) => {
                 if matches!(value.as_ref(), Expr::Array(items, _) if items.is_empty()) {
-                    if self.array_reconfigured(s.inst, value) {
-                        self.record_site(s.inst, value, SiteResolution::ResultType(Ty::DYNAMIC));
-                        return Ok(Ty::DYNAMIC);
-                    }
                     return self.created_array(s.inst, value, Ty::DYNAMIC);
                 }
                 self.eval_coerced(s, value, Ty::DYNAMIC)

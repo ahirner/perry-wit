@@ -613,13 +613,10 @@ impl Facts {
         self.interest(base, Interest::Ready, |o| &mut o.properties);
     }
 
-    // A caller can write through an opaque result or pass it to another function.
+    /// Whether code can replace an item of the array by an accessor or a constant. Code without a
+    /// visible call can do so to an exposed array.
     pub(super) fn array_boundary(&mut self, reader: InstanceId, origin: Provenance) -> bool {
-        self.property_array(reader, origin)
-            || origin.is_open() && self.has_source(reader, DynamicSource::ReconfiguredArray)
-    }
-
-    pub(super) fn property_array(&mut self, reader: InstanceId, origin: Provenance) -> bool {
+        let mut exposed = origin.is_open();
         let mut bases = origin.members().walk();
         while let Some(base) = bases.next(&self.origins.sets) {
             let base = self.storage_owner(base);
@@ -627,12 +624,13 @@ impl Facts {
             if object.properties == Interest::Ready {
                 return true;
             }
+            exposed |= object.visibility.exposed();
             if object.name.caller_binding() {
                 self.interest(base, Interest::Waiting, |o| &mut o.properties);
             }
             self.subscriptions.read(reader, Fact::Origin(base));
         }
-        false
+        exposed && self.has_source(reader, DynamicSource::ReconfiguredArray)
     }
 
     pub(super) fn write_origin(&mut self, loc: LocId, origin: Provenance) -> bool {

@@ -46,7 +46,6 @@ impl<'h> Solver<'h, '_> {
         expected: Option<crate::engine::types::TypeListId>,
     ) -> Result<Ty> {
         let mut slots = Vec::with_capacity(items.len());
-        let boxed = self.array_reconfigured(s.inst, expr);
         for (i, item) in items.iter().enumerate() {
             let slot = expected.map(|fields| self.types.ty_slice(fields)[i]);
             let ty = self.eval_expected(s, item, slot)?;
@@ -54,14 +53,7 @@ impl<'h> Solver<'h, '_> {
                 return Ok(Ty::BOTTOM);
             }
             self.mark_escaping_env(ty);
-            if boxed {
-                self.make_dynamic(ty);
-                self.record_coercion(s.inst, item, ty, Ty::DYNAMIC);
-            }
             slots.push(slot.map_or(ty, |slot| self.stored_layout(slot, ty)));
-        }
-        if boxed {
-            return Ok(self.array_object(s.inst, expr));
         }
         let slots = self.types.type_list(&slots);
         let ty = self.constructed(s.inst, expr, Layout::Tuple(slots))?;
@@ -73,21 +65,6 @@ impl<'h> Solver<'h, '_> {
         }
         self.record_site(s.inst, expr, SiteResolution::ResultType(ty));
         Ok(ty)
-    }
-
-    pub(super) fn dynamic_array_site(
-        &mut self,
-        inst: InstanceId,
-        expr: &Expr,
-        items: &[Expr],
-        tys: &[Ty],
-    ) -> Ty {
-        for (item, &ty) in items.iter().zip(tys) {
-            self.mark_escaping_env(ty);
-            self.make_dynamic(ty);
-            self.record_coercion(inst, item, ty, Ty::DYNAMIC);
-        }
-        self.array_object(inst, expr)
     }
 
     pub(super) fn array_literal(
@@ -112,9 +89,6 @@ impl<'h> Solver<'h, '_> {
             .collect::<Result<Vec<_>>>()?;
         if elem_tys.contains(&Ty::BOTTOM) {
             return Ok(Ty::BOTTOM);
-        }
-        if self.array_reconfigured(s.inst, expr) {
-            return Ok(self.dynamic_array_site(s.inst, expr, elements, &elem_tys));
         }
         for &et in &elem_tys {
             self.mark_escaping_env(et);
@@ -171,17 +145,6 @@ impl<'h> Solver<'h, '_> {
         }
         if has_bottom {
             return Ok(Ty::BOTTOM);
-        }
-        if self.array_reconfigured(s.inst, expr) {
-            self.mark_escaping_env(joined);
-            self.make_dynamic(joined);
-            for item in items {
-                if let perry_hir::ir::ArrayElement::Expr(e) = item {
-                    let ty = self.operand(e).ty;
-                    self.record_coercion(s.inst, e, ty, Ty::DYNAMIC);
-                }
-            }
-            return Ok(self.array_object(s.inst, expr));
         }
         if self.types.has_func(joined) {
             let array = self.created_array(s.inst, expr, joined)?;

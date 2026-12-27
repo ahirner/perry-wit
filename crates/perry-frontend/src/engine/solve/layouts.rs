@@ -152,9 +152,6 @@ impl<'h> Solver<'h, '_> {
         expr: &Expr,
         element: Ty,
     ) -> Result<Ty> {
-        if self.array_reconfigured(inst, expr) {
-            return Ok(self.array_object(inst, expr));
-        }
         let array = self.constructed(inst, expr, Layout::Array(Ty::BOTTOM))?;
         self.push_element(array, element);
         self.site_mut(inst, expr)?.resolution = Some(SiteResolution::TypedArray(array));
@@ -413,15 +410,6 @@ impl<'h> Solver<'h, '_> {
         let present = self.types.strip_nullish(declared).0;
         let kind = self.types.kind(present);
         kind.is_array() || matches!(kind, TyKind::Layout(Layout::Tuple(_)))
-    }
-
-    pub(super) fn needs_array_properties(
-        &mut self,
-        reader: InstanceId,
-        declared: Ty,
-        origin: Provenance,
-    ) -> bool {
-        self.array_annotation(declared) && self.facts.property_array(reader, origin)
     }
 
     /// Whether the annotation of a slot fixes its layout. A primitive and a native object have

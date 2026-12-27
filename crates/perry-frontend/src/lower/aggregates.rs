@@ -175,8 +175,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             if values.len() == 1 {
                 let empty = self.emit_value(ArrayNewOp::new(ctx, json, vec![]), ctx);
                 let array = self.intrinsic(ctx, Intrinsic::JsonArrayConstruct, vec![empty]);
-                let packed = self.emit_value(ArrayNewOp::new(ctx, json, values), ctx);
-                self.intrinsic(ctx, Intrinsic::JsonArrayPush, vec![array, packed]);
+                self.append_dynamic(ctx, array, values);
                 return Ok(array);
             }
             let packed = self.emit_value(ArrayNewOp::new(ctx, json, values), ctx);
@@ -219,12 +218,22 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.emit_value(ArrayNewOp::new(ctx, element, values), ctx))
     }
 
+    fn append_dynamic(&mut self, ctx: &mut Context, array: Value, values: Vec<Value>) {
+        let packed = self.emit_value(ArrayNewOp::new(ctx, JsonType::get(ctx).into(), values), ctx);
+        self.intrinsic(ctx, Intrinsic::JsonArrayPush, vec![array, packed]);
+    }
+
     pub(super) fn append_slot(
         &mut self,
         ctx: &mut Context,
         array: Value,
         value: &'s Expr,
     ) -> Result<()> {
+        if array.get_type(ctx).deref(ctx).is::<JsonType>() {
+            let value = self.dynamic_operand(ctx, value)?;
+            self.append_dynamic(ctx, array, vec![value]);
+            return Ok(());
+        }
         let element = self.array_element(ctx, array)?;
         let value = self.coerced_operand(ctx, value, element)?;
         self.emit(ArrayPushOp::new(ctx, array, value), ctx);

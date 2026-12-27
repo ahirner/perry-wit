@@ -764,36 +764,6 @@ impl<'h> Solver<'h, '_> {
         closed.then_some(fields)
     }
 
-    fn array_origin(&mut self, owner: InstanceId, expr: &Expr) -> Option<OriginId> {
-        let index = self.index.expressions.index(expr)?;
-        Some(self.facts.intern(Origin::Alloc(Site::new(
-            owner,
-            Operation::Expression(index),
-        ))))
-    }
-
-    pub(in crate::engine::solve) fn array_object(&mut self, inst: InstanceId, expr: &Expr) -> Ty {
-        if let Some(base) = self.array_origin(inst, expr) {
-            self.facts.require_properties(base);
-        }
-        self.record_site(inst, expr, SiteResolution::ResultType(Ty::DYNAMIC));
-        Ty::DYNAMIC
-    }
-
-    pub(in crate::engine::solve) fn array_reconfigured(
-        &mut self,
-        reader: InstanceId,
-        expr: &Expr,
-    ) -> bool {
-        self.array_origin(reader, expr).is_some_and(|id| {
-            self.facts.property_array(reader, Provenance::one(id))
-                || self.facts.origins.objects[id].visibility.exposed()
-                    && self
-                        .facts
-                        .has_source(reader, DynamicSource::ReconfiguredArray)
-        })
-    }
-
     pub(in crate::engine::solve) fn closed_object(
         &mut self,
         reader: InstanceId,
@@ -1019,9 +989,6 @@ impl<'h> Solver<'h, '_> {
                 _ => !runtime && !matches!(key, Property::Element | Property::Item(_)),
             };
             if sparse {
-                if base.origin.is_open() && !runtime {
-                    self.facts.add_source(DynamicSource::ReconfiguredArray);
-                }
                 self.sparse_array(site.owner, base.origin);
             }
         }
