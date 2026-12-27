@@ -12,13 +12,16 @@ macro_rules! ids {
         }
     )* } };
 }
-ids!(ClassId InstanceId InvocationId LocId TemplateId Ty ExprIdx InventoryId NameId OriginId OriginSetId LocalIdx TypeName TypeListId PropertiesId CasesId ClassInstId FuncIdentity ObjectId BuiltinHome Collection);
+ids!(ClassId InstanceId InvocationId LocId TemplateId Ty ExprIdx InventoryId NameId OriginId OriginSetId LocalIdx TypeName TypeListId PropertiesId CasesId ClassInstId FuncIdentity ObjectId BuiltinHome IteratorView);
 pub type LocalId = u32;
 
 pub type HashMap<K, V> = std::collections::HashMap<K, V>;
 
 verus! {
 global size_of usize == 8;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, StructuralEq)]
+pub enum Collection { Native(BuiltinHome), Iterator(IteratorView), Iterable, Unknown(TypeName) }
 
 #[allow(non_upper_case_globals)]
 impl BuiltinHome { pub const Uint8ArrayPrototype: Self = Self(0); }
