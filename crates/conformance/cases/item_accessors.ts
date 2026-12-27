@@ -21,5 +21,12 @@ const five = { get: () => 5, enumerable: true };
   Object.defineProperty(rest, 0, five);
   console.log("destructured", rest[0], rest.length, JSON.stringify(rest));
 }
+{
+  const change = (items: any, index: number) => { Object.defineProperty(items, index, five); };
+  const [entry] = new Map([["a", 1]]), pair = ["b"].entries().next().value!;
+  change(entry, 0);
+  change(pair, 1);
+  console.log("iterated", entry[0], entry[1], pair[0], pair[1]);
+}
 
 export {};
