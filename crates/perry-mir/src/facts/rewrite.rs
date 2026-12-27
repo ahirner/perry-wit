@@ -102,7 +102,9 @@ fn takes_integer(
     kind: Option<OperationKind>,
 ) -> bool {
     use crate::intrinsics::Intrinsic;
-    if value.get_type(ctx).deref(ctx).is::<OptionalType>() {
+    let ty = value.get_type(ctx);
+    let stored = PromiseType::payload(ctx, ty).unwrap_or(ty);
+    if stored.deref(ctx).is::<OptionalType>() {
         return false;
     }
     match kind {
