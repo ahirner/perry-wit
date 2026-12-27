@@ -1288,17 +1288,20 @@ export function run() {
 }
 
 #[test]
-fn a_dictionary_keeps_its_integrity_level() -> anyhow::Result<()> {
-    for (level, change) in [
-        ("freeze", "prices.tea = 4"),
-        ("seal", "delete prices.tea"),
-        ("preventExtensions", "prices.milk = 1"),
+fn an_object_keeps_its_integrity_level() -> anyhow::Result<()> {
+    let (dictionary, record) = ("Record<string, number>", "{ tea: number; milk?: number }");
+    for (shape, level, change) in [
+        (dictionary, "freeze", "prices.tea = 4"),
+        (dictionary, "seal", "delete prices.tea"),
+        (dictionary, "preventExtensions", "prices.milk = 1"),
+        (record, "seal", "prices.milk = 1"),
+        (record, "preventExtensions", "prices.milk = 1"),
     ] {
         assert_numbers(
             &format!(
                 r#"
 export function rejected(): number {{
-  const prices: Record<string, number> = {{ tea: 3 }};
+  const prices: {shape} = {{ tea: 3 }};
   Object.{level}(prices);
   try {{ {change}; }} catch {{ return prices.tea; }}
   return 0;
