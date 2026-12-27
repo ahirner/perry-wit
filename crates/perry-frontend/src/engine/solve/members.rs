@@ -534,8 +534,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             Assign(_) | Update { .. } => {
                 let position = key.expression().and_then(hir_compat::tuple_position);
                 let key = position.map_or(Property::Any, Property::item);
-                let extent = Selector::Member(property::Part::Data, key).extent(self.types);
-                self.reshape(receiver, extent)
+                let write = Selector::Member(property::Part::Data, key);
+                self.reshape(receiver, write.needs(self.types))
             }
         };
         match access {

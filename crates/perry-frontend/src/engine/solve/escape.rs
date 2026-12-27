@@ -266,7 +266,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 if object {
                     self.dynamic_types.insert(alternative.index());
-                    self.settle_dynamic_tuple(alternative);
+                    self.settle_dynamic(alternative);
                 }
                 let kind = self.types.kind(alternative);
                 let homes = self.direct_homes(kind);

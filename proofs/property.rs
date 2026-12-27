@@ -1,6 +1,6 @@
 verus! {
-broadcast use { naming::shared_name, naming::lengthening, crate::adapters::interned, crate::index::positions_are_unique, crate::subscriptions::ordering::fact_unique, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_any_succ, crate::law::any_here, Seq::<_>::lemma_take_len };
-use crate::{Reader, subscriptions::{Moment, history, reads_stay_current}};
+broadcast use { entries::exceeding, naming::shared_name, naming::lengthening, crate::adapters::interned, crate::index::positions_are_unique, crate::subscriptions::ordering::fact_unique, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_any_succ, crate::law::any_here, Seq::<_>::lemma_take_len };
+use crate::{Reader, adapters::items, subscriptions::{Moment, history, reads_stay_current}};
 
 mod naming {
 use super::*;
@@ -100,6 +100,83 @@ pub(super) open spec fn reshapes(t: &TypeTable, write: Selector, n: u32) -> bool
         Selector::Member(_, k) => lengthens(t, k, n),
         Selector::Absent(k) | Selector::Reconfigured(k) => lengthens(t, k, n) || overlap(t, k, Property::Element),
         _ => false,
+    }
+}
+mod entries {
+use super::*;
+/// An object as a program can observe it. A plain member is a value that can be written, listed and deleted.
+ghost struct Observed { members: Map<Name, Own>, inherits: bool, extensible: bool }
+ghost enum Own { Plain, Fixed, Accessor }
+impl Observed {
+    /// The object holds what the entries of a dictionary can hold: plain values under text keys.
+    spec fn lists_entries(self) -> bool {
+        self.extensible && !self.inherits && forall |k: Name| #[trigger] self.members.dom().contains(k) ==> k is Text && self.members[k] is Plain
+    }
+    spec fn with(self, name: Name, own: Own) -> Self { Observed { members: self.members.insert(name, own), ..self } }
+    /// The write can turn the object into `after`.
+    spec fn becomes(self, t: &TypeTable, write: Selector, after: Self) -> bool {
+        match write {
+            Selector::Member(Part::Data, key) => exists |k: Name| #[trigger] key.names(t, k) && after == self.with(k, Own::Plain),
+            Selector::Member(_, key) => exists |k: Name| #[trigger] key.names(t, k) && after == self.with(k, Own::Accessor),
+            Selector::Reconfigured(key) => exists |k: Name, own: Own| key.names(t, k) && after == #[trigger] self.with(k, own),
+            Selector::Absent(key) => exists |k: Name| #[trigger] key.names(t, k) && after == (Observed { members: self.members.remove(k), ..self }),
+            Selector::Prototype => after == (Observed { inherits: after.inherits, ..self }),
+            Selector::Integrity => after.inherits == self.inherits && after.members.dom() == self.members.dom(),
+            _ => after == self,
+        }
+    }
+}
+/// The write can leave a dictionary with more than plain values under text keys.
+pub(crate) closed spec fn exceeds(t: &TypeTable, write: Selector) -> bool {
+    exists |before: Observed, after: Observed| before.lists_entries() && #[trigger] before.becomes(t, write, after) && !after.lists_entries()
+}
+pub(crate) broadcast proof fn exceeding(t: &TypeTable, write: Selector)
+    ensures
+        #[trigger] exceeds(t, write) ==> !(write is Absent) && (write matches Selector::Member(Part::Data, key) ==> overlap(t, key, Property::AnySymbol)),
+        addresses(t, write) ==> exceeds(t, write) == match write {
+            Selector::Member(Part::Data, key) => overlap(t, key, Property::AnySymbol),
+            Selector::Member(..) | Selector::Reconfigured(_) | Selector::Prototype | Selector::Integrity => true,
+            _ => false,
+        },
+{
+    let empty = Observed { members: Map::empty(), inherits: false, extensible: true };
+    match write {
+        Selector::Member(Part::Data, key) => if overlap(t, key, Property::AnySymbol) {
+            let k = choose |k: Name| #[trigger] key.names(t, k) && Property::AnySymbol.names(t, k);
+            assert(empty.with(k, Own::Plain).members.dom().contains(k));
+            assert(empty.becomes(t, write, empty.with(k, Own::Plain)));
+        },
+        Selector::Member(_, key) | Selector::Reconfigured(key) => if addresses(t, write) {
+            let k = choose |k: Name| #[trigger] key.names(t, k);
+            assert(empty.with(k, Own::Accessor).members.dom().contains(k));
+            assert(empty.becomes(t, write, empty.with(k, Own::Accessor)));
+        },
+        Selector::Prototype => assert(empty.becomes(t, write, Observed { inherits: true, ..empty })),
+        Selector::Integrity => assert(empty.becomes(t, write, Observed { extensible: false, ..empty })),
+        _ => {},
+    }
+}
+/// The key of the write names something.
+pub(crate) open spec fn addresses(t: &TypeTable, write: Selector) -> bool {
+    match write { Selector::Member(_, key) | Selector::Reconfigured(key) => exists |k: Name| #[trigger] key.names(t, k), _ => true }
+}
+}
+use entries::{addresses, exceeds};
+/// The layout holds what the write leaves. A dictionary with a dynamic slot is a dynamic object.
+pub(super) open spec fn keeps(t: &TypeTable, layout: Layout, write: Selector) -> bool {
+    match layout {
+        Layout::Tuple(slots) => !reshapes(t, write, items(slots).len() as u32),
+        Layout::Dictionary(item) => item == Ty::DYNAMIC || !exceeds(t, write),
+        _ => true,
+    }
+}
+pub(super) open spec fn compact(layout: Layout) -> bool { layout matches Layout::Tuple(slots) ==> items(slots).len() < u32::MAX }
+impl Needs {
+    pub(super) closed spec fn met(self, layout: Layout) -> bool {
+        match layout {
+            Layout::Tuple(slots) => self.length <= items(slots).len(),
+            _ => true,
+        }
     }
 }
 pub(super) open spec fn keyed(q: Selector) -> bool {

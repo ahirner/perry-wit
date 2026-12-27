@@ -410,10 +410,9 @@ impl Selector {
         }
     }
 
-    /// The least length of a list that this write neither resizes nor leaves with a hole.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |n: u32| n < u32::MAX ==> (n < out) == #[trigger] reshapes(types, self, n)))]
-    pub(super) fn extent(self, types: &TypeTable) -> u32 {
-        match self {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |layout: Layout| compact(layout) ==> (#[trigger] out.met(layout) ==> keeps(types, layout, self)) && (keeps(types, layout, self) && addresses(types, self) ==> out.met(layout))))]
+    pub(super) fn needs(self, types: &TypeTable) -> Needs {
+        let length = match self {
             Self::Member(_, key) => key.extent(types),
             Self::Absent(key) | Self::Reconfigured(key) => {
                 if key.overlaps(Property::Element, types) {
@@ -423,6 +422,43 @@ impl Selector {
                 }
             }
             _ => 0,
+        };
+        Needs { length }
+    }
+}
+
+/// What the storage of an object needs after a write.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub(super) struct Needs {
+    /// The least length of a list that the write neither resizes nor leaves with a hole.
+    length: u32,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Needs {
+    pub(super) fn of_list() -> Self {
+        Self { length: u32::MAX }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |layout: Layout| #[trigger] out.met(layout) == (self.met(layout) && other.met(layout))))]
+    pub(super) fn join(self, other: Self) -> Self {
+        let length = if self.length < other.length {
+            other.length
+        } else {
+            self.length
+        };
+        Self { length }
+    }
+
+    /// The layout that an object with `layout` has to take.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match out { Some(next) => !self.met(layout) && self.met(next), None => self.met(layout) }))]
+    pub(super) fn reshaped(self, types: &TypeTable, layout: Layout) -> Option<Layout> {
+        match layout {
+            Layout::Tuple(slots) if types.ty_slice(slots).len() < self.length as usize => {
+                Some(Layout::Array(Ty::NEVER))
+            }
+            _ => None,
         }
     }
 }

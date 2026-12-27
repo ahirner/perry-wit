@@ -54,17 +54,16 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     /// Iteration reads the slots of a tuple as the items of one list.
     pub(super) fn as_list(&mut self, ty: Ty) -> Ty {
-        self.reshape(ty, u32::MAX)
+        self.reshape(ty, property::Needs::of_list())
     }
 
-    /// Makes each shorter tuple a list.
-    pub(super) fn reshape(&mut self, ty: Ty, extent: u32) -> Ty {
+    pub(super) fn reshape(&mut self, ty: Ty, needs: property::Needs) -> Ty {
         for arm in self.types.alternatives(ty).to_vec() {
             if self.types.object_of(arm).is_some()
-                && let Some(Layout::Tuple(slots)) = self.types.layout(arm)
-                && self.types.ty_slice(slots).len() < extent as usize
+                && let Some(layout) = self.types.layout(arm)
+                && let Some(next) = needs.reshaped(self.types, layout)
             {
-                self.types.store(arm, Layout::Array(Ty::NEVER));
+                self.types.store(arm, next);
             }
         }
         self.types.canonical(ty)

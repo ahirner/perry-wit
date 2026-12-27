@@ -94,7 +94,7 @@ The [model of types](form.rs) names an object by the location that it ends up in
 | --- | --- | --- | --- |
 | [Array indices](index.rs) | R2 | A key names an array index exactly when it is the decimal spelling of a number below 2^32 − 1. No key names two indices. | Whether another key names a number follows from converting it to a number and back, which the runtime does outside the check. |
 | [Key overlap](property.rs) | R2 | Overlap accounts for shared text or symbol names and compatible index positions. Distinct concrete indices stay disjoint. Selector matching respects descriptor parts. A stored selector that can match a different key is reported as such. | The [name adapter](adapters.rs) supplies interned spellings and numeric names. |
-| [Reshaped tuples](property.rs) | R2 | A write reshapes a tuple if and only if it can name its length or an item past its end, or can remove or redefine an item. | The solver supplies the key and the tuples that the write can reach. |
+| [Reshaped objects](property.rs) | R2 | An object changes its storage if and only if a write can leave it with something that the storage cannot hold. A tuple keeps its length and its items. A dictionary holds plain values under text keys. | The solver supplies the key and the objects that the write can reach. |
 | [Direct reads](../crates/perry-frontend/src/engine/solve/property.rs) | R2 | A direct read requires an exact data slot. A conflicting member, overlapping deletion or reconfiguration, prototype change, integrity constraint or reentry blocks it. | The slot index supplies every relevant candidate. |
 | [Key projection](../crates/perry-frontend/src/engine/solve/property.rs) | R3 | Projection maps an unresolved argument to `Any`, which covers every name. Concrete keys retain their identity. | Installation and descriptor transfer share this [law](property.rs). Substituting actual arguments happens outside it. |
 | [Indirect writes](property.rs) | R3 | Every non-native write to an object records its key, whichever body created the object. A prototype write covers every key. On a possible built-in it also answers prototype questions, which a write to an unknown key does not. A fresh entry announces its row. | The solver supplies the writer, the origins and whether the receiver may be a built-in. The invocation adapter classifies calls. |
@@ -150,7 +150,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | Owner | Defect | Must fail |
 | --- | --- | --- |
 | `Selector::answers_other_keys` | Answer no for a recorded reentry | Key overlap |
-| `Selector::extent` | Let a write to any name resize every tuple | Reshaped tuples |
+| `Selector::needs` | Let a write to any name resize every tuple | Reshaped objects |
 | `ValueKind::converts_natively` | Convert a value union or a caught value natively | Primitive conversion |
 | `Changes::probe` | Report a match that preserves its origin as opaque | Method probes |
 | `Changes::observes` | Subscribe a miss to the named row only | Installation lookup |

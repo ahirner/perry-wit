@@ -521,22 +521,22 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// A write to a dynamic object can reach every tuple that dynamic code reaches.
+    /// A write to a dynamic object can reach every object that dynamic code reaches.
     pub(super) fn reshape_dynamic(&mut self, write: property::Selector) {
-        let extent = write.extent(self.types);
-        if extent <= self.dynamic_extent {
+        let needs = self.dynamic_needs.join(write.needs(self.types));
+        if needs == self.dynamic_needs {
             return;
         }
-        self.dynamic_extent = extent;
+        self.dynamic_needs = needs;
         let reached = (self.types.ids()).filter(|ty| self.dynamic_types.contains(ty.index()));
         for ty in reached.collect::<Vec<_>>() {
-            self.settle_dynamic_tuple(ty);
+            self.settle_dynamic(ty);
         }
     }
 
-    pub(super) fn settle_dynamic_tuple(&mut self, reached: Ty) {
+    pub(super) fn settle_dynamic(&mut self, reached: Ty) {
         if !self.private_rows.contains(reached.index()) {
-            self.reshape(reached, self.dynamic_extent);
+            self.reshape(reached, self.dynamic_needs);
         }
     }
 
