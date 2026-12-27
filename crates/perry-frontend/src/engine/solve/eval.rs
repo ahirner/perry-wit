@@ -631,7 +631,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     let inst = s.inst;
                     let item = self.eval_with(s, source, None, |solver, value| {
                         let ty = solver.as_list(value.ty);
-                        let ty = solver.items_of(inst, ty, source)?.unwrap_or(Ty::OPEN);
+                        let ty = solver.items_of(inst, ty, source)?;
                         let origin =
                             solver.bind_keys(lidx, source, origins::KeySource::Element(inst));
                         Ok(Value { ty, origin })

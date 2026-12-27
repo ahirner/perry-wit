@@ -336,9 +336,9 @@ impl<'h> Solver<'h, '_> {
         caller: InstanceId,
         source: Ty,
         operand: &Expr,
-    ) -> Result<Option<Ty>> {
+    ) -> Result<Ty> {
         let element = self.iteration_of(caller, source, operand)?.element();
-        Ok(element.map(|element| self.element_read(caller, operand, source, element)))
+        Ok(self.element_read(caller, operand, source, element.unwrap_or(Ty::DYNAMIC)))
     }
 
     fn reflective_sources(&mut self, caller: InstanceId, converts: bool) -> bool {

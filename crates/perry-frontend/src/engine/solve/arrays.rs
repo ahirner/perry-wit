@@ -159,7 +159,7 @@ impl<'h> Solver<'h, '_> {
                 perry_hir::ir::ArrayElement::Spread(e) => {
                     let input = self.eval_expr(s, e)?;
                     let input = self.as_list(input);
-                    let element = self.items_of(s.inst, input, e)?.unwrap_or(Ty::OPEN);
+                    let element = self.items_of(s.inst, input, e)?;
                     if self.types.has_func(element) {
                         functions.push((e, input, true));
                     }

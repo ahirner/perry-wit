@@ -1007,11 +1007,11 @@ export function total(flag: number): number {
     try {
         for (const item of named) total = total * 10 + item;
         const [head] = named;
-        return total * 10 + head;
+        return [...named].length * 1000 + total * 10 + head;
     } catch (error) { return error instanceof TypeError ? -1 : -2; }
 }
 "#,
-        &[("total", &[1.], 424.), ("total", &[0.], -1.)],
+        &[("total", &[1.], 2424.), ("total", &[0.], -1.)],
     )
 }
 
