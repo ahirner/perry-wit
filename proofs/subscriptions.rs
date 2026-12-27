@@ -1,6 +1,6 @@
 verus! {
-use crate::{execution::due, law::{Order, least}, before, ordered};
-broadcast use { ordering::fact_unique, ordering::writes, crate::law::inserts, crate::law::dominated, Seq::<_>::to_set_ensures, Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_push_to_set_commute, Seq::<_>::lemma_take_len };
+use crate::{before, ordered};
+broadcast use { ordering::fact_unique, ordering::writes, crate::law::inserts, Seq::<_>::to_set_ensures, Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_push_to_set_commute, Seq::<_>::lemma_take_len };
 pub(crate) mod ordering {
     use super::*;
     pub(crate) broadcast proof fn fact_unique(a: Fact, b: Fact)
@@ -26,7 +26,7 @@ pub(super) open spec fn compacted<F: Fn(Reader) -> bool>(a: Seq<Reader>, b: Seq<
 /// Exactly the readers that `live` rejects are gone.
 #[verifier::prophetic]
 pub(super) open spec fn pruned<F: Fn(Reader) -> bool>(a: Dependency, b: Dependency, live: F) -> bool {
-    &&& kept(b.readers@) && b.projected == a.projected && b.delivery == a.delivery && b.readers@.to_set().subset_of(a.readers@.to_set())
+    &&& kept(b.readers@) && b.projected == a.projected && b.readers@.to_set().subset_of(a.readers@.to_set())
     &&& forall |r: Reader| #[trigger] a.readers@.contains(r) && !b.readers@.contains(r) ==> live.ensures((r,), false)
     &&& crate::space() ==> forall |i: int| 0 <= i < b.readers@.len() ==> live.ensures((#[trigger] b.readers@[i],), true)
 }
@@ -36,7 +36,7 @@ pub(super) open spec fn inserted(a: Seq<Reader>, b: Seq<Reader>, x: Reader, i: u
     i < b.len() && b[i as int] == x && kept(b) && b.to_set() =~= a.to_set().insert(x)
 }
 pub(super) open spec fn evaluating(site: (InstanceId, Option<Point>)) -> Reader {
-    match site.1 { Some(Point::Invocation(call)) => Reader::Callback(call), _ => Reader::Body(site.0) }
+    match site.1 { Some(Point::Invocation(call)) => Reader::Callback(call), Some(Point::Name(id)) => Reader::Name(id), _ => Reader::Body(site.0) }
 }
 pub(super) open spec fn retained(active: Option<Reader>, readers: Set<Reader>) -> Option<Reader> {
     if active matches Some(r) && readers.contains(r) { active } else { None }
@@ -50,9 +50,6 @@ impl Subscriptions {
     spec fn row(self, f: Fact) -> Option<Dependency> { self.at(f.key()) }
     spec fn order(self, k: (usize, usize)) -> Seq<Reader> { match self.at(k) { Some(r) => r.readers@, None => seq![] } }
     pub(super) closed spec fn readers(self, f: Fact) -> Set<Reader> { self.order(f.key()).to_set() }
-    pub(super) closed spec fn delivery(self, f: Fact) -> Delivery {
-        match self.row(f) { Some(r) => r.delivery, None => Delivery::Never }
-    }
     pub(super) closed spec fn projected(self, f: Fact) -> bool {
         self.row(f) matches Some(r) && r.projected == Some(self.evaluation)
     }
@@ -66,7 +63,7 @@ impl Subscriptions {
     /// Readers can be gone, and nothing else changed.
     pub(super) open spec fn unread(self, z: Self) -> bool {
         &&& z.ready() && z.active_site == self.active_site && z.evaluation == self.evaluation && z.cache == self.cache
-        &&& forall |f: Fact| #[trigger] z.readers(f).subset_of(self.readers(f)) && z.delivery(f) == self.delivery(f) && z.projected(f) == self.projected(f)
+        &&& forall |f: Fact| #[trigger] z.readers(f).subset_of(self.readers(f)) && z.projected(f) == self.projected(f)
     }
     pub(super) open spec fn finished(self, z: Self) -> bool {
         z.cache@ == Map::<Provenance, ShapeReads>::empty() && z.active_site.is_none() && z.rows == self.rows
@@ -74,28 +71,23 @@ impl Subscriptions {
     }
     pub(super) open spec fn elsewhere(self, z: Self, f: Fact) -> bool {
         z.ready() && z.active_site == self.active_site && z.evaluation == self.evaluation && forall |g: Fact| g != f ==> #[trigger] z.readers(g) == self.readers(g)
-            && z.delivery(g) == self.delivery(g) && z.projected(g) == self.projected(g)
+            && z.projected(g) == self.projected(g)
     }
-    pub(super) open spec fn subscribed(self, z: Self, owner: InstanceId, f: Fact, project: bool, out: Delivery) -> bool {
+    pub(super) open spec fn subscribed(self, z: Self, owner: InstanceId, f: Fact, project: bool) -> bool {
         &&& self.elsewhere(z, f) && z.cache == self.cache
         &&& z.readers(f) =~= self.readers(f).insert(self.current(owner))
-        &&& z.projected(f) == (project || self.projected(f)) && z.delivery(f) == out && out == self.delivery(f)
+        &&& z.projected(f) == (project || self.projected(f))
     }
-    pub(super) open spec fn announced(self, z: Self, f: Fact, phase: Option<Execution>, a: Set<Reader>, b: Set<Reader>, out: bool) -> bool {
+    pub(super) open spec fn announced(self, z: Self, f: Fact, a: Set<Reader>, b: Set<Reader>) -> bool {
+        let kept = retained(self.active(), self.readers(f));
         &&& self.elsewhere(z, f) && z.projected(f) == self.projected(f)
-        &&& match phase { Some(e) => least(self.delivery(f), due(e), z.delivery(f)), None => z.delivery(f) == self.delivery(f) }
-        &&& out == (phase matches Some(e) ==> !due(e).le(self.delivery(f)))
-        &&& if out {
-            let kept = retained(self.active(), self.readers(f));
-            &&& b =~= a.union(self.readers(f))
-            &&& z.readers(f) =~= match kept { Some(r) => set![r], None => set![] }
-            &&& if kept.is_some() && self.projected(f) { z.cache@ == Map::<Provenance, ShapeReads>::empty() }
-                else { z.cache == self.cache || (!crate::work() && z.cache@ == Map::<Provenance, ShapeReads>::empty()) }
-        } else { a == b && z.readers(f) == self.readers(f) && z.cache == self.cache }
+        &&& b =~= a.union(self.readers(f)) && z.readers(f) =~= match kept { Some(r) => set![r], None => set![] }
+        &&& if kept.is_some() && self.projected(f) { z.cache@ == Map::<Provenance, ShapeReads>::empty() }
+            else { z.cache == self.cache || (!crate::work() && z.cache@ == Map::<Provenance, ShapeReads>::empty()) }
     }
     pub(super) open spec fn published<T>(self, z: Self, f: Fact, row: Seq<T>, next: Seq<T>, x: T, a: Set<Reader>, b: Set<Reader>) -> bool {
         &&& z.ready()
-        &&& if row.contains(x) { next == row && z == self && a == b } else { next == row.push(x) && self.announced(z, f, None, a, b, true) }
+        &&& if row.contains(x) { next == row && z == self && a == b } else { next == row.push(x) && self.announced(z, f, a, b) }
     }
 }
 

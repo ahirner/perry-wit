@@ -32,8 +32,6 @@ checked!(routing, "../crates/perry-mir/src/routing.rs", "routing.rs");
 checked!(index, "../runtime/abi/src/json/index.rs", "index.rs");
 use index::{array_index, array_position};
 checked!(join, "../runtime/abi/src/join.rs", "join.rs");
-checked!(execution, "../crates/perry-frontend/src/narrowing/execution.rs", "execution.rs");
-use execution::{Delivery, Execution};
 checked!(events, "../crates/perry-frontend/src/engine/solve/events.rs");
 use events::Reader;
 checked!(property, "../crates/perry-frontend/src/engine/solve/property.rs", "property.rs");
@@ -50,7 +48,6 @@ checked!(rows, "../crates/perry-frontend/src/engine/plans/rows.rs", "rows.rs");
 checked!(function_ids, "../crates/perry-frontend/src/engine/function_ids.rs", "function_ids.rs");
 checked!(scheduling, "../crates/perry-frontend/src/engine/solve/scheduling.rs", "scheduling.rs");
 use scheduling::Worklist;
-mod sites { pub(crate) use crate::adapters::Invocation; pub(crate) type Actuals<'a> = crate::adapters::Supplied<'a, crate::property::Value>; }
 mod facts { pub(crate) use crate::subscriptions::Subscriptions; }
 checked!(transfer, "../crates/perry-frontend/src/engine/solve/origins/inventory/transfer.rs", "transfer.rs");
 

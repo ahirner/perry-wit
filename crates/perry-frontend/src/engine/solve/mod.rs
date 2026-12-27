@@ -44,7 +44,7 @@ use super::types::{
 };
 use crate::{
     Absence, hir_compat,
-    narrowing::{Delivery, Execution, Guards},
+    narrowing::{Execution, Guards},
     shapes::{self, Declarations},
 };
 pub(crate) use facts::ProgramFlags;
@@ -263,13 +263,13 @@ struct Solver<'h, 'a> {
     observations: origins::Observations,
     guards: Guards<'h>,
     writes: Writes,
+    effects: HashMap<InstanceId, indexmap::IndexSet<Write, rustc_hash::FxBuildHasher>>,
     inst_sites: IdxVec<InstanceId, InstanceSites>,
     inst_superseded: BitSet,
     collapsed_closures: BitSet,
 
     class_insts: IdxVec<ClassInstId, ClassInst>,
     /// The variables that a class captures, by class and environment slot.
-    class_captures: HashMap<(ClassId, u32), LocId>,
     class_index: HashMap<(ClassId, ArgumentKey), ClassInstId>,
     type_bindings: IdxVec<InstanceId, declared::Arguments<'h>>,
     names: names::NamedTypes<'h>,
@@ -386,13 +386,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             collapsed_locals: index.locals.rows.filled(None),
             guards: Default::default(),
             writes: Writes::default(),
+            effects: HashMap::default(),
             observations: Default::default(),
             inst_sites: IdxVec::default(),
             inst_superseded: BitSet::default(),
             collapsed_closures: BitSet::default(),
 
             class_insts: IdxVec::default(),
-            class_captures: HashMap::default(),
             class_index: HashMap::with_capacity_and_hasher(16, Default::default()),
             type_bindings: IdxVec::default(),
             names: Default::default(),
@@ -660,7 +660,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.enqueue(id);
                 }
             } else if self.inst_superseded.insert(idx) {
-                self.facts.origins.retire_instance(id);
                 retired = true;
             }
         }

@@ -28,9 +28,6 @@ impl<I: Idx + sealed::MintIdx, T> IdxVec<I, T> {
         self.data.push(value);
         id
     }
-    pub(in crate::engine) fn unwind(&mut self, start: I) -> impl Iterator<Item = T> {
-        self.data.drain(start.index()..).rev()
-    }
     pub(crate) fn len(&self) -> usize {
         self.data.len()
     }

@@ -2,7 +2,7 @@ use super::{
     InstanceId, Property, Provenance, Result, Solver, Ty, Value,
     events::Point,
     property::{CallProbe, Probe},
-    sites::{Actuals, Operation, Role, Site},
+    sites::{Actuals, Operation, Site},
 };
 use crate::engine::types::{ExprIdx, Idx};
 use std::collections::BTreeMap;
@@ -151,7 +151,7 @@ impl Solver<'_, '_> {
         args: &[Value],
     ) -> Provenance {
         let site = Site::new(site.0, Operation::Generated(site.1, function));
-        self.apply_instance(Actuals::plain(site, args), Role::Call(0), target)
+        self.apply_instance(Actuals::plain(site, args), target)
     }
 
     pub(super) fn implicit_next(

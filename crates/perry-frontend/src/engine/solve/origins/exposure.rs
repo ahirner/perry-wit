@@ -1,5 +1,4 @@
-//! Exposed storage is indexed in the scope that can name it. Calls substitute
-//! those names before a retained operation can reach the caller's objects.
+//! Unknown code can read and write every exposed object.
 use super::*;
 use crate::engine::{solve::property::Needs, types::PropertiesId};
 
@@ -33,12 +32,15 @@ impl Solver<'_, '_> {
     }
 
     fn expose_object(&mut self, id: OriginId, pending: &mut Vec<Members>) {
-        if self.facts.origins.objects[id].visibility.exposed() {
+        let object = &mut self.facts.origins.objects[id];
+        if std::mem::replace(&mut object.exposed, true) {
             return;
         }
-        self.facts.publish(id);
-        self.facts.origins.objects[id].visibility = Visibility::Exposed;
+        if !object.is_name() {
+            self.facts.reach_unknown(id);
+        }
         self.facts.mark(Fact::Origin(id));
+        self.facts.publish_property(id, Data, Property::Any);
         if let Some(object) = self.allocated_object(id) {
             self.types.unlist(object);
         }
@@ -102,36 +104,18 @@ impl Solver<'_, '_> {
         }
     }
 
-    fn reconfigure(&mut self, base: OriginId, key: Property) {
-        match self.facts.origins.objects[base].name {
-            Origin::Alloc(_) => {
-                let object = self.allocated_object(base);
-                let affects = match object.and_then(|object| self.types.layout(object)) {
-                    None | Some(Layout::Tuple(_) | Layout::Array(_)) => self.affects_array(key),
-                    Some(Layout::Record(slots)) => {
-                        object.inspect(|&object| self.types.unlist(object));
-                        self.reaches(key, slots)
-                    }
-                    _ => false,
-                };
-                if affects {
-                    self.facts.require_properties(base);
-                }
+    pub(super) fn reconfigure(&mut self, base: OriginId, key: Property) {
+        let object = self.allocated_object(base);
+        let affects = match object.and_then(|object| self.types.layout(object)) {
+            None | Some(Layout::Tuple(_) | Layout::Array(_)) => self.affects_array(key),
+            Some(Layout::Record(slots)) => {
+                object.inspect(|&object| self.types.unlist(object));
+                self.reaches(key, slots)
             }
-            name => {
-                let array = self.affects_array(key);
-                if array {
-                    self.facts.require_properties(base);
-                }
-                if let Origin::Input(owner, _) = name
-                    && self.body(owner).is_detached()
-                {
-                    self.facts.modified(Change::Descriptor, key);
-                    if array {
-                        self.facts.add_source(DynamicSource::ReconfiguredArray);
-                    }
-                }
-            }
+            _ => false,
+        };
+        if affects {
+            self.facts.require_properties(base);
         }
     }
 
@@ -161,6 +145,9 @@ impl Solver<'_, '_> {
                 }
             }
         }
+        if let Some(write) = key.write(base.origin) {
+            self.record_effect(owner, write);
+        }
         self.publish_write(owner, base, key, value);
     }
 
@@ -179,17 +166,15 @@ impl Solver<'_, '_> {
                 }
                 return;
             }
+            if !solver.facts.origins.objects[base].is_name() {
+                return;
+            }
             let slot = solver
                 .facts
                 .slot(Target::Named(base), Selector::Reshaped(needs));
-            solver.record_timing(Fact::Storage(slot));
             solver
                 .facts
                 .write_slot(solver.types, slot, Value::scalar(Ty::VOID));
-            let body = solver.facts.origins.owner(name);
-            if solver.body(body).is_detached() {
-                solver.reshape_dynamic(needs);
-            }
         });
     }
 
@@ -207,15 +192,6 @@ impl Solver<'_, '_> {
             }
         });
         let origin = base.origin;
-        let target = match origin {
-            Provenance::Known(Members::One(id))
-                if matches!(self.facts.origins.objects[id].name, Origin::Alloc(_)) =>
-            {
-                Some(id)
-            }
-            _ => None,
-        };
-        let site = self.body(owner);
         let native = key == Selector::Prototype && self.may_resolve_natively(base);
         let receivers = self.written_objects(base);
         if !matches!(key, Member(_, Property::Element | Property::Item(_))) {
@@ -226,14 +202,13 @@ impl Solver<'_, '_> {
             self.facts.reach(written);
         }
         self.facts.changes.install(
-            site,
+            self.runs_natively(owner),
             origin,
             key.change(self.types, &receivers, native),
             &mut self.facts.subscriptions,
             &mut self.facts.pending,
         );
-        let write = self.write_effect(origin, target, key);
-        self.update_storage(owner, origin, key, value, write);
+        self.update_storage(owner, origin, key, value, true);
     }
 
     /// The types of the objects that a write can change. Origins list them where the type does not.
@@ -252,35 +227,11 @@ impl Solver<'_, '_> {
             .unwrap_or_else(|| types.to_vec())
     }
 
-    pub(super) fn body(&self, id: InstanceId) -> property::Body {
-        let instance = &self.instances[id];
-        property::Body {
-            invocation: instance.invocation,
-            runtime: self.index.in_runtime(instance.template),
-            constructor: self
-                .index
-                .view(instance.template)
-                .kind
-                .constructs_instance(),
-            hosted: instance.hosted,
-        }
-    }
-
     pub(super) fn apply_residual(&mut self, owner: InstanceId, key: Selector, value: Value) {
-        let write = self.write_effect(Provenance::UNKNOWN, None, key);
-        self.update_storage(owner, Provenance::UNKNOWN, key, value, write);
-    }
-
-    fn write_effect(
-        &self,
-        origin: Provenance,
-        target: Option<OriginId>,
-        key: Selector,
-    ) -> Option<Write> {
-        match key {
-            Selector::Capture(local) => Some(Write::Local(self.index.locals.rows[local].id)),
-            _ => key.write(origin.is_open(), target),
+        if let Some(write) = key.write(Provenance::UNKNOWN) {
+            self.record_effect(owner, write);
         }
+        self.update_storage(owner, Provenance::UNKNOWN, key, value, true);
     }
 
     pub(in crate::engine::solve) fn store(
@@ -290,7 +241,7 @@ impl Solver<'_, '_> {
         key: Selector,
         value: Value,
     ) {
-        self.update_storage(owner, bases, key, value, None);
+        self.update_storage(owner, bases, key, value, false);
     }
 
     fn update_storage(
@@ -299,39 +250,15 @@ impl Solver<'_, '_> {
         bases: Provenance,
         key: Selector,
         value: Value,
-        write: Option<Write>,
+        rewrite: bool,
     ) {
-        if let Some(write) = write {
-            self.record_effect(owner, write);
-        }
         if value == Value::pending(Ty::BOTTOM) && !matches!(key, Selector::Capture(_)) {
             return;
         }
         self.for_origins(bases, |solver, base| {
             let slot = solver.facts.slot(Target::Named(base), key);
-            if write.is_some()
-                || !matches!(solver.facts.origins.objects[base].name, Origin::Alloc(_))
-            {
-                solver.record_timing(Fact::Storage(slot));
-            }
-            // Escaping closures and exports can write a capture without a call in the
-            // allocating body. Constrain its physical field without importing a foreign port.
-            if !matches!(solver.facts.origins.objects[base].name, Origin::Alloc(_))
-                && (matches!(key, Member(Data, _) | Selector::Absent(_))
-                    || key.reconfigured().is_some())
-            {
-                let targets = solver.denoted_objects(owner, Provenance::one(base));
-                solver.for_origins(targets, |solver, target| {
-                    if let Some(property) = key.reconfigured() {
-                        solver.reconfigure(target, property);
-                        return;
-                    }
-                    let storage = solver.facts.slot(Target::Named(target), key);
-                    solver.record_timing(Fact::Storage(storage));
-                    if solver.write_loc(storage, value.ty) {
-                        solver.constrain_layout(target, key, value.ty);
-                    }
-                });
+            if rewrite || !solver.facts.creates(owner, base) {
+                solver.facts.rewrite(slot);
             }
             if let Some(property) = key.reconfigured() {
                 solver.reconfigure(base, property);
@@ -340,7 +267,7 @@ impl Solver<'_, '_> {
                 return;
             }
             solver.constrain_layout(base, key, value.ty);
-            if solver.facts.origins.objects[base].visibility.exposed() {
+            if solver.facts.origins.objects[base].exposed {
                 solver.expose(value.origin);
                 solver.observe_exposed_slot(key, value.ty);
             }
@@ -351,10 +278,21 @@ impl Solver<'_, '_> {
             {
                 self.facts.add_source(DynamicSource::ReconfiguredArray);
             }
-            let slot = self.facts.slot(Target::Residual(owner), key);
-            self.record_timing(Fact::Storage(slot));
+            if !key.erases_origin() {
+                self.note_unknown_write(key, value.ty);
+            }
+            let slot = self.facts.slot(Target::Residual, key);
             self.expose(value.origin);
             self.facts.write_slot(self.types, slot, key.residual(value));
+        }
+    }
+
+    fn note_unknown_write(&mut self, key: Selector, ty: Ty) {
+        let ty = self.types.canonical(ty);
+        let known = self.facts.origins.unknown_writes.entry(key).or_default();
+        if known.iter().all(|&known| self.types.canonical(known) != ty) {
+            known.push(ty);
+            self.facts.mark(Target::Residual.fact());
         }
     }
 
@@ -366,7 +304,7 @@ impl Solver<'_, '_> {
     }
 
     /// A write through any reference to an allocated object changes the layout of the object.
-    fn constrain_layout(&mut self, target: OriginId, key: Selector, value: Ty) {
+    pub(super) fn constrain_layout(&mut self, target: OriginId, key: Selector, value: Ty) {
         let Some(object) = self.allocated_object(target) else {
             return;
         };

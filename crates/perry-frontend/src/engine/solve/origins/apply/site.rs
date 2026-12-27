@@ -63,10 +63,10 @@ impl<'h> Solver<'h, '_> {
         if (parent.is_none() || constructor.is_none())
             && let Some(init) = initializer
         {
-            self.apply_instance(actuals, Role::Call(0), init);
+            self.apply_instance(actuals, init);
         }
         if let Some(target) = constructor {
-            let returned = self.apply_instance(actuals, Role::Call(1), target);
+            let returned = self.apply_instance(actuals, target);
             self.facts.origins.join(actuals.receiver, returned)
         } else {
             actuals.receiver
@@ -96,7 +96,7 @@ impl<'h> Solver<'h, '_> {
                 reject: Some(frame),
                 ..actuals
             };
-            let result = solver.apply_instance(request, Role::Call(0), solver.boxed[arm].target);
+            let result = solver.apply_instance(request, solver.boxed[arm].target);
             solver.store(site.owner, frame, Selector::Step, Value::dynamic(result));
         });
     }
@@ -116,7 +116,7 @@ impl<'h> Solver<'h, '_> {
         if self
             .builtin_row(arm)
             .is_some_and(|row| row.home == Home::FunctionPrototype)
-            && !self.can_call(site.owner, bases, CallProbe::Known)
+            && !self.can_call(site.owner, bases)
         {
             return own;
         }
@@ -146,7 +146,7 @@ impl<'h> Solver<'h, '_> {
             self.facts
                 .write_origin(self.instances[owner].return_loc, actuals.receiver);
             if let Some(init) = self.class_insts[class].initializer {
-                self.apply_instance(actuals, Role::Call(0), init);
+                self.apply_instance(actuals, init);
             }
             return Some(actuals.receiver);
         }
@@ -208,11 +208,9 @@ impl<'h> Solver<'h, '_> {
                 let key = match method {
                     StaticMethod::Resolve(Settlement::Native(_)) => return Some(value.origin),
                     StaticMethod::Resolve(Settlement::Thenable(target)) => {
-                        return Some(self.apply_instance(
-                            actuals.arguments(&[value], None),
-                            Role::Call(0),
-                            target,
-                        ));
+                        return Some(
+                            self.apply_instance(actuals.arguments(&[value], None), target),
+                        );
                     }
                     StaticMethod::Reject => Selector::Rejected,
                     _ => Selector::Fulfilled,
@@ -250,7 +248,6 @@ impl<'h> Solver<'h, '_> {
                             args: &[self.input_at(site, input)],
                             ..actuals
                         },
-                        Role::Call(0),
                         target,
                     );
                 }
@@ -270,11 +267,11 @@ impl<'h> Solver<'h, '_> {
                     Expr::Unary { operand, .. } => [Some(operand), None],
                     _ => [None, None],
                 };
-                for (i, (target, operand)) in conversions.into_iter().zip(operands).enumerate() {
+                for (target, operand) in conversions.into_iter().zip(operands) {
                     if let Some(target) = target {
                         actuals.receiver = operand
                             .map_or(Provenance::UNKNOWN, |op| self.input_at(site, op).origin);
-                        self.apply_instance(actuals, Role::Call(i), target);
+                        self.apply_instance(actuals, target);
                     }
                 }
                 Some(Provenance::EMPTY)
@@ -309,11 +306,7 @@ impl<'h> Solver<'h, '_> {
                 self.read_home(owner, home);
                 let frame = self.facts.builtin(owner, index, home);
                 if let Some(target) = driver {
-                    let requests = self.apply_instance(
-                        actuals.arguments(&[step], None),
-                        Role::Call(0),
-                        target,
-                    );
+                    let requests = self.apply_instance(actuals.arguments(&[step], None), target);
                     self.drive_frame(actuals, frame, requests);
                     self.drive_frame(actuals, step.origin, step.origin);
                 } else {
@@ -326,8 +319,7 @@ impl<'h> Solver<'h, '_> {
                     return None;
                 };
                 let value = self.input_at(site, inner);
-                let promise =
-                    self.apply_instance(actuals.arguments(&[value], None), Role::Call(0), target);
+                let promise = self.apply_instance(actuals.arguments(&[value], None), target);
                 Some(self.resume_value(site, promise, None))
             }
             Promise { executor, .. } => {
@@ -378,16 +370,14 @@ impl<'h> Solver<'h, '_> {
                     }
                 };
                 actuals.receiver = self.input_at(site, base).origin;
-                let origin = call
-                    .getter()
-                    .map(|get| self.apply_instance(actuals, Role::Call(0), get));
+                let origin = call.getter().map(|get| self.apply_instance(actuals, get));
                 let arg = match access {
                     hir_compat::Access::Assign(value) => self.input_at(site, value),
                     hir_compat::Access::Update { .. } => Value::scalar(result),
                     _ => return origin,
                 };
                 if let Some(set) = call.setter() {
-                    self.apply_instance(actuals.arguments(&[arg], None), Role::Call(1), set);
+                    self.apply_instance(actuals.arguments(&[arg], None), set);
                 }
                 Some(arg.origin)
             }
@@ -444,7 +434,7 @@ impl<'h> Solver<'h, '_> {
                 }
                 let (args, spread) =
                     self.operands_for(site, Arguments::Plain(member.access.arguments()));
-                Some(self.invoke(actuals.arguments(&args, spread), Role::Call(0)))
+                Some(self.invoke(actuals.arguments(&args, spread), Role::Call))
             }
             Call(target) | Forward { target, .. } => {
                 let args = if let Some(call) = resolution.source_call(expr) {

@@ -39,11 +39,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.index.expressions.symbol(self.decls, expr)?.class_id()
     }
 
-    pub(super) fn captured_variable(&mut self, class: ClassId, index: u32) -> LocId {
-        *(self.class_captures.entry((class, index)))
-            .or_insert_with(|| self.facts.alloc(Ty::DYNAMIC))
-    }
-
     pub(super) fn eval_captures(
         &mut self,
         s: &mut EvalState,
@@ -57,9 +52,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let (environment, slot) = self.captured_slot(s.inst, class, index);
                 let origin = self.operand(value).origin;
                 self.store(s.inst, environment, slot, Value::dynamic(origin));
-                let variable = self.captured_variable(class, index);
-                let objects = self.denoted_objects(s.inst, origin);
-                self.facts.write_origin(variable, objects);
             }
         }
         Ok(())

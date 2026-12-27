@@ -216,18 +216,6 @@ pub broadcast proof fn interned<K: Contents>(t: &Table<K>, a: NameId, b: NameId)
     ensures #[trigger] t.spelling(a) == #[trigger] t.spelling(b) ==> a == b,
 {}
 
-#[derive(Clone, Copy)]
-pub struct Supplied<'a, V> { pub args: &'a [V], pub spread: Option<usize> }
-#[derive(Clone, Copy)]
-pub struct Invocation(u8);
-impl Invocation {
-    pub uninterp spec fn native(self, runtime: bool) -> bool;
-    pub uninterp spec fn dispatched(self) -> bool;
-    #[verifier::external_body]
-    pub fn runs_natively(self, runtime: bool) -> bool returns self.native(runtime) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn boxed(self) -> bool returns self.dispatched() { unimplemented!() }
-}
 }
 pub mod sealed { pub(crate) trait MintIdx: super::Idx { fn from_usize(n: usize) -> Self; } }
 pub mod context { use vstd::prelude::*; verus! { pub struct Context; } }

@@ -437,7 +437,7 @@ fn boxed_iterator_leaves_typed_array_iteration_native() -> Result<()> {
     let source = r#"
 export function run(n: number) {
     const changed = new Int32Array([n]);
-    const untouched = new Int32Array([n]);
+    const untouched = new Float64Array([n]);
     const alias = changed;
     Object.assign(alias, { [Symbol.iterator]() { return [3].values(); } });
     let total = 0;

@@ -2,8 +2,8 @@
 use super::*;
 use crate::engine::plans::{SiteRows, lookup};
 use crate::engine::types::{
-    Bitmap, EdgeId, ExprIdx, Interned, InvocationId, KeySpan, Keyed, NameId, OriginId, OriginNode,
-    OriginSetId, OriginSets, OriginUnion, OriginWord, ProjectionId, SubstitutionId,
+    Bitmap, ExprIdx, InvocationId, KeySpan, Keyed, NameId, OriginId, OriginNode, OriginSetId,
+    OriginSets, OriginUnion, OriginWord, ProjectionId,
 };
 use perry_mir::join::Monotone;
 use rustc_hash::{FxBuildHasher, FxHashMap};
@@ -15,7 +15,7 @@ pub(super) use super::property::{
 
 type PropertySet = indexmap::IndexSet<(Part, Property), FxBuildHasher>;
 
-use super::sites::{ArgumentPack, Edge, Operation, Role, Site};
+use super::sites::{ArgumentPack, Operation, Role, Site};
 
 mod apply;
 mod exposure;
@@ -54,6 +54,11 @@ impl Provenance {
     }
 }
 
+/// The owner of the objects that exist once in a program.
+fn everywhere() -> InstanceId {
+    IdxVec::<InstanceId, ()>::default().next_id()
+}
+
 #[derive(Clone, Copy)]
 enum PropertyOp {
     Get,
@@ -75,6 +80,8 @@ enum Port {
     Pack(ArgumentPack),
     Receiver,
     Binding(LocalIdx),
+    /// Every object that unknown code can reach.
+    Unknown,
     Global,
     Class(ClassId, ClassHome),
     Function(BoxedId),
@@ -85,25 +92,6 @@ impl Site {
         match self.operation {
             Operation::Expression(index) | Operation::Keyed(index, _) => Some(index),
             _ => None,
-        }
-    }
-
-    fn import(self, edge: EdgeId) -> Self {
-        let context = match self.context {
-            None => (edge, None),
-            Some((parent, _)) => (edge, Some(parent)),
-        };
-        Self {
-            context: Some(context),
-            ..self
-        }
-    }
-
-    fn allocate_at(self, edge: EdgeId, call: Site) -> Self {
-        match (call.context, self.context) {
-            (None, _) => self.import(edge),
-            (Some((outer, _)), None) => self.import(edge).import(outer),
-            (Some((outer, _)), Some(_)) => self.import(outer),
         }
     }
 }
@@ -119,22 +107,13 @@ struct InvocationKey {
 #[derive(Clone, Copy)]
 struct InvocationInputs {
     outcome: OriginId,
-    known: LocId,
-    deferred: LocId,
+    function: LocId,
     receiver: LocId,
     args: LocationSpan,
 }
 
-use slots::{Object, Origin, Visibility};
+use slots::{Object, Origin};
 impl Origin {
-    fn caller_binding(self) -> bool {
-        matches!(
-            self,
-            Self::Input(_, Port::Parameter(_))
-                | Self::Load(_, Selector::Capture(_) | Selector::Member(Part::Data, _), _)
-        )
-    }
-
     fn identity(self) -> Origin<()> {
         match self {
             Self::Input(owner, port) => Origin::Input(owner, port),
@@ -164,20 +143,22 @@ impl Slots {
 
 #[derive(Default)]
 pub(super) struct Scope {
-    transfers: apply::Transfers,
-    outputs: Vec<OriginId>,
-    residual: Option<ProjectionId>,
+    ports: Vec<(Port, OriginId)>,
+    pub(super) open: bool,
+    /// Unknown code calls no built-in function.
+    pub(super) builtin: bool,
 }
 
 impl Object {
     fn new(name: Origin) -> Self {
         Self {
             name,
-            visibility: Visibility::Private,
-            calls: [Interest::Idle; 2],
+            exposed: false,
+            calls: Interest::Idle,
             properties: Interest::Idle,
             slots: None,
-            rev: 0,
+            feeds: None,
+            denotes: None,
         }
     }
 }
@@ -228,34 +209,30 @@ pub(super) struct Origins {
     index: hashbrown::HashTable<OriginId>,
     objects: IdxVec<OriginId, Object>,
     slots: Slots,
+    residual: Option<ProjectionId>,
+    /// What unknown code writes to the objects that it reaches. A slot joins the types of its
+    /// writes, and a dynamic value would hide the others.
+    unknown_writes: indexmap::IndexMap<Selector, Vec<Ty>, FxBuildHasher>,
     pub(super) scopes: IdxVec<InstanceId, Scope>,
     sets: OriginSets,
     scratch: OriginUnion,
-    substitutions: apply::Substitutions,
-    edges: Interned<EdgeId, Edge, FxBuildHasher>,
-    images: FxHashMap<(EdgeId, OriginId), LocId>,
-    slot_owners: IdxVec<LocId, Option<OriginId>>,
-    load_targets: FxHashMap<(EdgeId, OriginId), OriginId>,
+    /// The slots that code writes after it created their object.
+    rewritten: BitSet,
     inventories: inventory::Inventories,
     literals: BitSet,
     exposed_sets: Bitmap,
-    /// The objects of enclosing bodies that a load from a class environment denotes. They keep
-    /// their owner, so the loading body only widens their layout.
-    enclosing: FxHashMap<OriginId, LocId>,
     calls: Keyed<InvocationId, InvocationKey, InvocationInputs, FxBuildHasher>,
 }
 
 struct Targets {
     ids: walk::Walk,
-    reader: InstanceId,
     residual: bool,
 }
 
 impl Provenance {
-    fn targets(self, reader: InstanceId) -> Targets {
+    fn targets(self) -> Targets {
         Targets {
             ids: self.members().walk(),
-            reader,
             residual: self.is_open(),
         }
     }
@@ -266,11 +243,10 @@ impl Targets {
     fn next(&mut self, origins: &Origins) -> Option<Target> {
         if let Some(id) = self.ids.next(&origins.sets) {
             let object = &origins.objects[id];
-            debug_assert_eq!(origins.owner(object.name), self.reader);
-            self.residual |= object.visibility.exposed();
+            self.residual |= object.exposed;
             Some(Target::Named(id))
         } else {
-            std::mem::take(&mut self.residual).then_some(Target::Residual(self.reader))
+            std::mem::take(&mut self.residual).then_some(Target::Residual)
         }
     }
 }
@@ -287,18 +263,8 @@ fn same_origin_identity(name: Origin, key: Origin<()>) -> bool {
 }
 
 impl Origins {
-    pub(super) fn retire_instance(&mut self, id: InstanceId) {
-        self.scopes[id].transfers = Default::default();
-    }
-
-    pub(super) fn sizes(&self) -> [usize; 5] {
-        [
-            self.objects.len(),
-            self.sets.len(),
-            self.slots.len(),
-            self.edges.len(),
-            self.images.len(),
-        ]
+    pub(super) fn sizes(&self) -> [usize; 2] {
+        [self.objects.len(), self.slots.len()]
     }
 
     fn find(&self, key: Origin<()>) -> Option<OriginId> {
@@ -309,13 +275,16 @@ impl Origins {
             .copied()
     }
 
+    pub(super) fn caller(&self, call: InvocationId) -> InstanceId {
+        self.calls.row_at(call).0.site.owner
+    }
+
     fn owner(&self, name: Origin) -> InstanceId {
         match name {
-            Origin::Input(owner, _) | Origin::Load(Site { owner, .. }, ..) => owner,
+            Origin::Input(owner, _)
+            | Origin::Load(Site { owner, .. }, ..)
+            | Origin::Alloc(Site { owner, .. }) => owner,
             Origin::Invoke(id) => self.calls[id].site.owner,
-            Origin::Alloc(site) => site
-                .context
-                .map_or(site.owner, |(edge, _)| self.edges[edge].caller),
         }
     }
 
@@ -324,6 +293,7 @@ impl Origins {
         std::iter::from_fn(move || rows.entry(&self.slots))
     }
 
+    #[cfg(test)]
     fn lookup(&self, base: OriginId, key: Selector) -> Option<LocId> {
         self.slots
             .get(&(Target::Named(base), key))
@@ -333,13 +303,17 @@ impl Origins {
     fn head(&self, target: Target) -> Option<ProjectionId> {
         match target {
             Target::Named(id) => self.objects[id].slots,
-            Target::Residual(owner) => self.scopes[owner].residual,
+            Target::Residual => self.residual,
         }
     }
 
     fn ids(&self, origin: Provenance) -> impl Iterator<Item = OriginId> {
         let mut ids = origin.members().walk();
         std::iter::from_fn(move || ids.next(&self.sets))
+    }
+
+    fn may_be(&self, origin: Provenance, id: OriginId) -> bool {
+        origin.is_open() || self.ids(origin).any(|other| other == id)
     }
 
     #[inline]
@@ -377,6 +351,20 @@ impl Origins {
                 }
             }
         }
+    }
+
+    /// An open set stands for every exposed object without listing it.
+    pub(super) fn absorb(&mut self, origin: Provenance) -> Provenance {
+        if !origin.is_open() || origin.members() == Members::Empty {
+            return origin;
+        }
+        let private: Vec<_> = self
+            .ids(origin)
+            .filter(|&id| !self.objects[id].exposed)
+            .map(Provenance::one)
+            .collect();
+        let private = self.union(&private);
+        self.join(Provenance::UNKNOWN, private)
     }
 
     /// Intern only the final set, even when a projection reads many overlapping slots.
@@ -432,6 +420,10 @@ impl Reader {
                 origins.calls[call].site.owner,
                 Some(Point::Invocation(call)),
             ),
+            Self::Name(id) => (
+                origins.owner(origins.objects[id].name),
+                Some(Point::Name(id)),
+            ),
         }
     }
 }
@@ -443,9 +435,16 @@ impl Facts {
         }
         for (id, key, inputs) in self.origins.calls.rows() {
             if Reader::Body(key.site.owner).pending(work)
-                && self.values[inputs.known].origin != Provenance::Pending
+                && self.values[inputs.function].origin != Provenance::Pending
             {
                 work.insert(Reader::Callback(id));
+            }
+        }
+        for (id, object) in self.origins.objects.iter_enumerated() {
+            if object.denotes.is_some()
+                && Reader::Body(self.origins.owner(object.name)).pending(work)
+            {
+                work.insert(Reader::Name(id));
             }
         }
     }
@@ -456,8 +455,7 @@ impl Facts {
         }
         let inputs = InvocationInputs {
             outcome: self.origins.objects.next_id(),
-            known: self.alloc(Ty::BOTTOM),
-            deferred: self.alloc(Ty::BOTTOM),
+            function: self.alloc(Ty::BOTTOM),
             receiver: self.alloc(Ty::BOTTOM),
             args: self.alloc_locations(std::iter::repeat_n(Ty::BOTTOM, key.arity)),
         };
@@ -481,6 +479,22 @@ impl Facts {
         }
     }
 
+    /// Whether the origin only names objects. A member of the global object is one itself.
+    fn is_name(&self, name: Origin) -> bool {
+        match name {
+            Origin::Input(_, port) => matches!(
+                port,
+                Port::Parameter(_) | Port::Receiver | Port::Binding(_) | Port::Unknown
+            ),
+            Origin::Load(_, Member(Data, Property::Field(_)), Members::One(base)) => !matches!(
+                self.origins.objects[base].name,
+                Origin::Input(_, Port::Global)
+            ),
+            Origin::Load(..) => true,
+            Origin::Alloc(_) | Origin::Invoke(_) => false,
+        }
+    }
+
     fn intern(&mut self, name: Origin) -> OriginId {
         if let Origin::Invoke(call) = name {
             return self.origins.calls.row_at(call).1.outcome;
@@ -493,6 +507,16 @@ impl Facts {
             return id;
         }
         let id = self.origins.objects.push(Object::new(name));
+        if self.is_name(name) {
+            let denotes = self.alloc(Ty::BOTTOM);
+            self.origins.objects[id].denotes = Some(denotes);
+            if matches!(name, Origin::Input(..)) {
+                let builtin = self.origins.scopes[self.origins.owner(name)].builtin;
+                let feeds = self.alloc(if builtin { Ty::BOTTOM } else { Ty::DYNAMIC });
+                self.origins.objects[id].feeds = Some(feeds);
+            }
+            self.pending.insert(Reader::Name(id));
+        }
         self.origins
             .index
             .insert_unique(FxBuildHasher.hash_one(key), id, |&origin| {
@@ -509,8 +533,58 @@ impl Facts {
         self.allocation(Site::new(owner, Operation::Builtin(home, Some(index))))
     }
 
+    pub(super) fn creates(&self, body: InstanceId, id: OriginId) -> bool {
+        matches!(self.origins.objects[id].name, Origin::Alloc(site) if site.owner == body)
+    }
+
+    /// Unknown code is one more name. It stands for the objects that it can reach.
+    pub(super) fn reach_unknown(&mut self, id: OriginId) {
+        let unknown = self.intern(Origin::Input(everywhere(), Port::Unknown));
+        if let Some(objects) = self.origins.objects[unknown].denotes {
+            self.write_origin(objects, Provenance::one(id));
+        }
+    }
+
+    pub(super) fn open_ports(&mut self, owner: InstanceId) {
+        if self.origins.scopes[owner].builtin
+            || std::mem::replace(&mut self.origins.scopes[owner].open, true)
+        {
+            return;
+        }
+        for i in 0..self.origins.scopes[owner].ports.len() {
+            self.open_port(self.origins.scopes[owner].ports[i].1);
+        }
+    }
+
+    fn open_port(&mut self, id: OriginId) {
+        let loc = match self.origins.objects[id].feeds {
+            Some(feeds) => feeds,
+            None => self.slot(Target::Named(id), Member(Data, Property::Element)),
+        };
+        self.write_origin(loc, Provenance::UNKNOWN);
+    }
+
+    fn register_port(&mut self, owner: InstanceId, port: Port, id: OriginId) {
+        if self.origins.scopes[owner].ports.iter().any(|p| p.0 == port) {
+            return;
+        }
+        self.origins.scopes[owner].ports.push((port, id));
+        if self.origins.scopes[owner].open {
+            self.open_port(id);
+        }
+        self.mark(Fact::Interface(owner));
+    }
+
     fn input(&mut self, owner: InstanceId, port: Port) -> Provenance {
-        Provenance::one(self.intern(Origin::Input(owner, port)))
+        let id = match port {
+            Port::Global | Port::Class(..) | Port::Function(_) => {
+                return Provenance::one(self.intern(Origin::Input(everywhere(), port)));
+            }
+            Port::Pack(pack) => self.intern(Origin::Alloc(Site::new(owner, Operation::Pack(pack)))),
+            _ => self.intern(Origin::Input(owner, port)),
+        };
+        self.register_port(owner, port, id);
+        Provenance::one(id)
     }
 
     fn slot(&mut self, target: Target, key: Selector) -> LocId {
@@ -519,36 +593,28 @@ impl Facts {
         }
         let next = self.origins.head(target);
         let slot = self.alloc(Ty::BOTTOM);
-        if let Target::Named(id) = target {
-            *self.origins.slot_owners.slot(slot) = Some(id);
-        }
         let id = slots::link(&mut self.origins.slots, target, key, slot, next);
         let head = Some(id);
         self.mark(target.fact());
-        if key == Selector::Prototype {
-            let owner = match target {
-                Target::Named(id) => self.origins.owner(self.origins.objects[id].name),
-                Target::Residual(owner) => owner,
-            };
-            self.subscriptions.announce(
-                &mut self.pending,
-                Fact::Prototypes(owner),
-                Some(Execution::Initial),
-            );
-        }
         match target {
             Target::Named(id) => {
+                if key == Selector::Prototype && !self.origins.objects[id].is_name() {
+                    self.add_source(DynamicSource::AssignedPrototype);
+                }
                 self.origins.objects[id].slots = head;
                 if let Member(part, name) = key {
                     self.publish_property(id, part, name);
                 }
-                if next.is_none() && !matches!(self.origins.objects[id].name, Origin::Invoke(_)) {
-                    self.publish(id);
-                }
             }
-            Target::Residual(owner) => self.origins.scopes[owner].residual = head,
+            Target::Residual => self.origins.residual = head,
         }
         slot
+    }
+
+    fn rewrite(&mut self, slot: LocId) {
+        if self.origins.rewritten.insert(slot.index()) {
+            self.mark(Fact::Storage(slot));
+        }
     }
 
     fn interest(
@@ -561,55 +627,11 @@ impl Facts {
         if !state.advance(offer) {
             return *state;
         }
-        if offer == Interest::Waiting && !matches!(self.origins.objects[id].name, Origin::Invoke(_))
-        {
-            self.publish(id);
-        }
         self.mark(Fact::Origin(id));
         offer
     }
 
-    fn publish(&mut self, id: OriginId) {
-        let object = &self.origins.objects[id];
-        // Allocations travel with the return, throw or store that reaches them.
-        if !matches!(object.name, Origin::Alloc(_))
-            && matches!(object.visibility, Visibility::Private)
-        {
-            let owner = self.origins.owner(object.name);
-            self.origins.scopes[owner].outputs.push(id);
-            self.origins.objects[id].visibility = Visibility::Output;
-            self.mark(Fact::Effects(owner));
-        }
-    }
-
-    pub(super) fn bump_origin_rev(&mut self, fact: Fact) {
-        match fact {
-            Fact::Origin(id) => {
-                let rev = &mut self.origins.objects[id].rev;
-                *rev = rev.saturating_add(1);
-            }
-            Fact::Storage(loc) => {
-                if let Some(id) = self.origins.slot_owners.get(loc).copied().flatten() {
-                    let rev = &mut self.origins.objects[id].rev;
-                    *rev = rev.saturating_add(1);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    // Every call context shares the representation emitted at one allocation site.
-    fn storage_owner(&mut self, base: OriginId) -> OriginId {
-        match self.origins.objects[base].name {
-            Origin::Alloc(site) if site.context.is_some() => {
-                self.intern(Origin::Alloc(Site::new(site.owner, site.operation)))
-            }
-            _ => base,
-        }
-    }
-
     fn require_properties(&mut self, base: OriginId) {
-        let base = self.storage_owner(base);
         self.interest(base, Interest::Ready, |o| &mut o.properties);
     }
 
@@ -619,13 +641,12 @@ impl Facts {
         let mut exposed = origin.is_open();
         let mut bases = origin.members().walk();
         while let Some(base) = bases.next(&self.origins.sets) {
-            let base = self.storage_owner(base);
             let object = &self.origins.objects[base];
             if object.properties == Interest::Ready {
                 return true;
             }
-            exposed |= object.visibility.exposed();
-            if object.name.caller_binding() {
+            exposed |= object.exposed;
+            if object.is_name() {
                 self.interest(base, Interest::Waiting, |o| &mut o.properties);
             }
             self.subscriptions.read(reader, Fact::Origin(base));

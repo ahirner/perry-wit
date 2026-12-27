@@ -1,11 +1,7 @@
-//! Instantiate the reachable part of an instance's graph at an executing call.
-//! Code lookup, including looking up a witness, never imports a store.
+//! A call passes the objects of its operands to the names of the callee.
 use super::*;
 
-mod import;
 mod site;
-use import::Application;
-pub(super) use import::{Substitutions, Transfers};
 
 use sites::Actuals;
 
@@ -25,22 +21,6 @@ impl<'a> Actuals<'a> {
     }
 }
 
-enum Callee {
-    Local,
-    Supplied,
-}
-
-impl Origins {
-    fn has_no_transfer(&self, id: OriginId) -> bool {
-        let object = &self.objects[id];
-        object.slots.is_none()
-            && !object.visibility.exposed()
-            && object.properties != Interest::Waiting
-            && !object.calls.contains(&Interest::Waiting)
-            && !self.inventories.has_demands(id)
-    }
-}
-
 impl Solver<'_, '_> {
     pub(in crate::engine::solve) fn request_call(
         &mut self,
@@ -52,7 +32,7 @@ impl Solver<'_, '_> {
         let Some(reader) = caller else {
             return Ok((target, Ty::BOTTOM));
         };
-        let (result, _) = self.subscribed_value(reader, self.instances[target].return_loc);
+        let result = self.subscribed_value(reader, self.instances[target].return_loc);
         // A specialization returns the caller's own object for the parameter that names it.
         if self.types.object_of(result.ty).is_some()
             && let Provenance::Known(Members::One(id)) = result.origin
@@ -86,9 +66,9 @@ impl Solver<'_, '_> {
         &mut self,
         reader: InstanceId,
         loc: LocId,
-    ) -> (Value, Delivery) {
-        let delivery = self.facts.subscriptions.read(reader, Fact::Storage(loc));
-        (self.facts.values[loc], delivery)
+    ) -> Value {
+        self.facts.subscriptions.read(reader, Fact::Storage(loc));
+        self.facts.values[loc]
     }
 
     fn propagate_rejection(
@@ -131,7 +111,6 @@ impl Solver<'_, '_> {
                     reject: Some(dest),
                     ..Actuals::plain(site, &[Value::dynamic(source)])
                 },
-                Role::Call(0),
                 target,
             ),
         };
@@ -148,6 +127,18 @@ impl Solver<'_, '_> {
         let site = actuals.site;
         let sent = input.copied().unwrap_or(Value::scalar(Ty::VOID));
         self.store(site.owner, frame, Selector::Sent, sent);
+        let frames = self.denoted(site.owner, frame);
+        if frames.is_open() {
+            self.record_effect(site.owner, Write::Reentry);
+        }
+        // The body that creates a frame also runs its steps.
+        self.for_origins(frames, |solver, id| {
+            let body = solver
+                .facts
+                .origins
+                .owner(solver.facts.origins.objects[id].name);
+            solver.record_effect(site.owner, Write::Body(body));
+        });
         if kind == builtins::GeneratorKind::Sync {
             let reason = self.load(site, frame, Selector::Rejected);
             self.propagate_rejection(site.owner, actuals.reject, Value::dynamic(reason));
@@ -179,50 +170,36 @@ impl Solver<'_, '_> {
         }
     }
 
-    fn can_call(&mut self, reader: InstanceId, bases: Provenance, probe: CallProbe) -> bool {
-        if probe == CallProbe::Opaque && bases.may_be_opaque() {
-            return true;
-        }
+    fn can_call(&mut self, reader: InstanceId, bases: Provenance) -> bool {
         let mut ids = bases.members().walk();
         while let Some(id) = ids.next(&self.facts.origins.sets) {
-            if self.call_target(reader, id, probe).is_some() {
+            if !self.facts.origins.objects[id].is_name() {
+                if self.callable(id) {
+                    return true;
+                }
+                continue;
+            }
+            self.facts.subscriptions.read(reader, Fact::Origin(id));
+            if (self.facts).interest(id, Interest::Waiting, |o| &mut o.calls) == Interest::Ready {
                 return true;
             }
         }
         false
     }
 
-    fn call_target(
-        &mut self,
-        reader: InstanceId,
-        id: OriginId,
-        probe: CallProbe,
-    ) -> Option<Callee> {
-        let local = match self.facts.origins.objects[id].name {
-            Origin::Alloc(Site {
-                operation: Operation::Bound(_),
-                ..
-            }) => true,
-            Origin::Alloc(_) | Origin::Input(_, Port::Function(_)) => self.origin_arm(id).is_some(),
-            _ => {
-                let facts = &mut self.facts;
-                if facts.interest(id, Interest::Waiting, |o| &mut o.calls[probe as usize])
-                    == Interest::Ready
-                {
-                    return Some(Callee::Supplied);
-                }
-                facts.subscriptions.read(reader, Fact::Origin(id));
-                if !self.instances[reader].hosted {
-                    return None;
-                }
-                false
-            }
-        };
-        (local == (probe == CallProbe::Known)).then_some(Callee::Local)
+    fn callable(&self, id: OriginId) -> bool {
+        self.origin_arm(id).is_some()
+            || matches!(
+                self.facts.origins.objects[id].name,
+                Origin::Alloc(Site {
+                    operation: Operation::Bound(_),
+                    ..
+                })
+            )
     }
 
     fn invoke(&mut self, actuals: Actuals<'_>, role: Role) -> Provenance {
-        let call = self.defer_call(actuals, role);
+        let call = self.schedule_call(actuals, role);
         let result = self.resume_value(actuals.site, call, actuals.reject);
         if role == Role::Construct {
             self.facts.origins.join(actuals.receiver, result)
@@ -304,74 +281,208 @@ impl Solver<'_, '_> {
         unknown.origin
     }
 
-    // A concrete function runs in this body. A symbolic one waits for the
-    // caller that supplies it, along with its receiver and argument origins.
-    fn defer_call(&mut self, actuals: Actuals<'_>, role: Role) -> Provenance {
-        let mut later = Vec::new();
-        let mut known = Vec::new();
-        let reader = actuals.site.owner;
-        let explicit = !matches!(role, Role::Get(_) | Role::Set(_));
-        let mut opaque = actuals.function.may_be_opaque();
-        self.for_origins(actuals.function, |solver, id| {
-            match solver.call_target(reader, id, CallProbe::Known) {
-                Some(Callee::Local) => known.push(Provenance::one(id)),
-                Some(Callee::Supplied) => later.push(Provenance::one(id)),
-                None => {}
-            }
-            if explicit && !opaque {
-                opaque = solver.call_target(reader, id, CallProbe::Opaque).is_some();
+    /// A call through an accessor finds the functions that a visible write installed.
+    fn opaque_callee(&mut self, actuals: Actuals<'_>, role: Role) -> Provenance {
+        if matches!(role, Role::Get(_) | Role::Set(_)) {
+            Provenance::Pending
+        } else {
+            self.opaque_invocation(actuals.site.owner, actuals.inputs())
+        }
+    }
+
+    /// Splits off the callees that `callable` accepts. The others are unknown code.
+    fn callees(
+        &mut self,
+        function: Provenance,
+        callable: impl Fn(&Self, OriginId) -> bool,
+    ) -> (Provenance, bool) {
+        let mut opaque = function.may_be_opaque();
+        let mut callees = Vec::new();
+        self.for_origins(function, |solver, id| {
+            if callable(solver, id) {
+                callees.push(Provenance::one(id));
+            } else {
+                opaque = true;
             }
         });
-        let fallback = if explicit && opaque {
-            self.opaque_invocation(reader, actuals.inputs())
+        (self.facts.origins.union(&callees), opaque)
+    }
+
+    /// A job resolves the names among the callees and runs what they stand for.
+    fn schedule_call(&mut self, actuals: Actuals<'_>, role: Role) -> Provenance {
+        let reader = actuals.site.owner;
+        let (function, opaque) = self.callees(actuals.function, |solver, id| {
+            solver.facts.origins.objects[id].is_name() || solver.callable(id)
+        });
+        let fallback = if opaque {
+            self.opaque_callee(actuals, role)
         } else {
             Provenance::Pending
         };
-        if known.is_empty() && later.is_empty() {
+        if function == Provenance::Pending {
             return fallback;
         }
-        let key = InvocationKey {
+        let call = self.facts.invocation(InvocationKey {
             site: actuals.site,
             role,
             arity: actuals.args.len(),
             spread: actuals.spread,
-        };
-        let call = self.facts.invocation(key);
+        });
         let inputs = *self.facts.origins.calls.row_at(call).1;
-        let id = inputs.outcome;
-        if !later.is_empty() {
-            self.record_effect(actuals.site.owner, Write::Reentry);
-            // A callback supplied by the caller can add keys or replace values
-            // on its inputs. Keep the read with the body that supplies the call
-            // or the allocation. Replaying a call does not expose a new object.
-            for origin in actuals.inputs() {
-                self.for_origins(origin, |solver, b| {
-                    if let Origin::Alloc(site) = solver.facts.origins.objects[b].name
-                        && (actuals.site.context.is_none() || site.context.is_none())
-                    {
-                        solver.record_timing(Fact::Origin(b));
-                    }
-                });
-            }
-            let deferred = self.facts.origins.union(&later);
-            self.facts.publish(id);
-            self.record_timing(Fact::Storage(inputs.deferred));
-            self.facts.write_origin(inputs.deferred, deferred);
-        }
         self.facts.write_origin(inputs.receiver, actuals.receiver);
         for (loc, &value) in inputs.args.locations().zip(actuals.args) {
             self.facts.write_slot(self.types, loc, value);
         }
-        if !known.is_empty() {
-            let known = self.facts.origins.union(&known);
-            self.record_timing(Fact::Storage(inputs.known));
-            if self.facts.values[inputs.known].origin == Provenance::Pending {
-                self.worklist.insert(Reader::Callback(call));
-            }
-            self.facts.write_origin(inputs.known, known);
-            self.record_effect(reader, Write::Call(call));
+        if self.facts.values[inputs.function].origin == Provenance::Pending {
+            self.worklist.insert(Reader::Callback(call));
         }
-        self.facts.origins.join(fallback, Provenance::one(id))
+        self.facts.write_origin(inputs.function, function);
+        self.record_effect(reader, Write::Call(call));
+        self.facts
+            .origins
+            .join(fallback, Provenance::one(inputs.outcome))
+    }
+
+    /// The objects that the members of `origin` stand for.
+    pub(in crate::engine::solve) fn denoted(
+        &mut self,
+        reader: InstanceId,
+        origin: Provenance,
+    ) -> Provenance {
+        let mut names = Vec::new();
+        let mut objects = Vec::new();
+        self.for_origins(origin, |solver, id| {
+            match solver.facts.origins.objects[id].denotes {
+                Some(loc) => names.push(loc),
+                None => objects.push(Provenance::one(id)),
+            }
+        });
+        if names.is_empty() && !origin.is_open() {
+            return origin;
+        }
+        if origin.is_open() {
+            objects.push(Provenance::UNKNOWN);
+        }
+        for loc in names {
+            objects.push(self.subscribed_value(reader, loc).origin);
+        }
+        let objects = self.facts.origins.union(&objects);
+        self.facts.origins.absorb(objects)
+    }
+
+    /// Unknown code can run every function that it reaches, also through a class or an instance.
+    fn open_functions(&mut self, reader: InstanceId, id: OriginId) {
+        let mut arms: Vec<_> = self.origin_arm(id).into_iter().collect();
+        self.class_properties(id, |solver, _, _, template| {
+            (solver.facts.subscriptions).read(reader, Fact::Flag(Flag::Dynamic(template)));
+            arms.extend(solver.template_uses[template].arm);
+        });
+        for arm in arms {
+            self.facts.open_ports(self.boxed[arm].target);
+            if let ArmLink::Call(call) = self.boxed[arm].link {
+                self.facts.open_ports(self.boxed[call].target);
+            }
+        }
+        let constructors: Vec<_> = match self.origin_class(id) {
+            Some((class, ClassHome::Constructor)) => (self.class_insts.iter())
+                .filter(|instance| instance.class == class)
+                .flat_map(|instance| [instance.ctor_inst, instance.initializer])
+                .flatten()
+                .collect(),
+            _ => Vec::new(),
+        };
+        for constructor in constructors {
+            self.facts.open_ports(constructor);
+        }
+    }
+
+    /// Passes the objects of a name on to its readers, and the writes to the name on to them.
+    fn propagate_name(&mut self, id: OriginId) {
+        let object = &self.facts.origins.objects[id];
+        let (name, Some(denotes)) = (object.name, object.denotes) else {
+            return;
+        };
+        let owner = self.facts.origins.owner(name);
+        self.facts.subscriptions.read(owner, Fact::Origin(id));
+        if matches!(name, Origin::Input(_, Port::Unknown)) {
+            return self.propagate_unknown(owner, denotes);
+        }
+        let source = match (self.facts.origins.objects[id].feeds, name) {
+            (Some(feeds), _) => self.subscribed_value(owner, feeds).origin,
+            (None, Origin::Load(_, key, bases)) => {
+                let bases = self.denoted(owner, Provenance::Known(bases));
+                let stored = self.read_projection(owner, bases, key).0;
+                // The members of a class share one variable for each capture.
+                if let Selector::Capture(local) = key
+                    && let Some(variable) = self.local_location(owner, local)
+                {
+                    let shared = self.subscribed_value(owner, variable).origin;
+                    self.facts.origins.join(stored, shared)
+                } else {
+                    stored
+                }
+            }
+            _ => return,
+        };
+        let objects = self.denoted(owner, source);
+        self.facts.write_origin(denotes, objects);
+        let objects = self.facts.values[denotes].origin;
+        if objects == Provenance::Pending {
+            return;
+        }
+        if self.facts.origins.objects[id].exposed {
+            self.expose(objects);
+        }
+        if self.facts.origins.inventories.has_demands(id) {
+            self.connect_demands(owner, id, objects);
+        }
+        if self.facts.origins.objects[id].properties == Interest::Waiting
+            && self.facts.array_boundary(owner, objects)
+        {
+            self.facts.require_properties(id);
+        }
+        if self.facts.origins.objects[id].calls == Interest::Waiting
+            && self.can_call(owner, objects)
+        {
+            self.facts.interest(id, Interest::Ready, |o| &mut o.calls);
+        }
+        let mut rows = Cursor::All(self.facts.origins.objects[id].slots);
+        while let Some((key, slot)) = rows.entry(&self.facts.origins.slots) {
+            match key {
+                Selector::Lookup(probe) => {
+                    if let Some(found) = self.presence(owner, objects, probe) {
+                        self.facts.write(self.types, slot, found.evidence());
+                    }
+                }
+                Selector::Reshaped(needs) => self.require_storage(objects, needs),
+                _ => {
+                    let value = self.subscribed_value(owner, slot);
+                    self.publish_write(owner, Value::dynamic(objects), key, value);
+                }
+            }
+        }
+    }
+
+    /// Unknown code runs the functions that it reaches and writes to every object that it reaches.
+    fn propagate_unknown(&mut self, reader: InstanceId, reached: LocId) {
+        let objects = self.subscribed_value(reader, reached).origin;
+        self.for_origins(objects, |solver, object| {
+            solver.open_functions(reader, object)
+        });
+        self.facts
+            .subscriptions
+            .read(reader, Target::Residual.fact());
+        let writes = self.facts.origins.unknown_writes.clone();
+        self.for_origins(objects, |solver, object| {
+            for (&key, types) in &writes {
+                if let Some(property) = key.reconfigured() {
+                    solver.reconfigure(object, property);
+                }
+                for &ty in types {
+                    solver.constrain_layout(object, key, ty);
+                }
+            }
+        });
     }
 
     pub(in crate::engine::solve) fn evaluate_reader(&mut self, reader: Reader) -> Result<()> {
@@ -383,9 +494,8 @@ impl Solver<'_, '_> {
         self.facts.subscriptions.active_site = Some((owner, point));
         match reader {
             Reader::Body(id) => self.evaluate_instance(id)?,
-            Reader::Callback(call) => {
-                self.apply_callback(call, None);
-            }
+            Reader::Callback(call) => self.apply_callback(call),
+            Reader::Name(id) => self.propagate_name(id),
         }
         self.guards.clear();
         self.observations.clear();
@@ -394,69 +504,46 @@ impl Solver<'_, '_> {
         Ok(())
     }
 
-    fn apply_callback(
-        &mut self,
-        call: InvocationId,
-        caller: Option<&Application<'_>>,
-    ) -> Provenance {
+    fn apply_callback(&mut self, call: InvocationId) {
         let (
             &InvocationKey {
-                mut site,
-                mut role,
-                spread,
-                ..
+                site, role, spread, ..
             },
             &inputs,
         ) = self.facts.origins.calls.row_at(call);
-        let slot = if caller.is_some() {
-            inputs.deferred
-        } else {
-            inputs.known
-        };
-        let mut read = |loc| match caller {
-            Some(app) => self.import_value(app, loc),
-            None => self.subscribed_value(site.owner, loc),
-        };
-        let (function, delivery) = read(slot);
-        let function = function.origin;
-        if function == Provenance::Pending {
-            return function;
-        }
-        let receiver = read(inputs.receiver).0.origin;
-        let args = inputs
-            .args
-            .locations()
-            .map(|loc| read(loc).0)
-            .collect::<Vec<_>>();
+        let function = self.subscribed_value(site.owner, inputs.function);
+        let args: Vec<_> = (inputs.args.locations())
+            .map(|loc| self.subscribed_value(site.owner, loc))
+            .collect();
         let out = Provenance::one(inputs.outcome);
-        if let Some(app) = caller {
-            site = Site {
-                owner: app.actuals.site.owner,
-                ..site.import(app.read_edge)
-            };
-            if let Role::Get(key) | Role::Set(key) = &mut role {
-                *key = key.import_property(self.types, self.ctx, app.actuals);
-            }
-        }
         let actuals = Actuals {
             site,
-            function,
-            receiver,
+            function: self.denoted(site.owner, function.origin),
+            receiver: self.subscribed_value(site.owner, inputs.receiver).origin,
             args: &args,
             spread,
-            reject: caller.is_none().then_some(out),
+            reject: Some(out),
         };
-        if caller.is_some() {
-            return self.import_effect(delivery, |solver| solver.defer_call(actuals, role));
+        if actuals.function == Provenance::Pending {
+            return;
         }
-        self.guards.execution = if delivery.can_change(Execution::Initial) {
-            Execution::Initial
+        // The expression that makes the call reports its effects.
+        self.guards.execution = Execution::Resumed;
+        let (function, opaque) = self.callees(actuals.function, |solver, id| solver.callable(id));
+        let fallback = if opaque {
+            self.opaque_callee(actuals, role)
         } else {
-            Execution::Resumed
+            Provenance::Pending
         };
-        let result = self.invoke_known(actuals, role);
+        let known = self.invoke_known(
+            Actuals {
+                function,
+                ..actuals
+            },
+            role,
+        );
+        let result = self.facts.origins.join(fallback, known);
         self.store(site.owner, out, Selector::Fulfilled, Value::dynamic(result));
-        out
     }
 
     fn invoke_known(&mut self, actuals: Actuals<'_>, role: Role) -> Provenance {
@@ -533,7 +620,6 @@ impl Solver<'_, '_> {
                     function,
                     ..actuals
                 },
-                role,
                 self.boxed[arm].target,
             ));
         }
@@ -544,13 +630,13 @@ impl Solver<'_, '_> {
         self.resolve_call(
             target,
             Provenance::Pending,
-            |solver, id| solver.apply_instance(actuals, Role::Call(0), id),
+            |solver, id| solver.apply_instance(actuals, id),
             |solver, origin, arm| solver.facts.origins.join(origin, arm),
             |solver| {
                 let role = if target == CallTarget::Construct {
                     Role::Construct
                 } else {
-                    Role::Call(0)
+                    Role::Call
                 };
                 solver.invoke(actuals, role)
             },
@@ -561,14 +647,12 @@ impl Solver<'_, '_> {
     pub(in crate::engine::solve) fn apply_instance(
         &mut self,
         actuals: Actuals<'_>,
-        role: Role,
         target: InstanceId,
     ) -> Provenance {
         let site = actuals.site;
         let caller = site.owner;
         let view = self.index.view(self.instances[target].template);
-        let (key, effect) = actuals.resolve(role, view.property_call);
-        match effect {
+        match actuals.effect(view.property_call) {
             sites::Effect::Read(key) => {
                 self.record_typed_key(caller, Homes::ALL, key, MemberRead::Exact)
             }
@@ -593,19 +677,6 @@ impl Solver<'_, '_> {
             }
             return result;
         }
-        let edges = &mut self.facts.origins.edges;
-        let edge = edges.insert(key);
-        // Recursive projections join their growing bases. Keep the actual
-        // call site for allocations, even inside the same recursive body.
-        let read_edge = if self.instances[caller].template == self.instances[target].template {
-            edges.insert(Edge {
-                operation: Operation::Recursive,
-                ..key
-            })
-        } else {
-            edge
-        };
-        let app = self.facts.enter_application(edge, read_edge, actuals);
         if self.instances[target].invocation.boxed() {
             for (slot, value) in self.instances[target]
                 .activation
@@ -615,38 +686,14 @@ impl Solver<'_, '_> {
                 self.constrain_references(value.origin, self.held(slot));
             }
         }
-        self.facts.subscriptions.read(caller, Fact::Effects(target));
-        let mut rows = Cursor::All(self.facts.origins.scopes[target].residual);
-        while let Some((key, slot)) = rows.entry(&self.facts.origins.slots) {
-            let key = key.import_key(self.types, self.ctx, actuals);
-            let (stored, delivery) = self.import_value(&app, slot);
-            self.import_effect(delivery, |solver| {
-                solver.apply_residual(caller, key, stored);
-            });
-        }
-        let end = self.facts.origins.scopes[target].outputs.len();
-        for index in (0..end).rev() {
-            let id = self.facts.origins.scopes[target].outputs[index];
-            let object = &self.facts.origins.objects[id];
-            if !matches!(object.name, Origin::Invoke(_)) && self.facts.origins.has_no_transfer(id) {
-                self.facts.subscriptions.read(caller, Fact::Origin(id));
-                continue;
-            }
-            let base = self.import_object(&app, id, None);
-            if base != Provenance::Pending
-                && !matches!(self.facts.origins.objects[id].name, Origin::Invoke(_))
-            {
-                self.transfer_slots(&app, id, base);
-            }
-        }
-        let (result, _) = self.import_value(&app, self.instances[target].return_loc);
-        let (thrown, _) = self.import_value(&app, self.instances[target].throw_loc);
-        self.facts.origins.substitutions.leave(app);
-        let view = self.index.view(self.instances[target].template);
+        self.bind_ports(actuals, target);
+        let result = self.subscribed_value(caller, self.instances[target].return_loc);
+        let thrown = self.subscribed_value(caller, self.instances[target].throw_loc);
         if view.is_async {
-            let site = Site::new(target, Operation::Builtin(Home::PromisePrototype, None))
-                .allocate_at(edge, site);
-            let promise = self.facts.allocation(site);
+            let promise = (self.facts).allocation(Site::new(
+                target,
+                Operation::Builtin(Home::PromisePrototype, None),
+            ));
             let ty = self.awaited_type(result.ty);
             self.store(caller, promise, Selector::Fulfilled, Value { ty, ..result });
             self.store(caller, promise, Selector::Rejected, thrown);
@@ -687,6 +734,74 @@ impl Solver<'_, '_> {
                 }
             }
             result.origin
+        }
+    }
+
+    /// Feeds the names of the callee, and takes over what the callee writes.
+    fn bind_ports(&mut self, actuals: Actuals<'_>, target: InstanceId) {
+        let caller = actuals.site.owner;
+        self.facts
+            .subscriptions
+            .read(caller, Fact::Interface(target));
+        let mut index = 0;
+        while let Some(&(port, id)) = self.facts.origins.scopes[target].ports.get(index) {
+            index += 1;
+            let origin = self.actual(actuals, target, port);
+            if let Some(feeds) = self.facts.origins.objects[id].feeds {
+                self.facts.write_origin(feeds, origin);
+            }
+        }
+        self.record_effect(caller, Write::Body(target));
+    }
+
+    fn actual(&mut self, actuals: Actuals<'_>, target: InstanceId, port: Port) -> Provenance {
+        let caller = actuals.site.owner;
+        let supplied = |first: u32| {
+            actuals
+                .spread
+                .map_or(first as usize, |s| s.min(first as usize))
+        };
+        match port {
+            Port::Pack(pack) => {
+                let first = match pack {
+                    ArgumentPack::All => 0,
+                    ArgumentPack::Rest { first, .. } => first,
+                };
+                let base = (self.facts).allocation(Site::new(target, Operation::Pack(pack)));
+                for &arg in actuals.args.iter().skip(supplied(first)) {
+                    self.store(caller, base, Member(Data, Property::Element), arg);
+                }
+                base
+            }
+            Port::Parameter(i) => match actuals.spread {
+                Some(start) if start <= i as usize => {
+                    let rest = actuals.args.iter().skip(start).map(|arg| &arg.origin);
+                    let rest = self.facts.origins.union(rest);
+                    self.facts.origins.join(Provenance::EMPTY, rest)
+                }
+                _ => match actuals.args.get(i as usize) {
+                    Some(value) => value.origin,
+                    None if matches!(actuals.site.operation, Operation::Generated(..)) => {
+                        Provenance::UNKNOWN
+                    }
+                    None => Provenance::EMPTY,
+                },
+            },
+            Port::Receiver => {
+                if (self.index.view(self.instances[target].template)).captures_this {
+                    self.load(actuals.site, actuals.function, Selector::This)
+                } else {
+                    actuals.receiver
+                }
+            }
+            Port::Binding(local) => {
+                if matches!(actuals.function, Provenance::Pending | Provenance::EMPTY) {
+                    self.binding_origin(caller, local)
+                } else {
+                    self.load(actuals.site, actuals.function, Selector::Binding(local))
+                }
+            }
+            Port::Global | Port::Class(..) | Port::Function(_) | Port::Unknown => Provenance::EMPTY,
         }
     }
 }

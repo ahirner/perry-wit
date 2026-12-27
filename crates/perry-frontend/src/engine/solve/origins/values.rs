@@ -107,6 +107,11 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn binding_origin(&mut self, inst: InstanceId, local: LocalIdx) -> Provenance {
+        if self.index.locals.rows[local].owner == TemplateId::INIT
+            && let Some(module) = self.facts.origins.module
+        {
+            return (self.facts).allocation(Site::new(module, Operation::Binding(local)));
+        }
         if self.instances[inst].template == self.index.locals.rows[local].owner {
             self.facts
                 .allocation(Site::new(inst, Operation::Binding(local)))
@@ -121,7 +126,7 @@ impl<'h> Solver<'h, '_> {
         if let TemplateKind::ClassConstructor(class) = self.index.view(instance.template).kind
             && crate::source::has_parent(self.index.class(class).declaration)
         {
-            let returned = self.subscribed_value(owner, instance.return_loc).0.origin;
+            let returned = self.subscribed_value(owner, instance.return_loc).origin;
             return self.facts.origins.join(input, returned);
         }
         input
@@ -249,14 +254,8 @@ impl<'h> Solver<'h, '_> {
                     Port::Parameter(i)
                 };
                 self.facts.input(inst, port)
-            } else if ty == Ty::STRING
-                || matches!(view.kind,TemplateKind::ClassConstructor(class) if self.index.class(class).direct_constructor)
-            {
-                Provenance::Parameter(i)
-            } else if slot.is_some() {
-                Provenance::EMPTY
             } else {
-                continue;
+                Provenance::EMPTY
             };
             if i == 0 && matches!(view.property_call, Some(PropertyCall::Assign)) {
                 self.sparse_array(inst, origin);
@@ -325,7 +324,7 @@ impl<'h> Solver<'h, '_> {
         let Some(loc) = self.local_location(site.owner, local) else {
             return Provenance::UNKNOWN;
         };
-        self.subscribed_value(site.owner, loc).0.origin
+        self.subscribed_value(site.owner, loc).origin
     }
 
     pub(super) fn spread_element(&mut self, site: Site, source: &Expr) -> Value {
@@ -560,8 +559,7 @@ impl<'h> Solver<'h, '_> {
         if self.runs_natively(reader) || !self.may_be_object(source.ty) {
             return;
         }
-        // A structural type can hide extra keys. The literal site survives call
-        // substitution, and its own-property inventory tracks writes through aliases.
+        // A structural type can hide extra keys. The inventory of a literal lists them all.
         if let Provenance::Known(Members::One(id)) = source.origin
             && let Origin::Alloc(site) = self.facts.origins.objects[id].name
             && let Some(index) = site.expression()
@@ -727,15 +725,13 @@ impl<'h> Solver<'h, '_> {
                 return None;
             };
             let instance = &self.class_insts[class];
-            if object.visibility.exposed()
+            if object.exposed
                 || instance.mode.reflective()
                 || !self.index.class(instance.class).direct_constructor
             {
                 return None;
             }
-            let (_, mut fields) =
-                self.facts
-                    .projections(self.types, reader, Target::Named(base), key);
+            let mut fields = (self.facts).projections(self.types, reader, Target::Named(base), key);
             let (field, value) = fields.next()?;
             if field != key || fields.next().is_some() {
                 return None;
@@ -755,6 +751,10 @@ impl<'h> Solver<'h, '_> {
         if !matches!(self.types.layout(view), Some(Layout::Array(_))) {
             return;
         }
+        let origin = match self.facts.subscriptions.active_site {
+            Some((reader, _)) => self.denoted(reader, origin),
+            None => origin,
+        };
         self.for_origins(origin, |solver, id| {
             if let Some(layout) = solver.allocation_layout(id) {
                 solver.types.connect(view, layout);
@@ -1056,7 +1056,7 @@ impl<'h> Solver<'h, '_> {
                 && let Some(keys) = self
                     .types
                     .items(arms)
-                    .map(|id| Value::pending(self.types[id]).computed_key(self.types, self.ctx))
+                    .map(|id| Property::computed(self.types[id], self.types, self.ctx))
                     .collect::<Option<Vec<_>>>()
             {
                 let mut result = Provenance::Pending;
@@ -1211,8 +1211,8 @@ impl<'h> Solver<'h, '_> {
                     && self.index.locals.rows[local].owner == self.instances[reader].template
                     && self.index.locals.rows[local].rebinding != Rebinding::External
                     && let Some(loc) = self.local_location(reader, local)
-                    && let origin @ (Provenance::Field(..) | Provenance::Parameter(_)) =
-                        self.subscribed_value(reader, loc).0.origin
+                    && let origin @ Provenance::Field(..) =
+                        self.subscribed_value(reader, loc).origin
                 {
                     return origin;
                 }
@@ -1281,11 +1281,7 @@ impl<'h> Solver<'h, '_> {
                 match self.referenced_class(expr) {
                     Some(class) => {
                         let (environment, slot) = self.captured_slot(reader, class, *index);
-                        let origin = self.load(site, environment, slot);
-                        let variable = self.captured_variable(class, *index);
-                        let held = self.subscribed_value(reader, variable).0.origin;
-                        self.denote(origin, held);
-                        origin
+                        self.load(site, environment, slot)
                     }
                     None => Provenance::UNKNOWN,
                 }

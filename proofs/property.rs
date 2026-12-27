@@ -9,7 +9,7 @@ pub(crate) enum Name { Text(Seq<u8>), Symbol(NameId) }
 impl Property {
     pub(crate) open spec fn names(self, t: &TypeTable, k: Name) -> bool {
         match (self, k) {
-            (Property::Any | Property::Argument(_), _) => true,
+            (Property::Any, _) => true,
             (Property::Field(n), Name::Text(s)) => s == t.spelling(n),
             (Property::Item(i), Name::Text(s)) => crate::array_position(s, i),
             (Property::Element, Name::Text(s)) => crate::numeral(s),
@@ -20,14 +20,10 @@ impl Property {
         }
     }
     pub(crate) open spec fn positions(self) -> bool {
-        self is Any || self is Argument || self is Item || self is Element || self is Index
+        self is Any || self is Item || self is Element || self is Index
     }
-    pub(crate) open spec fn wildcard(self) -> bool { self is Any || self is Argument || self is Index || self is AnySymbol }
+    pub(crate) open spec fn wildcard(self) -> bool { self is Any || self is Index || self is AnySymbol }
 }
-pub(crate) open spec fn canonical(k: Property) -> Property { if k is Argument { Property::Any } else { k } }
-pub(crate) proof fn projection(t: &TypeTable, k: Property, name: Name)
-    ensures k.names(t, name) ==> canonical(k).names(t, name), !(canonical(k) is Argument), !(k is Argument) ==> canonical(k) == k,
-{}
 pub(crate) proof fn wildcards(t: &TypeTable, k: Property)
     requires k.wildcard(),
     ensures (forall |s: Seq<u8>| k.names(t, Name::Text(s))) || (forall |n: NameId| k.names(t, Name::Symbol(n))),
@@ -53,7 +49,7 @@ pub(crate) open spec fn overlap(t: &TypeTable, a: Property, b: Property) -> bool
         if let Property::Symbol(n) = a { assert(a.names(t, Name::Symbol(n))); }
     }
 }
-pub(crate) use naming::{Name, anonymous, canonical, meets, overlap};
+pub(crate) use naming::{Name, anonymous, meets, overlap};
 
 pub(super) open spec fn sees(t: &TypeTable, query: Selector, stored: Selector) -> bool {
     use Selector::*;
@@ -74,43 +70,17 @@ pub(super) open spec fn spells(v: Content, k: Name) -> bool {
 pub(super) open spec fn names_all(t: &TypeTable, ty: Ty, key: Property) -> bool {
     forall |v: Content, k: Name| #![trigger admits(ty, v), key.names(t, k)] admits(ty, v) && spells(v, k) ==> key.names(t, k)
 }
-/// The write can change what a read of the member of the object gives.
-pub(super) open spec fn changes(t: &TypeTable, write: Write, base: OriginId, member: Property) -> bool {
-    match write {
-        Write::Reentry => true,
-        Write::Property(target, key) => (target matches Some(o) ==> o == base) && overlap(t, key, member),
-        _ => false,
-    }
-}
 /// A write under the selector can change what a read of the member gives.
 pub(super) open spec fn alters(t: &TypeTable, stored: Selector, member: Property) -> bool {
     match stored { Selector::Reentry | Selector::Prototype => true, Selector::Member(_, k) | Selector::Absent(k) => overlap(t, k, member), _ => false }
 }
-/// Every member that the write alters is reported. Without a target, it alters any object.
-pub(super) open spec fn reports(t: &TypeTable, stored: Selector, target: Option<OriginId>, out: Option<Write>) -> bool {
-    forall |base: OriginId, name: NameId| #![trigger changes(t, out->0, base, Property::Field(name))]
-        (target is None || target == Some(base)) && alters(t, stored, Property::Field(name)) ==> out is Some && changes(t, out->0, base, Property::Field(name))
+/// Every member that the write alters is reported for the same objects.
+pub(super) open spec fn reports(t: &TypeTable, stored: Selector, target: Provenance, out: Option<Write>) -> bool {
+    forall |name: NameId| #[trigger] alters(t, stored, Property::Field(name)) ==>
+        out == Some(Write::Reentry) || (out matches Some(Write::Property(to, key)) && to == target && overlap(t, key, Property::Field(name)))
 }
 /// The arguments before the first array spread.
 pub(super) open spec fn fixed<T>(args: Seq<T>, spread: Option<usize>) -> Seq<T> { match spread { Some(i) if i < args.len() => args.take(i as int), _ => args } }
-/// The key covers every name that the caller can pass for it. It names a parameter of the caller only if the caller
-/// passes that one on.
-pub(super) open spec fn imported(t: &TypeTable, args: Seq<Value>, key: Property, out: Property) -> bool {
-    match key {
-        Property::Argument(i) if i < args.len() => names_all(t, args[i as int].ty, out) && (out matches Property::Argument(j) ==> args[i as int].origin == Provenance::Parameter(j)),
-        Property::Argument(_) => out == Property::Any,
-        _ => out == key,
-    }
-}
-/// The selector is the same except for its key.
-pub(super) open spec fn rekeyed(t: &TypeTable, args: Seq<Value>, s: Selector, out: Selector) -> bool {
-    use Selector::*;
-    match (s, out) {
-        (Member(p, k), Member(q, x)) | (Own(p, k), Own(q, x)) | (Enumerated(p, k), Enumerated(q, x)) => p == q && imported(t, args, k, x),
-        (Absent(k), Absent(x)) | (Reconfigured(k), Reconfigured(x)) => imported(t, args, k, x),
-        _ => s.stored_key() is None && out == s,
-    }
-}
 mod passing {
 use super::*;
 pub(super) broadcast proof fn one_kind(t: &TypeTable, ty: Ty, v: Content)
@@ -344,12 +314,8 @@ pub(super) closed spec fn guards_protocol(t: &TypeTable, ty: Ty, key: Property, 
         out is Some && forall |e: Edit| #[trigger] touches(t, ty, e.0) && overlap(t, e.1, key) ==> answers(t, e, out->0)
 }
 spec fn answerable(q: Edit) -> bool { q.1 is Field || q.1 is Symbol || q.0 is Prototype }
-/// The body can run without a call edge.
-pub(super) closed spec fn detached(body: Body) -> bool { body.invocation.dispatched() || body.constructor || body.hosted }
 /// Whether another body can read what this body writes.
-spec fn shared(site: Body, base: Provenance) -> bool { !site.invocation.native(site.runtime) && !(base matches Provenance::Known(m) && m is Empty) }
-/// No call edge carries the changes of an object to the body that reads it.
-pub(super) closed spec fn unreported(reader: Body, exposed: bool, symbolic: bool) -> bool { exposed || symbolic && detached(reader) }
+spec fn shared(native: bool, base: Provenance) -> bool { !native && !(base matches Provenance::Known(m) && m is Empty) }
 
 impl Changes {
     spec fn row(self, i: int) -> Seq<Edit> { if i < self.0@.len() { self.0@[i]@ } else { seq![] } }
@@ -360,7 +326,7 @@ impl Changes {
     pub(super) closed spec fn valid(self) -> bool {
         forall |i: int, j: int| 0 <= i < self.0@.len() && 0 <= j < self.0@[i]@.len() ==> {
             let p = (#[trigger] self.0@[i]@[j]).1;
-            Fact::Property(p.bucket()).key().1 == i && canonical(p) == p
+            Fact::Property(p.bucket()).key().1 == i
         }
     }
     spec fn known(self, t: &TypeTable, kind: Change, q: Property, name: Option<NameId>) -> bool {
@@ -379,11 +345,11 @@ impl Changes {
     }
     pub(super) closed spec fn recorded(self, z: Self, kind: Change, key: Property, a: Subscriptions, b: Subscriptions, p: Set<Reader>, q: Set<Reader>) -> bool {
         let f = Fact::Property(key.bucket());
-        &&& z.valid() && a.published(b, f, self.stored(key.bucket()), z.stored(key.bucket()), (kind, canonical(key)), p, q)
+        &&& z.valid() && a.published(b, f, self.stored(key.bucket()), z.stored(key.bucket()), (kind, key), p, q)
         &&& forall |n: Option<NameId>| n != key.bucket() ==> #[trigger] z.stored(n) == self.stored(n)
     }
-    pub(super) closed spec fn installed(self, z: Self, site: Body, base: Provenance, change: Option<Edit>, a: Subscriptions, b: Subscriptions, p: Set<Reader>, q: Set<Reader>) -> bool {
-        match change { Some(edit) if shared(site, base) => self.recorded(z, edit.0, edit.1, a, b, p, q), _ => z == self && a == b && p == q }
+    pub(super) closed spec fn installed(self, z: Self, native: bool, base: Provenance, change: Option<Edit>, a: Subscriptions, b: Subscriptions, p: Set<Reader>, q: Set<Reader>) -> bool {
+        match change { Some(edit) if shared(native, base) => self.recorded(z, edit.0, edit.1, a, b, p, q), _ => z == self && a == b && p == q }
     }
     pub(super) closed spec fn probed(self, t: &TypeTable, reader: InstanceId, residual: bool, probe: Probe, rows: Seq<Row>,
         a: Subscriptions, b: Subscriptions, out: Option<CallProbe>) -> bool {
@@ -397,27 +363,27 @@ impl Changes {
 
 proof fn records_publish(c: Changes, z: Changes, kind: Change, key: Property, a: Subscriptions, b: Subscriptions, p: Set<Reader>, q: Set<Reader>, ran: Set<Reader>)
     requires c.recorded(z, kind, key, a, b, p, q),
-    ensures c.moment(a, p, ran).precedes(z.moment(b, q, ran)), z.stored(key.bucket()).contains((kind, canonical(key))),
+    ensures c.moment(a, p, ran).precedes(z.moment(b, q, ran)), z.stored(key.bucket()).contains((kind, key)),
 {
     let (m, n) = (c.moment(a, p, ran), z.moment(b, q, ran));
     let f = Fact::Property(key.bucket());
     assert forall |g: Fact| g != f implies #[trigger] (n.rows)(g) == (m.rows)(g) by { if let Fact::Property(name) = g { assert(z.stored(name) == c.stored(name)); } }
-    assert(m.publishes(n, f, (kind, canonical(key))));
+    assert(m.publishes(n, f, (kind, key)));
 }
 
 /// A reader that was denied a question and lives on runs again, at the latest once any guest write answers it. Between
 /// the two, the solver can run and retire readers in any order.
-proof fn denials_last(t: &TypeTable, body: Body, exposed: bool, symbolic: bool, c: Changes, d: Changes, z: Changes, h: Seq<Moment<Edit>>, rows: Seq<Row>, probe: Probe, owner: InstanceId,
-    site: Body, base: Provenance, receivers: Seq<Ty>, native: bool, field: Selector, a: Subscriptions, s: Subscriptions, b: Subscriptions, p: Set<Reader>, w: Set<Reader>)
+proof fn denials_last(t: &TypeTable, c: Changes, d: Changes, z: Changes, h: Seq<Moment<Edit>>, rows: Seq<Row>, probe: Probe, owner: InstanceId,
+    runtime: bool, base: Provenance, receivers: Seq<Ty>, native: bool, field: Selector, a: Subscriptions, s: Subscriptions, b: Subscriptions, p: Set<Reader>, w: Set<Reader>)
     requires
-        probe.asked() matches Some(q) && answerable(q), unreported(body, exposed, symbolic), c.probed(t, owner, unreported(body, exposed, symbolic), probe, rows, a, h[0].subs, None),
+        probe.asked() matches Some(q) && answerable(q), c.probed(t, owner, true, probe, rows, a, h[0].subs, None),
         history(h), h[0] == c.moment(h[0].subs, h[0].jobs, set![]), h.last() == d.moment(s, p, h.last().ran),
-        d.installed(z, site, base, written(t, receivers, field, native), s, b, p, w), shared(site, base),
-        written(t, receivers, field, native) matches Some(k) && answers(t, (k.0, canonical(k.1)), probe),
+        d.installed(z, runtime, base, written(t, receivers, field, native), s, b, p, w), shared(runtime, base),
+        written(t, receivers, field, native) matches Some(k) && answers(t, k, probe),
     ensures w.contains(a.current(owner)) || h.last().ran.contains(a.current(owner)),
 {
     let ((kind, q), (change, k)) = (probe.asked().unwrap(), written(t, receivers, field, native).unwrap());
-    let (r, e) = (a.current(owner), (change, canonical(k)));
+    let (r, e) = (a.current(owner), (change, k));
     let facts = set![Fact::Property(None), Fact::Property(q.bucket())];
     let ran = h.last().ran;
     records_publish(d, z, change, k, s, b, p, w, ran);

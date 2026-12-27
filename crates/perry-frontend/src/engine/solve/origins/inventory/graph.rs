@@ -1,14 +1,13 @@
 use super::walk::{Difference, Step};
 use super::*;
 
-type Context = (EdgeId, InventoryId);
 type Demands = [Option<InventoryId>; 2];
 
 #[derive(Default)]
 pub(in crate::engine::solve::origins) struct Inventories {
     index: IdxVec<OriginId, Demands>,
     pub(in crate::engine::solve::origins) transfer: Transfer,
-    connected: FxHashMap<Context, (Members, bool)>,
+    connected: FxHashMap<InventoryId, (Members, bool)>,
     #[cfg(test)]
     pub(crate) origins_examined: usize,
     #[cfg(test)]
@@ -75,19 +74,18 @@ impl Facts {
 impl Solver<'_, '_> {
     pub(in crate::engine::solve::origins) fn connect_demands(
         &mut self,
-        edge: EdgeId,
+        reader: InstanceId,
         target: OriginId,
         bases: Provenance,
     ) {
         for (kind, id) in self.facts.origins.inventories.registered(target) {
-            let reader = self.facts.origins.edges[edge].caller;
             let (current, unknown) = self.inventory_sources(reader, bases, kind);
             let (prior, sent) = self
                 .facts
                 .origins
                 .inventories
                 .connected
-                .entry((edge, id))
+                .entry(id)
                 .or_insert((Members::Empty, false));
             let send_unknown = unknown.filter(|_| !*sent);
             *sent |= send_unknown.is_some();

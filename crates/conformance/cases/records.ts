@@ -995,3 +995,17 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
   }
   console.log("reached-objects", [a, b, c, d, e].map(({ text, list }) => `${text} ${list.join()}`).join());
 }
+
+{
+  const parsed: any = JSON.parse("{}"), list = [1], counted = { count: 1 }, holder: any = { count: 1 };
+  let kept: any;
+  const keeper: any = { keep(target: any, value: any) { kept = target; target.saved = value; } };
+  if (parsed.visit) parsed.visit(keeper);
+  const pass = (receiver: any, target: any, value: any) => { receiver.keep(target, value); };
+  const lose = (target: any, value: any) => pass(parsed.visit ? parsed.visit() : keeper, target, value);
+  lose(holder, list);
+  ({ ...holder }).saved.push("added");
+  lose(counted, null);
+  Object.defineProperty(kept, "count", { get: () => 7 });
+  console.log("lost-callees", counted.count, list.join(), Object.keys(counted).join());
+}

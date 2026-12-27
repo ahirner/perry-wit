@@ -608,4 +608,10 @@ console.log("scalar-payload", cells.map(shown).join());
     steps.next();
     console.log("called-writes", length, cell.text, typeof held, held + 1);
   }
+  const left: { text: string | null } = { text: "left" }, right: { text: string | null } = { text: "right" };
+  const clear = (target: { text: string | null }) => { target.text = null; };
+  if (left.text !== null) {
+    clear(Date.now() > 0 ? left : right);
+    console.log("chosen-writes", left.text === null, right.text);
+  }
 }

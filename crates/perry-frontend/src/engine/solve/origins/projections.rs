@@ -45,8 +45,7 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn lookup_chain(&mut self, reader: InstanceId, bases: Provenance) -> Provenance {
-        let subscriptions = &mut self.facts.subscriptions;
-        let dynamic = subscriptions.project(reader, Fact::Prototypes(reader)) != Delivery::Never;
+        let dynamic = (self.facts).has_source(reader, DynamicSource::AssignedPrototype);
         if !dynamic {
             if !self.index.has_class_inheritance {
                 return bases;
@@ -70,7 +69,7 @@ impl<'h> Solver<'h, '_> {
         let mut next = 0;
         let mut current = bases;
         loop {
-            let mut targets = current.targets(reader);
+            let mut targets = current.targets();
             while let Some(target) = targets.next(&self.facts.origins) {
                 if let Target::Named(id) = target
                     && let Some(parent) = self.static_prototype(reader, id)
@@ -80,12 +79,14 @@ impl<'h> Solver<'h, '_> {
                     parents.push(parent);
                 }
                 if dynamic {
-                    let (_, values) =
-                        self.facts
-                            .projections(self.types, reader, target, Selector::Prototype);
-                    for (_, parent) in values {
-                        if parent.origin != bases && !parents.contains(&parent.origin) {
-                            parents.push(parent.origin);
+                    let prototypes: Vec<_> = (self.facts)
+                        .projections(self.types, reader, target, Selector::Prototype)
+                        .map(|(_, parent)| parent.origin)
+                        .collect();
+                    for parent in prototypes {
+                        let parent = self.denoted(reader, parent);
+                        if parent != bases && !parents.contains(&parent) {
+                            parents.push(parent);
                         }
                     }
                 }
@@ -118,7 +119,7 @@ impl<'h> Solver<'h, '_> {
         match self.facts.origins.objects[id].name {
             // A single property copy can call several getters.
             Origin::Invoke(call) => Some(Site::new(reader, Operation::Invocation(call))),
-            // Repeated reads share the binding until substitution supplies its call context.
+            // Repeated reads share the binding.
             Origin::Input(_, Port::Binding(local)) => {
                 Some(Site::new(reader, Operation::Binding(local)))
             }
@@ -139,86 +140,7 @@ impl<'h> Solver<'h, '_> {
         }
         let site = self.load_site_override(reader, bases).unwrap_or(site);
         let load = Provenance::one(self.facts.intern(Origin::Load(site, key, bases)));
-        let held = self.enclosed_property(reader, bases, key);
-        self.denote(load, held);
         self.facts.origins.join(data, load)
-    }
-
-    pub(super) fn denote(&mut self, load: Provenance, objects: Provenance) {
-        if objects == Provenance::EMPTY {
-            return;
-        }
-        self.for_origins(load, |solver, load| {
-            if !matches!(solver.facts.origins.objects[load].name, Origin::Load(..)) {
-                return;
-            }
-            let loc = match solver.facts.origins.enclosing.get(&load) {
-                Some(&loc) => loc,
-                None => {
-                    let loc = solver.facts.alloc(Ty::BOTTOM);
-                    solver.facts.origins.enclosing.insert(load, loc);
-                    solver.facts.mark(Fact::Origin(load));
-                    loc
-                }
-            };
-            solver.facts.write_origin(loc, objects);
-        });
-    }
-
-    fn enclosed_property(
-        &mut self,
-        reader: InstanceId,
-        bases: Members,
-        key: Selector,
-    ) -> Provenance {
-        let mut held = Vec::new();
-        self.for_origins(Provenance::Known(bases), |solver, base| {
-            if matches!(solver.facts.origins.objects[base].name, Origin::Alloc(_)) {
-                return;
-            }
-            let objects = solver.denoted_objects(reader, Provenance::one(base));
-            solver.for_origins(objects, |solver, object| {
-                let target = Target::Named(object);
-                let (_, rows) = (solver.facts).projections(solver.types, reader, target, key);
-                held.extend(rows.map(|(_, value)| value.origin));
-            });
-        });
-        let held = self.facts.origins.union(&held);
-        self.denoted_objects(reader, held)
-    }
-
-    /// The allocations that `origin` stands for, also those of enclosing bodies.
-    pub(in crate::engine::solve) fn denoted_objects(
-        &mut self,
-        reader: InstanceId,
-        origin: Provenance,
-    ) -> Provenance {
-        let mut objects = Vec::new();
-        let mut variables = Vec::new();
-        let mut pending = smallvec::SmallVec::<[Provenance; 2]>::from_slice(&[origin]);
-        while let Some(origin) = pending.pop() {
-            self.for_origins(origin, |solver, id| {
-                match solver.facts.origins.objects[id].name {
-                    Origin::Alloc(_) => objects.push(Provenance::one(id)),
-                    Origin::Load(_, Selector::Capture(local), _) => {
-                        if !variables.contains(&local)
-                            && let Some(variable) = solver.local_location(reader, local)
-                        {
-                            variables.push(local);
-                            pending.push(solver.subscribed_value(reader, variable).0.origin);
-                        }
-                    }
-                    Origin::Load(..) => match solver.facts.origins.enclosing.get(&id) {
-                        Some(&loc) => objects.push(solver.subscribed_value(reader, loc).0.origin),
-                        None => {
-                            solver.facts.subscriptions.read(reader, Fact::Origin(id));
-                        }
-                    },
-                    _ => {}
-                }
-            });
-        }
-        self.facts.origins.union(&objects)
     }
 
     pub(in crate::engine::solve) fn read_projection(
@@ -268,8 +190,7 @@ impl<'h> Solver<'h, '_> {
         let mut sources = smallvec::SmallVec::<[Provenance; 3]>::new();
         let mut pending = smallvec::SmallVec::<[Provenance; 3]>::new();
         let mut fields = FxHashMap::<_, Vec<Provenance>>::default();
-        // Only a caller can supply a deferred projection. The module has none.
-        let defer = self.facts.origins.module != Some(reader) && cached.is_none();
+        let defer = cached.is_none();
         if bases.is_open() {
             sources.push(Provenance::UNKNOWN);
         }
@@ -280,7 +201,7 @@ impl<'h> Solver<'h, '_> {
         } else {
             bases
         }
-        .targets(reader);
+        .targets();
         while let Some(target) = targets.next(&self.facts.origins) {
             let data = match target {
                 Target::Named(id) if self.created_data(id).is_some() => Some(Provenance::one(id)),
@@ -290,20 +211,12 @@ impl<'h> Solver<'h, '_> {
                 sources.extend(data);
             }
             empty = empty && data.is_none() && self.facts.origins.head(target).is_none();
-            let (delivery, rows) = self.facts.projections(self.types, reader, target, key);
-            for (field, value) in rows {
+            for (field, value) in self.facts.projections(self.types, reader, target, key) {
                 if enumerate && let Member(part, name) = field {
-                    let mut include = |k| {
-                        fields
-                            .entry(Selector::Enumerated(part, k))
-                            .or_default()
-                            .push(value.origin)
-                    };
-                    include(name);
-                    let fallback = name.unresolved();
-                    if fallback != name {
-                        include(fallback);
-                    }
+                    fields
+                        .entry(Selector::Enumerated(part, name))
+                        .or_default()
+                        .push(value.origin);
                 } else {
                     sources.push(value.origin);
                 }
@@ -313,21 +226,9 @@ impl<'h> Solver<'h, '_> {
                 continue;
             }
             let object = &self.facts.origins.objects[id];
-            let needs_caller = match (key, object.name) {
-                (Selector::Sent, _) => true,
-                (_, Origin::Invoke(call)) => {
-                    let loc = self.facts.origins.calls.row_at(call).1.deferred;
-                    self.facts.subscriptions.project(reader, Fact::Storage(loc));
-                    self.facts.values[loc].origin.members() != Members::Empty
-                }
-                _ if property => object.accepts_caller_properties(delivery),
-                (Selector::Capture(local), Origin::Alloc(_)) => {
-                    self.index.locals.rows[local].rebinding == Rebinding::External
-                }
-                (_, Origin::Alloc(_)) => false,
-                _ => true,
-            };
-            if needs_caller {
+            let deferred =
+                object.is_name() || matches!(object.name, Origin::Input(_, Port::Global));
+            if deferred {
                 pending.push(Provenance::one(id));
             } else {
                 full = false;
@@ -408,7 +309,7 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    fn origin_class(&self, base: OriginId) -> Option<(ClassId, ClassHome)> {
+    pub(super) fn origin_class(&self, base: OriginId) -> Option<(ClassId, ClassHome)> {
         Some(match self.facts.origins.objects[base].name {
             Origin::Input(_, Port::Class(id, home)) => (id, home),
             Origin::Alloc(_) => match self.allocation_site(base)? {
@@ -636,7 +537,7 @@ impl<'h> Solver<'h, '_> {
                     _ => hir_compat::tuple_position(expr),
                 };
                 let Some(position) = position else {
-                    return value.computed_key(self.types, self.ctx);
+                    return Property::computed(value.ty, self.types, self.ctx);
                 };
                 position
             }
@@ -679,7 +580,6 @@ impl<'h> Solver<'h, '_> {
         if opaque && objects.may_be_opaque() {
             return Some(Known);
         }
-        let mut symbolic = false;
         let mut answer = None;
         let mut ids = objects.members().walk();
         while let Some(base) = ids.next(&self.facts.origins.sets) {
@@ -697,16 +597,13 @@ impl<'h> Solver<'h, '_> {
             {
                 return Some(Known);
             }
-            let (delivery, found) =
-                self.facts
-                    .presence(self.types, reader, Target::Named(base), probe);
+            let found = (self.facts).presence(self.types, reader, Target::Named(base), probe);
             let object = &self.facts.origins.objects[base];
-            exposed |= object.visibility.exposed();
+            exposed |= object.exposed;
             if found.is_some() || opaque && exposed {
                 return Some(Known);
             }
-            if object.accepts_caller_properties(delivery) {
-                symbolic |= !matches!(object.name, Origin::Input(_, Port::Pack(_)));
+            if object.is_name() {
                 let slot = self
                     .facts
                     .slot(Target::Named(base), Selector::Lookup(probe));
@@ -716,10 +613,8 @@ impl<'h> Solver<'h, '_> {
                 }
             }
         }
-        if self.body(reader).misses_changes(exposed, symbolic) {
-            let (_, found) =
-                self.facts
-                    .presence(self.types, reader, Target::Residual(reader), probe);
+        if exposed {
+            let found = (self.facts).presence(self.types, reader, Target::Residual, probe);
             answer = found.or(answer);
         }
         if matches!(probe, Probe::Field(_) | Probe::Method(_)) && answer != Some(Known) {
@@ -826,7 +721,7 @@ impl<'h> Solver<'h, '_> {
             origins.ids(bases).any(|base| test(&origins.objects[base]))
         };
         let reconfigured = object(|object| object.properties == Interest::Ready);
-        let exposed = object(|object| object.visibility.exposed());
+        let exposed = object(|object| object.exposed);
         !props.is_empty()
             && (reconfigured
                 || exposed
@@ -843,14 +738,20 @@ impl<'h> Solver<'h, '_> {
         fields: impl Iterator<Item = &'s str> + Clone,
         write: Write,
     ) -> bool {
-        if let Write::Property(_, key) = write
-            && !fields.clone().any(|name| {
-                key.overlaps(Property::Field(self.types.intern_name(name)), self.types)
-                    || name == "length" && key.overlaps(Property::Element, self.types)
-            })
-        {
-            return false;
-        }
+        let changes = |types: &mut TypeTable, name: &str| match write {
+            Write::Property(_, key) => {
+                key.overlaps(Property::Field(types.intern_name(name)), types)
+                    || name == "length" && key.overlaps(Property::Element, types)
+            }
+            _ => false,
+        };
+        let target = match write {
+            Write::Property(target, _) if fields.clone().any(|name| changes(self.types, name)) => {
+                self.denoted(reader, target)
+            }
+            Write::Property(..) => return false,
+            _ => Provenance::EMPTY,
+        };
         let mut path = if let Some(root) = root {
             let Some(local) = self.index.local_idx(root) else {
                 return true;
@@ -861,7 +762,7 @@ impl<'h> Solver<'h, '_> {
             let Some(loc) = self.local_location(reader, local) else {
                 return true;
             };
-            self.subscribed_value(reader, loc).0.origin
+            self.subscribed_value(reader, loc).origin
         } else {
             self.receiver_origin(reader)
         };
@@ -870,24 +771,21 @@ impl<'h> Solver<'h, '_> {
                 return true;
             };
             let field = Property::Field(self.types.intern_name(name));
-            if write.overlaps(base, field, self.types)
-                || name == "length" && write.overlaps(base, Property::Element, self.types)
-            {
+            if changes(self.types, name) && self.facts.origins.may_be(target, base) {
                 return true;
             }
             let Some(slot) = self.own_data_slot(reader, base, field) else {
                 return true;
             };
-            let (value, delivery) = self.subscribed_value(reader, slot);
+            let value = self.subscribed_value(reader, slot);
             if write == Write::Reentry
                 && (!matches!(
                     self.facts.origins.objects[base].name,
                     Origin::Alloc(Site {
-                        context: None,
+                        owner,
                         operation: Operation::Expression(_),
-                        ..
-                    })
-                ) || delivery != Delivery::Never)
+                    }) if owner == reader
+                ) || self.facts.origins.rewritten.contains(slot.index()))
             {
                 return true;
             }
@@ -902,11 +800,10 @@ impl<'h> Solver<'h, '_> {
         base: OriginId,
         field: Property,
     ) -> Option<LocId> {
-        let delivery = self.facts.subscriptions.read(reader, Fact::Origin(base));
+        self.facts.subscriptions.read(reader, Fact::Origin(base));
         let object = &self.facts.origins.objects[base];
         if !matches!(object.name, Origin::Alloc(_))
-            || delivery.can_change(self.guards.execution)
-            || object.visibility.exposed()
+            || object.exposed
             || self.origin_class(base).is_some()
         {
             return None;
@@ -926,7 +823,8 @@ impl<'h> Solver<'h, '_> {
                     && let Provenance::Known(Members::One(base)) =
                         self.input_at(site, object).origin
                     && let Some(slot) = self.own_data_slot(site.owner, base, Property::item(i))
-                    && let (value, Delivery::Never) = self.subscribed_value(site.owner, slot)
+                    && let value = self.subscribed_value(site.owner, slot)
+                    && !self.facts.origins.rewritten.contains(slot.index())
                 {
                     return Some(value);
                 }

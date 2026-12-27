@@ -389,7 +389,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return;
         }
         for ty in self.types.alternatives(key).to_vec() {
-            if let Some(key) = Value::pending(ty).computed_key(self.types, self.ctx) {
+            if let Some(key) = Property::computed(ty, self.types, self.ctx) {
                 self.facts.modified(Change::Protocol, key);
             }
         }

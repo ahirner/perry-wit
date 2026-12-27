@@ -3,8 +3,8 @@ broadcast use { queue::numbered, queue::holds, queue::members, Seq::<_>::to_set_
     queue::starts, queue::turns, queue::ends, queue::refills, queue::filled, queue::forgets };
 mod queue {
 use super::*;
-use crate::adapters::{InstanceId, InvocationId};
-pub(super) open spec fn named(i: usize) -> Reader { if i % 2 == 0 { Reader::Body(InstanceId((i / 2) as u32)) } else { Reader::Callback(InvocationId((i / 2) as u32)) } }
+use crate::adapters::{InstanceId, InvocationId, OriginId};
+pub(super) open spec fn named(i: usize) -> Reader { if i % 3 == 0 { Reader::Body(InstanceId((i / 3) as u32)) } else if i % 3 == 1 { Reader::Callback(InvocationId((i / 3) as u32)) } else { Reader::Name(OriginId((i / 3) as u32)) } }
 impl View for Worklist { type V = Set<Reader>; open(super) spec fn view(&self) -> Set<Reader> { self.marks@.map(|i: usize| named(i)) } }
 impl Worklist {
     pub(super) open spec fn coherent(self) -> bool {

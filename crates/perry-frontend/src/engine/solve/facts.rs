@@ -145,8 +145,7 @@ impl Facts {
     }
 
     pub(super) fn mark(&mut self, fact: Fact) {
-        self.bump_origin_rev(fact);
-        self.subscriptions.announce(&mut self.pending, fact, None);
+        self.subscriptions.announce(&mut self.pending, fact);
     }
 
     pub(super) fn mark_dynamic(&mut self, template: Option<TemplateId>) {
@@ -242,21 +241,13 @@ impl Subscriptions {
         &mut self.cache
     }
 
-    pub(super) fn delivery(&self, fact: Fact) -> Delivery {
-        let (kind, id) = fact.key();
-        match self.rows[kind].get(id) {
-            Some(row) => row.delivery,
-            None => Delivery::Never,
-        }
-    }
-
     #[inline]
-    pub(super) fn read(&mut self, reader: InstanceId, fact: Fact) -> Delivery {
+    pub(super) fn read(&mut self, reader: InstanceId, fact: Fact) {
         self.subscribe(reader, fact, false)
     }
 
     #[inline]
-    pub(super) fn project(&mut self, reader: InstanceId, fact: Fact) -> Delivery {
+    pub(super) fn project(&mut self, reader: InstanceId, fact: Fact) {
         self.subscribe(reader, fact, true)
     }
 

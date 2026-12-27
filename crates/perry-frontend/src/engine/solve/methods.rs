@@ -353,7 +353,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.store(
                             s.inst,
                             base.origin,
-                            Selector::Member(origins::Part::Data, origins::Property::Any),
+                            Selector::Member(origins::Part::Data, origins::Property::Element),
                             item,
                         );
                     }

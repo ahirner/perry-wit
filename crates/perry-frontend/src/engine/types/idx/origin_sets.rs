@@ -16,10 +16,6 @@ pub(in crate::engine) struct OriginSets {
 }
 
 impl OriginSets {
-    pub(in crate::engine) fn len(&self) -> usize {
-        self.nodes.len()
-    }
-
     #[inline]
     pub(in crate::engine) fn accumulate(&self, id: OriginSetId, scratch: &mut OriginUnion) {
         match self.nodes[id] {

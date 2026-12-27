@@ -1,10 +1,9 @@
 use super::{
-    Delivery, Execution, HashMap, InstanceId, Provenance, Reader, Worklist,
+    HashMap, InstanceId, Provenance, Reader, Worklist,
     events::{Fact, KINDS, Point},
     origins::ShapeReads,
 };
 use crate::engine::types::materialize;
-use perry_mir::join::Monotone;
 
 #[derive(Default)]
 pub(super) struct Subscriptions {
@@ -19,16 +18,14 @@ pub(super) struct Dependency {
     pub(super) readers: Vec<Reader>,
     pub(super) recent: usize,
     pub(super) projected: Option<u16>,
-    pub(super) delivery: Delivery,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(row => ensures row.readers@ == Seq::<Reader>::empty(), row.projected.is_none(), row.delivery == Delivery::Never))]
+#[cfg_attr(verus_keep_ghost, verus_spec(row => ensures row.readers@ == Seq::<Reader>::empty(), row.projected.is_none()))]
 fn empty_dependency() -> Dependency {
     Dependency {
         readers: Vec::new(),
         recent: 0,
         projected: None,
-        delivery: Delivery::Never,
     }
 }
 
@@ -46,7 +43,7 @@ fn insert_reader(readers: &mut Vec<Reader>, reader: Reader) -> usize {
 #[cfg_attr(verus_keep_ghost, verus_spec(requires kept(old(row).readers@), forall |r: Reader| #[trigger] live.requires((r,)), ensures pruned(*old(row), *final(row), *live)))]
 fn retain_readers(row: &mut Dependency, live: &impl Fn(Reader) -> bool) {
     let mut kept = 0;
-    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant row.projected == old(row).projected, row.delivery == old(row).delivery, compacted(old(row).readers@, row.readers@, kept as int, it.index@ as int, *live)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant row.projected == old(row).projected, compacted(old(row).readers@, row.readers@, kept as int, it.index@ as int, *live)))]
     for at in 0..row.readers.len() {
         let reader = row.readers[at];
         if live(reader) {
@@ -88,8 +85,8 @@ impl Subscriptions {
     }
 
     #[inline]
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).ready(), ensures old(self).subscribed(*final(self), owner, fact, project, out)))]
-    pub(super) fn subscribe(&mut self, owner: InstanceId, fact: Fact, project: bool) -> Delivery {
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).ready(), ensures old(self).subscribed(*final(self), owner, fact, project)))]
+    pub(super) fn subscribe(&mut self, owner: InstanceId, fact: Fact, project: bool) {
         let reader = self.reader(owner);
         let evaluation = self.evaluation;
         let (kind, id) = fact.key();
@@ -100,33 +97,16 @@ impl Subscriptions {
         if project {
             row.projected = Some(evaluation);
         }
-        row.delivery
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).ready(), ensures old(self).announced(*final(self), fact, phase, old(pending)@, final(pending)@, out)))]
-    pub(super) fn announce(
-        &mut self,
-        pending: &mut Worklist,
-        fact: Fact,
-        phase: Option<Execution>,
-    ) -> bool {
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).ready(), ensures old(self).announced(*final(self), fact, old(pending)@, final(pending)@)))]
+    pub(super) fn announce(&mut self, pending: &mut Worklist, fact: Fact) {
         let active = self.active_site.map(Reader::at);
         let (kind, id) = fact.key();
-        let entries = &mut self.rows[kind];
-        let row = match phase {
-            Some(execution) => {
-                let row = materialize(entries, id, empty_dependency);
-                if !row.delivery.advance(execution.delivery()) {
-                    return false;
-                }
-                Some(row)
-            }
-            None => entries.get_mut(id),
-        };
         if cfg!(any(test, debug_assertions)) {
             self.changed = true;
         }
-        if let Some(row) = row {
+        if let Some(row) = self.rows[kind].get_mut(id) {
             let mut current = None;
             let readers = row.readers.as_slice();
             #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant pending@ =~= old(pending)@.union(readers@.take(it.index@).to_set()), current == retained(active, readers@.take(it.index@).to_set())))]
@@ -145,6 +125,5 @@ impl Subscriptions {
                 }
             }
         }
-        true
     }
 }

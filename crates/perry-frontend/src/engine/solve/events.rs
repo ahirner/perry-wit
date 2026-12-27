@@ -6,12 +6,14 @@ use crate::engine::types::{ExprIdx, InventoryId, NameId, OriginId};
 pub(super) enum Reader {
     Body(InstanceId),
     Callback(InvocationId),
+    Name(OriginId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Point {
     Expression(ExprIdx),
     Invocation(InvocationId),
+    Name(OriginId),
 }
 
 /// Dynamic values and writes that can change the protocol used by reflective reads.
@@ -25,6 +27,8 @@ pub(super) enum DynamicSource {
     DynamicElementWrite,
     SparseArrays,
     ReconfiguredArray,
+    /// Some object has a prototype that a write set.
+    AssignedPrototype,
 }
 
 impl DynamicSource {
@@ -49,8 +53,12 @@ pub(super) enum Fact {
     Object(Ty),
     Inventory(InventoryId),
     Origin(OriginId),
+    /// What a body writes, as its callers see it.
     Effects(InstanceId),
-    Prototypes(InstanceId),
+    /// What a body takes from its callers, and which promise its call settles.
+    Interface(InstanceId),
+    /// The writes of unknown code.
+    Residual,
     Writes(Reader),
     Property(Option<NameId>),
     ClassInstances(ClassId),
@@ -73,14 +81,15 @@ pub(super) enum Flag {
 }
 
 /// The number of [Fact] kinds.
-pub(super) const KINDS: usize = 18;
+pub(super) const KINDS: usize = 20;
 
 impl Reader {
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.index()))]
     pub(super) fn index(self) -> usize {
         match self {
-            Self::Body(id) => 2 * id.index(),
-            Self::Callback(id) => 2 * id.index() + 1,
+            Self::Body(id) => 3 * id.index(),
+            Self::Callback(id) => 3 * id.index() + 1,
+            Self::Name(id) => 3 * id.index() + 2,
         }
     }
 
@@ -89,6 +98,7 @@ impl Reader {
     pub(super) fn at(site: (InstanceId, Option<Point>)) -> Self {
         match site.1 {
             Some(Point::Invocation(call)) => Self::Callback(call),
+            Some(Point::Name(id)) => Self::Name(id),
             _ => Self::Body(site.0),
         }
     }
@@ -111,13 +121,15 @@ impl Fact {
             Self::ReachedPrototype(home) => (15, home as usize),
             Self::Origin(id) => (7, id.index()),
             Self::Effects(id) => (8, id.index()),
-            Self::Prototypes(id) => (14, id.index()),
+            Self::Interface(id) => (18, id.index()),
+            Self::Residual => (19, 0),
             Self::Property(None) => (9, 0),
             Self::Property(Some(id)) => (9, id.index() + 1),
             Self::ClassInstances(id) => (10, id.0 as usize),
             Self::Inventory(id) => (11, id.index()),
             Self::Writes(Reader::Body(id)) => (12, id.index()),
             Self::Writes(Reader::Callback(id)) => (13, id.index()),
+            Self::Writes(Reader::Name(id)) => (14, id.index()),
         }
     }
 }

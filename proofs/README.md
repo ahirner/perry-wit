@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | [Least joins](law.rs) | R1 | A least upper bound equals one operand exactly when that operand covers the other. | Each domain supplies a partial order. |
 | [Stored projections](law.rs) | R1 | Two members of sets that contain only projected values are equal when their projections agree. | Each domain supplies its projection. |
-| [Monotone updates](../runtime/abi/src/join.rs) | R2 | `is_subset_of` tests the order. `advance` stores the least join and reports whether the value changed. | Checked instances include intervals, integers, absence, delivery phases, widths, demand and their optional forms. |
+| [Monotone updates](../runtime/abi/src/join.rs) | R2 | `is_subset_of` tests the order. `advance` stores the least join and reports whether the value changed. | Checked instances include intervals, integers, absence, widths, demand and their optional forms. |
 | [Word conversions](word.rs) | R2 | For every integer in the given interval, the selected saturation and wrap give its low 32 bits. Missing bounds require full conversion. | Assumes valid integral bounds. Floating-point reduction, operand annotations and Wasm emission remain open. |
 | [Word operands](word.rs) | R2 | Each operand of an operation keeps the low 32 bits for its own interval. A missing interval gives full conversion. | MIR supplies the intervals of the final program. |
 | [Shared bodies](routing.rs) | R2 | Only a private function that no asynchronous call uses gives way to an equal one. Every call then names a function that stays, and a function goes only if no call names it. | MIR supplies the calls, their visibility and the comparison of two bodies. |
@@ -37,7 +37,7 @@
 | [Named members](records.rs) | R2 | A read of a member gives what each record holds under that name, and `undefined` for a record that lacks it. It uses a slot only if a record has one. Where a prototype or a write can add the member, the slots never answer `undefined`. A write changes every slot that a read of the member uses, and no slot of another member. The one slot of a dictionary holds what each of its members holds. | The solver finds the prototypes and writes that can add a member. |
 | [Indexed items](unions.rs) | R2 | An index uses the item slot of a layout, or else the boxed form of the value. The item of a union always has a type. That of another value stays unknown only without a type or layout, or if the value is a built-in object. | The solver supplies the slot. Lowering boxes the receiver. |
 | [Union storage](storage.rs) | R2 | A union is boxed exactly when no native representation holds its members. One holds them if it is that of all their objects and, beside a scalar, that of a record or of bytes. | The caller boxes symbols, thrown values, iterators with a dynamic view and the instances of classes that reflective code reaches. |
-| [Arguments](arguments.rs) | R2 | Each parameter admits every argument that can reach it, before and after a spread, and `undefined` without one. The rest admits every later argument. | The inputs describe the arguments. |
+| [Arguments](arguments.rs) | R2 | Each parameter admits every argument that can reach it, before and after a spread, and `undefined` without one. The rest admits every later argument. Only arguments before a spread have a known position. | The inputs describe the arguments. |
 | [Slots](slots.rs) | R2 | Storing a value keeps everything that the slot admits and adds every value that passes the slot's check. A slot that holds no present value checks nothing. | Generated code performs the check. |
 | [Stored types](locations.rs) | R2 | A write changes one slot. The slot then holds what it held and the new value, names no other object, and wakes its readers if it changed. | `Facts::set` replaces a type. The solver uses it to box a slot and to type a caught value. |
 | [Creation sites](rows.rs) | R2 | A site that has a row keeps it, whichever rows are added later. The location of the objects that an expression creates is part of its row. | The solver reads and fills the contents of a row. |
@@ -64,7 +64,6 @@ Verus assumes the contracts in [the adapters](adapters.rs). [CI](../scripts/chec
 | `Table::intern_symbol` | The name is spelled like the text of the literal type. |
 | `Table::enter_write` | None: the proofs hold for any result. |
 | `Facts::mark` | It records the fact and changes no slot. |
-| `Invocation::runs_natively`, `Invocation::boxed` | The answer depends only on the invocation and on whether the runtime owns the caller. |
 | `lowering::Value`, `lowering::FunctionBuilder`, `lowering::FunctionBuilder::view` | A view of a value under another type refers to the same object. |
 | `heap_reads::tag`, `heap_reads::nullish`, `heap_reads::checked`, `heap_reads::local`, `heap_reads::names_view_element`, `heap_reads::prototype` | Lookups change nothing on the heap. A tag tells absent values from live ones, and a prototype has a strictly lower rank than its object. |
 | `f64::from_bits`, `integer_literal` | A float literal denotes the integer that conversion reports. |
@@ -99,52 +98,49 @@ The [model of types](form.rs) names an object by the location that it ends up in
 | --- | --- | --- | --- |
 | [Array indices](index.rs) | R2 | A key names an array index exactly when it is the decimal spelling of a number below 2^32 − 1. No key names two indices. | Whether another key names a number follows from converting it to a number and back, which the runtime does outside the check. |
 | [Key overlap](property.rs) | R2 | Overlap accounts for shared text or symbol names and compatible index positions. Distinct concrete indices stay disjoint. Selector matching respects descriptor parts. A stored selector that can match a different key is reported as such. | The [name adapter](adapters.rs) supplies interned spellings and numeric names. |
-| [Computed keys](property.rs) | R2 | The recorded key covers every text and every symbol that a value of the key type can name. A number names only numerals, a literal type only its text. A key that a caller passes on covers every name that its argument can have. | An object can convert to any name. The adapter supplies the arguments of the call. |
+| [Computed keys](property.rs) | R2 | The recorded key covers every text and every symbol that a value of the key type can name. A number names only numerals, a literal type only its text. | An object can convert to any name. |
 | [Reshaped objects](property.rs) | R2 | An object gets another storage if a write can leave it with something that its storage cannot hold. The storage of a tuple holds plain values at its items, that of a dictionary plain values under text keys. A plain write asks for another storage only then, a deletion only if it can name an item. Dynamic code reaches an object through a view, which cannot write the items of a tuple, so every such write asks for a list. A write finds every object that its receiver is or carries as a thrown value. If the type of the receiver leaves one unnamed, the write changes the objects that the origin of the receiver lists, and others only if the origin is open. | The solver supplies the key, the origin and the objects that dynamic code reaches. Each caller applies the write of a callee to the objects that it passed. |
-| [Reported writes](property.rs) | R2 | A write reports every member that it can change on its target, or on any object if it has no target. A tested member keeps its narrowed type only if no reported write can change it. | The solver finds the target and collects the reports between the test and the read. An attribute change reports the value that it installs as a write. |
+| [Reported writes](property.rs) | R2 | A write reports every member that it can change, for the objects that its receiver can be. | The solver finds the objects and collects the reports between the test and the read. A tested member keeps its narrowed type only if no report names it on an object that can be the tested one. An attribute change reports the value that it installs as a write. |
 | [Direct reads](../crates/perry-frontend/src/engine/solve/property.rs) | R2 | A direct read requires an exact data slot. A conflicting member, overlapping deletion or reconfiguration, prototype change, integrity constraint or reentry blocks it. | The slot index supplies every relevant candidate. |
-| [Key projection](../crates/perry-frontend/src/engine/solve/property.rs) | R3 | Projection maps an unresolved argument to `Any`, which covers every name. Concrete keys retain their identity. | Installation and descriptor transfer share this [law](property.rs). |
-| [Indirect writes](property.rs) | R3 | Every non-native write to an object records its key, whichever body created the object. A prototype write covers every key. On a possible built-in it also answers prototype questions, which a write to an unknown key does not. A fresh entry announces its row. | The solver supplies the writer, the origins and whether the receiver may be a built-in. The invocation adapter classifies calls. |
+| [Indirect writes](property.rs) | R3 | Every non-native write to an object records its key, whichever body created the object. A prototype write covers every key. On a possible built-in it also answers prototype questions, which a write to an unknown key does not. A fresh entry announces its row. | The solver supplies the writer, the origins and whether the receiver may be a built-in. |
 | [Installation lookup](property.rs) | R3 | A concrete lookup tests for an overlap in the shared or named row. A prototype question tests the shared row for replaced prototypes. A miss subscribes to the rows it tested. Other queries without a named bucket return true. | The change index starts valid and reader lists start sorted and unique. |
-| [Unreported changes](property.rs) | R3 | A body can run without a call edge if it is boxed, a constructor or a host entry. Such a body consults the index about every object that it did not create. Any body consults the index about exposed objects. | The solver supplies the visibility of an object and whether its name is symbolic. |
-| [Lasting denials](property.rs) | R3 | A reader with unreported changes that was denied a property or prototype question runs again, at the latest once any guest write answers it. This holds after any history of lookups, publications, runs and retirements. | The solver changes the index and its subscriptions only through these operations. |
+| [Lasting denials](property.rs) | R3 | A reader that was denied a property or prototype question about an exposed object runs again, at the latest once any guest write answers it. This holds after any history of lookups, publications, runs and retirements. | The solver changes the index and its subscriptions only through these operations. |
 | [Method probes](property.rs) | R3 | A match that preserves its origin takes priority over opaque matches. For a residual presence or prototype query without a match, the change index determines the answer. | A match loses its origin when its key names every text or every symbol. The solver supplies candidate rows, traverses prototypes and applies the answer. |
 | [Built-in members](property.rs) | R2 | Before a built-in member is used without a lookup, a question is denied that any guest write able to hide the member would answer. A write to records and class instances cannot hide the member of another object. Without a name, only a replaced prototype hides it. Before a protocol calls a built-in member, such a question is denied for every type that admits an object or a function. *Lasting denials* then covers later writes. | The solver supplies the kind of the receiver, the types that a written object can have, whether guest code can reach objects of that kind and the members that a protocol reads. `await` looks up `then` under its own rule. Iteration over a built-in iterator asks about `Symbol.iterator` but not about `next`. The runtime rejects such writes to a promise. Reads in the Node.js modules that the compiler provides, class instances and ordinary objects that adopt a built-in prototype are outside. |
 | [Runtime lookup](holder.rs) | R2 | A readable lookup selects the nearest own entry along the permitted chain. An inherited lookup that misses a numeric key on a typed array stops there and identifies that array. | [Heap reads](adapters.rs) supply ownership and a parent of strictly lower rank. Interpreting an explicit null prototype is part of the adapter. |
 
 ### Scheduling
 
-A descriptor key pairs a part with a property. A row stores local keys and exports their projections. Projection keeps the part and maps argument properties to `Any`.
+A descriptor key pairs a part with a property. A row stores the keys of one object and passes them on to its consumers.
 
 | Scope | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
 | [Fact addresses](subscriptions.rs) | R2 | Distinct facts select distinct rows, an instance of the shared [key law](law.rs). The kind and row index fit the table’s address space. | The host has 64-bit `usize`. |
-| [Subscriptions](subscriptions.rs) | R3 | A read registers the current callback or body, including on an absent row. A projected read marks the current evaluation. Both return the previous delivery phase. Retiring readers removes only those that no longer live, so the others stay current. | Rows start sorted and unique. The caller supplies the active site and fact. |
-| [Phased delivery](subscriptions.rs) | R3 | The initial phase requires immediate delivery, later phases queued delivery. An announcement stores the least join of the previous and required delivery and reports whether it notified. | The solver supplies the [execution phase](execution.rs). |
-| [Notifications](subscriptions.rs) | R3 | An unphased announcement, or a phase that the stored delivery does not cover, makes all readers pending. Only the active reader stays subscribed. Its current projection triggers a cache clear and outlives every announcement. | Cache equivalence across evaluations remains open. |
+| [Subscriptions](subscriptions.rs) | R3 | A read registers the body, callback or name that is being evaluated, including on an absent row. A projected read marks the current evaluation. Retiring readers removes only those that no longer live, so the others stay current. | Rows start sorted and unique. The caller supplies the active site and fact. |
+| [Notifications](subscriptions.rs) | R3 | An announcement makes all readers pending. Only the active reader stays subscribed. Its current projection triggers a cache clear and outlives every announcement. | Cache equivalence across evaluations remains open. |
 | [Reader waves](scheduling.rs) | R2 | Cancellation removes the reader from the live set. Draining returns every live reader once and empties the queue. | The queue starts with coherent marks. The contract covers membership, leaving wave order and callback execution to tests. |
-| [Descriptor closure](transfer.rs) | R3 | From a closed graph, publishing a key or attaching a consumer produces the least closed extension, including cycles and late consumers. Readers of changed inventories become pending. | Rows have stable identities and the job stack starts empty. Closure requires every existing consumer to hold its source’s exports. |
+| [Descriptor closure](transfer.rs) | R3 | From a closed graph, publishing a key or attaching a consumer produces the least closed extension, including cycles and late consumers. Readers of changed inventories become pending. | Rows have stable identities and the job stack starts empty. Closure requires every existing consumer to hold the keys of its source. |
 | [Return demand](requirements.rs) | R3 | A declared integer width keeps the demand and queue unchanged. Otherwise a request takes the least join. Only strict growth adds a result job, and an existing job stays in place. | MIR supplies the signature and current demand. Delivery to return sites lies beyond the queue. |
 | [Dependency routing](requirements.rs) | R2 | Operation revisits depend on the port, visible change, specialization and first-pass position. A change in the parameter-visible shape schedules the input argument. | [The verifier](verify.rs) models `ValueState` as two opaque facts and a demand. MIR constructs the dependencies and the before and after states. |
 
 ## Time complexity
 
-For each source i, Qᵢ counts distinct exports and Dᵢ counts distinct consumers. Each export goes to each consumer, giving P = Σᵢ (Qᵢ × Dᵢ) deliveries. Across completed calls, ΔP counts newly enabled deliveries. A counts external calls to `publish` and S counts calls to `subscribe`, including repeated inputs.
+For each source i, Qᵢ counts distinct keys and Dᵢ counts distinct consumers. Each key goes to each consumer, giving P = Σᵢ (Qᵢ × Dᵢ) deliveries. Across completed calls, ΔP counts newly enabled deliveries. A counts external calls to `publish` and S counts calls to `subscribe`, including repeated inputs.
 
 | Scope | Level | Bound | Boundary |
 | --- | --- | --- | --- |
-| [Descriptor reads](transfer.rs) | R3 | Export and consumer logs together incur ΔP indexed reads. | The [log adapter](adapters.rs) counts each read. Local-key logs incur none. |
-| [Descriptor offers](transfer.rs) | R3 | Local-key logs receive A + ΔP insertion attempts, including duplicates. Each distinct local key causes one export attempt. Consumer logs receive S attempts. | Reader fan-out and collection costs are separate. |
+| [Descriptor reads](transfer.rs) | R3 | Key and consumer logs together incur ΔP indexed reads. | The [log adapter](adapters.rs) counts each read. |
+| [Descriptor offers](transfer.rs) | R3 | Key logs receive A + ΔP insertion attempts, including duplicates. Consumer logs receive S attempts. | Reader fan-out and collection costs are separate. |
 | [Cache clears](subscriptions.rs) | R3 | An announcement clears the cache only when the active reader projected the announced row in the current evaluation. Finishing an evaluation changes its number. | Rebuilding cached entries is a separate cost. |
 | [Operation revisits](requirements.rs) | R2 | An eligible operation enters the queue only if it precedes the first-pass cursor and is absent from the queue. | One dependency per call. The solver determines how often it presents that dependency. |
 
-The counted accesses total O(A + S + ΔP). From empty rows, a constant bound on exports per source reduces this to O(A + S). Context creation, imports and reactivation incur separate costs.
+The counted accesses total O(A + S + ΔP). From empty rows, a constant bound on keys per source reduces this to O(A + S). Context creation and reactivation incur separate costs.
 
 ## Space complexity
 
 | Scope | Level | Live logical records | Boundary |
 | --- | --- | --- | --- |
-| [Descriptor rows](transfer.rs) | R2 | Each row stores distinct local keys, Qᵢ distinct exports and Dᵢ distinct consumers. | The count covers log entries. Allocated capacity and peak scratch space remain open. |
+| [Descriptor rows](transfer.rs) | R2 | Each row stores Qᵢ distinct keys and Dᵢ distinct consumers. | The count covers log entries. Allocated capacity and peak scratch space remain open. |
 | [Subscriptions](subscriptions.rs) | R2 | Each fact stores at most one entry per reader. Retirement leaves entries of live readers only. | Insertion preserves an initially ordered, duplicate-free list. |
 | [Reader queue](scheduling.rs) | R2 | Canceled entries never outnumber live readers after insert, cancel or drain. | The bound counts deque entries in a valid queue. Bitmap storage and retained capacity are separate. |
 | [MIR queue](requirements.rs) | R2 | Each pending job and each waiting call occurs once. A pop removes the first job and releases its membership. Calls that wait for an argument come after every pending job, and the queue runs dry only when none is left. | The initial membership set agrees with the queue. A call that waited gets a context. |
@@ -191,6 +187,16 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Facts::reaches` | Test the reachable prototypes without subscribing | `object_test::exports_observe_changes_that_other_exports_made` |
 | `Solver::mutate` | Leave the prototypes of a written object unmarked | `object_test::exports_observe_changes_that_other_exports_made` |
 | `Solver::mutate` | Let a write to parsed text reach every tuple | `origins::tests::a_write_to_parsed_text_leaves_every_tuple_in_its_slots` |
+| `Solver::propagate_name` | Keep a write from the objects that a name stands for | `cases/records.ts` |
+| `Solver::propagate_name` | Keep exposure or a question about properties from these objects | `origins::tests` |
+| `Solver::propagate_unknown` | Leave the parameters of a function closed that unknown code reaches | `cases/records.ts` |
+| `Solver::expose_object` | List only the known keys of an object that unknown code reaches | `cases/records.ts` |
+| `Solver::note_unknown_write` | Keep only the first type that unknown code writes to a key | `cases/inferred_arrays.ts` |
+| `Solver::schedule_call` and `resume_step` | Report no effects of the body that runs | `cases/narrowing.ts` |
+| `Solver::finish_writes` | Hide the assignment to a variable of an enclosing function from callers | `cases/narrowing.ts` |
+| `Origins::may_be` | Take a write to one of several objects for a write to none of them | `cases/narrowing.ts` |
+| `Solver::read_property` | Take the empty slot of a missing field for its value | `cases/records.ts` |
+| `ProgramFacts::has_array_holes` | Count no write of a dynamic property | `tests::facts::array_lengths_follow_aliases_calls_and_growth` |
 | `Solver::presence` | Count the built-in method itself as one that hides it | `lower::tests::nullable_property_guards_follow_control_flow` |
 | `Solver::hides_builtin` | Ask in modules that the compiler provides | `node.buffer.conversions` |
 | `std_json_instanceof` | Compare the class of the value and ignore its prototype | `object_test::exports_observe_changes_that_other_exports_made` |
@@ -206,38 +212,30 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Solver::fixes_slot` | Let `never` or `null` fix the layout of a slot | `cases/narrowing.ts` |
 | `Absence::beyond` | Admit `undefined` for every element of a tuple | Absent elements |
 | `Absence::beyond` | Admit no absence for a source without a fixed length | Absent elements |
-| `Body::is_detached` | Count only host entries as bodies without a call edge | Unreported changes |
-| `Value::computed_key` | Record a key that can be a symbol as text | Computed keys |
-| `Value::computed_key` | Take every key of a dictionary for text | Computed keys |
+| `Property::computed` | Record a key that can be a symbol as text | Computed keys |
+| `Property::computed` | Take every key of a dictionary for text | Computed keys |
 | `Selector::write` | Report no change for a deletion | Reported writes |
 | `Write::overlaps` | Ignore a write without a known target | Reported writes |
-| `supplied` | Take an argument after an array spread for the one at its position | Computed keys |
-| `Selector::import_key` | Keep the callee's key in a listed member | Computed keys |
-| `Value::computed_key` | Take a key that is not a number for one | Computed keys |
-| `Property::unresolved` | Return argument keys unchanged | Key projection |
-| `Property::unresolved` | Map argument keys to the first index | Key projection |
+| `supplied` | Take an argument after an array spread for the one at its position | Arguments |
+| `Property::computed` | Take a key that is not a number for one | Computed keys |
 | `Selector::erases_origin` | Treat `Any` as an identified key | Method probes |
 | `Changes::record` | Add an entry without announcing its row | Lasting denials |
 | `exclusive_data` | Ignore an overlapping deletion | Direct reads |
 | `lookup_holder` | Skip a typed array that claims the key or report the receiver in its place | Runtime lookup |
 | `lookup_chain` | Stop after the first prototype link | `object_test::property_reads_preserve_identity_effects_and_absence` |
 | `opaque_invocation` | Record the reentry as a write of an unknown value to every data key | `component_test::heterogeneous_variants_keep_only_the_active_payload` |
-| `Transfer::offer` | Export the key without projecting it | Descriptor closure |
 | `Transfer::offer` | Add a key without announcing the inventory | Descriptor closure |
-| `Transfer::offer` | Read back a local key | Descriptor reads, work only |
-| `Transfer::offer` | Insert each export twice | Descriptor offers, work only |
+| `Transfer::offer` | Read back a key | Descriptor reads, work only |
+| `Transfer::offer` | Insert each key twice | Descriptor offers, work only |
 | `Transfer::publish` | Call `offer` twice in a row for each consumer | Descriptor offers, work only |
-| `Transfer::subscribe` | Skip the first existing export | Descriptor closure |
+| `Transfer::subscribe` | Skip the first existing key | Descriptor closure |
 | `Transfer::subscribe` | Insert an existing consumer again | Descriptor offers, work only |
 | `Transfer::subscribe` | Insert a new consumer twice | Descriptor offers, work only |
-| `Transfer::subscribe` | Read each export twice | Descriptor reads, work only |
+| `Transfer::subscribe` | Read each key twice | Descriptor reads, work only |
 | `Subscriptions::announce` | Drop the active reader | Notifications |
 | `Subscriptions::announce` | Keep the cache although the active reader projected the row | Notifications |
 | `Subscriptions::announce` | Clear the cache whenever the active reader stays subscribed | Cache clears, work only |
-| `Subscriptions::announce` | Return from a phased announcement without storing its phase or waking readers | Phased delivery |
 | `Subscriptions::announce` | Return without waking readers of a prototype | Notifications |
-| `Subscriptions::announce` | Forget the active projection when the stored delivery already covers the phase | Notifications |
-| `Execution::delivery` | Queue the initial phase | Phased delivery |
 | `Subscriptions::finish_evaluation` | Keep the evaluation number | Cache clears, work only |
 | `Fact::key` | Store prototype facts in the origin rows | Fact addresses |
 | `insert_reader` | Insert a reader that is already present | Subscriptions, space only |

@@ -245,6 +245,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             self.instances[id].is_witness |= witness.is_some();
             if caller.is_none() && !std::mem::replace(&mut self.instances[id].hosted, true) {
+                self.facts.open_ports(id);
                 self.enqueue(id);
             }
             return Ok(id);
@@ -415,6 +416,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.inst_sites.push(InstanceSites::default());
         self.generated_calls.register_body();
         self.facts.origins.scopes.push(Default::default());
+        self.facts.origins.scopes[inst_id].builtin = self.index.in_runtime(template);
+        if caller.is_none() {
+            self.facts.open_ports(inst_id);
+        }
         self.enqueue(inst_id);
         Ok(inst_id)
     }

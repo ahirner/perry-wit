@@ -1,4 +1,4 @@
-//! Descriptor facts move from a caller's origin to a callee that inspects it.
+//! The keys of an object, which its names pass on to the code that inspects them.
 use super::*;
 use crate::engine::types::InventoryId;
 
@@ -121,8 +121,6 @@ impl Solver<'_, '_> {
         if !fresh {
             return id;
         }
-        self.facts.bump_origin_rev(Fact::Origin(source));
-        let delivery = self.facts.subscriptions.delivery(Fact::Origin(source));
         let mut cursor = Cursor::All(self.facts.origins.objects[source].slots);
         while let Some((selector, _)) = cursor.entry(&self.facts.origins.slots) {
             if let Selector::Member(part, name) = selector
@@ -134,11 +132,10 @@ impl Solver<'_, '_> {
         if kind == Inventory::Own && self.created_data(source).is_some() {
             self.facts.publish_key(id, (Part::Data, Property::Index));
         }
-        let object = &self.facts.origins.objects[source];
-        if object.accepts_caller_properties(delivery) {
-            if !matches!(object.name, Origin::Invoke(_)) {
-                self.facts.publish(source);
-            }
+        if kind == Inventory::Own && self.facts.origins.objects[source].exposed {
+            self.facts.publish_key(id, (Part::Data, Property::Any));
+        }
+        if self.facts.origins.objects[source].is_name() {
             self.facts.mark(Fact::Origin(source));
         }
         if kind == Inventory::Accessors {

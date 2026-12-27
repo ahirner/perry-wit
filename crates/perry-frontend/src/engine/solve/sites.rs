@@ -4,7 +4,7 @@ use super::{
 };
 use crate::engine::{
     boundary::Home,
-    types::{EdgeId, ExprIdx, Layout, Ty, TypeTable},
+    types::{ExprIdx, Layout, Ty, TypeTable},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -47,7 +47,6 @@ pub(super) enum Operation {
     Binding(LocalIdx),
     External(LocalIdx),
     Generated(Option<ExprIdx>, Runtime),
-    Recursive,
     Step(ExprIdx),
     Pack(ArgumentPack),
     MapValue,
@@ -56,7 +55,7 @@ pub(super) enum Operation {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum Role {
-    Call(usize),
+    Call,
     Construct,
     BoundCall,
     BoundConstruct,
@@ -68,16 +67,11 @@ pub(super) enum Role {
 pub(super) struct Site {
     pub(super) owner: InstanceId,
     pub(super) operation: Operation,
-    pub(super) context: Option<(EdgeId, Option<EdgeId>)>,
 }
 
 impl Site {
     pub(super) fn new(owner: InstanceId, operation: Operation) -> Self {
-        Self {
-            owner,
-            operation,
-            context: None,
-        }
+        Self { owner, operation }
     }
 }
 
@@ -125,13 +119,6 @@ impl PropertyCall {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(super) struct Edge {
-    pub(super) caller: InstanceId,
-    pub(super) operation: Operation,
-    pub(super) role: Role,
-}
-
 pub(super) enum Effect<'a> {
     Read(Ty),
     Write(Ty),
@@ -150,25 +137,19 @@ impl<'a> Actuals<'a> {
         }
     }
 
-    pub(super) fn resolve(self, role: Role, call: Option<PropertyCall>) -> (Edge, Effect<'a>) {
-        let edge = Edge {
-            caller: self.site.owner,
-            operation: self.site.operation,
-            role,
-        };
+    pub(super) fn effect(self, call: Option<PropertyCall>) -> Effect<'a> {
         let (fixed, count) = supplied(self.args, self.spread);
         let key = if fixed.len() > 1 {
             fixed[1].ty
         } else {
             Ty::DYNAMIC
         };
-        let effect = match call {
+        match call {
             Some(PropertyCall::Get) => Effect::Read(key),
             Some(PropertyCall::Set) => Effect::Write(key),
             Some(PropertyCall::Assign) if count.is_none() => Effect::Write(Ty::DYNAMIC),
             Some(PropertyCall::Assign) if fixed.len() > 1 => Effect::Sources(&fixed[1..]),
             _ => Effect::Sources(&[]),
-        };
-        (edge, effect)
+        }
     }
 }

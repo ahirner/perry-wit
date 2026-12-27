@@ -129,7 +129,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let entry = self.inst_sites[inst_id].entry(site, SiteEntry::default);
             if entry.settler() != Some(body) {
                 entry.resolution = Some(SiteResolution::Settle(body));
-                self.facts.mark(Fact::Effects(inst_id));
+                self.facts.mark(Fact::Interface(inst_id));
             }
             return Ok(());
         }

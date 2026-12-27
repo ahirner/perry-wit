@@ -57,7 +57,7 @@ A WIT resolver and declaration ID identify one type across SDK paths, re-exports
 
 ## Type inference
 
-The solver prioritizes new specializations over readers awaiting another evaluation. Each body or callback subscribes to the facts it reads, including absent slots. A new reference, write, exposure or earlier delivery wakes its readers even when result types stay the same. The solver checks reachability after creating instances and before convergence. It removes subscriptions for retired instances and schedules their bodies and callbacks if they become reachable again.
+The solver prioritizes new specializations over readers awaiting another evaluation. Each body, callback or name subscribes to the facts it reads, including absent slots. A new reference, write or exposure wakes its readers even when result types stay the same. The solver checks reachability after creating instances and before convergence. It removes subscriptions for retired instances and schedules their jobs if they become reachable again.
 
 An evaluation shares prototype walks, property inventories and slot reads. If an input changes during the evaluation, the solver discards these cached reads immediately and keeps listening for further changes. Already evaluated operands retain their values. After the worklist drains, empty elements settle to `never`. An observed reference with a type but no remaining evidence becomes open.
 
@@ -77,19 +77,21 @@ The specialization key of a call describes the structure of its arguments. A cal
 
 The solver chooses machine layouts once the types settle. Records that meet in one slot share one physical record with a slot for each field of any of them. Objects with equal layouts share one machine type. A list, tuple, collection or promise that contains itself without a record between them boxes the slot that closes the cycle. A slot that becomes dynamic boxes the values that it held.
 
-An origin names an allocation, an input, a deferred read or a call outcome. An open set retains its known members. Empty sets and singletons fit in the value. Larger sets share interned slices of occupied bitmap words. Each object has slots for fields, tuple positions, array elements and other projections. Stores join the evaluated value into every possible destination. Replacing a field preserves references previously read from it. An unknown key overlaps future keys. A read subscribes to the object even before the first matching store.
+**An object exists once, whichever bodies use it.** An origin is such an object or a name for objects: a parameter, a receiver, a captured binding, a deferred read or the result of a call. A name denotes the objects that reach it. Its job passes stores, exposure and questions about properties on to them. A call feeds its arguments to the names of its callee.
 
-A write through a value without a known type can need another storage: a list for a tuple, a dynamic object for a dictionary. The need is an effect on the origin of the value, and each caller applies it to the objects that it passed. Only an open origin or a body that runs without a visible caller reaches further, to the objects that unknown code can hold. An array whose items code can reconfigure is read as a dynamic array.
+An open set retains its known members. Empty sets and singletons fit in the value. Larger sets share interned slices of occupied bitmap words. Each object has slots for fields, tuple positions, array elements and other projections. Stores join the evaluated value into every possible destination. Replacing a field preserves references previously read from it. An unknown key overlaps future keys. A read subscribes to the object even before the first matching store.
 
-Arrays that are one location can have different holes. Deletions, elisions and writes that can extend the length contribute possible absences to the array's origin. Iteration queries those absences through the same call substitutions as a field read.
+A write through a value without a known type can need another storage: a list for a tuple, a dynamic object for a dictionary. The name of the value passes the need on to its objects. Only an open origin reaches further, to the objects that unknown code can hold. An array whose items code can reconfigure is read as a dynamic array.
 
-A local that saves an unknown object gives it a stable name without proving freshness. Reads project known members and keep an open result for unknown ones. Exposure follows stored references, including later additions. Every exposed object sees the same residual writes in its scope. Looking up one method on an unknown receiver therefore needs no scan of unrelated exposed objects.
+Arrays that are one location can have different holes. Deletions, elisions and writes that can extend the length contribute possible absences to the array's origin. Iteration queries those absences through the same names as a field read.
+
+Unknown code is one name that denotes every exposed object. It opens the parameters of the functions that it reaches, and each of its writes constrains the storage of the objects that it reaches. Exposure follows stored references, including later additions. A local that saves an unknown object gives it a stable name without proving freshness. Reads project known members and keep an open result for unknown ones. Looking up one method on an unknown receiver therefore needs no scan of unrelated exposed objects.
 
 A closure refers to the bindings it captures, including module bindings. An unknown call can retain the callee, receiver and arguments. Following their references exposes the captured values and any later replacements. A sibling closure can still keep other bindings private.
 
-At each executing call, one substitution binds parameters, receiver and captured bindings, then imports reachable writes, escapes, returns and throws. Requesting a witness alone executes no call. A deferred read or callback uses the references supplied by its caller. The loop header subscribes to writes on its back edge.
+The body of a callee is solved once for all calls of a specialization. Its results and throws go to each of these calls. Requesting a witness alone executes no call. A deferred read or callback uses the references that reach its names. The loop header subscribes to writes on its back edge.
 
-An allocation travels with the return, throw or store that reaches it. A fresh result keeps its allocation site and up to two call edges. A callback keeps the outer caller and the edge that distinguishes allocations inside the callback. Deeper contexts can merge. A cycle needs a persistent image, which grows on the same worklist.
+An allocation travels with the return, throw or store that reaches it. A site makes one object for each specialization of its body, also when several calls run it.
 
 For `rows.push([a, "x"])`, the element slot of `rows` receives the tuple, and its first position holds a reference to `a`. A write through a wider view of `rows[0][0]` requires the allocator, call signatures, stores and reads to agree on the representation of `undefined`. Another list using that representation retains its own contents. Lowering receives the resolved layouts. The origin graph ends at inference.
 
@@ -101,7 +103,7 @@ A property read can select a data slot or call a getter. The solver tracks both 
 
 A named read checks its indexed slot and any overlapping computed writes or deletions. When a loop iterates a known set of names, the solver keeps each name paired with the values derived from that iteration. Copying a descriptor under the same name preserves that association. Two properties can still refer to the same function. A reassigned key or an unknown set of names requires the union of possible values.
 
-A descriptor inventory keeps precise keys for local reads. Across a call, an unresolved argument key becomes an unknown key with the same descriptor part. A local change wakes readers even when this exported key already exists.
+A descriptor inventory lists the keys of an object. The inventory of a name follows the inventories of its objects. An object that unknown code reaches can have any other key.
 
 Checking presence, inspecting a descriptor and deleting a key do not read the property value. Copying takes a snapshot of own keys, checks each key’s current enumerability and then reads it. A getter can delete a later key. `Object.assign` writes through a target setter. Object spread creates an own data property.
 
@@ -109,7 +111,7 @@ Checking presence, inspecting a descriptor and deleting a key do not read the pr
 
 The solver invalidates guards on a binding when an assignment replaces it. A property write invalidates guards on overlapping paths through any alias. An assignment of a present value then narrows the path that it wrote, unless a getter or setter lies on that path. Accessors contribute the writes of the functions they invoke. For a fresh, unexposed object, a read can reuse a previous store while the physical slot accommodates all reachable writes.
 
-Calls project writes at the earliest job in which they can occur. A queued write constrains storage immediately and affects guards after suspension. A guard must hold on every incoming path. A write after a conditional `await` can still be synchronous along a path that skipped the suspension.
+A body reports what it writes before its first `await`: members, with the objects that the receiver can be, and variables of enclosing functions. The expression that makes a call refers to the reports of its callees, and a step of a generator to that of its body. An `await` invalidates every guard that other code can affect. A guard must hold on every incoming path. A write after a conditional `await` can still be synchronous along a path that skipped the suspension.
 
 At an opaque call or suspension, the solver checks which bindings other code can reassign and which properties it can reach and write. A saved scalar retains its own type. Lowering uses the surviving guards to select a tagged payload or unwrap a present value before adapting it to the caller’s expected layout.
 
@@ -127,7 +129,7 @@ Inference matches the written parameter types against the arguments of a call. A
 
 Each ordinary class evaluation owns one constructor and prototype. Direct construction, `super`, dynamic construction, and WIT resource signatures constrain the same open parameter slots, including the element cell of an open rest parameter. Only class type arguments specialize a generic class. All instances of one specialization are one object of the solver, whose slots are the fields and whose declared type holds their annotations. A class that dynamic code reaches has one instance for all of them. A call of a method uses the class directly unless the program assigns a property of that name to an instance.
 
-For `constructor(x) { this.stored = x }`, inference records a direct argument store. The executing call supplies the actual value. A method returning `this.stored` can carry that dependency through a recursive wrapper. The caller substitutes the receiver set and subscribes to each allocation and its matching slot. A narrower read requires a common primitive tag, direct construction and an ordinary prototype on every unexposed receiver. Exposure, an overlapping wildcard or inconsistent stores keep the shared representation. The proof preserves the accessor call and its effects.
+All instances that one site constructs share the slots of their fields. A read of a field narrows to a primitive type if every store to that field on each possible receiver has the type. This requires direct construction and an unexposed receiver. An overlapping wildcard or inconsistent stores keep the shared representation. The accessor call and its effects remain.
 
 The HIR boundary separates constructor captures from source parameters and arguments so they never contribute to `length`, `arguments.length` or rest values.
 
@@ -145,7 +147,7 @@ A function identity names its template and capture owner. Each identity and each
 
 Reading or writing a function as an object, or storing it in a dynamic value, gives it a callable JSON node. A dispatch arm selects code. The receiver and captured environment come from the actual object. Two closures that share code can still have different captured cells. Each live arm contributes one row with its length and optional name.
 
-`SourceCall` describes calls, forwarded calls and construction for inference, effect substitution and lowering. All three expand literal spreads in the same order. A bound function retains the target, original receiver and argument prefix. Construction supplies its own receiver. The callee initializes parameters from the supplied arguments and allocates an `arguments` object only when observing the count alone is insufficient.
+`SourceCall` describes calls, forwarded calls and construction for inference, effects and lowering. All three expand literal spreads in the same order. A bound function retains the target, original receiver and argument prefix. Construction supplies its own receiver. The callee initializes parameters from the supplied arguments and allocates an `arguments` object only when observing the count alone is insufficient.
 
 A built-in’s home identifies the namespace, constructor or prototype that owns it. The ABI registry supplies its global visibility, prototype chain, display tag and native descriptor. Direct calls and calls through a saved function use the same member identity. Borrowed calls keep the supplied receiver.
 

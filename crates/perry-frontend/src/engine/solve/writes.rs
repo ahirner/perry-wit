@@ -1,7 +1,7 @@
 //! A caller observes a substituted write at the expression that ran it.
 //! One callback summary can be reached from more than one such expression.
-use super::origins::Property;
 use super::*;
+use super::{origins::Property, property::Members};
 use crate::engine::types::ExprIdx;
 use std::collections::BTreeMap;
 
@@ -23,6 +23,7 @@ impl<'h> Solver<'h, '_> {
         if self.guards.execution == Execution::Deferred {
             return;
         }
+        self.export_effect(inst, write);
         self.facts.subscriptions.check_reader(inst);
         if let Some((_, Some(point))) = self.facts.subscriptions.active_site {
             self.record_write(inst, point, write);
@@ -34,26 +35,21 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    pub(super) fn record_timing(&mut self, fact: Fact) {
-        let phase = Some(self.guards.execution);
-        let facts = &mut self.facts;
-        if facts
-            .subscriptions
-            .announce(&mut facts.pending, fact, phase)
+    /// Tells the callers of a body what it writes before it first suspends.
+    fn export_effect(&mut self, inst: InstanceId, write: Write) {
+        let private = match write {
+            // No caller has seen an object that the body creates.
+            Write::Property(Provenance::Known(Members::One(id)), _) => self.facts.creates(inst, id),
+            Write::Local(id) => (self.index.locals.row(id))
+                .is_none_or(|local| local.owner == self.instances[inst].template),
+            Write::Body(target) => target == inst,
+            Write::Property(..) | Write::Call(_) | Write::Reentry => false,
+        };
+        if !private
+            && self.guards.execution == Execution::Initial
+            && self.effects.entry(inst).or_default().insert(write)
         {
-            facts.bump_origin_rev(fact);
-        }
-    }
-
-    pub(super) fn import_effect<R>(
-        &mut self,
-        delivery: Delivery,
-        apply: impl FnOnce(&mut Self) -> R,
-    ) -> R {
-        if delivery.can_change(Execution::Initial) {
-            apply(self)
-        } else {
-            self.defer_effects(apply)
+            self.facts.mark(Fact::Effects(inst));
         }
     }
 
@@ -94,7 +90,14 @@ impl<'h> Solver<'h, '_> {
                     self.facts
                         .subscriptions
                         .read(inst, Fact::Writes(Reader::Callback(call)));
-                    if let Some(writes) = self.writes.get(&(inst, Point::Invocation(call))) {
+                    let owner = self.facts.origins.caller(call);
+                    if let Some(writes) = self.writes.get(&(owner, Point::Invocation(call))) {
+                        pending.extend(writes.iter().copied());
+                    }
+                }
+                Write::Body(target) => {
+                    self.facts.subscriptions.read(inst, Fact::Effects(target));
+                    if let Some(writes) = self.effects.get(&target) {
                         pending.extend(writes.iter().copied());
                     }
                 }
@@ -146,12 +149,15 @@ impl<'h> Solver<'h, '_> {
     pub(super) fn finish_writes(&mut self, inst: InstanceId, site: ExprIdx, expr: &'h Expr) {
         let write = match expr {
             Expr::LocalSet(..) if self.index.locals.is_release(expr) => return,
-            Expr::LocalSet(id, _) | Expr::Update { id, .. } => Some(Write::Local(*id)),
+            Expr::LocalSet(id, _) | Expr::Update { id, .. } => {
+                self.export_effect(inst, Write::Local(*id));
+                Some(Write::Local(*id))
+            }
             Expr::StaticFieldSet { .. } => {
                 if let Some((local, _)) = self.index.expressions.static_field(expr) {
                     self.guards.mark_assigned(self.index.locals.rows[local].id);
                 }
-                Some(Write::Property(None, Property::Any))
+                Some(Write::Property(Provenance::UNKNOWN, Property::Any))
             }
             Expr::Await(..) => {
                 self.guards.execution = Execution::Resumed;

@@ -5,14 +5,15 @@ use perry_mir::join::Monotone;
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Target {
     Named(OriginId),
-    Residual(InstanceId),
+    /// Every object that unknown code can reach.
+    Residual,
 }
 
 impl Target {
     pub(super) fn fact(self) -> Fact {
         match self {
             Self::Named(id) => Fact::Origin(id),
-            Self::Residual(owner) => Fact::Effects(owner),
+            Self::Residual => Fact::Residual,
         }
     }
 }
@@ -175,20 +176,6 @@ impl Origins {
         }
     }
 
-    pub(super) fn has_overlapping_slots(&self, base: OriginId) -> bool {
-        let Some(id) = self.objects[base].slots else {
-            return false;
-        };
-        let (first, head) = self.slots.row(id);
-        head.deleted || head.computed(id, first).is_some()
-    }
-
-    pub(super) fn sole_slot(&self, base: OriginId, key: Selector) -> Option<LocId> {
-        let mut rows = self.candidates(Target::Named(base), key);
-        let (stored, slot) = rows.entry(&self.slots)?;
-        (stored == key && rows.entry(&self.slots).is_none()).then_some(slot)
-    }
-
     pub(super) fn exclusive(
         &self,
         types: &TypeTable,
@@ -237,12 +224,11 @@ impl Facts {
         reader: InstanceId,
         target: Target,
         key: Selector,
-    ) -> (Delivery, impl Iterator<Item = (Selector, Value)> + 'a) {
-        let delivery = self.subscriptions.project(reader, target.fact());
+    ) -> impl Iterator<Item = (Selector, Value)> + 'a {
+        self.subscriptions.project(reader, target.fact());
         let subs = &mut self.subscriptions;
         let values = &self.values;
-        let rows = self
-            .origins
+        self.origins
             .scan(target, key)
             .filter(move |(field, _)| key.overlaps(*field, types))
             .map(move |(field, slot)| {
@@ -255,14 +241,13 @@ impl Facts {
                 };
                 let value = match target {
                     Target::Named(_) => value,
-                    Target::Residual(_) if matches!(key, Selector::Enumerated(..)) => {
+                    Target::Residual if matches!(key, Selector::Enumerated(..)) => {
                         field.residual(value)
                     }
-                    Target::Residual(_) => key.residual(value),
+                    Target::Residual => key.residual(value),
                 };
                 (field, value)
-            });
-        (delivery, rows)
+            })
     }
 
     pub(super) fn presence(
@@ -271,17 +256,16 @@ impl Facts {
         reader: InstanceId,
         target: Target,
         probe: Probe,
-    ) -> (Delivery, Option<CallProbe>) {
-        let delivery = self.subscriptions.read(reader, target.fact());
-        let found = self.changes.probe(
+    ) -> Option<CallProbe> {
+        self.subscriptions.read(reader, target.fact());
+        self.changes.probe(
             types,
             reader,
             target.fact(),
             probe,
             self.origins.scan(target, probe.selector()),
             &mut self.subscriptions,
-        );
-        (delivery, found)
+        )
     }
 }
 
@@ -291,19 +275,6 @@ pub(super) enum Origin<B = Members> {
     Alloc(Site),
     Load(Site, Selector, B),
     Invoke(InvocationId),
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum Visibility {
-    Private,
-    Output,
-    Exposed,
-}
-
-impl Visibility {
-    pub(super) fn exposed(self) -> bool {
-        matches!(self, Self::Exposed)
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -320,16 +291,19 @@ impl Monotone for Interest {
 }
 
 pub(super) struct Object {
-    pub(super) calls: [Interest; 2],
+    pub(super) calls: Interest,
     pub(super) properties: Interest,
     pub(super) name: Origin,
-    pub(super) visibility: Visibility,
+    /// Unknown code can reach the object.
+    pub(super) exposed: bool,
     pub(super) slots: Option<ProjectionId>,
-    pub(super) rev: u32,
+    /// What a parameter receives from its callers, and the objects that a name stands for.
+    pub(super) feeds: Option<LocId>,
+    pub(super) denotes: Option<LocId>,
 }
 
 impl Object {
-    pub(super) fn accepts_caller_properties(&self, delivery: Delivery) -> bool {
-        !matches!(self.name, Origin::Alloc(_)) || delivery != Delivery::Never
+    pub(super) fn is_name(&self) -> bool {
+        self.denotes.is_some()
     }
 }

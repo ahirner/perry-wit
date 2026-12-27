@@ -5,7 +5,6 @@ use crate::engine::types::IdxVec;
 #[derive(Default)]
 pub(super) struct Row {
     pub(super) keys: Log<Key>,
-    exports: Log<Key>,
     consumers: Log<InventoryId>,
 }
 
@@ -32,11 +31,8 @@ impl Transfer {
         }
         let row = &mut self.rows[target];
         if row.keys.insert(key) {
-            readers.announce(ready, Fact::Inventory(target), None);
-            let exported = (key.0, key.1.unresolved());
-            if row.exports.insert(exported) {
-                self.jobs.push((target, exported));
-            }
+            readers.announce(ready, Fact::Inventory(target));
+            self.jobs.push((target, key));
         }
     }
 
@@ -50,12 +46,12 @@ impl Transfer {
     ) {
         self.offer(source, key, readers, ready);
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant old(self).draining(*self, source, key), old(self).informs(*old(readers), old(ready)@, *self, *readers, ready@), decreases self.slack()))]
-        while let Some((from, export)) = self.jobs.pop() {
+        while let Some((from, added)) = self.jobs.pop() {
             proof_decl! { let ghost popped = *self; }
-            #[cfg_attr(verus_keep_ghost, verus_spec(invariant popped.serving(*self, from, export, i as int), old(self).informs(*old(readers), old(ready)@, *self, *readers, ready@)))]
+            #[cfg_attr(verus_keep_ghost, verus_spec(invariant popped.serving(*self, from, added, i as int), old(self).informs(*old(readers), old(ready)@, *self, *readers, ready@)))]
             for i in 0..self.rows[from].consumers.len() {
                 let target = self.rows[from].consumers.read(i);
-                self.offer(target, export, readers, ready);
+                self.offer(target, added, readers, ready);
             }
         }
     }
@@ -70,8 +66,8 @@ impl Transfer {
     ) {
         if self.rows[source].consumers.insert(target) {
             #[cfg_attr(verus_keep_ghost, verus_spec(invariant old(self).replaying(*self, source, target, i as int), old(self).informs(*old(readers), old(ready)@, *self, *readers, ready@)))]
-            for i in 0..self.rows[source].exports.len() {
-                let key = self.rows[source].exports.read(i);
+            for i in 0..self.rows[source].keys.len() {
+                let key = self.rows[source].keys.read(i);
                 self.publish(target, key, readers, ready);
             }
         }
