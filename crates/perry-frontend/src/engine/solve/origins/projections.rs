@@ -10,7 +10,7 @@ fn member_part(kind: MemberKind) -> Part {
 }
 
 impl Property {
-    pub(in crate::engine::solve) fn symbol(types: &mut TypeTable, expr: &Expr) -> Self {
+    pub(in crate::engine) fn symbol(types: &mut TypeTable, expr: &Expr) -> Self {
         match expr.known_symbol() {
             Some(name) => Property::Symbol(types.intern_name(&name)),
             None => Property::AnySymbol,
@@ -550,71 +550,19 @@ impl<'h> Solver<'h, '_> {
         prop: Property,
         visit: &mut impl FnMut(&mut Self, BoxedId),
     ) {
-        let mut observe = |solver: &mut Self, entry: crate::engine::boundary::BuiltinEntry| {
-            if !entry.is_data && homes.intersects(Homes::of(&[entry.home])) {
-                solver.facts.reach(Homes::of(entry.home.chain()));
-                solver
-                    .facts
-                    .subscriptions
-                    .project(reader, Fact::Flag(Flag::Dynamic(entry.template)));
-                if let Some(arm) = solver.template_uses[entry.template].arm {
-                    visit(solver, arm);
-                }
+        for entry in self.builtin_members(prop) {
+            if entry.is_data
+                || !matches!(entry.key, BuiltinKey::Name(_) | BuiltinKey::Symbol(_))
+                || !homes.intersects(Homes::of(&[entry.home]))
+                || !prop.overlaps(entry.property, self.types)
+            {
+                continue;
             }
-        };
-        match prop {
-            Property::Field(name) => {
-                if let Some(entries) = self.index.builtins_by_name.get(self.types.name_str(name)) {
-                    for &entry in entries {
-                        if matches!(entry.key, BuiltinKey::Name(_)) {
-                            observe(self, entry);
-                        }
-                    }
-                }
-            }
-            Property::Symbol(sym_id) => {
-                for &(id, entry) in &self.index.symbol_builtins {
-                    if id == Some(sym_id) && matches!(entry.key, BuiltinKey::Symbol(_)) {
-                        observe(self, entry);
-                    }
-                }
-            }
-            Property::AnySymbol => {
-                for &(_, entry) in &self.index.symbol_builtins {
-                    if matches!(entry.key, BuiltinKey::Symbol(_)) {
-                        observe(self, entry);
-                    }
-                }
-            }
-            Property::Item(pos) => {
-                for &(item, entry) in &self.index.numeric_builtins {
-                    if item == Some(pos) {
-                        observe(self, entry);
-                    }
-                }
-            }
-            Property::Element => {
-                for &(_, entry) in &self.index.numeric_builtins {
-                    observe(self, entry);
-                }
-            }
-            Property::Index => {
-                for home in homes.iter() {
-                    for &entry in &self.index.builtins_by_home[home as usize] {
-                        if matches!(entry.key, BuiltinKey::Name(_)) {
-                            observe(self, entry);
-                        }
-                    }
-                }
-            }
-            Property::Any | Property::Argument(_) => {
-                for home in homes.iter() {
-                    for &entry in &self.index.builtins_by_home[home as usize] {
-                        if matches!(entry.key, BuiltinKey::Name(_) | BuiltinKey::Symbol(_)) {
-                            observe(self, entry);
-                        }
-                    }
-                }
+            self.facts.reach(Homes::of(entry.home.chain()));
+            let boxed = Fact::Flag(Flag::Dynamic(entry.template));
+            self.facts.subscriptions.project(reader, boxed);
+            if let Some(arm) = self.template_uses[entry.template].arm {
+                visit(self, arm);
             }
         }
     }

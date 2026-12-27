@@ -1,11 +1,11 @@
 //! Single-pass boundary indexing over Perry HIR.
 use super::BitSet;
 use super::plans::ExprIdx;
-use super::solve::{PropertyCall, SiteResolution};
+use super::solve::{Property, PropertyCall, SiteResolution};
 pub(crate) use super::types::LocalFlags;
 use super::types::{
     BindingSpan, Capture, CaptureSpan, ClassId, Idx, IdxVec, InitialValue, LocId, LocalIdx,
-    LocalInfo, LocalStorage, NameId, Pool, Rebinding, Sharing, TemplateId, TypeTable,
+    LocalInfo, LocalStorage, Pool, Rebinding, Sharing, TemplateId, TypeTable,
 };
 use crate::hir_compat;
 use crate::source::{ClassHome, MemberKind, NamedMember};
@@ -237,6 +237,7 @@ pub(super) struct BuiltinEntry {
     pub(super) template: TemplateId,
     pub(super) home: Home,
     pub(super) key: BuiltinKey<'static>,
+    pub(super) property: Property,
     pub(super) is_data: bool,
     pub(super) primary: bool,
 }
@@ -295,11 +296,7 @@ pub(crate) struct ModuleIndex<'h> {
     pub(super) builtins_by_name: FxHashMap<&'static str, Vec<BuiltinEntry>>,
     pub(super) global_builtins: FxHashMap<&'static str, TemplateId>,
     pub(super) builtins_by_symbol: FxHashMap<&'static str, Vec<BuiltinEntry>>,
-    pub(super) symbol_builtins: Vec<(Option<NameId>, BuiltinEntry)>,
-    pub(super) getter_builtins: Vec<BuiltinEntry>,
-    pub(super) numeric_builtins: Vec<(Option<u32>, BuiltinEntry)>,
-    pub(super) builtins_by_home: Vec<Vec<BuiltinEntry>>,
-    pub(super) named_builtin_templates: Vec<TemplateId>,
+    pub(super) builtin_members: Vec<BuiltinEntry>,
     pub(super) class_methods_by_name: FxHashMap<&'h str, Vec<TemplateId>>,
     pub(super) all_public_class_methods: Vec<TemplateId>,
     pub(super) numeric_class_methods: Vec<TemplateId>,

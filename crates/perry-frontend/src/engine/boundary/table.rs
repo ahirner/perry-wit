@@ -87,16 +87,8 @@ impl<'k> BuiltinKey<'k> {
         matches!(self, Self::Name(s) | Self::Getter(s) | Self::Setter(s) if s == name)
     }
 
-    pub(crate) fn is_symbol(self) -> bool {
-        matches!(self, Self::Symbol(_) | Self::SymbolGetter(_))
-    }
-
     pub(crate) fn is_getter(self) -> bool {
         matches!(self, Self::Getter(_) | Self::SymbolGetter(_))
-    }
-
-    pub(crate) fn symbol_named(self, name: &str) -> bool {
-        matches!(self, Self::Symbol(s) | Self::SymbolGetter(s) if s == name)
     }
 
     /// The ECMAScript `Function.prototype.name` of this built-in key.

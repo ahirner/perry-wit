@@ -791,9 +791,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.protocol_write(inst, property)
             || self.protocol_write(inst, "__proto__")
             || property == "flags"
-                && self.index.builtins_by_home[Home::RegExpPrototype as usize]
-                    .iter()
-                    .any(|m| matches!(m.key, BuiltinKey::Getter(k) if self.protocol_write(inst, k)))
+                && self.index.builtin_members.iter().any(|member| {
+                    member.home == Home::RegExpPrototype
+                        && matches!(member.key, BuiltinKey::Getter(key) if self.protocol_write(inst, key))
+                })
     }
 
     pub(super) fn member_type(

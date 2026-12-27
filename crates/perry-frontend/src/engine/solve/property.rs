@@ -122,7 +122,7 @@ pub(super) enum Part {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
-pub(super) enum Property {
+pub(in crate::engine) enum Property {
     Field(NameId),
     Argument(u32),
     Symbol(NameId),

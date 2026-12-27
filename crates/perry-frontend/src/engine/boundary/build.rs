@@ -32,7 +32,6 @@ impl<'h> ModuleIndex<'h> {
             ..TemplateView::synthetic(TemplateKind::ModuleInit, "<init>")
         });
         debug_assert_eq!(init_tid, TemplateId::INIT);
-        idx.builtins_by_home = vec![Vec::new(); Home::ALL.len()];
         for builtin in BUILTINS
             .iter()
             .filter(|row| !matches!(row.key, BuiltinKey::Field(_)))
@@ -47,45 +46,27 @@ impl<'h> ModuleIndex<'h> {
                 idx.global_builtins.entry(name).or_insert(template);
             }
             let is_data = builtin.data().is_some();
-            let mut has_named = false;
             for (home, key) in builtin.properties() {
+                let (table, property) = match key {
+                    BuiltinKey::Symbol(name) | BuiltinKey::SymbolGetter(name) => (
+                        &mut idx.builtins_by_symbol,
+                        Property::symbol(types, &Expr::WellKnownSymbol(name)),
+                    ),
+                    _ => (
+                        &mut idx.builtins_by_name,
+                        Property::Field(types.intern_name(key.name())),
+                    ),
+                };
                 let entry = BuiltinEntry {
                     template,
                     home,
                     key,
+                    property,
                     is_data,
                     primary: home == builtin.home && key == builtin.key,
                 };
-                idx.builtins_by_home[home as usize].push(entry);
-                match key {
-                    BuiltinKey::Name(name) => {
-                        has_named = true;
-                        idx.builtins_by_name.entry(name).or_default().push(entry);
-                        if !is_data && crate::engine::types::numeric_name(name) {
-                            idx.numeric_builtins
-                                .push((perry_mir::array_index(name.as_bytes()), entry));
-                        }
-                    }
-                    BuiltinKey::Getter(name) | BuiltinKey::Setter(name) => {
-                        has_named = true;
-                        idx.builtins_by_name.entry(name).or_default().push(entry);
-                        idx.getter_builtins.push(entry);
-                    }
-                    BuiltinKey::Symbol(name) | BuiltinKey::SymbolGetter(name) => {
-                        if name == "toStringTag" {
-                            has_named = true;
-                        }
-                        idx.builtins_by_symbol.entry(name).or_default().push(entry);
-                        let symbol_id = Expr::WellKnownSymbol(name)
-                            .known_symbol()
-                            .map(|s| types.intern_name(&s));
-                        idx.symbol_builtins.push((symbol_id, entry));
-                    }
-                    BuiltinKey::Field(_) => {}
-                }
-            }
-            if has_named {
-                idx.named_builtin_templates.push(template);
+                table.entry(key.name()).or_default().push(entry);
+                idx.builtin_members.push(entry);
             }
         }
         let mut scan = ScanCtx {
