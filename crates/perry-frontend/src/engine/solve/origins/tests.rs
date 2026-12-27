@@ -361,18 +361,27 @@ outer().values = values
 }
 
 #[test]
-fn a_write_to_parsed_text_leaves_every_tuple_in_its_slots() {
+fn a_write_reshapes_only_the_tuples_that_its_receiver_can_be() {
     inspect(
         r#"
-const row: [string, number] = ["a", 1]
+const row: [string, number] = ["a", 1], marked: [string, number] = ["b", 2]
 JSON.stringify(row)
+function mark(o: any) { o.name = "x" }
+function relay(o: any) { mark(o.inner) }
 const parsed: any = JSON.parse('{"inner":{}}')
 parsed.name = "x"
-parsed.inner.name = "x"
+mark(parsed)
+relay(parsed)
+mark(parsed.inner ? { a: 1 } : new Map())
+mark(marked)
 "#,
         |solver, init| {
-            let row = binding(solver, init, "row").ty;
-            assert!(matches!(solver.types.layout(row), Some(Layout::Tuple(_))));
+            let [row, marked] = ["row", "marked"].map(|name| {
+                let ty = binding(solver, init, name).ty;
+                solver.types.layout(ty)
+            });
+            assert!(matches!(row, Some(Layout::Tuple(_))));
+            assert!(matches!(marked, Some(Layout::Array(_))));
         },
     );
 }
