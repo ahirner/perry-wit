@@ -354,37 +354,11 @@ pub(super) fn signature_result(
     }
 }
 
-/// The type of the result of intrinsic `op`.
-pub(crate) fn intrinsic_result(
-    ctx: &Context,
-    types: &mut TypeTable,
-    op: perry_mir::Intrinsic,
-) -> Ty {
-    let mut results = op.result_types(ctx);
-    match (results.next(), results.next()) {
-        (None, _) => Ty::VOID,
-        (Some(result), None) => signature_value(ctx, types, result),
-        _ => Ty::OPEN,
-    }
-}
-
 fn signature_value(ctx: &Context, types: &mut TypeTable, value: pliron::r#type::TypeHandle) -> Ty {
     let present = perry_mir::present_type(ctx, value);
     let ty = if let Some(array) = perry_mir::typed::<perry_mir::ArrayType>(ctx, present) {
         let element = signature_value(ctx, types, array.deref(ctx).element());
         types.array(element)
-    } else if let Some(record) = perry_mir::typed::<perry_mir::RecordType>(ctx, present) {
-        let fields = record.deref(ctx);
-        let props = fields
-            .fields()
-            .expect("intrinsic result record is defined")
-            .iter()
-            .map(|(name, ty)| {
-                let ty = signature_value(ctx, types, *ty);
-                types.property(name, ty, false)
-            })
-            .collect::<Vec<_>>();
-        types.object(&props, None)
     } else if let Some(promise) = perry_mir::typed::<perry_mir::PromiseType>(ctx, present) {
         let settled = signature_value(ctx, types, promise.deref(ctx).value());
         types.promise(settled)

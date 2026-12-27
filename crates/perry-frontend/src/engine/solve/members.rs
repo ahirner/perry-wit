@@ -1129,11 +1129,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let norm = self.types.normalize_for_storage(val_ty);
                 let field = self.types.property(key, norm, false);
                 if let Some(ex) = props.iter_mut().find(|p| p.name == field.name) {
-                    ex.ty = match val_expr {
-                        Expr::Null => self.types.with_absences(ex.ty, Absence::Null),
-                        Expr::Undefined => self.types.with_absences(ex.ty, Absence::Undefined),
-                        _ => norm,
-                    };
+                    ex.ty = norm;
                 } else {
                     props.push(field);
                 }

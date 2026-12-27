@@ -408,7 +408,7 @@ impl<'h> Solver<'h, '_> {
         {
             return Ok(Ty::NEVER);
         }
-        let result = builtins::intrinsic_result(self.ctx, self.types, op);
+        let result = builtins::signature_result(self.ctx, self.types, op.result_kinds());
         self.fresh_array(s.inst, expr, result)
     }
 
