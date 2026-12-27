@@ -149,10 +149,10 @@ impl Merged {
 }
 
 #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
-#[cfg_attr(verus_keep_ghost, verus_spec(out => requires canonical(old(members)@), ensures reduces(old(members)@, out), final(t).extends(old(t))))]
-fn reduce(t: &mut TypeTable, members: &mut Vec<Ty>) -> Ty {
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires canonical(old(members)@), ensures merges(old(members)@, final(members)@, out), final(t).extends(old(t))))]
+fn reduce(t: &mut TypeTable, members: &mut Vec<Ty>) -> Option<Ty> {
     if let Some(&top @ (Ty::OPEN | Ty::DYNAMIC)) = members.first() {
-        return top;
+        return Some(top);
     }
     let mut merged = Merged {
         number: Ty::NEVER,
@@ -186,10 +186,10 @@ fn reduce(t: &mut TypeTable, members: &mut Vec<Ty>) -> Ty {
     }
     members.truncate(kept);
     if promises && values || objects > MAX_OBJECT_ARMS {
-        return Ty::DYNAMIC;
+        return Some(Ty::DYNAMIC);
     }
     merged.restore(t, members);
-    intern(t, members)
+    None
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out => requires canonical(members@), ensures spans(members@, out), final(t).objects == old(t).objects))]
@@ -221,7 +221,10 @@ fn add(members: &mut Vec<Ty>, ty: Ty) {
 #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
 #[cfg_attr(verus_keep_ghost, verus_spec(out => requires canonical(members@), ensures reduces(members@, out), final(t).extends(old(t))))]
 pub(super) fn finish(t: &mut TypeTable, mut members: Vec<Ty>) -> Ty {
-    let result = reduce(t, &mut members);
+    let result = match reduce(t, &mut members) {
+        Some(whole) => whole,
+        None => intern(t, &members),
+    };
     t.scratch = members;
     t.settle();
     t.canonical(result)

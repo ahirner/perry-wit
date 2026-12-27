@@ -17,6 +17,13 @@ pub(super) open spec fn reduces(members: Seq<Ty>, ty: Ty) -> bool {
     &&& ty != Ty::BOTTOM && (named(members) ==> known(ty)) && forall |v: Content| #![trigger any(members, v)] #![trigger admits(ty, v)] any(members, v) ==> admits(ty, v)
     &&& lists(ty) ==> forall |v: Content| #[trigger] admits(ty, v) && nameable(v) ==> any(members, v)
 }
+/// A type replaces the union only if it is a member that admits every value, or if there are more than 256 members and one is neither a function nor an absence. Otherwise the members keep every value and name no other object.
+spec fn merges(from: Seq<Ty>, now: Seq<Ty>, whole: Option<Ty>) -> bool {
+    match whole {
+        Some(ty) => !named(from) && (ty == Ty::OPEN || ty == Ty::DYNAMIC) && (from.contains(ty) || ty == Ty::DYNAMIC && from.len() > 256),
+        None => canonical(now) && carried(from, now) && (named(from) ==> named(now)) && forall |v: Content| #[trigger] any(now, v) && nameable(v) ==> any(from, v),
+    }
+}
 /// An item comes from the slot, if there is one. It is unknown only if the type has no value or layout yet or admits every value.
 pub(super) open spec fn reads(t: &TypeTable, ty: Ty, slot: Option<Ty>, item: Item) -> bool {
     match item {
