@@ -119,7 +119,10 @@ fn word_bits(schema: *mut u8, value: Json) -> Option<u64> {
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_unbox(value: Json, desc: u32) -> u64 {
     slot_bits(desc, value).unwrap_or_else(|| {
-        raise(TYPE_ERROR, static_text!("value has another layout than its type"));
+        raise(
+            TYPE_ERROR,
+            static_text!("value has another layout than its type"),
+        );
         0
     })
 }
