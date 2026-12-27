@@ -338,6 +338,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                 );
             }
             Step::Overwrite => self.boolean(ctx, true),
+            Step::Field(ref name) => {
+                let present = FieldPresentOp::new(ctx, object, name.clone());
+                self.emit_value(present.expect("a written field exists"), ctx)
+            }
             Step::Element(index) => present(self, ctx, index),
             Step::Add | Step::Extend(_) | Step::Hole(_) => self.boolean(ctx, false),
         };
@@ -847,6 +851,8 @@ impl FunctionBuilder<'_, '_> {
 /// The first step of a typed write as the algorithm Node runs takes it.
 enum Step {
     Overwrite,
+    /// A write of this field, which the record can lack.
+    Field(String),
     /// A write of the element at this index, which overwrites it when present.
     Element(Value),
     Add,
@@ -864,7 +870,7 @@ fn first_step(ctx: &Context, operation: Ptr<Operation>) -> Option<(Value, Step)>
     let definition = operation.deref(ctx);
     let mut operands = definition.operands();
     let object = operands.next()?;
-    let step = if Operation::is_op::<FieldSetOp>(operation, ctx) {
+    let step = if let Some(set) = Operation::get_op::<FieldSetOp>(operation, ctx) {
         let internal =
             perry_mir::typed::<RecordType>(ctx, object.get_type(ctx)).is_some_and(|record| {
                 !matches!(
@@ -875,7 +881,11 @@ fn first_step(ctx: &Context, operation: Ptr<Operation>) -> Option<(Value, Step)>
         if internal {
             return None;
         }
-        Step::Overwrite
+        if set.updates_order(ctx) {
+            Step::Field(set.field(ctx))
+        } else {
+            Step::Overwrite
+        }
     } else if Operation::is_op::<ArraySetOp>(operation, ctx) {
         Step::Element(operands.next()?)
     } else if Operation::is_op::<perry_mir::ArrayHoleOp>(operation, ctx) {
