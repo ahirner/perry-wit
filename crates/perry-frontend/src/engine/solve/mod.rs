@@ -453,10 +453,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.held(loc)
     }
 
-    pub(super) fn write_loc(&mut self, loc: LocId, value: Ty) {
+    pub(super) fn write_loc(&mut self, loc: LocId, value: Ty) -> bool {
         let value = self.realize(self.held(loc), value);
-        self.facts.write(self.types, loc, value);
+        let changed = self.facts.write(self.types, loc, value);
         self.box_members(loc);
+        changed
     }
 
     fn box_outgrown(&mut self) {

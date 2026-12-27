@@ -281,8 +281,8 @@ impl Solver<'_, '_> {
                 solver.for_origins(targets, |solver, target| {
                     let storage = solver.facts.slot(Target::Named(target), key);
                     solver.record_timing(Fact::Storage(storage));
-                    solver.write_loc(storage, value.ty);
-                    solver.constrain_layout(owner, target, key, value);
+                    let changed = solver.write_loc(storage, value.ty);
+                    solver.constrain_layout(owner, target, key, value, changed);
                 });
             }
             if let Some(property) = key.reconfigured() {
@@ -295,7 +295,7 @@ impl Solver<'_, '_> {
                 solver.reshape_dynamic(key);
             }
             let changed = solver.facts.write_slot(solver.types, slot, value);
-            solver.constrain_layout(owner, base, key, value);
+            solver.constrain_layout(owner, base, key, value, changed);
             if !changed {
                 return;
             }
@@ -319,20 +319,28 @@ impl Solver<'_, '_> {
         target: OriginId,
         key: Selector,
         value: Value,
+        changed: bool,
     ) {
+        // An erased key and payload invalidate a proof without supplying a layout.
+        let writes_items = (key, value.ty) != (Member(Data, Property::Any), Ty::DYNAMIC)
+            && key.overlaps(Member(Data, Property::Element), self.types);
+        // A list can need boxed items although the stored value stays the same.
+        if !changed && !(writes_items && self.types.may_reference(value.ty)) {
+            return;
+        }
         let object = match self.allocation_site(target) {
             Some(SiteResolution::ClassNew(class)) => Some(self.class_insts[class].ty),
             _ => (self.allocation_layout(target)).or_else(|| self.allocation_record(target)),
         };
         let Some(object) = object else { return };
-        // An erased key and payload invalidate a proof without supplying a layout.
-        if (key, value.ty) != (Member(Data, Property::Any), Ty::DYNAMIC)
-            && key.overlaps(Member(Data, Property::Element), self.types)
-        {
-            let dynamic = self.needs_array_properties(writer, value.ty, value.origin);
-            self.push_element(object, if dynamic { Ty::DYNAMIC } else { value.ty });
+        if writes_items {
+            if self.needs_array_properties(writer, value.ty, value.origin) {
+                self.push_element(object, Ty::DYNAMIC);
+            } else if changed {
+                self.push_element(object, value.ty);
+            }
         }
-        if matches!(key, Member(Data, _) | Selector::Absent(_)) {
+        if changed && matches!(key, Member(Data, _) | Selector::Absent(_)) {
             for field in self.own_fields(object) {
                 if key.overlaps(Member(Data, Property::Field(field.name)), self.types) {
                     let name = self.types.name_str(field.name).to_owned();
