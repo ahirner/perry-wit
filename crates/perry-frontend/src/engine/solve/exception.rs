@@ -13,12 +13,10 @@ pub(super) enum PayloadUse {
 impl<'h> Solver<'h, '_> {
     pub(super) fn observe_exception(&mut self, reason: Ty) {
         for ty in self.types.alternatives(reason).to_vec() {
-            match self.types.kind(ty) {
-                TyKind::Layout(Layout::Record(_) | Layout::Dictionary(_) | Layout::Array(_)) => {
-                    self.mark_exception_observed(ty)
-                }
-                TyKind::Dynamic | TyKind::Open => self.mark_exception_observed(Ty::OPEN),
-                _ => {}
+            if ty == Ty::DYNAMIC || ty == Ty::OPEN {
+                self.mark_exception_observed(Ty::OPEN);
+            } else if self.types.can_be_thrown_as_is(ty) {
+                self.mark_exception_observed(ty);
             }
         }
     }
@@ -60,22 +58,19 @@ impl<'h> Solver<'h, '_> {
         self.facts
             .subscriptions
             .read(reader, Fact::Exception(receiver));
-        let eligible = match self.types.layout(receiver) {
-            Some(Layout::Array(_)) => true,
-            Some(Layout::Record(props)) => self.types.object_slice(props).iter().all(|field| {
-                match self.types.name_str(field.name) {
-                    "__proto__" => false,
-                    "toString" => {
-                        matches!(
+        let eligible = self.types.kind(receiver).thrown_as_is()
+            && (self.types.closed_record(receiver)).is_none_or(|props| {
+                self.types.object_slice(props).iter().all(|field| {
+                    match self.types.name_str(field.name) {
+                        "__proto__" => false,
+                        "toString" => matches!(
                             self.types.layout(field.ty),
                             Some(Layout::Function(Callee::Body(_)))
-                        )
+                        ),
+                        _ => true,
                     }
-                    _ => true,
-                }
-            }),
-            _ => false,
-        };
+                })
+            });
         if eligible
             && self.payload_uses.get(&receiver) != Some(&PayloadUse::Observed)
             && !self.payload_uses.contains_key(&Ty::OPEN)
