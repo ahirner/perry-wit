@@ -1,6 +1,6 @@
 verus! {
 broadcast use { contents::keeps_what_fits, contents::confines, contents::longest, contents::reaches_items, naming::shared_name, crate::adapters::interned, crate::index::positions_are_unique, crate::subscriptions::ordering::fact_unique, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_any_succ, crate::law::any_here, Seq::<_>::lemma_take_len };
-use crate::{Reader, adapters::items, subscriptions::{Moment, history, reads_stay_current}};
+use crate::{Reader, adapters::items, form::{Content, admits, identified}, subscriptions::{Moment, history, reads_stay_current}};
 
 mod naming {
 use super::*;
@@ -65,6 +65,13 @@ pub(super) open spec fn sees(t: &TypeTable, query: Selector, stored: Selector) -
         (Absent(k), Member(Part::Data, Property::Field(n))) | (Member(Part::Data, Property::Field(n)), Absent(k)) => overlap(t, k, Property::Field(n)),
         _ => stored == query,
     }
+}
+/// The key converts to the name. An object can convert to any name.
+pub(super) open spec fn spells(v: Content, k: Name) -> bool { if v is Symbol { k is Symbol } else { k is Text || identified(v) } }
+/// The key names every member that an access with a value of the type can reach. The entries of a dictionary have text keys.
+pub(super) open spec fn names_all(t: &TypeTable, ty: Ty, receiver: TyKind, key: Property) -> bool {
+    forall |v: Content, k: Name| #![trigger admits(ty, v), key.names(t, k)]
+        admits(ty, v) && spells(v, k) && (receiver matches TyKind::Layout(Layout::Dictionary(item)) && item != Ty::DYNAMIC ==> k is Text) ==> key.names(t, k)
 }
 mod contents {
 use super::*;

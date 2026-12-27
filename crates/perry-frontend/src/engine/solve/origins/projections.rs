@@ -598,7 +598,7 @@ impl<'h> Solver<'h, '_> {
                 }
                 match hir_compat::tuple_position(expr) {
                     Some(i) if !indexed => i,
-                    _ => return value.computed_key(kind, self.is_index(value.ty)),
+                    _ => return value.computed_key(self.types, kind, self.is_index(value.ty)),
                 }
             }
         };

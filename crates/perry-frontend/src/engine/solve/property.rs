@@ -490,8 +490,15 @@ pub(super) struct Value {
     pub(super) origin: Provenance,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Value {
-    pub(super) fn computed_key(self, receiver: TyKind, number: bool) -> Option<Property> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(key) ==> number && key is Element || names_all(types, self.ty, receiver, key)))]
+    pub(super) fn computed_key(
+        self,
+        types: &TypeTable,
+        receiver: TyKind,
+        number: bool,
+    ) -> Option<Property> {
         match (self.ty, self.origin) {
             (Ty::BOTTOM, _) => None,
             (Ty::STRING, Provenance::Parameter(i)) => Some(Property::Argument(i)),
