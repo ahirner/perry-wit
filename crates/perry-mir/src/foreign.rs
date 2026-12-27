@@ -1,5 +1,4 @@
 //! Statically bound component imports and their canonical transfer lifetime.
-use crate::operation_schema::op_schema;
 use crate::signatures::{OutputContract, Signature};
 use crate::types::{PromiseType, TransferType};
 use pliron::{
@@ -13,6 +12,7 @@ use pliron::{
     r#type::{TypeHandle, Typed},
     value::Value,
 };
+use pliron_control::op_schema;
 
 #[pliron_attr(name = "perry.foreign_phase", format, verifier = "succ")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

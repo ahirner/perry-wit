@@ -5,7 +5,6 @@
 //! [Intrinsic]. Codegen maps each intrinsic to Wasm instructions or a runtime function and
 //! verifies that the WIT world imports the required host interfaces. Services that may throw
 //! report their exception contract through [Intrinsic::throws] and [may_throw].
-use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract, ResultType, Signature, Ty, TypePattern};
 use crate::types::{ArrayType, JsonType, OptionalType};
 use perry_abi::layout::{ElementKind, numeric::Integer, range::Operator};
@@ -20,6 +19,7 @@ use pliron::{
     r#type::{TypeHandle, Typed},
     value::Value,
 };
+use pliron_control::op_schema;
 
 mod catalog;
 mod promises;

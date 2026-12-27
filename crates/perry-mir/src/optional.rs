@@ -6,7 +6,6 @@
 //! is typed `T` (parameter, return, field, element) unwraps and throws a catchable `TypeError`
 //! on `undefined`, as does property access on `undefined`.
 mod carrier;
-use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OptionalPayload, OutputContract, ResultType, Ty};
 use crate::{attrs::Absence, types::OptionalType};
 pub(crate) use carrier::Carrier;
@@ -23,6 +22,7 @@ use pliron::{
     value::Value,
     verify_error_noloc,
 };
+use pliron_control::op_schema;
 
 /// A void result carries only `undefined`.
 pub fn void_type(ctx: &Context) -> TypeHandle {

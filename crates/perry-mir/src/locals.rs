@@ -2,7 +2,6 @@
 //!
 //! The HIR-to-MIR builder emits one `perry.local` per mutable binding together with `perry.load`
 //! and `perry.store` operations. The `mem2reg` pass then constructs SSA joins and loop-carried block parameters.
-use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract};
 use crate::types::SlotType;
 use pliron::{
@@ -21,6 +20,7 @@ use pliron::{
     value::Value,
     verify_err,
 };
+use pliron_control::op_schema;
 
 const UNRELATED: &str = "allocation info does not belong to this op";
 

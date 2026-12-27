@@ -1,5 +1,4 @@
 //! Typed module cells. Local slots promote to SSA values, while module cells persist across export calls.
-use crate::operation_schema::op_schema;
 use crate::signatures::Ty;
 use crate::types::SlotType;
 use pliron::{
@@ -16,6 +15,7 @@ use pliron::{
     r#type::{TypeHandle, Typed, TypedHandle},
     value::Value,
 };
+use pliron_control::op_schema;
 
 pub const INITIALIZER: &str = "perry_module_init";
 

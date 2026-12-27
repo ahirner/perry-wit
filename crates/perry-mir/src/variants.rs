@@ -1,5 +1,4 @@
 //! Construction and checked payload access for closed tagged unions.
-use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract, Signature, Ty};
 use crate::{OptionalType, ValueKind, join::NoConsensus, optional::Carrier, types::VariantType};
 use pliron::{
@@ -12,6 +11,7 @@ use pliron::{
     r#type::{TypeHandle, Typed},
     value::Value,
 };
+use pliron_control::op_schema;
 use std::{collections::HashSet, hash::Hash};
 
 impl VariantType {

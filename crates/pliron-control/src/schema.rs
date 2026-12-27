@@ -1,4 +1,96 @@
 //! Operation declarations, constructors and verification from one schema.
+use pliron::{
+    context::Context,
+    operation::Operation,
+    r#type::{TypeHandle, Typed},
+};
+
+pub trait ResultType: Copy {
+    fn get(self, ctx: &Context) -> TypeHandle;
+    fn matches(self, ctx: &Context, ty: TypeHandle) -> bool;
+}
+
+impl ResultType for TypeHandle {
+    fn get(self, _: &Context) -> TypeHandle {
+        self
+    }
+
+    fn matches(self, _: &Context, ty: TypeHandle) -> bool {
+        self == ty
+    }
+}
+
+pub trait TypePattern: Copy {
+    fn accepts_type(self, ctx: &Context, ty: TypeHandle) -> bool;
+}
+
+impl<T: ResultType> TypePattern for T {
+    fn accepts_type(self, ctx: &Context, ty: TypeHandle) -> bool {
+        self.matches(ctx, ty)
+    }
+}
+
+fn types_match<T: TypePattern>(
+    ctx: &Context,
+    expected: impl ExactSizeIterator<Item = T>,
+    actual: impl ExactSizeIterator<Item = TypeHandle>,
+) -> bool {
+    expected.len() == actual.len() && (expected.zip(actual)).all(|(e, a)| e.accepts_type(ctx, a))
+}
+
+pub fn operand_types<'a>(
+    ctx: &'a Context,
+    op: &'a Operation,
+) -> impl ExactSizeIterator<Item = TypeHandle> + 'a {
+    (0..op.get_num_operands()).map(|i| op.get_operand(i).get_type(ctx))
+}
+
+pub fn result_types<'a>(
+    ctx: &'a Context,
+    op: &'a Operation,
+) -> impl ExactSizeIterator<Item = TypeHandle> + 'a {
+    (0..op.get_num_results()).map(|i| op.get_result(i).get_type(ctx))
+}
+
+pub struct Signature<I, O> {
+    pub inputs: I,
+    pub outputs: O,
+}
+impl<I, O> OutputContract for Signature<I, O>
+where
+    I: IntoIterator<Item: TypePattern, IntoIter: ExactSizeIterator>,
+    O: IntoIterator<Item: TypePattern, IntoIter: ExactSizeIterator>,
+{
+    fn accepts(self, ctx: &Context, op: &Operation) -> bool {
+        types_match(ctx, self.inputs.into_iter(), operand_types(ctx, op))
+            && types_match(ctx, self.outputs.into_iter(), result_types(ctx, op))
+    }
+}
+
+pub trait OutputContract {
+    fn accepts(self, ctx: &Context, op: &Operation) -> bool;
+}
+
+impl<T: ResultType> OutputContract for T {
+    fn accepts(self, ctx: &Context, op: &Operation) -> bool {
+        op.get_num_results() == 1 && self.matches(ctx, op.get_result(0).get_type(ctx))
+    }
+}
+
+impl OutputContract for () {
+    fn accepts(self, _: &Context, op: &Operation) -> bool {
+        op.get_num_results() == 0
+    }
+}
+
+pub struct Accepts<F>(pub F);
+impl<F: FnOnce(&Context, TypeHandle) -> bool> OutputContract for Accepts<F> {
+    fn accepts(self, ctx: &Context, op: &Operation) -> bool {
+        op.get_num_results() == 1 && self.0(ctx, op.get_result(0).get_type(ctx))
+    }
+}
+
+#[macro_export]
 macro_rules! op_schema {
     (
         $(#[$meta:meta])* $vis:vis $op:ident($($operands:tt)*) -> $mode:ident;
@@ -14,35 +106,35 @@ macro_rules! op_schema {
         $(require $required:expr;)*
         $(check $condition:expr => $violation:expr;)*
     ) => {
-        op_schema!(@definition
+        $crate::op_schema!(@definition
             [$(#[$meta])* $vis struct $op;]
             [name = $name, format = $format, attributes = ($($key: $key_ty,)* $($($optional)*)?),]
             [$($($interface,)*)?] [$($operands)*]; $($constructors)*
         );
         impl $op {
-            $(op_schema!(@accessor $attr, $get $(: $attr_ty)?);)*
-            fn result_contract($ctx: &Context, $($input: $input_ty),*) -> op_schema!(@type $mode, $ty) {
+            $($crate::op_schema!(@accessor $attr, $get $(: $attr_ty)?);)*
+            fn result_contract($ctx: &Context, $($input: $input_ty),*) -> $crate::op_schema!(@type $mode, $ty) {
                 let _ = $ctx;
                 $result
             }
-            op_schema!(@construct $ctx, $mode, [$($operands)*],
+            $crate::op_schema!(@construct $ctx, $mode, [$($operands)*],
                 [$(attribute($set) = $value;)*]; $($constructors)*
             );
         }
-        op_schema!(@verifier $op, this_op, $ctx $($(, $tables => $callee_attr)?)?, {
+        $crate::op_schema!(@verifier $op, this_op, $ctx $($(, $tables => $callee_attr)?)?, {
                 pliron::op::Op::verify_interfaces(this_op, $ctx)?;
-                op_schema!(@bind this_op, $ctx, [$($operands)*]);
+                $crate::op_schema!(@bind this_op, $ctx, [$($operands)*]);
                 $(#[allow(unused_variables)]
                 let Some($attr) = this_op.$get($ctx) else {
                     return pliron::verify_err!(this_op.loc($ctx), "{} lacks {}", $name, stringify!($key));
                 };)*
                 $(let $this = this_op; $($prepare)*)?
                 $($required;)*
-                let expected = op_schema!(@infer $mode, Self::result_contract($ctx, $($input),*));
-                if !$crate::signatures::OutputContract::accepts(
+                let expected = $crate::op_schema!(@infer $mode, Self::result_contract($ctx, $($input),*));
+                if !$crate::schema::OutputContract::accepts(
                     expected, $ctx, &this_op.get_operation().deref($ctx)
                 ) {
-                    pliron::verify_err!(this_op.loc($ctx), "{} {}", $name, op_schema!(@mismatch $($error)?))?;
+                    pliron::verify_err!(this_op.loc($ctx), "{} {}", $name, $crate::op_schema!(@mismatch $($error)?))?;
                 }
                 $(if !$condition {
                     pliron::verify_err!(this_op.loc($ctx), "{} {}", $name, $violation)?;
@@ -53,7 +145,7 @@ macro_rules! op_schema {
     ($(#[$meta:meta])* $vis:vis $op:ident($($arg:ident),*) -> $mode:ident; name = $name:literal; format = $format:literal;
         $(interfaces = $interfaces:tt;)? $(attributes = $attributes:tt;)? result($ctx:ident): () = (); $($rest:tt)*
     ) => {
-        op_schema! {
+        $crate::op_schema! {
             $(#[$meta])* $vis $op($($arg),*) -> $mode; name = $name; format = $format;
             $(interfaces = $interfaces;)? $(attributes = $attributes;)?
             constructors { pub new($($arg: Value),*) => empty(); }
@@ -63,7 +155,7 @@ macro_rules! op_schema {
     ($(#[$meta:meta])* $vis:vis $op:ident($($arg:ident),*) -> $mode:ident; name = $name:literal; format = $format:literal;
         $(interfaces = $interfaces:tt;)? $(attributes = $attributes:tt;)? result($ctx:ident $(, $input:ident : $input_ty:ty)*) : $($rest:tt)*
     ) => {
-        op_schema! {
+        $crate::op_schema! {
             $(#[$meta])* $vis $op($($arg),*) -> $mode; name = $name; format = $format;
             $(interfaces = $interfaces;)? $(attributes = $attributes;)?
             constructors { pub new($($arg: Value),*) => infer($($input),*); }
@@ -71,7 +163,7 @@ macro_rules! op_schema {
         }
     };
     ($(#[$meta:meta])* $vis:vis $op:ident($($operands:tt)*) -> $mode:ident; name = $name:literal; $next:ident $($rest:tt)*) => {
-        op_schema! {
+        $crate::op_schema! {
             $(#[$meta])* $vis $op($($operands)*) -> $mode; name = $name; format = "$0 ` : ` type($0)"; $next $($rest)*
         }
     };
@@ -105,29 +197,29 @@ macro_rules! op_schema {
         $(#[$meta:meta])* $vis:vis $name:ident($($param:tt)*) $(operands($values:expr))?
         $(-> $mode:ident)? => $policy:ident($($value:tt)*); $($rest:tt)*
     ) => {
-        op_schema!(@outputs $policy, $item $metadata $interfaces $operands);
+        $crate::op_schema!(@outputs $policy, $item $metadata $interfaces $operands);
     };
     (@outputs empty, $item:tt $metadata:tt [$($interfaces:tt)*] $operands:tt) => {
-        op_schema!(@inputs $operands $item $metadata
+        $crate::op_schema!(@inputs $operands $item $metadata
             [pliron::builtin::op_interfaces::NResultsInterface<0>, $($interfaces)*]);
     };
     (@outputs results, $item:tt $metadata:tt $interfaces:tt $operands:tt) => {
-        op_schema!(@inputs $operands $item $metadata $interfaces);
+        $crate::op_schema!(@inputs $operands $item $metadata $interfaces);
     };
     (@outputs $single:ident, $item:tt $metadata:tt [$($interfaces:tt)*] $operands:tt) => {
-        op_schema!(@inputs $operands $item $metadata
+        $crate::op_schema!(@inputs $operands $item $metadata
             [pliron::builtin::op_interfaces::OneResultInterface, $($interfaces)*]);
     };
     (@inputs [..$values:ident] $item:tt $metadata:tt $interfaces:tt) => {
-        op_schema!(@emit $item $metadata $interfaces);
+        $crate::op_schema!(@emit $item $metadata $interfaces);
     };
     (@inputs [$arg:ident] $item:tt $metadata:tt [$($interfaces:tt)*]) => {
-        op_schema!(@emit $item $metadata
+        $crate::op_schema!(@emit $item $metadata
             [pliron::builtin::op_interfaces::OneOpdInterface, $($interfaces)*]);
     };
     (@inputs [$($arg:ident),*] $item:tt $metadata:tt [$($interfaces:tt)*]) => {
-        op_schema!(@emit $item $metadata
-            [pliron::builtin::op_interfaces::NOpdsInterface<{op_schema!(@count $($arg),*)}>, $($interfaces)*]);
+        $crate::op_schema!(@emit $item $metadata
+            [pliron::builtin::op_interfaces::NOpdsInterface<{$crate::op_schema!(@count $($arg),*)}>, $($interfaces)*]);
     };
     (@emit [$(#[$meta:meta])* $vis:vis struct $op:ident;] [$($metadata:tt)*] [$($interfaces:tt)*]) => {
         $(#[$meta])*
@@ -140,15 +232,15 @@ macro_rules! op_schema {
         $(#[$meta:meta])* $vis:vis $name:ident($($param:ident : $param_ty:ty),*) $(operands($values:expr))? $(-> $constructor_mode:ident)? => $policy:ident($($value:expr),*); $($rest:tt)*
     ) => {
         $(#[$meta])*
-        $vis fn $name($ctx: &mut Context, $($param: $param_ty),*) -> op_schema!(@type $mode $(, $constructor_mode)?, Self) {
-            let types = op_schema!(@results $ctx, $mode, $policy($($value),*));
+        $vis fn $name($ctx: &mut Context, $($param: $param_ty),*) -> $crate::op_schema!(@type $mode $(, $constructor_mode)?, Self) {
+            let types = $crate::op_schema!(@results $ctx, $mode, $policy($($value),*));
             let op = Operation::new_op::<Self>(
-                $ctx, types, op_schema!(@operands [$($operands)*] $(, $values)?), vec![], 0
+                $ctx, types, $crate::op_schema!(@operands [$($operands)*] $(, $values)?), vec![], 0
             );
-            op_schema!(@initialize $ctx, op; $($init)*);
-            op_schema!(@wrap $mode $(, $constructor_mode)?, op)
+            $crate::op_schema!(@initialize $ctx, op; $($init)*);
+            $crate::op_schema!(@wrap $mode $(, $constructor_mode)?, op)
         }
-        op_schema!(@construct $ctx, $mode, [$($operands)*], [$($init)*]; $($rest)*);
+        $crate::op_schema!(@construct $ctx, $mode, [$($operands)*], [$($init)*]; $($rest)*);
     };
     (@construct $ctx:ident, $mode:ident, [$($operands:tt)*], [$($init:tt)*];) => {};
     (@operands [$($operands:tt)*], $values:expr) => { $values };
@@ -158,21 +250,21 @@ macro_rules! op_schema {
         let $values = &*operation;
     };
     (@bind $op:ident, $ctx:ident, [$($arg:ident),*]) => {
-        op_schema!(@values $op, $ctx, 0; $($arg),*);
+        $crate::op_schema!(@values $op, $ctx, 0; $($arg),*);
     };
     (@values $op:ident, $ctx:ident, $index:expr; $arg:ident $(, $rest:ident)*) => {
         let $arg = $op.get_operation().deref($ctx).get_operand($index);
-        op_schema!(@values $op, $ctx, $index + 1; $($rest),*);
+        $crate::op_schema!(@values $op, $ctx, $index + 1; $($rest),*);
     };
     (@values $op:ident, $ctx:ident, $index:expr;) => {};
     (@initialize $ctx:ident, $op:ident; attribute($set:ident) = $value:expr; $($rest:tt)*) => {
         $op.$set($ctx, $value);
-        op_schema!(@initialize $ctx, $op; $($rest)*);
+        $crate::op_schema!(@initialize $ctx, $op; $($rest)*);
     };
     (@initialize $ctx:ident, $op:ident;) => {};
     (@results $ctx:ident, $mode:ident, infer($($input:expr),*)) => {
-        vec![$crate::signatures::ResultType::get(
-            op_schema!(@infer $mode, Self::result_contract($ctx, $($input),*)), $ctx
+        vec![$crate::schema::ResultType::get(
+            $crate::op_schema!(@infer $mode, Self::result_contract($ctx, $($input),*)), $ctx
         )]
     };
     (@results $ctx:ident, $mode:ident, results($types:expr)) => { $types };
@@ -180,8 +272,8 @@ macro_rules! op_schema {
     (@results $ctx:ident, $mode:ident, empty()) => { vec![] };
     (@mismatch) => { "result type does not match its operands" };
     (@mismatch $error:expr) => { $error };
-    (@type $default:ident, $mode:ident, $ty:ty) => { op_schema!(@type $mode, $ty) };
-    (@wrap $default:ident, $mode:ident, $value:expr) => { op_schema!(@wrap $mode, $value) };
+    (@type $default:ident, $mode:ident, $ty:ty) => { $crate::op_schema!(@type $mode, $ty) };
+    (@wrap $default:ident, $mode:ident, $value:expr) => { $crate::op_schema!(@wrap $mode, $value) };
     (@type fallible, $ty:ty) => { Result<$ty> };
     (@type infallible, $ty:ty) => { $ty };
     (@infer fallible, $value:expr) => { $value? };
@@ -189,5 +281,3 @@ macro_rules! op_schema {
     (@wrap fallible, $value:expr) => { Ok($value) };
     (@wrap infallible, $value:expr) => { $value };
 }
-
-pub(super) use op_schema;

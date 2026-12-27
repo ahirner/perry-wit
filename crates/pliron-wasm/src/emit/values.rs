@@ -130,10 +130,10 @@ impl FunctionEmitter<'_> {
             Instruction::Select
         } else if let Some(load) = Operation::get_op::<LoadOp>(op, ctx) {
             let kind = load.kind(ctx);
-            kind.load(memarg(load.offset(ctx), kind.bytes()))
+            kind.load(memarg(load.offset(ctx).to_u64() as u32, kind.bytes()))
         } else if let Some(store) = Operation::get_op::<StoreOp>(op, ctx) {
             let kind = store.kind(ctx);
-            kind.store(memarg(store.offset(ctx), kind.bytes()))
+            kind.store(memarg(store.offset(ctx).to_u64() as u32, kind.bytes()))
         } else if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
             let callee = call.callee(ctx);
             let index = *self

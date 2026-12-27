@@ -1,6 +1,5 @@
 //! Scalar arithmetic and comparison.
 use crate::attrs::{BinaryKind, CompareKind};
-use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract, ResultType, Ty};
 use pliron::{
     builtin::{
@@ -15,6 +14,7 @@ use pliron::{
     r#type::{TypeHandle, Typed},
     value::Value,
 };
+use pliron_control::op_schema;
 
 op_schema! {
     /// Binary arithmetic over operands and result of one scalar type.

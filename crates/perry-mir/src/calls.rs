@@ -2,7 +2,6 @@
 //!
 //! Every MIR callee is a static module symbol, keeping interprocedural escape summaries and
 //! inlining exact.
-use crate::operation_schema::op_schema;
 use crate::signatures::{OutputContract, ResultType, Signature, Ty};
 use crate::types::PromiseType;
 use pliron::{
@@ -20,6 +19,7 @@ use pliron::{
     value::Value,
     verify_err,
 };
+use pliron_control::op_schema;
 
 /// Signature `(arguments, results)` of the module-level function `callee` seen from `op`.
 fn callee_signature(

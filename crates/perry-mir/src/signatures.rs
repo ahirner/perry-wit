@@ -8,23 +8,12 @@ use crate::types::{
 use pliron::{
     builtin::types::{FP64Type, IntegerType, Signedness},
     context::Context,
-    r#type::{TypeHandle, Typed},
+    r#type::TypeHandle,
 };
 
-pub(super) trait ResultType: Copy {
-    fn get(self, ctx: &Context) -> TypeHandle;
-    fn matches(self, ctx: &Context, ty: TypeHandle) -> bool;
-}
-
-impl ResultType for TypeHandle {
-    fn get(self, _: &Context) -> TypeHandle {
-        self
-    }
-
-    fn matches(self, _: &Context, ty: TypeHandle) -> bool {
-        self == ty
-    }
-}
+pub(super) use pliron_control::schema::{
+    Accepts, OutputContract, ResultType, Signature, TypePattern, result_types,
+};
 
 macro_rules! type_kinds {
     ($ctx:ident, $ty:ident;
@@ -150,76 +139,6 @@ fn integer_width(ctx: &Context, ty: TypeHandle) -> Option<u32> {
 
 fn optional_of(ctx: &Context, ty: TypeHandle, value: Ty) -> bool {
     crate::optional::optional_value(ctx, ty) == Some(value.get(ctx))
-}
-
-pub(super) trait TypePattern: Copy {
-    fn accepts_type(self, ctx: &Context, ty: TypeHandle) -> bool;
-}
-
-impl<T: ResultType> TypePattern for T {
-    fn accepts_type(self, ctx: &Context, ty: TypeHandle) -> bool {
-        self.matches(ctx, ty)
-    }
-}
-
-fn types_match<T: TypePattern>(
-    ctx: &Context,
-    expected: impl ExactSizeIterator<Item = T>,
-    actual: impl ExactSizeIterator<Item = TypeHandle>,
-) -> bool {
-    expected.len() == actual.len() && (expected.zip(actual)).all(|(e, a)| e.accepts_type(ctx, a))
-}
-
-pub(super) fn operand_types<'a>(
-    ctx: &'a Context,
-    op: &'a pliron::operation::Operation,
-) -> impl ExactSizeIterator<Item = TypeHandle> + 'a {
-    (0..op.get_num_operands()).map(|i| op.get_operand(i).get_type(ctx))
-}
-
-pub(super) fn result_types<'a>(
-    ctx: &'a Context,
-    op: &'a pliron::operation::Operation,
-) -> impl ExactSizeIterator<Item = TypeHandle> + 'a {
-    (0..op.get_num_results()).map(|i| op.get_result(i).get_type(ctx))
-}
-
-pub(super) struct Signature<I, O> {
-    pub inputs: I,
-    pub outputs: O,
-}
-impl<I, O> OutputContract for Signature<I, O>
-where
-    I: IntoIterator<Item: TypePattern, IntoIter: ExactSizeIterator>,
-    O: IntoIterator<Item: TypePattern, IntoIter: ExactSizeIterator>,
-{
-    fn accepts(self, ctx: &Context, op: &pliron::operation::Operation) -> bool {
-        types_match(ctx, self.inputs.into_iter(), operand_types(ctx, op))
-            && types_match(ctx, self.outputs.into_iter(), result_types(ctx, op))
-    }
-}
-
-pub(super) trait OutputContract {
-    fn accepts(self, ctx: &Context, op: &pliron::operation::Operation) -> bool;
-}
-
-impl<T: ResultType> OutputContract for T {
-    fn accepts(self, ctx: &Context, op: &pliron::operation::Operation) -> bool {
-        op.get_num_results() == 1 && self.matches(ctx, op.get_result(0).get_type(ctx))
-    }
-}
-
-impl OutputContract for () {
-    fn accepts(self, _: &Context, op: &pliron::operation::Operation) -> bool {
-        op.get_num_results() == 0
-    }
-}
-
-pub(super) struct Accepts<F>(pub F);
-impl<F: FnOnce(&Context, TypeHandle) -> bool> OutputContract for Accepts<F> {
-    fn accepts(self, ctx: &Context, op: &pliron::operation::Operation) -> bool {
-        op.get_num_results() == 1 && self.0(ctx, op.get_result(0).get_type(ctx))
-    }
 }
 
 #[derive(Clone, Copy)]

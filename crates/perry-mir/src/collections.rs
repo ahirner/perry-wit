@@ -4,7 +4,6 @@
 //! reads yield `undefined`, writes past `length` leave holes, and writes beyond the longest array
 //! throw `RangeError`.
 //! Range analysis narrows indices to `i32` and elides bounds checks where ranges are proven.
-use crate::operation_schema::op_schema;
 use crate::signatures::{OutputContract, ResultType, Signature, Ty};
 use crate::{
     ArrayKeys,
@@ -26,6 +25,7 @@ use pliron::{
     r#type::{TypeHandle, Typed, TypedHandle},
     value::Value,
 };
+use pliron_control::op_schema;
 
 pub(crate) fn element(ctx: &Context, array: Value) -> Result<TypeHandle> {
     let array = TypedHandle::<ArrayType>::from_handle(array.get_type(ctx), ctx)?;

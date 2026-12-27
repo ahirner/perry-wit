@@ -2,7 +2,6 @@
 //!
 //! Allocations carry a [Tier], and field reads and writes are typed against the record's shape.
 //! Escape analysis, SROA, and tier classification refine and rewrite these ops.
-use crate::operation_schema::op_schema;
 use crate::signatures::{OutputContract, Signature, Ty};
 use crate::{
     attrs::{FieldOrder, Tier},
@@ -22,6 +21,7 @@ use pliron::{
     value::Value,
     verify_err_noloc,
 };
+use pliron_control::op_schema;
 
 fn record(ctx: &Context, reference: Value) -> Result<std::cell::Ref<'_, RecordType>> {
     Ok(TypedHandle::<RecordType>::from_handle(reference.get_type(ctx), ctx)?.deref(ctx))

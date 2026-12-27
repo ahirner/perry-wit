@@ -18,7 +18,6 @@
 //! - [ErrorNewOp] creates an error. Its first dynamic view retains the error's
 //!   properties and identity for subsequent reads and prototype checks.
 use crate::attrs::{Absence, ErrorKind, ExceptionSite};
-use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract, ResultType, Ty};
 use pliron::{
     basic_block::BasicBlock,
@@ -38,6 +37,7 @@ use pliron::{
     utils::apint::{APInt, bw},
     value::Value,
 };
+use pliron_control::op_schema;
 
 op_schema! {
     /// `new Error(message)`, `new TypeError(message)`, `new RangeError(message)` (kind `any` is

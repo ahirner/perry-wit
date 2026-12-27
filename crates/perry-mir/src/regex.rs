@@ -1,6 +1,5 @@
 //! Immutable literal regular expressions, compiled before guest execution.
 
-use crate::operation_schema::op_schema;
 use crate::signatures::Ty;
 use pliron::{
     builtin::attributes::StringAttr,
@@ -13,6 +12,7 @@ use pliron::{
     printable::{Printable, State},
     result::Result,
 };
+use pliron_control::op_schema;
 
 use perry_regex::{Error, ParsedRegex};
 use perry_wit_diagnostics::{Diagnostic, codes, diag};

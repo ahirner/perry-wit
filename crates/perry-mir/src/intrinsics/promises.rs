@@ -1,9 +1,9 @@
 //! Promise construction and combination.
 use super::*;
-use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract};
 use crate::types::PromiseType;
 use pliron::r#type::TypeHandle;
+use pliron_control::op_schema;
 
 /// How a [PromiseCombinatorOp] settles.
 #[pliron::derive::pliron_attr(name = "perry.combinator", format, verifier = "succ")]

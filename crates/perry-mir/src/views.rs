@@ -1,6 +1,5 @@
 //! Alias-preserving widening of closed aggregates with identical storage layouts.
 use crate::join::Monotone;
-use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract};
 use crate::types::{ArrayType, ByteInputType, BytesType, OptionalType, RecordType, VariantType};
 use pliron::{
@@ -13,6 +12,7 @@ use pliron::{
     utils::table::HSet,
     value::Value,
 };
+use pliron_control::op_schema;
 
 /// Only matching record fields, array elements, and variant cases may widen their admitted states.
 /// No field is added, removed, reordered or converted to another representation.
