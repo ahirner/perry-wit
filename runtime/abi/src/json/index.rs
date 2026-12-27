@@ -19,8 +19,3 @@ pub fn array_index(key: &[u8]) -> Option<u32> {
         None
     }
 }
-
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == (key@ =~= length_key())))]
-pub fn names_length(key: &[u8]) -> bool {
-    matches!(key, [b'l', b'e', b'n', b'g', b't', b'h'])
-}

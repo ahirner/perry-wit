@@ -343,18 +343,26 @@ impl Property {
         }
     }
 
-    /// The least length of a list that keeps its length whatever this key names.
+    /// The least length of a list of which this key names only items.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |n: u32| n < u32::MAX ==> (out <= n ==> #[trigger] confined(types, self, n as nat)) && (confined(types, self, n as nat) && inhabited(types, self) ==> out <= n)))]
     fn extent(self, types: &TypeTable) -> u32 {
+        let position = match self {
+            Self::Field(name) => perry_mir::array_index(types.bytes(name)),
+            Self::Item(position) => Some(position),
+            _ => None,
+        };
+        match position {
+            Some(position) => position.saturating_add(1),
+            None => u32::MAX,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures !out ==> misses(types, self, u32::MAX as nat), out && inhabited(types, self) ==> !misses(types, self, u32::MAX as nat)))]
+    fn names_item(self, types: &TypeTable) -> bool {
         match self {
-            Self::Field(name) if perry_mir::names_length(types.bytes(name)) => u32::MAX,
-            Self::Field(name) => match perry_mir::array_index(types.bytes(name)) {
-                Some(position) => position.saturating_add(1),
-                None => 0,
-            },
-            Self::Item(position) => position.saturating_add(1),
-            Self::Symbol(_) | Self::AnySymbol => 0,
-            Self::Argument(_) | Self::Element | Self::Index | Self::Any => u32::MAX,
+            Self::Field(name) => perry_mir::array_index(types.bytes(name)).is_some(),
+            Self::Symbol(_) | Self::AnySymbol => false,
+            _ => true,
         }
     }
 }
@@ -413,13 +421,10 @@ impl Selector {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |layout: Layout| compact(layout) ==> (#[trigger] out.met(layout) ==> keeps(types, layout, self)) && (spares(types, layout, self) ==> out.met(layout))))]
     pub(super) fn needs(self, types: &TypeTable) -> Needs {
         let length = match self {
-            Self::Member(_, key) => key.extent(types),
-            Self::Absent(key) | Self::Reconfigured(key) => {
-                if key.overlaps(Property::Element, types) {
-                    u32::MAX
-                } else {
-                    key.extent(types)
-                }
+            Self::Member(Data, key) => key.extent(types),
+            Self::Absent(key) if !key.names_item(types) => 0,
+            Self::Member(..) | Self::Absent(_) | Self::Reconfigured(_) | Self::Prototype => {
+                u32::MAX
             }
             _ => 0,
         };

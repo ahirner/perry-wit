@@ -36,3 +36,12 @@ pair[Symbol.iterator] = () => [shared, shared].values()
 const [, alias] = pair
 alias.value = { deep: 2 }
 console.log(shared.value.deep)
+
+{
+  const named: [number, string] = [1, "a"], marked: [number, string] = [2, "b"], linked: [number, string] = [3, "c"], assigned: [number, string] = [4, "d"];
+  Object.defineProperty(named, "label", { value: "first", enumerable: true });
+  Object.defineProperty(marked, Symbol("mark"), { value: 0 });
+  Object.setPrototypeOf(linked, { inherited: 0 });
+  Object.assign(assigned, { extra: 0 });
+  console.log("tuple-properties", Object.keys(named).join(), named[0], marked[0], linked[0], Object.keys(assigned).join(), assigned[0]);
+}
