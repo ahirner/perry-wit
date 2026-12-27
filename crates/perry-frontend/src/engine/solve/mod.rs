@@ -582,10 +582,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.boxed
                     .iter()
                     .filter(|arm| {
-                        self.index
-                            .view(arm.identity.template)
-                            .kind
-                            .is_class_member()
+                        let template = arm.identity.template;
+                        match self.index.view(template).kind {
+                            TemplateKind::Builtin(_) => {
+                                let reader = self.template_uses[template].reader;
+                                matches!(reader, Some((_, MemberRead::Exact)))
+                            }
+                            kind => kind.is_class_member(),
+                        }
                     })
                     .map(|arm| arm.target),
             );
@@ -595,15 +599,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 queue.push(id);
             }
         }
-        let mut builtin_by_reader = self.instances.filled(Vec::new());
-        for (template, _) in self.index.builtins() {
-            let usage = self.template_uses[template];
-            if let Some((reader, MemberRead::Exact)) = usage.reader
-                && let Some(arm) = usage.arm
-            {
-                builtin_by_reader[reader].push(self.boxed[arm].target);
-            }
-        }
+        let mut linked = self.instances.filled(Vec::new());
         // A live constructor links its parent constructor as its prototype.
         for arm in self.boxed.iter() {
             if let TemplateKind::Builtin(builtin) = self.index.view(arm.identity.template).kind
@@ -611,14 +607,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                 && let Some(parent) = self.index.global_builtin(name)
                 && let Some(parent) = self.template_uses[parent].arm
             {
-                builtin_by_reader[arm.target].push(self.boxed[parent].target);
+                linked[arm.target].push(self.boxed[parent].target);
             }
         }
         for (caller, calls) in self.generated_calls.by_body.iter_enumerated() {
-            builtin_by_reader[caller].extend(calls.values().copied());
+            linked[caller].extend(calls.values().copied());
         }
         for (&(_, caller), targets) in &self.generated_calls.iterations {
-            builtin_by_reader.as_mut_slice()[caller as usize].extend([
+            linked.as_mut_slice()[caller as usize].extend([
                 targets.open,
                 targets.step,
                 targets.value,
@@ -628,7 +624,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut head = 0usize;
         while let Some(&caller) = queue.get(head) {
             head += 1;
-            for &target in &builtin_by_reader[caller] {
+            for &target in &linked[caller] {
                 if live.insert(target.index()) {
                     queue.push(target);
                 }
