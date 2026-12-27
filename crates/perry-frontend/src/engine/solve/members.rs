@@ -595,10 +595,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             .with_fallback_span(self.hir.locations.member_span(byte_offset)));
         }
         if let Some(path) = crate::narrowing::path(object)
-            && let Some((payload, tags)) = self.guarded_property(&path, stripped, property)
+            && let Some(arms) = self.guarded_alternatives(&path, stripped)
+            && let Some(payload) = self.guarded_payload(s.inst, object, &arms, property)
         {
             if property == "val" {
                 self.site_mut(s.inst, site)?.narrowed = Some(payload);
+                let tags: Vec<_> = (arms.iter())
+                    .map(|&arm| builtins::property_type(self.types, arm, "tag").unwrap_or(Ty::OPEN))
+                    .collect();
                 let tags = self.types.type_list(&tags);
                 self.record_site(s.inst, site, SiteResolution::VariantTags(tags));
             } else if payload == Ty::VOID {
@@ -613,9 +617,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if let Some(ty) = self.member_type(s.inst, site, stripped, property, class)? {
             if ty != Ty::DYNAMIC
-                && self.types.may_be_undefined(ty)
-                && self.record_shape(stripped).is_some()
-                && self.may_inherit(s.inst, object, property)
+                && matches!(
+                    self.read_record(s.inst, object, stripped, property),
+                    Read::Supplied
+                )
             {
                 self.make_dynamic(stripped);
                 self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
@@ -651,16 +656,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
             return Ok(Ty::DYNAMIC);
         }
-        if self.record_shape(stripped).is_some() {
-            let added = self.has_field(s.inst, object, property);
-            let name = self.types.intern_name(property);
-            let (resolution, ty) = match self.types.read_field(stripped, name, added) {
-                Read::Field(ty) => return Ok(ty),
-                Read::Absent => (SiteResolution::MissingProperty, Ty::VOID),
-                Read::Boxed => (SiteResolution::DynamicMember(None), Ty::DYNAMIC),
-            };
-            self.record_site(s.inst, site, resolution);
-            return Ok(ty);
+        if matches!(
+            self.read_record(s.inst, object, stripped, property),
+            Read::Absent
+        ) {
+            self.record_site(s.inst, site, SiteResolution::MissingProperty);
+            return Ok(Ty::VOID);
         }
         if stripped == Ty::OPEN || self.lacks_dynamic_form(stripped) {
             return Ok(Ty::OPEN);
@@ -691,12 +692,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.native_error(receiver) && !matches!(property, Some("payload" | "val"))
     }
 
-    fn guarded_property(
+    /// The alternatives that the guards leave, if they exclude any.
+    fn guarded_alternatives(
         &mut self,
         path: &crate::narrowing::Path<'h>,
         receiver: Ty,
-        property: &str,
-    ) -> Option<(Ty, Vec<Ty>)> {
+    ) -> Option<Vec<Ty>> {
         let guards = self.guards.properties(path);
         guards.clone().next()?;
         let mut kept = self.types.alternatives(receiver).to_vec();
@@ -707,19 +708,28 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .is_some_and(|ty| matches!(self.types.kind(ty), TyKind::Literal(tag) if (tag.get(self.ctx) == label) != equal))
             })
         });
-        drop(guards);
-        let mut tags = Vec::new();
-        if property == "val" {
-            for &arm in &kept {
-                tags.push(builtins::property_type(self.types, arm, "tag").unwrap_or(Ty::OPEN));
-            }
+        (kept.len() < arms).then_some(kept)
+    }
+
+    /// What the slots of `arms` hold under the name, if nothing else can supply the member.
+    fn guarded_payload(
+        &mut self,
+        inst: InstanceId,
+        object: &'h Expr,
+        arms: &[Ty],
+        property: &str,
+    ) -> Option<Ty> {
+        let mut payload = Ty::BOTTOM;
+        for &arm in arms {
+            let held = match self.read_record(inst, object, arm, property) {
+                Read::Field(ty) => ty,
+                Read::Absent if self.builtin_member(arm, property).is_none() => Ty::VOID,
+                Read::Foreign => builtins::property_type(self.types, arm, property)?,
+                Read::Absent | Read::Supplied => return None,
+            };
+            payload = self.types.join(payload, held);
         }
-        let mut result = Ty::BOTTOM;
-        for &arm in &kept {
-            let field = builtins::property_type(self.types, arm, property);
-            result = self.types.join(result, field.unwrap_or(Ty::VOID));
-        }
-        (kept.len() < arms && result != Ty::BOTTOM).then_some((result, tags))
+        (payload != Ty::BOTTOM).then_some(payload)
     }
 
     pub(super) fn dynamic_property_plan(
@@ -742,19 +752,24 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(())
     }
 
-    fn has_field(&mut self, inst: InstanceId, object: &'h Expr, property: &str) -> bool {
+    fn read_record(
+        &mut self,
+        inst: InstanceId,
+        object: &'h Expr,
+        record: Ty,
+        property: &str,
+    ) -> Read {
         let name = self.types.intern_name(property);
-        self.has_property(
-            inst,
-            self.operand(object).origin,
-            origins::Probe::Field(name),
-        )
-    }
-
-    fn may_inherit(&mut self, inst: InstanceId, object: &'h Expr, property: &str) -> bool {
-        let field = Property::Field(self.types.intern_name(property));
-        let origin = self.operand(object).origin;
-        self.has_property(inst, origin, origins::Probe::Prototype(field))
+        let probe = match self.types.read_field(record, name, false) {
+            // A write under the name reaches the slot.
+            Read::Field(ty) if self.types.may_be_undefined(ty) => {
+                origins::Probe::Prototype(Property::Field(name))
+            }
+            Read::Absent => origins::Probe::Field(name),
+            read => return read,
+        };
+        let added = self.has_property(inst, self.operand(object).origin, probe);
+        self.types.read_field(record, name, added)
     }
 
     fn iterator_member(&mut self, inst: InstanceId, site: &'h Expr, property: &str) -> bool {

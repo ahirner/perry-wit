@@ -449,7 +449,7 @@ pub(crate) fn property_type(types: &mut TypeTable, source: Ty, property: &str) -
             )
         }
         TyKind::Layout(Layout::Record(_) | Layout::Dictionary(_)) | TyKind::Union(_)
-            if let Read::Field(ty) = types.read_field(stripped, name, true) =>
+            if let Read::Field(ty) = types.read_field(stripped, name, false) =>
         {
             Some(ty)
         }

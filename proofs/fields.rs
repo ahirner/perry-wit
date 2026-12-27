@@ -1,4 +1,4 @@
-use crate::{adapters::{before, form, items, ordered}, form::{Content, TyKind, admits, all_known, named, plain, any, alternatives, canonical, carried, fits, holds_all, known, absent, lacking, single, within}, law::Order, unions::spans};
+use crate::{adapters::{before, form, items, ordered}, form::{Content, admits, all_known, named, plain, any, alternatives, canonical, carried, fits, holds_all, known, absent, lacking, single, within}, law::Order, unions::spans};
 verus! {
 broadcast use { crate::adapters::sound, crate::form::laws::lists, crate::law::dominated, crate::law::reflexive, laws::sorted, laws::pushed };
 use laws::{sifted, splits};

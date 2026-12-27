@@ -582,3 +582,15 @@ console.log("scalar-payload", cells.map(shown).join());
   bytes = seen.map(String).join();
   console.log("replaced-values", first, bytes);
 }
+
+{
+  type Shape = { kind: "dot" } | { kind: "disc"; radius: number };
+  const pick = (dot: boolean): Shape => dot ? { kind: "dot" } : { kind: "disc", radius: 2 };
+  const [inherits, plain] = [pick(true), pick(false)];
+  Object.setPrototypeOf(inherits, { radius: 7 });
+  const radius = (shape: Shape) => (shape as { radius?: number }).radius;
+  const written = pick(true);
+  (written as any).label = "late";
+  if (written.kind === "dot") console.log("guarded-members", typeof written.toString, (written as { label?: string }).label);
+  console.log("inherited-members", radius(inherits), radius(plain), "radius" in inherits ? inherits.radius : "none");
+}

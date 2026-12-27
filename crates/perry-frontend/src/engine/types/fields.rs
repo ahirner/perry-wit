@@ -1,4 +1,4 @@
-use super::{Absence, Ty, TypeTable, unions};
+use super::{Absence, Ty, TyKind, TypeTable, unions};
 use perry_mir::join::Monotone;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -66,6 +66,31 @@ impl TypeTable {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures splits(ty, Absence::Both, out.0, out.1)))]
     pub(crate) fn strip_nullish(&mut self, ty: Ty) -> (Ty, Option<Absence>) {
         self.partition_absences(ty, Absence::Both)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures !out ==> ty != Ty::BOTTOM && !admits(self.now(ty), Content::Undefined)))]
+    pub(crate) fn may_be_undefined(&self, ty: Ty) -> bool {
+        self.may_be_absent(ty, Absence::Undefined)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures !out ==> ty != Ty::BOTTOM && forall |v: Content| lacking(Some(states), v) ==> !#[trigger] admits(self.now(ty), v)))]
+    pub(in crate::engine) fn may_be_absent(&self, ty: Ty, states: Absence) -> bool {
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int, v: Content| 0 <= i < it.index@ && lacking(Some(states), v) ==> !#[trigger] fits(alternatives(self.now(ty))[i], v), it.index@ > 0 ==> ty != Ty::BOTTOM))]
+        for &member in self.alternatives(ty) {
+            let hides_absence = matches!(
+                self.kind(member),
+                TyKind::Dynamic
+                    | TyKind::Open
+                    | TyKind::Bottom
+                    | TyKind::Caught(_)
+                    | TyKind::BoxedReason
+                    | TyKind::WitCarrier(_)
+            );
+            if hides_absence || member.absence_in(states).is_some() {
+                return true;
+            }
+        }
+        false
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures splits(ty, excluded, out.0, out.1)))]

@@ -444,26 +444,8 @@ impl TypeTable {
         res
     }
 
-    pub(crate) fn may_be_undefined(&self, ty: Ty) -> bool {
-        self.may_be_absent(ty, Absence::Undefined)
-    }
-
     pub(in crate::engine) fn declares_undefined(&self, ty: Ty) -> bool {
         ty != Ty::OPEN && self.may_be_undefined(ty)
-    }
-
-    pub(in crate::engine) fn may_be_absent(&self, ty: Ty, states: Absence) -> bool {
-        self.alternatives(ty).iter().any(|&member| {
-            matches!(
-                self.kind(member),
-                TyKind::Dynamic
-                    | TyKind::Open
-                    | TyKind::Bottom
-                    | TyKind::Caught(_)
-                    | TyKind::BoxedReason
-                    | TyKind::WitCarrier(_)
-            ) || member.absence_in(states).is_some()
-        })
     }
 
     pub(crate) fn with_absences(&mut self, ty: Ty, states: impl Into<Option<Absence>>) -> Ty {

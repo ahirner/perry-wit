@@ -7,8 +7,10 @@ use perry_mir::Absence;
 pub(in crate::engine) enum Read {
     Field(Ty),
     Absent,
-    /// Only the boxed form of the object can find the member.
-    Boxed,
+    /// A prototype or a write can supply what the slots lack.
+    Supplied,
+    /// Another object than a record or a dictionary can be read.
+    Foreign,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -42,7 +44,7 @@ impl TypeTable {
         }
     }
 
-    /// `added` tells whether a prototype or a write can add a member that no record lists.
+    /// `added` tells whether a prototype or a write can supply the member where the slots lack it.
     #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures finds(old(self), ty, name, added, out)))]
     pub(in crate::engine) fn read_field(&mut self, ty: Ty, name: NameId, added: bool) -> Read {
@@ -59,7 +61,7 @@ impl TypeTable {
                     }
                 }
                 Some(Layout::Dictionary(item)) => (Some(item), true),
-                _ => return Read::Boxed,
+                _ => return Read::Foreign,
             };
             if let Some(slot) = slot {
                 values.push(match self.kind(slot) {
@@ -72,10 +74,15 @@ impl TypeTable {
             }
         }
         if values.is_empty() {
-            return if added { Read::Boxed } else { Read::Absent };
+            return if added { Read::Supplied } else { Read::Absent };
         }
         let read = element(self, &values);
-        Read::Field(fields::with_absences(self, read, absent))
+        let read = fields::with_absences(self, read, absent);
+        // A slot that holds `undefined` does not tell whether the object has the member.
+        if added && self.may_be_undefined(read) {
+            return Read::Supplied;
+        }
+        Read::Field(read)
     }
 
     /// Whether a write changes the slot at `position`. `None` stands for a key that can name any member.
