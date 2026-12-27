@@ -104,14 +104,10 @@ impl Solver<'_, '_> {
 
     fn reconfigure(&mut self, base: OriginId, key: Property) {
         match self.facts.origins.objects[base].name {
-            Origin::Alloc(Site {
-                operation: Operation::External(_),
-                ..
-            }) if self.affects_array(key) => self.facts.require_properties(base),
             Origin::Alloc(_) => {
                 let object = self.allocated_object(base);
                 let affects = match object.and_then(|object| self.types.layout(object)) {
-                    Some(Layout::Tuple(_) | Layout::Array(_)) => self.affects_array(key),
+                    None | Some(Layout::Tuple(_) | Layout::Array(_)) => self.affects_array(key),
                     Some(Layout::Record(slots)) => {
                         object.inspect(|&object| self.types.unlist(object));
                         self.reaches(key, slots)
