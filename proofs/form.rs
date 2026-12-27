@@ -88,6 +88,13 @@ pub(crate) open spec fn all_known(s: Seq<Ty>) -> bool { forall |i: int| 0 <= i <
 pub(crate) open spec fn refers(ty: Ty) -> bool { exists |i: int| 0 <= i < alternatives(ty).len() && form::<TyKind>(#[trigger] alternatives(ty)[i]).refers() }
 pub(crate) open spec fn calls(ty: Ty) -> bool { exists |i: int| 0 <= i < alternatives(ty).len() && runs(#[trigger] alternatives(ty)[i]) }
 
+/// An object of the kind can be a record, or can be anything else.
+pub(crate) open spec fn can_be_one(t: &crate::TypeTable, ty: Ty, record: bool) -> bool { t.look(ty).is_record() != Some(!record) }
+pub(crate) open spec fn can_be(t: &crate::TypeTable, ty: Ty, record: bool) -> bool { exists |i: int| 0 <= i < alternatives(t.now(ty)).len() && can_be_one(t, #[trigger] alternatives(t.now(ty))[i], record) }
+/// One object can have both types.
+pub(crate) open spec fn meet(t: &crate::TypeTable, a: Ty, b: Ty) -> bool {
+    exists |i: int, j: int| 0 <= i < alternatives(t.now(a)).len() && 0 <= j < alternatives(t.now(b)).len() && match (t.look(#[trigger] alternatives(t.now(a))[i]).is_record(), t.look(#[trigger] alternatives(t.now(b))[j]).is_record()) { (Some(r), Some(q)) => r == q, _ => true }
+}
 /// The value is an object or a function.
 pub(crate) open spec fn identified(v: Content) -> bool {
     !(v is Undefined || v is Null || v is Boolean || v is Number || v is BigInt || v is String || v is Symbol)

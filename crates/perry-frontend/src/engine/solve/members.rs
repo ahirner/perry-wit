@@ -340,7 +340,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let prototypes = self.receiver_homes(receiver);
         let reached = self.facts.reaches(reader, prototypes);
         let member = name.map(|name| self.types.intern_name(name));
-        origins::Probe::guarding(member, reached)
+        origins::Probe::guarding(self.types, receiver, member, reached)
             .is_some_and(|probe| self.has_property(reader, self.operand(object).origin, probe))
     }
 

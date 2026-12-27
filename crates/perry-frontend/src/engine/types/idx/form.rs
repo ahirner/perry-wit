@@ -141,6 +141,18 @@ impl TyKind {
             && !matches!(self, Self::Void | Self::Null | Self::Never | Self::Symbol)
     }
 
+    /// Whether the value is a record or a class instance, if the kind decides it.
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.is_record()))]
+    pub(crate) fn is_record(self) -> Option<bool> {
+        match self {
+            Self::Layout(Layout::Record(_) | Layout::Dictionary(_) | Layout::Instance { .. }) => {
+                Some(true)
+            }
+            Self::Layout(_) | Self::Native(_) | Self::Regex(_) => Some(false),
+            _ => None,
+        }
+    }
+
     pub(crate) fn known_class(self) -> Option<ValueClass> {
         use ValueKind as K;
         match self {

@@ -39,8 +39,13 @@ impl CallProbe {
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Probe {
     Field(NameId),
+    /// A method that a call can reach, also a built-in one.
     Method(Property),
-    Hiding(NameId),
+    /// A member that takes the place of the built-in one, on an object that can be a record or not.
+    Hiding {
+        key: Property,
+        record: bool,
+    },
     Prototype(Property),
     Holes,
 }
@@ -50,18 +55,32 @@ impl Probe {
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.selector()))]
     pub(super) fn selector(self) -> Selector {
         match self {
-            Self::Field(name) | Self::Hiding(name) => Selector::Has(Property::Field(name)),
-            Self::Method(key) => Selector::Has(key),
+            Self::Field(name) => Selector::Has(Property::Field(name)),
+            Self::Method(key) | Self::Hiding { key, .. } => Selector::Has(key),
             Self::Prototype(_) => Selector::Prototype,
             Self::Holes => Selector::Holes,
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.asked()))]
+    pub(super) fn asked(self) -> Option<Edit> {
+        match self {
+            Self::Field(name) => Some((Change::Record, Property::Field(name))),
+            Self::Method(key) | Self::Hiding { key, record: true } => Some((Change::Record, key)),
+            Self::Hiding { key, record: false } => Some((Change::Indirect, key)),
+            Self::Prototype(_) => Some((Change::Prototype, Property::Any)),
+            Self::Holes => None,
+        }
+    }
+
     /// The question to deny before a protocol reads the built-in member of a value of type `ty`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures guards_protocol(ty, key, out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures guards_protocol(types, ty, key, out)))]
     pub(super) fn protocol(types: &TypeTable, ty: Ty, key: Property) -> Option<Self> {
         if ty != Ty::BOTTOM && types.may_reference(ty) {
-            Some(Self::Method(key))
+            Some(Self::Hiding {
+                key,
+                record: types.holders(ty).record,
+            })
         } else {
             None
         }
@@ -69,11 +88,19 @@ impl Probe {
 
     /// The question to deny before a built-in member is used without a lookup.
     /// Without a name, only the prototype matters.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures guards(reached, member, out)))]
-    pub(super) fn guarding(member: Option<NameId>, reached: bool) -> Option<Self> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures guards(types, ty, reached, member, out)))]
+    pub(super) fn guarding(
+        types: &TypeTable,
+        ty: Ty,
+        member: Option<NameId>,
+        reached: bool,
+    ) -> Option<Self> {
         match member {
             _ if !reached => None,
-            Some(name) => Some(Self::Hiding(name)),
+            Some(name) => Some(Self::Hiding {
+                key: Property::Field(name),
+                record: types.holders(ty).record,
+            }),
             None => Some(Self::Prototype(Property::Any)),
         }
     }
@@ -153,6 +180,8 @@ pub(super) enum Selector {
 pub(super) enum Change {
     /// A guest write may shadow a built-in property.
     Protocol,
+    /// A guest write can reach a record or class instance that another body reads.
+    Record,
     /// A guest write can reach any object that another body reads.
     Indirect,
     /// The prototype of a possible built-in was replaced, which also changes every inherited key.
@@ -161,12 +190,29 @@ pub(super) enum Change {
     Descriptor,
 }
 
-type Edit = (Change, Property);
+pub(super) type Edit = (Change, Property);
 
 impl Change {
+    /// What a write changes whose receiver has one of the types.
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns through(types, receivers@)))]
+    fn through(types: &TypeTable, receivers: &[Ty]) -> Self {
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int| 0 <= i < it.index@ ==> !can_be(types, #[trigger] receivers@[i], false)))]
+        for &ty in receivers {
+            if types.holders(ty).other {
+                return Self::Indirect;
+            }
+        }
+        Self::Record
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(returns covers(self, asked)))]
     fn covers(self, asked: Self) -> bool {
-        self == asked || matches!((self, asked), (Self::Prototype, Self::Indirect))
+        self == asked
+            || matches!(
+                (self, asked),
+                (Self::Indirect | Self::Prototype, Self::Record)
+                    | (Self::Prototype, Self::Indirect)
+            )
     }
 }
 
@@ -195,16 +241,17 @@ impl Body {
 pub(super) struct Changes(Vec<Vec<Edit>>);
 
 impl Changes {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.valid(), old(subs).ready(), finite(rows), ensures self.probed(types, reader, target is Effects, key, rows.remaining(), *old(subs), *final(subs), out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.valid(), old(subs).ready(), finite(rows), ensures self.probed(types, reader, target is Effects, probe, rows.remaining(), *old(subs), *final(subs), out)))]
     pub(super) fn probe(
         &self,
         types: &TypeTable,
         reader: InstanceId,
         target: Fact,
-        key: Selector,
+        probe: Probe,
         rows: impl Iterator<Item = (Selector, LocId)>,
         subs: &mut Subscriptions,
     ) -> Option<CallProbe> {
+        let key = probe.selector();
         let residual = matches!(target, Fact::Effects(_));
         let mut opaque = false;
         #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(), scanned(types, residual, key, it.seq().take(it.index@), opaque)))]
@@ -216,12 +263,7 @@ impl Changes {
                 opaque = true;
             }
         }
-        let asked = match key {
-            Selector::Has(name) => Some((Change::Indirect, name)),
-            Selector::Prototype => Some((Change::Prototype, Property::Any)),
-            _ => None,
-        };
-        if let Some((kind, name)) = asked {
+        if let Some((kind, name)) = probe.asked() {
             opaque = opaque || residual && self.observes(types, kind, name, subs, reader);
         }
         if opaque {
@@ -231,21 +273,17 @@ impl Changes {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).valid(), old(subs).ready(), ensures old(self).installed(*final(self), site, base, native, field, *old(subs), *final(subs), old(jobs)@, final(jobs)@)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).valid(), old(subs).ready(), ensures old(self).installed(*final(self), site, base, change, *old(subs), *final(subs), old(jobs)@, final(jobs)@)))]
     pub(super) fn install(
         &mut self,
         site: Body,
         base: Provenance,
-        native: bool,
-        field: Selector,
+        change: Option<Edit>,
         subs: &mut Subscriptions,
         jobs: &mut Worklist,
     ) {
-        let (kind, key) = match field {
-            Selector::Member(_, key) => (Change::Indirect, key),
-            Selector::Prototype if native => (Change::Prototype, Property::Any),
-            Selector::Prototype => (Change::Indirect, Property::Any),
-            _ => return,
+        let Some((kind, key)) = change else {
+            return;
         };
         let reachable = !matches!(base, Provenance::Known(Members::Empty));
         if reachable && !site.invocation.runs_natively(site.runtime) {
@@ -386,6 +424,17 @@ impl Write {
 
 use Part::Data;
 impl Selector {
+    /// What a write to the selected member changes on a receiver of one of the types.
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns written(types, receivers@, self, native)))]
+    pub(super) fn change(self, types: &TypeTable, receivers: &[Ty], native: bool) -> Option<Edit> {
+        match self {
+            Self::Member(_, key) => Some((Change::through(types, receivers), key)),
+            Self::Prototype if native => Some((Change::Prototype, Property::Any)),
+            Self::Prototype => Some((Change::Indirect, Property::Any)),
+            _ => None,
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(returns anonymous(self)))]
     pub(super) fn erases_origin(self) -> bool {
         use Property::*;

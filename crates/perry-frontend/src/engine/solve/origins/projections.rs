@@ -741,7 +741,11 @@ impl<'h> Solver<'h, '_> {
         let mut answer = None;
         let mut ids = objects.members().walk();
         while let Some(base) = ids.next(&self.facts.origins.sets) {
-            if let Probe::Prototype(Property::Field(name)) | Probe::Hiding(name) = probe
+            if let Probe::Prototype(Property::Field(name))
+            | Probe::Hiding {
+                key: Property::Field(name),
+                ..
+            } = probe
                 && let Some((class, home)) = self.origin_class(base)
                 && self
                     .index
@@ -753,7 +757,7 @@ impl<'h> Solver<'h, '_> {
             }
             let (delivery, found) =
                 self.facts
-                    .presence(self.types, reader, Target::Named(base), key);
+                    .presence(self.types, reader, Target::Named(base), probe);
             let object = &self.facts.origins.objects[base];
             exposed |= object.visibility.exposed();
             if found.is_some() || opaque && exposed {
@@ -771,9 +775,9 @@ impl<'h> Solver<'h, '_> {
             }
         }
         if self.body(reader).misses_changes(exposed, symbolic) {
-            let (_, found) = self
-                .facts
-                .presence(self.types, reader, Target::Residual(reader), key);
+            let (_, found) =
+                self.facts
+                    .presence(self.types, reader, Target::Residual(reader), probe);
             answer = found.or(answer);
         }
         if matches!(probe, Probe::Field(_) | Probe::Method(_)) && answer != Some(Known) {

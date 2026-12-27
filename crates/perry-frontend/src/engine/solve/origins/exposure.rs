@@ -187,9 +187,10 @@ impl Solver<'_, '_> {
         };
         let site = self.body(owner);
         let native = key == Selector::Prototype && self.may_resolve_natively(base);
+        let receivers = self.written_objects(base);
         if !matches!(key, Member(_, Property::Element | Property::Item(_))) {
             let mut written = Homes::default();
-            for &receiver in self.types.alternatives(base.ty) {
+            for &receiver in &receivers {
                 written.insert(self.direct_homes(self.types.kind(receiver)));
             }
             self.facts.reach(written);
@@ -197,13 +198,28 @@ impl Solver<'_, '_> {
         self.facts.changes.install(
             site,
             origin,
-            native,
-            key,
+            key.change(self.types, &receivers, native),
             &mut self.facts.subscriptions,
             &mut self.facts.pending,
         );
         let write = self.write_effect(origin, target, key);
         self.update_storage(owner, origin, key, value, write);
+    }
+
+    /// The types of the objects that a write can change. Origins list them where the type does not.
+    fn written_objects(&self, base: Value) -> Vec<Ty> {
+        let types = self.types.alternatives(base.ty);
+        let Provenance::Known(members) = base.origin else {
+            return types.to_vec();
+        };
+        if base.ty != Ty::DYNAMIC || members == Members::Empty {
+            return types.to_vec();
+        }
+        let mut ids = members.walk();
+        std::iter::from_fn(|| ids.next(&self.facts.origins.sets))
+            .map(|id| self.allocation_record(id))
+            .collect::<Option<_>>()
+            .unwrap_or_else(|| types.to_vec())
     }
 
     pub(super) fn body(&self, id: InstanceId) -> property::Body {

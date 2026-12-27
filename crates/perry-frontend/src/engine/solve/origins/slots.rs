@@ -270,15 +270,15 @@ impl Facts {
         types: &TypeTable,
         reader: InstanceId,
         target: Target,
-        key: Selector,
+        probe: Probe,
     ) -> (Delivery, Option<CallProbe>) {
         let delivery = self.subscriptions.read(reader, target.fact());
         let found = self.changes.probe(
             types,
             reader,
             target.fact(),
-            key,
-            self.origins.scan(target, key),
+            probe,
+            self.origins.scan(target, probe.selector()),
             &mut self.subscriptions,
         );
         (delivery, found)

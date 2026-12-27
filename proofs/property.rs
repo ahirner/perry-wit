@@ -1,6 +1,6 @@
 verus! {
-broadcast use { crate::form::laws::constants, contents::keeps_what_fits, contents::confines, contents::longest, contents::reaches_items, naming::shared_name, crate::adapters::interned, crate::index::positions_are_unique, crate::subscriptions::ordering::fact_unique, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_any_succ, crate::law::any_here, Seq::<_>::lemma_take_len };
-use crate::{Reader, adapters::items, form::{Content, admits, identified}, subscriptions::{Moment, history, reads_stay_current}};
+broadcast use { crate::form::laws::constants, contents::keeps_what_fits, contents::confines, contents::longest, contents::reaches_items, naming::shared_name, crate::adapters::interned, crate::index::positions_are_unique, crate::subscriptions::ordering::fact_unique, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_any_succ, crate::law::any_here, receivers::records_stay_apart, Seq::<_>::lemma_take_len };
+use crate::{Reader, adapters::items, form::{Content, admits, alternatives, can_be, can_be_one, identified, meet}, subscriptions::{Moment, history, reads_stay_current}};
 
 mod naming {
 use super::*;
@@ -247,33 +247,44 @@ spec fn scanned(t: &TypeTable, residual: bool, key: Selector, rows: Seq<Row>, op
     opaque == seen(t, key, rows) && !named(t, residual, key, rows)
 }
 
-pub(super) open spec fn covers(change: Change, asked: Change) -> bool { change == asked || change is Prototype && asked is Indirect }
 spec fn conflict(t: &TypeTable, kind: Change, q: Property) -> spec_fn(Edit) -> bool { |e: Edit| covers(e.0, kind) && overlap(t, e.1, q) }
 spec fn matched(t: &TypeTable, row: Seq<Edit>, kind: Change, q: Property) -> bool { row.any(conflict(t, kind, q)) }
 
-spec fn written(field: Selector, native: bool) -> Option<Edit> {
-    match field { Selector::Member(_, k) => Some((Change::Indirect, k)), Selector::Prototype => Some((if native { Change::Prototype } else { Change::Indirect }, Property::Any)), _ => None }
+mod receivers {
+use super::*;
+pub(crate) open spec fn covers(change: Change, asked: Change) -> bool { change == asked || change is Prototype && asked is Indirect || (change is Prototype || change is Indirect) && asked is Record }
+/// The change that a write makes through a receiver of one of the types.
+pub(crate) open spec fn through(t: &TypeTable, receivers: Seq<Ty>) -> Change { if exists |i: int| 0 <= i < receivers.len() && can_be(t, #[trigger] receivers[i], false) { Change::Indirect } else { Change::Record } }
+/// A write makes the change on an object that can have the type.
+pub(crate) open spec fn touches(t: &TypeTable, ty: Ty, change: Change) -> bool {
+    exists |w: Seq<Ty>, i: int| 0 <= i < w.len() && meet(t, #[trigger] w[i], ty) && change == through(t, w)
 }
-spec fn asked(key: Selector) -> Option<Edit> {
-    match key { Selector::Has(k) => Some((Change::Indirect, k)), Selector::Prototype => Some((Change::Prototype, Property::Any)), _ => None }
+pub(crate) broadcast proof fn records_stay_apart(t: &TypeTable, ty: Ty, change: Change)
+    requires #[trigger] touches(t, ty, change),
+    ensures covers(change, if can_be(t, ty, true) { Change::Record } else { Change::Indirect }),
+{}
 }
-spec fn answers(t: &TypeTable, e: Edit, key: Selector) -> bool { asked(key) matches Some(q) && covers(e.0, q.0) && overlap(t, e.1, q.1) }
+pub(crate) use receivers::{covers, through, touches};
+pub(super) closed spec fn written(t: &TypeTable, receivers: Seq<Ty>, field: Selector, native: bool) -> Option<Edit> {
+    match field { Selector::Member(_, k) => Some((through(t, receivers), k)), Selector::Prototype => Some((if native { Change::Prototype } else { Change::Indirect }, Property::Any)), _ => None }
+}
+spec fn answers(t: &TypeTable, e: Edit, probe: Probe) -> bool { probe.asked() matches Some(q) && covers(e.0, q.0) && overlap(t, e.1, q.1) }
 /// A guest write after which a built-in member no longer answers.
-spec fn hides(t: &TypeTable, e: Edit, member: Option<NameId>) -> bool {
-    e == (Change::Prototype, Property::Any) || e.0 is Indirect && (member matches Some(n) && overlap(t, e.1, Property::Field(n)))
+spec fn hides(t: &TypeTable, ty: Ty, e: Edit, member: Option<NameId>) -> bool {
+    e == (Change::Prototype, Property::Any) || touches(t, ty, e.0) && (member matches Some(n) && overlap(t, e.1, Property::Field(n)))
 }
 /// Denying the question rules out every write that hides the member. Dynamic code changes only objects that it can reach.
-pub(super) closed spec fn guards(reached: bool, member: Option<NameId>, out: Option<Probe>) -> bool {
+pub(super) closed spec fn guards(t: &TypeTable, ty: Ty, reached: bool, member: Option<NameId>, out: Option<Probe>) -> bool {
     &&& out is Some == reached
     &&& out matches Some(p) ==> {
-        &&& forall |t: &TypeTable, e: Edit| #[trigger] hides(t, e, member) ==> answers(t, e, p.selector())
+        &&& forall |e: Edit| #[trigger] hides(t, ty, e, member) ==> answers(t, e, p)
         &&& member is None ==> p is Prototype
     }
 }
 /// Denying the question rules out every write that puts the member on a value of the type.
-pub(super) closed spec fn guards_protocol(ty: Ty, key: Property, out: Option<Probe>) -> bool {
+pub(super) closed spec fn guards_protocol(t: &TypeTable, ty: Ty, key: Property, out: Option<Probe>) -> bool {
     (exists |v: Content| #[trigger] admits(ty, v) && identified(v)) ==>
-        out is Some && forall |t: &TypeTable, e: Edit| #![trigger answers(t, e, out->0.selector())] e.0 is Indirect && overlap(t, e.1, key) ==> answers(t, e, out->0.selector())
+        out is Some && forall |e: Edit| #[trigger] touches(t, ty, e.0) && overlap(t, e.1, key) ==> answers(t, e, out->0)
 }
 spec fn answerable(q: Edit) -> bool { q.1 is Field || q.1 is Symbol || q.0 is Prototype }
 /// The body can run without a call edge.
@@ -314,18 +325,15 @@ impl Changes {
         &&& z.valid() && a.published(b, f, self.stored(key.bucket()), z.stored(key.bucket()), (kind, canonical(key)), p, q)
         &&& forall |n: Option<NameId>| n != key.bucket() ==> #[trigger] z.stored(n) == self.stored(n)
     }
-    pub(super) closed spec fn installed(self, z: Self, site: Body, base: Provenance, native: bool, field: Selector,
-        a: Subscriptions, b: Subscriptions, p: Set<Reader>, q: Set<Reader>) -> bool {
-        if written(field, native).is_some() && shared(site, base) {
-            self.recorded(z, written(field, native).unwrap().0, written(field, native).unwrap().1, a, b, p, q)
-        } else { z == self && a == b && p == q }
+    pub(super) closed spec fn installed(self, z: Self, site: Body, base: Provenance, change: Option<Edit>, a: Subscriptions, b: Subscriptions, p: Set<Reader>, q: Set<Reader>) -> bool {
+        match change { Some(edit) if shared(site, base) => self.recorded(z, edit.0, edit.1, a, b, p, q), _ => z == self && a == b && p == q }
     }
-    pub(super) closed spec fn probed(self, t: &TypeTable, reader: InstanceId, residual: bool, key: Selector, rows: Seq<Row>,
+    pub(super) closed spec fn probed(self, t: &TypeTable, reader: InstanceId, residual: bool, probe: Probe, rows: Seq<Row>,
         a: Subscriptions, b: Subscriptions, out: Option<CallProbe>) -> bool {
-        &&& (out == Some(CallProbe::Known)) == named(t, residual, key, rows)
-        &&& match asked(key) {
-            Some((kind, name)) if residual && !seen(t, key, rows) => self.observed(t, kind, name, a, b, reader, out.is_some()),
-            _ => a == b && out.is_some() == seen(t, key, rows),
+        &&& (out == Some(CallProbe::Known)) == named(t, residual, probe.selector(), rows)
+        &&& match probe.asked() {
+            Some((kind, name)) if residual && !seen(t, probe.selector(), rows) => self.observed(t, kind, name, a, b, reader, out.is_some()),
+            _ => a == b && out.is_some() == seen(t, probe.selector(), rows),
         }
     }
 }
@@ -342,16 +350,16 @@ proof fn records_publish(c: Changes, z: Changes, kind: Change, key: Property, a:
 
 /// A reader that was denied a question and lives on runs again, at the latest once any guest write answers it. Between
 /// the two, the solver can run and retire readers in any order.
-proof fn denials_last(t: &TypeTable, body: Body, exposed: bool, symbolic: bool, c: Changes, d: Changes, z: Changes, h: Seq<Moment<Edit>>, rows: Seq<Row>, key: Selector, owner: InstanceId,
-    site: Body, base: Provenance, native: bool, field: Selector, a: Subscriptions, s: Subscriptions, b: Subscriptions, p: Set<Reader>, w: Set<Reader>)
+proof fn denials_last(t: &TypeTable, body: Body, exposed: bool, symbolic: bool, c: Changes, d: Changes, z: Changes, h: Seq<Moment<Edit>>, rows: Seq<Row>, probe: Probe, owner: InstanceId,
+    site: Body, base: Provenance, receivers: Seq<Ty>, native: bool, field: Selector, a: Subscriptions, s: Subscriptions, b: Subscriptions, p: Set<Reader>, w: Set<Reader>)
     requires
-        asked(key) matches Some(q) && answerable(q), unreported(body, exposed, symbolic), c.probed(t, owner, unreported(body, exposed, symbolic), key, rows, a, h[0].subs, None),
+        probe.asked() matches Some(q) && answerable(q), unreported(body, exposed, symbolic), c.probed(t, owner, unreported(body, exposed, symbolic), probe, rows, a, h[0].subs, None),
         history(h), h[0] == c.moment(h[0].subs, h[0].jobs, set![]), h.last() == d.moment(s, p, h.last().ran),
-        d.installed(z, site, base, native, field, s, b, p, w), shared(site, base),
-        written(field, native) matches Some(k) && answers(t, (k.0, canonical(k.1)), key),
+        d.installed(z, site, base, written(t, receivers, field, native), s, b, p, w), shared(site, base),
+        written(t, receivers, field, native) matches Some(k) && answers(t, (k.0, canonical(k.1)), probe),
     ensures w.contains(a.current(owner)) || h.last().ran.contains(a.current(owner)),
 {
-    let ((kind, q), (change, k)) = (asked(key).unwrap(), written(field, native).unwrap());
+    let ((kind, q), (change, k)) = (probe.asked().unwrap(), written(t, receivers, field, native).unwrap());
     let (r, e) = (a.current(owner), (change, canonical(k)));
     let facts = set![Fact::Property(None), Fact::Property(q.bucket())];
     let ran = h.last().ran;
