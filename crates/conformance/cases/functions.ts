@@ -129,6 +129,24 @@ export {};
 }
 
 {
+  function session() {
+    let user: string | undefined = "ann";
+    const seen: (string | number)[] = [1];
+    const best: [number, { score: number } | null] = [1, null];
+    class Base { note() { return () => { seen.push("two"); seen[0] = "one"; }; } }
+    class Session extends Base {
+      leave = () => { user = undefined; };
+      constructor() { super(); best[1] = { score: 3 }; }
+    }
+    const session = new Session();
+    session.leave();
+    session.note()();
+    return JSON.stringify([user ?? "none", seen, best]);
+  }
+  console.log("written-captures", session(), session());
+}
+
+{
   const classes: { new (): { read(): string } }[] = [];
   let writes = 0;
   for (let i = 0, last = [7]; i < 3; i++, last = [i]) {

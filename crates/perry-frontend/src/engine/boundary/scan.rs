@@ -385,6 +385,13 @@ impl<'h> ModuleIndex<'h> {
             | Expr::RegisterClassCaptures {
                 class_name: name, ..
             }
+            | Expr::RefreshClassExprCaptures { template: name, .. }
+            | Expr::ClassEnvGet {
+                class_name: name, ..
+            }
+            | Expr::ClassCaptureValue {
+                class_name: name, ..
+            }
             | Expr::New {
                 class_name: name, ..
             } => Some(name.as_str()),

@@ -39,6 +39,40 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.index.expressions.symbol(self.decls, expr)?.class_id()
     }
 
+    fn capture_slot(&mut self, class: ClassId, index: u32) -> LocId {
+        *(self.class_captures.entry((class, index)))
+            .or_insert_with(|| self.facts.alloc(Ty::DYNAMIC))
+    }
+
+    /// The objects that the variable can hold which the class captures at `index`.
+    pub(super) fn captured_origin(
+        &mut self,
+        reader: InstanceId,
+        class: ClassId,
+        index: u32,
+    ) -> Provenance {
+        let slot = self.capture_slot(class, index);
+        self.subscribed_value(reader, slot).0.origin
+    }
+
+    pub(super) fn eval_captures(
+        &mut self,
+        s: &mut EvalState,
+        site: &'h Expr,
+        captures: &'h [Expr],
+    ) -> Result<()> {
+        let class = self.referenced_class(site);
+        for (index, value) in (0..).zip(captures) {
+            self.eval_coerced(s, value, Ty::DYNAMIC)?;
+            if let Some(class) = class {
+                let slot = self.capture_slot(class, index);
+                let origin = self.operand(value).origin;
+                self.facts.write_origin(slot, origin);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn eval_new(
         &mut self,
         s: &mut EvalState,
@@ -56,9 +90,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let context = constructor.map(|template| (template, Ty::VOID));
         let (arg_tys, _) = self.call_inputs(s, Arguments::Plain(args), context)?;
         if let Some(cid) = class {
-            for capture in captures {
-                self.eval_coerced(s, capture, Ty::DYNAMIC)?;
-            }
+            self.eval_captures(s, expr, captures)?;
             if arg_tys.contains(&Ty::BOTTOM) {
                 return Ok(Ty::BOTTOM);
             }
@@ -411,8 +443,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.boxed_arm(template.uncaptured(), s.inst)?;
                     }
                 }
-                for value in captures.iter().chain(parent) {
-                    self.eval_coerced(s, value, Ty::DYNAMIC)?;
+                self.eval_captures(s, expr, captures)?;
+                if let Some(parent) = parent {
+                    self.eval_coerced(s, parent, Ty::DYNAMIC)?;
                 }
                 if let Some(parent) = parent {
                     self.demand_heritage(s, parent)?;

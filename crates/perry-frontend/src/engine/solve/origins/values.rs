@@ -1249,6 +1249,12 @@ impl<'h> Solver<'h, '_> {
                 target
             }
             Expr::LocalGet(id) => self.local_origin(site, *id),
+            Expr::ClassEnvGet { index, .. } | Expr::ClassCaptureValue { index, .. } => {
+                match self.referenced_class(expr) {
+                    Some(class) => self.captured_origin(reader, class, *index),
+                    None => Provenance::UNKNOWN,
+                }
+            }
             Expr::This => self.receiver_origin(reader),
             Expr::Conditional {
                 then_expr: a,
@@ -1264,10 +1270,6 @@ impl<'h> Solver<'h, '_> {
             Expr::LocalSet(_, body)
             | Expr::ScopedTemp { body, .. }
             | Expr::PrivateGuard { object: body, .. }
-            | Expr::ClassCaptureValue {
-                fallback: Some(body),
-                ..
-            }
             | Expr::ClassEnvSet { value: body, .. }
             | Expr::ObjectSeal(body)
             | Expr::ObjectPreventExtensions(body) => self.input_at(site, body).origin,

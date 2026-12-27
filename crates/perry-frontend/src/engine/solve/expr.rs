@@ -544,9 +544,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Expr::RefreshClassExprCaptures { class_value, .. } = expr {
                     self.eval_expr(s, class_value)?;
                 }
-                for value in captures {
-                    self.eval_coerced(s, value, Ty::DYNAMIC)?;
-                }
+                self.eval_captures(s, expr, captures)?;
                 Ok(Ty::VOID)
             }
             Expr::ClassEnvGet { .. } => Ok(Ty::DYNAMIC),

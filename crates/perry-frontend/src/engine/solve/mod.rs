@@ -267,6 +267,7 @@ struct Solver<'h, 'a> {
     collapsed_closures: BitSet,
 
     class_insts: IdxVec<ClassInstId, ClassInst>,
+    class_captures: HashMap<(ClassId, u32), LocId>,
     class_index: HashMap<(ClassId, ArgumentKey), ClassInstId>,
     type_bindings: IdxVec<InstanceId, declared::Arguments<'h>>,
     names: names::NamedTypes<'h>,
@@ -389,6 +390,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             collapsed_closures: BitSet::default(),
 
             class_insts: IdxVec::default(),
+            class_captures: HashMap::default(),
             class_index: HashMap::with_capacity_and_hasher(16, Default::default()),
             type_bindings: IdxVec::default(),
             names: Default::default(),
