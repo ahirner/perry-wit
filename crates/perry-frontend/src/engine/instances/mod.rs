@@ -13,7 +13,6 @@ use super::types::{
 };
 use perry_hir::types::{FuncId, LocalId, Type as HirType};
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
-use pliron::context::Context;
 
 use crate::hir_compat::Witnesses;
 
@@ -23,7 +22,6 @@ pub(super) fn build<'h, 'r>(
     index: &mut ModuleIndex<'h>,
     types: &TypeTable,
     (solved, exports): (&Solved, Witnesses<'r, super::solve::ExportRoot>),
-    layouts: (&Context, &mut perry_mir::RecordLayouts),
 ) -> Result<(
     InstanceBodies<'h>,
     super::InstancePlans<'h>,
@@ -46,7 +44,6 @@ pub(super) fn build<'h, 'r>(
         types,
         solved,
         function_ids: solved.function_ids.clone(),
-        layouts,
 
         native: Default::default(),
         plans: super::InstancePlans {
@@ -73,7 +70,6 @@ struct InstancePlanner<'h, 'a, 's> {
     types: &'a TypeTable,
     solved: &'a Solved,
     function_ids: super::function_ids::FunctionIds,
-    layouts: (&'a Context, &'a mut perry_mir::RecordLayouts),
 
     native: Vec<(FuncId, super::NativeFunction)>,
     plans: super::InstancePlans<'h>,

@@ -113,7 +113,7 @@ impl Declared {
 }
 
 /// Functions the host or the runtime enters: exports, the module initializer and `main`.
-fn is_entry(ctx: &Context, function: &FuncOp) -> bool {
+pub(crate) fn is_entry(ctx: &Context, function: &FuncOp) -> bool {
     let name = function.get_symbol_name(ctx);
     crate::calls::is_exported(ctx, function)
         || name.as_ref() == crate::globals::INITIALIZER

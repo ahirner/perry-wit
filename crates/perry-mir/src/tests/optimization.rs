@@ -734,3 +734,91 @@ builtin.module @local {
     );
     verify_operation(root, ctx)
 }
+
+#[test]
+fn sharing_keeps_operand_proofs_and_redirects_calls() -> Result<()> {
+    let ctx = &mut Context::new();
+    let mut source = String::from("builtin.module @m { ^module():");
+    for name in ["left", "right", "copy", "public"] {
+        write!(source, r#"
+          builtin.func @{name}: builtin.function <(builtin.fp64, builtin.fp64) -> (builtin.integer si32)> {{
+            ^entry(x: builtin.fp64, y: builtin.fp64):
+              n = perry.intrinsic BitOr (x, y) : builtin.integer si32;
+              perry.return n
+          }};"#).unwrap();
+    }
+    source.push_str(r#"
+          builtin.func @run: builtin.function <(builtin.fp64, builtin.fp64) -> (builtin.integer si32)> {
+            ^entry(x: builtin.fp64, y: builtin.fp64):
+              m = perry.call left (x, y) : builtin.integer si32;
+              n = perry.call copy (x, y) : builtin.integer si32;
+              perry.return n
+          }
+    }"#);
+    let module = parse(ctx, &source);
+    let public = function(ctx, module, "public");
+    set_exported(ctx, &public);
+    for (name, position) in [("left", 0), ("right", 1), ("copy", 0), ("public", 0)] {
+        let op = first::<IntrinsicOp>(ctx, &function(ctx, module, name));
+        let bounds = Some((0, 10));
+        let pair = crate::word::WordOperands::new(
+            true,
+            if position == 0 { bounds } else { None },
+            if position == 1 { bounds } else { None },
+        );
+        op.deref_mut(ctx)
+            .attributes
+            .set(pliron::ident!("perry_word_operands"), pair);
+        assert_eq!(
+            crate::word_proof(ctx, op, position),
+            crate::WordProof::FitsWord
+        );
+    }
+    crate::sharing::share(module, ctx, &mut AnalysisManager::default())?;
+    verify_operation(module, ctx)?;
+    assert_eq!(crate::functions(module, ctx).len(), 4);
+    let run = function(ctx, module, "run");
+    let targets: Vec<_> = crate::block_operations(ctx, &run)
+        .filter_map(|(_, op)| crate::calls::callee(ctx, op))
+        .collect();
+    assert_eq!(targets.len(), 2);
+    assert_eq!(targets[0], targets[1]);
+    assert!(matches!(targets[0].as_ref(), "left" | "copy"));
+    assert_eq!(
+        function(ctx, module, "public").get_operation(),
+        public.get_operation()
+    );
+    let _ = function(ctx, module, "right");
+    Ok(())
+}
+
+#[test]
+fn rewritten_operands_discard_stale_word_proofs() -> Result<()> {
+    let ctx = &mut Context::new();
+    let root = parse(
+        ctx,
+        r#"
+builtin.module @refresh { ^module():
+    builtin.func @run: builtin.function <(builtin.fp64) -> (builtin.integer si32)> {
+        ^entry(x: builtin.fp64):
+            one = builtin.constant <builtin.double 1.0> : builtin.fp64;
+            n = perry.intrinsic BitOr (one, x) : builtin.integer si32;
+            perry.return n
+    }
+}"#,
+    );
+    let f = function(ctx, root, "run");
+    set_exported(ctx, &f);
+    let op = first::<IntrinsicOp>(ctx, &f);
+    crate::conversions::annotate(root, ctx, &facts(ctx, root)?);
+    let one = op.deref(ctx).get_operand(0);
+    let x = op.deref(ctx).get_operand(1);
+    assert_eq!(crate::word_proof(ctx, op, 0), crate::WordProof::FitsWord);
+    Operation::replace_operand(op, ctx, 0, x);
+    Operation::replace_operand(op, ctx, 1, one);
+    verify_operation(root, ctx)?;
+    crate::conversions::annotate(root, ctx, &facts(ctx, root)?);
+    assert_eq!(crate::word_proof(ctx, op, 0), crate::WordProof::General);
+    assert_eq!(crate::word_proof(ctx, op, 1), crate::WordProof::FitsWord);
+    Ok(())
+}

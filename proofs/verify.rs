@@ -27,6 +27,8 @@ pub open spec fn work() -> bool { !cfg!(ignore_work) }
 pub open spec fn space() -> bool { !cfg!(ignore_space) }
 }
 
+checked!(word, "../crates/perry-mir/src/word.rs", "word.rs");
+checked!(routing, "../crates/perry-mir/src/routing.rs", "routing.rs");
 checked!(index, "../runtime/abi/src/json/index.rs", "index.rs");
 use index::{array_index, array_position};
 checked!(join, "../runtime/abi/src/join.rs", "join.rs");

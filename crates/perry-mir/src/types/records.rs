@@ -7,6 +7,7 @@ type Fields = Vec<(String, TypeHandle)>;
 #[derive(Default)]
 pub struct RecordLayouts {
     records: HMap<(RecordKind, Fields), TypedHandle<RecordType>>,
+    captures: HMap<Fields, TypedHandle<RecordType>>,
     next_record: usize,
 }
 
@@ -30,6 +31,16 @@ impl RecordLayouts {
                 None => Ok(record),
             };
         }
+    }
+
+    /// Capture slots are positional. Sorting c10 before c2 would change the ABI.
+    pub fn captures(&mut self, ctx: &Context, fields: Fields) -> Result<TypedHandle<RecordType>> {
+        if let Some(record) = self.captures.get(&fields) {
+            return Ok(*record);
+        }
+        let record = self.fresh(ctx, RecordKind::Object, Some(fields.clone()))?;
+        self.captures.insert(fields, record);
+        Ok(record)
     }
 
     /// Reuse a carrier layout; distinct source identities may have the same representation.

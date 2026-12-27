@@ -320,7 +320,12 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     rewrite("prove-bounds", prove_bounds)?;
     rounds += run_to_fixpoint(&mut cleanup, &mut pending, root, ctx, &mut analyses)?;
 
+    {
+        let facts = analyses.get_analysis::<crate::ProgramFacts>(root, ctx)?;
+        crate::conversions::annotate(root, ctx, &facts);
+    }
     let mut ownership = Passes::default();
+    ownership.add_pass(pass("share-private-functions", crate::sharing::share));
     ownership.add_pass(pass("fuse-array-concats", |root, ctx, _| {
         Ok(changed(crate::append::fuse_arrays(root, ctx)))
     }));
@@ -345,6 +350,11 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
         Ok(result)
     }));
     ownership.run(root, ctx, &mut analyses)?;
+    // Sharing and splitting change operands and ranges.
+    {
+        let facts = analyses.get_analysis::<crate::ProgramFacts>(root, ctx)?;
+        crate::conversions::annotate(root, ctx, &facts);
+    }
     let mut measured = optimization_statistics(root, ctx);
     measured.cleanup_rounds = rounds;
     root.deref_mut(ctx)
@@ -377,7 +387,7 @@ fn apply(
     Ok(result.ir_changed)
 }
 
-fn changed(status: impl Into<IRStatus>) -> PassResult {
+pub(crate) fn changed(status: impl Into<IRStatus>) -> PassResult {
     let mut result = PassResult::default();
     result.ir_changed = status.into();
     result

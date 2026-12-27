@@ -116,12 +116,6 @@ impl EnvironmentField {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct Environment {
-    pub(crate) record: pliron::r#type::TypedHandle<perry_mir::RecordType>,
-    pub(crate) fields: types::EnvFieldSpan,
-}
-
 #[derive(Default)]
 pub(crate) struct CallTargets<T> {
     instances: types::IdxVec<types::InstanceId, Option<T>>,
@@ -180,7 +174,7 @@ pub(crate) struct InstancePlans<'s> {
     pub(crate) targets: CallTargets<FuncId>,
     pub(crate) locals: crate::hir_compat::Locals<'s>,
     pub(crate) environment_fields: types::Pool<types::EnvFieldSpan, EnvironmentField>,
-    pub(crate) environments: indexmap::IndexMap<types::FuncIdentity, Environment>,
+    pub(crate) environments: indexmap::IndexMap<types::FuncIdentity, types::EnvFieldSpan>,
 }
 
 pub(crate) struct InstalledBuiltin {
@@ -280,14 +274,12 @@ pub(crate) fn lower_module<'r>(
         &decls,
         &mut types,
     )?;
-    let mut records = perry_mir::RecordLayouts::default();
     let (bodies, mut instances, exports) = instances::build(
         &source.bodies,
         &mut source.locations,
         &mut index,
         &types,
         (&solved, exports),
-        (ctx, &mut records),
     )?;
     drop(solved.inst_sites);
     instances.generated_calls = solved.generated_calls;
@@ -320,7 +312,7 @@ pub(crate) fn lower_module<'r>(
         &mut source.locations,
         &specialization,
         exports,
-        (types, records),
+        types,
     )
 }
 

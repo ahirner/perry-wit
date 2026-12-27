@@ -855,3 +855,24 @@ fn finite_variants_round_trip_and_verify_payload_types() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn captures_share_by_ordered_storage_and_keep_their_slot_numbers() -> Result<()> {
+    let ctx = &Context::new();
+    let mut layouts = crate::RecordLayouts::default();
+    let fields = || {
+        (0..12)
+            .map(|i| (format!("c{i}"), FP64Type::get(ctx).into()))
+            .collect::<Vec<_>>()
+    };
+    let record = layouts.captures(ctx, fields())?;
+    assert_eq!(record, layouts.captures(ctx, fields())?);
+    assert_eq!(record.deref(ctx).field("c10").unwrap().0, 10);
+    let mut different = fields();
+    different[2].1 = crate::StringType::get(ctx).into();
+    assert_ne!(record, layouts.captures(ctx, different)?);
+    let mut duplicate = fields();
+    duplicate[11].0 = "c0".into();
+    assert!(layouts.captures(ctx, duplicate).is_err());
+    Ok(())
+}

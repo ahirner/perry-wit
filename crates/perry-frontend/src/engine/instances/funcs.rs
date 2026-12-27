@@ -87,13 +87,9 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
         Ok(fields)
     }
 
-    pub(super) fn environment(
-        &mut self,
-        ident: FuncIdentity,
-    ) -> Result<crate::engine::Environment> {
-        use perry_mir::PlironResultExt;
-        if let Some(layout) = self.plans.environments.get(&ident) {
-            return Ok(*layout);
+    pub(super) fn environment(&mut self, ident: FuncIdentity) -> Result<()> {
+        if self.plans.environments.contains_key(&ident) {
+            return Ok(());
         }
         let fields = match self.index.view(ident.template).kind {
             TemplateKind::Settler { site, .. } => {
@@ -103,16 +99,9 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
             }
             _ => self.capture_fields(ident)?,
         };
-        let (ctx, records) = &mut self.layouts;
-        let record = records
-            .fresh(ctx, perry_mir::RecordKind::Object, None)
-            .to_diag(ctx)?;
-        let layout = crate::engine::Environment {
-            record,
-            fields: self.plans.environment_fields.extend(fields),
-        };
-        self.plans.environments.insert(ident, layout);
-        Ok(layout)
+        let span = self.plans.environment_fields.extend(fields);
+        self.plans.environments.insert(ident, span);
+        Ok(())
     }
 
     pub(super) fn is_zero_sized_func(&self, ty: Ty) -> bool {

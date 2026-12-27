@@ -12,6 +12,7 @@ mod characters;
 mod collections;
 mod constants;
 mod control;
+mod conversions;
 mod counted_loops;
 mod diagnostics;
 mod effects;
@@ -35,8 +36,10 @@ mod pipeline;
 mod ranges;
 mod receivers;
 mod regex;
+mod routing;
 mod scalar;
 mod semantics;
+mod sharing;
 mod signatures;
 pub use perry_abi::join;
 pub use signatures::Ty as SignatureType;
@@ -44,6 +47,7 @@ mod types;
 mod unwraps;
 mod variants;
 mod views;
+mod word;
 
 #[cfg(test)]
 mod tests;
@@ -145,6 +149,7 @@ pub use perry_abi::layout::range::{Operator, Range};
 pub mod integrity {
     pub use perry_abi::json::{FROZEN, NON_EXTENSIBLE, SEALED};
 }
+pub use conversions::word_proof;
 pub use perry_abi::layout::time::{DatePart, DurationPart, Overflow, Unit as CalendarUnit};
 pub use pipeline::{canonicalize, optimization_statistics};
 pub use regex::{RegexConstOp, RegexLiteral, RegexShape};
@@ -155,3 +160,4 @@ pub use variants::{
     value_tag, variant_cases,
 };
 pub use views::{AggregateViewOp, accepts_import_input, can_widen};
+pub use word::WordProof;

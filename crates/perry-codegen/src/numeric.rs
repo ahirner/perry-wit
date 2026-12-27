@@ -8,7 +8,7 @@ use crate::{
 };
 use perry_abi::join::Monotone;
 use perry_abi::layout::numeric::{Integer, Interval};
-use perry_mir::{BinaryKind, CompareKind, NumericCastOp, Operator, integer_domain, integer_type};
+use perry_mir::{BinaryKind, CompareKind, Operator, WordProof, integer_domain, integer_type};
 use perry_wit_diagnostics::{Result, bail_internal, ensure_internal};
 use pliron::{
     builtin::{attributes::IntegerAttr, ops::ConstantOp, types::FP64Type},
@@ -86,10 +86,10 @@ impl FunctionLowering<'_, '_> {
         ctx: &mut Context,
         x: Value,
         target: Integer,
-        bounds: Option<Interval>,
+        proof: WordProof,
     ) -> Value {
-        let x = match bounds {
-            Some(range) if range.is_subset_of(target.register().limits()) => {
+        let x = match proof {
+            WordProof::FitsWord => {
                 let truncate = if target.signed() {
                     NumOpcode::I32TruncSatF64S
                 } else {
@@ -97,8 +97,8 @@ impl FunctionLowering<'_, '_> {
                 };
                 return self.num(ctx, truncate, vec![x]);
             }
-            Some(Interval { lower, upper }) if lower >= -(1 << 62) && upper <= 1 << 62 => x,
-            _ => {
+            WordProof::FitsWide => x,
+            WordProof::General => {
                 let scale_down = self.f64_const(ctx, 1.0 / 4_294_967_296.0);
                 let scale_up = self.f64_const(ctx, 4_294_967_296.0);
                 let wraps = self.num(ctx, NumOpcode::F64Mul, vec![x, scale_down]);
@@ -158,7 +158,7 @@ impl FunctionLowering<'_, '_> {
         ctx: &mut Context,
         value: Value,
         target: Integer,
-        bounds: Option<Interval>,
+        proof: WordProof,
     ) -> Value {
         if target.bits() == 64 {
             let truncate = if target.signed() {
@@ -168,7 +168,7 @@ impl FunctionLowering<'_, '_> {
             };
             return self.num(ctx, truncate, vec![value]);
         }
-        let bits = self.int32_bits(ctx, value, target, bounds);
+        let bits = self.int32_bits(ctx, value, target, proof);
         self.normalize_integer(ctx, bits, target)
     }
 
@@ -185,13 +185,8 @@ impl FunctionLowering<'_, '_> {
         if source.deref(ctx).is::<FP64Type>()
             && let Some(domain) = integer_domain(ctx, target)
         {
-            let bounds = match Operation::get_op::<NumericCastOp>(op, ctx) {
-                Some(cast) if cast.get_attr_perry_proven_index(ctx).is_some() => {
-                    Some(perry_mir::byte_lengths())
-                }
-                _ => self.state.program_facts.integral_interval(ctx, operand),
-            };
-            return Ok(self.number_to_integer(ctx, value, domain, bounds));
+            let proof = perry_mir::word_proof(ctx, op, index);
+            return Ok(self.number_to_integer(ctx, value, domain, proof));
         }
         self.numeric_cast(ctx, value, source, target)
     }
@@ -241,7 +236,7 @@ impl FunctionLowering<'_, '_> {
                 Ok(self.num(ctx, convert, vec![value]))
             }
             (None, Some(to)) if source.deref(ctx).is::<FP64Type>() => {
-                Ok(self.number_to_integer(ctx, value, to, None))
+                Ok(self.number_to_integer(ctx, value, to, WordProof::General))
             }
             _ => bail_internal!(
                 "unsupported numeric representation conversion: source={}, target={}",

@@ -608,7 +608,7 @@ impl FunctionLowering<'_, '_> {
                     return self.lower_integer(ctx, domain.signed(), mir, value);
                 }
                 expect_number(ctx, mir, scalar)?;
-                Ok(self.int32_bits(ctx, value, domain, None))
+                Ok(self.int32_bits(ctx, value, domain, perry_mir::WordProof::General))
             }
             Scalar::F32 | Scalar::F64 => {
                 let number = if perry_mir::integer_domain(ctx, mir).is_some() {

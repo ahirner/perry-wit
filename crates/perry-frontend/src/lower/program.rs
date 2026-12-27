@@ -203,7 +203,7 @@ pub(crate) fn build_module<'r>(
     locations: &mut hir_compat::Locations<'_>,
     specialization: &crate::engine::Specialization,
     exports: hir_compat::Witnesses<'r, FuncId>,
-    layouts: (crate::engine::types::TypeTable, perry_mir::RecordLayouts),
+    mut types: crate::engine::types::TypeTable,
 ) -> Result<LoweredProgram<'r>> {
     let bodies = &specialization.bodies;
     let mut functions = HashMap::new();
@@ -213,17 +213,9 @@ pub(crate) fn build_module<'r>(
         perry_mir::mark_error_views(ctx, module.get_operation());
     }
     let decls = decls.with_instances(ctx, bodies.classes.iter());
-    let (mut types, records) = layouts;
-    let shapes = Shapes::new(
-        module,
-        &decls,
-        locations,
-        specialization,
-        (&mut types, records),
-    );
+    let shapes = Shapes::new(module, &decls, locations, specialization, &mut types);
     locations.set_mir_frames(ctx, &module);
-    let mut shapes = shapes.prepare(ctx);
-    shapes.define_environments(ctx)?;
+    let mut shapes = shapes.prepare(ctx)?;
     let mut signatures = indexmap::IndexMap::new();
     for (function, class) in bodies.functions.values().map(|f| (f, None)).chain(
         bodies

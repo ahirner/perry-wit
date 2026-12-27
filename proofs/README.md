@@ -9,6 +9,9 @@
 | [Least joins](law.rs) | R1 | A least upper bound equals one operand exactly when that operand covers the other. | Each domain supplies a partial order. |
 | [Stored projections](law.rs) | R1 | Two members of sets that contain only projected values are equal when their projections agree. | Each domain supplies its projection. |
 | [Monotone updates](../runtime/abi/src/join.rs) | R2 | `is_subset_of` tests the order. `advance` stores the least join and reports whether the value changed. | Checked instances include intervals, integers, absence, delivery phases, widths, demand and their optional forms. |
+| [Word conversions](word.rs) | R2 | For every integer in the given interval, the selected saturation and wrap give its low 32 bits. Missing bounds require full conversion. | Assumes valid integral bounds. Floating-point reduction, operand annotations and Wasm emission remain open. |
+| [Word operands](word.rs) | R2 | Each operand of an operation keeps the low 32 bits for its own interval. A missing interval gives full conversion. | MIR supplies the intervals of the final program. |
+| [Shared bodies](routing.rs) | R2 | Only a private function that no asynchronous call uses gives way to an equal one. Every call then names a function that stays, and a function goes only if no call names it. | MIR supplies the calls, their visibility and the comparison of two bodies. |
 | [Integer coverage](numeric.rs) | R2 | Coverage selects the narrowest fitting 8, 16, 32 or 64-bit integer, preferring unsigned for nonnegative intervals. It returns `None` exactly when none fits. The envelope is the largest interval that stays inside every integer range containing the input. Its ends are ends of those ranges. | MIR widens to the envelope through the checked range join. |
 | [Integer joins](numeric.rs) | R2 | `exact_common` returns the least integer range containing both domains when one exists. The wrapping order places `U64` above every integer. | The caller chooses between value preservation and wrapping. |
 | [Arithmetic ranges](range.rs) | R2 | The range of a result contains the result of every pair of operands. For `+`, `-`, `×`, `/`, `<<` and `>>` on bounded operands no smaller range does. `&`, `\|` and `^` stay within every integer range that holds both operands. A divisor that can be zero or negative and a negative shift count leave the result unbounded. | One [law](law.rs) covers the arithmetic operators and shifts: an operation that is monotone in each argument takes its extremes at the corners of the operand ranges. Division, remainder and powers of two are those of `vstd`. |
@@ -153,6 +156,18 @@ A mutation puts one defect into the function that owns a decision. The last colu
 
 | Owner | Defect | Must fail |
 | --- | --- | --- |
+| `Routing::new` | Lose or repeat an incoming edge or ignore an async user | Shared bodies |
+| `Boundary::private` | Admit WIT or asynchronous bodies | Shared bodies |
+| `Routing::visit` | Ignore a signature or region mismatch, accept a retired target or return the source | Shared bodies |
+| `Routing::redirect` | Accept a stale slot, clone the source symbol or omit the write | Shared bodies |
+| `Routing::check` and `consistent` | Accept a wrong caller or target, changed call kind, skipped check or truncated readback | Shared bodies |
+| `Checked::erase` | Retire the selected representative | Shared bodies |
+| `WordOperands::new` | Classify both operands from the left interval | Word operands |
+| `WordOperands::at` | Read the first proof for the second operand | Word operands |
+| `WordProof::classify` | Select a narrow cast when bounds are missing | Word conversions |
+| `WordProof::classify` | Ignore the lower word limit | Word conversions |
+| `WordProof::classify` | Ignore the upper word limit | Word conversions |
+| `WordProof::classify` | Ignore the upper wide limit | Word conversions |
 | `Selector::answers_other_keys` | Answer no for a recorded reentry | Key overlap |
 | `Selector::needs` | Let a write to any name resize every tuple | Reshaped objects |
 | `Selector::dynamic_needs` | Keep a tuple whose existing item is written | Reshaped objects |
