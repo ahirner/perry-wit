@@ -210,8 +210,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::StringCoerce(object) | Expr::TemplateStringCoerce(object)
                 if let Some(Accessor(MemberCall::Get(id))) = site =>
             {
-                let object = self.defined_operand(ctx, object)?;
-                self.read_accessor(ctx, object, id)?
+                let object = self.expression(ctx, object)?;
+                self.map_text(ctx, object, Absent::text, |b, ctx, object| {
+                    let primitive = b.read_accessor(ctx, object, id)?;
+                    b.display_as(ctx, primitive, coerce::DisplayMode::String)
+                })?
             }
             // Each evaluation of a class definition creates its class object, as the solver types.
             Expr::ClassIsFirstEvaluation { value, .. } => {

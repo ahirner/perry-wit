@@ -20,3 +20,16 @@ export {};
   const reason = await Promise.resolve(set).then(() => "set", (reason) => reason);
   console.log("installed-then", String(await date), reason, String(await new Date(1) instanceof Date));
 }
+
+{
+  class Plain { n = 1; }
+  class Field { toString = () => "field"; }
+  class Tree { child: Tree | null = null; toString(): string { return this.child ? `(${this.child})` : "leaf"; } }
+  const tree = new Tree();
+  tree.child = new Tree();
+  const absent = `${tree.child.child}`;
+  const plain = new Plain();
+  const before = String(plain);
+  (plain as any).toString = () => "installed";
+  console.log("class-text", absent, String(tree), before, String(plain), `${new Field()}`);
+}

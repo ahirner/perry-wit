@@ -45,38 +45,34 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::STRING);
         }
         let receiver = self.types.strip_nullish(ty).0;
-        let Some(class) = self.types.class_of(receiver) else {
-            // A primitive converts as it is, and a built-in object through its `toString`.
-            // ToString reads another object's `toString` and `valueOf` as a dynamic value's
-            // properties, so its function fields are boxed for generated code to call.
-            if let Some(target) = self.primitive_member(s.inst, ty, "string")? {
-                self.record_site(
-                    s.inst,
-                    expr,
-                    SiteResolution::Accessor(MemberCall::Get(target)),
-                );
-            } else if self.may_be_object(ty) {
-                if !self.native_error(receiver) {
-                    self.read_dynamic(s.inst, object, ty);
-                }
-                self.reflective_call(s.inst, Runtime::ToPrimitive, Some(&[(object, ty)]))?;
-            }
-            return Ok(Ty::STRING);
-        };
-        if let Some(template) = self.index.prototype_member(
-            self.class_insts[class].class,
-            "toString",
-            MemberKind::Method,
-        ) {
-            let target = self.request_instance(
+        let method = self.types.class_of(receiver).and_then(|class| {
+            let id = self.class_insts[class].class;
+            let method = (self.index).prototype_member(id, "toString", MemberKind::Method)?;
+            Some((class, method))
+        });
+        // A primitive converts as it is, and a built-in object through its `toString`.
+        // ToString reads another object's `toString` and `valueOf` as a dynamic value's
+        // properties, so its function fields are boxed for generated code to call.
+        let target = if let Some((class, template)) = method {
+            let (target, returned) = self.request_call(
                 InstanceReq::new(template, &[], Some(s.inst))
                     .receiver(Some(Receiver::Class(class))),
             )?;
+            (!self.may_be_object(returned)).then_some(target)
+        } else {
+            self.primitive_member(s.inst, ty, "string")?
+        };
+        if let Some(target) = target {
             self.record_site(
                 s.inst,
                 expr,
                 SiteResolution::Accessor(MemberCall::Get(target)),
             );
+        } else if self.may_be_object(ty) {
+            if !self.native_error(receiver) {
+                self.read_dynamic(s.inst, object, ty);
+            }
+            self.reflective_call(s.inst, Runtime::ToPrimitive, Some(&[(object, ty)]))?;
         }
         Ok(Ty::STRING)
     }
