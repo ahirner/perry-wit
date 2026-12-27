@@ -34,11 +34,8 @@ pub(crate) mod laws {
     {
         broadcast use crate::adapters::follows;
         let members = alternatives(t.now(ty));
-        assert(admits(t.now(ty), v));
         let i = choose |i: int| 0 <= i < members.len() && fits(#[trigger] members[i], v);
         assert(single(members[i]) ==> alternatives(members[i])[0] == members[i]);
-        assert(admits(members[i], v));
-        assert(admits(t.now(members[i]), v));
     }
     pub(crate) open spec fn grouped(ty: Ty, kind: ValueKind) -> bool { ty == Ty::NEVER || form::<TyKind>(ty).scalar() == Some(kind) }
     /// Neither of two string literals has the value of the other.

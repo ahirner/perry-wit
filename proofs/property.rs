@@ -118,7 +118,6 @@ pub(super) broadcast proof fn one_kind(t: &TypeTable, ty: Ty, v: Content)
     ensures match #[trigger] t.look(ty) { TyKind::Literal(a) => v == Content::String(a), TyKind::Symbol => v is Symbol, TyKind::Number | TyKind::Int32 | TyKind::NumberLiteral(_) => v is Number, _ => true },
 {
     broadcast use { crate::adapters::follows, crate::form::laws::alone };
-    assert(admits(t.now(ty), v));
 }
 }
 mod contents {

@@ -38,7 +38,6 @@ mod laws {
         let at = known(inputs, spread);
         assert forall |args: Seq<Content>, p: int| #![trigger passes(inputs, spread, args), args[p]] passes(inputs, spread, args) && 0 <= p < args.len() implies (p < width ==> admits(out[p], args[p])) && (p >= width ==> among(out, width as int, args[p])) by {
             if p < at { assert(admits(inputs[p], args[p])); } else {
-                assert(among(inputs, at, args[p]));
                 let k = choose |k: int| at <= k < inputs.len() && admits(#[trigger] inputs[k], args[p]);
                 assert(inputs.skip(at)[k - at] == inputs[k]);
                 if at < width { assert(out[width + k - at] == inputs[k]); }
