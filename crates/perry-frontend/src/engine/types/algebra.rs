@@ -83,6 +83,14 @@ impl TypeTable {
         found
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out ==> forall |v: Content| #[trigger] admits(ty, v) ==> v is Number))]
+    pub(crate) fn converts_to_number(&self, ty: Ty) -> bool {
+        matches!(
+            self.form(ty),
+            TyKind::Number | TyKind::Int32 | TyKind::NumberLiteral(_)
+        )
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == refers(ty)))]
     pub(crate) fn may_reference(&self, ty: Ty) -> bool {
         self.contents(ty).reference

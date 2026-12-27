@@ -681,7 +681,6 @@ impl<'h> Solver<'h, '_> {
         use hir_compat::MemberKey::*;
         let receiver = self.types.strip_nullish(receiver).0;
         let kind = self.types.kind(receiver);
-        let indexed = matches!(kind, TyKind::Layout(Layout::Dictionary(_)));
         let named = matches!(
             kind,
             TyKind::Layout(Layout::Record(_) | Layout::Dictionary(_) | Layout::Instance { .. })
@@ -697,13 +696,17 @@ impl<'h> Solver<'h, '_> {
                     return Some(Property::symbol(self.types, expr));
                 }
                 let value = self.input_at(site, expr);
-                if let Some(key) = self.scalar_key(value.ty) {
-                    return Some(key);
-                }
-                match hir_compat::tuple_position(expr) {
-                    Some(i) if !indexed => i,
-                    _ => return value.computed_key(self.types, kind, self.is_index(value.ty)),
-                }
+                let position = match self.types.kind(value.ty) {
+                    TyKind::Literal(name) => {
+                        perry_mir::array_index(name.get(self.ctx).as_bytes()).map(|i| i as usize)
+                    }
+                    _ => hir_compat::tuple_position(expr),
+                };
+                let Some(position) = position else {
+                    let key = self.scalar_key(value.ty);
+                    return key.or_else(|| value.computed_key(self.types, kind));
+                };
+                position
             }
         };
         Some(if sequence {
