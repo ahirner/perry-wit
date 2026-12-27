@@ -382,6 +382,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let args = vec![Ty::DYNAMIC; ctor.map_or(0, |tid| self.index.view(tid).params.len())];
         let class = self.construct_class(id, &args, Vec::new(), 0, Some(reader))?;
         self.class_arm(class)?;
+        if self.facts.has_source(reader, DynamicSource::BoxedCall) {
+            self.bind_constructor(class, &[], Construction::Dynamic(reader));
+        }
         Ok(class)
     }
 
