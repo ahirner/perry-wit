@@ -150,10 +150,14 @@ impl Solver<'_, '_> {
         key: Selector,
         value: Value,
     ) {
-        if base.ty != Ty::DYNAMIC {
-            self.reshape(base.ty, key.needs(self.types));
-        } else if !self.runs_natively(owner) && !self.holds_parsed_text(base.origin) {
-            self.reshape_dynamic(key);
+        for ty in self.types.alternatives(base.ty).to_vec() {
+            match self.types.receivers(ty) {
+                Some(named) => {
+                    self.reshape(named, key.needs(self.types));
+                }
+                None if self.runs_natively(owner) || self.holds_parsed_text(base.origin) => {}
+                None => self.reshape_dynamic(key),
+            }
         }
         self.publish_write(owner, base, key, value);
     }

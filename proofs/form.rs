@@ -88,6 +88,11 @@ pub(crate) open spec fn all_known(s: Seq<Ty>) -> bool { forall |i: int| 0 <= i <
 pub(crate) open spec fn refers(ty: Ty) -> bool { exists |i: int| 0 <= i < alternatives(ty).len() && form::<TyKind>(#[trigger] alternatives(ty)[i]).refers() }
 pub(crate) open spec fn calls(ty: Ty) -> bool { exists |i: int| 0 <= i < alternatives(ty).len() && runs(#[trigger] alternatives(ty)[i]) }
 
+/// The value is the object, or a thrown value that carries it.
+pub(crate) open spec fn carries(v: Content, r: nat) -> bool decreases v { match v { Content::Object(o) => o == r, Content::Caught(thrown) => carries(*thrown, r), _ => false } }
+/// `named` has the location of every object that a value of the type is or carries.
+pub(crate) open spec fn covers(named: Ty, ty: Ty) -> bool { forall |v: Content, r: nat| #[trigger] admits(ty, v) && #[trigger] carries(v, r) ==> at(named, r) }
+pub(crate) open spec fn at(ty: Ty, r: nat) -> bool { exists |i: int| 0 <= i < alternatives(ty).len() && (form::<TyKind>(#[trigger] alternatives(ty)[i]) matches TyKind::At(o) && root(o) == r) }
 /// An object of the kind can be a record, or can be anything else.
 pub(crate) open spec fn can_be_one(t: &crate::TypeTable, ty: Ty, record: bool) -> bool { t.look(ty).is_record() != Some(!record) }
 pub(crate) open spec fn can_be(t: &crate::TypeTable, ty: Ty, record: bool) -> bool { exists |i: int| 0 <= i < alternatives(t.now(ty)).len() && can_be_one(t, #[trigger] alternatives(t.now(ty))[i], record) }
