@@ -1288,7 +1288,7 @@ export function run() {
 }
 
 #[test]
-fn every_write_that_resizes_a_tuple_reaches_its_typed_view() -> anyhow::Result<()> {
+fn every_write_to_a_tuple_reaches_its_typed_view() -> anyhow::Result<()> {
     for view in ["pair.slots", "hidden(pair).slots"] {
         for (edit, expected) in [
             ("slots.push(5)", 313.0),
@@ -1317,5 +1317,15 @@ export function run(n: number) {{
                 .with_context(|| format!("{edit} through {view}"))?;
         }
     }
-    Ok(())
+    assert_numbers(
+        r#"
+export function run(): number {
+    const pair: [number, string] = [1, "a"];
+    const values: unknown[] = [pair, 5];
+    (values[0] as [number, string])[1] = "bcd";
+    return pair[1].length;
+}
+"#,
+        &[("run", &[], 3.0)],
+    )
 }

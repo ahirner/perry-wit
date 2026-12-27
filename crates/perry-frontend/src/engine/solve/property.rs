@@ -439,7 +439,11 @@ impl Selector {
     /// What the storage of an object needs after dynamic code writes to it.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |layout: Layout| compact(layout) ==> (#[trigger] out.met(layout) ==> keeps(types, layout, self) && viewed(types, layout, self)) && (spares(types, layout, self) && viewed(types, layout, self) ==> out.met(layout))))]
     pub(super) fn dynamic_needs(self, types: &TypeTable) -> Needs {
-        self.needs(types)
+        let needs = self.needs(types);
+        match self {
+            Self::Member(Data, _) => needs.join(Needs::of_list()),
+            _ => needs,
+        }
     }
 }
 
