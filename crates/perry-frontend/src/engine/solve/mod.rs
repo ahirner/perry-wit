@@ -267,6 +267,7 @@ struct Solver<'h, 'a> {
     collapsed_closures: BitSet,
 
     class_insts: IdxVec<ClassInstId, ClassInst>,
+    /// The variables that a class captures, by class and environment slot.
     class_captures: HashMap<(ClassId, u32), LocId>,
     class_index: HashMap<(ClassId, ArgumentKey), ClassInstId>,
     type_bindings: IdxVec<InstanceId, declared::Arguments<'h>>,

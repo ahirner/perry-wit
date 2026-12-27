@@ -1251,7 +1251,14 @@ impl<'h> Solver<'h, '_> {
             Expr::LocalGet(id) => self.local_origin(site, *id),
             Expr::ClassEnvGet { index, .. } | Expr::ClassCaptureValue { index, .. } => {
                 match self.referenced_class(expr) {
-                    Some(class) => self.captured_origin(reader, class, *index),
+                    Some(class) => {
+                        let (environment, slot) = self.captured_slot(reader, class, *index);
+                        let origin = self.load(site, environment, slot);
+                        let variable = self.captured_variable(class, *index);
+                        let held = self.subscribed_value(reader, variable).0.origin;
+                        self.denote(origin, held);
+                        origin
+                    }
                     None => Provenance::UNKNOWN,
                 }
             }

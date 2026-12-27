@@ -239,6 +239,9 @@ pub(super) struct Origins {
     inventories: inventory::Inventories,
     literals: BitSet,
     exposed_sets: Bitmap,
+    /// The objects of enclosing bodies that a load from a class environment denotes. They keep
+    /// their owner, so the loading body only widens their layout.
+    enclosing: FxHashMap<OriginId, LocId>,
     calls: Keyed<InvocationId, InvocationKey, InvocationInputs, FxBuildHasher>,
 }
 

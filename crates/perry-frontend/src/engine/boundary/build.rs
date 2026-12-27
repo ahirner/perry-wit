@@ -367,6 +367,7 @@ impl<'h> ModuleIndex<'h> {
                     .or_insert((local, field));
             }
         }
+        idx.has_class_captures = !scan.class_captures.is_empty();
         scan.class_captures.bind(&mut idx.locals);
         for name in scan.per_evaluation {
             if let Some(class) = class_named(name).and_then(|id| idx.classes.get_mut(&id)) {

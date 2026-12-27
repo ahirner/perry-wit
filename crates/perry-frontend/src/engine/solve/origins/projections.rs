@@ -138,8 +138,93 @@ impl<'h> Solver<'h, '_> {
             return data;
         }
         let site = self.load_site_override(reader, bases).unwrap_or(site);
-        let load = self.facts.intern(Origin::Load(site, key, bases));
-        self.facts.origins.join(data, Provenance::one(load))
+        let load = Provenance::one(self.facts.intern(Origin::Load(site, key, bases)));
+        if self.index.has_class_captures {
+            let held = self.enclosed_property(reader, bases, key);
+            self.denote(load, held);
+        }
+        self.facts.origins.join(data, load)
+    }
+
+    pub(super) fn denote(&mut self, load: Provenance, objects: Provenance) {
+        if objects == Provenance::EMPTY {
+            return;
+        }
+        self.for_origins(load, |solver, load| {
+            if !matches!(solver.facts.origins.objects[load].name, Origin::Load(..)) {
+                return;
+            }
+            let loc = match solver.facts.origins.enclosing.get(&load) {
+                Some(&loc) => loc,
+                None => {
+                    let loc = solver.facts.alloc(Ty::BOTTOM);
+                    solver.facts.origins.enclosing.insert(load, loc);
+                    solver.facts.mark(Fact::Origin(load));
+                    loc
+                }
+            };
+            solver.facts.write_origin(loc, objects);
+        });
+    }
+
+    fn enclosed_property(
+        &mut self,
+        reader: InstanceId,
+        bases: Members,
+        key: Selector,
+    ) -> Provenance {
+        let mut held = Vec::new();
+        self.for_origins(Provenance::Known(bases), |solver, base| {
+            if matches!(solver.facts.origins.objects[base].name, Origin::Alloc(_)) {
+                return;
+            }
+            let objects = solver.denoted_objects(reader, Provenance::one(base));
+            solver.for_origins(objects, |solver, object| {
+                let target = Target::Named(object);
+                let (_, rows) = (solver.facts).projections(solver.types, reader, target, key);
+                held.extend(rows.map(|(_, value)| value.origin));
+            });
+        });
+        let held = self.facts.origins.union(&held);
+        self.denoted_objects(reader, held)
+    }
+
+    /// The allocations that `origin` stands for, also those of enclosing bodies.
+    pub(in crate::engine::solve) fn denoted_objects(
+        &mut self,
+        reader: InstanceId,
+        origin: Provenance,
+    ) -> Provenance {
+        let mut objects = Vec::new();
+        let mut variables = Vec::new();
+        let mut pending = smallvec::SmallVec::<[Provenance; 2]>::from_slice(&[origin]);
+        while let Some(origin) = pending.pop() {
+            self.for_origins(origin, |solver, id| {
+                match solver.facts.origins.objects[id].name {
+                    Origin::Alloc(_) => objects.push(Provenance::one(id)),
+                    Origin::Load(_, Selector::Capture(local), _) => {
+                        if !variables.contains(&local)
+                            && let Some(variable) = solver.local_location(reader, local)
+                        {
+                            variables.push(local);
+                            pending.push(solver.subscribed_value(reader, variable).0.origin);
+                        }
+                    }
+                    Origin::Load(..) if solver.index.has_class_captures => {
+                        match solver.facts.origins.enclosing.get(&id) {
+                            Some(&loc) => {
+                                objects.push(solver.subscribed_value(reader, loc).0.origin)
+                            }
+                            None => {
+                                solver.facts.subscriptions.read(reader, Fact::Origin(id));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            });
+        }
+        self.facts.origins.union(&objects)
     }
 
     pub(in crate::engine::solve) fn read_projection(
@@ -296,6 +381,18 @@ impl<'h> Solver<'h, '_> {
         home: ClassHome,
     ) -> Provenance {
         self.facts.input(reader, Port::Class(class, home))
+    }
+
+    /// Where a member of `class` finds the variable that the class captures at `index`.
+    pub(in crate::engine::solve) fn captured_slot(
+        &mut self,
+        reader: InstanceId,
+        class: ClassId,
+        index: u32,
+    ) -> (Provenance, Selector) {
+        let environment = self.class_origin(reader, class, ClassHome::Constructor);
+        let key = self.static_key(class, hir_compat::FieldKey::Private(&index.to_string()));
+        (environment, Member(Data, key))
     }
 
     pub(super) fn static_key(&mut self, class: ClassId, key: hir_compat::FieldKey<'_>) -> Property {

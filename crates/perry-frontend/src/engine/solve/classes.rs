@@ -39,20 +39,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.index.expressions.symbol(self.decls, expr)?.class_id()
     }
 
-    fn capture_slot(&mut self, class: ClassId, index: u32) -> LocId {
+    pub(super) fn captured_variable(&mut self, class: ClassId, index: u32) -> LocId {
         *(self.class_captures.entry((class, index)))
             .or_insert_with(|| self.facts.alloc(Ty::DYNAMIC))
-    }
-
-    /// The objects that the variable can hold which the class captures at `index`.
-    pub(super) fn captured_origin(
-        &mut self,
-        reader: InstanceId,
-        class: ClassId,
-        index: u32,
-    ) -> Provenance {
-        let slot = self.capture_slot(class, index);
-        self.subscribed_value(reader, slot).0.origin
     }
 
     pub(super) fn eval_captures(
@@ -65,9 +54,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         for (index, value) in (0..).zip(captures) {
             self.eval_coerced(s, value, Ty::DYNAMIC)?;
             if let Some(class) = class {
-                let slot = self.capture_slot(class, index);
+                let (environment, slot) = self.captured_slot(s.inst, class, index);
                 let origin = self.operand(value).origin;
-                self.facts.write_origin(slot, origin);
+                self.store(s.inst, environment, slot, Value::dynamic(origin));
+                let variable = self.captured_variable(class, index);
+                let objects = self.denoted_objects(s.inst, origin);
+                self.facts.write_origin(variable, objects);
             }
         }
         Ok(())

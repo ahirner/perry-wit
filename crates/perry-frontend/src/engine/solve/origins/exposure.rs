@@ -274,19 +274,15 @@ impl Solver<'_, '_> {
             }
             // Escaping closures and exports can write a capture without a call in the
             // allocating body. Constrain its physical field without importing a foreign port.
-            if let Origin::Load(_, Selector::Capture(local), _) =
-                solver.facts.origins.objects[base].name
+            if !matches!(solver.facts.origins.objects[base].name, Origin::Alloc(_))
                 && matches!(key, Member(Data, _) | Selector::Absent(_))
-                && let Some(binding) = solver.local_location(owner, local)
             {
-                let targets = solver.subscribed_value(owner, binding).0.origin;
+                let targets = solver.denoted_objects(owner, Provenance::one(base));
                 solver.for_origins(targets, |solver, target| {
-                    if matches!(solver.facts.origins.objects[target].name, Origin::Alloc(_)) {
-                        let storage = solver.facts.slot(Target::Named(target), key);
-                        solver.record_timing(Fact::Storage(storage));
-                        solver.write_loc(storage, value.ty);
-                        solver.constrain_layout(owner, target, key, value);
-                    }
+                    let storage = solver.facts.slot(Target::Named(target), key);
+                    solver.record_timing(Fact::Storage(storage));
+                    solver.write_loc(storage, value.ty);
+                    solver.constrain_layout(owner, target, key, value);
                 });
             }
             if let Some(property) = key.reconfigured() {

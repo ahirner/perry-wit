@@ -58,6 +58,10 @@ impl<'h> ClassCaptures<'h> {
         }
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.inputs.values().all(|captures| captures.is_empty())
+    }
+
     pub(super) fn alias(&mut self, id: LocalId, value: &'h Expr) {
         if let Expr::ClassEnvGet {
             class_name, index, ..
