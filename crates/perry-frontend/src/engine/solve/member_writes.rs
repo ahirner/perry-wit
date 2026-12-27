@@ -172,6 +172,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         value: &'h Expr,
         val_ty: Ty,
     ) -> Result<()> {
+        if obj_def == Ty::BOTTOM {
+            self.clear_site(s.inst, site);
+            return Ok(());
+        }
         let val_ty = self.escaping_type(val_ty);
         let field_ty = match self.types.layout(obj_def) {
             Some(Layout::Instance { class, .. }) => {

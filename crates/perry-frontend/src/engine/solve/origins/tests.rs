@@ -345,6 +345,22 @@ console.log(first, second, old, current, joined, conditional, after)
 }
 
 #[test]
+fn a_receiver_without_a_type_yet_does_not_box_the_value_written_to_it() {
+    inspect(
+        r#"
+const values = [1, 2]
+function outer() { return inner() }
+function inner() { return { values: [0] } }
+outer().values = values
+"#,
+        |solver, init| {
+            let values = binding(solver, init, "values").ty;
+            assert!(!solver.dynamic_types.contains(values.index()));
+        },
+    );
+}
+
+#[test]
 fn prototype_lookup_follows_replacements_but_copying_skips_inherited_fields() {
     inspect(
         r#"
