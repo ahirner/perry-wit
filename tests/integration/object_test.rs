@@ -113,6 +113,47 @@ export function run(n: number) {
 }
 
 #[test]
+fn code_can_change_a_record_that_has_a_tag_and_a_value() -> anyhow::Result<()> {
+    for (change, expected) in [
+        ("if (item.tag === 'n') item.val = 7", 7.),
+        ("delete item.val", -1.),
+        ("Object.assign(item, { val: 7 })", 7.),
+        (
+            "const held: Item | number[] = n ? item : [n]; if ('tag' in held && held.tag === 'n') held.val = 7",
+            7.,
+        ),
+    ] {
+        let source = format!(
+            r#"
+type Item = {{ tag: 'n', val?: number }} | {{ tag: 's', val?: string }};
+export function run(n: number): number {{
+    const item: Item = n ? {{ tag: 'n', val: n }} : {{ tag: 's', val: 'q' }};
+    {change};
+    return item.val === undefined ? -1 : +item.val;
+}}
+"#
+        );
+        assert_numbers(&source, &[("run", &[1.], expected)])?;
+    }
+    assert_numbers(
+        r#"
+type Item = { tag: 'n', val: number } | { tag: 'p', val: { x: number } };
+const point = { x: 2 };
+function move(item: Item) {
+    const held = item.val;
+    if (typeof held === 'object') held.x++;
+}
+export function run(n: number): number {
+    move({ tag: 'n', val: n });
+    move({ tag: 'p', val: point });
+    return point.x;
+}
+"#,
+        &[("run", &[1.], 3.)],
+    )
+}
+
+#[test]
 fn mixed_equality_coerces_only_present_values_of_different_kinds() -> anyhow::Result<()> {
     let source = r#"
 export function run(x: number) {

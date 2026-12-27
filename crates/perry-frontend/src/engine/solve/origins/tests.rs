@@ -409,6 +409,29 @@ const read = stock["milk"]
 }
 
 #[test]
+fn a_slot_holds_every_object_that_was_written_to_it() {
+    inspect(
+        r#"
+const list = [1], record = { n: 1 }
+let local: number[] | { n: number } = list
+if (Date.now() > 0) local = record
+const held = { local }
+const field = held.local
+const pick = () => local
+const result = pick()
+"#,
+        |solver, init| {
+            let written = ["list", "record"].map(|name| binding(solver, init, name).ty);
+            assert!(!written.contains(&Ty::DYNAMIC));
+            let joined = solver.types.union(&written);
+            for slot in ["local", "field", "result"] {
+                assert_eq!(binding(solver, init, slot).ty, joined, "{slot}");
+            }
+        },
+    );
+}
+
+#[test]
 fn code_without_a_visible_caller_can_install_an_accessor_on_a_list_that_a_captured_object_holds() {
     for caller in [
         "const converter: any = { valueOf() { change(); return 1 } }; converter + 1",
