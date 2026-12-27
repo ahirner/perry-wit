@@ -373,6 +373,9 @@ parsed.name = "x"
 mark(parsed)
 relay(parsed)
 mark(parsed.inner ? { a: 1 } : new Map())
+class Marked { constructor(o: any) { mark(o) } }
+new Marked(parsed)
+mark(new Map<string, any>([["k", parsed]]).get("k"))
 mark(marked)
 "#,
         |solver, init| {
@@ -383,6 +386,40 @@ mark(marked)
             assert!(matches!(row, Some(Layout::Tuple(_))));
             assert!(matches!(marked, Some(Layout::Array(_))));
         },
+    );
+}
+
+#[test]
+fn a_write_widens_the_dictionary_that_its_receiver_can_be() {
+    inspect(
+        r#"
+const stock: Record<string, number> = {}
+stock["tea"] = 1
+let items: any = 0
+if (Date.now() > 0) items = stock
+items.milk = "none"
+const read = stock["milk"]
+"#,
+        |solver, init| {
+            let read = binding(solver, init, "read").ty;
+            let held = solver.types.union(&[Ty::NUMBER, Ty::STRING, Ty::VOID]);
+            assert_eq!(read, held);
+        },
+    );
+}
+
+#[test]
+fn an_implicit_call_can_install_an_accessor_on_a_list_that_a_captured_object_holds() {
+    inspect(
+        r#"
+const held = { list: [1, 2] }
+const converter: any = {
+    valueOf() { Object.defineProperty(held.list, 0, { get: () => 5 }); return 1 }
+}
+const sum = converter + 1
+const item = held.list[0]
+"#,
+        |solver, init| assert_eq!(binding(solver, init, "item").ty, Ty::DYNAMIC),
     );
 }
 
