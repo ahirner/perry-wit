@@ -594,3 +594,18 @@ console.log("scalar-payload", cells.map(shown).join());
   if (written.kind === "dot") console.log("guarded-members", typeof written.toString, (written as { label?: string }).label);
   console.log("inherited-members", radius(inherits), radius(plain), "radius" in inherits ? inherits.radius : "none");
 }
+
+{
+  const cell: { text: string | null } = { text: "kept" };
+  function* clearing() { cell.text = null; yield 1; }
+  const steps = clearing();
+  let held: string | number = "text";
+  const replace = () => { held = 7; };
+  held = "again";
+  replace();
+  if (cell.text !== null) {
+    const { length } = cell.text;
+    steps.next();
+    console.log("called-writes", length, cell.text, typeof held, held + 1);
+  }
+}
