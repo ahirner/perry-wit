@@ -346,6 +346,23 @@ impl<'h> Solver<'h, '_> {
         self.types.listed(stored)
     }
 
+    fn load_field(&mut self, site: Site, object: Provenance, name: &str) -> Provenance {
+        let key = Member(Data, Property::Field(self.types.intern_name(name)));
+        self.load(site, object, key)
+    }
+
+    /// The error at `error` takes the `cause` that its constructor finds in `options`.
+    pub(super) fn adopt_cause(&mut self, site: Site, error: Provenance, options: Value) {
+        let key = Property::Field(self.types.intern_name("cause"));
+        let cause = self.property_access(site, options.origin, options, key, PropertyOp::Get);
+        self.store(site.owner, error, Member(Data, key), Value::dynamic(cause));
+    }
+
+    fn store_field(&mut self, site: Site, object: Provenance, name: &str, value: Value) {
+        let key = Member(Data, Property::Field(self.types.intern_name(name)));
+        self.store(site.owner, object, key, value);
+    }
+
     fn stored_items(&mut self, site: Site, base: Provenance, items: &[Expr], tuple: bool) {
         for (i, item) in items.iter().enumerate() {
             let key = if tuple {
@@ -985,6 +1002,15 @@ impl<'h> Solver<'h, '_> {
             JsonPromiseOrigin => object,
             JsonPromiseValue => self.load(site, object, Selector::Fulfilled),
             JsonIterBegin => self.load(site, object, Selector::Iterated),
+            JsonNewError => {
+                let error = self.facts.allocation(site);
+                self.adopt_cause(site, error, self.input_at(site, args.next()?));
+                error
+            }
+            ExceptionView => object,
+            ExceptionCause => self.load_field(site, object, "cause"),
+            SuppressedError => self.load_field(site, object, "error"),
+            SuppressedPrior => self.load_field(site, object, "suppressed"),
             JsonCollectionIterNext => {
                 let value = self.load(site, object, Member(Data, Property::Element));
                 self.iteration_result(site, Value::dynamic(value))
@@ -1380,6 +1406,27 @@ impl<'h> Solver<'h, '_> {
                     self.stored_items(site, base, args, false);
                 }
                 base
+            }
+            Expr::ErrorNewWithCause { cause, .. } => {
+                let error = self.facts.allocation(site);
+                self.store_field(site, error, "cause", self.input_at(site, cause));
+                error
+            }
+            Expr::ErrorNewWithOptions { options, .. } => {
+                let error = self.facts.allocation(site);
+                self.adopt_cause(site, error, self.input_at(site, options));
+                error
+            }
+            Expr::New {
+                class_name, args, ..
+            } if class_name == "SuppressedError"
+                && self.types.kind(ty).home() == Some(Home::ErrorPrototype) =>
+            {
+                let error = self.facts.allocation(site);
+                for (name, value) in ["error", "suppressed"].into_iter().zip(args) {
+                    self.store_field(site, error, name, self.input_at(site, value));
+                }
+                error
             }
             Expr::Object(_) | Expr::New { .. } => self.facts.allocation(site),
             expr if hir_compat::clone_arguments(expr).is_some() => self.facts.allocation(site),

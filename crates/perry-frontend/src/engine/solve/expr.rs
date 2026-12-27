@@ -679,8 +679,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             } => {
                 let message = self.eval_expr(s, message)?;
                 self.convert_to_primitive(s.inst, message)?;
-                let options = self.eval_expr(s, options)?;
-                self.make_dynamic(options);
+                self.eval_coerced(s, options, Ty::DYNAMIC)?;
                 Ok(builtins::leaf_expr_type(self.ctx, self.types, expr))
             }
             // The keys of an object include its methods.

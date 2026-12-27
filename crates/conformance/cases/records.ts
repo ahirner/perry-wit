@@ -966,3 +966,13 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
   const own = { ...options };
   console.log("copied-nothing", JSON.stringify(own), JSON.stringify({ silent: false, depth: 1, ...own }), own.silent);
 }
+
+{
+  const held = { code: 1, text: "x" };
+  const options: ErrorOptions = {};
+  options.cause = held;
+  const failure = new Error("failed", options);
+  delete (failure.cause as { text?: string }).text;
+  const inherited = new TypeError("failed", Object.create({ cause: 5 }));
+  console.log("held-causes", failure.cause === held, JSON.stringify(held), held.text, inherited.cause);
+}

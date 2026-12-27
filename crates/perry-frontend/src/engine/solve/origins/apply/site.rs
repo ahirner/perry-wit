@@ -38,14 +38,26 @@ impl<'h> Solver<'h, '_> {
         (values, spread)
     }
 
+    /// A constructor that no user class declares takes the arguments of `actuals`.
+    fn construct_native(&mut self, class: ClassInstId, actuals: Actuals<'_>) {
+        let homes = self.constructor_homes(self.class_insts[class].class);
+        let options = actuals.spread.map_or(1, |first| first.min(1));
+        if homes.intersects(Homes::of(&[Home::ErrorConstructor]))
+            && let Some(&options) = actuals.args.get(options)
+        {
+            self.adopt_cause(actuals.site, actuals.receiver, options);
+        }
+    }
+
     fn apply_constructor(&mut self, class: ClassInstId, mut actuals: Actuals<'_>) -> Provenance {
         let instance = &self.class_insts[class];
         let (initializer, constructor, parent) =
             (instance.initializer, instance.ctor_inst, instance.parent);
-        if constructor.is_none()
-            && let Some(parent) = parent
-        {
-            actuals.receiver = self.apply_constructor(parent, actuals);
+        if constructor.is_none() {
+            match parent {
+                Some(parent) => actuals.receiver = self.apply_constructor(parent, actuals),
+                None => self.construct_native(class, actuals),
+            }
         }
         // A derived constructor with a body initializes its fields at the super call.
         if (parent.is_none() || constructor.is_none())
@@ -378,6 +390,13 @@ impl<'h> Solver<'h, '_> {
                     self.apply_instance(actuals.arguments(&[arg], None), Role::Call(1), set);
                 }
                 Some(arg.origin)
+            }
+            Super(SuperPlan::Construct) => {
+                let class = self.instances[owner].receiver.and_then(Receiver::class)?;
+                let (args, spread) = self.operands_for(site, hir_compat::super_arguments(expr)?);
+                actuals.receiver = self.facts.input(owner, Port::Receiver);
+                self.construct_native(class, actuals.arguments(&args, spread));
+                None
             }
             Super(home) => {
                 use hir_compat::SuperAccess;
