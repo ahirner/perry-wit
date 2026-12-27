@@ -234,6 +234,16 @@ function retagged(): string {
   return "circle";
 }
 
+function missingRadius(): string {
+  let shape: { tag: "dot"; name: string } | { tag: "disc"; radius: number } = { tag: "dot", name: "origin" };
+  const grow = () => { shape = { tag: "disc", radius: 5 }; };
+  const radius = () => (shape as { radius?: number })?.radius;
+  const before = shape.tag === "dot" ? (shape as { radius?: number })?.radius : 0;
+  grow();
+  return `${before} ${radius()}`;
+}
+console.log("missing-under-tag", missingRadius());
+
 let retained: Holder | null = null;
 
 function retain(holder: Holder): void {

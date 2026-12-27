@@ -605,6 +605,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.site_mut(s.inst, site)?.narrowed = Some(payload);
                 let tags = self.types.type_list(&tags);
                 self.record_site(s.inst, site, SiteResolution::VariantTags(tags));
+            } else if payload == Ty::VOID {
+                self.record_site(s.inst, site, SiteResolution::MissingProperty);
             }
             return Ok(payload);
         }
