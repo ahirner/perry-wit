@@ -70,10 +70,9 @@ pub(super) open spec fn sees(t: &TypeTable, query: Selector, stored: Selector) -
 pub(super) open spec fn spells(v: Content, k: Name) -> bool {
     match v { Content::Symbol(_) => k is Symbol, Content::Number(_) => k matches Name::Text(s) && crate::numeral(s), _ => k is Text || identified(v) }
 }
-/// The key names every member that an access with a value of the type can reach. The entries of a dictionary have text keys.
-pub(super) open spec fn names_all(t: &TypeTable, ty: Ty, receiver: TyKind, key: Property) -> bool {
-    forall |v: Content, k: Name| #![trigger admits(ty, v), key.names(t, k)]
-        admits(ty, v) && spells(v, k) && (receiver matches TyKind::Layout(Layout::Dictionary(item)) && item != Ty::DYNAMIC ==> k is Text) ==> key.names(t, k)
+/// The key names every member that an access with a value of the type can reach.
+pub(super) open spec fn names_all(t: &TypeTable, ty: Ty, key: Property) -> bool {
+    forall |v: Content, k: Name| #![trigger admits(ty, v), key.names(t, k)] admits(ty, v) && spells(v, k) ==> key.names(t, k)
 }
 mod contents {
 use super::*;

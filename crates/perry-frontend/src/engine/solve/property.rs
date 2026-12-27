@@ -562,7 +562,7 @@ pub(super) struct Value {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Value {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(key) ==> names_all(types, self.ty, receiver, key)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(key) ==> names_all(types, self.ty, key)))]
     pub(super) fn computed_key(self, types: &TypeTable, receiver: TyKind) -> Option<Property> {
         match (self.ty, self.origin) {
             (Ty::BOTTOM, _) => None,
