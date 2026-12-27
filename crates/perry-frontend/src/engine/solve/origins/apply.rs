@@ -389,7 +389,6 @@ impl Solver<'_, '_> {
         }
         self.guards.clear();
         self.observations.clear();
-        self.box_outgrown();
         self.sync();
         self.facts.subscriptions.finish_evaluation();
         Ok(())

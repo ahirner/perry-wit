@@ -469,7 +469,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn sync(&mut self) {
         let mut accesses = self.types.take_accesses();
-        while !accesses.is_empty() {
+        loop {
             self.facts.sync(&accesses);
             for access in accesses {
                 if let Access::Changed(ty) = access {
@@ -481,8 +481,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             self.box_outgrown();
+            // The active body does not depend on what these steps read.
             accesses = self.types.take_accesses();
             accesses.retain(|access| matches!(access, Access::Changed(_)));
+            if accesses.is_empty() {
+                break;
+            }
         }
     }
 
@@ -681,7 +685,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut reached = 0;
         loop {
             self.sync();
-            self.box_outgrown();
             // Solve newly requested instances before replaying their readers.
             if self.worklist.is_empty()
                 && (reached != self.instances.len() || self.facts.pending.is_empty())
