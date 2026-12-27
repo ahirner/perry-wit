@@ -169,6 +169,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Probe::protocol` | Ask nothing about a map, a set or an iterator | Built-in members |
 | `Facts::reaches` | Test the reachable prototypes without subscribing | `object_test::exports_observe_changes_that_other_exports_made` |
 | `Solver::mutate` | Leave the prototypes of a written object unmarked | `object_test::exports_observe_changes_that_other_exports_made` |
+| `Solver::mutate` | Let a write to parsed text reach every tuple | `origins::tests::a_write_to_parsed_text_leaves_every_tuple_in_its_slots` |
 | `Solver::presence` | Count the built-in method itself as one that hides it | `lower::tests::nullable_property_guards_follow_control_flow` |
 | `Solver::hides_builtin` | Ask in modules that the compiler provides | `node.buffer.conversions` |
 | `std_json_instanceof` | Compare the class of the value and ignore its prototype | `object_test::exports_observe_changes_that_other_exports_made` |

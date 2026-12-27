@@ -152,10 +152,20 @@ impl Solver<'_, '_> {
     ) {
         if base.ty != Ty::DYNAMIC {
             self.reshape(base.ty, key.needs(self.types));
-        } else if !self.runs_natively(owner) {
+        } else if !self.runs_natively(owner) && !self.holds_parsed_text(base.origin) {
             self.reshape_dynamic(key);
         }
         self.publish_write(owner, base, key, value);
+    }
+
+    fn holds_parsed_text(&self, origin: Provenance) -> bool {
+        let Provenance::Known(members) = origin else {
+            return false;
+        };
+        let mut ids = members.walk();
+        members != Members::Empty
+            && std::iter::from_fn(|| ids.next(&self.facts.origins.sets))
+                .all(|id| self.created_data(id) == Some(DataSource::Text))
     }
 
     /// The effect carries the element after conversion to a fixed array view.

@@ -742,6 +742,13 @@ impl<'h> Solver<'h, '_> {
         self.inst_sites[site.owner].get(index)?.resolution
     }
 
+    pub(super) fn created_data(&self, id: OriginId) -> Option<DataSource> {
+        match self.allocation_site(id)? {
+            SiteResolution::DynamicData(source) => Some(source),
+            _ => None,
+        }
+    }
+
     pub(super) fn allocation_record(&self, id: OriginId) -> Option<Ty> {
         let Origin::Alloc(site) = self.facts.origins.objects[id].name else {
             return None;
@@ -1376,6 +1383,7 @@ impl<'h> Solver<'h, '_> {
             }
             Expr::Object(_) | Expr::New { .. } => self.facts.allocation(site),
             expr if hir_compat::clone_arguments(expr).is_some() => self.facts.allocation(site),
+            Expr::JsonParse(_) if ty == Ty::DYNAMIC => self.facts.allocation(site),
             _ => Provenance::UNKNOWN,
         }
     }

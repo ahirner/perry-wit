@@ -486,6 +486,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
             }
             (Environment(value), _) => self.closure_value(ctx, value, expected)?,
+            (DynamicData(_), Expr::JsonParse(text)) => self.parse_json_text(ctx, text, expected)?,
             (Boxed { arm, env }, _) => self.boxed_function(ctx, arm, env)?,
             (ResultType(ty) | TypedArray(ty), _) => {
                 let spread = matches!(expr, Expr::ObjectSpread { .. });

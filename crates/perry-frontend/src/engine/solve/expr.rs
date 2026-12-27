@@ -498,6 +498,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.record_coercion(s.inst, source, input.ty, Ty::DYNAMIC);
                 return Ok(self.array_object(s.inst, expr));
             }
+            if input.ty == Ty::DYNAMIC {
+                self.record_site(s.inst, expr, SiteResolution::DynamicData(DataSource::Clone));
+            }
             return Ok(input.ty);
         }
         if let Some(call) = SourceCall::of(expr)
@@ -887,7 +890,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Ok(ty)
                 } else {
                     let context = expected.and_then(|ty| self.types.literal_context(ty));
-                    Ok(context.unwrap_or(Ty::DYNAMIC))
+                    let ty = context.unwrap_or(Ty::DYNAMIC);
+                    if ty == Ty::DYNAMIC && matches!(expr, Expr::JsonParse(_)) {
+                        self.record_site(
+                            s.inst,
+                            expr,
+                            SiteResolution::DynamicData(DataSource::Text),
+                        );
+                    }
+                    Ok(ty)
                 }
             }
             Expr::StaticFieldGet { .. } => match self.index.expressions.static_field(expr) {

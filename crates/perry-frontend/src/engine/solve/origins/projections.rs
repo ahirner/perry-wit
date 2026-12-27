@@ -288,7 +288,14 @@ impl<'h> Solver<'h, '_> {
         }
         .targets(reader);
         while let Some(target) = targets.next(&self.facts.origins) {
-            empty = empty && self.facts.origins.head(target).is_none();
+            let data = match target {
+                Target::Named(id) if self.created_data(id).is_some() => Some(Provenance::one(id)),
+                _ => None,
+            };
+            if let Member(Data, _) | Selector::Own(Data, _) | Selector::Enumerated(Data, _) = key {
+                sources.extend(data);
+            }
+            empty = empty && data.is_none() && self.facts.origins.head(target).is_none();
             let (delivery, rows) = self.facts.projections(self.types, reader, target, key);
             for (field, value) in rows {
                 if enumerate && let Member(part, name) = field {

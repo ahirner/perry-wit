@@ -598,14 +598,14 @@ fn copying_unknown_properties_does_not_make_every_method_recursive() {
         source.push_str(
             r#"
 function install(ctx, key) {
-  const codec = JSON.parse("{}");
+  const codec = JSON.parse("{}", (_, item) => item);
   Object.defineProperty(codec, "schema", {value: {input: node => visit(node)}});
-  const other = JSON.parse('{"spec":{},"schema":{}}');
+  const other = JSON.parse('{"spec":{},"schema":{}}', (_, item) => item);
   const methods = other[key];
   ctx[key] = methods[key];
   visit(ctx);
 }
-const target = JSON.parse("{}");
+const target = JSON.parse("{}", (_, item) => item);
 install(target, Date.now() > 0 ? "spec" : "schema");
 "#,
         );
@@ -661,7 +661,7 @@ fn shared_callbacks_do_not_expand_the_call_tree() {
     check_growth(|depth| {
         let mut source = String::from(
             r#"
-const row = [1], bag = JSON.parse("{}");
+const row = [1], bag = JSON.parse("{}", (_, item) => item);
 function call(fn: any, x: any) { return fn(x); }
 function pair(fn: any, x: any) { call(fn, x); return call(fn, x); }
 bag.c0 = (x: any) => x;
@@ -689,7 +689,7 @@ bag.c0 = (x: any) => x;
 fn copies_keep_getter_results_separate_by_key() {
     inspect(
         r#"
-const a = [1], b = [2], obj = JSON.parse("{}");
+const a = [1], b = [2], obj = JSON.parse("{}", (_, item) => item);
 function lazy(t: any, k: string, f: any) {
   Object.defineProperty(t, k, {get:f, enumerable:true});
 }
@@ -896,16 +896,16 @@ function replace(box: any, list: number[]) { box.list = list }
 const a = [1], b = [2], c = [3], added = [4];
 const known = {list:a}, child = {list:b}, privateBox = {list:c};
 const flag: boolean = Date.now() > 0;
-const maybe: any = flag ? known : JSON.parse("{}");
+const maybe: any = flag ? known : JSON.parse("{}", (_, item) => item);
 replace(maybe, added);
 const holder = {box: known};
-const external: any = JSON.parse("{}");
+const external: any = JSON.parse("{}", (_, item) => item);
 external.retained = holder;
 holder.box = child;
 const globalBox = {list:[7]};
 function retained() { return globalBox.list; }
 function send(value: any, isolated: {list: number[]}, shared: {list: number[]}) {
-  const sink: any = JSON.parse("{}");
+  const sink: any = JSON.parse("{}", (_, item) => item);
   const result = {value};
   const read = () => isolated.list;
   const alias = shared;
@@ -960,7 +960,7 @@ console.log(earlier.length, later.length, untouched.length);
 fn an_opaque_arm_keeps_aliases_and_clobbers_future_slots() {
     inspect(
         r#"
-const f = Date.now()>0 ? ((v:number[][], unused:number[]) => v) : JSON.parse("null");
+const f = Date.now()>0 ? ((v:number[][], unused:number[]) => v) : JSON.parse("null", (_, item) => item);
 const outer: number[][] = [], x = [1];
 const returned = f(outer, x);
 outer[0] = x;
@@ -991,12 +991,12 @@ fn boxed_arms_return_their_allocations_and_all_possible_captures() {
 function read(value: number[]) { return () => value; }
 const left = [1], right = [2];
 const pick = Date.now() > 0 ? read(left) : read(right);
-const f = Date.now()>0 ? (() => [42]) : JSON.parse("null");
+const f = Date.now()>0 ? (() => [42]) : JSON.parse("null", (_, item) => item);
 const result = f(), captured = pick();
 function invoke(p: any) { return p.actions.pick() }
 function relay(p: any) { return invoke(p) }
 function forward(p: any) { return relay(p) }
-const holder: any = JSON.parse("{}");
+const holder: any = JSON.parse("{}", (_, item) => item);
 function call(fn: any, x: any) { return fn(x); }
 function make(x: any) { return {value: x}; }
 function pair(x: any) { return {l: make(x), r: make(x)}; }
@@ -1006,12 +1006,12 @@ const first = call(make, left), second = call(make, left), siblings = call(pair,
 const a = siblings.l, b = siblings.r;
 holder.actions = {pick};
 const forwarded = forward(holder);
-const object = JSON.parse("{}");
+const object = JSON.parse("{}", (_, item) => item);
 Object.defineProperty(object, "callback", {value: pick});
 const selected = object.callback;
 const prefix = "call";
 const unrelated = object[prefix + "out"];
-const table = JSON.parse("{}");
+const table = JSON.parse("{}", (_, item) => item);
 const key = `${prefix}back`;
 table[key] = pick;
 const matched = table.callback;

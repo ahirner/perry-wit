@@ -131,6 +131,9 @@ impl Solver<'_, '_> {
                 self.facts.publish_key(id, (part, name));
             }
         }
+        if kind == Inventory::Own && self.created_data(source).is_some() {
+            self.facts.publish_key(id, (Part::Data, Property::Index));
+        }
         let object = &self.facts.origins.objects[source];
         if object.accepts_caller_properties(delivery) {
             if !matches!(object.name, Origin::Invoke(_)) {
