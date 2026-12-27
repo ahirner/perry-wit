@@ -350,7 +350,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.effect(ctx, extra)?;
                 }
                 let pattern = if let Some(value) = pattern
-                    && kind(ctx, value)? == Kind::Regex
+                    && Kind::of(ctx, value.get_type(ctx)) == Some(Kind::Regex)
                 {
                     if flags.is_none() {
                         return Ok(Some(if args.construct {

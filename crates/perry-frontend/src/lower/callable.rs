@@ -664,8 +664,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             self.runtime_arm = Some(arm.target);
             let mut values = Vec::new();
-            if !arm.identity.capture_owner.is_none() {
-                let ty = self.shapes.environment(arm.identity)?.record.into();
+            if let Some(ty) = self.shapes.callable_environment(arm.identity) {
                 values.push(
                     self.emit_value(perry_mir::CallableEnvironmentOp::new(ctx, callee, ty), ctx),
                 );
