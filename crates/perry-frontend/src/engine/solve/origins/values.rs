@@ -884,10 +884,6 @@ impl<'h> Solver<'h, '_> {
                 self.mutate(reader, source, Member(Data, Property::Element), item);
                 Provenance::EMPTY
             }
-            JsonSetIntegrity => {
-                self.mutate(reader, source, Selector::Integrity, Value::scalar(Ty::VOID));
-                Provenance::EMPTY
-            }
             JsonToObject => self.object_coercion(site, object),
             JsonCreate | JsonCreateWith => {
                 let fresh = self.facts.allocation(site);
@@ -1309,13 +1305,13 @@ impl<'h> Solver<'h, '_> {
             Expr::LocalSet(_, body)
             | Expr::ScopedTemp { body, .. }
             | Expr::PrivateGuard { object: body, .. }
-            | Expr::ClassEnvSet { value: body, .. }
+            | Expr::ClassEnvSet { value: body, .. } => self.input_at(site, body).origin,
+            Expr::ObjectFreeze(body)
             | Expr::ObjectSeal(body)
-            | Expr::ObjectPreventExtensions(body) => self.input_at(site, body).origin,
-            Expr::ObjectFreeze(body) => {
-                let base = self.input_at(site, body).origin;
-                self.store(reader, base, Selector::Integrity, Value::scalar(Ty::VOID));
-                base
+            | Expr::ObjectPreventExtensions(body) => {
+                let object = self.input_at(site, body);
+                self.mutate(reader, object, Selector::Integrity, Value::scalar(Ty::VOID));
+                object.origin
             }
             Expr::Sequence(parts) => {
                 if let Some(items) = hir_compat::const_tuple(parts) {
