@@ -173,7 +173,12 @@ impl<'h> Solver<'h, '_> {
         let dynamic = actual == Ty::DYNAMIC;
         match ty {
             HirType::Array(item) => {
-                if let Some(element) = self.matched_element(actual) {
+                let element = if dynamic {
+                    Some(actual)
+                } else {
+                    self.types.listed(actual)
+                };
+                if let Some(element) = element {
                     matcher.push(item, scope, element);
                 }
             }
@@ -211,13 +216,6 @@ impl<'h> Solver<'h, '_> {
             }
             _ => {}
         }
-    }
-
-    fn matched_element(&mut self, actual: Ty) -> Option<Ty> {
-        if actual == Ty::DYNAMIC {
-            return Some(actual);
-        }
-        self.types.listed(actual)
     }
 
     /// An index signature takes the values of every field that no other pattern names.
@@ -340,12 +338,8 @@ impl<'h> Solver<'h, '_> {
         } = &matcher.scopes[pattern.scope];
         let mut names: Vec<(&'h str, Ty)> = Vec::new();
         if pattern.scope == 0 {
-            names.extend(
-                matcher
-                    .parameters
-                    .iter()
-                    .map(|p| (p.name.as_str(), Ty::OPEN)),
-            );
+            let free = matcher.parameters.iter();
+            names.extend(free.map(|p| (p.name.as_str(), Ty::OPEN)));
             names.extend(matcher.outer);
         }
         for (parameter, &argument) in parameters.iter().zip(arguments) {
@@ -394,7 +388,7 @@ impl<'h> Solver<'h, '_> {
         } else {
             match (base, written) {
                 ("Array" | "ReadonlyArray", [item]) => {
-                    if let Some(element) = self.matched_element(actual) {
+                    if let Some(element) = self.types.listed(actual) {
                         matcher.push(item, scope, element);
                     }
                 }

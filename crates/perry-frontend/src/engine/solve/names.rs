@@ -195,22 +195,12 @@ impl<'h> Solver<'h, '_> {
                 true
             }
             HirType::Generic { base, .. } => {
-                match self
-                    .decls
-                    .declaration(TypeName::new(self.ctx, base.clone()))
-                {
+                let name = TypeName::new(self.ctx, base.clone());
+                match self.decls.declaration(name) {
                     Some(Declaration::Alias(alias)) => matches!(alias.ty, HirType::Object(_)),
                     Some(Declaration::Interface(_)) => true,
                     Some(Declaration::Class(_)) => false,
-                    None => !matches!(
-                        base.as_str(),
-                        "Readonly"
-                            | "NonNullable"
-                            | "Exclude"
-                            | "Extract"
-                            | "WitInput"
-                            | hir_compat::INTERSECTION
-                    ),
+                    None => !selects_type(base) && base != hir_compat::INTERSECTION,
                 }
             }
             _ => false,
@@ -236,7 +226,8 @@ impl<'h> Solver<'h, '_> {
         if let Declaration::Class(class) = declaration {
             return match crate::source::ClassId::of(class) {
                 Some(class) if !self.index.class(class).hierarchy => {
-                    let arguments = self.bound(class_parameters(class, self.index), &arguments);
+                    let arguments =
+                        self.bound(&self.index.class(class).declaration.type_params, &arguments);
                     let arguments: Vec<_> = arguments.iter().map(|&(_, ty)| ty).collect();
                     let instance = self.class_instance(class, &arguments, scope.inside(id));
                     self.class_insts[instance].ty
@@ -445,7 +436,7 @@ impl<'h> Solver<'h, '_> {
         }
         match self.utility(name, &arguments) {
             Some(ty) => ty,
-            None if record || union_utility(name) => Ty::OPEN,
+            None if record || selects_type(name) => Ty::OPEN,
             None if name == "PromiseSettledResult" && arguments.len() == 1 => Ty::DYNAMIC,
             None => {
                 let class = Collection::named(self.ctx, id);
@@ -833,10 +824,6 @@ impl<'h> Solver<'h, '_> {
     }
 }
 
-fn class_parameters<'h>(class: ClassId, index: &ModuleIndex<'h>) -> &'h [TypeParam] {
-    &index.class(class).declaration.type_params
-}
-
 fn record_utility(name: &str) -> bool {
     matches!(
         name,
@@ -844,6 +831,10 @@ fn record_utility(name: &str) -> bool {
     )
 }
 
-fn union_utility(name: &str) -> bool {
-    matches!(name, "Exclude" | "Extract" | "NonNullable" | "WitInput")
+/// Whether the result of the utility type is its argument or a part of it.
+fn selects_type(name: &str) -> bool {
+    matches!(
+        name,
+        "Readonly" | "Exclude" | "Extract" | "NonNullable" | "WitInput"
+    )
 }
