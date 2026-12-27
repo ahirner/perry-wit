@@ -5,21 +5,19 @@ macro_rules! op_schema {
         name = $name:literal;
         format = $format:literal;
         $(interfaces = [$($interface:path),* $(,)?];)?
-        $(attributes = ($($attributes:tt)*);)?
+        $(attributes = ($($optional:tt)*);)?
         constructors { $($constructors:tt)* }
-        $(attribute($attr:ident $(: $attr_ty:ty)?, $get:ident, $set:ident) = $value:expr $(=> $missing:expr)?;)*
+        $(attribute($attr:ident $(: $attr_ty:ty)?, $key:ident: $key_ty:ty, $get:ident, $set:ident) = $value:expr;)*
         $(prepare($this:ident $(, $tables:ident => $callee_attr:ident)?) { $($prepare:tt)* })?
         result($ctx:ident $(, $input:ident : $input_ty:ty)*) : $ty:ty = $result:expr;
-        error = $error:expr;
-        $(invalid_source = $source_error:expr;)?
+        $(error = $error:expr;)?
         $(require $required:expr;)*
-        $(check_before $precondition:expr => $pre_error:expr;)*
-        $(check $condition:expr => $diagnostic:expr;)*
+        $(check $condition:expr => $violation:expr;)*
     ) => {
         op_schema!(@definition
             [$(#[$meta])* $vis struct $op;]
-            [name = $name, format = $format, $(attributes = ($($attributes)*),)?]
-            [$($($interface,)*)?] ([$($operands)*] [$($source_error)?]); $($constructors)*
+            [name = $name, format = $format, attributes = ($($key: $key_ty,)* $($($optional)*)?),]
+            [$($($interface,)*)?] [$($operands)*]; $($constructors)*
         );
         impl $op {
             $(op_schema!(@accessor $attr, $get $(: $attr_ty)?);)*
@@ -32,26 +30,50 @@ macro_rules! op_schema {
             );
         }
         op_schema!(@verifier $op, this_op, $ctx $($(, $tables => $callee_attr)?)?, {
-                op_schema!(@bind this_op, $ctx, [$($operands)*] $(, $source_error)?);
-                $(op_schema!(@check_attr this_op, $ctx, $attr, $get $(=> $missing)?);)*
+                pliron::op::Op::verify_interfaces(this_op, $ctx)?;
+                op_schema!(@bind this_op, $ctx, [$($operands)*]);
+                $(#[allow(unused_variables)]
+                let Some($attr) = this_op.$get($ctx) else {
+                    return pliron::verify_err!(this_op.loc($ctx), "{} lacks {}", $name, stringify!($key));
+                };)*
                 $(let $this = this_op; $($prepare)*)?
-                $(let _ = $required;)*
-                $(if !$precondition {
-                    pliron::verify_err!(this_op.loc($ctx), $pre_error)?;
-                })*
-                let expected = op_schema!(@verify this_op, $ctx, $mode,
-                    Self::result_contract($ctx, $($input),*), $error $(, $source_error)?
-                );
+                $($required;)*
+                let expected = op_schema!(@infer $mode, Self::result_contract($ctx, $($input),*));
                 if !$crate::signatures::OutputContract::accepts(
                     expected, $ctx, &this_op.get_operation().deref($ctx)
                 ) {
-                    pliron::verify_err!(this_op.loc($ctx), $error)?;
+                    pliron::verify_err!(this_op.loc($ctx), "{} {}", $name, op_schema!(@mismatch $($error)?))?;
                 }
                 $(if !$condition {
-                    pliron::verify_err!(this_op.loc($ctx), $diagnostic)?;
+                    pliron::verify_err!(this_op.loc($ctx), "{} {}", $name, $violation)?;
                 })*
                 Ok(())
         });
+    };
+    ($(#[$meta:meta])* $vis:vis $op:ident($($arg:ident),*) -> $mode:ident; name = $name:literal; format = $format:literal;
+        $(interfaces = $interfaces:tt;)? $(attributes = $attributes:tt;)? result($ctx:ident): () = (); $($rest:tt)*
+    ) => {
+        op_schema! {
+            $(#[$meta])* $vis $op($($arg),*) -> $mode; name = $name; format = $format;
+            $(interfaces = $interfaces;)? $(attributes = $attributes;)?
+            constructors { pub new($($arg: Value),*) => empty(); }
+            result($ctx): () = (); $($rest)*
+        }
+    };
+    ($(#[$meta:meta])* $vis:vis $op:ident($($arg:ident),*) -> $mode:ident; name = $name:literal; format = $format:literal;
+        $(interfaces = $interfaces:tt;)? $(attributes = $attributes:tt;)? result($ctx:ident $(, $input:ident : $input_ty:ty)*) : $($rest:tt)*
+    ) => {
+        op_schema! {
+            $(#[$meta])* $vis $op($($arg),*) -> $mode; name = $name; format = $format;
+            $(interfaces = $interfaces;)? $(attributes = $attributes;)?
+            constructors { pub new($($arg: Value),*) => infer($($input),*); }
+            result($ctx $(, $input: $input_ty)*) : $($rest)*
+        }
+    };
+    ($(#[$meta:meta])* $vis:vis $op:ident($($operands:tt)*) -> $mode:ident; name = $name:literal; $next:ident $($rest:tt)*) => {
+        op_schema! {
+            $(#[$meta])* $vis $op($($operands)*) -> $mode; name = $name; format = "$0 ` : ` type($0)"; $next $($rest)*
+        }
     };
     (@verifier $op:ident, $this:ident, $ctx:ident, $body:block) => {
         impl Verify for $op {
@@ -78,13 +100,6 @@ macro_rules! op_schema {
         }
     };
     (@accessor $attr:ident, $get:ident) => {};
-    (@check_attr $op:ident, $ctx:ident, $attr:ident, $get:ident => $missing:expr) => {
-        #[allow(unused_variables)]
-        let Some($attr) = $op.$get($ctx) else {
-            return pliron::verify_err!($op.loc($ctx), $missing);
-        };
-    };
-    (@check_attr $op:ident, $ctx:ident, $attr:ident, $get:ident) => {};
     // Constructor result policies determine cardinality; operand names determine arity.
     (@definition $item:tt $metadata:tt $interfaces:tt $operands:tt;
         $(#[$meta:meta])* $vis:vis $name:ident($($param:tt)*) $(operands($values:expr))?
@@ -102,13 +117,6 @@ macro_rules! op_schema {
     (@outputs $single:ident, $item:tt $metadata:tt [$($interfaces:tt)*] $operands:tt) => {
         op_schema!(@inputs $operands $item $metadata
             [pliron::builtin::op_interfaces::OneResultInterface, $($interfaces)*]);
-    };
-    // A custom source diagnostic owns arity validation instead of a generic interface.
-    (@inputs ([$($operands:tt)*] [$error:expr]) $item:tt $metadata:tt $interfaces:tt) => {
-        op_schema!(@emit $item $metadata $interfaces);
-    };
-    (@inputs ([$($operands:tt)*] []) $item:tt $metadata:tt $interfaces:tt) => {
-        op_schema!(@inputs [$($operands)*] $item $metadata $interfaces);
     };
     (@inputs [..$values:ident] $item:tt $metadata:tt $interfaces:tt) => {
         op_schema!(@emit $item $metadata $interfaces);
@@ -149,8 +157,7 @@ macro_rules! op_schema {
         let operation = $op.get_operation().deref($ctx);
         let $values = &*operation;
     };
-    (@bind $op:ident, $ctx:ident, [$($arg:ident),*] $(, $error:expr)?) => {
-        op_schema!(@arity $op, $ctx, [$($arg),*] $(, $error)?);
+    (@bind $op:ident, $ctx:ident, [$($arg:ident),*]) => {
         op_schema!(@values $op, $ctx, 0; $($arg),*);
     };
     (@values $op:ident, $ctx:ident, $index:expr; $arg:ident $(, $rest:ident)*) => {
@@ -171,45 +178,15 @@ macro_rules! op_schema {
     (@results $ctx:ident, $mode:ident, results($types:expr)) => { $types };
     (@results $ctx:ident, $mode:ident, explicit($ty:expr)) => { vec![$ty] };
     (@results $ctx:ident, $mode:ident, empty()) => { vec![] };
-    (@arity $op:ident, $ctx:ident, [$($arg:ident),*] $(, $error:expr)?) => {
-        let expected = op_schema!(@count $($arg),*);
-        let actual = $op.get_operation().deref($ctx).get_num_operands();
-        if actual != expected {
-            pliron::verify_err!(
-                $op.loc($ctx),
-                op_schema!(@arity_error expected, actual $(, $error)?)
-            )?;
-        }
-    };
-    (@arity_error $expected:ident, $actual:ident, $error:expr) => { $error };
-    (@arity_error $expected:ident, $actual:ident) => {
-        pliron::builtin::op_interfaces::NOpdsVerifyErr($expected, $actual)
-    };
-    (@verify $op:ident, $ctx:ident, fallible, $value:expr, $error:expr, $source_error:expr) => {
-        match $value {
-            Ok(value) => value,
-            Err(_) => pliron::verify_err!($op.loc($ctx), $source_error)?,
-        }
-    };
-    (@verify $op:ident, $ctx:ident, optional, $value:expr, $error:expr) => {
-        match $value {
-            Some(value) => value,
-            None => pliron::verify_err!($op.loc($ctx), $error)?,
-        }
-    };
-    (@verify $op:ident, $ctx:ident, $mode:ident, $value:expr, $error:expr) => {
-        op_schema!(@infer $mode, $value)
-    };
+    (@mismatch) => { "result type does not match its operands" };
+    (@mismatch $error:expr) => { $error };
     (@type $default:ident, $mode:ident, $ty:ty) => { op_schema!(@type $mode, $ty) };
     (@wrap $default:ident, $mode:ident, $value:expr) => { op_schema!(@wrap $mode, $value) };
     (@type fallible, $ty:ty) => { Result<$ty> };
-    (@type optional, $ty:ty) => { Option<$ty> };
     (@type infallible, $ty:ty) => { $ty };
     (@infer fallible, $value:expr) => { $value? };
-    (@infer optional, $value:expr) => { $value? };
     (@infer infallible, $value:expr) => { $value };
     (@wrap fallible, $value:expr) => { Ok($value) };
-    (@wrap optional, $value:expr) => { Some($value) };
     (@wrap infallible, $value:expr) => { $value };
 }
 

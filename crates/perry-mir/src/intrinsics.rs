@@ -443,39 +443,19 @@ pub fn may_throw(ctx: &Context, op: Ptr<Operation>) -> bool {
     crate::semantics::exception(ctx, op).is_some()
 }
 
-#[derive(Debug, thiserror::Error)]
-pub(super) enum IntrinsicErr {
-    #[error("missing intrinsic attribute")]
-    Missing,
-    #[error("intrinsic {0} has the wrong operand or result types")]
-    Signature(String),
-    #[error("perry.json_stringify produces a string, or string | undefined for an optional value")]
-    Stringify,
-    #[error("perry.promise_combinator takes an array of promises of one type")]
-    Combinator,
-    #[error("{0} has an invalid promise result type")]
-    PromiseResult(&'static str),
-    #[error(
-        "perry.promise_settle takes a perry.promise and a matching fulfillment value or rejection reason"
-    )]
-    Settle,
-}
-
 op_schema! {
     /// A call of a host or runtime service.
     pub IntrinsicOp(.._args) -> infallible;
     name = "perry.intrinsic";
     format = "attr($perry_intrinsic, $Intrinsic) ` (` operands(CharSpace(`,`)) `) : ` types(CharSpace(`,`))";
-    attributes = (perry_intrinsic: Intrinsic);
     constructors {
         pub new(intrinsic: Intrinsic, args: Vec<Value>) operands(args)
             => results(intrinsic.result_types(ctx).collect());
     }
-    attribute(intrinsic: Intrinsic, get_attr_perry_intrinsic, set_attr_perry_intrinsic) =
-        intrinsic => IntrinsicErr::Missing;
+    attribute(intrinsic: Intrinsic, perry_intrinsic: Intrinsic, get_attr_perry_intrinsic, set_attr_perry_intrinsic) = intrinsic;
     prepare(_this) { let intrinsic = *intrinsic; }
     result(ctx, intrinsic: Intrinsic): Intrinsic = intrinsic;
-    error = IntrinsicErr::Signature(intrinsic.name().into());
+    error = format!("{} has the wrong operand or result types", intrinsic.name());
 }
 
 impl OutputContract for Intrinsic {
@@ -507,7 +487,6 @@ op_schema! {
     /// `Uint8Array`s, JSON values and their optionals.
     pub JsonStringifyOp(_value) -> infallible;
     name = "perry.json_stringify";
-    format = "$0 ` : ` type($0)";
     constructors {
         pub new(_value: Value) => explicit({
             let ty = _value.get_type(ctx).deref(ctx);
@@ -521,30 +500,25 @@ op_schema! {
     result(ctx): impl OutputContract = Accepts(|ctx: &Context, ty| {
         Ty::String.matches(ctx, ty) || Ty::OptString.matches(ctx, ty)
     });
-    error = IntrinsicErr::Stringify;
 }
 
 op_schema! {
     /// Validate and construct the declared schema directly from text or an immutable JSON graph.
     pub JsonDecodeOp(source) -> infallible;
     name = "perry.json_decode";
-    format = "$0 ` : ` type($0)";
     constructors { pub new(source: Value, target: TypeHandle) => explicit(target); }
     result(ctx, source: Value): impl OutputContract = Accepts(move |ctx: &Context, ty| {
         if Ty::String.matches(ctx, source.get_type(ctx)) { crate::JsonSchema::supports_cursor(ctx, ty) }
         else { crate::JsonSchema::supports_descriptor(ctx, ty) }
     });
-    error = IntrinsicErr::Signature("json_decode".into());
-    check_before Ty::Json.matches(ctx, source.get_type(ctx)) || Ty::String.matches(ctx, source.get_type(ctx))
-        => IntrinsicErr::Signature("json_decode".into());
+    check Ty::Json.matches(ctx, source.get_type(ctx)) || Ty::String.matches(ctx, source.get_type(ctx))
+        => "expects JSON text or a dynamic value";
 }
 
 op_schema! {
     /// JSON round-trip normalization after schema compatibility has been proved.
     pub JsonCopyOp(source) -> infallible;
     name = "perry.json_copy";
-    format = "$0 ` : ` type($0)";
     constructors { pub new(source: Value, target: TypeHandle) => explicit(target); }
     result(ctx, source: Value): impl OutputContract = Accepts(move |ctx: &Context, ty| crate::JsonCopyPlan::compatible(ctx, (source.get_type(ctx), ty)));
-    error = IntrinsicErr::Signature("json_copy".into());
 }

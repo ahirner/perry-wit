@@ -5,14 +5,10 @@ use crate::signatures::{Accepts, OutputContract, ResultType, Ty};
 use pliron::{
     builtin::{
         attributes::UnitAttr,
-        op_interfaces::{
-            NOpdsInterface, OneResultInterface, SameOperandsAndResultType, SameOperandsType,
-            SameResultsType,
-        },
+        op_interfaces::{SameOperandsAndResultType, SameOperandsType, SameResultsType},
     },
     common_traits::Verify,
     context::Context,
-    derive::pliron_op,
     op::Op,
     operation::Operation,
     result::Result,
@@ -20,33 +16,15 @@ use pliron::{
     value::Value,
 };
 
-/// Binary arithmetic over operands and result of one scalar type.
-#[pliron_op(
-    name = "perry.binary",
-    format = "attr($perry_binary_kind, $BinaryKind) ` ` $0 `, ` $1 ` : ` type($0)",
-    interfaces = [
-        NOpdsInterface<2>,
-        OneResultInterface,
-        SameOperandsType,
-        SameResultsType,
-        SameOperandsAndResultType
-    ],
-    attributes = (perry_binary_kind: BinaryKind),
-    verifier = "succ"
-)]
-pub struct BinaryOp;
-
-impl BinaryOp {
-    pub fn new(ctx: &mut Context, kind: BinaryKind, lhs: Value, rhs: Value) -> Self {
-        let ty = lhs.get_type(ctx);
-        let op = Operation::new_op::<Self>(ctx, vec![ty], vec![lhs, rhs], vec![], 0);
-        op.set_attr_perry_binary_kind(ctx, kind);
-        op
-    }
-
-    pub fn kind(&self, ctx: &Context) -> BinaryKind {
-        *self.get_attr_perry_binary_kind(ctx).expect("binary kind")
-    }
+op_schema! {
+    /// Binary arithmetic over operands and result of one scalar type.
+    pub BinaryOp(lhs, _rhs) -> infallible;
+    name = "perry.binary";
+    format = "attr($perry_binary_kind, $BinaryKind) ` ` $0 `, ` $1 ` : ` type($0)";
+    interfaces = [SameOperandsType, SameResultsType, SameOperandsAndResultType];
+    constructors { pub new(kind: BinaryKind, lhs: Value, _rhs: Value) => infer(lhs); }
+    attribute(kind: BinaryKind, perry_binary_kind: BinaryKind, get_attr_perry_binary_kind, set_attr_perry_binary_kind) = kind;
+    result(ctx, lhs: Value): TypeHandle = lhs.get_type(ctx);
 }
 
 op_schema! {
@@ -59,11 +37,9 @@ op_schema! {
     name = "perry.compare";
     format = "attr($perry_compare_kind, $CompareKind) ` ` $0 `, ` $1 ` : ` type($0)";
     interfaces = [SameOperandsType];
-    attributes = (perry_compare_kind: CompareKind);
     constructors { pub new(kind: CompareKind, _lhs: Value, _rhs: Value) => infer(); }
-    attribute(kind: CompareKind, get_attr_perry_compare_kind, set_attr_perry_compare_kind) = kind;
+    attribute(kind: CompareKind, perry_compare_kind: CompareKind, get_attr_perry_compare_kind, set_attr_perry_compare_kind) = kind;
     result(ctx): Ty = Ty::Predicate;
-    error = ScalarErr::CompareResult;
 }
 
 /// Whether `value` is a signless `i1`, the type of branch conditions.
@@ -94,13 +70,4 @@ op_schema! {
             })
         })
     };
-    error = ScalarErr::NumericCast;
-}
-
-#[derive(Debug, thiserror::Error)]
-enum ScalarErr {
-    #[error("perry.compare must produce a signless i1")]
-    CompareResult,
-    #[error("perry.numeric_cast requires numeric conversion or integer/bigint boxing")]
-    NumericCast,
 }

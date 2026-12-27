@@ -161,14 +161,7 @@ op_schema! {
     pub RegexConstOp() -> infallible;
     name = "perry.regex_const";
     format = "attr($perry_regex_literal, $RegexLiteral) ` : ` type($0)";
-    attributes = (perry_regex_literal: RegexLiteral);
     constructors { pub from_literal(literal: RegexLiteral) => infer(); }
-    attribute(literal: RegexLiteral, get_attr_perry_regex_literal, set_attr_perry_regex_literal) =
-        literal => InvalidConstant;
+    attribute(literal: RegexLiteral, perry_regex_literal: RegexLiteral, get_attr_perry_regex_literal, set_attr_perry_regex_literal) = literal;
     result(ctx): Ty = Ty::Regex;
-    error = InvalidConstant;
 }
-
-#[derive(Debug, thiserror::Error)]
-#[error("literal regex requires pattern, flags and a regex result")]
-struct InvalidConstant;

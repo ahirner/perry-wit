@@ -21,16 +21,8 @@ use pliron::{
     result::Result,
     r#type::{TypeHandle, Typed},
     value::Value,
-    verify_err,
+    verify_error_noloc,
 };
-
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum OptionalErr {
-    #[error("{0} expects a perry.optional operand")]
-    NotOptional(&'static str),
-    #[error("{0} result type does not match its operand")]
-    Result(&'static str),
-}
 
 /// A void result carries only `undefined`.
 pub fn void_type(ctx: &Context) -> TypeHandle {
@@ -88,14 +80,9 @@ impl Carrier<TypeHandle> {
     }
 }
 
-fn inner(ctx: &Context, value: Value, op: &'static str) -> Result<TypeHandle> {
-    match optional_value(ctx, value.get_type(ctx)) {
-        Some(ty) => Ok(ty),
-        None => verify_err!(
-            pliron::location::Location::Unknown,
-            OptionalErr::NotOptional(op)
-        ),
-    }
+fn inner(ctx: &Context, value: Value) -> Result<TypeHandle> {
+    optional_value(ctx, value.get_type(ctx))
+        .ok_or_else(|| verify_error_noloc!("expects a perry.optional operand"))
 }
 
 // Storage preserves omitted properties. A read observes them as undefined.
@@ -109,7 +96,6 @@ macro_rules! absent_literals {
             result(ctx): impl OutputContract = Accepts(|ctx: &Context, ty| {
                 absence(ctx, ty).is_some_and(|states| states.admits(Absent::$storage))
             });
-            error = OptionalErr::Result($name);
         }
         impl $op { pub(crate) const MARKER: Absent = Absent::$storage; }
         )*
@@ -143,26 +129,21 @@ op_schema! {
     /// A defined value viewed as `T | undefined`.
     pub WrapOp(value) -> infallible;
     name = "perry.wrap";
-    format = "$0 ` : ` type($0)";
     constructors {
         pub new(value: Value) => infer(value);
         pub with_type(value: Value, ty: TypeHandle) => explicit(ty);
     }
-    result(ctx, value: Value): OptionalPayload =
-        OptionalPayload(value.get_type(ctx));
-    error = OptionalErr::Result("perry.wrap");
+    result(ctx, value: Value): OptionalPayload = OptionalPayload(value.get_type(ctx));
 }
 
 op_schema! {
     pub IsAbsentOp(value) -> infallible;
     name = "perry.is_absent";
     format = "attr($perry_absence, $Absence) ` ` $0 ` : ` type($0)";
-    attributes = (perry_absence: Absence);
     constructors { pub new(states: Absence, value: Value) => infer(); }
-    attribute(states: Absence, get_attr_perry_absence, set_attr_perry_absence) = states;
+    attribute(states: Absence, perry_absence: Absence, get_attr_perry_absence, set_attr_perry_absence) = states;
     result(ctx): Ty = Ty::Predicate;
-    error = OptionalErr::Result("perry.is_absent");
-    require inner(ctx, value, "perry.is_absent")?;
+    require inner(ctx, value)?;
 }
 
 op_schema! {
@@ -170,36 +151,27 @@ op_schema! {
     /// With the NaN-payload representation this is a canonicalization, not a branch.
     pub ToNumberOp(value) -> infallible;
     name = "perry.to_number";
-    format = "$0 ` : ` type($0)";
-    constructors { pub new(value: Value) => infer(); }
     result(ctx): Ty = Ty::Number;
-    error = OptionalErr::Result("perry.to_number");
-    check_before inner(ctx, value, "perry.to_number")? == Ty::Number.get(ctx)
-        => OptionalErr::Result("perry.to_number");
+    check inner(ctx, value)? == Ty::Number.get(ctx)
+        => "expects an optional number";
 }
 
 op_schema! {
     /// ECMAScript `ToString` on `string | undefined`: `undefined` becomes `"undefined"`.
     pub ToStringOp(value) -> infallible;
     name = "perry.to_string";
-    format = "$0 ` : ` type($0)";
-    constructors { pub new(value: Value) => infer(); }
     result(ctx): Ty = Ty::String;
-    error = OptionalErr::Result("perry.to_string");
-    check_before inner(ctx, value, "perry.to_string")? == Ty::String.get(ctx)
-        => OptionalErr::Result("perry.to_string");
+    check inner(ctx, value)? == Ty::String.get(ctx)
+        => "expects an optional string";
 }
 
 op_schema! {
     /// Change admitted absence states, checking any states excluded by the target type.
     pub OptionalCastOp(value) -> infallible;
     name = "perry.optional_cast";
-    format = "$0 ` : ` type($0)";
     constructors { pub new(value: Value, target: TypeHandle) => explicit(target); }
-    prepare(_this) { let source = inner(ctx, value, "perry.optional_cast")?; }
-    result(ctx, source: TypeHandle): OptionalPayload =
-        OptionalPayload(source);
-    error = OptionalErr::Result("perry.optional_cast");
+    prepare(_this) { let source = inner(ctx, value)?; }
+    result(ctx, source: TypeHandle): OptionalPayload = OptionalPayload(source);
 }
 
 op_schema! {
@@ -209,9 +181,7 @@ op_schema! {
     name = "perry.unwrap";
     format = "$0 ` : ` type($0) opt_attr($perry_require_non_null, $UnitAttr, label($receiver)) opt_attr($perry_proven_present, $UnitAttr, label($present))";
     attributes = (perry_require_non_null: UnitAttr, perry_proven_present: UnitAttr);
-    constructors { pub new(value: Value) => infer(value); }
-    result(ctx, value: Value): TypeHandle = inner(ctx, value, "perry.unwrap");
-    error = OptionalErr::Result("perry.unwrap");
+    result(ctx, value: Value): TypeHandle = inner(ctx, value);
 }
 
 impl UnwrapOp {

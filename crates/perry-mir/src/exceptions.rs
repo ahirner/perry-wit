@@ -39,37 +39,19 @@ use pliron::{
     value::Value,
 };
 
-#[derive(Debug, thiserror::Error)]
-enum ExceptionErr {
-    #[error("{0} expects a perry.exception operand")]
-    Exception(&'static str),
-    #[error("{0} expects a signless i32 status")]
-    Status(&'static str),
-    #[error("perry.caught must directly follow an op that may throw")]
-    Caught,
-    #[error("perry.error_new takes a perry.string message or an optional one")]
-    Message,
-    #[error("perry.typed_exception expects a native aggregate")]
-    Receiver,
-    #[error("{0} has a wrong result type")]
-    Result(&'static str),
-}
-
 op_schema! {
     /// `new Error(message)`, `new TypeError(message)`, `new RangeError(message)` (kind `any` is
     /// plain `Error`). An optional message is absent when the error has no message of its own.
     pub ErrorNewOp(message) -> infallible;
     name = "perry.error_new";
     format = "attr($perry_error_kind, $ErrorKind) ` ` $0";
-    attributes = (perry_error_kind: ErrorKind);
     constructors { pub new(kind: ErrorKind, message: Value) => infer(); }
-    attribute(kind: ErrorKind, get_attr_perry_error_kind, set_attr_perry_error_kind) = kind;
+    attribute(kind: ErrorKind, perry_error_kind: ErrorKind, get_attr_perry_error_kind, set_attr_perry_error_kind) = kind;
     result(ctx): Ty = Ty::Exception;
-    error = ExceptionErr::Result("perry.error_new");
-    check_before {
+    check {
         let ty = message.get_type(ctx);
         Ty::String.matches(ctx, ty) || Ty::OptString.matches(ctx, ty)
-    } => ExceptionErr::Message;
+    } => "takes a perry.string message or an optional one";
 }
 
 fn native_aggregate(ctx: &Context, ty: TypeHandle) -> bool {
@@ -82,12 +64,10 @@ op_schema! {
     pub TypedExceptionOp(receiver) -> infallible;
     name = "perry.typed_exception";
     format = "attr($perry_exception_site, $ExceptionSite) ` ` $0 ` : ` type($0)";
-    attributes = (perry_exception_site: ExceptionSite);
     constructors { pub new(receiver: Value, site: u32) => infer(); }
-    attribute(site: ExceptionSite, get_attr_perry_exception_site, set_attr_perry_exception_site) = ExceptionSite(site);
+    attribute(site: ExceptionSite, perry_exception_site: ExceptionSite, get_attr_perry_exception_site, set_attr_perry_exception_site) = ExceptionSite(site);
     result(ctx): Ty = Ty::Exception;
-    error = ExceptionErr::Result("perry.typed_exception");
-    check_before native_aggregate(ctx, receiver.get_type(ctx)) => ExceptionErr::Receiver;
+    check native_aggregate(ctx, receiver.get_type(ctx)) => "expects a native aggregate";
 }
 
 op_schema! {
@@ -95,17 +75,15 @@ op_schema! {
     pub ExceptionReceiverOp(exception) -> infallible;
     name = "perry.exception_receiver";
     format = "attr($perry_receiver_site, $ExceptionSite) ` ` $0 ` : ` type($0)";
-    attributes = (perry_receiver_site: ExceptionSite);
     constructors { pub new(exception: Value, site: u32, receiver: TypeHandle)
         => explicit(crate::OptionalType::get_with(ctx, receiver, Absence::Null).into()); }
-    attribute(site: ExceptionSite, get_attr_perry_receiver_site, set_attr_perry_receiver_site) = ExceptionSite(site);
+    attribute(site: ExceptionSite, perry_receiver_site: ExceptionSite, get_attr_perry_receiver_site, set_attr_perry_receiver_site) = ExceptionSite(site);
     result(ctx): impl OutputContract = Accepts(|ctx: &Context, ty| {
         crate::optional_parts(ctx, ty).is_some_and(|(inner, absence)| {
             absence == Absence::Null && native_aggregate(ctx, inner)
         })
     });
-    error = ExceptionErr::Result("perry.exception_receiver");
-    check_before Ty::Exception.matches(ctx, exception.get_type(ctx)) => ExceptionErr::Exception("perry.exception_receiver");
+    check Ty::Exception.matches(ctx, exception.get_type(ctx)) => "expects a perry.exception operand";
 }
 
 op_schema! {
@@ -113,10 +91,7 @@ op_schema! {
     /// `perry.exception`, a number, a boolean or a string.
     pub RaiseOp(_value) -> infallible;
     name = "perry.raise";
-    format = "$0 ` : ` type($0)";
-    constructors { pub new(_value: Value) => infer(); }
     result(ctx): Ty = Ty::Status;
-    error = ExceptionErr::Result("perry.raise");
 }
 
 op_schema! {
@@ -125,9 +100,7 @@ op_schema! {
     pub ExitOp(_code) -> infallible;
     name = "perry.exit";
     format = "$0";
-    constructors { pub new(_code: Value) => infer(); }
     result(ctx): Ty = Ty::Status;
-    error = ExceptionErr::Result("perry.exit");
 }
 
 op_schema! {
@@ -136,10 +109,8 @@ op_schema! {
     name = "perry.rethrow";
     format = "$0";
     interfaces = [IsTerminatorInterface];
-    constructors { pub new(status: Value) => empty(); }
     result(ctx): () = ();
-    error = ExceptionErr::Status("perry.rethrow");
-    check Ty::Status.matches(ctx, status.get_type(ctx)) => ExceptionErr::Status("perry.rethrow");
+    check Ty::Status.matches(ctx, status.get_type(ctx)) => "expects a signless i32 status";
 }
 
 op_schema! {
@@ -156,8 +127,7 @@ op_schema! {
         });
     }
     result(ctx): Ty = Ty::Status;
-    error = ExceptionErr::Result("perry.caught");
-    check_before throws => ExceptionErr::Caught;
+    check throws => "must directly follow an op that may throw";
 }
 
 op_schema! {
@@ -166,10 +136,8 @@ op_schema! {
     pub CatchOp(status) -> infallible;
     name = "perry.catch";
     format = "$0";
-    constructors { pub new(status: Value) => infer(); }
     result(ctx): Ty = Ty::Exception;
-    error = ExceptionErr::Result("perry.catch");
-    check_before Ty::Status.matches(ctx, status.get_type(ctx)) => ExceptionErr::Status("perry.catch");
+    check Ty::Status.matches(ctx, status.get_type(ctx)) => "expects a signless i32 status";
 }
 
 pub(crate) fn caught(ctx: &Context, op: Ptr<Operation>) -> Option<CaughtOp> {

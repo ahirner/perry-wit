@@ -160,14 +160,8 @@ fn is_tagged_result_record(ctx: &Context, fields: &[(String, TypeHandle)]) -> bo
 op_schema! {
     pub AggregateViewOp(value) -> infallible;
     name = "perry.aggregate_view";
-    format = "$0 ` : ` type($0)";
     constructors { pub new(value: Value, target: TypeHandle) => explicit(target); }
     result(ctx, value: Value): impl OutputContract = Accepts(move |ctx: &Context, target| {
         can_widen(ctx, value.get_type(ctx), target)
     });
-    error = IncompatibleLayout;
 }
-
-#[derive(Debug, thiserror::Error)]
-#[error("aggregate widening requires compatible layouts")]
-struct IncompatibleLayout;

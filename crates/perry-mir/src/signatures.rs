@@ -152,10 +152,6 @@ fn optional_of(ctx: &Context, ty: TypeHandle, value: Ty) -> bool {
     crate::optional::optional_value(ctx, ty) == Some(value.get(ctx))
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("record projection is missing its field name")]
-pub(super) struct MissingProjectionField;
-
 pub(super) trait TypePattern: Copy {
     fn accepts_type(self, ctx: &Context, ty: TypeHandle) -> bool;
 }
@@ -166,25 +162,12 @@ impl<T: ResultType> TypePattern for T {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum TypeMismatch {
-    Count,
-    Type(usize),
-}
-
-pub(super) fn type_mismatch<T: TypePattern>(
+fn types_match<T: TypePattern>(
     ctx: &Context,
     expected: impl ExactSizeIterator<Item = T>,
     actual: impl ExactSizeIterator<Item = TypeHandle>,
-) -> Option<TypeMismatch> {
-    if expected.len() != actual.len() {
-        Some(TypeMismatch::Count)
-    } else {
-        expected
-            .zip(actual)
-            .position(|(e, a)| !e.accepts_type(ctx, a))
-            .map(TypeMismatch::Type)
-    }
+) -> bool {
+    expected.len() == actual.len() && (expected.zip(actual)).all(|(e, a)| e.accepts_type(ctx, a))
 }
 
 pub(super) fn operand_types<'a>(
@@ -211,8 +194,8 @@ where
     O: IntoIterator<Item: TypePattern, IntoIter: ExactSizeIterator>,
 {
     fn accepts(self, ctx: &Context, op: &pliron::operation::Operation) -> bool {
-        type_mismatch(ctx, self.inputs.into_iter(), operand_types(ctx, op)).is_none()
-            && type_mismatch(ctx, self.outputs.into_iter(), result_types(ctx, op)).is_none()
+        types_match(ctx, self.inputs.into_iter(), operand_types(ctx, op))
+            && types_match(ctx, self.outputs.into_iter(), result_types(ctx, op))
     }
 }
 

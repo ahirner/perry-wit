@@ -393,8 +393,7 @@ impl FunctionLowering<'_, '_> {
         }
         if let Some(combinator) = Operation::get_op::<PromiseCombinatorOp>(op, ctx) {
             let array = op.deref(ctx).get_operand(0);
-            let payload = PromiseCombinatorOp::input_payload(ctx, array)
-                .ok_or_else(|| Diagnostic::internal("expected an array of promises"))?;
+            let payload = PromiseCombinatorOp::input_payload(ctx, array).to_diag(ctx)?;
             let inputs = self.operand(ctx, op, 0)?;
             let all = self.i32_const(
                 ctx,

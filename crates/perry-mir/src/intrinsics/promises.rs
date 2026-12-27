@@ -17,15 +17,13 @@ pub enum Combinator {
 
 op_schema! {
     /// `Promise.all` and `Promise.race` of `perry.array<perry.promise<T>>`.
-    pub PromiseCombinatorOp(promises) -> optional;
+    pub PromiseCombinatorOp(promises) -> fallible;
     name = "perry.promise_combinator";
     format = "attr($perry_combinator, $Combinator) ` ` $0 ` : ` type($0)";
-    attributes = (perry_combinator: Combinator);
     constructors {
-        /// `None` unless `promises` is an array of promises.
         pub new(combinator: Combinator, promises: Value) => infer(promises, combinator);
     }
-    attribute(combinator: Combinator, get_attr_perry_combinator, set_attr_perry_combinator) = combinator => IntrinsicErr::Combinator;
+    attribute(combinator: Combinator, perry_combinator: Combinator, get_attr_perry_combinator, set_attr_perry_combinator) = combinator;
     prepare(_this) { let combinator = *combinator; }
     result(ctx, promises: Value, combinator: Combinator): TypeHandle = {
         let value = PromiseCombinatorOp::input_payload(ctx, promises)?;
@@ -33,17 +31,13 @@ op_schema! {
             Combinator::All => ArrayType::get(ctx, value).into(),
             Combinator::Race => value,
         };
-        Some(PromiseType::get(ctx, settled).into())
+        Ok(PromiseType::get(ctx, settled).into())
     };
-    error = IntrinsicErr::Combinator;
 }
 
 impl PromiseCombinatorOp {
-    pub fn input_payload(ctx: &Context, promises: Value) -> Option<TypeHandle> {
-        let element = crate::typed::<ArrayType>(ctx, promises.get_type(ctx))?
-            .deref(ctx)
-            .element();
-        PromiseType::payload(ctx, element).ok()
+    pub fn input_payload(ctx: &Context, promises: Value) -> Result<TypeHandle> {
+        PromiseType::payload(ctx, crate::collections::element(ctx, promises)?)
     }
 }
 
@@ -52,22 +46,15 @@ op_schema! {
     /// (`Promise.all([pending, 1])`).
     pub PromiseResolvedOp(value) -> infallible;
     name = "perry.promise_resolved";
-    format = "$0 ` : ` type($0)";
-    constructors { pub new(value: Value) => infer(value); }
     result(ctx, value: Value): TypeHandle =
         PromiseType::get(ctx, value.get_type(ctx)).into();
-    error = IntrinsicErr::PromiseResult("perry.promise_resolved");
 }
 
 op_schema! {
     /// Project the immutable payload of a promise proven fulfilled at this program point.
     pub PromiseValueOp(promise) -> fallible;
     name = "perry.promise_value";
-    format = "$0 ` : ` type($0)";
-    constructors { pub new(promise: Value) => infer(promise); }
     result(ctx, promise: Value): TypeHandle = PromiseType::payload(ctx, promise.get_type(ctx));
-    error = IntrinsicErr::PromiseResult("perry.promise_value");
-    invalid_source = IntrinsicErr::PromiseResult("perry.promise_value");
 }
 
 op_schema! {
@@ -75,7 +62,6 @@ op_schema! {
     /// settled type `T` its context expects.
     pub PromiseRejectedOp(_reason) -> infallible;
     name = "perry.promise_rejected";
-    format = "$0 ` : ` type($0)";
     constructors {
         pub new(_reason: Value, settled: TypeHandle)
             => explicit(PromiseType::get(ctx, settled).into());
@@ -83,7 +69,6 @@ op_schema! {
     result(ctx): impl OutputContract = Accepts(|ctx: &Context, ty: TypeHandle| {
         ty.deref(ctx).is::<PromiseType>()
     });
-    error = IntrinsicErr::PromiseResult("perry.promise_rejected");
 }
 
 op_schema! {
@@ -97,7 +82,6 @@ op_schema! {
     result(ctx): impl OutputContract = Accepts(|ctx: &Context, ty: TypeHandle| {
         ty.deref(ctx).is::<PromiseType>()
     });
-    error = IntrinsicErr::PromiseResult("perry.async_result");
 }
 
 op_schema! {
@@ -111,7 +95,6 @@ op_schema! {
     result(ctx): impl OutputContract = Accepts(|ctx: &Context, ty: TypeHandle| {
         ty.deref(ctx).is::<PromiseType>()
     });
-    error = IntrinsicErr::PromiseResult("perry.promise_pending");
 }
 
 /// How [PromiseSettleOp] settles a pending promise.
@@ -129,11 +112,10 @@ op_schema! {
     pub PromiseSettleOp(promise, value) -> infallible;
     name = "perry.promise_settle";
     format = "attr($perry_settle_kind, $SettleKind) ` ` $0 `, ` $1";
-    attributes = (perry_settle_kind: SettleKind);
     constructors {
         pub new(kind: SettleKind, promise: Value, value: Value) => empty();
     }
-    attribute(kind: SettleKind, get_attr_perry_settle_kind, set_attr_perry_settle_kind) = kind => IntrinsicErr::Settle;
+    attribute(kind: SettleKind, perry_settle_kind: SettleKind, get_attr_perry_settle_kind, set_attr_perry_settle_kind) = kind;
     prepare(_this) {
         let settled = PromiseType::payload(ctx, promise.get_type(ctx)).ok();
         let matches_payload = match (*kind, settled) {
@@ -143,6 +125,5 @@ op_schema! {
         };
     }
     result(ctx): () = ();
-    error = IntrinsicErr::Settle;
-    check matches_payload => IntrinsicErr::Settle;
+    check matches_payload => "takes a promise and a matching fulfillment value or a rejection reason";
 }

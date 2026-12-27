@@ -274,13 +274,13 @@ fn verifier_rejects_ill_typed_heap_ops() {
     let cases = [
         (
             format!("b = perry.undef : {flag}; p = perry.alloc Unassigned (b) : {POINT};"),
-            "has 2 fields but perry.alloc supplies 1",
+            "operands differ from the fields of record Point",
         ),
         (
             format!(
                 "b = builtin.constant <builtin.integer <1: i1>> : {flag}; p = perry.alloc Unassigned (v, b) : {POINT};"
             ),
-            "field y has a different type",
+            "operands differ from the fields of record Point",
         ),
         (
             format!(
@@ -290,23 +290,23 @@ fn verifier_rejects_ill_typed_heap_ops() {
         ),
         (
             format!("p = perry.alloc Scalar (v, v) : {POINT};"),
-            "not an allocation tier",
+            "remains although its fields replaced the record",
         ),
         (
             format!(
                 "p = perry.alloc Unassigned (v, v) : {POINT}; x = perry.field_get p.\"x\" : perry.string;"
             ),
-            "field x has a different type",
+            "perry.field_get result type does not match its operands",
         ),
         (
             format!(
                 "p = perry.alloc Unassigned (v, v) : {POINT}; x = perry.field_present p.\"x\" : builtin.integer si1;"
             ),
-            "field x has a different type",
+            "perry.field_present result type does not match its operands",
         ),
         (
             "c = perry.compare Lt v, v : builtin.fp64;".to_string(),
-            "must produce a signless i1",
+            "perry.compare result type does not match its operands",
         ),
     ];
     for (body, expected) in cases {
@@ -406,19 +406,25 @@ builtin.module @m {
 
 #[test]
 fn verifier_rejects_ill_typed_slot_access() {
-    for access in [
-        "perry.store s = b;",
-        "x = perry.load s : perry.string;",
-        "x = perry.global_load s : perry.string;",
+    for (access, expected) in [
+        (
+            "perry.store s = b;",
+            "value type differs from the slot's type",
+        ),
+        (
+            "x = perry.load s : perry.string;",
+            "perry.load result type does not match its operands",
+        ),
+        (
+            "x = perry.global_load s : perry.string;",
+            "perry.global_load result type does not match its operands",
+        ),
     ] {
         let error = verify_text(&single_block(&format!(
             "s = perry.local : perry.slot <builtin.fp64>; b = builtin.constant <builtin.integer <1: i1>> : builtin.integer i1; {access}",
         )))
         .expect_err("access with the wrong type");
-        assert!(
-            error.contains("value type differs from the slot"),
-            "{error}"
-        );
+        assert!(error.contains(expected), "{error}");
     }
 }
 
@@ -550,7 +556,7 @@ fn verifier_rejects_malformed_operation_contracts() {
     );
     let error = verify_text(&wrong_await).expect_err("await type");
     assert!(
-        error.contains("perry.promise of the result type"),
+        error.contains("perry.await result type does not match its operands"),
         "{error}"
     );
     let ctx = &mut Context::new();
@@ -558,14 +564,7 @@ fn verifier_rejects_malformed_operation_contracts() {
     let value = crate::UndefOp::new(ctx, number).get_result(ctx);
     for operands in [vec![], vec![value], vec![value, value]] {
         let malformed = Operation::new_op::<AwaitOp>(ctx, vec![number], operands, vec![], 0);
-        let error =
-            verify_operation(malformed.get_operation(), ctx).expect_err("invalid await source");
-        assert!(
-            error
-                .disp(ctx)
-                .to_string()
-                .contains("perry.promise of the result type")
-        );
+        assert!(verify_operation(malformed.get_operation(), ctx).is_err());
     }
 
     let array = ArrayNewOp::new(ctx, number, vec![value]).get_result(ctx);
@@ -632,7 +631,7 @@ fn verifier_rejects_malformed_operation_contracts() {
             assert_eq!(verify_text(&single_block(&body)).is_ok(), valid, "{body}");
         }
     }
-    assert!(PromiseCombinatorOp::new(ctx, Combinator::All, value).is_none());
+    assert!(PromiseCombinatorOp::new(ctx, Combinator::All, value).is_err());
 
     let status = crate::RaiseOp::new(ctx, value).get_result(ctx);
     assert!(crate::CatchOp::new(ctx, status).verify(ctx).is_ok());
@@ -696,7 +695,7 @@ fn optional_reads_coerce_and_unwrap() {
             format!(
                 "a = perry.array_new Unassigned (v) : {numbers}; m = perry.array_get a[v] : builtin.fp64;"
             ),
-            "element type differs",
+            "perry.array_get result type does not match its operands",
         ),
         (
             format!(
@@ -710,7 +709,7 @@ fn optional_reads_coerce_and_unwrap() {
         ),
         (
             format!("{read} s = perry.to_string m : perry.string;"),
-            "result type does not match",
+            "expects an optional string",
         ),
         (
             "x = perry.undefined : builtin.fp64;".to_string(),

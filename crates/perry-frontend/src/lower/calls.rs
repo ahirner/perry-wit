@@ -864,7 +864,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             (Combine(combinator, value), [inputs]) => {
                 let inputs = self.combinator_inputs(ctx, inputs, value)?;
-                let op = PromiseCombinatorOp::new(ctx, combinator, inputs).ok_or_else(|| {
+                let op = PromiseCombinatorOp::new(ctx, combinator, inputs).map_err(|_| {
                     unsupported!("Promise combinators take an array of promises of one type")
                 })?;
                 Ok(self.emit_value(op, ctx))

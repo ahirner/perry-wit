@@ -37,21 +37,14 @@ op_schema! {
     pub ResourceOp(_value) -> infallible;
     name = "perry.resource";
     format = "attr($perry_resource_action, $ResourceAction) ` ` $0 ` : ` types(CharSpace(`,`))";
-    attributes = (perry_resource_action: ResourceAction);
     constructors {
         pub new(action: ResourceAction, _value: Value, result: Option<TypeHandle>)
             => results(result.into_iter().collect());
     }
-    attribute(action: ResourceAction, get_attr_perry_resource_action, set_attr_perry_resource_action) =
-        action => InvalidResource;
+    attribute(action: ResourceAction, perry_resource_action: ResourceAction, get_attr_perry_resource_action, set_attr_perry_resource_action) = action;
     prepare(_this) { let action = *action; }
     result(ctx, action: ResourceAction): ResourceAction = action;
-    error = InvalidResource;
 }
-
-#[derive(Debug, thiserror::Error)]
-#[error("resource operation does not match the canonical handle and representation types")]
-struct InvalidResource;
 
 impl OutputContract for ResourceAction {
     fn accepts(self, ctx: &Context, op: &Operation) -> bool {
@@ -86,19 +79,16 @@ op_schema! {
     pub ForeignOp(.._args) -> infallible;
     name = "perry.foreign";
     format = "attr($perry_foreign_phase, $Phase) ` ` attr($perry_foreign_binding, $StringAttr) ` (` operands(CharSpace(`,`)) `)` opt_attr($perry_fulfilled_inputs, $FulfilledInputs, label($fulfilled)) ` : ` types(CharSpace(`,`))";
-    attributes = (perry_foreign_binding: StringAttr, perry_foreign_phase: Phase, perry_fulfilled_inputs: FulfilledInputs);
+    attributes = (perry_fulfilled_inputs: FulfilledInputs);
     constructors {
         pub new(phase: Phase, binding: &str, args: Vec<Value>, results: Vec<TypeHandle>)
             operands(args) => results(results);
     }
-    attribute(phase: Phase, get_attr_perry_foreign_phase, set_attr_perry_foreign_phase) =
-        phase => InvalidForeign;
-    attribute(binding: String, get_attr_perry_foreign_binding, set_attr_perry_foreign_binding) =
-        StringAttr::new(binding.to_owned()) => InvalidForeign;
+    attribute(phase: Phase, perry_foreign_phase: Phase, get_attr_perry_foreign_phase, set_attr_perry_foreign_phase) = phase;
+    attribute(binding: String, perry_foreign_binding: StringAttr, get_attr_perry_foreign_binding, set_attr_perry_foreign_binding) = StringAttr::new(binding.to_owned());
     prepare(_this) { let phase = *phase; }
     result(ctx, phase: Phase): Phase = phase;
-    error = InvalidForeign;
-    check binding.as_str().contains('#') => InvalidForeign;
+    check binding.as_str().contains('#') => "needs a binding";
 }
 
 impl ForeignOp {
@@ -107,10 +97,6 @@ impl ForeignOp {
             .is_some_and(|inputs| inputs.0.contains(&(index as u32)))
     }
 }
-
-#[derive(Debug, thiserror::Error)]
-#[error("foreign call must have a binding and the signature required by its transfer phase")]
-struct InvalidForeign;
 
 impl OutputContract for Phase {
     fn accepts(self, ctx: &Context, op: &Operation) -> bool {

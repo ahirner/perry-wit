@@ -6,10 +6,10 @@ use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract};
 use crate::types::SlotType;
 use pliron::{
-    builtin::op_interfaces::{NOpdsInterface, OneResultInterface},
+    builtin::op_interfaces::OneResultInterface,
     common_traits::Verify,
     context::Context,
-    derive::{op_interface_impl, pliron_op},
+    derive::op_interface_impl,
     irbuild::{inserter::Inserter, rewriter::Rewriter},
     op::Op,
     operation::Operation,
@@ -22,36 +22,20 @@ use pliron::{
     verify_err,
 };
 
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum LocalErr {
-    #[error("{0} expects a perry.slot operand")]
-    NotSlot(&'static str),
-    #[error("{0} value type differs from the slot's type")]
-    Type(&'static str),
-    #[error("allocation info does not belong to this op")]
-    Unrelated,
+const UNRELATED: &str = "allocation info does not belong to this op";
+
+pub(crate) fn slot_value(ctx: &Context, slot: Value) -> Result<TypeHandle> {
+    let slot = TypedHandle::<SlotType>::from_handle(slot.get_type(ctx), ctx)?;
+    Ok(slot.deref(ctx).value())
 }
 
-fn slot_value(ctx: &Context, slot: Value, op: &'static str) -> Result<TypeHandle> {
-    match TypedHandle::<SlotType>::from_handle(slot.get_type(ctx), ctx) {
-        Ok(slot) => Ok(slot.deref(ctx).value()),
-        Err(_) => verify_err!(pliron::location::Location::Unknown, LocalErr::NotSlot(op)),
-    }
-}
-
-/// A value of the given type whose content is never observed (reads before any write).
-#[pliron_op(
-    name = "perry.undef",
-    format = "` : ` type($0)",
-    interfaces = [NOpdsInterface<0>, OneResultInterface],
-    verifier = "succ"
-)]
-pub struct UndefOp;
-
-impl UndefOp {
-    pub fn new(ctx: &mut Context, ty: TypeHandle) -> Self {
-        Operation::new_op::<Self>(ctx, vec![ty], vec![], vec![], 0)
-    }
+op_schema! {
+    /// A value of the given type whose content is never observed (reads before any write).
+    pub UndefOp() -> infallible;
+    name = "perry.undef";
+    format = "` : ` type($0)";
+    constructors { pub new(ty: TypeHandle) => explicit(ty); }
+    result(ctx): impl OutputContract = Accepts(|_: &Context, _| true);
 }
 
 op_schema! {
@@ -63,14 +47,13 @@ op_schema! {
     result(ctx): impl OutputContract = {
         Accepts(|ctx: &Context, ty: TypeHandle| ty.deref(ctx).is::<SlotType>())
     };
-    error = LocalErr::NotSlot("perry.local");
 }
 
 #[op_interface_impl]
 impl PromotableAllocationInterface for LocalOp {
     fn alloc_info(&self, ctx: &Context) -> Vec<AllocInfo> {
         let ptr = self.get_result(ctx);
-        let ty = slot_value(ctx, ptr, "perry.local").expect("verified slot");
+        let ty = slot_value(ctx, ptr).expect("verified slot");
         vec![AllocInfo { ptr, ty }]
     }
 
@@ -93,7 +76,7 @@ impl PromotableAllocationInterface for LocalOp {
         alloc_infos: &[AllocInfo],
     ) -> Result<()> {
         if alloc_infos.len() != 1 || alloc_infos[0].ptr != self.get_result(ctx) {
-            verify_err!(self.loc(ctx), LocalErr::Unrelated)?
+            verify_err!(self.loc(ctx), "{UNRELATED}")?
         }
         rewriter.erase_operation(ctx, self.get_operation());
         Ok(())
@@ -104,10 +87,7 @@ op_schema! {
     /// Read a local.
     pub LoadOp(slot) -> fallible;
     name = "perry.load";
-    format = "$0 ` : ` type($0)";
-    constructors { pub new(slot: Value) => infer(slot); }
-    result(ctx, slot: Value): TypeHandle = slot_value(ctx, slot, "perry.load");
-    error = LocalErr::Type("perry.load");
+    result(ctx, slot: Value): TypeHandle = slot_value(ctx, slot);
 }
 
 impl LoadOp {
@@ -133,10 +113,10 @@ impl PromotableOpInterface for LoadOp {
         rewriter: &mut dyn Rewriter,
     ) -> Result<()> {
         let [(info, value)] = reaching else {
-            return verify_err!(self.loc(ctx), LocalErr::Unrelated);
+            return verify_err!(self.loc(ctx), "{UNRELATED}");
         };
         if self.slot(ctx) != info.ptr {
-            verify_err!(self.loc(ctx), LocalErr::Unrelated)?
+            verify_err!(self.loc(ctx), "{UNRELATED}")?
         }
         rewriter.replace_operation_with_values(ctx, self.get_operation(), vec![*value]);
         Ok(())
@@ -148,11 +128,8 @@ op_schema! {
     pub StoreOp(slot, value) -> infallible;
     name = "perry.store";
     format = "$0 ` = ` $1";
-    constructors { pub new(slot: Value, value: Value) => empty(); }
     result(ctx): () = ();
-    error = LocalErr::Type("perry.store");
-    check slot_value(ctx, slot, "perry.store")? == value.get_type(ctx)
-        => LocalErr::Type("perry.store");
+    check slot_value(ctx, slot)? == value.get_type(ctx) => "value type differs from the slot's type";
 }
 
 impl StoreOp {
@@ -182,10 +159,10 @@ impl PromotableOpInterface for StoreOp {
         rewriter: &mut dyn Rewriter,
     ) -> Result<()> {
         let [(info, _)] = reaching else {
-            return verify_err!(self.loc(ctx), LocalErr::Unrelated);
+            return verify_err!(self.loc(ctx), "{UNRELATED}");
         };
         if self.slot(ctx) != info.ptr {
-            verify_err!(self.loc(ctx), LocalErr::Unrelated)?
+            verify_err!(self.loc(ctx), "{UNRELATED}")?
         }
         rewriter.erase_operation(ctx, self.get_operation());
         Ok(())
