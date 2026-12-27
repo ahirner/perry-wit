@@ -89,14 +89,6 @@ impl TypeTable {
         found
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out ==> forall |v: Content| #[trigger] admits(ty, v) ==> v is Number))]
-    pub(crate) fn converts_to_number(&self, ty: Ty) -> bool {
-        matches!(
-            self.form(ty),
-            TyKind::Number | TyKind::Int32 | TyKind::NumberLiteral(_)
-        )
-    }
-
     /// The type that names every object which a value of `ty` is or carries, unless one can stay unnamed.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(named) ==> covers(self.now(named), ty)))]
     pub(crate) fn receivers(&self, ty: Ty) -> Option<Ty> {

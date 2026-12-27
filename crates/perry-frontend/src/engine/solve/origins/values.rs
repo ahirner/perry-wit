@@ -1048,7 +1048,7 @@ impl<'h> Solver<'h, '_> {
                 && let Some(keys) = self
                     .types
                     .items(arms)
-                    .map(|id| self.scalar_key(self.types[id]))
+                    .map(|id| Value::pending(self.types[id]).computed_key(self.types, self.ctx))
                     .collect::<Option<Vec<_>>>()
             {
                 let mut result = Provenance::Pending;

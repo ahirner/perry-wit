@@ -198,7 +198,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Write::overlaps` | Ignore a write without a known target | Reported writes |
 | `supplied` | Take an argument after an array spread for the one at its position | Computed keys |
 | `Selector::import_key` | Keep the callee's key in a listed member | Computed keys |
-| `TypeTable::converts_to_number` | Take a type that is not a number for one | Computed keys |
+| `Value::computed_key` | Take a key that is not a number for one | Computed keys |
 | `Property::unresolved` | Return argument keys unchanged | Key projection |
 | `Property::unresolved` | Map argument keys to the first index | Key projection |
 | `Selector::erases_origin` | Treat `Any` as an identified key | Method probes |

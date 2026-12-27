@@ -611,15 +611,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    pub(in crate::engine::solve) fn scalar_key(&mut self, ty: Ty) -> Option<Property> {
-        use activation::Key;
-        match self.key(ty) {
-            Key::Name(name) => Some(Property::Field(self.types.intern_name(name.get(self.ctx)))),
-            _ if ty == Ty::SYMBOL => Some(Property::AnySymbol),
-            _ => None,
-        }
-    }
-
     pub(super) fn property_key(
         &mut self,
         site: Site,
@@ -651,8 +642,7 @@ impl<'h> Solver<'h, '_> {
                     _ => hir_compat::tuple_position(expr),
                 };
                 let Some(position) = position else {
-                    let key = self.scalar_key(value.ty);
-                    return key.or_else(|| value.computed_key(self.types));
+                    return value.computed_key(self.types, self.ctx);
                 };
                 position
             }

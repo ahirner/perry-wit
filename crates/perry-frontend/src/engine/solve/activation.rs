@@ -406,10 +406,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return;
         }
         for ty in self.types.alternatives(key).to_vec() {
-            let key = self
-                .scalar_key(ty)
-                .or_else(|| Value::pending(ty).computed_key(self.types));
-            if let Some(key) = key {
+            if let Some(key) = Value::pending(ty).computed_key(self.types, self.ctx) {
                 self.facts.modified(Change::Protocol, key);
             }
         }

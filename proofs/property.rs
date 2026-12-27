@@ -1,5 +1,5 @@
 verus! {
-broadcast use { crate::form::laws::constants, passing::one_text, contents::keeps_what_fits, contents::confines, contents::longest, contents::reaches_items, naming::shared_name, crate::adapters::interned, crate::index::positions_are_unique, crate::subscriptions::ordering::fact_unique, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_any_succ, crate::law::any_here, receivers::records_stay_apart, Seq::<_>::lemma_take_len };
+broadcast use { crate::form::laws::constants, passing::one_kind, contents::keeps_what_fits, contents::confines, contents::longest, contents::reaches_items, naming::shared_name, crate::adapters::interned, crate::index::positions_are_unique, crate::subscriptions::ordering::fact_unique, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_any_succ, crate::law::any_here, receivers::records_stay_apart, Seq::<_>::lemma_take_len };
 use crate::{Reader, adapters::items, form::{Content, admits, alternatives, can_be, can_be_one, identified, meet}, subscriptions::{Moment, history, reads_stay_current}};
 
 mod naming {
@@ -113,9 +113,9 @@ pub(super) open spec fn rekeyed(t: &TypeTable, args: Seq<Value>, s: Selector, ou
 }
 mod passing {
 use super::*;
-pub(super) broadcast proof fn one_text(t: &TypeTable, ty: Ty, v: Content)
+pub(super) broadcast proof fn one_kind(t: &TypeTable, ty: Ty, v: Content)
     requires #[trigger] admits(ty, v),
-    ensures #[trigger] t.look(ty) matches TyKind::Literal(a) ==> v == Content::String(a),
+    ensures match #[trigger] t.look(ty) { TyKind::Literal(a) => v == Content::String(a), TyKind::Symbol => v is Symbol, TyKind::Number | TyKind::Int32 | TyKind::NumberLiteral(_) => v is Number, _ => true },
 {
     broadcast use { crate::adapters::follows, crate::form::laws::alone };
     assert(admits(t.now(ty), v));

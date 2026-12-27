@@ -581,12 +581,16 @@ pub(super) struct Value {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Value {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(key) ==> names_all(types, self.ty, key)))]
-    pub(super) fn computed_key(self, types: &TypeTable) -> Option<Property> {
-        match (self.ty, self.origin) {
-            (Ty::BOTTOM, _) => None,
-            (Ty::STRING, Provenance::Parameter(i)) => Some(Property::Argument(i)),
-            _ if types.converts_to_number(self.ty) => Some(Property::Element),
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(key) ==> names_all(final(types), self.ty, key)))]
+    pub(super) fn computed_key(self, types: &mut TypeTable, ctx: &Context) -> Option<Property> {
+        match (types.kind(self.ty), self.origin) {
+            (TyKind::Bottom, _) => None,
+            (TyKind::Literal(name), _) => Some(Property::Field(types.intern_symbol(ctx, name))),
+            (TyKind::Symbol, _) => Some(Property::AnySymbol),
+            (TyKind::String, Provenance::Parameter(i)) => Some(Property::Argument(i)),
+            (TyKind::Number | TyKind::Int32 | TyKind::NumberLiteral(_), _) => {
+                Some(Property::Element)
+            }
             _ if types.converts_to_text(self.ty) => Some(Property::Index),
             _ => Some(Property::Any),
         }
