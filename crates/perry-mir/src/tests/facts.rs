@@ -244,13 +244,23 @@ builtin.module @lengths { ^module():
         ("perry.array_hole alias[zero];", (2, 2)),
         ("extend", (2, longest)),
         ("view = perry.json_native alias : perry.json;", (0, longest)),
+        (
+            "no = builtin.constant <builtin.integer <0: i1>> : builtin.integer i1;
+             view = perry.json_native alias : perry.json;
+             written = perry.intrinsic JsonPropertyWrite (view, view, view, no) : perry.json;",
+            (0, longest),
+        ),
     ] {
-        let sparse_write = mutation.contains("array_hole") || mutation.contains("alias[index]");
+        let dynamic_write = mutation.contains("JsonPropertyWrite");
+        let sparse_write =
+            dynamic_write || mutation.contains("array_hole") || mutation.contains("alias[index]");
+        let mut source =
+            fixture.replace("MUTATE", if mutation == "extend" { "" } else { mutation });
+        if dynamic_write {
+            source = source.replace("perry.array_hole sparse[zero];", "");
+        }
         let ctx = &mut Context::new();
-        let module = parse(
-            ctx,
-            &fixture.replace("MUTATE", if mutation == "extend" { "" } else { mutation }),
-        );
+        let module = parse(ctx, &source);
         if mutation == "extend" {
             let entry = function(ctx, module, "write").get_entry_block(ctx);
             let alias = entry.deref(ctx).get_argument(0);
@@ -304,7 +314,7 @@ builtin.module @lengths { ^module():
         // An unused native view is eliminated before the fresh facts query.
         assert_eq!(
             length,
-            expected.0 > 0 && expected.0 != expected.1,
+            dynamic_write || expected.0 > 0 && expected.0 != expected.1,
             "{mutation}"
         );
     }
