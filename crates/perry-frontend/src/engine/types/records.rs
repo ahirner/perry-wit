@@ -45,12 +45,7 @@ impl TypeTable {
     /// `added` tells whether a prototype or a write can add a member that no record lists.
     #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures finds(old(self), ty, name, added, out)))]
-    pub(in crate::engine) fn read_field(
-        &mut self,
-        ty: Ty,
-        name: Option<NameId>,
-        added: bool,
-    ) -> Read {
+    pub(in crate::engine) fn read_field(&mut self, ty: Ty, name: NameId, added: bool) -> Read {
         let mut values: Vec<Ty> = Vec::new();
         let mut absent = None;
         #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int| 0 <= i < it.index@ ==> collected(self, #[trigger] alternatives(self.now(ty))[i], name, values@, absent), values@.len() > 0 ==> exists |i: int| 0 <= i < it.index@ && lists(self.look(#[trigger] alternatives(self.now(ty))[i]), name)))]
@@ -59,11 +54,7 @@ impl TypeTable {
                 return Read::Boxed;
             };
             let fields = self.object_slice(props);
-            let field = match name {
-                Some(name) => field_index(fields, 0, name),
-                None => None,
-            };
-            let (slot, optional) = match field {
+            let (slot, optional) = match field_index(fields, 0, name) {
                 Some(at) => (Some(fields[at].ty), fields[at].optional),
                 None => (index, true),
             };
@@ -82,6 +73,36 @@ impl TypeTable {
         }
         let read = element(self, &values);
         Read::Field(fields::with_absences(self, read, absent))
+    }
+
+    /// Whether a write changes the slot at `position`. `None` stands for a key that can name any member.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures changes(self.look(object), key, position as int, out)))]
+    pub(in crate::engine) fn writes(
+        &self,
+        object: Ty,
+        key: Option<NameId>,
+        position: usize,
+    ) -> bool {
+        let (props, index) = match self.layout(object) {
+            Some(Layout::Object { props, index }) => (props, index),
+            Some(Layout::Instance { fields, .. }) => (fields, None),
+            _ => return false,
+        };
+        let fields = self.object_slice(props);
+        match (key, index) {
+            (_, Some(_)) => fields.is_empty(),
+            (Some(name), None) => position < fields.len() && fields[position].name == name,
+            (None, None) => false,
+        }
+    }
+
+    /// What a key that can name any member finds in an object that accepts new members.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures finds_any(old(self).look(object), out)))]
+    pub(in crate::engine) fn dictionary_item(&mut self, object: Ty) -> Option<Ty> {
+        match self.layout(object) {
+            Some(Layout::Object { index, .. }) => index,
+            _ => None,
+        }
     }
 
     /// A slot for every field of either record. A field that one record lacks is optional.

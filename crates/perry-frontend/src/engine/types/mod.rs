@@ -262,10 +262,6 @@ impl TypeTable {
         &self.names[id]
     }
 
-    pub(crate) fn name_id(&self, name: &str) -> Option<NameId> {
-        self.names.id(name)
-    }
-
     pub(crate) fn intern_name(&mut self, name: &str) -> NameId {
         self.names.intern(name)
     }

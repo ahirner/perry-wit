@@ -423,6 +423,7 @@ pub(crate) fn leaf_expr_type(ctx: &Context, types: &mut TypeTable, expr: &Expr) 
 
 pub(crate) fn property_type(types: &mut TypeTable, source: Ty, property: &str) -> Option<Ty> {
     let (stripped, _) = types.strip_nullish(source);
+    let name = types.intern_name(property);
     match types.kind(stripped) {
         TyKind::Dynamic | TyKind::Layout(Layout::Function(Callee::Body(_))) => Some(Ty::DYNAMIC),
         TyKind::Symbol if property == "description" => {
@@ -445,7 +446,7 @@ pub(crate) fn property_type(types: &mut TypeTable, source: Ty, property: &str) -
             )
         }
         TyKind::Layout(Layout::Object { .. }) | TyKind::Union(_)
-            if let Read::Field(ty) = types.read_field(stripped, types.name_id(property), true) =>
+            if let Read::Field(ty) = types.read_field(stripped, name, true) =>
         {
             Some(ty)
         }
@@ -473,7 +474,7 @@ pub(crate) fn index_type(types: &mut TypeTable, object: Ty, position: Option<usi
         kind if let Some(ops) = kind.typed_array() => {
             Some(if ops.bigint() { Ty::BIGINT } else { Ty::NUMBER })
         }
-        TyKind::Layout(Layout::Object { index, .. }) => index,
+        TyKind::Layout(Layout::Object { .. }) => types.dictionary_item(stripped),
         _ => None,
     }
 }

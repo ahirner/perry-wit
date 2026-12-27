@@ -313,28 +313,22 @@ impl<'h> Solver<'h, '_> {
         property: Option<&str>,
         value: Ty,
     ) -> Option<Ty> {
+        let name = property.map(|name| self.types.intern_name(name));
         let mut stored = None;
         for arm in self.types.alternatives(object).to_vec() {
-            let position = match self.types.layout(arm) {
-                Some(Layout::Tuple(_)) => property.and_then(|name| name.parse().ok()),
-                Some(Layout::Object { props, index })
-                    if self.types.object_slice(props).is_empty() =>
-                {
-                    index.map(|_| 0)
-                }
-                Some(
-                    Layout::Object { props, index: None } | Layout::Instance { fields: props, .. },
-                ) => property.and_then(|name| {
-                    self.types
-                        .named_field(props, 0, name)
-                        .map(|(position, _)| position)
-                }),
-                _ => None,
+            let Some(layout) = self.types.layout(arm) else {
+                continue;
             };
-            if let Some(position) = position
-                && let Some(slot) = self.write_slot(arm, position, value)
-            {
-                stored = Some(self.types.join(stored.unwrap_or(Ty::BOTTOM), slot));
+            for position in 0..self.types.children(layout).count() {
+                let written = match layout {
+                    Layout::Tuple(_) => {
+                        property.and_then(|name| name.parse().ok()) == Some(position)
+                    }
+                    _ => self.types.writes(arm, name, position),
+                };
+                if written && let Some(slot) = self.write_slot(arm, position, value) {
+                    stored = Some(self.types.join(stored.unwrap_or(Ty::BOTTOM), slot));
+                }
             }
         }
         stored

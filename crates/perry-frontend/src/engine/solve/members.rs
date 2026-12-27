@@ -655,7 +655,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if self.record_shape(stripped).is_some() {
             let added = self.has_field(s.inst, object, property);
-            let name = self.types.name_id(property);
+            let name = self.types.intern_name(property);
             let (resolution, ty) = match self.types.read_field(stripped, name, added) {
                 Read::Field(ty) => return Ok(ty),
                 Read::Absent => (SiteResolution::MissingProperty, Ty::VOID),
