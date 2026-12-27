@@ -302,17 +302,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .find(|prop| self.types.name_str(prop.name) == "then")
                 .map(|p| p.ty)
         } else {
-            let kind = self.types.kind(ty);
-            return Ok(written
-                && (kind.is_array()
-                    || matches!(
-                        kind,
-                        TyKind::Layout(
-                            Layout::Function(Callee::Body(_))
-                                | Layout::Tuple(_)
-                                | Layout::Function(Callee::Constructor(_))
-                        )
-                    )));
+            None
         };
         Ok(written
             || field.is_some_and(|ty| {

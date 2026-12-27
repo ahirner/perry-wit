@@ -11,3 +11,12 @@ export {};
   for (const entry of map) seen.push(String(entry));
   console.log("installed-iterators", seen.join(), Array.from(letters).join(), [...items].join(), [...new Map([[3, 4]])].join());
 }
+
+{
+  const date = new Date(0);
+  const set = new Set([1]);
+  (date as any).then = (resolve: (value: number) => void) => resolve(6);
+  Object.defineProperty(set, "then", { value: (_: unknown, reject: (reason: string) => void) => reject("no") });
+  const reason = await Promise.resolve(set).then(() => "set", (reason) => reason);
+  console.log("installed-then", String(await date), reason, String(await new Date(1) instanceof Date));
+}
