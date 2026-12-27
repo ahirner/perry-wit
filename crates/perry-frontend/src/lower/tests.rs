@@ -551,7 +551,8 @@ fn resolved_string_array_joins_and_internal_map_writes_keep_their_fast_paths()
     assert!(deferred_ops.contains(&perry_mir::Intrinsic::StringArrayJoin));
     assert!(!deferred_ops.contains(&perry_mir::Intrinsic::JsonArrayJoin));
 
-    // Internal Map entry updates and tombstones do not emit CheckMutable on entry records.
+    // Internal Map entry updates and tombstones do not emit CheckMutable on entry records, which
+    // keep the native slots of the key and the value.
     let ctx = &mut Context::new();
     let module = lower_without_foreign(
         ctx,
@@ -564,9 +565,19 @@ fn resolved_string_array_joins_and_internal_map_writes_keep_their_fast_paths()
         }",
         "freeze-map.ts",
     )?;
-    let checked_record = perry_mir::functions(module.get_operation(), ctx)
+    let operations: Vec<_> = perry_mir::functions(module.get_operation(), ctx)
         .into_iter()
         .flat_map(|f| perry_mir::operations(ctx, &f))
+        .collect();
+    let boxed = (operations.iter())
+        .flat_map(|op| op.deref(ctx).results().collect::<Vec<_>>())
+        .filter_map(|value| perry_mir::typed::<perry_mir::RecordType>(ctx, value.get_type(ctx)))
+        .any(|entry| {
+            (entry.deref(ctx).fields().into_iter().flatten())
+                .any(|(_, slot)| slot.deref(ctx).is::<perry_mir::JsonType>())
+        });
+    assert!(!boxed);
+    let checked_record = (operations.into_iter())
         .filter_map(|op| Operation::get_op::<perry_mir::IntrinsicOp>(op, ctx))
         .filter(|op| op.intrinsic(ctx) == perry_mir::Intrinsic::CheckMutable)
         .any(|op| {
