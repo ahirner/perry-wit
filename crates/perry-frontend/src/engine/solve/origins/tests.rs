@@ -361,6 +361,23 @@ outer().values = values
 }
 
 #[test]
+fn a_write_to_parsed_text_leaves_every_tuple_in_its_slots() {
+    inspect(
+        r#"
+const row: [string, number] = ["a", 1]
+JSON.stringify(row)
+const parsed: any = JSON.parse('{"inner":{}}')
+parsed.name = "x"
+parsed.inner.name = "x"
+"#,
+        |solver, init| {
+            let row = binding(solver, init, "row").ty;
+            assert!(matches!(solver.types.layout(row), Some(Layout::Tuple(_))));
+        },
+    );
+}
+
+#[test]
 fn prototype_lookup_follows_replacements_but_copying_skips_inherited_fields() {
     inspect(
         r#"
