@@ -189,6 +189,10 @@ pub(super) open spec fn keeps(t: &TypeTable, layout: Layout, write: Selector) ->
         _ => true,
     }
 }
+/// The runtime stores the write through its view of the layout, which only reads the items of a tuple.
+pub(super) open spec fn viewed(t: &TypeTable, layout: Layout, write: Selector) -> bool {
+    layout is Tuple && write is Member ==> !addresses(t, write)
+}
 /// The object needs no other storage. A deletion or a change of attributes can treat all tuples alike.
 pub(super) open spec fn spares(t: &TypeTable, layout: Layout, write: Selector) -> bool {
     addresses(t, write) && keeps(t, layout, write) && (layout is Tuple && !(write is Member) ==> uniform(t, write))

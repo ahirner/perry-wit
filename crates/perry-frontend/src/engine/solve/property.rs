@@ -435,6 +435,12 @@ impl Selector {
         };
         Needs { length, properties }
     }
+
+    /// What the storage of an object needs after dynamic code writes to it.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |layout: Layout| compact(layout) ==> (#[trigger] out.met(layout) ==> keeps(types, layout, self) && viewed(types, layout, self)) && (spares(types, layout, self) && viewed(types, layout, self) ==> out.met(layout))))]
+    pub(super) fn dynamic_needs(self, types: &TypeTable) -> Needs {
+        self.needs(types)
+    }
 }
 
 /// What the storage of an object needs after a write.
@@ -449,6 +455,7 @@ pub(super) struct Needs {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Needs {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |layout: Layout| compact(layout) ==> #[trigger] out.met(layout) == !(layout is Tuple)))]
     pub(super) fn of_list() -> Self {
         Self {
             length: u32::MAX,
