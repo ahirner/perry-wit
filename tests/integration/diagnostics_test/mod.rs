@@ -433,9 +433,30 @@ fn unsupported_forms_have_exact_diagnostics() {
         (format!("const h = setTimeout(() => {{}}, 1);\nh{member}();"),
          format!("case.ts:2:1: error[unsupported-construct]: Timeout member 'h{member}' is not supported"))
     });
+    let members = [
+        ("[1].values()", "%Iterator%", "map"),
+        ("new Uint8Array(1)", "%TypedArray%", "map"),
+        ("new URLSearchParams()", "URLSearchParams", "has"),
+        ("new Headers()", "Headers", "forEach"),
+        (
+            "new AbortController().signal",
+            "AbortSignal",
+            "throwIfAborted",
+        ),
+        ("new WeakMap<object, number>()", "WeakMap", "getOrInsert"),
+        ("new ArrayBuffer(1)", "ArrayBuffer", "resize"),
+        ("new TextEncoder()", "TextEncoder", "encodeInto"),
+    ];
+    let members = members.iter().flat_map(|(value, home, member)| {
+        ["", "(() => 1)"].map(|call| {
+            (format!("export const read = () =>\n  ({value} as any).{member}{call};"),
+             format!("case.ts:2:3: error[unsupported-construct]: {home}.prototype.{member} is not supported yet"))
+        })
+    }).collect::<Vec<_>>();
     let mismatches: Vec<String> = cases
         .iter()
         .chain(&timeout_members)
+        .chain(&members)
         .filter_map(|(source, expected)| {
             let actual = match perry_wit::compile_core(source, "case.ts") {
                 Ok(_) => "<compiled>".to_owned(),
