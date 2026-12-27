@@ -709,7 +709,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         );
                         return Ok(Ty::DYNAMIC);
                     }
-                    Unresolved(..) | CollectionEpoch | CollectionCursor { .. } | ExitCode(_) => {}
+                    Unresolved(..) | ExitCode(_) => {}
                 }
             }
             match binding {

@@ -544,22 +544,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let source = self.defined_operand(ctx, source)?;
                     self.iterator_method(ctx, source, view).map(Some)
                 }
-                RuntimeCall::CollectionEpoch => Ok(Some(self.number(ctx, 0.0))),
-                RuntimeCall::CollectionCursor { collection, index } => {
-                    let collection = self.expression(ctx, collection)?;
-                    let index = self.expression(ctx, index)?;
-                    let len = self.array_length(ctx, collection);
-                    let in_bounds = self.compare(ctx, CompareKind::Lt, index, len);
-                    let absent = self.number(ctx, -1.0);
-                    self.choose(
-                        ctx,
-                        FP64Type::get(ctx).into(),
-                        in_bounds,
-                        |_, _| Ok(index),
-                        |_, _| Ok(absent),
-                    )
-                    .map(Some)
-                }
                 RuntimeCall::ExitCode(args) => {
                     let [code] = args else {
                         bail_diag!(codes::TYPE_MISMATCH, "process.exitCode takes one value");

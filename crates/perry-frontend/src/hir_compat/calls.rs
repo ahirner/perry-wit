@@ -358,11 +358,6 @@ pub(crate) enum RuntimeCall<'a> {
     Unresolved(&'a str, Runtime),
     Throw(perry_mir::ErrorKind, std::borrow::Cow<'a, str>),
     Iterator(&'a Expr, perry_mir::iteration::IteratorView),
-    CollectionEpoch,
-    CollectionCursor {
-        collection: &'a Expr,
-        index: &'a Expr,
-    },
     ExitCode(&'a [Expr]),
     /// A call of an intrinsic that the runtime module declares as an ambient function.
     Intrinsic(perry_mir::Intrinsic, &'a [Expr]),
@@ -492,10 +487,6 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
             Throw(TypeError, "Math is not a constructor".into())
         }
         ("js_throw_not_a_constructor", []) => Throw(TypeError, "value is not a constructor".into()),
-        ("js_map_compaction_epoch" | "js_set_compaction_epoch", _) => RuntimeCall::CollectionEpoch,
-        ("js_map_cursor_next" | "js_set_cursor_next", [collection, index, _]) => {
-            RuntimeCall::CollectionCursor { collection, index }
-        }
         ("js_process_exit_code_set", args) => RuntimeCall::ExitCode(args),
         _ => return None,
     })

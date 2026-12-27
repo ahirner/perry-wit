@@ -1071,30 +1071,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 op, left, right, ..
             } => self.eval_compare(s, expr, *op, left, right),
             Expr::ObjectIs(a, b) => self.eval_compare(s, expr, CompareOp::Eq, a, b),
-            Expr::ArrayPush {
-                array_id, value, ..
-            }
-            | Expr::ArrayPushSpread {
-                array_id,
-                source: value,
-            } => {
-                let val_ty = self.eval_expr(s, value)?;
-                if let Some(arr_ty) = self
-                    .index
-                    .local_idx(*array_id)
-                    .and_then(|l| self.read_local_value(s.inst, l))
-                {
-                    let def = self.types.strip_nullish(arr_ty).0;
-                    self.push_argument(
-                        s.inst,
-                        def,
-                        value,
-                        val_ty,
-                        matches!(expr, Expr::ArrayPushSpread { .. }),
-                    )?;
-                }
-                Ok(Ty::NUMBER)
-            }
             Expr::Delete(_) => {
                 self.eval_children(s, expr, &[])?;
                 Ok(Ty::BOOLEAN)

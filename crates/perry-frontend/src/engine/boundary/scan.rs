@@ -351,18 +351,7 @@ impl<'h> ModuleIndex<'h> {
         {
             view.arguments = Some(ArgumentsUse::Object(arguments));
         }
-        if let Expr::LocalGet(id)
-        | Expr::LocalSet(id, _)
-        | Expr::Update { id, .. }
-        | Expr::ArrayPush { array_id: id, .. }
-        | Expr::ArrayPushSpread { array_id: id, .. }
-        | Expr::ArrayUnshift { array_id: id, .. }
-        | Expr::ArraySplice { array_id: id, .. }
-        | Expr::ArrayCopyWithin { array_id: id, .. }
-        | Expr::ArrayPop(id)
-        | Expr::ArrayShift(id)
-        | Expr::SetAdd { set_id: id, .. } = expr
-        {
+        if let Expr::LocalGet(id) | Expr::LocalSet(id, _) | Expr::Update { id, .. } = expr {
             let access = match expr {
                 Expr::LocalSet(..) | Expr::Update { .. } => Access::Assign,
                 _ => Access::Read(use_kind),

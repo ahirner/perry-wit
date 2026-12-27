@@ -1063,26 +1063,6 @@ impl<'h> Solver<'h, '_> {
             };
             return self.member_effect(site, base, key, reference.access, ty);
         }
-        let append = match expr {
-            Expr::ArrayPush {
-                array_id, value, ..
-            } => Some((*array_id, self.input_at(site, value))),
-            Expr::ArrayPushSpread {
-                array_id, source, ..
-            } => Some((*array_id, self.spread_element(site, source))),
-            _ => None,
-        };
-        if let Some((id, value)) = append {
-            let list = (self.index.local_idx(id))
-                .and_then(|local| self.read_local_value(reader, local))
-                .unwrap_or(Ty::DYNAMIC);
-            let base = Value {
-                ty: list,
-                origin: self.local_origin(site, id),
-            };
-            self.mutate(reader, base, Member(Data, Property::Element), value);
-            return Provenance::EMPTY;
-        }
         if let Expr::Call { callee, args, .. } = expr
             && let Some(call) = hir_compat::runtime_call(callee, args)
         {
