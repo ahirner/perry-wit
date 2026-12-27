@@ -21,6 +21,9 @@ struct Object {
     annotation: Ty,
     /// Every value of one declared record type is this object.
     shared: bool,
+    /// Origins list every value that is this object, unknown code holds none of them, and the
+    /// layout of a record shows every property.
+    listed: bool,
     /// The machine record, with the fields of every object that meets this one in a slot.
     carrier: Option<PropertiesId>,
 }
@@ -97,6 +100,7 @@ impl TypeTable {
             ty: Ty::BOTTOM,
             annotation,
             shared: false,
+            listed: false,
             carrier: None,
         });
         let ty = self.intern_kind(TyKind::At(object));
@@ -301,6 +305,24 @@ impl TypeTable {
     pub(in crate::engine) fn share(&mut self, ty: Ty) {
         if let Some(object) = self.object_of(ty) {
             self.objects.rows[object].shared = true;
+        }
+    }
+
+    pub(in crate::engine) fn is_listed(&self, ty: Ty) -> bool {
+        (self.object_of(ty)).is_some_and(|object| self.objects.rows[object].listed)
+    }
+
+    pub(in crate::engine) fn list(&mut self, ty: Ty) {
+        if let Some(object) = self.object_of(ty) {
+            self.objects.rows[object].listed = true;
+        }
+    }
+
+    pub(in crate::engine) fn unlist(&mut self, ty: Ty) {
+        if let Some(object) = self.object_of(ty)
+            && std::mem::take(&mut self.objects.rows[object].listed)
+        {
+            self.objects.change(self.objects.rows[object].ty);
         }
     }
 
@@ -510,8 +532,11 @@ impl TypeTable {
         let kept = self.objects.rows[root].ty;
         let retired = &mut self.objects.rows[alias];
         let (layout, ty) = (retired.layout, retired.ty);
-        let (annotation, shared) = (retired.annotation, retired.shared);
+        let (annotation, shared, listed) = (retired.annotation, retired.shared, retired.listed);
         self.objects.rows[root].shared |= shared;
+        if !listed {
+            self.unlist(kept);
+        }
         self.objects
             .incoming
             .extend(layout.map(|layout| (kept, layout)));

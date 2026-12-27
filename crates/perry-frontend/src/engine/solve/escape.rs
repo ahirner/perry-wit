@@ -520,20 +520,45 @@ impl<'h, 'a> Solver<'h, 'a> {
             ) {
                 self.push_element(src_ty, Ty::DYNAMIC);
             }
-            self.read_dynamic(inst_id, expr, src_ty);
+            self.pass_dynamic(inst_id, expr, src_ty);
         }
     }
 
     pub(super) fn box_function(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) {
         if self.types.has_func(ty) {
-            self.read_dynamic(inst, expr, ty);
+            self.pass_dynamic(inst, expr, ty);
         }
     }
 
     /// `expr` of type `ty`, read as a dynamic value that is not kept, as a serializer or
-    /// ToPrimitive reads it: its functions become function objects, and an array keeps its
-    /// element type.
+    /// ToPrimitive reads it. Only guest code that the read calls can hold the value.
     pub(super) fn read_dynamic(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) {
+        if self.is_plain(ty) && !self.operand_may_call(inst, expr, ty, true) {
+            self.make_dynamic(ty);
+        } else {
+            self.pass_dynamic(inst, expr, ty);
+        }
+    }
+
+    /// Whether neither the value nor anything that it holds is or can have code of its own.
+    pub(super) fn is_plain(&self, ty: Ty) -> bool {
+        !self.types.holds(ty, &mut |types, ty| {
+            let kind = types.kind(ty);
+            match kind {
+                TyKind::Layout(Layout::Record(_)) => !types.is_listed(ty),
+                TyKind::Layout(layout) => !matches!(
+                    layout,
+                    Layout::Array(_) | Layout::Tuple(_) | Layout::Dictionary(_)
+                ),
+                TyKind::Union(_) => false,
+                _ => ty == Ty::DYNAMIC || kind.refers(),
+            }
+        })
+    }
+
+    /// `expr` of type `ty` handed to dynamic code: its functions become function objects, and an
+    /// array keeps its element type.
+    pub(super) fn pass_dynamic(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) {
         if ty != Ty::BOTTOM {
             self.track_function_escapes(ty, inst);
             if ty != Ty::DYNAMIC && !self.types.is_function_set(ty) {

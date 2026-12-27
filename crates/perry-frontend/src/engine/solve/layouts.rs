@@ -141,6 +141,7 @@ impl<'h> Solver<'h, '_> {
             return Ok(object);
         }
         let object = self.types.allocate(None, Ty::OPEN);
+        self.types.list(object);
         self.site_mut(inst, expr)?.object = Some(object);
         Ok(object)
     }

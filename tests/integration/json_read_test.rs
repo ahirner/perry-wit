@@ -375,6 +375,29 @@ export function depth(n:number) {
             (0.0, 0)
         );
     }
+    for (receiver, write, member) in [
+        (
+            "row",
+            "Object.defineProperty(o, 0, { get: () => 9, enumerable: true })",
+            r#""0":9,"n":1"#,
+        ),
+        ("row", "o.extra = { toJSON: () => 9 }", r#""n":1,"extra":9"#),
+        (
+            "new Map<string, any>([['row', row]]).get('row')",
+            "o.extra = { get n() { return 9 } }",
+            r#""n":1,"extra":{"n":9}"#,
+        ),
+    ] {
+        let source = format!(
+            "export function run() {{
+ const row = {{ n: 1 }}, o: any = {receiver};
+ {write};
+ return JSON.stringify(row) === '{{{member}}}' ? 1 : 0;
+}}"
+        );
+        let mut hidden = Program::checked(&source, "hidden-member.ts");
+        assert_eq!(hidden.outcome("run", &[]), (1.0, 0), "{write}");
+    }
 }
 
 /// Typed records and dynamic values keep their parsed strings, and values written into parsed

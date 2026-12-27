@@ -39,6 +39,9 @@ impl Solver<'_, '_> {
         self.facts.publish(id);
         self.facts.origins.objects[id].visibility = Visibility::Exposed;
         self.facts.mark(Fact::Origin(id));
+        if let Some(object) = self.allocated_object(id) {
+            self.types.unlist(object);
+        }
         if let Some(array) = self.allocation_layout(id) {
             self.facts.add_source(DynamicSource::DynamicArray);
             self.make_dynamic(array);
@@ -109,28 +112,30 @@ impl Solver<'_, '_> {
                 let object = self.allocated_object(base);
                 let affects = match object.and_then(|object| self.types.layout(object)) {
                     Some(Layout::Tuple(_) | Layout::Array(_)) => self.affects_array(key),
-                    Some(Layout::Record(slots)) => self.reaches(key, slots),
+                    Some(Layout::Record(slots)) => {
+                        object.inspect(|&object| self.types.unlist(object));
+                        self.reaches(key, slots)
+                    }
                     _ => false,
                 };
                 if affects {
                     self.facts.require_properties(base);
                 }
             }
-            Origin::Input(owner, Port::Parameter(_) | Port::Receiver | Port::Pack(_)) => {
+            name => {
                 let array = self.affects_array(key);
                 if array {
                     self.facts.require_properties(base);
                 }
-                // Boxed callbacks can be reached without a direct edge to their caller.
-                if !self.instances[owner].invocation.boxed() {
-                    return;
-                }
-                self.facts.modified(Change::Descriptor, key);
-                if array {
-                    self.facts.add_source(DynamicSource::ReconfiguredArray);
+                if let Origin::Input(owner, _) = name
+                    && self.body(owner).is_detached()
+                {
+                    self.facts.modified(Change::Descriptor, key);
+                    if array {
+                        self.facts.add_source(DynamicSource::ReconfiguredArray);
+                    }
                 }
             }
-            _ => {}
         }
     }
 
@@ -374,10 +379,20 @@ impl Solver<'_, '_> {
             return;
         };
         // An erased key and payload invalidate a proof without supplying a layout.
-        if (key, value) != (Member(Data, Property::Any), Ty::DYNAMIC)
-            && key.overlaps(Member(Data, Property::Element), self.types)
-        {
+        let named = (key, value) != (Member(Data, Property::Any), Ty::DYNAMIC);
+        if named && key.overlaps(Member(Data, Property::Element), self.types) {
             self.push_element(object, value);
+        }
+        if named
+            && let (Member(Data, _), Some(Layout::Dictionary(_))) = (key, self.types.layout(object))
+        {
+            self.write_field(object, None, value);
+        }
+        if let (Member(Data, key), Some(Layout::Record(slots))) = (key, self.types.layout(object))
+            && !(self.types.object_slice(slots).iter())
+                .any(|slot| key == Property::Field(slot.name))
+        {
+            self.types.unlist(object);
         }
         if matches!(key, Member(Data, _) | Selector::Absent(_)) {
             for field in self.own_fields(object) {

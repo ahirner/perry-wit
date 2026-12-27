@@ -139,10 +139,8 @@ impl<'h> Solver<'h, '_> {
         }
         let site = self.load_site_override(reader, bases).unwrap_or(site);
         let load = Provenance::one(self.facts.intern(Origin::Load(site, key, bases)));
-        if self.index.has_class_captures {
-            let held = self.enclosed_property(reader, bases, key);
-            self.denote(load, held);
-        }
+        let held = self.enclosed_property(reader, bases, key);
+        self.denote(load, held);
         self.facts.origins.join(data, load)
     }
 
@@ -210,16 +208,12 @@ impl<'h> Solver<'h, '_> {
                             pending.push(solver.subscribed_value(reader, variable).0.origin);
                         }
                     }
-                    Origin::Load(..) if solver.index.has_class_captures => {
-                        match solver.facts.origins.enclosing.get(&id) {
-                            Some(&loc) => {
-                                objects.push(solver.subscribed_value(reader, loc).0.origin)
-                            }
-                            None => {
-                                solver.facts.subscriptions.read(reader, Fact::Origin(id));
-                            }
+                    Origin::Load(..) => match solver.facts.origins.enclosing.get(&id) {
+                        Some(&loc) => objects.push(solver.subscribed_value(reader, loc).0.origin),
+                        None => {
+                            solver.facts.subscriptions.read(reader, Fact::Origin(id));
                         }
-                    }
+                    },
                     _ => {}
                 }
             });

@@ -79,6 +79,8 @@ The solver chooses machine layouts once the types settle. Records that meet in o
 
 An origin names an allocation, an input, a deferred read or a call outcome. An open set retains its known members. Empty sets and singletons fit in the value. Larger sets share interned slices of occupied bitmap words. Each object has slots for fields, tuple positions, array elements and other projections. Stores join the evaluated value into every possible destination. Replacing a field preserves references previously read from it. An unknown key overlaps future keys. A read subscribes to the object even before the first matching store.
 
+A write through a value without a known type can need another storage: a list for a tuple, a dynamic object for a dictionary. The need is an effect on the origin of the value, and each caller applies it to the objects that it passed. Only an open origin or a body that runs without a visible caller reaches further, to the objects that unknown code can hold. An array whose items code can reconfigure is read as a dynamic array.
+
 Arrays that are one location can have different holes. Deletions, elisions and writes that can extend the length contribute possible absences to the array's origin. Iteration queries those absences through the same call substitutions as a field read.
 
 A local that saves an unknown object gives it a stable name without proving freshness. Reads project known members and keep an open result for unknown ones. Exposure follows stored references, including later additions. Every exposed object sees the same residual writes in its scope. Looking up one method on an unknown receiver therefore needs no scan of unrelated exposed objects.
@@ -149,7 +151,7 @@ A built-in’s home identifies the namespace, constructor or prototype that owns
 
 ### Composite layouts
 
-Dictionaries lower to arrays of key-value entry records, allowing MIR heap analysis to track dictionary values uniformly with array elements. Dynamic code reads, writes and deletes the same entries. Open heap summaries mark parsed JSON, spreads, external inputs, and overflowed alias sets so the optimizer preserves retained JSON fields whenever downstream operations can observe them.
+Dictionaries lower to arrays of key-value entry records, or to a dynamic object if their values are dynamic. The entries allow MIR heap analysis to track dictionary values uniformly with array elements. Dynamic code reads, writes and deletes the same entries. Open heap summaries mark parsed JSON, spreads, external inputs, and overflowed alias sets so the optimizer preserves retained JSON fields whenever downstream operations can observe them.
 
 - **Scalar unions** use one 64-bit word. A number is its own bits. Other members put a signaling-NaN head for their class above a 32-bit boolean or reference. The collector traces the low half of every such word, so a number whose low half falls inside a live allocation retains that object.
 - **Discriminated object unions** can share a native record. The omitted-property sentinel marks fields absent from an arm.

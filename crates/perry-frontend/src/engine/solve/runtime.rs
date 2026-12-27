@@ -367,6 +367,10 @@ impl<'h> Solver<'h, '_> {
                     .is_none_or(|ty| self.operand_may_call(caller, value, ty, converts))
             });
         }
+        if self.is_plain(ty) {
+            return converts
+                && (self.conversion_changed(caller) || self.protocol_write(caller, "toJSON"));
+        }
         self.reflective_sources(caller, converts)
     }
 

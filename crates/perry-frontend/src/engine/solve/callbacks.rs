@@ -34,8 +34,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         input: &'h Expr,
     ) -> Result<Ty> {
         let value = self.eval_operand(s, input, None)?;
-        self.read_dynamic(s.inst, input, value.ty);
         let [replacer, space] = hir_compat::stringify_options(expr);
+        if replacer.is_some() {
+            self.pass_dynamic(s.inst, input, value.ty);
+        } else {
+            self.read_dynamic(s.inst, input, value.ty);
+        }
         let list = if let Some(arg) = replacer {
             let item = self.eval_operand(s, arg, None)?;
             self.record_coercion(s.inst, arg, item.ty, Ty::DYNAMIC);

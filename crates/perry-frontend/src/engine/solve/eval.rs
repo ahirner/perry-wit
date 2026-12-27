@@ -696,7 +696,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     {
                         self.facts
                             .mark_dynamic(self.index.class(class).identity_template());
-                        self.read_dynamic(s.inst, expr, returned.ty);
+                        self.pass_dynamic(s.inst, expr, returned.ty);
                     }
                     return Ok(RETURN);
                 }

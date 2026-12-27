@@ -292,7 +292,6 @@ pub(crate) struct ModuleIndex<'h> {
     capture_pool: Pool<CaptureSpan, LocalIdx>,
     pub(crate) classes: indexmap::IndexMap<ClassId, ClassInfo<'h>>,
     pub(super) has_class_inheritance: bool,
-    pub(super) has_class_captures: bool,
     pub(super) builtins_by_name: FxHashMap<&'static str, Vec<BuiltinEntry>>,
     pub(super) global_builtins: FxHashMap<&'static str, TemplateId>,
     pub(super) builtins_by_symbol: FxHashMap<&'static str, Vec<BuiltinEntry>>,

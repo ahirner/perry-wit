@@ -422,8 +422,10 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn settle_dynamic(&mut self, reached: Ty) {
-        if !self.private_rows.contains(reached.index()) {
-            self.reshape(reached, self.dynamic_needs);
+        for object in self.types.alternatives(reached).to_vec() {
+            if !self.types.is_listed(object) && !self.private_rows.contains(object.index()) {
+                self.reshape(object, self.dynamic_needs);
+            }
         }
     }
 
