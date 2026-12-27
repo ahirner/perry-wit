@@ -123,6 +123,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     let rows = self.types.array(row);
                     let rows = self.created(inst, site, rows);
                     let row = self.types.element_slot(rows)?;
+                    let row = self.types.strip_nullish(row).0;
                     self.private_rows.insert(row.index());
                     let entry: Vec<_> = (self.types.children(self.types.kind(row)))
                         .take(self.types.ty_slice(parameters).len())
