@@ -43,10 +43,9 @@ pub(crate) enum Callee {
 pub(crate) enum Layout {
     Array(Ty),
     Tuple(TypeListId),
-    Object {
-        props: PropertiesId,
-        index: Option<Ty>,
-    },
+    Record(PropertiesId),
+    /// An object that accepts new members. One slot holds every member.
+    Dictionary(Ty),
     Collection {
         class: Collection,
         slots: TypeListId,
@@ -149,9 +148,12 @@ impl TyKind {
             Self::Null => Some(Absent::Null.class()),
             Self::Symbol => Some(ValueClass::Symbol),
             Self::Layout(Layout::Function(Callee::Constructor(_))) => K::Callable.class(),
-            Self::Layout(Layout::Object { .. } | Layout::Tuple(_) | Layout::Instance { .. }) => {
-                K::Record.class()
-            }
+            Self::Layout(
+                Layout::Record(_)
+                | Layout::Dictionary(_)
+                | Layout::Tuple(_)
+                | Layout::Instance { .. },
+            ) => K::Record.class(),
             Self::Regex(_) => K::Regex.class(),
             form if form.is_array() => K::Array.class(),
             _ => self.direct()?.class(),

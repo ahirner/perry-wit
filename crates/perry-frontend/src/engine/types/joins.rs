@@ -75,20 +75,14 @@ impl TypeTable {
                 let items = self.join_items(a, Ty::NEVER);
                 Layout::Array(self.join_items(b, items))
             }
-            (
-                Layout::Object { props, index },
-                Layout::Object {
-                    props: other,
-                    index: entry,
-                },
-            ) => Layout::Object {
-                props: self.join_fields(props, other),
-                index: match (index, entry) {
-                    (Some(a), Some(b)) => Some(self.grow(a, b)),
-                    (Some(entry), None) | (None, Some(entry)) => Some(entry),
-                    (None, None) => None,
-                },
-            },
+            (Layout::Record(fields), Layout::Record(others)) => {
+                Layout::Record(self.join_fields(fields, others))
+            }
+            (Layout::Dictionary(a), Layout::Dictionary(b)) => Layout::Dictionary(self.grow(a, b)),
+            (Layout::Record(fields), Layout::Dictionary(item))
+            | (Layout::Dictionary(item), Layout::Record(fields)) => {
+                Layout::Dictionary(self.join_members(fields, item))
+            }
             (Layout::Collection { class, slots }, Layout::Collection { slots: others, .. }) => {
                 let slots = self.join_each(slots, others);
                 Layout::Collection { class, slots }

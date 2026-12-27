@@ -438,17 +438,11 @@ impl Value {
         match (self.ty, self.origin) {
             (Ty::BOTTOM, _) => None,
             (Ty::STRING, Provenance::Parameter(i)) => Some(Property::Argument(i)),
-            _ if matches!(
-                receiver,
-                TyKind::Layout(Layout::Object { index: Some(_), .. })
-            ) =>
-            {
-                Some(Property::Index)
-            }
+            _ if matches!(receiver, TyKind::Layout(Layout::Dictionary(_))) => Some(Property::Index),
             _ if number => Some(Property::Element),
             _ if matches!(
                 receiver,
-                TyKind::Layout(Layout::Object { .. } | Layout::Instance { .. })
+                TyKind::Layout(Layout::Record(_) | Layout::Instance { .. })
             ) =>
             {
                 Some(Property::Index)

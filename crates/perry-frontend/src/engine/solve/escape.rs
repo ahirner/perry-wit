@@ -179,10 +179,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         else {
             return;
         };
-        if !matches!(
-            layout,
-            Layout::Collection { .. } | Layout::Object { index: Some(_), .. }
-        ) || !(self.types.children(layout)).any(|slot| matches!(slot, Ty::BOTTOM | Ty::NEVER))
+        if !matches!(layout, Layout::Collection { .. } | Layout::Dictionary(_))
+            || !(self.types.children(layout)).any(|slot| matches!(slot, Ty::BOTTOM | Ty::NEVER))
         {
             return;
         }
@@ -291,12 +289,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                         continue;
                     }
                     TyKind::Layout(
-                        Layout::Object { .. }
+                        Layout::Record(_)
+                        | Layout::Dictionary(_)
                         | Layout::Array(_)
                         | Layout::Tuple(_)
                         | Layout::Collection { .. },
                     ) => {
-                        if matches!(kind, TyKind::Layout(Layout::Object { .. })) {
+                        if matches!(
+                            kind,
+                            TyKind::Layout(Layout::Record(_) | Layout::Dictionary(_))
+                        ) {
                             self.mark_exception_observed(alternative);
                         }
                         if matches!(kind, TyKind::Layout(Layout::Array(_))) {
@@ -348,7 +350,10 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn box_own_properties(&mut self, ty: Ty) {
         for alternative in self.types.alternatives(ty).to_vec() {
             let kind = self.types.kind(alternative);
-            if matches!(kind, TyKind::Layout(Layout::Object { .. })) {
+            if matches!(
+                kind,
+                TyKind::Layout(Layout::Record(_) | Layout::Dictionary(_))
+            ) {
                 let methods: Vec<Ty> = (self.types.children(kind))
                     .filter(|&field| self.types.has_func(field))
                     .collect();

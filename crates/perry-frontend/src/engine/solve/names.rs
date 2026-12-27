@@ -474,7 +474,9 @@ impl<'h> Solver<'h, '_> {
         let Some(layout) = self.types.layout(declared) else {
             return;
         };
-        if matches!(layout, Layout::Object { .. }) && !self.types.is_partial(declared) {
+        if matches!(layout, Layout::Record(_) | Layout::Dictionary(_))
+            && !self.types.is_partial(declared)
+        {
             match self.types.declared(declared) {
                 Some(known) if known != self.types.canonical(object) => {
                     return self.types.unite(known, object);
@@ -527,7 +529,8 @@ impl<'h> Solver<'h, '_> {
             annotation => annotation,
         };
         match self.types.layout(described)? {
-            Layout::Object { props, index } => Some((props, index)),
+            Layout::Record(props) => Some((props, None)),
+            Layout::Dictionary(item) => Some((self.types.intern_properties(&[]), Some(item))),
             Layout::Instance { .. } => {
                 let fields = self.own_fields(described);
                 Some((self.types.intern_properties(&fields), None))
@@ -538,7 +541,7 @@ impl<'h> Solver<'h, '_> {
 
     pub(super) fn own_fields(&self, ty: Ty) -> Vec<ObjectProp> {
         let (props, class) = match self.types.layout(ty) {
-            Some(Layout::Object { props, .. }) => (props, None),
+            Some(Layout::Record(props)) => (props, None),
             Some(Layout::Instance { class, fields }) => {
                 (fields, Some(self.class_declaration(class)))
             }

@@ -30,14 +30,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         let key_type = self.eval_key(s, key)?;
         let declared = self.declared_type(receiver);
         let entry = match self.types.layout(declared) {
-            Some(Layout::Object { index, .. }) => index,
+            Some(Layout::Dictionary(item)) => Some(item),
             _ => None,
         };
         let slot = match (self.types.kind(receiver), key.name()) {
             (kind, _) if kind.is_array() && self.is_index(key_type) => self.array_context(receiver),
-            (TyKind::Layout(Layout::Object { .. } | Layout::Instance { .. }), Some(name)) => {
-                builtins::property_type(self.types, declared, name)
-            }
+            (
+                TyKind::Layout(Layout::Record(_) | Layout::Dictionary(_) | Layout::Instance { .. }),
+                Some(name),
+            ) => builtins::property_type(self.types, declared, name),
             _ => None,
         };
         let context = (slot.or(entry)).and_then(|ty| self.types.literal_context(ty));
@@ -301,9 +302,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(());
         }
         self.note_protocol_write(reader, field.expression(), key);
-        if matches!(self.types.layout(receiver), Some(Layout::Object { .. }))
-            && (!matches!(self.types.kind(key), TyKind::Literal(_))
-                || self.may_name(key, events::conversion_key))
+        if matches!(
+            self.types.layout(receiver),
+            Some(Layout::Record(_) | Layout::Dictionary(_))
+        ) && (!matches!(self.types.kind(key), TyKind::Literal(_))
+            || self.may_name(key, events::conversion_key))
         {
             self.observe_exception(receiver);
         }

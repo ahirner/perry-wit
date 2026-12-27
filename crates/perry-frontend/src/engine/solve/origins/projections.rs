@@ -577,10 +577,10 @@ impl<'h> Solver<'h, '_> {
         use hir_compat::MemberKey::*;
         let receiver = self.types.strip_nullish(receiver).0;
         let kind = self.types.kind(receiver);
-        let indexed = matches!(kind, TyKind::Layout(Layout::Object { index: Some(_), .. }));
+        let indexed = matches!(kind, TyKind::Layout(Layout::Dictionary(_)));
         let named = matches!(
             kind,
-            TyKind::Layout(Layout::Object { .. } | Layout::Instance { .. })
+            TyKind::Layout(Layout::Record(_) | Layout::Dictionary(_) | Layout::Instance { .. })
         );
         let sequence = matches!(kind, TyKind::Layout(Layout::Array(_)));
         let position = match key {
@@ -755,10 +755,7 @@ impl<'h> Solver<'h, '_> {
         let written = self.types.object(&props, None);
         let destination = self.destination(expr, &props, expected);
         let dictionary = destination.is_some_and(|(_, object)| {
-            matches!(
-                self.types.layout(object),
-                Some(Layout::Object { index: Some(_), .. })
-            )
+            matches!(self.types.layout(object), Some(Layout::Dictionary(_)))
         });
         if !dictionary && self.reflects_fields(reader, expr, &props) {
             for field in props {
@@ -792,10 +789,11 @@ impl<'h> Solver<'h, '_> {
         let fields = self.index.expressions.object_fields(expr);
         for (i, (name, value)) in fields.into_iter().flatten().enumerate() {
             let slot = match self.types.layout(object) {
-                Some(Layout::Object { props, index }) => {
+                Some(Layout::Record(props)) => {
                     let field = self.types.named_field(props, i, name);
-                    field.map(|(_, field)| field.ty).or(index)
+                    field.map(|(_, field)| field.ty)
                 }
+                Some(Layout::Dictionary(item)) => Some(item),
                 _ => Some(object),
             };
             if let Some(slot) = slot {

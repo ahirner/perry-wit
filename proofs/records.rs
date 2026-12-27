@@ -1,11 +1,11 @@
 use crate::{adapters::{form, props}, form::{Content, admits, alternatives, distinct, within}, joins::laws::{later, stores}};
 verus! {
 broadcast use { crate::adapters::sound, crate::form::laws::lists, later, laws::pushed, laws::shared, laws::complete, laws::collects, laws::answered, laws::appended };
-pub(crate) use laws::{slot_at, uses, answers, carries, collected, covers, extended, integer_type, is_record, joined, lacks, lists, placed};
+pub(crate) use laws::{uses, answers, carries, collected, covers, extended, integer_type, is_record, joined, lacks, lists, placed};
 pub(super) open spec fn located(f: Seq<ObjectProp>, name: NameId, found: Option<usize>) -> bool {
     match found { Some(i) => i < f.len() && f[i as int].name == name, None => lacks(f, name) }
 }
-pub(crate) open spec fn record(kind: TyKind) -> Option<PropertiesId> { match kind { TyKind::Layout(Layout::Object { props, index: None }) => Some(props), _ => None } }
+pub(crate) open spec fn record(kind: TyKind) -> Option<PropertiesId> { match kind { TyKind::Layout(Layout::Record(props)) => Some(props), _ => None } }
 /// A read gives what each record holds under the name, and `undefined` for a record that lacks the member. It uses
 /// a slot only if a record has one.
 pub(super) open spec fn finds(t: &TypeTable, ty: Ty, name: NameId, added: bool, out: Read) -> bool {
@@ -24,13 +24,8 @@ pub(super) open spec fn changes(kind: TyKind, key: Option<NameId>, at: int, out:
     &&& forall |name: NameId| (key is None || key == Some(name)) && #[trigger] uses(kind, name, at) ==> out
     &&& key matches Some(name) ==> out ==> uses(kind, name, at)
 }
-/// A read by a key gives what the object holds under every name.
-pub(super) open spec fn finds_any(kind: TyKind, out: Option<Ty>) -> bool {
-    match out {
-        Some(item) => forall |at: int| #[trigger] slot_at(kind, at) matches Some(slot) ==> within(slot, item),
-        None => !(kind matches TyKind::Layout(Layout::Object { index: Some(_), .. })),
-    }
-}
+/// The slot holds what each of the first `n` fields holds.
+pub(crate) open spec fn collects_fields(list: Seq<Ty>, x: Seq<ObjectProp>, n: int, y: Ty) -> bool { forall |i: int| 0 <= i < n ==> stores(list, (#[trigger] x[i]).ty, y) }
 /// Exactly the fields with a boxed slot are boxed. The others keep their types.
 pub(crate) open spec fn boxes(a: Seq<ObjectProp>, slots: Seq<ObjectProp>, b: Seq<ObjectProp>) -> bool {
     b.len() <= a.len() && forall |i: int| #![trigger b[i]] 0 <= i < b.len() ==> b[i] == if boxed(slots, a[i].name) { ObjectProp { ty: Ty::DYNAMIC, ..a[i] } } else { a[i] }
@@ -38,20 +33,18 @@ pub(crate) open spec fn boxes(a: Seq<ObjectProp>, slots: Seq<ObjectProp>, b: Seq
 pub(crate) open spec fn boxed(slots: Seq<ObjectProp>, name: NameId) -> bool { exists |k: int| 0 <= k < slots.len() && (#[trigger] slots[k]).name == name && slots[k].ty == Ty::DYNAMIC }
 pub(crate) mod laws {
     use super::*;
-    pub(crate) open spec fn fields(kind: TyKind) -> Seq<ObjectProp> { match kind { TyKind::Layout(Layout::Object { props: p, .. } | Layout::Instance { fields: p, .. }) => props(p), _ => seq![] } }
-    pub(crate) open spec fn slot_at(kind: TyKind, at: int) -> Option<Ty> {
-        if 0 <= at < fields(kind).len() { Some(fields(kind)[at].ty) } else { match kind { TyKind::Layout(Layout::Object { index, .. }) if at == fields(kind).len() => index, _ => None } }
-    }
-    /// A read of the member uses this slot.
+    pub(crate) open spec fn fields(kind: TyKind) -> Seq<ObjectProp> { match kind { TyKind::Layout(Layout::Record(p) | Layout::Instance { fields: p, .. }) => props(p), _ => seq![] } }
+    /// A read of the member uses this slot. A dictionary has one slot for every member.
     pub(crate) open spec fn uses(kind: TyKind, name: NameId, at: int) -> bool {
-        slot_at(kind, at) is Some && if at < fields(kind).len() { fields(kind)[at].name == name } else { !named(fields(kind), name) }
+        if kind matches TyKind::Layout(Layout::Dictionary(_)) { at == 0 } else { 0 <= at < fields(kind).len() && fields(kind)[at].name == name }
     }
-    pub(crate) open spec fn is_record(kind: TyKind) -> bool { kind matches TyKind::Layout(Layout::Object { .. }) }
+    pub(crate) open spec fn slot_at(kind: TyKind, at: int) -> Ty { match kind { TyKind::Layout(Layout::Dictionary(item)) => item, _ => fields(kind)[at].ty } }
+    pub(crate) open spec fn is_record(kind: TyKind) -> bool { kind matches TyKind::Layout(Layout::Record(_) | Layout::Dictionary(_)) }
     pub(crate) open spec fn named(f: Seq<ObjectProp>, name: NameId) -> bool { exists |k: int| 0 <= k < f.len() && name == (#[trigger] f[k]).name }
-    pub(crate) open spec fn lists(kind: TyKind, name: NameId) -> bool { kind matches TyKind::Layout(Layout::Object { props: p, index }) && (index is Some || named(props(p), name)) }
+    pub(crate) open spec fn lists(kind: TyKind, name: NameId) -> bool { kind matches TyKind::Layout(Layout::Dictionary(_)) || is_record(kind) && named(fields(kind), name) }
     /// Each slot that the record has for the name is read, and `undefined` if the record can lack the member.
     pub(crate) open spec fn holds(kind: TyKind, name: NameId, read: spec_fn(Ty) -> bool, undefined: bool) -> bool {
-        &&& is_record(kind) && forall |at: int| #[trigger] uses(kind, name, at) ==> read(slot_at(kind, at)->0) && (at < fields(kind).len() && fields(kind)[at].optional ==> undefined)
+        &&& is_record(kind) && forall |at: int| #[trigger] uses(kind, name, at) ==> read(slot_at(kind, at)) && (at < fields(kind).len() && fields(kind)[at].optional ==> undefined)
         &&& !named(fields(kind), name) ==> undefined
     }
     pub(crate) open spec fn integer_type(domain: crate::numeric::Integer) -> Ty { if domain.width() == 64 { Ty::BIGINT } else { Ty::NUMBER } }

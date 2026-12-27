@@ -37,7 +37,7 @@ impl TypeTable {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == record(self.look(ty))))]
     pub(crate) fn closed_record(&self, ty: Ty) -> Option<PropertiesId> {
         match self.layout(ty) {
-            Some(Layout::Object { props, index: None }) => Some(props),
+            Some(Layout::Record(props)) => Some(props),
             _ => None,
         }
     }
@@ -50,13 +50,16 @@ impl TypeTable {
         let mut absent = None;
         #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int| 0 <= i < it.index@ ==> collected(self, #[trigger] alternatives(self.now(ty))[i], name, values@, absent), values@.len() > 0 ==> exists |i: int| 0 <= i < it.index@ && lists(self.look(#[trigger] alternatives(self.now(ty))[i]), name)))]
         for &arm in self.alternatives(ty) {
-            let Some(Layout::Object { props, index }) = self.layout(arm) else {
-                return Read::Boxed;
-            };
-            let fields = self.object_slice(props);
-            let (slot, optional) = match field_index(fields, 0, name) {
-                Some(at) => (Some(fields[at].ty), fields[at].optional),
-                None => (index, true),
+            let (slot, optional) = match self.layout(arm) {
+                Some(Layout::Record(props)) => {
+                    let fields = self.object_slice(props);
+                    match field_index(fields, 0, name) {
+                        Some(at) => (Some(fields[at].ty), fields[at].optional),
+                        None => (None, true),
+                    }
+                }
+                Some(Layout::Dictionary(item)) => (Some(item), true),
+                _ => return Read::Boxed,
             };
             if let Some(slot) = slot {
                 values.push(match self.kind(slot) {
@@ -83,26 +86,28 @@ impl TypeTable {
         key: Option<NameId>,
         position: usize,
     ) -> bool {
-        let (props, index) = match self.layout(object) {
-            Some(Layout::Object { props, index }) => (props, index),
-            Some(Layout::Instance { fields, .. }) => (fields, None),
+        let props = match self.layout(object) {
+            Some(Layout::Record(props) | Layout::Instance { fields: props, .. }) => props,
+            Some(Layout::Dictionary(_)) => return position == 0,
             _ => return false,
         };
         let fields = self.object_slice(props);
-        match (key, index) {
-            (_, Some(_)) => fields.is_empty(),
-            (Some(name), None) => position < fields.len() && fields[position].name == name,
-            (None, None) => false,
+        match key {
+            Some(name) => position < fields.len() && fields[position].name == name,
+            None => true,
         }
     }
 
-    /// What a key that can name any member finds in an object that accepts new members.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures finds_any(old(self).look(object), out)))]
-    pub(in crate::engine) fn dictionary_item(&mut self, object: Ty) -> Option<Ty> {
-        match self.layout(object) {
-            Some(Layout::Object { index, .. }) => index,
-            _ => None,
+    /// The slot of a dictionary that also holds the members of a record.
+    #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures stores(final(self).objects.outgrown@, item, out), collects_fields(final(self).objects.outgrown@, props(fields), props(fields).len() as int, out), final(self).extends(old(self))))]
+    pub(in crate::engine) fn join_members(&mut self, fields: PropertiesId, item: Ty) -> Ty {
+        let mut joined = item;
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant stores(self.objects.outgrown@, item, joined), collects_fields(self.objects.outgrown@, props(fields), i as int, joined), self.extends(old(self))))]
+        for i in 0..self.object_slice(fields).len() {
+            joined = self.grow(joined, self.object_slice(fields)[i].ty);
         }
+        joined
     }
 
     /// A slot for every field of either record. A field that one record lacks is optional.

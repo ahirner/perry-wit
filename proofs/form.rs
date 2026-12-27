@@ -17,7 +17,7 @@ impl Kind for TyKind {
     open(crate) spec fn held(layout: Option<Layout>) -> Self { match layout { Some(l) => TyKind::Layout(l), None => TyKind::Bottom } }
     open(crate) spec fn callee(self) -> Option<Callee> { match self { TyKind::Layout(Layout::Function(c)) if !(c is Declared) => Some(c), _ => None } }
     open(crate) spec fn built_in() -> Seq<Self> { INITIAL_KINDS@ }
-    open(crate) spec fn sound(self) -> bool { match self { TyKind::Union(l) => canonical(items(l)), TyKind::Layout(Layout::Object { props: p, .. } | Layout::Instance { fields: p, .. }) => distinct(props(p)), _ => true } }
+    open(crate) spec fn sound(self) -> bool { match self { TyKind::Union(l) => canonical(items(l)), TyKind::Layout(Layout::Record(p) | Layout::Instance { fields: p, .. }) => distinct(props(p)), _ => true } }
     open(crate) spec fn object(self) -> Option<ObjectId> { match self { TyKind::At(o) => Some(o), _ => None } }
     open(crate) spec fn union(self) -> bool { self is Union }
     open(crate) spec fn slotted(self) -> bool { self is Caught || self is Union || self is Layout && !(self matches TyKind::Layout(Layout::Function(c)) && !(c is Declared)) }
@@ -35,7 +35,7 @@ impl Contents for TyKind {
                 (Layout::Collection { class: b, slots: x }, Layout::Collection { class: c, slots: y }) => b == c && items(x).len() == items(y).len(),
                 (Layout::Instance { class: a, .. }, Layout::Instance { class: b, .. }) => a == b,
                 (Layout::Function(c), Layout::Function(d)) => c is Declared && d is Declared,
-                (Layout::Array(_), Layout::Array(_)) | (Layout::Tuple(_), Layout::Tuple(_)) | (Layout::Object { .. }, Layout::Object { .. }) => true,
+                (Layout::Array(_), Layout::Array(_)) | (Layout::Tuple(_), Layout::Tuple(_)) | (Layout::Record(_) | Layout::Dictionary(_), Layout::Record(_) | Layout::Dictionary(_)) => true,
                 _ => false,
             },
             (TyKind::Caught(_), TyKind::Caught(_)) => true,

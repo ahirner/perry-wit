@@ -368,7 +368,7 @@ impl<'h> Solver<'h, '_> {
         if !self.may_be_object(ty) {
             return false;
         }
-        if let Some(Layout::Object { props, index: None }) = self.types.layout(ty)
+        if let Some(Layout::Record(props)) = self.types.layout(ty)
             && let Some(mut fields) = self.index.expressions.object_fields(expr)
         {
             return fields.any(|(name, value)| {

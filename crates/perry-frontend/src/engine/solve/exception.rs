@@ -14,7 +14,7 @@ impl<'h> Solver<'h, '_> {
     pub(super) fn observe_exception(&mut self, reason: Ty) {
         for ty in self.types.alternatives(reason).to_vec() {
             match self.types.kind(ty) {
-                TyKind::Layout(Layout::Object { .. } | Layout::Array(_)) => {
+                TyKind::Layout(Layout::Record(_) | Layout::Dictionary(_) | Layout::Array(_)) => {
                     self.mark_exception_observed(ty)
                 }
                 TyKind::Dynamic | TyKind::Open => self.mark_exception_observed(Ty::OPEN),
@@ -62,20 +62,18 @@ impl<'h> Solver<'h, '_> {
             .read(reader, Fact::Exception(receiver));
         let eligible = match self.types.layout(receiver) {
             Some(Layout::Array(_)) => true,
-            Some(Layout::Object { props, index: None }) => {
-                self.types.object_slice(props).iter().all(|field| {
-                    match self.types.name_str(field.name) {
-                        "__proto__" => false,
-                        "toString" => {
-                            matches!(
-                                self.types.layout(field.ty),
-                                Some(Layout::Function(Callee::Body(_)))
-                            )
-                        }
-                        _ => true,
+            Some(Layout::Record(props)) => self.types.object_slice(props).iter().all(|field| {
+                match self.types.name_str(field.name) {
+                    "__proto__" => false,
+                    "toString" => {
+                        matches!(
+                            self.types.layout(field.ty),
+                            Some(Layout::Function(Callee::Body(_)))
+                        )
                     }
-                })
-            }
+                    _ => true,
+                }
+            }),
             _ => false,
         };
         if eligible
@@ -128,7 +126,7 @@ impl<'h> Solver<'h, '_> {
                     };
                     Some(CallTarget::Method(FunctionTarget::Direct(target)))
                 }
-                Some(Layout::Object { props, .. }) => {
+                Some(Layout::Record(props)) => {
                     if let Some((_, hook)) = self.types.named_field(props, 0, "toString") {
                         let origin = calls::CallOrigin::Callback(
                             expr.byte_offset().unwrap_or_default(),

@@ -235,7 +235,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(literal) = self.literal_type(expr) {
             return literal;
         }
-        let Some(Layout::Object { props, index }) = self.types.layout(stored) else {
+        let Some(Layout::Record(props)) = self.types.layout(stored) else {
             return stored;
         };
         let Some(pairs) = self.index.expressions.object_fields(expr) else {
@@ -258,6 +258,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     value;
             }
         }
-        refined.map_or(stored, |fields| self.types.object(&fields, index))
+        refined.map_or(stored, |fields| self.types.object(&fields, None))
     }
 }

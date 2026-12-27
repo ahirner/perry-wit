@@ -45,7 +45,10 @@ impl<'h> Solver<'h, '_> {
             Layout::Array(item) => !self.holds_integers(item),
             Layout::Tuple(_) | Layout::Promise(..) => true,
             Layout::Collection { class, .. } => class.record().is_some(),
-            Layout::Object { .. } | Layout::Function(_) | Layout::Instance { .. } => false,
+            Layout::Record(_)
+            | Layout::Dictionary(_)
+            | Layout::Function(_)
+            | Layout::Instance { .. } => false,
         };
         if !owns_layout {
             return ty;
@@ -75,11 +78,11 @@ impl<'h> Solver<'h, '_> {
     }
 
     fn declared_object(&mut self, ty: Ty) -> Option<Ty> {
-        let TyKind::Layout(Layout::Object { props, index }) = self.types.form(ty) else {
-            return None;
-        };
         if self.types.is_partial(ty)
-            || index.is_some() && !self.types.object_slice(props).is_empty()
+            || !matches!(
+                self.types.form(ty),
+                TyKind::Layout(Layout::Record(_) | Layout::Dictionary(_))
+            )
         {
             return None;
         }
@@ -95,9 +98,7 @@ impl<'h> Solver<'h, '_> {
     pub(super) fn declared_entry(&mut self, ty: Ty) -> Option<Ty> {
         let declared = self.declared_type(ty);
         match self.types.layout(declared) {
-            Some(Layout::Object { props, index }) if self.types.object_slice(props).is_empty() => {
-                index
-            }
+            Some(Layout::Dictionary(item)) => Some(item),
             _ => None,
         }
     }
@@ -297,11 +298,7 @@ impl<'h> Solver<'h, '_> {
                 self.types.carry(arm, carrier);
                 let stored = self.types.as_stored(record, &slots);
                 if stored != record {
-                    let layout = Layout::Object {
-                        props: stored,
-                        index: None,
-                    };
-                    self.types.store(arm, layout);
+                    self.types.store(arm, Layout::Record(stored));
                 }
             }
         }

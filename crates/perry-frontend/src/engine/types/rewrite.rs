@@ -30,8 +30,8 @@ impl TyKind {
 impl Layout {
     fn components(self, types: &TypeTable) -> Components<'_> {
         match self {
-            Self::Array(ty) | Self::Promise(ty, _) => (&[], &[], Some(ty)),
-            Self::Object { props, index } => (&[], types.object_slice(props), index),
+            Self::Array(ty) | Self::Dictionary(ty) | Self::Promise(ty, _) => (&[], &[], Some(ty)),
+            Self::Record(props) => (&[], types.object_slice(props), None),
             Self::Instance { fields, .. } => (&[], types.object_slice(fields), None),
             Self::Function(Callee::Declared { params, result, .. }) => {
                 (&[], types.object_slice(params), Some(result))
@@ -45,6 +45,7 @@ impl Layout {
         use Slot::*;
         let (items, props, last) = self.components(types);
         match slot {
+            Property(..) if matches!(self, Self::Dictionary(_)) => last,
             Property(i, name) if !matches!(self, Self::Function(_)) => {
                 Some(props[super::records::field_index(props, i, name)?].ty)
             }
@@ -61,7 +62,7 @@ impl ChildPairs {
         match (left, right) {
             (Array(_), Array(_))
             | (Promise(..), Promise(..))
-            | (Object { .. }, Object { .. })
+            | (Record(_) | Dictionary(_), Record(_) | Dictionary(_))
             | (Tuple(_), Tuple(_))
             | (Function(Callee::Declared { .. }), Function(Callee::Declared { .. })) => {}
             (Collection { class: a, .. }, Collection { class: b, .. }) if a == b => {}
@@ -204,7 +205,7 @@ fn try_map_slots<C: TypeContext + ?Sized, E>(
     mut layout: Layout,
     mut map: impl FnMut(&mut C, Slot, Ty) -> Result<Ty, E>,
 ) -> Result<Layout, E> {
-    if let Layout::Object { props, .. }
+    if let Layout::Record(props)
     | Layout::Instance { fields: props, .. }
     | Layout::Function(Callee::Declared { params: props, .. }) = &mut layout
     {
@@ -218,9 +219,7 @@ fn try_map_slots<C: TypeContext + ?Sized, E>(
         Layout::Array(slot)
         | Layout::Promise(slot, _)
         | Layout::Function(Callee::Declared { result: slot, .. })
-        | Layout::Object {
-            index: Some(slot), ..
-        } => *slot = map(ctx, Slot::Terminal, *slot)?,
+        | Layout::Dictionary(slot) => *slot = map(ctx, Slot::Terminal, *slot)?,
         Layout::Tuple(span) | Layout::Collection { slots: span, .. } => {
             let mut items = ctx.types().ty_slice(*span).to_vec();
             for (i, item) in items.iter_mut().enumerate() {
@@ -293,11 +292,10 @@ fn unmatched_parameters_never_consume_a_result() {
 }
 
 #[test]
-fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
+fn records_join_the_fields_of_one_name() {
     let mut types = TypeTable::new();
     let id = types.property("id", Ty::NUMBER, false);
     let label = types.property("label", Ty::STRING, true);
-    let extra = types.property("extra", Ty::BOOLEAN, false);
     let left = types.object(&[id, label], None);
     let right = types.object(&[label, id], None);
     assert_eq!(types.join(left, right), types.union(&[left, right]));
@@ -331,16 +329,4 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
             assert!(cases.contains(&Ty::NULL), "lost absent field in {cases:?}");
         }
     }
-
-    let a = types.object(&[id, label], Some(Ty::INT32));
-    let b = types.object(&[extra, id], Some(Ty::DYNAMIC));
-    let [one, other] = [a, b].map(|record| types.layout(record).unwrap());
-    let mut pairs = ChildPairs::new(one, other).expect("two records");
-    assert!(
-        std::iter::from_fn(|| pairs.next_match(&types))
-            .eq([(Ty::NUMBER, Ty::NUMBER), (Ty::INT32, Ty::DYNAMIC)])
-    );
-    let mapped = types.map_slots(one, Some(other), |_, slot, peer| peer.unwrap_or(slot));
-    let wide = types.object(&[id, label], Some(Ty::DYNAMIC));
-    assert_eq!(types.layout(wide), Some(mapped));
 }

@@ -240,7 +240,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             let result_ty = returned;
             self.instances[inst_id].partial_record_result = (self.types.is_open(result_ty)
-                && matches!(self.types.layout(result_ty), Some(Layout::Object { .. })))
+                && matches!(
+                    self.types.layout(result_ty),
+                    Some(Layout::Record(_) | Layout::Dictionary(_))
+                ))
             .then_some(result_ty);
             if view.is_async {
                 self.settle_async(inst_id, returned);

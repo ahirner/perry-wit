@@ -192,7 +192,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             return host;
         }
         match self.types.kind(written) {
-            TyKind::Union(_) | TyKind::Layout(Layout::Array(_) | Layout::Object { .. }) => {
+            TyKind::Union(_)
+            | TyKind::Layout(Layout::Array(_) | Layout::Record(_) | Layout::Dictionary(_)) => {
                 self.map_pairs(written, host, Self::inbound)
             }
             _ => ty,
@@ -251,7 +252,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if ChildPairs::new(layout, other).is_some() =>
             {
                 let optional: Vec<_> = match layout {
-                    Layout::Object { props, .. } => (self.types.object_slice(props).iter())
+                    Layout::Record(props) => (self.types.object_slice(props).iter())
                         .map(|field| field.optional)
                         .collect(),
                     _ => Vec::new(),

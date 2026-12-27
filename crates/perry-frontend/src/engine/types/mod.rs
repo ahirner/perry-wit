@@ -367,8 +367,12 @@ impl TypeTable {
     }
 
     pub(crate) fn object(&mut self, props: &[ObjectProp], index: Option<Ty>) -> Ty {
-        let props = self.intern_properties(props);
-        self.describe(Layout::Object { props, index })
+        let fields = self.intern_properties(props);
+        let layout = match index {
+            Some(item) => Layout::Dictionary(self.join_members(fields, item)),
+            None => Layout::Record(fields),
+        };
+        self.describe(layout)
     }
 
     /// The element type of an array, or the union of the elements of a tuple.

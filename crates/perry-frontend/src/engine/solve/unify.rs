@@ -229,13 +229,19 @@ impl<'h> Solver<'h, '_> {
         index: Option<&'h HirType>,
         actual: Ty,
     ) {
-        let Some(Layout::Object { props, index: held }) = self.types.layout(actual) else {
-            if actual == Ty::DYNAMIC {
+        let props = match self.types.layout(actual) {
+            Some(Layout::Record(props)) => props,
+            layout => {
+                let held = match layout {
+                    Some(Layout::Dictionary(item)) if item != Ty::NEVER => item,
+                    None if actual == Ty::DYNAMIC => actual,
+                    _ => return,
+                };
                 for ty in fields.map(|(_, ty)| ty).chain(index) {
-                    matcher.push(ty, scope, actual);
+                    matcher.push(ty, scope, held);
                 }
+                return;
             }
-            return;
         };
         let mut named = Vec::new();
         for (name, ty) in fields {
@@ -245,7 +251,7 @@ impl<'h> Solver<'h, '_> {
             }
         }
         let Some(index) = index else { return };
-        let mut entry = held.unwrap_or(Ty::NEVER);
+        let mut entry = Ty::NEVER;
         for position in 0..self.types.object_slice(props).len() {
             if !named.contains(&position) {
                 let value = self.types.object_slice(props)[position].ty;

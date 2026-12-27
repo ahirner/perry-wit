@@ -1048,7 +1048,8 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn object_props_of(&mut self, stripped: Ty) -> Option<Vec<ObjectProp>> {
         let props = match self.types.layout(stripped) {
-            Some(Layout::Object { props, .. }) => props,
+            Some(Layout::Record(props)) => props,
+            Some(Layout::Dictionary(_)) => return Some(Vec::new()),
             _ => return None,
         };
         let mut props = self.types.object_slice(props).to_vec();
@@ -1103,7 +1104,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             } else {
                 let (stripped, _) = self.types.strip_nullish(val_ty);
                 self.box_own_properties(stripped);
-                if let Some(Layout::Object { index: Some(_), .. }) = self.types.layout(stripped) {
+                if let Some(Layout::Dictionary(_)) = self.types.layout(stripped) {
                     is_dynamic = true;
                     continue;
                 }

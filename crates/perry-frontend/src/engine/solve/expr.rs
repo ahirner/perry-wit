@@ -21,7 +21,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let mut objects = Vec::new();
         for arm in self.types.alternatives(target).to_vec() {
-            if matches!(self.types.layout(arm), Some(Layout::Object { .. })) {
+            if matches!(
+                self.types.layout(arm),
+                Some(Layout::Record(_) | Layout::Dictionary(_))
+            ) {
                 objects.push(self.realize(Ty::BOTTOM, arm));
             }
         }
@@ -44,7 +47,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .collect();
         let target = self.types.strip_nullish(expected).0;
         match self.literal_arms(expr, &written, target)[..] {
-            [(_, props, None)] => Some(props),
+            [(_, fields)] => fields,
             _ => None,
         }
     }
@@ -54,21 +57,25 @@ impl<'h, 'a> Solver<'h, 'a> {
         expr: &'h Expr,
         written: &[ObjectProp],
         target: Ty,
-    ) -> Vec<(Ty, PropertiesId, Option<Ty>)> {
+    ) -> Vec<(Ty, Option<PropertiesId>)> {
         let record = self.types.object(written, None);
         let fresh = self.fresh_result_type(expr, record);
         let mut arms = Vec::new();
         for arm in self.types.alternatives(target).to_vec() {
             let shape = self.declared_type(arm);
-            let Some(Layout::Object { props, index }) = self.types.layout(shape) else {
-                continue;
+            let fields = match self.types.layout(shape) {
+                Some(Layout::Record(fields)) => Some(fields),
+                Some(Layout::Dictionary(_)) => None,
+                _ => continue,
             };
             let named = |field: &ObjectProp| {
-                let fields = self.types.object_slice(props);
-                fields.iter().any(|declared| declared.name == field.name)
+                fields.is_none_or(|fields| {
+                    let mut declared = self.types.object_slice(fields).iter();
+                    declared.any(|declared| declared.name == field.name)
+                })
             };
-            if (index.is_some() || written.iter().all(named)) && self.types.accepts(arm, fresh) {
-                arms.push((arm, props, index));
+            if written.iter().all(named) && self.types.accepts(arm, fresh) {
+                arms.push((arm, fields));
             }
         }
         arms

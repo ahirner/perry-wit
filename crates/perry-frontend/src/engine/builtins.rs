@@ -190,9 +190,12 @@ impl Binary {
         }
         if operands.contains(&Ty::DYNAMIC)
             || self.concatenates()
-                && operands
-                    .iter()
-                    .any(|&ty| matches!(types.layout(ty), Some(Layout::Object { .. })))
+                && operands.iter().any(|&ty| {
+                    matches!(
+                        types.layout(ty),
+                        Some(Layout::Record(_) | Layout::Dictionary(_))
+                    )
+                })
         {
             return if !self.concatenates()
                 && operands
@@ -445,7 +448,7 @@ pub(crate) fn property_type(types: &mut TypeTable, source: Ty, property: &str) -
                     .map_or(field.ty, Ty::integer_value),
             )
         }
-        TyKind::Layout(Layout::Object { .. }) | TyKind::Union(_)
+        TyKind::Layout(Layout::Record(_) | Layout::Dictionary(_)) | TyKind::Union(_)
             if let Read::Field(ty) = types.read_field(stripped, name, true) =>
         {
             Some(ty)
@@ -474,7 +477,7 @@ pub(crate) fn index_type(types: &mut TypeTable, object: Ty, position: Option<usi
         kind if let Some(ops) = kind.typed_array() => {
             Some(if ops.bigint() { Ty::BIGINT } else { Ty::NUMBER })
         }
-        TyKind::Layout(Layout::Object { .. }) => types.dictionary_item(stripped),
+        TyKind::Layout(Layout::Dictionary(item)) => Some(item),
         _ => None,
     }
 }

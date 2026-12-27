@@ -158,13 +158,7 @@ impl TypeTable {
             (wanted, kind) if wanted.scalar().is_some() && wanted.scalar() == kind.scalar() => {
                 self.join(expected, actual) == self.canonical(expected)
             }
-            (
-                TyKind::Layout(Layout::Object {
-                    props: required,
-                    index: keyed,
-                }),
-                TyKind::Layout(Layout::Object { props, index }),
-            ) => {
+            (TyKind::Layout(Layout::Record(required)), TyKind::Layout(Layout::Record(props))) => {
                 let mut fields = ChildPairs::fields(required, props);
                 while let Some((field, value)) = fields.next_left(self) {
                     let fits = match value {
@@ -180,16 +174,23 @@ impl TypeTable {
                         return false;
                     }
                 }
-                keyed.is_none_or(|wanted| {
-                    let mut values: Vec<_> = self
-                        .object_slice(props)
-                        .iter()
-                        .map(|field| field.ty)
-                        .collect();
-                    values.extend(index);
-                    values.into_iter().all(|value| accepts(self, wanted, value))
-                })
+                true
             }
+            (TyKind::Layout(Layout::Record(required)), TyKind::Layout(Layout::Dictionary(_))) => {
+                self.object_slice(required)
+                    .iter()
+                    .all(|field| field.optional)
+            }
+            (TyKind::Layout(Layout::Dictionary(wanted)), TyKind::Layout(Layout::Record(props))) => {
+                let values: Vec<_> = (self.object_slice(props).iter())
+                    .map(|field| field.ty)
+                    .collect();
+                (values.into_iter()).all(|value| accepts(self, wanted, value))
+            }
+            (
+                TyKind::Layout(Layout::Dictionary(wanted)),
+                TyKind::Layout(Layout::Dictionary(item)),
+            ) => accepts(self, wanted, item),
             (
                 wanted @ TyKind::Layout(Layout::Collection { class, .. }),
                 kind @ TyKind::Layout(Layout::Collection { class: other, .. }),

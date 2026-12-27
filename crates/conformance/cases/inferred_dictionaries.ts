@@ -68,3 +68,17 @@ const extended = (source: { count: number } | null, key: string) => {
 console.log(JSON.stringify(extended({ count: 6 }, "added")), JSON.stringify(extended(null, "added")));
 
 export {};
+
+{
+  type Shape =
+    | { kind: "circle"; radius: number; [key: string]: unknown }
+    | { kind: "square"; width: number; [key: string]: unknown };
+  const area = (shape: Shape) => (shape.kind === "circle" ? shape.radius * 3 : shape.width ** 2);
+  const nodes: { first: { n: number }; [key: string]: { n: number } } = { first: { n: 1 } };
+  nodes.last = nodes.first;
+  nodes[["fi", "rst"].join("")].n++;
+  const counts: { total: number; [key: string]: number | string } = { total: 1 };
+  (counts as any).done = true;
+  console.log("named-dictionaries", area({ kind: "circle", radius: 2 }), area({ kind: "square", width: 3, id: 1 }),
+    nodes.last.n, JSON.stringify(nodes), counts.done, counts.total + 1);
+}

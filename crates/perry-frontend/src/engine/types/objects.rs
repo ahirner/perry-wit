@@ -31,7 +31,8 @@ enum Shape {
     Tuple,
     Promise,
     Collection(Collection),
-    Record(Vec<(NameId, bool)>, bool),
+    Record(Vec<(NameId, bool)>),
+    Dictionary,
     Instance(ClassInstId),
     Unknown,
 }
@@ -414,12 +415,12 @@ impl TypeTable {
             Some(Layout::Tuple(_)) => Shape::Tuple,
             Some(Layout::Promise(..)) => Shape::Promise,
             Some(Layout::Collection { class, .. }) => Shape::Collection(class),
-            Some(Layout::Object { props, index }) => Shape::Record(
+            Some(Layout::Record(props)) => Shape::Record(
                 (self.object_slice(props).iter())
                     .map(|field| (field.name, field.optional))
                     .collect(),
-                index.is_some(),
             ),
+            Some(Layout::Dictionary(_)) => Shape::Dictionary,
             Some(Layout::Instance { class, .. }) => Shape::Instance(class),
             Some(Layout::Function(_)) | None => Shape::Unknown,
         };
@@ -449,21 +450,15 @@ impl TypeTable {
                 let (a, b) = (self.ty_slice(a), self.ty_slice(b));
                 a.len() == b.len() && !(a.iter().zip(b)).any(|(&a, &b)| self.excludes(a, b))
             }
-            (
-                Layout::Object { props, index },
-                Layout::Object {
-                    props: other,
-                    index: entry,
-                },
-            ) => {
+            (Layout::Record(props), Layout::Record(other)) => {
                 let (fields, others) = (self.object_slice(props), self.object_slice(other));
-                index.is_some() == entry.is_some()
-                    && fields.len() == others.len()
+                fields.len() == others.len()
                     && fields.iter().enumerate().all(|(i, field)| {
                         self.matching_field(other, i, field.name)
                             .is_some_and(|(_, other)| !self.excludes(field.ty, other.ty))
                     })
             }
+            (Layout::Dictionary(_), Layout::Dictionary(_)) => true,
             (
                 Layout::Collection { class, slots },
                 Layout::Collection {

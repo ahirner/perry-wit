@@ -1,4 +1,4 @@
-use crate::{adapters::{Kind, form, items, props}, algebra::settles, form::{Content, admits, any, alternatives, distinct, fits, gathers, holds_all, identified, joins, known, within}, records::carries};
+use crate::{adapters::{Kind, form, items, props}, algebra::settles, form::{Content, admits, any, alternatives, distinct, fits, gathers, holds_all, identified, joins, known, within}, records::{carries, collects_fields}};
 verus! {
 broadcast use { crate::adapters::sound, crate::form::laws::lists, laws::later, laws::chained, laws::unchanged, laws::queued, laws::scalar };
 pub(crate) use laws::stores;
@@ -6,7 +6,7 @@ use laws::boxed;
 /// Two layouts that one object can have.
 pub(super) open spec fn of_one_object(a: Layout, b: Layout) -> bool {
     TyKind::Layout(a).sound() && TyKind::Layout(b).sound() && match (a, b) {
-        (Layout::Object { .. }, Layout::Object { .. }) | (Layout::Promise(..), Layout::Promise(..)) => true,
+        (Layout::Record(_) | Layout::Dictionary(_), Layout::Record(_) | Layout::Dictionary(_)) | (Layout::Promise(..), Layout::Promise(..)) => true,
         (Layout::Collection { class: b, slots: x }, Layout::Collection { class: c, slots: y }) => b == c && items(x).len() == items(y).len(),
         (Layout::Instance { class: a, .. }, Layout::Instance { class: b, .. }) => a == b,
         _ => a.lists() && b.lists(),
@@ -22,8 +22,9 @@ pub(crate) open spec fn widens(list: Seq<Ty>, a: Layout, j: Layout) -> bool {
         (Layout::Tuple(x), Layout::Tuple(y)) => pairwise(list, items(x), items(y), items(x).len() as int) && items(x).len() == items(y).len(),
         (Layout::Collection { class: b, slots: x }, Layout::Collection { class: c, slots: y }) => b == c && pairwise(list, items(x), items(y), items(x).len() as int) && items(x).len() == items(y).len(),
         (Layout::Promise(x, r), Layout::Promise(y, q)) => stores(list, x, y) && within(r, q),
-        (Layout::Object { props: x, index: i }, Layout::Object { props: y, index: k }) =>
-            carries(list, props(x), props(y)) && (i matches Some(e) ==> k matches Some(f) && stores(list, e, f)),
+        (Layout::Record(x), Layout::Record(y)) => carries(list, props(x), props(y)),
+        (Layout::Record(x), Layout::Dictionary(y)) => collects_fields(list, props(x), props(x).len() as int, y),
+        (Layout::Dictionary(x), Layout::Dictionary(y)) => stores(list, x, y),
         (Layout::Instance { class: b, fields: x }, Layout::Instance { class: c, fields: y }) => b == c && carries(list, props(x), props(y)),
         _ => a == j,
     }

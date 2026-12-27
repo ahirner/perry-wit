@@ -167,20 +167,11 @@ impl Shapes<'_, Preparing<'_>> {
                 self.positional_record(ctx, RecordKind::Tuple, fields)?
                     .into()
             }
-            TyKind::Layout(Layout::Object { props, index: None }) => {
+            TyKind::Layout(Layout::Record(props)) => {
                 let props = self.types.source.carrier(ty).unwrap_or(props);
                 self.structural_record(ctx, props)?
             }
-            TyKind::Layout(Layout::Object {
-                props,
-                index: Some(index),
-            }) => {
-                if self.types.source.object_slice(props).is_empty() {
-                    dict(self, index, visiting)?
-                } else {
-                    perry_mir::JsonType::get(ctx).into()
-                }
-            }
+            TyKind::Layout(Layout::Dictionary(item)) => dict(self, item, visiting)?,
             TyKind::Union(_) if let Some(callable) = self.callable_type(ctx, ty)? => callable,
             TyKind::Caught(_) => perry_mir::ExceptionType::get(ctx).into(),
             TyKind::Layout(Layout::Collection { class, slots }) => {

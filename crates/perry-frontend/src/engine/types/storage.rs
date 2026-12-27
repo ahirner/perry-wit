@@ -26,8 +26,8 @@ impl TyKind {
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.storage(ty)))]
     pub(super) fn storage(self, ty: Ty) -> Option<Storage> {
         match self {
-            Self::Layout(Layout::Object { index: None, .. }) => Some(Storage::Record),
-            Self::Layout(Layout::Object { .. }) => Some(Storage::Dictionary),
+            Self::Layout(Layout::Record(_)) => Some(Storage::Record),
+            Self::Layout(Layout::Dictionary(_)) => Some(Storage::Dictionary),
             Self::Layout(Layout::Array(_)) => Some(Storage::Array),
             Self::Layout(Layout::Tuple(_)) => Some(Storage::Tuple(ty)),
             Self::Layout(Layout::Collection { class, .. }) => Some(Storage::Collection(class)),
