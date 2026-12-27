@@ -155,6 +155,8 @@ pub(super) enum Selector {
     /// A descriptor definition (`Object.defineProperty` / `Reflect.defineProperty`) can install
     /// non-default attributes or accessors that fixed record or array layouts cannot represent.
     Reconfigured(Property),
+    /// The storage that a write through a value of unknown type needs.
+    Reshaped(Needs),
     /// Only the caller can establish whether a symbolic input has this property.
     Lookup(Probe),
     Has(Property),
@@ -226,7 +228,7 @@ pub(super) struct Body {
 impl Body {
     /// Boxed functions, constructors and host entries can run without a call edge.
     #[cfg_attr(verus_keep_ghost, verus_spec(returns detached(*self)))]
-    fn is_detached(&self) -> bool {
+    pub(super) fn is_detached(&self) -> bool {
         self.invocation.boxed() || self.constructor || self.hosted
     }
 
@@ -526,7 +528,7 @@ impl Selector {
 }
 
 /// What the storage of an object needs after a write.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) struct Needs {
     /// The least length of a list that the write neither resizes nor leaves with a hole.
@@ -654,14 +656,10 @@ impl Provenance {
         Self::Known(Members::One(id))
     }
 
+    /// Whether the value can be an object that the origin does not list.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures if out { may_be(self, None) } else { forall |object: Option<OriginId>| #[trigger] may_be(self, object) ==> lists(self, object) }))]
     pub(super) fn is_open(self) -> bool {
         matches!(self, Self::Open(_))
-    }
-
-    /// Whether a write to the value can change an object that its origin does not list.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures if out { may_be(self, None) } else { forall |object: Option<OriginId>| #[trigger] may_be(self, object) ==> lists(self, object) }))]
-    pub(super) fn changes_unlisted(self, text: bool) -> bool {
-        !text
     }
 }
 

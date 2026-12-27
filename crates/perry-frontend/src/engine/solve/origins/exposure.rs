@@ -1,7 +1,7 @@
 //! Exposed storage is indexed in the scope that can name it. Calls substitute
 //! those names before a retained operation can reach the caller's objects.
 use super::*;
-use crate::engine::types::PropertiesId;
+use crate::engine::{solve::property::Needs, types::PropertiesId};
 
 impl Solver<'_, '_> {
     #[inline]
@@ -151,11 +151,10 @@ impl Solver<'_, '_> {
                     };
                     self.reshape(named, needs);
                 }
-                None if self.runs_natively(owner) => {}
                 None => {
-                    let text = self.holds_parsed_text(base.origin);
-                    if base.origin.changes_unlisted(text) {
-                        self.reshape_dynamic(key);
+                    let needs = key.dynamic_needs(self.types);
+                    if needs != Needs::default() {
+                        self.require_storage(base.origin, needs);
                     }
                 }
             }
@@ -163,14 +162,33 @@ impl Solver<'_, '_> {
         self.publish_write(owner, base, key, value);
     }
 
-    fn holds_parsed_text(&self, origin: Provenance) -> bool {
-        let Provenance::Known(members) = origin else {
-            return false;
-        };
-        let mut ids = members.walk();
-        members != Members::Empty
-            && std::iter::from_fn(|| ids.next(&self.facts.origins.sets))
-                .all(|id| self.created_data(id) == Some(DataSource::Text))
+    /// Gives every object that the bases can be the storage that a write to it needs.
+    pub(super) fn require_storage(&mut self, bases: Provenance, needs: Needs) {
+        if bases.is_open() {
+            self.reshape_dynamic(needs);
+        }
+        self.for_origins(bases, |solver, base| {
+            let name = solver.facts.origins.objects[base].name;
+            if matches!(name, Origin::Alloc(_)) {
+                if let Some(object) = solver.allocated_object(base) {
+                    solver.reshape(object, needs);
+                } else if solver.created_data(base).is_none() {
+                    solver.reshape_dynamic(needs);
+                }
+                return;
+            }
+            let slot = solver
+                .facts
+                .slot(Target::Named(base), Selector::Reshaped(needs));
+            solver.record_timing(Fact::Storage(slot));
+            solver
+                .facts
+                .write_slot(solver.types, slot, Value::scalar(Ty::VOID));
+            let body = solver.facts.origins.owner(name);
+            if solver.body(body).is_detached() {
+                solver.reshape_dynamic(needs);
+            }
+        });
     }
 
     /// The effect carries the element after conversion to a fixed array view.
@@ -320,12 +338,6 @@ impl Solver<'_, '_> {
             }
             if let Some(property) = key.reconfigured() {
                 solver.reconfigure(base, property);
-            }
-            if let Origin::Input(input, Port::Parameter(_) | Port::Receiver) =
-                solver.facts.origins.objects[base].name
-                && solver.instances[input].invocation.boxed()
-            {
-                solver.reshape_dynamic(key);
             }
             if !solver.facts.write_slot(solver.types, slot, value) {
                 return;

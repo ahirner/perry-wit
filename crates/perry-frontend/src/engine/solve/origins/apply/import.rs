@@ -620,6 +620,10 @@ impl Solver<'_, '_> {
                 }
                 continue;
             }
+            if let Selector::Reshaped(needs) = key {
+                self.require_storage(base, needs);
+                continue;
+            }
             let (value, delivery) = self.import_value(app, slot);
             if let Some(object) = dest_alloc {
                 if let Some(expected) =

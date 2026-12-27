@@ -408,9 +408,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// A write to a dynamic object can reach every object that dynamic code reaches.
-    pub(super) fn reshape_dynamic(&mut self, write: property::Selector) {
-        let needs = self.dynamic_needs.join(write.dynamic_needs(self.types));
+    /// A write to an unknown object can reach every object that dynamic code reaches.
+    pub(super) fn reshape_dynamic(&mut self, needs: property::Needs) {
+        let needs = self.dynamic_needs.join(needs);
         if needs == self.dynamic_needs {
             return;
         }
