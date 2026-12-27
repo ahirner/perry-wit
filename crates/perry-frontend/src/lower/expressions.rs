@@ -840,11 +840,6 @@ impl<'s> FunctionBuilder<'s, '_> {
     fn await_(&mut self, ctx: &mut Context, promise: &'s Expr) -> Result<Value> {
         ensure_unsupported!(self.is_async, "await is only valid in async functions");
         let promise = self.expression(ctx, promise)?;
-        let present = present_type(ctx, promise.get_type(ctx));
-        ensure_unsupported!(
-            !present.deref(ctx).is::<JsonType>(),
-            "await does not support dynamic values yet"
-        );
         let promise = self.as_promise_value(ctx, promise)?;
         self.adopt(ctx, promise)
     }

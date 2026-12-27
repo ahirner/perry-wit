@@ -333,10 +333,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(args) = call.args.plain()
             && hir_compat::is_array_insertion(name)
         {
-            if self.push_values(s.inst, stripped, args, &arg_tys) {
+            let boxed = self.is_boxed(stripped);
+            if self.push_values(s.inst, stripped, args, &arg_tys) && !boxed {
                 return Ok(Ty::NUMBER);
             }
-            if stripped == Ty::DYNAMIC {
+            if boxed {
                 let base = self.operand(object);
                 for arg in args {
                     let item = self.operand(arg);

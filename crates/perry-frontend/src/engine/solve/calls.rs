@@ -173,7 +173,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .or(entry)
                 .and_then(|ty| self.types.literal_context(ty));
             let ty = self.eval_expected(s, expr, context)?;
-            let ty = self.escaping_type(ty);
+            self.share_slot(ty);
             // An object the runtime module makes, such as an iterator result, holds values the
             // program already reaches.
             if !self.runs_natively(s.inst) {

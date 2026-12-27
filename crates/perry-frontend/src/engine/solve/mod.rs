@@ -457,32 +457,13 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn write_loc(&mut self, loc: LocId, value: Ty) -> bool {
         let value = self.realize(self.held(loc), value);
         let changed = self.facts.write(self.types, loc, value);
-        self.box_members(loc);
+        self.share_slot(self.held(loc));
         changed
     }
 
     fn box_outgrown(&mut self) {
         while let Some(ty) = self.types.take_outgrown() {
             self.make_dynamic(ty);
-        }
-    }
-
-    fn box_members(&mut self, loc: LocId) {
-        let held = self.held(loc);
-        if self.shared_slot(held) != held {
-            self.facts.write(self.types, loc, Ty::DYNAMIC);
-        }
-    }
-
-    /// The type of a slot that holds the members of `ty`. Members without a common native
-    /// representation are boxed, so that a reference keeps its identity.
-    pub(super) fn shared_slot(&mut self, ty: Ty) -> Ty {
-        if matches!(self.types.form(ty), TyKind::Union(_))
-            && (self.escaping_type(ty) == Ty::DYNAMIC || self.boxed_members(ty))
-        {
-            Ty::DYNAMIC
-        } else {
-            ty
         }
     }
 
@@ -507,7 +488,10 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn box_slots(&mut self, object: Ty) {
         if self.types.object_of(object).is_some() {
-            self.map_object(object, Self::shared_slot);
+            let slots: Vec<_> = self.types.children(self.types.kind(object)).collect();
+            for slot in slots {
+                self.share_slot(slot);
+            }
         }
     }
 

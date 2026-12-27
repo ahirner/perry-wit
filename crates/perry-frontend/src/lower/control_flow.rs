@@ -428,6 +428,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
         item: Option<TypeHandle>,
     ) -> Result<Input> {
+        let ty = value.get_type(ctx);
+        if ty.deref(ctx).is::<NeverType>() {
+            let items = ArrayType::get(ctx, ty).into();
+            return self.fit(ctx, value, items).map(Input::LiveArray);
+        }
         Ok(match kind(ctx, value)? {
             Kind::Array => Input::LiveArray(value),
             kind if let Some(ops) = kind.typed_array() => Input::TypedArray(value, ops),

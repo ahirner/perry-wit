@@ -18,12 +18,9 @@ impl TypeTable {
         members: &[Ty],
         reflective: impl Fn(ClassInstId) -> bool,
     ) -> UnionFamily {
-        let boxed = members.iter().any(|&member| {
-            self.caught_reason(member).is_some()
-                || members.len() > 1 && self.kind(member).iterator_view().is_some()
-                || self.boxed_member(member, &reflective)
-        });
-        if boxed {
+        if members.iter().any(|&member| {
+            self.caught_reason(member).is_some() || self.boxed_member(member, &reflective)
+        }) {
             UnionFamily::Boxed
         } else {
             self.shared_storage(members)

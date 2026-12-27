@@ -146,10 +146,11 @@ impl Solver<'_, '_> {
         key: Selector,
         value: Value,
     ) {
+        let boxed = self.is_boxed(base.ty);
         for ty in self.types.alternatives(base.ty).to_vec() {
             match self.types.receivers(ty) {
                 Some(named) => {
-                    let needs = if named == ty {
+                    let needs = if named == ty && !boxed {
                         key.needs(self.types)
                     } else {
                         key.dynamic_needs(self.types)
@@ -214,6 +215,12 @@ impl Solver<'_, '_> {
                 value.ty = element;
             }
         }
+        self.types.keep_records(base.ty);
+        self.for_origins(base.origin, |solver, base| {
+            if let Some(record) = solver.allocation_record(base) {
+                solver.types.keep_records(record);
+            }
+        });
         let origin = base.origin;
         let target = match origin {
             Provenance::Known(Members::One(id))

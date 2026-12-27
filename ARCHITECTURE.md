@@ -71,7 +71,7 @@ Lowering chooses a local, a module slot or a shared cell. A [binding](docs/src/s
 
 **A type names the object, and the object has the layout.** The type of a function, class instance, array, tuple, record, dictionary, collection, iterator or promise is its location. A location holds one layout, whose slots hold types again and can name any object, including the one that owns the slot. An interface or an alias of a record names one location for each list of its type arguments, and its slots are resolved after the name. Any other written type describes a value without naming an object. A slot that receives a described value creates the object. Descriptions with equal slots are one type, also after the objects in those slots became one. An array has the location of the expression that creates it.
 
-A write joins the value into the slot of the object, so every view reads the widened slot. Objects that meet in one slot become one. Their slots and their declared types join, and every type that named one of them names the object that remains. Records become one if their fields match and no literal field tells them apart, which keeps the arms of a tagged union separate. A tuple becomes a list if it meets an array or a write can resize it. An iterator and its collection hold the same slots. A slot becomes dynamic if it receives objects without a common native representation or more than 256 objects. Dynamic code writes into the same native storage and throws a `TypeError` for a value that the slot cannot hold.
+A write joins the value into the slot of the object, so every view reads the widened slot. Objects that meet in one slot become one. Their slots and their declared types join, and every type that named one of them names the object that remains. Records become one if their fields match and no literal field tells them apart, which keeps the arms of a tagged union separate. A tuple becomes a list if it meets an array or a write can resize it. An iterator and its collection hold the same slots. A slot names every object that it receives. It becomes dynamic only if a dynamic value or more than 256 objects reach it. Dynamic code writes into the same native storage and throws a `TypeError` for a value that the slot cannot hold.
 
 The specialization key of a call describes the structure of its arguments. A call that finds an existing specialization makes its arguments one with the objects that the parameters name. The argument of a recursive call that contains the argument of an outer call becomes one object with it, which then contains itself.
 
@@ -157,7 +157,8 @@ Dictionaries lower to arrays of key-value entry records, or to a dynamic object 
 - **Discriminated object unions** can share a native record. The omitted-property sentinel marks fields absent from an arm.
 - **WIT variants** use their declared case and payload layout.
 - **Arrays, promises, and built-ins** can reuse a native layout when all arms share it.
-- **Mixed unions** of arrays, dictionaries, and scalars use boxed values.
+- **Mixed unions** of objects without a common native representation use boxed values. A box refers to the native object, so a read that expects the layout of one member takes the object out of the box and throws a `TypeError` for another member.
+- **Tagged records** with a payload become a variant only if no code changes a member in place or takes it out of a box.
 
 ## Optimization
 

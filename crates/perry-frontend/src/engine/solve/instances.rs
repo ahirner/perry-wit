@@ -298,7 +298,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let norm = self.types.normalize_for_storage(self.types[id]);
                         self.types.join(acc, norm)
                     });
-                    let elem = self.escaping_type(elem);
+                    self.share_slot(elem);
                     if elem == Ty::DYNAMIC {
                         for id in extra_args {
                             self.make_dynamic(self.types[id]);

@@ -288,7 +288,8 @@ impl<'h> Solver<'h, '_> {
             }
         }
         if overridden
-            || self.types.kind(source).dynamic_view().is_some()
+            || (self.types.alternatives(source).iter())
+                .any(|&arm| self.types.kind(arm).dynamic_view().is_some())
             || matches!(source, Ty::DYNAMIC | Ty::OPEN)
                 && (self
                     .facts

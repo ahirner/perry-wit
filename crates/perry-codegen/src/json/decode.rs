@@ -67,6 +67,23 @@ impl FunctionLowering<'_, '_> {
         Ok(())
     }
 
+    pub(crate) fn json_unbox(
+        &mut self,
+        ctx: &mut Context,
+        op: pliron::context::Ptr<Operation>,
+    ) -> Result<()> {
+        let ty = op.deref(ctx).get_result(0).get_type(ctx);
+        let source = self.operand(ctx, op, 0)?;
+        let schema = self.layout_descriptor(ctx, ty)?;
+        let schema = self.i32_const(ctx, schema as i32);
+        let bits = self.runtime(ctx, Runtime::JsonUnbox, vec![source, schema]);
+        let status = self.runtime(ctx, Runtime::Status, vec![]);
+        self.throw_status_if(ctx, status, status);
+        let value = self.repack_bits(ctx, bits, crate::repr::wasm_type(ctx, ty)?);
+        self.define(ctx, op, value);
+        Ok(())
+    }
+
     fn json_result(&mut self, graph_numbers: bool) -> u32 {
         let data = &mut self.state.data;
         *self.state.json_results[usize::from(graph_numbers)].get_or_insert_with(|| {

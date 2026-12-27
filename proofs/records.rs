@@ -36,11 +36,6 @@ pub(super) open spec fn overlays(earlier: Option<ObjectProp>, copied: ObjectProp
     &&& out.optional == (leaves && (earlier matches Some(field) ==> field.optional))
     &&& if leaves { earlier matches Some(field) ==> within(field.ty, out.ty) } else { out.ty == copied.ty }
 }
-/// Exactly the fields with a boxed slot are boxed. The others keep their types.
-pub(crate) open spec fn boxes(a: Seq<ObjectProp>, slots: Seq<ObjectProp>, b: Seq<ObjectProp>) -> bool {
-    b.len() <= a.len() && forall |i: int| #![trigger b[i]] 0 <= i < b.len() ==> b[i] == if boxed(slots, a[i].name) { ObjectProp { ty: Ty::DYNAMIC, ..a[i] } } else { a[i] }
-}
-pub(crate) open spec fn boxed(slots: Seq<ObjectProp>, name: NameId) -> bool { exists |k: int| 0 <= k < slots.len() && (#[trigger] slots[k]).name == name && slots[k].ty == Ty::DYNAMIC }
 pub(crate) mod laws {
     use super::*;
     pub(crate) open spec fn fields(kind: TyKind) -> Seq<ObjectProp> { match kind { TyKind::Layout(Layout::Record(p) | Layout::Instance { fields: p, .. }) => props(p), _ => seq![] } }

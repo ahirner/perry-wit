@@ -161,16 +161,11 @@ fn reduce(t: &mut TypeTable, members: &mut Vec<Ty>) -> Option<Ty> {
         regex: None,
         caught: None,
     };
-    let (mut promises, mut values, mut objects) = (false, false, 0);
-    let mut kept = 0;
-    #[cfg_attr(verus_keep_ghost, verus_spec(invariant reducing(old(members)@, members@, i as int, kept as int, merged), named(old(members)@) ==> !promises && objects == 0, objects <= i, t.extends(old(t))))]
+    let (mut kept, mut objects) = (0, 0);
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant reducing(old(members)@, members@, i as int, kept as int, merged), named(old(members)@) ==> objects == 0, objects <= i, t.extends(old(t))))]
     for i in 0..members.len() {
         let ty = members[i];
         let kind = t.kind(ty);
-        if ty.absence().is_none() {
-            promises |= kind.is_promise();
-            values |= !kind.is_promise();
-        }
         if merged.absorb(t, ty) {
             continue;
         }
@@ -185,7 +180,7 @@ fn reduce(t: &mut TypeTable, members: &mut Vec<Ty>) -> Option<Ty> {
         kept += 1;
     }
     members.truncate(kept);
-    if promises && values || objects > MAX_OBJECT_ARMS {
+    if objects > MAX_OBJECT_ARMS {
         return Some(Ty::DYNAMIC);
     }
     merged.restore(t, members);

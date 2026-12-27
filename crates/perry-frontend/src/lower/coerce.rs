@@ -254,8 +254,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         let source = present_type(ctx, ty);
         let wanted = present_type(ctx, target);
         if ty.deref(ctx).is::<JsonType>() && !target.deref(ctx).is::<ExceptionType>() {
-            if perry_mir::JsonSchema::unboxes(ctx, target) {
-                return self.decode_json(ctx, value, target);
+            if perry_mir::JsonSchema::supports_descriptor(ctx, target) {
+                return self.unbox_json(ctx, value, target);
             }
             if target.deref(ctx).is::<perry_mir::DateType>() {
                 return Ok(self.intrinsic(ctx, Intrinsic::JsonDate, vec![value]));

@@ -24,6 +24,8 @@ struct Object {
     /// Origins list every value that is this object, unknown code holds none of them, and the
     /// layout of a record shows every property.
     listed: bool,
+    /// Code changes the record in place or takes it out of a box. A variant can do neither.
+    keeps_record: bool,
     /// The machine record, with the fields of every object that meets this one in a slot.
     carrier: Option<PropertiesId>,
 }
@@ -101,6 +103,7 @@ impl TypeTable {
             annotation,
             shared: false,
             listed: false,
+            keeps_record: false,
             carrier: None,
         });
         let ty = self.intern_kind(TyKind::At(object));
@@ -326,6 +329,18 @@ impl TypeTable {
         }
     }
 
+    pub(in crate::engine) fn keep_records(&mut self, ty: Ty) {
+        for arm in self.alternatives(ty).to_vec() {
+            if let Some(object) = self.object_of(arm) {
+                self.objects.rows[object].keeps_record = true;
+            }
+        }
+    }
+
+    pub(in crate::engine) fn keeps_record(&self, ty: Ty) -> bool {
+        (self.object_of(ty)).is_some_and(|object| self.objects.rows[object].keeps_record)
+    }
+
     /// Join `layout` into the object that `ty` names.
     pub(in crate::engine) fn store(&mut self, ty: Ty, layout: Layout) {
         debug_assert!(
@@ -533,7 +548,9 @@ impl TypeTable {
         let retired = &mut self.objects.rows[alias];
         let (layout, ty) = (retired.layout, retired.ty);
         let (annotation, shared, listed) = (retired.annotation, retired.shared, retired.listed);
+        let keeps_record = retired.keeps_record;
         self.objects.rows[root].shared |= shared;
+        self.objects.rows[root].keeps_record |= keeps_record;
         if !listed {
             self.unlist(kept);
         }

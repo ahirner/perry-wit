@@ -267,14 +267,20 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(())
     }
 
+    /// Whether a slot of type `ty` holds a boxed value, which the runtime reads and writes.
+    pub(super) fn is_boxed(&self, ty: Ty) -> bool {
+        matches!(self.types.form(ty), TyKind::Dynamic | TyKind::Union(_)) && self.boxed_members(ty)
+    }
+
     pub(super) fn boxed_members(&self, ty: Ty) -> bool {
         use crate::engine::types::UnionFamily;
         let reflective = |id: ClassInstId| self.class_insts[id].mode.reflective();
         let TyKind::Union(span) = self.types.kind(ty) else {
             return self.types.boxed_member(ty, reflective);
         };
-        let members = self.types.ty_slice(span);
-        self.types.union_family(members, reflective) == UnionFamily::Boxed
+        let mut members = self.types.ty_slice(span).to_vec();
+        members.retain(|&member| member != Ty::NULL && member != Ty::VOID);
+        self.types.union_family(&members, reflective) == UnionFamily::Boxed
     }
 
     pub(super) fn record_shape(&mut self, ty: Ty) -> Option<Ty> {
@@ -977,7 +983,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         key: hir_compat::MemberKey<'h>,
     ) -> Result<Ty> {
         let ty = self.eval_key(s, key)?;
-        if obj_ty == Ty::DYNAMIC {
+        if self.is_boxed(obj_ty) {
             self.record_key(s.inst, obj_ty, (key, ty), MemberRead::Integrity);
         }
         self.note_protocol_write(s.inst, key.expression(), ty);
@@ -990,7 +996,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }) {
             self.make_dynamic(obj_ty);
         }
-        if obj_ty == Ty::DYNAMIC || self.empty_record(obj_ty) {
+        if self.is_boxed(obj_ty) || self.empty_record(obj_ty) {
             self.note_dynamic_mutation(s.inst);
         }
         self.note_element_write(obj_ty);
@@ -1103,7 +1109,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             if let Some(key) = hir_compat::static_property(part) {
                 self.record_coercion(s.inst, val_expr, val_ty, Ty::DYNAMIC);
-                let val_ty = self.escaping_type(val_ty);
+                self.share_slot(val_ty);
                 let norm = self.types.normalize_for_storage(val_ty);
                 let field = self.types.property(key, norm, false);
                 if let Some(ex) = props.iter_mut().find(|p| p.name == field.name) {

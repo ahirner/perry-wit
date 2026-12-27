@@ -437,6 +437,9 @@ impl FunctionLowering<'_, '_> {
         {
             return self.json_decode(ctx, op);
         }
+        if Operation::is_op::<perry_mir::JsonUnboxOp>(op, ctx) {
+            return self.json_unbox(ctx, op);
+        }
         if Operation::get_op::<JsonStringifyOp>(op, ctx).is_some()
             || Operation::is_op::<perry_mir::JsonBoxOp>(op, ctx)
             || Operation::is_op::<perry_mir::NativeJsonOp>(op, ctx)

@@ -66,14 +66,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return Ok(value);
             };
             let target = b.shapes.resolved_binding(ty)?.carrier;
-            // A guard can select a tagged payload or remove absence. It cannot
-            // change an array's element layout or reinterpret another object.
-            if perry_mir::value_tag(ctx, present_type(ctx, target)).is_some() {
-                b.fit(ctx, value, target).map(Some)
-            } else if value.get_type(ctx).deref(ctx).is::<JsonType>()
-                && perry_mir::JsonSchema::supports_descriptor(ctx, target)
+            // A guard can take an object out of a box, select a tagged payload or remove absence.
+            // It cannot change an array's element layout or reinterpret another object.
+            if value.get_type(ctx).deref(ctx).is::<JsonType>()
+                || perry_mir::value_tag(ctx, present_type(ctx, target)).is_some()
             {
-                b.decode_json(ctx, value, target).map(Some)
+                b.fit(ctx, value, target).map(Some)
             } else if perry_mir::absence(ctx, target).is_none() {
                 b.defined(ctx, value).map(Some)
             } else {

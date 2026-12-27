@@ -283,10 +283,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         } else if declared.is_none_or(|ty| !self.fixes_slot(ty)) {
             let placed = declared.map_or(val_ty, |declared| self.stored_layout(declared, val_ty));
-            let escaping = self.escaping_type(placed);
-            let incoming = self.types.normalize_for_storage(escaping);
+            let incoming = self.types.normalize_for_storage(placed);
             let joined = self.types.join(existing, incoming);
-            let joined = self.shared_slot(joined);
             self.write_local_value(s, lidx, joined)?;
         }
         Ok(())
@@ -718,7 +716,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     LogicalOp::And => r,
                 };
                 let res = builtins::logical_result(self.types, *op, l, r);
-                let res = self.escaping_type(res);
+                self.share_slot(res);
                 self.record_site(s.inst, expr, SiteResolution::ResultType(res));
                 self.record_coercion(s.inst, left, l, res);
                 self.record_coercion(s.inst, right, r, res);
@@ -749,7 +747,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 then_ty = self.contextual_branch(then_expr, then_ty, else_ty);
                 else_ty = self.contextual_branch(else_expr, else_ty, then_ty);
                 let joined = self.types.join(then_ty, else_ty);
-                let joined = self.escaping_type(joined);
+                self.share_slot(joined);
                 self.record_site(s.inst, expr, SiteResolution::ResultType(joined));
                 self.record_coercion(s.inst, then_expr, then_ty, joined);
                 self.record_coercion(s.inst, else_expr, else_ty, joined);

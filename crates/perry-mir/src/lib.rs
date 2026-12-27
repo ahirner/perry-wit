@@ -96,7 +96,7 @@ pub use collections::{
     ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayIsDenseOp, ArrayLenOp, ArrayNewOp,
     ArrayPresentOp, ArrayPushOp, ArraySetOp, ArrayStoreOp, ArrayTruncateOp, CallableEnvironmentOp,
     ConcatOp, ConcatReuseOp, ConcatSegmentsOp, InstallCallableMetaOp, JsonBoxOp, JsonBoxing,
-    NativeJsonOp, StringConstOp, StringLenOp,
+    JsonUnboxOp, NativeJsonOp, StringConstOp, StringLenOp,
 };
 pub use constants::{integer_constant, is_constant};
 pub use control::{BrOp, BrTableOp, CondBrOp, ReturnOp};

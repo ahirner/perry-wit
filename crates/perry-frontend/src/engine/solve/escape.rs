@@ -513,7 +513,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if src_ty == Ty::DYNAMIC {
             self.constrain_references(self.operand(expr).origin, dst_ty);
         }
-        if dst_ty == Ty::DYNAMIC {
+        if self.is_boxed(dst_ty) {
             if matches!(
                 self.types.layout(src_ty),
                 Some(Layout::Array(Ty::BOTTOM | Ty::NEVER))
@@ -604,26 +604,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.annotate_inst_error(s.inst, err, byte_offset, s.current_span)
     }
 
-    pub(super) fn escaping_type(&mut self, ty: Ty) -> Ty {
+    /// The members of `ty` meet in one slot.
+    pub(super) fn share_slot(&mut self, ty: Ty) {
         self.mark_escaping_env(ty);
-        let alternatives = self.types.alternatives(ty);
-        let mixed_class = alternatives
-            .iter()
-            .any(|&t| self.types.class_of(t).is_some())
-            && alternatives
-                .iter()
-                .filter(|&&t| t != Ty::NULL && t != Ty::VOID)
-                .count()
-                > 1;
-        if mixed_class
-            || (matches!(self.types.kind(ty), TyKind::Union(_))
-                && self.types.has_func(ty)
-                && !self.types.is_function_set(ty))
-        {
+        if ty != Ty::DYNAMIC && self.is_boxed(ty) {
+            self.types.keep_records(ty);
             self.make_dynamic(ty);
-            Ty::DYNAMIC
-        } else {
-            ty
         }
     }
 }

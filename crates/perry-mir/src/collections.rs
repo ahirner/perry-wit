@@ -316,6 +316,18 @@ op_schema! {
     error = CollectionErr::Sequence("perry.json_box");
 }
 
+op_schema! {
+    /// The native storage that a dynamic value was boxed from, or a `TypeError` if it has another
+    /// layout.
+    pub JsonUnboxOp(source) -> infallible;
+    name = "perry.json_unbox";
+    format = "$0 ` : ` type($0)";
+    constructors { pub new(source: Value, target: TypeHandle) => explicit(target); }
+    result(ctx): impl OutputContract = crate::signatures::Accepts(|ctx: &Context, ty| crate::JsonSchema::supports_descriptor(ctx, ty));
+    error = CollectionErr::Sequence("perry.json_unbox");
+    check_before Ty::Json.matches(ctx, source.get_type(ctx)) => CollectionErr::Sequence("perry.json_unbox");
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum JsonBoxing {
     Reference,

@@ -6,7 +6,7 @@ use crate::{
         ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayIsDenseOp, ArrayLenOp, ArrayNewOp,
         ArrayPresentOp, ArrayPushOp, ArraySetOp, ArrayStoreOp, ArrayTruncateOp,
         CallableEnvironmentOp, ConcatOp, ConcatReuseOp, ConcatSegmentsOp, InstallCallableMetaOp,
-        JsonBoxOp, NativeJsonOp, StringConstOp, StringLenOp,
+        JsonBoxOp, JsonUnboxOp, NativeJsonOp, StringConstOp, StringLenOp,
     },
     control::ReturnOp,
     effects::{Allocation, Mutation},
@@ -93,6 +93,7 @@ pub(crate) enum OperationKind {
     Raise,
     Stringify,
     JsonDecode,
+    JsonUnbox,
     NumericCast,
     Binary { op: BinaryKind, bigint: bool },
     Compare,
@@ -283,6 +284,9 @@ primitive_semantics! { _ctx, _this;
     }
     (Allocation::Atomic, Some(ErrorKind::Any), true) {
         JsonCopyOp, JsonDecodeOp => OperationKind::JsonDecode;
+    }
+    (Allocation::None, Some(ErrorKind::TypeError), true) {
+        JsonUnboxOp => OperationKind::JsonUnbox;
     }
     (if bigint_result(_ctx, _this) { Allocation::Atomic } else { Allocation::None }, None, false) {
         NumericCastOp => OperationKind::NumericCast;

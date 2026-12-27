@@ -237,6 +237,20 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.emit_value(perry_mir::JsonDecodeOp::new(ctx, input, target), ctx))
     }
 
+    /// The value that `box_json` took. An object keeps its identity, where decoding can copy it.
+    pub(super) fn unbox_json(
+        &mut self,
+        ctx: &mut Context,
+        input: Value,
+        target: TypeHandle,
+    ) -> Result<Value> {
+        if JsonSchema::unboxes(ctx, target) {
+            self.decode_json(ctx, input, target)
+        } else {
+            Ok(self.emit_value(perry_mir::JsonUnboxOp::new(ctx, input, target), ctx))
+        }
+    }
+
     /// Unsupported cursor targets retain the JSON value for later coercion.
     pub(super) fn parse_json_text(
         &mut self,

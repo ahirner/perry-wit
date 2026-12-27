@@ -23,9 +23,8 @@
 | [Length walk](slack.rs) | R2 | A claim that an index stays below a length holds before an operation or a comparison whenever the claim it moves to holds after it. A claim that reaches the length holds exactly if it leaves no room above it. | MIR supplies the paths, the rise of each operation and the comparisons. |
 | [Object identity](form.rs) | R2 | Two types of one object are the same type. | See [Trusted contracts](#trusted-contracts). |
 | [Object layouts](joins.rs) | R2 | Two objects become one by joining their slots. Each slot holds what both objects held in that place. A field that one of them lacks can be absent, and code writes a field if it writes one of them. | The object table decides which objects become one, and passes two layouts of one kind. |
-| [Shared records](records.rs) | R2 | A record reads each boxed slot of the shared record as a boxed value. Its other fields keep their types. | The solver finds the objects that share a record and boxes the slots without a common representation. |
 | [Type contents](form.rs) | R1 | The kind of a type determines which values it admits. The type of an object admits that object alone. A union admits what its members admit. | See [Trusted contracts](#trusted-contracts). |
-| [Unions](unions.rs) | R2 | A union admits every value of its members and names no other object or function, in one sorted form without repetition. A union of absences and types that list their functions lists its functions as well. | Scalars, regular expressions and thrown values of one kind merge. Promises beside other values and more than 256 objects become dynamic. |
+| [Unions](unions.rs) | R2 | A union admits every value of its members and names no other object or function, in one sorted form without repetition. A union of absences and types that list their functions lists its functions as well. It becomes dynamic only if a member is, or if it has more than 256 members and one is neither a function nor an absence. | Scalars, regular expressions and thrown values of one kind merge. |
 | [Type joins](joins.rs) | R2 | A join admits every value of both types without converting it, and names no object or function that neither names. A slot that becomes dynamic boxes every object and function that it held. | Termination is not proved. |
 | [Type summary](algebra.rs) | R2 | The summary of a type reports exactly whether it holds references and whether it lists functions. | |
 | [Observed throws](../crates/perry-frontend/src/engine/types/algebra.rs) | R2 | A throw keeps a list or a record as it is unless a dynamic reader marked it. An alternative that such a reader leaves unmarked never gets a layout that a throw keeps, whatever writes follow. | The solver supplies what each dynamic reader can receive. |
@@ -34,7 +33,7 @@
 | [Copied fields](records.rs) | R2 | A field that a literal copies holds what the source supplies. Where the source can supply nothing, the field also holds what the literal had before, and can be absent exactly if that field could. | The solver lists the fields of the source and tells whether it can be nullish. |
 | [Named members](records.rs) | R2 | A read of a member gives what each record holds under that name, and `undefined` for a record that lacks it. It uses a slot only if a record has one. Where a prototype or a write can add the member, the slots never answer `undefined`. A write changes every slot that a read of the member uses, and no slot of another member. The one slot of a dictionary holds what each of its members holds. | The solver finds the prototypes and writes that can add a member. |
 | [Indexed items](unions.rs) | R2 | An index uses the item slot of a layout, or else the boxed form of the value. The item of a union always has a type. That of another value stays unknown only without a type or layout, or if the value is a built-in object. | The solver supplies the slot. Lowering boxes the receiver. |
-| [Union storage](storage.rs) | R2 | All objects of a union that is not boxed have one native representation. Beside a scalar, it is that of a record or of bytes. | The caller boxes class instances that need it, iterators, symbols and thrown values. Functions and promises have their own rules. |
+| [Union storage](storage.rs) | R2 | All objects of a union that is not boxed have one native representation. Beside a scalar, it is that of a record or of bytes. | The caller boxes symbols, thrown values, iterators with a dynamic view and the instances of classes that reflective code reaches. |
 | [Arguments](arguments.rs) | R2 | Each parameter admits every argument that can reach it, before and after a spread, and `undefined` without one. The rest admits every later argument. | The inputs describe the arguments. |
 | [Slots](slots.rs) | R2 | Storing a value keeps everything that the slot admits and adds every value that passes the slot's check. A slot that holds no present value checks nothing. | Generated code performs the check. |
 | [Stored types](locations.rs) | R2 | A write changes one slot. The slot then holds what it held and the new value, names no other object, and wakes its readers if it changed. | `Facts::set` replaces a type. The solver uses it to box a slot and to type a caught value. |
@@ -317,13 +316,14 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `TypeTable::item` | Leave the item of a union unknown | Indexed items |
 | `TyKind::storage` | Name no storage for a map, a regular expression or a timer | Union storage |
 | `TyKind::storage` | Store two tuples alike | Union storage |
+| `TyKind::storage` | Name no storage for a function, a promise, an iterator or a class instance | Union storage |
+| `reduce` | Make a promise beside another value dynamic, or 256 objects | Unions |
 | `TypeTable::shared_storage` | Keep a list beside a scalar | Union storage |
 | `with_absences` | Omit `null` when both states are added | Absent members |
 | `TypeTable::partition_absences` | Report only the last removed state | Absent members |
 | `TypeTable::join_fields` | Join a field with itself or drop a field that only the right record has | Object layouts |
 | `TypeTable::join_fields` | Let a joined field be absent only if both can, or be read-only if one is | Object layouts |
 | `TypeTable::join_fields` | Require a field that one record lacks | Object layouts |
-| `TypeTable::as_stored` | Read a boxed slot as the declared type | Shared records |
 | `dense_indices` | Count the longest length as an index | Dense arrays, Number keys |
 | `byte_lengths` | Admit the word of -1 | Dense arrays |
 | `largest_allocation` | Ignore the header | Array capacity |

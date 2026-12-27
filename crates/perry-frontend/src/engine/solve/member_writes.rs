@@ -53,16 +53,16 @@ impl<'h, 'a> Solver<'h, 'a> {
             .then_some(Ty::DYNAMIC),
         };
         let typed = |ty| self.types.kind(ty).typed_array().is_some();
+        let boxed_receiver = self.is_boxed(receiver);
         let native_element = typed(receiver) && self.is_index(key_type) && property.is_none();
         if !native_element && self.may_be_object(ty) && !self.runs_natively(s.inst) {
-            let dynamic = receiver == Ty::DYNAMIC;
             let length = self.may_name(key_type, |name| name == "length")
-                && (dynamic || self.type_may_be_array(receiver));
+                && (boxed_receiver || self.type_may_be_array(receiver));
             let receivers = self.types.alternatives(receiver);
             if length || receivers.iter().copied().any(typed) {
                 self.facts.flags.coerces_indexed_property = true;
                 self.make_dynamic(ty);
-            } else if dynamic {
+            } else if boxed_receiver {
                 self.facts.flags.assigns_object_to_dynamic = true;
             }
         }
@@ -87,7 +87,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         // A write looks the key up along the prototype chain, where a frozen built-in member
         // makes it throw: the chain of a dynamic value, or of a class that extends a built-in.
         let native = property == Some(Ty::DYNAMIC) && !self.type_may_be_array(receiver);
-        let reaches_builtins = receiver == Ty::DYNAMIC || inherits_builtin || native;
+        let reaches_builtins = boxed_receiver || inherits_builtin || native;
         if reaches_builtins {
             self.record_key(s.inst, receiver, (key, key_type), MemberRead::Integrity);
         }
@@ -105,7 +105,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let boxed = property == Some(Ty::DYNAMIC)
             || property.is_none() && self.boxed_item(receiver, key)
-            || receiver == Ty::DYNAMIC
+            || boxed_receiver
             || self.empty_record(receiver)
             || reflective;
         if boxed {
@@ -176,7 +176,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.clear_site(s.inst, site);
             return Ok(());
         }
-        let val_ty = self.escaping_type(val_ty);
+        self.share_slot(val_ty);
         let field_ty = match self.types.layout(obj_def) {
             Some(Layout::Instance { class, .. }) => {
                 if self.instance_field(class, property).is_some() {
@@ -295,7 +295,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if indexed || self.may_name(key, |name| name == "length") {
             self.note_element_write(receiver);
         }
-        if receiver == Ty::DYNAMIC || self.types.kind(receiver).is_array() && !self.is_index(key) {
+        if self.is_boxed(receiver) || self.types.kind(receiver).is_array() && !self.is_index(key) {
             self.note_dynamic_mutation(reader);
         }
         if self.is_index(key) {

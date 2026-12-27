@@ -201,7 +201,7 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// Record objects that meet in a slot share one machine record, unless each is a variant.
+    /// Record objects that meet in a slot share one machine record, unless a variant can hold each.
     fn record_arms(&self, union: Ty) -> Vec<Ty> {
         let mut arms = self.types.alternatives(union).to_vec();
         arms.retain(|arm| arm.absence().is_none());
@@ -215,8 +215,9 @@ impl<'h> Solver<'h, '_> {
         let shared = records.is_some_and(|records| {
             records.len() > 1
                 && self.types.result_payloads(&records, capture_free).is_none()
-                && !(records.iter())
-                    .all(|&arm| self.types.variant_case(arm, capture_free).is_some())
+                && (arms.iter().any(|&arm| self.types.keeps_record(arm))
+                    || !(records.iter())
+                        .all(|&arm| self.types.variant_case(arm, capture_free).is_some()))
         });
         if shared { arms } else { Vec::new() }
     }
@@ -286,18 +287,12 @@ impl<'h> Solver<'h, '_> {
             for &record in &records[1..] {
                 slots = self.types.join_fields(slots, record);
             }
-            let mut slots = self.types.object_slice(slots).to_vec();
-            for slot in &mut slots {
-                slot.ty = self.shared_slot(slot.ty);
+            for slot in self.types.object_slice(slots).to_vec() {
+                self.share_slot(slot.ty);
             }
-            let carrier = self.types.intern_properties(&slots);
-            for (arm, record) in arms.into_iter().zip(records) {
+            for arm in arms {
                 shared.insert(arm.index());
-                self.types.carry(arm, carrier);
-                let stored = self.types.as_stored(record, &slots);
-                if stored != record {
-                    self.types.store(arm, Layout::Record(stored));
-                }
+                self.types.carry(arm, slots);
             }
         }
     }
@@ -452,7 +447,8 @@ impl<'h> Solver<'h, '_> {
         let value = self.stored_layout(declared, value);
         let value = self.realize(stored, value);
         let joined = self.types.join(stored, value);
-        self.shared_slot(joined)
+        self.share_slot(joined);
+        joined
     }
 
     pub(super) fn capture_key(&mut self, owner: CaptureOwner) -> CaptureOwner {

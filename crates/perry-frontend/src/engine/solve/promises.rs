@@ -333,6 +333,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         action: Adoption,
     ) -> Result<Option<(CombinatorInput, Ty)>> {
         if self.types.is_promise_ty(input) {
+            if self.is_boxed(input) {
+                return Ok(None);
+            }
             let payload = self.awaited_type(input);
             if action == Adoption::Observe || !self.may_have_then(reader, payload)? {
                 return Ok(Some((

@@ -400,6 +400,7 @@ pub(crate) fn lower(
                     perry_mir::JsonCopyOp,
                     perry_mir::NativeJsonOp,
                     perry_mir::JsonBoxOp,
+                    perry_mir::JsonUnboxOp,
                 )>(ctx, op)
                     || Operation::get_op::<perry_mir::IntrinsicOp>(op, ctx).is_some_and(|op| {
                         op.intrinsic(ctx) == perry_mir::Intrinsic::JsonSpread

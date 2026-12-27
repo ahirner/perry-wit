@@ -120,8 +120,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.adoption(inst_id, arg, crate::source::Adoption::Resolve)?
                     };
                     let payload = plan.value();
-                    let value = self.escaping_type(payload);
-                    let value = self.types.normalize_for_storage(value);
+                    self.share_slot(payload);
+                    let value = self.types.normalize_for_storage(payload);
                     self.settle_promise(promise, value, reason);
                     Settler::Resolve(plan)
                 }
@@ -173,7 +173,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let declared = builtins::property_type(self.types, declared, &field.name)
                     .and_then(|declared| self.types.literal_context(declared));
                 let ty = self.eval_expected(&mut s, init, declared)?;
-                let ty = self.escaping_type(ty);
+                self.share_slot(ty);
                 self.place(ty)?;
                 self.store_initial_field(inst_id, &field.name, self.operand(init));
                 let dest = self.write_class_field(inst_id, id, &field.name, init, ty);
@@ -291,7 +291,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let before = self.held(loc);
             let value = self.realize(before, value);
             self.facts.join(self.types, loc, value);
-            self.box_members(loc);
+            self.share_slot(self.held(loc));
             s.local_changed |= self.held(loc) != before;
         }
         Ok(())
@@ -712,9 +712,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 } else {
                     self.types.normalize_for_storage(ty)
                 };
-                let norm = self.escaping_type(norm);
                 s.returned = self.types.join(s.returned, norm);
-                s.returned = self.escaping_type(s.returned);
+                self.share_slot(s.returned);
                 if let Some(e) = value {
                     let inst = &self.instances[s.inst];
                     let dst = match declared {

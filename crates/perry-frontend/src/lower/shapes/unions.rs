@@ -46,11 +46,6 @@ impl Shapes<'_, Preparing<'_>> {
             let mut cases = Vec::with_capacity(members.len());
             for member in members {
                 let ty = self.project_type(ctx, *member, visiting)?.carrier;
-                ensure_diag!(
-                    self.class_of_type(ctx, ty).is_none(),
-                    codes::UNSUPPORTED_TYPE,
-                    "finite value unions require plain record alternatives"
-                );
                 let Some(tag) = perry_mir::value_tag(ctx, ty) else {
                     return Ok(perry_mir::JsonType::get(ctx).into());
                 };
