@@ -309,6 +309,8 @@ async fn hosts_exchange_the_declared_layout_of_a_widened_record() -> Result<()> 
             current: func() -> entry;
             load: async func() -> entry;
             store: func(entries: list<entry>) -> f64;
+            bounds: func() -> tuple<f64, f64>;
+            measure: func(bounds: list<tuple<f64, f64>>) -> f64;
         }
         world app {
             import service;
@@ -317,12 +319,13 @@ async fn hosts_exchange_the_declared_layout_of_a_widened_record() -> Result<()> 
             export run: async func(widen: bool) -> result<string, string>;
             export entries: func(added: entry) -> result<list<entry>, string>;
             export choose: func(one: bool) -> result<choice, string>;
+            export resize: func(items: u32) -> result<tuple<f64, f64>, string>;
         }
     "#,
         "app",
         "widened.ts",
         r#"
-        import { current, load, store } from 'test:imports/service';
+        import { bounds, current, load, measure, store } from 'test:imports/service';
         import type { Choice, Entry } from './types/world';
         function clear(entry: any) { entry.label = null; }
         const kept: Entry = { label: 'kept', size: 1 };
@@ -340,6 +343,18 @@ async fn hosts_exchange_the_declared_layout_of_a_widened_record() -> Result<()> 
         export function entries(added: Entry): Entry[] { return [kept, added]; }
         export function choose(one: boolean): Choice {
             return one ? { tag: 'one', val: kept } : { tag: 'none' };
+        }
+        function extend(list: any, items: number) {
+            while (list.length > items) list.pop();
+            while (list.length < items) list.push(list.length);
+        }
+        export function resize(items: number): [number, number] {
+            const local: [number, number] = [5, 6];
+            const received = bounds();
+            extend(local, items);
+            extend(received, items);
+            if (measure([local, received]) !== 26) throw new Error('measure');
+            return received;
         }
     "#,
     )?;
@@ -359,8 +374,18 @@ async fn hosts_exchange_the_declared_layout_of_a_widened_record() -> Result<()> 
         assert!(entries.iter().all(|entry| !entry.label.is_empty()));
         Ok((entries.iter().map(|entry| entry.size).sum::<f64>(),))
     })?;
+    host.func_wrap("bounds", |_, (): ()| Ok(((7.0, 8.0),)))?;
+    host.func_wrap("measure", |_, (bounds,): (Vec<(f64, f64)>,)| {
+        Ok((bounds.iter().map(|(low, high)| low + high).sum::<f64>(),))
+    })?;
     let mut store = Store::new(&engine, ());
     let instance = linker.instantiate_async(&mut store, &component).await?;
+    let resize =
+        instance.get_typed_func::<(u32,), (Result<(f64, f64), String>,)>(&mut store, "resize")?;
+    for (items, fits) in [(2, true), (1, false), (3, false)] {
+        let (bounds,) = resize.call_async(&mut store, (items,)).await?;
+        assert_eq!(bounds.ok(), fits.then_some((7.0, 8.0)));
+    }
     let run = instance.get_typed_func::<(bool,), (Result<String, String>,)>(&mut store, "run")?;
     let entries = instance
         .get_typed_func::<(Entry,), (Result<Vec<Entry>, String>,)>(&mut store, "entries")?;
