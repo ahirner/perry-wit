@@ -67,7 +67,9 @@ pub(super) open spec fn sees(t: &TypeTable, query: Selector, stored: Selector) -
     }
 }
 /// The key converts to the name. An object can convert to any name.
-pub(super) open spec fn spells(v: Content, k: Name) -> bool { if v is Symbol { k is Symbol } else { k is Text || identified(v) } }
+pub(super) open spec fn spells(v: Content, k: Name) -> bool {
+    match v { Content::Symbol(_) => k is Symbol, Content::Number(_) => k matches Name::Text(s) && crate::numeral(s), _ => k is Text || identified(v) }
+}
 /// The key names every member that an access with a value of the type can reach. The entries of a dictionary have text keys.
 pub(super) open spec fn names_all(t: &TypeTable, ty: Ty, receiver: TyKind, key: Property) -> bool {
     forall |v: Content, k: Name| #![trigger admits(ty, v), key.names(t, k)]
