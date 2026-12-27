@@ -396,10 +396,6 @@ impl TypeTable {
         self.fixes_layout(ty).then_some(ty)
     }
 
-    pub(crate) fn may_reference(&self, ty: Ty) -> bool {
-        self.contents(ty).reference
-    }
-
     pub(crate) fn intern_symbol(&mut self, ctx: &Context, name: shapes::TypeName) -> NameId {
         self.intern_name(name.get(ctx))
     }

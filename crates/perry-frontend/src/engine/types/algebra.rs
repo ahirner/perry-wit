@@ -56,6 +56,11 @@ impl TypeTable {
         )
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == refers(ty)))]
+    pub(crate) fn may_reference(&self, ty: Ty) -> bool {
+        self.contents(ty).reference
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.reference == refers(ty), out.function == calls(ty)))]
     pub(crate) fn contents(&self, ty: Ty) -> Contents {
         let mut flags = Contents {

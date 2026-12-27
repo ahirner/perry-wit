@@ -252,15 +252,10 @@ impl<'h> Solver<'h, '_> {
             .alternatives(source)
             .iter()
             .any(|&ty| self.native_sequence(ty));
-        let replaceable = sequence
-            || self.may_be_object(source)
-                && builtins::iterated_element(self.types, source).is_none();
-        replaceable
-            && self.has_property(
-                caller,
-                self.operand(operand).origin,
-                origins::Probe::Method(self.iterator_key),
-            )
+        let known_items = !sequence && builtins::iterated_element(self.types, source).is_some();
+        let origin = self.operand(operand).origin;
+        origins::Probe::protocol(self.types, source, self.iterator_key, known_items)
+            .is_some_and(|probe| self.has_property(caller, origin, probe))
     }
 
     /// Infer the yielded element and register the guest protocol where iteration can call it.

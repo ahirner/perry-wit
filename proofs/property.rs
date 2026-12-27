@@ -1,5 +1,5 @@
 verus! {
-broadcast use { contents::keeps_what_fits, contents::confines, contents::longest, contents::reaches_items, naming::shared_name, crate::adapters::interned, crate::index::positions_are_unique, crate::subscriptions::ordering::fact_unique, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_any_succ, crate::law::any_here, Seq::<_>::lemma_take_len };
+broadcast use { crate::form::laws::constants, contents::keeps_what_fits, contents::confines, contents::longest, contents::reaches_items, naming::shared_name, crate::adapters::interned, crate::index::positions_are_unique, crate::subscriptions::ordering::fact_unique, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_any_succ, crate::law::any_here, Seq::<_>::lemma_take_len };
 use crate::{Reader, adapters::items, form::{Content, admits, identified}, subscriptions::{Moment, history, reads_stay_current}};
 
 mod naming {
@@ -269,6 +269,11 @@ pub(super) closed spec fn guards(reached: bool, member: Option<NameId>, out: Opt
         &&& forall |t: &TypeTable, e: Edit| #[trigger] hides(t, e, member) ==> answers(t, e, p.selector())
         &&& member is None ==> p is Prototype
     }
+}
+/// Denying the question rules out every write that puts the member on a value of the type.
+pub(super) closed spec fn guards_protocol(ty: Ty, key: Property, out: Option<Probe>) -> bool {
+    (exists |v: Content| #[trigger] admits(ty, v) && identified(v)) ==>
+        out is Some && forall |t: &TypeTable, e: Edit| #![trigger answers(t, e, out->0.selector())] e.0 is Indirect && overlap(t, e.1, key) ==> answers(t, e, out->0.selector())
 }
 spec fn answerable(q: Edit) -> bool { q.1 is Field || q.1 is Symbol || q.0 is Prototype }
 /// The body can run without a call edge.
