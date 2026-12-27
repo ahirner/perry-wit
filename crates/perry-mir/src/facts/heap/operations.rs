@@ -150,12 +150,8 @@ impl Solver {
     ) -> Result<Option<ValueFacts>> {
         let reader = Work::Operation(id, index);
         let operation = op.deref(ctx);
-        self.analysis.has_array_holes |= matches!(
-            kind,
-            OperationKind::Mutate(Mutation::Hole)
-                | OperationKind::Intrinsic(Intrinsic::JsonDelete | Intrinsic::JsonReflectDelete)
-        );
-        self.analysis.has_array_properties |= matches!(
+        // A new length, or an index beyond the last one, leaves holes.
+        let writes_property = matches!(
             kind,
             OperationKind::Intrinsic(
                 Intrinsic::JsonPropertyWrite
@@ -163,8 +159,18 @@ impl Solver {
                     | Intrinsic::JsonDefineProperties
                     | Intrinsic::JsonReflectDefineProperty
             )
-        ) || Operation::get_op::<crate::ArraySetOp>(op, ctx)
-            .is_some_and(|store| store.keys(ctx) == crate::ArrayKeys::Numbers);
+        );
+        self.analysis.has_array_holes |= writes_property
+            || matches!(
+                kind,
+                OperationKind::Mutate(Mutation::Hole)
+                    | OperationKind::Intrinsic(
+                        Intrinsic::JsonDelete | Intrinsic::JsonReflectDelete
+                    )
+            );
+        self.analysis.has_array_properties |= writes_property
+            || Operation::get_op::<crate::ArraySetOp>(op, ctx)
+                .is_some_and(|store| store.keys(ctx) == crate::ArrayKeys::Numbers);
         if let Some(input) = kind.aliased_operand() {
             let input = operation.get_operand(input);
             if has_aggregate
