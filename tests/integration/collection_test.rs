@@ -1288,6 +1288,30 @@ export function run() {
 }
 
 #[test]
+fn a_dictionary_keeps_its_integrity_level() -> anyhow::Result<()> {
+    for (level, change) in [
+        ("freeze", "prices.tea = 4"),
+        ("seal", "delete prices.tea"),
+        ("preventExtensions", "prices.milk = 1"),
+    ] {
+        assert_numbers(
+            &format!(
+                r#"
+export function rejected(): number {{
+  const prices: Record<string, number> = {{ tea: 3 }};
+  Object.{level}(prices);
+  try {{ {change}; }} catch {{ return prices.tea; }}
+  return 0;
+}}
+"#
+            ),
+            &[("rejected", &[], 3.0)],
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
 fn every_write_to_a_tuple_reaches_its_typed_view() -> anyhow::Result<()> {
     for view in ["pair.slots", "hidden(pair).slots"] {
         for (edit, expected) in [
