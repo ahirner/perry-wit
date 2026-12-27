@@ -641,32 +641,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.intern_symbol(ctx, text, false)
     }
 
-    pub(super) fn bigint_literal(&mut self, ctx: &mut Context, text: &str) -> Result<Value> {
-        use pliron::utils::apint::{APInt, bw};
-        let text = text.trim_end_matches('n').replace('_', "");
-        let (radix, digits) =
-            if let Some(n) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-                (16, n)
-            } else if let Some(n) = text.strip_prefix("0o").or_else(|| text.strip_prefix("0O")) {
-                (8, n)
-            } else if let Some(n) = text.strip_prefix("0b").or_else(|| text.strip_prefix("0B")) {
-                (2, n)
-            } else {
-                (10, text.as_str())
-            };
-        let value = match u64::from_str_radix(digits, radix) {
-            Ok(value) => APInt::from_u64(value, bw(64)),
-            Err(_) => {
-                let width = digits
-                    .len()
-                    .checked_mul(4)
-                    .ok_or_else(|| Diagnostic::unsupported("bigint literal too large"))?;
-                APInt::from_str(digits, width, radix as u8)
-                    .map_err(|_| Diagnostic::new(codes::PARSE_ERROR, "invalid bigint literal"))?
-            }
-        };
-        let width = u32::try_from(value.bw())
+    pub(super) fn bigint_literal(&mut self, ctx: &mut Context, digits: &str) -> Result<Value> {
+        if let Ok(value) = digits.parse() {
+            return Ok(self.bigint_constant(ctx, value));
+        }
+        let width = u32::try_from(digits.len() * 4)
             .map_err(|_| Diagnostic::unsupported("bigint literal too large"))?;
+        let value = pliron::utils::apint::APInt::from_str(digits, width as usize, 10)
+            .map_err(|_| Diagnostic::new(codes::PARSE_ERROR, "invalid bigint literal"))?;
         Ok(self.bigint_magnitude(ctx, width, value))
     }
 

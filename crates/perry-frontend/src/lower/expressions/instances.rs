@@ -100,17 +100,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         site: Option<SiteResolution>,
         required: bool,
     ) -> Result<Option<Value>> {
-        let plans = &self.shapes.specialization.instances;
-        if !matches!(site, Some(SiteResolution::Boxed { .. }))
-            && let Some(id) = plans.reference(self.frame.owner, expr)
-        {
-            let value = self
-                .shapes
-                .specialization
-                .closure_value(self.frame.owner, id)
-                .ok_or_else(|| unsupported_expression(expr))?;
-            return self.closure_value(ctx, value, expected).map(Some);
-        }
         use SiteResolution::*;
         if let Some([source]) = hir_compat::clone_arguments(expr) {
             let value = if matches!(site, Some(ResultType(Ty::DYNAMIC))) {

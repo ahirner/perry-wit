@@ -459,10 +459,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let [result] = self.map_numeric(ctx, value, |b, ctx, value, bigint| {
             let value = if bigint {
-                let zero = b.bigint_literal(ctx, "0")?;
+                let zero = b.bigint_constant(ctx, 0);
                 let negative = b.binary(ctx, BinaryKind::Sub, zero, value);
                 if *op == UnaryOp::BitNot {
-                    let one = b.bigint_literal(ctx, "1")?;
+                    let one = b.bigint_constant(ctx, 1);
                     b.binary(ctx, BinaryKind::Sub, negative, one)
                 } else {
                     negative

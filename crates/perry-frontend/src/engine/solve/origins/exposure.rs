@@ -193,24 +193,13 @@ impl Solver<'_, '_> {
         });
     }
 
-    /// The effect carries the element after conversion to a fixed array view.
-    /// The assignment expression itself still returns its original operand.
     pub(super) fn publish_write(
         &mut self,
         owner: InstanceId,
         base: Value,
         key: Selector,
-        mut value: Value,
+        value: Value,
     ) {
-        if key == Member(Data, Property::Element) && value.ty == Ty::DYNAMIC {
-            let array = self.types.strip_nullish(base.ty).0;
-            if let Some(Layout::Array(element)) = self.types.layout(array)
-                && self.types.object_of(array).is_none()
-                && self.types.fixes_layout(element)
-            {
-                value.ty = element;
-            }
-        }
         self.types.keep_records(base.ty);
         self.for_origins(base.origin, |solver, base| {
             if let Some(record) = solver.allocation_record(base) {

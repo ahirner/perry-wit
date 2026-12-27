@@ -459,13 +459,6 @@ impl SiteEntry {
         }
     }
 
-    pub(crate) fn environment(self) -> Option<FuncIdentity> {
-        match self.resolution {
-            Some(SiteResolution::Environment(value)) => Some(value),
-            _ => None,
-        }
-    }
-
     pub(in crate::engine) fn promise(
         sites: &IdxVec<InstanceId, InstanceSites>,
         owner: CaptureOwner,

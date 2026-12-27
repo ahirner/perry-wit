@@ -591,7 +591,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let [old, next] = self.map_numeric(ctx, value, |b, ctx, old, bigint| {
             let one = if bigint {
-                b.bigint_literal(ctx, "1")?
+                b.bigint_constant(ctx, 1)
             } else {
                 b.number(ctx, 1.0)
             };

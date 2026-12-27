@@ -191,7 +191,6 @@ pub(crate) struct InstalledBuiltin {
 pub(crate) struct Specialization<'s> {
     pub(crate) exception_displays: solve::ExceptionDisplays,
     pub(crate) templates: types::IdxVec<types::TemplateId, boundary::TemplateView<'s>>,
-    function_templates: Vec<Option<types::TemplateId>>,
     pub(crate) bodies: crate::source::InstanceBodies<'s>,
     pub(crate) freezes_objects: bool,
     pub(crate) flags: solve::ProgramFlags,
@@ -255,25 +254,6 @@ impl<'s> Specialization<'s> {
                 .shared
                 .contains_key(&solve::Runtime::StackAccessors)
     }
-
-    pub(crate) fn closure_value(
-        &self,
-        owner: BodyOwner,
-        id: FuncId,
-    ) -> Option<types::FuncIdentity> {
-        let template = self
-            .function_templates
-            .get(id as usize)
-            .copied()
-            .flatten()?;
-        let boundary::TemplateKind::Closure(index) = self.templates[template].kind else {
-            return None;
-        };
-        self.instances
-            .decisions
-            .site_at(owner, index)?
-            .environment()
-    }
 }
 
 pub(crate) fn lower_module<'r>(
@@ -326,7 +306,6 @@ pub(crate) fn lower_module<'r>(
             solved.live_instances.contains(id.index()) && index.views[inst.template].freezes_objects
         }),
         templates: index.views,
-        function_templates: index.functions,
         bodies,
         flags: solved.flags,
         builtins: solved.builtins,
