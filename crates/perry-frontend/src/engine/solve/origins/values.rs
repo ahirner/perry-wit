@@ -517,13 +517,20 @@ impl<'h> Solver<'h, '_> {
         from: Value,
     ) -> indexmap::IndexMap<Property, (Ty, inventory::Parts), FxBuildHasher> {
         let mut fields = indexmap::IndexMap::<_, _, FxBuildHasher>::default();
-        if let Some(props) = self.object_props_of(from.ty) {
-            fields.extend(props.into_iter().map(|p| {
-                (
-                    Property::Field(p.name),
-                    (p.ty, inventory::Parts::single(Data)),
-                )
-            }));
+        for source in self.types.alternatives(from.ty).to_vec() {
+            let entries = match self.types.layout(source) {
+                Some(Layout::Dictionary(item)) => Some((Property::Index, item)),
+                _ => None,
+            };
+            let props = self.object_props_of(source).unwrap_or_default();
+            let props = props.into_iter().map(|p| (Property::Field(p.name), p.ty));
+            for (key, ty) in props.chain(entries) {
+                let (known, parts) = fields
+                    .entry(key)
+                    .or_insert((Ty::BOTTOM, inventory::Parts::default()));
+                *known = self.types.join(*known, ty);
+                parts.include(Data);
+            }
         }
         let inspected = self.inspect_properties(reader, from.origin, Inventory::Own);
         for &(part, key) in inspected.keys {

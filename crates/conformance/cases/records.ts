@@ -944,3 +944,18 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
   console.log("copied-functions", copied.depth, copied.label(), depth, others.label(), { ...twice }.unit,
     Object.keys(plain).length, message, JSON.stringify(failure));
 }
+
+{
+  const pick = (flag: number): { a: string; c: number } | { a: boolean; d: string } | undefined =>
+    flag === 0 ? undefined : flag === 1 ? { a: "x", c: 1 } : { a: true, d: "d" };
+  const entries: Record<string, string> = { b: "y" };
+  const list: any[] = [{ a: null }];
+  const target = { a: 1, b: 2 };
+  const seen: string[] = [];
+  for (const flag of [0, 1, 2]) {
+    Object.assign(target, structuredClone(pick(flag)));
+    seen.push(JSON.stringify({ ...target, ...pick(flag) }));
+  }
+  Object.assign(target, structuredClone(entries), structuredClone(list)[0]);
+  console.log("copied-fields", seen.join(), JSON.stringify(target), target.b);
+}
