@@ -412,18 +412,19 @@ const read = stock["milk"]
 fn a_slot_holds_every_object_that_was_written_to_it() {
     inspect(
         r#"
-const list = [1], record = { n: 1 }
-let local: number[] | { n: number } = list
+const list = [1], record = { n: 1 }, promise = Promise.resolve(1)
+let local: number[] | { n: number } | Promise<number> = list
 if (Date.now() > 0) local = record
+if (Date.now() > 1) local = promise
 const held = { local }
 const field = held.local
 const pick = () => local
 const result = pick()
 "#,
         |solver, init| {
-            let written = ["list", "record"].map(|name| binding(solver, init, name).ty);
-            assert!(!written.contains(&Ty::DYNAMIC));
+            let written = ["list", "record", "promise"].map(|name| binding(solver, init, name).ty);
             let joined = solver.types.union(&written);
+            assert!(!written.contains(&Ty::DYNAMIC) && joined != Ty::DYNAMIC);
             for slot in ["local", "field", "result"] {
                 assert_eq!(binding(solver, init, slot).ty, joined, "{slot}");
             }

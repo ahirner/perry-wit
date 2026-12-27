@@ -73,6 +73,45 @@ fn property_reads_preserve_identity_effects_and_absence() -> anyhow::Result<()> 
 }
 
 #[test]
+fn later_code_leaves_the_methods_of_a_list_in_place() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+const numbers = [1], texts = ["a"];
+const adds = (value: any) => typeof value.push === "function";
+const found = adds(numbers);
+const lists = [numbers, texts];
+export function run(): number { return found ? lists.length : -1; }
+"#,
+        &[("run", &[], 2.)],
+    )
+}
+
+#[test]
+fn calling_a_method_that_a_value_lacks_throws() -> anyhow::Result<()> {
+    for value in [
+        "[n]",
+        "[n, 'a']",
+        "n",
+        "`${n}`",
+        "/a/",
+        "new Date(n)",
+        "new Map([[n, n]])",
+    ] {
+        let source = format!(
+            r#"
+export function run(n: number): number {{
+    const value = {value};
+    try {{ return (value as any).missing(() => 1); }}
+    catch (error) {{ return error instanceof TypeError ? n : -1; }}
+}}
+"#
+        );
+        assert_numbers(&source, &[("run", &[1.], 1.)])?;
+    }
+    Ok(())
+}
+
+#[test]
 fn recursive_union_stabilizes_a_fold_accumulator() -> anyhow::Result<()> {
     assert_numbers(
         r#"

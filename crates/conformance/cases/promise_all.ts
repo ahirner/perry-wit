@@ -133,3 +133,10 @@ try {
   const absent: Promise<number> = jobs[3]!;
   console.log("absent promise", await jobs[0], await absent, absent === undefined);
 }
+
+async function sum(value: number): Promise<number> {
+  let total = 0;
+  for (const item of [value]) total += await item;
+  return total;
+}
+console.log("awaited item", await sum(2));
