@@ -591,6 +591,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let (stripped, _) = self.types.strip_nullish(obj_ty);
         self.check_timer_member(stripped, byte_offset)?;
+        self.check_standard_member(s.inst, stripped, property, byte_offset)?;
         if matches!(property, "payload" | "val")
             && (self.types.caught_reason(stripped).is_some()
                 || stripped == self.types.native(Home::ErrorPrototype))
@@ -645,18 +646,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             return Ok(ty);
         }
-        let homes = self.prototypes(self.types.kind(stripped));
-        let missing = (homes.iter().flat_map(|home| home.chain()))
-            .find(|&&home| crate::engine::boundary::lacks(home, property));
-        if let Some(home) = missing
-            && !self.protocol_write(s.inst, property)
-        {
-            return Err(Diagnostic::unsupported(format!(
-                "{}.prototype.{property} is not supported yet",
-                home.name()
-            ))
-            .with_fallback_span(self.hir.locations.member_span(byte_offset)));
-        }
         if self.own_error_property(stripped, property) || self.native_properties(stripped) {
             self.make_dynamic(stripped);
             self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
@@ -674,6 +663,33 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
         Ok(Ty::DYNAMIC)
+    }
+
+    /// Rejects a member that the standard defines and the compiler does not implement, unless
+    /// guest code may give the receiver one of that name.
+    pub(super) fn check_standard_member(
+        &mut self,
+        reader: InstanceId,
+        receiver: Ty,
+        property: &str,
+        byte_offset: u32,
+    ) -> Result<()> {
+        let homes = self.prototypes(self.types.kind(receiver));
+        let missing = (homes.iter())
+            .flat_map(|home| home.chain().iter().chain(&[Home::ObjectPrototype]))
+            .find(|&&home| crate::engine::boundary::lacks(home, property));
+        match missing {
+            Some(home)
+                if !self.may_be_object(receiver) || !self.protocol_write(reader, property) =>
+            {
+                Err(Diagnostic::unsupported(format!(
+                    "{}.prototype.{property} is not supported yet",
+                    home.name()
+                ))
+                .with_fallback_span(self.hir.locations.member_span(byte_offset)))
+            }
+            _ => Ok(()),
+        }
     }
 
     pub(super) fn lacks_dynamic_form(&self, ty: Ty) -> bool {

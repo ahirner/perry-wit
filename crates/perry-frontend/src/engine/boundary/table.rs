@@ -307,6 +307,14 @@ pub(crate) fn drops_arguments(home: Home, name: &str, supplied: usize) -> bool {
 /// The standard members of `home` that have no implementation.
 pub(crate) fn lacks(home: Home, name: &str) -> bool {
     match home {
+        ObjectPrototype => matches!(
+            name,
+            "__defineGetter__"
+                | "__defineSetter__"
+                | "__lookupGetter__"
+                | "__lookupSetter__"
+                | "toLocaleString"
+        ),
         StringPrototype => matches!(
             name,
             "anchor"
@@ -331,7 +339,42 @@ pub(crate) fn lacks(home: Home, name: &str) -> bool {
         BigIntPrototype => name == "toLocaleString",
         RegExpPrototype => name == "compile",
         ArrayPrototype => matches!(name, "copyWithin" | "toLocaleString" | "toSpliced"),
-        MapPrototype => matches!(name, "getOrInsert" | "getOrInsertComputed"),
+        MapPrototype | WeakMapPrototype => {
+            matches!(name, "getOrInsert" | "getOrInsertComputed")
+        }
+        IteratorPrototype => matches!(
+            name,
+            "drop"
+                | "every"
+                | "filter"
+                | "find"
+                | "flatMap"
+                | "forEach"
+                | "map"
+                | "reduce"
+                | "some"
+                | "take"
+                | "toArray"
+        ),
+        ArrayBufferPrototype => name == "resize",
+        TextEncoderPrototype => name == "encodeInto",
+        URLSearchParamsPrototype => matches!(
+            name,
+            "delete" | "entries" | "forEach" | "has" | "keys" | "set" | "size" | "sort" | "values"
+        ),
+        HeadersPrototype => matches!(
+            name,
+            "entries" | "forEach" | "getSetCookie" | "keys" | "values"
+        ),
+        AbortSignalPrototype => matches!(
+            name,
+            "addEventListener"
+                | "dispatchEvent"
+                | "onabort"
+                | "reason"
+                | "removeEventListener"
+                | "throwIfAborted"
+        ),
         DatePrototype => matches!(
             name,
             "getYear"

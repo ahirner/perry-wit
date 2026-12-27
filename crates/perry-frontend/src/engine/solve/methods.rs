@@ -309,13 +309,21 @@ impl<'h, 'a> Solver<'h, 'a> {
             };
             return self.member_call(s.inst, call.site, template, Some(stripped), inputs);
         }
-        let prototypes = Homes::of(self.prototypes(self.types.kind(stripped)));
-        if prototypes.intersects(Homes::of(&[
-            Home::ArrayBufferPrototype,
-            Home::DataViewPrototype,
-            Home::TypedArrayPrototype,
-        ])) || !self.types.may_reference(stripped)
-            && crate::engine::boundary::prototype_method(name)
+        self.check_standard_member(s.inst, stripped, name, byte_offset)?;
+        let homes = self.prototypes(self.types.kind(stripped));
+        let has_member = self
+            .index
+            .builtin_at(Homes::reachable(homes), name)
+            .is_some();
+        let prototypes = Homes::of(homes);
+        if !homes.is_empty() && !has_member
+            || prototypes.intersects(Homes::of(&[
+                Home::ArrayBufferPrototype,
+                Home::DataViewPrototype,
+                Home::TypedArrayPrototype,
+            ]))
+            || !self.types.may_reference(stripped)
+                && crate::engine::boundary::prototype_method(name)
         {
             return self.eval_dynamic_method(s, call, object, stripped, name);
         }

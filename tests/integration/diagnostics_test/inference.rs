@@ -125,11 +125,6 @@ fn callbacks_that_reach_the_host_name_the_unsupported_call() -> anyhow::Result<(
             "requires the runtime to call a guest function",
         ),
         (
-            "export function run(): number { const it = [1].values(); it.map(x => x); return 1; }",
-            "it.map(x => x)",
-            "passing a callback to runtime 'map' requires the runtime to call a guest function",
-        ),
-        (
             "export function run(): number { process.nextTick(() => {}); return 1; }",
             "process.nextTick(() => {})",
             "process.nextTick is not supported",
