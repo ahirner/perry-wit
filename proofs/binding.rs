@@ -20,3 +20,23 @@ impl Actuals<'_> {
     }
 }
 }
+
+
+verus! {
+impl Actuals<'_> {
+    pub(super) open spec fn object(self, p:Place, id:OriginId) -> bool {
+        let name = Provenance::Known(Members::One(id));
+        match p {
+            Place::Local(i) => i < self.prefix().len() && self.prefix()[i as int].origin == name,
+            Place::Receiver => self.receiver == name,
+            _ => false,
+        }
+    }
+
+    pub(super) open spec fn copies(self, effect: Flow<Place>, out: Option<Flow<OriginId>>) -> bool {
+        &&& out matches Some(e) ==> self.object(effect.source,e.source) && self.object(effect.target,e.target)
+        &&& forall |s:OriginId,t:OriginId| out == Some(Flow {source:s,target:t}) <==>
+             #[trigger] self.object(effect.source,s) && #[trigger] self.object(effect.target,t)
+    }
+}
+}

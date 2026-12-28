@@ -255,6 +255,10 @@ impl Solver<'_, '_> {
                 solver.reconfigure(base, property);
             }
             let changed = solver.facts.write_slot(solver.types, slot, value);
+            if changed && matches!(key, Member(Data, Property::Element | Property::Item(_))) {
+                let present = solver.types.strip_nullish(value.ty).0;
+                solver.facts.publish_element(base, present);
+            }
             // An erased key and payload invalidate a proof without supplying a layout.
             if (changed || solver.types.may_reference(value.ty))
                 && key.overlaps(Member(Data, Property::Element), solver.types)

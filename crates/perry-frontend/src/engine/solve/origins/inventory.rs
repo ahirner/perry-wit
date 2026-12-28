@@ -2,6 +2,7 @@
 use super::*;
 use crate::engine::types::InventoryId;
 
+mod elements;
 mod graph;
 mod log;
 mod transfer;

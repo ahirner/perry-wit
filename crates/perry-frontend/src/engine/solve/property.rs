@@ -423,6 +423,7 @@ impl Value {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns Self::dynamic(origin)))]
     pub(super) fn dynamic(origin: Provenance) -> Self {
         Self {
             ty: Ty::DYNAMIC,

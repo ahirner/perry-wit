@@ -33,7 +33,7 @@ impl Row {
         &&& forall |v: Value| #[trigger] self.exports@.items.contains(Key::Value(v)) ==> self.keys@.items.contains(Key::Value(v))
         &&& forall |i: int| 0 <= i < self.consumers@.items.len() ==> (#[trigger] self.consumers@.items[i]).0 < rows
         &&& self.exports@.items.len() <= usize::MAX && projected(self.exports@.items.to_set(), |k: Key| exported(k))
-        &&& crate::work() ==> self.keys@.reads == 0 && self.exports@.offers == self.keys@.items.len()
+        &&& crate::work() ==> self.exports@.offers == self.keys@.items.len()
     }
     pub(super) open spec fn reads(self) -> nat { self.consumers@.reads + self.exports@.reads }
 }
@@ -64,7 +64,7 @@ impl Transfer {
         let (r, q) = (self.row(t), z.row(t));
         let fresh = !r.keys@.items.contains(k) && !r.exports@.items.contains(exported(k));
         &&& z.sound() && z.rows@ == self.rows@.update(t.0 as int, q)
-        &&& q.keys@.items == add(r.keys@.items, k) && q.keys@.offers == r.keys@.offers + 1 && q.consumers == r.consumers
+        &&& q.keys@.items == add(r.keys@.items, k) && q.keys@.reads == r.keys@.reads && q.keys@.offers == r.keys@.offers + 1 && q.consumers == r.consumers
         &&& q.exports@.items == add(r.exports@.items, exported(k)) && q.exports@.reads == r.exports@.reads
         &&& z.jobs@ == if fresh { self.jobs@.push((t, exported(k))) } else { self.jobs@ }
     }
@@ -73,6 +73,7 @@ impl Transfer {
         &&& forall |i: int| 0 <= i < z.rows@.len() ==> {
             let (r, q) = (self.rows@[i], #[trigger] z.rows@[i]);
             &&& q.consumers@.items == match link { Some((s, t)) if s.0 == i => add(r.consumers@.items, t), _ => r.consumers@.items }
+            &&& q.keys@.reads == r.keys@.reads
             &&& r.exports@.items.is_prefix_of(q.exports@.items) && r.keys@.items.is_prefix_of(q.keys@.items)
             &&& crate::work() ==> q.consumers@.offers == r.consumers@.offers + if link matches Some((s, _)) && s.0 == i { 1int } else { 0 }
         }
@@ -84,7 +85,7 @@ impl Transfer {
         &&& z.rows@.len() == self.rows@.len() && z.jobs@ == self.jobs@ && z.slack() == self.slack()
         &&& forall |i: int| 0 <= i < z.rows@.len() ==> {
             let (r, q) = (self.rows@[i], #[trigger] z.rows@[i]);
-            r.keys@.items == q.keys@.items && r.exports@.items == q.exports@.items && r.consumers@.items == q.consumers@.items
+            r.keys@.reads == q.keys@.reads && r.keys@.items == q.keys@.items && r.exports@.items == q.exports@.items && r.consumers@.items == q.consumers@.items
         }
     }
     pub(super) open spec fn reading(self, z: Self, s: InventoryId) -> bool {
@@ -130,7 +131,7 @@ impl Transfer {
         &&& crate::work() ==> self.spent(z, 0, s, 0)
     }
     pub(crate) open(super) spec fn informs(self, a: Subscriptions, p: Set<Reader>, z: Self, b: Subscriptions, q: Set<Reader>) -> bool {
-        &&& b.ready() && p <= q
+        &&& b.ready() && p <= q && b.active_site == a.active_site
         &&& forall |t: InventoryId, r: Reader| #[trigger] a.readers(Fact::Inventory(t)).contains(r) ==>
             q.contains(r) || (b.readers(Fact::Inventory(t)).contains(r) && z.row(t).keys@.items == self.row(t).keys@.items)
     }
@@ -293,6 +294,77 @@ impl Transfer {
             &&& answer(self.values(),z.edges(),z.values())
             &&& z.bound(b)
         } else { z == self }
+    }
+}
+}
+
+
+verus! {
+impl Transfer {
+    spec fn saw(self, slot: InventoryId, out: Evidence) -> bool {
+        let keys = self.row(slot).keys@.items;
+        &&& out is Pending <==> keys.len() == 0
+        &&& out is Pending ==> forall |v:Value| !#[trigger] self.values().contains((slot,v))
+        &&& forall |v:Value| out == Evidence::One(v) <==> keys.len() == 1 && #[trigger] self.values().contains((slot,v))
+        &&& out matches Evidence::One(v) ==> self.values().contains((slot,v)) && forall |w:Value| #[trigger] self.values().contains((slot,w)) ==> w == v
+    }
+    pub(super) closed spec fn observed(self, z: Self, slot: InventoryId, out: Evidence) -> bool {
+        &&& z.stable()
+        &&& z.edges() =~= self.edges() && z.values() =~= self.values()
+        &&& forall |i:InventoryId| #[trigger] z.row(i).keys@.items == self.row(i).keys@.items
+        &&& z.rows@.len() == self.rows@.len()
+        &&& z.saw(slot,out)
+        &&& crate::work() ==> z.row(slot).keys@.reads <= self.row(slot).keys@.reads + 1
+    }
+}
+}
+
+verus! {
+impl Transfer {
+    pub(super) closed spec fn forwarded(self, z: Self, pair: Flow<InventoryId>, out: Evidence) -> bool {
+        let (s,t) = (pair.source, pair.target);
+        &&& z.stable()
+        &&& z.edges() =~= self.edges().insert((s,t))
+        &&& answer(self.values(),z.edges(),z.values())
+        &&& forall |v:Value| #[trigger] self.values().contains((s,v)) ==> z.values().contains((t,v))
+        &&& z.saw(s,out)
+    }
+}
+}
+
+verus! {
+impl Transfer {
+    pub(super) closed spec fn lowered(self,z:Self,call:Actuals,write:Flow<Place>,rows:Flow<Element>,ty:Option<Ty>, readers:Subscriptions, owner:InstanceId) -> bool {
+        let (s,t) = (rows.source, rows.target);
+        let hit = call.object(write.source,s.object) && call.object(write.target,t.object) &&
+            (s.object == t.object <==> s.slot == t.slot);
+        if hit {
+            &&& z.stable()
+            &&& z.edges() == self.edges().insert((s.slot,t.slot))
+            &&& answer(self.values(),z.edges(),z.values())
+            &&& readers.readers(Fact::Inventory(s.slot)).contains(readers.current(owner))
+            &&& forall |v:Value| z.row(s.slot).keys@.items.len() == 1 && #[trigger] z.values().contains((s.slot,v)) ==> ty == Some(v.ty)
+            &&& ty matches Some(r) ==> {
+                &&& exists |v:Value| #[trigger] z.values().contains((s.slot,v)) && v.ty == r
+                &&& forall |v:Value| #[trigger] z.values().contains((s.slot,v)) ==> v.ty == r && z.values().contains((t.slot,v))
+            }
+        } else { z == self && ty is None }
+    }
+}
+}
+
+verus! {
+impl Transfer {
+    pub(super) closed spec fn handoff(self,z:Self,cell:Element,r:ListResult,direct:bool) -> bool {
+        let same = r.returned == Provenance::Known(Members::One(cell.object)) && r.layout == r.required;
+        &&& z.stable() && z.values() == self.values() && z.edges() == self.edges()
+        &&& direct ==> {
+            &&& same
+            &&& exists |v:Value| #[trigger] self.values().contains((cell.slot,v))
+            &&& forall |v:Value| #[trigger] self.values().contains((cell.slot,v)) ==> v.ty == r.element
+        }
+        &&& forall |v:Value| same && self.row(cell.slot).keys@.items.len() == 1 &&
+            #[trigger] self.values().contains((cell.slot,v)) && v.ty == r.element ==> direct
     }
 }
 }

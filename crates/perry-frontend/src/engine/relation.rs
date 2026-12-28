@@ -13,6 +13,7 @@ pub(crate) enum Action {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Place {
     Local(Register),
+    Receiver,
     Result,
     Exception,
     Outside,
@@ -26,6 +27,7 @@ pub(crate) struct Flow<T> {
 
 pub(crate) struct Binding<'a, T> {
     pub(crate) places: &'a [T],
+    pub(crate) receiver: T,
     pub(crate) result: T,
     pub(crate) thrown: T,
     pub(crate) escaped: T,
@@ -53,6 +55,7 @@ impl<T: Copy> Binding<'_, T> {
     fn resolve(&self, place: Place) -> Option<T> {
         Some(match place {
             Place::Local(i) => *self.places.get(i)?,
+            Place::Receiver => self.receiver,
             Place::Result => self.result,
             Place::Exception => self.thrown,
             Place::Outside => self.escaped,
@@ -72,7 +75,7 @@ impl<T: Copy> Binding<'_, T> {
         self.compose(action.summarize())
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |d: Env<T>| #[trigger] chain(inner.env(), self.env(), d) ==> evaluates(d, action, out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |e:Flow<Place>| #[trigger] evaluates(inner.env(), action, Some(e)) ==> bound(self.env(), e, out), forall |d: Env<T>| #[trigger] chain(inner.env(), self.env(), d) ==> evaluates(d, action, out)))]
     pub(crate) fn through(&self, inner: &Binding<'_, Place>, action: Action) -> Option<Flow<T>> {
         let edge = inner.apply_summary(action);
         let out = match edge {

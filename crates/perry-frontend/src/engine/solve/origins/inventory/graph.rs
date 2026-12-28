@@ -7,6 +7,7 @@ type Demands = [Option<InventoryId>; 2];
 #[derive(Default)]
 pub(in crate::engine::solve::origins) struct Inventories {
     index: IdxVec<OriginId, Demands>,
+    pub(super) elements: FxHashMap<OriginId, InventoryId>,
     pub(in crate::engine::solve::origins) transfer: Transfer,
     connected: FxHashMap<Context, (Members, bool)>,
     #[cfg(test)]

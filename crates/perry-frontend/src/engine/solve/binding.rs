@@ -1,5 +1,5 @@
 use super::{Provenance, Value, sites::Site};
-use crate::engine::relation::{Action, Binding, Flow};
+use crate::engine::relation::{Action, Binding, Flow, Place};
 
 #[derive(Clone, Copy)]
 pub(super) struct Actuals<'a> {
@@ -60,6 +60,7 @@ impl<'a> Actuals<'a> {
     ) -> Option<Flow<Value>> {
         let binding = Binding {
             places: supplied(self.args, self.spread).0,
+            receiver: Value::dynamic(self.receiver),
             result: dest,
             thrown: dest,
             escaped: dest,
@@ -69,5 +70,40 @@ impl<'a> Actuals<'a> {
             None => Action::Return(source as usize),
         };
         binding.apply_summary(action)
+    }
+}
+
+use super::property::Members;
+use crate::engine::types::OriginId;
+
+impl Actuals<'_> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.copies(effect,out)))]
+    pub(super) fn element_copy(self, effect: Flow<Place>) -> Option<Flow<OriginId>> {
+        let missing = Value::dynamic(Provenance::Pending);
+        let outer = Binding {
+            places: supplied(self.args, self.spread).0,
+            receiver: Value::dynamic(self.receiver),
+            result: missing,
+            thrown: missing,
+            escaped: missing,
+        };
+        let inner = Binding {
+            places: &[effect.target, effect.source],
+            receiver: Place::Receiver,
+            result: Place::Result,
+            thrown: Place::Exception,
+            escaped: Place::Outside,
+        };
+        proof_decl! {
+            let ghost edge = effect;
+            assert(crate::relation::evaluates(inner.env(), Action::Write(0,1), Some(edge)));
+        }
+        let edge = outer.through(&inner, Action::Write(0, 1))?;
+        let (Provenance::Known(Members::One(source)), Provenance::Known(Members::One(target))) =
+            (edge.source.origin, edge.target.origin)
+        else {
+            return None;
+        };
+        Some(Flow { source, target })
     }
 }

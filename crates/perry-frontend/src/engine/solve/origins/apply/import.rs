@@ -652,7 +652,14 @@ impl Solver<'_, '_> {
             };
             let (stored, delivery) = self.subscribed_value(caller, slot);
             let effect = self.bind_value_effect(app, receiver, stored, Value::dynamic(base));
-            let value = effect.source;
+            let mut value = effect.source;
+            if key == Member(Data, Property::Element)
+                && let Some(element) = self.copied_element(app.actuals, id, stored, base)
+                && !self.types.is_open(value.ty)
+            {
+                let (_, absence) = self.types.strip_nullish(value.ty);
+                value.ty = self.types.with_absences(element, absence);
+            }
             if let Some(object) = dest_alloc {
                 if let Some(expected) =
                     self.synced_slot(caller, (id, object), (orig_key, key), slot, value, class)

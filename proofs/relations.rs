@@ -4,6 +4,7 @@ verus! {
 
 pub struct Env<T> {
     pub places: Seq<T>,
+    pub receiver: T,
     pub result: T,
     pub thrown: T,
     pub escaped: T,
@@ -60,6 +61,7 @@ impl<T> Env<T> {
     pub(crate) open spec fn lookup(self, p: Place) -> Option<T> {
         match p {
             Place::Local(i) => if i < self.places.len() { Some(self.places[i as int]) } else { None },
+            Place::Receiver => Some(self.receiver),
             Place::Result => Some(self.result),
             Place::Exception => Some(self.thrown),
             Place::Outside => Some(self.escaped),
@@ -69,7 +71,7 @@ impl<T> Env<T> {
 
 impl<T: Copy> Binding<'_, T> {
     pub(crate) open spec fn env(self) -> Env<T> {
-        Env { places: self.places@, result: self.result, thrown: self.thrown, escaped: self.escaped }
+        Env { places: self.places@, receiver: self.receiver, result: self.result, thrown: self.thrown, escaped: self.escaped }
     }
 }
 
@@ -96,7 +98,7 @@ pub(crate) open spec fn evaluates<T>(b: Env<T>, a: Action, out: Option<Flow<T>>)
 pub(crate) open spec fn summarizes(a: Action, e: Flow<Place>) -> bool {
     let identity = Env {
         places: Seq::new(usize::MAX as nat + 1, |i:int| Place::Local(i as usize)),
-        result: Place::Result, thrown: Place::Exception, escaped: Place::Outside,
+        receiver: Place::Receiver, result: Place::Result, thrown: Place::Exception, escaped: Place::Outside,
     };
     requires_flow(a, identity, e.source, e.target)
 }
@@ -107,6 +109,7 @@ verus! {
 pub(crate) open spec fn chain<T>(inner: Env<Place>, outer: Env<T>, direct: Env<T>) -> bool {
     &&& direct.places.len() == inner.places.len()
     &&& forall |i:int| 0 <= i < inner.places.len() ==> outer.lookup(#[trigger] inner.places[i]) == Some(direct.places[i])
+    &&& outer.lookup(inner.receiver) == Some(direct.receiver)
     &&& outer.lookup(inner.result) == Some(direct.result)
     &&& outer.lookup(inner.thrown) == Some(direct.thrown)
     &&& outer.lookup(inner.escaped) == Some(direct.escaped)
@@ -119,5 +122,27 @@ pub(crate) proof fn substitute<T>(a: Action, i: Env<Place>, o: Env<T>, edge: Opt
     assert forall |d:Env<T>| #[trigger] chain(i,o,d) implies evaluates(d,a,out) by {
         if let Some(e) = edge { assert(requires_flow(a,i,e.source,e.target)); }
     }
+}
+}
+
+verus! {
+/// Re-entry at an identity, including through a true alias, cannot invent a
+/// value. This applies to any number of independent self-copies at once.
+pub(crate) proof fn independent<T,V>(seed: State<T,V>, e: Edges<T>, state: State<T,V>)
+    requires answer(seed,e,state), forall |s:T,t:T| #[trigger] e.contains((s,t)) ==> s == t,
+    ensures state == seed,
+{
+    assert(closed(e,seed));
+    assert(state =~= seed);
+}
+
+pub(crate) proof fn recursive<T,V>(e: Edges<T>, current: State<T,V>, input:T, output:T, next: State<T,V>)
+    requires closed(e,current), e.contains((input,output)),
+        answer(current,e.insert((output,output)),next),
+    ensures current == next,
+        forall |v:V| #[trigger] current.contains((input,v)) ==> next.contains((output,v)),
+{
+    assert(closed(e.insert((output,output)),current));
+    assert(current =~= next);
 }
 }

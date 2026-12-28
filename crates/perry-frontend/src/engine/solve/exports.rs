@@ -243,7 +243,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let result = self.instances[id]
                     .declared_result
                     .unwrap_or_else(|| self.boundary_type(normalized, result));
-                if result == normalized || self.types.is_open(normalized) {
+                let direct = match self.types.kind(normalized) {
+                    TyKind::Array(element) => {
+                        let returned = self.facts.values[self.instances[id].return_loc].origin;
+                        self.facts
+                            .list_witness(id, returned, normalized, element, result)
+                    }
+                    _ => None,
+                };
+                if direct.unwrap_or_else(|| result == normalized || self.types.is_open(normalized))
+                {
                     return ExportRoot::Function(id);
                 }
                 self.instances[id].is_witness = false;
