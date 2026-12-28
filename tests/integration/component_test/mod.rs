@@ -969,6 +969,51 @@ export function encode(text: string, bytes: Uint8Array, textFirst: boolean) {
 }
 
 #[test]
+fn parts_from_a_slot_of_several_layouts_reach_the_host() -> Result<()> {
+    boundary!(
+        r#"
+package test:mixed;
+world boundary {
+    record parts { bytes: list<u8>, numbers: list<f64>, pair: tuple<f64, string> }
+    export split: func(plain: bool) -> parts;
+}
+"#
+    );
+    let mut component = Instance::compile(
+        WIT,
+        r#"
+import type { Parts, WitInput } from './types/world';
+export function split(plain: boolean): WitInput<Parts> {
+    const other = new Map<string, number>([["size", 1]]);
+    const text: string | Map<string, number> = plain ? "ab" : other;
+    const list: number[] | Map<string, number> = plain ? [5, 6] : other;
+    const pair: [number, string] | Map<string, number> = plain ? [7, "x"] : other;
+    return {
+        bytes: typeof text === "string" ? text : "map",
+        numbers: list instanceof Map ? [list.size] : list,
+        pair: pair instanceof Map ? [pair.size, "map"] : pair,
+    };
+}
+"#,
+    )?;
+    for (plain, text, numbers, pair) in [
+        (true, "ab", vec![5., 6.], (7., "x")),
+        (false, "map", vec![1.], (1., "map")),
+    ] {
+        component.check(
+            "split",
+            (plain,),
+            &Parts {
+                bytes: text.as_bytes().to_vec(),
+                numbers,
+                pair: (pair.0, pair.1.to_owned()),
+            },
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
 fn typed_json_decodes_closed_native_records_and_dense_arrays() -> Result<()> {
     boundary!(
         r#"
