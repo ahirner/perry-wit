@@ -27,17 +27,20 @@ impl Frames {
         &&& r.items@.len()<=self.items@.len()==b.len()
         &&& forall |k:int| 0<=k<r.items@.len() ==> #[trigger] b[k] is None && self.items@[k]==r.items@[k]
     }
+    pub(super) open spec fn routes(self,c:Code,m:Seq<bool>,birth:Birth,i:int,j:int)->bool {
+        let k=self.target(c,i,j).0 as int;
+        let b=c[self.items@[i].0 as int];
+        let site=b.calls@[j];
+        let share=m[site.callee.0 as int];
+        &&& k<self.items@.len() && self.items@[k]==site.callee && site.callee.0<m.len()
+        &&& (k==i) == (share && self.items@[i]==site.callee && site.receiver is None && site.spread is None && b.rest is None && site.arguments@==b.parameters@)
+        &&& k!=i ==> i<k && (birth[k] matches Some((p,l)) && p==i && l<=j && (l==j || (share && sharing::identical(b.calls@[l as int],site))))
+        &&& j>0 && share && sharing::identical(b.calls@[j-1],site) ==> k==self.targets@[self.offset(c,i)+j-1].0
+    }
     pub(super) open spec fn expanded(self,c:Code,m:Seq<bool>,birth:Birth,owner:int,at:nat)->bool {
         &&& forall |i:int| 0<=i<owner ==> #[trigger] self.offset(c,i)+calls(c[self.items@[i].0 as int])<=self.targets@.len()
-        &&& forall |i:int,j:int| 0<=i<self.items@.len() && i<=owner && 0<=j<(if i==owner {at}else{calls(c[self.items@[i].0 as int])}) ==> {
-            let k=(#[trigger] self.target(c,i,j)).0 as int;
-            let b=c[self.items@[i].0 as int];
-            let site=b.calls@[j];
-            let share=m[site.callee.0 as int];
-            &&& k<self.items@.len() && self.items@[k]==site.callee && site.callee.0<m.len()
-            &&& (k==i) == (share && self.items@[i]==site.callee && site.receiver is None && site.spread is None && b.rest is None && site.arguments@==b.parameters@)
-            &&& k!=i ==> i<k && (birth[k] matches Some((p,l)) && p==i && l<=j && (l==j || (share && sharing::identical(b.calls@[l as int],site))))
-            &&& forall |h:int| 0<=h && h+1==j && share && sharing::identical(b.calls@[h],site) ==> k==(#[trigger] self.target(c,i,h)).0
+        &&& forall |i:int,j:int| #![trigger self.target(c,i,j)] #![trigger self.routes(c,m,birth,i,j)] 0<=i<self.items@.len() && i<=owner && 0<=j<(if i==owner {at}else{calls(c[self.items@[i].0 as int])}) ==> {
+            self.routes(c,m,birth,i,j)
         }
     }
     pub(super) open spec fn placed(self,r:Self,c:Code,guarded:bool)->bool {

@@ -23,7 +23,6 @@ pub(super) struct Summary {
     pub(super) parameters: Vec<Register>,
     pub(super) rest: Option<Register>,
     pub(super) locals: HashMap<LocalId, Register>,
-    pub(super) sites: Vec<Register>,
     pub(super) effects: Vec<Effect>,
     pub(super) calls: Vec<Call>,
 }

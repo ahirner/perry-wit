@@ -110,6 +110,11 @@ spec fn selected(p:Row,accept:spec_fn(Fact)->bool,x:List,y:List) -> bool {
 pub(super) open spec fn arm(f:Fact)->Ty {
     match f { Fact::Publish(_,Datum::Value(v))=>v.ty, _=>Ty::NEVER }
 }
+    pub(super) open spec fn evidence(v:Row)->Evidence {
+        if v.len()==0 {Evidence::Pending} else if v.len()==1 {
+            match v[0] {Fact::Publish(_,Datum::Value(x))=>Evidence::One(x),_=>Evidence::Mixed}
+        } else {Evidence::Mixed}
+    }
 impl Index {
     pub(super) open spec fn published(self,i:Slot)->Row {
         self@.filter(|f:Fact|f matches Fact::Publish(j,_) && j==i)
@@ -121,7 +126,6 @@ impl Index {
     pub(super) closed spec fn valid(self,t:&TypeTable)->bool {
         self@.no_duplicates() && hash_map_inv(&self.positions) && indexed(self@,self.positions@,t)
     }
-    pub(super) open spec fn indexed(self)->bool {exists |t:&TypeTable| #[trigger] self.valid(t)}
     pub(super) closed spec fn reads(self)->Row {self.entries@.reads}
     pub(super) closed spec fn probes(self)->nat {self.entries@.offers}
     pub(super) open spec fn recorded(self,z:Self,a:Fact,visited:Option<usize>,q:Agenda,r:Agenda,t:&TypeTable)->bool {
@@ -134,16 +138,10 @@ impl Index {
 
         &&& z.probes()==self.probes()+1 && z.reads()==self.reads()+out
     }
-    pub(super) open spec fn observed(self,z:Self,i:Slot,out:(usize,Option<Fact>))->bool {
-        let v=self@.filter(|f:Fact|f matches Fact::Publish(j,_) && j==i);
-        &&& z@==self@ && z.indexed() && (forall |t:&TypeTable| #[trigger] self.valid(t) ==> z.valid(t))
-        &&& out.0==v.len() && out.1==if v.len()==1 {Some(v[0])} else {None}
-    }
-    proof fn column_order(self,i:Slot,x:List)
-        requires self.indexed(),x==offsets(self.positions@,(i.0,0))
+    proof fn column_order(self,t:&TypeTable,i:Slot,x:List)
+        requires self.valid(t),x==offsets(self.positions@,(i.0,0))
         ensures sorted(self@,x), x.map_values(|k:usize|self@[k as int])==self@.filter(|f:Fact|f matches Fact::Publish(r,_) && r==i)
     {
-        let t=choose |t:&TypeTable| self.valid(t);
         assert(index(t,self@,(i.0,0),x));
         assert((|f:Fact|f.posts(t,(i.0,0))) =~= (|f:Fact|f matches Fact::Publish(r,_) && r==i));
     }

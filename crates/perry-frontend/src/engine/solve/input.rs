@@ -196,14 +196,11 @@ impl Input<'_, '_> {
     }
 
     fn expr(&mut self, e: &Expr) -> Result<Register> {
-        let reg =
-            if let Some(reference) = perry_input::Reference::bind(e, |child| self.expr(child))? {
-                self.body.project(reference, self.types)
-            } else {
-                self.operand(e)?
-            };
-        self.body.sites.push(reg);
-        Ok(reg)
+        if let Some(reference) = perry_input::Reference::bind(e, |child| self.expr(child))? {
+            Ok(self.body.project(reference, self.types))
+        } else {
+            self.operand(e)
+        }
     }
 
     fn read(&mut self, object: Register, key: Key<Register>) -> Register {

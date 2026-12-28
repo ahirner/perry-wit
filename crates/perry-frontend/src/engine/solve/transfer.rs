@@ -2,13 +2,13 @@ use super::{
     HashMap, Reader, Slot,
     agenda::Agenda,
     fact::{Datum, Fact},
-    index::Index,
+    index::{Evidence, Index},
     property::{Provenance, Value},
     root::{Contract, Conversion, ExportRoot},
 };
 
 use crate::engine::relation::Place;
-use crate::engine::types::{Decision, InstanceId, Need, Ty, TyKind, TypeTable};
+use crate::engine::types::{InstanceId, Need, Ty, TyKind, TypeTable};
 use perry_mir::worklist::Worklist;
 
 #[cfg(test)]
@@ -27,12 +27,6 @@ pub(super) struct Transfer {
     pub(super) probes: usize,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Evidence {
-    Pending,
-    One(Value),
-    Mixed,
-}
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Default for Transfer {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.initial()))]
@@ -52,7 +46,7 @@ impl Default for Transfer {
 impl Transfer {
     #[cfg_attr(verus_keep_ghost,verus_spec(
         requires old(self).start(types),
-        ensures old(self).saturated(*final(self),*old(q),types),final(self).available(types),final(q).size()==0
+        ensures old(self).saturated(*final(self),*old(q),types),final(self).valid(types),final(q).size()==0
     ))]
     pub(super) fn finish(&mut self, q: &mut Agenda, types: &TypeTable) {
         proof_decl! {
@@ -97,38 +91,24 @@ impl Transfer {
         self.ready.take()
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).indexed(),ensures old(self).observed(*final(self),slot,r,out)))]
-    pub(super) fn observe(&mut self, slot: Slot, r: Reader) -> Evidence {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).valid(t),
+        ensures old(self).observed(*final(self),slot,r,t,final(arms)@,out)
+    ))]
+    pub(super) fn observe(
+        &mut self,
+        slot: Slot,
+        r: Reader,
+        t: &TypeTable,
+        arms: &mut Vec<Ty>,
+    ) -> Evidence {
         let readers = self.readers.entry(slot.0).or_insert(Vec::new());
         if !readers.contains(&r) {
             readers.push(r);
         }
-        match self.index.singleton(slot) {
-            (0, _) => Evidence::Pending,
-            (_, Some(Fact::Publish(_, Datum::Value(v)))) => Evidence::One(v),
-            _ => Evidence::Mixed,
-        }
+        self.index.collect(slot, t, arms)
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),
-        ensures old(self).index@==final(self).index@, final(self).valid(t),old(self).readers==final(self).readers,old(self).ready==final(self).ready,
-            old(self).chooses(i,t,need,free@,out)
-    ))]
-    fn select(
-        &mut self,
-        i: Slot,
-        t: &TypeTable,
-        need: Need,
-        free: &[bool],
-        arms: &mut Vec<Ty>,
-    ) -> Decision {
-        self.index.collect(i, t, arms);
-        let result = t.decide(arms, need, free);
-        proof_decl! { assert(t.decided(arms@,need,free@,result)); }
-        result
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).available(t),contracts@.len()<=u32::MAX+1,
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),contracts@.len()<=u32::MAX+1,
         ensures old(self).handoff(*final(self),contracts@,t,free@,out@)
     ))]
     pub(super) fn exports(
@@ -149,17 +129,17 @@ impl Transfer {
                 Some(c) => Need::Wit(c.result),
                 None => Need::Store,
             };
-            let result = self.select(slot, t, need, free, &mut arms);
+            let r = Reader::Body(owner);
+            let value = self.observe(slot, r, t, &mut arms);
+            let result = t.decide(&arms, need, free);
+            proof_decl! { assert(t.decided(arms@,need,free@,result)); }
             let boundary = match contracts[i] {
                 None => None,
                 Some(c) => {
-                    let r = Reader::Body(owner);
-                    let value = self.observe(slot, r);
                     let same = match (t.kind(c.result), value) {
-                        (TyKind::Array(element), Evidence::One(v)) => {
-                            let elements = self.observe(owner.elements(), r);
-                            v.ty == c.result
-                                && matches!(v.origin, Provenance::Object(_))
+                        (TyKind::Array(element), Evidence::One(v)) if v.ty == c.result => {
+                            let elements = self.observe(owner.elements(), r, t, &mut arms);
+                            matches!(v.origin, Provenance::Object(_))
                                 && matches!(elements,Evidence::One(e) if e.ty==element)
                         }
                         (TyKind::Array(_), _) => false,

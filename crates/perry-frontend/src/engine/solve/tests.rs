@@ -18,12 +18,12 @@ impl Kernel {
         self.rows.finish(&mut self.agenda, types);
     }
 
-    pub(super) fn read(&mut self, slot: Slot, owner: InstanceId) -> transfer::Evidence {
-        self.rows.observe(slot, Reader::Body(owner))
+    pub(super) fn read(&mut self, slot: Slot, owner: InstanceId, t: &TypeTable) -> index::Evidence {
+        self.rows
+            .observe(slot, Reader::Body(owner), t, &mut Vec::new())
     }
 
     pub(super) fn values(&mut self, slot: Slot) -> Vec<Value> {
-        self.rows.observe(slot, Reader::Body(owner()));
         self.rows.values(slot).collect()
     }
 

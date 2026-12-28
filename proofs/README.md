@@ -66,7 +66,7 @@ One insertion log stores all facts. Register and member indexes hold offsets int
 
 | Scope | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
-| [Subscriptions](transfer.rs) | R2 | `observe` adds exactly one registration even for an empty row. It distinguishes pending, single and mixed evidence without changing stored facts. | Iteration over values is separate. |
+| [Subscriptions](transfer.rs) | R3 | Each root subscribes to its return slot, including empty slots. One traversal produces the exact alternatives and distinguishes a single value from a pending or mixed row. Previous subscriptions survive. | Subscription to other slots depends on the consumer. |
 | [Notifications](transfer.rs) | R3 | A new publication or declaration at a registered slot leaves its reader pending, even when the descriptor projection already exists. | The pending set is verified. The driver has no general callback scheduler yet. |
 | [Reader queue](worklist.rs) | R2 | Taking the head removes exactly that reader from the pending set. A reader can be reactivated immediately. An empty queue has no pending reader. | Marks and queue agree at entry. The driver still has to service each removed reader. |
 | [WIT field names](names.rs) | R3 | For each supplied record field, the graph registers a write from the input slot on the supplied object at the guest's camel-case key. The same conversion generates the SDK name. | The interner preserves the supplied UTF-8 bytes. WIT traversal and object allocation remain outside the proof. |
@@ -143,7 +143,7 @@ These are checks on the named operations. The last column names the contract exp
 | `notify` | Skip a waiting reader | Notifications |
 | `Transfer::observe` | Skip registration when the slot is empty | Subscriptions |
 | `Dispatch::submit` | Watch the wrong return row or omit its element read | Root decisions |
-| `Index::collect` | Retain alternatives from the previous result | Root decisions |
+| `Index::collect` | Retain alternatives from the previous result or collapse two identities into one | Root decisions |
 | `Transfer::exports` | Skip validation, accept mixed evidence or a different element type | Root decisions |
 | `Context::fields` | Discard the unique match in a union | Literal context |
 | `Worklist::take` | Leave the head marked after removing it | Reader queue |

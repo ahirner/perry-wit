@@ -1,4 +1,5 @@
 use super::{
+    index::Evidence,
     member::{Object, Port},
     property::{
         Part::{self, *},
@@ -6,7 +7,6 @@ use super::{
         Selector::{self, Member},
     },
     tests::owner,
-    transfer::Evidence,
     *,
 };
 use crate::engine::relation::OriginId;
@@ -214,7 +214,7 @@ fn a_missing_member_wakes_the_reader_and_changes_the_current_lookup() {
     for base in [receiver, other] {
         g.data(&s.types, base, key, Port::Read(paired));
     }
-    assert_eq!(g.read(first, owner()), Evidence::Pending);
+    assert_eq!(g.read(first, owner(), &s.types), Evidence::Pending);
     g.data(&s.types, other, key, Port::Write(stored));
     assert_eq!(objects(&g.values(paired)), [item].into());
     assert!(g.values(first).is_empty());
@@ -237,7 +237,7 @@ fn a_late_inspection_slot_cannot_detach_an_earlier_alias() {
     g.edge(a, pair);
     g.edge(b, pair);
     g.access(&types, child, Selector::Prototype, Port::Read(chain));
-    assert_eq!(g.read(chain, owner()), Evidence::Pending);
+    assert_eq!(g.read(chain, owner(), &types), Evidence::Pending);
     g.access(&types, child, Selector::Prototype, Port::Write(slot));
     let base = Value::dynamic(Provenance::Object(g.object()));
     g.add(slot, base);
@@ -280,7 +280,7 @@ fn accessor_connections_follow_growth_on_the_same_call_edge() {
         g.descriptors(receiver),
         [(Data, Property::Any), (Getter, name)]
     );
-    g.read(receiver, owner());
+    g.read(receiver, owner(), &types);
     g.edge(added, actuals);
     assert_eq!(g.wave(), [Reader::Body(owner())]);
     g.edge(actuals, receiver);
@@ -1110,7 +1110,7 @@ fn named_field_layout_only_visits_applicable_slots() {
             );
             assert!(g.values(reads[0]).contains(&Value::scalar(Ty::VOID)));
             g.data(&types, base, Property::Any, Port::Write(wild));
-            g.read(reads[0], owner());
+            g.read(reads[0], owner(), &types);
             g.wave();
             g.add(wild, Value::scalar(Ty::STRING));
             assert!(g.wave().contains(&Reader::Body(owner())));

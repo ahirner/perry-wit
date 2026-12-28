@@ -1,4 +1,4 @@
-use super::{tests::owner, transfer::Evidence, *};
+use super::{index::Evidence, tests::owner, *};
 
 #[test]
 fn incompatible_array_alternatives_leave_storage_unchanged() {
@@ -22,7 +22,7 @@ fn incompatible_array_alternatives_leave_storage_unchanged() {
     let array = types.array(Ty::NUMBER);
     let joined = types.union(&[fixed, array]);
     assert_eq!(types.alternatives(&joined).len(), 2);
-    assert_eq!(graph.read(choice, owner()), Evidence::Mixed);
+    assert_eq!(graph.read(choice, owner(), &types), Evidence::Mixed);
     assert_eq!(graph.values(numbers), [source]);
     assert!(graph.values(positional).is_empty());
 }
@@ -30,18 +30,21 @@ fn incompatible_array_alternatives_leave_storage_unchanged() {
 #[test]
 fn merging_equal_layouts_resubscribes_readers_of_the_retired_location() {
     let mut graph = Kernel::default();
+    let types = TypeTable::new();
     let [earlier, left, right] = [(); 3].map(|_| graph.slot());
     graph.add(left, Value::scalar(Ty::NUMBER));
-    assert_eq!(graph.read(right, owner()), Evidence::Pending);
+    assert_eq!(graph.read(right, owner(), &types), Evidence::Pending);
     graph.edge(left, right);
     assert_eq!(graph.wave(), [Reader::Body(owner())]);
-    graph.read(right, owner());
+    graph.read(right, owner(), &types);
     graph.seed(left, agenda::Input::Omitted);
     graph.flush();
     assert_eq!(graph.wave(), [Reader::Body(owner())]);
     assert!(graph.values(right).contains(&Value::scalar(Ty::VOID)));
     let callback = InvocationId(0);
-    graph.rows.observe(right, Reader::Callback(callback));
+    graph
+        .rows
+        .observe(right, Reader::Callback(callback), &types, &mut Vec::new());
     graph.add(earlier, Value::scalar(Ty::STRING));
     graph.edge(earlier, left);
     let wave = graph.wave();
@@ -62,10 +65,10 @@ fn nested_array_joins_reach_a_fixed_point_in_one_pass() {
         origin: Provenance::Object(graph.object()),
     });
     let slot = graph.slot();
-    assert_eq!(graph.read(slot, owner()), Evidence::Pending);
+    assert_eq!(graph.read(slot, owner(), &types), Evidence::Pending);
     let impossible = Value::scalar(Ty::NEVER);
     graph.add(slot, impossible);
-    assert_eq!(graph.read(slot, owner()), Evidence::One(impossible));
+    assert_eq!(graph.read(slot, owner(), &types), Evidence::One(impossible));
     for _ in 0..2 {
         graph.add(slot, impossible);
         for value in inputs {

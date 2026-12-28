@@ -1,10 +1,10 @@
 use super::body::Effect;
 use super::{
     body::{Call, Summary},
+    index::Evidence,
     member::{Member, Port},
     property::{Part, Property},
     tests::owner,
-    transfer::Evidence,
     *,
 };
 use crate::engine::relation::Place;
@@ -87,7 +87,7 @@ fn allocation_transfers_follow_new_slots_actuals_and_subscriptions() {
         let key = Property::Item(i);
         let read = graph.slot();
         graph.data(&types, object, key, Port::Read(read));
-        assert_eq!(graph.read(read, owner()), Evidence::Pending);
+        assert_eq!(graph.read(read, owner(), &types), Evidence::Pending);
         code.effects.push(Effect::Access(Member {
             base: 0,
             receiver: 0,

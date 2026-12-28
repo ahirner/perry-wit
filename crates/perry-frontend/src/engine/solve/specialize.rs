@@ -32,7 +32,6 @@ impl Frames {
             let ghost mut birth:Birth=Seq::new(roots as nat,|_:int| None);
             let ghost bound=quota(roots as nat,code@);
             assert(limited(bound)<=bound) by { reveal(limited); }
-
         }
         let (mask, limit) = sharing::reusable(code, roots)?;
         let mut recent = vec![0usize; code.len()];
@@ -70,7 +69,7 @@ impl Frames {
             let key = site.callee.index();
             let at = recent[key];
             recent[key] = j;
-            proof_decl! {let ghost before=*self;}
+            proof_decl! {let ghost before=*self; let ghost links=birth;}
             let target = if mask[key]
                 && site.callee == template
                 && site.receiver.is_none()
@@ -80,7 +79,7 @@ impl Frames {
             {
                 owner
             } else if mask[key] && at < j && sharing::same_binding(&body.calls[at], site) {
-                proof_decl! { assert(self.targets@[first+at] == before.target(code@,i as int,at as int)); }
+                proof_decl! { assert(before.routes(code@,mask@,links,i as int,at as int)); }
                 self.targets[first + at]
             } else {
                 let id = self.allocate(site.callee);
@@ -91,9 +90,10 @@ impl Frames {
             proof_decl! {
                 assert forall |a:int| 0<=a<=i implies #[trigger] self.offset(code@,a)==before.offset(code@,a)
                     by {assert(self.items@.take(a) =~= before.items@.take(a));}
-                assert forall |a:int,h:int| 0<=a<=i && 0<=h && before.offset(code@,a)+h<before.targets@.len()
-                    implies #[trigger] self.target(code@,a,h)==before.target(code@,a,h) by {}
-                assert(self.target(code@,i as int,j as int)==target);
+                assert forall |a:int,h:int| 0<=a<=i && 0<=h && before.offset(code@,a)+h<before.targets@.len() && before.routes(code@,mask@,links,a,h)
+                    implies #[trigger] self.routes(code@,mask@,birth,a,h) by {}
+                if j>0 {assert(self.routes(code@,mask@,birth,i as int,j-1));}
+                assert(self.routes(code@,mask@,birth,i as int,j as int));
             }
             j += 1;
         }

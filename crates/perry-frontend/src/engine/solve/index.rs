@@ -5,12 +5,19 @@ use super::{
     fact::Fact,
     log::Log,
     member::{Access, Object, Port},
-    property::{Property, Selector},
+    property::{Property, Selector, Value},
 };
 use crate::engine::types::{Ty, TypeTable, extend_types};
 
 type Bucket = ((u32, u32), u64);
 type Positions = HashMap<Bucket, Offsets>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Evidence {
+    Pending,
+    One(Value),
+    Mixed,
+}
 
 enum Offsets {
     Empty,
@@ -199,28 +206,39 @@ impl Index {
         Some(i + j)
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(requires old(self).valid(t),
-        ensures final(self).valid(t),old(self)@==final(self)@,
+    #[cfg_attr(verus_keep_ghost,verus_spec(one=>requires old(self).valid(t),
+        ensures final(self).valid(t),old(self)@==final(self)@,one==evidence(old(self).published(slot)),
+            forall |u:&TypeTable| #[trigger] old(self).valid(u) ==> final(self).valid(u),
             final(out)@.to_set()==old(self).alternatives(slot,t),
             final(self).reads()==old(self).reads()+old(self).published(slot)
     ))]
-    pub(super) fn collect(&mut self, slot: Slot, t: &TypeTable, out: &mut Vec<Ty>) {
+    pub(super) fn collect(&mut self, slot: Slot, t: &TypeTable, out: &mut Vec<Ty>) -> Evidence {
         let v = lookup(&self.positions, (slot.0, 0));
         proof_decl! {
-            old(self).column_order(slot,v@);
+            old(self).column_order(t,slot,v@);
             let ghost xs=old(self).published(slot);
             let ghost ids=xs.map_values(|f:Fact|arm(f));
         }
         out.clear();
+        let mut one = Evidence::Pending;
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+            one==evidence(xs.take(j as int)),
             self@==old(self)@,ordered(out@),out@.to_set()==t.data.flatten(ids.take(j as int)),
             self.reads()==old(self).reads()+xs.take(j as int)
         ))]
         for j in 0..v.len() {
             let item = self.entries.read(v[j]);
-            if let Fact::Publish(_, Datum::Value(x)) = item {
-                extend_types(out, t.alternatives(&x.ty));
-            }
+            one = match item {
+                Fact::Publish(_, Datum::Value(x)) => {
+                    extend_types(out, t.alternatives(&x.ty));
+                    if j == 0 {
+                        Evidence::One(x)
+                    } else {
+                        Evidence::Mixed
+                    }
+                }
+                _ => Evidence::Mixed,
+            };
             proof_decl! {
                 assert(item==xs[j as int]);
                 assert(ids.take(j+1).drop_last() =~= ids.take(j as int));
@@ -228,19 +246,7 @@ impl Index {
                 assert(xs.take(j+1) =~= xs.take(j as int).push(item));
             }
         }
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).indexed(),ensures old(self).observed(*final(self),i,out)))]
-    pub(super) fn singleton(&mut self, i: Slot) -> (usize, Option<Fact>) {
-        let v = lookup(&self.positions, (i.0, 0));
-        proof_decl! { old(self).column_order(i,v@); }
-        let one = if v.len() == 1 {
-            Some(self.entries.read(v[0]))
-        } else {
-            None
-        };
-        proof_decl! {let ghost t=choose |t:&TypeTable|old(self).valid(t);assert(self.valid(t));}
-        (v.len(), one)
+        one
     }
 
     #[cfg(test)]
