@@ -39,7 +39,7 @@ The compiler workspace separates these responsibilities:
 | `perry-mir` | Defines typed executable MIR, `ProgramFacts`, and the four-phase optimization pipeline. |
 | `perry-codegen` | Lowers MIR to `pliron-wasm`, inserts async splits, GC safe points, and Canonical ABI adapters, and reports allocation tiers. |
 | `perry-wit-diagnostics` | Holds source spans, error categories, and portable diagnostics. |
-| `pliron-control` | Provides control-flow operation macros, SSA liveness analysis, and Tarjan SCC graph utilities shared across dialects, codegen, and the linker. |
+| `pliron-control` | Provides the operation schema and control-flow operation macros, SSA liveness analysis, and Tarjan SCC graph utilities shared across dialects, codegen, and the linker. |
 | `pliron-wasm` | Implements the Wasm SSA dialect and core-Wasm backend: CFG reducibility, Ramsey structuring, operand-stack folding, local coloring, peepholes, and binary encoding. |
 | `perry-rt-build` | Reads runtime package metadata to build embedded Wasm runtime modules and compile WAT JSON codecs. |
 | `perry-wit` | Orchestrates WIT loading, contract binding, HTTP handler adaptation, runtime linking, component encoding, and the CLI and SDK surfaces. |
