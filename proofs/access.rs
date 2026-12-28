@@ -1,6 +1,22 @@
 use vstd::std_specs::hash::hash_map_inv;
 verus! {
 impl Access {
+    spec fn key(self)->Option<Property> {
+        match self.property {
+            Selector::Member(_,k) | Selector::Own(_,k) | Selector::Has(k)
+            | Selector::Absent(k) | Selector::Reconfigured(k) => Some(k),
+            _=>None,
+        }
+    }
+    pub(super) closed spec fn plausible(self,b:Self)->bool {
+        use Property::*;
+        match (self.key(),b.key()) {
+            (Some(Item(i)), Some(Item(j)))=>i==j,
+            (Some(Symbol(i)), Some(Symbol(j)))=>i==j,
+            (Some(Symbol(_)), Some(Field(_) | Item(_))) | (Some(Field(_) | Item(_)), Some(Symbol(_)))=>false,
+            _=>true,
+        }
+    }
     pub(super) open spec fn name(self) -> Option<crate::types::NameId> {
         match self.property {
             Selector::Member(_,k) | Selector::Own(_,k) | Selector::Has(k)
@@ -66,6 +82,7 @@ impl AccessLog {
         &&& fresh == !self@.contains(a) && z.valid() && z@.len()<=usize::MAX
         &&& z@ == if fresh {self@.push(a)} else {self@}
         &&& out == if fresh {self@.filter(|b:Access| a.candidate(b))} else {Seq::empty()}
+        &&& forall |b:Access| #[trigger] out.contains(b) ==> a.plausible(b)
         &&& z.probes()==self.probes()+1 && z.matches()==self.matches()+out.len()
         &&& crate::work() ==> z.reads()==self.reads()+out.len()
     }

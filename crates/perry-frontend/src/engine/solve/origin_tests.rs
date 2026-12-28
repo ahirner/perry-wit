@@ -1067,6 +1067,24 @@ fn named_field_layout_only_visits_applicable_slots() {
                     Port::Write(removed),
                 );
             }
+            let indices = g.object();
+            for i in 0..width {
+                g.data(&types, indices, Property::item(i), Port::Write(item));
+            }
+            let start = g.rows.probes;
+            for i in 0..width {
+                let key = if i % 2 == 0 {
+                    Property::item(i)
+                } else {
+                    Property::Field(types.intern_name(&i.to_string()))
+                };
+                let result = g.slot();
+                for _ in 0..2 {
+                    g.data(&types, indices, key, Port::Read(result));
+                }
+                assert_eq!(g.values(result), [Value::scalar(Ty::INT32)]);
+            }
+            assert_eq!(g.rows.probes - start, width, "unrelated index visits");
             let mut reads = Vec::new();
             for (i, &key) in fields.iter().enumerate() {
                 let slot = g.slot();
