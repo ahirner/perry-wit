@@ -85,7 +85,7 @@ Let B count initial queue entries, including duplicates. Let P sum the product o
 
 | Scope | Level | Bound | Boundary |
 | --- | --- | --- | --- |
-| [Member matching](access.rs) | R3 | New accesses read exactly ΔM entries in insertion order. A duplicate reads none. Each fresh access adds two postings and looks up at most two lists. | The current index separates distinct interned names. Numeric and wildcard accesses still share a list. A candidate need not create a flow. |
+| [Member matching](access.rs) | R3 | New accesses read exactly ΔM entries in insertion order. A duplicate reads none. Each fresh access adds two postings and looks up at most two lists. | Text, symbol and index lists are disjoint. Canonical decimal text shares the matching index. Unresolved keys can visit the whole opposite list. The descriptor part can still rule out a flow. |
 | [Batch work](transfer.rs) | R3 | Each queue removal probes exactly one insertion log. Total probes are at most B + Δ(P + D + M). The number of value and consumer reads is exactly ΔP. | The [log adapter](adapters.rs) counts insertions and indexed reads. This excludes internal hashing, allocations, notification scans and reader execution. |
 | [Operation revisits](requirements.rs) | R2 | An eligible operation enters the queue only if it precedes the first-pass cursor and is absent from the queue. | One dependency per call. MIR determines how often it presents that dependency. |
 

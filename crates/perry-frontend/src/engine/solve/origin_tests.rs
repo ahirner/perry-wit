@@ -1073,12 +1073,19 @@ fn named_field_layout_only_visits_applicable_slots() {
             }
             let start = g.rows.probes;
             for i in 0..width {
+                let text = types.intern_name(&i.to_string());
                 let key = if i % 2 == 0 {
                     Property::item(i)
                 } else {
-                    Property::Field(types.intern_name(&i.to_string()))
+                    Property::Field(text)
                 };
                 let result = g.slot();
+                g.data(
+                    &types,
+                    indices,
+                    Property::Symbol(text),
+                    Port::Write(removed),
+                );
                 for _ in 0..2 {
                     g.data(&types, indices, key, Port::Read(result));
                 }

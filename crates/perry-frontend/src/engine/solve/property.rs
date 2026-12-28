@@ -54,14 +54,6 @@ pub(super) enum Selector {
 }
 
 impl Property {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.bucket()))]
-    pub(super) fn bucket(self) -> Option<NameId> {
-        match self {
-            Self::Field(id) | Self::Symbol(id) => Some(id),
-            _ => None,
-        }
-    }
-
     pub(super) fn item(i: usize) -> Self {
         if i < u32::MAX as usize {
             Self::Item(i as u32)

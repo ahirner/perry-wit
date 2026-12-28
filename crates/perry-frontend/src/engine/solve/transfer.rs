@@ -76,28 +76,14 @@ impl Transfer {
             consumers: Log::default(),
             readers: Vec::new(),
         });
-        proof_decl! {
-            if old(self).valid() {
-                assert forall |o:Object| self.local(o) implies #[trigger] self.sound(o) by {assert(old(self).sound(o));}
-                assert(self.facts() =~= old(self).facts());
-                old(self).grew(*self);
-            }
-        }
+        proof_decl! { assert(self.facts() =~= old(self).facts()); old(self).grew(*self); }
         id
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(id=>requires old(self).can_object(),ensures old(self).created(*final(self),id)))]
     pub(super) fn object(&mut self) -> OriginId {
         let id = self.objects.push(AccessLog::empty());
-        proof_decl! {
-            if old(self).valid() {
-                assert forall |o:Object| self.local(o) implies #[trigger] self.sound(o) by {
-                    if o!=Object::Local(id) {assert(old(self).sound(o));}
-                }
-                assert(self.facts() =~= old(self).facts());
-                old(self).grew(*self);
-            }
-        }
+        proof_decl! { assert(self.facts() =~= old(self).facts()); old(self).grew(*self); }
         id
     }
 
@@ -108,7 +94,7 @@ impl Transfer {
     pub(super) fn finish(&mut self, q: &mut Agenda, types: &TypeTable) {
         proof_decl! { let ghost start = old(self).facts().union(old(q)@); }
         #[cfg_attr(verus_keep_ghost,verus_spec(
-            invariant self.running(*q,types,start),old(self).informs(*self),old(self).cost(*self,*old(q),*q),
+            invariant self.running(*q,types,start),old(self).informs(*self,types),old(self).cost(*self,*old(q),*q,types),
             decreases self.room(),q.size()
         ))]
         while let Some(f) = q.take() {
@@ -120,7 +106,7 @@ impl Transfer {
         proof_decl! { crate::fact::finish(types,old(self).facts(),old(q)@,self.facts()); }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(requires old(self).valid(),old(self).fits(f),
+    #[cfg_attr(verus_keep_ghost,verus_spec(requires old(self).indexed(t),old(self).valid(),old(self).fits(f),
         ensures old(self).added(*final(self),*old(q),*final(q),f,t)))]
     fn insert(&mut self, q: &mut Agenda, f: Fact, t: &TypeTable) {
         match f {
@@ -158,12 +144,12 @@ impl Transfer {
                 }
             }
             Fact::Site(a) => {
-                proof_decl! { assert(old(self).sound(a.object)); }
+                proof_decl! { assert(old(self).sound(a.object)); assert(old(self).log(a.object).valid(t)); }
                 let log = match a.object {
                     Object::Local(id) => &mut self.objects[id],
                     Object::Exposed => &mut self.exposed,
                 };
-                if log.record(a, &mut self.peers) {
+                if log.record(a, &mut self.peers, t) {
                     #[cfg(test)]
                     {
                         self.probes += self.peers.len();
@@ -182,8 +168,9 @@ impl Transfer {
                 assert(self.facts().contains(x));
                 if x!=f {assert(w.has(x));}
             }
+            assert forall |o:Object| self.local(o) implies (#[trigger] self.log(o)).valid(t) by {assert(w.log(o).valid(t));}
             assert(self.valid());
-            assert(w.informs(*self));
+            assert(w.informs(*self,t));
         }
     }
 
@@ -206,13 +193,7 @@ impl Transfer {
             },
             _ => Evidence::Mixed,
         };
-        proof_decl! {
-            if old(self).valid() {
-                assert forall |o:Object| self.local(o) implies #[trigger] self.sound(o) by {assert(old(self).sound(o));}
-                assert(self.facts() =~= old(self).facts());
-                old(self).grew(*self);
-            }
-        }
+        proof_decl! { assert(self.facts() =~= old(self).facts()); old(self).grew(*self); }
         evidence
     }
 

@@ -89,15 +89,18 @@ impl Transfer {
     spec fn probes(self)->nat {
         total(self.rows@,|r:Row| r.probes())+total(self.objects@,|l:AccessLog| l.probes())+self.exposed.probes()
     }
-    spec fn matches(self)->nat {
-        total(self.rows@,|r:Row| r.matches())+total(self.objects@,|l:AccessLog| l.matches())+self.exposed.matches()
+    spec fn matches(self,t:&TypeTable)->nat {
+        total(self.rows@,|r:Row| r.matches())+total(self.objects@,|l:AccessLog| l.matches(t))+self.exposed.matches(t)
     }
-    spec fn cost(self,z:Self,q:Agenda,r:Agenda)->bool {
-        z.probes()+self.matches()+r.size()<=self.probes()+z.matches()+q.size()
+    spec fn cost(self,z:Self,q:Agenda,r:Agenda,t:&TypeTable)->bool {
+        z.probes()+self.matches(t)+r.size()<=self.probes()+z.matches(t)+q.size()
     }
     spec fn sound(self,o:Object)->bool {
         let l=self.log(o);
-        l.valid() && l@.len()<=usize::MAX && l@.no_duplicates() && (forall |a:Access| #[trigger] l@.contains(a) ==> a.object==o)
+        l@.len()<=usize::MAX && l@.no_duplicates() && (forall |a:Access| #[trigger] l@.contains(a) ==> a.object==o)
+    }
+    spec fn indexed(self,t:&TypeTable)->bool {
+        forall |o:Object| self.local(o) ==> (#[trigger] self.log(o)).valid(t)
     }
     spec fn valid(self)->bool {
         &&& self.ready.sound()
@@ -109,22 +112,22 @@ impl Transfer {
     pub(super) closed spec fn can_object(self)->bool { self.objects@.len()<=u32::MAX }
     pub(super) closed spec fn can_take(self)->bool { self.ready.sound() }
     pub(super) closed spec fn live(self,i:InventoryId)->bool { i.0<self.rows@.len() }
-    pub closed spec fn initial(self)->bool {self.valid() && self.facts() =~= ISet::empty() && self.ready@ =~= ISet::empty()}
+    pub closed spec fn initial(self)->bool {(forall |t:&TypeTable| #[trigger] self.indexed(t)) && self.valid() && self.facts() =~= ISet::empty() && self.ready@ =~= ISet::empty()}
     spec fn same(self,z:Self)->bool {self.rows@.len()==z.rows@.len() && self.objects@.len()==z.objects@.len()}
     spec fn listens(self,i:InventoryId,r:Reader)->bool {i.0<self.rows@.len() && self.row(i).readers@.contains(r)}
-    spec fn informs(self,z:Self)->bool {
+    spec fn informs(self,z:Self,t:&TypeTable)->bool {
         &&& self.same(z) && self.ready@<=z.ready@
         &&& forall |i:InventoryId,r:Reader| #[trigger] self.listens(i,r) ==> z.listens(i,r) && (z.ready@.contains(r) ||
             self.row(i).raw()==z.row(i).raw() && self.row(i).exports@.items==z.row(i).exports@.items)
         &&& forall |i:int| 0<=i<self.rows@.len() ==> (#[trigger] z.rows@[i]).balance()==self.rows@[i].balance()
-        &&& crate::work() ==> forall |o:Object| self.local(o) ==> #[trigger] z.log(o).reads()+self.log(o).matches()==self.log(o).reads()+z.log(o).matches()
+        &&& crate::work() ==> forall |o:Object| self.local(o) ==> #[trigger] z.log(o).reads()+self.log(o).matches(t)==self.log(o).reads()+z.log(o).matches(t)
     }
     spec fn offer(self,q:Facts,a:Fact,t:&TypeTable)->Facts {
         if self.has(a) {q} else {match a {
             Fact::Publish(i,d) => image(q,self.row(i).consumers@.items,|u,f|delivery(u,d,f)),
             Fact::Consume(i,u) => image(q,self.row(i).exports@.items,|d,f|delivery(u,d,f)),
             Fact::Declare(i,p,k) => q.insert(crate::fact::projection(i,p,k)),
-            Fact::Site(x) => image(q,self.log(x.object)@.filter(|b:Access|x.candidate(b)),|b,f|link(x,b,t,f)),
+            Fact::Site(x) => image(q,self.log(x.object)@.filter(|b:Access|x.candidate(t,b)),|b,f|link(x,b,t,f)),
         }}
     }
     proof fn whole_delta(self,q:Facts,a:Fact,t:&TypeTable)
@@ -146,7 +149,7 @@ impl Transfer {
                             if let Fact::Consume(s,Use::Copy(d))=f {
                                 x.covers_pair(y,t,s,d);
                                 let v=self.log(x.object)@;
-                                v.lemma_filter_contains(|b:Access|x.candidate(b),v.index_of(y));
+                                v.lemma_filter_contains(|b:Access|x.candidate(t,b),v.index_of(y));
                                 assert(link(x,y,t,f));
                             }
                         }
@@ -167,7 +170,7 @@ impl Transfer {
                         }
                         Fact::Site(x) => {
                             let v=self.log(x.object)@;
-                            let pred=|b:Access|x.candidate(b);
+                            let pred=|b:Access|x.candidate(t,b);
                             let y=choose |y:Access| #[trigger] v.filter(pred).contains(y) && link(x,y,t,f);
                             v.lemma_filter_contains_rev(pred,y);
                             assert(w.contains(Fact::Site(y)));
@@ -217,36 +220,48 @@ impl Transfer {
         }
     }
     spec fn added(self,z:Self,q:Agenda,r:Agenda,a:Fact,t:&TypeTable)->bool {
-        &&& z.valid() && self.informs(z) && z.facts() =~= self.facts().insert(a)
+        &&& z.indexed(t) && z.valid() && self.informs(z,t) && z.facts() =~= self.facts().insert(a)
         &&& forall |f:Fact| #[trigger] r@.contains(f) <==> q@.contains(f) || delta(t,self.facts(),a,f)
-        &&& z.probes()==self.probes()+1 && self.matches()+r.size()<=z.matches()+q.size()
+        &&& z.probes()==self.probes()+1 && self.matches(t)+r.size()<=z.matches(t)+q.size()
         &&& if self.has(a) { z.room()==self.room() && q.size()==r.size() }
             else {z.room()+1==self.room()}
     }
     spec fn running(self,q:Agenda,t:&TypeTable,s:Facts)->bool {
-        self.valid() && frontier(t,s,self.facts(),q@) && forall |f:Fact| #[trigger] q@.contains(f) ==> self.fits(f)
+        self.indexed(t) && self.valid() && frontier(t,s,self.facts(),q@) && forall |f:Fact| #[trigger] q@.contains(f) ==> self.fits(f)
     }
     pub(super) closed spec fn start(self,q:Agenda,t:&TypeTable)->bool {
-        self.valid() && closed(t,self.facts()) && forall |f:Fact| #[trigger] q@.contains(f) ==> self.fits(f)
+        self.indexed(t) && self.valid() && closed(t,self.facts()) && forall |f:Fact| #[trigger] q@.contains(f) ==> self.fits(f)
     }
     pub(super) closed spec fn saturated(self,z:Self,q:Agenda,t:&TypeTable)->bool {
-        z.probes()+self.matches()<=self.probes()+z.matches()+q.size() && z.valid() && self.informs(z) && incremental(t,self.facts(),q@,z.facts())
+        z.indexed(t) && z.probes()+self.matches(t)<=self.probes()+z.matches(t)+q.size() && z.valid() && self.informs(z,t) && incremental(t,self.facts(),q@,z.facts())
     }
     proof fn grew(self,z:Self)
-        requires self.valid(),self.rows@.len()<=z.rows@.len(),self.objects@.len()<=z.objects@.len(),
-            self.facts()==z.facts(),z.ready.sound(),
-            forall |i:int| 0<=i<z.rows@.len() ==> (#[trigger] z.rows@[i]).valid(),
-            forall |o:Object| z.local(o) ==> #[trigger] z.sound(o)
-        ensures z.valid()
+        requires self.rows@.len()<=z.rows@.len(),self.objects@.len()<=z.objects@.len(),self.ready==z.ready,
+            self.facts()==z.facts(), self.valid() ==> forall |i:int| 0<=i<z.rows@.len() ==> (#[trigger] z.rows@[i]).valid(),
+            forall |o:Object| z.local(o) ==> if self.local(o) { (#[trigger] z.log(o))==self.log(o) }
+                else {z.log(o)@.len()==0 && forall |t:&TypeTable| #[trigger] z.log(o).valid(t)}
+        ensures self.valid() ==> z.valid(),forall |t:&TypeTable| #[trigger] self.indexed(t) ==> z.indexed(t)
     {
-        assert forall |f:Fact| #[trigger] z.has(f) implies z.fits(f) by {assert(z.facts().contains(f)); assert(self.facts().contains(f));}
+        assert forall |t:&TypeTable| #[trigger] self.indexed(t) implies z.indexed(t) by {
+            assert forall |o:Object| z.local(o) implies (#[trigger] z.log(o)).valid(t) by {
+                if self.local(o) {assert(self.log(o).valid(t));}
+            }
+        }
+        if self.valid() {
+            assert forall |o:Object| z.local(o) implies #[trigger] z.sound(o) by {
+                if self.local(o) {assert(self.sound(o));}
+            }
+            assert forall |f:Fact| #[trigger] z.has(f) implies z.fits(f) by {assert(z.facts().contains(f)); assert(self.facts().contains(f));}
+        }
     }
     pub(super) closed spec fn allocated(self,z:Self,i:InventoryId)->bool {
         &&& i.0==self.rows@.len() && z.rows@.len()==i.0+1 && z.objects==self.objects
+        &&& forall |t:&TypeTable| #[trigger] self.indexed(t) ==> z.indexed(t)
         &&& self.valid() ==> z.valid() && self.facts() =~= z.facts()
     }
     pub(super) closed spec fn created(self,z:Self,i:OriginId)->bool {
         &&& i.0==self.objects@.len() && z.objects@.len()==i.0+1 && z.rows==self.rows
+        &&& forall |t:&TypeTable| #[trigger] self.indexed(t) ==> z.indexed(t)
         &&& self.valid() ==> z.valid() && self.facts() =~= z.facts()
     }
     pub(super) closed spec fn scheduled(self,z:Self,out:Option<Reader>)->bool {
@@ -256,6 +271,7 @@ impl Transfer {
     pub(super) closed spec fn observed(self,z:Self,i:InventoryId,r:Reader,out:Evidence)->bool {
         let v=self.row(i).exports@.items;
         &&& z.facts() =~= self.facts() && z.listens(i,r)
+        &&& forall |t:&TypeTable| #[trigger] self.indexed(t) ==> z.indexed(t)
         &&& self.valid() ==> z.valid()
         &&& forall |j:InventoryId,s:Reader| #[trigger] z.listens(j,s) <==> (j==i && s==r) || self.listens(j,s)
         &&& out is Pending <==> v.len()==0
