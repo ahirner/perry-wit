@@ -5,6 +5,7 @@ pub(crate) mod boundary;
 pub(crate) mod builtins;
 mod instances;
 mod plans;
+pub(crate) mod relation;
 pub(crate) mod solve;
 pub(crate) mod types;
 

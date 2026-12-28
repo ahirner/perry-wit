@@ -52,7 +52,7 @@ impl Facts {
     pub(super) fn publish_key(&mut self, source: InventoryId, key: Key) {
         self.origins.inventories.transfer.publish(
             source,
-            key,
+            transfer::Key::Descriptor(key.0, key.1),
             &mut self.subscriptions,
             &mut self.pending,
         );

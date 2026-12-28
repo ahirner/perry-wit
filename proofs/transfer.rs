@@ -18,13 +18,19 @@ impl Model {
     }
 }
 
-pub(super) open spec fn exported(k: Key) -> Key { (k.0, crate::property::canonical(k.1)) }
+pub(super) open spec fn exported(k: Key) -> Key {
+    match k {
+        Key::Descriptor(p, q) => Key::Descriptor(p, crate::property::canonical(q)),
+        Key::Value(_) => k,
+    }
+}
 pub(super) open spec fn add<T>(s: Seq<T>, x: T) -> Seq<T> { if s.contains(x) { s } else { s.push(x) } }
 
 impl Row {
     pub(super) open spec fn valid(self, rows: nat) -> bool {
         &&& self.keys@.items.no_duplicates() && self.exports@.items.no_duplicates() && self.consumers@.items.no_duplicates()
         &&& forall |k: Key| #[trigger] self.keys@.items.contains(k) ==> self.exports@.items.contains(exported(k))
+        &&& forall |v: Value| #[trigger] self.exports@.items.contains(Key::Value(v)) ==> self.keys@.items.contains(Key::Value(v))
         &&& forall |i: int| 0 <= i < self.consumers@.items.len() ==> (#[trigger] self.consumers@.items[i]).0 < rows
         &&& self.exports@.items.len() <= usize::MAX && projected(self.exports@.items.to_set(), |k: Key| exported(k))
         &&& crate::work() ==> self.keys@.reads == 0 && self.exports@.offers == self.keys@.items.len()
@@ -130,6 +136,68 @@ impl Transfer {
     }
 }
 
+
+use crate::relation::{Edges, State, answer, closed};
+type Pair = (InventoryId, InventoryId);
+type Values = State<InventoryId, Value>;
+
+pub(super) open spec fn allows(c: Values, e: Entry) -> bool {
+    match e.1 { Key::Descriptor(..) => true, Key::Value(v) => c.contains((e.0, v)) }
+}
+
+impl Transfer {
+    pub(super) open spec fn edges(self) -> Edges<InventoryId> {
+        ISet::new(|p: Pair| self.linked(p.0, p.1))
+    }
+
+    pub(super) open spec fn values(self) -> Values {
+        ISet::new(|p: (InventoryId,Value)| self.has(p.0, Key::Value(p.1)))
+    }
+
+    pub(crate) open(super) spec fn stable(self) -> bool {
+        self.sound() && self.jobs@.len() == 0 && closed(self.edges(), self.values())
+    }
+
+    pub(crate) open(super) spec fn change(self, z: Self, link: Option<Pair>, seed: Option<Entry>) -> bool {
+        let edges = match link { Some(p) => self.edges().insert(p), None => self.edges() };
+        let start = match seed { Some((s, Key::Value(v))) => self.values().insert((s,v)), _ => self.values() };
+        &&& z.stable()
+        &&& z.rows@.len() == self.rows@.len()
+        &&& z.edges() == edges
+        &&& answer(start, edges, z.values())
+    }
+}
+
+/// Complete arbitrary value sets with all descriptors. This separates
+/// identity flow from descriptor canonicalization in the shared queue.
+pub(super) proof fn closure(a: Transfer, z: Transfer, link: Option<Pair>, seed: Option<Entry>)
+    requires a.stable(),
+        a.links(z, link), a.least(z, link, seed), z.jobs@.len() == 0,
+        seed matches Some((s,k)) ==> z.has(s,k),
+        link matches Some((s,t)) ==> a.settled(s) && a.settled(t),
+        forall |d:Edge| #[trigger] z.debt(d) ==> a.debt(d),
+    ensures a.change(z,link,seed)
+{
+    let start = match seed { Some((s, Key::Value(v))) => a.values().insert((s,v)), _ => a.values() };
+    let edges = match link { Some(p) => a.edges().insert(p), None => a.edges() };
+    assert(z.edges() =~= edges);
+    assert forall |s:InventoryId,t:InventoryId,v:Value| z.edges().contains((s,t)) && z.values().contains((s,v))
+        implies z.values().contains((t,v)) by {
+        if !z.has(t,Key::Value(v)) {
+            assert(z.debt((s,t,Key::Value(v))));
+            assert(a.debt((s,t,Key::Value(v))));
+            assert(a.edges().contains((s,t)) && a.values().contains((s,v)));
+        }
+    }
+    assert forall |c: Values| start.subset_of(c) && #[trigger] closed(edges,c) implies z.values().subset_of(c) by {
+        let keys = ISet::new(|e:Entry| allows(c,e));
+        let m = Model { keys, exports: keys };
+        assert(m.covers(a));
+        assert(m.closed(a,link));
+        assert(m.covers(z));
+    }
+}
+
 pub(super) broadcast proof fn starts(a: Transfer, z: Transfer, s: InventoryId, k: Key)
     requires #[trigger] a.offered(z, s, k), a.settled(s),
     ensures a.draining(z, s, k),
@@ -206,4 +274,25 @@ pub(super) broadcast proof fn completes(a: Transfer, z: Transfer, s: InventoryId
 }
 use graph::*;
 broadcast use { Seq::<_>::lemma_push_to_set_commute, graph::starts, graph::serves, graph::delivers, graph::redelivers, graph::drains, graph::settles, graph::attaches, graph::replays, graph::completes, vstd::seq_lib::lemma_seq_contains_after_push, crate::law::pop_push, crate::law::total_update };
+}
+
+verus! {
+use crate::relation::{Env, answer, requires_flow, defined};
+
+impl Transfer {
+    pub(super) closed spec fn bound(self, b: Env<InventoryId>) -> bool {
+        &&& self.stable()
+        &&& self.settled(b.result) && self.settled(b.thrown) && self.settled(b.escaped)
+        &&& forall |i:int| 0 <= i < b.places.len() ==> self.settled(#[trigger] b.places[i])
+    }
+
+    pub(super) closed spec fn applied(self, z: Self, b: Env<InventoryId>, a: Action, ok: bool) -> bool {
+        &&& ok == defined(a,b.places.len())
+        &&& if ok {
+            &&& forall |s:InventoryId,t:InventoryId| #[trigger] z.linked(s,t) <==> self.linked(s,t) || requires_flow(a,b,s,t)
+            &&& answer(self.values(),z.edges(),z.values())
+            &&& z.bound(b)
+        } else { z == self }
+    }
+}
 }

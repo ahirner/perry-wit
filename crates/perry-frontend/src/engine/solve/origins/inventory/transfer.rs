@@ -1,6 +1,23 @@
-use super::{InventoryId, Key, log::Log};
+use super::{InventoryId, log::Log};
+use crate::engine::solve::property::{Part, Property, Value};
 use crate::engine::solve::{Worklist, events::Fact, facts::Subscriptions};
 use crate::engine::types::IdxVec;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Key {
+    Descriptor(Part, Property),
+    Value(Value),
+}
+
+impl Key {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns exported(self)))]
+    fn project(self) -> Self {
+        match self {
+            Self::Descriptor(part, key) => Self::Descriptor(part, key.unresolved()),
+            Self::Value(_) => self,
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Row {
@@ -33,7 +50,7 @@ impl Transfer {
         let row = &mut self.rows[target];
         if row.keys.insert(key) {
             readers.announce(ready, Fact::Inventory(target), None);
-            let exported = (key.0, key.1.unresolved());
+            let exported = key.project();
             if row.exports.insert(exported) {
                 self.jobs.push((target, exported));
             }
@@ -75,5 +92,38 @@ impl Transfer {
                 self.publish(target, key, readers, ready);
             }
         }
+    }
+}
+
+use crate::engine::relation::{Action, Binding};
+impl Transfer {
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).stable(), old(self).settled(source), old(readers).ready(), ensures old(self).change(*final(self), None, Some((source,Key::Value(value)))), old(self).informs(*old(readers), old(ready)@, *final(self), *final(readers), final(ready)@)))]
+    pub(super) fn seed(
+        &mut self,
+        source: InventoryId,
+        value: Value,
+        readers: &mut Subscriptions,
+        ready: &mut Worklist,
+    ) {
+        self.publish(source, Key::Value(value), readers, ready);
+        proof_decl! { closure(*old(self), *self, None, Some((source,Key::Value(value)))); }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(ok => requires old(self).bound(binding.env()), old(readers).ready(), ensures old(self).applied(*final(self), binding.env(), action, ok), old(self).informs(*old(readers), old(ready)@, *final(self), *final(readers), final(ready)@)))]
+    #[must_use]
+    pub(super) fn apply_summary(
+        &mut self,
+        binding: &Binding<'_, InventoryId>,
+        action: Action,
+        readers: &mut Subscriptions,
+        ready: &mut Worklist,
+    ) -> bool {
+        let Some(flow) = binding.apply_summary(action) else {
+            return false;
+        };
+        proof_decl! { assert(requires_flow(action,binding.env(),flow.source,flow.target)); }
+        self.subscribe(flow.source, flow.target, readers, ready);
+        proof_decl! { closure(*old(self), *self, Some((flow.source,flow.target)), None); }
+        true
     }
 }

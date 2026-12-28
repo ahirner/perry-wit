@@ -130,8 +130,6 @@ pub uninterp spec fn array_position(key: Seq<u8>) -> Option<u32>;
 pub fn array_index(key: &[u8]) -> Option<u32> returns array_position(key@) { unimplemented!() }
 
 #[derive(Clone, Copy)]
-pub struct Supplied<'a, V> { pub args: &'a [V], pub spread: Option<usize> }
-#[derive(Clone, Copy)]
 pub struct Invocation(u8);
 impl Invocation {
     pub uninterp spec fn native(self, runtime: bool) -> bool;
@@ -141,8 +139,7 @@ impl Invocation {
     #[verifier::external_body]
     pub fn boxed(self) -> bool returns self.dispatched() { unimplemented!() }
 }
-#[verifier::external_body]
-pub fn supplied<'a, V>(args: &'a [V], spread: Option<usize>) -> (&'a [V], Option<&'a [V]>) { unimplemented!() }
+
 }
 pub mod sealed { pub(crate) trait MintIdx: super::Idx { fn from_usize(n: usize) -> Self; } }
 pub mod context { use vstd::prelude::*; verus! { pub struct Context; } }

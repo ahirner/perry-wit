@@ -1,5 +1,6 @@
 //! DAG-aware substitution of origin sets, objects, and allocation slots across calls.
 use super::*;
+use crate::engine::relation::Flow;
 use crate::engine::types::{Scoped, SetImageId, TransferId};
 
 pub(super) struct Application<'a> {
@@ -194,22 +195,34 @@ impl Substitutions {
 impl Solver<'_, '_> {
     pub(super) fn import_value(&mut self, app: &Application<'_>, loc: LocId) -> (Value, Delivery) {
         let (value, delivery) = self.subscribed_value(app.actuals.site.owner, loc);
+        let effect = self.bind_value_effect(app, None, value, value);
+        (effect.source, delivery)
+    }
+
+    fn bind_value_effect(
+        &mut self,
+        app: &Application<'_>,
+        receiver: Option<u32>,
+        value: Value,
+        target: Value,
+    ) -> Flow<Value> {
         let origin = match value.origin {
-            Provenance::Pending | Provenance::EMPTY | Provenance::UNKNOWN => {
-                return (value, delivery);
-            }
+            Provenance::Pending | Provenance::EMPTY | Provenance::UNKNOWN => value.origin,
             Provenance::Parameter(i) => {
-                if app.actuals.spread.is_none()
-                    && let Some(actual) = app.actuals.args.get(i as usize)
-                    && !self.types.may_reference(actual.ty)
+                if let Some(effect) = app.actuals.scalar_effect(receiver, i, target)
+                    && !self.types.may_reference(effect.source.ty)
+                    && effect.target.origin == target.origin
                 {
-                    return (*actual, delivery);
+                    return effect;
                 }
                 Provenance::EMPTY
             }
             origin => self.import_slot_origin(app, origin),
         };
-        (Value { origin, ..value }, delivery)
+        Flow {
+            source: Value { origin, ..value },
+            target,
+        }
     }
 
     fn import_slot_origin(&mut self, app: &Application<'_>, origin: Provenance) -> Provenance {
@@ -385,21 +398,18 @@ impl Solver<'_, '_> {
                     let site = Site::new(instance, Operation::Pack(pack))
                         .allocate_at(app.edge, actuals.site);
                     let base = self.facts.allocation(site);
-                    let start = actuals.spread.map_or(i as usize, |s| s.min(i as usize));
-                    for &arg in actuals.args.iter().skip(start) {
+                    for &arg in actuals.rest(i) {
                         self.store(reader, base, Member(Data, Property::Element), arg);
                     }
                     base
                 }
                 Port::Parameter(i) => match actuals.spread {
-                    Some(start) if start <= i as usize => actuals
-                        .args
-                        .iter()
-                        .skip(start)
-                        .fold(Provenance::EMPTY, |r, v| {
+                    Some(start) if start <= i as usize => {
+                        actuals.rest(i).iter().fold(Provenance::EMPTY, |r, v| {
                             self.facts.origins.join(r, v.origin)
-                        }),
-                    _ => match actuals.args.get(i as usize) {
+                        })
+                    }
+                    _ => match actuals.fixed(i) {
                         Some(value) => value.origin,
                         None if matches!(actuals.site.operation, Operation::Generated(..)) => {
                             Provenance::UNKNOWN
@@ -636,7 +646,13 @@ impl Solver<'_, '_> {
                 }
                 continue;
             }
-            let (value, delivery) = self.import_value(app, slot);
+            let receiver = match name {
+                Origin::Input(_, Port::Parameter(i)) => Some(i),
+                _ => None,
+            };
+            let (stored, delivery) = self.subscribed_value(caller, slot);
+            let effect = self.bind_value_effect(app, receiver, stored, Value::dynamic(base));
+            let value = effect.source;
             if let Some(object) = dest_alloc {
                 if let Some(expected) =
                     self.synced_slot(caller, (id, object), (orig_key, key), slot, value, class)
@@ -675,7 +691,7 @@ impl Solver<'_, '_> {
                 continue;
             }
             self.import_effect(delivery, |solver| {
-                solver.mutate(caller, Value::dynamic(base), key, value);
+                solver.mutate(caller, Value::dynamic(effect.target.origin), key, value);
             });
             if let Selector::Capture(local) = key
                 && let Some(view) = self.read_local_value(caller, local)

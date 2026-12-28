@@ -10,14 +10,6 @@ pub(super) use import::{Substitutions, Transfers};
 use sites::Actuals;
 
 impl<'a> Actuals<'a> {
-    fn arguments(self, args: &'a [Value], spread: Option<usize>) -> Self {
-        Self {
-            args,
-            spread,
-            ..self
-        }
-    }
-
     fn inputs(self) -> impl Iterator<Item = Provenance> + 'a {
         [self.receiver, self.function]
             .into_iter()

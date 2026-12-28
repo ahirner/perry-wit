@@ -18,6 +18,7 @@ use crate as solve;
 mod adapters;
 checked!(values, "../crates/perry-frontend/src/engine/types/values.rs");
 mod law;
+checked!(relation, "../crates/perry-frontend/src/engine/relation.rs", "relations.rs");
 use adapters::*;
 mod types { pub(crate) use crate::{adapters::*, dense::materialize}; }
 use vstd::prelude::verus;
@@ -33,7 +34,6 @@ checked!(events, "../crates/perry-frontend/src/engine/solve/events.rs");
 use events::Reader;
 checked!(property, "../crates/perry-frontend/src/engine/solve/property.rs", "property.rs");
 use property::{Part, Property, Provenance};
-type Key = (Part, Property);
 #[verifier::loop_isolation(false)]
 mod dense {
     use vstd::{prelude::*, std_specs::iter::IteratorSpec as _};
@@ -43,7 +43,9 @@ mod dense {
 checked!(subscriptions, "../crates/perry-frontend/src/engine/solve/subscriptions.rs", "subscriptions.rs");
 checked!(scheduling, "../crates/perry-frontend/src/engine/solve/scheduling.rs", "scheduling.rs");
 use scheduling::Worklist;
-mod sites { pub(crate) use crate::adapters::{Invocation, supplied}; pub(crate) type Actuals<'a> = crate::adapters::Supplied<'a, crate::property::Value>; }
+use property::Value;
+mod sites { pub(super) use crate::{adapters::Invocation, binding::{Actuals,supplied}}; pub(crate) type Site = (); }
+checked!(binding, "../crates/perry-frontend/src/engine/solve/binding.rs", "binding.rs");
 mod facts { pub(crate) use crate::subscriptions::Subscriptions; }
 checked!(transfer, "../crates/perry-frontend/src/engine/solve/origins/inventory/transfer.rs", "transfer.rs");
 

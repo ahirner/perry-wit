@@ -88,7 +88,15 @@ impl Solver<'_, '_> {
                 self.facts
                     .subscriptions
                     .project(reader, Fact::Inventory(id));
-                keys.extend(self.facts.origins.inventories.transfer.rows[id].keys.iter());
+                keys.extend(
+                    self.facts.origins.inventories.transfer.rows[id]
+                        .keys
+                        .iter()
+                        .filter_map(|k| match k {
+                            transfer::Key::Descriptor(part, key) => Some((part, key)),
+                            transfer::Key::Value(_) => None,
+                        }),
+                );
             }
             let entry = self.facts.subscriptions.cache.entry(bases).or_default();
             entry.inventory[i] = Some(keys.into_iter().collect());

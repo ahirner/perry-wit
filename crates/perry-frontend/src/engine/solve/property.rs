@@ -396,7 +396,7 @@ impl Selector {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) struct Value {
     pub(super) ty: Ty,
     pub(super) origin: Provenance,

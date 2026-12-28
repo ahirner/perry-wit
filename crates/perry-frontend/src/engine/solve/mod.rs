@@ -2,6 +2,7 @@
 use crate::source::{ArgumentMode, Arguments, ClassHome, MemberKind, SourceCall, SourceModule};
 mod activation;
 mod arrays;
+mod binding;
 mod callbacks;
 mod calls;
 mod classes;

@@ -1,5 +1,5 @@
 use super::{
-    BoxedId, InstanceId, InvocationId, LocId, LocalIdx, Provenance, Runtime, Value,
+    BoxedId, InstanceId, InvocationId, LocId, LocalIdx, Runtime, Value,
     property::{Property, Selector},
 };
 use crate::engine::{
@@ -81,15 +81,7 @@ impl Site {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct Actuals<'a> {
-    pub(super) site: Site,
-    pub(super) receiver: Provenance,
-    pub(super) function: Provenance,
-    pub(super) reject: Option<Provenance>,
-    pub(super) args: &'a [Value],
-    pub(super) spread: Option<usize>,
-}
+pub(super) use super::binding::{Actuals, supplied};
 
 #[derive(Clone, Copy)]
 pub(in crate::engine) enum PropertyCall {
@@ -138,26 +130,7 @@ pub(super) enum Effect<'a> {
     Sources(&'a [Value]),
 }
 
-/// An array spread stands for any number of arguments. Only the prefix has fixed positions.
-pub(super) fn supplied<T>(args: &[T], spread: Option<usize>) -> (&[T], Option<usize>) {
-    match spread {
-        Some(i) => (&args[..i.min(args.len())], None),
-        None => (args, Some(args.len())),
-    }
-}
-
 impl<'a> Actuals<'a> {
-    pub(super) fn plain(site: Site, args: &'a [Value]) -> Self {
-        Self {
-            site,
-            args,
-            receiver: Provenance::EMPTY,
-            function: Provenance::EMPTY,
-            spread: None,
-            reject: None,
-        }
-    }
-
     pub(super) fn resolve(self, role: Role, call: Option<PropertyCall>) -> (Edge, Effect<'a>) {
         let edge = Edge {
             caller: self.site.owner,
