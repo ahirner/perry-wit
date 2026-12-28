@@ -21,7 +21,11 @@ mod transfer;
 #[cfg(test)]
 mod call_tests;
 #[cfg(test)]
+mod origin_tests;
+#[cfg(test)]
 mod storage_tests;
+#[cfg(test)]
+mod tests;
 
 use super::{
     BitSet,
@@ -97,14 +101,7 @@ pub(crate) fn specialize<'h, 'r: 'h>(
         })
         .collect::<Result<Vec<_>>>()?;
     let roots = program.seed(&mut graph, TemplateId::INIT, roots, resources)?;
-    let mut wave = std::collections::VecDeque::new();
-    while !graph.ready.is_empty() {
-        graph.ready.drain(&mut wave);
-        for reader in wave.drain(..) {
-            program.evaluate(reader, &mut graph)?;
-            graph.readers.finish_evaluation();
-        }
-    }
+    program.close(&mut graph)?;
     let bindings = roots
         .into_iter()
         .map(|w| {
@@ -134,6 +131,18 @@ impl<'h> Program<'h, '_> {
             )?);
         }
         graph.enter(template, parent, slot.as_ref().unwrap())
+    }
+
+    fn close(&mut self, graph: &mut Kernel) -> Result<()> {
+        let mut wave = std::collections::VecDeque::new();
+        while !graph.ready.is_empty() {
+            graph.ready.drain(&mut wave);
+            for reader in wave.drain(..) {
+                self.evaluate(reader, graph)?;
+                graph.readers.finish_evaluation();
+            }
+        }
+        Ok(())
     }
 
     fn evaluate(&mut self, reader: Reader, graph: &mut Kernel) -> Result<()> {

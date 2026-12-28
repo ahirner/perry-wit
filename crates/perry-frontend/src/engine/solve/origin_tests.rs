@@ -1,0 +1,1183 @@
+use super::{
+    member::{Object, Port},
+    property::{
+        Members,
+        Part::{self, *},
+        Property,
+        Selector::{self, Member},
+    },
+    tests::owner,
+    transfer::{Evidence, Key},
+    *,
+};
+use crate::engine::types::{OriginId, TyKind};
+use perry_hir::ir::Stmt;
+use std::collections::BTreeSet;
+
+type Objects = BTreeSet<OriginId>;
+
+fn objects(values: &[Value]) -> Objects {
+    values
+        .iter()
+        .filter_map(|v| match v.origin.members() {
+            Members::Empty => None,
+            Members::One(id) => Some(id),
+            Members::Set(_) => panic!("a row must contain individual observations"),
+        })
+        .collect()
+}
+
+struct Inspection {
+    graph: Kernel,
+    types: TypeTable,
+    locals: HashMap<String, Vec<Value>>,
+    code: Vec<String>,
+    escaped: Objects,
+}
+
+fn inspect(source: &str) -> Inspection {
+    let ctx = Context::new();
+    let world = crate::wit::WorldTypes::default();
+    let files = Default::default();
+    let loaded = crate::modules::load(source, "origins.ts", &files, world.foreign()).unwrap();
+    let (source, _) = hir_compat::lower(loaded, "origins.ts", None).unwrap();
+    let mut types = TypeTable::new();
+    let (index, decls) = ModuleIndex::build(
+        &ctx,
+        &source.bodies,
+        &source.declarations,
+        &source.locations,
+        &world,
+        &mut types,
+    )
+    .unwrap();
+    let mut program = Program {
+        ctx: &ctx,
+        hir: &source.bodies,
+        code: index.views.map(|_| None),
+        index,
+        decls: &decls,
+        types: &mut types,
+    };
+    let mut graph = Kernel::default();
+    let owner = program.enter(&mut graph, TemplateId::INIT, None).unwrap();
+    program.close(&mut graph).unwrap();
+    let mut locals = HashMap::default();
+    let body = program.code[TemplateId::INIT].as_ref().unwrap();
+    for stmt in program.index.view(TemplateId::INIT).body {
+        if let Stmt::Let { id, name, .. } = stmt {
+            let at = body.locals[id];
+            let slot = graph.frames[owner].binding().places[at];
+            locals.insert(name.to_string(), graph.values(slot));
+        }
+    }
+    let code = program
+        .code
+        .iter_enumerated()
+        .filter_map(|(id, body)| {
+            body.as_ref()
+                .map(|_| program.index.view(id).name.to_string())
+        })
+        .collect();
+    let escaped = objects(&graph.values(graph.frames[owner].binding().escaped));
+    Inspection {
+        graph,
+        types,
+        locals,
+        code,
+        escaped,
+    }
+}
+
+impl Inspection {
+    fn ids(&self, name: &str) -> Objects {
+        objects(&self.locals[name])
+    }
+    fn single(&self, name: &str) -> OriginId {
+        let ids = self.ids(name);
+        assert_eq!(ids.len(), 1, "{name} = {ids:?}");
+        *ids.first().unwrap()
+    }
+    fn aliases(&self, name: &str, other: &str) -> bool {
+        self.ids(name).contains(&self.single(other))
+    }
+    fn expect(&self, names: &[&str], inputs: &[&str]) {
+        let expected = inputs.iter().map(|x| self.single(x)).collect::<Objects>();
+        for &name in names {
+            assert_eq!(self.ids(name), expected, "{name}");
+        }
+    }
+    fn exposed(&self, name: &str) -> bool {
+        self.escaped.contains(&self.single(name))
+    }
+    fn open(&self, name: &str) -> bool {
+        self.locals[name].iter().any(|v| v.origin.is_open())
+    }
+    fn keys(&self, name: &str) -> Vec<(Part, Property)> {
+        self.graph.history.objects[self.single(name)]
+            .iter()
+            .filter_map(|a| match (a.port, a.property) {
+                (Port::Write(_), Member(part, key)) => Some((part, key)),
+                _ => None,
+            })
+            .collect()
+    }
+    fn read(&mut self, name: &str, property: Selector) -> Vec<Value> {
+        let base = Object::Local(self.single(name));
+        let slot = self.graph.slot();
+        self.graph
+            .access(&self.types, base, property, Port::Read(slot));
+        self.graph.values(slot)
+    }
+    fn items(&mut self, name: &str) -> Vec<Value> {
+        self.read(name, Member(Data, Property::Element))
+    }
+    fn ty(&mut self, name: &str) -> Ty {
+        self.locals[name]
+            .iter()
+            .fold(Ty::BOTTOM, |t, v| self.types.join(t, v.ty))
+    }
+    fn work(&self) -> [usize; 3] {
+        [
+            self.graph.rows.offers,
+            self.graph.history.objects.iter().map(Vec::len).sum(),
+            self.graph.frames.len(),
+        ]
+    }
+}
+fn check_growth(mut compile: impl FnMut(usize) -> [usize; 3]) {
+    let counts = [4, 8, 16].map(&mut compile);
+    for (index, metric) in ["offers", "property accesses", "call frames"]
+        .into_iter()
+        .enumerate()
+    {
+        let [small, medium, large] = counts.map(|row| row[index]);
+        assert!(
+            small > 0 && large.saturating_sub(medium) <= 2 * medium.saturating_sub(small),
+            "{metric} at 4, 8 and 16: {small}, {medium}, {large}"
+        );
+    }
+}
+
+impl Kernel {
+    fn describe(&mut self, slot: InventoryId, part: Part, property: Property) {
+        self.rows.publish(
+            slot,
+            Key::Descriptor(part, property),
+            &mut self.readers,
+            &mut self.ready,
+        );
+    }
+    fn descriptors(&self, slot: InventoryId) -> Vec<(Part, Property)> {
+        self.rows.rows[slot].descriptors()
+    }
+}
+
+#[test]
+fn overlapping_sets_have_one_key_across_sparse_word_boundaries() {
+    let mut g = Kernel::default();
+    let values: Vec<_> = (0..=4098)
+        .map(|_| Value::dynamic(Provenance::one(g.object())))
+        .collect();
+    let low: Vec<usize> = (0..20).map(|i| i * 32).collect();
+    let middle: Vec<_> = (10..30).map(|i| i * 32 + 1).collect();
+    let high: Vec<_> = (100..120).map(|i| i * 32).collect();
+    let sparse = vec![0, 15 * 32 + 2, 4098];
+    for (xs, ys) in [
+        (&vec![4096, 32, 0, 31], &vec![31, 63, 32]),
+        (&low, &middle),
+        (&low, &high),
+        (&middle, &sparse),
+        (&sparse, &high),
+    ] {
+        let [a, b, x, y] = [(); 4].map(|_| g.slot());
+        for (input, at) in [(xs, a), (ys, b)] {
+            for &i in input {
+                g.add(at, values[i]);
+            }
+        }
+        for (from, to) in [(a, x), (b, x), (b, y), (a, y), (x, y)] {
+            g.edge(from, to);
+        }
+        let expected: Objects = xs
+            .iter()
+            .chain(ys)
+            .map(|&i| match values[i].origin.members() {
+                Members::One(id) => id,
+                _ => unreachable!(),
+            })
+            .collect();
+        for at in [x, y] {
+            let delivered = g.values(at);
+            assert_eq!(delivered.len(), expected.len());
+            assert_eq!(objects(&delivered), expected);
+        }
+    }
+}
+
+#[test]
+fn a_missing_member_wakes_the_reader_and_changes_the_current_lookup() {
+    let mut s = inspect(
+        "const box = {}, other = {}, item = [1]; const alias = box; console.log(alias, other, item)",
+    );
+    let [receiver, alias, other, item] =
+        ["box", "alias", "other", "item"].map(|name| s.single(name));
+    let g = &mut s.graph;
+    let key = Property::Field(s.types.intern_name("child"));
+    let [first, paired, stored] = [(); 3].map(|_| g.slot());
+    g.add(stored, Value::dynamic(Provenance::one(item)));
+    g.data(&s.types, receiver, key, Port::Read(first));
+    for base in [receiver, other] {
+        g.data(&s.types, base, key, Port::Read(paired));
+    }
+    assert_eq!(g.read(first, owner()), Evidence::Pending);
+    g.data(&s.types, other, key, Port::Write(stored));
+    assert_eq!(objects(&g.values(paired)), [item].into());
+    assert!(g.values(first).is_empty());
+    g.wave();
+    g.data(&s.types, alias, key, Port::Write(stored));
+    assert!(g.wave().contains(&Reader::Body(owner())));
+    assert_eq!(objects(&g.values(first)), [item].into());
+    g.data(&s.types, alias, key, Port::Write(stored));
+    assert!(g.wave().is_empty());
+    g.add(stored, Value::dynamic(Provenance::one(other)));
+    assert_eq!(objects(&g.values(first)), [item, other].into());
+}
+
+#[test]
+fn a_late_inspection_slot_cannot_detach_an_earlier_alias() {
+    let mut g = Kernel::default();
+    let mut types = TypeTable::new();
+    let child = Object::Local(g.object());
+    let [a, b, pair, chain, slot] = [(); 5].map(|_| g.slot());
+    g.edge(a, pair);
+    g.edge(b, pair);
+    g.access(&types, child, Selector::Prototype, Port::Read(chain));
+    assert_eq!(g.read(chain, owner()), Evidence::Pending);
+    g.access(&types, child, Selector::Prototype, Port::Write(slot));
+    let base = Value::dynamic(Provenance::one(g.object()));
+    g.add(slot, base);
+    assert_eq!(g.wave(), [Reader::Body(owner())]);
+    assert_eq!(g.values(chain), [base]);
+    let name = Property::Field(types.intern_name("late"));
+    g.describe(a, Getter, name);
+    g.edge(pair, chain);
+    for i in [0, 1] {
+        g.describe(a, Setter, Property::Argument(i));
+    }
+    assert_eq!(
+        g.descriptors(a),
+        [
+            (Getter, name),
+            (Setter, Property::Argument(0)),
+            (Setter, Property::Argument(1))
+        ]
+    );
+    assert_eq!(
+        g.descriptors(chain),
+        [(Getter, name), (Setter, Property::Any)]
+    );
+    assert_eq!(g.values(chain), [base]);
+}
+
+#[test]
+fn accessor_connections_follow_growth_on_the_same_call_edge() {
+    let mut g = Kernel::default();
+    let mut types = TypeTable::new();
+    let [prior, other, added, actuals, receiver] = [(); 5].map(|_| g.slot());
+    let name = Property::Field(types.intern_name("existing"));
+    g.describe(prior, Data, Property::Any);
+    g.describe(prior, Getter, name);
+    g.describe(added, Setter, name);
+    g.edge(prior, actuals);
+    g.edge(other, actuals);
+    g.edge(actuals, receiver);
+    assert_eq!(
+        g.descriptors(receiver),
+        [(Data, Property::Any), (Getter, name)]
+    );
+    g.read(receiver, owner());
+    g.edge(added, actuals);
+    assert_eq!(g.wave(), [Reader::Body(owner())]);
+    g.edge(actuals, receiver);
+    assert_eq!(
+        g.descriptors(receiver),
+        [(Data, Property::Any), (Getter, name), (Setter, name)]
+    );
+    assert!(g.descriptors(other).is_empty());
+}
+
+#[test]
+fn descriptor_derivations_survive_late_consumers_cycles_and_evictions() {
+    for count in [8, 16, 32] {
+        let mut g = Kernel::default();
+        let mut types = TypeTable::new();
+        let [source, early, late] = [(); 3].map(|_| g.slot());
+        g.edge(source, early);
+        let mut keys = Vec::new();
+        for i in 0..count {
+            if i == count / 2 {
+                g.edge(early, late);
+                g.edge(late, early);
+            }
+            let key = Property::Field(types.intern_name(&format!("p{i}")));
+            keys.push((Data, key));
+            g.describe(source, Data, key);
+            assert_eq!(g.descriptors(early), keys);
+            g.edge(source, early);
+        }
+        assert_eq!(g.descriptors(late), keys);
+        assert_eq!(g.rows.offers, 4 * count);
+        for i in [0, 1] {
+            g.describe(source, Data, Property::Argument(i));
+        }
+        assert!(
+            g.descriptors(source)
+                .ends_with(&[(Data, Property::Argument(0)), (Data, Property::Argument(1))])
+        );
+        keys.push((Data, Property::Any));
+        assert_eq!(g.descriptors(late), keys);
+    }
+}
+
+#[test]
+fn projections_retain_the_stored_objects_across_replacement() {
+    let s = inspect(
+        r#"
+const a: number[] = [1], b: number[] = [2]
+const rows: Array<[number[], number[]]> = []
+rows[0] = [a, b]
+const first = rows[0][0]
+const second = rows[0][1]
+function configure(obj: {list: number[], metadata: {version: number}}) {
+    obj.metadata.version++
+}
+const box = {list: a, metadata: {version: 0}}
+configure(box)
+const old = box.list
+box.list = b
+const current = box.list
+const alias = box
+if (JSON.parse("true")) alias.list = a
+const joined = box.list
+const branch = {list: a}
+if (JSON.parse("true")) branch.list = b
+const conditional = branch.list
+const loop = {list: a}
+for (let i = 0; i < 2; i++) {
+    console.log(loop.list)
+    loop.list = b
+}
+const after = loop.list
+const pending = {list:a}, unrelated = {list:a}
+const wrapped = {item:pending}
+Promise.resolve(0).then(() => { wrapped.item.list = b })
+const beforeJob = pending.list
+await 0
+const afterJob = pending.list
+const stable = unrelated.list
+console.log(beforeJob, afterJob, stable)
+console.log(first, second, old, current, joined, conditional, after)
+"#,
+    );
+
+    assert_ne!(s.single("a"), s.single("b"));
+    s.expect(&["first", "old", "beforeJob", "stable"], &["a"]);
+    s.expect(&["second", "current"], &["b"]);
+    s.expect(&["joined", "conditional", "after", "afterJob"], &["a", "b"]);
+}
+
+#[test]
+fn prototype_lookup_follows_replacements_but_copying_skips_inherited_fields() {
+    let s = inspect(
+        r#"
+const row = [1]
+const proto = {row}
+const child = Object.create(proto)
+const inherited = child.row
+const data = [2]
+child.data = data
+const entry = Object.entries(child)[0][1]
+const value = Object.values(child)[0]
+const copy = Object.assign({}, child)
+const own = copy.row
+Object.setPrototypeOf(child, null)
+Reflect.setPrototypeOf(proto, child)
+console.log(inherited, own, entry, value)
+"#,
+    );
+
+    assert!(s.aliases("inherited", "row"));
+    assert!(!s.aliases("own", "row"));
+    for name in ["entry", "value"] {
+        assert!(s.aliases(name, "data"));
+        assert!(!s.aliases(name, "row"));
+    }
+    assert_ne!(s.single("proto"), s.single("child"));
+}
+
+#[test]
+fn discarded_calls_rebase_writes_and_returns_together() {
+    let mut s = inspect(
+        r#"
+function put(rows: Array<[number[], string]>, a: number[]) { rows.push([a,"x"]); }
+function first(x: number[], y: number[], flag: boolean) {
+  (flag ? x : y).push(5);
+  return x;
+}
+function twins(n: number, out: number[][]) {
+  const z = [n];
+  out.push(z);
+  return {x:z, y:z, w:[n]};
+}
+const a = [1], b = [2];
+const left: Array<[number[], string]> = [], right: Array<[number[], string]> = [];
+put(left, a); put(right,b);
+const l = left[0][0], r = right[0][0];
+const wider: (number | undefined)[] = l;
+wider[0] = undefined;
+const x = first(a, b, true), same = first(a, a, false);
+const out: number[][] = [], more: number[][] = [];
+const one = twins(1, out), two = twins(2, more);
+const ox = one.x, oy = one.y, ow = one.w, tx = two.x, ty = two.y;
+const saved = out[0], savedAgain = more[0];
+console.log(x, same, l, r, ox, oy, ow, tx, ty, saved, savedAgain);
+"#,
+    );
+
+    for name in ["a", "b", "ox", "ow", "tx"] {
+        s.single(name);
+    }
+    assert_ne!(s.single("a"), s.single("b"));
+    s.expect(&["l", "x", "same"], &["a"]);
+    s.expect(&["r"], &["b"]);
+    assert!(s.items("l").iter().any(|v| v.ty == Ty::VOID));
+    assert!(!s.items("r").iter().any(|v| v.ty == Ty::VOID));
+    assert_ne!(s.single("ox"), s.single("ow"));
+    assert_ne!(s.single("ox"), s.single("tx"));
+    s.expect(&["oy", "saved"], &["ox"]);
+    s.expect(&["ty", "savedAgain"], &["tx"]);
+}
+
+#[test]
+fn lexical_bindings_and_recursion_keep_their_callers() {
+    let s = inspect(
+        r#"
+const a = [1], b = [2];
+let shared = a;
+function publish(v: number[]) { shared = v; }
+function makePair(v: number[]) {
+  let saved = v;
+  const box = {list:v};
+  const original = () => box.list;
+  const read = () => saved;
+  const write = (value: number[]) => { saved = value };
+  return {read, write, original};
+}
+function pass(x: number[], n: number): number[] {
+  return n > 0 ? pass(x, n-1) : x;
+}
+function make(n: number): {list:number[]} {
+  return n > 0 ? make(n - 1) : {list:[n]};
+}
+type Holder = {list: number[]};
+function read(v: Holder) { return v.list; }
+function together(u: Holder, v: Holder) { return {l:read(u), r:read(v)}; }
+function forward(u: Holder, v: Holder) { return together(u, v); }
+const inputs = forward({list:a}, {list:b});
+const nestedLeft = inputs.l, nestedRight = inputs.r;
+const pair = makePair(a), other = makePair(b);
+const x = pass(a, 2), y = pass(b, 1);
+const l = make(3).list, r = make(2).list;
+pair.write(b); publish(b);
+const left = pair.read(), right = other.read(), global = shared;
+const first = pair.original(), second = other.original();
+console.log(x, y, l, r, left, right, global);
+"#,
+    );
+
+    s.expect(&["x", "first", "nestedLeft"], &["a"]);
+    s.expect(&["y", "second", "right", "nestedRight"], &["b"]);
+    let (l, r) = (s.ids("l"), s.ids("r"));
+    assert_eq!((l.len(), r.len()), (2, 2));
+    assert!(l.is_disjoint(&r));
+    s.expect(&["left", "global"], &["a", "b"]);
+}
+
+#[test]
+fn cyclic_projected_reads_reach_past_the_context_bound() {
+    let s = inspect(
+        r#"
+interface Link { list: number[], next?: Link }
+function walk(p: Link, n: number): number[] {
+  if (n > 0 && p.next) return walk(p.next, n-1);
+  return p.list;
+}
+const a = [1], b = [2], c = [3], d = [4];
+const x: Link = {list:a}, y: Link = {list:b}, z: Link = {list:c}, w: Link = {list:d};
+x.next = y; y.next = z; z.next = w; w.next = x;
+const selected = walk(x, 3);
+console.log(selected);
+"#,
+    );
+
+    s.expect(&["selected"], &["a", "b", "c", "d"]);
+    assert_eq!(s.ids("selected").len(), 4);
+}
+
+#[test]
+fn copying_unknown_properties_does_not_make_every_method_recursive() {
+    check_growth(|width| {
+        let calls: String = (0..width)
+            .map(|i| format!("  ctx.op{i}?.(ctx.next{i});\n"))
+            .collect();
+        let mut source = format!("function visit(ctx) {{\n{calls}}}\n");
+        source.push_str(
+            r#"
+function install(ctx, key) {
+  const codec = JSON.parse("{}");
+  Object.defineProperty(codec, "schema", {value: {input: node => visit(node)}});
+  const other = JSON.parse('{"spec":{},"schema":{}}');
+  const methods = other[key];
+  ctx[key] = methods[key];
+  visit(ctx);
+}
+const target = JSON.parse("{}");
+install(target, Date.now() > 0 ? "spec" : "schema");
+"#,
+        );
+        let s = inspect(&source);
+        s.work()
+    });
+}
+
+#[test]
+fn copying_descriptors_keeps_methods_and_their_aliases_under_the_original_keys() {
+    check_growth(|width| {
+        let fields: String = (0..width).map(|i| format!(", k{i}: () => other")).collect();
+        let source = r#"
+const a = [1], b = [2], other = [3];
+function execute() { return a; }
+function mapped() { return b; }
+function copy(source: any) {
+  const descriptors: any = {};
+  for (const key of Object.keys(source)) {
+    const field = Object.getOwnPropertyDescriptor(source, key);
+    descriptors[key] = field;
+  }
+  for (const [key, transform] of Object.entries({saved: x => x, map: x => () => other})) {
+    const field = Object.getOwnPropertyDescriptor(source, key);
+    if (field && "value" in field) descriptors[key] = {...field, value: transform(field.value)};
+  }
+  return Object.create(null, descriptors);
+}
+const obj = copy({execute, saved: execute, map: mapped, then: mapped FIELDS});
+const alias = obj.saved(), first = obj.map(), second = obj.then();
+console.log(first, second, alias);
+"#
+        .replace(" FIELDS", &fields);
+        let s = inspect(&source);
+
+        s.expect(&["alias"], &["a"]);
+        s.expect(&["second"], &["b"]);
+        assert!(s.aliases("first", "other") && !s.aliases("first", "a"));
+        s.work()
+    });
+}
+
+#[test]
+fn shared_callbacks_do_not_expand_the_call_tree() {
+    check_growth(|depth| {
+        let mut source = String::from(
+            r#"
+const row = [1], bag = JSON.parse("{}");
+function call(fn: any, x: any) { return fn(x); }
+function pair(fn: any, x: any) { call(fn, x); return call(fn, x); }
+bag.c0 = (x: any) => x;
+"#,
+        );
+        for i in 1..=depth {
+            source.push_str(&format!(
+                "bag.c{i} = (x: any) => pair(bag.c{}, x);\n",
+                i - 1
+            ));
+        }
+        source.push_str(&format!(
+            "const result = call(bag.c{depth}, row); console.log(result === row);"
+        ));
+        let s = inspect(&source);
+
+        assert!(s.aliases("result", "row"));
+        s.work()
+    });
+}
+
+#[test]
+fn copies_keep_getter_results_separate_by_key() {
+    let mut s = inspect(
+        r#"
+const a = [1], b = [2], obj = JSON.parse("{}");
+function lazy(t: any, k: string, f: any) {
+  Object.defineProperty(t, k, {get:f, enumerable:true});
+}
+function copy(t: any) { return {...t}; }
+function install(t: any) { return Object.create(null, t); }
+lazy(obj, "x", () => a);
+lazy(obj, "y", () => b);
+for (const key of ["request", "response"]) {
+  const name = key;
+  lazy(obj, name, () => a);
+}
+const src = copy(obj), dst = install(Object.getOwnPropertyDescriptors(obj));
+const request = src.request, response = dst.response;
+const c = [3], either = copy(JSON.parse("true") ? obj : {x: c});
+const eitherX = either.x, eitherY = either.y;
+const first = src.x, second = src.y, left = dst.x, right = dst.y, missing = obj.unrelated;
+function observe(set: any, row: any) {
+  const local: any = {};
+  Object.defineProperty(local, "item", {set});
+  local.item = row;
+  return {...local};
+}
+const saved = observe(function(value: any) { this.saved = value; }, a).saved;
+const changed: any = {};
+for (let key of ["x", "y"]) {
+  key = "other";
+  changed[key] = b;
+}
+const other = changed.other;
+const original: any = {plain: a};
+Object.defineProperty(original, "computed", {get: () => b});
+const plain = Object.getOwnPropertyDescriptor(original, "plain");
+const computed = Object.getOwnPropertyDescriptor(original, "computed");
+const restored = Object.defineProperties({}, Object.getOwnPropertyDescriptors(original));
+console.log(plain.value, computed.get, restored.plain, restored.computed);
+console.log(first, second, left, right, missing, saved, request, response, other, eitherX, eitherY);
+"#,
+    );
+
+    for (names, expected) in [
+        (
+            &["first", "left", "saved", "request", "response"][..],
+            &["a"][..],
+        ),
+        (&["second", "right", "other", "eitherY"], &["b"]),
+        (&["eitherX"], &["a", "c"]),
+        (&["missing"], &[]),
+    ] {
+        for &name in names {
+            let actual: Vec<_> = ["a", "b", "c"]
+                .into_iter()
+                .filter(|input| s.aliases(name, input))
+                .collect();
+            assert_eq!(actual, expected, "{name}");
+        }
+    }
+    let [value, get, set, plain, computed] = ["value", "get", "set", "plain", "computed"]
+        .map(|n| Property::Field(s.types.intern_name(n)));
+    for (name, expected) in [("plain", &[value][..]), ("computed", &[get, set])] {
+        let keys = s.keys(name);
+        for key in [value, get, set] {
+            assert_eq!(
+                keys.contains(&(Data, key)),
+                expected.contains(&key),
+                "{name}.{key:?}"
+            );
+        }
+    }
+    let keys = s.keys("restored");
+    assert!(keys.contains(&(Data, plain)) && keys.contains(&(Getter, computed)));
+    assert!(!keys.contains(&(Getter, plain)) && !keys.contains(&(Setter, plain)));
+}
+
+#[test]
+fn completion_channels_and_argument_packing_preserve_nested_refs() {
+    let mut s = inspect(
+        r#"
+const a = [1], b = [2];
+function first(...items: number[][]) { return items[0] }
+function defaulted(list: number[] = a) { return list }
+function put(out: number[][], item: number[]) { out[0] = item; throw item }
+const rest = first(...[a]), fallback = defaulted();
+const packed = new Array(a), member = packed[0];
+const out: number[][] = [];
+try { put(out, b) } catch (e) { console.log(e) }
+const saved = out[0], copy = out.slice(), item = copy[0];
+async function wrap(list: number[]) { return list }
+const promised = wrap(a);
+const settled = Promise.resolve(b).then(x => x);
+const created = new Promise<number[]>(resolve => resolve(a));
+console.log(rest, fallback, member, saved, item, promised, settled, created);
+"#,
+    );
+
+    s.expect(&["rest", "fallback", "member"], &["a"]);
+    s.expect(&["saved", "item"], &["b"]);
+    assert_ne!(s.single("copy"), s.single("out"));
+    for (name, expected) in [("promised", "a"), ("settled", "b"), ("created", "a")] {
+        assert_eq!(
+            objects(&s.read(name, Selector::Fulfilled)),
+            s.ids(expected),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn one_signature_serves_both_alias_patterns_in_either_order() {
+    for calls in [
+        "const x=pick({x:a,y:a}), y=pick({x:a,y:b});",
+        "const y=pick({x:a,y:b}), x=pick({x:a,y:a});",
+    ] {
+        let code = format!(
+            r#"
+function pick<T>(v: T) {{ return v.x }}
+const a: number[] = [1], b: number[] = [2];
+{calls}
+const wide: (number | undefined)[] = y;
+wide[0] = undefined;
+console.log(x,y,b);
+"#
+        );
+        let mut s = inspect(&code);
+
+        assert_eq!(s.code.iter().filter(|n| *n == "pick").count(), 1);
+        assert_ne!(s.single("a"), s.single("b"));
+        s.expect(&["x", "y"], &["a"]);
+        assert_eq!(s.ty("a"), s.ty("b"));
+        let fixed = s.types.array(Ty::NUMBER);
+        assert_ne!(s.ty("a"), fixed);
+        assert!(s.items("a").iter().any(|v| v.ty == Ty::VOID));
+        assert!(!s.items("b").iter().any(|v| v.ty == Ty::VOID));
+    }
+}
+
+#[test]
+fn an_open_argument_takes_its_first_element_from_an_effect() {
+    for declarations in [
+        "const a = [], b: number[][] = [];",
+        "const b: number[][] = [], a = [];",
+    ] {
+        let code = format!(
+            r#"
+function fill(out, v) {{ out.push(v); }}
+{declarations}
+const x = [1], y = [2];
+fill(a,x); fill(b,y);
+const first = a[0], second = b[0];
+console.log(first,second);
+"#
+        );
+        let mut s = inspect(&code);
+
+        s.expect(&["first"], &["x"]);
+        s.expect(&["second"], &["y"]);
+        assert_eq!(objects(&s.items("a")), s.ids("x"));
+        assert!(!s.items("x").is_empty());
+    }
+}
+
+#[test]
+fn open_writes_reach_late_children_but_not_unexposed_peers() {
+    let mut s = inspect(
+        r#"
+function replace(box: any, list: number[]) { box.list = list }
+const a = [1], b = [2], c = [3], added = [4];
+const known = {list:a}, child = {list:b}, privateBox = {list:c};
+const flag: boolean = Date.now() > 0;
+const maybe: any = flag ? known : JSON.parse("{}");
+replace(maybe, added);
+const holder = {box: known};
+const external: any = JSON.parse("{}");
+external.retained = holder;
+holder.box = child;
+const globalBox = {list:[7]};
+function retained() { return globalBox.list; }
+function send(value: any, isolated: {list: number[]}, shared: {list: number[]}) {
+  const sink: any = JSON.parse("{}");
+  const result = {value};
+  const read = () => isolated.list;
+  const alias = shared;
+  sink.process(result, () => alias.list, retained);
+  console.log(read().length);
+  return result;
+}
+const saved = [5], passed = {list:saved}, other = [6], captured = {list:other};
+const returned = send(passed, privateBox, captured);
+const indirect = captured.list;
+const earlier = known.list, later = child.list, untouched = privateBox.list;
+console.log(earlier.length, later.length, untouched.length);
+"#,
+    );
+
+    assert!(s.open("maybe") && s.aliases("maybe", "known"));
+    for name in ["earlier", "later"] {
+        assert!(s.aliases(name, "added"), "{name}");
+    }
+    for name in [
+        "child",
+        "returned",
+        "passed",
+        "saved",
+        "captured",
+        "other",
+        "globalBox",
+    ] {
+        assert!(s.exposed(name), "{name}");
+    }
+    assert!(s.open("indirect"));
+    for name in ["privateBox", "c"] {
+        assert!(!s.exposed(name), "{name}");
+    }
+    let list = Member(Data, Property::Field(s.types.intern_name("list")));
+    assert_eq!(objects(&s.read("privateBox", list)), s.ids("c"));
+    s.expect(&["untouched"], &["c"]);
+}
+
+#[test]
+fn an_opaque_arm_keeps_aliases_and_clobbers_future_slots() {
+    let mut s = inspect(
+        r#"
+const f = Date.now()>0 ? ((v:number[][], unused:number[]) => v) : JSON.parse("null");
+const outer: number[][] = [], x = [1];
+const returned = f(outer, x);
+outer[0] = x;
+const item = outer[0];
+console.log(returned, item);
+"#,
+    );
+
+    assert!(s.open("returned") && s.aliases("returned", "outer"));
+    assert!(s.exposed("x") && !s.aliases("returned", "x"));
+    assert!(s.open("item") && s.aliases("item", "x"));
+    assert!(!s.read("x", Selector::Holes).is_empty());
+}
+
+#[test]
+fn boxed_arms_return_their_allocations_and_all_possible_captures() {
+    let s = inspect(
+        r#"
+function read(value: number[]) { return () => value; }
+const left = [1], right = [2];
+const pick = Date.now() > 0 ? read(left) : read(right);
+const f = Date.now()>0 ? (() => [42]) : JSON.parse("null");
+const result = f(), captured = pick();
+function invoke(p: any) { return p.actions.pick() }
+function relay(p: any) { return invoke(p) }
+function forward(p: any) { return relay(p) }
+const holder: any = JSON.parse("{}");
+function call(fn: any, x: any) { return fn(x); }
+function make(x: any) { return {value: x}; }
+function pair(x: any) { return {l: make(x), r: make(x)}; }
+holder.make = make;
+holder.pair = pair;
+const first = call(make, left), second = call(make, left), siblings = call(pair, left);
+const a = siblings.l, b = siblings.r;
+holder.actions = {pick};
+const forwarded = forward(holder);
+const object = JSON.parse("{}");
+Object.defineProperty(object, "callback", {value: pick});
+const selected = object.callback;
+const prefix = "call";
+const unrelated = object[prefix + "out"];
+const table = JSON.parse("{}");
+const key = `${prefix}back`;
+table[key] = pick;
+const matched = table.callback;
+const other = table.callout;
+console.log(result);
+"#,
+    );
+
+    for (a, b) in [("first", "second"), ("a", "b")] {
+        let (left, right) = (s.ids(a), s.ids(b));
+        assert!(!left.is_empty() && !right.is_empty() && left.is_disjoint(&right));
+    }
+    let pick = s.ids("pick");
+    assert!(!pick.is_empty());
+    for name in ["selected", "matched"] {
+        assert!(pick.is_subset(&s.ids(name)), "{name}");
+    }
+    for name in ["unrelated", "other"] {
+        assert!(pick.is_disjoint(&s.ids(name)), "{name}");
+    }
+    for name in ["captured", "forwarded"] {
+        for input in ["left", "right"] {
+            assert!(s.aliases(name, input), "{name} should include {input}");
+        }
+    }
+    assert!(s.open("result"));
+    assert!(
+        s.locals["result"]
+            .iter()
+            .any(|v| matches!(v.origin.members(), Members::One(_))
+                && matches!(s.types.kind(v.ty), TyKind::Array(_) | TyKind::Cell { .. }))
+    );
+}
+
+#[test]
+fn implicit_step_writes_reach_only_the_aliased_property() {
+    let source = r#"
+const initial = [1], replacement = [2];
+const box = {item: initial}, other = {item: initial};
+const alias = box;
+const source = new Int32Array([1]);
+Object.assign(source, {
+    [key]() {
+        return { next() { alias.item = replacement; return {value: 7, done: false}; } };
+    }
+});
+let seen = initial;
+for (const n of source) { seen = box.item; break; }
+const untouched = other.item;
+console.log(seen === replacement, untouched === initial);
+"#;
+    for key in [
+        "Symbol.iterator",
+        r#"(JSON.parse("true") ? Symbol.iterator : "unused")"#,
+    ] {
+        let s = inspect(&source.replace("[key]", &format!("[{key}]")));
+
+        s.expect(&["untouched"], &["initial"]);
+        assert!(s.aliases("seen", "replacement"));
+    }
+}
+
+#[test]
+fn substituted_writes_invalidate_later_reads_and_preserve_shared_storage() {
+    let mut s = inspect(
+        r#"
+function put(box:{list:number[]}, v:number[]):void { box.list=v }
+const a=[1], b=[2], box={list:a}
+const saved = box.list
+put(box, b)
+const current = box.list
+console.log(saved, current)
+"#,
+    );
+
+    assert_ne!(s.single("a"), s.single("b"));
+    s.expect(&["saved"], &["a"]);
+    s.expect(&["current"], &["a", "b"]);
+    assert_eq!(s.ty("a"), s.ty("b"));
+}
+
+#[test]
+fn inherited_setter_and_mutual_recursion_share_the_receiver_and_argument() {
+    let s = inspect(
+        r#"
+class Base {
+    static shared: number[] = [9];
+    list: number[] = [];
+    set value(v: number[]) { this.list = v; }
+    read() { return this.list; }
+}
+class Child extends Base {
+    readViaSuper() { return super.read(); }
+}
+function getChild() { return Child; }
+function readStatic() { return Child.shared; }
+function odd(v:number[],n:number):number[] {return n>0 ? even(v,n-1):v}
+function even(v:number[],n:number):number[] {return n>0 ? odd(v,n-1):v}
+const a=[1], box=new Child(), other=new Child();
+box.value=odd(a,5);
+const result=box.list, viaSuper=box.readViaSuper(), untouched=other.list;
+const inheritedStatic = readStatic(), proto = Object.getPrototypeOf(getChild());
+console.log(result, viaSuper, untouched, inheritedStatic, proto);
+"#,
+    );
+
+    for name in ["result", "viaSuper"] {
+        assert!(s.aliases(name, "a"), "{name}");
+    }
+    assert!(!s.aliases("untouched", "a"));
+    assert!(
+        s.locals["proto"]
+            .iter()
+            .any(|v| matches!(s.types.kind(v.ty), TyKind::ClassConstructor(_)))
+    );
+    s.single("inheritedStatic");
+    for accesses in s.graph.history.objects.iter() {
+        assert!(
+            accesses
+                .iter()
+                .all(|a| !matches!((a.property, a.port), (Selector::Prototype, Port::Write(_))))
+        );
+    }
+}
+
+#[test]
+fn scalar_reads_follow_the_receiver_without_acquiring_its_identity() {
+    let mut s = inspect(
+        r#"
+class Box {
+    constructor(value) { this.stored = value }
+    read() { return this.stored }
+}
+function forward(box, n) {
+    if (n < 1) return box.read()
+    return forward(box, n - 1)
+}
+function change(box) { box.stored = "later" }
+const a = new Box("x"), b = new Box(10), c = new Box(20)
+const text = forward(a, 2), num = forward(b, 1)
+const before = forward(c, 3)
+change(c)
+const after = c.read()
+console.log(text, num, before, after)
+"#,
+    );
+
+    assert_eq!(s.ty("a"), s.ty("b"));
+    assert_ne!(s.single("a"), s.single("b"));
+    for (name, ty) in [("text", Ty::STRING), ("num", Ty::NUMBER)] {
+        let read = s.ty(name);
+        assert_eq!(s.types.widened(read), ty, "{name}");
+        assert!(s.ids(name).is_empty());
+    }
+    for name in ["before", "after"] {
+        let read = s.ty(name);
+        let possible = s.types.alternatives(&read);
+        assert!(
+            possible.contains(&Ty::STRING) && possible.contains(&Ty::NUMBER),
+            "{name} {read:?}"
+        );
+    }
+    assert_eq!(s.code.iter().filter(|n| *n == "forward").count(), 1);
+}
+
+#[test]
+fn named_field_layout_only_visits_applicable_slots() {
+    for width in [8, 16, 32, 64, 128, 256] {
+        for mixed in [false, true] {
+            let mut types = TypeTable::new();
+            let mut g = Kernel::default();
+            let base = g.object();
+            let fields: Vec<_> = (0..3 * width)
+                .map(|i| {
+                    let name = types.intern_name(&format!("field_{i}"));
+                    if i < 2 * width {
+                        Property::Field(name)
+                    } else {
+                        Property::Symbol(name)
+                    }
+                })
+                .collect();
+            let [item, removed, wild] = [(); 3].map(|_| g.slot());
+            g.add(item, Value::scalar(Ty::INT32));
+            g.add(removed, Value::scalar(Ty::VOID));
+            for &key in &fields[..width] {
+                g.data(&types, base, key, Port::Write(item));
+            }
+            if mixed {
+                g.data(&types, base, Property::Item(0), Port::Write(item));
+            }
+            for i in 0..width {
+                let name = types.intern_name(&format!("deleted_{i}"));
+                g.access(
+                    &types,
+                    Object::Local(base),
+                    Selector::Absent(Property::Field(name)),
+                    Port::Write(removed),
+                );
+            }
+            let mut reads = Vec::new();
+            for (i, &key) in fields.iter().enumerate() {
+                let slot = g.slot();
+                let prior = g.history.probes;
+                g.data(&types, base, key, Port::Read(slot));
+                let expected = (i < width).then_some(Value::scalar(Ty::INT32));
+                assert_eq!(g.values(slot).as_slice(), expected.as_slice());
+                assert!(
+                    g.history.probes - prior <= 1 + usize::from(i < width) + usize::from(mixed),
+                    "visited unrelated keys"
+                );
+                reads.push(slot);
+            }
+            g.access(
+                &types,
+                Object::Local(base),
+                Selector::Absent(Property::Index),
+                Port::Write(removed),
+            );
+            assert!(g.values(reads[0]).contains(&Value::scalar(Ty::VOID)));
+            g.data(&types, base, Property::Any, Port::Write(wild));
+            g.read(reads[0], owner());
+            g.wave();
+            g.add(wild, Value::scalar(Ty::STRING));
+            assert!(g.wave().contains(&Reader::Body(owner())));
+            assert!(g.values(reads[0]).contains(&Value::scalar(Ty::STRING)));
+        }
+    }
+}
+
+#[test]
+fn matching_deletions_keep_their_place_among_computed_writes() {
+    let mut types = TypeTable::new();
+    let [x, y] = ["x", "y"].map(|name| Property::Field(types.intern_name(name)));
+    let value = Member(Data, x);
+    let unknown = Member(Data, Property::Any);
+    let absent = Selector::Absent(x);
+    for events in [
+        [value, unknown, absent],
+        [value, absent, unknown],
+        [absent, value, unknown],
+        [absent, unknown, value],
+        [unknown, value, absent],
+        [unknown, absent, value],
+    ] {
+        let mut g = Kernel::default();
+        let base = Object::Local(g.object());
+        let mut expected = Vec::new();
+        for key in events.into_iter().chain([Selector::Absent(y)]) {
+            let at = g.slot();
+            let v = Value::dynamic(Provenance::one(g.object()));
+            if key != Selector::Absent(y) {
+                expected.push(v);
+            }
+            g.add(at, v);
+            g.access(&types, base, key, Port::Write(at));
+        }
+        let read = g.slot();
+        g.access(&types, base, value, Port::Read(read));
+        assert_eq!(g.values(read), expected, "{events:?}");
+    }
+}
+
+#[test]
+fn growing_source_sets_deliver_only_changed_members() {
+    for n in [8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096] {
+        let mut g = Kernel::default();
+        let slots: Vec<_> = (0..n).map(|_| g.slot()).collect();
+        let [receiver, escapes] = [(); 2].map(|_| g.slot());
+        let mut keys = Vec::new();
+        for i in 0..n {
+            let source = slots[(i * 17) % n];
+            let key = Property::item(i);
+            keys.push((Data, key));
+            g.describe(source, Data, key);
+            for _ in 0..if i == 0 { n } else { 2 } {
+                g.edge(source, receiver);
+            }
+        }
+        assert_eq!(g.descriptors(receiver), keys);
+        assert_eq!(g.rows.offers, 2 * n);
+        for &source in &slots {
+            g.edge(source, receiver);
+        }
+        assert_eq!(g.rows.offers, 2 * n);
+        let late = Property::item(n);
+        g.describe(slots[0], Data, late);
+        assert_eq!(g.descriptors(receiver).last(), Some(&(Data, late)));
+        g.edge(receiver, escapes);
+        for &source in &slots {
+            let v = Value::dynamic(Provenance::one(g.object()));
+            g.add(source, v);
+        }
+        assert_eq!(objects(&g.values(escapes)).len(), n);
+        let child = Value::dynamic(Provenance::one(g.object()));
+        assert!(!g.values(escapes).contains(&child));
+        g.add(slots[0], child);
+        assert!(g.values(escapes).contains(&child));
+    }
+}

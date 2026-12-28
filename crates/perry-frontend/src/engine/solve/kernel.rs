@@ -28,7 +28,7 @@ pub(super) struct Frame {
 }
 
 impl Frame {
-    fn binding(&self) -> Binding<'_, InventoryId> {
+    pub(super) fn binding(&self) -> Binding<'_, InventoryId> {
         Binding {
             places: &self.places,
             receiver: self.receiver,

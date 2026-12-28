@@ -1,9 +1,6 @@
 use super::property::{Members, Part, Property, Provenance, Selector};
 use rustc_hash::FxHashMap;
 
-#[cfg(test)]
-mod tests;
-
 type Key = (Part, Property);
 #[derive(Clone, Copy)]
 pub(in crate::engine::solve) struct PropertyReads {

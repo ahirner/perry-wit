@@ -1,74 +1,77 @@
-use super::*;
+use super::{events::Point, tests::owner, transfer::Evidence, *};
+
 #[test]
 fn incompatible_array_alternatives_leave_storage_unchanged() {
+    let mut graph = Kernel::default();
     let mut types = TypeTable::new();
-    let mut facts = Facts::new();
-    let numbers = facts.alloc(Ty::NUMBER);
-    facts.declared_arrays.insert(numbers.index());
-    let array = types.tracked_array_ty(Ty::NUMBER, numbers);
-    let dynamic = types.array(Ty::DYNAMIC);
-    let joined = types.union(&[array, dynamic]);
-    facts.join_layouts(&mut types, joined);
-    assert_eq!(facts[numbers], Ty::NUMBER);
-
-    let origin = facts.alloc(Ty::BOTTOM);
-    let tuple = types.tuple(&[Ty::STRING, Ty::BOOLEAN]);
-    let positional = types.array_at(tuple, origin);
-    let joined = types.union(&[positional, array]);
-    facts.join_layouts(&mut types, joined);
-    assert_eq!(facts[origin], Ty::BOTTOM);
+    let [list, tuple, other] = [(); 3].map(|_| graph.object());
+    let numbers = graph.element(list).slot;
+    let positional = graph.element(tuple).slot;
+    let dynamic = graph.element(other).slot;
+    let item = graph.slot();
+    let source = Value::scalar(Ty::NUMBER);
+    graph.add(item, source);
+    graph.list_input(list, item, &types);
+    graph.add(dynamic, Value::dynamic(Provenance::UNKNOWN));
+    let choice = graph.slot();
+    for input in [numbers, dynamic, positional] {
+        graph.edge(input, choice);
+    }
+    let fixed = types.tuple(&[Ty::STRING, Ty::BOOLEAN]);
+    let array = types.array(Ty::NUMBER);
+    let joined = types.union(&[fixed, array]);
+    assert_eq!(types.alternatives(&joined).len(), 2);
+    assert_eq!(graph.read(choice, owner()), Evidence::Mixed);
+    assert_eq!(graph.values(numbers), [source]);
+    assert!(graph.values(positional).is_empty());
 }
 
 #[test]
 fn merging_equal_layouts_resubscribes_readers_of_the_retired_location() {
-    let mut types = TypeTable::new();
-    let mut facts = Facts::new();
-    let earlier = facts.alloc(Ty::NUMBER);
-    let left = facts.alloc(Ty::NUMBER);
-    let right = facts.alloc(Ty::NUMBER);
-
-    let reader = IdxVec::<InstanceId, ()>::default().next_id();
-
-    facts.read_storage(reader, right);
-    let a = types.tracked_array_ty(Ty::NUMBER, left);
-    let b = types.tracked_array_ty(Ty::NUMBER, right);
-    let choices = types.union(&[a, b]);
-    let view = facts.join_layouts(&mut types, choices);
-    let mut wave = std::collections::VecDeque::new();
-    facts.pending.drain(&mut wave);
-    assert_eq!(wave, [Reader::Body(reader)]);
-    facts.read_storage(reader, right);
-    facts.write(&mut types, left, Ty::VOID);
-    facts.pending.drain(&mut wave);
-    assert_eq!(wave, [Reader::Body(reader)]);
-    assert!(types.may_be_undefined(facts[right]));
-
-    let call = IdxVec::<InvocationId, ()>::default().next_id();
-    facts.subscriptions.active_site = Some((reader, Some(Point::Invocation(call))));
-    assert_eq!(facts.join_layouts(&mut types, choices), view);
-    facts.subscriptions.active_site = None;
-    facts.merge_layouts(&mut types, earlier, left);
-    facts.pending.drain(&mut wave);
-    assert_eq!(wave, [Reader::Callback(call)]);
-    assert_eq!(facts.resolve(right).0, earlier);
-    assert_eq!(facts.join_layouts(&mut types, choices), view);
+    let mut graph = Kernel::default();
+    let [earlier, left, right] = [(); 3].map(|_| graph.slot());
+    graph.add(left, Value::scalar(Ty::NUMBER));
+    assert_eq!(graph.read(right, owner()), Evidence::Pending);
+    graph.edge(left, right);
+    assert_eq!(graph.wave(), [Reader::Body(owner())]);
+    graph.read(right, owner());
+    graph.seed(left, transfer::Input::Omitted);
+    assert_eq!(graph.wave(), [Reader::Body(owner())]);
+    assert_eq!(graph.read(right, owner()), Evidence::Mixed);
+    assert!(graph.values(right).contains(&Value::scalar(Ty::VOID)));
+    let callback = IdxVec::<InvocationId, ()>::default().next_id();
+    graph.readers.active_site = Some((owner(), Some(Point::Invocation(callback))));
+    graph.read(right, owner());
+    graph.readers.finish_evaluation();
+    graph.add(earlier, Value::scalar(Ty::STRING));
+    graph.edge(earlier, left);
+    let wave = graph.wave();
+    assert!(wave.contains(&Reader::Body(owner())));
+    assert!(wave.contains(&Reader::Callback(callback)));
+    graph.edge(earlier, left);
+    assert!(graph.wave().is_empty());
 }
 
 #[test]
 fn nested_array_joins_reach_a_fixed_point_in_one_pass() {
     let mut types = TypeTable::new();
-    let mut facts = Facts::new();
-    let [a, b] = [(); 2].map(|_| {
-        let row = types.tracked_array_ty(Ty::NUMBER, facts.alloc(Ty::NUMBER));
-        types.tracked_array_ty(row, facts.alloc(row))
+    let mut graph = Kernel::default();
+    let nested = types.array(Ty::NUMBER);
+    let item = types.array(nested);
+    let inputs = [(); 2].map(|_| Value {
+        ty: item,
+        origin: Provenance::one(graph.object()),
     });
-    let slot = facts.alloc(Ty::BOTTOM);
-    facts.write(&mut types, slot, Ty::NEVER);
-    assert_eq!(facts[slot], Ty::NEVER, "empty cell stayed pending");
-    assert!(!facts.join(&mut types, slot, Ty::NEVER));
-    facts.write(&mut types, slot, a);
-    facts.write(&mut types, slot, b);
-    for input in [a, b] {
-        assert!(!facts.join(&mut types, slot, input));
+    let slot = graph.slot();
+    assert_eq!(graph.read(slot, owner()), Evidence::Pending);
+    let impossible = Value::scalar(Ty::NEVER);
+    graph.add(slot, impossible);
+    assert_eq!(graph.read(slot, owner()), Evidence::One(impossible));
+    for _ in 0..2 {
+        graph.add(slot, impossible);
+        for value in inputs {
+            graph.add(slot, value);
+        }
+        assert_eq!(graph.values(slot), [impossible, inputs[0], inputs[1]]);
     }
 }

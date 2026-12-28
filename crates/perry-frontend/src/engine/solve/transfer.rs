@@ -112,6 +112,8 @@ pub(super) struct Observations {
 
 #[derive(Default)]
 pub(super) struct History {
+    #[cfg(test)]
+    pub(super) probes: usize,
     pub(super) objects: IdxVec<OriginId, Vec<Access>>,
     exposed: Vec<Access>,
 }
@@ -185,6 +187,10 @@ impl Transfer {
             let ghost p = old(book).at(site.object);
             assert(peers@ == p);
             assert forall |i:int| 0<=i<p.len() implies self.settled((#[trigger] peers@[i]).at()) by { let _ = p[i]; }
+        }
+        #[cfg(test)]
+        {
+            book.probes += peers.len();
         }
         if peers.contains(&site) {
             return;
@@ -495,5 +501,15 @@ impl Transfer {
             proof_decl! { start.add_action(prior,*self,e,i as int); }
         }
         true
+    }
+}
+
+#[cfg(test)]
+impl Row {
+    pub(super) fn descriptors(&self) -> Vec<(Part, Property)> {
+        self.descriptors
+            .iter()
+            .flat_map(|keys| keys.iter())
+            .collect()
     }
 }
