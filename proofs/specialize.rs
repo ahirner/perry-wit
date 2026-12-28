@@ -30,6 +30,13 @@ proof fn work(v:Seq<Frame>,c:Code)
 }
 
 impl Frames {
+    pub(super) closed spec fn bounded(self,z:Self,c:Code)->bool {
+        let r=self.items@.len();
+        let n=sites(c);
+        let budget=r+(r+n)*n;
+        &&& z.items@.len()<=budget
+        &&& z.attempts()<=budget*n
+    }
     pub(super) closed spec fn attempts(self)->nat {total(self.items@,|f:Frame|f.calls@.len())}
     pub(super) closed spec fn roots(self)->bool {
         forall |i:int| 0<=i<self.items@.len() ==> (#[trigger] self.items@[i]).calls@.len()==0 && self.items@[i].parent is None

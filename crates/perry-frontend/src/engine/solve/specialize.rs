@@ -48,7 +48,8 @@ impl Frames {
 
     #[cfg_attr(verus_keep_ghost,verus_spec(ok=>
         requires old(self).roots(),old(self).items@.len()<=u32::MAX,
-        ensures ok ==> final(self).ordered() && final(self).expanded(code@,final(self).items@.len() as int) && final(self).attempts()<=final(self).items@.len()*sites(code@)
+        ensures ok ==> old(self).bounded(*final(self),code@),
+            ok ==> final(self).ordered() && final(self).expanded(code@,final(self).items@.len() as int) && final(self).attempts()<=final(self).items@.len()*sites(code@)
     ))]
     pub(super) fn expand(&mut self, code: &IdxVec<TemplateId, Option<Summary>>) -> bool {
         let mut i = 0;

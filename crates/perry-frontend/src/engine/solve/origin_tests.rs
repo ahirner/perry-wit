@@ -1192,3 +1192,24 @@ fn growing_source_sets_deliver_only_changed_members() {
         assert!(g.values(escapes).contains(&child));
     }
 }
+
+#[test]
+fn repeated_calls_preserve_each_binding_without_expanding_the_call_tree() {
+    for depth in [1, 4, 8, 12] {
+        let mut source = String::from("function f0(x: number[]) { return x; }\n");
+        for i in 1..=depth {
+            let prev = i - 1;
+            source.push_str(&format!(
+                "function f{i}(x: number[]) {{ f{prev}(x); return f{prev}(x); }}\n"
+            ));
+        }
+        source.push_str(&format!(
+            "const a = [1], b = [2], left = f{depth}(a), right = f{depth}(b);"
+        ));
+        let s = inspect(&source);
+        s.expect(&["left"], &["a"]);
+        s.expect(&["right"], &["b"]);
+        let sites = 2 * (depth + 1);
+        assert!(s.graph.frames.items.len() <= 1 + (1 + sites) * sites);
+    }
+}
