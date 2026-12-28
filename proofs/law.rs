@@ -13,14 +13,11 @@ pub broadcast proof fn inserts<T>(s: Seq<T>, i: int, x: T)
     }
 }
 
-pub broadcast proof fn pop_push<T>(s: Seq<T>)
-    requires s.len() > 0,
-    ensures (#[trigger] s.subrange(0, s.len() - 1)).push(s.last()) =~= s,
-{}
-
 pub broadcast proof fn tail_contains<T>(s: Seq<T>, x: T)
-    requires s.len() > 0, s.no_duplicates(),
-    ensures #[trigger] s.subrange(1, s.len() as int).contains(x) <==> s.contains(x) && x != s[0],
+    requires s.len() > 0,
+    ensures
+        s.contains(x) <==> #[trigger] s.subrange(1, s.len() as int).contains(x) || x==s[0],
+        s.no_duplicates() ==> (s.subrange(1, s.len() as int).contains(x) <==> s.contains(x) && x!=s[0]),
 {
     let t = s.subrange(1, s.len() as int);
     if s.contains(x) && x != s[0] { assert(t[s.index_of(x) - 1] == x); }

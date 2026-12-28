@@ -1,5 +1,5 @@
 use super::{HashMap, LocalId, TemplateId, Ty, Value, member::Member};
-use crate::engine::relation::{Action, Register};
+use crate::engine::relation::{Place, Register};
 
 pub(super) struct Call {
     pub(super) callee: TemplateId,
@@ -11,7 +11,7 @@ pub(super) struct Call {
 
 #[derive(Clone, Copy)]
 pub(super) enum Effect {
-    Direct(Action),
+    Copy(Register, Place),
     Access(Member),
     Literal(Register, Value),
     Allocate(Register, Ty),

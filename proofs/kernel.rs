@@ -1,20 +1,20 @@
 verus! {
 use crate::sharing;
-type Code=Seq<Option<Summary>>;
+type Code=Seq<Summary>;
 impl Kernel {
     pub(super) closed spec fn boundary(self)->u32 {self.boundary}
     pub(super) closed spec fn can_enter(self)->bool { self.frames.items@.len()<=u32::MAX }
     pub(super) closed spec fn ready(self,c:Code,t:&TypeTable)->bool {
         &&& self.frames.roots() && self.frames.items@.len()<=u32::MAX && self.rows.start(t)
         &&& self.frames.known(c) && sharing::defined(c) && c.len()<=u32::MAX+1
-        &&& forall |i:int| 0<=i<c.len() ==> (#[trigger] c[i] matches Some(b) ==> b.defined())
+        &&& forall |i:int| 0<=i<c.len() ==> (#[trigger] c[i]).defined()
     }
-    spec fn run(self,z:Self,code:&[Option<Summary>],t:&TypeTable,q:Agenda)->bool {
+    spec fn run(self,z:Self,code:&[Summary],t:&TypeTable,q:Agenda)->bool {
         let d=Dispatch{frames:&z.frames,code};
         &&& self.frames.exact(z.frames,code@) && d.ready() && z.agenda.size()==0
         &&& d.submitted(self.agenda,q) && self.rows.saturated(z.rows,q,t)
     }
-    pub(super) closed spec fn completed(self,z:Self,c:&[Option<Summary>],t:&TypeTable,out:Option<Closure>)->bool {
+    pub(super) closed spec fn completed(self,z:Self,c:&[Summary],t:&TypeTable,out:Option<Closure>)->bool {
         &&& self.frames.bounded(z.frames,c@) && z.boundary==self.boundary
         &&& match out {
             None=>false,

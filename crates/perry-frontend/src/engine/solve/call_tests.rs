@@ -7,7 +7,7 @@ use super::{
     transfer::Evidence,
     *,
 };
-use crate::engine::relation::Action;
+use crate::engine::relation::Place;
 
 #[test]
 fn recursive_set_includes_each_back_edge_once() {
@@ -17,8 +17,8 @@ fn recursive_set_includes_each_back_edge_once() {
             size: 2,
             parameters: vec![0],
             effects: vec![
-                Effect::Direct(Action::Return(0)),
-                Effect::Direct(Action::Return(1)),
+                Effect::Copy(0, Place::Result),
+                Effect::Copy(1, Place::Result),
             ],
             ..Default::default()
         };
@@ -32,13 +32,13 @@ fn recursive_set_includes_each_back_edge_once() {
         };
         code.calls.push(site);
         let id = graph.enter(template);
-        let program = [None, Some(code)];
+        let program = [Summary::default(), code];
         assert!(matches!(
             graph.close(&program, &TypeTable::new()).unwrap(),
             kernel::Closure::Specialized
         ));
         assert_eq!(graph.frames.targets, [id]);
-        let code = program[template.index()].as_ref().unwrap();
+        let code = &program[template.index()];
         let source = graph.parameter(id, code, 0);
         let result = code
             .binding(id)

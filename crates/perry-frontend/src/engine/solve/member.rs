@@ -46,7 +46,7 @@ pub(super) struct Access {
 }
 
 impl Member {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires frame.valid(),ensures self.resolves(frame.env().places,out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires frame.valid(),ensures self.resolves(frame.locals(),out)))]
     pub(super) fn bind(self, frame: Binding) -> Option<Reference> {
         Some(Reference {
             base: frame.local(self.base)?,

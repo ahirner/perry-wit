@@ -40,9 +40,9 @@ impl Program<'_, '_> {
         id: TemplateId,
     ) -> Result<InstanceId> {
         let owner = self.enter(graph, id)?;
-        let count = self.code[id.index()].as_ref().unwrap().parameters.len();
+        let count = self.code[id.index()].parameters.len();
         for index in 0..count {
-            let code = self.code[id.index()].as_ref().unwrap();
+            let code = &self.code[id.index()];
             let slot = graph.parameter(owner, code, index);
             match decl {
                 ExportDeclaration::Function(f, _) => match f.function.params.get(index) {

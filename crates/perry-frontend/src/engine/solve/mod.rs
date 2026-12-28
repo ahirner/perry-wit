@@ -53,7 +53,7 @@ struct Program<'h, 'a> {
     ctx: &'a Context,
     index: ModuleIndex<'h>,
     types: &'a mut TypeTable,
-    code: Vec<Option<body::Summary>>,
+    code: Vec<body::Summary>,
 }
 
 impl<'h, 'a> Program<'h, 'a> {
@@ -61,7 +61,7 @@ impl<'h, 'a> Program<'h, 'a> {
         let index = ModuleIndex::new(bodies);
         Self {
             ctx,
-            code: index.empty_bodies(),
+            code: Vec::new(),
             index,
             types,
         }
@@ -111,14 +111,13 @@ pub(crate) fn analyze<'r>(
 
 impl<'h> Program<'h, '_> {
     fn enter(&mut self, graph: &mut Kernel, template: TemplateId) -> Result<InstanceId> {
-        let mut pending = vec![template];
-        while let Some(id) = pending.pop() {
-            if self.code[id.index()].is_some() {
-                continue;
-            }
-            let body = input::summarize(self.ctx, self.types, &self.index, id)?;
-            pending.extend(body.calls.iter().map(|call| call.callee));
-            self.code[id.index()] = Some(body);
+        while let Some(view) = self.index.pending(self.code.len()) {
+            self.code.push(input::summarize(
+                self.ctx,
+                self.types,
+                &mut self.index,
+                view,
+            )?);
         }
         Ok(graph.enter(template))
     }

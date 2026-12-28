@@ -5,7 +5,7 @@ use super::{
     member::{Key, Member, Port},
     property::{Part, Property, Provenance},
 };
-use crate::engine::relation::{Action, Register};
+use crate::engine::relation::{Place, Register};
 use perry_hir::ir::{ArrayElement, BinaryOp, CallArg, Expr, Stmt};
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::context::Context;
@@ -14,10 +14,11 @@ use perry_hir::{ir::Param, types::FuncId};
 
 pub(super) struct ModuleIndex<'h> {
     literals: perry_input::LiteralShapes<'h>,
-    functions: HashMap<FuncId, TemplateId>,
+    functions: HashMap<FuncId, (&'h perry_hir::ir::Function, Option<TemplateId>)>,
     bodies: Vec<Definition<'h>>,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Definition<'h> {
     #[cfg(test)]
     pub(super) name: &'h str,
@@ -27,58 +28,56 @@ pub(super) struct Definition<'h> {
 
 impl<'h> ModuleIndex<'h> {
     pub(super) fn new(hir: &'h super::Bodies) -> Self {
-        let mut bodies = Vec::new();
-        let mut functions = HashMap::default();
-        bodies.push(Definition {
+        let init = Definition {
             #[cfg(test)]
             name: "<init>",
             params: &[],
             body: &hir.init,
-        });
-        for f in &hir.functions {
-            let id = TemplateId(u32::try_from(bodies.len()).expect("template limit"));
-            bodies.push(Definition {
+        };
+        Self {
+            bodies: vec![init],
+            functions: hir.functions.iter().map(|f| (f.id, (f, None))).collect(),
+            literals: perry_input::LiteralShapes::new(&hir.classes),
+        }
+    }
+
+    pub(super) fn template_of_func(&mut self, id: FuncId) -> Option<TemplateId> {
+        let (f, slot) = self.functions.get_mut(&id)?;
+        Some(*slot.get_or_insert_with(|| {
+            let id = TemplateId(u32::try_from(self.bodies.len()).expect("template limit"));
+            self.bodies.push(Definition {
                 #[cfg(test)]
                 name: &f.name,
                 params: &f.params,
                 body: &f.body,
             });
-            functions.insert(f.id, id);
-        }
-        Self {
-            bodies,
-            functions,
-            literals: perry_input::LiteralShapes::new(&hir.classes),
-        }
+            id
+        }))
     }
 
-    pub(super) fn template_of_func(&self, id: FuncId) -> Option<TemplateId> {
-        self.functions.get(&id).copied()
+    pub(super) fn pending(&self, compiled: usize) -> Option<Definition<'h>> {
+        self.bodies.get(compiled).copied()
     }
 
+    #[cfg(test)]
     pub(super) fn view(&self, id: TemplateId) -> &Definition<'h> {
         &self.bodies[id.index()]
-    }
-
-    pub(super) fn empty_bodies(&self) -> Vec<Option<Summary>> {
-        self.bodies.iter().map(|_| None).collect()
     }
 }
 
 struct Input<'a, 'h> {
     ctx: &'a Context,
     types: &'a mut TypeTable,
-    index: &'a ModuleIndex<'h>,
+    index: &'a mut ModuleIndex<'h>,
     body: Summary,
 }
 
 pub(super) fn summarize(
     ctx: &Context,
     types: &mut TypeTable,
-    index: &ModuleIndex<'_>,
-    template: TemplateId,
+    index: &mut ModuleIndex<'_>,
+    view: Definition<'_>,
 ) -> Result<Summary> {
-    let view = index.view(template);
     let mut body = Summary::default();
     for p in view.params.iter().filter(|p| p.arguments_object.is_none()) {
         let at = body.local(p.id);
@@ -101,10 +100,7 @@ pub(super) fn summarize(
     };
     if !input.block(statements)? {
         let result = input.body.constant(Ty::VOID, Provenance::Scalar);
-        input
-            .body
-            .effects
-            .push(Effect::Direct(Action::Return(result)));
+        input.body.effects.push(Effect::Copy(result, Place::Result));
     }
     Ok(input.body)
 }
@@ -149,23 +145,21 @@ impl Input<'_, '_> {
                     let value = self.optional(init.as_ref())?;
                     self.body
                         .effects
-                        .push(Effect::Direct(Action::Assign(slot, value)));
+                        .push(Effect::Copy(value, Place::Local(slot)));
                 }
                 Stmt::Expr(e) => {
                     self.expr(e)?;
                 }
                 Stmt::Return(value, _) => {
                     let source = self.optional(value.as_ref())?;
-                    self.body
-                        .effects
-                        .push(Effect::Direct(Action::Return(source)));
+                    self.body.effects.push(Effect::Copy(source, Place::Result));
                     return Ok(true);
                 }
                 Stmt::Throw(value) => {
                     let source = self.expr(value)?;
                     self.body
                         .effects
-                        .push(Effect::Direct(Action::Throw(source)));
+                        .push(Effect::Copy(source, Place::Exception));
                     return Ok(true);
                 }
                 Stmt::If {
@@ -246,9 +240,7 @@ impl Input<'_, '_> {
             };
             if expand || spread.is_some() {
                 let tail = *spread.get_or_insert_with(|| self.body.register());
-                self.body
-                    .effects
-                    .push(Effect::Direct(Action::Assign(tail, at)));
+                self.body.effects.push(Effect::Copy(at, Place::Local(tail)));
             } else {
                 arguments.push(at);
             }
@@ -283,9 +275,7 @@ impl Input<'_, '_> {
             Expr::LocalSet(id, value) => {
                 let dst = self.body.local(*id);
                 let src = self.expr(value)?;
-                self.body
-                    .effects
-                    .push(Effect::Direct(Action::Assign(dst, src)));
+                self.body.effects.push(Effect::Copy(src, Place::Local(dst)));
                 return Ok(src);
             }
             Expr::Call { callee, args, .. } | Expr::RegionCall { callee, args } => {
@@ -374,8 +364,8 @@ impl Input<'_, '_> {
                 let b = self.expr(else_expr)?;
                 let slot = self.body.register();
                 self.body.effects.extend([
-                    Effect::Direct(Action::Assign(slot, a)),
-                    Effect::Direct(Action::Assign(slot, b)),
+                    Effect::Copy(a, Place::Local(slot)),
+                    Effect::Copy(b, Place::Local(slot)),
                 ]);
                 return Ok(slot);
             }

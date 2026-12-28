@@ -32,10 +32,7 @@ impl Kernel {
     }
 
     pub(super) fn members(&mut self, id: InstanceId, summary: &body::Summary, t: &TypeTable) {
-        assert!(
-            self.agenda
-                .body_effects(summary.binding(id), &summary.effects)
-        );
+        assert!(agenda::Batch::Body(id, summary).append(&mut self.agenda));
         self.finish(t);
     }
 

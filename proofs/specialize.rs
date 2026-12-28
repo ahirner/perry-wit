@@ -1,19 +1,14 @@
 verus! {
-type Code=Seq<Option<Summary>>;
+type Code=Seq<Summary>;
 type Birth=Seq<Option<(usize,usize)>>;
 use crate::law::total;
 broadcast use {Seq::<_>::lemma_take_len,Seq::<_>::lemma_take_succ_push};
-use crate::sharing::{length as calls,edges as sites};
-#[verifier::opaque]
-pub(super) closed spec fn quota(r:nat,c:Code)->nat {(r+sites(c))*sites(c)}
-
-#[verifier::opaque]
-pub(super) closed spec fn limited(n:nat)->nat {if n<=usize::MAX {n} else {usize::MAX as nat}}
+use crate::sharing::{length as calls, quota, limited};
 impl Frames {
     pub(super) open spec fn known(self,c:Code)->bool {
         forall |i:int| 0<=i<self.items@.len() ==> {
             let k=(#[trigger] self.items@[i]).index() as int;
-            k<c.len() && c[k] is Some
+            k<c.len()
         }
     }
 
@@ -21,16 +16,8 @@ impl Frames {
         &&& z.guarded && (z.targets@.len()==limited(quota(self.items@.len(),c)) || z.items@.len()>u32::MAX)
         &&& exists |b:Birth| #[trigger] z.origins(self,b)
     }
-    pub(super) closed spec fn limited_by(self,z:Self,c:Code)->bool {
-        z.items@.len()<=self.items@.len()+z.targets@.len() && z.targets@.len()<=quota(self.items@.len(),c)
-    }
     pub(super) closed spec fn bounded(self,z:Self,c:Code)->bool {
-        let r=self.items@.len();
-        let n=sites(c);
-        let budget=r+(r+n)*n;
-        &&& z.items@.len()<=budget
-        &&& z.targets@.len()<=budget*n
-        &&& z.targets@.len()<=quota(r,c)
+        z.items@.len()<=self.items@.len()+z.targets@.len() && z.targets@.len()<=quota(self.items@.len(),c)
     }
     pub(super) closed spec fn roots(self)->bool { !self.guarded && self.targets@.len()==0 }
     pub(super) open spec fn offset(self,c:Code,i:int)->nat {
@@ -43,14 +30,6 @@ impl Frames {
         requires 0<=i<self.items@.len()
         ensures self.offset(c,i+1)==self.offset(c,i)+calls(c[self.items@[i].0 as int])
     {assert(self.items@.take(i+1).drop_last() =~= self.items@.take(i));}
-    pub(super) proof fn work(self,z:Self,c:Code)
-        requires self.limited_by(z,c)
-        ensures self.bounded(z,c)
-    {
-        reveal(quota);
-        let r=self.items@.len(); let n=sites(c);
-        assert((r+n)*n<=(r+(r+n)*n)*n) by(nonlinear_arith);
-    }
     pub(super) proof fn routes(self,z:Self,c:Code)
         requires self.exact(z,c),!z.guarded
         ensures z.routable(c),self.items@.len()<=z.items@.len()<=u32::MAX+1,forall |i:int| 0<=i<self.items@.len() ==> (#[trigger] z.items@[i])==self.items@[i]
@@ -65,7 +44,7 @@ impl Frames {
             #[trigger] self.offset(c,i)+calls(c[self.items@[i].0 as int])<=self.targets@.len()
         &&& forall |i:int,j:int| 0<=i<self.items@.len() && 0<=j<calls(c[self.items@[i].0 as int]) ==> {
             let k=(#[trigger] self.target(c,i,j)).0 as int;
-            k<self.items@.len() && self.items@[k]==(c[self.items@[i].0 as int]->Some_0).calls@[j].callee
+            k<self.items@.len() && self.items@[k]==c[self.items@[i].0 as int].calls@[j].callee
         }
     }
     spec fn origins(self,r:Self,b:Birth)->bool {
@@ -76,7 +55,7 @@ impl Frames {
         &&& forall |i:int| 0<=i<owner ==> #[trigger] self.offset(c,i)+calls(c[self.items@[i].0 as int])<=self.targets@.len()
         &&& forall |i:int,j:int| 0<=i<self.items@.len() && i<=owner && 0<=j<(if i==owner {at}else{calls(c[self.items@[i].0 as int])}) ==> {
             let k=(#[trigger] self.target(c,i,j)).0 as int;
-            let b=c[self.items@[i].0 as int]->Some_0;
+            let b=c[self.items@[i].0 as int];
             let site=b.calls@[j];
             let share=m[site.callee.0 as int];
             &&& k<self.items@.len() && self.items@[k]==site.callee && site.callee.0<m.len()

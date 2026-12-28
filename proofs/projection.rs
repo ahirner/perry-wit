@@ -12,7 +12,7 @@ impl Projection<'_> {
         if n==0 {s} else {
             let prev=self.links(s,v,(n-1) as nat);
             match self.inputs@[n-1] {
-                Some(x)=>prev.push(Effect::Direct(Action::Assign(x.slot,v[n-1]->Some_0))),
+                Some(x)=>prev.push(Effect::Copy(v[n-1]->Some_0, Place::Local(x.slot))),
                 None=>prev,
             }
         }

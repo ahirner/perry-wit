@@ -7,30 +7,6 @@ pub(super) struct Frames {
     pub(super) guarded: bool,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out=>requires code@.len()<=u32::MAX+1,ensures
-    out==limited(quota(roots as nat,code@))
-))]
-fn allowance(code: &[Option<Summary>], roots: usize) -> usize {
-    proof_decl! { reveal(quota); reveal(limited); }
-    let mut count = 0usize;
-    #[cfg_attr(verus_keep_ghost,verus_spec(invariant count==limited(sites(code@.take(i as int)))))]
-    for i in 0..code.len() {
-        if let Some(b) = &code[i] {
-            count = count.saturating_add(b.calls.len());
-        }
-        proof_decl! { assert(code@.take(i+1).drop_last() =~= code@.take(i as int)); }
-    }
-    let limit = count.saturating_add(roots);
-    proof_decl! {
-        let ghost n=sites(code@);
-        assert(limit*count<=(roots+n)*n) by(nonlinear_arith) requires limit<=roots+n,count<=n;
-        if count>0 && limit==usize::MAX {
-            assert(limit*count>=limit) by(nonlinear_arith) requires count>0;
-        }
-    }
-    count.saturating_mul(limit)
-}
-
 impl Frames {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).items@.len()<=u32::MAX,ensures
         out.index()==old(self).items@.len(),final(self).guarded==old(self).guarded,
@@ -44,21 +20,20 @@ impl Frames {
 
     #[cfg_attr(verus_keep_ghost,verus_spec(ok=>
         requires code@.len()<=u32::MAX+1,old(self).roots(),old(self).items@.len()<=u32::MAX,old(self).known(code@),sharing::defined(code@),
-        ensures old(self).limited_by(*final(self),code@),
+        ensures old(self).bounded(*final(self),code@),
             ok,
             final(self).guarded ==> old(self).exhausted(*final(self),code@),
             ok && !final(self).guarded ==> old(self).exact(*final(self),code@)
     ))]
-    pub(super) fn expand(&mut self, code: &[Option<Summary>]) -> bool {
+    pub(super) fn expand(&mut self, code: &[Summary]) -> bool {
         let roots = self.items.len();
-        let limit = allowance(code, roots);
         proof_decl! {
             let ghost mut birth:Birth=Seq::new(roots as nat,|_:int| None);
             let ghost bound=quota(roots as nat,code@);
             assert(limited(bound)<=bound) by { reveal(limited); }
 
         }
-        let Some(mask) = sharing::reusable(code) else {
+        let Some((mask, limit)) = sharing::reusable(code, roots) else {
             return false;
         };
         let mut recent = vec![(0usize, 0usize); code.len()];
@@ -71,7 +46,7 @@ impl Frames {
                 first==self.offset(code@,i as int), first+j==self.targets@.len(),
                 self.known(code@),self.origins(*old(self),birth),self.expanded(code@,mask@,birth,i as int,j as nat),
                 j>0 ==> i<self.items@.len() && {
-                    let b=code@[self.items@[i as int].index() as int]->Some_0;
+                    let b=code@[self.items@[i as int].index() as int];
                     let p=b.calls@[j-1].callee.index();
                     j<=b.calls@.len() && p<recent@.len() && recent@[p as int]==(i,(j-1) as usize)
                 },
@@ -80,7 +55,7 @@ impl Frames {
         while i < self.items.len() {
             let owner = InstanceId(i as u32);
             let template = self.items[i];
-            let body = code[template.index()].as_ref().unwrap();
+            let body = &code[template.index()];
             if j == body.calls.len() {
                 proof_decl! {self.next(code@,i as int);}
                 first = self.targets.len();
@@ -95,7 +70,6 @@ impl Frames {
             }
             let site = &body.calls[j];
             let key = site.callee.index();
-            proof_decl! { sharing::callee(code@,template.index() as int,j as int); }
             let (caller, at) = recent[key];
             recent[key] = (i, j);
             proof_decl! {let ghost before=*self;}

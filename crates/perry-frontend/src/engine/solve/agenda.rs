@@ -8,12 +8,10 @@ use super::{
 };
 use crate::engine::{
     relation::OriginId,
-    relation::{Binding, Flow, Place},
+    relation::{Binding, Flow, Place, UNDEFINED},
     types::{Ty, TypeTable},
 };
 use std::collections::VecDeque;
-
-const UNDEFINED: Slot = Slot((u32::MAX, u32::MAX));
 
 impl Summary {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==(Binding{owner,size:self.size})))]
@@ -30,8 +28,8 @@ impl Effect {
     ))]
     fn instantiate(self, b: Binding, i: usize) -> Option<Fact> {
         Some(match self {
-            Self::Direct(a) => {
-                let edge = b.apply_summary(a)?;
+            Self::Copy(source, target) => {
+                let edge = b.compose(Place::Local(source), b, target)?;
                 Fact::Consume(edge.source, Use::Copy(edge.target))
             }
             Self::Access(m) => Fact::member(m.bind(b)?),
@@ -78,13 +76,7 @@ impl Agenda {
     pub(super) fn take(&mut self) -> Option<Fact> {
         let v = self.pending.pop_front();
         proof_decl! {
-            if v is Some {
-                let p=old(self).pending@;
-                assert forall |f:Fact| p.contains(f) <==> self.pending@.contains(f) || f==p[0] by {
-                    if p.contains(f) && f!=p[0] {assert(self.pending@[p.index_of(f)-1]==f);}
-                    if self.pending@.contains(f) {assert(p[self.pending@.index_of(f)+1]==f);}
-                }
-            }
+            if v is Some {assert(self.pending@ =~= old(self).pending@.skip(1));}
         }
         v
     }
@@ -121,58 +113,59 @@ impl Agenda {
         }));
         proof_decl! { let ghost _s=types.spelling(id); }
     }
+}
 
+pub(super) enum Batch<'a> {
+    Body(InstanceId, &'a Summary),
+    Call(Invocation<'a>),
+}
+
+impl Batch<'_> {
     #[must_use]
-    #[cfg_attr(verus_keep_ghost, verus_spec(ok=>requires b.valid(),valid(effects@,b.size as nat),ensures
-        ok,body(b,effects@,effects@.len(),old(self)@,final(self)@)
+    #[cfg_attr(verus_keep_ghost, verus_spec(ok=>requires self.valid(),ensures
+        ok,final(q).size()==old(q).size()+self.count(),generated(old(q)@,final(q)@,|z:Facts|self.accepts(self.count(),z))
     ))]
-    pub(super) fn body_effects(&mut self, b: Binding, effects: &[Effect]) -> bool {
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant body(b,effects@,i as nat,old(self)@,self@)))]
-        for i in 0..effects.len() {
-            let Some(f) = effects[i].instantiate(b, i) else {
-                return false;
+    pub(super) fn append(&self, q: &mut Agenda) -> bool {
+        let n = match self {
+            Self::Body(_, body) => body.effects.len(),
+            Self::Call(c) => c.len(),
+        };
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+            q.size()==old(q).size()+i,generated(old(q)@,q@,|z:Facts|self.accepts(i as nat,z))
+        ))]
+        for i in 0..n {
+            let fact = match self {
+                Self::Body(id, body) => {
+                    let Some(f) = body.effects[i].instantiate(body.binding(*id), i) else {
+                        return false;
+                    };
+                    f
+                }
+                Self::Call(c) => {
+                    let Some(flow) = c.connection(i) else {
+                        return false;
+                    };
+                    Fact::Consume(flow.source, Use::Copy(flow.target))
+                }
             };
             proof_decl! {
-                let ghost prev=self@;
-                assert(effects@[i as int].produces(b,i as int,f));
+                let ghost prev=q@;
+                assert(self.produces(i as int,fact));
             }
-            self.push(f);
+            q.push(fact);
             proof_decl! {
-                assert forall |z:Facts| #[trigger] self@.subset_of(z) <==>
-                    (old(self)@<=z && accepts(b,effects@,(i+1) as nat,z))
-                    by {assert(prev<=z <==> (old(self)@<=z && accepts(b,effects@,i as nat,z)));}
-            }
-        }
-        true
-    }
-
-    #[must_use]
-    #[cfg_attr(verus_keep_ghost, verus_spec(ok => requires c.valid(),ensures ok,generated(old(self)@,final(self)@,|z:Facts|c.accepts(c.count(),z))))]
-    fn call(&mut self, c: &Invocation<'_>) -> bool {
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant generated(old(self)@,self@,|z:Facts|c.accepts(i as nat,z))))]
-        for i in 0..c.len() {
-            let Some(flow) = c.connection(i) else {
-                return false;
-            };
-            proof_decl! {
-                assert(c.defined(i as int));
-                assert(c.edge(i as int)==Fact::Consume(flow.source,Use::Copy(flow.target)));
-                let ghost prev=self@;
-            }
-            self.push(Fact::Consume(flow.source, Use::Copy(flow.target)));
-            proof_decl! {
-                assert forall |z:Facts| #[trigger] self@.subset_of(z) <==> (old(self)@<=z && c.accepts((i+1) as nat,z))
-                    by {assert(prev<=z <==> (old(self)@<=z && c.accepts(i as nat,z)));}
+                assert forall |z:Facts| #[trigger] q@.subset_of(z) <==> (old(q)@<=z && self.accepts((i+1) as nat,z))
+                    by {assert(prev<=z <==> (old(q)@<=z && self.accepts(i as nat,z)));}
             }
         }
         true
     }
 }
 
-struct Invocation<'a> {
+pub(super) struct Invocation<'a> {
     caller: Binding,
     site: &'a Call,
-    callee: Binding,
+    target: InstanceId,
     body: &'a Summary,
 }
 
@@ -194,28 +187,15 @@ impl Invocation<'_> {
         4 + p + rest + spread
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.valid(), i < self.count(), ensures out.is_some() == self.defined(i as int), out matches Some(f) ==> self.edge(i as int)==Fact::Consume(f.source,Use::Copy(f.target))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.valid(), i < self.count(), ensures out.is_some(), out matches Some(f) ==> self.edge(i as int)==Fact::Consume(f.source,Use::Copy(f.target))))]
     fn connection(&self, i: usize) -> Option<Flow<Slot>> {
+        use Place::*;
+        let callee = self.body.binding(self.target);
         let (source, target) = match i {
-            0 => (
-                self.callee.resolve(Place::Result)?,
-                self.caller.local(self.site.result)?,
-            ),
-            1 => (
-                self.callee.resolve(Place::Exception)?,
-                self.caller.resolve(Place::Exception)?,
-            ),
-            2 => (
-                self.callee.resolve(Place::Outside)?,
-                self.caller.resolve(Place::Outside)?,
-            ),
-            3 => (
-                match self.site.receiver {
-                    Some(at) => self.caller.local(at)?,
-                    None => UNDEFINED,
-                },
-                self.callee.resolve(Place::Receiver)?,
-            ),
+            0 => return callee.compose(Result, self.caller, Local(self.site.result)),
+            1 => return callee.compose(Exception, self.caller, Exception),
+            2 => return callee.compose(Outside, self.caller, Outside),
+            3 => (self.site.receiver, Receiver),
             _ => {
                 let n = i - 4;
                 let p = self.body.parameters.len();
@@ -233,20 +213,20 @@ impl Invocation<'_> {
                     };
                     (Some(self.site.spread?), dst)
                 };
-                let value = match arg {
-                    Some(r) => self.caller.local(r)?,
-                    None => UNDEFINED,
-                };
-                (value, self.callee.local(param)?)
+                (arg, Local(param))
             }
         };
-        Some(Flow { source, target })
+        let src = match source {
+            Some(r) => Local(r),
+            None => Undefined,
+        };
+        self.caller.compose(src, callee, target)
     }
 }
 
 pub(super) struct Dispatch<'a> {
     pub(super) frames: &'a Frames,
-    pub(super) code: &'a [Option<Summary>],
+    pub(super) code: &'a [Summary],
 }
 
 impl Dispatch<'_> {
@@ -259,10 +239,10 @@ impl Dispatch<'_> {
         for i in 0..self.frames.items.len() {
             let owner = InstanceId(i as u32);
             let template = self.frames.items[i];
-            let body = self.code[template.index()].as_ref().unwrap();
+            let body = &self.code[template.index()];
             let caller = body.binding(owner);
             proof_decl! { let ghost prev=q@; }
-            if !q.body_effects(caller, &body.effects) {
+            if !Batch::Body(owner, body).append(q) {
                 return false;
             }
             proof_decl! { let ghost prefix=q@; }
@@ -270,24 +250,21 @@ impl Dispatch<'_> {
             for j in 0..body.calls.len() {
                 let site = &body.calls[j];
                 let target = self.frames.targets[first + j];
-                let call = Invocation {
+                let call = Batch::Call(Invocation {
                     caller,
                     site,
-                    callee: self.code[site.callee.index()]
-                        .as_ref()
-                        .unwrap()
-                        .binding(target),
-                    body: self.code[site.callee.index()].as_ref().unwrap(),
-                };
-                proof_decl! { assert(call==self.at(i as int,j as int));self.check(i as int,j as int); }
-                if !q.call(&call) {
+                    target,
+                    body: &self.code[site.callee.index()],
+                });
+                proof_decl! { assert(call==self.at(i as int,j as int)); }
+                if !call.append(q) {
                     return false;
                 }
             }
             proof_decl! {
                 self.frames.next(self.code@,i as int);
                 assert forall |z:Facts| #[trigger] q@.subset_of(z) <==> (prev<=z && self.includes(i as int,z)) by {
-                    assert(prefix<=z <==> (prev<=z && accepts(caller,body.effects@,body.effects@.len(),z)));
+                    assert(prefix<=z <==> (prev<=z && Batch::Body(owner,body).accepts(body.effects@.len(),z)));
                 }
             }
             first += body.calls.len();

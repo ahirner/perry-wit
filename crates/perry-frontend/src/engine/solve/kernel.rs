@@ -51,11 +51,10 @@ impl Kernel {
         requires old(self).ready(code@,types),
         ensures old(self).completed(*final(self),code,types,out)
     ))]
-    pub(super) fn close(&mut self, code: &[Option<Summary>], types: &TypeTable) -> Option<Closure> {
+    pub(super) fn close(&mut self, code: &[Summary], types: &TypeTable) -> Option<Closure> {
         if !self.frames.expand(code) {
             return None;
         }
-        proof_decl! {old(self).frames.work(self.frames,code@);}
         if self.frames.guarded {
             return Some(Closure::Guarded);
         }

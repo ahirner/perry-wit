@@ -5,7 +5,7 @@ use super::{
     member::{Key, Member, Port},
     property::{Part, Property, Provenance, Value},
 };
-use crate::engine::relation::{Action, Register};
+use crate::engine::relation::{Place, Register};
 use perry_hir::ir::Expr;
 use perry_input::{Access, MemberKey, Reference};
 
@@ -32,7 +32,7 @@ impl Projection<'_> {
         for i in 0..4 {
             match (self.inputs[i], values[i]) {
                 (Some(operand), Some(value)) => {
-                    effects.push(Effect::Direct(Action::Assign(operand.slot, value)))
+                    effects.push(Effect::Copy(value, Place::Local(operand.slot)))
                 }
                 (None, None) => {}
                 _ => return None,
