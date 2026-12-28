@@ -230,11 +230,11 @@ impl Dispatch<'_> {
             if matches!(self.contracts.get(i), Some(Some(c)) if matches!(self.types.kind(c.result),TyKind::Array(_)))
             {
                 q.push(Fact::Consume(
-                    Slot::result(owner),
+                    owner.resolve(Place::Result),
                     Use::Select(
                         Key::Fixed(Property::Element),
                         Part::Data,
-                        Port::Read(Slot::elements(owner)),
+                        Port::Read(owner.elements()),
                     ),
                 ));
             }

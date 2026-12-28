@@ -113,15 +113,11 @@ impl Index {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(fresh=>requires old(self).valid(t),
-        ensures old(self).recorded(*final(self),a,fresh,*old(q),*final(q),t)))]
-    pub(super) fn record(&mut self, a: Fact, q: &mut Agenda, t: &TypeTable) -> Option<usize> {
-        let n = self.entries.len();
-        if !self.entries.insert(a) {
-            return None;
-        }
-        let (g, side) = a.lane();
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires hash_map_inv(m),ensures out.0==a.key(t),
+        forall |p:Row| #[trigger] indexed(p,m@,t)==>selected(p,|b:Fact|a.candidate(t,b),out.1@,out.2@)))]
+    fn partners<'a>(m: &'a Positions, a: Fact, t: &TypeTable) -> (u64, &'a [usize], &'a [usize]) {
         let start = a.offset(t);
+        let (g, side) = a.lane();
         let other = if side == 0 || side == MEMBERS || side == EXPOSED {
             side + 1
         } else {
@@ -130,19 +126,29 @@ impl Index {
         let (x, y) = if side == 2 {
             (&[] as &[usize], &[] as &[usize])
         } else if start <= COMPUTED {
-            (lookup(&self.positions, (g, other)), &[] as &[usize])
+            (lookup(m, (g, other)), &[] as &[usize])
         } else {
             (
-                lookup(&self.positions, (g, start + other)),
-                lookup(&self.positions, (g, COMPUTED + other)),
+                lookup(m, (g, start + other)),
+                lookup(m, (g, COMPUTED + other)),
             )
         };
+        proof_decl! {reveal(Fact::candidate);}
+        (start, x, y)
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(fresh=>requires old(self).valid(t),
+        ensures old(self).recorded(*final(self),a,fresh,*old(q),*final(q),t)))]
+    pub(super) fn record(&mut self, a: Fact, q: &mut Agenda, t: &TypeTable) -> Option<usize> {
+        let n = self.entries.len();
+        if !self.entries.insert(a) {
+            return None;
+        }
+        let (g, side) = a.lane();
+        let (start, x, y) = Self::partners(&self.positions, a, t);
         proof_decl! {
             let ghost p=old(self)@;
             let ghost accept=|b:Fact|a.candidate(t,b);
-            if start<=COMPUTED {assert(y@ =~=Seq::<usize>::empty());}
-            if side==2 {assert(x@ =~=Seq::<usize>::empty());}
-            old(self).select(a,x@,y@,other,t);
             assert(p.take(0) =~=Seq::<Fact>::empty());
             reveal(Seq::filter);
             let ghost mut out=Seq::<Fact>::empty();
@@ -159,9 +165,7 @@ impl Index {
             decreases x.len()-i + (y.len()-j),
         ))]
         while i < x.len() || j < y.len() {
-            proof_decl! { let ghost u=i as int; let ghost v=j as int;
-            if i<x.len() {assert(x@.contains(x@[u]));}
-            if j<y.len() {assert(y@.contains(y@[v]));} }
+            proof_decl! { let ghost u=i as int; let ghost v=j as int; }
             let at = if j == y.len() || (i < x.len() && x[i] < y[j]) {
                 let k = x[i];
                 i += 1;
@@ -173,10 +177,7 @@ impl Index {
             };
             proof_decl! {
                 gap(p,accept,x@,y@,u,v,pos,at as int);
-                assert(x@.contains(at) || y@.contains(at));
                 assert(accept(p[at as int]));
-                p.lemma_take_succ_push(at as int);
-                p.take(at as int).lemma_filter_push(p[at as int],accept);
                 pos=at+1;
                 let ghost prev=q@;
             }

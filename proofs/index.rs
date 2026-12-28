@@ -2,7 +2,7 @@ use vstd::std_specs::hash::hash_map_inv;
 verus! {
 use crate::ordered;
 use crate::fact::{interaction,image,covers,transition,Facts,facts};
-broadcast use {vstd::seq_lib::lemma_seq_contains_after_push,Seq::<_>::lemma_take_len};
+broadcast use {vstd::seq_lib::lemma_seq_contains_after_push,Seq::<_>::lemma_index_contains,Seq::<_>::lemma_take_succ_push,Seq::<_>::lemma_filter_push,Seq::<_>::lemma_take_len};
 pub(super) open spec fn unary(a:Fact)->nat { if a is Declare {1} else {0} }
 spec fn adds(t:&TypeTable,a:Fact,b:Fact,q:Facts,r:Facts)->bool {
     crate::law::generated(q,r,|c:Facts|forall |f:Fact| #[trigger] interaction(t,a,b,f) ==> c.contains(f))
@@ -97,6 +97,9 @@ spec fn index(t:&TypeTable,p:Row,k:Bucket,x:List) -> bool {
     &&& x.map_values(|i:usize|p[i as int]) =~= p.filter(|a:Fact|a.posts(t,k))
     &&& forall |i:usize| i < p.len() ==> (#[trigger] x.contains(i) <==> p[i as int].posts(t,k))
 }
+spec fn indexed(p:Row,m:Posts,t:&TypeTable)->bool {
+    p.len()<=usize::MAX && forall |k:Bucket| index(t,p,k,#[trigger] offsets(m,k))
+}
 spec fn selected(p:Row,accept:spec_fn(Fact)->bool,x:List,y:List) -> bool {
     &&& p.len()<=usize::MAX && sorted(p,x) && sorted(p,y)
     &&& forall |r:usize| #![trigger x.contains(r)] #![trigger y.contains(r)] r<p.len() ==> {
@@ -116,8 +119,7 @@ impl Index {
     }
 
     pub(super) closed spec fn valid(self,t:&TypeTable)->bool {
-        &&& self@.len()<=usize::MAX && self@.no_duplicates() && hash_map_inv(&self.positions)
-        &&& forall |k:Bucket| index(t,self@,k,#[trigger] offsets(self.positions@,k))
+        self@.no_duplicates() && hash_map_inv(&self.positions) && indexed(self@,self.positions@,t)
     }
     pub(super) open spec fn indexed(self)->bool {exists |t:&TypeTable| #[trigger] self.valid(t)}
     pub(super) closed spec fn reads(self)->Row {self.entries@.reads}
@@ -166,24 +168,7 @@ impl Index {
             }
         }
     }
-    proof fn select(self,a:Fact,x:List,y:List,other:u64,t:&TypeTable)
-        requires self.valid(t), other==if a.lane().1==0 || a.lane().1==MEMBERS || a.lane().1==EXPOSED {a.lane().1+1} else {a.lane().1-1},
-            x==if a.lane().1==2 {Seq::<usize>::empty()} else {offsets(self.positions@,(a.lane().0,(other + if a.key(t)<=COMPUTED {0} else {a.key(t)}) as u64))},
-            y==if a.key(t)<=COMPUTED {Seq::<usize>::empty()} else {offsets(self.positions@,(a.lane().0,(COMPUTED+other) as u64))},
-        ensures selected(self@,|b:Fact|a.candidate(t,b),x,y)
-    {
-        reveal(Fact::candidate);
-        let k=(a.lane().0,(other + if a.key(t)<=COMPUTED {0} else {a.key(t)}) as u64);
-        if a.lane().1!=2 {assert(index(t,self@,k,x));}
-        if a.key(t)>COMPUTED {assert(index(t,self@,(a.lane().0,(COMPUTED+other) as u64),y));}
-        assert forall |r:usize| r<self@.len() implies {
-            &&& !(#[trigger] x.contains(r) && #[trigger] y.contains(r))
-            &&& (#[trigger] a.candidate(t,self@[r as int]) <==> x.contains(r) || y.contains(r))
-        } by {
-            if a.key(t)<=COMPUTED {assert(!y.contains(r));}
-            if a.lane().1==2 {assert(!x.contains(r));}
-        }
-    }
+
 }
 /// A cursor separates earlier offsets from those still to visit.
 spec fn cursor(x:List,i:int,n:int)->bool {

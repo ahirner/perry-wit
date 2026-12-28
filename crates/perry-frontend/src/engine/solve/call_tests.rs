@@ -40,7 +40,7 @@ fn recursive_set_includes_each_back_edge_once() {
         assert_eq!(graph.frames.targets, [id]);
         let code = &program[template.index()];
         let source = graph.parameter(id, code, 0);
-        let result = Slot::result(id);
+        let result = id.resolve(Place::Result);
         let mut values = Vec::new();
         for _ in 0..n {
             for _ in 0..stride {

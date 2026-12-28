@@ -216,15 +216,6 @@ impl TypeTable {
         let props = self.intern_properties(props);
         self.intern_kind(TyKind::Object { props, index })
     }
-
-    /// The element type of an array, or the union of the elements of a tuple.
-    pub(crate) fn listed(&mut self, ty: Ty) -> Option<Ty> {
-        match self.kind(ty) {
-            TyKind::Array(element) => Some(element),
-            TyKind::Tuple(span) => Some(self.union_span(span)),
-            _ => None,
-        }
-    }
 }
 
 pub(in crate::engine) fn numeric_name(name: &str) -> bool {
@@ -232,12 +223,6 @@ pub(in crate::engine) fn numeric_name(name: &str) -> bool {
 }
 
 impl TypeTable {
-    /// Whether the annotation `ty` fixes the layout of what it binds. Values decide the layout
-    /// under an open annotation, such as `any`, `object` or `{}`, and one that admits a function.
-    pub(crate) fn intern_symbol(&mut self, ctx: &Context, name: TypeName) -> NameId {
-        self.intern_name(name.get(ctx))
-    }
-
     pub(crate) fn bytes(&self, name: NameId) -> &[u8] {
         self.name_str(name).as_bytes()
     }

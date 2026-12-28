@@ -51,14 +51,13 @@ impl TypeTable {
     }
 
     /// The continuation can observe any remaining path through recursive field types.
-    proof fn projection<A>(&self,r:Rows,out:Record,i:int,next:spec_fn(Ty,A)->bool,z:ISet<A>)
+    proof fn projection<A>(&self,r:Rows,out:Record,i:int,next:spec_fn(ISet<Ty>)->A)
         requires self.product(r,out),0<=i<out.fields@.len()
         ensures ({
             let c=out.fields@[i];
             let original=ISet::new(|t:Ty|r.any(|p:PropertiesId|self.yields(self.data.props(p),c.name,t)));
             &&& out.missing(i)==r.any(|p:PropertiesId|!needed(self.data.props(p),c.name))
-            &&& crate::law::image(c.alternatives@.to_set().to_iset(),next,z)
-                 ==crate::law::image(original,next,z)
+            &&& next(c.alternatives@.to_set().to_iset())==next(original)
         })
     {
         let m=choose |m:Map<usize,usize>|self.columns(r,seq![],m,out.fields@);

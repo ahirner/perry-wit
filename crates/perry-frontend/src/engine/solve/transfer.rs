@@ -7,6 +7,7 @@ use super::{
     root::{Contract, Conversion, ExportRoot},
 };
 
+use crate::engine::relation::Place;
 use crate::engine::types::{Decision, InstanceId, Need, Ty, TyKind, TypeTable};
 use perry_mir::worklist::Worklist;
 
@@ -143,7 +144,7 @@ impl Transfer {
         ))]
         for i in 0..contracts.len() {
             let owner = InstanceId(i as u32);
-            let slot = Slot::result(owner);
+            let slot = owner.resolve(Place::Result);
             let need = match contracts[i] {
                 Some(c) => Need::Wit(c.result),
                 None => Need::Store,
@@ -156,7 +157,7 @@ impl Transfer {
                     let value = self.observe(slot, r);
                     let same = match (t.kind(c.result), value) {
                         (TyKind::Array(element), Evidence::One(v)) => {
-                            let elements = self.observe(Slot::elements(owner), r);
+                            let elements = self.observe(owner.elements(), r);
                             v.ty == c.result
                                 && matches!(v.origin, Provenance::Object(_))
                                 && matches!(elements,Evidence::One(e) if e.ty==element)

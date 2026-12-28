@@ -56,11 +56,6 @@ pub open spec fn generated<B>(seed:ISet<B>,out:ISet<B>,closed:spec_fn(ISet<B>)->
     forall |z:ISet<B>| #![trigger out.subset_of(z)] #![trigger seed.subset_of(z)] out.subset_of(z) <==> (seed<=z && closed(z))
 }
 
-pub open spec fn image<A,B>(src:ISet<A>,rel:spec_fn(A,B)->bool,out:ISet<B>)->bool {
-    generated(ISet::empty(),out,|z:ISet<B>|
-        forall |x:A,y:B| src.contains(x) && #[trigger] rel(x,y) ==> z.contains(y))
-}
-
 pub trait Order: Sized + Structural {
     spec fn le(self, rhs: Self) -> bool;
     proof fn ordered(self, b: Self, c: Self)

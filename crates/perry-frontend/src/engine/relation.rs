@@ -30,20 +30,12 @@ pub(crate) struct OriginId(pub(crate) (u32, u32));
 pub(crate) const UNDEFINED: Slot = Slot((u32::MAX, u32::MAX));
 pub(crate) const LOCAL_LIMIT: Register = u32::MAX - 5;
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Slot {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.0==(owner.0,(u32::MAX-2) as u32)))]
-    pub(crate) fn result(owner: InstanceId) -> Self {
-        Self((owner.0, u32::MAX - 2))
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.0==(owner.0,(u32::MAX-5) as u32)))]
-    pub(crate) fn elements(owner: InstanceId) -> Self {
-        Self((owner.0, u32::MAX - 5))
-    }
-}
-
 impl InstanceId {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.at((u32::MAX-5) as u32)))]
+    pub(crate) fn elements(self) -> Slot {
+        Slot((self.0, u32::MAX - 5))
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.at(i)))]
     pub(crate) fn local(self, i: Register) -> Slot {
         Slot((self.0, i))
@@ -54,7 +46,7 @@ impl InstanceId {
         let n = match place {
             Place::Local(i) => return self.local(i),
             Place::Receiver => 1,
-            Place::Result => return Slot::result(self),
+            Place::Result => 2,
             Place::Exception => 3,
             Place::Outside => 4,
             Place::Undefined => return UNDEFINED,

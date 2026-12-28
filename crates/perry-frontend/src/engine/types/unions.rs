@@ -1,8 +1,8 @@
-use super::{Ty, TyKind, TypeListId, TypeTable};
+use super::{Ty, TyKind, TypeTable};
 use perry_mir::join::Monotone;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(requires ordered(old(out)@), ensures ordered(final(out)@), final(out)@.to_set()==old(out)@.to_set().insert(ty)))]
-pub(super) fn insert_type(out: &mut Vec<Ty>, ty: Ty) {
+fn insert_type(out: &mut Vec<Ty>, ty: Ty) {
     if let Err(i) = out.binary_search(&ty) {
         out.insert(i, ty);
     }
@@ -13,11 +13,7 @@ pub(crate) fn extend(out: &mut Vec<Ty>, items: &[Ty]) {
     #[cfg_attr(verus_keep_ghost, verus_spec(invariant ordered(out@),out@.to_set()==old(out)@.to_set().union(items@.take(i as int).to_set())))]
     for i in 0..items.len() {
         insert_type(out, items[i]);
-        #[cfg(verus_keep_ghost)]
-        proof_decl! { assert(items@.take(i+1)==items@.take(i as int).push(items@[i as int])); }
     }
-    #[cfg(verus_keep_ghost)]
-    proof_decl! { assert(items@.take(items@.len() as int)==items@); }
 }
 
 impl TypeTable {
@@ -50,8 +46,6 @@ impl TypeTable {
                 assert(members@.take(i+1).last()==members@[i as int]);
             }
         }
-        #[cfg(verus_keep_ghost)]
-        proof_decl! { assert(members@.take(members@.len() as int)==members@); }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(id => ensures final(self).atoms(id).to_set()==old(self).data.flatten(members@)))]
@@ -59,16 +53,6 @@ impl TypeTable {
         let mut flat = Vec::new();
         std::mem::swap(&mut flat, &mut self.scratch);
         self.flatten_into(&mut flat, members);
-        let id = self.intern_alternatives(&flat);
-        self.scratch = flat;
-        id
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(id => ensures final(self).atoms(id).to_set()==old(self).data.flatten(old(self).members(span))))]
-    pub(crate) fn union_span(&mut self, span: TypeListId) -> Ty {
-        let mut flat = Vec::new();
-        std::mem::swap(&mut flat, &mut self.scratch);
-        self.flatten_into(&mut flat, self.ty_slice(span));
         let id = self.intern_alternatives(&flat);
         self.scratch = flat;
         id
