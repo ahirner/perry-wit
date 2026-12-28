@@ -32,6 +32,9 @@ impl<'h> Solver<'h, '_> {
                 for arm in &mut arms {
                     *arm = self.realize_within(current, *arm, within);
                 }
+                if arms == self.types.alternatives(ty) {
+                    return self.types.canonical(ty);
+                }
                 return self.types.union(&arms);
             }
             TyKind::Layout(Layout::Function(_)) => return Ty::BOTTOM,
