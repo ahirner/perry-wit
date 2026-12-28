@@ -1,4 +1,6 @@
-use super::{BitSet, FuncIdentity, PropertiesId, Record, Ty, TyKind, TypeTable, VariantCase};
+use super::{
+    BitSet, FuncIdentity, PropertiesId, Record, Ty, TyKind, TypeTable, representation::Branch,
+};
 use perry_mir::{
     Absence, TypeOf,
     domain::{Layout, Payload},
@@ -8,8 +10,7 @@ pub(crate) enum Body {
     One(Ty),
     Record(Record),
     Values(Vec<(TypeOf, Ty)>),
-    Result([Option<Ty>; 2]),
-    Variants(Vec<VariantCase>),
+    Cases(Vec<Branch>),
     Functions(Vec<FuncIdentity>),
 }
 
@@ -135,10 +136,8 @@ impl TypeTable {
             Payload::Tags => Some(Body::Values(cases)),
             Payload::Records => {
                 proof_decl! { assert(self.collected(payload,arms@,records@,seq![],seq![])); }
-                if let Some(values) = self.result_payloads(&records, free) {
-                    Some(Body::Result(values))
-                } else if let Some(tags) = self.disjoint_cases(&records, free) {
-                    Some(Body::Variants(tags))
+                if let Some(tags) = self.disjoint_cases(&records, free) {
+                    Some(Body::Cases(tags))
                 } else {
                     Some(Body::Record(self.merge_records(&records)))
                 }

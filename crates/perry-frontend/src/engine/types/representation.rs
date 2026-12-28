@@ -1,10 +1,22 @@
 use super::{
-    BitSet, CaptureOwner, FuncIdentity, Idx, PropertiesId, Ty, TyKind, TypeTable, VariantCase,
+    BitSet, CaptureOwner, FuncIdentity, Idx, PropertiesId, Ty, TyKind, TypeName, TypeTable,
 };
 
-const TAG: [u8; 3] = [b't', b'a', b'g'];
-const VALUE: [u8; 3] = [b'v', b'a', b'l'];
-const OK: [u8; 2] = [b'o', b'k'];
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub(crate) enum Label {
+    Named(TypeName),
+    Status(bool),
+}
+
+pub(crate) type Branch = (Label, Option<Ty>);
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out=> ensures out==(a@==b@)))]
+fn same(a: &[u8], b: &[u8]) -> bool {
+    let same = a == b;
+    proof_decl! { assert(same ==> a@ =~= b@); }
+    same
+}
 
 impl FuncIdentity {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.erased(capture_free@)))]
@@ -21,57 +33,76 @@ impl TypeTable {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
-        out matches Some((label,payload)) ==> self.case_evidence(self.data.props(props), capture_free@, Some(label), payload),
-        out.is_some() == self.encodable(props,capture_free@),
-        out.is_some() ==> self.total_arm(self.data.props(props), capture_free@),
+        out matches Some((label,payload)) ==> self.encodes(self.data.props(props),free@,label,payload),
+        out.is_some() == self.encodable(props,free@),
     ))]
-    pub(crate) fn variant_case(
-        &self,
-        props: PropertiesId,
-        capture_free: &BitSet,
-    ) -> Option<VariantCase> {
+    fn case(&self, props: PropertiesId, free: &BitSet) -> Option<Branch> {
         let fields = self.object_slice(props);
+        proof_decl! { reveal_byteslit(b"tag"); reveal_byteslit(b"val"); reveal_byteslit(b"ok");
+        reveal_byteslit(b"value"); reveal_byteslit(b"error"); }
         let mut tag = None;
-        let mut payload = None;
+        let mut data: Option<(&[u8], Ty)> = None;
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            self.case_evidence(fields@.take(i as int), capture_free@, tag, payload),
-            self.total_arm(fields@.take(i as int), capture_free@),
+            self.parts(fields@.take(i as int),free@,tag,data),
         ))]
         for i in 0..fields.len() {
             let field = fields[i];
             proof_decl! {
-                let ghost seen = fields@.take(i+1);
-                assert(seen =~= fields@.take(i as int).push(field));
-                assert(seen.contains(field));
                 assert(fields@.contains(field));
-                assert forall |p| #[trigger] fields@.take(i as int).contains(p) implies seen.contains(p) by {}
+                assert(fields@.take(i+1) =~= fields@.take(i as int).push(field));
+                assert(fields@.take(i+1).contains(field));
+                assert forall |p| #[trigger] fields@.take(i as int).contains(p) implies fields@.take(i+1).contains(p) && fields@.contains(p) by {}
             }
-            if self.is_zero_sized_func(field.ty, capture_free) {
+            if self.is_zero_sized_func(field.ty, free) {
                 continue;
             }
             if field.optional {
                 return None;
             }
             let key = self.bytes(field.name);
-            if key == &TAG {
-                proof_decl! { assert(key@==TAG@); }
+            let label = if same(key, b"tag") {
                 let TyKind::Literal(name) = self.kind(field.ty) else {
                     return None;
                 };
-                tag = Some(name);
-            } else if key == &VALUE {
-                payload = Some(field.ty);
-                proof_decl! { assert(key@==VALUE@); }
+                Label::Named(name)
+            } else if same(key, b"ok") {
+                let TyKind::BooleanLiteral(ok) = self.kind(field.ty) else {
+                    return None;
+                };
+                Label::Status(ok)
             } else {
+                if let Some((name, ty)) = data {
+                    if !same(name, key) || ty != field.ty {
+                        return None;
+                    }
+                }
+                data = Some((key, field.ty));
+                continue;
+            };
+            if let Some(previous) = tag {
+                if previous != label {
+                    return None;
+                }
+            }
+            tag = Some(label);
+        }
+        proof_decl! { assert(fields@.take(fields@.len() as int)==fields@); }
+        let label = tag?;
+        let payload = if let Some((name, ty)) = data {
+            let valid = match label {
+                Label::Named(_) => same(name, b"val"),
+                Label::Status(true) => same(name, b"value"),
+                Label::Status(false) => same(name, b"error"),
+            };
+            if !valid {
                 return None;
             }
-        }
-        proof_decl! {
-            assert(fields@.take(fields@.len() as int)==fields@);
-        }
-        let tag = tag?;
-        proof_decl! { assert(self.tagged(props,capture_free@,tag)); }
-        Some((tag, payload))
+            Some(ty)
+        } else {
+            None
+        };
+        proof_decl! { assert(self.encodes(fields@,free@,label,payload)); assert(self.tagged(props,free@,label)); }
+        Some((label, payload))
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out => ensures
@@ -82,72 +113,23 @@ impl TypeTable {
         &self,
         records: &[PropertiesId],
         free: &BitSet,
-    ) -> Option<Vec<VariantCase>> {
-        let mut cases: Vec<VariantCase> = Vec::with_capacity(records.len());
+    ) -> Option<Vec<Branch>> {
+        let mut cases: Vec<Branch> = Vec::with_capacity(records.len());
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant cases@.len()==i,self.distinct_arms(records@,cases@,free@)))]
         for i in 0..records.len() {
-            let item = self.variant_case(records[i], free)?;
-            #[cfg_attr(verus_keep_ghost,verus_spec(invariant forall |k:int| 0<=k<j ==> (#[trigger] cases@[k]).0!=item.0))]
+            let item = self.case(records[i], free)?;
+            #[cfg_attr(verus_keep_ghost,verus_spec(invariant forall |k:int| 0<=k<j ==> (#[trigger] cases@[k]).0.separate(item.0)))]
             for j in 0..cases.len() {
-                if cases[j].0 == item.0 {
-                    proof_decl! { assert(self.tagged(records@[j as int],free@,item.0)); assert(self.tagged(records@[i as int],free@,item.0)); }
+                let previous = cases[j].0;
+                if previous == item.0
+                    || matches!(previous, Label::Named(_)) != matches!(item.0, Label::Named(_))
+                {
+                    proof_decl! { assert(self.tagged(records@[j as int],free@,previous)); assert(self.tagged(records@[i as int],free@,item.0)); }
                     return None;
                 }
             }
             cases.push(item);
         }
         Some(cases)
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
-        out.is_some() ==> forall |i:int| 0<=i<alternatives@.len() ==> self.required_ok(#[trigger] alternatives@[i])
-    ))]
-    pub(crate) fn result_payloads(
-        &self,
-        alternatives: &[PropertiesId],
-        capture_free: &BitSet,
-    ) -> Option<[Option<Ty>; 2]> {
-        if alternatives.len() != 1 && alternatives.len() != 2 {
-            return None;
-        }
-        let mut payloads = [None; 2];
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant
-            forall |k:int| 0<=k<i ==> self.required_ok(#[trigger] alternatives@[k])
-        ))]
-        for i in 0..alternatives.len() {
-            let fields = self.object_slice(alternatives[i]);
-            let mut tagged = false;
-            #[cfg_attr(verus_keep_ghost,verus_spec(invariant tagged ==> self.required_ok(alternatives@[i as int])))]
-            for j in 0..fields.len() {
-                let field = fields[j];
-                if self.is_zero_sized_func(field.ty, capture_free) {
-                    continue;
-                }
-                let key = self.bytes(field.name);
-                if key == &OK && field.ty == Ty::BOOLEAN && !field.optional {
-                    tagged = true;
-                    proof_decl! { assert(key@==OK@); assert(fields@.contains(field)); }
-                } else {
-                    if alternatives.len() == 1 {
-                        return None;
-                    }
-                    let slot = if key == b"value" {
-                        0
-                    } else if key == b"error" {
-                        1
-                    } else {
-                        return None;
-                    };
-                    if payloads[slot].is_some() {
-                        return None;
-                    }
-                    payloads[slot] = Some(field.ty);
-                }
-            }
-            if !tagged {
-                return None;
-            }
-        }
-        Some(payloads)
     }
 }

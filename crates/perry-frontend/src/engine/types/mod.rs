@@ -531,6 +531,56 @@ fn unmatched_parameters_never_consume_a_result() {
 }
 
 #[test]
+fn closed_results_require_a_discriminant_and_total_payloads() {
+    use representation::Label;
+    use wit_parser::{Resolve, Type, TypeDefKind};
+    let mut resolve = Resolve::default();
+    resolve
+        .push_str(
+            "reply.wit",
+            "package example:reply; world api { export read: func() -> result<f64, string>; }",
+        )
+        .unwrap();
+    let (result, _) = resolve
+        .types
+        .iter()
+        .find(|(_, d)| matches!(d.kind, TypeDefKind::Result(_)))
+        .unwrap();
+    let mut t = TypeTable::new();
+    let ty = t.wit_type(
+        &Context::new(),
+        perry_input::wit::WitValue {
+            resolve: &resolve,
+            ty: Type::Id(result),
+        },
+        WitView::Definition,
+    );
+    let free = &BitSet::default();
+    let Body::Cases(cases) = t.plan(t.alternatives(&ty), free).body else {
+        panic!()
+    };
+    assert!(cases.contains(&(Label::Status(false), Some(Ty::STRING))));
+    assert!(cases.contains(&(Label::Status(true), Some(Ty::NUMBER))));
+
+    let yes = t.boolean_literal(true);
+    let no = t.boolean_literal(false);
+    let ok = t.property("ok", yes, false);
+    let err = t.property("ok", no, false);
+    let value = t.property("value", Ty::NUMBER, false);
+    let error = t.property("error", Ty::STRING, false);
+    let failure = t.object(&[err, error], None);
+    let optional = t.property("value", Ty::NUMBER, true);
+    let broad = t.property("ok", Ty::BOOLEAN, false);
+    for fields in [[ok, optional], [broad, value], [ok, error], [err, value]] {
+        let row = t.object(&fields, None);
+        assert!(matches!(
+            t.plan(&[row, failure], free).body,
+            Body::Record(_)
+        ));
+    }
+}
+
+#[test]
 fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
     let mut types = TypeTable::new();
     let id = types.property("id", Ty::NUMBER, false);

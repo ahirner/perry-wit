@@ -231,8 +231,11 @@ impl TypeTable {
             Contract::Result { ok, err } => {
                 use perry_mir::{RESULT_PAYLOADS, RESULT_TAG};
                 let [value, error] = RESULT_PAYLOADS;
-                let cases = [(value, ok), (error, err)]
-                    .map(|(name, payload)| case(self, RESULT_TAG, Ty::BOOLEAN, name, payload));
+                let cases =
+                    [(true, value, ok), (false, error, err)].map(|(success, name, payload)| {
+                        let tag = self.boolean_literal(success);
+                        case(self, RESULT_TAG, tag, name, payload)
+                    });
                 self.union(&cases)
             }
             Contract::Unsupported(_) => Ty::OPEN,
