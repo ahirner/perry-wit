@@ -8,6 +8,7 @@ mod idx;
 mod literals;
 mod records;
 mod unions;
+mod values;
 use algebra::{MAX_TYPE_DEPTH, Mode};
 use perry_mir::{AbsenceStorage, join::Monotone};
 use records::Pairing;

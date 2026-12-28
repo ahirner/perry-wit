@@ -16,6 +16,7 @@ use crate as engine;
 use crate as solve;
 
 mod adapters;
+checked!(values, "../crates/perry-frontend/src/engine/types/values.rs");
 mod law;
 use adapters::*;
 mod types { pub(crate) use crate::{adapters::*, dense::materialize}; }

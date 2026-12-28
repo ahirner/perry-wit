@@ -78,7 +78,7 @@ pub(super) fn accepts(
     actual: Ty,
     context: Context,
 ) -> Option<bool> {
-    if expected == actual || actual == Ty::NEVER {
+    if expected == actual || actual.is_empty() {
         return Some(true);
     }
     if expected == Ty::DYNAMIC {
