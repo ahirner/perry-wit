@@ -16,7 +16,10 @@ impl TypeTable {
         matches!(self.kind(ty), TyKind::Func(f) if f.zero_sized(capture_free))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some((label,payload)) ==> self.case_evidence(self.data.props(props),capture_free@,Some(label),payload)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        out matches Some((label,payload)) ==> self.case_evidence(self.data.props(props), capture_free@, Some(label), payload),
+        out.is_some() ==> self.total_arm(self.data.props(props), capture_free@),
+    ))]
     pub(crate) fn variant_case(
         &self,
         props: PropertiesId,
@@ -25,7 +28,10 @@ impl TypeTable {
         let fields = self.object_slice(props);
         let mut tag = None;
         let mut payload = None;
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.case_evidence(fields@.take(i as int),capture_free@,tag,payload)))]
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+            self.case_evidence(fields@.take(i as int), capture_free@, tag, payload),
+            self.total_arm(fields@.take(i as int), capture_free@),
+        ))]
         for i in 0..fields.len() {
             let field = fields[i];
             proof_decl! {
