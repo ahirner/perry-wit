@@ -1,7 +1,8 @@
 use super::{
     CasesId, ClassInstId, InstanceId, LocId, NameId, PropertiesId, TemplateId, Ty, TypeListId,
 };
-use crate::{shapes::TypeName, source::ClassId};
+use crate::TypeName;
+use perry_input::ClassId;
 use perry_mir::RegexShape;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]

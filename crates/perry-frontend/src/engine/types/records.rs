@@ -94,7 +94,7 @@ impl TypeTable {
             optional |= !required;
             readonly |= frozen;
         }
-        let ty = unions::intern(self, &terms);
+        let ty = self.intern_alternatives(&terms);
         self.scratch = terms;
         ObjectProp {
             name: key,

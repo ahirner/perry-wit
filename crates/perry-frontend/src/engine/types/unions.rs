@@ -20,22 +20,25 @@ pub(super) fn extend(out: &mut Vec<Ty>, items: &[Ty]) {
     proof_decl! { assert(items@.take(items@.len() as int)==items@); }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(id => ensures final(t).atoms(id).to_set()==items@.to_set(),
-    old(t).data.unchanged(final(t).data), id==Ty::NEVER || items@.to_set().contains(id) || id.0<final(t).data.count()))]
-pub(super) fn intern(t: &mut TypeTable, items: &[Ty]) -> Ty {
-    if items.is_empty() {
-        return Ty::NEVER;
-    }
-    if items.len() == 1 && !items[0].is_empty() && !matches!(t.kind(items[0]), TyKind::Union(_)) {
-        #[cfg(verus_keep_ghost)]
-        proof_decl! { assert(items@ == seq![items@[0]]); }
-        return items[0];
-    }
-    let span = t.type_list(items);
-    t.intern_kind(TyKind::Union(span))
-}
-
 impl TypeTable {
+    #[cfg_attr(verus_keep_ghost, verus_spec(id => ensures final(self).atoms(id).to_set()==items@.to_set(),
+    old(self).data.unchanged(final(self).data), id==Ty::NEVER || items@.to_set().contains(id) || id.0<final(self).data.count()))]
+    pub(super) fn intern_alternatives(&mut self, items: &[Ty]) -> Ty {
+        if items.is_empty() {
+            return Ty::NEVER;
+        }
+        if items.len() == 1
+            && !items[0].is_empty()
+            && !matches!(self.kind(items[0]), TyKind::Union(_))
+        {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! { assert(items@ == seq![items@[0]]); }
+            return items[0];
+        }
+        let span = self.type_list(items);
+        self.intern_kind(TyKind::Union(span))
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(ensures ordered(final(out)@),final(out)@.to_set()==self.data.flatten(members@)))]
     fn flatten_into(&self, out: &mut Vec<Ty>, members: &[Ty]) {
         out.clear();
@@ -57,7 +60,7 @@ impl TypeTable {
         let mut flat = Vec::new();
         std::mem::swap(&mut flat, &mut self.scratch);
         self.flatten_into(&mut flat, members);
-        let id = intern(self, &flat);
+        let id = self.intern_alternatives(&flat);
         self.scratch = flat;
         id
     }
@@ -67,7 +70,7 @@ impl TypeTable {
         let mut flat = Vec::new();
         std::mem::swap(&mut flat, &mut self.scratch);
         self.flatten_into(&mut flat, self.ty_slice(span));
-        let id = intern(self, &flat);
+        let id = self.intern_alternatives(&flat);
         self.scratch = flat;
         id
     }

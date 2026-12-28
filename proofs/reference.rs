@@ -19,7 +19,7 @@ pub(crate) open spec fn read(e:&Expr,out:Option<(&Expr,MemberKey)>) -> bool {
         _ => out is None,
     }
 }
-pub(crate) open spec fn extracts(e:&Expr,out:Option<Reference>) -> bool {
+pub closed spec fn extracts(e:&Expr,out:Option<Reference>) -> bool {
     match e {
         Expr::PropertySet{object,property,value,byte_offset,..} =>
             out matches Some(r) && r.object==&**object && r.access==Access::Assign(value) && (r.key matches MemberKey::Named(n,i) && n@==property@ && i==*byte_offset),

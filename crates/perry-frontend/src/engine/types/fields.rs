@@ -1,4 +1,4 @@
-use super::{Absence, Ty, TypeTable};
+use super::Ty;
 
 impl Ty {
     pub(crate) fn is_nullish_or_never(self) -> bool {
@@ -11,15 +11,5 @@ impl Ty {
             Self::NULL => Some(perry_mir::Absence::Null),
             _ => None,
         }
-    }
-}
-
-pub(super) fn with_absences(t: &mut TypeTable, ty: Ty, states: Option<Absence>) -> Ty {
-    match states {
-        None => ty,
-        _ if ty == Ty::BOTTOM => ty,
-        Some(Absence::Undefined) => t.union(&[ty, Ty::VOID]),
-        Some(Absence::Null) => t.union(&[ty, Ty::NULL]),
-        Some(Absence::Both) => t.union(&[ty, Ty::VOID, Ty::NULL]),
     }
 }

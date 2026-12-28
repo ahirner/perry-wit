@@ -16,8 +16,8 @@ TypeScript ─► Source ─► Infer ─► Elaborate ─► Contract ─► Op
 | Stage | Representation | Role |
 | :--- | :--- | :--- |
 | 1. Source analysis | TypeScript AST and Perry HIR | Loads source files, resolves generated declaration imports, binds WIT exports and resource classes, desugars `using` and `for await`, and lowers to Perry HIR. |
-| 2. Inference | Perry HIR and solved instances | Binds source imports to WIT names indexed in `WorldTypes`, interns types in `TypeTable`, and records dispatch targets and resource operations per HIR expression while borrowing bodies, defaults, and class fields from source declarations. |
-| 3. Elaboration | Typed SSA MIR | Projects reachable specializations upfront (eager MIR) from solved per-site decisions, preserving JavaScript evaluation order and lowering closures, promises, timers, resources, and `try`/`catch`/`finally`. |
+| 2. Inference | HIR and WIT facts | Binds each effect to a call frame and propagates possible values and object identities to a fixed point. |
+| 3. Elaboration | Typed SSA MIR | Consumes the closed facts and representation decisions. This stage is under reconstruction. |
 | 4. Contract binding | pliron MIR and WIT | Checks export arity, sync/async agreement, and 64-bit `bigint` boundaries and constrains export numeric domains. After optimization, rebinds specialized exports and validates command-only top-level code. |
 | 5. Optimization | SSA MIR | Runs preparation and specialization, fixed-point simplification and SROA, bounds elision, and ownership and lifetime lowering. Shared promise-state facts expose already-fulfilled payloads at future transfers. |
 | 6. Code generation | Core Wasm (`pliron-wasm`) | Validates structural export compatibility, splits `async` functions into stackless state machines, inserts GC safe points and Canonical ABI adapters, structures control flow [[1]](#ref-1), schedules operand-stack trees, and allocates locals. |
@@ -35,7 +35,8 @@ The compiler workspace separates these responsibilities:
 | Crate | Responsibility |
 | :--- | :--- |
 | `perry-contract` | Traverses resolved WIT contracts and defines TypeScript and export naming conventions. |
-| `perry-frontend` | Implements Stages 1–3: loads modules, reads Perry HIR, binds WIT exports and resource classes, runs fixed-point inference and specialization, elaborates eager SSA MIR, and generates WIT TypeScript declarations. |
+| `perry-input` | Resolves modules, prepares Perry HIR, binds world declarations and generates TypeScript declarations. |
+| `perry-frontend` | Instantiates HIR effects, closes the graph and selects representations for typed MIR. |
 | `perry-mir` | Defines typed executable MIR, `ProgramFacts`, and the four-phase optimization pipeline. |
 | `perry-codegen` | Lowers MIR to `pliron-wasm`, inserts async splits, GC safe points, and Canonical ABI adapters, and reports allocation tiers. |
 | `perry-wit-diagnostics` | Holds source spans, error categories, and portable diagnostics. |
@@ -45,9 +46,9 @@ The compiler workspace separates these responsibilities:
 | `perry-wit` | Orchestrates WIT loading, contract binding, HTTP handler adaptation, runtime linking, component encoding, and the CLI and SDK surfaces. |
 | `perry-conformance` | Runs differential capability and contract suites comparing Wasmtime execution against Node.js. |
 
-`perry-frontend` owns Stages 1–3 and returns an eager SSA MIR module with bound export targets. Stages 4–8 handle contract checks, MIR optimization, WebAssembly lowering, Canonical ABI marshalling, linking, and component encoding.
+`perry-input` owns source analysis. It shares the dialect vocabulary with `perry-mir` and has no dependency on the solver. `perry-frontend` consumes those inputs. The compiler driver owns contract checks and the remaining stages.
 
-Verus checks selected bodies of the solver, `perry-mir` and the runtime against the laws in `proofs/README.md`, which also lists the trusted contracts and what they leave out.
+The [verification inventory](proofs/README.md) lists the proved properties, trusted operations and open connections.
 
 ## Module resolution
 
@@ -57,99 +58,19 @@ A WIT resolver and declaration ID identify one type across SDK paths, re-exports
 
 ## Type inference
 
-The solver prioritizes new specializations over readers awaiting another evaluation. Each body or callback subscribes to the facts it reads, including absent slots. A new reference, write, exposure or earlier delivery wakes its readers even when result types stay the same. The solver checks reachability after creating instances and before convergence. It removes subscriptions for retired instances and schedules their bodies and callbacks if they become reachable again.
+`perry_input::prepare` returns the module bodies and export witnesses. A witness identifies a source function or a WIT operation. The frontend borrows HIR while building one summary per reached template.
 
-An evaluation shares prototype walks, property inventories and slot reads. If an input changes during the evaluation, the solver discards these cached reads immediately and keeps listening for further changes. Already evaluated operands retain their values. After the worklist drains, empty elements settle to `never`. An observed reference with a type but no remaining evidence becomes open.
+A summary uses registers local to its template. A call maps every operand and result through the same binding. Argument edges point into the callee. Return, throw and escape edges point back to the caller. A recursive call can reuse an ancestor frame. The precision of that choice remains an open obligation.
 
-### Bindings
+A row holds distinct observations, outgoing edges and readers. New observations travel to existing consumers. A new consumer receives the observations already stored. Reads subscribe even when a row is empty. A changed row schedules each affected reader at most once until it runs. The queue releases that reader before evaluation so an update during evaluation can schedule it again.
 
-The frontend records each declaration’s initializer, assignments and captures in `LocalInfo`. It consults the source where HIR represents a missing initializer and an explicit `undefined` alike. A generator frame slot reserves space without contributing a value to inference.
+Member accesses combine a receiver, key and source or destination. A read and write may arrive in either order. The access history matches them by object and overlapping key. WIT records supply guest property names, and an absent WIT option supplies `null`. An omitted argument supplies `undefined`.
 
-Lowering chooses a local, a module slot or a shared cell. A [binding](docs/src/semantics.md#bindings) that code can access before initialization carries a readiness bit and its source name. If no path reaches the declaration, its payload type settles to `never`. A captured loop variable gets a fresh cell before the first test and before each update.
+`TypeTable` interns immutable alternatives. The shared value order in `perry-mir` gives their least bound and the layouts that can hold it. A widening that drops a refinement must also drop any decision that relies on it. The [relational model](proofs/relations.md) defines the obligations for summaries, closure and layout.
 
-### Storage origins
+### Current boundary
 
-**Possible aliases constrain layout. Sharing a layout supplies no evidence of aliasing.** A logical type determines which operations a value permits. A specialization key keeps logical structure, independent of which arguments refer to the same object. A value location in `Facts` holds a logical type and its provenance. A scalar can depend on a field without referencing the object that owns it. Only physical layout locations can merge.
-
-An origin names an allocation, an input, a deferred read or a call outcome. An open set retains its known members. Empty sets and singletons fit in the value. Larger sets share interned slices of occupied bitmap words. Each object has slots for fields, tuple positions, array elements and other projections. Stores join the evaluated value into every possible destination. Replacing a field preserves references previously read from it. An unknown key overlaps future keys. A read subscribes to the object even before the first matching store.
-
-An array can share its element layout with another array and still have different holes. Deletions, elisions and writes that can extend the length contribute possible absences to the array's origin. Iteration queries those absences through the same call substitutions as a field read.
-
-A local that saves an unknown object gives it a stable name without proving freshness. Reads project known members and keep an open result for unknown ones. Exposure follows stored references, including later additions. Every exposed object sees the same residual writes in its scope. Looking up one method on an unknown receiver therefore needs no scan of unrelated exposed objects.
-
-A closure refers to the bindings it captures, including module bindings. An unknown call can retain the callee, receiver and arguments. Following their references exposes the captured values and any later replacements. A sibling closure can still keep other bindings private.
-
-At each executing call, one substitution binds parameters, receiver and captured bindings, then imports reachable writes, escapes, returns and throws. Requesting a witness alone executes no call. A deferred read or callback uses the references supplied by its caller. The loop header subscribes to writes on its back edge.
-
-An allocation travels with the return, throw or store that reaches it. A fresh result keeps its allocation site and up to two call edges. A callback keeps the outer caller and the edge that distinguishes allocations inside the callback. Deeper contexts can merge. A cycle needs a persistent image, which grows on the same worklist.
-
-For `rows.push([a, "x"])`, the element slot of `rows` receives the tuple, and its first position holds a reference to `a`. A write through a wider view of `rows[0][0]` requires the allocator, call signatures, stores and reads to agree on the representation of `undefined`. Another list using that representation retains its own contents. Lowering receives the resolved layouts. The origin graph ends at inference.
-
-A structural annotation can describe a view of an existing record. Arguments and results keep the original object, including any extra fields. If a conditional selects between two records, both allocations must support the shared field layout. The compiler checks the actual allocations after substitution. A fresh literal can take its destination layout at construction.
-
-### Property access
-
-A property read can select a data slot or call a getter. The solver tracks both possibilities and keeps the lookup base separate from the receiver. In `super.x` the getter comes from the prototype and runs with the original `this`. Its result carries the references returned by that call. A setter receives the original argument. Lowering uses the selected access at the source site.
-
-A named read checks its indexed slot and any overlapping computed writes or deletions. When a loop iterates a known set of names, the solver keeps each name paired with the values derived from that iteration. Copying a descriptor under the same name preserves that association. Two properties can still refer to the same function. A reassigned key or an unknown set of names requires the union of possible values.
-
-A descriptor inventory keeps precise keys for local reads. Across a call, an unresolved argument key becomes an unknown key with the same descriptor part. A local change wakes readers even when this exported key already exists.
-
-Checking presence, inspecting a descriptor and deleting a key do not read the property value. Copying takes a snapshot of own keys, checks each key’s current enumerability and then reads it. A getter can delete a later key. `Object.assign` writes through a target setter. Object spread creates an own data property.
-
-### Narrowing
-
-The solver invalidates guards on a binding when an assignment replaces it. A property write invalidates guards on overlapping paths through any alias. Accessors contribute the writes of the functions they invoke. For a fresh, unexposed object, a read can reuse a previous store while the physical slot accommodates all reachable writes.
-
-Calls project writes at the earliest job in which they can occur. A queued write constrains storage immediately and affects guards after suspension. A guard must hold on every incoming path. A write after a conditional `await` can still be synchronous along a path that skipped the suspension.
-
-At an opaque call or suspension, the solver checks which bindings other code can reassign and which properties it can reach and write. A saved scalar retains its own type. Lowering uses the surviving guards to select a tagged payload or unwrap a present value before adapting it to the caller’s expected layout.
-
-### Structural inference
-
-The frontend retains intersection operands through alias expansion and type argument substitution. The resolver recovers the underlying scalar for branded primitives and combines [record fields](docs/src/semantics.md#objects) by name. A shared record layout must preserve the slots visible through each alias. A WIT result can project away extra fields and supply omitted optional fields.
-
-`ChildPairs` matches fields by name, tuple slots and parameters by position, arrays by element and promises by fulfillment. Rebuilding the left type preserves its unmatched positions. A record index or callable result has its own slot. Record joins preserve field flags and JavaScript enumeration order.
-
-`require_layout` aligns corresponding mutable positions on assignment, joins and calls. Both sides subscribe to their layout roots. Equal elements inferred from writes can remain independent until their requirements diverge. A nullish-only leaf has no embedded layout to align with a parent. Recursive records reuse their declaration's field layouts. Tuple annotations and `as const` supply positional context. A compatible list view overlaps all tuple positions. Checking an annotation or pairing a formal with an argument creates no write.
-
-A free type parameter binds the original argument shape. Matching generic declarations pair their arguments directly. Other aliases expand under their own bindings with a bounded budget. Caller variables remain symbolic until substitution. Record fields and array method parameters give fresh literals context before conversion. A concrete element type constrains the layout of an empty literal. A callable signature leaves the layout to the functions stored there.
-
-### Classes
-
-Each ordinary class evaluation owns one constructor and prototype. Direct construction, `super`, dynamic construction, and WIT resource signatures constrain the same open parameter slots, including the element cell of an open rest parameter. Only class type arguments specialize a generic class.
-
-For `constructor(x) { this.stored = x }`, inference records a direct argument store. The executing call supplies the actual value. A method returning `this.stored` can carry that dependency through a recursive wrapper. The caller substitutes the receiver set and subscribes to each allocation and its matching slot. A narrower read requires a common primitive tag, direct construction and an ordinary prototype on every unexposed receiver. Exposure, an overlapping wildcard or inconsistent stores keep the shared representation. The proof preserves the accessor call and its effects.
-
-The HIR boundary separates constructor captures from source parameters and arguments so they never contribute to `length`, `arguments.length` or rest values.
-
-### Export adaptation
-
-Each WIT export binds to a witness specialization. A boundary adapter checks and converts inferred results when the Canonical ABI requires a narrower representation. Internal calls retain the solved guest type.
-
-### Exceptions
-
-Each specialization tracks thrown values in a storage cell. Synchronous calls propagate them to the enclosing handler. Async calls carry them on the promise until an `await` or rejection handler consumes them. At a `catch`, lowering converts each payload using its original type. Dynamic inspection preserves identity through boxing.
-
-### Functions
-
-A function identity names its template and capture owner. Static calls specialize directly. A finite set of callees stores one environment per identity. Strict equality compares both identity and environment, so closures used in comparisons get a distinct environment for each evaluation.
-
-Reading or writing a function as an object, or storing it in a dynamic value, gives it a callable JSON node. A dispatch arm selects code. The receiver and captured environment come from the actual object. Two closures that share code can still have different captured cells. Each live arm contributes one row with its length and optional name.
-
-`SourceCall` describes calls, forwarded calls and construction for inference, effect substitution and lowering. All three expand literal spreads in the same order. A bound function retains the target, original receiver and argument prefix. Construction supplies its own receiver. The callee initializes parameters from the supplied arguments and allocates an `arguments` object only when observing the count alone is insufficient.
-
-A built-in’s home identifies the namespace, constructor or prototype that owns it. The ABI registry supplies its global visibility, prototype chain, display tag and native descriptor. Direct calls and calls through a saved function use the same member identity. Borrowed calls keep the supplied receiver.
-
-### Composite layouts
-
-Dictionaries lower to arrays of key-value entry records, allowing MIR heap analysis to track dictionary values uniformly with array elements. Open heap summaries mark parsed JSON, spreads, external inputs, and overflowed alias sets so the optimizer preserves retained JSON fields whenever downstream operations can observe them.
-
-- **Scalar unions** use a tag, a traced reference, and an eight-byte payload. Retention adds a JSON slot.
-- **Discriminated object unions** can share a native record. The omitted-property sentinel marks fields absent from an arm.
-- **WIT variants** use their declared case and payload layout.
-- **Arrays, promises, and built-ins** can reuse a native layout when all arms share it.
-- **Mixed unions** of arrays, dictionaries, and scalars use boxed values.
+The graph accepts a subset of HIR and WIT inputs. Unsupported projections, export selection and MIR emission stop explicitly. Representation selection has no production MIR consumer yet.
 
 ## Optimization
 

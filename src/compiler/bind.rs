@@ -273,7 +273,7 @@ mod tests {
             "export function left(x: {n:number,label:string}, y: {n:number,label:string}) { return x; } export function right() { return 'r'; }",
             "order.ts",
             &Default::default(),
-            &perry_frontend::wit::WorldTypes::with_imports(
+            &perry_input::wit::WorldTypes::with_imports(
                 &resolve,
                 world,
                 &Default::default(),

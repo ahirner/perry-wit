@@ -2,7 +2,8 @@ use crate::law::{Order,least};
 verus! {
 impl Order for Class {
     open spec fn le(self,b:Self) -> bool {
-        self==b || b is Open || (self !is Open && b is Dynamic) || (self is Int32 && b is Number)
+        self==b || b is Open || (self !is Open && b is Dynamic) || (self is Int32 && b is Number) ||
+            (b is Tagged && (self is Int32 || self is Number || self is BigInt || self is String || self is Boolean || self is Record))
     }
     proof fn ordered(self,b:Self,c:Self) {}
 }
@@ -29,6 +30,27 @@ impl Values {
         &&& r.present == self.present && !r.missing
         &&& Some(Absence::Null).le(r.absent) == Some(Absence::Null).le(self.absent)
         &&& Some(Absence::Undefined).le(r.absent) == (self.missing || Some(Absence::Undefined).le(self.absent))
+    }
+    pub open spec fn stores(self,l:Layout) -> bool {
+        let c=self.present.unwrap().class;
+        let r=self.present.unwrap().refinement;
+        &&& (l is Pending) == (self.present.is_none() && self.absent.is_none() && !self.missing)
+        &&& (l is General) == (self.present.is_some() && (c is Dynamic || c is Open ||
+            (r.is_none() && (c is Other || c is Variant))))
+        &&& l matches Layout::Absent(a) ==> self.present.is_none() && self.reads(Values { absent:Some(a), present:None, missing:false })
+        &&& l matches Layout::Present(k,a) ==> self.present.is_some() && self.reads(Values { absent:a, present:self.present, missing:false }) &&
+            match k {
+                Payload::Boolean => c is Boolean,
+                Payload::Int32 => c is Int32,
+                Payload::Number => c is Number,
+                Payload::String => c is String,
+                Payload::BigInt => c is BigInt,
+                Payload::Exact(id) => r==Some(id) && (c is Record || (!c.le(Class::Tagged) && c !is Callable)),
+                Payload::Records => c is Record && r.is_none(),
+                Payload::Tags => c is Tagged,
+                Payload::Functions => c is Callable,
+                Payload::Shared => (c is List || c is Promise) && r.is_none(),
+            }
     }
     pub open spec fn permits(self,requested:Self,b:Boundary,a:Access) -> bool {
         &&& (a is Pending) == (self == Self::EMPTY)

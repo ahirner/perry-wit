@@ -1,10 +1,13 @@
 use super::{Ty, TyKind, TypeTable};
-use perry_mir::{domain::Values, join::Monotone};
+use perry_mir::{
+    domain::{Layout, Values},
+    join::Monotone,
+};
 
 impl Ty {
     /// An empty slot has no evidence against any contextual type.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self == Ty::BOTTOM ==> out, self == Ty::NEVER ==> out, out ==> self == Ty::BOTTOM || self == Ty::NEVER))]
-    pub(super) fn is_empty(self) -> bool {
+    pub(crate) fn is_empty(self) -> bool {
         matches!(self, Self::BOTTOM | Self::NEVER)
     }
 }
@@ -23,7 +26,16 @@ impl TypeTable {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.envelope(self.atoms(ty),out)))]
     pub(crate) fn values(&self, ty: Ty) -> Values {
-        let variants = self.alternatives(&ty);
+        self.enclose(self.alternatives(&ty))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures exists |v:Values| #[trigger] self.envelope(variants@,v) && v.stores(out)))]
+    pub(crate) fn representation(&self, variants: &[Ty]) -> Layout {
+        self.enclose(variants).layout()
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.envelope(variants@,out)))]
+    fn enclose(&self, variants: &[Ty]) -> Values {
         let mut current = Values::EMPTY;
         #[cfg(verus_keep_ghost)]
         proof_decl! { crate::domain::bounds(); }

@@ -540,3 +540,24 @@ impl Transfer {
     }
 }
 }
+
+verus! {
+impl Transfer {
+    pub(crate) closed spec fn schedulable(self)->bool { self.ready.sound() }
+    pub(crate) closed spec fn pending(self,r:Reader)->bool { self.ready@.contains(r) }
+    pub(crate) closed spec fn space(self)->bool { self.rows@.len() <= u32::MAX }
+    pub(crate) closed spec fn scheduled(self,z:Self,out:Option<Reader>) -> bool {
+        &&& z.rows@ == self.rows@ && z.jobs@ == self.jobs@
+        &&& z.ready.sound()
+        &&& match out {
+            Some(r) => self.ready@.contains(r) && z.ready@ == self.ready@.remove(r),
+            None => self.ready@ == ISet::<Reader>::empty() && z.ready@ == self.ready@,
+        }
+    }
+    pub(crate) closed spec fn allocated_slot(self,z:Self,id:InventoryId) -> bool {
+        &&& z.settled(id) && id.0 == self.rows@.len() && z.rows@.len() == self.rows@.len()+1
+        &&& z.stable() && z.values() == self.values() && z.edges() == self.edges()
+        &&& z.rows@.take(id.0 as int) =~= self.rows@ && z.ready == self.ready
+    }
+}
+}

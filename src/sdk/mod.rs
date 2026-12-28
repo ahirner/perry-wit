@@ -58,7 +58,7 @@ fn write_file(path: &Path, contents: impl AsRef<[u8]>, what: &str) -> Result<()>
 pub fn generate_sdk_files(options: &SdkOptions) -> Result<SdkResult, crate::CompileError> {
     let (resolve, package) = crate::component::wit::resolve_wit(&options.wit_dir)?;
     let world = crate::component::wit::select_world(&resolve, package, options.world.as_deref())?;
-    let artifacts = perry_frontend::sdk::declarations(&resolve, world)?;
+    let artifacts = perry_input::sdk::declarations(&resolve, world)?;
     create_dir(&options.out_dir, "SDK output directory")?;
 
     for artifact in artifacts {
@@ -150,7 +150,7 @@ pub fn write_runtime_declarations(out_dir: &Path) -> Result<(), crate::CompileEr
     let path = out_dir.join("runtime.d.ts");
     write_file(
         &path,
-        perry_frontend::sdk::RUNTIME_DECLARATIONS,
+        perry_input::sdk::RUNTIME_DECLARATIONS,
         "runtime declarations",
     )
     .map_err(Into::into)

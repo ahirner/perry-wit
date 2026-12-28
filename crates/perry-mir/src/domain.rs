@@ -13,9 +13,26 @@ pub enum Class {
     Callable,
     Promise,
     Variant,
+    Tagged,
     Other,
     Dynamic,
     Open,
+}
+
+impl Class {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.le(Self::Tagged)))]
+    fn taggable(self) -> bool {
+        matches!(
+            self,
+            Self::Int32
+                | Self::Number
+                | Self::Boolean
+                | Self::String
+                | Self::BigInt
+                | Self::Record
+                | Self::Tagged
+        )
+    }
 }
 
 impl Monotone for Class {
@@ -24,6 +41,7 @@ impl Monotone for Class {
             (x, y) if x == y => x,
             (Self::Open, _) | (_, Self::Open) => Self::Open,
             (Self::Int32, Self::Number) | (Self::Number, Self::Int32) => Self::Number,
+            (a, b) if a.taggable() && b.taggable() => Self::Tagged,
             _ => Self::Dynamic,
         }
     }
@@ -85,6 +103,30 @@ pub enum Boundary {
     Wit,
 }
 
+/// Only structural combinations require a second witness (a field product,
+/// disjoint tags, or one shared carrier for every reference).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Payload {
+    Boolean,
+    Int32,
+    Number,
+    String,
+    BigInt,
+    Exact(u32),
+    Records,
+    Tags,
+    Functions,
+    Shared,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Layout {
+    Pending,
+    General,
+    Absent(Absence),
+    Present(Payload, Option<Absence>),
+}
+
 impl Values {
     pub const EMPTY: Self = Self {
         present: None,
@@ -121,6 +163,36 @@ impl Values {
         } else {
             self.join(incoming)
         }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.stores(out)))]
+    pub fn layout(self) -> Layout {
+        let v = self.read();
+        let Some(bound) = v.present else {
+            return match v.absent {
+                Some(a) => Layout::Absent(a),
+                None => Layout::Pending,
+            };
+        };
+        let payload = match bound.class {
+            Class::Open | Class::Dynamic => return Layout::General,
+            Class::Boolean => Payload::Boolean,
+            Class::Int32 => Payload::Int32,
+            Class::Number => Payload::Number,
+            Class::String => Payload::String,
+            Class::BigInt => Payload::BigInt,
+            Class::Tagged => Payload::Tags,
+            Class::Callable => Payload::Functions,
+            _ => match bound.refinement {
+                Some(id) => Payload::Exact(id),
+                None => match bound.class {
+                    Class::Record => Payload::Records,
+                    Class::List | Class::Promise => Payload::Shared,
+                    _ => return Layout::General,
+                },
+            },
+        };
+        Layout::Present(payload, v.absent)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.permits(request,boundary,out)))]

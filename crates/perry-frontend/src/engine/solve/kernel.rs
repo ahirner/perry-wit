@@ -1,11 +1,12 @@
 use super::{
-    ExportRoot, IdxVec, InstanceId, InventoryId, Reader, TemplateId, TypeTable, Value, Worklist,
+    ExportRoot, IdxVec, InstanceId, InventoryId, Reader, TemplateId, TypeTable, Value,
     binding::{Actuals, Origin, element_effect},
     input::{Call, Summary},
     member::{Access, Object, Port},
     property::{Part, Property, Provenance, Selector},
     transfer::{
-        Effects, Element, Evidence, History, Input, ListResult, Observations, Row, Rules, Transfer,
+        Effects, Element, Evidence, History, Input, ListResult, Observations, Rules, Transfer,
+        WitField,
     },
 };
 use crate::engine::{
@@ -16,14 +17,14 @@ use perry_wit_diagnostics::{Diagnostic, Result};
 use rustc_hash::FxHashMap;
 
 pub(super) struct Frame {
-    pub(super) template: TemplateId,
+    template: TemplateId,
     parent: Option<InstanceId>,
     places: Vec<InventoryId>,
     receiver: InventoryId,
     pub(super) result: InventoryId,
     thrown: InventoryId,
     escaped: InventoryId,
-    pub(super) calls: Vec<InstanceId>,
+    calls: Vec<InstanceId>,
 }
 
 impl Frame {
@@ -52,6 +53,12 @@ pub(super) struct Kernel {
     pub(super) rows: Transfer,
     objects: IdxVec<OriginId, Origin>,
     elements: FxHashMap<OriginId, InventoryId>,
+}
+
+pub(super) struct Activation {
+    pub(super) owner: InstanceId,
+    pub(super) template: TemplateId,
+    pub(super) bound_calls: usize,
 }
 
 pub(super) enum Root {
@@ -90,12 +97,11 @@ impl Kernel {
             seeds: &self.constants,
             rules: Rules::Body(frame.binding(), &code.actions),
         };
-        if !self.rows.apply(body) {
+        let id = self.frames.next_id();
+        if !self.rows.apply(body, Some(Reader::Body(id))) {
             return Err(Diagnostic::internal("missing HIR register"));
         }
-        let id = self.frames.push(frame);
-        self.rows.ready.insert(Reader::Body(id));
-        Ok(id)
+        Ok(self.frames.push(frame))
     }
 
     pub(super) fn connect(
@@ -126,7 +132,7 @@ impl Kernel {
             seeds: &[],
             rules: Rules::Call(call),
         };
-        if !self.rows.apply(batch) {
+        if !self.rows.apply(batch, None) {
             return Err(Diagnostic::internal("missing argument or result register"));
         }
         self.frames[owner].calls.push(target);
@@ -174,7 +180,7 @@ impl Kernel {
     }
 
     pub(super) fn slot(&mut self) -> InventoryId {
-        self.rows.rows.push(Row::default())
+        self.rows.allocate()
     }
 
     pub(super) fn seed(&mut self, slot: InventoryId, observation: Input) {
@@ -185,11 +191,48 @@ impl Kernel {
         self.rows.observe(slot, Reader::Body(owner))
     }
 
+    pub(super) fn activate(&mut self) -> Option<Activation> {
+        let Reader::Body(owner) = self.rows.take()? else {
+            unimplemented!("activate a captured callback")
+        };
+        let frame = &self.frames[owner];
+        Some(Activation {
+            owner,
+            template: frame.template,
+            bound_calls: frame.calls.len(),
+        })
+    }
+
+    pub(super) fn parameter(&self, owner: InstanceId, code: &Summary, index: usize) -> InventoryId {
+        self.frames[owner]
+            .parameter(code, index)
+            .expect("existing parameter")
+    }
+
+    pub(super) fn record_input(
+        &mut self,
+        object: OriginId,
+        name: &str,
+        types: &mut TypeTable,
+    ) -> InventoryId {
+        let source = self.rows.allocate();
+        self.rows.record_field(
+            &mut self.history,
+            WitField {
+                object,
+                name,
+                source,
+            },
+            types,
+        );
+        source
+    }
+
     pub(super) fn element(&mut self, object: OriginId) -> Element {
         let slot = *self
             .elements
             .entry(object)
-            .or_insert_with(|| self.rows.rows.push(Row::default()));
+            .or_insert_with(|| self.rows.allocate());
         Element { object, slot }
     }
 

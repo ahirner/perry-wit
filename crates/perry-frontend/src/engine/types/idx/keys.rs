@@ -68,6 +68,3 @@ id_type!(
     TimerId,
     ArmsId,
 );
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) struct ClassId(pub(crate) u32);

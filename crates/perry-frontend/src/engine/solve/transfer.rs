@@ -45,7 +45,7 @@ fn watch(readers: &mut Vec<Reader>, reader: Reader) {
 
 #[derive(Default)]
 pub(super) struct Transfer {
-    pub(super) ready: Worklist,
+    ready: Worklist,
     pub(super) rows: IdxVec<InventoryId, Row>,
     jobs: Vec<(InventoryId, Key)>,
     #[cfg(test)]
@@ -191,7 +191,7 @@ impl Transfer {
             seeds: &[],
             rules: Rules::Member(site, peers, types),
         };
-        let complete = self.apply(effects);
+        let complete = self.apply(effects, None);
         assert!(complete);
         proof_decl! {
             assert(old(self).values().union(effects.seeds_at(0)) =~= old(self).values());
@@ -421,9 +421,35 @@ impl Transfer {
 }
 
 impl Transfer {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
+        requires old(self).schedulable(),
+        ensures old(self).scheduled(*final(self), out)
+    ))]
+    pub(super) fn take(&mut self) -> Option<Reader> {
+        self.ready.take()
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(slot =>
+        requires old(self).stable(), old(self).space(),
+        ensures old(self).allocated_slot(*final(self),slot)
+    ))]
+    pub(super) fn allocate(&mut self) -> InventoryId {
+        let slot = self.rows.push(Row {
+            descriptors: None,
+            exports: Log::default(),
+            consumers: Log::default(),
+            readers: Vec::new(),
+        });
+        proof_decl! {
+            assert(self.edges() =~= old(self).edges());
+            assert(self.values() =~= old(self).values());
+        }
+        slot
+    }
+
     #[must_use]
-    #[cfg_attr(verus_keep_ghost, verus_spec(ok => requires old(self).inputs(e), ensures ok == e.complete(e.rules.count() as int), ok ==> old(self).ran(*final(self),e,e.seeds.len() as int,e.rules.count() as int), old(self).informs(*final(self))))]
-    pub(super) fn apply(&mut self, e: Effects<'_>) -> bool {
+    #[cfg_attr(verus_keep_ghost, verus_spec(ok => requires old(self).inputs(e), ensures ok == e.complete(e.rules.count() as int), ok ==> old(self).ran(*final(self),e,e.seeds.len() as int,e.rules.count() as int), old(self).informs(*final(self)), (ok ==> (start_reader matches Some(r) ==> final(self).pending(r)))))]
+    pub(super) fn apply(&mut self, e: Effects<'_>, start_reader: Option<Reader>) -> bool {
         proof_decl! { let ghost start = *self; }
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant start.ran(*self,e,i as int,0),start.informs(*self)))]
         for i in 0..e.seeds.len() {
@@ -439,6 +465,15 @@ impl Transfer {
                 return false;
             }
             proof_decl! { start.add_action(prior,*self,e,i as int); }
+        }
+        if let Some(reader) = start_reader {
+            proof_decl! { let ghost done = *self; }
+            self.ready.insert(reader);
+            proof_decl! {
+                assert(self.edges() =~= done.edges());
+                assert(self.values() =~= done.values());
+                assert forall |s:InventoryId,t:InventoryId| #[trigger] self.linked(s,t) == done.linked(s,t) by {};
+            }
         }
         true
     }

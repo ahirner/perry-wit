@@ -70,3 +70,11 @@ impl TyKind {
         }
     }
 }
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Ty {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.0==id))]
+    pub(crate) fn from_refinement(id: u32) -> Self {
+        Self(id)
+    }
+}

@@ -91,6 +91,7 @@ pub mod member {
 macro_rules! type_names {
     ($($raw:pat => $name:ident = $text:literal),+ $(,)?) => {
         #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
         #[repr(u32)]
         pub enum TypeOf { $($name),+ }
 

@@ -39,26 +39,11 @@ fn inspect(source: &str) -> Inspection {
     let ctx = Context::new();
     let world = crate::wit::WorldTypes::default();
     let files = Default::default();
-    let loaded = crate::modules::load(source, "origins.ts", &files, world.foreign()).unwrap();
-    let (source, _) = hir_compat::lower(loaded, "origins.ts", None).unwrap();
+    let source = perry_input::prepare(source, "origins.ts", &files, &world, None)
+        .unwrap()
+        .source;
     let mut types = TypeTable::new();
-    let (index, decls) = ModuleIndex::build(
-        &ctx,
-        &source.bodies,
-        &source.declarations,
-        &source.locations,
-        &world,
-        &mut types,
-    )
-    .unwrap();
-    let mut program = Program {
-        ctx: &ctx,
-        hir: &source.bodies,
-        code: index.views.map(|_| None),
-        index,
-        decls: &decls,
-        types: &mut types,
-    };
+    let mut program = Program::new(&ctx, &source.bodies, &mut types);
     let mut graph = Kernel::default();
     let owner = program.enter(&mut graph, TemplateId::INIT, None).unwrap();
     program.close(&mut graph).unwrap();

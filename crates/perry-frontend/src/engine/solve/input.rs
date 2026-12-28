@@ -1,18 +1,65 @@
 use super::{
-    HashMap, LocalId, ModuleIndex, TemplateId, Ty, TypeTable, Value,
+    HashMap, LocalId, TemplateId, Ty, TypeTable, Value,
     member::Member,
     property::{Part, Property, Provenance},
 };
-use crate::{
-    engine::{
-        relation::{Action, Register},
-        types::{ExprIdx, NameId},
-    },
-    hir_compat::{Access, MemberKey, Reference},
+use crate::engine::{
+    relation::{Action, Register},
+    types::{IdxVec, NameId},
 };
 use perry_hir::ir::{BinaryOp, Expr, Stmt};
+use perry_input::{Access, MemberKey, Reference};
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::context::Context;
+
+use perry_hir::{ir::Param, types::FuncId};
+
+pub(super) struct ModuleIndex<'h> {
+    functions: HashMap<FuncId, TemplateId>,
+    bodies: IdxVec<TemplateId, Definition<'h>>,
+}
+
+pub(super) struct Definition<'h> {
+    #[cfg(test)]
+    pub(super) name: &'h str,
+    params: &'h [Param],
+    pub(super) body: &'h [Stmt],
+}
+
+impl<'h> ModuleIndex<'h> {
+    pub(super) fn new(hir: &'h super::Bodies) -> Self {
+        let mut bodies = IdxVec::default();
+        let mut functions = HashMap::default();
+        bodies.push(Definition {
+            #[cfg(test)]
+            name: "<init>",
+            params: &[],
+            body: &hir.init,
+        });
+        for f in &hir.functions {
+            let id = bodies.push(Definition {
+                #[cfg(test)]
+                name: &f.name,
+                params: &f.params,
+                body: &f.body,
+            });
+            functions.insert(f.id, id);
+        }
+        Self { bodies, functions }
+    }
+
+    pub(super) fn template_of_func(&self, id: FuncId) -> Option<TemplateId> {
+        self.functions.get(&id).copied()
+    }
+
+    pub(super) fn view(&self, id: TemplateId) -> &Definition<'h> {
+        &self.bodies[id]
+    }
+
+    pub(super) fn empty_bodies(&self) -> IdxVec<TemplateId, Option<Summary>> {
+        self.bodies.map(|_| None)
+    }
+}
 
 enum Key {
     Fixed(NameId),
@@ -30,7 +77,7 @@ pub(super) struct Summary {
     pub(super) size: usize,
     pub(super) parameters: Vec<Register>,
     pub(super) locals: HashMap<LocalId, Register>,
-    pub(super) sites: Vec<(ExprIdx, Register)>,
+    pub(super) sites: Vec<Register>,
     pub(super) constants: Vec<(Register, Value)>,
     pub(super) actions: Vec<Action>,
     pub(super) members: Vec<Member>,
@@ -40,7 +87,7 @@ pub(super) struct Summary {
 struct Input<'a, 'h> {
     ctx: &'a Context,
     types: &'a mut TypeTable,
-    index: &'a mut ModuleIndex<'h>,
+    index: &'a ModuleIndex<'h>,
     body: Summary,
 }
 
@@ -48,12 +95,12 @@ impl Summary {
     pub(super) fn from_hir(
         ctx: &Context,
         types: &mut TypeTable,
-        index: &mut ModuleIndex<'_>,
+        index: &ModuleIndex<'_>,
         template: TemplateId,
     ) -> Result<Self> {
         let view = index.view(template);
         let mut body = Self::default();
-        for p in view.source_params() {
+        for p in view.params.iter().filter(|p| p.arguments_object.is_none()) {
             let at = body.local(p.id);
             body.parameters.push(at);
         }
@@ -142,13 +189,12 @@ impl Input<'_, '_> {
     }
 
     fn expr(&mut self, e: &Expr) -> Result<Register> {
-        let site = self.index.expressions.register(e);
         let reg = if let Some(reference) = Reference::of(e) {
             self.reference(reference)?
         } else {
             self.operand(e)?
         };
-        self.body.sites.push((site, reg));
+        self.body.sites.push(reg);
         Ok(reg)
     }
 

@@ -11,7 +11,7 @@ Direct calls and ordinary member effects run to closure for a subset of HIR. Exp
 | `Program::seed` | Complete WIT projections and resource bindings. Field registration covers a supplied record field. Traversal must still supply all fields and each owning object. |
 | `Program::evaluate` | Cover indirect calls, captures, descriptors, arithmetic, remaining control flow and implicit effects. Prove the recursion strategy and the driver reach closure. |
 | Dynamic inputs | Supply explicit conservative observations when the HIR leaves an operand open. A missing register is an internal error. |
-| Layout selection | Connect the verified bound and record product to storage, union and guard choices. Class layouts and coercion still make independent decisions. |
+| Layout selection | Prove alias expansion, record grouping and class layout. Connect storage and coercion to MIR construction and guards. |
 | `Program::export` | Supply the returned identity, evidence row and required layout for each WIT declaration. |
 | `Program::emit` | Supply result and local storage to MIR from closed facts. An unresolved binding cannot use a declaration as evidence. |
 
@@ -28,7 +28,8 @@ Direct calls and ordinary member effects run to closure for a subset of HIR. Exp
 | [Alternatives](unions.rs) | R3 | `TypeTable::join` produces exactly the union of the two input sets. Empty rows contribute no alternatives. Inclusion checks every source alternative against a covering destination. | Raw type and list interning, ordering in binary search and single-element slices use [storage contracts](adapters.rs). Structural subtyping of distinct record identities is outside this check. |
 | [Common bound](values.rs) | R3 | [Observation](kind.rs) classifies each stored type, retaining the literal or layout ID. Folding the alternatives yields the least common bound. An integer double must fit i32 and preserve the sign of zero. | The classifier takes the stored kind and its ID. It does not resolve source names or authorize arithmetic rewrites. |
 | [Record fields](records.rs) | R3 | For supplied closed shapes, `merge_records` includes every key once. Each key retains its possible values, omissions and read-only constraints. Following a finite path through its alternatives reaches exactly the leaves reachable from the original rows, even on a cyclic graph. | Field and type IDs must refer to existing entries. The interner appends immutable rows. Selection of the input shapes and generation of field loads remain open. |
-| [Variant arms](representation.rs) | R3 | A closed case has a literal tag. Every runtime field is required and each selected payload comes from a `val` field. A result layout requires a present boolean `ok` in every input arm. | Given the interned shape and the capture-free bitmap. Choosing a common layout for all arms and constructing the value remain open. |
+| [Variant arms](representation.rs) | R3 | A closed case has a literal tag. Every runtime field is required and each selected payload comes from a `val` field. A result layout requires a present boolean `ok` in every input arm. | Given the interned shape and the capture-free bitmap. Constructing the value and checking the payloads of a result remain open. |
+| [Union representation](choice.rs) | R3 | `TypeTable::plan` takes the least bound of normalized arms. Each present scalar has its carrier. Each missing state survives. Mixed values with distinct tags, known functions and closed variants with distinct labels retain their alternatives. Widening to unknown selects general storage. | The caller supplies normalized alternatives and capture evidence. The graph and MIR consumer remain unconnected. |
 | [Boundary policy](domain.rs) | R2 | Empty observations stay pending. Direct guest access requires inclusion. WIT access requires validation. | Selection of the requested view, guard execution and boundary validation remain open. |
 | [Absence tests](absence.rs) | R2 | A branch retains exactly the admitted states consistent with its test. Strict tests group omitted values with `undefined`. Loose tests also include `null`. | MIR supplies the input states and the branch outcome. |
 
@@ -66,8 +67,8 @@ A transfer row stores each observation in its export log. Descriptors keep their
 | Scope | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
 | [Subscriptions](transfer.rs) | R3 | Both collection and singleton observation register the reader on the observed row, including empty rows. Subsequent propagation preserves every registration. | A registration lasts for the lifetime of the graph. Callback scheduling still needs a producer. |
-| [Notifications](transfer.rs) | R3 | Publishing an observation or attaching a new edge leaves every affected reader pending. A new original descriptor also wakes readers when its projection already exists. | The worklist starts coherent. Executing a wave and detecting quiescence remain driver obligations. |
-| [Reader waves](scheduling.rs) | R2 | Cancellation removes the reader from the live set. Draining returns every live reader once and empties the queue. | The queue starts with coherent marks. The contract covers membership, leaving wave order and callback execution to tests. |
+| [Notifications](transfer.rs) | R3 | Publishing an observation or attaching a new edge leaves every affected reader pending. A new original descriptor also wakes readers when its projection already exists. | The worklist starts coherent. Servicing pending readers remains a driver obligation. |
+| [Reader queue](scheduling.rs) | R2 | Taking the head removes exactly that reader from the pending set. A reader can be reactivated immediately. An empty queue has no pending reader. | Marks and queue agree at entry. The driver still has to service each removed reader. |
 | [WIT field names](names.rs) | R3 | For each supplied record field, the graph registers a write from the input slot on the supplied object at the guest's camel-case key. The same conversion generates the SDK name. | The interner preserves the supplied UTF-8 bytes. WIT traversal and object allocation remain outside the proof. |
 | [Argument admission](transfer.rs) | R3 | An absent WIT option adds null to the least closure. An omitted JavaScript argument adds undefined. Existing readers of the parameter see that distinction. | The entry visitor classifies the input and supplies its row. Runtime lifting and validation remain open. |
 | [Bound effects](transfer.rs) | R3 | For an allocated frame and supplied actions, `Transfer::apply` adds exactly the bound edges and takes the least closure with all seeds. Each affected reader stays subscribed or becomes pending. | Coverage starts at the slice of actions. Producing the slice and allocating all registers from HIR remain open. |
@@ -97,7 +98,7 @@ The counted accesses total O(A + S + ΔP). From empty rows, a constant bound on 
 | --- | --- | --- | --- |
 | [Descriptor rows](transfer.rs) | R2 | Each row stores distinct original descriptors, Qᵢ distinct exports and Dᵢ distinct consumers. Values occupy only the export log. | The count covers log entries. Allocated capacity and peak scratch space remain open. |
 | [Subscriptions](transfer.rs) | R3 | Each row retains at most one entry per reader. | The initial reader lists are unique. |
-| [Reader queue](scheduling.rs) | R2 | Canceled entries never outnumber live readers after insert, cancel or drain. | The bound counts deque entries in a valid queue. Bitmap storage and retained capacity are separate. |
+| [Pending work](scheduling.rs) | R2 | The queue contains no duplicate reader. | A reader can run again after removal. This bounds queue occupancy, leaving service cost open. |
 | [MIR queue](requirements.rs) | R2 | Each pending job and each waiting call occurs once. A pop removes the first job and releases its membership. Calls that wait for an argument come after every pending job, and the queue runs dry only when none is left. | The initial membership set agrees with the queue. A call that waited gets a context. |
 | [Weak tables](ephemeron.rs) | R2 | A full table gets room for twice its live entries, in at most eight buckets or four per live entry. | The collector clears the keys of dead entries. A table without insertions keeps its buckets. |
 
@@ -145,8 +146,7 @@ These are checks on the named operations. The last column names the contract exp
 | `Transfer::subscribe` | Insert a new consumer twice | Descriptor offers, work only |
 | `Transfer::subscribe` | Read each export twice | Descriptor reads, work only |
 | `watch` | Insert a reader that is already present | Subscriptions |
-| `Worklist::cancel` | Compact only once every entry is canceled | Reader queue, space only |
-| `Worklist::drain` | Return canceled entries | Reader waves |
+| `Worklist::take` | Leave the head marked after removing it | Reader queue |
 | `Queue::request` | Raise the demand without queuing its job | Return demand |
 | `Queue::revisit` | Queue the operation at the first-pass cursor | Operation revisits, work only |
 | `Queue::revisit` | Ignore a changed demand on a joined promise | Dependency routing |
@@ -171,6 +171,8 @@ These are checks on the named operations. The last column names the contract exp
 | `Bound::join` | Retain disagreeing refinements | Value order |
 | `Values::read` | Drop undefined when reading a missing key | Value order |
 | `fits_i32` | Accept the next larger exponent | Common bound |
+| `TypeTable::combined` | Drop a closed record, function or string alternative | Union representation |
+| `Values::layout` | Discard the tagged or shared carrier decision | Union representation |
 | `Values::access` | Treat a nonempty input as pending | Boundary policy |
 | `Elements::capacity` | Omit the header from the limit | Array capacity |
 | `ArrayExtent::dense` | Accept an unknown extent | Dense arrays |

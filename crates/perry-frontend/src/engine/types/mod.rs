@@ -1,5 +1,6 @@
 //! Immutable type IDs, alternative sets and projections.
 pub(super) mod arrays;
+mod choice;
 pub(super) mod context;
 mod fields;
 mod functions;
@@ -7,14 +8,13 @@ mod idx;
 mod literals;
 mod records;
 mod representation;
+pub(crate) use choice::{Body, UnionPlan};
 mod unions;
 mod values;
-use perry_mir::{AbsenceStorage, join::Monotone};
-mod rewrite;
-pub(super) use rewrite::{ChildPairs, Slot, TypeContext, try_map_slots};
+use perry_mir::join::Monotone;
 mod wit;
 use super::BitSet;
-use crate::{Absence, shapes};
+use crate::{Absence, TypeName};
 pub(crate) use idx::*;
 pub(crate) use literals::comparison;
 use perry_hir::types::Type as HirType;
@@ -23,46 +23,20 @@ use std::collections::HashMap;
 use unions::insert_type;
 pub(crate) use wit::WitView;
 
-#[derive(Clone, Copy)]
-struct TypeInfo {
-    kind: TyKind,
-    open: bool,
-    has_type_parameter: bool,
-    has_layout: bool,
-    has_tracked_array: bool,
-    may_store_promise: bool,
-    layout: Option<LocId>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum TypeKey {
-    Kind(TyKind),
-    Layout(TyKind, LocId),
-    // Mutable inputs retain their storage obligations when the current element equals
-    // that of a fixed array. Only undeclared inputs can grow from later writes.
-    ArrayInput { element: Ty, declared: bool },
-}
-
 #[derive(Default)]
 pub(crate) struct TypeTable {
-    entries: IdxVec<Ty, TypeInfo>,
-    kind_index: HashMap<TypeKey, Ty>,
+    entries: Interned<Ty, TyKind>,
     members: Interned<TypeListId, Box<[Ty]>>,
     properties: Interned<PropertiesId, Box<[ObjectProp]>>,
-    record_layouts: IdxVec<PropertiesId, Option<PropertiesId>>,
-    unions: Vec<Ty>,
     cases: Interned<CasesId, Box<[VariantCase]>>,
     names: Interned<NameId, Box<str>>,
     scratch: Vec<Ty>,
-    pub(crate) applications: HashMap<shapes::generics::InstanceKey, shapes::generics::Application>,
     wit_shapes: HashMap<wit::WitKey, Ty>,
-    /// The built-in generic types whose storage of absences is not fixed.
-    pub(in crate::engine) absence_storage: Vec<(shapes::TypeName, AbsenceStorage)>,
 }
 
 /// An interned list remains immutable while the table grows.
 #[derive(Clone, Copy)]
-pub(super) struct TypeItem(TypeListId, usize);
+pub(crate) struct TypeItem(TypeListId, usize);
 
 impl std::ops::Index<TypeItem> for TypeTable {
     type Output = Ty;
@@ -92,70 +66,17 @@ impl Ty {
 
 impl TypeTable {
     pub(crate) fn new() -> Self {
-        let mut table = Self {
-            kind_index: HashMap::with_capacity(64),
-            ..Self::default()
-        };
+        let mut table = Self::default();
         for kind in INITIAL_KINDS {
             table.intern_kind(kind);
         }
         table
     }
 
-    fn intern(&mut self, key: TypeKey) -> Ty {
-        if let Some(&ty) = self.kind_index.get(&key) {
-            return ty;
-        }
-        let (kind, layout) = match key {
-            TypeKey::Kind(kind) => (kind, None),
-            TypeKey::Layout(kind, loc) => (kind, Some(loc)),
-            TypeKey::ArrayInput { element, .. } => (TyKind::Array(element), None),
-        };
-        let mut open = matches!(kind, TyKind::Bottom | TyKind::Open | TyKind::TypeVar(_));
-        let mut may_store_promise = matches!(
-            kind,
-            TyKind::Promise(..) | TyKind::Named(_) | TyKind::Generic { .. }
-        );
-        let mut has_layout = layout.is_some() || kind.is_array_cell();
-        let mut has_tracked_array =
-            layout.is_some() || matches!(kind, TyKind::Cell {kind,..} if kind == CellKind::Array);
-        let mut has_type_parameter = matches!(kind, TyKind::TypeVar(_));
-        for child in self.children(kind) {
-            let meta = self.entries[child];
-            has_type_parameter |= meta.has_type_parameter;
-            if Self::stores_children(kind) {
-                has_layout |= meta.has_layout;
-                has_tracked_array |= meta.has_tracked_array;
-            }
-            if !matches!(kind, TyKind::Signature { .. }) {
-                open |= meta.open && !matches!(kind, TyKind::Caught(_));
-                may_store_promise |= meta.may_store_promise;
-            }
-        }
-        let ty = self.entries.push(TypeInfo {
-            kind,
-            layout,
-            open,
-            has_type_parameter,
-            has_layout,
-            has_tracked_array,
-            may_store_promise,
-        });
-        if matches!(kind, TyKind::Union(_)) && !has_type_parameter {
-            self.unions.push(ty);
-        }
-        self.kind_index.insert(key, ty);
-        ty
-    }
-
-    pub(crate) fn ids(&self) -> impl Iterator<Item = Ty> + use<> {
-        self.entries.ids()
-    }
-
     pub(crate) fn kind(&self, ty: Ty) -> TyKind {
-        self.entries[ty].kind
+        self.entries[ty]
     }
-    pub(super) fn items(
+    pub(crate) fn items(
         &self,
         list: TypeListId,
     ) -> impl ExactSizeIterator<Item = TypeItem> + Clone + use<> {
@@ -172,18 +93,6 @@ impl TypeTable {
     }
     pub(crate) fn object_slice(&self, id: PropertiesId) -> &[ObjectProp] {
         &self.properties[id]
-    }
-
-    pub(crate) fn record_layout(&self, id: PropertiesId) -> Option<PropertiesId> {
-        self.record_layouts.get(id).copied().flatten()
-    }
-
-    pub(crate) fn set_record_layout(&mut self, id: PropertiesId, layout: PropertiesId) {
-        *self.record_layouts.slot(id) = Some(layout);
-    }
-
-    pub(crate) fn take_unions(&mut self) -> Vec<Ty> {
-        std::mem::take(&mut self.unions)
     }
 
     pub(crate) fn named_field(
@@ -219,84 +128,11 @@ impl TypeTable {
     }
 
     fn intern_kind(&mut self, kind: TyKind) -> Ty {
-        self.intern(TypeKey::Kind(kind))
-    }
-
-    pub(crate) fn tracked_array(&self, ty: Ty) -> Option<LocId> {
-        self.entries[ty]
-            .layout
-            .filter(|_| matches!(self.kind(ty), TyKind::Array(_)))
-    }
-
-    pub(crate) fn tuple_layout(&self, ty: Ty) -> Option<LocId> {
-        self.entries[ty]
-            .layout
-            .filter(|_| matches!(self.kind(ty), TyKind::Tuple(_)))
-    }
-
-    pub(super) fn tuple_shape(&mut self, ty: Ty) -> Option<Ty> {
-        self.tuple_layout(ty)?;
-        Some(self.intern_kind(self.kind(ty)))
-    }
-
-    pub(super) fn has_layout(&self, ty: Ty) -> bool {
-        self.entries[ty].has_layout
-    }
-
-    pub(crate) fn has_tracked_array(&self, ty: Ty) -> bool {
-        self.entries[ty].has_tracked_array
-    }
-
-    pub(super) fn tracked_array_ty(&mut self, element: Ty, loc: LocId) -> Ty {
-        self.intern(TypeKey::Layout(TyKind::Array(element), loc))
-    }
-
-    pub(super) fn array_storage_loc(&self, ty: Ty) -> Option<LocId> {
-        match self.kind(ty) {
-            TyKind::Cell { loc, kind } if kind.is_array() => Some(loc),
-            _ => self.tracked_array(ty),
-        }
-    }
-
-    pub(crate) fn list_layout(&self, ty: Ty) -> Option<LocId> {
-        self.array_storage_loc(ty).or_else(|| self.tuple_layout(ty))
-    }
-
-    pub(super) fn array_at(&mut self, ty: Ty, loc: LocId) -> Ty {
-        match self.kind(ty) {
-            kind @ TyKind::Tuple(_) => self.intern(TypeKey::Layout(kind, loc)),
-            TyKind::Array(element) if self.tracked_array(ty).is_some() => {
-                self.tracked_array_ty(element, loc)
-            }
-            _ => self.cell(loc, CellKind::Array),
-        }
-    }
-
-    pub(super) fn array_at_state(&mut self, ty: Ty, state: Ty, loc: LocId) -> Ty {
-        if self.tracked_array(ty).is_some() {
-            self.tracked_array_ty(state, loc)
-        } else {
-            self.array_at(ty, loc)
-        }
-    }
-
-    pub(super) fn representation(&mut self, ty: Ty) -> Ty {
-        self.rewrite(ty, &mut |types, item| {
-            if types.tuple_layout(item).is_some() {
-                Some(types.intern_kind(types.kind(item)))
-            } else if types.tracked_array(item).is_some()
-                && let TyKind::Array(inner) = types.kind(item)
-            {
-                let inner = types.representation(inner);
-                Some(types.array(inner))
-            } else {
-                None
-            }
-        })
+        self.entries.insert(kind)
     }
 
     pub(crate) fn named(&mut self, ctx: &Context, name: &str) -> Ty {
-        self.intern_kind(TyKind::Named(shapes::TypeName::new(ctx, name.into())))
+        self.intern_kind(TyKind::Named(TypeName::new(ctx, name.into())))
     }
     pub(crate) fn caught_value(&mut self, reason: Ty) -> Ty {
         self.intern_kind(TyKind::Caught(reason))
@@ -315,13 +151,6 @@ impl TypeTable {
     pub(crate) fn array(&mut self, element: Ty) -> Ty {
         self.intern_kind(TyKind::Array(element))
     }
-    pub(super) fn array_storage_key(&mut self, element: Ty, declared: bool) -> Ty {
-        self.intern(TypeKey::ArrayInput { element, declared })
-    }
-
-    pub(crate) fn cell(&mut self, loc: LocId, kind: CellKind) -> Ty {
-        self.intern_kind(TyKind::Cell { loc, kind })
-    }
     pub(crate) fn promise(&mut self, inner: Ty) -> Ty {
         self.promise_rejecting(inner, Ty::BOXED_REASON)
     }
@@ -339,7 +168,7 @@ impl TypeTable {
     pub(crate) fn func(&mut self, identity: FuncIdentity) -> Ty {
         self.intern_kind(TyKind::Func(identity))
     }
-    pub(crate) fn class_constructor(&mut self, id: crate::source::ClassId) -> Ty {
+    pub(crate) fn class_constructor(&mut self, id: perry_input::ClassId) -> Ty {
         self.intern_kind(TyKind::ClassConstructor(id))
     }
 
@@ -355,14 +184,11 @@ impl TypeTable {
         let span = self.type_list(items);
         self.intern_kind(TyKind::Tuple(span))
     }
-    pub(crate) fn generic(&mut self, base: shapes::TypeName, args: &[Ty]) -> Ty {
+    pub(crate) fn generic(&mut self, base: TypeName, args: &[Ty]) -> Ty {
         let args = self.type_list(args);
-        self.generic_with_args(base, args)
-    }
-
-    pub(super) fn generic_with_args(&mut self, base: shapes::TypeName, args: TypeListId) -> Ty {
         self.intern_kind(TyKind::Generic { base, args })
     }
+
     pub(crate) fn property(&mut self, name: &str, ty: Ty, optional: bool) -> ObjectProp {
         ObjectProp {
             name: self.intern_name(name),
@@ -409,15 +235,7 @@ pub(in crate::engine) fn numeric_name(name: &str) -> bool {
 impl TypeTable {
     /// Whether the annotation `ty` fixes the layout of what it binds. Values decide the layout
     /// under an open annotation, such as `any`, `object` or `{}`, and one that admits a function.
-    pub(crate) fn fixes_layout(&self, ty: Ty) -> bool {
-        !self.is_open(ty) && !self.annotates_function(ty)
-    }
-
-    pub(in crate::engine) fn literal_context(&self, ty: Ty) -> Option<Ty> {
-        self.fixes_layout(ty).then_some(ty)
-    }
-
-    pub(crate) fn intern_symbol(&mut self, ctx: &Context, name: shapes::TypeName) -> NameId {
+    pub(crate) fn intern_symbol(&mut self, ctx: &Context, name: TypeName) -> NameId {
         self.intern_name(name.get(ctx))
     }
 
@@ -432,80 +250,18 @@ impl TypeTable {
         &self.members[span]
     }
 
-    pub(crate) fn integer_domain(
-        &self,
-        ctx: &Context,
-        decls: &shapes::Declarations<'_>,
-        ty: Ty,
-    ) -> Option<perry_contract::types::Integer> {
-        let TyKind::Named(name) = self.kind(ty) else {
-            return None;
-        };
-        decls.integer_spec(ctx, name)
-    }
-
-    fn normalize_atom(&self, ctx: &Context, decls: &shapes::Declarations<'_>, ty: Ty) -> Ty {
-        if ty == Ty::INT32
-            || self
-                .integer_domain(ctx, decls, ty)
-                .is_some_and(|domain| domain.bits() < 64)
-        {
-            Ty::NUMBER
-        } else {
-            self.widened(ty)
-        }
-    }
-
-    pub(crate) fn normalize_for_storage(
-        &mut self,
-        ctx: &Context,
-        decls: &shapes::Declarations<'_>,
-        ty: Ty,
-    ) -> Ty {
-        let TyKind::Union(span) = self.kind(ty) else {
-            return self.normalize_atom(ctx, decls, ty);
-        };
-        let mut flat = std::mem::take(&mut self.scratch);
-        flat.clear();
-        for &m in self.ty_slice(span) {
-            insert_type(&mut flat, self.normalize_atom(ctx, decls, m));
-        }
-        let res = unions::intern(self, &flat);
-        self.scratch = flat;
-        res
-    }
-
-    pub(crate) fn is_nullish_only(&self, ty: Ty) -> bool {
-        self.alternatives(&ty)
-            .iter()
-            .all(|ty| ty.absence().is_some())
-    }
-
-    pub(crate) fn may_be_undefined(&self, ty: Ty) -> bool {
-        self.may_be_absent(ty, Absence::Undefined)
-    }
-
-    pub(in crate::engine) fn may_be_absent(&self, ty: Ty, states: Absence) -> bool {
-        self.alternatives(&ty).iter().any(|&member| {
-            matches!(
-                self.kind(member),
-                TyKind::Dynamic
-                    | TyKind::Open
-                    | TyKind::Bottom
-                    | TyKind::Caught(_)
-                    | TyKind::BoxedReason
-                    | TyKind::TypeVar(_)
-                    | TyKind::WitCarrier(_)
-            ) || member.absence_in(states).is_some()
-        })
-    }
-
     pub(crate) fn strip_nullish(&mut self, ty: Ty) -> (Ty, Option<Absence>) {
         self.partition_absences(ty, Absence::Both)
     }
 
     pub(crate) fn with_absences(&mut self, ty: Ty, states: impl Into<Option<Absence>>) -> Ty {
-        fields::with_absences(self, ty, states.into())
+        match states.into() {
+            None => ty,
+            _ if ty == Ty::BOTTOM => ty,
+            Some(Absence::Undefined) => self.union(&[ty, Ty::VOID]),
+            Some(Absence::Null) => self.union(&[ty, Ty::NULL]),
+            Some(Absence::Both) => self.union(&[ty, Ty::VOID, Ty::NULL]),
+        }
     }
 
     pub(crate) fn exclude_absences(&mut self, ty: Ty, excluded: Absence) -> Ty {
@@ -529,7 +285,7 @@ impl TypeTable {
                 .filter(Ty::excluding(excluded, &mut removed)),
         );
         let result = if removed.is_some() {
-            unions::intern(self, &kept)
+            self.intern_alternatives(&kept)
         } else {
             ty
         };
@@ -537,145 +293,11 @@ impl TypeTable {
         (result, removed)
     }
 
-    pub(crate) fn children(&self, kind: TyKind) -> impl Iterator<Item = Ty> {
-        let (items, properties, last) = kind.components(self);
-        let cases = match kind {
-            TyKind::Variant(id) => self.variant_cases(id),
-            _ => &[],
-        };
-        items
-            .iter()
-            .copied()
-            .chain(properties.iter().map(|p| p.ty))
-            .chain(cases.iter().filter_map(|(_, ty)| *ty))
-            .chain(last)
-    }
-
-    pub(super) fn any_child(&self, ty: Ty, f: &mut impl FnMut(Ty) -> bool) -> bool {
-        let kind = self.kind(ty);
-        Self::stores_children(kind) && self.children(kind).any(f)
-    }
-
-    fn stores_children(kind: TyKind) -> bool {
-        !matches!(
-            kind,
-            TyKind::Signature { .. } | TyKind::Variant(_) | TyKind::Caught(_)
-        )
-    }
-
-    pub(super) fn may_store_promise(&self, ty: Ty) -> bool {
-        self.entries[ty].may_store_promise
-    }
-
-    pub(crate) fn is_open(&self, ty: Ty) -> bool {
-        self.entries[ty].open
-    }
-
-    fn any_with_cells(
-        &self,
-        ty: Ty,
-        resolve: &mut impl FnMut(LocId) -> (LocId, Ty),
-        visiting: &mut Vec<LocId>,
-        seen: &mut BitSet,
-        on_cell: &impl Fn(LocId, CellKind, Ty) -> Option<bool>,
-        on_leaf: &impl Fn(TyKind) -> bool,
-    ) -> bool {
-        let kind = self.kind(ty);
-        if on_leaf(kind) {
-            return true;
-        }
-        let cell = match kind {
-            TyKind::Cell { loc, kind: ck } => Some((loc, ck)),
-            _ => self.tracked_array(ty).map(|loc| (loc, CellKind::Array)),
-        };
-        if let Some((loc, ck)) = cell {
-            let (loc, elem) = resolve(loc);
-            if let Some(res) = on_cell(loc, ck, elem) {
-                return res;
-            }
-            if visiting.contains(&loc) {
-                return on_leaf(TyKind::Open);
-            }
-            visiting.push(loc);
-            let hit = self.any_with_cells(elem, resolve, visiting, seen, on_cell, on_leaf);
-            visiting.pop();
-            return hit;
-        }
-        if visiting.is_empty() && !seen.insert(ty.index()) {
-            return false;
-        }
-        self.any_child(ty, &mut |c| {
-            self.any_with_cells(c, resolve, visiting, seen, on_cell, on_leaf)
-        })
-    }
-
-    pub(crate) fn is_json_encodable_union(&self, ty: Ty, locations: &IdxVec<LocId, Ty>) -> bool {
-        let TyKind::Union(span) = self.kind(ty) else {
-            return false;
-        };
-        self.ty_slice(span)
-            .iter()
-            .filter(|&&m| m.absence().is_none())
-            .nth(1)
-            .is_some()
-            && !self.any_with_cells(
-                ty,
-                &mut |loc| (loc, locations[loc]),
-                &mut Vec::new(),
-                &mut BitSet::default(),
-                &|_, kind, _| kind.is_promise().then_some(true),
-                &|kind| {
-                    use crate::engine::types::TyKind::*;
-                    match kind {
-                        Object { props, index } => {
-                            self.object_slice(props).is_empty() && index.is_none()
-                        }
-                        Null | Void | Boolean | Number | Int32 | String | Dynamic | Literal(_) => {
-                            false
-                        }
-                        Array(_) | Cell { .. } | Tuple(_) | Union(_) => false,
-                        _ => true,
-                    }
-                },
-            )
-    }
-
-    pub(crate) fn is_open_with(
-        &self,
-        ty: Ty,
-        mut resolve: impl FnMut(LocId) -> (LocId, Ty),
-    ) -> bool {
-        self.any_with_cells(
-            ty,
-            &mut resolve,
-            &mut Vec::new(),
-            &mut BitSet::default(),
-            &|_, kind, elem| (kind.is_promise() && elem == Ty::BOTTOM).then_some(false),
-            &|k| matches!(k, TyKind::Bottom | TyKind::Open | TyKind::TypeVar(_)),
-        )
-    }
-
     pub(crate) fn is_promise_ty(&self, ty: Ty) -> bool {
         match self.kind(ty) {
             TyKind::Union(span) => self.ty_slice(span).iter().any(|&m| self.is_promise_ty(m)),
             kind => kind.is_promise(),
         }
-    }
-
-    pub(crate) fn contains_cell(
-        &self,
-        ty: Ty,
-        target: LocId,
-        mut resolve: impl FnMut(LocId) -> (LocId, Ty),
-    ) -> bool {
-        self.any_with_cells(
-            ty,
-            &mut resolve,
-            &mut Vec::new(),
-            &mut BitSet::default(),
-            &|loc, _, _| (loc == target).then_some(true),
-            &|_| false,
-        )
     }
 
     pub(crate) fn intern_hir(&mut self, ctx: &Context, ty: &HirType, explicit: bool) -> Ty {
@@ -692,11 +314,11 @@ impl TypeTable {
             HirType::String => Ty::STRING,
             HirType::Symbol => Ty::SYMBOL,
             HirType::TypeVar(name) => {
-                self.intern_kind(TyKind::TypeVar(shapes::TypeName::new(ctx, name.clone())))
+                self.intern_kind(TyKind::TypeVar(TypeName::new(ctx, name.clone())))
             }
             HirType::StringLiteral(value) => self.literal(ctx, value),
             HirType::Named(name) => {
-                let id = shapes::TypeName::new(ctx, name.clone());
+                let id = TypeName::new(ctx, name.clone());
                 self.wit_shapes
                     .get(&wit::WitKey::Local(id))
                     .copied()
@@ -743,7 +365,7 @@ impl TypeTable {
                 self.union(&items)
             }
             HirType::Generic { base, type_args } => {
-                let base_id = shapes::TypeName::new(ctx, base.clone());
+                let base_id = TypeName::new(ctx, base.clone());
                 let args: Vec<Ty> = type_args
                     .iter()
                     .map(|a| self.intern_hir(ctx, a, explicit))
@@ -779,98 +401,18 @@ impl TypeTable {
             }
         }
     }
-
-    pub(crate) fn substitute(&mut self, ty: Ty, bindings: &[(shapes::TypeName, Ty)]) -> Ty {
-        if bindings.is_empty() {
-            return ty;
-        }
-        self.substitute_with(ty, |_, name| {
-            bindings.iter().find(|(p, _)| *p == name).map(|&(_, ty)| ty)
-        })
-    }
-    pub(super) fn substitute_with(
-        &mut self,
-        ty: Ty,
-        binding: impl Fn(&Self, shapes::TypeName) -> Option<Ty>,
-    ) -> Ty {
-        self.rewrite(ty, &mut |types, ty| match types.kind(ty) {
-            TyKind::TypeVar(name) | TyKind::Named(name) => binding(types, name),
-            _ => None,
-        })
-    }
-
-    pub(super) fn rewrite(
-        &mut self,
-        ty: Ty,
-        replace: &mut impl FnMut(&mut TypeTable, Ty) -> Option<Ty>,
-    ) -> Ty {
-        // A tuple can have a list layout as well as layouts in its slots.
-        let tuple = self.tuple_layout(ty).is_some();
-        if !tuple && let Some(bound) = replace(self, ty) {
-            return bound;
-        }
-        let result = self.map_children(ty, |table, child| table.rewrite(child, replace));
-        if tuple {
-            replace(self, result).unwrap_or(result)
-        } else {
-            result
-        }
-    }
-
-    fn any_descendant(
-        &self,
-        ty: Ty,
-        visited: &mut BitSet,
-        predicate: &impl Fn(Ty) -> bool,
-    ) -> bool {
-        visited.insert(ty.index())
-            && (predicate(ty)
-                || self.any_child(ty, &mut |child| {
-                    self.any_descendant(child, visited, predicate)
-                }))
-    }
-
-    pub(crate) fn contains_ty(&self, haystack: Ty, needle: Ty) -> bool {
-        self.any_descendant(haystack, &mut BitSet::default(), &|ty| ty == needle)
-    }
-}
-
-pub(crate) fn func_tag(ident: FuncIdentity) -> String {
-    match ident.capture_owner {
-        CaptureOwner::None => format!("fn_{}", ident.template.index()),
-        CaptureOwner::Instance(owner) => format!("fn_{}_{}", ident.template.index(), owner.index()),
-        CaptureOwner::Template(owner, None) => {
-            format!("fn_{}_t{}", ident.template.index(), owner.index())
-        }
-        CaptureOwner::Template(owner, Some(receiver)) => {
-            let (kind, id) = match receiver {
-                Receiver::Class(id) => ("c", id.index()),
-                Receiver::Object(ty) => ("o", ty.index()),
-            };
-            format!(
-                "fn_{}_t{}_{kind}{id}",
-                ident.template.index(),
-                owner.index()
-            )
-        }
-    }
 }
 
 #[test]
 fn scalar_bounds_preserve_bits_and_context() {
     use perry_mir::domain::{Access, Boundary, Values};
-    let ctx = Context::new();
-    let world = crate::wit::WorldTypes::default();
-    let declarations =
-        shapes::Declarations::new(&ctx, &[], &[], &[], &[], &world, &Default::default()).unwrap();
     let mut types = TypeTable::new();
     let yes = types.boolean_literal(true);
     let no = types.boolean_literal(false);
-    assert_eq!(
-        types.normalize_for_storage(&ctx, &declarations, yes),
-        Ty::BOOLEAN,
-        "unwidened boolean literal"
-    );
+    assert!(matches!(
+        types.plan(&[yes], &BitSet::default()).body,
+        Body::One(Ty::BOOLEAN)
+    ));
     let alternatives = types.join(yes, no);
     assert_eq!(types.values(alternatives), types.values(Ty::BOOLEAN));
     assert_eq!(types.union(&[no, yes, no]), alternatives);
@@ -945,4 +487,136 @@ fn scalar_bounds_preserve_bits_and_context() {
     let members = types.join(child, parent);
     assert_eq!(types.join(members, parent), members);
     assert_eq!(types.join(child, members), members);
+}
+
+#[test]
+fn unmatched_parameters_never_consume_a_result() {
+    let mut types = TypeTable::new();
+    let mut signature = |params: &[Ty], result| {
+        let params = params
+            .iter()
+            .map(|&ty| types.property("x", ty, false))
+            .collect::<Vec<_>>();
+        TyKind::Signature {
+            params: types.intern_properties(&params),
+            result,
+            is_async: false,
+            is_generator: false,
+        }
+    };
+    let long = signature(&[Ty::NUMBER, Ty::BOOLEAN], Ty::STRING);
+    let short = signature(&[Ty::INT32], Ty::VOID);
+    let slots = |signature| match signature {
+        TyKind::Signature { params, result, .. } => (types.object_slice(params), result),
+        _ => unreachable!(),
+    };
+    let (a, ar) = slots(long);
+    let (b, br) = slots(short);
+    assert_eq!(a.len(), 2);
+    assert_eq!(b.len(), 1);
+    assert!(
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| (x.ty, y.ty))
+            .chain([(ar, br)])
+            .eq([(Ty::NUMBER, Ty::INT32), (Ty::STRING, Ty::VOID)])
+    );
+    assert!(
+        b.iter()
+            .zip(a)
+            .map(|(_, x)| x.ty)
+            .chain([ar])
+            .eq([Ty::NUMBER, Ty::STRING])
+    );
+}
+
+#[test]
+fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
+    let mut types = TypeTable::new();
+    let id = types.property("id", Ty::NUMBER, false);
+    let label = types.property("label", Ty::STRING, true);
+    let extra = types.property("extra", Ty::BOOLEAN, false);
+    let left = types.object(&[id, label], None);
+    let right = types.object(&[label, id], None);
+    let merged = |types: &mut TypeTable, a, b| {
+        let joined = types.join(a, b);
+        let rows: Vec<_> = types
+            .alternatives(&joined)
+            .iter()
+            .map(|&id| types.closed_record(id).unwrap())
+            .collect();
+        types.merge_records(&rows)
+    };
+    assert_eq!(
+        merged(&mut types, left, right),
+        types.closed_record(left).unwrap()
+    );
+    let missing_label = types.property("label", Ty::NULL, true);
+    let missing_id = types.property("id", Ty::NULL, false);
+    let a = types.object(&[id, missing_label], None);
+    let b = types.object(&[label, missing_id], None);
+    for (first, second) in [(a, b), (b, a)] {
+        let props = merged(&mut types, first, second);
+        let fields = types.object_slice(props);
+        for expected in [label, id] {
+            let actual = fields.iter().find(|f| f.name == expected.name).unwrap();
+            assert_eq!(actual.optional, expected.optional);
+            let cases = types.alternatives(&actual.ty);
+            assert!(
+                cases.contains(&expected.ty),
+                "lost present field {expected:?} in {cases:?}"
+            );
+            assert!(cases.contains(&Ty::NULL), "lost absent field in {cases:?}");
+        }
+    }
+
+    let more = types.object(&[extra, label, id], None);
+    let combined = merged(&mut types, left, more);
+    assert!(
+        types
+            .matching_field(combined, 0, extra.name)
+            .unwrap()
+            .1
+            .optional
+    );
+    assert_ne!(combined, types.closed_record(left).unwrap());
+    let mut required = label;
+    required.optional = false;
+    required.readonly = true;
+    let required = types.object(&[required, id], None);
+    let combined = merged(&mut types, left, required);
+    let common = types.matching_field(combined, 0, label.name).unwrap().1;
+    assert!(common.optional && common.readonly);
+    assert_ne!(types.closed_record(left), types.closed_record(required));
+
+    let a = types.object(&[id, label], Some(Ty::INT32));
+    let b = types.object(&[extra, id], Some(Ty::DYNAMIC));
+    let TyKind::Object {
+        props: left,
+        index: Some(a_index),
+    } = types.kind(a)
+    else {
+        panic!()
+    };
+    let TyKind::Object {
+        props: right,
+        index: Some(b_index),
+    } = types.kind(b)
+    else {
+        panic!()
+    };
+    let mut projected = types.object_slice(left).to_vec();
+    let mut pairs = Vec::new();
+    for (i, prop) in projected.iter_mut().enumerate() {
+        if let Some((_, target)) = types.matching_field(right, i, prop.name) {
+            pairs.push((prop.ty, target.ty));
+            prop.ty = target.ty;
+        }
+    }
+    pairs.push((a_index, b_index));
+    assert_eq!(pairs, [(Ty::NUMBER, Ty::NUMBER), (Ty::INT32, Ty::DYNAMIC)]);
+    assert_eq!(
+        types.object(&projected, Some(b_index)),
+        types.object(&[id, label], Some(Ty::DYNAMIC))
+    );
 }

@@ -1,6 +1,6 @@
 //! Literal types and statically decidable JavaScript tests.
 use super::{ScalarEquality, Ty, TyKind, TypeTable, known, scalar_equality};
-use crate::shapes;
+use crate::TypeName;
 use perry_hir::ir::CompareOp;
 use perry_mir::CompareKind;
 use pliron::context::Context;
@@ -163,7 +163,7 @@ impl TypeTable {
     }
 
     pub(crate) fn literal(&mut self, ctx: &Context, value: impl Into<String>) -> Ty {
-        self.intern_kind(TyKind::Literal(shapes::TypeName::new(ctx, value.into())))
+        self.intern_kind(TyKind::Literal(TypeName::new(ctx, value.into())))
     }
 }
 

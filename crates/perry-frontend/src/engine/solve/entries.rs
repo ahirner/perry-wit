@@ -1,13 +1,9 @@
 use super::{
-    ClassId, InstanceId, InventoryId, Kernel, Program, TemplateId, Ty, Value,
-    property::Provenance,
-    transfer::{Input, WitField},
+    ClassId, InstanceId, InventoryId, Kernel, Program, TemplateId, Ty, Value, property::Provenance,
+    transfer::Input,
 };
-use crate::{
-    engine::types::WitView,
-    hir_compat::{ExportDeclaration, ResourceClasses, Target, Witnesses},
-    wit::WitValue,
-};
+use crate::engine::types::WitView;
+use perry_input::{ExportDeclaration, ResourceClasses, Target, Witnesses, wit::WitValue};
 use perry_wit_diagnostics::Result;
 use wit_parser::{Type, TypeDefKind};
 
@@ -39,7 +35,7 @@ impl Program<'_, '_> {
         let count = self.code[id].as_ref().unwrap().parameters.len();
         for index in 0..count {
             let code = self.code[id].as_ref().unwrap();
-            let slot = graph.frames[owner].parameter(code, index).unwrap();
+            let slot = graph.parameter(owner, code, index);
             match decl {
                 ExportDeclaration::Function(f, _) => match f.function.params.get(index) {
                     Some(param) => self.input(
@@ -90,7 +86,7 @@ impl Program<'_, '_> {
             Some(TypeDefKind::Record(record)) => {
                 let object = graph.object();
                 for field in &record.fields {
-                    let child = graph.slot();
+                    let child = graph.record_input(object, &field.name, self.types);
                     self.input(
                         graph,
                         child,
@@ -98,15 +94,6 @@ impl Program<'_, '_> {
                             ty: field.ty,
                             ..value
                         },
-                    );
-                    graph.rows.record_field(
-                        &mut graph.history,
-                        WitField {
-                            object,
-                            name: &field.name,
-                            source: child,
-                        },
-                        self.types,
                     );
                 }
                 Provenance::one(object)

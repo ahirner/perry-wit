@@ -2,16 +2,13 @@
 mod binding;
 mod entries;
 mod events;
+mod execution;
 mod input;
-mod ir;
 mod kernel;
 mod log;
 mod member;
-mod output;
 mod property;
-mod protocol;
 mod root;
-mod runtime;
 mod scheduling;
 mod sites;
 mod transfer;
@@ -27,63 +24,51 @@ mod tests;
 
 use super::{
     BitSet,
-    boundary::{Home, Homes, ModuleIndex},
     types::{
-        BoxedId, ClassId, Idx, IdxVec, InstanceId, InventoryId, InvocationId, LocId, LocalIdx,
-        Pool, TemplateId, Ty, TypeTable,
+        BoxedId, Idx, IdxVec, InstanceId, InventoryId, InvocationId, LocId, LocalIdx, Pool,
+        TemplateId, Ty, TypeTable,
     },
 };
-use crate::{
-    hir_compat::{self, SourceWitness, Witnesses},
-    narrowing::{Delivery, Execution},
-    shapes::Declarations,
-    source::{Bodies, ClassHome},
-};
-use events::{DynamicSource, Reader};
-pub(crate) use ir::*;
+use events::Reader;
+use input::ModuleIndex;
 use kernel::Kernel;
-pub(crate) use output::{ExceptionDisplays, ProgramFlags};
 use perry_hir::types::LocalId;
+use perry_input::{Bodies, ClassHome, ClassId, SourceModule, SourceWitness, Witnesses};
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::context::Context;
 use property::{Provenance, Value};
-pub(crate) use protocol::{IteratorTargets, Runtime};
 pub(crate) use root::ExportRoot;
 use root::export_root;
-pub(crate) use runtime::GeneratedCalls;
 use rustc_hash::FxHashMap as HashMap;
 use scheduling::Worklist;
-pub(crate) use sites::Invocation;
-pub(super) use sites::PropertyCall;
 
 struct Program<'h, 'a> {
     ctx: &'a Context,
-    hir: &'h Bodies,
     index: ModuleIndex<'h>,
-    decls: &'a Declarations<'a>,
     types: &'a mut TypeTable,
     code: IdxVec<TemplateId, Option<input::Summary>>,
 }
 
-pub(crate) fn specialize<'h, 'r: 'h>(
-    ctx: &Context,
-    hir: &'h Bodies,
-    (witnesses, resources): (Vec<SourceWitness<'r>>, hir_compat::ResourceClasses<ClassId>),
-    index: ModuleIndex<'h>,
-    decls: &Declarations,
-    types: &mut TypeTable,
-) -> Result<(
-    super::Specialization<'h>,
-    Witnesses<'r, perry_hir::types::FuncId>,
-)> {
-    let mut program = Program {
-        ctx,
-        hir,
-        code: index.views.map(|_| None),
-        index,
-        decls,
-        types,
-    };
+impl<'h, 'a> Program<'h, 'a> {
+    fn new(ctx: &'a Context, bodies: &'h Bodies, types: &'a mut TypeTable) -> Self {
+        let index = ModuleIndex::new(bodies);
+        Self {
+            ctx,
+            code: index.empty_bodies(),
+            index,
+            types,
+        }
+    }
+}
+
+pub(crate) fn analyze<'r>(
+    ctx: &mut Context,
+    source: SourceModule<'_>,
+    witnesses: Vec<SourceWitness<'r>>,
+) -> Result<crate::LoweredProgram<'r>> {
+    let resources = source.resources;
+    let mut types = TypeTable::new();
+    let mut program = Program::new(ctx, &source.bodies, &mut types);
     let mut graph = Kernel::default();
     let roots = witnesses
         .into_iter()
@@ -124,7 +109,7 @@ impl<'h> Program<'h, '_> {
             *slot = Some(input::Summary::from_hir(
                 self.ctx,
                 self.types,
-                &mut self.index,
+                &self.index,
                 template,
             )?);
         }
@@ -132,23 +117,20 @@ impl<'h> Program<'h, '_> {
     }
 
     fn close(&mut self, graph: &mut Kernel) -> Result<()> {
-        let mut wave = std::collections::VecDeque::new();
-        while !graph.rows.ready.is_empty() {
-            graph.rows.ready.drain(&mut wave);
-            for reader in wave.drain(..) {
-                self.evaluate(reader, graph)?;
-            }
+        while let Some(activation) = graph.activate() {
+            self.evaluate(activation, graph)?;
         }
         Ok(())
     }
 
-    fn evaluate(&mut self, reader: Reader, graph: &mut Kernel) -> Result<()> {
-        let Reader::Body(owner) = reader else {
-            unimplemented!("activate a captured callback")
-        };
-        let template = graph.frames[owner].template;
+    fn evaluate(&mut self, activation: kernel::Activation, graph: &mut Kernel) -> Result<()> {
+        let kernel::Activation {
+            owner,
+            template,
+            bound_calls,
+        } = activation;
         let calls = self.code[template].as_ref().unwrap().calls.len();
-        for i in graph.frames[owner].calls.len()..calls {
+        for i in bound_calls..calls {
             let called = self.code[template].as_ref().unwrap().calls[i].callee;
             let callee = self.enter(graph, called, Some(owner))?;
             let site = &self.code[template].as_ref().unwrap().calls[i];
@@ -160,8 +142,8 @@ impl<'h> Program<'h, '_> {
     fn export(
         &self,
         _graph: &Kernel,
-        _declaration: &hir_compat::ExportDeclaration<'_>,
-        _target: hir_compat::Target<InstanceId>,
+        _declaration: &perry_input::ExportDeclaration<'_>,
+        _target: perry_input::Target<InstanceId>,
     ) -> Result<kernel::Root> {
         unimplemented!("resolve the WIT declaration against the closed graph")
     }
@@ -170,10 +152,7 @@ impl<'h> Program<'h, '_> {
         self,
         _graph: Kernel,
         _bindings: Witnesses<'r, ExportRoot>,
-    ) -> Result<(
-        super::Specialization<'h>,
-        Witnesses<'r, perry_hir::types::FuncId>,
-    )> {
+    ) -> Result<crate::LoweredProgram<'r>> {
         unimplemented!("select typed MIR sites from closed facts")
     }
 }

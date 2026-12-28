@@ -1,10 +1,10 @@
 //! Source-level inference types of resolved WIT values.
 use super::*;
-use crate::wit::{WitValue, WorldTypes};
 use perry_contract::{
     names::{NamedType, canonical_type},
     types::{Contract, Scalar, project},
 };
+use perry_input::wit::WitValue;
 use wit_parser::Type;
 
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
@@ -17,7 +17,7 @@ pub(crate) enum WitView {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum WitKey {
-    Local(shapes::TypeName),
+    Local(TypeName),
     Type {
         resolve: *const wit_parser::Resolve,
         ty: Type,
@@ -81,32 +81,10 @@ impl TypeTable {
             | TyKind::WitCarrier(_)
             | TyKind::ClassInst(_)
             | TyKind::Cell { .. } => {
-                let input = self.generic(shapes::TypeName::new(ctx, "WitInput".into()), &[present]);
+                let input = self.generic(TypeName::new(ctx, "WitInput".into()), &[present]);
                 self.with_absences(input, absent)
             }
             _ => ty,
-        }
-    }
-
-    /// Bind nominal declarations before projecting futures whose payloads can name them.
-    pub(in crate::engine) fn bind_imports(
-        &mut self,
-        ctx: &Context,
-        decls: &shapes::Declarations<'_>,
-    ) {
-        let mut definitions = Vec::new();
-        for (name, value) in decls.imported_types() {
-            if WitView::reference(value) == WitView::Reference {
-                let ty = self.intern_kind(TyKind::Named(name));
-                self.wit_shapes
-                    .insert(WitKey::new(value, WitView::Reference), ty);
-            } else if perry_contract::is_future(value.resolve, value.ty) {
-                definitions.push((name, value));
-            }
-        }
-        for (name, value) in definitions {
-            let ty = self.wit_type(ctx, value, WitView::Definition);
-            self.wit_shapes.insert(WitKey::Local(name), ty);
         }
     }
 
@@ -185,10 +163,7 @@ impl TypeTable {
             Contract::Bytes => self.named(ctx, "Uint8Array"),
             Contract::ByteStream => {
                 let bytes = self.named(ctx, "Uint8Array");
-                self.generic(
-                    shapes::TypeName::new(ctx, "ReadableStream".into()),
-                    &[bytes],
-                )
+                self.generic(TypeName::new(ctx, "ReadableStream".into()), &[bytes])
             }
             Contract::Future(item) => {
                 let value = item.unwrap_or(Ty::VOID);
@@ -235,7 +210,7 @@ impl TypeTable {
             Contract::Variant(_, cases) if view == WitView::Boundary => {
                 let cases: Vec<_> = cases
                     .into_iter()
-                    .map(|(tag, payload)| (shapes::TypeName::new(ctx, tag.into()), payload))
+                    .map(|(tag, payload)| (TypeName::new(ctx, tag.into()), payload))
                     .collect();
                 let cases = self.cases.intern(cases.as_slice());
                 self.intern_kind(TyKind::Variant(cases))
@@ -264,30 +239,5 @@ impl TypeTable {
         };
         self.wit_shapes.insert(key, ty);
         ty
-    }
-
-    pub(crate) fn intern_imports(&mut self, ctx: &Context, world: &WorldTypes<'_>) {
-        for signature in world.signatures() {
-            let Some(params) = &signature.abi_params else {
-                continue;
-            };
-            for &value in params {
-                self.wit_type(ctx, value, WitView::Input);
-            }
-            if let Some(value) = signature.result {
-                self.wit_type(ctx, value, WitView::Boundary);
-            }
-        }
-    }
-
-    pub(crate) fn boundary_type(
-        &self,
-        value: WitValue<'_>,
-        view: WitView,
-    ) -> perry_wit_diagnostics::Result<Ty> {
-        self.wit_shapes
-            .get(&WitKey::new(value, view))
-            .copied()
-            .ok_or_else(|| perry_wit_diagnostics::internal!("missing WIT import type"))
     }
 }

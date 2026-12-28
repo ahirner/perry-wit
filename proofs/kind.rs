@@ -21,7 +21,7 @@ impl TyKind {
                 &&& (c is Callable) == (self is Func || self is ClassConstructor || self is Signature)
                 &&& (c is Promise) == (self is Promise || (self matches TyKind::Cell {kind,..} && kind is Promise))
                 &&& (c is List || c is Promise) == (self is Cell || self is Promise || self is Tuple || self is Array)
-                &&& c !is Open && c !is Dynamic
+                &&& c !is Open && c !is Dynamic && c !is Tagged
             } else { true }
     }
 }

@@ -12,10 +12,12 @@ macro_rules! checked {
 
 extern crate self as perry_mir;
 extern crate self as perry_hir;
+extern crate self as perry_input;
+use hir_compat::Target;
 extern crate self as perry_contract;
 checked!(names, "../crates/perry-contract/src/names/case.rs","names.rs");
 #[path = "hir.rs"] mod ir;
-checked!(reference, "../crates/perry-frontend/src/hir_compat/reference.rs", "reference.rs");
+checked!(reference, "../crates/perry-input/src/hir_compat/reference.rs", "reference.rs");
 extern crate self as pliron;
 use crate as engine;
 use crate as solve;
@@ -24,8 +26,10 @@ mod adapters;
 checked!(kind, "../crates/perry-frontend/src/engine/types/idx/observe.rs", "kind.rs");
 checked!(values, "../crates/perry-frontend/src/engine/types/values.rs", "values.rs");
 checked!(unions, "../crates/perry-frontend/src/engine/types/unions.rs", "unions.rs");
-type VariantCase=(shapes::TypeName,Option<Ty>);
+type VariantCase=(TypeName,Option<Ty>);
 checked!(representation, "../crates/perry-frontend/src/engine/types/representation.rs", "representation.rs");
+use json::TypeOf;
+checked!(choice, "../crates/perry-frontend/src/engine/types/choice.rs", "choice.rs");
 checked!(literal, "../crates/perry-frontend/src/engine/types/context.rs", "context.rs");
 mod law;
 checked!(relation, "../crates/perry-frontend/src/engine/relation.rs", "relations.rs");
@@ -39,7 +43,7 @@ pub open spec fn space() -> bool { !cfg!(ignore_space) }
 
 checked!(join, "../runtime/abi/src/join.rs", "join.rs");
 checked!(domain, "../crates/perry-mir/src/domain.rs", "domain.rs");
-checked!(execution, "../crates/perry-frontend/src/narrowing/execution.rs", "execution.rs");
+checked!(execution, "../crates/perry-frontend/src/engine/solve/execution.rs", "execution.rs");
 use execution::{Delivery, Execution};
 checked!(events, "../crates/perry-frontend/src/engine/solve/events.rs");
 checked!(property, "../crates/perry-frontend/src/engine/solve/property.rs", "property.rs");
@@ -58,7 +62,7 @@ type ClassHome = u32;
 type BoxedId = u32;
 mod sites { pub(super) use crate::{adapters::Invocation, binding::{Actuals,supplied}}; pub(crate) type Site = (); pub(crate) type ArgumentPack = u32; }
 mod wit { pub(crate) type ResourceId = u32; }
-checked!(hir_compat, "../crates/perry-frontend/src/hir_compat/target.rs");
+checked!(hir_compat, "../crates/perry-input/src/hir_compat/target.rs");
 checked!(root, "../crates/perry-frontend/src/engine/solve/root.rs");
 use root::ExportRoot;
 use root::export_root;

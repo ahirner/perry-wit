@@ -1,5 +1,5 @@
 #![verus::trusted]
-pub(crate) mod shapes { pub(crate) type TypeName = u32; }
+pub(crate) type TypeName = u32;
 pub(crate) mod source { pub(crate) use crate::ClassId; }
 pub(crate) type CasesId = u32;
 pub(crate) type ClassInstId = u32;
@@ -46,6 +46,16 @@ impl<I, T> View for IdxVec<I, T> {
 }
 impl<I, T> Default for IdxVec<I, T> {
     fn default() -> Self { IdxVec { data: Vec::new(), key: PhantomData } }
+}
+impl<T> IdxVec<InventoryId, T> {
+    pub fn push(&mut self, value: T) -> (id: InventoryId)
+        requires old(self)@.len() <= u32::MAX,
+        ensures id.0 == old(self)@.len(), final(self)@ == old(self)@.push(value),
+    {
+        let id = InventoryId(self.data.len() as u32);
+        self.data.push(value);
+        id
+    }
 }
 impl<I: Idx, T> IndexSpecImpl<I> for IdxVec<I, T> {
     open spec fn index_req(&self, i: &I) -> bool { i.at() < self@.len() }

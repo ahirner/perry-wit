@@ -1,5 +1,5 @@
 use crate::engine::types::{InstanceId, Ty, TypeListId};
-use crate::hir_compat::Target;
+use perry_input::Target;
 
 pub(crate) enum ExportRoot {
     Function(InstanceId),

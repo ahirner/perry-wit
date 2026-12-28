@@ -293,8 +293,8 @@ async function inventory(repository, compiler) {
   const globals = new Map();
   for (const [group, label] of GLOBALS) globals.set(group, [...(globals.get(group) ?? []), label]);
 
-  const lower = join(repository, 'crates/perry-frontend/src/lower');
-  const table = await readFile(join(repository, 'crates/perry-frontend/src/engine/boundary/table.rs'), 'utf8');
+  const input = join(repository, 'crates/perry-input/src');
+  const table = await readFile(join(input, 'intrinsics.rs'), 'utf8');
   const objects = await readFile(join(repository, 'runtime/abi/src/builtin.rs'), 'utf8');
   const receivers = new Map([...objects.matchAll(/^\s*\w+ "([^"]+)"(?: \| "[^"]+")* => (\w+Prototype)\b/gm)]
     .map(([, receiver, home]) => [home, receiver]));
@@ -323,16 +323,22 @@ async function inventory(repository, compiler) {
   for (const [, name] of table.matchAll(/^\s*"([^"]+)" => Math\w+/gm)) {
     namespaces.get('Math').functions.push(name);
   }
-  for (const [, home, name] of table.matchAll(/^\s*(\w+), Name\("([^"]+)"\), \d+, false, Script\(/gm)) {
+  for (const [, home, name] of table.matchAll(/^\s*(\w+), Name\("([^"]+)"\), \d+, Script\(/gm)) {
     namespaces.get(home)?.functions.push(name);
   }
-  const program = await readFile(join(lower, 'program.rs'), 'utf8');
+  const declarations = await readFile(join(input, 'sdk/runtime.d.ts'), 'utf8');
+  const functionsOf = name => {
+    const body = declarations.split(`declare module "${name}" {`)[1]?.split('\n}')[0];
+    const functions = new Set([...body.matchAll(/export function (\w+)/g)].map(([, fn]) => fn));
+    if (!functions.size) throw new Error(`Missing declarations for ${name}`);
+    return functions;
+  };
   const modules = [
     ...[...namespaces.values()].map(({ name, functions }) => [`\`${name}\``, functions]),
-    ['`node:fs/promises`', [...program.matchAll(/\(BuiltinModule::Fs,\s*"([^"]+)"\)/g)].map(match => match[1])],
-    ['`node:timers`', ['setTimeout', 'setInterval', 'setImmediate', 'clearTimeout', 'clearInterval']],
-    ['`node:timers/promises`', [...program.matchAll(/\(BuiltinModule::Timers,\s*"([^"]+)"\)/g)].map(match => match[1])],
-    ['`node:stream`', [...program.matchAll(/\(BuiltinModule::Stream,\s*"([^"]+)"\)/g)].map(match => `${match[1]}.toWeb`)],
+    ['`node:fs/promises`', functionsOf('fs/promises')],
+    ['`node:timers`', functionsOf('timers')],
+    ['`node:timers/promises`', functionsOf('node:timers/promises')],
+    ['`node:stream`', ['Writable.toWeb']],
   ];
   const code = names => [...names].map(name => `\`${name}\``).join(', ');
   return [

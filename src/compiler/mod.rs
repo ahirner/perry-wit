@@ -106,7 +106,7 @@ fn compile_world(
     world: wit_parser::WorldId,
     options: WorldOptions,
 ) -> Result<Compiled> {
-    let modules = perry_frontend::source_files::load(source, file_name)?;
+    let modules = perry_input::load(source, file_name)?;
     compile_sources(source, file_name, modules, resolve, world, options)
 }
 
@@ -146,7 +146,7 @@ pub(crate) fn compile_sources(
             .map_err(|err| {
                 crate::Diagnostic::internal_from("selecting embedded handler world", err.as_ref())
             })?;
-        let user_path = perry_frontend::source_files::normalize(Path::new(identity));
+        let user_path = perry_input::normalize(Path::new(identity));
         let user_identity = user_path.to_string_lossy().into_owned();
         let file_name = user_path
             .file_name()
@@ -243,7 +243,7 @@ fn compile_resolved(
 }
 
 fn compile_core_with(source: &str, file_name: &str, memory_checks: bool) -> Result<Vec<u8>> {
-    let modules = perry_frontend::source_files::load(source, file_name)?;
+    let modules = perry_input::load(source, file_name)?;
     compile_core_sources(source, file_name, &modules, memory_checks)
 }
 
@@ -289,7 +289,7 @@ fn lower(
     source: &str,
     file_name: &str,
     modules: &BTreeMap<String, String>,
-    foreign: &perry_frontend::wit::WorldTypes,
+    foreign: &perry_input::wit::WorldTypes,
     limits: perry_mir::FactLimits,
 ) -> Result<(pliron::builtin::ops::ModuleOp, AnalysisManager)> {
     let mir = perry_frontend::lower_sources(ctx, source, file_name, modules, foreign)?;
