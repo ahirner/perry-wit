@@ -1,7 +1,7 @@
 use super::{
     ClassId, InstanceId, InventoryId, Kernel, Program, TemplateId, Ty, Value,
-    property::{Property, Provenance},
-    transfer::Input,
+    property::Provenance,
+    transfer::{Input, WitField},
 };
 use crate::{
     engine::types::WitView,
@@ -84,7 +84,7 @@ impl Program<'_, '_> {
                         ..value
                     },
                 );
-                graph.field(object, Property::Element, child, self.types);
+                graph.list_input(object, child, self.types);
                 Provenance::one(object)
             }
             Some(TypeDefKind::Record(record)) => {
@@ -99,8 +99,17 @@ impl Program<'_, '_> {
                             ..value
                         },
                     );
-                    let name = self.types.intern_name(&field.name);
-                    graph.field(object, Property::Field(name), child, self.types);
+                    graph.rows.record_field(
+                        &mut graph.history,
+                        WitField {
+                            object,
+                            name: &field.name,
+                            source: child,
+                        },
+                        self.types,
+                        &mut graph.readers,
+                        &mut graph.ready,
+                    );
                 }
                 Provenance::one(object)
             }

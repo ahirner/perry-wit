@@ -2,32 +2,8 @@
 use std::collections::HashSet;
 use wit_parser::{LiveTypes, Resolve, Type, TypeDefKind, TypeId, TypeOwner, World};
 
-/// Converts a kebab-case or snake_case string into camelCase.
-pub fn to_camel_case(s: &str) -> String {
-    convert_case(s, false)
-}
-
-/// Converts a kebab-case or snake_case string into PascalCase.
-pub fn to_pascal_case(s: &str) -> String {
-    convert_case(s, true)
-}
-
-fn convert_case(s: &str, mut capitalize_next: bool) -> String {
-    let mut result = String::with_capacity(s.len());
-    for (i, c) in s.chars().enumerate() {
-        if !c.is_ascii_alphanumeric() {
-            capitalize_next = true;
-        } else if capitalize_next {
-            result.push(c.to_ascii_uppercase());
-            capitalize_next = false;
-        } else if i == 0 {
-            result.push(c.to_ascii_lowercase());
-        } else {
-            result.push(c);
-        }
-    }
-    result
-}
+mod case;
+pub use case::{to_camel_case, to_pascal_case};
 
 /// Resolve aliases while preserving renamed declarations in the generated SDK.
 pub fn declaration_id(resolve: &Resolve, mut id: TypeId) -> TypeId {

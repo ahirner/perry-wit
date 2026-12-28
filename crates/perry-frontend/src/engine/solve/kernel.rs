@@ -46,7 +46,7 @@ impl Frame {
 #[derive(Default)]
 pub(super) struct Kernel {
     pub(super) frames: IdxVec<InstanceId, Frame>,
-    history: History,
+    pub(super) history: History,
     observations: Observations,
     constants: Vec<(InventoryId, Value)>,
     undefined: Option<InventoryId>,
@@ -164,16 +164,10 @@ impl Kernel {
         self.history.objects.push(Vec::new())
     }
 
-    pub(super) fn field(
-        &mut self,
-        object: OriginId,
-        name: Property,
-        source: InventoryId,
-        types: &TypeTable,
-    ) {
+    pub(super) fn list_input(&mut self, object: OriginId, source: InventoryId, types: &TypeTable) {
         let access = Access {
             object: Object::Local(object),
-            property: Selector::Member(Part::Data, name),
+            property: Selector::Member(Part::Data, Property::Element),
             port: Port::Write(source),
         };
         self.rows.register(
@@ -183,19 +177,17 @@ impl Kernel {
             &mut self.readers,
             &mut self.ready,
         );
-        if name == Property::Element {
-            let slot = self.element(object).slot;
-            self.rows.register(
-                &mut self.history,
-                Access {
-                    port: Port::Read(slot),
-                    ..access
-                },
-                types,
-                &mut self.readers,
-                &mut self.ready,
-            );
-        }
+        let slot = self.element(object).slot;
+        self.rows.register(
+            &mut self.history,
+            Access {
+                port: Port::Read(slot),
+                ..access
+            },
+            types,
+            &mut self.readers,
+            &mut self.ready,
+        );
     }
 
     pub(super) fn slot(&mut self) -> InventoryId {

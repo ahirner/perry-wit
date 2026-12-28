@@ -12,6 +12,8 @@ macro_rules! checked {
 
 extern crate self as perry_mir;
 extern crate self as perry_hir;
+extern crate self as perry_contract;
+checked!(names, "../crates/perry-contract/src/names/case.rs","names.rs");
 #[path = "hir.rs"] mod ir;
 checked!(reference, "../crates/perry-frontend/src/hir_compat/reference.rs", "reference.rs");
 extern crate self as pliron;

@@ -6,8 +6,8 @@ use crate::engine::{
         binding::Origin,
         events::Fact,
         export_root,
-        member::{Access, Key as Operand, Member, Object, Reference},
-        property::{Members, Part, Property, Provenance, Value},
+        member::{Access, Key as Operand, Member, Object, Port, Reference},
+        property::{Members, Part, Property, Provenance, Selector, Value},
         sites::Actuals,
         subscriptions::Subscriptions,
     },
@@ -74,6 +74,13 @@ pub(super) enum Input {
     Supplied(Value),
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct WitField<'a> {
+    pub(super) object: OriginId,
+    pub(super) name: &'a str,
+    pub(super) source: InventoryId,
+}
+
 pub(super) struct Effects<'a> {
     pub(super) seeds: &'a [(InventoryId, Value)],
     pub(super) rules: Rules<'a>,
@@ -136,6 +143,28 @@ impl Transfer {
             assert forall |t:InventoryId| #[trigger] old(self).linked(slot,t) implies self.values().contains((t,value)) by { assert(self.edges().contains((slot,t))); }
         }
     }
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).stable(), old(self).settled(field.source),
+            old(book).live(*old(self), Object::Local(field.object)), old(readers).ready(),
+        ensures old(self).informs(*old(readers),old(ready)@,*final(self),*final(readers),final(ready)@),
+    ))]
+    pub(super) fn record_field(
+        &mut self,
+        book: &mut History,
+        field: WitField<'_>,
+        types: &mut TypeTable,
+        readers: &mut Subscriptions,
+        ready: &mut Worklist,
+    ) {
+        let name = types.intern_name(field.name);
+        let site = Access {
+            object: Object::Local(field.object),
+            property: Selector::Member(Part::Data, Property::Field(name)),
+            port: Port::Write(field.source),
+        };
+        self.register(book, site, types, readers, ready);
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).stable(),old(self).settled(site.at()),old(book).live(*old(self),site.object),old(readers).ready(), ensures old(book).recorded(*final(book),site,*old(self),*final(self),types),old(self).informs(*old(readers),old(ready)@,*final(self),*final(readers),final(ready)@)))]
     pub(super) fn register(
         &mut self,

@@ -119,6 +119,10 @@ pub enum TyKind { Object { props: u32, index: Option<Ty> }, ClassInst(u32), Lite
 impl TypeTable {
     pub uninterp spec fn spelling(&self, name: NameId) -> Seq<u8>;
     #[verifier::external_body]
+    pub fn intern_name(&mut self, n:&str) -> (id:NameId)
+        ensures final(self).spelling(id)==vstd::utf8::encode_utf8(n@)
+    { unimplemented!() }
+    #[verifier::external_body]
     pub fn bytes(&self, name: NameId) -> (s: &[u8]) ensures s@ == self.spelling(name) { unimplemented!() }
     #[verifier::external_body]
     pub fn numeric(&self, name: NameId) -> bool returns numeral(self.spelling(name)) { unimplemented!() }
