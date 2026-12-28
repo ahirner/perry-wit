@@ -58,9 +58,6 @@ impl<'a> Actuals<'a> {
         source: u32,
         dest: Value,
     ) -> Option<Flow<Value>> {
-        if self.spread.is_some() {
-            return None;
-        }
         let binding = Binding {
             places: supplied(self.args, self.spread).0,
             result: dest,
