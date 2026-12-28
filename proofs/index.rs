@@ -95,7 +95,7 @@ impl Fact {
         if s==0 || s==MEMBERS || s==EXPOSED {s+1} else {s-1}
     }
     spec fn posts(self,t:&TypeTable,k:Bucket)->bool {
-        k.0==self.group() && (k.1==self.lane() || k.1==self.lane()+self.key(t))
+        k.0==self.group() && (k.1==self.lane() || k.1==self.lane()+STRIDE*self.key(t))
     }
     pub(super) closed spec fn candidate(self,t:&TypeTable,b:Self)->bool {
         match (self,b) {
@@ -173,7 +173,7 @@ impl Index {
         requires self.valid(t),z@==self@.push(a),hash_map_inv(&z.positions),!self@.contains(a),
             appended(self.positions@,mid,(a.group(),a.lane() as u64),self@.len() as usize),
             if a.key(t)==0 {mid==z.positions@} else {
-                appended(mid,z.positions@,(a.group(),(a.lane()+a.key(t)) as u64),self@.len() as usize)
+                appended(mid,z.positions@,(a.group(),(a.lane()+STRIDE*a.key(t)) as u64),self@.len() as usize)
             },self@.len()<usize::MAX,
         ensures z.valid(t)
     {
@@ -189,13 +189,13 @@ impl Index {
     }
     proof fn select(self,a:Fact,x:List,y:List,t:&TypeTable)
         requires self.valid(t),
-            x==if a.lane()==2 {Seq::<usize>::empty()} else {offsets(self.positions@,(a.group(),(a.opposite() + if a.key(t)<=2 {0} else {a.key(t)}) as u64))},
-            y==if a.key(t)<=2 {Seq::<usize>::empty()} else {offsets(self.positions@,(a.group(),(2+a.opposite()) as u64))},
+            x==if a.lane()==2 {Seq::<usize>::empty()} else {offsets(self.positions@,(a.group(),(a.opposite() + if a.key(t)<=2 {0} else {STRIDE*a.key(t)}) as u64))},
+            y==if a.key(t)<=2 {Seq::<usize>::empty()} else {offsets(self.positions@,(a.group(),(2*STRIDE+a.opposite()) as u64))},
         ensures selected(self@,|b:Fact|a.candidate(t,b),x,y)
     {
-        let k=(a.group(),(a.opposite() + if a.key(t)<=2 {0} else {a.key(t)}) as u64);
+        let k=(a.group(),(a.opposite() + if a.key(t)<=2 {0} else {STRIDE*a.key(t)}) as u64);
         if a.lane()!=2 {assert(index(t,self@,k,x));}
-        if a.key(t)>2 {assert(index(t,self@,(a.group(),(2+a.opposite()) as u64),y));}
+        if a.key(t)>2 {assert(index(t,self@,(a.group(),(2*STRIDE+a.opposite()) as u64),y));}
         assert forall |r:usize| r<self@.len() implies {
             &&& !(#[trigger] x.contains(r) && #[trigger] y.contains(r))
             &&& (#[trigger] a.candidate(t,self@[r as int]) <==> x.contains(r) || y.contains(r))

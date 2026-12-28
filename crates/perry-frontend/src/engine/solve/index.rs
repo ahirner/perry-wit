@@ -24,7 +24,9 @@ pub(super) struct Index {
 }
 
 const MEMBERS: u64 = 4;
-const EXPOSED: u64 = ITEM + ADDRESS_SPACE;
+const EXPOSED: u64 = 6;
+// The low three bits belong to the port and address space.
+const STRIDE: u64 = 8;
 const COMPUTED: u64 = 2;
 // Even offsets reserve one adjacent list for each direction.
 const TEXT: u64 = 4;
@@ -132,8 +134,8 @@ impl Index {
             (lookup(&self.positions, (g, other)), &[] as &[usize])
         } else {
             (
-                lookup(&self.positions, (g, start + other)),
-                lookup(&self.positions, (g, COMPUTED + other)),
+                lookup(&self.positions, (g, start * STRIDE + other)),
+                lookup(&self.positions, (g, COMPUTED * STRIDE + other)),
             )
         };
         proof_decl! {
@@ -179,7 +181,7 @@ impl Index {
         append(&mut self.positions, (g, side), n);
         proof_decl! { let ghost mid=self.positions@; }
         if start != 0 {
-            append(&mut self.positions, (g, start + side), n);
+            append(&mut self.positions, (g, start * STRIDE + side), n);
         }
         proof_decl! { old(self).update(*self,a,mid,t); }
         Some(i + j)
