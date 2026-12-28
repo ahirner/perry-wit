@@ -17,6 +17,7 @@ use crate as solve;
 
 mod adapters;
 checked!(values, "../crates/perry-frontend/src/engine/types/values.rs");
+checked!(literal, "../crates/perry-frontend/src/engine/types/context.rs");
 mod law;
 checked!(relation, "../crates/perry-frontend/src/engine/relation.rs", "relations.rs");
 use adapters::*;

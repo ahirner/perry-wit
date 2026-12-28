@@ -2,6 +2,10 @@
 use super::*;
 use crate::engine::boundary::{BoxedBuiltin, Builtin, TemplateView};
 use crate::engine::types::WitView;
+use crate::engine::types::{
+    PropertiesId,
+    context::{Arm, Constraint, Context as LiteralContext},
+};
 use std::borrow::Cow;
 
 #[derive(Clone, Copy)]
@@ -141,6 +145,61 @@ impl<'h, 'a> Solver<'h, 'a> {
             .collect()
     }
 
+    fn literal_context(
+        &mut self,
+        expr: &'h Expr,
+        target: Ty,
+    ) -> Option<LiteralContext<PropertiesId>> {
+        let shape =
+            shapes::generics::Resolver::new(self.ctx, self.decls, self.types).structure(target)?;
+        if let Some(fields) = self.types.closed_record(shape) {
+            return Some(LiteralContext::Record(fields));
+        }
+        let TyKind::Union(arms) = self.types.kind(shape) else {
+            return None;
+        };
+        let mut written = Vec::new();
+        for (name, value) in self.index.expressions.object_fields(expr)? {
+            let evidence = match value {
+                Expr::Array(items, _) if items.is_empty() => Ty::NEVER,
+                _ => self.literal_type(value).unwrap_or(Ty::BOTTOM),
+            };
+            written.push((name, evidence));
+        }
+        let mut options = Vec::new();
+        for i in self.types.items(arms) {
+            let arm = self.types[i];
+            let Some(fields) =
+                shapes::generics::Resolver::new(self.ctx, self.decls, self.types).record(arm, 0)
+            else {
+                continue;
+            };
+            let constraints: Vec<_> = written
+                .iter()
+                .enumerate()
+                .map(|(i, &(name, written))| {
+                    let Some((_, field)) = self.types.named_field(fields, i, name) else {
+                        return Constraint::Extra;
+                    };
+                    match self.types.kind(field.ty) {
+                        TyKind::Literal(_)
+                        | TyKind::BooleanLiteral(_)
+                        | TyKind::NumberLiteral(_) => Constraint::Literal {
+                            expected: field.ty,
+                            written,
+                        },
+                        _ => Constraint::Unrestricted,
+                    }
+                })
+                .collect();
+            options.push(Arm {
+                fields,
+                constraints,
+            });
+        }
+        Some(LiteralContext::Union(options))
+    }
+
     pub(super) fn eval_object_fields<'b>(
         &mut self,
         s: &mut EvalState,
@@ -148,9 +207,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         pairs: impl Iterator<Item = (&'b str, &'h Expr)>,
         expected: Option<Ty>,
     ) -> Result<Ty> {
-        let fields = expected.and_then(|ty| {
-            shapes::generics::Resolver::new(self.ctx, self.decls, self.types).record(ty, 0)
-        });
+        let fields = expected.and_then(|ty| self.literal_context(expr, ty)?.fields());
         let mut props: Vec<crate::engine::types::ObjectProp> = Vec::new();
         for (position, (name, expr)) in pairs.enumerate() {
             let context = fields
