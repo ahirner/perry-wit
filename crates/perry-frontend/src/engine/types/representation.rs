@@ -89,7 +89,7 @@ impl TypeTable {
                     continue;
                 }
                 let key = self.bytes(field.name);
-                if key == b"ok" && field.ty == Ty::BOOLEAN {
+                if key == b"ok" && field.ty == Ty::BOOLEAN && !field.optional {
                     tagged = true;
                     proof_decl! { assert(key@==b"ok"@); assert(fields@.contains(field)); }
                 } else {

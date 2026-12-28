@@ -22,6 +22,17 @@ show({{ tag: "y", val: "ok" }});
         assert!(run.ok, "{}", run.stderr);
         assert_eq!(run.stdout, format!("{first}\ny ok\n"));
     }
+    let run = execute(
+        r#"
+type Reply = { ok?: boolean, value: string } | { ok: boolean, error: string };
+function show(r: Reply) { console.log(r.ok ?? "unknown"); }
+show({value: "test"});
+show({ok: false, error: "error"});
+"#,
+    )
+    .await?;
+    assert!(run.ok, "{}", run.stderr);
+    assert_eq!(run.stdout, "unknown\nfalse\n");
     Ok(())
 }
 
