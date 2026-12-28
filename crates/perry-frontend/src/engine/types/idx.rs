@@ -16,61 +16,6 @@ pub(crate) use bitmap::Bitmap;
 use keys::sealed;
 pub(crate) use keys::*;
 
-/// Nested calls can bind the same keys to different actuals. Each frame
-/// sees only its own bindings and restores the shadowed rows on return.
-/// `current` stores `row.raw() + 1` (`0` = unbound) for aligned 4-byte lookup.
-pub(in crate::engine) struct Scoped<K, I, V> {
-    current: IdxVec<K, u32>,
-    stack: IdxVec<I, (K, u32, V)>,
-}
-
-impl<K, I, V> Default for Scoped<K, I, V> {
-    fn default() -> Self {
-        Self {
-            current: IdxVec::default(),
-            stack: IdxVec::default(),
-        }
-    }
-}
-
-impl<K: Idx, I: sealed::MintIdx + Ord, V> Scoped<K, I, V> {
-    #[inline]
-    pub(in crate::engine) fn start(&self) -> I {
-        self.stack.next_id()
-    }
-
-    /// Return the current frame’s row and whether this call created it.
-    #[inline]
-    pub(in crate::engine) fn bind(
-        &mut self,
-        key: K,
-        start: I,
-        value: impl FnOnce() -> V,
-    ) -> (I, bool) {
-        let slot = self.current.slot(key);
-        let cur = *slot;
-        if cur > start.raw() {
-            return (I::from_usize((cur - 1) as usize), false);
-        }
-        let next = self.stack.next_id();
-        debug_assert!(next.raw() < u32::MAX, "scoped table overflow");
-        *slot = next.raw() + 1;
-        (self.stack.push((key, cur, value())), true)
-    }
-
-    #[inline]
-    pub(in crate::engine) fn at(&mut self, row: I) -> &mut V {
-        &mut self.stack[row].2
-    }
-
-    #[inline]
-    pub(in crate::engine) fn leave(&mut self, start: I) {
-        for (key, previous, _) in self.stack.unwind(start) {
-            self.current[key] = previous;
-        }
-    }
-}
-
 /// Accumulate by word. Only occupied words survive in an interned key.
 #[derive(Default)]
 pub(in crate::engine) struct OriginUnion {

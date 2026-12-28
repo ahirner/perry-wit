@@ -2,6 +2,18 @@
 
 **R0** states a specification. Verus proves **R1** for a model, **R2** for an executable operation and **R3** for connected producers and consumers. **R4** covers the entire path to the observable result. Each level applies to one claim. Tests, mutations and measurements provide separate evidence.
 
+## Open connections
+
+The compiler stops at the first missing input. The table below records obligations for the retained operations. Its R3 claims currently stop inside those operations. No proof covers an unfinished path.
+
+| Missing path | Obligation |
+| --- | --- |
+| `Program::seed` | Bind the initializer, exports and resources to their HIR names and WIT types. |
+| `Program::evaluate` | Supply every reachable effect, including recursive calls, and register dependencies on provisional results. |
+| `Kernel::apply` | Widen unresolved operands without losing a possible effect or authorizing direct access. |
+| `Program::export` | Supply the returned identity, evidence row and required layout for each WIT declaration. |
+| `Program::materialize` | Construct typed MIR sites only from closed facts. |
+
 ## Correctness
 
 | Scope | Level | Guarantee | Boundary |

@@ -1,5 +1,5 @@
 use super::{
-    BoxedId, InstanceId, InvocationId, LocId, LocalIdx, Runtime, Value,
+    BoxedId, InstanceId, InvocationId, LocId, LocalIdx, Runtime,
     property::{Property, Selector},
 };
 use crate::engine::{
@@ -114,42 +114,5 @@ impl PropertyCall {
             return None;
         };
         types.literal_context(*types.ty_slice(args).get(position)?)
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(super) struct Edge {
-    pub(super) caller: InstanceId,
-    pub(super) operation: Operation,
-    pub(super) role: Role,
-}
-
-pub(super) enum Effect<'a> {
-    Read(Ty),
-    Write(Ty),
-    Sources(&'a [Value]),
-}
-
-impl<'a> Actuals<'a> {
-    pub(super) fn resolve(self, role: Role, call: Option<PropertyCall>) -> (Edge, Effect<'a>) {
-        let edge = Edge {
-            caller: self.site.owner,
-            operation: self.site.operation,
-            role,
-        };
-        let (fixed, count) = supplied(self.args, self.spread);
-        let key = if fixed.len() > 1 {
-            fixed[1].ty
-        } else {
-            Ty::DYNAMIC
-        };
-        let effect = match call {
-            Some(PropertyCall::Get) => Effect::Read(key),
-            Some(PropertyCall::Set) => Effect::Write(key),
-            Some(PropertyCall::Assign) if count.is_none() => Effect::Write(Ty::DYNAMIC),
-            Some(PropertyCall::Assign) if fixed.len() > 1 => Effect::Sources(&fixed[1..]),
-            _ => Effect::Sources(&[]),
-        };
-        (edge, effect)
     }
 }

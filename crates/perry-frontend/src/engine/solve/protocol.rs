@@ -1,12 +1,6 @@
-use super::{
-    InstanceId, Property, Provenance, Result, Solver, Ty, Value,
-    events::Point,
-    property::{CallProbe, Probe},
-    sites::{Actuals, Operation, Role, Site},
-};
+use super::InstanceId;
 use crate::engine::types::{ExprIdx, Idx};
 use std::collections::BTreeMap;
-
 /// Declares [Runtime], each function by its name in `runtime.ts`.
 macro_rules! runtime_functions {
     ($($(#[doc = $doc:literal])* $function:ident = $name:literal,)*) => {
@@ -107,87 +101,5 @@ pub(super) fn at<V: Copy>(map: &Sites<V>, site: Option<ExprIdx>, key: u32) -> Op
     match map.get(&(position(site), key)) {
         None if site.is_some() => map.get(&(None, key)).copied(),
         target => target.copied(),
-    }
-}
-
-impl Solver<'_, '_> {
-    pub(super) fn generated_site(&self, caller: InstanceId) -> CallSite {
-        let expr = match self.facts.subscriptions.active_site {
-            Some((owner, Some(Point::Expression(expr)))) if owner == caller => Some(expr),
-            _ => None,
-        };
-        (caller, expr)
-    }
-
-    pub(super) fn resolve_runtime(
-        &mut self,
-        caller: InstanceId,
-        function: Runtime,
-    ) -> Result<InstanceId> {
-        let target = self.runtime_instance(function, Some(caller))?;
-        let reason = self.callee_throws(caller, target);
-        self.raise_type(reason);
-        Ok(target)
-    }
-
-    pub(super) fn plan_iteration(&mut self, caller: InstanceId) -> Result<()> {
-        let (_, site) = self.generated_site(caller);
-        let targets = IteratorTargets {
-            open: self.resolve_runtime(caller, Runtime::OpenIterator)?,
-            step: self.resolve_runtime(caller, Runtime::StepIterator)?,
-            value: self.resolve_runtime(caller, Runtime::IteratorValue)?,
-            close: self.resolve_runtime(caller, Runtime::CloseIterator)?,
-        };
-        let calls = &mut self.generated_calls.iterations;
-        calls.insert((position(site), caller.raw()), targets);
-        Ok(())
-    }
-
-    pub(super) fn apply_generated(
-        &mut self,
-        site: CallSite,
-        function: Runtime,
-        target: InstanceId,
-        args: &[Value],
-    ) -> Provenance {
-        let site = Site::new(site.0, Operation::Generated(site.1, function));
-        self.apply_instance(Actuals::plain(site, args), Role::Call(0), target)
-    }
-
-    pub(super) fn implicit_next(
-        &mut self,
-        owner: InstanceId,
-        source: Provenance,
-        method: Property,
-    ) -> Provenance {
-        let site = self.generated_site(owner);
-        let Some(targets) = at(&self.generated_calls.iterations, site.1, owner.raw()) else {
-            return Provenance::EMPTY;
-        };
-        match self.presence(owner, source, Probe::Method(method)) {
-            None => return Provenance::EMPTY,
-            Some(CallProbe::Opaque) => {
-                self.opaque_invocation(owner, [source]);
-                return Provenance::UNKNOWN;
-            }
-            Some(CallProbe::Known) => {}
-        }
-        use Runtime::*;
-        let flag = Value::scalar(Ty::BOOLEAN);
-        let state = Value::dynamic(self.apply_generated(
-            site,
-            OpenIterator,
-            targets.open,
-            &[Value::dynamic(source), flag],
-        ));
-        self.apply_generated(
-            site,
-            StepIterator,
-            targets.step,
-            &[state, Value::scalar(Ty::NUMBER)],
-        );
-        let item = self.apply_generated(site, IteratorValue, targets.value, &[state]);
-        self.apply_generated(site, CloseIterator, targets.close, &[state, flag]);
-        item
     }
 }

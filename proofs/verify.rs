@@ -54,8 +54,7 @@ checked!(root, "../crates/perry-frontend/src/engine/solve/root.rs");
 use root::ExportRoot;
 use root::export_root;
 checked!(binding, "../crates/perry-frontend/src/engine/solve/binding.rs", "binding.rs");
-mod facts { pub(crate) use crate::subscriptions::Subscriptions; }
-checked!(transfer, "../crates/perry-frontend/src/engine/solve/origins/inventory/transfer.rs", "transfer.rs");
+checked!(transfer, "../crates/perry-frontend/src/engine/solve/transfer.rs", "transfer.rs");
 
 checked!(numeric, "../runtime/abi/src/layout/numeric.rs", "numeric.rs");
 use numeric::{Integer, Interval};

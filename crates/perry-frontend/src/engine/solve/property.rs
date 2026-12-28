@@ -1,9 +1,9 @@
 use super::{
     InstanceId, InvocationId, LocId, LocalId, LocalIdx,
     events::Fact,
-    facts::Subscriptions,
     scheduling::Worklist,
     sites::{Actuals, Invocation},
+    subscriptions::Subscriptions,
 };
 use crate::engine::types::{NameId, OriginId, OriginSetId, Ty, TyKind, TypeTable, materialize};
 use pliron::context::Context;
