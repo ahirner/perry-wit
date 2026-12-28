@@ -1062,6 +1062,44 @@ export function guarded(plain: boolean): Value {
 }
 
 #[test]
+fn a_class_keeps_its_members_in_a_value_of_several_types() -> Result<()> {
+    boundary!(
+        r#"
+package test:held;
+world boundary {
+    record answers { instance: bool, half: f64 }
+    export ask: func(count: f64) -> answers;
+}
+"#
+    );
+    let mut component = Instance::compile(
+        WIT,
+        r#"
+import type { Answers } from './types/world';
+class Counter {
+    count: number;
+    constructor(count: number) { this.count = count; }
+    get half(): number { return this.count / 2; }
+}
+type Held = { tag: "counter"; val: Counter } | { tag: "date"; val: Date };
+const hold = (val: Counter): Held => ({ tag: "counter", val });
+export function ask(count: number): Answers {
+    const held = hold(new Counter(count));
+    return { instance: held.val instanceof Counter, half: (held.val as Counter).half };
+}
+"#,
+    )?;
+    component.check(
+        "ask",
+        (6.,),
+        &Answers {
+            instance: true,
+            half: 3.,
+        },
+    )
+}
+
+#[test]
 fn typed_json_decodes_closed_native_records_and_dense_arrays() -> Result<()> {
     boundary!(
         r#"
