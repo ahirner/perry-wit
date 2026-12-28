@@ -45,9 +45,10 @@ function endpoint(base: string, path: string): URL {
 }
 export async function run(url: string) {
   const { fetch: send } = globalThis;
+  const fields = { ...await Promise.resolve({ token: ' abc ' }) };
   const init = {
     method: 'post',
-    headers: new Headers({ 'X-Token': ' abc ' }),
+    headers: new Headers({ 'X-Token': fields.token }),
     body: 'héllo',
   };
   const posted = await fetch(endpoint(url, '/echo'), init);
