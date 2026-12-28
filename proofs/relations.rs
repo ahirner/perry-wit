@@ -39,11 +39,6 @@ pub(crate) open spec fn answer<T,V>(seed: State<T,V>, edges: Edges<T>, state: St
     &&& forall |other: State<T,V>| seed.subset_of(other) && #[trigger] closed(edges, other) ==> state.subset_of(other)
 }
 
-pub(crate) proof fn determinate<T,V>(seed: State<T,V>, e: Edges<T>, a: State<T,V>, b: State<T,V>)
-    requires answer(seed,e,a), answer(seed,e,b),
-    ensures a == b,
-{ assert(a =~= b); }
-
 /// A new edge or seed may start from the previous answer. This equivalence
 /// gives late registration and incremental publication the same contract.
 pub(crate) proof fn extend<T,V>(seed: State<T,V>, e: Edges<T>, old: State<T,V>, extra: State<T,V>, f: Edges<T>, result: State<T,V>)
@@ -126,27 +121,84 @@ pub(crate) proof fn substitute<T>(a: Action, i: Env<Place>, o: Env<T>, edge: Opt
 }
 
 verus! {
-/// Re-entry at an identity, including through a true alias, cannot invent a
-/// value. This applies to any number of independent self-copies at once.
-pub(crate) proof fn independent<T,V>(seed: State<T,V>, e: Edges<T>, state: State<T,V>)
-    requires answer(seed,e,state), forall |s:T,t:T| #[trigger] e.contains((s,t)) ==> s == t,
-    ensures state == seed,
-{
-    assert(closed(e,seed));
-    assert(state =~= seed);
+/// One round of direct evaluation with no schedule or caches.
+pub(crate) closed spec fn step<T,V>(seeds:State<T,V>, e:Edges<T>, x:State<T,V>) -> State<T,V> {
+    ISet::new(|p:(T,V)| seeds.contains(p) || receives(e,x,p.0,p.1))
 }
 
-pub(crate) proof fn recursive<T,V>(e: Edges<T>, current: State<T,V>, input:T, output:T, next: State<T,V>)
-    requires closed(e,current), e.contains((input,output)),
-        answer(current,e.insert((output,output)),next),
-    ensures current == next,
-        forall |v:V| #[trigger] current.contains((input,v)) ==> next.contains((output,v)),
-{
-    assert(closed(e.insert((output,output)),current));
-    assert(current =~= next);
-}
+spec fn receives<T,V>(e:Edges<T>,x:State<T,V>,v:T,a:V)->bool {
+    exists |u:T| #[trigger] e.contains((u,v)) && x.contains((u,a))
 }
 
+pub(crate) open spec fn fixed<T,V>(s:State<T,V>, e:Edges<T>, x:State<T,V>) -> bool {
+    &&& x == step(s,e,x)
+    &&& forall |more:State<T,V>, f:Edges<T>, y:State<T,V>|
+        s.subset_of(more) && e.subset_of(f) && #[trigger] answer(more,f,y) ==> x.subset_of(y)
+    &&& forall |y:State<T,V>| #[trigger] answer(s,e,y) ==> x == y
+}
+
+proof fn least<T,V>(s:State<T,V>,e:Edges<T>,x:State<T,V>)
+    requires answer(s,e,x),
+    ensures fixed(s,e,x),
+{
+    let next = step(s,e,x);
+    assert forall |p:(T,V)| #[trigger] next.contains(p) implies x.contains(p) by {
+        if !s.contains(p) {
+            let u = choose |u:T| #[trigger] e.contains((u,p.0)) && x.contains((u,p.1));
+            assert(x.contains((p.0,p.1)));
+        }
+    }
+    assert forall |u:T,v:T,a:V| e.contains((u,v)) && next.contains((u,a))
+        implies next.contains((v,a)) by {
+        assert(x.contains((u,a)));
+        assert(receives(e,x,v,a));
+    }
+    assert(closed(e,next));
+    assert(s.subset_of(next));
+    assert(x.subset_of(next));
+    assert(next =~= x);
+    assert forall |more:State<T,V>, f:Edges<T>, y:State<T,V>|
+        s.subset_of(more) && e.subset_of(f) && #[trigger] answer(more,f,y) implies x.subset_of(y) by {
+        assert(closed(e,y));
+        assert(s.subset_of(y));
+    }
+    assert forall |y:State<T,V>| #[trigger] answer(s,e,y) implies x == y by { assert(x =~= y); }
+}
+
+/// A region is unaffected if it gains neither a seed nor an incoming
+/// non-identity edge and its old inputs lie inside the region.
+pub(crate) open spec fn untouched<T,V>(c:ISet<T>,e:Edges<T>,more:State<T,V>,f:Edges<T>)->bool {
+    &&& forall |v:T,a:V| #[trigger] more.contains((v,a)) ==> !c.contains(v)
+    &&& forall |u:T,v:T| #[trigger] f.contains((u,v)) && c.contains(v) ==> u == v || (e.contains((u,v)) && c.contains(u))
+}
+
+pub(crate) closed spec fn saturated<T,V>(x:State<T,V>,e:Edges<T>,more:State<T,V>,f:Edges<T>,z:State<T,V>) -> bool {
+    &&& e.subset_of(f) && x.subset_of(z)
+    &&& forall |s:State<T,V>| #[trigger] answer(s,e,x) ==> fixed(s.union(more),f,z)
+    &&& forall |c:ISet<T>| #[trigger] untouched(c,e,more,f) ==>
+        forall |u:T,a:V| c.contains(u) ==> (#[trigger] z.contains((u,a)) <==> x.contains((u,a)))
+}
+
+pub(crate) proof fn saturates<T,V>(x:State<T,V>,e:Edges<T>,more:State<T,V>,f:Edges<T>,z:State<T,V>)
+    requires closed(e,x), e.subset_of(f), answer(x.union(more),f,z),
+    ensures saturated(x,e,more,f,z),
+{
+    assert forall |s:State<T,V>| #[trigger] answer(s,e,x) implies fixed(s.union(more),f,z) by {
+        extend(s,e,x,more,f,z);
+        least(s.union(more),f,z);
+    }
+    assert forall |c:ISet<T>| #[trigger] untouched(c,e,more,f) implies
+        forall |u:T,a:V| c.contains(u) ==> (#[trigger] z.contains((u,a)) <==> x.contains((u,a))) by {
+        let upper = ISet::new(|p:(T,V)| !c.contains(p.0) || x.contains(p));
+        assert forall |p:(T,V)| #[trigger] more.contains(p) implies !c.contains(p.0) by {
+            assert(more.contains((p.0,p.1)));
+        }
+        assert(x.union(more).subset_of(upper));
+        assert(closed(f,upper));
+        assert(z.subset_of(upper));
+    }
+}
+}
 verus! {
 impl<T:Copy> Call<'_,T> {
     pub(crate) open spec fn defined(self,i:int) -> bool {

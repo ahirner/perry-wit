@@ -42,6 +42,8 @@ answer  = ⋃ n ≥ 0 . stepⁿ(∅)
 
 Every answer has a finite derivation from a seed. Equivalently, the answer contains the seeds, respects every edge and lies inside every other relation with these two properties. The last condition rules out invented flows, including facts supplied only by a cycle. Recursive identity returns exactly the incoming observations.
 
+For any earlier seed set that explains the closed state, adding a complete batch gives the same least fixed point as starting over with both seed sets and all edges. This makes the result independent of insertion order. A set of places keeps exactly its old observations if all its old inputs lie inside the set, no new seed lands there, and every new edge into it is an identity. This covers a recursive self-copy and separates calls with disjoint inputs.
+
 A new seed traverses all previously registered edges. A new edge replays old source observations, then carries subsequent additions. When a growing fact invalidates a provisional absence, its reader becomes pending before the solver may finalize a result. A negative decision remains provisional until closure. For a finite set of places and observations each pair can be inserted only once.
 
 ## Precision and handoff

@@ -314,7 +314,7 @@ impl Transfer {
             }
         }
     }
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).stable(), old(self).settled(source), ensures old(self).change(*final(self), None, Some((source,Key::Value(value)))), old(self).informs(*final(self))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).stable(), old(self).settled(source), ensures old(self).charged(*final(self),1), old(self).change(*final(self), None, Some((source,Key::Value(value)))), old(self).informs(*final(self))))]
     pub(super) fn seed(&mut self, source: InventoryId, value: Value) {
         self.publish(source, Key::Value(value));
         proof_decl! { closure(*old(self), *self, None, Some((source,Key::Value(value)))); }
@@ -448,7 +448,7 @@ impl Transfer {
     }
 
     #[must_use]
-    #[cfg_attr(verus_keep_ghost, verus_spec(ok => requires old(self).inputs(e), ensures ok == e.complete(e.rules.count() as int), ok ==> old(self).ran(*final(self),e,e.seeds.len() as int,e.rules.count() as int), old(self).informs(*final(self)), (ok ==> (start_reader matches Some(r) ==> final(self).pending(r)))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(ok => requires old(self).inputs(e), ensures ok == e.complete(e.rules.count() as int), ok ==> old(self).fixed_point(*final(self),e), ok ==> old(self).ran(*final(self),e,e.seeds.len() as int,e.rules.count() as int), old(self).informs(*final(self)), (ok ==> (start_reader matches Some(r) ==> final(self).pending(r)))))]
     pub(super) fn apply(&mut self, e: Effects<'_>, start_reader: Option<Reader>) -> bool {
         proof_decl! { let ghost start = *self; }
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant start.ran(*self,e,i as int,0),start.informs(*self)))]
@@ -470,11 +470,13 @@ impl Transfer {
             proof_decl! { let ghost done = *self; }
             self.ready.insert(reader);
             proof_decl! {
+                assert forall |s:InventoryId| #[trigger] self.owing(s) == done.owing(s) by {};
                 assert(self.edges() =~= done.edges());
                 assert(self.values() =~= done.values());
                 assert forall |s:InventoryId,t:InventoryId| #[trigger] self.linked(s,t) == done.linked(s,t) by {};
             }
         }
+        proof_decl! { start.finish(*self,e); }
         true
     }
 }

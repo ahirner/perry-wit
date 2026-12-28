@@ -43,6 +43,7 @@ impl Row {
         &&& self.exports@.items.len() <= usize::MAX && projected(self.exports@.items.to_set(), |k: Key| exported(k))
         &&& crate::work() ==> self.raw_offers() <= self.exports@.offers
     }
+    pub(super) open spec fn pairs(self) -> nat { self.exports@.items.len()*self.consumers@.items.len() }
     pub(super) open spec fn reads(self) -> nat { self.consumers@.reads + self.exports@.reads }
 }
 
@@ -325,7 +326,7 @@ impl Transfer {
     }
 
     spec fn executed(self,z:Self,r:Rules,i:int,ok:bool) -> bool {
-        &&& ok == r.defined_at(i)
+        &&& ok == r.defined_at(i) && self.charged(z,0)
         &&& if ok {
             &&& forall |s:InventoryId,t:InventoryId| #[trigger] z.linked(s,t) <==> self.linked(s,t) || r.edge(i,s,t)
             &&& answer(self.values(),z.edges(),z.values())
@@ -458,14 +459,38 @@ impl Transfer {
         &&& e.rules.sized() && self.accepts_rules(e.rules)
         &&& forall |i:int| 0 <= i < e.seeds.len() ==> self.settled((#[trigger] e.seeds@[i]).0)
     }
+    pub(super) closed spec fn charged(self,z:Self,n:int)->bool {
+        crate::work() ==> {
+            &&& z.rows@.len() == self.rows@.len()
+            &&& z.offers()-self.offers() == n + z.reads()-self.reads()
+            &&& forall |s:InventoryId| s.0<z.rows@.len() ==> #[trigger] z.owing(s)==self.owing(s)
+        }
+    }
     pub(super) closed spec fn ran(self,z:Self,e:Effects,n:int,m:int) -> bool {
-        &&& z.inputs(e) && e.complete(m)
+        &&& z.inputs(e) && e.complete(m) && self.charged(z,n)
         &&& forall |s:InventoryId,t:InventoryId| #[trigger] z.linked(s,t) <==> self.linked(s,t) || e.needs(m,s,t)
         &&& answer(self.values().union(e.seeds_at(n)),z.edges(),z.values())
     }
+    pub(super) closed spec fn fixed_point(self,z:Self,e:Effects)->bool {
+        &&& crate::relation::saturated(self.values(),self.edges(),e.seeds_at(e.seeds.len() as int),z.edges(),z.values())
+        &&& crate::work() ==> forall |id:InventoryId| id.0 < z.rows@.len() ==>
+            (#[trigger] z.row(id)).reads()-self.row(id).reads() == z.row(id).pairs()-self.row(id).pairs()
+    }
+    proof fn finish(self,z:Self,e:Effects)
+        requires self.inputs(e), self.ran(z,e,e.seeds.len() as int,e.rules.count() as int),
+        ensures self.fixed_point(z,e),
+    {
+        assert(self.edges().subset_of(z.edges()));
+        crate::relation::saturates(self.values(),self.edges(),e.seeds_at(e.seeds.len() as int),z.edges(),z.values());
+        assert forall |id:InventoryId| crate::work() && id.0 < z.rows@.len() implies
+            (#[trigger] z.row(id)).reads()-self.row(id).reads() == z.row(id).pairs()-self.row(id).pairs() by {
+            assert(z.owing(id)==self.owing(id));
+            assert(z.queued(id)==0 && self.queued(id)==0);
+        }
+    }
     proof fn add_seed(self,p:Self,z:Self,e:Effects,i:int)
         requires 0 <= i < e.seeds.len(), self.ran(p,e,i,0),
-            p.change(z,None,Some((e.seeds@[i].0,Key::Value(e.seeds@[i].1)))),
+            p.charged(z,1),p.change(z,None,Some((e.seeds@[i].0,Key::Value(e.seeds@[i].1)))),
         ensures self.ran(z,e,i+1,0),
     {
         let v = e.seeds@[i];
