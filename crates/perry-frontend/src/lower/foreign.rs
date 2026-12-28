@@ -74,7 +74,7 @@ fn wrapper<'h>(
 impl Shapes<'_> {
     fn wit_carrier(&self, value: crate::wit::WitValue<'_>, view: WitView) -> Result<TypeHandle> {
         Ok(self
-            .resolved_binding(self.types.source.boundary_type(value, view)?)?
+            .resolved_binding(self.types.source.imported_type(value, view)?)?
             .carrier)
     }
 

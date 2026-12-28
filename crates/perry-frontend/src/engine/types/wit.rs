@@ -321,7 +321,7 @@ impl TypeTable {
         }
     }
 
-    pub(crate) fn boundary_type(
+    pub(crate) fn imported_type(
         &self,
         value: WitValue<'_>,
         view: WitView,
