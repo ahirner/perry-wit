@@ -195,6 +195,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         s.current_span = self.hir.locations.expression_span(expr).or(previous);
         let result = self.eval_value(s, expr, expected).and_then(|ty| {
             let ty = self.created(s.inst, expr, ty);
+            if self.is_boxed(ty) {
+                self.make_dynamic(ty);
+            }
             let value = self.complete_value(s.inst, expr, ty);
             self.record_function(s.inst, expr, value.ty);
             consume(self, value)
