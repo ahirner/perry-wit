@@ -1,6 +1,6 @@
 use super::{InventoryId, log::Log};
 use crate::engine::{
-    relation::{Action, Binding, Flow},
+    relation::{Action, Binding, Call, Flow},
     solve::{
         ExportRoot, Worklist,
         binding::Origin,
@@ -67,6 +67,13 @@ pub(super) struct ListResult {
     pub(super) required: Ty,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Input {
+    Omitted,
+    WitNone,
+    Supplied(Value),
+}
+
 pub(super) struct Effects<'a> {
     pub(super) seeds: &'a [(InventoryId, Value)],
     pub(super) rules: Rules<'a>,
@@ -75,14 +82,16 @@ pub(super) struct Effects<'a> {
 pub(super) enum Rules<'a> {
     Body(Binding<'a, InventoryId>, &'a [Action]),
     Member(Access, &'a [Access], &'a TypeTable),
+    Call(Call<'a, InventoryId>),
 }
 
 impl Rules<'_> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == self.count()))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.sized(), ensures out == self.count()))]
     fn len(&self) -> usize {
         match self {
             Self::Body(_, xs) => xs.len(),
             Self::Member(_, xs, _) => xs.len(),
+            Self::Call(c) => c.parameters.len() + 4,
         }
     }
 }
@@ -101,6 +110,23 @@ pub(super) struct History {
 }
 
 impl Transfer {
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).stable(),old(self).settled(slot),old(readers).ready(), ensures final(self).stable(), old(self).informs(*old(readers),old(ready)@,*final(self),*final(readers),final(ready)@)))]
+    pub(super) fn admit(
+        &mut self,
+        slot: InventoryId,
+        input: Input,
+        readers: &mut Subscriptions,
+        ready: &mut Worklist,
+    ) {
+        let value = match input {
+            Input::Supplied(value) => value,
+            Input::Omitted | Input::WitNone => Value {
+                ty: Ty::VOID,
+                origin: Provenance::EMPTY,
+            },
+        };
+        self.seed(slot, value, readers, ready);
+    }
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).stable(),old(self).settled(site.at()),old(book).live(*old(self),site.object),old(readers).ready(), ensures old(book).recorded(*final(book),site,*old(self),*final(self),types),old(self).informs(*old(readers),old(ready)@,*final(self),*final(readers),final(ready)@)))]
     pub(super) fn register(
         &mut self,
@@ -291,6 +317,10 @@ impl Transfer {
             Rules::Body(binding, actions) => match binding.apply_summary(actions[i]) {
                 None => return false,
                 Some(f) => f,
+            },
+            Rules::Call(c) => match c.connection(i) {
+                Some(f) => f,
+                None => return false,
             },
             Rules::Member(site, peers, types) => match site.connect(peers[i], types) {
                 None => return true,

@@ -1,6 +1,8 @@
 //! Solve directed HIR effects before materializing typed MIR sites and WIT roots.
 mod binding;
+mod entries;
 mod events;
+mod input;
 mod ir;
 mod kernel;
 mod log;
@@ -58,6 +60,7 @@ struct Program<'h, 'a> {
     index: ModuleIndex<'h>,
     decls: &'a Declarations<'a>,
     types: &'a mut TypeTable,
+    code: IdxVec<TemplateId, Option<input::Summary>>,
 }
 
 pub(crate) fn specialize<'h, 'r: 'h>(
@@ -74,6 +77,7 @@ pub(crate) fn specialize<'h, 'r: 'h>(
     let mut program = Program {
         ctx,
         hir,
+        code: index.views.map(|_| None),
         index,
         decls,
         types,
@@ -92,18 +96,12 @@ pub(crate) fn specialize<'h, 'r: 'h>(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    program.seed(&mut graph, TemplateId::INIT, &roots, resources)?;
+    let roots = program.seed(&mut graph, TemplateId::INIT, roots, resources)?;
     let mut wave = std::collections::VecDeque::new();
     while !graph.ready.is_empty() {
         graph.ready.drain(&mut wave);
         for reader in wave.drain(..) {
-            let effects = program.evaluate(reader, &mut graph)?;
-            if !graph
-                .rows
-                .apply(effects, &mut graph.readers, &mut graph.ready)
-            {
-                return Err(Diagnostic::internal("effect refers to a missing register"));
-            }
+            program.evaluate(reader, &mut graph)?;
             graph.readers.finish_evaluation();
         }
     }
@@ -120,25 +118,44 @@ pub(crate) fn specialize<'h, 'r: 'h>(
 }
 
 impl<'h> Program<'h, '_> {
-    fn seed(
+    fn enter(
         &mut self,
-        _graph: &mut Kernel,
-        _init: TemplateId,
-        _roots: &Witnesses<'_, hir_compat::Target<TemplateId>>,
-        _resources: hir_compat::ResourceClasses<ClassId>,
-    ) -> Result<()> {
-        unimplemented!("bind HIR and WIT inputs to relation seeds")
+        graph: &mut Kernel,
+        template: TemplateId,
+        parent: Option<InstanceId>,
+    ) -> Result<InstanceId> {
+        let slot = &mut self.code[template];
+        if slot.is_none() {
+            *slot = Some(input::Summary::from_hir(
+                self.ctx,
+                self.types,
+                &mut self.index,
+                template,
+            )?);
+        }
+        graph.enter(template, parent, slot.as_ref().unwrap())
     }
 
-    fn evaluate(&mut self, _reader: Reader, _graph: &mut Kernel) -> Result<transfer::Effects<'_>> {
-        unimplemented!("emit HIR operations and call bindings")
+    fn evaluate(&mut self, reader: Reader, graph: &mut Kernel) -> Result<()> {
+        let Reader::Body(owner) = reader else {
+            unimplemented!("activate a captured callback")
+        };
+        let template = graph.frames[owner].template;
+        let calls = self.code[template].as_ref().unwrap().calls.len();
+        for i in graph.frames[owner].calls.len()..calls {
+            let called = self.code[template].as_ref().unwrap().calls[i].callee;
+            let callee = self.enter(graph, called, Some(owner))?;
+            let site = &self.code[template].as_ref().unwrap().calls[i];
+            graph.connect(owner, callee, site, self.code[called].as_ref().unwrap())?;
+        }
+        graph.members(owner, self.code[template].as_ref().unwrap(), self.types)
     }
 
     fn export(
         &self,
         _graph: &Kernel,
         _declaration: &hir_compat::ExportDeclaration<'_>,
-        _target: hir_compat::Target<TemplateId>,
+        _target: hir_compat::Target<InstanceId>,
     ) -> Result<kernel::Root> {
         unimplemented!("resolve the WIT declaration against the closed graph")
     }

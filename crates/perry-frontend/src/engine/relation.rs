@@ -86,3 +86,41 @@ impl<T: Copy> Binding<'_, T> {
         out
     }
 }
+
+pub(crate) struct Call<'a, T> {
+    pub(crate) caller: Binding<'a, T>,
+    pub(crate) arguments: &'a [Register],
+    pub(crate) receiver: Option<Register>,
+    pub(crate) result: Register,
+    pub(crate) callee: Binding<'a, T>,
+    pub(crate) parameters: &'a [Register],
+    pub(crate) undefined: T,
+}
+
+impl<T: Copy> Call<'_, T> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires i < self.parameters.len() + 4, ensures out.is_some() == self.defined(i as int), forall |s:T,t:T| out==Some(Flow{source:s,target:t}) <==> (self.defined(i as int) && #[trigger] self.links(i as int,s,t))))]
+    pub(crate) fn connection(&self, i: usize) -> Option<Flow<T>> {
+        let (source, target) = match i {
+            0 => (self.callee.result, *self.caller.places.get(self.result)?),
+            1 => (self.callee.thrown, self.caller.thrown),
+            2 => (self.callee.escaped, self.caller.escaped),
+            3 => (
+                match self.receiver {
+                    Some(at) => *self.caller.places.get(at)?,
+                    None => self.undefined,
+                },
+                self.callee.receiver,
+            ),
+            _ => {
+                let at = i - 4;
+                let dst = *self.callee.places.get(self.parameters[at])?;
+                let src = match self.arguments.get(at) {
+                    Some(arg) => *self.caller.places.get(*arg)?,
+                    None => self.undefined,
+                };
+                (src, dst)
+            }
+        };
+        Some(Flow { source, target })
+    }
+}

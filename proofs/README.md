@@ -4,12 +4,12 @@
 
 ## Open connections
 
-The compiler currently stops at `Program::seed`. The following paths have no implementation or proof.
+Direct calls and ordinary member effects run to closure for a subset of HIR. Export selection and emission still stop compilation.
 
-| Missing path | Obligation |
+| Path | Open work |
 | --- | --- |
-| `Program::seed` | Bind the initializer, exports and resources to their HIR names and WIT types. |
-| `Program::evaluate` | Supply every reachable effect, including recursive calls, and register dependencies on provisional results. |
+| `Program::seed` | Complete WIT projections and resource bindings. The current projection maps missing options to undefined and uses wire names for fields. |
+| `Program::evaluate` | Cover indirect calls, captures, descriptors, arithmetic, remaining control flow and implicit effects. Prove the recursion strategy and the driver reach closure. |
 | Dynamic inputs | Supply explicit conservative observations when the HIR leaves an operand open. A missing register is an internal error. |
 | `Program::export` | Supply the returned identity, evidence row and required layout for each WIT declaration. |
 | `Program::emit` | Supply result and local storage to MIR from closed facts. An unresolved binding cannot use a declaration as evidence. |
@@ -49,8 +49,8 @@ The compiler currently stops at `Program::seed`. The following paths have no imp
 | [Key overlap](property.rs) | R2 | Overlap accounts for shared text or symbol names and compatible index positions. Distinct concrete indices stay disjoint. Selector matching respects descriptor parts. A stored selector that can match a different key is reported as such. | The [name adapter](adapters.rs) supplies interned spellings, decimal indices and numeric names. |
 | [Key projection](../crates/perry-frontend/src/engine/solve/property.rs) | R2 | An unresolved argument projects to `Any`. Concrete names survive projection. | The transfer operation accepts descriptor keys. The HIR producer of such keys is missing. |
 | [HIR references](reference.rs) | R3 | `Reference::of` preserves the receiver of an ordinary assignment, its right-hand side and its fixed or computed key. Reads, updates and deletes keep their distinct operations. | The [syntax mirror](hir.rs) lists the matched Perry variants. Ordinary `PutValueSet` repeats its target as receiver. An explicit `Reflect.set` receiver is outside this projection. Numeric key parsing uses the array index adapter. |
-| [Bound members](member.rs) | R3 | `Transfer::resolve` binds a member in one frame, observes its owner and computed key, and expands every identified object against every observed key. Both reads subscribe even on empty rows. | The compiler must supply the normalized member and a valid frame. A local object has one identity per observation. An open reference uses a shared exposed object. Exposure analysis remains open. |
-| [Access history](transfer.rs) | R3 | A new access pairs with every earlier access on the same object. Exactly matching writes reach the read result. Registration keeps the access for later arrivals. | The history needs a bucket for each object and a valid initial graph. Dispatch of all expanded accesses remains open. |
+| [Bound members](member.rs) | R3 | `Transfer::resolve` binds a member in one frame, observes its owner and computed key, and expands every identified object against every observed key. Both reads subscribe even on empty rows. | The HIR visitor builds the registers. Their correspondence to the reference operands remains open. A local object has one identity per observation. An open reference uses a shared exposed object. Exposure analysis remains open. |
+| [Access history](transfer.rs) | R3 | A new access pairs with every earlier access on the same object. Exactly matching writes reach the read result. Registration keeps the access for later arrivals. | The history needs a bucket for each object and a valid initial graph. `Kernel::members` dispatches the batch. Its loop coverage remains open. |
 | [Runtime lookup](holder.rs) | R2 | A readable lookup selects the nearest own entry along the permitted chain. An inherited lookup that misses a numeric key on a typed array stops there and identifies that array. | [Heap reads](adapters.rs) supply ownership and a parent of strictly lower rank. Interpreting an explicit null prototype is part of the adapter. |
 
 ### Scheduling
@@ -64,7 +64,8 @@ A transfer row stores each observation in its export log. Descriptors keep their
 | [Notifications](subscriptions.rs) | R3 | A fresh key in `Transfer::offer` announces its inventory. All its readers become pending. | This covers the unphased path from insertion to queue membership. The driver must run each pending reader. |
 | [Reader waves](scheduling.rs) | R2 | Cancellation removes the reader from the live set. Draining returns every live reader once and empties the queue. | The queue starts with coherent marks. The contract covers membership, leaving wave order and callback execution to tests. |
 | [Bound effects](transfer.rs) | R3 | For an allocated frame and supplied actions, `Transfer::apply` adds exactly the bound edges and takes the least closure with all seeds. Each affected reader stays subscribed or becomes pending. | Coverage starts at the slice of actions. Producing the slice and allocating all registers from HIR remain open. |
-| [Call bindings](binding.rs) | R2 | A symbolic action agrees with direct evaluation under a binding. Composition preserves both endpoints. A fixed parameter keeps its position before a spread. | Construction of frames, target resolution, recursion and capture are open. The [laws](relations.md) apply per supplied call. |
+| [Call bindings](relations.rs) | R3 | Applying a direct call connects actuals and the receiver to the formals, including omitted arguments, and routes the result, exception and escape channels back to that caller. Composition of symbolic actions preserves both endpoints. | The driver supplies the target, register map and omitted-argument slot. Allocation, capture and recursive frame reuse remain open. |
+| [Argument prefixes](binding.rs) | R2 | A spread preserves all earlier fixed positions. | No active producer installs a spread call yet. |
 | [Element copies](transfer.rs) | R2 | Given a resolved pair and distinct rows for distinct identities, `element_type` installs the directed edge and observes the source. `list_root` selects a direct export only on matching identity, single element evidence and result layout. | No active caller supplies the pair, allocation map or list evidence. The two operations have separate contracts. Mixed inputs, validation and adapter execution remain open. |
 | [Literal context](context.rs) | R2 | The literal selector returns the fields of the only compatible union arm. An unknown discriminant alone cannot rule an arm out. | The arm list and constraints come from the caller. Selection of a physical field layout is outside this proof. |
 | [Descriptor closure](transfer.rs) | R3 | Publishing a key or attaching a consumer computes the least closed extension, including cycles and late consumers. Changed inventories notify their readers. | This connects transfer operations to notifications. It assumes stable row IDs, a closed graph and an empty job stack. No proof yet connects all HIR writes to publication. |

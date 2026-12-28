@@ -300,7 +300,7 @@ use crate::relation::{Env, answer, requires_flow, defined};
 impl Transfer {
     pub(super) closed spec fn bound(self, b: Env<InventoryId>) -> bool {
         &&& self.stable()
-        &&& self.settled(b.result) && self.settled(b.thrown) && self.settled(b.escaped)
+        &&& self.settled(b.receiver) && self.settled(b.result) && self.settled(b.thrown) && self.settled(b.escaped)
         &&& forall |i:int| 0 <= i < b.places.len() ==> self.settled(#[trigger] b.places[i])
     }
 
@@ -315,6 +315,7 @@ impl Transfer {
         &&& self.stable()
         &&& match r {
             Rules::Body(b,_) => self.bound(b.env()),
+            Rules::Call(c) => r.count()<=usize::MAX && self.bound(c.caller.env()) && self.bound(c.callee.env()) && self.settled(c.undefined),
             Rules::Member(site,peers,_) => self.settled(site.at()) && forall |i:int| 0<=i<peers.len() ==> self.settled((#[trigger] peers@[i]).at()),
         }
     }
@@ -330,16 +331,18 @@ impl Transfer {
 }
 
 impl Rules<'_> {
+    spec fn sized(self) -> bool { self is Call ==> self.count()<=usize::MAX }
     pub(super) closed spec fn count(self) -> nat {
-        match self { Rules::Body(_,a) => a@.len(), Rules::Member(_,p,_)=>p@.len() }
+        match self { Rules::Body(_,a) => a@.len(), Rules::Member(_,p,_)=>p@.len(), Rules::Call(c)=>c.parameters@.len()+4 }
     }
     spec fn defined_at(self, i:int) -> bool {
-        match self { Rules::Body(b,a) => defined(a@[i],b.places@.len()), Rules::Member(..) => true }
+        match self { Rules::Body(b,a) => defined(a@[i],b.places@.len()), Rules::Member(..) => true, Rules::Call(c)=>c.defined(i) }
     }
     spec fn edge(self,i:int,s:InventoryId,t:InventoryId) -> bool {
         match self {
             Rules::Body(b,a) => requires_flow(a@[i],b.env(),s,t),
             Rules::Member(a,p,types) => a.pair(p@[i],types,s,t),
+            Rules::Call(c)=>c.links(i,s,t),
         }
     }
 }
@@ -453,7 +456,7 @@ impl Effects<'_> {
 type PairValue = (InventoryId,Value);
 impl Transfer {
     pub(super) closed spec fn inputs(self,e:Effects) -> bool {
-        &&& self.accepts_rules(e.rules)
+        &&& e.rules.sized() && self.accepts_rules(e.rules)
         &&& forall |i:int| 0 <= i < e.seeds.len() ==> self.settled((#[trigger] e.seeds@[i]).0)
     }
     pub(super) closed spec fn ran(self,z:Self,e:Effects,n:int,m:int) -> bool {

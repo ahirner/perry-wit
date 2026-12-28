@@ -101,8 +101,15 @@ pub assume_specification<T: Ord>[ <[T]>::binary_search ](s: &[T], x: &T) -> (r: 
     };
 }
 verus! {
-impl Ty { pub const BOTTOM: Self = Ty(0); pub const NEVER: Self = Ty(1); pub const BOOLEAN: Self = Ty(2);
-    pub const STRING: Self = Ty(3); pub const DYNAMIC: Self = Ty(4); }
+impl Ty {
+    pub const BOTTOM: Self = Ty(0);
+    pub const DYNAMIC: Self = Ty(2);
+    pub const NEVER: Self = Ty(3);
+    pub const VOID: Self = Ty(4);
+    pub const NULL: Self = Ty(5);
+    pub const BOOLEAN: Self = Ty(6);
+    pub const STRING: Self = Ty(10);
+}
 pub struct ShapeReads;
 
 #[verifier::external_body]

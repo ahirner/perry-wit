@@ -146,3 +146,26 @@ pub(crate) proof fn recursive<T,V>(e: Edges<T>, current: State<T,V>, input:T, ou
     assert(current =~= next);
 }
 }
+
+verus! {
+impl<T:Copy> Call<'_,T> {
+    pub(crate) open spec fn defined(self,i:int) -> bool {
+        let n=i-4;
+        let v=self.caller.places@;
+        if i==0 { self.result<v.len() }
+        else if i==3 { self.receiver matches Some(r) ==> r<v.len() }
+        else if i<4 { true }
+        else { self.parameters@[n] < self.callee.places.len() && (n<self.arguments.len() ==> self.arguments@[n]<v.len()) }
+    }
+    pub(crate) open spec fn links(self,i:int,s:T,t:T) -> bool {
+        let n=i-4;
+        let c=self.caller.env();
+        let d=self.callee.env();
+        if i==0 { s==d.result && t==c.places[self.result as int] }
+        else if i==1 { s==d.thrown && t==c.thrown }
+        else if i==2 { s==d.escaped && t==c.escaped }
+        else if i==3 { t==d.receiver && s==match self.receiver { Some(r)=>c.places[r as int], None=>self.undefined } }
+        else { t==d.places[self.parameters@[n] as int] && s==if n<self.arguments.len() { c.places[self.arguments@[n] as int] } else { self.undefined } }
+    }
+}
+}
