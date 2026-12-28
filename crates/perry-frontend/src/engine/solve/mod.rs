@@ -1,6 +1,7 @@
 //! Solve directed HIR effects before materializing typed MIR sites and WIT roots.
 mod access;
 mod agenda;
+mod body;
 mod entries;
 mod events;
 mod execution;
@@ -12,6 +13,7 @@ mod member;
 mod property;
 mod root;
 mod scheduling;
+mod specialize;
 mod transfer;
 
 #[cfg(test)]
@@ -46,7 +48,7 @@ struct Program<'h, 'a> {
     ctx: &'a Context,
     index: ModuleIndex<'h>,
     types: &'a mut TypeTable,
-    code: IdxVec<TemplateId, Option<input::Summary>>,
+    code: IdxVec<TemplateId, Option<body::Summary>>,
 }
 
 impl<'h, 'a> Program<'h, 'a> {
@@ -98,45 +100,22 @@ pub(crate) fn analyze<'r>(
 }
 
 impl<'h> Program<'h, '_> {
-    fn enter(
-        &mut self,
-        graph: &mut Kernel,
-        template: TemplateId,
-        parent: Option<InstanceId>,
-    ) -> Result<InstanceId> {
-        let slot = &mut self.code[template];
-        if slot.is_none() {
-            *slot = Some(input::Summary::from_hir(
-                self.ctx,
-                self.types,
-                &self.index,
-                template,
-            )?);
+    fn enter(&mut self, graph: &mut Kernel, template: TemplateId) -> Result<InstanceId> {
+        let mut pending = vec![template];
+        while let Some(id) = pending.pop() {
+            if self.code[id].is_some() {
+                continue;
+            }
+            let body = body::Summary::from_hir(self.ctx, self.types, &self.index, id)?;
+            pending.extend(body.calls.iter().map(|call| call.callee));
+            self.code[id] = Some(body);
         }
-        graph.enter(template, parent, slot.as_ref().unwrap())
+        graph.enter(template, self.code[template].as_ref().unwrap())
     }
 
     fn close(&mut self, graph: &mut Kernel) -> Result<()> {
-        while let Some(activation) = graph.activate() {
-            self.evaluate(activation, graph)?;
-        }
+        graph.expand(&self.code)?;
         graph.finish(self.types);
-        Ok(())
-    }
-
-    fn evaluate(&mut self, activation: kernel::Activation, graph: &mut Kernel) -> Result<()> {
-        let kernel::Activation {
-            owner,
-            template,
-            bound_calls,
-        } = activation;
-        let calls = self.code[template].as_ref().unwrap().calls.len();
-        for i in bound_calls..calls {
-            let called = self.code[template].as_ref().unwrap().calls[i].callee;
-            let callee = self.enter(graph, called, Some(owner))?;
-            let site = &self.code[template].as_ref().unwrap().calls[i];
-            graph.connect(owner, callee, site, self.code[called].as_ref().unwrap())?;
-        }
         Ok(())
     }
 

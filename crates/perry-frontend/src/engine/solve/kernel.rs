@@ -1,10 +1,11 @@
 use super::{
     ExportRoot, IdxVec, InstanceId, InventoryId, Reader, TemplateId, TypeTable, Value,
     agenda::{Agenda, Input},
+    body::{Call, Summary},
     fact::Fact,
-    input::{Call, Summary},
     member::{Access, Object, Port},
     property::{Part, Property, Selector},
+    specialize::Frames,
     transfer::{Element, Evidence, ListResult, Transfer},
 };
 use crate::engine::{
@@ -14,18 +15,15 @@ use crate::engine::{
 use perry_wit_diagnostics::{Diagnostic, Result};
 use rustc_hash::FxHashMap;
 
-pub(super) struct Frame {
-    template: TemplateId,
-    parent: Option<InstanceId>,
+pub(super) struct Registers {
     places: Vec<InventoryId>,
     receiver: InventoryId,
     pub(super) result: InventoryId,
     thrown: InventoryId,
     escaped: InventoryId,
-    calls: Vec<InstanceId>,
 }
 
-impl Frame {
+impl Registers {
     pub(super) fn binding(&self) -> Binding<'_, InventoryId> {
         Binding {
             places: &self.places,
@@ -43,18 +41,12 @@ impl Frame {
 
 #[derive(Default)]
 pub(super) struct Kernel {
-    pub(super) frames: IdxVec<InstanceId, Frame>,
+    pub(super) registers: IdxVec<InstanceId, Registers>,
+    pub(super) frames: Frames,
     pub(super) agenda: Agenda,
-    pending: Vec<InstanceId>,
     undefined: Option<InventoryId>,
     pub(super) rows: Transfer,
     elements: FxHashMap<OriginId, InventoryId>,
-}
-
-pub(super) struct Activation {
-    pub(super) owner: InstanceId,
-    pub(super) template: TemplateId,
-    pub(super) bound_calls: usize,
 }
 
 pub(super) enum Root {
@@ -62,29 +54,40 @@ pub(super) enum Root {
 }
 
 impl Kernel {
-    pub(super) fn enter(
-        &mut self,
-        template: TemplateId,
-        parent: Option<InstanceId>,
-        code: &Summary,
-    ) -> Result<InstanceId> {
-        let mut ancestor = parent;
-        while let Some(id) = ancestor {
-            let outer = &self.frames[id];
-            if outer.template == template {
-                return Ok(id);
-            }
-            ancestor = outer.parent;
+    pub(super) fn enter(&mut self, template: TemplateId, code: &Summary) -> Result<InstanceId> {
+        let id = self.frames.root(template);
+        self.install(id, code)?;
+        Ok(id)
+    }
+
+    pub(super) fn expand(&mut self, code: &IdxVec<TemplateId, Option<Summary>>) -> Result<()> {
+        if !self.frames.expand(code) {
+            return Err(Diagnostic::internal("invalid direct call graph"));
         }
-        let frame = Frame {
-            template,
-            parent,
+        for i in self.registers.len()..self.frames.items.len() {
+            let id = self.frames.items.id_at(i);
+            let template = self.frames.items[id].template;
+            self.install(id, code[template].as_ref().unwrap())?;
+        }
+        for i in 0..self.frames.items.len() {
+            let owner = self.frames.items.id_at(i);
+            let template = self.frames.items[owner].template;
+            let body = code[template].as_ref().unwrap();
+            for (j, site) in body.calls.iter().enumerate() {
+                let target = self.frames.items[owner].calls[j];
+                self.connect(owner, target, site, code[site.callee].as_ref().unwrap())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn install(&mut self, id: InstanceId, code: &Summary) -> Result<()> {
+        let frame = Registers {
             places: (0..code.size).map(|_| self.slot()).collect(),
             receiver: self.slot(),
             result: self.slot(),
             thrown: self.slot(),
             escaped: self.slot(),
-            calls: Vec::with_capacity(code.calls.len()),
         };
         for &(i, v) in &code.constants {
             self.agenda.admit(frame.places[i], Input::Supplied(v));
@@ -100,12 +103,12 @@ impl Kernel {
         {
             return Err(Diagnostic::internal("missing HIR register"));
         }
-        let id = self.frames.push(frame);
-        self.pending.push(id);
-        Ok(id)
+        let allocated = self.registers.push(frame);
+        debug_assert_eq!(allocated, id);
+        Ok(())
     }
 
-    pub(super) fn connect(
+    fn connect(
         &mut self,
         owner: InstanceId,
         target: InstanceId,
@@ -121,20 +124,19 @@ impl Kernel {
             slot
         };
         let call = Connection {
-            caller: self.frames[owner].binding(),
+            caller: self.registers[owner].binding(),
             arguments: &site.arguments,
             receiver: site.receiver,
             spread: site.spread,
             rest: body.rest,
             result: site.result,
-            callee: self.frames[target].binding(),
+            callee: self.registers[target].binding(),
             parameters: &body.parameters,
             undefined,
         };
         if !self.agenda.call(&call) {
             return Err(Diagnostic::internal("missing argument or result register"));
         }
-        self.frames[owner].calls.push(target);
         Ok(())
     }
 
@@ -172,18 +174,8 @@ impl Kernel {
         self.rows.observe(slot, Reader::Body(owner))
     }
 
-    pub(super) fn activate(&mut self) -> Option<Activation> {
-        let owner = self.pending.pop()?;
-        let frame = &self.frames[owner];
-        Some(Activation {
-            owner,
-            template: frame.template,
-            bound_calls: frame.calls.len(),
-        })
-    }
-
     pub(super) fn parameter(&self, owner: InstanceId, code: &Summary, index: usize) -> InventoryId {
-        self.frames[owner]
+        self.registers[owner]
             .parameter(code, index)
             .expect("existing parameter")
     }

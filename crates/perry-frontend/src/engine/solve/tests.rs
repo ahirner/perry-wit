@@ -22,10 +22,10 @@ impl Kernel {
         self.finish(&TypeTable::new());
     }
 
-    pub(super) fn members(&mut self, id: InstanceId, summary: &input::Summary, t: &TypeTable) {
+    pub(super) fn members(&mut self, id: InstanceId, summary: &body::Summary, t: &TypeTable) {
         assert!(
             self.agenda
-                .body_effects(&self.frames[id].binding(), &[], &summary.members)
+                .body_effects(&self.registers[id].binding(), &[], &summary.members)
         );
         self.finish(t);
     }

@@ -15,7 +15,7 @@ impl Program<'_, '_> {
         roots: Witnesses<'r, Target<TemplateId>>,
         resources: ResourceClasses<ClassId>,
     ) -> Result<Witnesses<'r, Target<InstanceId>>> {
-        self.enter(graph, init, None)?;
+        self.enter(graph, init)?;
         if !resources.is_empty() {
             unimplemented!("bind resource lifetime and receiver")
         }
@@ -31,7 +31,7 @@ impl Program<'_, '_> {
         decl: &ExportDeclaration<'_>,
         id: TemplateId,
     ) -> Result<InstanceId> {
-        let owner = self.enter(graph, id, None)?;
+        let owner = self.enter(graph, id)?;
         let count = self.code[id].as_ref().unwrap().parameters.len();
         for index in 0..count {
             let code = self.code[id].as_ref().unwrap();

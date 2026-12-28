@@ -66,6 +66,8 @@ use root::export_root;
 checked!(member, "../crates/perry-frontend/src/engine/solve/member.rs","member.rs");
 checked!(access,"../crates/perry-frontend/src/engine/solve/access.rs","access.rs");
 checked!(fact, "../crates/perry-frontend/src/engine/solve/fact.rs", "fact.rs");
+checked!(body, "../crates/perry-frontend/src/engine/solve/body.rs");
+checked!(specialize, "../crates/perry-frontend/src/engine/solve/specialize.rs","specialize.rs");
 checked!(agenda, "../crates/perry-frontend/src/engine/solve/agenda.rs", "agenda.rs");
 checked!(transfer, "../crates/perry-frontend/src/engine/solve/transfer.rs", "transfer.rs");
 

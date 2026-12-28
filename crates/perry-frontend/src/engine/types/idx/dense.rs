@@ -34,6 +34,10 @@ impl<I: Idx + sealed::MintIdx, T> IdxVec<I, T> {
     pub(crate) fn len(&self) -> usize {
         self.data.len()
     }
+    pub(crate) fn id_at(&self, index: usize) -> I {
+        assert!(index < self.data.len());
+        I::from_usize(index)
+    }
     pub(crate) fn ids(&self) -> impl DoubleEndedIterator<Item = I> + use<I, T> {
         (0..self.len()).map(I::from_usize)
     }

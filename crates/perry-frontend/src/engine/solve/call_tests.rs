@@ -1,5 +1,5 @@
 use super::{
-    input::{Call, Summary},
+    body::{Call, Summary},
     member::{Member, Port},
     property::{Part, Property},
     tests::owner,
@@ -12,16 +12,13 @@ use crate::engine::relation::Action;
 fn recursive_set_includes_each_back_edge_once() {
     for (n, stride) in [(2, 0), (4, 0), (8, 0), (16, 0), (17, 32)] {
         let mut graph = Kernel::default();
-        let code = Summary {
+        let mut code = Summary {
             size: 2,
             parameters: vec![0],
             actions: vec![Action::Return(0), Action::Return(1)],
             ..Default::default()
         };
         let template = TemplateId::test_id(1);
-        let id = graph.enter(template, None, &code).unwrap();
-        let recursive = graph.enter(template, Some(id), &code).unwrap();
-        assert_eq!(id, recursive);
         let site = Call {
             callee: template,
             arguments: vec![0],
@@ -29,10 +26,17 @@ fn recursive_set_includes_each_back_edge_once() {
             receiver: None,
             result: 1,
         };
-        graph.connect(id, recursive, &site, &code).unwrap();
+        code.calls.push(site);
+        let id = graph.enter(template, &code).unwrap();
+        let mut program = IdxVec::default();
+        program.push(None);
+        program.push(Some(code));
+        graph.expand(&program).unwrap();
+        assert_eq!(graph.frames.items[id].calls, [id]);
+        let code = program[template].as_ref().unwrap();
         graph.flush();
-        let source = graph.frames[id].parameter(&code, 0).unwrap();
-        let result = graph.frames[id].result;
+        let source = graph.registers[id].parameter(code, 0).unwrap();
+        let result = graph.registers[id].result;
         let mut values = Vec::new();
         for _ in 0..n {
             for _ in 0..stride {
@@ -66,10 +70,10 @@ fn allocation_transfers_follow_new_slots_actuals_and_subscriptions() {
         ..Default::default()
     };
     let types = TypeTable::new();
-    let id = graph.enter(TemplateId::INIT, None, &code).unwrap();
+    let id = graph.enter(TemplateId::INIT, &code).unwrap();
     let object = graph.object();
-    let base = graph.frames[id].parameter(&code, 0).unwrap();
-    let arg = graph.frames[id].parameter(&code, 1).unwrap();
+    let base = graph.registers[id].parameter(&code, 0).unwrap();
+    let arg = graph.registers[id].parameter(&code, 1).unwrap();
     let [first, second] = [(); 2].map(|_| Value::dynamic(Provenance::Object(graph.object())));
     graph.add(base, Value::dynamic(Provenance::Object(object)));
     graph.add(arg, first);
