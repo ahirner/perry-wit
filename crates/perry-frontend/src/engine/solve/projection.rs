@@ -5,41 +5,35 @@ use super::{
     member::{Key, Member, Port},
     property::{Part, Property, Provenance, Value},
 };
-use crate::engine::relation::{Place, Register};
+use crate::engine::relation::Register;
 use perry_hir::ir::Expr;
 use perry_input::{Access, MemberKey, Reference};
 
-#[derive(Clone, Copy)]
-pub(super) struct Operand<'e> {
-    pub(super) expr: &'e Expr,
-    slot: Register,
-}
-
 pub(super) struct Projection<'e> {
-    pub(super) inputs: [Option<Operand<'e>>; 4],
-    result: Register,
+    pub(super) reference: Reference<'e>,
+    pub(super) inputs: [Option<&'e Expr>; 4],
 }
 
-impl Projection<'_> {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.connected(values@,old(effects)@,final(effects)@,out)))]
-    pub(super) fn connect(
-        self,
-        values: [Option<Register>; 4],
-        effects: &mut Vec<Effect>,
-    ) -> Option<Register> {
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant effects@==self.links(old(effects)@,values@,i as nat),
-            forall |j:int| 0<=j<i ==> (#[trigger] self.inputs@[j]).is_some()==values@[j].is_some()))]
-        for i in 0..4 {
-            match (self.inputs[i], values[i]) {
-                (Some(operand), Some(value)) => {
-                    effects.push(Effect::Copy(value, Place::Local(operand.slot)))
-                }
-                (None, None) => {}
-                _ => return None,
-            }
-        }
-        Some(self.result)
-    }
+#[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures match out {
+    Some(p)=>extracts(e,Some(p.reference)) && p.requested(),
+    None=>extracts(e,None),
+}))]
+pub(super) fn prepare(e: &Expr) -> Option<Projection<'_>> {
+    let r = Reference::of(e)?;
+    let key = match r.key {
+        MemberKey::Computed(expr, _) => Some(expr),
+        _ => None,
+    };
+    let (value, receiver) = match r.access {
+        Access::ReflectSet(e, receiver) => (Some(e), receiver),
+        Access::ReflectGet(receiver) => (None, receiver),
+        Access::Assign(e) => (Some(e), None),
+        _ => (None, None),
+    };
+    Some(Projection {
+        reference: r,
+        inputs: [Some(r.object), key, value, receiver],
+    })
 }
 
 impl Summary {
@@ -50,58 +44,42 @@ impl Summary {
         i
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).size<=usize::MAX-5,ensures old(self).projects(*final(self),e,final(types),out)))]
-    pub(super) fn project<'e>(
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).size<=usize::MAX-2,p.requested(),
+        ensures old(self).projects(*final(self),p.reference,values@,final(types),out)))]
+    pub(super) fn project(
         &mut self,
-        e: &'e Expr,
+        p: Projection<'_>,
+        values: [Option<Register>; 4],
         types: &mut TypeTable,
-    ) -> Option<Projection<'e>> {
-        let r = Reference::of(e)?;
-        let base = self.register();
-        let mut inputs = [
-            Some(Operand {
-                expr: r.object,
-                slot: base,
-            }),
-            None,
-            None,
-            None,
-        ];
+    ) -> Option<Register> {
+        let Projection {
+            reference: r,
+            inputs,
+        } = p;
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+            forall |j:int| 0<=j<i ==> (#[trigger] inputs@[j]).is_some()==values@[j].is_some()))]
+        for i in 0..4 {
+            if inputs[i].is_some() != values[i].is_some() {
+                return None;
+            }
+        }
+        let base = values[0]?;
         let key = match r.key {
             MemberKey::Named(n, _) => Key::Fixed(Property::Field(types.intern_name(n))),
-            MemberKey::Computed(expr, _) => {
-                let slot = self.register();
-                inputs[1] = Some(Operand { expr, slot });
-                Key::Computed(slot)
-            }
+            MemberKey::Computed(..) => Key::Computed(values[1]?),
         };
-        let mut receiver = base;
-        let mut result = self.register();
+        let receiver = values[3].unwrap_or(base);
+        let result = match r.access {
+            Access::Assign(_) => values[2]?,
+            _ => self.register(),
+        };
         let port = match r.access {
-            Access::Read => Port::Read(result),
-            Access::Assign(expr) => {
-                inputs[2] = Some(Operand { expr, slot: result });
-                Port::Write(result)
-            }
-            Access::ReflectGet(other) | Access::ReflectSet(_, other) => {
-                let port = if let Access::ReflectSet(value, _) = r.access {
-                    let slot = result;
-                    inputs[2] = Some(Operand { expr: value, slot });
-                    result = self.register();
-                    self.effects
-                        .push(Effect::Literal(result, Value::scalar(Ty::BOOLEAN)));
-                    Port::Write(slot)
-                } else {
-                    Port::Read(result)
-                };
-                if let Some(expr) = other {
-                    receiver = self.register();
-                    inputs[3] = Some(Operand {
-                        expr,
-                        slot: receiver,
-                    });
-                }
-                port
+            Access::Read | Access::ReflectGet(_) => Port::Read(result),
+            Access::Assign(_) => Port::Write(result),
+            Access::ReflectSet(..) => {
+                self.effects
+                    .push(Effect::Literal(result, Value::scalar(Ty::BOOLEAN)));
+                Port::Write(values[2]?)
             }
             Access::Delete => {
                 self.effects
@@ -139,8 +117,6 @@ impl Summary {
             part: Part::Data,
             port,
         }));
-        let plan = Projection { inputs, result };
-        proof_decl! { assert(old(self).realizes(*self,r,types,plan)); }
-        Some(plan)
+        Some(result)
     }
 }

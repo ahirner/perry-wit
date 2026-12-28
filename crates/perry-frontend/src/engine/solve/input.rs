@@ -191,14 +191,15 @@ impl Input<'_, '_> {
     }
 
     fn expr(&mut self, e: &Expr) -> Result<Register> {
-        let reg = if let Some(plan) = self.body.project(e, self.types) {
+        let reg = if let Some(projection) = super::projection::prepare(e) {
             let mut values = [None; 4];
-            for (slot, input) in values.iter_mut().zip(plan.inputs) {
+            for (slot, input) in values.iter_mut().zip(projection.inputs) {
                 if let Some(operand) = input {
-                    *slot = Some(self.expr(operand.expr)?);
+                    *slot = Some(self.expr(operand)?);
                 }
             }
-            plan.connect(values, &mut self.body.effects)
+            self.body
+                .project(projection, values, self.types)
                 .ok_or_else(|| Diagnostic::internal("incomplete member operands"))?
         } else {
             self.operand(e)?
