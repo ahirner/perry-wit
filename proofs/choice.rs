@@ -44,7 +44,11 @@ impl TypeTable {
             Body::One(_)=>false,
             _=> k is Records && exists |r:Seq<PropertiesId>| #[trigger] self.collected(k,s,r,seq![],seq![]) &&
                 match body {
-                    Body::Result(_)=> forall |i:int| 0<=i<r.len() ==> self.required_ok(#[trigger] r[i]),
+                    Body::Result(payloads)=> forall |i:int| 0<=i<r.len() ==> {
+                        let fields=self.data.props(#[trigger] r[i]);
+                        self.encodes(fields,free,crate::representation::Label::Status(true),payloads[0]) ||
+                        self.encodes(fields,free,crate::representation::Label::Status(false),payloads[1])
+                    },
                     Body::Record(v)=>self.product(r,v) && !self.distinct_tags(r,free),
                     Body::Variants(c)=>c@.len()==r.len() && self.distinct_arms(r,c@,free),
                     _=>false,

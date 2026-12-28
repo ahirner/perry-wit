@@ -1,12 +1,34 @@
 use crate::{ObjectProp,TypeName};
 verus! {
 broadcast use vstd::seq_lib::lemma_seq_contains_after_push;
+pub(crate) enum Label {
+    Named(TypeName),
+    Status(bool),
+}
+
 impl FuncIdentity {
     pub(crate) open spec fn erased(self, free:Set<usize>) -> bool {
         self.capture_owner is None && free.contains(self.template.0 as usize)
     }
 }
 impl TypeTable {
+    pub(crate) open spec fn encodes(&self,fields:Seq<ObjectProp>,free:Set<usize>,label:Label,payload:Option<Ty>)->bool {
+        let header=|f:ObjectProp| match label {
+            Label::Named(name)=> self.spelling(f.name)==b"tag"@ && self.form(f.ty)==TyKind::Literal(name),
+            Label::Status(ok)=> self.spelling(f.name)==b"ok"@ && self.form(f.ty)==TyKind::BooleanLiteral(ok),
+        };
+        let key=match label {
+            Label::Named(_)=> b"val"@,
+            Label::Status(true)=> b"value"@,
+            Label::Status(false)=> b"error"@,
+        };
+        &&& self.total_arm(fields,free)
+        &&& exists |f| #[trigger] fields.contains(f) && header(f)
+        &&& payload matches Some(t) ==> exists |f:ObjectProp| #[trigger] fields.contains(f) && self.spelling(f.name)==key && f.ty==t && !self.erases(t,free)
+        &&& forall |f:ObjectProp| #[trigger] fields.contains(f) && !self.erases(f.ty,free)
+            ==> header(f) || (self.spelling(f.name)==key && payload==Some(f.ty))
+    }
+
     pub(crate) open spec fn tagged(&self,p:PropertiesId,free:Set<usize>,label:TypeName)->bool {
         let fields=self.data.props(p);
         self.total_arm(fields,free) && exists |x| #[trigger] self.case_evidence(fields,free,Some(label),x)
