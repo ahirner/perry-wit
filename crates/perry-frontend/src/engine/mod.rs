@@ -3,7 +3,6 @@ use self::types::Idx;
 pub(crate) type BitSet = types::Bitmap;
 pub(crate) mod boundary;
 pub(crate) mod builtins;
-mod instances;
 mod plans;
 pub(crate) mod relation;
 pub(crate) mod solve;
@@ -35,7 +34,6 @@ pub(crate) enum Storage {
 
 #[derive(Clone, Copy)]
 pub(crate) enum InstanceResult {
-    Source,
     Value(types::Ty),
     ErasedFunction,
 }
@@ -101,7 +99,12 @@ pub(crate) enum EnvironmentField {
 impl EnvironmentField {
     pub(crate) fn storage(&self) -> Storage {
         match *self {
-            Self::Capture { local, ty, cell } => Storage::local(ty, cell.then_some(local)),
+            Self::Capture {
+                local,
+                ty,
+                cell: true,
+            } => Storage::Boxed { ty, local },
+            Self::Capture { ty, .. } => Storage::Value(ty),
             Self::Receiver(ty) => Storage::Value(ty),
             Self::Settler(ty) => Storage::Promise(ty),
             Self::ClassEnvironment(_) | Self::GeneratorProperties(_) => {
@@ -286,7 +289,7 @@ pub(crate) fn lower_module<'r>(
     world: &crate::wit::WorldTypes<'_>,
 ) -> Result<crate::LoweredProgram<'r>> {
     let mut types = TypeTable::new();
-    let (mut index, decls) = ModuleIndex::build(
+    let (index, decls) = ModuleIndex::build(
         ctx,
         &source.bodies,
         &source.declarations,
@@ -296,49 +299,15 @@ pub(crate) fn lower_module<'r>(
     )?;
     types.absence_storage = builtins::absence_storage(ctx, &decls);
     let resources = std::mem::take(&mut source.resources);
-    let (solved, exports) = solve::solve(
+    let records = perry_mir::RecordLayouts::default();
+    let (specialization, exports) = solve::specialize(
         ctx,
-        &source,
+        &source.bodies,
         (exports, resources),
-        &index,
+        index,
         &decls,
         &mut types,
     )?;
-    let mut records = perry_mir::RecordLayouts::default();
-    let (bodies, mut instances, exports) = instances::build(
-        &source.bodies,
-        &mut source.locations,
-        &mut index,
-        &types,
-        (&solved, exports),
-        (ctx, &mut records),
-    )?;
-    drop(solved.inst_sites);
-    instances.generated_calls = solved.generated_calls;
-    instances.boxed = solved
-        .boxed
-        .iter_enumerated()
-        .filter(|(_, arm)| solved.live_instances.contains(arm.target.index()))
-        .map(|(id, &arm)| (id, arm))
-        .collect();
-    instances.dispatch_arms = solved.dispatch_arms;
-    let capture_free = index.capture_free_templates;
-    let specialization = Specialization {
-        exception_displays: solved.exception_displays,
-        resources: solved.resources,
-        freezes_objects: solved.instances.iter_enumerated().any(|(id, inst)| {
-            solved.live_instances.contains(id.index()) && index.views[inst.template].freezes_objects
-        }),
-        templates: index.views,
-        function_templates: index.functions,
-        bodies,
-        flags: solved.flags,
-        builtins: solved.builtins,
-        locations: solved.locations,
-        capture_free,
-
-        instances,
-    };
     crate::lower::program::build_module(
         ctx,
         &source.declarations,

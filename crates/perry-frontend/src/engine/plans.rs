@@ -1,6 +1,6 @@
 //! Sparse expression and binding decisions in each emitted body.
 use super::{
-    solve::{SiteEntry, SiteResolution, Solved},
+    solve::{SiteEntry, SiteResolution},
     types::{DeclaredId, IdxVec, InstanceId, LocalIdx, LocalPlanSpan, PlanSpan, Pool},
 };
 use perry_hir::{
@@ -156,16 +156,6 @@ impl<'h> Expressions<'h> {
 pub(crate) enum BodyOwner {
     Initializer,
     Function(FuncId),
-}
-
-impl Solved {
-    pub(super) fn body_owner(&self, instance: InstanceId) -> BodyOwner {
-        if instance == self.init_inst {
-            BodyOwner::Initializer
-        } else {
-            BodyOwner::Function(self.instances[instance].emitted_func_id)
-        }
-    }
 }
 
 struct Body {

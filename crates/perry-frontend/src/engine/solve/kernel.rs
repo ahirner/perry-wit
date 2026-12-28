@@ -6,24 +6,18 @@ use super::{
     transfer::{Element, Evidence, ListResult, Row, Transfer},
 };
 use crate::engine::{
-    relation::{Action, Binding, Flow},
+    relation::Flow,
     types::{OriginId, Ty},
 };
 use rustc_hash::FxHashMap;
 
 #[derive(Default)]
 pub(super) struct Kernel {
-    rows: Transfer,
+    pub(super) rows: Transfer,
     pub(super) readers: Subscriptions,
     pub(super) ready: Worklist,
     objects: IdxVec<OriginId, Origin>,
     elements: FxHashMap<OriginId, InventoryId>,
-}
-
-pub(super) struct Effects<'a> {
-    pub(super) seeds: &'a [(InventoryId, Value)],
-    pub(super) binding: Binding<'a, InventoryId>,
-    pub(super) summary: &'a [Action],
 }
 
 pub(super) enum Root {
@@ -42,20 +36,6 @@ impl Kernel {
 
     pub(super) fn read(&mut self, slot: InventoryId, owner: InstanceId) -> Evidence {
         self.rows.observe(slot, owner, &mut self.readers)
-    }
-
-    pub(super) fn apply(&mut self, effects: Effects<'_>) {
-        for &(slot, value) in effects.seeds {
-            self.seed(slot, value);
-        }
-        for &op in effects.summary {
-            if !self
-                .rows
-                .apply_summary(&effects.binding, op, &mut self.readers, &mut self.ready)
-            {
-                unimplemented!("model widening for an unresolved binding")
-            }
-        }
     }
 
     pub(super) fn element(&mut self, object: OriginId) -> Element {

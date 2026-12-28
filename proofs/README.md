@@ -10,9 +10,9 @@ The compiler stops at the first missing input. The table below records obligatio
 | --- | --- |
 | `Program::seed` | Bind the initializer, exports and resources to their HIR names and WIT types. |
 | `Program::evaluate` | Supply every reachable effect, including recursive calls, and register dependencies on provisional results. |
-| `Kernel::apply` | Widen unresolved operands without losing a possible effect or authorizing direct access. |
+| Dynamic inputs | Supply explicit conservative observations when the HIR leaves an operand open. A missing register is an internal error. |
 | `Program::export` | Supply the returned identity, evidence row and required layout for each WIT declaration. |
-| `Program::materialize` | Construct typed MIR sites only from closed facts. |
+| `Program::emit` | Supply result and local storage to MIR from closed facts. An unresolved binding cannot use a declaration as evidence. |
 
 ## Correctness
 
@@ -71,6 +71,7 @@ A descriptor key pairs a part with a property. A row stores local keys and expor
 | [Phased delivery](subscriptions.rs) | R3 | The initial phase requires immediate delivery, later phases queued delivery. An announcement stores the least join of the previous and required delivery and reports whether it notified. | The solver supplies the [execution phase](execution.rs). |
 | [Notifications](subscriptions.rs) | R3 | An unphased announcement, or a phase that the stored delivery does not cover, makes all readers pending. Only the active reader stays subscribed. Its current projection triggers a cache clear and outlives every announcement. | Cache equivalence across evaluations remains open. |
 | [Reader waves](scheduling.rs) | R2 | Cancellation removes the reader from the live set. Draining returns every live reader once and empties the queue. | The queue starts with coherent marks. The contract covers membership, leaving wave order and callback execution to tests. |
+| [Bound effects](transfer.rs) | R3 | Applying a complete frame adds exactly the requested edges and computes the least closure of its seeds with existing facts. Every affected reader stays subscribed or becomes pending. | The producer supplies the operations and allocated rows. A register outside the frame prevents emission. |
 | [Call bindings](binding.rs) | R3 | Loads of one element slot and its destination resolve against one call. Composition preserves both endpoints, including aliases. A later spread cannot displace a fixed argument. | [Call semantics](relations.md) starts at normalized operations and interned input names. The solver supplies target and receiver scope. |
 | [Element copies](transfer.rs) | R3 | A copy adds exactly the bound edge. The least closure includes earlier and later observations. Even an empty read subscribes to changes. For an exact list, the [WIT root](../crates/perry-frontend/src/engine/solve/root.rs) uses the returned identity, element evidence and result layout. | The solver interns slots, admits eligible copies and supplies normalized layouts. Adapter execution and general dynamic storage remain outside. |
 | [Literal context](context.rs) | R3 | A record literal gets the fields of the only compatible union arm. An unknown discriminant alone cannot rule an arm out. | The resolver supplies arm fields and literal constraints. |
@@ -149,6 +150,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `lookup_holder` | Skip a typed array that claims the key or report the receiver in its place | Runtime lookup |
 | `lookup_chain` | Stop after the first prototype link | `object_test::property_reads_preserve_identity_effects_and_absence` |
 | `opaque_invocation` | Record the reentry as a write of an unknown value to every data key | `component_test::heterogeneous_variants_keep_only_the_active_payload` |
+| `Transfer::apply` | Skip a call, its second action or one seed | Bound effects |
 | `Binding::through` | Lose a directed copy inside a wrapper | Call bindings |
 | `Actuals::element_write` | Bind inputs from different scopes | Call bindings |
 | `Actuals::element_copy` | Drop an alias or transpose the operands | Call bindings |

@@ -2,43 +2,6 @@ use super::*;
 use crate::engine::types::ExceptionSpan;
 
 pub(crate) type ExceptionDisplays = Pool<ExceptionSpan, ExceptionDisplay>;
-/// What a reader observes of a property, from least to most.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum MemberRead {
-    /// Assignment and deletion can encounter a frozen built-in member.
-    Integrity,
-    /// A key test observes presence without reading the value.
-    Presence,
-    /// The value of a member under a key the reader does not name.
-    Wildcard,
-    /// The value of a member under a key the reader names, so calls through the reader reach it.
-    Exact,
-}
-
-#[derive(Clone, Copy, Default)]
-pub(in crate::engine) struct TemplateUse {
-    /// Head of the list of boxed closure identities.
-    pub(in crate::engine) arm: Option<BoxedId>,
-    reader: Option<(InstanceId, MemberRead)>,
-}
-
-impl TemplateUse {
-    fn observe(&mut self, reader: InstanceId, observed: MemberRead) -> bool {
-        if self.reader.is_none_or(|(_, prior)| observed > prior) {
-            self.reader = Some((reader, observed));
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(in crate::engine) fn installed(self) -> bool {
-        self.arm.is_some()
-            || self
-                .reader
-                .is_some_and(|(_, read)| read <= MemberRead::Presence)
-    }
-}
 
 /// Facts shared by all reachable functions and their module initializer.
 #[derive(Debug, Default)]

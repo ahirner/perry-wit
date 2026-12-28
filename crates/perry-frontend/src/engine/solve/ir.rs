@@ -1,95 +1,9 @@
-//! Solved inference tables, call-site resolutions, and synthesized helper specs.
-use super::super::BitSet;
-use super::super::plans::ExprIdx;
+//! Decisions consumed by MIR emission.
 use super::super::types::{
-    ArmsId, CaptureOwner, ClassId, ClassInstId, DispatcherId, FuncIdentity, Idx, IdxVec,
-    InstanceId, Interned, LocId, LocationSpan, TemplateId, TimerId, Ty, TyKind, TypeListId,
-    TypeTable,
+    ArmsId, ClassId, ClassInstId, DispatcherId, FuncIdentity, Idx, InstanceId, Interned, LocId,
+    TemplateId, TimerId, Ty, TyKind, TypeListId, TypeTable,
 };
-use super::super::types::{LocalInfo, LocalStorage};
-use super::Invocation;
-use perry_wit_diagnostics::{Diagnostic, Result};
-
-pub(crate) use super::super::types::Receiver;
-
-impl CaptureOwner {
-    pub(in crate::engine) fn location(
-        mut self,
-        instances: &IdxVec<InstanceId, Instance>,
-        local: LocalInfo,
-        collapsed: Option<LocId>,
-    ) -> Option<LocId> {
-        let slot = match local.storage {
-            LocalStorage::Module(loc) => return Some(loc),
-            LocalStorage::Activation(slot) => slot,
-        };
-        loop {
-            match self {
-                Self::Instance(id) => {
-                    let inst = &instances[id];
-                    if inst.template == local.owner {
-                        return inst.activation.locations().nth(slot as usize);
-                    }
-                    self = inst.capture_owner;
-                }
-                Self::Template(..) => return collapsed,
-                Self::None => return None,
-            }
-        }
-    }
-
-    pub(in crate::engine) fn receiver(
-        self,
-        instances: &IdxVec<InstanceId, Instance>,
-    ) -> Option<Receiver> {
-        match self {
-            Self::Instance(id) => instances[id].receiver,
-            Self::Template(_, receiver) => receiver,
-            Self::None => None,
-        }
-    }
-}
-
-impl Receiver {
-    pub(crate) fn class(self) -> Option<ClassInstId> {
-        match self {
-            Self::Class(id) => Some(id),
-            Self::Object(_) => None,
-        }
-    }
-}
-
-pub(crate) struct Instance {
-    pub(in crate::engine) activation: LocationSpan,
-    pub(crate) is_witness: bool,
-    /// Some request for this instance had no caller, as those of exports do.
-    pub(crate) hosted: bool,
-    pub(crate) list_result: Option<Ty>,
-    pub(crate) template: TemplateId,
-    pub(crate) receiver: Option<Receiver>,
-    pub(crate) capture_owner: CaptureOwner,
-    pub(crate) args: Ty,
-    pub(crate) return_loc: LocId,
-    pub(crate) throw_loc: LocId,
-    pub(crate) partial_record_result: Option<Ty>,
-    /// Source result annotation. Callable fields take their storage from reachable returns.
-    pub(crate) declared_result: Option<Ty>,
-    pub(crate) caller: Option<InstanceId>,
-    pub(crate) call_byte_offset: u32,
-    pub(crate) invocation: Invocation,
-    pub(crate) emitted_func_id: u32,
-    pub(crate) emitted_name: String,
-}
-
-impl Instance {
-    pub(crate) fn identity(&self) -> FuncIdentity {
-        FuncIdentity {
-            template: self.template,
-            capture_owner: self.capture_owner,
-        }
-    }
-}
-
+use super::BitSet;
 #[derive(Clone, Copy, Default)]
 pub(crate) enum ClassMode {
     #[default]
@@ -108,30 +22,6 @@ impl ClassMode {
 
     pub(crate) fn reflective(self) -> bool {
         matches!(self, Self::Reflective(_))
-    }
-}
-
-pub(crate) struct ClassInst {
-    pub(crate) ty: Ty,
-    pub(crate) class: ClassId,
-    pub(crate) args: Ty,
-    pub(crate) field_locs: LocationSpan,
-    pub(crate) initializer: Option<InstanceId>,
-    pub(crate) parent: Option<ClassInstId>,
-    pub(crate) mode: ClassMode,
-    pub(crate) ctor_inst: Option<InstanceId>,
-    pub(crate) emitted_name: String,
-}
-
-impl ClassInst {
-    pub(super) fn constructor_calls(&self) -> impl Iterator<Item = FunctionTarget> + use<> {
-        [
-            self.mode.reflective().then_some(FunctionTarget::Boxed),
-            self.initializer.map(FunctionTarget::Direct),
-            self.ctor_inst.map(FunctionTarget::Direct),
-        ]
-        .into_iter()
-        .flatten()
     }
 }
 
@@ -233,20 +123,6 @@ pub(crate) struct Dispatcher {
     pub(crate) recv_ty: Option<Ty>,
     /// The last argument after a spread packs the remaining elements.
     pub(in crate::engine) spread: Option<usize>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(in crate::engine) struct TimerRunner {
-    pub(in crate::engine) schedule: crate::engine::TimerSchedule,
-    pub(in crate::engine) cb_call: CallTarget,
-    pub(in crate::engine) inputs: Ty,
-}
-
-#[derive(Default)]
-pub(in crate::engine) struct Helpers {
-    pub(in crate::engine) dispatchers: Interned<DispatcherId, Dispatcher>,
-    pub(in crate::engine) timers: Interned<TimerId, TimerRunner>,
-    pub(in crate::engine) offsets: std::collections::BTreeMap<DispatcherId, u32>,
 }
 
 pub(crate) type DispatchArms = Interned<ArmsId, Box<[DispatchArm]>>;
@@ -482,36 +358,11 @@ pub(crate) struct SiteEntry {
     pub(crate) conversion: Option<ValueCoercion>,
 }
 
-pub(in crate::engine) type InstanceSites = super::super::plans::SiteRows<SiteEntry>;
-
 impl SiteEntry {
-    pub(in crate::engine) fn settler(&self) -> Option<Settler> {
-        match self.resolution {
-            Some(SiteResolution::Settle(body)) => Some(body),
-            _ => None,
-        }
-    }
-
     pub(crate) fn environment(self) -> Option<super::super::ClosureValue> {
         match self.resolution {
             Some(SiteResolution::Environment(value)) => Some(value),
             _ => None,
-        }
-    }
-
-    pub(in crate::engine) fn promise(
-        sites: &IdxVec<InstanceId, InstanceSites>,
-        owner: CaptureOwner,
-        site: ExprIdx,
-    ) -> Result<LocId> {
-        let entry = owner.instance().and_then(|inst| sites[inst].get(site));
-        match entry.and_then(|e| e.resolution.as_ref()) {
-            Some(SiteResolution::Promise { value_loc, .. } | SiteResolution::Cell(value_loc)) => {
-                Ok(*value_loc)
-            }
-            _ => Err(Diagnostic::internal(
-                "missing promise constructor for settlement handle",
-            )),
         }
     }
 }
@@ -520,29 +371,4 @@ impl SiteEntry {
 pub(crate) struct ExceptionDisplay {
     pub(crate) receiver: Ty,
     pub(crate) method: Option<CallTarget>,
-}
-
-pub(crate) struct Solved {
-    pub(in crate::engine) last_func_id: perry_hir::types::FuncId,
-    pub(crate) exception_displays: super::ExceptionDisplays,
-    pub(crate) resources: crate::hir_compat::ResourceClasses<ClassInstId>,
-    pub(crate) init_inst: InstanceId,
-    pub(crate) instances: IdxVec<InstanceId, Instance>,
-    pub(crate) class_insts: IdxVec<ClassInstId, ClassInst>,
-    pub(crate) locations: IdxVec<LocId, Ty>,
-    pub(in crate::engine) dispatch_arms: DispatchArms,
-    pub(crate) boxed: IdxVec<super::BoxedId, DispatchArm>,
-    pub(in crate::engine) template_uses: IdxVec<TemplateId, super::TemplateUse>,
-    pub(in crate::engine) helpers: Helpers,
-    pub(in crate::engine) collapsed_locals: IdxVec<super::LocalIdx, Option<LocId>>,
-    pub(in crate::engine) inst_sites: IdxVec<InstanceId, InstanceSites>,
-    pub(crate) live_instances: BitSet,
-    pub(in crate::engine) live_helpers: std::collections::BTreeSet<HelperId>,
-    pub(crate) escaping_env_templates: BitSet,
-
-    pub(crate) self_nested_locs: BitSet,
-    pub(crate) flags: super::ProgramFlags,
-    pub(in crate::engine) builtins: Vec<super::super::InstalledBuiltin>,
-    /// Per instance, the [super::Runtime] functions its code calls, a bit each.
-    pub(crate) generated_calls: super::GeneratedCalls,
 }

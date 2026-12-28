@@ -66,6 +66,12 @@ pub(super) struct ListResult {
     pub(super) required: Ty,
 }
 
+pub(super) struct Effects<'a> {
+    pub(super) seeds: &'a [(InventoryId, Value)],
+    pub(super) binding: Binding<'a, InventoryId>,
+    pub(super) summary: &'a [Action],
+}
+
 impl Transfer {
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).accepts(target), old(readers).ready(), ensures old(self).offered(*final(self), target, key), old(self).informs(*old(readers), old(ready)@, *final(self), *final(readers), final(ready)@)))]
     fn offer(
@@ -241,5 +247,34 @@ impl Transfer {
             _ => false,
         };
         export_root(owner, result.params, result.required, direct)
+    }
+}
+
+impl Transfer {
+    #[must_use]
+    #[cfg_attr(verus_keep_ghost, verus_spec(ok => requires old(self).inputs(e),old(readers).ready(), ensures ok == e.complete(e.summary.len() as int), ok ==> old(self).ran(*final(self),e,e.seeds.len() as int,e.summary.len() as int), old(self).informs(*old(readers),old(ready)@,*final(self),*final(readers),final(ready)@)))]
+    pub(super) fn apply(
+        &mut self,
+        e: Effects<'_>,
+        readers: &mut Subscriptions,
+        ready: &mut Worklist,
+    ) -> bool {
+        proof_decl! { let ghost start = *self; }
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant start.ran(*self,e,i as int,0),start.informs(*old(readers),old(ready)@,*self,*readers,ready@)))]
+        for i in 0..e.seeds.len() {
+            let (place, value) = e.seeds[i];
+            proof_decl! { let ghost prior = *self; }
+            self.seed(place, value, readers, ready);
+            proof_decl! { start.add_seed(prior,*self,e,i as int); }
+        }
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant start.ran(*self,e,e.seeds.len() as int,i as int),start.informs(*old(readers),old(ready)@,*self,*readers,ready@)))]
+        for i in 0..e.summary.len() {
+            proof_decl! { let ghost prior = *self; }
+            if !self.apply_summary(&e.binding, e.summary[i], readers, ready) {
+                return false;
+            }
+            proof_decl! { start.add_action(prior,*self,e,i as int); }
+        }
+        true
     }
 }

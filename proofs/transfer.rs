@@ -292,7 +292,7 @@ impl Transfer {
         &&& if ok {
             &&& forall |s:InventoryId,t:InventoryId| #[trigger] z.linked(s,t) <==> self.linked(s,t) || requires_flow(a,b,s,t)
             &&& answer(self.values(),z.edges(),z.values())
-            &&& z.bound(b)
+            &&& z.bound(b) && z.rows@.len() == self.rows@.len()
         } else { z == self }
     }
 }
@@ -367,6 +367,59 @@ impl Transfer {
         }
         &&& forall |v:Value| same && self.row(cell.slot).keys@.items.len() == 1 &&
             #[trigger] self.values().contains((cell.slot,v)) && v.ty == r.element ==> direct
+    }
+}
+}
+
+verus! {
+impl Effects<'_> {
+    pub(super) closed spec fn complete(self,n:int) -> bool {
+        forall |i:int| 0 <= i < n ==> defined(#[trigger] self.summary@[i],self.binding.places@.len())
+    }
+    spec fn seeds_at(self,n:int) -> ISet<PairValue> {
+        ISet::new(|p:PairValue| exists |i:int| 0 <= i < n && #[trigger] self.seeds@[i] == p)
+    }
+    spec fn needs(self,n:int,s:InventoryId,t:InventoryId) -> bool {
+        exists |i:int| 0 <= i < n && requires_flow(#[trigger] self.summary@[i],self.binding.env(),s,t)
+    }
+}
+type PairValue = (InventoryId,Value);
+impl Transfer {
+    pub(super) closed spec fn inputs(self,e:Effects) -> bool {
+        &&& self.bound(e.binding.env())
+        &&& forall |i:int| 0 <= i < e.seeds.len() ==> self.settled((#[trigger] e.seeds@[i]).0)
+    }
+    pub(super) closed spec fn ran(self,z:Self,e:Effects,n:int,m:int) -> bool {
+        &&& z.inputs(e) && e.complete(m)
+        &&& forall |s:InventoryId,t:InventoryId| #[trigger] z.linked(s,t) <==> self.linked(s,t) || e.needs(m,s,t)
+        &&& answer(self.values().union(e.seeds_at(n)),z.edges(),z.values())
+    }
+    proof fn add_seed(self,p:Self,z:Self,e:Effects,i:int)
+        requires 0 <= i < e.seeds.len(), self.ran(p,e,i,0),
+            p.change(z,None,Some((e.seeds@[i].0,Key::Value(e.seeds@[i].1)))),
+        ensures self.ran(z,e,i+1,0),
+    {
+        let v = e.seeds@[i];
+        assert forall |a:InventoryId,b:InventoryId| #[trigger] z.linked(a,b) == p.linked(a,b) by { assert(z.edges().contains((a,b)) == p.edges().contains((a,b))); }
+        let k = ISet::empty().insert(v);
+        assert(e.seeds_at(i+1) =~= e.seeds_at(i).union(k));
+        assert(p.values().union(k) =~= p.values().insert(v));
+        crate::relation::extend(self.values().union(e.seeds_at(i)),p.edges(),p.values(),k,z.edges(),z.values());
+        assert(self.values().union(e.seeds_at(i+1)) =~= self.values().union(e.seeds_at(i)).union(k));
+    }
+    proof fn add_action(self,p:Self,z:Self,e:Effects,i:int)
+        requires 0 <= i < e.summary.len(), self.ran(p,e,e.seeds.len() as int,i),
+            p.applied(z,e.binding.env(),e.summary@[i],true),
+        ensures self.ran(z,e,e.seeds.len() as int,i+1),
+    {
+        assert forall |s:InventoryId,t:InventoryId| #[trigger] z.linked(s,t) <==> self.linked(s,t) || e.needs(i+1,s,t) by {
+            assert(e.needs(i+1,s,t) <==> (e.needs(i,s,t) || requires_flow(e.summary@[i],e.binding.env(),s,t)));
+        }
+        let base=self.values().union(e.seeds_at(e.seeds.len() as int));
+        assert(p.edges().subset_of(z.edges()));
+        assert(p.values().union(ISet::empty()) =~= p.values());
+        crate::relation::extend(base,p.edges(),p.values(),ISet::empty(),z.edges(),z.values());
+        assert(base.union(ISet::empty()) =~= base);
     }
 }
 }

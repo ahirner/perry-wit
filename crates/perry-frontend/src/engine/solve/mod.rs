@@ -32,12 +32,11 @@ use crate::{
     hir_compat::{self, SourceWitness, Witnesses},
     narrowing::{Delivery, Execution},
     shapes::Declarations,
-    source::{ClassHome, SourceModule},
+    source::{Bodies, ClassHome},
 };
 use events::{DynamicSource, Reader};
 pub(crate) use ir::*;
 use kernel::Kernel;
-pub(super) use output::TemplateUse;
 pub(crate) use output::{ExceptionDisplays, ProgramFlags};
 use perry_hir::types::LocalId;
 use perry_wit_diagnostics::{Diagnostic, Result};
@@ -52,52 +51,25 @@ use scheduling::Worklist;
 pub(crate) use sites::Invocation;
 pub(super) use sites::PropertyCall;
 
-pub(crate) fn attach_inst_chain(
-    instances: &IdxVec<InstanceId, Instance>,
-    index: &ModuleIndex<'_>,
-    locations: &crate::hir_compat::Locations<'_>,
-    mut err: Diagnostic,
-    mut cursor: InstanceId,
-) -> Diagnostic {
-    for _ in 0..16 {
-        let Some(inst) = instances.get(cursor) else {
-            break;
-        };
-        if inst.template == TemplateId::INIT {
-            break;
-        }
-        if hir_compat::has_source_offset(inst.call_byte_offset) {
-            let msg = format!(
-                "while instantiating '{}'",
-                index.view(inst.template).display_name(locations)
-            );
-            err = match locations.call_span(inst.call_byte_offset) {
-                Some(span) => err.with_spanned_note(span, msg),
-                None => err.with_note(msg),
-            };
-        }
-        let Some(next) = inst.caller else { break };
-        cursor = next;
-    }
-    err
-}
-
 struct Program<'h, 'a> {
     ctx: &'a Context,
-    hir: &'h SourceModule<'h>,
-    index: &'a ModuleIndex<'h>,
+    hir: &'h Bodies,
+    index: ModuleIndex<'h>,
     decls: &'a Declarations<'a>,
     types: &'a mut TypeTable,
 }
 
-pub(crate) fn solve<'h, 'r: 'h>(
+pub(crate) fn specialize<'h, 'r: 'h>(
     ctx: &Context,
-    hir: &'h SourceModule<'h>,
+    hir: &'h Bodies,
     (witnesses, resources): (Vec<SourceWitness<'r>>, hir_compat::ResourceClasses<ClassId>),
-    index: &ModuleIndex<'h>,
+    index: ModuleIndex<'h>,
     decls: &Declarations,
     types: &mut TypeTable,
-) -> Result<(Solved, Witnesses<'r, ExportRoot>)> {
+) -> Result<(
+    super::Specialization<'h>,
+    Witnesses<'r, perry_hir::types::FuncId>,
+)> {
     let mut program = Program {
         ctx,
         hir,
@@ -111,7 +83,8 @@ pub(crate) fn solve<'h, 'r: 'h>(
         .map(|w| {
             w.try_map(|_, target| {
                 target.try_map(|id| {
-                    index
+                    program
+                        .index
                         .template_of_func(id)
                         .ok_or_else(|| Diagnostic::internal("missing export template"))
                 })
@@ -124,7 +97,12 @@ pub(crate) fn solve<'h, 'r: 'h>(
         graph.ready.drain(&mut wave);
         for reader in wave.drain(..) {
             let effects = program.evaluate(reader, &mut graph)?;
-            graph.apply(effects);
+            if !graph
+                .rows
+                .apply(effects, &mut graph.readers, &mut graph.ready)
+            {
+                return Err(Diagnostic::internal("effect refers to a missing register"));
+            }
             graph.readers.finish_evaluation();
         }
     }
@@ -137,10 +115,10 @@ pub(crate) fn solve<'h, 'r: 'h>(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok((program.materialize(graph)?, bindings))
+    program.emit(graph, bindings)
 }
 
-impl Program<'_, '_> {
+impl<'h> Program<'h, '_> {
     fn seed(
         &mut self,
         _graph: &mut Kernel,
@@ -151,7 +129,7 @@ impl Program<'_, '_> {
         unimplemented!("bind HIR and WIT inputs to relation seeds")
     }
 
-    fn evaluate(&mut self, _reader: Reader, _graph: &mut Kernel) -> Result<kernel::Effects<'_>> {
+    fn evaluate(&mut self, _reader: Reader, _graph: &mut Kernel) -> Result<transfer::Effects<'_>> {
         unimplemented!("emit HIR operations and call bindings")
     }
 
@@ -164,7 +142,14 @@ impl Program<'_, '_> {
         unimplemented!("resolve the WIT declaration against the closed graph")
     }
 
-    fn materialize(self, _graph: Kernel) -> Result<Solved> {
+    fn emit<'r>(
+        self,
+        _graph: Kernel,
+        _bindings: Witnesses<'r, ExportRoot>,
+    ) -> Result<(
+        super::Specialization<'h>,
+        Witnesses<'r, perry_hir::types::FuncId>,
+    )> {
         unimplemented!("select typed MIR sites from closed facts")
     }
 }
