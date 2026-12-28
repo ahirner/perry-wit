@@ -44,8 +44,10 @@ fn inspect(source: &str) -> Inspection {
     let mut types = TypeTable::new();
     let mut program = Program::new(&ctx, &source.bodies, &mut types);
     let mut graph = Kernel::default();
-    let owner = program.enter(&mut graph, TemplateId::INIT).unwrap();
-    graph.close(&program.code, program.types).unwrap();
+    let owner = program.enter(&mut graph, TemplateId::INIT, None).unwrap();
+    graph
+        .close(&program.code, program.types, &program.index.capture_free)
+        .unwrap();
     let mut locals = HashMap::default();
     let body = &program.code[TemplateId::INIT.index()];
     for stmt in program.index.view(TemplateId::INIT).body {

@@ -52,6 +52,9 @@ impl TypeTable {
                 }
         }
     }
+    pub(crate) open spec fn matches_set(self,a:Set<Ty>,need:Need,free:Seq<bool>,out:Decision)->bool {
+        exists |s:Seq<Ty>| s.to_set()==a && #[trigger] self.decided(s,need,free,out)
+    }
     pub(crate) closed spec fn decided(self,s:Seq<Ty>,need:Need,free:Seq<bool>,out:Decision)->bool {
         exists |v:Values| #[trigger] self.picks(s,need,free,v,out)
     }

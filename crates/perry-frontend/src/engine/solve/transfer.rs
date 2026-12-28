@@ -1,13 +1,13 @@
 use super::{
-    ExportRoot, HashMap, Reader, Slot,
+    HashMap, Reader, Slot,
     agenda::Agenda,
-    export_root,
     fact::{Datum, Fact},
     index::Index,
     property::{Provenance, Value},
+    root::{Contract, Conversion, ExportRoot},
 };
-use crate::engine::relation::OriginId;
-use crate::engine::types::{InstanceId, Ty, TypeListId, TypeTable};
+
+use crate::engine::types::{Decision, InstanceId, Need, Ty, TyKind, TypeTable};
 use perry_mir::worklist::Worklist;
 
 #[cfg(test)]
@@ -32,20 +32,6 @@ pub(super) enum Evidence {
     One(Value),
     Mixed,
 }
-#[derive(Clone, Copy)]
-pub(super) struct Element {
-    pub(super) object: OriginId,
-    pub(super) slot: Slot,
-}
-#[derive(Clone, Copy)]
-pub(super) struct ListResult {
-    pub(super) params: TypeListId,
-    pub(super) returned: Provenance,
-    pub(super) layout: Ty,
-    pub(super) element: Ty,
-    pub(super) required: Ty,
-}
-
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Default for Transfer {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.initial()))]
@@ -65,7 +51,7 @@ impl Default for Transfer {
 impl Transfer {
     #[cfg_attr(verus_keep_ghost,verus_spec(
         requires old(self).start(types),
-        ensures old(self).saturated(*final(self),*old(q),types),final(q).size()==0
+        ensures old(self).saturated(*final(self),*old(q),types),final(self).available(types),final(q).size()==0
     ))]
     pub(super) fn finish(&mut self, q: &mut Agenda, types: &TypeTable) {
         proof_decl! {
@@ -123,23 +109,76 @@ impl Transfer {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).indexed(),ensures old(self).handoff(*final(self),owner,cell,result,out)))]
-    pub(super) fn list_root(
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),
+        ensures old(self).index@==final(self).index@, final(self).valid(t),old(self).readers==final(self).readers,old(self).ready==final(self).ready,
+            old(self).chooses(i,t,need,free@,out)
+    ))]
+    fn select(
         &mut self,
-        owner: InstanceId,
-        cell: Element,
-        result: ListResult,
-    ) -> ExportRoot {
-        let evidence = self.observe(cell.slot, Reader::Body(owner));
-        let direct = match (result.returned, evidence) {
-            (Provenance::Object(object), Evidence::One(value)) => {
-                cell.object == object
-                    && value.ty == result.element
-                    && result.layout == result.required
-            }
-            _ => false,
-        };
-        export_root(owner, result.params, result.required, direct)
+        i: Slot,
+        t: &TypeTable,
+        need: Need,
+        free: &[bool],
+        arms: &mut Vec<Ty>,
+    ) -> Decision {
+        self.index.collect(i, t, arms);
+        let result = t.decide(arms, need, free);
+        proof_decl! { assert(t.decided(arms@,need,free@,result)); }
+        result
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).available(t),contracts@.len()<=u32::MAX+1,
+        ensures old(self).handoff(*final(self),contracts@,t,free@,out@)
+    ))]
+    pub(super) fn exports(
+        &mut self,
+        contracts: &[Option<Contract>],
+        t: &TypeTable,
+        free: &[bool],
+    ) -> Vec<ExportRoot> {
+        let mut arms = Vec::new();
+        let mut roots = Vec::with_capacity(contracts.len());
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+            old(self).handoff(*self,contracts@.take(i as int),t,free@,roots@),roots@.len()==i
+        ))]
+        for i in 0..contracts.len() {
+            let owner = InstanceId(i as u32);
+            let slot = Slot::result(owner);
+            let need = match contracts[i] {
+                Some(c) => Need::Wit(c.result),
+                None => Need::Store,
+            };
+            let result = self.select(slot, t, need, free, &mut arms);
+            let boundary = match contracts[i] {
+                None => None,
+                Some(c) => {
+                    let r = Reader::Body(owner);
+                    let value = self.observe(slot, r);
+                    let same = match (t.kind(c.result), value) {
+                        (TyKind::Array(element), Evidence::One(v)) => {
+                            let elements = self.observe(Slot::elements(owner), r);
+                            v.ty == c.result
+                                && matches!(v.origin, Provenance::Object(_))
+                                && matches!(elements,Evidence::One(e) if e.ty==element)
+                        }
+                        (TyKind::Array(_), _) => false,
+                        (_, Evidence::One(v)) => v.ty == c.result,
+                        _ => false,
+                    };
+                    Some((
+                        c.params,
+                        if same {
+                            Conversion::Identity
+                        } else {
+                            Conversion::Adapt
+                        },
+                    ))
+                }
+            };
+            roots.push(ExportRoot { result, boundary });
+            proof_decl! {assert(old(self).delivered(*self,i as int,contracts@[i as int],t,free@,roots@[i as int]));}
+        }
+        roots
     }
 
     #[cfg(test)]

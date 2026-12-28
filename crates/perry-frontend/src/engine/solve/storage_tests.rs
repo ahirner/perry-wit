@@ -5,9 +5,9 @@ fn incompatible_array_alternatives_leave_storage_unchanged() {
     let mut graph = Kernel::default();
     let mut types = TypeTable::new();
     let [list, tuple, other] = [(); 3].map(|_| graph.object());
-    let numbers = graph.element(list).slot;
-    let positional = graph.element(tuple).slot;
-    let dynamic = graph.element(other).slot;
+    let numbers = graph.element(list);
+    let positional = graph.element(tuple);
+    let dynamic = graph.element(other);
     let item = graph.slot();
     let source = Value::scalar(Ty::NUMBER);
     graph.add(item, source);
@@ -72,5 +72,70 @@ fn nested_array_joins_reach_a_fixed_point_in_one_pass() {
             graph.add(slot, value);
         }
         assert_eq!(graph.values(slot), [impossible, inputs[0], inputs[1]]);
+    }
+}
+
+#[test]
+fn list_validation_uses_the_returned_alias_after_wrapper_writes() {
+    use super::root::Conversion;
+    use crate::engine::types::{Access, Body, Storage};
+    let mut resolve = wit_parser::Resolve::default();
+    let pkg = resolve
+        .push_str(
+            "lists.wit",
+            r#"
+        package test:lists;
+        world lists {
+            export run: func(a: list<f64>, b: list<string>) -> list<f64>;
+        }
+    "#,
+        )
+        .unwrap();
+    let world = resolve.packages[pkg].worlds["lists"];
+    let mut wit = perry_input::wit::WorldTypes::default();
+    wit.merge_types_from(&resolve, world);
+    for (from, to, direct) in [
+        ("a", "alias", true),
+        ("b", "alias", false),
+        ("alias", "b", true),
+    ] {
+        let src = format!(
+            r#"
+            function copy(dst: any[], src: any[]) {{ dst[0] = src[0]; }}
+            function via(src: any[], dst: any[]) {{ copy(dst, src); }}
+            export function run(a: number[], b: string[]) {{
+                const alias = a;
+                via({from}, {to});
+                return a;
+            }}
+        "#
+        );
+        let files = Default::default();
+        let input =
+            perry_input::prepare(&src, "lists.ts", &files, &wit, Some((&resolve, world))).unwrap();
+        let ctx = Context::new();
+        let mut types = TypeTable::new();
+        let list = types.array(Ty::NUMBER);
+        let mut program = Program::new(&ctx, &input.source.bodies, &mut types);
+        let mut graph = Kernel::default();
+        let roots = program
+            .seed(&mut graph, input.exports, input.source.resources)
+            .unwrap();
+        let kernel::Closure::Specialized(results) = graph
+            .close(&program.code, program.types, &program.index.capture_free)
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(roots.len(), 1);
+        assert_eq!(results.len(), 2);
+        let out = &results[1];
+        assert_eq!(out.result.access, Access::Validate(list));
+        assert!(matches!(out.result.storage,Storage::Present(Body::One(t),None) if t==list));
+        assert_eq!(
+            matches!(out.boundary, Some((_, Conversion::Identity))),
+            direct,
+            "{from} -> {to}"
+        );
     }
 }

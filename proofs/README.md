@@ -4,7 +4,7 @@
 
 ## Open connections
 
-Direct calls and ordinary member effects run to closure for a subset of HIR. Export selection and emission still stop compilation.
+For a subset of HIR, direct calls and member effects reach a fixed point and supply export decisions. Emission still stops compilation.
 
 | Path | Open work |
 | --- | --- |
@@ -12,7 +12,7 @@ Direct calls and ordinary member effects run to closure for a subset of HIR. Exp
 | `input::summarize` | Cover indirect calls, captures, descriptors, arithmetic, remaining control flow and implicit effects. Connect each HIR site to its symbolic register and effect. |
 | Dynamic inputs | Supply explicit conservative observations when the HIR leaves an operand open. A missing register is an internal error. |
 | Layout selection | Prove alias expansion, record grouping and class layout. Connect storage and coercion to MIR construction and guards. |
-| `Program::export` | Supply the returned identity, evidence row and required layout for each WIT declaration. |
+| WIT exports | Prove witness traversal, type projection and the correspondence between declarations and root contracts. |
 | `Program::emit` | Supply result and local storage to MIR from closed facts. An unresolved binding cannot use a declaration as evidence. |
 
 ## Correctness
@@ -29,8 +29,8 @@ Direct calls and ordinary member effects run to closure for a subset of HIR. Exp
 | [Common bound](values.rs) | R3 | [Observation](kind.rs) classifies each stored type, retaining the literal or layout ID. Folding the alternatives yields the least common bound. An integer double must fit i32 and preserve the sign of zero. | The classifier takes the stored kind and its ID. It does not resolve source names or authorize arithmetic rewrites. |
 | [Record fields](records.rs) | R3 | For supplied closed shapes, `merge_records` includes every key once. Each key retains its possible values, omissions and read-only constraints. Following a finite path through its alternatives reaches exactly the leaves reachable from the original rows, even on a cyclic graph. | The selector supplies closed record alternatives. Field and type IDs must refer to immutable entries. Generating field loads remains open. |
 | [Closed cases](representation.rs) | R3 | Every live field is required. Distinct string labels use `tag` and `val`. `ok: true` selects `value` and `ok: false` selects `error`. A case encodes exactly the payload of its source row. | Given the interned shape and capture flags. WIT projection, construction and runtime validation remain open. |
-| [Union representation](choice.rs) | R3 | `TypeTable::decide` takes the least bound of normalized arms. Each present scalar has its carrier. Each missing state survives. Mixed values with distinct tags, known functions and closed variants with distinct labels retain their alternatives. Widening to unknown selects general storage. | The caller supplies normalized alternatives and capture evidence. The graph and MIR consumer remain unconnected. |
-| [Boundary policy](choice.rs) | R3 | Empty guest observations stay pending. A direct guest use requires a covering arm for every alternative. A guarded use retains its requested type. Every WIT request selects validation against the declared type. | Selection of the requested view, guard execution and boundary validation remain open. |
+| [Union representation](choice.rs) | R3 | `TypeTable::decide` takes the least bound of normalized arms. Each present scalar has its carrier. Each missing state survives. Mixed values with distinct tags, known functions and closed variants with distinct labels retain their alternatives. Widening to unknown selects general storage. | The graph supplies normalized alternatives for roots. Capture flags, non-root consumers and MIR remain open. |
+| [Boundary policy](choice.rs) | R3 | Empty guest observations stay pending. A direct guest use requires a covering arm for every alternative. A guarded use retains its requested type. Every WIT request selects validation against the declared type. | Root contracts supply the requested WIT view. Guest use selection, guards and runtime validation remain open. |
 | [Absence tests](absence.rs) | R2 | A branch retains exactly the admitted states consistent with its test. Strict tests group omitted values with `undefined`. Loose tests also include `null`. | MIR supplies the input states and the branch outcome. |
 
 ### Representation
@@ -74,8 +74,8 @@ One insertion log stores all facts. Register and member indexes hold offsets int
 | [Batch closure](transfer.rs) | R3 | `Transfer::finish` computes the unique least fixed point of the [interaction rules](fact.rs). Extending a closed answer gives the same answer as starting with both batches. More inputs cannot remove facts. A region with no seeds or first incoming derivation stays unchanged. | Every set of identities containing the inputs contains the result. Requires a closed graph and stable interning. The driver must provide all input facts. |
 | [Direct specialization](specialize.rs) | R3 | The [greatest allocation-free subgraph](sharing.rs) controls reuse. Each complete dispatch names the declared callee. A shared frame requires the same caller and binding or a recursive identity. Eligible adjacent calls agree. Only quota or ID exhaustion permits a guarded plan. | Takes resolved direct calls and explicit allocation sites. HIR coverage and the guarded MIR path are open. |
 | [Call bindings](relations.rs) | R3 | `Batch::append` installs the entire call relation, including the receiver, fixed prefix, omitted arguments, spread and rest rows, result, exception and escape. Each effect adds exactly one fact to the queue. `Binding::compose` agrees with direct evaluation through any pair of endpoint mappings. | The caller supplies a well-formed summary and initial export arguments. |
-| [Program closure](kernel.rs) | R3 | For resolved direct summaries, `Kernel::close` instantiates each planned body with fresh registers and object identities, adds all call effects under their chosen bindings and computes their least closure. Exhausting the context budget or ID space requires guarded execution. | `enter` declares a root template. The driver supplies the root sequence and WIT seeds. HIR traversal, guard execution and consuming the closed result remain open. |
-| [List export](transfer.rs) | R2 | `list_root` selects a direct export exactly when identity, single element evidence and result layout agree. | The WIT visitor does not supply all three inputs yet. Runtime validation and adapter execution are open. |
+| [Program closure](kernel.rs) | R3 | For resolved direct summaries, `Kernel::close` instantiates each planned body with fresh registers and object identities, adds all call effects under their chosen bindings and computes their least closure. Exhausting the context budget or ID space requires guarded execution. | `enter` declares a root template. The driver supplies root contracts and WIT seeds. HIR traversal and guarded execution remain open. |
+| [Root decisions](transfer.rs) | R3 | Each root uses its own closed return row. WIT exports retain their declared parameters and require result validation. A list skips adaptation exactly when its one returned object has the required layout and a single matching element observation. Return and consulted element rows retain the reader. | Contracts and capture flags enter the kernel in root and template order. Runtime validation and adaptation remain open. |
 | [Literal context](context.rs) | R2 | The literal selector returns the fields of the only compatible union arm. An unknown discriminant alone cannot rule an arm out. | The arm list and constraints come from the caller. Selection of a physical field layout is outside this proof. |
 | [Descriptor closure](fact.rs) | R3 | Each declaration publishes its projected key. Consumers copy projections in both arrival orders, including cycles. | HIR coverage of descriptor producers is open. |
 | [Return demand](requirements.rs) | R3 | A declared integer width keeps the demand and queue unchanged. Otherwise a request takes the least join. Only strict growth adds a result job, and an existing job stays in place. | MIR supplies the signature and current demand. Delivery to return sites lies beyond the queue. |
@@ -142,7 +142,9 @@ These are checks on the named operations. The last column names the contract exp
 | `Index::record` | Queue each delivery twice | Batch work |
 | `notify` | Skip a waiting reader | Notifications |
 | `Transfer::observe` | Skip registration when the slot is empty | Subscriptions |
-| `Transfer::list_root` | Accept a different element type | List export |
+| `Dispatch::submit` | Watch the wrong return row or omit its element read | Root decisions |
+| `Index::collect` | Retain alternatives from the previous result | Root decisions |
+| `Transfer::exports` | Skip validation, accept mixed evidence or a different element type | Root decisions |
 | `Context::fields` | Discard the unique match in a union | Literal context |
 | `Worklist::take` | Leave the head marked after removing it | Reader queue |
 | `Queue::request` | Raise the demand without queuing its job | Return demand |

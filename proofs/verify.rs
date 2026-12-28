@@ -19,7 +19,6 @@ macro_rules! modules {
 extern crate self as perry_mir;
 extern crate self as perry_hir;
 extern crate self as perry_input;
-use hir_compat::Target;
 extern crate self as perry_contract;
 checked!(names, "../crates/perry-contract/src/names/case.rs","names.rs");
 #[path = "hir.rs"] mod ir;
@@ -43,7 +42,7 @@ checked!(relation, "../crates/perry-frontend/src/engine/relation.rs", "relations
 use adapters::*;
 use relation::{Slot,OriginId};
 use records::Record;
-mod types { pub(crate) use crate::{adapters::*,CellKind,TyKind}; }
+mod types { pub(crate) use crate::{adapters::*,CellKind,TyKind,choice::{Need,Decision,Storage,Access},unions::extend as extend_types}; }
 use vstd::prelude::verus;
 verus! {
 pub open spec fn work() -> bool { !cfg!(ignore_work) }
@@ -58,11 +57,8 @@ use property::{Part, Property, Provenance};
 use events::Reader;
 checked!(worklist, "../crates/perry-mir/src/worklist.rs", "worklist.rs");
 use property::Value;
-mod wit { pub(crate) type ResourceId = u32; }
-checked!(hir_compat, "../crates/perry-input/src/hir_compat/target.rs");
 checked!(root, "../crates/perry-frontend/src/engine/solve/root.rs");
-use root::ExportRoot;
-use root::export_root;
+
 
 checked!(body, "../crates/perry-frontend/src/engine/solve/body.rs");
 

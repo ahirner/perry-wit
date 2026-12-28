@@ -19,7 +19,7 @@ pub(crate) use literals::comparison;
 use perry_hir::types::Type as HirType;
 use pliron::context::Context;
 use std::collections::HashMap;
-use unions::insert_type;
+pub(crate) use unions::extend as extend_types;
 pub(crate) use wit::WitView;
 
 #[derive(Default)]

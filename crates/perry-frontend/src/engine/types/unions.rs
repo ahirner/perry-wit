@@ -9,7 +9,7 @@ pub(super) fn insert_type(out: &mut Vec<Ty>, ty: Ty) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(requires ordered(old(out)@), ensures ordered(final(out)@), final(out)@.to_set()==old(out)@.to_set().union(items@.to_set())))]
-pub(super) fn extend(out: &mut Vec<Ty>, items: &[Ty]) {
+pub(crate) fn extend(out: &mut Vec<Ty>, items: &[Ty]) {
     #[cfg_attr(verus_keep_ghost, verus_spec(invariant ordered(out@),out@.to_set()==old(out)@.to_set().union(items@.take(i as int).to_set())))]
     for i in 0..items.len() {
         insert_type(out, items[i]);

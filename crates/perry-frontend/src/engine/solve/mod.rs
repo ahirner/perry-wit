@@ -35,12 +35,15 @@ use perry_input::{Bodies, ClassId, SourceModule, SourceWitness, Witnesses};
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::context::Context;
 use property::{Provenance, Value};
-pub(crate) use root::ExportRoot;
-use root::export_root;
+use root::{Contract, ExportRoot};
 use rustc_hash::FxHashMap as HashMap;
 
 enum Closed<'a, 'r> {
-    Specialized(&'a Kernel, Witnesses<'r, ExportRoot>),
+    Specialized(
+        &'a Kernel,
+        Witnesses<'r, perry_input::Target<InstanceId>>,
+        Vec<ExportRoot>,
+    ),
     Guarded(Witnesses<'r, perry_input::Target<TemplateId>>),
 }
 
@@ -72,40 +75,24 @@ pub(crate) fn analyze<'r>(
     let mut types = TypeTable::new();
     let mut program = Program::new(ctx, &source.bodies, &mut types);
     let mut graph = Kernel::default();
-    let roots = witnesses
-        .into_iter()
-        .map(|w| {
-            w.try_map(|_, target| {
-                target.try_map(|id| {
-                    program
-                        .index
-                        .template_of_func(id)
-                        .ok_or_else(|| Diagnostic::internal("missing export template"))
-                })
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let roots = program.seed(&mut graph, TemplateId::INIT, roots, resources)?;
-    if let kernel::Closure::Guarded = graph
-        .close(&program.code, program.types)
+    let roots = program.seed(&mut graph, witnesses, resources)?;
+    let closed = match graph
+        .close(&program.code, program.types, &program.index.capture_free)
         .ok_or_else(|| Diagnostic::internal("invalid direct call graph"))?
     {
-        return program.emit(Closed::Guarded(graph.guarded_roots(roots)?));
-    }
-    let bindings = roots
-        .into_iter()
-        .map(|w| {
-            w.try_map(|decl, target| {
-                let root = program.export(&graph, decl, target)?;
-                Ok(graph.root(root))
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    program.emit(Closed::Specialized(&graph, bindings))
+        kernel::Closure::Guarded => Closed::Guarded(graph.guarded_roots(roots)?),
+        kernel::Closure::Specialized(results) => Closed::Specialized(&graph, roots, results),
+    };
+    program.emit(closed)
 }
 
 impl<'h> Program<'h, '_> {
-    fn enter(&mut self, graph: &mut Kernel, template: TemplateId) -> Result<InstanceId> {
+    fn enter(
+        &mut self,
+        graph: &mut Kernel,
+        template: TemplateId,
+        contract: Option<Contract>,
+    ) -> Result<InstanceId> {
         while let Some(view) = self.index.pending(self.code.len()) {
             self.code.push(input::summarize(
                 self.ctx,
@@ -114,16 +101,7 @@ impl<'h> Program<'h, '_> {
                 view,
             )?);
         }
-        Ok(graph.enter(template))
-    }
-
-    fn export(
-        &self,
-        _graph: &Kernel,
-        _declaration: &perry_input::ExportDeclaration<'_>,
-        _target: perry_input::Target<InstanceId>,
-    ) -> Result<entries::Root> {
-        unimplemented!("resolve the WIT declaration against the closed graph")
+        Ok(graph.enter(template, contract))
     }
 
     fn emit<'r>(self, _closed: Closed<'_, 'r>) -> Result<crate::LoweredProgram<'r>> {

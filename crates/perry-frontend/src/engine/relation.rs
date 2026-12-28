@@ -32,9 +32,22 @@ pub(crate) struct Binding {
     pub(crate) size: usize,
 }
 
-// One column for boundary inputs and one for each of the four distinguished places.
+// Boundary inputs, receiver, three exits and a list element observation.
 pub(crate) const UNDEFINED: Slot = Slot((u32::MAX, u32::MAX));
-pub(crate) const LOCAL_LIMIT: usize = u32::MAX as usize - 4;
+pub(crate) const LOCAL_LIMIT: usize = u32::MAX as usize - 5;
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Slot {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.0==(owner.0,(u32::MAX-2) as u32)))]
+    pub(crate) fn result(owner: InstanceId) -> Self {
+        Self((owner.0, u32::MAX - 2))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.0==(owner.0,(u32::MAX-5) as u32)))]
+    pub(crate) fn elements(owner: InstanceId) -> Self {
+        Self((owner.0, u32::MAX - 5))
+    }
+}
 
 impl Binding {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self.valid(),ensures
@@ -52,7 +65,7 @@ impl Binding {
         let n = match place {
             Place::Local(i) => return self.local(i),
             Place::Receiver => 1,
-            Place::Result => 2,
+            Place::Result => return Some(Slot::result(self.owner)),
             Place::Exception => 3,
             Place::Outside => 4,
             Place::Undefined => return Some(UNDEFINED),

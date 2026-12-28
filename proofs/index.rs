@@ -1,5 +1,6 @@
 use vstd::std_specs::hash::hash_map_inv;
 verus! {
+use crate::ordered;
 use crate::fact::{interaction,image,covers,transition,Facts,facts};
 broadcast use {vstd::seq_lib::lemma_seq_contains_after_push,Seq::<_>::lemma_take_len};
 pub(super) open spec fn unary(a:Fact)->nat { if a is Declare {1} else {0} }
@@ -103,12 +104,22 @@ spec fn selected(p:Row,accept:spec_fn(Fact)->bool,x:List,y:List) -> bool {
         &&& (accept(p[r as int]) <==> x.contains(r) || y.contains(r))
     }
 }
+pub(super) open spec fn arm(f:Fact)->Ty {
+    match f { Fact::Publish(_,Datum::Value(v))=>v.ty, _=>Ty::NEVER }
+}
 impl Index {
+    pub(super) open spec fn published(self,i:Slot)->Row {
+        self@.filter(|f:Fact|f matches Fact::Publish(j,_) && j==i)
+    }
+    pub(super) open spec fn alternatives(self,i:Slot,t:&TypeTable)->Set<Ty> {
+        t.data.flatten(self.published(i).map_values(|f:Fact|arm(f)))
+    }
+
     pub(super) closed spec fn valid(self,t:&TypeTable)->bool {
         &&& self@.len()<=usize::MAX && self@.no_duplicates() && hash_map_inv(&self.positions)
         &&& forall |k:Bucket| index(t,self@,k,#[trigger] offsets(self.positions@,k))
     }
-    pub(super) closed spec fn indexed(self)->bool {exists |t:&TypeTable| #[trigger] self.valid(t)}
+    pub(super) open spec fn indexed(self)->bool {exists |t:&TypeTable| #[trigger] self.valid(t)}
     pub(super) closed spec fn reads(self)->Row {self.entries@.reads}
     pub(super) closed spec fn probes(self)->nat {self.entries@.offers}
     pub(super) open spec fn recorded(self,z:Self,a:Fact,visited:Option<usize>,q:Agenda,r:Agenda,t:&TypeTable)->bool {

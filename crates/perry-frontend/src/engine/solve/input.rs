@@ -16,6 +16,7 @@ pub(super) struct ModuleIndex<'h> {
     literals: perry_input::LiteralShapes<'h>,
     functions: HashMap<FuncId, (&'h perry_hir::ir::Function, Option<TemplateId>)>,
     bodies: Vec<Definition<'h>>,
+    pub(super) capture_free: Vec<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -36,6 +37,7 @@ impl<'h> ModuleIndex<'h> {
         };
         Self {
             bodies: vec![init],
+            capture_free: vec![true],
             functions: hir.functions.iter().map(|f| (f.id, (f, None))).collect(),
             literals: perry_input::LiteralShapes::new(&hir.classes),
         }
@@ -45,6 +47,7 @@ impl<'h> ModuleIndex<'h> {
         let (f, slot) = self.functions.get_mut(&id)?;
         Some(*slot.get_or_insert_with(|| {
             let id = TemplateId(u32::try_from(self.bodies.len()).expect("template limit"));
+            self.capture_free.push(f.captures.is_empty());
             self.bodies.push(Definition {
                 #[cfg(test)]
                 name: &f.name,

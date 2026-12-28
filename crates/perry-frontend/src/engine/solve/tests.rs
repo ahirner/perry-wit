@@ -65,6 +65,16 @@ impl Kernel {
         self.finish(types);
     }
 
+    pub(super) fn element(&mut self, object: OriginId) -> Slot {
+        let slot = self.slot();
+        self.agenda.push(Fact::Site(Access {
+            object: Object::Local(object),
+            property: Selector::Member(Part::Data, Property::Element),
+            port: Port::Read(slot),
+        }));
+        slot
+    }
+
     pub(super) fn data(
         &mut self,
         types: &TypeTable,

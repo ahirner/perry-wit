@@ -31,11 +31,11 @@ fn recursive_set_includes_each_back_edge_once() {
             result: 1,
         };
         code.calls.push(site);
-        let id = graph.enter(template);
+        let id = graph.enter(template, None);
         let program = [Summary::default(), code];
         assert!(matches!(
-            graph.close(&program, &TypeTable::new()).unwrap(),
-            kernel::Closure::Specialized
+            graph.close(&program, &TypeTable::new(), &[]).unwrap(),
+            kernel::Closure::Specialized(_)
         ));
         assert_eq!(graph.frames.targets, [id]);
         let code = &program[template.index()];
@@ -77,7 +77,7 @@ fn allocation_transfers_follow_new_slots_actuals_and_subscriptions() {
         ..Default::default()
     };
     let types = TypeTable::new();
-    let id = graph.enter(TemplateId::INIT);
+    let id = graph.enter(TemplateId::INIT, None);
     let object = graph.object();
     let base = graph.parameter(id, &code, 0);
     let arg = graph.parameter(id, &code, 1);

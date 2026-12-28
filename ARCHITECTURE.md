@@ -72,7 +72,7 @@ Member accesses combine a receiver, key and source or destination. A read and wr
 
 ### Current boundary
 
-The graph accepts a subset of HIR and WIT inputs. Unsupported projections, export selection and MIR emission stop explicitly. Representation selection has no production MIR consumer yet.
+The graph accepts a subset of HIR and WIT inputs. Each WIT root supplies a contract. Array results add a read of the returned object before closure. The closed rows determine result storage and adaptation. Both direct and adapted results require WIT validation. Unsupported projections and MIR emission still stop explicitly.
 
 ## Optimization
 

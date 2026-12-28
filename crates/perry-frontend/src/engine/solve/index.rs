@@ -1,3 +1,4 @@
+use super::fact::Datum;
 use super::{
     HashMap, Idx, Slot,
     agenda::Agenda,
@@ -6,7 +7,7 @@ use super::{
     member::{Access, Object, Port},
     property::{Property, Selector},
 };
-use crate::engine::types::TypeTable;
+use crate::engine::types::{Ty, TypeTable, extend_types};
 
 type Bucket = ((u32, u32), u64);
 type Positions = HashMap<Bucket, Offsets>;
@@ -195,6 +196,37 @@ impl Index {
         }
         proof_decl! { old(self).update(*self,a,mid,t); }
         Some(i + j)
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(requires old(self).valid(t),
+        ensures final(self).valid(t),old(self)@==final(self)@,
+            final(out)@.to_set()==old(self).alternatives(slot,t),
+            final(self).reads()==old(self).reads()+old(self).published(slot)
+    ))]
+    pub(super) fn collect(&mut self, slot: Slot, t: &TypeTable, out: &mut Vec<Ty>) {
+        let v = lookup(&self.positions, (slot.0, 0));
+        proof_decl! {
+            old(self).column_order(slot,v@);
+            let ghost xs=old(self).published(slot);
+            let ghost ids=xs.map_values(|f:Fact|arm(f));
+        }
+        out.clear();
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+            self@==old(self)@,ordered(out@),out@.to_set()==t.data.flatten(ids.take(j as int)),
+            self.reads()==old(self).reads()+xs.take(j as int)
+        ))]
+        for j in 0..v.len() {
+            let item = self.entries.read(v[j]);
+            if let Fact::Publish(_, Datum::Value(x)) = item {
+                extend_types(out, t.alternatives(&x.ty));
+            }
+            proof_decl! {
+                assert(item==xs[j as int]);
+                assert(ids.take(j+1).drop_last() =~= ids.take(j as int));
+                assert(ids.take(j+1).last()==arm(item));
+                assert(xs.take(j+1) =~= xs.take(j as int).push(item));
+            }
+        }
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).indexed(),ensures old(self).observed(*final(self),i,out)))]

@@ -2,14 +2,15 @@ use super::{
     Idx, InstanceId, Slot,
     body::{Call, Effect, Summary},
     fact::{Datum, Fact, Use},
-    member::{Access, Object, Port},
+    member::{Access, Key, Object, Port},
     property::{Part, Property, Provenance, Selector, Value},
+    root::Contract,
     specialize::Frames,
 };
 use crate::engine::{
     relation::OriginId,
     relation::{Binding, Flow, Place, UNDEFINED},
-    types::{Ty, TypeTable},
+    types::{Ty, TyKind, TypeTable},
 };
 use std::collections::VecDeque;
 
@@ -226,6 +227,8 @@ impl Invocation<'_> {
 
 pub(super) struct Dispatch<'a> {
     pub(super) frames: &'a Frames,
+    pub(super) contracts: &'a Vec<Option<Contract>>,
+    pub(super) types: &'a TypeTable,
     pub(super) code: &'a [Summary],
 }
 
@@ -244,6 +247,17 @@ impl Dispatch<'_> {
             proof_decl! { let ghost prev=q@; }
             if !Batch::Body(owner, body).append(q) {
                 return false;
+            }
+            if matches!(self.contracts.get(i), Some(Some(c)) if matches!(self.types.kind(c.result),TyKind::Array(_)))
+            {
+                q.push(Fact::Consume(
+                    Slot::result(owner),
+                    Use::Select(
+                        Key::Fixed(Property::Element),
+                        Part::Data,
+                        Port::Read(Slot::elements(owner)),
+                    ),
+                ));
             }
             proof_decl! { let ghost prefix=q@; }
             #[cfg_attr(verus_keep_ghost,verus_spec(invariant generated(prefix,q@,|z:Facts|self.calls(i as int,j as nat,z))))]
@@ -264,7 +278,7 @@ impl Dispatch<'_> {
             proof_decl! {
                 self.frames.next(self.code@,i as int);
                 assert forall |z:Facts| #[trigger] q@.subset_of(z) <==> (prev<=z && self.includes(i as int,z)) by {
-                    assert(prefix<=z <==> (prev<=z && Batch::Body(owner,body).accepts(body.effects@.len(),z)));
+                    assert(prefix<=z <==> (prev<=z && Batch::Body(owner,body).accepts(body.effects@.len(),z) && self.requested(i as int,z)));
                 }
             }
             first += body.calls.len();

@@ -3,11 +3,10 @@ use super::{
     agenda::Input, body::Summary, property::Provenance,
 };
 use super::{
-    ExportRoot,
+    Contract,
     fact::Fact,
     member::{Access, Object, Port},
     property::{Part, Property, Selector},
-    transfer::{Element, ListResult},
 };
 use crate::engine::relation::OriginId;
 use crate::engine::types::WitView;
@@ -19,17 +18,25 @@ impl Program<'_, '_> {
     pub(super) fn seed<'r>(
         &mut self,
         graph: &mut Kernel,
-        init: TemplateId,
-        roots: Witnesses<'r, Target<TemplateId>>,
+        roots: Vec<perry_input::SourceWitness<'r>>,
         resources: ResourceClasses<ClassId>,
     ) -> Result<Witnesses<'r, Target<InstanceId>>> {
-        self.enter(graph, init)?;
+        self.enter(graph, TemplateId::INIT, None)?;
         if !resources.is_empty() {
             unimplemented!("bind resource lifetime and receiver")
         }
         roots
             .into_iter()
-            .map(|w| w.try_map(|decl, t| t.try_map(|id| self.entry(graph, decl, id))))
+            .map(|w| {
+                w.try_map(|decl, t| {
+                    t.try_map(|id| {
+                        let template = self.index.template_of_func(id).ok_or_else(|| {
+                            perry_wit_diagnostics::Diagnostic::internal("missing export template")
+                        })?;
+                        self.entry(graph, decl, template)
+                    })
+                })
+            })
             .collect()
     }
 
@@ -39,7 +46,29 @@ impl Program<'_, '_> {
         decl: &ExportDeclaration<'_>,
         id: TemplateId,
     ) -> Result<InstanceId> {
-        let owner = self.enter(graph, id)?;
+        let contract = match decl {
+            ExportDeclaration::Function(f, _) => {
+                let mut boundary = |ty| {
+                    self.types.wit_type(
+                        self.ctx,
+                        WitValue {
+                            resolve: f.resolve,
+                            ty,
+                        },
+                        WitView::Boundary,
+                    )
+                };
+                let params: Vec<_> = f.function.params.iter().map(|p| boundary(p.ty)).collect();
+                let result = f.function.result.map(boundary).unwrap_or(Ty::VOID);
+                Some(Contract {
+                    params: self.types.type_list(&params),
+                    result,
+                })
+            }
+            ExportDeclaration::Source(_) => None,
+            ExportDeclaration::Destructor(_) => unimplemented!("resource destructor"),
+        };
+        let owner = self.enter(graph, id, contract)?;
         let count = self.code[id.index()].parameters.len();
         for index in 0..count {
             let code = &self.code[id.index()];
@@ -118,10 +147,6 @@ impl Program<'_, '_> {
     }
 }
 
-pub(super) enum Root {
-    List(InstanceId, Element, ListResult),
-}
-
 impl Kernel {
     pub(super) fn guarded_roots<'r>(
         self,
@@ -159,21 +184,5 @@ impl Kernel {
         let source = self.slot();
         self.agenda.record_field(object, name, source, types);
         source
-    }
-
-    pub(super) fn element(&mut self, object: OriginId) -> Element {
-        let slot = self.slot();
-        self.agenda.push(Fact::Site(Access {
-            object: Object::Local(object),
-            property: Selector::Member(Part::Data, Property::Element),
-            port: Port::Read(slot),
-        }));
-        Element { object, slot }
-    }
-
-    pub(super) fn root(&mut self, root: Root) -> ExportRoot {
-        match root {
-            Root::List(owner, cell, result) => self.rows.list_root(owner, cell, result),
-        }
     }
 }

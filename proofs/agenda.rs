@@ -1,5 +1,5 @@
 verus! {
-use crate::{fact::{Facts,select}, relation::{Register,LOCAL_LIMIT},law::generated,member::{Member,Key}};
+use crate::{fact::{Facts,select}, relation::{Register,LOCAL_LIMIT},law::generated,member::Member};
 broadcast use {crate::law::tail_contains, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_len};
 impl View for Agenda {
     type V=Facts;
@@ -133,15 +133,20 @@ impl<'a> Dispatch<'a> {
     spec fn calls(self,i:int,n:nat,z:Facts)->bool {
         forall |j:int| 0<=j<n ==> (#[trigger] self.at(i,j)).accepts(self.at(i,j).count(),z)
     }
+    spec fn requested(self,i:int,z:Facts)->bool {
+        i<self.contracts@.len() && (self.contracts@[i] matches Some(c) && self.types.form(c.result) is Array) ==>
+            z.contains(Fact::Consume(Slot((i as u32,(u32::MAX-2) as u32)),Use::Select(Key::Fixed(Property::Element),
+                Part::Data,Port::Read(Slot((i as u32,(u32::MAX-5) as u32))))))
+    }
     spec fn includes(self,i:int,z:Facts)->bool {
         let s=self.summary(i);
-        Batch::Body(InstanceId(i as u32),&s).accepts(s.effects@.len(),z) && self.calls(i,s.calls@.len(),z)
+        self.requested(i,z) && Batch::Body(InstanceId(i as u32),&s).accepts(s.effects@.len(),z) && self.calls(i,s.calls@.len(),z)
     }
     spec fn batch(self,q:Facts,r:Facts,n:nat)->bool {
         generated(q,r,|z:Facts|forall |i:int| 0<=i<n ==> #[trigger] self.includes(i,z))
     }
     pub(super) open spec fn ready(self)->bool {
-        &&& self.frames.items@.len()<=u32::MAX+1 && self.frames.routable(self.code@)
+        &&& self.contracts@.len()<=self.frames.items@.len()<=u32::MAX+1 && self.frames.routable(self.code@)
         &&& forall |i:int| 0<=i<self.code@.len() ==> (#[trigger] self.code@[i]).defined()
     }
     pub(super) closed spec fn submitted(self,q:Agenda,z:Agenda)->bool {

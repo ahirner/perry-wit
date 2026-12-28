@@ -78,7 +78,7 @@ The external contracts are the normalization of Perry HIR operations and call ta
 
 The source read produces values in the register used by the destination write. Both accesses use the ordinary member rules. An object observation retains its identity when copied. Mutating a referenced object can therefore reach both aliases. A transfer between distinct arrays does not create a reverse edge.
 
-An empty element row is pending. A mixed row has no single-element witness. A direct list export needs the returned identity, one matching element type and the required layout. The WIT result visitor still has to supply these inputs from the closed graph. Mixed observations need a covering representation. Captured receivers, exposure and adapter execution remain open.
+An empty element row is pending. A mixed row has no single-element witness. A direct list export needs the returned identity, one matching element type and the required layout. Each array contract installs an element read on its own result before saturation. The closed result and element rows decide adaptation. Both paths require validation against the declared type. Captured receivers, exposure and adapter execution remain open.
 
 ## From HIR to edges
 
