@@ -196,19 +196,12 @@ impl Input<'_, '_> {
     }
 
     fn expr(&mut self, e: &Expr) -> Result<Register> {
-        let reg = if let Some(projection) = super::projection::prepare(e) {
-            let mut values = [None; 4];
-            for (slot, input) in values.iter_mut().zip(projection.inputs) {
-                if let Some(operand) = input {
-                    *slot = Some(self.expr(operand)?);
-                }
-            }
-            self.body
-                .project(projection, values, self.types)
-                .ok_or_else(|| Diagnostic::internal("incomplete member operands"))?
-        } else {
-            self.operand(e)?
-        };
+        let reg =
+            if let Some(reference) = perry_input::Reference::bind(e, |child| self.expr(child))? {
+                self.body.project(reference, self.types)
+            } else {
+                self.operand(e)?
+            };
         self.body.sites.push(reg);
         Ok(reg)
     }

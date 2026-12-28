@@ -1,9 +1,8 @@
 use perry_hir::ir::Expr;
 
-#[derive(Clone, Copy)]
-pub enum MemberKey<'h> {
+pub enum MemberKey<'h, T = &'h Expr> {
     Named(&'h str, u32),
-    Computed(&'h Expr, u32),
+    Computed(T, u32),
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -47,12 +46,11 @@ pub(crate) fn member(callee: &Expr) -> Option<(&Expr, MemberKey<'_>)> {
     }
 }
 
-#[derive(Clone, Copy)]
-pub enum Access<'h> {
+pub enum Access<'h, T = &'h Expr> {
     Read,
-    Assign(&'h Expr),
-    ReflectGet(Option<&'h Expr>),
-    ReflectSet(&'h Expr, Option<&'h Expr>),
+    Assign(T),
+    ReflectGet(Option<T>),
+    ReflectSet(T, Option<T>),
     Update {
         op: &'h perry_hir::ir::BinaryOp,
         prefix: bool,
@@ -61,20 +59,23 @@ pub enum Access<'h> {
     Delete,
 }
 
-#[derive(Clone, Copy)]
-pub struct Reference<'h> {
-    pub object: &'h Expr,
-    pub key: MemberKey<'h>,
-    pub access: Access<'h>,
+pub struct Reference<'h, T> {
+    pub object: T,
+    pub key: MemberKey<'h, T>,
+    pub access: Access<'h, T>,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-impl<'h> Reference<'h> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures extracts(expr,out)))]
-    pub fn of(expr: &'h Expr) -> Option<Self> {
+impl<'h, T> Reference<'h, T> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires forall |e:&Expr| visit.requires((e,)),
+        ensures binds(expr,visit,out)))]
+    pub fn bind<E, F: FnMut(&'h Expr) -> Result<T, E>>(
+        expr: &'h Expr,
+        mut visit: F,
+    ) -> Result<Option<Self>, E> {
         use Access::*;
         use MemberKey::*;
-        let (object, key, access): (&Expr, _, _) = match expr {
+        let (object, key, access): (&Expr, MemberKey<'h>, Access<'h>) = match expr {
             Expr::ReflectGet {
                 target,
                 key,
@@ -117,30 +118,22 @@ impl<'h> Reference<'h> {
                 value,
                 byte_offset,
                 ..
-            } => (
-                object,
-                MemberKey::computed(index, *byte_offset),
-                Assign(value),
-            ),
-            Expr::PutValueSet {
-                target,
-                key,
+            }
+            | Expr::PutValueSet {
+                target: object,
+                key: index,
                 value,
                 byte_offset,
                 ..
-            } => (
-                target,
-                MemberKey::computed(key, *byte_offset),
-                Assign(value),
-            ),
-            Expr::Uint8ArraySet {
-                array,
+            }
+            | Expr::Uint8ArraySet {
+                array: object,
                 index,
                 value,
-                element_offset,
+                element_offset: byte_offset,
             } => (
-                array,
-                MemberKey::computed(index, *element_offset),
+                object,
+                MemberKey::computed(index, *byte_offset),
                 Assign(value),
             ),
             Expr::PropertyUpdate {
@@ -178,18 +171,44 @@ impl<'h> Reference<'h> {
                 },
             ),
             Expr::Delete(target) => {
-                let (object, key) = member(target)?;
+                let Some((object, key)) = member(target) else {
+                    return Ok(None);
+                };
                 (object, key, Delete)
             }
             _ => {
-                let (object, key) = member(expr)?;
+                let Some((object, key)) = member(expr) else {
+                    return Ok(None);
+                };
                 (object, key, Read)
             }
         };
-        Some(Self {
+        let object = visit(object)?;
+        let key = match key {
+            Named(n, at) => Named(n, at),
+            Computed(expr, at) => Computed(visit(expr)?, at),
+        };
+        let access = match access {
+            Read => Read,
+            Assign(e) => Assign(visit(e)?),
+            ReflectSet(e, receiver) => ReflectSet(
+                visit(e)?,
+                match receiver {
+                    Some(r) => Some(visit(r)?),
+                    None => None,
+                },
+            ),
+            ReflectGet(receiver) => ReflectGet(match receiver {
+                Some(r) => Some(visit(r)?),
+                None => None,
+            }),
+            Update { op, prefix, strict } => Update { op, prefix, strict },
+            Delete => Delete,
+        };
+        Ok(Some(Reference {
             object,
             key,
             access,
-        })
+        }))
     }
 }

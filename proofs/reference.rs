@@ -19,24 +19,46 @@ pub(crate) open spec fn read(e:&Expr,out:Option<(&Expr,MemberKey)>) -> bool {
         _ => out is None,
     }
 }
-pub closed spec fn extracts(e:&Expr,out:Option<Reference>) -> bool {
-    match e {
-        Expr::ReflectGet{target,key,receiver} => out matches Some(r) && r.object==&**target && r.key==MemberKey::Computed(key,0) && r.access==Access::ReflectGet(match receiver { Some(r)=>Some(&**r),None=>None }),
-        Expr::ReflectSet{target,key,value,receiver} => out matches Some(r) && r.object==&**target && r.key==MemberKey::Computed(key,0) && r.access==Access::ReflectSet(value,match receiver { Some(r)=>Some(&**r),None=>None }),
-        Expr::PropertySet{object,property,value,byte_offset,..} =>
-            out matches Some(r) && r.object==&**object && r.access==Access::Assign(value) && (r.key matches MemberKey::Named(n,i) && n@==property@ && i==*byte_offset),
-        Expr::IndexSet{object,index,value,byte_offset,..} |
-        Expr::PutValueSet{target:object,key:index,value,byte_offset,..} |
-        Expr::Uint8ArraySet{array:object,index,value,element_offset:byte_offset} =>
-            out matches Some(r) && r.object==&**object && r.access==Access::Assign(value) && computed(index,*byte_offset,r.key),
-        Expr::PropertyUpdate{object,property,op,prefix,strict,byte_offset,..} =>
-            out matches Some(r) && r.object==&**object && r.access==(Access::Update{op,prefix:*prefix,strict:*strict}) && (r.key matches MemberKey::Named(n,i) && n@==property@ && i==*byte_offset),
-        Expr::IndexUpdate{object,index,op,prefix,strict,byte_offset,..} =>
-            out matches Some(r) && r.object==&**object && r.access==(Access::Update{op,prefix:*prefix,strict:*strict}) && computed(index,*byte_offset,r.key),
-        Expr::UrlSetPathname{url,value} =>
-            out matches Some(r) && r.object==&**url && r.key==MemberKey::Named("pathname",0) && r.access==Access::Assign(value),
-        Expr::Delete(target) => match out { Some(r) => read(target,Some((r.object,r.key))) && r.access is Delete, None => read(target,None) },
-        _ => match out { Some(r) => read(e,Some((r.object,r.key))) && r.access is Read, None => read(e,None) },
+#[verifier::prophetic]
+pub closed spec fn binds<'h,T,E,F:FnMut(&'h Expr)->Result<T,E>>(
+    e:&'h Expr,f:F,out:Result<Option<Reference<'h,T>>,E>
+)->bool {
+    let at=|e:&'h Expr,i:T| f.ensures((e,),Ok(i));
+    let recv=|a:Option<Box<Expr>>,b:Option<T>| match a {Some(x)=>b matches Some(i) && at(&*x,i),None=>b is None};
+    let address=|o:&'h Expr,k:MemberKey<'h>,r:Reference<'h,T>| at(o,r.object) && match k {
+        MemberKey::Named(n,i)=>r.key==MemberKey::Named(n,i),
+        MemberKey::Computed(t,i)=>r.key matches MemberKey::Computed(x,j) && i==j && at(t,x),
+    };
+    let v=out->Ok_0;
+    let r=v->Some_0;
+    let named=|o:&'h Expr,n:&String,i:u32| at(o,r.object) && (r.key matches MemberKey::Named(s,j) && i==j && s@==n@);
+    let indexed=|o:&'h Expr,x:&'h Expr,i:u32| exists |k:MemberKey<'h>| #[trigger] computed(x,i,k) && address(o,k,r);
+    let sets=|x:&'h Expr| r.access matches Access::Assign(y) && at(x,y);
+    let load=|o:&'h Expr| if v is None {read(o,None)} else {
+        exists |b:&'h Expr,k:MemberKey<'h>| #[trigger] read(o,Some((b,k))) && address(b,k,r)
+    };
+    match out {
+        Err(err)=>exists |x:&'h Expr| f.ensures((x,),Err(err)),
+        Ok(_)=>match e {
+            Expr::ReflectGet{target,key,receiver} => v is Some && address(target,MemberKey::Computed(&**key,0),r)
+                && (r.access matches Access::ReflectGet(b) && recv(*receiver,b)),
+            Expr::ReflectSet{target,key,value,receiver} => v is Some && address(target,MemberKey::Computed(&**key,0),r)
+                && (r.access matches Access::ReflectSet(y,b) && at(value,y) && recv(*receiver,b)),
+            Expr::PropertySet{object,property,value,byte_offset,..} => v is Some && sets(value)
+                && named(object,property,*byte_offset),
+            Expr::IndexSet{object,index,value,byte_offset,..} |
+            Expr::PutValueSet{target:object,key:index,value,byte_offset,..} |
+            Expr::Uint8ArraySet{array:object,index,value,element_offset:byte_offset} =>
+                v is Some && sets(value) && indexed(object,index,*byte_offset),
+            Expr::PropertyUpdate{object,property,op,prefix,strict,byte_offset,..} => v is Some
+                && named(object,property,*byte_offset)
+                && r.access==(Access::Update{op,prefix:*prefix,strict:*strict}),
+            Expr::IndexUpdate{object,index,op,prefix,strict,byte_offset,..} => v is Some
+                && indexed(object,index,*byte_offset) && r.access==(Access::Update{op,prefix:*prefix,strict:*strict}),
+            Expr::UrlSetPathname{url,value} => v is Some && sets(value) && address(url,MemberKey::Named("pathname",0),r),
+            Expr::Delete(target) => load(target) && (v is Some ==> r.access is Delete),
+            _ => load(e) && (v is Some ==> r.access is Read),
+        }
     }
 }
 }

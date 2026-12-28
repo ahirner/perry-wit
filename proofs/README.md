@@ -55,7 +55,7 @@ For a subset of HIR, direct calls and member effects reach a fixed point and sup
 | --- | --- | --- | --- |
 | [Key overlap](property.rs) | R2 | Two keys overlap if they share a name or compatible array position. Distinct indices are disjoint. | Assumes interned spellings, number recognition and array-index parsing. |
 | [Key projection](../crates/perry-frontend/src/engine/solve/property.rs) | R2 | An unresolved argument projects to `Any`. Concrete names survive projection. | The transfer operation accepts descriptor keys. The HIR producer of such keys is missing. |
-| [HIR references](reference.rs) | R3 | [Projection](projection.rs) derives operand requests and directed data effects from each recognized HIR reference. Ordinary assignments yield the RHS. `Reflect.set` writes to the explicit receiver if present and yields a boolean. Updates require a read and a write. Deletions publish absence. | The [syntax mirror](hir.rs) lists the matched Perry variants. Ordinary `PutValueSet` repeats its target as receiver. The visitor supplies the result register for each child in request order. Projection uses these registers directly. Array index parsing, accessor dispatch and conversion side effects are outside this proof. |
+| [HIR references](reference.rs) | R3 | [Projection](projection.rs) derives operand requests and directed data effects from each recognized HIR reference. Ordinary assignments yield the RHS. `Reflect.set` writes to the explicit receiver if present and yields a boolean. Updates require a read and a write. Deletions publish absence. | The [syntax mirror](hir.rs) lists the matched Perry variants. Ordinary `PutValueSet` repeats its target as receiver. Each operand is bound to the visitor result for its source expression. Recursive evaluation by the visitor and evaluation order remain open. Array index parsing, accessor dispatch and conversion side effects are outside this proof. |
 | [Bound members](member.rs) | R3 | `Batch::append` binds the base, receiver, key and port in one frame. Reads select the lookup base. Writes select the receiver. [Delivery](fact.rs) waits for both object and computed key in either arrival order. | Assumes a well-formed summary and declared identities. Accessors and implicit effects remain open. |
 | [Access history](transfer.rs) | R3 | A matching write and read on one object derive a directed copy from the written register to the read result. Both insertion orders give the same answer. The same key on a different local object cannot witness the pair. | Assumes correct object identity. Exposed objects share a conservative identity. |
 | [Runtime lookup](holder.rs) | R2 | A readable lookup selects the nearest own entry along the permitted chain. An inherited lookup that misses a numeric key on a typed array stops there and identifies that array. | [Heap reads](adapters.rs) supply ownership and a parent of strictly lower rank. Interpreting an explicit null prototype is part of the adapter. |
@@ -116,9 +116,9 @@ These are checks on the named operations. The last column names the contract exp
 | `Property::unresolved` | Return argument keys unchanged | Key projection |
 | `Property::unresolved` | Map argument keys to the first index | Key projection |
 | `lookup_holder` | Skip a typed array that claims the key or report the receiver in its place | Runtime lookup |
-| `Reference::of` | Exchange the target and value of an assignment | HIR references |
+| `Reference::bind` | Exchange the target and value of an assignment | HIR references |
 | `Summary::project` | Ignore the explicit receiver, lose the computed key or return a flag as the stored value | HIR references |
-| `prepare`, `Summary::project` | Swap the key with the assigned value or accept a missing receiver | HIR references |
+| `Reference::bind` | Visit the wrong expression as the assigned value or omit a receiver | HIR references |
 | `Member::bind` | Use the base register as the computed key | Bound members |
 | `Reference::storage` | Write on the lookup base instead of the receiver | Bound members |
 | `Effect::instantiate` | Skip a member instruction | Bound members |
