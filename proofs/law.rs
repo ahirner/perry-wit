@@ -24,13 +24,6 @@ pub broadcast proof fn tail_contains<T>(s: Seq<T>, x: T)
     if t.contains(x) { assert(s[t.index_of(x) + 1] == x); }
 }
 
-pub broadcast proof fn any_here<T>(s: Seq<T>, i: int, p: spec_fn(T) -> bool)
-    requires 0 <= i < s.len(),
-    ensures (#[trigger] s.take(i).any(p)) || p(s[i]) ==> s.any(p),
-{
-    if s.take(i).any(p) { let j = choose |j: int| 0 <= j < i && #[trigger] p(s.take(i)[j]); assert(p(s[j])); }
-}
-
 pub broadcast proof fn word_quotient(n: int, d: int)
     requires d == 8 || d == 16,
     ensures #[trigger] (n / d) == if d == 16 { n / 16 } else { n / 8 },

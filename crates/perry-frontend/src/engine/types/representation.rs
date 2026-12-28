@@ -44,16 +44,11 @@ impl TypeTable {
         let mut tag = None;
         let mut data: Option<(&[u8], Ty)> = None;
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            self.parts(fields@.take(i as int),free@,tag,data),
+            self.parts(fields@.take(i as int),free@,tag,match data {Some((k,t))=>Some((k@,t)),None=>None}),
         ))]
         for i in 0..fields.len() {
             let field = fields[i];
-            proof_decl! {
-                assert(fields@.contains(field));
-                assert(fields@.take(i+1) =~= fields@.take(i as int).push(field));
-                assert(fields@.take(i+1).contains(field));
-                assert forall |p| #[trigger] fields@.take(i as int).contains(p) implies fields@.take(i+1).contains(p) && fields@.contains(p) by {}
-            }
+            proof_decl! { assert(fields@.take(i+1).contains(field)); }
             if self.is_zero_sized_func(field.ty, free) {
                 continue;
             }
@@ -87,7 +82,6 @@ impl TypeTable {
             }
             tag = Some(label);
         }
-        proof_decl! { assert(fields@.take(fields@.len() as int)==fields@); }
         let label = tag?;
         let payload = if let Some((name, ty)) = data {
             let valid = match label {

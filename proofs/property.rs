@@ -1,8 +1,6 @@
 verus! {
-broadcast use { naming::shared_name, crate::adapters::interned, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_any_succ, crate::law::any_here, Seq::<_>::lemma_take_len };
+broadcast use crate::adapters::interned;
 
-mod naming {
-use super::*;
 pub(crate) enum Name { Text(Seq<u8>), Symbol(NameId) }
 
 impl Property {
@@ -29,19 +27,13 @@ pub(crate) open spec fn meets(t: &TypeTable, a: Property, b: Property) -> bool {
 pub(crate) open spec fn overlap(t: &TypeTable, a: Property, b: Property) -> bool {
     meets(t, a, b) || (a.positions() && b.positions() && !(a is Item && b is Item && a != b))
 }
-    pub(crate) broadcast proof fn shared_name(t: &TypeTable, a: Property, b: Property)
-        ensures
-            a matches Property::Field(n) && b.names(t, Name::Text(t.spelling(n))) ==> #[trigger] meets(t, a, b),
-            b matches Property::Field(n) && a.names(t, Name::Text(t.spelling(n))) ==> meets(t, a, b),
-            a matches Property::Symbol(n) && b.names(t, Name::Symbol(n)) ==> meets(t, a, b),
-            b matches Property::Symbol(n) && a.names(t, Name::Symbol(n)) ==> meets(t, a, b),
-            a.names(t, Name::Symbol(NameId(0))) && b.names(t, Name::Symbol(NameId(0))) ==> meets(t, a, b),
-    {
-        if let Property::Field(n) = a { assert(a.names(t, Name::Text(t.spelling(n)))); }
-        if let Property::Symbol(n) = a { assert(a.names(t, Name::Symbol(n))); }
+spec fn representative(t:&TypeTable,p:Property)->Name {
+    match p {
+        Property::Field(n)=>Name::Text(t.spelling(n)),
+        Property::Symbol(n)=>Name::Symbol(n),
+        _=>Name::Symbol(NameId(0)),
     }
 }
-pub(crate) use naming::{Name, canonical, overlap};
 
 pub(super) open spec fn sees(t: &TypeTable, query: Selector, stored: Selector) -> bool {
     use Selector::*;

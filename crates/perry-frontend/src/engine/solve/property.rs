@@ -65,6 +65,12 @@ impl Property {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns overlap(types, self, other)))]
     pub(super) fn overlaps(self, other: Self, types: &TypeTable) -> bool {
         use Property::*;
+        proof_decl! {
+            let ghost a=representative(types,self);
+            let ghost b=representative(types,other);
+            assert(self.names(types,a) && other.names(types,a) ==> meets(types,self,other));
+            assert(self.names(types,b) && other.names(types,b) ==> meets(types,self,other));
+        }
         match (self, other) {
             (Any, _)
             | (_, Any)
