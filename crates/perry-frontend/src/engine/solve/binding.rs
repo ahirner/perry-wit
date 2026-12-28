@@ -51,6 +51,7 @@ impl<'a> Actuals<'a> {
         &self.args[start..]
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.copied(receiver, source, dest, out)))]
     pub(super) fn scalar_effect(
         self,
         receiver: Option<u32>,

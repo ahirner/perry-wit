@@ -89,6 +89,7 @@ pub(crate) open spec fn defined(a: Action, n: nat) -> bool {
 
 pub(crate) open spec fn evaluates<T>(b: Env<T>, a: Action, out: Option<Flow<T>>) -> bool {
     &&& out is Some <==> defined(a,b.places.len())
+    &&& out matches Some(e) ==> requires_flow(a,b,e.source,e.target)
     &&& out is Some ==> forall |s:T,t:T| #[trigger] requires_flow(a,b,s,t) <==> out == Some(Flow {source:s,target:t})
 }
 
