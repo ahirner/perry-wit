@@ -483,16 +483,32 @@ impl<'r> Roots<'r> {
             resources.insert(owner, class);
         }
 
-        // Perry keeps the declaration offset on async methods but omits their source text.
-        let declarations: HashMap<_, _> = module
+        let mut declarations: HashMap<_, _> = module
             .closure_source_text
             .iter()
             .filter_map(|(&id, text)| Some((text.source_span?, id)))
-            .chain(module.functions.iter().filter_map(|function| {
-                let span = self.async_methods.get(&function.byte_offset)?;
-                Some(((span.lo.0, span.hi.0), function.id))
-            }))
             .collect();
+        // Object methods can become functions or closures. Async methods keep only the offset.
+        if !self.async_methods.is_empty() {
+            let mut method = |offset, id| {
+                if let Some(span) = self.async_methods.get(&offset) {
+                    declarations.insert((span.lo.0, span.hi.0), id);
+                }
+            };
+            for function in &module.functions {
+                method(function.byte_offset, function.id);
+            }
+            perry_hir::tdz_check::for_each_stmts_expr(&module.init, &mut |expr| {
+                if let Expr::Closure {
+                    byte_offset,
+                    func_id,
+                    ..
+                } = expr
+                {
+                    method(*byte_offset, *func_id);
+                }
+            });
+        }
         let mut disposals = HashSet::new();
         let mut exported_functions = HashMap::new();
         let mut functions = Vec::with_capacity(self.witnesses.len());

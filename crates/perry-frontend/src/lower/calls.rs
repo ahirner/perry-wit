@@ -220,7 +220,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.local_storage(source.id)
                 {
                     let layout = self.shapes.box_layout(ctx, ty, local)?;
-                    return self.declare_cell(ctx, source.id, layout, value);
+                    return self.declare_cell(ctx, source.id, layout, value, true);
                 }
                 let binding = param.binding;
                 let slot = self.declare_slot(

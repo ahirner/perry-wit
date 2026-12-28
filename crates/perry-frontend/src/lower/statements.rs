@@ -151,6 +151,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                         }
                     })?;
                 }
+                if init.is_none()
+                    && let Some(bindings::Binding::Local(local)) = self.shapes.bindings.get(*id)
+                    && local.cell.is_some_and(|cell| cell.guard.is_some())
+                {
+                    self.initialize_cell(ctx, local)?;
+                }
                 if matches!(locals.binding(*id), Some(hir_compat::Binding::PerIteration))
                     && let Some(bindings::Binding::Local(local)) = self.shapes.bindings.get(*id)
                     && let Some(layout) = local.cell
@@ -502,9 +508,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         id: LocalId,
         layout @ (cell, payload): (CellLayout, TypeHandle),
         value: Value,
+        ready: bool,
     ) -> Result<()> {
         let value = self.fit(ctx, value, payload)?;
-        let value = self.new_cell(ctx, cell, value, false);
+        let value = self.new_cell(ctx, cell, value, ready);
         let ty = cell.record.into();
         let layout = LocalBinding::slot(ty, BindingType::plain(ty)).captured(layout);
         let slot = self.declare_slot(ctx, id, layout)?;
@@ -535,7 +542,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 // The lexical declaration supplies the first observable value.
                 None => self.emit_value(UndefOp::new(ctx, payload), ctx),
             };
-            return self.declare_cell(ctx, id, layout, value);
+            return self.declare_cell(ctx, id, layout, value, init.is_some());
         }
         let local = *self.shapes.specialization.instances.local(id)?;
         let flags = local.flags;

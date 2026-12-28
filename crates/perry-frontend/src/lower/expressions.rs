@@ -43,9 +43,15 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Some(value) => self.instance_operand(ctx, value, expected, required)?,
                 None => None,
             };
-            let slot = self.local(ctx, local)?;
-            let ready = self.emit_value(perry_mir::GlobalInitializedOp::new(ctx, slot), ctx);
-            self.require_initialized(ctx, ready, &hir_compat::tdz_message(name));
+            let binding = self.local_binding(ctx, local)?;
+            if let Some(guard) = binding.cell.and_then(|cell| cell.guard) {
+                let cell = self.load(ctx, binding.slot)?;
+                self.check_initialized(ctx, guard, cell)?;
+            } else {
+                let ready =
+                    self.emit_value(perry_mir::GlobalInitializedOp::new(ctx, binding.slot), ctx);
+                self.require_initialized(ctx, ready, &hir_compat::tdz_message(name));
+            }
             return Ok(result);
         }
         if hir_compat::redundant_brand(expr) {
