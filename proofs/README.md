@@ -33,7 +33,7 @@
 | [Copied fields](records.rs) | R2 | A field that a literal copies holds what the source supplies. Where the source can supply nothing, the field also holds what the literal had before, and can be absent exactly if that field could. | The solver lists the fields of the source and tells whether it can be nullish. |
 | [Named members](records.rs) | R2 | A read of a member gives what each record holds under that name, and `undefined` for a record that lacks it. It uses a slot only if a record has one. Where a prototype or a write can add the member, the slots never answer `undefined`. A write changes every slot that a read of the member uses, and no slot of another member. The one slot of a dictionary holds what each of its members holds. | The solver finds the prototypes and writes that can add a member. |
 | [Indexed items](unions.rs) | R2 | An index uses the item slot of a layout, or else the boxed form of the value. The item of a union always has a type. That of another value stays unknown only without a type or layout, or if the value is a built-in object. | The solver supplies the slot. Lowering boxes the receiver. |
-| [Union storage](storage.rs) | R2 | All objects of a union that is not boxed have one native representation. Beside a scalar, it is that of a record or of bytes. | The caller boxes symbols, thrown values, iterators with a dynamic view and the instances of classes that reflective code reaches. |
+| [Union storage](storage.rs) | R2 | A union is boxed exactly when no native representation holds its members. One holds them if it is that of all their objects and, beside a scalar, that of a record or of bytes. | The caller boxes symbols, thrown values, iterators with a dynamic view and the instances of classes that reflective code reaches. |
 | [Arguments](arguments.rs) | R2 | Each parameter admits every argument that can reach it, before and after a spread, and `undefined` without one. The rest admits every later argument. | The inputs describe the arguments. |
 | [Slots](slots.rs) | R2 | Storing a value keeps everything that the slot admits and adds every value that passes the slot's check. A slot that holds no present value checks nothing. | Generated code performs the check. |
 | [Stored types](locations.rs) | R2 | A write changes one slot. The slot then holds what it held and the new value, names no other object, and wakes its readers if it changed. | `Facts::set` replaces a type. The solver uses it to box a slot and to type a caught value. |
@@ -318,7 +318,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `TyKind::storage` | Store two tuples alike | Union storage |
 | `TyKind::storage` | Name no storage for a function, a promise, an iterator or a class instance | Union storage |
 | `reduce` | Make a promise beside another value dynamic, or 256 objects | Unions |
-| `TypeTable::shared_storage` | Keep a list beside a scalar | Union storage |
+| `TypeTable::shared_storage` | Keep a list beside a scalar, or box bytes beside a string | Union storage |
 | `with_absences` | Omit `null` when both states are added | Absent members |
 | `TypeTable::partition_absences` | Report only the last removed state | Absent members |
 | `TypeTable::join_fields` | Join a field with itself or drop a field that only the right record has | Object layouts |
