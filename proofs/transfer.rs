@@ -335,7 +335,28 @@ impl Transfer {
     }
 }
 
+impl Access {
+    spec fn name(self) -> Option<crate::types::NameId> {
+        match self.property {
+            Selector::Member(_,k) | Selector::Own(_,k) | Selector::Has(k)
+            | Selector::Absent(k) | Selector::Reconfigured(k) => match k {
+                Property::Field(n) | Property::Symbol(n) => Some(n),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    spec fn candidate(self,b:Self) -> bool {
+        (self.port is Read) != (b.port is Read) &&
+            (self.name() is None || b.name() is None || self.name() == b.name())
+    }
+}
 impl Rules<'_> {
+    /// The batch visits each potentially communicating pair once, in arrival order.
+    pub(super) closed spec fn screens(self,a:Access,prior:Seq<Access>) -> bool {
+        self matches Rules::Member(site,peers,_) && site == a &&
+            peers@ == prior.filter(|b:Access| a.candidate(b))
+    }
     spec fn sized(self) -> bool { self is Call ==> self.count()<=usize::MAX }
     pub(super) closed spec fn count(self) -> nat {
         match self { Rules::Body(_,a) => a@.len(), Rules::Member(_,p,_)=>p@.len(), Rules::Call(c)=>c.parameters@.len()+4 }

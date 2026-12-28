@@ -191,6 +191,7 @@ impl Transfer {
             seeds: &[],
             rules: Rules::Member(site, peers, types),
         };
+        proof_decl! { assert(effects.rules.screens(site,p)); }
         let complete = self.apply(effects, None);
         assert!(complete);
         proof_decl! {
