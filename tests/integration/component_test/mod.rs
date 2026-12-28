@@ -18,6 +18,39 @@ macro_rules! boundary {
 mod flags;
 
 #[test]
+fn push_preserves_the_declared_variant_across_payload_sources() -> Result<()> {
+    boundary!(
+        r#"
+package test:lists;
+world boundary {
+    variant item { names(list<string>), label(string) }
+    export run: func(text: string, bits: list<bool>) -> list<item>;
+}
+"#
+    );
+    let mut guest = Instance::compile(
+        WIT,
+        r#"
+import type { Item } from './types/world';
+export function run(text: string, bits: boolean[]): Item[] {
+    const items: Item[] = [];
+    items.push({ tag: "names", val: JSON.parse(text) });
+    items.push({ tag: "names", val: bits.map(b => String(b)) });
+    return items;
+}
+"#,
+    )?;
+    guest.check(
+        "run",
+        (r#"["a"]"#, vec![false, true]),
+        &vec![
+            Item::Names(vec!["a".into()]),
+            Item::Names(vec!["false".into(), "true".into()]),
+        ],
+    )
+}
+
+#[test]
 fn interface_object_witness_resolves_its_member_lexically() -> Result<()> {
     let wit = "package test:shadow; interface math {run:func()->u32;} world api {export math;}";
     for parameter in ["math", "other"] {
