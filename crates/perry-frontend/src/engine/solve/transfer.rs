@@ -2,14 +2,12 @@ use super::{InventoryId, log::Log};
 use crate::engine::{
     relation::{Action, Binding, Call, Flow},
     solve::{
-        ExportRoot, Worklist,
+        ExportRoot, Reader, Worklist,
         binding::Origin,
-        events::Fact,
         export_root,
         member::{Access, Key as Operand, Member, Object, Port, Reference},
         property::{Members, Part, Property, Provenance, Selector, Value},
         sites::Actuals,
-        subscriptions::Subscriptions,
     },
     types::{IdxVec, InstanceId, OriginId, Ty, TypeListId, TypeTable},
 };
@@ -35,10 +33,19 @@ pub(super) struct Row {
     descriptors: Option<Box<Log<(Part, Property)>>>,
     exports: Log<Key>,
     consumers: Log<InventoryId>,
+    readers: Vec<Reader>,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ensures final(readers)@ == graph::add(old(readers)@, reader)))]
+fn watch(readers: &mut Vec<Reader>, reader: Reader) {
+    if !readers.contains(&reader) {
+        readers.push(reader);
+    }
 }
 
 #[derive(Default)]
-pub(crate) struct Transfer {
+pub(super) struct Transfer {
+    pub(super) ready: Worklist,
     pub(super) rows: IdxVec<InventoryId, Row>,
     jobs: Vec<(InventoryId, Key)>,
     #[cfg(test)]
@@ -119,14 +126,8 @@ pub(super) struct History {
 }
 
 impl Transfer {
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).stable(),old(self).settled(slot),old(readers).ready(), ensures old(self).admitted(*final(self),slot,input), old(self).informs(*old(readers),old(ready)@,*final(self),*final(readers),final(ready)@)))]
-    pub(super) fn admit(
-        &mut self,
-        slot: InventoryId,
-        input: Input,
-        readers: &mut Subscriptions,
-        ready: &mut Worklist,
-    ) {
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).stable(),old(self).settled(slot), ensures old(self).admitted(*final(self),slot,input), old(self).informs(*final(self))))]
+    pub(super) fn admit(&mut self, slot: InventoryId, input: Input) {
         let value = match input {
             Input::Supplied(value) => value,
             Input::WitNone => Value {
@@ -138,7 +139,7 @@ impl Transfer {
                 origin: Provenance::EMPTY,
             },
         };
-        self.seed(slot, value, readers, ready);
+        self.seed(slot, value);
         proof_decl! {
             crate::property::scalar_origin();
             assert(self.values().contains((slot,value)));
@@ -147,8 +148,8 @@ impl Transfer {
     }
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires old(self).stable(), old(self).settled(field.source),
-            old(book).live(*old(self), Object::Local(field.object)), old(readers).ready(),
-        ensures old(self).informs(*old(readers),old(ready)@,*final(self),*final(readers),final(ready)@),
+            old(book).live(*old(self), Object::Local(field.object)),
+        ensures old(self).informs(*final(self)),
             old(book).installed(*final(book),field,*old(self),*final(self),final(types)),
     ))]
     pub(super) fn record_field(
@@ -156,8 +157,6 @@ impl Transfer {
         book: &mut History,
         field: WitField<'_>,
         types: &mut TypeTable,
-        readers: &mut Subscriptions,
-        ready: &mut Worklist,
     ) {
         let name = types.intern_name(&perry_contract::names::to_camel_case(field.name));
         let site = Access {
@@ -165,20 +164,13 @@ impl Transfer {
             property: Selector::Member(Part::Data, Property::Field(name)),
             port: Port::Write(field.source),
         };
-        self.register(book, site, types, readers, ready);
+        self.register(book, site, types);
         #[cfg(verus_keep_ghost)]
         proof_decl! { let ghost _s = types.spelling(name); }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).stable(),old(self).settled(site.at()),old(book).live(*old(self),site.object),old(readers).ready(), ensures old(book).recorded(*final(book),site,*old(self),*final(self),types),old(self).informs(*old(readers),old(ready)@,*final(self),*final(readers),final(ready)@)))]
-    pub(super) fn register(
-        &mut self,
-        book: &mut History,
-        site: Access,
-        types: &TypeTable,
-        readers: &mut Subscriptions,
-        ready: &mut Worklist,
-    ) {
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).stable(),old(self).settled(site.at()),old(book).live(*old(self),site.object), ensures old(book).recorded(*final(book),site,*old(self),*final(self),types),old(self).informs(*final(self))))]
+    pub(super) fn register(&mut self, book: &mut History, site: Access, types: &TypeTable) {
         let peers = match site.object {
             Object::Local(id) => &mut book.objects[id],
             Object::Exposed => &mut book.exposed,
@@ -199,7 +191,7 @@ impl Transfer {
             seeds: &[],
             rules: Rules::Member(site, peers, types),
         };
-        let complete = self.apply(effects, readers, ready);
+        let complete = self.apply(effects);
         assert!(complete);
         proof_decl! {
             assert(old(self).values().union(effects.seeds_at(0)) =~= old(self).values());
@@ -217,13 +209,12 @@ impl Transfer {
         }
         peers.push(site);
     }
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).bound(b.env()),old(readers).ready(), ensures m.resolves(b.places@,out), out matches Some(r) ==> old(self).resolved(*final(self),*old(readers),*final(readers),owner,r,*final(batch))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).bound(b.env()), ensures m.resolves(b.places@,out), out matches Some(r) ==> old(self).resolved(*final(self),owner,r,*final(batch))))]
     pub(super) fn resolve(
         &mut self,
         owner: InstanceId,
         m: Member,
         b: &Binding<'_, InventoryId>,
-        readers: &mut Subscriptions,
         batch: &mut Observations,
     ) -> Option<Reference> {
         let r = m.bind(b)?;
@@ -231,10 +222,10 @@ impl Transfer {
             self.allocated(b.env(),r.owner());
             self.allocated(b.env(),r.port.slot());
         }
-        self.collect(r.storage(), owner, readers, &mut batch.objects);
+        self.collect(r.storage(), Reader::Body(owner), &mut batch.objects);
         if let Operand::Computed(slot) = r.key {
             proof_decl! { old(self).allocated(b.env(),slot); }
-            self.collect(slot, owner, readers, &mut batch.keys);
+            self.collect(slot, Reader::Body(owner), &mut batch.keys);
         }
         r.expand(&batch.objects, &batch.keys, &mut batch.accesses);
         proof_decl! {
@@ -245,16 +236,11 @@ impl Transfer {
         Some(r)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).stable(),old(self).settled(slot),old(readers).ready(), ensures old(self).sampled(*final(self),slot,final(out)@), watched(*old(readers),*final(readers),owner,slot)))]
-    pub(super) fn collect(
-        &mut self,
-        slot: InventoryId,
-        owner: InstanceId,
-        readers: &mut Subscriptions,
-        out: &mut Vec<Value>,
-    ) {
-        readers.subscribe(owner, Fact::Inventory(slot), true);
-        let keys = &mut self.rows[slot].exports;
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).stable(),old(self).settled(slot), ensures old(self).sampled(*final(self),slot,final(out)@), old(self).informs(*final(self)),final(self).listens(slot,reader)))]
+    pub(super) fn collect(&mut self, slot: InventoryId, reader: Reader, out: &mut Vec<Value>) {
+        let row = &mut self.rows[slot];
+        watch(&mut row.readers, reader);
+        let keys = &mut row.exports;
         out.clear();
         proof_decl! { let ghost xs = keys@.items; let ghost offers = keys@.offers; }
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant keys@.items == xs, keys@.offers == offers, samples(xs.take(i as int),out@)))]
@@ -271,14 +257,8 @@ impl Transfer {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).accepts(target), old(readers).ready(), ensures old(self).offered(*final(self), target, key), old(self).informs(*old(readers), old(ready)@, *final(self), *final(readers), final(ready)@)))]
-    fn offer(
-        &mut self,
-        target: InventoryId,
-        key: Key,
-        readers: &mut Subscriptions,
-        ready: &mut Worklist,
-    ) {
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).accepts(target), ensures old(self).offered(*final(self), target, key), old(self).informs(*final(self))))]
+    fn offer(&mut self, target: InventoryId, key: Key) {
         #[cfg(test)]
         {
             self.offers += 1;
@@ -296,70 +276,53 @@ impl Transfer {
             }
         };
         if changed {
-            readers.announce(ready, Fact::Inventory(target), None);
+            #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+                old(self).ready@ <= self.ready@, old(self).ready.sound() ==> self.ready.sound(),
+                forall |j:int| 0<=j<i ==> self.ready@.contains(#[trigger] row.readers@[j])))]
+            for i in 0..row.readers.len() {
+                self.ready.insert(row.readers[i]);
+            }
         }
         if fresh {
             self.jobs.push((target, export));
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).settled(source), old(readers).ready(), ensures old(self).published(*final(self), source, key), old(self).informs(*old(readers), old(ready)@, *final(self), *final(readers), final(ready)@)))]
-    pub(super) fn publish(
-        &mut self,
-        source: InventoryId,
-        key: Key,
-        readers: &mut Subscriptions,
-        ready: &mut Worklist,
-    ) {
-        self.offer(source, key, readers, ready);
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant old(self).draining(*self, source, key), old(self).informs(*old(readers), old(ready)@, *self, *readers, ready@), decreases self.slack()))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).settled(source), ensures old(self).published(*final(self), source, key), old(self).informs(*final(self))))]
+    pub(super) fn publish(&mut self, source: InventoryId, key: Key) {
+        self.offer(source, key);
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant old(self).draining(*self, source, key), old(self).informs(*self), decreases self.slack()))]
         while let Some((from, export)) = self.jobs.pop() {
             proof_decl! { let ghost popped = *self; }
-            #[cfg_attr(verus_keep_ghost, verus_spec(invariant popped.serving(*self, from, export, i as int), old(self).informs(*old(readers), old(ready)@, *self, *readers, ready@)))]
+            #[cfg_attr(verus_keep_ghost, verus_spec(invariant popped.serving(*self, from, export, i as int), old(self).informs(*self)))]
             for i in 0..self.rows[from].consumers.len() {
                 let target = self.rows[from].consumers.read(i);
-                self.offer(target, export, readers, ready);
+                proof_decl! { assert(old(self).informs(*self)); }
+                self.offer(target, export);
             }
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).settled(source), old(self).settled(target), old(readers).ready(), ensures old(self).attached(*final(self), source, target), old(self).informs(*old(readers), old(ready)@, *final(self), *final(readers), final(ready)@)))]
-    pub(super) fn subscribe(
-        &mut self,
-        source: InventoryId,
-        target: InventoryId,
-        readers: &mut Subscriptions,
-        ready: &mut Worklist,
-    ) {
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).settled(source), old(self).settled(target), ensures old(self).attached(*final(self), source, target), old(self).informs(*final(self))))]
+    pub(super) fn subscribe(&mut self, source: InventoryId, target: InventoryId) {
         if self.rows[source].consumers.insert(target) {
-            #[cfg_attr(verus_keep_ghost, verus_spec(invariant old(self).replaying(*self, source, target, i as int), old(self).informs(*old(readers), old(ready)@, *self, *readers, ready@)))]
+            #[cfg_attr(verus_keep_ghost, verus_spec(invariant old(self).replaying(*self, source, target, i as int), old(self).informs(*self)))]
             for i in 0..self.rows[source].exports.len() {
                 let key = self.rows[source].exports.read(i);
-                self.publish(target, key, readers, ready);
+                proof_decl! { assert(old(self).informs(*self)); }
+                self.publish(target, key);
             }
         }
     }
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).stable(), old(self).settled(source), old(readers).ready(), ensures old(self).change(*final(self), None, Some((source,Key::Value(value)))), old(self).informs(*old(readers), old(ready)@, *final(self), *final(readers), final(ready)@)))]
-    pub(super) fn seed(
-        &mut self,
-        source: InventoryId,
-        value: Value,
-        readers: &mut Subscriptions,
-        ready: &mut Worklist,
-    ) {
-        self.publish(source, Key::Value(value), readers, ready);
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).stable(), old(self).settled(source), ensures old(self).change(*final(self), None, Some((source,Key::Value(value)))), old(self).informs(*final(self))))]
+    pub(super) fn seed(&mut self, source: InventoryId, value: Value) {
+        self.publish(source, Key::Value(value));
         proof_decl! { closure(*old(self), *self, None, Some((source,Key::Value(value)))); }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(ok => requires old(self).accepts_rules(*rules), i < rules.count(),old(readers).ready(), ensures old(self).executed(*final(self),*rules,i as int,ok),old(self).informs(*old(readers),old(ready)@,*final(self),*final(readers),final(ready)@)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(ok => requires old(self).accepts_rules(*rules), i < rules.count(), ensures old(self).executed(*final(self),*rules,i as int,ok),old(self).informs(*final(self))))]
     #[must_use]
-    fn apply_summary(
-        &mut self,
-        rules: &Rules<'_>,
-        i: usize,
-        readers: &mut Subscriptions,
-        ready: &mut Worklist,
-    ) -> bool {
+    fn apply_summary(&mut self, rules: &Rules<'_>, i: usize) -> bool {
         let flow = match rules {
             Rules::Body(binding, actions) => match binding.apply_summary(actions[i]) {
                 None => return false,
@@ -375,20 +338,16 @@ impl Transfer {
             },
         };
         proof_decl! { assert(rules.edge(i as int,flow.source,flow.target)); }
-        self.subscribe(flow.source, flow.target, readers, ready);
+        self.subscribe(flow.source, flow.target);
         proof_decl! { closure(*old(self), *self, Some((flow.source,flow.target)), None); }
         true
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).stable(), old(self).settled(slot), old(readers).ready(), ensures old(self).observed(*final(self),slot,out), watched(*old(readers),*final(readers),owner,slot)))]
-    pub(super) fn observe(
-        &mut self,
-        slot: InventoryId,
-        owner: InstanceId,
-        readers: &mut Subscriptions,
-    ) -> Evidence {
-        readers.subscribe(owner, Fact::Inventory(slot), true);
-        let keys = &mut self.rows[slot].exports;
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).stable(), old(self).settled(slot), ensures old(self).observed(*final(self),slot,out), old(self).informs(*final(self)),final(self).listens(slot,reader)))]
+    pub(super) fn observe(&mut self, slot: InventoryId, reader: Reader) -> Evidence {
+        let row = &mut self.rows[slot];
+        watch(&mut row.readers, reader);
+        let keys = &mut row.exports;
         let result = match keys.len() {
             0 => Evidence::Pending,
             1 => match keys.read(0) {
@@ -403,14 +362,8 @@ impl Transfer {
         }
         result
     }
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).stable(),old(self).settled(pair.source),old(self).settled(pair.target),old(readers).ready(), ensures old(self).forwarded(*final(self),pair,out), old(self).informs(*old(readers),old(ready)@,*final(self),*final(readers),final(ready)@), final(readers).readers(Fact::Inventory(pair.source)).contains(old(readers).current(owner))))]
-    pub(super) fn forward(
-        &mut self,
-        pair: Flow<InventoryId>,
-        owner: InstanceId,
-        readers: &mut Subscriptions,
-        ready: &mut Worklist,
-    ) -> Evidence {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).stable(),old(self).settled(pair.source),old(self).settled(pair.target), ensures old(self).forwarded(*final(self),pair,out), old(self).informs(*final(self)), final(self).listens(pair.source,Reader::Body(owner))))]
+    pub(super) fn forward(&mut self, pair: Flow<InventoryId>, owner: InstanceId) -> Evidence {
         let binding = Binding {
             places: &[pair.target, pair.source],
             receiver: pair.target,
@@ -418,25 +371,18 @@ impl Transfer {
             thrown: pair.target,
             escaped: pair.target,
         };
-        if !self.apply_summary(
-            &Rules::Body(binding, &[Action::Write(0, 1)]),
-            0,
-            readers,
-            ready,
-        ) {
+        if !self.apply_summary(&Rules::Body(binding, &[Action::Write(0, 1)]), 0) {
             return Evidence::Mixed;
         }
-        self.observe(pair.source, owner, readers)
+        self.observe(pair.source, Reader::Body(owner))
     }
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).stable(),old(self).settled(rows.source.slot),old(self).settled(rows.target.slot),old(readers).ready(), ensures old(self).lowered(*final(self),call,write,rows,out,*final(readers),owner), old(self).informs(*old(readers),old(ready)@,*final(self),*final(readers),final(ready)@)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).stable(),old(self).settled(rows.source.slot),old(self).settled(rows.target.slot), ensures old(self).lowered(*final(self),call,write,rows,out,owner), old(self).informs(*final(self))))]
     pub(super) fn element_type(
         &mut self,
         call: Actuals<'_>,
         write: Flow<Origin>,
         rows: Flow<Element>,
         owner: InstanceId,
-        readers: &mut Subscriptions,
-        ready: &mut Worklist,
     ) -> Option<Ty> {
         let pair = call.element_write(write)?;
         if pair.source != rows.source.object
@@ -449,20 +395,19 @@ impl Transfer {
             source: rows.source.slot,
             target: rows.target.slot,
         };
-        match self.forward(cells, owner, readers, ready) {
+        match self.forward(cells, owner) {
             Evidence::One(value) => Some(value.ty),
             Evidence::Pending | Evidence::Mixed => None,
         }
     }
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).stable(),old(self).settled(cell.slot),old(readers).ready(), ensures old(self).handoff(*final(self),owner,cell,result,out),final(readers).ready(), final(readers).readers(Fact::Inventory(cell.slot)).contains(old(readers).current(owner))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).stable(),old(self).settled(cell.slot), ensures old(self).handoff(*final(self),owner,cell,result,out),final(self).listens(cell.slot,Reader::Body(owner))))]
     pub(super) fn list_root(
         &mut self,
         owner: InstanceId,
         cell: Element,
         result: ListResult,
-        readers: &mut Subscriptions,
     ) -> ExportRoot {
-        let evidence = self.observe(cell.slot, owner, readers);
+        let evidence = self.observe(cell.slot, Reader::Body(owner));
         let direct = match (result.returned, evidence) {
             (Provenance::Known(Members::One(object)), Evidence::One(value)) => {
                 cell.object == object
@@ -477,25 +422,20 @@ impl Transfer {
 
 impl Transfer {
     #[must_use]
-    #[cfg_attr(verus_keep_ghost, verus_spec(ok => requires old(self).inputs(e),old(readers).ready(), ensures ok == e.complete(e.rules.count() as int), ok ==> old(self).ran(*final(self),e,e.seeds.len() as int,e.rules.count() as int), old(self).informs(*old(readers),old(ready)@,*final(self),*final(readers),final(ready)@)))]
-    pub(super) fn apply(
-        &mut self,
-        e: Effects<'_>,
-        readers: &mut Subscriptions,
-        ready: &mut Worklist,
-    ) -> bool {
+    #[cfg_attr(verus_keep_ghost, verus_spec(ok => requires old(self).inputs(e), ensures ok == e.complete(e.rules.count() as int), ok ==> old(self).ran(*final(self),e,e.seeds.len() as int,e.rules.count() as int), old(self).informs(*final(self))))]
+    pub(super) fn apply(&mut self, e: Effects<'_>) -> bool {
         proof_decl! { let ghost start = *self; }
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant start.ran(*self,e,i as int,0),start.informs(*old(readers),old(ready)@,*self,*readers,ready@)))]
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant start.ran(*self,e,i as int,0),start.informs(*self)))]
         for i in 0..e.seeds.len() {
             let (place, value) = e.seeds[i];
             proof_decl! { let ghost prior = *self; }
-            self.seed(place, value, readers, ready);
+            self.seed(place, value);
             proof_decl! { start.add_seed(prior,*self,e,i as int); }
         }
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant start.ran(*self,e,e.seeds.len() as int,i as int),start.informs(*old(readers),old(ready)@,*self,*readers,ready@)))]
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant start.ran(*self,e,e.seeds.len() as int,i as int),start.informs(*self)))]
         for i in 0..e.rules.len() {
             proof_decl! { let ghost prior = *self; }
-            if !self.apply_summary(&e.rules, i, readers, ready) {
+            if !self.apply_summary(&e.rules, i) {
                 return false;
             }
             proof_decl! { start.add_action(prior,*self,e,i as int); }

@@ -14,8 +14,7 @@ pub(super) fn owner() -> InstanceId {
 impl Kernel {
     pub(super) fn values(&mut self, slot: InventoryId) -> Vec<Value> {
         let mut out = Vec::new();
-        self.rows
-            .collect(slot, owner(), &mut Default::default(), &mut out);
+        self.rows.collect(slot, Reader::Body(owner()), &mut out);
         out
     }
 
@@ -24,13 +23,12 @@ impl Kernel {
     }
 
     pub(super) fn edge(&mut self, source: InventoryId, target: InventoryId) {
-        self.rows
-            .subscribe(source, target, &mut self.readers, &mut self.ready);
+        self.rows.subscribe(source, target);
     }
 
     pub(super) fn wave(&mut self) -> VecDeque<Reader> {
         let mut out = VecDeque::new();
-        self.ready.drain(&mut out);
+        self.rows.ready.drain(&mut out);
         out
     }
 
@@ -49,8 +47,6 @@ impl Kernel {
                 port,
             },
             types,
-            &mut self.readers,
-            &mut self.ready,
         );
     }
 

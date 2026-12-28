@@ -180,7 +180,7 @@ impl<'a> Actuals<'a> {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => requires crate::property::finite(loads), forall |id:OriginId| #[trigger] lookup.requires((id,)), ensures resolved(input, loads.remaining(), destination, lookup, out)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires loads.obeys_prophetic_iter_laws() && loads.decrease().is_some(), forall |id:OriginId| #[trigger] lookup.requires((id,)), ensures resolved(input, loads.remaining(), destination, lookup, out)))]
 pub(super) fn element_effect(
     input: Provenance,
     loads: impl Iterator<Item = Origin>,

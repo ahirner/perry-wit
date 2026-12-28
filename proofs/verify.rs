@@ -40,7 +40,6 @@ checked!(domain, "../crates/perry-mir/src/domain.rs", "domain.rs");
 checked!(execution, "../crates/perry-frontend/src/narrowing/execution.rs", "execution.rs");
 use execution::{Delivery, Execution};
 checked!(events, "../crates/perry-frontend/src/engine/solve/events.rs");
-use events::Reader;
 checked!(property, "../crates/perry-frontend/src/engine/solve/property.rs", "property.rs");
 use property::{Part, Property, Provenance};
 #[verifier::loop_isolation(false)]
@@ -49,8 +48,8 @@ mod dense {
     include!("../crates/perry-frontend/src/engine/types/idx/dense.rs");
     include!("dense.rs");
 }
-checked!(subscriptions, "../crates/perry-frontend/src/engine/solve/subscriptions.rs", "subscriptions.rs");
 checked!(scheduling, "../crates/perry-frontend/src/engine/solve/scheduling.rs", "scheduling.rs");
+use events::Reader;
 use scheduling::Worklist;
 use property::Value;
 type ClassHome = u32;

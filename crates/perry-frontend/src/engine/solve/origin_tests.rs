@@ -161,12 +161,7 @@ fn check_growth(mut compile: impl FnMut(usize) -> [usize; 3]) {
 
 impl Kernel {
     fn describe(&mut self, slot: InventoryId, part: Part, property: Property) {
-        self.rows.publish(
-            slot,
-            Key::Descriptor(part, property),
-            &mut self.readers,
-            &mut self.ready,
-        );
+        self.rows.publish(slot, Key::Descriptor(part, property));
     }
     fn descriptors(&self, slot: InventoryId) -> Vec<(Part, Property)> {
         self.rows.rows[slot].descriptors()

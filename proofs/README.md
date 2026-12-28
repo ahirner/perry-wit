@@ -64,9 +64,8 @@ A transfer row stores each observation in its export log. Descriptors keep their
 
 | Scope | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
-| [Fact addresses](subscriptions.rs) | R2 | Distinct facts select distinct rows, an instance of the shared [key law](law.rs). The kind and row index fit the table’s address space. | The host has 64-bit `usize`. |
-| [Subscriptions](subscriptions.rs) | R2 | Subscribing adds the given reader even on an empty row. Retiring readers preserves those that remain live. | The reader lists start sorted and unique. No producer connects a callback to its active site yet. |
-| [Notifications](subscriptions.rs) | R3 | A fresh key in `Transfer::offer` announces its inventory. All its readers become pending. | This covers the unphased path from insertion to queue membership. The driver must run each pending reader. |
+| [Subscriptions](transfer.rs) | R3 | Both collection and singleton observation register the reader on the observed row, including empty rows. Subsequent propagation preserves every registration. | A registration lasts for the lifetime of the graph. Callback scheduling still needs a producer. |
+| [Notifications](transfer.rs) | R3 | Publishing an observation or attaching a new edge leaves every affected reader pending. A new original descriptor also wakes readers when its projection already exists. | The worklist starts coherent. Executing a wave and detecting quiescence remain driver obligations. |
 | [Reader waves](scheduling.rs) | R2 | Cancellation removes the reader from the live set. Draining returns every live reader once and empties the queue. | The queue starts with coherent marks. The contract covers membership, leaving wave order and callback execution to tests. |
 | [WIT field names](names.rs) | R3 | For each supplied record field, the graph registers a write from the input slot on the supplied object at the guest's camel-case key. The same conversion generates the SDK name. | The interner preserves the supplied UTF-8 bytes. WIT traversal and object allocation remain outside the proof. |
 | [Argument admission](transfer.rs) | R3 | An absent WIT option adds null to the least closure. An omitted JavaScript argument adds undefined. Existing readers of the parameter see that distinction. | The entry visitor classifies the input and supplies its row. Runtime lifting and validation remain open. |
@@ -96,7 +95,7 @@ The counted accesses total O(A + S + ΔP). From empty rows, a constant bound on 
 | Scope | Level | Live logical records | Boundary |
 | --- | --- | --- | --- |
 | [Descriptor rows](transfer.rs) | R2 | Each row stores distinct original descriptors, Qᵢ distinct exports and Dᵢ distinct consumers. Values occupy only the export log. | The count covers log entries. Allocated capacity and peak scratch space remain open. |
-| [Subscriptions](subscriptions.rs) | R2 | A fact retains at most one entry per reader. | Reader lists start sorted and unique. |
+| [Subscriptions](transfer.rs) | R3 | Each row retains at most one entry per reader. | The initial reader lists are unique. |
 | [Reader queue](scheduling.rs) | R2 | Canceled entries never outnumber live readers after insert, cancel or drain. | The bound counts deque entries in a valid queue. Bitmap storage and retained capacity are separate. |
 | [MIR queue](requirements.rs) | R2 | Each pending job and each waiting call occurs once. A pop removes the first job and releases its membership. Calls that wait for an argument come after every pending job, and the queue runs dry only when none is left. | The initial membership set agrees with the queue. A call that waited gets a context. |
 | [Weak tables](ephemeron.rs) | R2 | A full table gets room for twice its live entries, in at most eight buckets or four per live entry. | The collector clears the keys of dead entries. A table without insertions keeps its buckets. |
@@ -137,17 +136,14 @@ These are checks on the named operations. The last column names the contract exp
 | `Transfer::list_root` | Use a direct export with different element evidence | Element copies |
 | `Context::fields` | Discard the unique match in a union | Literal context |
 | `Transfer::offer` | Export the key without projecting it | Descriptor closure |
-| `Transfer::offer` | Add a key without announcing the inventory | Descriptor closure |
+| `Transfer::offer` | Add a key without queuing a waiting reader | Notifications |
 | `Transfer::offer` | Insert each export twice | Descriptor offers, work only |
 | `Transfer::publish` | Call `offer` twice in a row for each consumer | Descriptor offers, work only |
 | `Transfer::subscribe` | Skip the first existing export | Descriptor closure |
 | `Transfer::subscribe` | Insert an existing consumer again | Descriptor offers, work only |
 | `Transfer::subscribe` | Insert a new consumer twice | Descriptor offers, work only |
 | `Transfer::subscribe` | Read each export twice | Descriptor reads, work only |
-| `Subscriptions::announce` | Drop the active reader | Notifications |
-| `insert_reader` | Insert a reader that is already present | Subscriptions, space only |
-| `retain_readers` | Drop the last reader | Subscriptions |
-| `Subscriptions::retain` | Keep every reader | Subscriptions, space only |
+| `watch` | Insert a reader that is already present | Subscriptions |
 | `Worklist::cancel` | Compact only once every entry is canceled | Reader queue, space only |
 | `Worklist::drain` | Return canceled entries | Reader waves |
 | `Queue::request` | Raise the demand without queuing its job | Return demand |

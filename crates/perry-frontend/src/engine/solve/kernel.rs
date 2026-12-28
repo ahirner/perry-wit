@@ -4,7 +4,6 @@ use super::{
     input::{Call, Summary},
     member::{Access, Object, Port},
     property::{Part, Property, Provenance, Selector},
-    subscriptions::Subscriptions,
     transfer::{
         Effects, Element, Evidence, History, Input, ListResult, Observations, Row, Rules, Transfer,
     },
@@ -51,8 +50,6 @@ pub(super) struct Kernel {
     constants: Vec<(InventoryId, Value)>,
     undefined: Option<InventoryId>,
     pub(super) rows: Transfer,
-    pub(super) readers: Subscriptions,
-    pub(super) ready: Worklist,
     objects: IdxVec<OriginId, Origin>,
     elements: FxHashMap<OriginId, InventoryId>,
 }
@@ -93,11 +90,11 @@ impl Kernel {
             seeds: &self.constants,
             rules: Rules::Body(frame.binding(), &code.actions),
         };
-        if !self.rows.apply(body, &mut self.readers, &mut self.ready) {
+        if !self.rows.apply(body) {
             return Err(Diagnostic::internal("missing HIR register"));
         }
         let id = self.frames.push(frame);
-        self.ready.insert(Reader::Body(id));
+        self.rows.ready.insert(Reader::Body(id));
         Ok(id)
     }
 
@@ -129,7 +126,7 @@ impl Kernel {
             seeds: &[],
             rules: Rules::Call(call),
         };
-        if !self.rows.apply(batch, &mut self.readers, &mut self.ready) {
+        if !self.rows.apply(batch) {
             return Err(Diagnostic::internal("missing argument or result register"));
         }
         self.frames[owner].calls.push(target);
@@ -145,16 +142,10 @@ impl Kernel {
         let b = self.frames[owner].binding();
         for &m in &code.members {
             self.rows
-                .resolve(owner, m, &b, &mut self.readers, &mut self.observations)
+                .resolve(owner, m, &b, &mut self.observations)
                 .ok_or_else(|| Diagnostic::internal("missing member operand"))?;
             for &access in &self.observations.accesses {
-                self.rows.register(
-                    &mut self.history,
-                    access,
-                    types,
-                    &mut self.readers,
-                    &mut self.ready,
-                );
+                self.rows.register(&mut self.history, access, types);
             }
         }
         Ok(())
@@ -170,13 +161,7 @@ impl Kernel {
             property: Selector::Member(Part::Data, Property::Element),
             port: Port::Write(source),
         };
-        self.rows.register(
-            &mut self.history,
-            access,
-            types,
-            &mut self.readers,
-            &mut self.ready,
-        );
+        self.rows.register(&mut self.history, access, types);
         let slot = self.element(object).slot;
         self.rows.register(
             &mut self.history,
@@ -185,8 +170,6 @@ impl Kernel {
                 ..access
             },
             types,
-            &mut self.readers,
-            &mut self.ready,
         );
     }
 
@@ -195,12 +178,11 @@ impl Kernel {
     }
 
     pub(super) fn seed(&mut self, slot: InventoryId, observation: Input) {
-        self.rows
-            .admit(slot, observation, &mut self.readers, &mut self.ready);
+        self.rows.admit(slot, observation);
     }
 
     pub(super) fn read(&mut self, slot: InventoryId, owner: InstanceId) -> Evidence {
-        self.rows.observe(slot, owner, &mut self.readers)
+        self.rows.observe(slot, Reader::Body(owner))
     }
 
     pub(super) fn element(&mut self, object: OriginId) -> Element {
@@ -225,21 +207,12 @@ impl Kernel {
             source: self.element(pair.source),
             target: self.element(pair.target),
         };
-        self.rows.element_type(
-            call,
-            write,
-            rows,
-            call.site.owner,
-            &mut self.readers,
-            &mut self.ready,
-        )
+        self.rows.element_type(call, write, rows, call.site.owner)
     }
 
     pub(super) fn root(&mut self, root: Root) -> ExportRoot {
         match root {
-            Root::List(owner, cell, result) => {
-                self.rows.list_root(owner, cell, result, &mut self.readers)
-            }
+            Root::List(owner, cell, result) => self.rows.list_root(owner, cell, result),
         }
     }
 }

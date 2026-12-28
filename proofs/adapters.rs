@@ -115,7 +115,6 @@ pub assume_specification<T: Ord>[ <[T]>::binary_search ](s: &[T], x: &T) -> (r: 
     };
 }
 verus! {
-pub struct ShapeReads;
 
 #[verifier::external_body]
 pub struct TypeData;
@@ -193,7 +192,6 @@ impl Invocation {
 }
 pub mod sealed { pub(crate) trait MintIdx: super::Idx { fn from_usize(n: usize) -> Self; } }
 pub mod context { use vstd::prelude::*; verus! { pub struct Context; } }
-pub mod origins { pub(crate) use super::ShapeReads; }
 pub mod log { pub(crate) use super::Log; }
 verus! {
 #[verifier::external_body]

@@ -107,8 +107,6 @@ impl Program<'_, '_> {
                             source: child,
                         },
                         self.types,
-                        &mut graph.readers,
-                        &mut graph.ready,
                     );
                 }
                 Provenance::one(object)

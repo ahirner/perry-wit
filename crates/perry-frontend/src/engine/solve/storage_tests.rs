@@ -1,4 +1,4 @@
-use super::{events::Point, tests::owner, transfer::Evidence, *};
+use super::{tests::owner, transfer::Evidence, *};
 
 #[test]
 fn incompatible_array_alternatives_leave_storage_unchanged() {
@@ -37,12 +37,9 @@ fn merging_equal_layouts_resubscribes_readers_of_the_retired_location() {
     graph.read(right, owner());
     graph.seed(left, transfer::Input::Omitted);
     assert_eq!(graph.wave(), [Reader::Body(owner())]);
-    assert_eq!(graph.read(right, owner()), Evidence::Mixed);
     assert!(graph.values(right).contains(&Value::scalar(Ty::VOID)));
     let callback = IdxVec::<InvocationId, ()>::default().next_id();
-    graph.readers.active_site = Some((owner(), Some(Point::Invocation(callback))));
-    graph.read(right, owner());
-    graph.readers.finish_evaluation();
+    graph.rows.observe(right, Reader::Callback(callback));
     graph.add(earlier, Value::scalar(Ty::STRING));
     graph.edge(earlier, left);
     let wave = graph.wave();

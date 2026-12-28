@@ -85,7 +85,7 @@ fn allocation_transfers_follow_new_slots_actuals_and_subscriptions() {
         });
         graph.members(id, &code, &types).unwrap();
         assert_eq!(graph.wave(), [Reader::Body(id)]);
-        assert_eq!(graph.read(read, id), Evidence::One(first));
+        assert_eq!(graph.values(read), [first]);
         let stable = graph.rows.offers;
         graph.members(id, &code, &types).unwrap();
         assert_eq!(graph.rows.offers, stable);

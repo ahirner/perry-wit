@@ -1,13 +1,6 @@
 use super::{BitSet, Reader};
 use std::collections::VecDeque;
 
-impl Reader {
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires work.sound(), returns work@.contains(self)))]
-    pub(super) fn pending(self, work: &Worklist) -> bool {
-        work.marks.contains(self.index())
-    }
-}
-
 /// Readers canceled during a wave can become eligible again at the tail.
 #[derive(Default)]
 pub(super) struct Worklist {

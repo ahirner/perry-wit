@@ -7,7 +7,6 @@ mod ir;
 mod kernel;
 mod log;
 mod member;
-mod origins;
 mod output;
 mod property;
 mod protocol;
@@ -15,7 +14,6 @@ mod root;
 mod runtime;
 mod scheduling;
 mod sites;
-mod subscriptions;
 mod transfer;
 
 #[cfg(test)]
@@ -135,11 +133,10 @@ impl<'h> Program<'h, '_> {
 
     fn close(&mut self, graph: &mut Kernel) -> Result<()> {
         let mut wave = std::collections::VecDeque::new();
-        while !graph.ready.is_empty() {
-            graph.ready.drain(&mut wave);
+        while !graph.rows.ready.is_empty() {
+            graph.rows.ready.drain(&mut wave);
             for reader in wave.drain(..) {
                 self.evaluate(reader, graph)?;
-                graph.readers.finish_evaluation();
             }
         }
         Ok(())
