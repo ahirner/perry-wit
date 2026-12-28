@@ -445,6 +445,7 @@ pub(super) enum Provenance {
     Pending,
     Known(Members),
     Open(Members),
+    Key(Property),
     /// An unmodified scalar argument can specialize a property key or stored value.
     Parameter(u32),
     /// A scalar depends on a field without aliasing the receiver.
@@ -462,7 +463,7 @@ pub(super) enum Members {
 impl Provenance {
     pub(super) fn members(self) -> Members {
         match self {
-            Self::Pending | Self::Parameter(_) | Self::Field(..) => Members::Empty,
+            Self::Pending | Self::Key(_) | Self::Parameter(_) | Self::Field(..) => Members::Empty,
             Self::Known(members) | Self::Open(members) => members,
         }
     }

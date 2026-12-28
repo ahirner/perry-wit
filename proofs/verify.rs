@@ -11,6 +11,9 @@ macro_rules! checked {
 }
 
 extern crate self as perry_mir;
+extern crate self as perry_hir;
+#[path = "hir.rs"] mod ir;
+checked!(reference, "../crates/perry-frontend/src/hir_compat/reference.rs", "reference.rs");
 extern crate self as pliron;
 use crate as engine;
 use crate as solve;

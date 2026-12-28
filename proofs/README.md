@@ -48,12 +48,14 @@ The compiler currently stops at `Program::seed`. The following paths have no imp
 | --- | --- | --- | --- |
 | [Key overlap](property.rs) | R2 | Overlap accounts for shared text or symbol names and compatible index positions. Distinct concrete indices stay disjoint. Selector matching respects descriptor parts. A stored selector that can match a different key is reported as such. | The [name adapter](adapters.rs) supplies interned spellings, decimal indices and numeric names. |
 | [Key projection](../crates/perry-frontend/src/engine/solve/property.rs) | R2 | An unresolved argument projects to `Any`. Concrete names survive projection. | The transfer operation accepts descriptor keys. The HIR producer of such keys is missing. |
-| [Bound members](member.rs) | R2 | A normalized member binds all operands in one frame. A read uses its lookup base. A data write uses its receiver. A pair connects exactly for a common identity and overlapping descriptor selectors. | Object and key observations, complete peer enumeration and extraction from Perry HIR remain open. |
+| [HIR references](reference.rs) | R3 | `Reference::of` preserves the receiver of an ordinary assignment, its right-hand side and its fixed or computed key. Reads, updates and deletes keep their distinct operations. | The [syntax mirror](hir.rs) lists the matched Perry variants. Ordinary `PutValueSet` repeats its target as receiver. An explicit `Reflect.set` receiver is outside this projection. Numeric key parsing uses the array index adapter. |
+| [Bound members](member.rs) | R3 | `Transfer::resolve` binds a member in one frame, observes its owner and computed key, and expands every identified object against every observed key. Both reads subscribe even on empty rows. | The compiler must supply the normalized member and a valid frame. A local object has one identity per observation. An open reference uses a shared exposed object. Exposure analysis remains open. |
+| [Access history](transfer.rs) | R3 | A new access pairs with every earlier access on the same object. Exactly matching writes reach the read result. Registration keeps the access for later arrivals. | The history needs a bucket for each object and a valid initial graph. Dispatch of all expanded accesses remains open. |
 | [Runtime lookup](holder.rs) | R2 | A readable lookup selects the nearest own entry along the permitted chain. An inherited lookup that misses a numeric key on a typed array stops there and identifies that array. | [Heap reads](adapters.rs) supply ownership and a parent of strictly lower rank. Interpreting an explicit null prototype is part of the adapter. |
 
 ### Scheduling
 
-A transfer row carries observations or descriptor keys. Projection preserves observations and descriptor parts. It maps argument properties to `Any`.
+A transfer row stores each observation in its export log. Descriptors keep their original keys separately. Exporting a descriptor preserves its part and maps argument properties to `Any`.
 
 | Scope | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
@@ -75,8 +77,8 @@ For each source i, Qᵢ counts distinct exports and Dᵢ counts distinct consume
 
 | Scope | Level | Bound | Boundary |
 | --- | --- | --- | --- |
-| [Descriptor reads](transfer.rs) | R3 | Export and consumer logs together incur ΔP indexed reads. | The [log adapter](adapters.rs) counts each read. Local-key logs incur none. |
-| [Descriptor offers](transfer.rs) | R3 | Local-key logs receive A + ΔP insertion attempts, including duplicates. Each distinct local key causes one export attempt. Consumer logs receive S attempts. | Reader fan-out and collection costs are separate. |
+| [Descriptor reads](transfer.rs) | R3 | Export and consumer logs together incur ΔP indexed reads during propagation. | The [log adapter](adapters.rs) counts each read. Observing the resulting rows is separate. |
+| [Descriptor offers](transfer.rs) | R3 | Export logs receive A + ΔP insertion attempts, including duplicates. An incoming descriptor also visits the local log once. Consumer logs receive S attempts. | Reader fan-out and collection costs are separate. |
 | [Operation revisits](requirements.rs) | R2 | An eligible operation enters the queue only if it precedes the first-pass cursor and is absent from the queue. | One dependency per call. MIR determines how often it presents that dependency. |
 
 The counted accesses total O(A + S + ΔP). From empty rows, a constant bound on exports per source reduces this to O(A + S). The bound excludes frame creation, subscription scans and execution of scheduled bodies.
@@ -85,7 +87,7 @@ The counted accesses total O(A + S + ΔP). From empty rows, a constant bound on 
 
 | Scope | Level | Live logical records | Boundary |
 | --- | --- | --- | --- |
-| [Descriptor rows](transfer.rs) | R2 | Each row stores distinct local keys, Qᵢ distinct exports and Dᵢ distinct consumers. | The count covers log entries. Allocated capacity and peak scratch space remain open. |
+| [Descriptor rows](transfer.rs) | R2 | Each row stores distinct original descriptors, Qᵢ distinct exports and Dᵢ distinct consumers. Values occupy only the export log. | The count covers log entries. Allocated capacity and peak scratch space remain open. |
 | [Subscriptions](subscriptions.rs) | R2 | A fact retains at most one entry per reader. | Reader lists start sorted and unique. |
 | [Reader queue](scheduling.rs) | R2 | Canceled entries never outnumber live readers after insert, cancel or drain. | The bound counts deque entries in a valid queue. Bitmap storage and retained capacity are separate. |
 | [MIR queue](requirements.rs) | R2 | Each pending job and each waiting call occurs once. A pop removes the first job and releases its membership. Calls that wait for an argument come after every pending job, and the queue runs dry only when none is left. | The initial membership set agrees with the queue. A call that waited gets a context. |
@@ -106,6 +108,11 @@ These are checks on the named operations. The last column names the contract exp
 | `Property::unresolved` | Return argument keys unchanged | Key projection |
 | `Property::unresolved` | Map argument keys to the first index | Key projection |
 | `lookup_holder` | Skip a typed array that claims the key or report the receiver in its place | Runtime lookup |
+| `Reference::of` | Exchange the target and value of an assignment | HIR references |
+| `Transfer::resolve` | Skip the owner or the computed key | Bound members |
+| `Reference::expand` | Collapse local owners to the exposed bucket | Bound members |
+| `Transfer::register` | Omit the new access from the history | Access history |
+| `Transfer::offer` | Announce a descriptor only when its projection is new | Notifications |
 | `Member::bind` | Use the base register as the computed key | Bound members |
 | `Reference::storage` | Write to the lookup base instead of the receiver | Bound members |
 | `Access::connect` | Connect distinct objects or skip a reader that arrives last | Bound members |
@@ -121,7 +128,6 @@ These are checks on the named operations. The last column names the contract exp
 | `Context::fields` | Discard the unique match in a union | Literal context |
 | `Transfer::offer` | Export the key without projecting it | Descriptor closure |
 | `Transfer::offer` | Add a key without announcing the inventory | Descriptor closure |
-| `Transfer::offer` | Read back a local key | Descriptor reads, work only |
 | `Transfer::offer` | Insert each export twice | Descriptor offers, work only |
 | `Transfer::publish` | Call `offer` twice in a row for each consumer | Descriptor offers, work only |
 | `Transfer::subscribe` | Skip the first existing export | Descriptor closure |

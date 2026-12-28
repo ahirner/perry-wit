@@ -17,12 +17,14 @@ use swc_ecma_utils::ExprFactory;
 use swc_ecma_visit::{VisitMut, VisitMutWith};
 
 mod calls;
+mod reference;
+pub(crate) use reference::{Access, MemberKey, Reference, member};
 mod classes;
 mod dispose;
 pub(crate) use calls::{
-    Access, GlobalLookup, LiteralOp, MemberKey, Reference, RuntimeCall, THIS_BEFORE_SUPER,
-    call_arguments, checked_local, class_receiver, clone_arguments, collection_slot, global_name,
-    global_receiver, instance_class, member, runtime_call, stringify_options,
+    GlobalLookup, LiteralOp, RuntimeCall, THIS_BEFORE_SUPER, call_arguments, checked_local,
+    class_receiver, clone_arguments, collection_slot, global_name, global_receiver, instance_class,
+    runtime_call, stringify_options,
 };
 pub(crate) use classes::{
     ClassCaptures, ClassOp, FieldKey, FreshStatics, PrivateName, StaticInit, SuperAccess, class_op,

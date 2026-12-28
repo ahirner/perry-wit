@@ -1,6 +1,6 @@
 use super::{
     InventoryId,
-    property::{Part, Property, Selector},
+    property::{Members, Part, Property, Provenance, Selector, Value},
 };
 use crate::engine::{
     relation::{Binding, Flow, Register},
@@ -41,6 +41,7 @@ pub(super) enum Key {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Port {
     Read(InventoryId),
     Write(InventoryId),
@@ -56,8 +57,16 @@ pub(super) struct Reference {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub(super) enum Object {
+    Local(OriginId),
+    Exposed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) struct Access {
-    pub(super) object: OriginId,
+    pub(super) object: Object,
     pub(super) property: Selector,
     pub(super) port: Port,
 }
@@ -134,7 +143,7 @@ impl Reference {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.projects(object,key,out)))]
-    pub(super) fn access(self, object: OriginId, key: Property) -> Access {
+    fn access(self, object: Object, key: Property) -> Access {
         let property = match self.key {
             Key::Fixed(k) => k,
             Key::Computed(_) => key,
@@ -144,6 +153,42 @@ impl Reference {
             property: Selector::Member(self.part, property),
             port: self.port,
         }
+    }
+}
+
+impl Reference {
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures self.expanded(objects@,keys@,final(out)@)))]
+    pub(super) fn expand(self, objects: &[Value], keys: &[Value], out: &mut Vec<Access>) {
+        out.clear();
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.expanded(objects@.take(i as int),keys@,out@)))]
+        for i in 0..objects.len() {
+            proof_decl! {
+                let ghost start = out@;
+                extend(objects@.take(i as int),objects@[i as int]);
+                assert(objects@.take(i+1) =~= objects@.take(i as int).push(objects@[i as int]));
+            }
+            let object = match objects[i].origin {
+                Provenance::Known(Members::One(id)) => Object::Local(id),
+                Provenance::Open(_) => Object::Exposed,
+                _ => continue,
+            };
+            match self.key {
+                Key::Fixed(k) => out.push(self.access(object, k)),
+                Key::Computed(_) => {
+                    #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.inserted(object,keys@.take(j as int),start,out@)))]
+                    for j in 0..keys.len() {
+                        let name = match keys[j].origin {
+                            Provenance::Key(k) => k,
+                            _ => Property::Any,
+                        };
+                        out.push(self.access(object, name));
+                        proof_decl! { self.key_added(keys@.take(j as int),keys@[j as int]); assert(keys@.take(j+1) =~= keys@.take(j as int).push(keys@[j as int])); }
+                    }
+                    proof_decl! { assert(keys@.take(keys.len() as int) =~= keys@); }
+                }
+            }
+        }
+        proof_decl! { assert(objects@.take(objects.len() as int) =~= objects@); }
     }
 }
 
