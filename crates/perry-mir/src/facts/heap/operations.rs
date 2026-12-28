@@ -1,8 +1,8 @@
 //! Classification of MIR operations by their heap effect, and their transfer over `HeapFacts`.
 use super::*;
 use crate::{
-    effects::Mutation,
     intrinsics::Intrinsic,
+    semantics::Mutation,
     semantics::{OperationKind, Projection, Slot},
 };
 
@@ -233,7 +233,7 @@ impl Solver {
                 if let Some(from) = self.heap_value(ctx, id, base)
                     && let Some(to) = self.heap_value(ctx, id, result)
                 {
-                    let view = VariantType::of(ctx, base.get_type(ctx))?;
+                    let view = crate::variant_layout(ctx, base.get_type(ctx))?;
                     let ty = result.get_type(ctx);
                     for (tag, payload) in view.payloads() {
                         if crate::admits_payload(ctx, ty, Some(payload)) {
@@ -245,9 +245,9 @@ impl Solver {
                         let Contents::Fields(allocated, fields) =
                             self.analysis.heap[object].contents
                         else {
-                            return pliron::verify_err_noloc!(crate::variants::InvalidVariant);
+                            return pliron::verify_err_noloc!(crate::types::InvalidVariant);
                         };
-                        let storage = VariantType::of(ctx, allocated)?;
+                        let storage = crate::variant_layout(ctx, allocated)?;
                         for ((tag, _), slot) in storage.payloads().zip(fields.iter()) {
                             if view
                                 .case(tag)

@@ -245,7 +245,8 @@ impl CanonicalizeInterface for CompareOp {
     fn canonicalize(&self, ctx: &mut Context, rewriter: &mut dyn Rewriter) -> IRStatus {
         let op = self.get_operation();
         if let Some((input, tag)) = self.type_test(ctx) {
-            let (query, value) = crate::ValueIntrinsic::JsonTypeTag.build(ctx, vec![input]);
+            let query = crate::IntrinsicOp::new(ctx, crate::Intrinsic::JsonTypeTag, vec![input]);
+            let value = query.get_operation().deref(ctx).get_result(0);
             let constant = crate::integer_constant(ctx, 32, tag as u64);
             rewriter.set_insertion_point_before_operation(op);
             rewriter.insert_operation(ctx, query.get_operation());

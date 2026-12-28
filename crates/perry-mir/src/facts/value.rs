@@ -21,7 +21,7 @@ impl Outcomes {
 }
 
 /// Possible present, null and undefined states; the empty set is an unreachable value.
-pub(crate) type Presence = crate::optional::Carrier<bool>;
+pub(crate) type Presence = crate::types::Carrier<bool>;
 
 impl Monotone for Presence {
     fn join(self, other: Self) -> Self {

@@ -325,7 +325,7 @@ fn finish(
 
 fn uses_stdout(ctx: &Context, mir: &pliron::builtin::ops::ModuleOp) -> bool {
     use perry_mir::{Intrinsic, IntrinsicOp};
-    perry_mir::functions(mir.get_operation(), ctx)
+    pliron_control::functions(mir.get_operation(), ctx)
         .iter()
         .flat_map(|f| perry_mir::operations(ctx, f))
         .filter_map(|op| pliron::operation::Operation::get_op::<IntrinsicOp>(op, ctx))

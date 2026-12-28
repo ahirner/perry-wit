@@ -395,7 +395,7 @@ impl Solver {
                 };
                 if intrinsic != Intrinsic::ParseInt {
                     (Fact::Original, Range::Unknown)
-                } else if let Some(parsed) = super::domains::const_parsed_int(ctx, op) {
+                } else if let Some(parsed) = crate::literals::const_parsed_int(ctx, op) {
                     match parsed.integer() {
                         Some(value) => {
                             let fact = if value as f64 as i128 == value {
@@ -841,5 +841,60 @@ impl OperationKind {
             || matches!(self, Self::Call { .. })
             || matches!(self, Self::Intrinsic(i)
                 if matches!(i.policy().numeric, Some(Round | Min | Max | Abs)))
+    }
+}
+
+impl Solver {
+    fn arithmetic(
+        &self,
+        ctx: &Context,
+        id: usize,
+        inputs: impl Iterator<Item = Value>,
+        result: Value,
+    ) -> Fact {
+        if let Some(integer) = Integer::from_type(ctx, result.get_type(ctx)) {
+            return Fact::Integer(integer);
+        }
+        let state = &self.analysis.states[id];
+        if state.preserves_original(result) {
+            return Fact::Original;
+        }
+        let (mut has_numeric, mut has_original, mut wide, mut negative) =
+            (false, false, false, false);
+        let mut common_int: Option<Integer> = None;
+        for v in inputs {
+            let fact = state.fact(v);
+            negative |= !matches!(state.range(v), Range::Bounds(i) if i.lower >= 0);
+            match fact {
+                Fact::Bottom => return Fact::Bottom,
+                Fact::Numeric => has_numeric = true,
+                Fact::Original => has_original = true,
+                Fact::Integer(int) => {
+                    wide |= fact.needs_lossless_64();
+                    common_int = common_int.join(Some(int));
+                }
+                Fact::Literal => {}
+            }
+        }
+        let specialize = self.analysis.keys[id].specialize;
+        if specialize && (has_numeric || (has_original && wide)) {
+            return Fact::Numeric;
+        }
+        if has_original {
+            return Fact::Original;
+        }
+        if !specialize {
+            return if !has_numeric && common_int.is_none() {
+                Fact::Literal
+            } else {
+                Fact::Original
+            };
+        }
+        if common_int.is_some() && negative && state.is_constrained(result) {
+            common_int = common_int.join(Some(Integer::I32));
+        }
+        common_int
+            .join(state.width(result))
+            .map_or(Fact::Literal, Fact::Integer)
     }
 }

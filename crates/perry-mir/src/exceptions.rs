@@ -17,9 +17,12 @@
 //!   runtime, such as the `TypeError` from `perry.unwrap`.
 //! - [ErrorNewOp] creates an error. Its first dynamic view retains the error's
 //!   properties and identity for subsequent reads and prototype checks.
-use crate::attrs::{Absence, ErrorKind, ExceptionSite};
 use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract, ResultType, Ty};
+use crate::{
+    Absence,
+    attrs::{ErrorKind, ExceptionSite},
+};
 use pliron::{
     basic_block::BasicBlock,
     builtin::{
@@ -247,7 +250,7 @@ pliron::dict_key!(ERROR_VIEWS, "perry_error_views");
 
 /// Marks `module` as a program in which an error can become a dynamic value, whose own
 /// properties dynamic code can change. Elsewhere an error's struct holds all its properties,
-/// which typed reads read ([crate::ValueIntrinsic::without_error_views]).
+/// which typed operations can read directly.
 pub fn mark_error_views(ctx: &mut Context, module: Ptr<Operation>) {
     let marker = pliron::builtin::attributes::UnitAttr::new();
     module
@@ -261,20 +264,4 @@ pub fn error_views(ctx: &Context, module: Ptr<Operation>) -> bool {
     (module.deref(ctx).attributes)
         .get::<pliron::builtin::attributes::UnitAttr>(&ERROR_VIEWS)
         .is_some()
-}
-
-impl crate::ValueIntrinsic {
-    /// This read of an error's property in a program without error views ([error_views]): the
-    /// read of the error's struct, which cannot throw.
-    pub fn without_error_views(self) -> Self {
-        match self {
-            Self::ExceptionMessage => Self::ExceptionMessagePlain,
-            Self::ExceptionCause => Self::ExceptionCausePlain,
-            Self::ExceptionName => Self::ExceptionNamePlain,
-            Self::ExceptionDisplay => Self::ExceptionDisplayPlain,
-            Self::SuppressedError => Self::SuppressedErrorPlain,
-            Self::SuppressedPrior => Self::SuppressedPriorPlain,
-            other => other,
-        }
-    }
 }

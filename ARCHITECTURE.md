@@ -37,7 +37,7 @@ The compiler workspace separates these responsibilities:
 | `perry-contract` | Traverses resolved WIT contracts and defines TypeScript and export naming conventions. |
 | `perry-input` | Resolves modules, prepares Perry HIR, binds world declarations and generates TypeScript declarations. |
 | `perry-frontend` | Instantiates HIR effects, closes the graph and selects representations for typed MIR. |
-| `perry-mir` | Defines typed executable MIR, `ProgramFacts`, and the four-phase optimization pipeline. |
+| `perry-mir` | Defines the typed dialect, analyzes SSA values and runs the optimization passes. |
 | `perry-codegen` | Lowers MIR to `pliron-wasm`, inserts async splits, GC safe points, and Canonical ABI adapters, and reports allocation tiers. |
 | `perry-wit-diagnostics` | Holds source spans, error categories, and portable diagnostics. |
 | `pliron-control` | Provides control-flow operation macros, SSA liveness analysis, and Tarjan SCC graph utilities shared across dialects, codegen, and the linker. |
@@ -74,7 +74,9 @@ The graph accepts a subset of HIR and WIT inputs. Unsupported projections, expor
 
 ## Optimization
 
-`ProgramFacts` computes interprocedural numeric refinements (integer domains and intervals), purity and allocation effects, parameter escape provenance, receiver presence, promise outcomes, and heap summaries across recursive call cycles. The numeric analysis propagates ranges forward and bitwidth demand backward [[3]](#ref-3). For shared storage, widening preserves every integer representation that fits the combined range. A stronger demand on a result without a declared integer width schedules a pass over its return sites. Requests that arrive before the pass starts share it.
+Operation contracts implement the dialect’s semantic queries. Analysis and rewriting read those contracts. Layout checks can inspect types without calling a rewrite or running the optimizer. The pass pipeline owns scheduling. Function edits invalidate cached body summaries.
+
+The pliron analysis `Inference` stores its results in `ProgramFacts`. It computes interprocedural numeric refinements (integer domains and intervals), purity and allocation effects, parameter escape provenance, receiver presence, promise outcomes, and heap summaries across recursive call cycles. The numeric analysis propagates ranges forward and bitwidth demand backward [[3]](#ref-3). For shared storage, widening preserves every integer representation that fits the combined range. A stronger demand on a result without a declared integer width schedules a pass over its return sites. Requests that arrive before the pass starts share it.
 Refinements select native `i32`, `i64`, `f64`, or lossless tagged 64-bit `perry.numeric` representations and specialize synchronous and asynchronous callees for known integer arguments. Numeric ranges and heap facts eliminate redundant access checks.
 
 A MIR heap cell shares layout constraints with cells that can hold the same value. Object references travel forward along value flow. Sharing a layout never adds the other cell’s objects to the source. This also applies to the fulfillment slot of a promise.

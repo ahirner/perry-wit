@@ -1,14 +1,14 @@
 //! Shared final-use analysis for owned strings and mutable dense arrays.
 use crate::{
-    aggregates::functions,
     collections::{ConcatOp, StringConstOp},
     control::ReturnOp,
-    effects::Mutation,
     intrinsics::Intrinsic,
+    semantics::Mutation,
     semantics::{OperationKind, Projection},
     types::{ArrayType, StringType},
     views::AggregateViewOp,
 };
+use pliron_control::functions;
 
 use pliron::{
     context::{Context, Ptr},
@@ -82,7 +82,8 @@ fn reuse_candidates(
     live: &crate::liveness::LiveValues,
 ) -> Vec<(Ptr<Operation>, crate::attrs::ReuseOperands)> {
     let functions = functions(root, ctx);
-    let mut graph = crate::calls::CallGraph::new(ctx, &functions);
+    let symbols = crate::calls::function_index(ctx, &functions);
+    let mut dependencies = vec![Vec::new(); functions.len()];
     let mut incoming = HMap::<Value, Vec<Value>>::default();
     let mut aliases = UnionFind::default();
     let mut sites = Vec::new();
@@ -112,7 +113,7 @@ fn reuse_candidates(
             } else if Operation::is_op::<ReturnOp>(op, ctx) {
                 let ret = op.deref(ctx);
                 if ret.get_num_operands() == 1 && sequence(ctx, ret.get_operand(0)) {
-                    graph.callees[id].push(node(&mut values, ret.get_operand(0)));
+                    dependencies[id].push(node(&mut values, ret.get_operand(0)));
                 } else {
                     valid[id] = false;
                 }
@@ -121,17 +122,23 @@ fn reuse_candidates(
                 values.extend(op.deref(ctx).operands());
             }
         }
-        valid[id] &= !graph.callees[id].is_empty();
+        valid[id] &= !dependencies[id].is_empty();
     }
     // A view shares the header. A branch transfers it only on a final, unique use.
     while let Some(&value) = values.get_index(valid.len() - functions.len()) {
         let id = valid.len();
-        graph.callees.push(Vec::new());
+        dependencies.push(Vec::new());
         let aliases = aliases.set_members(value);
         let fresh = if let Some(op) = value.defining_op() {
             if let Some(call) = Operation::get_op::<crate::calls::CallOp>(op, ctx) {
-                op.deref(ctx).get_result(0) == value
-                    && graph.connect(id, &call.callee(ctx)).is_some()
+                if op.deref(ctx).get_result(0) == value
+                    && let Some(&callee) = symbols.get(&call.callee(ctx))
+                {
+                    dependencies[id].push(callee);
+                    true
+                } else {
+                    false
+                }
             } else {
                 match OperationKind::classify(ctx, op) {
                     OperationKind::Alias => sequence(ctx, value),
@@ -140,7 +147,7 @@ fn reuse_candidates(
                 }
             }
         } else if let Some(deps) = incoming.get(&value) {
-            graph.callees[id].extend(deps.iter().map(|&v| node(&mut values, v)));
+            dependencies[id].extend(deps.iter().map(|&v| node(&mut values, v)));
             true
         } else {
             false
@@ -151,7 +158,7 @@ fn reuse_candidates(
             } else {
                 &aliases[..1]
             };
-            graph.callees[id].extend(adjacent.iter().map(|&v| node(&mut values, v)));
+            dependencies[id].extend(adjacent.iter().map(|&v| node(&mut values, v)));
         }
         let usable = fresh
             && value.uses(ctx).iter().all(|use_| {
@@ -163,7 +170,7 @@ fn reuse_candidates(
                 else {
                     return !aliases.iter().any(|alias| live.after(user).contains(alias));
                 };
-                graph.callees[id].push(node(&mut values, edge.argument));
+                dependencies[id].push(node(&mut values, edge.argument));
                 edge.arm_operands
                     .filter(|&i| aliases.contains(&user.deref(ctx).get_operand(i)))
                     .count()
@@ -176,11 +183,14 @@ fn reuse_candidates(
     }
     // A local loop can carry an owned header. A function cannot certify its own return.
     let mut owned = valid;
-    for group in graph.callees_first() {
+    for group in pliron_control::graph::components(&dependencies)
+        .into_iter()
+        .rev()
+    {
         let proven = group.nodes.iter().all(|&id| {
             (!group.is_cyclic || id >= functions.len())
                 && owned[id]
-                && graph.callees[id].iter().all(|&input| owned[input])
+                && dependencies[id].iter().all(|&input| owned[input])
         });
         for id in group.nodes {
             owned[id] = proven;

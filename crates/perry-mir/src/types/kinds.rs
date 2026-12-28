@@ -94,3 +94,7 @@ macro_rules! value_types {
 mod catalog;
 pub use catalog::ValueKind;
 catalog::catalog!(value_types);
+
+pub fn array_element_kind(ctx: &Context, ty: TypeHandle) -> Option<perry_abi::layout::ElementKind> {
+    perry_abi::layout::ElementKind::from_descriptor(opaque_descriptor(ctx, ty)?)
+}

@@ -198,7 +198,7 @@ pub(crate) struct ModuleState<'e> {
     /// Whether allocations use precise collectible storage.
     pub(crate) collectible: bool,
     pub(crate) program_facts: &'e perry_mir::ProgramFacts,
-    pub(crate) live: &'e perry_mir::LiveValues,
+    pub(crate) live: &'e pliron_control::liveness::LiveValues,
     /// Whether to count reserved root slots at [DATA_BASE] for [Exports::RawChecked].
     pub(crate) count_roots: bool,
     pub(crate) memory_checks: bool,
@@ -308,16 +308,17 @@ pub(crate) fn lower(
         .collect();
     let root = mir.get_operation();
     analyses
-        .compute_analysis::<perry_mir::ProgramFacts>(root, ctx)
+        .compute_analysis::<perry_mir::Inference<false>>(root, ctx)
         .to_diag(ctx)?;
     analyses
-        .compute_analysis::<perry_mir::LiveValues>(root, ctx)
+        .compute_analysis::<pliron_control::liveness::LiveValues>(root, ctx)
         .to_diag(ctx)?;
     let effects = analyses
-        .try_get_analysis::<perry_mir::ProgramFacts>(root)
+        .try_get_analysis::<perry_mir::Inference<false>>(root)
         .ok_or_else(|| Diagnostic::internal("computed program facts are missing"))?;
+    let effects = &effects.facts;
     let live = analyses
-        .try_get_analysis::<perry_mir::LiveValues>(root)
+        .try_get_analysis::<pliron_control::liveness::LiveValues>(root)
         .ok_or_else(|| Diagnostic::internal("computed liveness is missing"))?;
     let layouts = RecordLayouts::prepare(ctx, &functions)?;
     let resources = match exports {
@@ -496,7 +497,7 @@ pub(crate) fn lower(
     boundary::emit_drain(ctx, &mut state);
     let memory = !state.data.bytes.is_empty()
         || !state.runtime.is_empty()
-        || perry_mir::functions(state.wasm.get_operation(), ctx)
+        || pliron_control::functions(state.wasm.get_operation(), ctx)
             .iter()
             .any(|function| {
                 perry_mir::block_operations(ctx, function).any(|(_, op)| {
@@ -563,7 +564,7 @@ fn collect_record_field_uses(
                 }
             }
         } else if d.is::<perry_mir::ValueUnionType>()
-            && let Ok(variant) = perry_mir::VariantType::of(ctx, ty)
+            && let Ok(variant) = perry_mir::variant_layout(ctx, ty)
         {
             for (_, payload) in variant.cases() {
                 if let Some(payload) = payload {

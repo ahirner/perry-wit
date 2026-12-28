@@ -1,7 +1,8 @@
-//! Representation rewriting after ProgramFacts has converged.
+//! Representation rewriting after dataflow converges.
+use super::layout::Retyping;
 use super::{
-    ArgumentDomain, Constraint, Fact, Integer, MirInteger, ProgramFacts, SPECIALIZATION,
-    Specializations, WIT_SIGNATURE, comparison_domain, literal,
+    ArgumentDomain, Constraint, Fact, Inference, Integer, MirInteger, ProgramFacts, SPECIALIZATION,
+    WIT_SIGNATURE, comparison_domain, literal,
 };
 use crate::{
     attrs::BinaryKind,
@@ -10,7 +11,7 @@ use crate::{
     optional::UnwrapOp,
     scalar::{BinaryOp, NumericCastOp},
     semantics::{OperationKind, Projection},
-    types::{ArrayType, OptionalType, PromiseType},
+    types::{OptionalType, PromiseType},
 };
 use pliron::{
     builtin::{
@@ -45,14 +46,19 @@ mod plan;
 mod sharing;
 use plan::{BodyPlan, ContextPlan};
 
+fn mark_present(ctx: &mut Context, unwrap: UnwrapOp) {
+    crate::exceptions::clear_caught(ctx, unwrap.get_operation());
+    unwrap.set_attr_perry_proven_present(ctx, pliron::builtin::attributes::UnitAttr::new());
+}
+
 pub(crate) fn specialize(
     root: Ptr<Operation>,
     ctx: &mut Context,
     analyses: &mut AnalysisManager,
 ) -> Result<PassResult> {
-    let plan = analyses.get_analysis::<Specializations>(root, ctx)?;
+    let plan = analyses.get_analysis::<Inference<true>>(root, ctx)?;
     let analysis = &plan.facts;
-    let receivers = crate::receivers::prove_receivers(root, ctx, analysis)?;
+    let receivers = super::receivers::prove_receivers(root, ctx, analysis)?;
     let changed = !receivers.is_empty();
     let specializations = rewrite(ctx, &plan, receivers)?;
     if !plan.roots.is_empty() {
@@ -61,9 +67,9 @@ pub(crate) fn specialize(
     if specializations != 0 {
         prune_unreachable_originals(root, ctx);
     }
-    let previous = crate::pipeline::optimization_statistics(root, ctx);
+    let previous = crate::optimization_statistics(root, ctx);
     root.deref_mut(ctx).attributes.set(
-        crate::pipeline::STATISTICS.clone(),
+        crate::attrs::STATISTICS.clone(),
         crate::attrs::OptimizationStatistics {
             numeric_contexts: analysis.keys.len() as u64,
             constraint_visits: analysis.constraint_visits as u64,
@@ -103,100 +109,12 @@ impl Implementations {
     }
 }
 
-impl Projection {
-    fn payload(&self, ctx: &Context, base: TypeHandle) -> Option<TypeHandle> {
-        match self {
-            Self::Field(slot) => slot.field_type(ctx, base),
-            Self::Element { .. } => Some(base.deref(ctx).downcast_ref::<ArrayType>()?.element()),
-            Self::Present | Self::Cast | Self::ToNumber => {
-                crate::optional::optional_value(ctx, base)
-            }
-            Self::Wrap => Some(base),
-        }
-    }
-
-    pub(super) fn project(
-        &self,
-        ctx: &Context,
-        base: TypeHandle,
-        ty: TypeHandle,
-    ) -> Option<TypeHandle> {
-        let payload = self.payload(ctx, base)?;
-        let absence = match self {
-            Self::Element { optional: true } => crate::Absence::Undefined,
-            Self::Wrap | Self::Cast => crate::optional::absence(ctx, ty)?,
-            _ => return Some(payload),
-        };
-        Some(OptionalType::get_with(ctx, payload, absence).into())
-    }
-}
-
-pub(super) enum Retyping {
-    Scalar,
-    Numeric,
-    Keep,
-    Project(Value, Projection),
-}
-
-impl Retyping {
-    pub(super) fn of(ctx: &Context, state: &super::State, value: Value) -> Self {
-        Self::of_kind(ctx, state, value, None)
-    }
-
-    pub(super) fn of_kind(
-        ctx: &Context,
-        state: &super::State,
-        value: Value,
-        known_kind: Option<OperationKind>,
-    ) -> Self {
-        use crate::intrinsics::Intrinsic;
-        let rule = if value.get_type(ctx).deref(ctx).is::<OptionalType>() {
-            Self::Numeric
-        } else {
-            Self::Scalar
-        };
-        let Some(op) = value.defining_op() else {
-            return rule;
-        };
-        let kind = known_kind.unwrap_or_else(|| OperationKind::classify(ctx, op));
-        let intrinsic = match kind {
-            OperationKind::Project(read) => {
-                return Self::Project(op.deref(ctx).get_operand(0), read);
-            }
-            OperationKind::Load | OperationKind::Await => return Self::Keep,
-            OperationKind::Intrinsic(i) => i,
-            _ => return rule,
-        };
-        if matches!(
-            intrinsic,
-            Intrinsic::BigIntNegate | Intrinsic::BytesAt | Intrinsic::ParseInt
-        ) || intrinsic.int32_operands()
-        {
-            return rule;
-        }
-        if !intrinsic.preserves_integers() {
-            return Self::Keep;
-        }
-        if op
-            .deref(ctx)
-            .operands()
-            .all(|input| state.representation(input).is_some())
-        {
-            rule
-        } else if state.fact(value) == Fact::Numeric {
-            Self::Numeric
-        } else {
-            Self::Keep
-        }
-    }
-}
-
 fn rewrite(
     ctx: &mut Context,
-    info: &Specializations,
-    receivers: crate::receivers::Receivers,
+    info: &Inference<true>,
+    receivers: super::receivers::Receivers,
 ) -> Result<usize> {
-    let Specializations {
+    let Inference {
         facts: analysis,
         roots,
     } = info;
@@ -317,12 +235,12 @@ fn rewrite(
                     .mapping
                     .lookup_op(op.get_operation())
                     .expect("cloned receiver");
-                crate::receivers::apply(ctx, Operation::get_op::<UnwrapOp>(copy, ctx).unwrap());
+                mark_present(ctx, Operation::get_op::<UnwrapOp>(copy, ctx).unwrap());
             }
         }
     }
     for op in receivers.values().flatten().copied() {
-        crate::receivers::apply(ctx, op);
+        mark_present(ctx, op);
     }
     for (&id, &original) in roots {
         if !changed.contains(&id) {
@@ -362,7 +280,7 @@ fn rewrite(
 /// their symbol, signature, and `perry_specialization` attribute as minimal stubs so export
 /// finalization can still resolve them without pinning dead unspecialized callees.
 fn prune_unreachable_originals(root: Ptr<Operation>, ctx: &mut Context) {
-    let all = crate::aggregates::functions(root, ctx);
+    let all = pliron_control::functions(root, ctx);
     let mut entry_roots = ISet::default();
     for &f in &all {
         let name = f.get_symbol_name(ctx);
@@ -483,12 +401,9 @@ fn set_signature(ctx: &mut Context, imp: &Implementation) {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("lossless representation violated: {0}")]
-pub(crate) struct LosslessRepresentationErr(pub String);
-
+use super::LosslessRepresentationErr;
 fn is_fp64_carrier(ctx: &Context, ty: TypeHandle) -> bool {
-    let inner = crate::optional::present_type(ctx, ty);
+    let inner = crate::types::present_type(ctx, ty);
     inner.deref(ctx).is::<pliron::builtin::types::FP64Type>()
 }
 
@@ -497,10 +412,10 @@ fn is_fp64_carrier(ctx: &Context, ty: TypeHandle) -> bool {
 pub(crate) fn verify_lossless_module(
     root: Ptr<Operation>,
     ctx: &Context,
-    info: &Specializations,
+    info: &Inference<true>,
 ) -> Result<()> {
     let analysis = &info.facts;
-    let funcs: HMap<Identifier, FuncOp> = crate::aggregates::functions(root, ctx)
+    let funcs: HMap<Identifier, FuncOp> = pliron_control::functions(root, ctx)
         .into_iter()
         .map(|f| (f.get_symbol_name(ctx), f))
         .collect();
@@ -546,13 +461,13 @@ pub(crate) fn verify_lossless_operations(root: Ptr<Operation>, ctx: &Context) ->
 }
 
 fn is_lossless_type(ctx: &Context, ty: TypeHandle) -> bool {
-    let inner = crate::optional::present_type(ctx, ty);
+    let inner = crate::types::present_type(ctx, ty);
     inner.deref(ctx).is::<crate::types::NumericType>()
         || Integer::from_type(ctx, inner).is_some_and(|d| Fact::Integer(d).needs_lossless_64())
 }
 
 fn verify_lossless_function_ops(ctx: &Context, function: FuncOp) -> Result<()> {
-    for (_, op) in crate::aggregates::block_operations(ctx, &function) {
+    for (_, op) in crate::block_operations(ctx, &function) {
         let has_fp64_result = {
             let op_ref = op.deref(ctx);
             op_ref.get_num_results() > 0 && is_fp64_carrier(ctx, op_ref.get_result(0).get_type(ctx))

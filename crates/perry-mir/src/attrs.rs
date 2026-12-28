@@ -32,9 +32,6 @@ pub struct OptimizationStatistics {
     pub parse_stringify_missed: u64,
 }
 
-mod absence;
-pub use absence::{Absence, AbsenceStorage};
-
 /// Arithmetic on IEEE-754 doubles with ECMAScript semantics (`%` is `fmod`).
 #[pliron_attr(name = "perry.binary_kind", format, verifier = "succ")]
 #[derive(PartialEq, Eq, Clone, Copy, Debug, Hash)]
@@ -273,3 +270,31 @@ pub struct CallableInfo {
 )]
 #[derive(PartialEq, Eq, Clone, Debug, Default, Hash)]
 pub struct CallableMeta(pub Vec<CallableInfo>);
+
+/// Whether an operation allocates, and whether its implementation can observe caller roots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Allocation {
+    None,
+    /// Single-step allocation where collection may occur at the compiled safe point preceding
+    /// the operation.
+    Atomic,
+    /// Caller roots must remain published throughout the operation.
+    Conservative,
+}
+
+/// The value of a `builtin.constant` op.
+pub(crate) fn constant(ctx: &Context, op: Ptr<Operation>) -> Option<NumericConstant> {
+    let attr = Operation::get_op::<ConstantOp>(op, ctx)?.get_attr_builtin_constant_value(ctx)?;
+    NumericConstant::of(ctx, &**attr)
+}
+
+pliron::dict_key!(STATISTICS, "perry_optimization_statistics");
+
+/// Compilation measurements attached to `root` by the optimizer.
+pub fn optimization_statistics(root: Ptr<Operation>, ctx: &Context) -> OptimizationStatistics {
+    root.deref(ctx)
+        .attributes
+        .get::<OptimizationStatistics>(&STATISTICS)
+        .copied()
+        .unwrap_or_default()
+}

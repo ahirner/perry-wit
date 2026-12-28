@@ -1,15 +1,16 @@
 //! Prove receiver presence and regex layout requirements on the completed control-flow graph.
-use crate::{aggregates::functions, facts::guards::GuardedFacts, optional::UnwrapOp};
+use super::guards::GuardedFacts;
+use crate::optional::UnwrapOp;
 use perry_wit_diagnostics::{Diagnostic, codes};
 use pliron::{
-    builtin::{attributes::UnitAttr, op_interfaces::OneOpdInterface, ops::FuncOp},
+    builtin::{op_interfaces::OneOpdInterface, ops::FuncOp},
     context::{Context, Ptr},
     graph::dominance::DomInfo,
-    op::Op,
     operation::Operation,
     result::Result,
     utils::table::IMap,
 };
+use pliron_control::functions;
 
 fn violation(ctx: &Context, function: &FuncOp, unwrap: &UnwrapOp) -> Diagnostic {
     let span = crate::source_span(ctx, unwrap).or_else(|| crate::source_span(ctx, function));
@@ -22,9 +23,9 @@ fn violation(ctx: &Context, function: &FuncOp, unwrap: &UnwrapOp) -> Diagnostic 
     crate::attach_caller_notes(ctx, function, diagnostic)
 }
 
-pub(crate) type Receivers = IMap<FuncOp, Vec<UnwrapOp>>;
+pub(super) type Receivers = IMap<FuncOp, Vec<UnwrapOp>>;
 
-pub(crate) fn prove_receivers(
+pub(super) fn prove_receivers(
     root: Ptr<Operation>,
     ctx: &Context,
     facts: &crate::ProgramFacts,
@@ -62,9 +63,4 @@ pub(crate) fn prove_receivers(
         }
     }
     Ok(proven)
-}
-
-pub(crate) fn apply(ctx: &mut Context, unwrap: UnwrapOp) {
-    crate::exceptions::clear_caught(ctx, unwrap.get_operation());
-    unwrap.set_attr_perry_proven_present(ctx, UnitAttr::new());
 }

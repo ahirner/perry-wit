@@ -73,16 +73,18 @@ fn program_facts_share_queries_and_scale_with_call_sites() -> Result<()> {
         let returned = returned(ctx, &run, 0);
         let mut analyses = AnalysisManager::default();
         let identity = {
-            let facts = analyses.get_analysis::<ProgramFacts>(root, ctx)?;
+            let facts = &analyses
+                .get_analysis::<crate::Inference<false>>(root, ctx)?
+                .facts;
             let effects = facts.effects(&pliron::ident!("run")).unwrap();
             assert!(effects.effects.writes_record);
             assert!(effects.escapes.is_empty());
             assert!(facts.is_count(ctx, &run, returned));
             visits.push(facts.constraint_visits);
-            &*facts as *const ProgramFacts
+            facts as *const ProgramFacts
         };
-        let cached = analyses.get_analysis::<ProgramFacts>(root, ctx)?;
-        assert_eq!(identity, &*cached as *const ProgramFacts);
+        let cached = analyses.get_analysis::<crate::Inference<false>>(root, ctx)?;
+        assert_eq!(identity, &cached.facts as *const ProgramFacts);
     }
     assert!(visits[1] < 5 * visits[0], "{visits:?}");
     Ok(())
@@ -188,11 +190,15 @@ builtin.module @opaque {{ ^module():
         verify_operation(module, ctx)?;
         set_exported(ctx, &function(ctx, module, "run"));
         let mut analyses = AnalysisManager::default();
-        let Err(error) = analyses.get_analysis::<ProgramFacts>(module, ctx) else {
+        let Err(error) = analyses.get_analysis::<crate::Inference<false>>(module, ctx) else {
             panic!("accepted unresolved heap schema {ty}");
         };
         assert!(error.to_string().contains("Opaque"), "{error}");
-        assert!(analyses.try_get_analysis::<ProgramFacts>(module).is_none());
+        assert!(
+            analyses
+                .try_get_analysis::<crate::Inference<false>>(module)
+                .is_none()
+        );
     }
     Ok(())
 }
@@ -268,9 +274,9 @@ builtin.module @lengths { ^module():
         let array = read.deref(ctx).get_operand(0);
         let mut analyses = AnalysisManager::default();
         {
-            let cached = analyses.get_analysis::<ProgramFacts>(module, ctx)?;
+            let cached = analyses.get_analysis::<crate::Inference<false>>(module, ctx)?;
             let fresh = facts(ctx, module)?;
-            for facts in [&*cached, &fresh] {
+            for facts in [&cached.facts, &fresh] {
                 assert_eq!(
                     facts.array_is_dense(ctx, array),
                     !sparse_write && !mutation.contains("json_native"),
@@ -297,7 +303,7 @@ builtin.module @lengths { ^module():
         }
         canonicalize(module, ctx)?;
         let (mut checked, mut length) = (false, false);
-        for op in crate::aggregates::operations(ctx, &run) {
+        for op in crate::operations(ctx, &run) {
             checked |= Operation::is_op::<ArrayGetOp>(op, ctx);
             length |= Operation::is_op::<ArrayLenOp>(op, ctx);
         }
@@ -403,14 +409,14 @@ builtin.module @bounds { ^module():
         let numeric = facts(ctx, module)?;
         let mut dominance = DomInfo::default();
         let before = print(ctx, run.get_operation());
-        let mut pending = crate::pipeline::Pending::default();
+        let mut pending = crate::edits::Pending::default();
         crate::ranges::prove_bounds(module, ctx, &numeric, &mut dominance)?
-            .apply(&mut crate::pipeline::Edits::new(ctx, &mut pending))?;
+            .apply(&mut crate::edits::Edits::new(ctx, &mut pending))?;
         assert_eq!(
             pending.local.contains(&run),
             before != print(ctx, run.get_operation())
         );
-        let operations = crate::aggregates::operations(ctx, &run);
+        let operations = crate::operations(ctx, &run);
         for checked_op in [ArrayGetOp::get_opid_static(), ArraySetOp::get_opid_static()] {
             let retained = operations
                 .iter()
@@ -493,7 +499,7 @@ builtin.module @paths { ^module():
         let (module, run) = checked_run(ctx, &input)?;
         let site = crate::operations(ctx, &run)
             .into_iter()
-            .find_map(|op| crate::json_copy::ParseStringifySite::at(ctx, op))
+            .find_map(|op| crate::parse_stringify::ParseStringifySite::at(ctx, op))
             .expect("parse of stringify");
         assert_eq!(
             facts(ctx, module)?.may_prevent_json_copy_between(ctx, &run, &site, false),
@@ -582,14 +588,14 @@ builtin.module @outcomes { ^module():
             verify_operation(root, ctx)?;
             let pending = first::<AwaitOp>(ctx, &run).deref(ctx).get_operand(0);
             let mut analyses = AnalysisManager::default();
-            let cached = analyses.get_analysis::<ProgramFacts>(root, ctx)?;
+            let cached = analyses.get_analysis::<crate::Inference<false>>(root, ctx)?;
             let fresh = facts(ctx, root)?;
             let expected = if rejects {
                 Failure::Rejects { escapes: !handled }
             } else {
                 Failure::None
             };
-            for facts in [&*cached, &fresh] {
+            for facts in [&cached.facts, &fresh] {
                 assert_eq!(facts.may_reject(&run, pending), rejects, "{mutation}");
                 assert_eq!(facts.is_fulfilled(&run, pending), !rejects, "{mutation}");
                 let failure = facts
@@ -824,8 +830,7 @@ fn context_summarization_bounds_mixed_integer_and_float_arguments() -> Result<()
         "acc = perry.binary Add p0, p1 : builtin.fp64; perry.return acc",
     )?;
     TWO_CONTEXTS.set(ctx, module);
-    let plan =
-        crate::facts::Specializations::compute(module, ctx, &mut AnalysisManager::default())?;
+    let plan = crate::Inference::<true>::compute(module, ctx, &mut AnalysisManager::default())?;
     let facts = plan.facts;
     let precise = TWO_CONTEXTS.max_precise_contexts;
     assert_eq!(
@@ -966,7 +971,7 @@ builtin.module @lossless_check { ^module():
     let mut analyses = AnalysisManager::default();
     specialize(module, ctx, &mut analyses)?;
     verify_operation(module, ctx)?;
-    let facts = analyses.get_analysis::<crate::facts::Specializations>(module, ctx)?;
+    let facts = analyses.get_analysis::<crate::Inference<true>>(module, ctx)?;
     verify_lossless_module(module, ctx, &facts)?;
 
     let spec_fn = function(ctx, module, "run");
@@ -991,7 +996,7 @@ builtin.module @lossless_check { ^module():
     ] {
         let result = degraded.deref(ctx).get_result(0);
         let saved = result.get_type(ctx);
-        let lossy = crate::optional::absence(ctx, saved).map_or(fp64, |absence| {
+        let lossy = crate::types::absence(ctx, saved).map_or(fp64, |absence| {
             crate::OptionalType::get_with(ctx, fp64, absence).into()
         });
         assert_ne!(saved, lossy);
@@ -1114,7 +1119,7 @@ fn measure_calls(
     }
     let mut analyses = AnalysisManager::default();
     let work = analyses
-        .get_analysis::<crate::facts::Specializations>(module, ctx)?
+        .get_analysis::<crate::Inference<true>>(module, ctx)?
         .facts
         .call_work;
     specialize(module, ctx, &mut analyses)?;

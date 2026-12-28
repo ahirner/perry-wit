@@ -89,7 +89,7 @@ op_schema! {
                 return crate::integer_domain(ctx, if bigint(source) { target } else { source }).is_some();
             }
             [source, target].into_iter().all(|ty| {
-                let ty = crate::optional::present_type(ctx, ty);
+                let ty = crate::types::present_type(ctx, ty);
                 ty.deref(ctx).is::<crate::types::NumericType>()
                     || Ty::Number.matches(ctx, ty)
                     || crate::integer_domain(ctx, ty).is_some()

@@ -50,8 +50,10 @@ impl Relation {
         let (a, b) = (source.deref(ctx), target.deref(ctx));
         if self == Self::Widen && a.is::<crate::ValueUnionType>() && b.is::<crate::ValueUnionType>()
         {
-            let (Ok(a), Ok(b)) = (VariantType::of(ctx, source), VariantType::of(ctx, target))
-            else {
+            let (Ok(a), Ok(b)) = (
+                crate::variant_layout(ctx, source),
+                crate::variant_layout(ctx, target),
+            ) else {
                 return false;
             };
             return a.cases().iter().all(|(tag, ty)| b.case(tag) == Some(*ty));

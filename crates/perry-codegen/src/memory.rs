@@ -605,7 +605,7 @@ impl FunctionLowering<'_, '_> {
     pub(super) fn clear_dead_frame_slots(
         &mut self,
         ctx: &mut Context,
-        live: perry_mir::LiveSet<'_>,
+        live: pliron_control::liveness::LiveSet<'_>,
     ) {
         if !self.state.collectible {
             return;

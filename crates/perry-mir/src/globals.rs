@@ -92,7 +92,7 @@ pub(super) fn prove_initialized(
         builtin::op_interfaces::{OneOpdInterface, SymbolOpInterface},
         utils::table::HSet,
     };
-    let functions = crate::aggregates::functions(root, ctx);
+    let functions = pliron_control::functions(root, ctx);
     let Some(init) = functions
         .iter()
         .find(|f| f.get_symbol_name(ctx).as_ref() == INITIALIZER)
@@ -129,7 +129,7 @@ pub(super) fn prove_initialized(
         if f.get_symbol_name(ctx).as_ref() == INITIALIZER {
             continue;
         }
-        for op in crate::aggregates::operations(ctx, f).into_iter().rev() {
+        for op in crate::operations(ctx, f).into_iter().rev() {
             if let Some(load) = Operation::get_op::<GlobalLoadOp>(op, ctx)
                 && let Some(cell) = GlobalOp::of(ctx, load.get_operand(ctx))
                 && initialized.contains(&cell.name(ctx))

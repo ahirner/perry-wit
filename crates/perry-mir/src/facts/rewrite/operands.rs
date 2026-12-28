@@ -1,6 +1,6 @@
 //! Retyping one cloned implementation: value types, scalar replacements and operand casts.
 use super::*;
-use crate::{effects::Mutation, intrinsics::Intrinsic};
+use crate::{intrinsics::Intrinsic, semantics::Mutation};
 
 /// Rewrites the clone of `implementation` from the facts of its primary context.
 pub(super) fn rewrite_implementation(
@@ -141,7 +141,7 @@ fn replace_with_scalar(
         return true;
     }
     if intrinsic == Intrinsic::ParseInt
-        && let Some(parsed) = super::super::domains::const_parsed_int(ctx, original)
+        && let Some(parsed) = crate::literals::const_parsed_int(ctx, original)
     {
         let constant = ConstantOp::new(ctx, parsed_constant(ctx, ty, parsed)).get_operation();
         rewriter.insert_operation(ctx, constant);
@@ -308,11 +308,11 @@ fn operand_types(
         ) => {
             let source = original.deref(ctx).get_operand(0).get_type(ctx);
             let payload = if read == Projection::Cast {
-                crate::optional::optional_value(ctx, result_ty(ctx))
+                crate::types::optional_value(ctx, result_ty(ctx))
             } else {
                 Some(result_ty(ctx))
             };
-            expected[0] = match (payload, crate::optional::absence(ctx, source)) {
+            expected[0] = match (payload, crate::types::absence(ctx, source)) {
                 (Some(inner), Some(absence)) => OptionalType::get_with(ctx, inner, absence).into(),
                 _ => operand_ty(ctx, 0),
             };
@@ -345,7 +345,7 @@ fn operand_types(
             }
         }
         OperationKind::Project(Projection::Wrap) => {
-            if let Some(inner_ty) = crate::optional::optional_value(ctx, result_ty(ctx)) {
+            if let Some(inner_ty) = crate::types::optional_value(ctx, result_ty(ctx)) {
                 expected[0] = inner_ty;
             }
         }
@@ -367,8 +367,8 @@ fn operand_types(
                 let (l_ty, r_ty) = (operand_ty(ctx, 0), operand_ty(ctx, 1));
                 if is_lossless_type(ctx, l_ty) || is_lossless_type(ctx, r_ty) {
                     let numeric = crate::types::NumericType::get(ctx).into();
-                    let target = match crate::optional::absence(ctx, l_ty)
-                        .or_else(|| crate::optional::absence(ctx, r_ty))
+                    let target = match crate::types::absence(ctx, l_ty)
+                        .or_else(|| crate::types::absence(ctx, r_ty))
                     {
                         Some(absence) => {
                             crate::types::OptionalType::get_with(ctx, numeric, absence).into()

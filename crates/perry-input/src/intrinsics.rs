@@ -30,7 +30,7 @@ impl GeneratorKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BoxedBuiltin {
     Resume(GeneratorKind, GeneratorRequest),
-    Numeric(perry_mir::ValueIntrinsic),
+    Numeric(perry_mir::Intrinsic),
     StringIterator,
     /// `Object.preventExtensions`, `Object.seal` or `Object.freeze`, by the node flag of its
     /// integrity level.
@@ -372,8 +372,8 @@ macro_rules! builtins {
         $($rows:tt)*
     ) => {
         pub(super) const BUILTINS: &[Builtin] = builtins! {
-            $(Math, Name($method), perry_mir::ValueIntrinsic::$op.kind().arity(), BoxedBuiltin::Numeric(perry_mir::ValueIntrinsic::$op);)*
-            $(Math, Name($name), 2, BoxedBuiltin::Numeric(perry_mir::ValueIntrinsic::$fold);)*
+            $(Math, Name($method), perry_mir::Intrinsic::$op.arity(), BoxedBuiltin::Numeric(perry_mir::Intrinsic::$op);)*
+            $(Math, Name($name), 2, BoxedBuiltin::Numeric(perry_mir::Intrinsic::$fold);)*
             // The common constructor must be installed before its children.
             Global, Class(TypedArrayPrototype), 0, Throws("Abstract class TypedArray not directly constructable");
             $(Global, Class($proto), 3, Script(concat!("new", stringify!($array))), call "typedArrayCall";
@@ -607,8 +607,8 @@ builtins! {
     NumberConstructor, Name("isInteger"), 1, Script("numberIsInteger");
     NumberConstructor, Name("isNaN"), 1, Script("numberIsNaN");
     NumberConstructor, Name("isSafeInteger"), 1, Script("numberIsSafeInteger");
-    NumberConstructor, Name("parseFloat"), 1, BoxedBuiltin::Numeric(perry_mir::ValueIntrinsic::ParseFloat), also Global;
-    NumberConstructor, Name("parseInt"), 2, BoxedBuiltin::Numeric(perry_mir::ValueIntrinsic::ParseInt), also Global;
+    NumberConstructor, Name("parseFloat"), 1, BoxedBuiltin::Numeric(perry_mir::Intrinsic::ParseFloat), also Global;
+    NumberConstructor, Name("parseInt"), 2, BoxedBuiltin::Numeric(perry_mir::Intrinsic::ParseInt), also Global;
     NumberConstructor, Name("MAX_VALUE"), 0, number(f64::MAX);
     NumberConstructor, Name("MIN_VALUE"), 0, number(f64::from_bits(1));
     NumberConstructor, Name("NaN"), 0, number(f64::NAN);

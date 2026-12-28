@@ -1,5 +1,9 @@
 //! Types of the `perry` dialect.
-use crate::join::Monotone;
+use crate::{Absence, join::Monotone};
+use perry_abi::layout::{descriptor::Absent, numeric::Integer};
+use pliron::builtin::types::{IntegerType, Signedness};
+mod carrier;
+pub(crate) use carrier::{Carrier, payload_layouts};
 use pliron::{
     builtin::attributes::StringAttr,
     combine::{Parser, between, optional, token},
@@ -110,7 +114,7 @@ impl RecordKind {
 
 /// Check whether a value can retain native storage, treating unknown dialect types conservatively.
 pub(crate) fn is_reference(ctx: &Context, ty: TypeHandle) -> bool {
-    if let Some(inner) = crate::optional::optional_value(ctx, ty) {
+    if let Some(inner) = crate::types::optional_value(ctx, ty) {
         return is_reference(ctx, inner);
     }
     let ty = ty.deref(ctx);
@@ -423,7 +427,7 @@ impl PromiseType {
 #[derive(Hash, PartialEq, Eq, Debug)]
 pub struct OptionalType {
     value: TypeHandle,
-    absence: crate::attrs::Absence,
+    absence: crate::Absence,
 }
 
 impl OptionalType {
@@ -434,9 +438,9 @@ impl OptionalType {
     pub fn get_with(
         ctx: &Context,
         value: TypeHandle,
-        absence: crate::attrs::Absence,
+        absence: crate::Absence,
     ) -> TypedHandle<Self> {
-        let (value, absence) = match crate::optional_parts(ctx, value) {
+        let (value, absence) = match optional_parts(ctx, value) {
             Some((inner, states)) => (inner, states.join(absence)),
             None => (value, absence),
         };
@@ -447,7 +451,7 @@ impl OptionalType {
         self.value
     }
 
-    pub fn absence(&self) -> crate::attrs::Absence {
+    pub fn absence(&self) -> crate::Absence {
         self.absence
     }
 }
@@ -477,7 +481,7 @@ impl Verify for ValueUnionType {
         };
         variants.verify(ctx)?;
         for (tag, payload) in variants.cases() {
-            if payload.and_then(|ty| crate::variants::value_tag(ctx, ty)) != Some(tag.as_str()) {
+            if payload.and_then(|ty| value_tag(ctx, ty)) != Some(tag.as_str()) {
                 return input_err_noloc!(RecordErr::InvalidVariant);
             }
         }
@@ -507,25 +511,35 @@ pub(crate) struct References {
 }
 
 pub(crate) fn references(ctx: &Context, ty: TypeHandle) -> References {
-    let ty = crate::present_type(ctx, ty);
-    let view = ty.deref(ctx);
-    if let Some(union) = view.downcast_ref::<ValueUnionType>() {
-        return references(ctx, union.variants());
+    let mut result = References::default();
+    let mut pending: smallvec::SmallVec<[(TypeHandle, bool); 4]> = smallvec::smallvec![(ty, false)];
+    let mut visited = pliron::utils::table::SmallSet::<_, 4>::new();
+    while let Some((ty, promised)) = pending.pop() {
+        let ty = present_type(ctx, ty);
+        let view = ty.deref(ctx);
+        if let Some(union) = view.downcast_ref::<ValueUnionType>() {
+            pending.push((union.variants(), promised));
+        } else if let Some(variant) = view.downcast_ref::<VariantType>() {
+            if visited.insert((ty, promised)) {
+                pending.extend(
+                    variant
+                        .cases()
+                        .iter()
+                        .filter_map(|(_, p)| p.map(|x| (x, promised))),
+                );
+            }
+        } else if let Some(promise) = view.downcast_ref::<PromiseType>() {
+            pending.push((promise.value(), true));
+        } else {
+            let tracked = view.is::<RecordType>() || view.is::<ArrayType>();
+            result.tracked |= tracked;
+            result.exposed |= !promised && (tracked || view.is::<JsonType>());
+        }
+        if result.tracked && result.exposed {
+            break;
+        }
     }
-    if let Some(variant) = view.downcast_ref::<VariantType>() {
-        return variant.references;
-    }
-    if view.is::<PromiseType>() {
-        return References {
-            exposed: false,
-            ..references(ctx, fulfilled(ctx, ty))
-        };
-    }
-    let tracked = view.is::<RecordType>() || view.is::<ArrayType>();
-    References {
-        tracked,
-        exposed: tracked || view.is::<JsonType>(),
-    }
+    result
 }
 
 /// A closed tagged union. Only its active payload owns storage.
@@ -533,27 +547,12 @@ pub(crate) fn references(ctx: &Context, ty: TypeHandle) -> References {
 #[derive(Hash, PartialEq, Eq, Debug)]
 pub struct VariantType {
     cases: Vec<(String, Option<TypeHandle>)>,
-    references: References,
 }
 
 impl VariantType {
     pub fn get(ctx: &Context, mut cases: Vec<(String, Option<TypeHandle>)>) -> TypedHandle<Self> {
         cases.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut refs = References::default();
-        for &(_, payload) in &cases {
-            if let Some(ty) = payload {
-                let child = references(ctx, ty);
-                refs.tracked |= child.tracked;
-                refs.exposed |= child.exposed;
-            }
-        }
-        Type::instantiate(
-            Self {
-                cases,
-                references: refs,
-            },
-            ctx,
-        )
+        Type::instantiate(Self { cases }, ctx)
     }
 
     pub fn cases(&self) -> &[(String, Option<TypeHandle>)] {
@@ -630,3 +629,96 @@ impl ResourceType {
         self.key
     }
 }
+
+/// Numeric uses of signless indices are signed. Predicates have no numeric domain.
+pub fn integer_domain(ctx: &Context, ty: TypeHandle) -> Option<Integer> {
+    let ty = ty.deref(ctx);
+    let integer = ty.downcast_ref::<IntegerType>()?;
+    Integer::new(integer.width(), !integer.is_unsigned())
+}
+
+pub fn integer_type(ctx: &Context, domain: Integer) -> TypedHandle<IntegerType> {
+    let sign = if domain.signed() {
+        Signedness::Signed
+    } else {
+        Signedness::Unsigned
+    };
+    IntegerType::get(ctx, domain.bits(), sign)
+}
+
+/// A void result carries only `undefined`.
+pub fn void_type(ctx: &Context) -> TypeHandle {
+    OptionalType::get(ctx, crate::NeverType::get(ctx).into()).into()
+}
+
+/// The `T` of an optional type, if `ty` is one.
+pub fn optional_value(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
+    optional_parts(ctx, ty).map(|(value, _)| value)
+}
+
+/// The payload of an optional type, or `ty` when it has no absence states.
+pub fn present_type(ctx: &Context, ty: TypeHandle) -> TypeHandle {
+    Carrier::of(ctx, ty).present
+}
+
+/// The absence states (`null`, `undefined` or both) of an optional type, if `ty` is one.
+pub fn absence(ctx: &Context, ty: TypeHandle) -> Option<Absence> {
+    Carrier::of(ctx, ty).absent
+}
+
+/// Whether `ty` accepts an absent property or an explicit `undefined` value.
+pub fn admits_undefined(ctx: &Context, ty: TypeHandle) -> bool {
+    absence(ctx, ty).is_some_and(|states| states.admits(Absent::Undefined))
+}
+
+/// Whether a field write can change property presence or insertion order.
+pub fn field_order_may_change(ctx: &Context, ty: TypeHandle) -> bool {
+    let carrier = Carrier::of(ctx, ty);
+    carrier
+        .absent
+        .is_some_and(|states| states.admits(Absent::Undefined))
+        || carrier.present.deref(ctx).is::<crate::JsonType>()
+}
+
+/// The value type and absence states of an optional type, in one lookup.
+pub fn optional_parts(ctx: &Context, ty: TypeHandle) -> Option<(TypeHandle, Absence)> {
+    crate::typed::<OptionalType>(ctx, ty).map(|optional| {
+        let optional = optional.deref(ctx);
+        (optional.value, optional.absence)
+    })
+}
+
+impl Carrier<TypeHandle> {
+    pub(crate) fn of(ctx: &Context, ty: TypeHandle) -> Self {
+        let (present, absent) =
+            optional_parts(ctx, ty).map_or((ty, None), |(inner, states)| (inner, Some(states)));
+        Self { present, absent }
+    }
+}
+
+/// The case layout shared by tagged variants and JavaScript value unions.
+pub fn variant_layout(ctx: &Context, ty: TypeHandle) -> Result<std::cell::Ref<'_, VariantType>> {
+    let variants = ty
+        .deref(ctx)
+        .downcast_ref::<crate::ValueUnionType>()
+        .map_or(ty, |union| union.variants());
+    std::cell::Ref::filter_map(variants.deref(ctx), |ty| ty.downcast_ref::<VariantType>())
+        .map_err(|_| pliron::verify_error_noloc!(InvalidVariant))
+}
+
+pub fn value_tag(ctx: &Context, ty: TypeHandle) -> Option<&'static str> {
+    let kind = ValueKind::of(ctx, ty)?;
+    let class = kind.class()?;
+    let supported = match kind {
+        ValueKind::Record => {
+            ty.deref(ctx).downcast_ref::<crate::RecordType>()?.kind() == crate::RecordKind::Object
+        }
+        ValueKind::Bytes => true,
+        _ => class.constant_truth().is_none() && crate::integer_domain(ctx, ty).is_none(),
+    };
+    supported.then_some(class.type_of().name())
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("variant operation has an invalid tag or payload type")]
+pub(crate) struct InvalidVariant;

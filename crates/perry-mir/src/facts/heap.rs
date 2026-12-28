@@ -5,7 +5,7 @@ use crate::join::Monotone;
 use crate::{
     heap::FieldGetOp,
     intrinsics::Combinator,
-    optional::present_type,
+    types::present_type,
     types::{ArrayType, RecordType, ValueUnionType, VariantType},
 };
 
@@ -331,7 +331,7 @@ impl Solver {
         } else if let Some(promise) = view.downcast_ref::<PromiseType>() {
             self.heap_cell(promise.value());
         } else {
-            for (_, payload) in VariantType::of(ctx, ty)?.payloads() {
+            for (_, payload) in crate::variant_layout(ctx, ty)?.payloads() {
                 self.heap_cell(payload);
             }
         }
@@ -466,11 +466,9 @@ impl Solver {
     fn share_fields(&mut self, a: Slots, b: Slots) -> Result<()> {
         if a != b {
             if a.iter().len() != b.iter().len() {
-                return pliron::verify_err_noloc!(
-                    crate::facts::rewrite::LosslessRepresentationErr(
-                        "different numbers of fields share a layout".into()
-                    )
-                );
+                return pliron::verify_err_noloc!(crate::facts::LosslessRepresentationErr(
+                    "different numbers of fields share a layout".into()
+                ));
             }
             let groups = &mut self.layouts;
             if a.iter().len() > 1 {
@@ -503,7 +501,7 @@ impl Solver {
                 }
             }
             (Layout::Slots(_), Layout::Cases(_)) | (Layout::Cases(_), Layout::Slots(_)) => {
-                return pliron::verify_err_noloc!(crate::variants::InvalidVariant);
+                return pliron::verify_err_noloc!(crate::types::InvalidVariant);
             }
             _ => {}
         }
@@ -518,7 +516,7 @@ impl Solver {
             *layout = Layout::Cases(Default::default());
         }
         let Layout::Cases(cases) = layout else {
-            return pliron::verify_err_noloc!(crate::variants::InvalidVariant);
+            return pliron::verify_err_noloc!(crate::types::InvalidVariant);
         };
         if let Some(&known) = cases.get(tag) {
             self.share_layout(known, other)?;
@@ -538,7 +536,7 @@ impl Solver {
         if !ty.deref(ctx).is::<VariantType>() && !ty.deref(ctx).is::<ValueUnionType>() {
             return self.constrain_layout(cell, Layout::Slots(fields));
         }
-        let variant = VariantType::of(ctx, ty)?;
+        let variant = crate::variant_layout(ctx, ty)?;
         for ((tag, _), field) in variant.payloads().zip(fields.iter()) {
             self.bind_case(cell, tag, field)?;
         }

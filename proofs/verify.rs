@@ -74,7 +74,7 @@ checked!(numeric, "../runtime/abi/src/layout/numeric.rs", "numeric.rs");
 use numeric::{Integer, Interval};
 mod heap { pub(crate) type ObjectId = u32; }
 mod value {
-    use crate::requirements::Demand;
+    use crate::demand::Demand;
     use vstd::prelude::*;
     verus! {
     #[derive(Clone, Copy, PartialEq, Eq, StructuralEq)]
@@ -88,15 +88,16 @@ mod value {
     }
 }
 checked!(implementations, "../src/link/implementations.rs", "implementations.rs");
+checked!(demand, "../crates/perry-mir/src/facts/demand.rs", "demand.rs");
 checked!(requirements, "../crates/perry-mir/src/facts/requirements.rs", "requirements.rs");
 
 checked!(json, "../runtime/abi/src/json/tags.rs");
 use json::{Absent, ValueClass};
 checked!(native, "../runtime/abi/src/layout/native.rs", "native.rs");
 checked!(ephemeron, "../runtime/abi/src/ephemeron.rs", "ephemeron.rs");
-checked!(absence, "../crates/perry-mir/src/attrs/absence.rs", "absence.rs");
+checked!(absence, "../crates/perry-mir/src/absence.rs", "absence.rs");
 use absence::Absence;
-checked!(carrier, "../crates/perry-mir/src/optional/carrier.rs", "carrier.rs");
+checked!(carrier, "../crates/perry-mir/src/types/carrier.rs", "carrier.rs");
 checked!(record, "../crates/perry-mir/src/json_copy/record.rs", "record.rs");
 checked!(arrays, "../crates/perry-frontend/src/engine/types/arrays.rs", "arrays.rs");
 checked!(records, "../crates/perry-frontend/src/engine/types/records.rs", "records.rs");

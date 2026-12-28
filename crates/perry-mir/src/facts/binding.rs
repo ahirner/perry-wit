@@ -154,7 +154,7 @@ impl Body {
                     return ArgumentDomain::Integer(integer);
                 }
                 // Unconstrained numbers stay lossless unless an async payload keeps its carrier.
-                let number = crate::optional::present_type(ctx, ty);
+                let number = crate::types::present_type(ctx, ty);
                 if !is_async && number.deref(ctx).is::<pliron::builtin::types::FP64Type>() {
                     ArgumentDomain::Numeric
                 } else {

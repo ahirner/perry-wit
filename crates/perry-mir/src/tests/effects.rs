@@ -188,7 +188,9 @@ fn runtime_effects_cache_tracks_mir_mutations() -> Result<()> {
     let mut analyses = AnalysisManager::default();
     let run = pliron::ident!("run");
     {
-        let effects = analyses.get_analysis::<ProgramFacts>(module, ctx)?;
+        let effects = &analyses
+            .get_analysis::<crate::Inference<false>>(module, ctx)?
+            .facts;
         assert_eq!(
             effects.effects(&run).unwrap().effects.failure,
             Failure::Throws { escapes: true }
@@ -199,14 +201,20 @@ fn runtime_effects_cache_tracks_mir_mutations() -> Result<()> {
     let mut changed = PassResult::default();
     changed.ir_changed = IRStatus::Changed;
     analyses.retain_preserved(&changed);
-    assert!(analyses.try_get_analysis::<ProgramFacts>(module).is_none());
-    let effects = analyses.get_analysis::<ProgramFacts>(module, ctx)?;
+    assert!(
+        analyses
+            .try_get_analysis::<crate::Inference<false>>(module)
+            .is_none()
+    );
+    let effects = &analyses
+        .get_analysis::<crate::Inference<false>>(module, ctx)?
+        .facts;
     assert_eq!(
         effects.effects(&run).unwrap().effects.failure,
         Failure::Rejects { escapes: true }
     );
     let fresh = facts(ctx, module)?;
-    for function in crate::aggregates::functions(module, ctx) {
+    for function in pliron_control::functions(module, ctx) {
         let name = function.get_symbol_name(ctx);
         assert_eq!(effects.effects(&name), fresh.effects(&name));
     }
@@ -242,7 +250,7 @@ builtin.module @atomic {
 "#,
     );
     verify_operation(module, ctx)?;
-    for function in crate::aggregates::functions(module, ctx) {
+    for function in pliron_control::functions(module, ctx) {
         if function.get_symbol_name(ctx).as_ref() != "run" {
             set_atomic_construction(ctx, &function);
         }
@@ -301,19 +309,25 @@ builtin.module @atomic {
         let run = function(ctx, module, "run");
         set_atomic_construction(ctx, &run);
         let mut analyses = AnalysisManager::default();
-        let error = match analyses.get_analysis::<ProgramFacts>(module, ctx) {
+        let error = match analyses.get_analysis::<crate::Inference<false>>(module, ctx) {
             Ok(_) => panic!("accepted {operation} in an open construction group"),
             Err(error) => error.disp(ctx).to_string(),
         };
         assert!(error.contains(operation), "{error}");
-        assert!(analyses.try_get_analysis::<ProgramFacts>(module).is_none());
+        assert!(
+            analyses
+                .try_get_analysis::<crate::Inference<false>>(module)
+                .is_none()
+        );
     }
     let ctx = &mut Context::new();
     let module = parse(ctx, ASYNC_STEP);
     let step = function(ctx, module, "step");
     set_async(ctx, &step);
     set_atomic_construction(ctx, &step);
-    let Err(error) = AnalysisManager::default().get_analysis::<ProgramFacts>(module, ctx) else {
+    let Err(error) =
+        AnalysisManager::default().get_analysis::<crate::Inference<false>>(module, ctx)
+    else {
         panic!("accepted an asynchronous construction scope");
     };
     assert!(error.disp(ctx).to_string().contains("async function"));

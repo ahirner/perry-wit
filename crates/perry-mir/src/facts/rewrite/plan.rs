@@ -96,7 +96,7 @@ impl ContextPlan {
                     || inputs.iter().any(|&v| state.fact(v).needs_lossless_64());
             }
             changed |= kind == OperationKind::Intrinsic(crate::Intrinsic::ParseInt)
-                && super::super::domains::const_parsed_int(ctx, op).is_some();
+                && crate::literals::const_parsed_int(ctx, op).is_some();
             calls.extend(state.child(op));
         }
         let mut arguments = body.signature.deref(ctx).arg_types();

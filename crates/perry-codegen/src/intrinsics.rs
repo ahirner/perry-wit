@@ -435,13 +435,12 @@ impl FunctionLowering<'_, '_> {
                     } else {
                         operation.get_operand(0)
                     };
-                    let ops = perry_mir::ValueKind::of(ctx, view.get_type(ctx))
-                        .and_then(perry_mir::ValueKind::typed_array)
+                    let element = perry_mir::array_element_kind(ctx, view.get_type(ctx))
                         .ok_or_else(|| {
                             internal!("missing typed array encoding for {intrinsic:?}")
                         })?;
                     drop(operation);
-                    args.push(self.i32_const(ctx, ops.element as i32));
+                    args.push(self.i32_const(ctx, element as i32));
                 }
                 let result = self.call_runtime(ctx, function, args);
                 // Runtime results as `number | undefined` come as bits.

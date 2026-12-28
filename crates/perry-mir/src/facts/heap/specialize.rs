@@ -1,5 +1,5 @@
 //! Numeric layout specialization of aggregate types from converged slot domains.
-use super::super::rewrite::Retyping;
+use super::super::layout::Retyping;
 use super::*;
 use crate::semantics::Projection;
 use pliron::identifier::Legaliser;
@@ -187,7 +187,7 @@ impl ProgramFacts {
                     LayoutNode::Fields { ty, .. } => {
                         let name = match crate::typed::<RecordType>(ctx, *ty) {
                             Some(r) => r.deref(ctx).fields()?[index].0.clone(),
-                            None => VariantType::of(ctx, *ty)?.cases()[index].0.clone(),
+                            None => crate::variant_layout(ctx, *ty)?.cases()[index].0.clone(),
                         };
                         format!("field `{name}` with Fact::Numeric has f64 carrier")
                     }
@@ -195,7 +195,7 @@ impl ProgramFacts {
                 };
                 return pliron::verify_err!(
                     loc.clone(),
-                    crate::facts::rewrite::LosslessRepresentationErr(message)
+                    crate::facts::LosslessRepresentationErr(message)
                 );
             }
         }
@@ -393,14 +393,14 @@ impl LayoutPlanner<'_> {
         let root = self.heap.layout_root(cell);
         let layout = &self.heap[root].layout;
         self.visiting.insert(ty, node);
-        let layout = if let Some((inner, absence)) = crate::optional::optional_parts(self.ctx, ty) {
+        let layout = if let Some((inner, absence)) = crate::types::optional_parts(self.ctx, ty) {
             Some(LayoutNode::Optional {
                 absence,
                 inner: self.visit(inner, cell),
             })
         } else if let Layout::Cases(cases) = layout {
-            VariantType::of(self.ctx, ty).ok().map(|variant| {
-                self.fields(ty, crate::optional::payload_layouts(variant.cases(), cases))
+            crate::variant_layout(self.ctx, ty).ok().map(|variant| {
+                self.fields(ty, crate::types::payload_layouts(variant.cases(), cases))
             })
         } else if let Layout::Slots(slots) = layout {
             if let Some(promise) = crate::typed::<PromiseType>(self.ctx, ty) {
@@ -479,6 +479,6 @@ fn numeric_type_for(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
     if is_number(ty) {
         return Some(numeric);
     }
-    let (value, absence) = crate::optional::optional_parts(ctx, ty)?;
+    let (value, absence) = crate::types::optional_parts(ctx, ty)?;
     is_number(value).then(|| crate::types::OptionalType::get_with(ctx, numeric, absence).into())
 }

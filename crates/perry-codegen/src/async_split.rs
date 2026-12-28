@@ -59,7 +59,7 @@ const DRAIN: Identifier = pliron::ident!("drain_jobs");
 fn live_across_awaits(
     ctx: &Context,
     function: &FuncOp,
-    liveness: &perry_mir::LiveValues,
+    liveness: &pliron_control::liveness::LiveValues,
 ) -> Vec<Value> {
     let mut across: Vec<Value> = Vec::new();
     let mut seen = HashSet::new();

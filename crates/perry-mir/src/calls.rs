@@ -60,20 +60,27 @@ pub(crate) fn callee(ctx: &Context, op: Ptr<Operation>) -> Option<Identifier> {
         .or_else(|| Operation::get_op::<AsyncCallOp>(op, ctx).map(|call| call.callee(ctx)))
 }
 
+pub(crate) fn function_index(
+    ctx: &Context,
+    functions: &[FuncOp],
+) -> pliron::utils::table::HMap<Identifier, usize> {
+    functions
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.get_symbol_name(ctx), i))
+        .collect()
+}
+
 /// Dense indices are shared by the call graph and the pass's per-function rows.
 pub(crate) struct CallGraph {
     symbols: pliron::utils::table::HMap<Identifier, usize>,
-    pub callees: Vec<Vec<usize>>,
+    callees: Vec<Vec<usize>>,
 }
 
 impl CallGraph {
     pub(crate) fn new(ctx: &Context, functions: &[FuncOp]) -> Self {
         Self {
-            symbols: functions
-                .iter()
-                .enumerate()
-                .map(|(i, f)| (f.get_symbol_name(ctx), i))
-                .collect(),
+            symbols: function_index(ctx, functions),
             callees: vec![Vec::new(); functions.len()],
         }
     }
@@ -84,6 +91,9 @@ impl CallGraph {
         Some(to)
     }
 
+    pub(crate) fn targets(&self, id: usize) -> &[usize] {
+        &self.callees[id]
+    }
     pub(crate) fn callees_first(
         &self,
     ) -> impl Iterator<Item = pliron::graph::traversals::region::Scc<usize>> {

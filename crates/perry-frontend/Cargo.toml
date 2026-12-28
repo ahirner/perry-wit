@@ -17,5 +17,8 @@ hashbrown = { version = "0.17", default-features = false }
 indexmap = "2"
 rustc-hash = "2"
 
+[dev-dependencies]
+pliron-control.workspace = true
+
 [lints]
 workspace = true

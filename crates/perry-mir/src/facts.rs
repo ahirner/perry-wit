@@ -37,15 +37,20 @@ pub(crate) mod guards;
 mod heap;
 pub(crate) mod paths;
 mod ports;
+mod receivers;
 mod rewrite;
 use ports::{ArgumentDomain, Contract, ResultDomain};
+mod demand;
+mod layout;
+use demand::{Demand, Width};
 mod requirements;
-use requirements::{Argument, Demand, Dependency, Job as Work, Port, Queue, Width, declared};
+use requirements::{Argument, Dependency, Job as Work, Port, Queue, declared};
 mod binding;
 use binding::{Binding, Family, Key, Signature};
 mod transfer;
-use domains::{MirInteger, arithmetic_range, comparison_domain, integral};
-pub(crate) use domains::{constant, literal};
+use crate::literals::integral;
+use crate::literals::literal;
+use domains::{MirInteger, arithmetic_range, comparison_domain};
 #[cfg(test)]
 pub(crate) use rewrite::verify_lossless_module;
 pub(crate) use rewrite::{specialize, verify_lossless_operations};
@@ -583,7 +588,7 @@ impl ProgramFacts {
     /// Non-negative integral values, including loop-carried counts after range widening.
     pub(crate) fn is_count(&self, ctx: &Context, function: &FuncOp, value: Value) -> bool {
         let state = &self.states[self.generic[&function.get_operation()]];
-        crate::optional::optional_value(ctx, value.get_type(ctx)).is_none()
+        crate::types::optional_value(ctx, value.get_type(ctx)).is_none()
             && matches!(
                 state.range(value),
                 Range::Bounds(Interval { lower: 0.., .. })
@@ -720,31 +725,25 @@ impl Solver {
     }
 }
 
-/// Only rewriting and its layout check consume specialized contexts.
-pub(crate) struct Specializations {
-    pub(crate) facts: ProgramFacts,
+/// The specialization pass also needs the roots of the chosen implementations.
+pub struct Inference<const SPECIALIZE: bool> {
+    pub facts: ProgramFacts,
     roots: IMap<usize, FuncOp>,
 }
 
-impl Analysis for Specializations {
+impl<const SPECIALIZE: bool> Analysis for Inference<SPECIALIZE> {
     fn name(&self) -> &str {
-        "perry-specializations"
+        if SPECIALIZE {
+            "perry-specializations"
+        } else {
+            "perry-program-facts"
+        }
     }
 
     fn compute(root: Ptr<Operation>, ctx: &Context, _: &mut AnalysisManager) -> Result<Self> {
         let mut roots = IMap::default();
-        let facts = ProgramFacts::solve(root, ctx, Some(&mut roots))?;
+        let facts = Solver::run(root, ctx, SPECIALIZE.then_some(&mut roots))?;
         Ok(Self { facts, roots })
-    }
-}
-
-impl Analysis for ProgramFacts {
-    fn name(&self) -> &str {
-        "perry-program-facts"
-    }
-
-    fn compute(root: Ptr<Operation>, ctx: &Context, _: &mut AnalysisManager) -> Result<Self> {
-        Self::solve(root, ctx, None)
     }
 }
 
@@ -792,19 +791,21 @@ impl ProgramFacts {
             }
         });
     }
+}
 
-    fn solve(
+impl Solver {
+    fn run(
         root: Ptr<Operation>,
         ctx: &Context,
         mut roots: Option<&mut IMap<usize, FuncOp>>,
-    ) -> Result<Self> {
+    ) -> Result<ProgramFacts> {
         let limits = root
             .deref(ctx)
             .attributes
             .get::<FactLimits>(&FACT_LIMITS)
             .copied()
             .unwrap_or_default();
-        let functions = crate::aggregates::functions(root, ctx);
+        let functions = pliron_control::functions(root, ctx);
         let mut operations = vec![Vec::new(); functions.len()];
         let effects = crate::effects::prepare(ctx, &functions, |id, op, kind, target| {
             operations[id].push((op, kind, target))
@@ -812,7 +813,7 @@ impl ProgramFacts {
         let mut retained = ISet::default();
         let mut solver = Solver {
             limits,
-            analysis: Self {
+            analysis: ProgramFacts {
                 bodies: functions
                     .iter()
                     .zip(effects.into_iter().zip(operations))
@@ -823,7 +824,7 @@ impl ProgramFacts {
                         ))
                     })
                     .collect::<Result<_>>()?,
-                ..Self::default()
+                ..ProgramFacts::default()
             },
             retained,
             layouts: Default::default(),
@@ -902,3 +903,7 @@ impl ProgramFacts {
         Ok(solver.analysis)
     }
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("lossless representation violated: {0}")]
+pub(crate) struct LosslessRepresentationErr(pub String);

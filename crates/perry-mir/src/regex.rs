@@ -69,24 +69,11 @@ impl Parsable for RegexLiteral {
 }
 
 mod shape;
-use crate::join::Monotone;
+
 pub use shape::RegexShape;
 
 impl RegexShape {
     pub const UNKNOWN_FLAGS: &'static str = "regex flags must be statically known; use a regex literal or a local assigned only literals with the same g flag";
-
-    pub fn of(ctx: &Context, value: pliron::value::Value) -> Self {
-        crate::facts::guards::join_origins(
-            ctx,
-            value,
-            |op| {
-                let regex = Operation::get_op::<RegexConstOp>(op, ctx)?;
-                regex.literal(ctx).shape(ctx).ok()
-            },
-            |a, b| Some(a.join(b)),
-        )
-        .unwrap_or_default()
-    }
 
     pub fn split(self) -> crate::Intrinsic {
         match self.captures {

@@ -81,10 +81,10 @@ type_kinds! {
     OptString = OptionalType::get(ctx, Ty::String.get(ctx)).into();
     WeakCollection = crate::WeakCollectionType::get(ctx).into();
     WeakRef = crate::WeakRefType::get(ctx).into();
-    NullString = OptionalType::get_with(ctx, Ty::String.get(ctx), crate::attrs::Absence::Null).into();
+    NullString = OptionalType::get_with(ctx, Ty::String.get(ctx), crate::Absence::Null).into();
     OptNumber = OptionalType::get(ctx, Ty::Number.get(ctx)).into(),
         accepts optional_of(ctx, ty, Ty::Number);
-    NullOptStringArray = OptionalType::get_with(ctx, Ty::OptStringArray.get(ctx), crate::attrs::Absence::Null).into();
+    NullOptStringArray = OptionalType::get_with(ctx, Ty::OptStringArray.get(ctx), crate::Absence::Null).into();
     OptStringArray = ArrayType::get(ctx, Ty::OptString.get(ctx)).into();
     JsonArray = ArrayType::get(ctx, Ty::Json.get(ctx)).into();
     StringArray = ArrayType::get(ctx, Ty::String.get(ctx)).into();
@@ -129,7 +129,7 @@ type_kinds! {
     PromiseStringArray = PromiseType::get(ctx, Ty::StringArray.get(ctx)).into();
     PromiseVoid = PromiseType::get(ctx, crate::void_type(ctx)).into();
     AnyPromise = Ty::PromiseVoid.get(ctx), accepts ty.deref(ctx).is::<PromiseType>();
-    OptPromiseVoid = OptionalType::get_with(ctx, Ty::PromiseVoid.get(ctx), crate::attrs::Absence::Undefined).into();
+    OptPromiseVoid = OptionalType::get_with(ctx, Ty::PromiseVoid.get(ctx), crate::Absence::Undefined).into();
     OptBytes = OptionalType::get(ctx, Ty::Bytes.get(ctx)).into(),
         accepts optional_of(ctx, ty, Ty::Bytes);
     Headers = HeadersType::get(ctx).into();
@@ -147,7 +147,7 @@ type_kinds! {
     Instant = InstantType::get(ctx).into();
     PlainDate = PlainDateType::get(ctx).into();
     PlainDateTime = PlainDateTimeType::get(ctx).into();
-    NullReadable = OptionalType::get_with(ctx, Ty::Readable.get(ctx), crate::attrs::Absence::Null).into();
+    NullReadable = OptionalType::get_with(ctx, Ty::Readable.get(ctx), crate::Absence::Null).into();
     PromiseResponse = PromiseType::get(ctx, Ty::Response.get(ctx)).into();
 }
 
@@ -158,7 +158,7 @@ fn integer_width(ctx: &Context, ty: TypeHandle) -> Option<u32> {
 }
 
 fn optional_of(ctx: &Context, ty: TypeHandle, value: Ty) -> bool {
-    crate::optional::optional_value(ctx, ty) == Some(value.get(ctx))
+    crate::types::optional_value(ctx, ty) == Some(value.get(ctx))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -255,6 +255,6 @@ impl ResultType for OptionalPayload {
         OptionalType::get(ctx, self.0).into()
     }
     fn matches(self, ctx: &Context, ty: TypeHandle) -> bool {
-        crate::optional::optional_value(ctx, ty) == Some(self.0)
+        crate::types::optional_value(ctx, ty) == Some(self.0)
     }
 }

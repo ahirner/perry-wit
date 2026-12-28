@@ -1386,6 +1386,7 @@ dependencies = [
  "perry-mir",
  "perry-wit-diagnostics",
  "pliron",
+ "pliron-control",
  "rustc-hash",
  "wit-parser 0.264.0",
 ]

@@ -1,29 +1,10 @@
 //! Fixed-width numeric domains and arbitrary-width `BigInt` magnitudes.
 use crate::operation_schema::op_schema;
 use crate::signatures::Ty;
-use perry_abi::layout::numeric::Integer;
-use pliron::builtin::types::{IntegerType, Signedness};
-use pliron::r#type::{TypeHandle, TypedHandle};
 use pliron::{
     builtin::attributes::IntegerAttr, common_traits::Verify, context::Context, op::Op,
     operation::Operation, result::Result,
 };
-
-/// Numeric uses of signless indices are signed. Predicates have no numeric domain.
-pub fn integer_domain(ctx: &Context, ty: TypeHandle) -> Option<Integer> {
-    let ty = ty.deref(ctx);
-    let integer = ty.downcast_ref::<IntegerType>()?;
-    Integer::new(integer.width(), !integer.is_unsigned())
-}
-
-pub fn integer_type(ctx: &Context, domain: Integer) -> TypedHandle<IntegerType> {
-    let sign = if domain.signed() {
-        Signedness::Signed
-    } else {
-        Signedness::Unsigned
-    };
-    IntegerType::get(ctx, domain.bits(), sign)
-}
 
 op_schema! {
     pub BigIntConstOp() -> infallible;
