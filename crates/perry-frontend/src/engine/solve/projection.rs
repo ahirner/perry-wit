@@ -5,7 +5,7 @@ use super::{
     member::{Key, Member, Port},
     property::{Part, Property, Provenance, Value},
 };
-use crate::engine::relation::Register;
+use crate::engine::relation::{LOCAL_LIMIT, Register};
 use perry_hir::ir::Expr;
 use perry_input::{Access, MemberKey, Reference};
 
@@ -37,14 +37,15 @@ pub(super) fn prepare(e: &Expr) -> Option<Projection<'_>> {
 }
 
 impl Summary {
-    #[cfg_attr(verus_keep_ghost,verus_spec(i=>requires old(self).size<usize::MAX,ensures i==old(self).size,*final(self)==(Summary{size:(i+1) as usize,..*old(self)})))]
+    #[cfg_attr(verus_keep_ghost,verus_spec(i=>requires old(self).size<LOCAL_LIMIT,ensures i==old(self).size,*final(self)==(Summary{size:(i+1) as Register,..*old(self)})))]
     pub(super) fn register(&mut self) -> Register {
         let i = self.size;
+        assert!(i < LOCAL_LIMIT, "too many registers in a single function");
         self.size += 1;
         i
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).size<=usize::MAX-2,p.requested(),
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).size<=LOCAL_LIMIT-2,p.requested(),
         ensures old(self).projects(*final(self),p.reference,values@,final(types),out)))]
     pub(super) fn project(
         &mut self,

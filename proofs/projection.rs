@@ -16,7 +16,7 @@ impl Summary {
             && (v[2] is Some)==(r.access is Assign || r.access is ReflectSet)
             && (v[3] is Some)==((r.access matches Access::ReflectGet(Some(_))) || (r.access matches Access::ReflectSet(_,Some(_))));
         let n=self.size;
-        let next=(n+1) as usize;
+        let next=(n+1) as Register;
         let a=v[2]->Some_0;
         let xs=self.effects@;
         let flag=Effect::Literal(n,Value::scalar(Ty::BOOLEAN));

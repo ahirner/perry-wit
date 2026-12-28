@@ -32,7 +32,7 @@ impl Kernel {
     }
 
     pub(super) fn members(&mut self, id: InstanceId, summary: &body::Summary, t: &TypeTable) {
-        assert!(agenda::Batch::Body(id, summary).append(&mut self.agenda));
+        agenda::Batch::Body(id, summary).append(&mut self.agenda);
         self.finish(t);
     }
 

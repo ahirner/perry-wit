@@ -12,8 +12,8 @@ pub(super) open spec fn admission(slot:Slot,input:Input)->Fact {
         Input::Supplied(v)=>v,
     }))
 }
-pub(super) open spec fn scheduled(f:Fact,v:Seq<Slot>,m:Member)->bool {
-    exists |r:crate::member::Reference| #[trigger] m.resolves(v,Some(r)) && f==select(r)
+pub(super) open spec fn scheduled(f:Fact,b:InstanceId,m:Member)->bool {
+    exists |r:crate::member::Reference| #[trigger] m.resolves(b,r) && f==select(r)
 }
 impl Agenda {
     pub(super) open spec fn size(self)->nat { self.pending@.len() }
@@ -36,13 +36,12 @@ impl Effect {
                 match m.port {Port::Read(r)|Port::Write(r)=>r<n}
         }
     }
-    spec fn produces(self,b:Binding,i:int,f:Fact)->bool {
-        let v=b.locals();
+    spec fn produces(self,b:InstanceId,i:int,f:Fact)->bool {
         match self {
-            Effect::Copy(x,y)=>f==Fact::Consume(v[x as int],Use::Copy((b.env())(y)->Some_0)),
-            Effect::Access(m)=>scheduled(f,v,m),
-            Effect::Literal(r,x)=>f==Fact::Publish(v[r as int],Datum::Value(x)),
-            Effect::Allocate(r,ty)=>f==Fact::Publish(v[r as int],Datum::Value(Value{ty,origin:Provenance::Object(OriginId((b.owner.0,i as u32)))})),
+            Effect::Copy(x,y)=>f==Fact::Consume(b.at(x),Use::Copy((b.env())(y))),
+            Effect::Access(m)=>scheduled(f,b,m),
+            Effect::Literal(r,x)=>f==Fact::Publish(b.at(r),Datum::Value(x)),
+            Effect::Allocate(r,ty)=>f==Fact::Publish(b.at(r),Datum::Value(Value{ty,origin:Provenance::Object(OriginId((b.0,i as u32)))})),
         }
     }
 }
@@ -61,7 +60,7 @@ impl Batch<'_> {
     }
     spec fn produces(self,i:int,f:Fact)->bool {
         match self {
-            Batch::Body(id,e)=>e.effects@[i].produces(Binding{owner:id,size:e.size},i,f),
+            Batch::Body(id,e)=>e.effects@[i].produces(id,i,f),
             Batch::Call(c)=>c.edge(i)==f,
         }
     }
@@ -70,7 +69,7 @@ impl Batch<'_> {
     }
 }
 impl Call {
-    pub(super) open spec fn defined(self,size:usize)->bool {
+    pub(super) open spec fn defined(self,size:Register)->bool {
         &&& self.arguments@.len()<=usize::MAX/4 && self.result<size
         &&& self.spread matches Some(i) ==> i<size
         &&& self.receiver matches Some(i) ==> i<size
@@ -96,20 +95,20 @@ impl Invocation<'_> {
     }
     spec fn edge(self,i:int)->Fact {
         let c=self.caller.env();
-        let target=Binding{owner:self.target,size:self.body.size};
+        let target=self.target;
         let d=target.env();
-        let (s,t)=if i==0 { (d(Place::Result)->Some_0,self.caller.locals()[self.site.result as int]) }
-        else if i==1 { (d(Place::Exception)->Some_0,c(Place::Exception)->Some_0) }
-        else if i==2 { (d(Place::Outside)->Some_0,c(Place::Outside)->Some_0) }
+        let (s,t)=if i==0 { (d(Place::Result),self.caller.at(self.site.result)) }
+        else if i==1 { (d(Place::Exception),c(Place::Exception)) }
+        else if i==2 { (d(Place::Outside),c(Place::Outside)) }
         else {
             let input=if i==3 {self.site.receiver} else {self.arg(i-4)};
-            (match input { Some(r)=>self.caller.locals()[r as int], None=>UNDEFINED },
-                if i==3 {d(Place::Receiver)->Some_0} else {target.locals()[self.formal(i-4) as int]})
+            (match input { Some(r)=>self.caller.at(r), None=>UNDEFINED },
+                if i==3 {d(Place::Receiver)} else {target.at(self.formal(i-4))})
         };
         Fact::Consume(s,Use::Copy(t))
     }
     pub(super) closed spec fn valid(self)->bool {
-        self.caller.valid() && self.site.defined(self.caller.size) && self.body.defined()
+        self.count()<=usize::MAX
     }
 }
 impl Summary {
@@ -125,10 +124,9 @@ impl<'a> Dispatch<'a> {
     spec fn summary(self,i:int)->Summary {
         self.code@[self.frames.items@[i].0 as int]
     }
-    spec fn binding(self,i:int)->Binding {Binding{owner:InstanceId(i as u32),size:self.summary(i).size}}
     spec fn at(self,i:int,j:int)->Batch<'a> {
         let k=self.frames.target(self.code@,i,j).0 as int;
-        Batch::Call(Invocation{caller:self.binding(i),site:&self.summary(i).calls@[j],target:InstanceId(k as u32),body:&self.summary(k)})
+        Batch::Call(Invocation{caller:InstanceId(i as u32),site:&self.summary(i).calls@[j],target:InstanceId(k as u32),body:&self.summary(k)})
     }
     spec fn calls(self,i:int,n:nat,z:Facts)->bool {
         forall |j:int| 0<=j<n ==> (#[trigger] self.at(i,j)).accepts(self.at(i,j).count(),z)

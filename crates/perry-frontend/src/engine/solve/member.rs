@@ -4,7 +4,8 @@ use super::{
 };
 use crate::engine::{
     relation::OriginId,
-    relation::{Binding, Flow, Register},
+    relation::{Flow, Register},
+    types::InstanceId,
     types::TypeTable,
 };
 
@@ -46,21 +47,21 @@ pub(super) struct Access {
 }
 
 impl Member {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires frame.valid(),ensures self.resolves(frame.locals(),out)))]
-    pub(super) fn bind(self, frame: Binding) -> Option<Reference> {
-        Some(Reference {
-            base: frame.local(self.base)?,
-            receiver: frame.local(self.receiver)?,
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.resolves(frame,out)))]
+    pub(super) fn bind(self, frame: InstanceId) -> Reference {
+        Reference {
+            base: frame.local(self.base),
+            receiver: frame.local(self.receiver),
             key: match self.key {
                 Key::Fixed(k) => Key::Fixed(k),
-                Key::Computed(i) => Key::Computed(frame.local(i)?),
+                Key::Computed(i) => Key::Computed(frame.local(i)),
             },
             part: self.part,
             port: match self.port {
-                Port::Read(r) => Port::Read(frame.local(r)?),
-                Port::Write(w) => Port::Write(frame.local(w)?),
+                Port::Read(r) => Port::Read(frame.local(r)),
+                Port::Write(w) => Port::Write(frame.local(w)),
             },
-        })
+        }
     }
 }
 

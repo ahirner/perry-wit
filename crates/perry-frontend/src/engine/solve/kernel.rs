@@ -73,9 +73,7 @@ impl Kernel {
             types,
             code,
         };
-        if !dispatch.submit(&mut self.agenda) {
-            return None;
-        }
+        dispatch.submit(&mut self.agenda);
         proof_decl! {let ghost batch=self.agenda;}
         self.rows.finish(&mut self.agenda, types);
         proof_decl! { let ghost closed=self.rows; }

@@ -2,6 +2,7 @@ use super::{
     Idx,
     body::{Call, Effect, Summary},
 };
+use crate::engine::relation::Register;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires code@.len()<=u32::MAX+1,ensures
     out.is_some()==defined(code@), out matches Some((mask,limit)) ==> mask@.len()==code@.len() && greatest(code@,mask@) && limit==limited(quota(roots as nat,code@)),
@@ -101,7 +102,7 @@ pub(super) fn reusable(code: &[Summary], roots: usize) -> Option<(Vec<bool>, usi
 }
 
 #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out == (a@==b@)))]
-pub(super) fn same(a: &[usize], b: &[usize]) -> bool {
+pub(super) fn same(a: &[Register], b: &[Register]) -> bool {
     let equal = a == b;
     proof_decl! {assert(equal ==> a@ =~= b@);}
     equal

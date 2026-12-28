@@ -9,37 +9,28 @@ use super::{
 };
 use crate::engine::{
     relation::OriginId,
-    relation::{Binding, Flow, Place, UNDEFINED},
+    relation::{Flow, Place, UNDEFINED},
     types::{Ty, TyKind, TypeTable},
 };
 use std::collections::VecDeque;
 
-impl Summary {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==(Binding{owner,size:self.size})))]
-    pub(super) fn binding(&self, owner: InstanceId) -> Binding {
-        Binding {
-            owner,
-            size: self.size,
-        }
-    }
-}
 impl Effect {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires b.valid(),i<u32::MAX,self.defined(b.size as nat),ensures
-        out is Some, forall |f:Fact| #[trigger] self.produces(b,i as int,f) <==> out==Some(f)
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires i<u32::MAX,ensures
+        forall |f:Fact| #[trigger] self.produces(b,i as int,f) <==> out==f
     ))]
-    fn instantiate(self, b: Binding, i: usize) -> Option<Fact> {
-        Some(match self {
+    fn instantiate(self, b: InstanceId, i: usize) -> Fact {
+        match self {
             Self::Copy(source, target) => {
-                let edge = b.compose(Place::Local(source), b, target)?;
+                let edge = b.compose(Place::Local(source), b, target);
                 Fact::Consume(edge.source, Use::Copy(edge.target))
             }
-            Self::Access(m) => Fact::member(m.bind(b)?),
+            Self::Access(m) => Fact::member(m.bind(b)),
             Self::Allocate(r, ty) => {
-                let origin = Provenance::Object(OriginId((b.owner.index() as u32, i as u32)));
-                Fact::Publish(b.local(r)?, Datum::Value(Value { ty, origin }))
+                let origin = Provenance::Object(OriginId((b.0, i as u32)));
+                Fact::Publish(b.local(r), Datum::Value(Value { ty, origin }))
             }
-            Self::Literal(r, x) => Fact::Publish(b.local(r)?, Datum::Value(x)),
-        })
+            Self::Literal(r, x) => Fact::Publish(b.local(r), Datum::Value(x)),
+        }
     }
 }
 
@@ -122,11 +113,10 @@ pub(super) enum Batch<'a> {
 }
 
 impl Batch<'_> {
-    #[must_use]
-    #[cfg_attr(verus_keep_ghost, verus_spec(ok=>requires self.valid(),ensures
-        ok,final(q).size()==old(q).size()+self.count(),generated(old(q)@,final(q)@,|z:Facts|self.accepts(self.count(),z))
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires self.valid(),ensures
+        final(q).size()==old(q).size()+self.count(),generated(old(q)@,final(q)@,|z:Facts|self.accepts(self.count(),z))
     ))]
-    pub(super) fn append(&self, q: &mut Agenda) -> bool {
+    pub(super) fn append(&self, q: &mut Agenda) {
         let n = match self {
             Self::Body(_, body) => body.effects.len(),
             Self::Call(c) => c.len(),
@@ -136,16 +126,9 @@ impl Batch<'_> {
         ))]
         for i in 0..n {
             let fact = match self {
-                Self::Body(id, body) => {
-                    let Some(f) = body.effects[i].instantiate(body.binding(*id), i) else {
-                        return false;
-                    };
-                    f
-                }
+                Self::Body(id, body) => body.effects[i].instantiate(*id, i),
                 Self::Call(c) => {
-                    let Some(flow) = c.connection(i) else {
-                        return false;
-                    };
+                    let flow = c.connection(i);
                     Fact::Consume(flow.source, Use::Copy(flow.target))
                 }
             };
@@ -159,12 +142,11 @@ impl Batch<'_> {
                     by {assert(prev<=z <==> (old(q)@<=z && self.accepts(i as nat,z)));}
             }
         }
-        true
     }
 }
 
 pub(super) struct Invocation<'a> {
-    caller: Binding,
+    caller: InstanceId,
     site: &'a Call,
     target: InstanceId,
     body: &'a Summary,
@@ -188,10 +170,10 @@ impl Invocation<'_> {
         4 + p + rest + spread
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.valid(), i < self.count(), ensures out.is_some(), out matches Some(f) ==> self.edge(i as int)==Fact::Consume(f.source,Use::Copy(f.target))))]
-    fn connection(&self, i: usize) -> Option<Flow<Slot>> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.valid(), i < self.count(), ensures self.edge(i as int)==Fact::Consume(out.source,Use::Copy(out.target))))]
+    fn connection(&self, i: usize) -> Flow<Slot> {
         use Place::*;
-        let callee = self.body.binding(self.target);
+        let callee = self.target;
         let (source, target) = match i {
             0 => return callee.compose(Result, self.caller, Local(self.site.result)),
             1 => return callee.compose(Exception, self.caller, Exception),
@@ -204,15 +186,15 @@ impl Invocation<'_> {
                 let (arg, param) = if n < p {
                     (self.site.arguments.get(n).copied(), self.body.parameters[n])
                 } else if n < a {
-                    (Some(self.site.arguments[n]), self.body.rest?)
+                    (Some(self.site.arguments[n]), self.body.rest.unwrap())
                 } else {
                     let k = if a < p { a + (n - p) } else { p };
                     let dst = if k < p {
                         self.body.parameters[k]
                     } else {
-                        self.body.rest?
+                        self.body.rest.unwrap()
                     };
-                    (Some(self.site.spread?), dst)
+                    (Some(self.site.spread.unwrap()), dst)
                 };
                 (arg, Local(param))
             }
@@ -233,8 +215,8 @@ pub(super) struct Dispatch<'a> {
 }
 
 impl Dispatch<'_> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(ok=>requires self.ready(),ensures ok, self.submitted(*old(q),*final(q))))]
-    pub(super) fn submit(&self, q: &mut Agenda) -> bool {
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires self.ready(),ensures self.submitted(*old(q),*final(q))))]
+    pub(super) fn submit(&self, q: &mut Agenda) {
         q.admit(UNDEFINED, Input::Omitted);
         proof_decl! { let ghost start=q@; }
         let mut first = 0;
@@ -243,11 +225,8 @@ impl Dispatch<'_> {
             let owner = InstanceId(i as u32);
             let template = self.frames.items[i];
             let body = &self.code[template.index()];
-            let caller = body.binding(owner);
             proof_decl! { let ghost prev=q@; }
-            if !Batch::Body(owner, body).append(q) {
-                return false;
-            }
+            Batch::Body(owner, body).append(q);
             if matches!(self.contracts.get(i), Some(Some(c)) if matches!(self.types.kind(c.result),TyKind::Array(_)))
             {
                 q.push(Fact::Consume(
@@ -265,15 +244,13 @@ impl Dispatch<'_> {
                 let site = &body.calls[j];
                 let target = self.frames.targets[first + j];
                 let call = Batch::Call(Invocation {
-                    caller,
+                    caller: owner,
                     site,
                     target,
                     body: &self.code[site.callee.index()],
                 });
                 proof_decl! { assert(call==self.at(i as int,j as int)); }
-                if !call.append(q) {
-                    return false;
-                }
+                call.append(q);
             }
             proof_decl! {
                 self.frames.next(self.code@,i as int);
@@ -283,6 +260,5 @@ impl Dispatch<'_> {
             }
             first += body.calls.len();
         }
-        true
     }
 }

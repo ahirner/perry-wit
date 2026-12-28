@@ -172,7 +172,7 @@ impl Kernel {
     }
 
     pub(super) fn parameter(&self, owner: InstanceId, code: &Summary, index: usize) -> Slot {
-        code.binding(owner).local(code.parameters[index]).unwrap()
+        owner.local(code.parameters[index])
     }
 
     pub(super) fn record_input(

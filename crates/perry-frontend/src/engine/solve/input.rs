@@ -110,10 +110,12 @@ pub(super) fn summarize(
 
 impl Summary {
     fn local(&mut self, id: LocalId) -> Register {
-        *self.locals.entry(id).or_insert_with(|| {
-            self.size += 1;
-            self.size - 1
-        })
+        if let Some(&r) = self.locals.get(&id) {
+            return r;
+        }
+        let r = self.register();
+        self.locals.insert(id, r);
+        r
     }
 
     fn fresh(&mut self, ty: Ty) -> Register {

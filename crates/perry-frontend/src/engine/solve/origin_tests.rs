@@ -53,20 +53,14 @@ fn inspect(source: &str) -> Inspection {
     for stmt in program.index.view(TemplateId::INIT).body {
         if let Stmt::Let { id, name, .. } = stmt {
             let at = body.locals[id];
-            let slot = body.binding(owner).local(at).unwrap();
+            let slot = owner.local(at);
             locals.insert(name.to_string(), graph.values(slot));
         }
     }
     let code = (0..program.code.len())
         .map(|id| program.index.view(TemplateId(id as u32)).name.to_string())
         .collect();
-    let escaped = objects(
-        &graph.values(
-            body.binding(owner)
-                .resolve(crate::engine::relation::Place::Outside)
-                .unwrap(),
-        ),
-    );
+    let escaped = objects(&graph.values(owner.resolve(crate::engine::relation::Place::Outside)));
     Inspection {
         graph,
         types,

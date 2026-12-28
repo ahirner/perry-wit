@@ -19,7 +19,7 @@ pub(super) enum Effect {
 
 #[derive(Default)]
 pub(super) struct Summary {
-    pub(super) size: usize,
+    pub(super) size: Register,
     pub(super) parameters: Vec<Register>,
     pub(super) rest: Option<Register>,
     pub(super) locals: HashMap<LocalId, Register>,
