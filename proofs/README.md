@@ -8,7 +8,7 @@ Direct calls and ordinary member effects run to closure for a subset of HIR. Exp
 
 | Path | Open work |
 | --- | --- |
-| `Program::seed` | Complete WIT projections and resource bindings. The current projection maps missing options to undefined and uses wire names for fields. |
+| `Program::seed` | Complete WIT projections and resource bindings. Record inputs still use wire names for fields. |
 | `Program::evaluate` | Cover indirect calls, captures, descriptors, arithmetic, remaining control flow and implicit effects. Prove the recursion strategy and the driver reach closure. |
 | Dynamic inputs | Supply explicit conservative observations when the HIR leaves an operand open. A missing register is an internal error. |
 | `Program::export` | Supply the returned identity, evidence row and required layout for each WIT declaration. |
@@ -63,6 +63,7 @@ A transfer row stores each observation in its export log. Descriptors keep their
 | [Subscriptions](subscriptions.rs) | R2 | Subscribing adds the given reader even on an empty row. Retiring readers preserves those that remain live. | The reader lists start sorted and unique. No producer connects a callback to its active site yet. |
 | [Notifications](subscriptions.rs) | R3 | A fresh key in `Transfer::offer` announces its inventory. All its readers become pending. | This covers the unphased path from insertion to queue membership. The driver must run each pending reader. |
 | [Reader waves](scheduling.rs) | R2 | Cancellation removes the reader from the live set. Draining returns every live reader once and empties the queue. | The queue starts with coherent marks. The contract covers membership, leaving wave order and callback execution to tests. |
+| [Argument admission](transfer.rs) | R3 | An absent WIT option adds null to the least closure. An omitted JavaScript argument adds undefined. Existing readers of the parameter see that distinction. | The entry visitor classifies the input and supplies its row. Runtime lifting and validation remain open. |
 | [Bound effects](transfer.rs) | R3 | For an allocated frame and supplied actions, `Transfer::apply` adds exactly the bound edges and takes the least closure with all seeds. Each affected reader stays subscribed or becomes pending. | Coverage starts at the slice of actions. Producing the slice and allocating all registers from HIR remain open. |
 | [Call bindings](relations.rs) | R3 | Applying a direct call connects actuals and the receiver to the formals, including omitted arguments, and routes the result, exception and escape channels back to that caller. Composition of symbolic actions preserves both endpoints. | The driver supplies the target, register map and omitted-argument slot. Allocation, capture and recursive frame reuse remain open. |
 | [Argument prefixes](binding.rs) | R2 | A spread preserves all earlier fixed positions. | No active producer installs a spread call yet. |
@@ -118,6 +119,7 @@ These are checks on the named operations. The last column names the contract exp
 | `Reference::storage` | Write to the lookup base instead of the receiver | Bound members |
 | `Access::connect` | Connect distinct objects or skip a reader that arrives last | Bound members |
 | `Transfer::apply_summary` | Ignore the first matching member | Bound effects |
+| `Transfer::admit` | Treat an absent WIT option as an omitted argument | Argument admission |
 | `Transfer::apply` | Skip a call, its second action or one seed | Bound effects |
 | `Binding::through` | Lose a directed copy inside a wrapper | Call bindings |
 | `Actuals::element_write` | Bind inputs from different scopes | Call bindings |

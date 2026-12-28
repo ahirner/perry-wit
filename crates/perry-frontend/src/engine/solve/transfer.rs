@@ -120,7 +120,11 @@ impl Transfer {
     ) {
         let value = match input {
             Input::Supplied(value) => value,
-            Input::Omitted | Input::WitNone => Value {
+            Input::WitNone => Value {
+                ty: Ty::NULL,
+                origin: Provenance::EMPTY,
+            },
+            Input::Omitted => Value {
                 ty: Ty::VOID,
                 origin: Provenance::EMPTY,
             },
