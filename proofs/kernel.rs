@@ -13,7 +13,7 @@ impl Kernel {
         let d=Dispatch{frames:&z.frames,contracts:&self.contracts,types:t,code};
         &&& d.ready() && z.agenda.size()==0
         &&& d.submitted(self.agenda,q) && self.rows.saturated(w,q,t)
-        &&& out matches Some(Closure::Specialized(xs)) && w.handoff(z.rows,self.contracts@,t,free,xs@)
+        &&& out matches Some(Closure::Specialized(xs)) && w.handoff(z.rows,&d,free,xs@) && xs@.len()==z.frames.items@.len()
     }
     pub(super) closed spec fn completed(self,z:Self,c:&[Summary],t:&TypeTable,free:Seq<bool>,out:Option<Closure>)->bool {
         &&& z.frames.placed(self.frames,c@,out==Some(Closure::Guarded)) && z.contracts==self.contracts

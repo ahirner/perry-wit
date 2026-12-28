@@ -2,7 +2,7 @@ use super::{
     InstanceId, TemplateId, TypeTable,
     agenda::{Agenda, Dispatch},
     body::Summary,
-    root::{Contract, ExportRoot},
+    root::{Contract, FramePlan},
     specialize::{Expansion, Frames},
     transfer::Transfer,
 };
@@ -18,7 +18,7 @@ pub(super) struct Kernel {
 }
 
 pub(super) enum Closure {
-    Specialized(Vec<ExportRoot>),
+    Specialized(Vec<FramePlan>),
     Guarded,
 }
 
@@ -53,8 +53,8 @@ impl Kernel {
         proof_decl! {let ghost batch=self.agenda;}
         self.rows.finish(&mut self.agenda, types);
         proof_decl! { let ghost closed=self.rows; }
-        let roots = self.rows.exports(&self.contracts, types, free);
-        let out = Some(Closure::Specialized(roots));
+        let plans = self.rows.plan(&dispatch, free);
+        let out = Some(Closure::Specialized(plans));
         proof_decl! {
             assert(old(self).run(*self,code,types,batch,closed,free@,out)) by {reveal(Kernel::run);}
         }

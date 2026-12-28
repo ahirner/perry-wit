@@ -10,7 +10,7 @@ use crate::engine::{
 };
 
 impl Summary {
-    #[cfg_attr(verus_keep_ghost, verus_spec(ok=>requires old(self).size==0,old(self).calls@.len()==0,old(self).effects@.len()==0,
+    #[cfg_attr(verus_keep_ghost, verus_spec(ok=>requires old(self).requests@.len()==0,old(self).calls@.len()==0,old(self).effects@.len()==0,
         ensures final(self).adapter(t,callee,params@,ok)))]
     pub(super) fn adapt(&mut self, t: &TypeTable, callee: TemplateId, params: &[Ty]) -> bool {
         let mut arguments = Vec::with_capacity(params.len());
@@ -18,7 +18,7 @@ impl Summary {
         inputs.extend_from_slice(params);
         let mut i = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
-            invariant params.len()<=inputs.len(),i<=inputs.len(),i<=LOCAL_LIMIT,self.size==0,self.calls@.len()==0,
+            invariant params.len()<=inputs.len(),i<=inputs.len(),i<=LOCAL_LIMIT,self.calls@.len()==0,
                 (inputs@,self.effects@)==expansion(t,params@,i as nat),
                 arguments@==positions(params@.len(),i as nat),
             decreases LOCAL_LIMIT-i
@@ -64,7 +64,7 @@ impl Summary {
                 assert(n==kids.len());
             }
             #[cfg_attr(verus_keep_ghost, verus_spec(
-                invariant self.size==0,self.calls@.len()==0,(inputs@,self.effects@)==descend(start,reg,kids,j as nat),
+                invariant self.calls@.len()==0,(inputs@,self.effects@)==descend(start,reg,kids,j as nat),
                     inputs.len()==start.0.len()+j
             ))]
             for j in 0..n {
@@ -95,7 +95,7 @@ impl Summary {
         if i >= LOCAL_LIMIT as usize {
             return false;
         }
-        self.size = i as Register;
+        self.requests = inputs;
         let result = self.call(callee, arguments, None);
         self.effects.push(Effect::Copy(result, Place::Result));
         true

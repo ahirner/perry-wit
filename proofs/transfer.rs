@@ -21,8 +21,11 @@ impl Transfer {
         &&& self.index.reads().len()+pairs(t,z.index@).len()==z.index.reads().len()+pairs(t,self.index@).len()
     }
     pub(super) closed spec fn can_take(self)->bool { self.ready.sound() }
-    pub closed spec fn initial(self)->bool {(forall |t:&TypeTable| #[trigger] self.valid(t)) && self.facts() =~= ISet::empty() && self.ready@ =~= ISet::empty()}
-    spec fn listens(self,i:Slot,r:Reader)->bool {self.readers@.contains_key(i.0) && self.readers@[i.0]@.contains(r)}
+    pub closed spec fn initial(self)->bool {(forall |t:&TypeTable| #[trigger] self.valid(t)) && self.observing==0 && self.facts() =~= ISet::empty() && self.ready@ =~= ISet::empty()}
+    spec fn listens(self,i:Slot,r:Reader)->bool {
+        (i.0.0<self.observing && i.0.1!=u32::MAX && r==Reader::Body(InstanceId(i.0.0))) ||
+        (self.readers@.contains_key(i.0) && self.readers@[i.0]@.contains(r))
+    }
     spec fn evidence(self,i:Slot)->History {
         self.index@.filter(|f:Fact|match f {
             Fact::Publish(k,_)|Fact::Declare(k,..)=>k==i,
@@ -30,9 +33,9 @@ impl Transfer {
         })
     }
     spec fn informs(self,z:Self)->bool {
-        &&& self.readers==z.readers && self.ready@<=z.ready@
-        &&& forall |i:Slot,r:Reader| self.readers@.contains_key(i.0) && #[trigger] self.readers@[i.0]@.contains(r) ==>
-            z.ready@.contains(r) || self.evidence(i)==z.evidence(i)
+        &&& self.observing==z.observing && self.readers==z.readers && self.ready@<=z.ready@
+        &&& forall |i:Slot,r:Reader| self.listens(i,r) ==>
+            #[trigger] z.ready@.contains(r) || #[trigger] self.evidence(i)==z.evidence(i)
     }
     pub(super) closed spec fn start(self,t:&TypeTable)->bool { self.valid(t) && closed(t,self.facts()) }
     pub(super) closed spec fn saturated(self,z:Self,q:Agenda,t:&TypeTable)->bool {
@@ -52,24 +55,33 @@ impl Transfer {
         t.matches_set(self.index.alternatives(i,t),need,free,out)
     }
     spec fn unique(self,i:Slot,y:Ty)->bool { crate::index::evidence(self.index.published(i)) matches Evidence::One(x) && x.ty==y }
-    spec fn delivered(self,z:Self,i:int,c:Option<Contract>,t:&TypeTable,free:Seq<bool>,out:ExportRoot)->bool {
+    spec fn planned(self,o:InstanceId,s:Seq<Ty>,t:&TypeTable,free:Seq<bool>,v:Seq<crate::types::Decision>)->bool {
+        s.len()==v.len() && forall |i:int| 0<=i<s.len() ==> {
+            let at=o.at(i as u32);
+            self.listens(at,Reader::Body(o)) && self.chooses(at,t,if s[i]==Ty::OPEN {Need::Store} else {Need::Guest(s[i])},free,#[trigger] v[i])
+        }
+    }
+    spec fn delivered(self,i:int,d:&Dispatch,free:Seq<bool>,out:FramePlan)->bool {
+        let c=if i<d.contracts@.len() {d.contracts@[i]} else {None};
+        let t=d.types;
         let at=Slot((i as u32,(u32::MAX-2) as u32));
         let el=Slot((i as u32,(u32::MAX-5) as u32));
         let r=Reader::Body(InstanceId(i as u32));
-        z.listens(at,r) && match c {
+        self.planned(InstanceId(i as u32),d.summary(i).requests@,t,free,out.registers@) && self.listens(at,r) && match c {
             None=>out.boundary is None && self.chooses(at,t,Need::Store,free,out.result),
             Some(w)=>out.boundary matches Some((p,mode)) && {
                 &&& p==w.params && self.chooses(at,t,Need::Wit(w.result),free,out.result)
                 &&& (mode is Identity)==(self.unique(at,w.result) && (t.form(w.result) matches TyKind::Array(y) ==>
                     self.unique(el,y) && (crate::index::evidence(self.index.published(at)) matches Evidence::One(x) && x.origin is Object)))
-                &&& t.form(w.result) is Array && self.unique(at,w.result) ==> z.listens(el,r)
+                &&& t.form(w.result) is Array && self.unique(at,w.result) ==> self.listens(el,r)
             },
         }
     }
-    pub(super) closed spec fn handoff(self,z:Self,c:Seq<Option<Contract>>,t:&TypeTable,free:Seq<bool>,out:Seq<ExportRoot>)->bool {
-        &&& self.index@==z.index@ && z.valid(t) && c.len()==out.len() && z.ready==self.ready
+    pub(super) closed spec fn handoff(self,z:Self,d:&Dispatch,free:Seq<bool>,out:Seq<FramePlan>)->bool {
+        &&& self.index@==z.index@ && z.valid(d.types) && z.ready==self.ready
+        &&& z.readers==self.readers && z.observing>=self.observing && z.observing>=d.frames.items@.len()
         &&& forall |i:Slot,r:Reader| #[trigger] self.listens(i,r) ==> z.listens(i,r)
-        &&& forall |i:int| 0<=i<c.len() ==> self.delivered(z,i,c[i],t,free,#[trigger] out[i])
+        &&& forall |i:int| 0<=i<out.len() ==> z.delivered(i,d,free,#[trigger] out[i])
     }
 }
 }

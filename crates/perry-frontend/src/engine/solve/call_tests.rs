@@ -14,7 +14,7 @@ fn recursive_set_includes_each_back_edge_once() {
     for (n, stride) in [(2, 0), (4, 0), (8, 0), (16, 0), (17, 32)] {
         let mut graph = Kernel::default();
         let mut code = Summary {
-            size: 2,
+            requests: vec![Ty::OPEN; 2],
             parameters: vec![0],
             effects: vec![
                 Effect::Copy(0, Place::Result),
@@ -33,10 +33,18 @@ fn recursive_set_includes_each_back_edge_once() {
         code.calls.push(site);
         let id = graph.enter(template, None);
         let program = [Summary::default(), code];
-        assert!(matches!(
-            graph.close(&program, &TypeTable::new(), &[]).unwrap(),
-            kernel::Closure::Specialized(_)
-        ));
+        let kernel::Closure::Specialized(plans) =
+            graph.close(&program, &TypeTable::new(), &[]).unwrap()
+        else {
+            panic!()
+        };
+        assert!(
+            plans[0]
+                .registers
+                .iter()
+                .all(|d| d.access == crate::engine::types::Access::Pending)
+        );
+        assert!(graph.wave().is_empty());
         assert_eq!(graph.frames.targets, [id]);
         let code = &program[template.index()];
         let source = id.local(code.parameters[0]);
@@ -53,6 +61,7 @@ fn recursive_set_includes_each_back_edge_once() {
             graph.add(source, value);
         }
         assert_eq!(graph.values(result), values);
+        assert_eq!(graph.wave(), [Reader::Body(id)]);
         let stable = graph.rows.offers;
         assert!(stable - count <= 5 * n);
         let slots = graph.frames.items.len();
@@ -62,6 +71,7 @@ fn recursive_set_includes_each_back_edge_once() {
         }
         assert_eq!(graph.rows.offers, stable);
         assert_eq!(graph.frames.items.len(), slots);
+        assert!(graph.wave().is_empty());
     }
 }
 
@@ -69,7 +79,7 @@ fn recursive_set_includes_each_back_edge_once() {
 fn allocation_transfers_follow_new_slots_actuals_and_subscriptions() {
     let mut graph = Kernel::default();
     let mut code = Summary {
-        size: 2,
+        requests: vec![Ty::OPEN; 2],
         parameters: vec![0, 1],
         ..Default::default()
     };

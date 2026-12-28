@@ -134,7 +134,7 @@ fn list_validation_uses_the_returned_alias_after_wrapper_writes() {
             panic!()
         };
         assert_eq!(roots.len(), 1);
-        assert_eq!(results.len(), 2);
+        assert_eq!(results.len(), graph.frames.items.len());
         let out = &results[1];
         assert_eq!(out.result.access, Access::Validate(list));
         assert!(matches!(out.result.storage,Storage::Present(Body::One(t),None) if t==list));
@@ -169,7 +169,8 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
     wit.merge_types_from(&resolve, world);
     let src = r#"
         export function same(x: any) { return x; }
-        export function read(x: any) { return same(x).firstName; }
+        function declared(x: number) { return same(x).firstName; }
+        export function read(x: any) { return declared(x); }
     "#;
     let files = Default::default();
     let input =
@@ -194,7 +195,23 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
     };
     assert_eq!(
         record.result.access,
-        Access::Validate(types.ty_slice(*params)[0])
+        Access::Validate(program.types.ty_slice(*params)[0])
+    );
+    let declared = graph
+        .frames
+        .items
+        .iter()
+        .position(|&id| {
+            program
+                .index
+                .pending(id.index())
+                .is_some_and(|f| f.name == "declared")
+        })
+        .unwrap();
+    let argument = &results[declared].registers[0];
+    assert_eq!(argument.access, Access::Guard(Ty::NUMBER));
+    assert!(
+        matches!(argument.storage,Storage::Present(Body::One(t),None) if t==types.ty_slice(*params)[0])
     );
     let read = &results[2];
     let optional = types.union(&[Ty::NULL, Ty::STRING]);

@@ -55,7 +55,7 @@ impl Batch<'_> {
     }
 }
 impl Call {
-    pub(super) open spec fn defined(self,size:Register)->bool {
+    pub(super) open spec fn defined(self,size:nat)->bool {
         &&& self.arguments@.len()<=usize::MAX/4 && self.result<size
         &&& self.spread matches Some(i) ==> i<size
         &&& self.receiver matches Some(i) ==> i<size
@@ -99,15 +99,15 @@ impl Invocation<'_> {
 }
 impl Summary {
     pub(super) open spec fn defined(self)->bool {
-        &&& self.size<=LOCAL_LIMIT && valid(self.effects@,self.size as nat)
+        &&& self.requests@.len()<=LOCAL_LIMIT && valid(self.effects@,self.requests@.len())
         &&& self.parameters@.len()<=usize::MAX/4
-        &&& forall |i:int| 0<=i<self.parameters@.len() ==> #[trigger] self.parameters@[i]<self.size
-        &&& self.rest matches Some(r) ==> r<self.size
-        &&& forall |j:int| 0<=j<self.calls@.len() ==> (#[trigger] self.calls@[j]).defined(self.size)
+        &&& forall |i:int| 0<=i<self.parameters@.len() ==> #[trigger] self.parameters@[i]<self.requests@.len()
+        &&& self.rest matches Some(r) ==> r<self.requests@.len()
+        &&& forall |j:int| 0<=j<self.calls@.len() ==> (#[trigger] self.calls@[j]).defined(self.requests@.len())
     }
 }
 impl<'a> Dispatch<'a> {
-    spec fn summary(self,i:int)->Summary {
+    pub(super) open spec fn summary(self,i:int)->Summary {
         self.code@[self.frames.items@[i].0 as int]
     }
     spec fn at(self,i:int,j:int)->Batch<'a> {

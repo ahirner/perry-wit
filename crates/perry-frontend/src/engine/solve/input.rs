@@ -84,6 +84,7 @@ pub(super) fn summarize(
     let mut body = Summary::default();
     for p in view.params.iter().filter(|p| p.arguments_object.is_none()) {
         let at = body.local(p.id);
+        body.requests[at as usize] = types.intern_hir(ctx, &p.ty, true);
         if p.is_rest {
             let items = body.register();
             body.rest = Some(items);
@@ -123,8 +124,9 @@ impl Input<'_, '_> {
     fn block(&mut self, stmts: &[Stmt]) -> Result<bool> {
         for stmt in stmts {
             match stmt {
-                Stmt::Let { id, init, .. } => {
+                Stmt::Let { id, ty, init, .. } => {
                     let slot = self.body.local(*id);
+                    self.body.requests[slot as usize] = self.types.intern_hir(self.ctx, ty, true);
                     let value = self.optional(init.as_ref())?;
                     self.body
                         .effects

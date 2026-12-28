@@ -9,8 +9,8 @@ use crate::engine::relation::{LOCAL_LIMIT, Register};
 use perry_input::{Access, MemberKey, Reference};
 
 impl Summary {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).size<LOCAL_LIMIT,ensures
-        out==old(self).size,final(self).size==out+1,final(self).effects==old(self).effects,
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).requests@.len()<LOCAL_LIMIT,ensures
+        out==old(self).requests@.len(),final(self).requests@==old(self).requests@.push(Ty::OPEN),final(self).effects==old(self).effects,
         final(self).calls@==old(self).calls@.push(Call{callee,arguments,spread,receiver:None,result:out})))]
     pub(super) fn call(
         &mut self,
@@ -29,8 +29,8 @@ impl Summary {
         result
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).size<LOCAL_LIMIT,ensures
-        out==old(self).size,final(self).size==out+1,final(self).effects@==old(self).effects@.push(Effect::Allocate(out,ty))))]
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).requests@.len()<LOCAL_LIMIT,ensures
+        out==old(self).requests@.len(),final(self).requests@==old(self).requests@.push(Ty::OPEN),final(self).effects@==old(self).effects@.push(Effect::Allocate(out,ty))))]
     pub(super) fn fresh(&mut self, ty: Ty) -> Register {
         let id = self.register();
         self.effects.push(Effect::Allocate(id, ty));
@@ -49,23 +49,26 @@ impl Summary {
         }));
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).size<LOCAL_LIMIT,ensures
-        out==old(self).size,final(self).size==out+1,final(self).effects@==old(self).effects@.push(Effect::Literal(out,Value{ty,origin}))))]
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).requests@.len()<LOCAL_LIMIT,ensures
+        out==old(self).requests@.len(),final(self).requests@==old(self).requests@.push(Ty::OPEN),final(self).effects@==old(self).effects@.push(Effect::Literal(out,Value{ty,origin}))))]
     pub(super) fn constant(&mut self, ty: Ty, origin: Provenance) -> Register {
         let id = self.register();
         self.effects.push(Effect::Literal(id, Value { ty, origin }));
         id
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(i=>requires old(self).size<LOCAL_LIMIT,ensures i==old(self).size,*final(self)==(Summary{size:(i+1) as Register,..*old(self)})))]
+    #[cfg_attr(verus_keep_ghost,verus_spec(i=>requires old(self).requests@.len()<LOCAL_LIMIT,ensures i==old(self).requests@.len(),final(self).requests@==old(self).requests@.push(Ty::OPEN),*final(self)==(Summary{requests:final(self).requests,..*old(self)})))]
     pub(super) fn register(&mut self) -> Register {
-        let i = self.size;
-        assert!(i < LOCAL_LIMIT, "too many registers in a single function");
-        self.size += 1;
-        i
+        let i = self.requests.len();
+        assert!(
+            i < LOCAL_LIMIT as usize,
+            "too many registers in a single function"
+        );
+        self.requests.push(Ty::OPEN);
+        i as Register
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).size<=LOCAL_LIMIT-2,
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).requests@.len()<=LOCAL_LIMIT-2,
         ensures old(self).projects(*final(self),r,final(types),out)))]
     pub(super) fn project(
         &mut self,

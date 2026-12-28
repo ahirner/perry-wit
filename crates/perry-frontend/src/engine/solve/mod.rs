@@ -36,14 +36,14 @@ use perry_input::{Bodies, ClassId, SourceModule, SourceWitness, Witnesses};
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::context::Context;
 use property::{Provenance, Value};
-use root::{Contract, ExportRoot};
+use root::{Contract, FramePlan};
 use rustc_hash::FxHashMap as HashMap;
 
 enum Closed<'a, 'r> {
     Specialized(
         &'a Kernel,
         Witnesses<'r, perry_input::Target<InstanceId>>,
-        Vec<ExportRoot>,
+        Vec<FramePlan>,
     ),
     Guarded(Witnesses<'r, perry_input::Target<TemplateId>>),
 }

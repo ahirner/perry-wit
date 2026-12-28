@@ -1,10 +1,10 @@
 use super::{
-    HashMap, Reader, Slot,
-    agenda::Agenda,
+    HashMap, Idx, Reader, Slot,
+    agenda::{Agenda, Dispatch},
     fact::{Datum, Fact},
     index::{Evidence, Index},
     property::{Provenance, Value},
-    root::{Contract, Conversion, ExportRoot},
+    root::{Contract, Conversion, FramePlan},
 };
 
 use crate::engine::relation::Place;
@@ -18,6 +18,7 @@ use super::{
 };
 
 pub(super) struct Transfer {
+    observing: usize,
     readers: HashMap<(u32, u32), Vec<Reader>>,
     index: Index,
     ready: Worklist<Reader>,
@@ -32,6 +33,7 @@ impl Default for Transfer {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.initial()))]
     fn default() -> Self {
         Self {
+            observing: 0,
             readers: HashMap::default(),
             index: Index::empty(),
             ready: Worklist::default(),
@@ -71,6 +73,9 @@ impl Transfer {
                     self.probes += _visited;
                 }
                 if let Fact::Publish(i, _) | Fact::Declare(i, ..) = a {
+                    if (i.0.0 as usize) < self.observing && i.0.1 != u32::MAX {
+                        self.ready.insert(Reader::Body(InstanceId(i.0.0)));
+                    }
                     if let Some(readers) = self.readers.get(&i.0) {
                         notify(&mut self.ready, readers);
                     }
@@ -108,37 +113,56 @@ impl Transfer {
         self.index.collect(slot, t, arms)
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),contracts@.len()<=u32::MAX+1,
-        ensures old(self).handoff(*final(self),contracts@,t,free@,out@)
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(d.types),d.ready(),
+        ensures old(self).handoff(*final(self),d,free@,out@),out@.len()==d.frames.items@.len()
     ))]
-    pub(super) fn exports(
-        &mut self,
-        contracts: &[Option<Contract>],
-        t: &TypeTable,
-        free: &[bool],
-    ) -> Vec<ExportRoot> {
+    pub(super) fn plan(&mut self, d: &Dispatch<'_>, free: &[bool]) -> Vec<FramePlan> {
+        let t = d.types;
+        if d.frames.items.len() > self.observing {
+            self.observing = d.frames.items.len();
+        }
         let mut arms = Vec::new();
-        let mut roots = Vec::with_capacity(contracts.len());
+        let mut plans = Vec::with_capacity(d.frames.items.len());
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            old(self).handoff(*self,contracts@.take(i as int),t,free@,roots@),roots@.len()==i
+            old(self).handoff(*self,d,free@,plans@),plans@.len()==i
         ))]
-        for i in 0..contracts.len() {
+        for i in 0..d.frames.items.len() {
             let owner = InstanceId(i as u32);
+            let requests = &d.code[d.frames.items[i].index()].requests;
+            let mut registers = Vec::with_capacity(requests.len());
+            #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+                old(self).handoff(*self,d,free@,plans@),
+                self.planned(owner,requests@.take(j as int),t,free@,registers@),registers@.len()==j
+            ))]
+            for j in 0..requests.len() {
+                let at = owner.local(j as u32);
+                self.index.collect(at, t, &mut arms);
+                let req = requests[j];
+                let need = if req == Ty::OPEN {
+                    Need::Store
+                } else {
+                    Need::Guest(req)
+                };
+                let decision = t.decide(&arms, need, free);
+                proof_decl! { assert(t.decided(arms@,need,free@,decision)); }
+                registers.push(decision);
+            }
+            let contract = d.contracts.get(i).copied().unwrap_or(None);
             let slot = owner.resolve(Place::Result);
-            let need = match contracts[i] {
+            let need = match contract {
                 Some(c) => Need::Wit(c.result),
                 None => Need::Store,
             };
-            let r = Reader::Body(owner);
-            let value = self.observe(slot, r, t, &mut arms);
+
+            let value = self.index.collect(slot, t, &mut arms);
             let result = t.decide(&arms, need, free);
             proof_decl! { assert(t.decided(arms@,need,free@,result)); }
-            let boundary = match contracts[i] {
+            let boundary = match contract {
                 None => None,
                 Some(c) => {
                     let same = match (t.kind(c.result), value) {
                         (TyKind::Array(element), Evidence::One(v)) if v.ty == c.result => {
-                            let elements = self.observe(owner.elements(), r, t, &mut arms);
+                            let elements = self.index.collect(owner.elements(), t, &mut arms);
                             matches!(v.origin, Provenance::Object(_))
                                 && matches!(elements,Evidence::One(e) if e.ty==element)
                         }
@@ -156,10 +180,14 @@ impl Transfer {
                     ))
                 }
             };
-            roots.push(ExportRoot { result, boundary });
-            proof_decl! {assert(old(self).delivered(*self,i as int,contracts@[i as int],t,free@,roots@[i as int]));}
+            plans.push(FramePlan {
+                registers,
+                result,
+                boundary,
+            });
+            proof_decl! {assert(self.delivered(i as int,d,free@,plans@[i as int]));}
         }
-        roots
+        plans
     }
 
     #[cfg(test)]

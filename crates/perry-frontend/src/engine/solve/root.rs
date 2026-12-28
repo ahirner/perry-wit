@@ -11,7 +11,8 @@ pub(super) enum Conversion {
     Adapt,
 }
 
-pub(super) struct ExportRoot {
+pub(super) struct FramePlan {
+    pub(super) registers: Vec<Decision>,
     pub(super) result: Decision,
     pub(super) boundary: Option<(TypeListId, Conversion)>,
 }
