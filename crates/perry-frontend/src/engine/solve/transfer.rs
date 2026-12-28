@@ -6,11 +6,12 @@ use crate::engine::{
         binding::Origin,
         events::Fact,
         export_root,
+        member::Access,
         property::{Members, Part, Property, Provenance, Value},
         sites::Actuals,
         subscriptions::Subscriptions,
     },
-    types::{IdxVec, InstanceId, OriginId, Ty, TypeListId},
+    types::{IdxVec, InstanceId, OriginId, Ty, TypeListId, TypeTable},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -68,8 +69,22 @@ pub(super) struct ListResult {
 
 pub(super) struct Effects<'a> {
     pub(super) seeds: &'a [(InventoryId, Value)],
-    pub(super) binding: Binding<'a, InventoryId>,
-    pub(super) summary: &'a [Action],
+    pub(super) rules: Rules<'a>,
+}
+
+pub(super) enum Rules<'a> {
+    Body(Binding<'a, InventoryId>, &'a [Action]),
+    Member(Access, &'a [Access], &'a TypeTable),
+}
+
+impl Rules<'_> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == self.count()))]
+    fn len(&self) -> usize {
+        match self {
+            Self::Body(_, xs) => xs.len(),
+            Self::Member(_, xs, _) => xs.len(),
+        }
+    }
 }
 
 impl Transfer {
@@ -143,23 +158,31 @@ impl Transfer {
         proof_decl! { closure(*old(self), *self, None, Some((source,Key::Value(value)))); }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(ok => requires old(self).bound(binding.env()), old(readers).ready(), ensures old(self).applied(*final(self), binding.env(), action, ok), old(self).informs(*old(readers), old(ready)@, *final(self), *final(readers), final(ready)@)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(ok => requires old(self).accepts_rules(*rules), i < rules.count(),old(readers).ready(), ensures old(self).executed(*final(self),*rules,i as int,ok),old(self).informs(*old(readers),old(ready)@,*final(self),*final(readers),final(ready)@)))]
     #[must_use]
-    pub(super) fn apply_summary(
+    fn apply_summary(
         &mut self,
-        binding: &Binding<'_, InventoryId>,
-        action: Action,
+        rules: &Rules<'_>,
+        i: usize,
         readers: &mut Subscriptions,
         ready: &mut Worklist,
     ) -> bool {
-        let Some(flow) = binding.apply_summary(action) else {
-            return false;
+        let flow = match rules {
+            Rules::Body(binding, actions) => match binding.apply_summary(actions[i]) {
+                None => return false,
+                Some(f) => f,
+            },
+            Rules::Member(site, peers, types) => match site.connect(peers[i], types) {
+                None => return true,
+                Some(f) => f,
+            },
         };
-        proof_decl! { assert(requires_flow(action,binding.env(),flow.source,flow.target)); }
+        proof_decl! { assert(rules.edge(i as int,flow.source,flow.target)); }
         self.subscribe(flow.source, flow.target, readers, ready);
         proof_decl! { closure(*old(self), *self, Some((flow.source,flow.target)), None); }
         true
     }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).stable(), old(self).settled(slot), old(readers).ready(), ensures old(self).observed(*final(self),slot,out), final(readers).ready(), final(readers).active_site == old(readers).active_site, forall |f:Fact| old(readers).readers(f).subset_of(#[trigger] final(readers).readers(f)), final(readers).readers(Fact::Inventory(slot)).contains(old(readers).current(owner))))]
     pub(super) fn observe(
         &mut self,
@@ -198,7 +221,12 @@ impl Transfer {
             thrown: pair.target,
             escaped: pair.target,
         };
-        if !self.apply_summary(&binding, Action::Write(0, 1), readers, ready) {
+        if !self.apply_summary(
+            &Rules::Body(binding, &[Action::Write(0, 1)]),
+            0,
+            readers,
+            ready,
+        ) {
             return Evidence::Mixed;
         }
         self.observe(pair.source, owner, readers)
@@ -252,7 +280,7 @@ impl Transfer {
 
 impl Transfer {
     #[must_use]
-    #[cfg_attr(verus_keep_ghost, verus_spec(ok => requires old(self).inputs(e),old(readers).ready(), ensures ok == e.complete(e.summary.len() as int), ok ==> old(self).ran(*final(self),e,e.seeds.len() as int,e.summary.len() as int), old(self).informs(*old(readers),old(ready)@,*final(self),*final(readers),final(ready)@)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(ok => requires old(self).inputs(e),old(readers).ready(), ensures ok == e.complete(e.rules.count() as int), ok ==> old(self).ran(*final(self),e,e.seeds.len() as int,e.rules.count() as int), old(self).informs(*old(readers),old(ready)@,*final(self),*final(readers),final(ready)@)))]
     pub(super) fn apply(
         &mut self,
         e: Effects<'_>,
@@ -268,9 +296,9 @@ impl Transfer {
             proof_decl! { start.add_seed(prior,*self,e,i as int); }
         }
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant start.ran(*self,e,e.seeds.len() as int,i as int),start.informs(*old(readers),old(ready)@,*self,*readers,ready@)))]
-        for i in 0..e.summary.len() {
+        for i in 0..e.rules.len() {
             proof_decl! { let ghost prior = *self; }
-            if !self.apply_summary(&e.binding, e.summary[i], readers, ready) {
+            if !self.apply_summary(&e.rules, i, readers, ready) {
                 return false;
             }
             proof_decl! { start.add_action(prior,*self,e,i as int); }

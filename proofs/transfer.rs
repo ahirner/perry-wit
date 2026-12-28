@@ -287,13 +287,36 @@ impl Transfer {
         &&& forall |i:int| 0 <= i < b.places.len() ==> self.settled(#[trigger] b.places[i])
     }
 
-    pub(super) closed spec fn applied(self, z: Self, b: Env<InventoryId>, a: Action, ok: bool) -> bool {
-        &&& ok == defined(a,b.places.len())
+    spec fn accepts_rules(self,r:Rules) -> bool {
+        &&& self.stable()
+        &&& match r {
+            Rules::Body(b,_) => self.bound(b.env()),
+            Rules::Member(site,peers,_) => self.settled(site.at()) && forall |i:int| 0<=i<peers.len() ==> self.settled((#[trigger] peers@[i]).at()),
+        }
+    }
+
+    spec fn executed(self,z:Self,r:Rules,i:int,ok:bool) -> bool {
+        &&& ok == r.defined_at(i)
         &&& if ok {
-            &&& forall |s:InventoryId,t:InventoryId| #[trigger] z.linked(s,t) <==> self.linked(s,t) || requires_flow(a,b,s,t)
+            &&& forall |s:InventoryId,t:InventoryId| #[trigger] z.linked(s,t) <==> self.linked(s,t) || r.edge(i,s,t)
             &&& answer(self.values(),z.edges(),z.values())
-            &&& z.bound(b) && z.rows@.len() == self.rows@.len()
+            &&& z.stable() && z.rows@.len() == self.rows@.len()
         } else { z == self }
+    }
+}
+
+impl Rules<'_> {
+    pub(super) closed spec fn count(self) -> nat {
+        match self { Rules::Body(_,a) => a@.len(), Rules::Member(_,p,_)=>p@.len() }
+    }
+    spec fn defined_at(self, i:int) -> bool {
+        match self { Rules::Body(b,a) => defined(a@[i],b.places@.len()), Rules::Member(..) => true }
+    }
+    spec fn edge(self,i:int,s:InventoryId,t:InventoryId) -> bool {
+        match self {
+            Rules::Body(b,a) => requires_flow(a@[i],b.env(),s,t),
+            Rules::Member(a,p,types) => a.pair(p@[i],types,s,t),
+        }
     }
 }
 }
@@ -374,19 +397,19 @@ impl Transfer {
 verus! {
 impl Effects<'_> {
     pub(super) closed spec fn complete(self,n:int) -> bool {
-        forall |i:int| 0 <= i < n ==> defined(#[trigger] self.summary@[i],self.binding.places@.len())
+        forall |i:int| 0 <= i < n ==> #[trigger] self.rules.defined_at(i)
     }
     spec fn seeds_at(self,n:int) -> ISet<PairValue> {
         ISet::new(|p:PairValue| exists |i:int| 0 <= i < n && #[trigger] self.seeds@[i] == p)
     }
     spec fn needs(self,n:int,s:InventoryId,t:InventoryId) -> bool {
-        exists |i:int| 0 <= i < n && requires_flow(#[trigger] self.summary@[i],self.binding.env(),s,t)
+        exists |i:int| 0 <= i < n && #[trigger] self.rules.edge(i,s,t)
     }
 }
 type PairValue = (InventoryId,Value);
 impl Transfer {
     pub(super) closed spec fn inputs(self,e:Effects) -> bool {
-        &&& self.bound(e.binding.env())
+        &&& self.accepts_rules(e.rules)
         &&& forall |i:int| 0 <= i < e.seeds.len() ==> self.settled((#[trigger] e.seeds@[i]).0)
     }
     pub(super) closed spec fn ran(self,z:Self,e:Effects,n:int,m:int) -> bool {
@@ -408,12 +431,12 @@ impl Transfer {
         assert(self.values().union(e.seeds_at(i+1)) =~= self.values().union(e.seeds_at(i)).union(k));
     }
     proof fn add_action(self,p:Self,z:Self,e:Effects,i:int)
-        requires 0 <= i < e.summary.len(), self.ran(p,e,e.seeds.len() as int,i),
-            p.applied(z,e.binding.env(),e.summary@[i],true),
+        requires 0 <= i < e.rules.count(), self.ran(p,e,e.seeds.len() as int,i),
+            p.executed(z,e.rules,i,true),
         ensures self.ran(z,e,e.seeds.len() as int,i+1),
     {
         assert forall |s:InventoryId,t:InventoryId| #[trigger] z.linked(s,t) <==> self.linked(s,t) || e.needs(i+1,s,t) by {
-            assert(e.needs(i+1,s,t) <==> (e.needs(i,s,t) || requires_flow(e.summary@[i],e.binding.env(),s,t)));
+            assert(e.needs(i+1,s,t) <==> (e.needs(i,s,t) || e.rules.edge(i,s,t)));
         }
         let base=self.values().union(e.seeds_at(e.seeds.len() as int));
         assert(p.edges().subset_of(z.edges()));

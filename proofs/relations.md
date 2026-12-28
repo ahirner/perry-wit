@@ -56,6 +56,20 @@ The external contracts are the normalization of Perry HIR operations and call ta
 
 The exact case starts with a stored value whose origins all read the same element slot. The read and the destination must name inputs of the same body. A fixed parameter or receiver resolves to a single actual object. Two aliases share a row. A copy to a distinct object adds a directed edge between rows. A spread leaves earlier argument positions intact.
 
-The graph carries types of present elements. The storage solver tracks null and undefined separately. A unique observation can refine a copy. Mixed observations or an unbound name leave it to the general solver. At a list export, the returned object must own the observed row, its single element type must match and its layout must agree with the WIT result. Otherwise a tracked list needs an adapter.
+Each distinct observation must remain in the graph, including null, undefined and absence. An empty row is pending. A mixed row has no single-element witness. At a list export, the returned object must own the observed row, its single element type must match and its layout must agree with the WIT result. Otherwise a tracked list needs an adapter.
 
-The proof assumes the name lookup covers the recorded HIR loads, row numbers identify the supplied objects, and the solver publishes each relevant write. It proves closure and notifications once a seed or edge enters the graph. The general solver handles ambiguous targets, captured receivers and exposed objects. Its fallback and the emission of adapter code remain outside this proof.
+The element operation assumes a complete set of loads and a consistent map from objects to rows. The list operation assumes the identity and required layout. Neither has a producer yet. Mixed observations need a covering representation. Ambiguous targets, captured receivers and exposed objects need explicit effects or conservative widening. These cases and adapter execution are open.
+
+## From HIR to edges
+
+A register holds observations. A member instruction also identifies its lookup base, receiver, key and operand. A call maps every register, including the register of a computed key, through one frame. It has separate normal and exceptional exits. Repeated argument positions can map to one register. A callee's writable parameter is a local copy.
+
+A data read looks up an object at the base. An ordinary data write stores on the receiver. A setter is looked up on the base and called with the receiver. The distinction matters for inherited properties. A fixed key is its own observation. A computed key comes from the bound key register. Both the object and key are dependencies, even when one has no observations yet.
+
+For every writer and reader, add a flow from the written value to the read result exactly when a common object and overlapping keys witness that pair. Match within the same descriptor part. A reader installed later sees earlier writes, and a writer installed later reaches earlier readers. An alias contributes another way to witness the same edge. Direct calls instantiate the callee's operations in the caller's frame. Recursion closes a cycle on an existing frame.
+
+## Types and representation
+
+A type denotes a set of possible values. Inclusion orders these sets. Joining observations takes their union. An absent field contributes an absence observation only for shapes that lack the field. A missing observation during iteration contributes nothing. Object names remain independent of this order.
+
+A machine representation covers a set when every member has a valid encoding in that representation. An unguarded operation requires the same interpretation for all covered inputs. Widening may enlarge a set, and must preserve every previous observation. A representation decision on the enlarged set must cover the enlargement. If there is no such common specialized operation, use the general representation or guard the operation. A source declaration describes a requested view. It supplies no observation of a guest computation.

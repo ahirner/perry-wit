@@ -4,6 +4,7 @@ mod events;
 mod ir;
 mod kernel;
 mod log;
+mod member;
 mod origins;
 mod output;
 mod property;
