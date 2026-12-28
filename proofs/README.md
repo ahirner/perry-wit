@@ -8,9 +8,10 @@ Direct calls and ordinary member effects run to closure for a subset of HIR. Exp
 
 | Path | Open work |
 | --- | --- |
-| `Program::seed` | Complete WIT projections and resource bindings. Record inputs still use wire names for fields. |
+| `Program::seed` | Complete WIT projections and resource bindings. Field registration covers a supplied record field. Traversal must still supply all fields and each owning object. |
 | `Program::evaluate` | Cover indirect calls, captures, descriptors, arithmetic, remaining control flow and implicit effects. Prove the recursion strategy and the driver reach closure. |
 | Dynamic inputs | Supply explicit conservative observations when the HIR leaves an operand open. A missing register is an internal error. |
+| Layout selection | Connect the verified bound and record product to storage, union and guard choices. Class layouts and coercion still make independent decisions. |
 | `Program::export` | Supply the returned identity, evidence row and required layout for each WIT declaration. |
 | `Program::emit` | Supply result and local storage to MIR from closed facts. An unresolved binding cannot use a declaration as evidence. |
 
@@ -23,7 +24,11 @@ Direct calls and ordinary member effects run to closure for a subset of HIR. Exp
 | [Monotone updates](../runtime/abi/src/join.rs) | R2 | `is_subset_of` tests the order. `advance` stores the least join and reports whether the value changed. | Checked instances include intervals, integers, absence, delivery phases, widths, demand and their optional forms. |
 | [Integer coverage](numeric.rs) | R2 | Coverage selects the narrowest fitting 8, 16, 32 or 64-bit integer, preferring unsigned for nonnegative intervals. It returns `None` exactly when none fits. The envelope is the largest interval that stays inside every integer range containing the input. | The use of the envelope by MIR widening remains open. |
 | [Integer joins](numeric.rs) | R2 | `exact_common` returns the least integer range containing both domains when one exists. The wrapping order places `U64` above every integer. | The caller chooses between value preservation and wrapping. |
-| [Record fields](records.rs) | R2 | On equal-length records, the loop matches field names, optionality and mutability, calls the table on both types and rebuilds in left-field order. | The [adapter](adapters.rs) assumes pairing, recursive join and interning. This does not prove a type order or a least join. Matching completeness requires unique names on the right. |
+| [Value order](domain.rs) | R2 | A bound orders the value class and an optional literal or layout refinement. The least join keeps precisely the shared refinements. A property read preserves null and converts missing to undefined. Explicit widening covers all previous values. | The caller supplies the growth signal and the input bounds. |
+| [Alternatives](unions.rs) | R3 | `TypeTable::join` produces exactly the union of the two input sets. Empty rows contribute no alternatives. Inclusion checks every source alternative against a covering destination. | Raw type and list interning, ordering in binary search and single-element slices use [storage contracts](adapters.rs). Structural subtyping of distinct record identities is outside this check. |
+| [Common bound](values.rs) | R3 | [Observation](kind.rs) classifies each stored type, retaining the literal or layout ID. Folding the alternatives yields the least common bound. An integer double must fit i32 and preserve the sign of zero. | The classifier takes the stored kind and its ID. It does not resolve source names or authorize arithmetic rewrites. |
+| [Record fields](records.rs) | R3 | For supplied closed shapes, `merge_records` includes every key once. Each key retains its possible values, omissions and read-only constraints. Following a finite path through its alternatives reaches exactly the leaves reachable from the original rows, even on a cyclic graph. | Field and type IDs must refer to existing entries. The interner appends immutable rows. Selection of the input shapes and generation of field loads remain open. |
+| [Boundary policy](domain.rs) | R2 | Empty observations stay pending. Direct guest access requires inclusion. WIT access requires validation. | Selection of the requested view, guard execution and boundary validation remain open. |
 | [Absence tests](absence.rs) | R2 | A branch retains exactly the admitted states consistent with its test. Strict tests group omitted values with `undefined`. Loose tests also include `null`. | MIR supplies the input states and the branch outcome. |
 
 ### Representation
@@ -163,8 +168,13 @@ These are checks on the named operations. The last column names the contract exp
 | `Interval::coverage` | Use the unsigned range as the envelope where a signed integer also fits | Integer coverage |
 | `Integer::exact_common` | Ignore the left operand’s range | Integer joins |
 | `Absence::refine` | Keep all states after a false loose test | Absence tests |
-| `join_records` | Join the left field type with itself | Record fields |
-| `paired_records` | Pair fields that differ in optionality | Record fields |
+| `TypeTable::collect_field` | Read a different key or reverse the optional flag | Record fields |
+| `TypeTable::projected_field` | Lose a read-only or missing alternative | Record fields |
+| `TypeTable::join` | Keep only the left input when IDs differ | Alternatives |
+| `Bound::join` | Retain disagreeing refinements | Value order |
+| `Values::read` | Drop undefined when reading a missing key | Value order |
+| `fits_i32` | Accept the next larger exponent | Common bound |
+| `Values::access` | Treat a nonempty input as pending | Boundary policy |
 | `Elements::capacity` | Omit the header from the limit | Array capacity |
 | `ArrayExtent::dense` | Accept an unknown extent | Dense arrays |
 | `StringUnit::extend` | Truncate the total to 32 bits before comparing it | String length |

@@ -1,94 +1,114 @@
-use super::{Ty, TyKind, TypeTable, algebra};
-use perry_mir::{ValueKind, join::Monotone};
+use super::{Ty, TyKind, TypeListId, TypeTable};
+use perry_mir::join::Monotone;
 
-pub(super) fn flatten(types: &TypeTable, out: &mut Vec<Ty>, members: &[Ty]) {
-    out.clear();
-    for member in members {
-        for &ty in types.alternatives(member) {
-            add(out, ty);
+#[cfg_attr(verus_keep_ghost, verus_spec(requires ordered(old(out)@), ensures ordered(final(out)@), final(out)@.to_set()==old(out)@.to_set().insert(ty)))]
+pub(super) fn insert_type(out: &mut Vec<Ty>, ty: Ty) {
+    if let Err(i) = out.binary_search(&ty) {
+        out.insert(i, ty);
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(requires ordered(old(out)@), ensures ordered(final(out)@), final(out)@.to_set()==old(out)@.to_set().union(items@.to_set())))]
+pub(super) fn extend(out: &mut Vec<Ty>, items: &[Ty]) {
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant ordered(out@),out@.to_set()==old(out)@.to_set().union(items@.take(i as int).to_set())))]
+    for i in 0..items.len() {
+        insert_type(out, items[i]);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! { assert(items@.take(i+1)==items@.take(i as int).push(items@[i as int])); }
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_decl! { assert(items@.take(items@.len() as int)==items@); }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(id => ensures final(t).atoms(id).to_set()==items@.to_set(),
+    old(t).data.unchanged(final(t).data), id==Ty::NEVER || items@.to_set().contains(id) || id.0<final(t).data.count()))]
+pub(super) fn intern(t: &mut TypeTable, items: &[Ty]) -> Ty {
+    if items.is_empty() {
+        return Ty::NEVER;
+    }
+    if items.len() == 1 && !items[0].is_empty() && !matches!(t.kind(items[0]), TyKind::Union(_)) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! { assert(items@ == seq![items@[0]]); }
+        return items[0];
+    }
+    let span = t.type_list(items);
+    t.intern_kind(TyKind::Union(span))
+}
+
+impl TypeTable {
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures ordered(final(out)@),final(out)@.to_set()==self.data.flatten(members@)))]
+    fn flatten_into(&self, out: &mut Vec<Ty>, members: &[Ty]) {
+        out.clear();
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant ordered(out@),out@.to_set()==self.data.flatten(members@.take(i as int))))]
+        for i in 0..members.len() {
+            extend(out, self.alternatives(&members[i]));
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                assert(members@.take(i+1).drop_last()==members@.take(i as int));
+                assert(members@.take(i+1).last()==members@[i as int]);
+            }
         }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! { assert(members@.take(members@.len() as int)==members@); }
     }
-}
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Family {
-    Absent,
-    Value,
-    Cell,
-    Promise,
-}
-
-fn reduce(t: &mut TypeTable, members: &mut Vec<Ty>) -> Ty {
-    if let Some(&top @ (Ty::OPEN | Ty::DYNAMIC)) = members.first() {
-        return top;
+    #[cfg_attr(verus_keep_ghost, verus_spec(id => ensures final(self).atoms(id).to_set()==old(self).data.flatten(members@)))]
+    pub(crate) fn union(&mut self, members: &[Ty]) -> Ty {
+        let mut flat = Vec::new();
+        std::mem::swap(&mut flat, &mut self.scratch);
+        self.flatten_into(&mut flat, members);
+        let id = intern(self, &flat);
+        self.scratch = flat;
+        id
     }
-    let mut family = Family::Absent;
-    let (mut number, mut boolean, mut regex) = (Ty::NEVER, Ty::NEVER, None);
-    let mut kept = 0;
-    for i in 0..members.len() {
-        let ty = members[i];
-        let kind = t.kind(ty);
-        family = match (family, kind.is_promise()) {
-            _ if ty.absence().is_some() => family,
-            (Family::Value, true) | (Family::Cell | Family::Promise, false) => return Ty::DYNAMIC,
-            (_, false) => Family::Value,
-            (Family::Promise, true) if matches!(kind, TyKind::Promise(..)) => return Ty::DYNAMIC,
-            (Family::Promise, true) => family,
-            _ if matches!(kind, TyKind::Promise(..)) => Family::Promise,
-            _ => Family::Cell,
-        };
-        if let TyKind::Regex(shape) = kind {
-            regex = regex.join(Some(shape));
-            continue;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(id => ensures final(self).atoms(id).to_set()==old(self).data.flatten(old(self).members(span))))]
+    pub(crate) fn union_span(&mut self, span: TypeListId) -> Ty {
+        let mut flat = Vec::new();
+        std::mem::swap(&mut flat, &mut self.scratch);
+        self.flatten_into(&mut flat, self.ty_slice(span));
+        let id = intern(self, &flat);
+        self.scratch = flat;
+        id
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(id => ensures final(self).atoms(id).to_set()==old(self).atoms(a).to_set().union(old(self).atoms(b).to_set())))]
+    pub(crate) fn join(&mut self, a: Ty, b: Ty) -> Ty {
+        if a == b {
+            return a;
         }
-        let group = match kind.scalar() {
-            Some(ValueKind::Number) => Some(&mut number),
-            Some(ValueKind::Boolean) => Some(&mut boolean),
-            _ => None,
-        };
-        if let Some(group) = group
-            && let Some(joined) = algebra::immediate(t, *group, ty)
-        {
-            *group = joined;
-        } else {
-            members[kept] = ty;
-            kept += 1;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            reveal_with_fuel(crate::adapters::TypeData::flatten,3);
+            assert(seq![a,b].drop_last() == seq![a]);
+            assert(seq![a].drop_last() == Seq::<Ty>::empty());
         }
+        self.union(&[a, b])
     }
-    members.truncate(kept);
-    add(members, number);
-    add(members, boolean);
-    if let Some(shape) = regex {
-        add(members, t.regex(shape));
-    }
-    intern(t, members)
-}
 
-pub(super) fn intern(t: &mut TypeTable, members: &[Ty]) -> Ty {
-    match members.len() {
-        0 => Ty::NEVER,
-        1 => members[0],
-        _ => {
-            let span = t.type_list(members);
-            t.intern_kind(TyKind::Union(span))
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.accepts_atom(self.atoms(wide),a)))]
+    fn admits(&self, wide: Ty, a: Ty) -> bool {
+        let options = self.alternatives(&wide);
+        let item = self.kind(a).observation(a);
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant forall |j:int| 0<=j<i ==> !self.admits_type(a,#[trigger] options@[j])))]
+        for i in 0..options.len() {
+            let b = options[i];
+            if item.is_subset_of(self.kind(b).observation(b)) {
+                return true;
+            }
         }
+        false
     }
-}
 
-pub(super) fn insert_type(members: &mut Vec<Ty>, ty: Ty) {
-    if let Err(i) = members.binary_search(&ty) {
-        members.insert(i, ty);
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.includes(wide, narrow)))]
+    pub(crate) fn covers_alternatives(&self, wide: Ty, narrow: Ty) -> bool {
+        let inputs = self.alternatives(&narrow);
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant forall |j:int| 0<=j<i ==> self.accepts_atom(self.atoms(wide),#[trigger] inputs@[j])))]
+        for i in 0..inputs.len() {
+            if !self.admits(wide, inputs[i]) {
+                return false;
+            }
+        }
+        true
     }
-}
-
-fn add(members: &mut Vec<Ty>, ty: Ty) {
-    if !matches!(ty, Ty::BOTTOM | Ty::NEVER) {
-        insert_type(members, ty);
-    }
-}
-
-pub(super) fn finish(t: &mut TypeTable, mut members: Vec<Ty>) -> Ty {
-    let result = reduce(t, &mut members);
-    t.scratch = members;
-    result
 }

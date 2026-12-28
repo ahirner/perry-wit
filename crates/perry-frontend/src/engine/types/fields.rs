@@ -14,12 +14,6 @@ impl Ty {
     }
 }
 
-pub(crate) struct Contents {
-    pub(super) reference: bool,
-    pub(super) function: bool,
-    pub(in crate::engine) absent: Option<Absence>,
-}
-
 pub(super) fn with_absences(t: &mut TypeTable, ty: Ty, states: Option<Absence>) -> Ty {
     match states {
         None => ty,
@@ -27,31 +21,5 @@ pub(super) fn with_absences(t: &mut TypeTable, ty: Ty, states: Option<Absence>) 
         Some(Absence::Undefined) => t.union(&[ty, Ty::VOID]),
         Some(Absence::Null) => t.union(&[ty, Ty::NULL]),
         Some(Absence::Both) => t.union(&[ty, Ty::VOID, Ty::NULL]),
-    }
-}
-
-pub(in crate::engine) fn field_storage(types: &mut TypeTable, initial: Ty, stored: Ty) -> Ty {
-    if stored == Ty::BOTTOM || initial == stored || initial == Ty::DYNAMIC {
-        return initial;
-    }
-    if initial == Ty::BOTTOM {
-        return stored;
-    }
-    if types.kind(initial).is_array() && types.kind(stored).is_array() {
-        return initial;
-    }
-    let current = types.contents(initial);
-    let incoming = types.contents(stored);
-    let layout = if current.reference {
-        with_absences(types, initial, incoming.absent)
-    } else {
-        initial
-    };
-    if types.covers_alternatives(layout, stored) {
-        layout
-    } else if current.reference != incoming.reference || current.function || incoming.function {
-        Ty::DYNAMIC
-    } else {
-        types.join(layout, stored)
     }
 }

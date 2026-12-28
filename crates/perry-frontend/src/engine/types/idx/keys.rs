@@ -69,13 +69,5 @@ id_type!(
     ArmsId,
 );
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(crate) struct ObjectProp {
-    pub(crate) name: NameId,
-    pub(crate) ty: Ty,
-    pub(crate) optional: bool,
-    pub(crate) readonly: bool,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct ClassId(pub(crate) u32);

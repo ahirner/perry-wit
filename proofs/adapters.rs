@@ -1,4 +1,17 @@
 #![verus::trusted]
+pub(crate) mod shapes { pub(crate) type TypeName = u32; }
+pub(crate) mod source { pub(crate) use crate::ClassId; }
+pub(crate) type CasesId = u32;
+pub(crate) type ClassInstId = u32;
+pub(crate) type FuncIdentity = u32;
+pub(crate) type PropertiesId = u32;
+pub(crate) type RegexShape = u32;
+#[vstd::prelude::verus_verify]
+mod forms {
+    use vstd::prelude::*;
+    include!("../crates/perry-frontend/src/engine/types/idx/kind.rs");
+}
+pub(crate) use forms::{TyKind,CellKind,ObjectProp};
 use vstd::{prelude::*, std_specs::core::IndexSpecImpl};
 use std::marker::PhantomData;
 
@@ -93,6 +106,7 @@ impl BitSet {
 
 pub uninterp spec fn before<T>(a: T, b: T) -> bool;
 pub open spec fn ordered<T>(s: Seq<T>) -> bool { forall |i: int, j: int| 0 <= i < j < s.len() ==> #[trigger] s[i] == #[trigger] s[j] || before(s[i], s[j]) }
+pub assume_specification<T>[std::slice::from_ref](x:&T) -> (s:&[T]) ensures s@==seq![*x];
 pub assume_specification<T: Ord>[ <[T]>::binary_search ](s: &[T], x: &T) -> (r: Result<usize, usize>)
     requires ordered(s@),
     ensures match r {
@@ -101,21 +115,27 @@ pub assume_specification<T: Ord>[ <[T]>::binary_search ](s: &[T], x: &T) -> (r: 
     };
 }
 verus! {
-impl Ty {
-    pub const BOTTOM: Self = Ty(0);
-    pub const DYNAMIC: Self = Ty(2);
-    pub const NEVER: Self = Ty(3);
-    pub const VOID: Self = Ty(4);
-    pub const NULL: Self = Ty(5);
-    pub const BOOLEAN: Self = Ty(6);
-    pub const STRING: Self = Ty(10);
-}
 pub struct ShapeReads;
 
 #[verifier::external_body]
-pub struct TypeTable;
-#[derive(Clone, Copy)]
-pub enum TyKind { Object { props: u32, index: Option<Ty> }, ClassInst(u32), Literal(u32), Other }
+pub struct TypeData;
+pub struct TypeTable { pub scratch:Vec<Ty>, pub data:TypeData }
+impl TypeData {
+    pub(crate) uninterp spec fn count(self) -> nat;
+    pub(crate) open spec fn retains(self,z:Self) -> bool {
+        &&& self.count()<=z.count()
+        &&& forall |t:Ty| t.0<self.count() ==> {
+            &&& #[trigger] z.form(t)==self.form(t)
+            &&& self.form(t) matches TyKind::Union(i) ==> self.members(i)==z.members(i)
+        }
+    }
+    pub(crate) open spec fn unchanged(self,z:Self) -> bool {
+        self.retains(z) && forall |p:PropertiesId| #[trigger] z.props(p)==self.props(p)
+    }
+    pub(crate) uninterp spec fn props(self,id:PropertiesId) -> Seq<ObjectProp>;
+    pub(crate) uninterp spec fn form(self, ty:Ty) -> TyKind;
+    pub(crate) uninterp spec fn members(self, span:TypeListId) -> Seq<Ty>;
+}
 impl TypeTable {
     pub uninterp spec fn spelling(&self, name: NameId) -> Seq<u8>;
     #[verifier::external_body]
@@ -127,7 +147,26 @@ impl TypeTable {
     #[verifier::external_body]
     pub fn numeric(&self, name: NameId) -> bool returns numeral(self.spelling(name)) { unimplemented!() }
     #[verifier::external_body]
-    pub fn kind(&self, ty: Ty) -> TyKind { unimplemented!() }
+    pub(crate) fn object_slice(&self, p:PropertiesId) -> (s:&[ObjectProp]) ensures s@==self.data.props(p) { unimplemented!() }
+    #[verifier::external_body]
+    pub(crate) fn intern_properties(&mut self, props:&[ObjectProp]) -> (id:PropertiesId)
+        ensures final(self).data.props(id)==props@, old(self).data.retains(final(self).data)
+    { unimplemented!() }
+    pub(crate) open spec fn form(&self, ty:Ty) -> TyKind { self.data.form(ty) }
+    pub(crate) open spec fn members(&self, span:TypeListId) -> Seq<Ty> { self.data.members(span) }
+    #[verifier::external_body]
+    pub(crate) fn type_list(&mut self, s:&[Ty]) -> (span:TypeListId)
+        ensures final(self).members(span)==s@, old(self).data.unchanged(final(self).data)
+    { unimplemented!() }
+    #[verifier::external_body]
+    pub(crate) fn intern_kind(&mut self, form:TyKind) -> (ty:Ty)
+        ensures final(self).form(ty)==form, old(self).data.unchanged(final(self).data),ty.0<final(self).data.count(), form matches TyKind::Union(s) ==>
+            ty!=Ty::BOTTOM && ty!=Ty::NEVER && final(self).members(s)==old(self).members(s)
+    { unimplemented!() }
+    #[verifier::external_body]
+    pub(crate) fn kind(&self, ty: Ty) -> TyKind returns self.form(ty) { unimplemented!() }
+    #[verifier::external_body]
+    pub(crate) fn ty_slice(&self, span:TypeListId) -> (s:&[Ty]) ensures s@==self.members(span) { unimplemented!() }
     #[verifier::external_body]
     pub fn intern_symbol(&mut self, ctx: &context::Context, name: u32) -> NameId { unimplemented!() }
 }
@@ -174,30 +213,7 @@ impl<T> HSet<T> {
 }
 pub mod utils { pub mod table { pub use super::super::HSet; } }
 verus! {
-#[derive(Clone, Copy, PartialEq, Eq, StructuralEq)]
-pub struct ObjectProp { pub name: NameId, pub ty: Ty, pub optional: bool, pub readonly: bool }
-impl TypeTable {
-    pub uninterp spec fn fields(&self, ty: Ty) -> Option<Seq<ObjectProp>>;
-    pub uninterp spec fn pairs(&self, a: Ty, b: Ty, widen: bool) -> bool;
-    pub uninterp spec fn joins(&self, a: Ty, b: Ty, j: Ty) -> bool;
-    pub open spec fn grows(&self, z: &Self) -> bool {
-        &&& forall |t: Ty| (#[trigger] self.fields(t)).is_some() ==> z.fields(t) == self.fields(t)
-        &&& forall |a: Ty, b: Ty, j: Ty| self.joins(a, b, j) ==> #[trigger] z.joins(a, b, j)
-    }
-    #[verifier::external_body]
-    pub fn record_fields(&self, ty: Ty) -> (out: Option<&[ObjectProp]>)
-        ensures match out { Some(f) => self.fields(ty) == Some(f@), None => self.fields(ty).is_none() }
-    { unimplemented!() }
-    #[verifier::external_body]
-    pub fn pairable(&self, a: Ty, b: Ty, widen: bool) -> bool returns self.pairs(a, b, widen) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn join(&mut self, a: Ty, b: Ty) -> (j: Ty) ensures old(self).grows(final(self)), final(self).joins(a, b, j) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn rebuild_record(&mut self, ty: Ty, fields: &[ObjectProp]) -> (out: Ty)
-        ensures old(self).grows(final(self)), final(self).fields(out) == Some(fields@)
-    { unimplemented!() }
-}
-#[derive(Clone, Copy, PartialEq, Eq, StructuralEq)]
+#[derive(Clone, Copy, PartialEq, Eq, StructuralEq, Hash, Debug)]
 pub struct TypeHandle(u32);
 #[derive(Clone, Copy)]
 pub struct RecordType;

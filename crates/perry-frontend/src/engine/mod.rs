@@ -399,9 +399,10 @@ impl<'s> InstancePlans<'s> {
 
 #[cfg(test)]
 mod tests {
-    use super::types::{TemplateId, Ty, TypeTable};
+    use super::types::{TemplateId, Ty, TyKind, TypeTable};
     use crate::Absence;
     use perry_hir::types::Type as HirType;
+    use perry_mir::join::Monotone;
     use pliron::context::Context;
     use std::collections::BTreeMap;
 
@@ -457,8 +458,19 @@ mod tests {
             global: None,
             captures,
         });
-        let optional = table.union(&[common, Ty::VOID]);
-        assert_eq!(table.union(&[single, Ty::VOID, pattern]), optional);
+        let optional = table.union(&[single, Ty::VOID, pattern]);
+        let (defined, absent) = table.strip_nullish(optional);
+        assert_eq!(absent, Some(Absence::Undefined));
+        let shapes = table
+            .alternatives(&defined)
+            .iter()
+            .map(|&id| match table.kind(id) {
+                TyKind::Regex(shape) => shape,
+                _ => panic!("lost a regular expression"),
+            })
+            .reduce(Monotone::join)
+            .unwrap();
+        assert_eq!(table.regex(shapes), common);
 
         let a = table.property("a", Ty::NUMBER, false);
         let b = table.property("b", Ty::STRING, false);
@@ -470,8 +482,19 @@ mod tests {
         let pending = table.promise_rejecting(Ty::NULL, Ty::NUMBER);
         let resolved = table.promise_rejecting(nullable, Ty::STRING);
         let joined = table.promise_rejecting(nullable, u1);
-        assert_eq!(table.join(pending, resolved), joined);
-        assert_eq!(table.join(resolved, pending), joined);
+        let both = table.join(pending, resolved);
+        assert_eq!(table.join(resolved, pending), both);
+        let (values, reasons): (Vec<_>, Vec<_>) = table
+            .alternatives(&both)
+            .iter()
+            .map(|&id| match table.kind(id) {
+                TyKind::Promise(value, reason) => (value, reason),
+                _ => panic!("lost a promise"),
+            })
+            .unzip();
+        let value = table.union(&values);
+        let reason = table.union(&reasons);
+        assert_eq!(table.promise_rejecting(value, reason), joined);
 
         let hir_u = HirType::Union(vec![HirType::String, HirType::Number, HirType::Void]);
         let interned = table.intern_hir(&ctx, &hir_u, true);

@@ -14,6 +14,7 @@ mod constants;
 mod control;
 mod counted_loops;
 mod diagnostics;
+pub mod domain;
 mod effects;
 mod exceptions;
 mod facts;

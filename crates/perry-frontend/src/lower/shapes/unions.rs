@@ -195,7 +195,7 @@ impl Shapes<'_, Preparing<'_>> {
                 continue;
             }
             let arms = groups.set_members(first);
-            let layout = self.merge_fields(arms);
+            let layout = self.types.source.merge_records(arms);
             for &arm in arms {
                 self.types.source.set_record_layout(arm, layout);
             }
@@ -234,29 +234,6 @@ impl Shapes<'_, Preparing<'_>> {
                 !field.optional && matches!(types.kind(field.ty), TyKind::Literal(label) if labels.insert(label))
             })
         })
-    }
-
-    fn merge_fields(&mut self, records: &[PropertiesId]) -> PropertiesId {
-        let types = &mut self.types.source;
-        let mut fields = indexmap::IndexMap::new();
-        for &record in records {
-            for field in types.object_slice(record) {
-                let (alternatives, required) =
-                    fields.entry(field.name).or_insert_with(|| (Vec::new(), 0));
-                alternatives.push(field.ty);
-                *required += usize::from(!field.optional);
-            }
-        }
-        let properties: Vec<_> = fields
-            .into_iter()
-            .map(|(name, (alternatives, required))| ObjectProp {
-                name,
-                ty: types.union(&alternatives),
-                optional: required < records.len(),
-                readonly: false,
-            })
-            .collect();
-        types.intern_properties(&properties)
     }
 
     fn result_payloads(&self, alternatives: &[PropertiesId]) -> Option<[Option<Ty>; 2]> {

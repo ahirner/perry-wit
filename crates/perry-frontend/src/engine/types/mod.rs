@@ -1,18 +1,14 @@
-//! Interned solver types, canonical unions, and monotone joins.
-mod algebra;
+//! Immutable type IDs, alternative sets and projections.
 pub(super) mod arrays;
 pub(super) mod context;
 mod fields;
-pub(super) use fields::field_storage;
 mod functions;
 mod idx;
 mod literals;
 mod records;
 mod unions;
 mod values;
-use algebra::{MAX_TYPE_DEPTH, Mode};
 use perry_mir::{AbsenceStorage, join::Monotone};
-use records::Pairing;
 mod rewrite;
 pub(super) use rewrite::{ChildPairs, Slot, TypeContext, try_map_slots};
 mod wit;
@@ -35,7 +31,6 @@ struct TypeInfo {
     has_tracked_array: bool,
     may_store_promise: bool,
     layout: Option<LocId>,
-    depth: u8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -123,7 +118,6 @@ impl TypeTable {
         let mut has_layout = layout.is_some() || kind.is_array_cell();
         let mut has_tracked_array =
             layout.is_some() || matches!(kind, TyKind::Cell {kind,..} if kind == CellKind::Array);
-        let mut depth: u8 = 0;
         let mut has_type_parameter = matches!(kind, TyKind::TypeVar(_));
         for child in self.children(kind) {
             let meta = self.entries[child];
@@ -135,11 +129,7 @@ impl TypeTable {
             if !matches!(kind, TyKind::Signature { .. }) {
                 open |= meta.open && !matches!(kind, TyKind::Caught(_));
                 may_store_promise |= meta.may_store_promise;
-                depth = depth.max(meta.depth);
             }
-        }
-        if Self::is_composite(kind) || matches!(kind, TyKind::Variant(_)) {
-            depth = depth.saturating_add(1);
         }
         let ty = self.entries.push(TypeInfo {
             kind,
@@ -148,7 +138,6 @@ impl TypeTable {
             has_type_parameter,
             has_layout,
             has_tracked_array,
-            depth,
             may_store_promise,
         });
         if matches!(kind, TyKind::Union(_)) && !has_type_parameter {
@@ -402,99 +391,6 @@ impl TypeTable {
         self.intern_kind(TyKind::Object { props, index })
     }
 
-    pub(crate) fn union(&mut self, members: &[Ty]) -> Ty {
-        let mut flat = std::mem::take(&mut self.scratch);
-        unions::flatten(self, &mut flat, members);
-        unions::finish(self, flat)
-    }
-
-    pub(crate) fn union_span(&mut self, span: TypeListId) -> Ty {
-        let mut flat = std::mem::take(&mut self.scratch);
-        unions::flatten(self, &mut flat, self.ty_slice(span));
-        unions::finish(self, flat)
-    }
-
-    fn join_distinct(&mut self, a: Ty, b: Ty) -> Ty {
-        if matches!(self.kind(a), TyKind::Union(_)) || matches!(self.kind(b), TyKind::Union(_)) {
-            // Absence does not change how two versions of one record pair.
-            let (left, la) = self.strip_nullish(a);
-            let (right, ra) = self.strip_nullish(b);
-            if self.closed_record(left).is_some() && self.closed_record(right).is_some() {
-                let joined = self.join(left, right);
-                return self.with_absences(joined, la.join(ra));
-            }
-            let mut members = std::mem::take(&mut self.scratch);
-            members.clear();
-            members.extend_from_slice(self.alternatives(&a));
-            let mut index = 0;
-            while let Some(&other) = self.alternatives(&b).get(index) {
-                index += 1;
-                let next = match members
-                    .iter()
-                    .position(|&ty| self.same_shape(ty, other, false))
-                {
-                    Some(i) => self.join(members.remove(i), other),
-                    None => other,
-                };
-                insert_type(&mut members, next);
-            }
-            unions::finish(self, members)
-        } else if let (Some(left), Some(right)) = (self.caught_reason(a), self.caught_reason(b)) {
-            let reason = self.join_reasons(left, right);
-            self.caught_value(reason)
-        } else if let (TyKind::Promise(value, left), TyKind::Promise(other, right)) =
-            (self.kind(a), self.kind(b))
-            // A rejected-only promise has no fulfillment layout to convert.
-            && (value == Ty::NEVER || other == Ty::NEVER || self.same_shape(a, b, false))
-        {
-            let value = self.join(value, other);
-            let reason = self.join_reasons(left, right);
-            self.promise_rejecting(value, reason)
-        } else if let (TyKind::Array(left), TyKind::Array(right)) = (self.kind(a), self.kind(b))
-            && self.tracked_array(a).is_none()
-            && self.tracked_array(b).is_none()
-            && left != right
-            && self.same_shape(left, right, false)
-        {
-            let element = self.join(left, right);
-            self.array(element)
-        } else if let (TyKind::Generic { base, args: left }, TyKind::Generic { args: right, .. }) =
-            (self.kind(a), self.kind(b))
-            && self.same_shape(a, b, false)
-        {
-            let mut args = self.ty_slice(left).to_vec();
-            for (arg, other) in args.iter_mut().zip(self.ty_slice(right).to_vec()) {
-                *arg = self.join(*arg, other);
-            }
-            self.generic(base, &args)
-        } else if let Some(mut pairs) = self.paired_tuples(self.kind(a), self.kind(b)) {
-            let layout = match (self.tuple_layout(a), self.tuple_layout(b)) {
-                (Some(l), Some(r)) if l != r => return self.union(&[a, b]),
-                (l, r) => l.or(r),
-            };
-            let mut items = Vec::with_capacity(self.tuple_slice(a).len());
-            while let Some((l, r)) = pairs.next_match(self) {
-                items.push(self.join(l, r));
-            }
-            let tuple = self.tuple(&items);
-            layout.map_or(tuple, |loc| self.array_at(tuple, loc))
-        } else if let (Some(left), Some(right)) = (self.listed(a), self.listed(b))
-            && self.entries[a].layout.is_none()
-            && self.entries[b].layout.is_none()
-            && matches!(
-                (self.kind(a), self.kind(b)),
-                (TyKind::Tuple(_), _) | (_, TyKind::Tuple(_))
-            )
-        {
-            // A tuple that meets another list widens to the array of their elements, as
-            // TypeScript types the literal outside a tuple context.
-            let element = self.join(left, right);
-            self.array(element)
-        } else {
-            self.union(&[a, b])
-        }
-    }
-
     /// The element type of an array, or the union of the elements of a tuple.
     pub(crate) fn listed(&mut self, ty: Ty) -> Option<Ty> {
         match self.kind(ty) {
@@ -502,105 +398,6 @@ impl TypeTable {
             TyKind::Tuple(span) => Some(self.union_span(span)),
             _ => None,
         }
-    }
-
-    /// Rejection and catch summaries share storage. A record field can also widen to a
-    /// dynamic value or a set of callable identities; mutable array elements keep that distinction.
-    pub(super) fn same_shape(&self, a: Ty, b: Ty, widen_fields: bool) -> bool {
-        if a == b
-            || widen_fields
-                && (a == Ty::DYNAMIC
-                    || b == Ty::DYNAMIC
-                    || self.is_function_set(a) && self.is_function_set(b))
-        {
-            return true;
-        }
-        if widen_fields
-            && (self
-                .alternatives(&a)
-                .iter()
-                .chain(self.alternatives(&b))
-                .any(|t| t.absence().is_some()))
-        {
-            let present = |t: &&Ty| t.absence().is_none();
-            let mut left = self.alternatives(&a).iter().filter(present).copied();
-            let mut right = self.alternatives(&b).iter().filter(present).copied();
-            match (left.next(), right.next()) {
-                (None, _) | (_, None) => return true,
-                (Some(l), Some(r))
-                    if left.clone().next().is_none() && right.clone().next().is_none() =>
-                {
-                    return self.same_shape(l, r, true);
-                }
-                (Some(l), Some(r)) if l == r && left.eq(right) => return true,
-                _ => {}
-            }
-        }
-        match (self.kind(a), self.kind(b)) {
-            (TyKind::Caught(_), TyKind::Caught(_)) => return true,
-            (TyKind::Union(l), TyKind::Union(r)) => {
-                return [(l, r), (r, l)].into_iter().all(|(from, to)| {
-                    self.ty_slice(from).iter().all(|&value| {
-                        self.ty_slice(to)
-                            .iter()
-                            .any(|&other| self.same_shape(value, other, false))
-                    })
-                });
-            }
-            (
-                TyKind::Generic { base, args: l },
-                TyKind::Generic {
-                    base: other,
-                    args: r,
-                },
-            ) => {
-                let storage = (self.absence_storage.iter())
-                    .find(|(name, _)| *name == base)
-                    .map_or(AbsenceStorage::Fixed, |&(_, storage)| storage);
-                let present = |ty| {
-                    self.alternatives(ty)
-                        .iter()
-                        .filter(|t| t.absence().is_none())
-                };
-                let (l, r) = (self.ty_slice(l), self.ty_slice(r));
-                return base == other
-                    && l.len() == r.len()
-                    && l.iter().zip(r).all(|(l, r)| {
-                        present(l).eq(present(r))
-                            && storage.shares(self.contents(*l).absent, self.contents(*r).absent)
-                    });
-            }
-            (TyKind::Promise(l, _), TyKind::Promise(r, _)) => {
-                let can_widen = self.is_nullish_only(l)
-                    || self.is_nullish_only(r)
-                    || self.closed_record(l).is_some() && self.closed_record(r).is_some();
-                return self.same_shape(l, r, can_widen);
-            }
-            (TyKind::Array(l), TyKind::Array(r)) => {
-                if self.tracked_array(a).is_some() || self.tracked_array(b).is_some() {
-                    let (l, r) = (self.widened(l), self.widened(r));
-                    return widen_fields && (l == r || self.same_shape(l, r, true));
-                }
-                return l != r && self.same_shape(l, r, false);
-            }
-            (TyKind::Tuple(l), TyKind::Tuple(r)) => {
-                return self.ty_slice(l).len() == self.ty_slice(r).len()
-                    && (widen_fields || self.tuple_layout(a) == self.tuple_layout(b));
-            }
-            _ if widen_fields
-                && self.array_storage_loc(a).is_some()
-                && self.array_storage_loc(b).is_some() =>
-            {
-                return true;
-            }
-            _ => {}
-        }
-        let mode = if widen_fields {
-            Pairing::Widen
-        } else {
-            Pairing::Exact
-        };
-        records::paired_records(self, a, b, mode).is_some()
     }
 }
 
@@ -619,38 +416,6 @@ impl TypeTable {
         self.fixes_layout(ty).then_some(ty)
     }
 
-    pub(crate) fn may_reference(&self, ty: Ty) -> bool {
-        self.contents(ty).reference
-    }
-
-    pub(crate) fn join(&mut self, a: Ty, b: Ty) -> Ty {
-        algebra::merge(self, a, b, Mode::Plain).0
-    }
-
-    pub(crate) fn covers_alternatives(&self, wide: Ty, narrow: Ty) -> bool {
-        algebra::covers(self, wide, narrow)
-    }
-
-    pub(crate) fn contents(&self, ty: Ty) -> fields::Contents {
-        let mut flags = fields::Contents {
-            reference: false,
-            function: false,
-            absent: None,
-        };
-        let members = self.alternatives(&ty);
-        for &member in members {
-            let kind = self.kind(member);
-            flags.reference |= kind.scalar().is_none()
-                && !matches!(
-                    kind,
-                    TyKind::Void | TyKind::Null | TyKind::Never | TyKind::Symbol
-                );
-            flags.function |= kind.function().is_some();
-            flags.absent = flags.absent.join(member.absence());
-        }
-        flags
-    }
-
     pub(crate) fn intern_symbol(&mut self, ctx: &Context, name: shapes::TypeName) -> NameId {
         self.intern_name(name.get(ctx))
     }
@@ -664,62 +429,6 @@ impl TypeTable {
 
     pub(crate) fn ty_slice(&self, span: TypeListId) -> &[Ty] {
         &self.members[span]
-    }
-
-    pub(crate) fn record_fields(&self, ty: Ty) -> Option<&[ObjectProp]> {
-        Some(self.object_slice(self.closed_record(ty)?))
-    }
-
-    pub(crate) fn pairable(&self, left: Ty, right: Ty, widen_fields: bool) -> bool {
-        if self.same_shape(left, right, widen_fields) {
-            return true;
-        }
-        // A projection can grow from one instantiation to a set of them.
-        // Pair the enclosing records when one field already covers both.
-        let covers = |wide, narrow| {
-            self.covers_alternatives(wide, narrow)
-                && (!self.may_reference(wide)
-                    || self
-                        .common(wide, |kind| match kind {
-                            TyKind::Generic { base, .. } => Some(base),
-                            _ => None,
-                        })
-                        .is_some())
-        };
-        widen_fields && (covers(left, right) || covers(right, left))
-    }
-
-    pub(crate) fn rebuild_record(&mut self, ty: Ty, fields: &[ObjectProp]) -> Ty {
-        let props = self.intern_properties(fields);
-        self.rebuild(ty, self.kind(ty), TyKind::Object { props, index: None })
-    }
-
-    fn is_composite(kind: TyKind) -> bool {
-        matches!(
-            kind,
-            TyKind::Array(_)
-                | TyKind::Object { .. }
-                | TyKind::Tuple(_)
-                | TyKind::Generic { .. }
-                | TyKind::Promise(..)
-                | TyKind::Caught(_)
-        )
-    }
-
-    pub(crate) fn join_bounded(&mut self, old: Ty, value: Ty) -> (Ty, bool) {
-        algebra::merge(self, old, value, Mode::Bounded)
-    }
-
-    /// Keep each thrown representation distinct: the catch receives the actual payload.
-    pub(crate) fn join_reasons(&mut self, old: Ty, value: Ty) -> Ty {
-        let boxed = |ty| {
-            if ty == Ty::DYNAMIC {
-                Ty::BOXED_REASON
-            } else {
-                ty
-            }
-        };
-        algebra::merge(self, boxed(old), boxed(value), Mode::Reasons).0
     }
 
     pub(crate) fn integer_domain(
@@ -1148,6 +857,7 @@ pub(crate) fn func_tag(ident: FuncIdentity) -> String {
 
 #[test]
 fn scalar_bounds_preserve_bits_and_context() {
+    use perry_mir::domain::{Access, Boundary, Values};
     let ctx = Context::new();
     let world = crate::wit::WorldTypes::default();
     let declarations =
@@ -1160,14 +870,16 @@ fn scalar_bounds_preserve_bits_and_context() {
         Ty::BOOLEAN,
         "unwidened boolean literal"
     );
+    let alternatives = types.join(yes, no);
+    assert_eq!(types.values(alternatives), types.values(Ty::BOOLEAN));
+    assert_eq!(types.union(&[no, yes, no]), alternatives);
+    assert_ne!(types.values(yes), types.values(Ty::BOOLEAN));
     assert_eq!(
-        types.join(yes, no),
-        Ty::BOOLEAN,
-        "lost the false alternative"
+        types
+            .values(yes)
+            .access(types.values(Ty::BOOLEAN), Boundary::Guest),
+        Access::Direct
     );
-    assert_eq!(types.union(&[no, yes, no]), Ty::BOOLEAN);
-    assert!(!types.accepts(Ty::BOOLEAN, yes));
-    assert!(types.accepts_result(&ctx, &declarations, Ty::BOOLEAN, yes, |_| None));
     assert!(!types.covers_alternatives(yes, no));
     let one = types.number_literal(1.0);
     for (n, bound) in [
@@ -1184,25 +896,52 @@ fn scalar_bounds_preserve_bits_and_context() {
     ] {
         let value = types.number_literal(n);
         assert_eq!(types.join(value, value), value);
-        assert_eq!(types.join(one, value), bound, "{n:?}");
-        assert_eq!(types.join_bounded(value, one), (bound, false));
-        assert_eq!(types.union(&[value, one, Ty::NEVER, value]), bound);
-        assert_eq!(types.join(Ty::INT32, value), bound);
+        let combined = types.join(one, value);
+        assert_eq!(types.values(combined), types.values(bound), "{n:?}");
+        assert_eq!(
+            types.values(value).extend(types.values(one), false),
+            types.values(bound)
+        );
+        assert_eq!(types.union(&[value, one, Ty::NEVER, value]), combined);
+        let integer = types.join(Ty::INT32, value);
+        assert_eq!(types.values(integer), types.values(bound));
         let fits = bound == Ty::INT32;
         assert_eq!(types.covers_alternatives(Ty::INT32, value), fits);
-        assert!(!types.accepts(bound, value));
-        let mut accepts = |ty| types.accepts_result(&ctx, &declarations, ty, value, |_| None);
-        assert_eq!(accepts(Ty::INT32), fits);
-        assert!(accepts(Ty::NUMBER));
+        assert_ne!(types.values(bound), types.values(value));
+        let access = |ty| {
+            types
+                .values(value)
+                .access(types.values(ty), Boundary::Guest)
+        };
+        assert_eq!(
+            access(Ty::INT32),
+            if fits { Access::Direct } else { Access::Guard }
+        );
+        assert_eq!(access(Ty::NUMBER), Access::Direct);
+        assert_eq!(
+            types
+                .values(value)
+                .access(types.values(Ty::INT32), Boundary::Wit),
+            Access::Validate
+        );
     }
     assert!(types.covers_alternatives(Ty::NUMBER, Ty::INT32));
     let nested = types.union(&[one, Ty::NULL]);
     let nullable = types.union(&[Ty::INT32, Ty::NULL]);
-    assert_eq!(types.join(nested, Ty::INT32), nullable);
-    assert_eq!(types.join(nested, Ty::DYNAMIC), Ty::DYNAMIC);
-    assert_eq!(types.join(Ty::DYNAMIC, Ty::OPEN), Ty::OPEN);
+    let combined = types.join(nested, Ty::INT32);
+    assert_eq!(types.values(combined), types.values(nullable));
+    let dynamic = types.join(nested, Ty::DYNAMIC);
+    assert_eq!(types.values(dynamic), types.values(Ty::DYNAMIC));
+    let open = types.join(Ty::DYNAMIC, Ty::OPEN);
+    assert_eq!(types.values(open), Values::UNKNOWN);
     let child = types.tuple(&[Ty::NULL, Ty::NULL]);
     let parent = types.tuple(&[child, child]);
-    assert_eq!(types.join_bounded(child, parent), (Ty::OPEN, true));
-    assert_ne!(types.join_bounded(parent, child).0, Ty::OPEN);
+    let (a, b) = (types.values(child), types.values(parent));
+    let widened = a.extend(b, true);
+    assert_eq!(widened, Values::UNKNOWN);
+    assert_ne!(b.extend(a, false), Values::UNKNOWN);
+    assert_eq!(widened.access(a, Boundary::Guest), Access::Guard);
+    let members = types.join(child, parent);
+    assert_eq!(types.join(members, parent), members);
+    assert_eq!(types.join(child, members), members);
 }

@@ -1,5 +1,18 @@
 use vstd::prelude::*;
 verus! {
+pub broadcast proof fn inserts<T>(s: Seq<T>, i: int, x: T)
+    requires 0 <= i <= s.len(),
+    ensures (#[trigger] s.insert(i, x)).to_set() =~= s.to_set().insert(x),
+{
+    broadcast use Seq::<_>::to_set_ensures;
+    let t = s.insert(i, x);
+    assert(t[i] == x);
+    assert forall |r: T| s.contains(r) implies t.contains(r) by {
+        let j = s.index_of(r);
+        assert(t[if j < i { j } else { j + 1 }] == r);
+    }
+}
+
 pub broadcast proof fn pop_push<T>(s: Seq<T>)
     requires s.len() > 0,
     ensures (#[trigger] s.subrange(0, s.len() - 1)).push(s.last()) =~= s,

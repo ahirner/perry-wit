@@ -294,15 +294,25 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
     let extra = types.property("extra", Ty::BOOLEAN, false);
     let left = types.object(&[id, label], None);
     let right = types.object(&[label, id], None);
-    assert!(types.same_shape(left, right, false));
-    assert_eq!(types.join(left, right), left);
+    let merged = |types: &mut TypeTable, a, b| {
+        let joined = types.join(a, b);
+        let rows: Vec<_> = types
+            .alternatives(&joined)
+            .iter()
+            .map(|&id| types.closed_record(id).unwrap())
+            .collect();
+        types.merge_records(&rows)
+    };
+    assert_eq!(
+        merged(&mut types, left, right),
+        types.closed_record(left).unwrap()
+    );
     let missing_label = types.property("label", Ty::NULL, true);
     let missing_id = types.property("id", Ty::NULL, false);
     let a = types.object(&[id, missing_label], None);
     let b = types.object(&[label, missing_id], None);
     for (first, second) in [(a, b), (b, a)] {
-        let joined = types.join(first, second);
-        let props = types.closed_record(joined).unwrap();
+        let props = merged(&mut types, first, second);
         let fields = types.object_slice(props);
         for expected in [label, id] {
             let actual = fields.iter().find(|f| f.name == expected.name).unwrap();
@@ -317,11 +327,23 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
     }
 
     let more = types.object(&[extra, label, id], None);
-    assert!(!types.same_shape(left, more, true));
+    let combined = merged(&mut types, left, more);
+    assert!(
+        types
+            .matching_field(combined, 0, extra.name)
+            .unwrap()
+            .1
+            .optional
+    );
+    assert_ne!(combined, types.closed_record(left).unwrap());
     let mut required = label;
     required.optional = false;
+    required.readonly = true;
     let required = types.object(&[required, id], None);
-    assert!(!types.same_shape(left, required, true));
+    let combined = merged(&mut types, left, required);
+    let common = types.matching_field(combined, 0, label.name).unwrap().1;
+    assert!(common.optional && common.readonly);
+    assert_ne!(types.closed_record(left), types.closed_record(required));
 
     let a = types.object(&[id, label], Some(Ty::INT32));
     let b = types.object(&[extra, id], Some(Ty::DYNAMIC));

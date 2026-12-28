@@ -21,12 +21,14 @@ use crate as engine;
 use crate as solve;
 
 mod adapters;
-checked!(values, "../crates/perry-frontend/src/engine/types/values.rs");
+checked!(kind, "../crates/perry-frontend/src/engine/types/idx/observe.rs", "kind.rs");
+checked!(values, "../crates/perry-frontend/src/engine/types/values.rs", "values.rs");
+checked!(unions, "../crates/perry-frontend/src/engine/types/unions.rs", "unions.rs");
 checked!(literal, "../crates/perry-frontend/src/engine/types/context.rs", "context.rs");
 mod law;
 checked!(relation, "../crates/perry-frontend/src/engine/relation.rs", "relations.rs");
 use adapters::*;
-mod types { pub(crate) use crate::{adapters::*, dense::materialize}; }
+mod types { pub(crate) use crate::{adapters::*,CellKind,TyKind, dense::materialize}; }
 use vstd::prelude::verus;
 verus! {
 pub open spec fn work() -> bool { !cfg!(ignore_work) }
@@ -34,6 +36,7 @@ pub open spec fn space() -> bool { !cfg!(ignore_space) }
 }
 
 checked!(join, "../runtime/abi/src/join.rs", "join.rs");
+checked!(domain, "../crates/perry-mir/src/domain.rs", "domain.rs");
 checked!(execution, "../crates/perry-frontend/src/narrowing/execution.rs", "execution.rs");
 use execution::{Delivery, Execution};
 checked!(events, "../crates/perry-frontend/src/engine/solve/events.rs");

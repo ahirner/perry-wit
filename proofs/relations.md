@@ -73,3 +73,14 @@ For every writer and reader, add a flow from the written value to the read resul
 A type denotes a set of possible values. Inclusion orders these sets. Joining observations takes their union. An absent field contributes an absence observation only for shapes that lack the field. A missing observation during iteration contributes nothing. Object names remain independent of this order.
 
 A machine representation covers a set when every member has a valid encoding in that representation. An unguarded operation requires the same interpretation for all covered inputs. Widening may enlarge a set, and must preserve every previous observation. A representation decision on the enlarged set must cover the enlargement. If there is no such common specialized operation, use the general representation or guard the operation. A source declaration describes a requested view. It supplies no observation of a guest computation.
+
+
+### Disjunction and storage
+
+A row denotes a finite set of alternatives. Each alternative retains its origin and an immutable type ID. A type join takes set union and removes duplicate IDs. It never needs to unfold a recursive type. The common bound used for storage can be less precise than that set. It keeps a class, a refinement that agrees across all present values, null and undefined flags, and a separate missing-property flag. Changing the object reached by a reference does not change this order.
+
+For example, the alternatives for `{x: 1}` and `{x: null, y: true}` retain the correlation between the two fields. A shared record layout needs space for both values of `x` and an optional `y`. Reading the missing `y` yields undefined. A membership test can still distinguish a missing property from an explicit undefined.
+
+A field projection collects every child ID stored under its key. It is optional if any shape lacks a required occurrence and read-only if any occurrence requires that restriction. For any finite suffix of keys, each reachable leaf has a witness in one of those child sets. The converse holds for each witness. Induction uses the number of keys left and places no depth limit on the records. The projection describes the original graph, so merging layouts cannot create a new alias.
+
+An integer literal and a general number share a number carrier. Two different integer literals that fit signed 32-bit registers share an integer carrier. Negative zero, fractional values, infinities and NaNs require the number carrier. A common carrier alone cannot justify doing an intermediate multiplication as an integer.
