@@ -49,10 +49,10 @@ impl Frames {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(ok=>
-        requires code@.len()<=u32::MAX+1,old(self).roots(),old(self).items@.len()<=u32::MAX,
-        ensures old(self).bounded(*final(self),code@),
-            old(self).known(code@) && sharing::defined(code@) ==> ok,
-            final(self).guarded ==> final(self).attempts()==limited(quota(old(self).items@.len(),code@)) || final(self).items@.len()>u32::MAX,
+        requires code@.len()<=u32::MAX+1,old(self).roots(),old(self).items@.len()<=u32::MAX,old(self).known(code@),sharing::defined(code@),
+        ensures old(self).limited_by(*final(self),code@),
+            ok,
+            final(self).guarded ==> old(self).exhausted(*final(self),code@),
             ok && !final(self).guarded ==> old(self).exact(*final(self),code@)
     ))]
     pub(super) fn expand(&mut self, code: &IdxVec<TemplateId, Option<Summary>>) -> bool {
@@ -62,7 +62,7 @@ impl Frames {
             let ghost mut birth:Birth=Seq::new(roots as nat,|_:int| None);
             let ghost bound=quota(roots as nat,code@);
             assert(limited(bound)<=bound) by { reveal(limited); }
-            old(self).start(code@);
+
         }
         let Some(mask) = sharing::reusable(code) else {
             return false;
@@ -72,7 +72,7 @@ impl Frames {
         #[cfg_attr(verus_keep_ghost,verus_spec(
             invariant !self.guarded, self.items@.len()<=u32::MAX+1, i<=self.items@.len(), recent@.len()==code@.len(),
                 self.items@.len()<=roots+self.attempts(),self.attempts()+left==limited(bound),
-                old(self).known(code@) && sharing::defined(code@) ==> self.known(code@),
+                self.known(code@),
                 self.origins(*old(self),birth),self.expanded(code@,mask@,birth,i as int,0),
             decreases u32::MAX+1-i,
         ))]
@@ -88,19 +88,20 @@ impl Frames {
             #[cfg_attr(verus_keep_ghost,verus_spec(
                 invariant !self.guarded,self.items@.len()<=u32::MAX+1, i<self.items@.len(), recent@.len()==code@.len(),
                     self.items@.len()<=roots+self.attempts(),self.attempts()+left==limited(bound),
-                    old(self).known(code@) && sharing::defined(code@) ==> self.known(code@),self.origins(*old(self),birth),
+                    self.known(code@),self.origins(*old(self),birth),
                     j>0 ==> body.calls@[j-1].callee.index()<recent@.len() && recent@[body.calls@[j-1].callee.index() as int]==(i,(j-1) as usize),
                     self.items@[i as int].template==template,self.expanded(code@,mask@,birth,i as int,j as nat),
             ))]
             for j in 0..body.calls.len() {
                 if left == 0 || self.items.len() > u32::MAX as usize {
                     self.guarded = true;
+                    proof_decl! { assert(self.origins(*old(self),birth)); }
                     return true;
                 }
                 left -= 1;
                 let site = &body.calls[j];
                 let key = site.callee.index();
-                proof_decl! { if sharing::defined(code@) { sharing::callee(code@,template.index() as int,j as int); } }
+                proof_decl! { sharing::callee(code@,template.index() as int,j as int); }
                 if key >= code.len() {
                     return false;
                 }

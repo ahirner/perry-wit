@@ -13,6 +13,15 @@ pub(super) fn owner() -> InstanceId {
 }
 
 impl Kernel {
+    #[cfg(test)]
+    pub(super) fn finish(&mut self, types: &TypeTable) {
+        self.rows.finish(&mut self.agenda, types);
+    }
+
+    pub(super) fn read(&mut self, slot: InventoryId, owner: InstanceId) -> transfer::Evidence {
+        self.rows.observe(slot, Reader::Body(owner))
+    }
+
     pub(super) fn values(&mut self, slot: InventoryId) -> Vec<Value> {
         self.rows.observe(slot, Reader::Body(owner()));
         self.rows.values(slot).collect()
@@ -25,7 +34,7 @@ impl Kernel {
     pub(super) fn members(&mut self, id: InstanceId, summary: &body::Summary, t: &TypeTable) {
         assert!(
             self.agenda
-                .body_effects(&self.registers[id].binding(), &[], &summary.members)
+                .body_effects(&self.registers[id], &[], &summary.members)
         );
         self.finish(t);
     }

@@ -27,7 +27,7 @@ fn recursive_set_includes_each_back_edge_once() {
             result: 1,
         };
         code.calls.push(site);
-        let id = graph.enter(template, &code).unwrap();
+        let id = graph.enter(template, &code, &TypeTable::new()).unwrap();
         let mut program = IdxVec::default();
         program.push(None);
         program.push(Some(code));
@@ -37,7 +37,7 @@ fn recursive_set_includes_each_back_edge_once() {
         ));
         assert_eq!(graph.frames.items[id].calls, [id]);
         let code = program[template].as_ref().unwrap();
-        let source = graph.registers[id].parameter(code, 0).unwrap();
+        let source = graph.parameter(id, code, 0);
         let result = graph.registers[id].result;
         let mut values = Vec::new();
         for _ in 0..n {
@@ -72,10 +72,10 @@ fn allocation_transfers_follow_new_slots_actuals_and_subscriptions() {
         ..Default::default()
     };
     let types = TypeTable::new();
-    let id = graph.enter(TemplateId::INIT, &code).unwrap();
+    let id = graph.enter(TemplateId::INIT, &code, &types).unwrap();
     let object = graph.object();
-    let base = graph.registers[id].parameter(&code, 0).unwrap();
-    let arg = graph.registers[id].parameter(&code, 1).unwrap();
+    let base = graph.parameter(id, &code, 0);
+    let arg = graph.parameter(id, &code, 1);
     let [first, second] = [(); 2].map(|_| Value::dynamic(Provenance::Object(graph.object())));
     graph.add(base, Value::dynamic(Provenance::Object(object)));
     graph.add(arg, first);

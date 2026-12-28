@@ -1,7 +1,15 @@
 use super::{
-    ClassId, InstanceId, InventoryId, Kernel, Program, TemplateId, Ty, Value, agenda::Input,
-    property::Provenance,
+    ClassId, InstanceId, InventoryId, Kernel, Program, TemplateId, Ty, TypeTable, Value,
+    agenda::Input, body::Summary, property::Provenance,
 };
+use super::{
+    ExportRoot,
+    fact::Fact,
+    member::{Access, Object, Port},
+    property::{Part, Property, Selector},
+    transfer::{Element, ListResult},
+};
+use crate::engine::types::OriginId;
 use crate::engine::types::WitView;
 use perry_input::{ExportDeclaration, ResourceClasses, Target, Witnesses, wit::WitValue};
 use perry_wit_diagnostics::Result;
@@ -107,5 +115,63 @@ impl Program<'_, '_> {
             _ => unimplemented!("project a compound WIT parameter"),
         };
         graph.seed(slot, Input::Supplied(Value { ty, origin }));
+    }
+}
+
+pub(super) enum Root {
+    List(InstanceId, Element, ListResult),
+}
+
+impl Kernel {
+    pub(super) fn object(&mut self) -> OriginId {
+        self.rows.object()
+    }
+
+    pub(super) fn list_input(&mut self, object: OriginId, source: InventoryId) {
+        let access = Access {
+            object: Object::Local(object),
+            property: Selector::Member(Part::Data, Property::Element),
+            port: Port::Write(source),
+        };
+        self.agenda.push(Fact::Site(access));
+    }
+
+    pub(super) fn slot(&mut self) -> InventoryId {
+        self.rows.allocate()
+    }
+
+    pub(super) fn seed(&mut self, slot: InventoryId, observation: Input) {
+        self.agenda.admit(slot, observation);
+    }
+
+    pub(super) fn parameter(&self, owner: InstanceId, code: &Summary, index: usize) -> InventoryId {
+        self.registers[owner].places[code.parameters[index]]
+    }
+
+    pub(super) fn record_input(
+        &mut self,
+        object: OriginId,
+        name: &str,
+        types: &mut TypeTable,
+    ) -> InventoryId {
+        let source = self.rows.allocate();
+        self.agenda.record_field(object, name, source, types);
+        source
+    }
+
+    pub(super) fn element(&mut self, object: OriginId) -> Element {
+        let slot = self.rows.allocate();
+        self.agenda.push(Fact::Site(Access {
+            object: Object::Local(object),
+            property: Selector::Member(Part::Data, Property::Element),
+            port: Port::Read(slot),
+        }));
+        Element { object, slot }
+    }
+
+    pub(super) fn root(&mut self, root: Root) -> ExportRoot {
+        match root {
+            Root::List(owner, cell, result) => self.rows.list_root(owner, cell, result),
+        }
     }
 }

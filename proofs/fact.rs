@@ -1,6 +1,21 @@
 verus! {
 use crate::member::{identifies,property};
 use crate::types::TypeTable;
+impl Fact {
+    pub(super) open spec fn fits(self,n:nat,m:nat)->bool {
+        match self {
+            Fact::Publish(i,d) => i.0<n && (d matches Datum::Value(Value{origin:Provenance::Object(o),..}) ==> o.0<m),
+            Fact::Declare(i,..)=>i.0<n,
+            Fact::Site(a)=>(a.object matches Object::Local(id) ==> id.0<m) && a.at().0<n,
+            Fact::Consume(i,u)=>i.0<n && match u {
+                Use::Copy(j)=>j.0<n,
+                Use::Select(k,_,p)=>p.slot().0<n && (k matches Key::Computed(j) ==> j.0<n),
+                Use::Name(o,_,p)=>p.slot().0<n && (o matches Object::Local(a) ==> a.0<m),
+            },
+        }
+    }
+}
+
 pub(super) open spec fn select(r:Reference) -> Fact {
     Fact::Consume(r.owner(),Use::Select(r.key,r.part,r.port))
 }

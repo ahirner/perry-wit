@@ -9,7 +9,7 @@ Direct calls and ordinary member effects run to closure for a subset of HIR. Exp
 | Path | Open work |
 | --- | --- |
 | `Program::seed` | Complete WIT projections and resource bindings. Field registration covers a supplied record field. Traversal must still supply all fields and each owning object. |
-| `input::summarize` | Cover indirect calls, captures, descriptors, arithmetic, remaining control flow and implicit effects. Connect register allocation and every HIR site to closure. |
+| `input::summarize` | Cover indirect calls, captures, descriptors, arithmetic, remaining control flow and implicit effects. Connect each HIR site to its symbolic register and effect. |
 | Dynamic inputs | Supply explicit conservative observations when the HIR leaves an operand open. A missing register is an internal error. |
 | Layout selection | Prove alias expansion, record grouping and class layout. Connect storage and coercion to MIR construction and guards. |
 | `Program::export` | Supply the returned identity, evidence row and required layout for each WIT declaration. |
@@ -73,7 +73,8 @@ A transfer row stores each observation in its export log. Descriptors keep their
 | [Argument admission](agenda.rs) | R2 | An absent WIT option seeds null. An omitted JavaScript argument seeds undefined. | The visitor classifies the input and supplies its row. |
 | [Batch closure](transfer.rs) | R3 | `Transfer::finish` computes the unique least fixed point of the [interaction rules](fact.rs). Extending a closed answer gives the same answer as starting with both batches. More inputs cannot remove facts. A region with no seeds or first incoming derivation stays unchanged. | Requires an initially closed graph, stable interning and allocated places. The driver must provide all input facts. |
 | [Direct specialization](specialize.rs) | R3 | The [greatest allocation-free subgraph](sharing.rs) controls reuse. Each complete dispatch names the declared callee. A shared frame requires the same caller and binding or a recursive identity. Eligible adjacent calls agree. Only quota or ID exhaustion permits a guarded plan. | Takes resolved direct calls and explicit allocation sites. HIR coverage and the guarded MIR path are open. |
-| [Call bindings](relations.rs) | R3 | `Agenda::call` installs the entire call relation, including the receiver, fixed prefix, omitted arguments, spread and rest rows, result, exception and escape. `Binding::compose` agrees with direct evaluation under a composed environment. | The driver still supplies the register map and iterates the planned calls. |
+| [Call bindings](relations.rs) | R3 | `Agenda::call` installs the entire call relation, including the receiver, fixed prefix, omitted arguments, spread and rest rows, result, exception and escape. `Binding::compose` agrees with direct evaluation under a composed environment. | The caller supplies a well-formed summary and initial export arguments. |
+| [Program closure](kernel.rs) | R3 | For resolved direct summaries, `Kernel::close` instantiates each planned body with fresh registers and object identities, adds all call effects under their chosen bindings and computes their least closure. Exhausting the context budget or ID space requires guarded execution. | `enter` installs one root. The driver supplies the root sequence and WIT seeds. HIR traversal, guard execution and consuming the closed result remain open. |
 | [List export](transfer.rs) | R2 | `list_root` selects a direct export exactly when identity, single element evidence and result layout agree. | The WIT visitor does not supply all three inputs yet. Runtime validation and adapter execution are open. |
 | [Literal context](context.rs) | R2 | The literal selector returns the fields of the only compatible union arm. An unknown discriminant alone cannot rule an arm out. | The arm list and constraints come from the caller. Selection of a physical field layout is outside this proof. |
 | [Descriptor closure](fact.rs) | R3 | Declared keys project into the export log. Consumers copy projections in both arrival orders, including cycles. | HIR coverage of descriptor producers is open. |
@@ -127,6 +128,9 @@ These are checks on the named operations. The last column names the contract exp
 | `Frames::expand` | Reuse another caller's target, drop a call, always guard or skip the dispatch charge | Direct specialization and frame allocation |
 | `reusable` | Ignore a callee's allocation, double an incoming edge or refuse all sharing | Direct specialization and frame allocation |
 | `Agenda::call` | Route an output to its source | Call bindings |
+| `Dispatch::submit` | Cross two frames, omit an argument or skip the first call | Program closure |
+| `Transfer::install` | Alias object identities, omit the body or lose a member | Program closure |
+| `Kernel::close` | Skip expansion, frame installation or propagation, always guard or accept an incomplete plan | Program closure |
 | `Transfer::finish` | Bypass propagation | Batch closure |
 | `Transfer::insert` | Skip the later write, change the object or drop a consumer | Batch closure |
 | `Transfer::insert` | Publish a raw key without projection | Descriptor closure |

@@ -50,7 +50,7 @@ fn inspect(source: &str) -> Inspection {
     for stmt in program.index.view(TemplateId::INIT).body {
         if let Stmt::Let { id, name, .. } = stmt {
             let at = body.locals[id];
-            let slot = graph.registers[owner].binding().places[at];
+            let slot = graph.registers[owner].places[at];
             locals.insert(name.to_string(), graph.values(slot));
         }
     }
@@ -62,7 +62,7 @@ fn inspect(source: &str) -> Inspection {
                 .map(|_| program.index.view(id).name.to_string())
         })
         .collect();
-    let escaped = objects(&graph.values(graph.registers[owner].binding().escaped));
+    let escaped = objects(&graph.values(graph.registers[owner].escaped));
     Inspection {
         graph,
         types,

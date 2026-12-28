@@ -46,8 +46,8 @@ pub(super) struct Access {
 
 impl Member {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.resolves(frame.places@,out)))]
-    pub(super) fn bind(self, frame: &Binding<'_, InventoryId>) -> Option<Reference> {
-        let reg = frame.places;
+    pub(super) fn bind(self, frame: &Binding<InventoryId>) -> Option<Reference> {
+        let reg = &frame.places;
         Some(Reference {
             base: *reg.get(self.base)?,
             receiver: *reg.get(self.receiver)?,

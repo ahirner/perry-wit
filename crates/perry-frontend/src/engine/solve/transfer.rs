@@ -1,13 +1,15 @@
 use super::{
     ExportRoot, InventoryId, Reader, Worklist,
     access::AccessLog,
-    agenda::Agenda,
+    agenda::{Agenda, Dispatch, Input},
+    body::Summary,
     export_root,
     fact::{Datum, Fact, Use},
     log::Log,
     member::{Access, Object},
     property::{Part, Property, Provenance, Value},
 };
+use crate::engine::relation::Binding;
 use crate::engine::types::{IdxVec, InstanceId, OriginId, Ty, TypeListId, TypeTable};
 
 pub(super) struct Row {
@@ -80,11 +82,93 @@ impl Transfer {
         id
     }
 
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).space_for(n as nat),
+        ensures old(self).bound(*final(self),out,n as nat)))]
+    pub(super) fn bind(&mut self, n: usize) -> Binding<InventoryId> {
+        let mut places = Vec::with_capacity(n);
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+            old(self).reserved(*self,_i as nat),places@.len()==_i,
+            forall |j:int| 0<=j<_i ==> (#[trigger] places@[j]).0==old(self).rows@.len()+j
+        ))]
+        for _i in 0..n {
+            places.push(self.allocate());
+        }
+        Binding {
+            places,
+            receiver: self.allocate(),
+            result: self.allocate(),
+            thrown: self.allocate(),
+            escaped: self.allocate(),
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(id=>requires old(self).can_object(),ensures old(self).created(*final(self),id)))]
     pub(super) fn object(&mut self) -> OriginId {
         let id = self.objects.push(AccessLog::empty());
         proof_decl! { assert(self.facts() =~= old(self).facts()); old(self).grew(*self); }
         id
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>
+        requires old(self).start(*old(q),_types),s.defined(),
+        ensures out is Some <==> old(self).room_for(s),out is None ==> *old(self)==*final(self) && *old(q)==*final(q),
+            out is Some ==> old(self).installed(*final(self),*old(q),*final(q),s,out->Some_0,_types)
+    ))]
+    pub(super) fn install(
+        &mut self,
+        q: &mut Agenda,
+        s: &Summary,
+        _types: &TypeTable,
+    ) -> Option<Binding<InventoryId>> {
+        let limit = u32::MAX as usize;
+        if self.rows.len().saturating_add(s.size).saturating_add(4) > limit
+            || self.objects.len().saturating_add(s.allocations.len()) > limit
+        {
+            return None;
+        }
+        let b = self.bind(s.size);
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.start(*q,_types),q@==s.literals(old(q)@,&b,j as nat)))]
+        for j in 0..s.constants.len() {
+            let (i, value) = s.constants[j];
+            q.admit(b.places[i], Input::Supplied(value));
+        }
+        proof_decl! { let ghost seed=q@; }
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.start(*q,_types),self.facts()==old(self).facts(),
+            self.rows@.len()==old(self).rows@.len()+s.size+4, self.objects@.len()==old(self).objects@.len()+j,
+            q@==s.created(seed,&b,old(self).objects@.len(),j as nat)))]
+        for j in 0..s.allocations.len() {
+            let (i, ty) = s.allocations[j];
+            let origin = Provenance::Object(self.object());
+            q.admit(b.places[i], Input::Supplied(Value { ty, origin }));
+        }
+        proof_decl! { let ghost prefix=*q; }
+        if !q.body_effects(&b, &s.actions, &s.members) {
+            return None;
+        }
+        proof_decl! { assert(prefix.body(*q,&b,s.actions@,s.members@,true)); }
+        Some(b)
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(ok=>
+        requires old(self).start(*old(q),types),dispatch.ready(),old(self).live(dispatch.undefined),
+        ensures ok,old(self).executed(*final(self),*old(q),*dispatch,types),final(q).size()==0
+    ))]
+    pub(super) fn execute(
+        &mut self,
+        q: &mut Agenda,
+        dispatch: &Dispatch<'_>,
+        types: &TypeTable,
+    ) -> bool {
+        if !dispatch.submit(q) {
+            return false;
+        }
+        proof_decl! {
+            assert forall |f:Fact| #[trigger] q@.contains(f) implies self.fits(f) by {}
+            let ghost all=*q;
+        }
+        self.finish(q, types);
+        proof_decl! { assert(dispatch.submitted(*old(q),all)); }
+        true
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(

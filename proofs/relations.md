@@ -39,6 +39,12 @@ A frame binds one body to one caller and call site. The last call to each callee
 
 With R root frames and C static call sites, the plan admits at most (R + C)C dispatches. Each consumes one unit, creates at most one frame and performs at most two comparisons of argument vectors. The reverse index contains C edges. Each excluded body visits its callers once. A partially expanded graph supplies no specialization facts. On exhaustion only the root templates and their contracts pass to guarded emission. Guest operations then need dynamic semantics and the WIT boundary still requires validation.
 
+## Instantiation
+
+Each root and each newly allocated call frame reserves disjoint storage for its locals, receiver, return, exception and escape. For each allocation in a body, the frame contributes a fresh identity. Constants, assignments and members refer to that frame’s registers. A shared callee receives its body effects once and keeps every caller’s result edge.
+
+For an initial closed store H, pending root facts Q, installed body effects B and call edges E, a specialized result is the least closed extension of H ∪ Q ∪ B ∪ E. The [kernel](kernel.rs) records the intermediate stores in a proof-only sequence. Each step must extend the previous agenda exactly and the final one must feed the [fixed point](transfer.rs). This statement assumes valid root bindings and resolved, well-formed summaries.
+
 ## Closure
 
 The [direct model](fact.rs) has four kinds of facts. A register publishes a value or descriptor. A consumer copies a register, selects a member or waits for a key. A declaration gives the original descriptor. An access records a read or write at one object and key.

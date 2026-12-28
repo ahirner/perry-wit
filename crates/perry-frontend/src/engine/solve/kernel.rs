@@ -1,221 +1,88 @@
 use super::{
-    ExportRoot, IdxVec, InstanceId, InventoryId, Reader, TemplateId, TypeTable, Value,
-    agenda::{Agenda, Input},
-    body::{Call, Summary},
-    fact::Fact,
-    member::{Access, Object, Port},
-    property::{Part, Property, Selector},
-    specialize::{Frame, Frames},
-    transfer::{Element, Evidence, ListResult, Transfer},
+    IdxVec, InstanceId, InventoryId, TemplateId, TypeTable,
+    agenda::{Agenda, Dispatch},
+    body::Summary,
+    specialize::Frames,
+    transfer::Transfer,
 };
-use crate::engine::{
-    relation::{Binding, Call as Connection},
-    types::OriginId,
-};
-use perry_wit_diagnostics::{Diagnostic, Result};
-use rustc_hash::FxHashMap;
-
-pub(super) struct Registers {
-    places: Vec<InventoryId>,
-    receiver: InventoryId,
-    pub(super) result: InventoryId,
-    thrown: InventoryId,
-    escaped: InventoryId,
-}
-
-impl Registers {
-    pub(super) fn binding(&self) -> Binding<'_, InventoryId> {
-        Binding {
-            places: &self.places,
-            receiver: self.receiver,
-            result: self.result,
-            thrown: self.thrown,
-            escaped: self.escaped,
-        }
-    }
-
-    pub(super) fn parameter(&self, code: &Summary, index: usize) -> Option<InventoryId> {
-        code.parameters.get(index).map(|&at| self.places[at])
-    }
-}
+use crate::engine::relation::Binding;
 
 #[derive(Default)]
 pub(super) struct Kernel {
-    pub(super) registers: IdxVec<InstanceId, Registers>,
+    pub(super) registers: IdxVec<InstanceId, Binding<InventoryId>>,
     pub(super) frames: Frames,
     pub(super) agenda: Agenda,
-    undefined: Option<InventoryId>,
     pub(super) rows: Transfer,
-    elements: FxHashMap<OriginId, InventoryId>,
 }
 
-pub(super) enum Closure<'a> {
+pub(super) enum Closure {
     Specialized,
-    Guarded(&'a IdxVec<InstanceId, Frame>),
-}
-
-pub(super) enum Root {
-    List(InstanceId, Element, ListResult),
+    Guarded,
 }
 
 impl Kernel {
-    pub(super) fn enter(&mut self, template: TemplateId, code: &Summary) -> Result<InstanceId> {
+    #[cfg_attr(verus_keep_ghost,verus_spec(id=>
+        requires old(self).room(),old(self).rows.start(old(self).agenda,types),code.defined(),
+        ensures old(self).introduced(*final(self),template,code,types,id)
+    ))]
+    pub(super) fn enter(
+        &mut self,
+        template: TemplateId,
+        code: &Summary,
+        types: &TypeTable,
+    ) -> Option<InstanceId> {
+        let binding = self.rows.install(&mut self.agenda, code, types)?;
         let id = self.frames.allocate(template);
-        self.install(id, code)?;
-        Ok(id)
+        self.registers.push(binding);
+        Some(id)
     }
 
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>
+        requires old(self).ready(code@,types),
+        ensures old(self).completed(*final(self),code,types,out)
+    ))]
     pub(super) fn close(
         &mut self,
         code: &IdxVec<TemplateId, Option<Summary>>,
         types: &TypeTable,
-    ) -> Result<Closure<'_>> {
+    ) -> Option<Closure> {
         if !self.frames.expand(code) {
-            return Err(Diagnostic::internal("invalid direct call graph"));
+            return None;
         }
+        proof_decl! { old(self).frames.work(self.frames,code@); }
         if self.frames.guarded {
-            return Ok(Closure::Guarded(&self.frames.items));
+            return Some(Closure::Guarded);
         }
+        proof_decl! {
+            old(self).frames.routes(self.frames,code@);
+            let ghost mut stages=seq![(self.rows,self.agenda)];
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant i==self.registers@.len(),self.bound(code@),
+            self.rows.start(self.agenda,types),self.rows.can_row(), old(self).activated(*self,code@,types,stages)
+        ))]
         for i in self.registers.len()..self.frames.items.len() {
             let id = self.frames.items.id_at(i);
             let template = self.frames.items[id].template;
-            self.install(id, code[template].as_ref().unwrap())?;
-        }
-        for i in 0..self.frames.items.len() {
-            let owner = self.frames.items.id_at(i);
-            let template = self.frames.items[owner].template;
             let body = code[template].as_ref().unwrap();
-            for (j, site) in body.calls.iter().enumerate() {
-                let target = self.frames.items[owner].calls[j];
-                self.connect(owner, target, site, code[site.callee].as_ref().unwrap())?;
-            }
+            let Some(binding) = self.rows.install(&mut self.agenda, body, types) else {
+                return Some(Closure::Guarded);
+            };
+            self.registers.push(binding);
+            proof_decl! { stages=stages.push((self.rows,self.agenda)); }
         }
-        self.rows.finish(&mut self.agenda, types);
-        Ok(Closure::Specialized)
-    }
-
-    fn install(&mut self, id: InstanceId, code: &Summary) -> Result<()> {
-        let frame = Registers {
-            places: (0..code.size).map(|_| self.slot()).collect(),
-            receiver: self.slot(),
-            result: self.slot(),
-            thrown: self.slot(),
-            escaped: self.slot(),
-        };
-        for &(i, v) in &code.constants {
-            self.agenda.admit(frame.places[i], Input::Supplied(v));
-        }
-        for &(i, ty) in &code.allocations {
-            let origin = super::Provenance::Object(self.rows.object());
-            self.agenda
-                .admit(frame.places[i], Input::Supplied(Value { ty, origin }));
-        }
-        if !self
-            .agenda
-            .body_effects(&frame.binding(), &code.actions, &code.members)
-        {
-            return Err(Diagnostic::internal("missing HIR register"));
-        }
-        let allocated = self.registers.push(frame);
-        debug_assert_eq!(allocated, id);
-        Ok(())
-    }
-
-    fn connect(
-        &mut self,
-        owner: InstanceId,
-        target: InstanceId,
-        site: &Call,
-        body: &Summary,
-    ) -> Result<()> {
-        let undefined = if let Some(slot) = self.undefined {
-            slot
-        } else {
-            let slot = self.slot();
-            self.seed(slot, Input::Omitted);
-            self.undefined = Some(slot);
-            slot
-        };
-        let call = Connection {
-            caller: self.registers[owner].binding(),
-            arguments: &site.arguments,
-            receiver: site.receiver,
-            spread: site.spread,
-            rest: body.rest,
-            result: site.result,
-            callee: self.registers[target].binding(),
-            parameters: &body.parameters,
+        proof_decl! { let ghost active=*self; }
+        let undefined = self.rows.allocate();
+        proof_decl! { let ghost g=self.rows; active.rows.vacant(g,self.agenda,types,undefined); }
+        let dispatch = Dispatch {
+            registers: &self.registers,
+            frames: &self.frames,
+            code,
             undefined,
         };
-        if !self.agenda.call(&call) {
-            return Err(Diagnostic::internal("missing argument or result register"));
+        if !self.rows.execute(&mut self.agenda, &dispatch, types) {
+            return None;
         }
-        Ok(())
-    }
-
-    #[cfg(test)]
-    pub(super) fn finish(&mut self, types: &TypeTable) {
-        self.rows.finish(&mut self.agenda, types);
-    }
-
-    pub(super) fn object(&mut self) -> OriginId {
-        self.rows.object()
-    }
-
-    pub(super) fn list_input(&mut self, object: OriginId, source: InventoryId) {
-        let access = Access {
-            object: Object::Local(object),
-            property: Selector::Member(Part::Data, Property::Element),
-            port: Port::Write(source),
-        };
-        self.agenda.push(Fact::Site(access));
-        let slot = self.element(object).slot;
-        self.agenda.push(Fact::Site(Access {
-            port: Port::Read(slot),
-            ..access
-        }));
-    }
-
-    pub(super) fn slot(&mut self) -> InventoryId {
-        self.rows.allocate()
-    }
-
-    pub(super) fn seed(&mut self, slot: InventoryId, observation: Input) {
-        self.agenda.admit(slot, observation);
-    }
-
-    pub(super) fn read(&mut self, slot: InventoryId, owner: InstanceId) -> Evidence {
-        self.rows.observe(slot, Reader::Body(owner))
-    }
-
-    pub(super) fn parameter(&self, owner: InstanceId, code: &Summary, index: usize) -> InventoryId {
-        self.registers[owner]
-            .parameter(code, index)
-            .expect("existing parameter")
-    }
-
-    pub(super) fn record_input(
-        &mut self,
-        object: OriginId,
-        name: &str,
-        types: &mut TypeTable,
-    ) -> InventoryId {
-        let source = self.rows.allocate();
-        self.agenda.record_field(object, name, source, types);
-        source
-    }
-
-    pub(super) fn element(&mut self, object: OriginId) -> Element {
-        let slot = *self
-            .elements
-            .entry(object)
-            .or_insert_with(|| self.rows.allocate());
-        Element { object, slot }
-    }
-
-    pub(super) fn root(&mut self, root: Root) -> ExportRoot {
-        match root {
-            Root::List(owner, cell, result) => self.rows.list_root(owner, cell, result),
-        }
+        proof_decl! {assert(old(self).run(*self,code,types,active,stages,g,undefined));}
+        Some(Closure::Specialized)
     }
 }

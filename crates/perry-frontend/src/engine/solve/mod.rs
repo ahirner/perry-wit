@@ -92,7 +92,11 @@ pub(crate) fn analyze<'r>(
         })
         .collect::<Result<Vec<_>>>()?;
     let roots = program.seed(&mut graph, TemplateId::INIT, roots, resources)?;
-    if let kernel::Closure::Guarded(roots_by_id) = graph.close(&program.code, program.types)? {
+    if let kernel::Closure::Guarded = graph
+        .close(&program.code, program.types)
+        .ok_or_else(|| Diagnostic::internal("invalid direct call graph"))?
+    {
+        let roots_by_id = &graph.frames.items;
         let entries = roots
             .into_iter()
             .map(|w| w.try_map(|_, target| target.try_map(|id| Ok(roots_by_id[id].template))))
@@ -122,7 +126,9 @@ impl<'h> Program<'h, '_> {
             pending.extend(body.calls.iter().map(|call| call.callee));
             self.code[id] = Some(body);
         }
-        graph.enter(template, self.code[template].as_ref().unwrap())
+        graph
+            .enter(template, self.code[template].as_ref().unwrap(), self.types)
+            .ok_or_else(|| Diagnostic::internal("missing HIR register"))
     }
 
     fn export(
@@ -130,7 +136,7 @@ impl<'h> Program<'h, '_> {
         _graph: &Kernel,
         _declaration: &perry_input::ExportDeclaration<'_>,
         _target: perry_input::Target<InstanceId>,
-    ) -> Result<kernel::Root> {
+    ) -> Result<entries::Root> {
         unimplemented!("resolve the WIT declaration against the closed graph")
     }
 

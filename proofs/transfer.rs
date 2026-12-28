@@ -33,6 +33,35 @@ spec fn forward(q:Facts,r:Facts,v:Seq<Use>,d:Datum)->bool {r==image(q,v,|u,f| de
 spec fn replayed(q:Facts,r:Facts,v:Seq<Datum>,u:Use)->bool {r==image(q,v,|d,f| delivery(u,d,f))}
 spec fn paired(q:Facts,r:Facts,v:Seq<Access>,a:Access,t:&TypeTable)->bool {r==image(q,v,|b,f| link(a,b,t,f))}
 
+impl Summary {
+    spec fn literals(self,q:Facts,b:&Binding<InventoryId>,n:nat)->Facts decreases n {
+        if n==0 {q} else {
+            let (r,x)=self.constants@[n-1];
+            self.literals(q,b,(n-1) as nat).insert(Fact::Publish(b.places@[r as int],Datum::Value(x)))
+        }
+    }
+    spec fn created(self,q:Facts,b:&Binding<InventoryId>,k:nat,n:nat)->Facts decreases n {
+        if n==0 {q} else {
+            let (r,ty)=self.allocations@[n-1];
+            let origin=Provenance::Object(OriginId((k+n-1) as u32));
+            self.created(q,b,k,(n-1) as nat).insert(Fact::Publish(b.places@[r as int],Datum::Value(Value{ty,origin})))
+        }
+    }
+    pub(super) open spec fn defined(self)->bool {
+        &&& self.signature()
+        &&& forall |i:int| 0<=i<self.constants@.len() ==> {
+            let (r,x)=#[trigger] self.constants@[i];
+            r<self.size && !(x.origin is Object)
+        }
+        &&& forall |i:int| 0<=i<self.allocations@.len() ==> (#[trigger] self.allocations@[i]).0<self.size
+        &&& forall |i:int| 0<=i<self.actions@.len() ==> crate::relation::defined(#[trigger] self.actions@[i],self.size as nat)
+        &&& forall |i:int| 0<=i<self.members@.len() ==> {
+            let m=#[trigger] self.members@[i];
+            let p=match m.port {crate::member::Port::Read(r)|crate::member::Port::Write(r)=>r};
+            m.base<self.size && m.receiver<self.size && p<self.size && (m.key matches Key::Computed(k) ==> k<self.size)
+        }
+    }
+}
 impl Row {
     spec fn raw(self)->Seq<(Part,Property)> {
         match self.descriptors { Some(x)=>x@.items,None=>Seq::empty() }
@@ -60,19 +89,7 @@ impl Transfer {
         match o {Object::Local(i)=>self.objects@[i.0 as int],Object::Exposed=>self.exposed}
     }
     spec fn local(self,o:Object)->bool {o matches Object::Local(i) ==> i.0<self.objects@.len()}
-    spec fn fits(self,f:Fact)->bool {
-        let n=self.rows@.len();
-        match f {
-            Fact::Publish(i,d) => i.0<n && (d matches Datum::Value(Value{origin:Provenance::Object(o),..}) ==> o.0<self.objects@.len()),
-            Fact::Declare(i,..)=>i.0<n,
-            Fact::Site(a)=>self.local(a.object) && a.at().0<n,
-            Fact::Consume(i,u)=>i.0<n && match u {
-                Use::Copy(j)=>j.0<n,
-                Use::Select(k,_,p)=>p.slot().0<n && (k matches Key::Computed(j) ==> j.0<n),
-                Use::Name(o,_,p)=>p.slot().0<n && self.local(o),
-            },
-        }
-    }
+    spec fn fits(self,f:Fact)->bool {f.fits(self.rows@.len(),self.objects@.len())}
     spec fn has(self,f:Fact)->bool {
         match f {
             Fact::Publish(i,d)=>i.0<self.rows@.len() && self.row(i).exports@.items.contains(d),
@@ -108,7 +125,7 @@ impl Transfer {
         &&& forall |o:Object| self.local(o) ==> #[trigger] self.sound(o)
         &&& forall |f:Fact| #[trigger] self.has(f) ==> self.fits(f)
     }
-    pub(super) closed spec fn can_row(self)->bool { self.rows@.len()<=u32::MAX }
+    pub(super) open spec fn can_row(self)->bool { self.size()<=u32::MAX }
     pub(super) closed spec fn can_object(self)->bool { self.objects@.len()<=u32::MAX }
     pub(super) closed spec fn can_take(self)->bool { self.ready.sound() }
     pub(super) closed spec fn live(self,i:InventoryId)->bool { i.0<self.rows@.len() }
@@ -232,6 +249,22 @@ impl Transfer {
     pub(super) closed spec fn start(self,q:Agenda,t:&TypeTable)->bool {
         self.indexed(t) && self.valid() && closed(t,self.facts()) && forall |f:Fact| #[trigger] q@.contains(f) ==> self.fits(f)
     }
+    pub(super) closed spec fn size(self)->nat { self.rows@.len() }
+    pub(super) closed spec fn room_for(self,s:&Summary)->bool {
+        self.space_for(s.size as nat) && self.objects@.len()+s.allocations@.len()<=u32::MAX
+    }
+    pub(super) open spec fn installed(self,z:Self,q:Agenda,out:Agenda,s:&Summary,b:Binding<InventoryId>,t:&TypeTable)->bool {
+        z.start(out,t) && b.fresh(self.size(),s.size as nat) && z.size()==self.size()+s.size+4 && z.size()<=u32::MAX &&
+        self.initialized(z,q,out,s,b)
+    }
+    pub(super) closed spec fn initialized(self,z:Self,q:Agenda,out:Agenda,s:&Summary,b:Binding<InventoryId>)->bool {
+        &&& self.facts()==z.facts() && z.objects@.len()==self.objects@.len()+s.allocations@.len()
+        &&& exists |p:Agenda| #[trigger] p.body(out,&b,s.actions@,s.members@,true) &&
+            p@==s.created(s.literals(q@,&b,s.constants@.len()),&b,self.objects@.len(),s.allocations@.len())
+    }
+    pub(super) closed spec fn executed(self,z:Self,q:Agenda,d:Dispatch,t:&TypeTable)->bool {
+        exists |all:Agenda| #[trigger] d.submitted(q,all) && self.saturated(z,all,t)
+    }
     pub(super) closed spec fn saturated(self,z:Self,q:Agenda,t:&TypeTable)->bool {
         z.indexed(t) && z.probes()+self.matches(t)<=self.probes()+z.matches(t)+q.size() && z.valid() && self.informs(z,t) && incremental(t,self.facts(),q@,z.facts())
     }
@@ -254,11 +287,24 @@ impl Transfer {
             assert forall |f:Fact| #[trigger] z.has(f) implies z.fits(f) by {assert(z.facts().contains(f)); assert(self.facts().contains(f));}
         }
     }
+    pub(super) closed spec fn space_for(self,n:nat)->bool { self.rows@.len()+n+4<=u32::MAX }
+    spec fn reserved(self,z:Self,n:nat)->bool {
+        &&& z.rows@.len()==self.rows@.len()+n && z.objects==self.objects
+        &&& forall |t:&TypeTable| #[trigger] self.indexed(t) ==> z.indexed(t)
+        &&& self.valid() ==> z.valid() && self.facts() =~= z.facts()
+    }
+    pub(super) closed spec fn bound(self,z:Self,b:Binding<InventoryId>,n:nat)->bool {
+        self.reserved(z,n+4) && b.fresh(self.rows@.len(),n)
+    }
     pub(super) closed spec fn allocated(self,z:Self,i:InventoryId)->bool {
         &&& i.0==self.rows@.len() && z.rows@.len()==i.0+1 && z.objects==self.objects
         &&& forall |t:&TypeTable| #[trigger] self.indexed(t) ==> z.indexed(t)
         &&& self.valid() ==> z.valid() && self.facts() =~= z.facts()
     }
+    pub(super) proof fn vacant(self,z:Self,q:Agenda,t:&TypeTable,u:InventoryId)
+        requires self.allocated(z,u),self.start(q,t)
+        ensures u.0==self.size(),z.live(u),z.start(q,t)
+    {}
     pub(super) closed spec fn created(self,z:Self,i:OriginId)->bool {
         &&& i.0==self.objects@.len() && z.objects@.len()==i.0+1 && z.rows==self.rows
         &&& forall |t:&TypeTable| #[trigger] self.indexed(t) ==> z.indexed(t)

@@ -72,6 +72,7 @@ checked!(specialize, "../crates/perry-frontend/src/engine/solve/specialize.rs","
 checked!(agenda, "../crates/perry-frontend/src/engine/solve/agenda.rs", "agenda.rs");
 checked!(transfer, "../crates/perry-frontend/src/engine/solve/transfer.rs", "transfer.rs");
 
+checked!(kernel,"../crates/perry-frontend/src/engine/solve/kernel.rs","kernel.rs");
 checked!(numeric, "../runtime/abi/src/layout/numeric.rs", "numeric.rs");
 use numeric::{Integer, Interval};
 mod heap { pub(crate) type ObjectId = u32; }

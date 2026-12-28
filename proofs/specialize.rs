@@ -20,6 +20,13 @@ impl Frames {
         }
     }
 
+    pub(super) closed spec fn exhausted(self,z:Self,c:Code)->bool {
+        &&& z.guarded && (z.attempts()==limited(quota(self.items@.len(),c)) || z.items@.len()>u32::MAX)
+        &&& exists |b:Birth| #[trigger] z.origins(self,b)
+    }
+    pub(super) closed spec fn limited_by(self,z:Self,c:Code)->bool {
+        z.items@.len()<=self.items@.len()+z.attempts() && z.attempts()<=quota(self.items@.len(),c)
+    }
     pub(super) closed spec fn bounded(self,z:Self,c:Code)->bool {
         let r=self.items@.len();
         let n=sites(c);
@@ -34,12 +41,33 @@ impl Frames {
         &&& self.attempts()==0
         &&& forall |i:int| 0<=i<self.items@.len() ==> (#[trigger] self.items@[i]).calls@.len()==0
     }
-    proof fn start(self,c:Code)
-        ensures quota(self.items@.len(),c)==(self.items@.len()+sites(c))*sites(c),quota(self.items@.len(),c)<=(self.items@.len()+quota(self.items@.len(),c))*sites(c)
+    pub(super) proof fn work(self,z:Self,c:Code)
+        requires self.limited_by(z,c)
+        ensures self.bounded(z,c)
     {
         reveal(quota);
         let r=self.items@.len(); let n=sites(c);
         assert((r+n)*n<=(r+(r+n)*n)*n) by(nonlinear_arith);
+    }
+    pub(super) proof fn routes(self,z:Self,c:Code)
+        requires self.exact(z,c),!z.guarded
+        ensures z.routable(c),self.items@.len()<=z.items@.len()<=u32::MAX+1,forall |i:int| 0<=i<self.items@.len() ==> (#[trigger] z.items@[i]).template==self.items@[i].template
+    {
+        let (m,b)=choose |m:Seq<bool>,b:Birth| self.complete(z,c,m,b);
+        assert forall |i:int| 0<=i<self.items@.len() implies (#[trigger] z.items@[i]).template==self.items@[i].template by { assert(b[i] is None); }
+    }
+
+    pub(super) open spec fn routable(self,c:Code)->bool{
+        &&& !self.guarded
+        &&& forall |i:int| 0<=i<self.items@.len() ==> {
+            let f=#[trigger] self.items@[i];
+            let t=f.template.index() as int;
+            t<c.len() && (c[t] matches Some(b) && f.calls@.len()==b.calls@.len())
+        }
+        &&& forall |i:int,j:int| 0<=i<self.items@.len() && 0<=j<self.items@[i].calls@.len() ==> {
+            let k=(#[trigger] self.items@[i].calls@[j]).index() as int;
+            k<self.items@.len() && self.items@[k].template==(c[self.items@[i].template.index() as int]->Some_0).calls@[j].callee
+        }
     }
     spec fn origins(self,r:Self,b:Birth)->bool {
         &&& r.items@.len()<=self.items@.len()==b.len()
@@ -47,10 +75,9 @@ impl Frames {
     }
     spec fn expanded(self,c:Code,m:Seq<bool>,birth:Birth,owner:int,at:nat)->bool {
         &&& forall |i:int| 0<=i<self.items@.len() ==> {
-            let frame=#[trigger] self.items@[i];
+            let frame=self.items@[i];
             let t=frame.template.index() as int;
-            &&& frame.calls@.len()==(if i<owner {calls(c[t])} else if i==owner {at} else {0nat})
-            &&& i<owner ==> t<c.len() && c[t] is Some
+            #[trigger] self.items@[i].calls@.len()==(if i<owner {calls(c[t])} else if i==owner {at} else {0nat})
         }
         &&& forall |i:int,j:int| 0<=i<self.items@.len() && 0<=j<self.items@[i].calls@.len() ==> {
             let k=(#[trigger] self.items@[i].calls@[j]).index() as int;
@@ -61,11 +88,15 @@ impl Frames {
             &&& k<self.items@.len() && self.items@[k].template==site.callee && site.callee.index()<m.len()
             &&& (k==i) == (share && self.items@[i].template==site.callee && site.receiver is None && site.spread is None && b.rest is None && site.arguments@==b.parameters@)
             &&& k!=i ==> i<k && (birth[k] matches Some((p,l)) && p==i && l<=j && (l==j || (share && sharing::identical(b.calls@[l as int],site))))
-            &&& j>0 && share && sharing::identical(b.calls@[j-1],site) ==> self.items@[i].calls@[j-1].index()==k
+        }
+        &&& forall |i:int,j:int,h:int| 0<=i<self.items@.len() && 0<=h && h+1==j<self.items@[i].calls@.len() ==> {
+            let b=c[self.items@[i].template.index() as int]->Some_0;
+            m[b.calls@[j].callee.index() as int] && sharing::identical(b.calls@[h],b.calls@[j])
+                ==> (#[trigger] self.items@[i].calls@[h])==(#[trigger] self.items@[i].calls@[j])
         }
     }
     spec fn complete(self,z:Self,c:Code,m:Seq<bool>,b:Birth)->bool {
-        sharing::greatest(c,m) && z.origins(self,b) && z.expanded(c,m,b,z.items@.len() as int,0)
+        z.known(c) && z.items@.len()<=u32::MAX+1 && sharing::greatest(c,m) && z.origins(self,b) && z.expanded(c,m,b,z.items@.len() as int,0)
     }
     pub(super) closed spec fn exact(self,z:Self,c:Code)->bool {
         exists |m:Seq<bool>,b:Birth| self.complete(z,c,m,b)

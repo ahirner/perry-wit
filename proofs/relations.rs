@@ -34,7 +34,7 @@ impl<T> Env<T> {
     }
 }
 
-impl<T: Copy> Binding<'_, T> {
+impl<T: Copy> Binding<T> {
     pub(crate) open spec fn env(self) -> Env<T> {
         Env { places: self.places@, receiver: self.receiver, result: self.result, thrown: self.thrown, escaped: self.escaped }
     }
@@ -82,45 +82,5 @@ pub(crate) open spec fn chain<T>(inner: Env<Place>, outer: Env<T>, direct: Env<T
 
 pub(crate) open spec fn composes<T>(o:Env<T>,e:Flow<Place>,out:Option<Flow<T>>)->bool {
     forall |i:Env<Place>,a:Action,d:Env<T>| #[trigger] evaluates(i,a,Some(e)) && #[trigger] chain(i,o,d) ==> evaluates(d,a,out)
-}
-}
-
-verus! {
-impl<T:Copy> Call<'_,T> {
-    pub(crate) open spec fn count(self) -> nat {
-        let p=self.parameters@.len();
-        let a=self.arguments@.len();
-        4 + p + (if self.rest is Some { if a>p {(a-p) as nat}else{0nat} } else { 0 })
-            + (if self.spread is Some { (if p>a {(p-a) as nat}else{0nat}) + (if self.rest is Some {1nat} else {0nat}) } else { 0 })
-    }
-    pub(crate) open spec fn arg(self,n:int) -> Option<Register> {
-        if n<self.arguments.len() { Some(self.arguments@[n]) }
-        else if n<self.parameters.len() { None } else { self.spread }
-    }
-    pub(crate) open spec fn formal(self,n:int) -> Register {
-        let p=self.parameters.len();
-        let j=n+self.arguments.len()-p;
-        if n<p { self.parameters@[n] } else if j<p && n>=self.arguments.len() { self.parameters@[j] }
-        else { self.rest->Some_0 }
-    }
-    pub(crate) open spec fn defined(self,i:int) -> bool {
-        let v=self.caller.places@;
-        if i==0 { self.result<v.len() }
-        else if i==3 { self.receiver matches Some(r) ==> r<v.len() }
-        else if i<4 { true }
-        else { self.formal(i-4)<self.callee.places.len() && (self.arg(i-4) matches Some(a) ==> a<v.len()) }
-    }
-    pub(crate) open spec fn links(self,i:int,s:T,t:T) -> bool {
-        let c=self.caller.env();
-        let d=self.callee.env();
-        if i==0 { s==d.result && t==c.places[self.result as int] }
-        else if i==1 { s==d.thrown && t==c.thrown }
-        else if i==2 { s==d.escaped && t==c.escaped }
-        else {
-            let input=if i==3 {self.receiver} else {self.arg(i-4)};
-            t==(if i==3 {d.receiver} else {d.places[self.formal(i-4) as int]})
-            && s==match input { Some(r)=>c.places[r as int], None=>self.undefined }
-        }
-    }
 }
 }
