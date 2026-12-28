@@ -1,5 +1,5 @@
 //! Entry-module declarations that implement the selected world's exports.
-use super::Locations;
+use super::{Locations, Target};
 use crate::source::declared_key;
 use crate::wit::{ResourceId, WitValue};
 use perry_contract::{WorldFunction, types::Input};
@@ -46,15 +46,6 @@ enum Declaration<'a> {
     GeneratorMethod(Span),
     Class(&'a ast::Class),
     Value(&'a ast::Expr),
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum Target<F> {
-    Function(F),
-    Constructor(ResourceId),
-    Method(ResourceId, F),
-    Static(ResourceId, F),
-    Destructor(ResourceId, Option<F>),
 }
 
 impl<F> Target<F> {

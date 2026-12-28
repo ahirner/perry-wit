@@ -40,12 +40,14 @@ pub(crate) use iteration::{
     Availability, Binding, Iteration, Locals, RecordExpr, is_dense_fill, tuple_position,
 };
 mod streams;
+mod target;
 mod timers;
 mod witnesses;
 pub(crate) use streams::is_writable_to_web;
+pub(crate) use target::Target;
 pub(crate) use timers::is_timer_module;
 pub(crate) use witnesses::{
-    ExportDeclaration, ResourceClasses, SourceWitness, Target, Witness, Witnesses, adapter_name,
+    ExportDeclaration, ResourceClasses, SourceWitness, Witness, Witnesses, adapter_name,
 };
 
 fn call(name: &str, args: Vec<ast::ExprOrSpread>) -> ast::Expr {

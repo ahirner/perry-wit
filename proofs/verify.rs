@@ -45,7 +45,14 @@ checked!(subscriptions, "../crates/perry-frontend/src/engine/solve/subscriptions
 checked!(scheduling, "../crates/perry-frontend/src/engine/solve/scheduling.rs", "scheduling.rs");
 use scheduling::Worklist;
 use property::Value;
-mod sites { pub(super) use crate::{adapters::Invocation, binding::{Actuals,supplied}}; pub(crate) type Site = (); }
+type ClassHome = u32;
+type BoxedId = u32;
+mod sites { pub(super) use crate::{adapters::Invocation, binding::{Actuals,supplied}}; pub(crate) type Site = (); pub(crate) type ArgumentPack = u32; }
+mod wit { pub(crate) type ResourceId = u32; }
+checked!(hir_compat, "../crates/perry-frontend/src/hir_compat/target.rs");
+checked!(root, "../crates/perry-frontend/src/engine/solve/root.rs");
+use root::ExportRoot;
+use root::export_root;
 checked!(binding, "../crates/perry-frontend/src/engine/solve/binding.rs", "binding.rs");
 mod facts { pub(crate) use crate::subscriptions::Subscriptions; }
 checked!(transfer, "../crates/perry-frontend/src/engine/solve/origins/inventory/transfer.rs", "transfer.rs");

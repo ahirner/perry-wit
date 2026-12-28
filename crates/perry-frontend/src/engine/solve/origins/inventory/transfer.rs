@@ -1,7 +1,17 @@
 use super::{InventoryId, log::Log};
-use crate::engine::solve::property::{Part, Property, Value};
-use crate::engine::solve::{Worklist, events::Fact, facts::Subscriptions};
-use crate::engine::types::IdxVec;
+use crate::engine::{
+    relation::{Action, Binding, Flow},
+    solve::{
+        ExportRoot, Worklist,
+        binding::Origin,
+        events::Fact,
+        export_root,
+        facts::Subscriptions,
+        property::{Members, Part, Property, Provenance, Value},
+        sites::Actuals,
+    },
+    types::{IdxVec, InstanceId, OriginId, Ty, TypeListId},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Key {
@@ -32,6 +42,28 @@ pub(crate) struct Transfer {
     jobs: Vec<(InventoryId, Key)>,
     #[cfg(test)]
     pub(crate) offers: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Evidence {
+    Pending,
+    One(Value),
+    Mixed,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Element {
+    pub(super) object: OriginId,
+    pub(super) slot: InventoryId,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ListResult {
+    pub(super) params: TypeListId,
+    pub(super) returned: Provenance,
+    pub(super) layout: Ty,
+    pub(super) element: Ty,
+    pub(super) required: Ty,
 }
 
 impl Transfer {
@@ -93,10 +125,6 @@ impl Transfer {
             }
         }
     }
-}
-
-use crate::engine::relation::{Action, Binding};
-impl Transfer {
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).stable(), old(self).settled(source), old(readers).ready(), ensures old(self).change(*final(self), None, Some((source,Key::Value(value)))), old(self).informs(*old(readers), old(ready)@, *final(self), *final(readers), final(ready)@)))]
     pub(super) fn seed(
         &mut self,
@@ -126,18 +154,6 @@ impl Transfer {
         proof_decl! { closure(*old(self), *self, Some((flow.source,flow.target)), None); }
         true
     }
-}
-
-use crate::engine::types::InstanceId;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Evidence {
-    Pending,
-    One(Value),
-    Mixed,
-}
-
-impl Transfer {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).stable(), old(self).settled(slot), old(readers).ready(), ensures old(self).observed(*final(self),slot,out), final(readers).ready(), final(readers).active_site == old(readers).active_site, forall |f:Fact| old(readers).readers(f).subset_of(#[trigger] final(readers).readers(f)), final(readers).readers(Fact::Inventory(slot)).contains(old(readers).current(owner))))]
     pub(super) fn observe(
         &mut self,
@@ -161,11 +177,6 @@ impl Transfer {
         }
         result
     }
-}
-
-use crate::engine::relation::Flow;
-
-impl Transfer {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).stable(),old(self).settled(pair.source),old(self).settled(pair.target),old(readers).ready(), ensures old(self).forwarded(*final(self),pair,out), old(self).informs(*old(readers),old(ready)@,*final(self),*final(readers),final(ready)@), final(readers).readers(Fact::Inventory(pair.source)).contains(old(readers).current(owner))))]
     pub(super) fn forward(
         &mut self,
@@ -186,30 +197,17 @@ impl Transfer {
         }
         self.observe(pair.source, owner, readers)
     }
-}
-
-use crate::engine::relation::Place;
-use crate::engine::solve::sites::Actuals;
-use crate::engine::types::{OriginId, Ty};
-
-#[derive(Clone, Copy)]
-pub(super) struct Element {
-    pub(super) object: OriginId,
-    pub(super) slot: InventoryId,
-}
-
-impl Transfer {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).stable(),old(self).settled(rows.source.slot),old(self).settled(rows.target.slot),old(readers).ready(), ensures old(self).lowered(*final(self),call,write,rows,out,*final(readers),owner), old(self).informs(*old(readers),old(ready)@,*final(self),*final(readers),final(ready)@)))]
     pub(super) fn element_type(
         &mut self,
         call: Actuals<'_>,
-        write: Flow<Place>,
+        write: Flow<Origin>,
         rows: Flow<Element>,
         owner: InstanceId,
         readers: &mut Subscriptions,
         ready: &mut Worklist,
     ) -> Option<Ty> {
-        let pair = call.element_copy(write)?;
+        let pair = call.element_write(write)?;
         if pair.source != rows.source.object
             || pair.target != rows.target.object
             || (pair.source == pair.target) != (rows.source.slot == rows.target.slot)
@@ -225,34 +223,23 @@ impl Transfer {
             Evidence::Pending | Evidence::Mixed => None,
         }
     }
-}
-
-use crate::engine::solve::property::{Members, Provenance};
-
-#[derive(Clone, Copy)]
-pub(super) struct ListResult {
-    pub(super) returned: Provenance,
-    pub(super) layout: Ty,
-    pub(super) element: Ty,
-    pub(super) required: Ty,
-}
-
-impl Transfer {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).stable(),old(self).settled(cell.slot),old(readers).ready(), ensures old(self).handoff(*final(self),cell,result,out),final(readers).ready(), final(readers).readers(Fact::Inventory(cell.slot)).contains(old(readers).current(owner))))]
-    pub(super) fn direct_list(
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).stable(),old(self).settled(cell.slot),old(readers).ready(), ensures old(self).handoff(*final(self),owner,cell,result,out),final(readers).ready(), final(readers).readers(Fact::Inventory(cell.slot)).contains(old(readers).current(owner))))]
+    pub(super) fn list_root(
         &mut self,
         owner: InstanceId,
         cell: Element,
         result: ListResult,
         readers: &mut Subscriptions,
-    ) -> bool {
+    ) -> ExportRoot {
         let evidence = self.observe(cell.slot, owner, readers);
-        let Provenance::Known(Members::One(object)) = result.returned else {
-            return false;
+        let direct = match (result.returned, evidence) {
+            (Provenance::Known(Members::One(object)), Evidence::One(value)) => {
+                cell.object == object
+                    && value.ty == result.element
+                    && result.layout == result.required
+            }
+            _ => false,
         };
-        let Evidence::One(value) = evidence else {
-            return false;
-        };
-        cell.object == object && value.ty == result.element && result.layout == result.required
+        export_root(owner, result.params, result.required, direct)
     }
 }

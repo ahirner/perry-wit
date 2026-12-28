@@ -334,9 +334,9 @@ impl Transfer {
 
 verus! {
 impl Transfer {
-    pub(super) closed spec fn lowered(self,z:Self,call:Actuals,write:Flow<Place>,rows:Flow<Element>,ty:Option<Ty>, readers:Subscriptions, owner:InstanceId) -> bool {
+    pub(super) closed spec fn lowered(self,z:Self,call:Actuals,write:Flow<Origin>,rows:Flow<Element>,ty:Option<Ty>, readers:Subscriptions, owner:InstanceId) -> bool {
         let (s,t) = (rows.source, rows.target);
-        let hit = call.object(write.source,s.object) && call.object(write.target,t.object) &&
+        let hit = call.instantiated(write) == Some(Flow {source:s.object,target:t.object}) &&
             (s.object == t.object <==> s.slot == t.slot);
         if hit {
             &&& z.stable()
@@ -355,8 +355,10 @@ impl Transfer {
 
 verus! {
 impl Transfer {
-    pub(super) closed spec fn handoff(self,z:Self,cell:Element,r:ListResult,direct:bool) -> bool {
+    pub(super) closed spec fn handoff(self,z:Self,owner:InstanceId,cell:Element,r:ListResult,out:ExportRoot) -> bool {
+        let direct = out == ExportRoot::Function(owner);
         let same = r.returned == Provenance::Known(Members::One(cell.object)) && r.layout == r.required;
+        &&& direct || out == ExportRoot::Adapter{target:crate::hir_compat::Target::Function(owner),params:r.params,result:r.required}
         &&& z.stable() && z.values() == self.values() && z.edges() == self.edges()
         &&& direct ==> {
             &&& same

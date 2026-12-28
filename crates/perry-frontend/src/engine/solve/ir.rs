@@ -8,7 +8,6 @@ use super::super::types::{
 };
 use super::super::types::{LocalInfo, LocalStorage};
 use super::Invocation;
-use crate::hir_compat;
 use perry_wit_diagnostics::{Diagnostic, Result};
 
 pub(crate) use super::super::types::Receiver;
@@ -515,15 +514,6 @@ impl SiteEntry {
             )),
         }
     }
-}
-
-pub(crate) enum ExportRoot {
-    Function(InstanceId),
-    Adapter {
-        target: hir_compat::Target<InstanceId>,
-        params: super::super::types::TypeListId,
-        result: Ty,
-    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]

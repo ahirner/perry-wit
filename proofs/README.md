@@ -59,6 +59,9 @@ A descriptor key pairs a part with a property. A row stores local keys and expor
 | [Phased delivery](subscriptions.rs) | R3 | The initial phase requires immediate delivery, later phases queued delivery. An announcement stores the least join of the previous and required delivery and reports whether it notified. | The solver supplies the [execution phase](execution.rs). |
 | [Notifications](subscriptions.rs) | R3 | An unphased announcement, or a phase that the stored delivery does not cover, makes all readers pending. Only the active reader stays subscribed. Its current projection triggers a cache clear and outlives every announcement. | Cache equivalence across evaluations remains open. |
 | [Reader waves](scheduling.rs) | R2 | Cancellation removes the reader from the live set. Draining returns every live reader once and empties the queue. | The queue starts with coherent marks. The contract covers membership, leaving wave order and callback execution to tests. |
+| [Call bindings](binding.rs) | R3 | Loads of one element slot and its destination resolve against one call. Composition preserves both endpoints, including aliases. A later spread cannot displace a fixed argument. | [Call semantics](relations.md) starts at normalized operations and interned input names. The solver supplies target and receiver scope. |
+| [Element copies](transfer.rs) | R3 | A copy adds exactly the bound edge. The least closure includes earlier and later observations. Even an empty read subscribes to changes. For an exact list, the [WIT root](../crates/perry-frontend/src/engine/solve/root.rs) uses the returned identity, element evidence and result layout. | The solver interns slots, admits eligible copies and supplies normalized layouts. Adapter execution and general dynamic storage remain outside. |
+| [Literal context](context.rs) | R3 | A record literal gets the fields of the only compatible union arm. An unknown discriminant alone cannot rule an arm out. | The resolver supplies arm fields and literal constraints. |
 | [Descriptor closure](transfer.rs) | R3 | From a closed graph, publishing a key or attaching a consumer produces the least closed extension, including cycles and late consumers. Readers of changed inventories become pending. | Rows have stable identities and the job stack starts empty. Closure requires every existing consumer to hold its source’s exports. |
 | [Return demand](requirements.rs) | R3 | A declared integer width keeps the demand and queue unchanged. Otherwise a request takes the least join. Only strict growth adds a result job, and an existing job stays in place. | MIR supplies the signature and current demand. Delivery to return sites lies beyond the queue. |
 | [Dependency routing](requirements.rs) | R2 | Operation revisits depend on the port, visible change, specialization and first-pass position. A change in the parameter-visible shape schedules the input argument. | [The verifier](verify.rs) models `ValueState` as two opaque facts and a demand. MIR constructs the dependencies and the before and after states. |
@@ -134,6 +137,14 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `lookup_holder` | Skip a typed array that claims the key or report the receiver in its place | Runtime lookup |
 | `lookup_chain` | Stop after the first prototype link | `object_test::property_reads_preserve_identity_effects_and_absence` |
 | `opaque_invocation` | Record the reentry as a write of an unknown value to every data key | `component_test::heterogeneous_variants_keep_only_the_active_payload` |
+| `Binding::through` | Lose a directed copy inside a wrapper | Call bindings |
+| `Actuals::element_write` | Bind inputs from different scopes | Call bindings |
+| `Actuals::element_copy` | Drop an alias or transpose the operands | Call bindings |
+| `Transfer::forward` | Connect an earlier consumer to the next call | Element copies |
+| `Transfer::publish` | Skip a destination that already has an element | Element copies |
+| `Transfer::observe` | Ignore a reader until a value arrives | Element copies |
+| `Transfer::list_root` | Use a direct export with different element evidence | Element copies |
+| `Context::fields` | Discard the unique match in a union | Literal context |
 | `Transfer::offer` | Export the key without projecting it | Descriptor closure |
 | `Transfer::offer` | Add a key without announcing the inventory | Descriptor closure |
 | `Transfer::offer` | Read back a local key | Descriptor reads, work only |

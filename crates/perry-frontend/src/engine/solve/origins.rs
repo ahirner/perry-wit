@@ -1,4 +1,5 @@
 //! A value carries aliases or a scalar dependency. Layout representatives never identify objects.
+use super::binding::{Origin, Port};
 use super::*;
 use crate::engine::plans::{SiteRows, lookup};
 use crate::engine::types::{
@@ -7,6 +8,7 @@ use crate::engine::types::{
 };
 use perry_mir::join::Monotone;
 use rustc_hash::{FxBuildHasher, FxHashMap};
+use slots::{Object, Visibility};
 use std::hash::BuildHasher;
 
 pub(super) use super::property::{
@@ -69,17 +71,6 @@ impl Selector {
     pub(super) const COLLECTION: [Self; 2] = [Self::CollectionKey, Self::CollectionValue];
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Port {
-    Parameter(u32),
-    Pack(ArgumentPack),
-    Receiver,
-    Binding(LocalIdx),
-    Global,
-    Class(ClassId, ClassHome),
-    Function(BoxedId),
-}
-
 impl Site {
     fn expression(self) -> Option<ExprIdx> {
         match self.operation {
@@ -125,7 +116,6 @@ struct InvocationInputs {
     args: LocationSpan,
 }
 
-use slots::{Object, Origin, Visibility};
 impl Origin {
     fn caller_binding(self) -> bool {
         matches!(

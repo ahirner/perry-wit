@@ -193,23 +193,28 @@ impl Substitutions {
 }
 
 impl Solver<'_, '_> {
-    pub(super) fn import_value(&mut self, app: &Application<'_>, loc: LocId) -> (Value, Delivery) {
+    pub(super) fn import_value(
+        &mut self,
+        app: &Application<'_>,
+        loc: LocId,
+        to: Destination,
+    ) -> (Value, Delivery) {
         let (value, delivery) = self.subscribed_value(app.actuals.site.owner, loc);
-        let effect = self.bind_value_effect(app, None, value, value);
+        let effect = self.bind_value_effect(app, to, value, value);
         (effect.source, delivery)
     }
 
     fn bind_value_effect(
         &mut self,
         app: &Application<'_>,
-        receiver: Option<u32>,
+        to: Destination,
         value: Value,
         target: Value,
     ) -> Flow<Value> {
         let origin = match value.origin {
             Provenance::Pending | Provenance::EMPTY | Provenance::UNKNOWN => value.origin,
             Provenance::Parameter(i) => {
-                if let Some(effect) = app.actuals.scalar_effect(receiver, i, target)
+                if let Some(effect) = app.actuals.scalar_effect(to, i, target)
                     && !self.types.may_reference(effect.source.ty)
                     && effect.target.origin == target.origin
                 {
@@ -646,12 +651,12 @@ impl Solver<'_, '_> {
                 }
                 continue;
             }
-            let receiver = match name {
-                Origin::Input(_, Port::Parameter(i)) => Some(i),
-                _ => None,
+            let to = match name {
+                Origin::Input(_, Port::Parameter(i)) => Destination::Member(i),
+                _ => Destination::Storage,
             };
             let (stored, delivery) = self.subscribed_value(caller, slot);
-            let effect = self.bind_value_effect(app, receiver, stored, Value::dynamic(base));
+            let effect = self.bind_value_effect(app, to, stored, Value::dynamic(base));
             let mut value = effect.source;
             if key == Member(Data, Property::Element)
                 && let Some(element) = self.copied_element(app.actuals, id, stored, base)

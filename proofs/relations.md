@@ -51,3 +51,11 @@ For an exact binding the consumer must see exactly the direct answer, including 
 An unknown receiver, reentry or exhausted naming bound may require widening. Widening must contain the concrete alternatives and revoke any decision that relies on the lost distinction. In particular, a missing proof of a type cannot justify an unchecked conversion.
 
 The external contracts are the normalization of Perry HIR operations and call targets, stable identities for interned names, and the semantics of pliron operations and host adapters. The proof inventory identifies the connected Rust operations for each claim. This semantics stops at the typed MIR and WIT decisions.
+
+## Array copies
+
+The exact case starts with a stored value whose origins all read the same element slot. The read and the destination must name inputs of the same body. A fixed parameter or receiver resolves to a single actual object. Two aliases share a row. A copy to a distinct object adds a directed edge between rows. A spread leaves earlier argument positions intact.
+
+The graph carries types of present elements. The storage solver tracks null and undefined separately. A unique observation can refine a copy. Mixed observations or an unbound name leave it to the general solver. At a list export, the returned object must own the observed row, its single element type must match and its layout must agree with the WIT result. Otherwise a tracked list needs an adapter.
+
+The proof assumes the name lookup covers the recorded HIR loads, row numbers identify the supplied objects, and the solver publishes each relevant write. It proves closure and notifications once a seed or edge enters the graph. The general solver handles ambiguous targets, captured receivers and exposed objects. Its fallback and the emission of adapter code remain outside this proof.

@@ -12,7 +12,7 @@ macro_rules! ids {
         }
     )* } };
 }
-ids!(ClassId InstanceId InvocationId LocId TemplateId Ty ExprIdx InventoryId NameId OriginId OriginSetId LocalIdx);
+ids!(ClassId TypeListId InstanceId InvocationId LocId TemplateId Ty ExprIdx InventoryId NameId OriginId OriginSetId LocalIdx);
 pub type LocalId = u32;
 
 pub type HashMap<K, V> = std::collections::HashMap<K, V>;

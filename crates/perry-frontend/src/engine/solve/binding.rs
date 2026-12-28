@@ -1,5 +1,61 @@
-use super::{Provenance, Value, sites::Site};
-use crate::engine::relation::{Action, Binding, Flow, Place};
+use super::{
+    BoxedId, ClassHome, ClassId, InstanceId, InvocationId, LocalIdx, Provenance, Value,
+    property::{Members, Part, Property, Selector},
+    sites::{ArgumentPack, Site},
+};
+use crate::engine::{
+    relation::{Action, Binding, Flow, Place},
+    types::OriginId,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Port {
+    Parameter(u32),
+    Pack(ArgumentPack),
+    Receiver,
+    Binding(LocalIdx),
+    Global,
+    Class(ClassId, ClassHome),
+    Function(BoxedId),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) enum Origin<B = Members> {
+    Input(InstanceId, Port),
+    Alloc(Site),
+    Load(Site, Selector, B),
+    Invoke(InvocationId),
+}
+
+impl Origin {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.base()))]
+    fn element_base(self) -> Option<OriginId> {
+        match self {
+            Self::Load(_, Selector::Member(Part::Data, Property::Element), Members::One(base)) => {
+                Some(base)
+            }
+            _ => None,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.address()))]
+    fn input(self) -> Option<(InstanceId, Place)> {
+        match self {
+            Self::Input(owner, Port::Parameter(i)) => Some((owner, Place::Local(i as usize))),
+            Self::Input(owner, Port::Receiver) => Some((owner, Place::Receiver)),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Destination {
+    Member(u32),
+    Storage,
+    Return,
+    Throw,
+    Escape,
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Actuals<'a> {
@@ -51,10 +107,10 @@ impl<'a> Actuals<'a> {
         &self.args[start..]
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.copied(receiver, source, dest, out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.copied(to.receiver(), source, dest, out)))]
     pub(super) fn scalar_effect(
         self,
-        receiver: Option<u32>,
+        to: Destination,
         source: u32,
         dest: Value,
     ) -> Option<Flow<Value>> {
@@ -65,19 +121,25 @@ impl<'a> Actuals<'a> {
             thrown: dest,
             escaped: dest,
         };
-        let action = match receiver {
-            Some(target) => Action::Write(target as usize, source as usize),
-            None => Action::Return(source as usize),
+        let i = source as usize;
+        let action = match to {
+            Destination::Member(target) => Action::Write(target as usize, i),
+            Destination::Return => Action::Return(i),
+            Destination::Throw => Action::Throw(i),
+            Destination::Escape => Action::Escape(i),
+            Destination::Storage => {
+                let slots = [dest, self.fixed(source)?];
+                return Binding {
+                    places: &slots,
+                    ..binding
+                }
+                .apply_summary(Action::Assign(0, 1));
+            }
         };
         binding.apply_summary(action)
     }
-}
 
-use super::property::Members;
-use crate::engine::types::OriginId;
-
-impl Actuals<'_> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.copies(effect,out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.objects(effect)))]
     pub(super) fn element_copy(self, effect: Flow<Place>) -> Option<Flow<OriginId>> {
         let missing = Value::dynamic(Provenance::Pending);
         let outer = Binding {
@@ -96,9 +158,9 @@ impl Actuals<'_> {
         };
         proof_decl! {
             let ghost edge = effect;
-            assert(crate::relation::evaluates(inner.env(), Action::Write(0,1), Some(edge)));
+            assert(crate::relation::evaluates(inner.env(), Action::Read(0,1), Some(edge)));
         }
-        let edge = outer.through(&inner, Action::Write(0, 1))?;
+        let edge = outer.through(&inner, Action::Read(0, 1))?;
         let (Provenance::Known(Members::One(source)), Provenance::Known(Members::One(target))) =
             (edge.source.origin, edge.target.origin)
         else {
@@ -106,4 +168,41 @@ impl Actuals<'_> {
         };
         Some(Flow { source, target })
     }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.instantiated(write)))]
+    pub(super) fn element_write(self, write: Flow<Origin>) -> Option<Flow<OriginId>> {
+        let (owner, target) = write.target.input()?;
+        let (reader, source) = write.source.input()?;
+        if owner != reader {
+            return None;
+        }
+        self.element_copy(Flow { source, target })
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires crate::property::finite(loads), forall |id:OriginId| #[trigger] lookup.requires((id,)), ensures resolved(input, loads.remaining(), destination, lookup, out)))]
+pub(super) fn element_effect(
+    input: Provenance,
+    loads: impl Iterator<Item = Origin>,
+    destination: OriginId,
+    lookup: impl Fn(OriginId) -> Origin,
+) -> Option<Flow<Origin>> {
+    let Provenance::Known(_) = input else {
+        return None;
+    };
+    let mut source = None;
+    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(), coherent(it.seq(),it.index@,source)))]
+    for load in loads {
+        let base = load.element_base()?;
+        if let Some(old) = source {
+            if old != base {
+                return None;
+            }
+        }
+        source = Some(base);
+    }
+    Some(Flow {
+        source: lookup(source?),
+        target: lookup(destination),
+    })
 }

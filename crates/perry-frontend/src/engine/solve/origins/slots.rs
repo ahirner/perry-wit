@@ -312,14 +312,6 @@ impl Facts {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(super) enum Origin<B = Members> {
-    Input(InstanceId, Port),
-    Alloc(Site),
-    Load(Site, Selector, B),
-    Invoke(InvocationId),
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum Visibility {
     Private,

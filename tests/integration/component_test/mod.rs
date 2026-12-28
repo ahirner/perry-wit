@@ -18,6 +18,49 @@ macro_rules! boundary {
 mod flags;
 
 #[test]
+fn nested_copies_preserve_direction_and_object_identity() -> Result<()> {
+    boundary!(
+        r#"
+package test:copies;
+world boundary {
+    record x { x: string }
+    record y { y: string }
+    export run: func(a: list<x>, b: list<x>, other: list<y>) -> list<x>;
+}
+"#
+    );
+    let mut guest = Instance::compile(
+        WIT,
+        r#"
+type X = { x: string };
+function copy(dst: X[], src: X[]) { dst[0] = src[0]; }
+function via(src: X[], dst: X[]) { copy(dst, src); }
+function identity(xs: X[], n: number): X[] {
+    return n === 0 ? xs : identity(xs, n - 1);
+}
+export function run(a: X[], b: X[], other: { y: string }[]) {
+    a.reverse();
+    other.reverse();
+    const alias = identity(a, 2);
+    via(b, alias);
+    via(alias, a);
+    return a;
+}
+"#,
+    )?;
+    let x = |v: &str| X { x: v.into() };
+    guest.check(
+        "run",
+        (
+            vec![x("first"), x("last")],
+            vec![x("new")],
+            vec![Y { y: "other".into() }],
+        ),
+        &vec![x("new"), x("first")],
+    )
+}
+
+#[test]
 fn push_preserves_the_declared_variant_across_payload_sources() -> Result<()> {
     boundary!(
         r#"

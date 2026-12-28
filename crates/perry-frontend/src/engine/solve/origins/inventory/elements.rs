@@ -1,46 +1,13 @@
 use super::transfer::Element;
 use super::*;
-use crate::engine::relation::{Flow, Place};
-use crate::engine::solve::sites::Actuals;
+use crate::engine::relation::Flow;
+use crate::engine::solve::{ExportRoot, sites::Actuals};
+use crate::engine::types::TypeListId;
 
 impl Origins {
-    fn element_input(&self, id: OriginId) -> Option<(InstanceId, Place)> {
-        match self.objects[id].name {
-            Origin::Input(owner, Port::Parameter(i)) => Some((owner, Place::Local(i as usize))),
-            Origin::Input(owner, Port::Receiver) => Some((owner, Place::Receiver)),
-            _ => None,
-        }
-    }
-
-    fn element_effect(
-        &self,
-        dst: OriginId,
-        input: Provenance,
-    ) -> Option<(InstanceId, Flow<Place>)> {
-        let (owner, target) = self.element_input(dst)?;
-        let Provenance::Known(_) = input else {
-            return None;
-        };
-        let mut source = None;
-        for id in self.ids(input) {
-            let Origin::Load(_, Member(Data, Property::Element), Members::One(base)) =
-                self.objects[id].name
-            else {
-                return None;
-            };
-            let (caller, place) = self.element_input(base)?;
-            if owner != caller || source.is_some_and(|p| p != place) {
-                return None;
-            }
-            source = Some(place);
-        }
-        Some((
-            owner,
-            Flow {
-                source: source?,
-                target,
-            },
-        ))
+    fn element_effect(&self, dst: OriginId, input: Provenance) -> Option<Flow<Origin>> {
+        let name = |id| self.objects[id].name;
+        crate::engine::solve::binding::element_effect(input, self.ids(input).map(name), dst, name)
     }
 }
 
@@ -110,16 +77,18 @@ impl Solver<'_, '_> {
         raw: Value,
         base: Provenance,
     ) -> Option<Ty> {
-        let (owner, write) = self.facts.origins.element_effect(dst, raw.origin)?;
-        if (write.source == Place::Receiver || write.target == Place::Receiver)
-            && self
-                .index
-                .view(self.instances[owner].template)
-                .captures_this
-        {
-            return None;
+        let write = self.facts.origins.element_effect(dst, raw.origin)?;
+        let pair = call.element_write(write)?;
+        for endpoint in [write.source, write.target] {
+            if let Origin::Input(owner, Port::Receiver) = endpoint
+                && self
+                    .index
+                    .view(self.instances[owner].template)
+                    .captures_this
+            {
+                return None;
+            }
         }
-        let pair = call.element_copy(write)?;
         if base != Provenance::one(pair.target) {
             return None;
         }
@@ -143,26 +112,28 @@ impl Solver<'_, '_> {
 }
 
 impl Facts {
-    pub(in crate::engine::solve) fn list_witness(
+    pub(in crate::engine::solve) fn list_root(
         &mut self,
         owner: InstanceId,
+        params: TypeListId,
         returned: Provenance,
         layout: Ty,
         element: Ty,
         required: Ty,
-    ) -> Option<bool> {
+    ) -> Option<ExportRoot> {
         let Provenance::Known(Members::One(object)) = returned else {
             return None;
         };
         let inventory = &mut self.origins.inventories;
         let slot = *inventory.elements.get(&object)?;
         let result = transfer::ListResult {
+            params,
             returned,
             layout,
             element,
             required,
         };
-        Some(inventory.transfer.direct_list(
+        Some(inventory.transfer.list_root(
             owner,
             Element { object, slot },
             result,

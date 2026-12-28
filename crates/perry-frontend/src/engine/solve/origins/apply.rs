@@ -7,6 +7,7 @@ mod site;
 use import::Application;
 pub(super) use import::{Substitutions, Transfers};
 
+use super::binding::Destination;
 use sites::Actuals;
 
 impl<'a> Actuals<'a> {
@@ -399,7 +400,7 @@ impl Solver<'_, '_> {
             inputs.known
         };
         let mut read = |loc| match caller {
-            Some(app) => self.import_value(app, loc),
+            Some(app) => self.import_value(app, loc, Destination::Storage),
             None => self.subscribed_value(site.owner, loc),
         };
         let (function, delivery) = read(slot);
@@ -604,7 +605,7 @@ impl Solver<'_, '_> {
         let mut rows = Cursor::All(self.facts.origins.scopes[target].residual);
         while let Some((key, slot)) = rows.entry(&self.facts.origins.slots) {
             let key = key.import_key(self.types, self.ctx, actuals);
-            let (stored, delivery) = self.import_value(&app, slot);
+            let (stored, delivery) = self.import_value(&app, slot, Destination::Escape);
             self.import_effect(delivery, |solver| {
                 solver.apply_residual(caller, key, stored);
             });
@@ -624,8 +625,10 @@ impl Solver<'_, '_> {
                 self.transfer_slots(&app, id, base);
             }
         }
-        let (result, _) = self.import_value(&app, self.instances[target].return_loc);
-        let (thrown, _) = self.import_value(&app, self.instances[target].throw_loc);
+        let (result, _) =
+            self.import_value(&app, self.instances[target].return_loc, Destination::Return);
+        let (thrown, _) =
+            self.import_value(&app, self.instances[target].throw_loc, Destination::Throw);
         self.facts.origins.substitutions.leave(app);
         let view = self.index.view(self.instances[target].template);
         if view.is_async {
