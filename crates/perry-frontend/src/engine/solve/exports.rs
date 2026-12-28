@@ -219,16 +219,18 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             _ => {}
         }
+        let boxed = self.is_boxed(present);
         match (self.types.kind(present), self.types.kind(wanted)) {
             (_, TyKind::Native(Home::Uint8ArrayPrototype))
-                if present == Ty::DYNAMIC || self.types.is_text_or_bytes(present) =>
+                if boxed || self.types.is_text_or_bytes(present) =>
             {
                 let bytes = self.types.host_bytes(self.ctx);
                 self.types.with_absences(bytes, admitted)
             }
-            (TyKind::Dynamic, _)
-            | (TyKind::Layout(Layout::Array(_)), TyKind::Layout(Layout::Tuple(_)))
-            | (TyKind::Layout(Layout::Tuple(_)), TyKind::Layout(Layout::Array(_))) => {
+            (kind, target)
+                if boxed
+                    || kind.lists() && target.lists() && kind.is_array() != target.is_array() =>
+            {
                 self.map_children(host, |solver, part| solver.outbound(Ty::DYNAMIC, part))
             }
             // A mutable slot can hold several scalar kinds. The boundary checks its value.
