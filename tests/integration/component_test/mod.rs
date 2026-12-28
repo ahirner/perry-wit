@@ -974,8 +974,12 @@ fn parts_from_a_slot_of_several_layouts_reach_the_host() -> Result<()> {
         r#"
 package test:mixed;
 world boundary {
-    record parts { bytes: list<u8>, numbers: list<f64>, pair: tuple<f64, string> }
-    export split: func(plain: bool) -> parts;
+    record point { x: f64 }
+    record parts {
+        bytes: list<u8>, numbers: list<f64>, pair: tuple<f64, string>,
+        point: point, maybe: option<list<f64>>,
+    }
+    export split: func(plain: bool) -> list<parts>;
 }
 "#
     );
@@ -983,32 +987,76 @@ world boundary {
         WIT,
         r#"
 import type { Parts, WitInput } from './types/world';
-export function split(plain: boolean): WitInput<Parts> {
+export function split(plain: boolean): WitInput<Parts>[] {
     const other = new Map<string, number>([["size", 1]]);
     const text: string | Map<string, number> = plain ? "ab" : other;
     const list: number[] | Map<string, number> = plain ? [5, 6] : other;
     const pair: [number, string] | Map<string, number> = plain ? [7, "x"] : other;
-    return {
+    const point: { x: number } | Date = plain ? { x: 8 } : new Date(9);
+    return [{
         bytes: typeof text === "string" ? text : "map",
         numbers: list instanceof Map ? [list.size] : list,
         pair: pair instanceof Map ? [pair.size, "map"] : pair,
-    };
+        point: point instanceof Date ? { x: point.getTime() } : point,
+        maybe: list instanceof Map ? null : list,
+    }];
 }
 "#,
     )?;
-    for (plain, text, numbers, pair) in [
-        (true, "ab", vec![5., 6.], (7., "x")),
-        (false, "map", vec![1.], (1., "map")),
+    for (plain, text, numbers, pair, x) in [
+        (true, "ab", vec![5., 6.], (7., "x"), 8.),
+        (false, "map", vec![1.], (1., "map"), 9.),
     ] {
         component.check(
             "split",
             (plain,),
-            &Parts {
+            &vec![Parts {
                 bytes: text.as_bytes().to_vec(),
+                maybe: plain.then(|| numbers.clone()),
                 numbers,
                 pair: (pair.0, pair.1.to_owned()),
-            },
+                point: Point { x },
+            }],
         )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_payload_keeps_its_case_when_only_the_type_checker_narrows_it() -> Result<()> {
+    boundary!(
+        r#"
+package test:cases;
+world boundary {
+    variant value { numbers(list<f64>), number(f64), text(string) }
+    export instance: func(plain: bool) -> value;
+    export guarded: func(plain: bool) -> value;
+}
+"#
+    );
+    let mut component = Instance::compile(
+        WIT,
+        r#"
+import type { Value } from './types/world';
+export function instance(plain: boolean): Value {
+    const value: number[] | Map<string, number> = plain ? [5] : new Map();
+    if (value instanceof Map) return { tag: "text", val: "map" };
+    return { tag: "numbers", val: value };
+}
+const isNumber = (value: number | string): value is number => typeof value === "number";
+export function guarded(plain: boolean): Value {
+    const value = plain ? 6 : "six";
+    return isNumber(value) ? { tag: "number", val: value } : { tag: "text", val: value };
+}
+"#,
+    )?;
+    for (export, plain, expected) in [
+        ("instance", true, Value::Numbers(vec![5.])),
+        ("instance", false, Value::Text("map".into())),
+        ("guarded", true, Value::Number(6.)),
+        ("guarded", false, Value::Text("six".into())),
+    ] {
+        component.check(export, (plain,), &expected)?;
     }
     Ok(())
 }
