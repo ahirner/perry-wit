@@ -1,5 +1,4 @@
 //! Facts from normalized HIR and WIT declarations.
-pub(crate) type BitSet = types::Bitmap;
 pub(crate) mod relation;
 pub(crate) mod solve;
 pub(crate) mod types;

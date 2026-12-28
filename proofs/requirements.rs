@@ -1,24 +1,22 @@
-use crate::law::{Order, least};
+use crate::{law::{Order,least},worklist::with};
 verus! {
 broadcast use { crate::law::dominated, crate::law::reflexive, vstd::seq_lib::lemma_seq_contains_after_push, crate::law::tail_contains };
-pub(super) open spec fn with(jobs: Seq<Job>, job: Option<Job>) -> Seq<Job> {
-    match job { Some(j) if !jobs.contains(j) => jobs.push(j), _ => jobs }
-}
 impl Queue {
-    pub(super) closed spec fn jobs(self) -> Seq<Job> { self.pending@ }
-    pub(super) closed spec fn waiting(self) -> Seq<Job> { self.waiting@ }
-    /// Pending jobs come first. The queue runs dry only when nothing waits either.
-    pub(super) open spec fn serves(self, z: Self, job: Option<Job>) -> bool {
-        match job {
-            Some(j) if self.jobs().len() > 0 => self.jobs() =~= seq![j] + z.jobs() && z.waiting() == self.waiting(),
-            Some(j) => self.waiting() =~= seq![j] + z.waiting() && z.jobs().len() == 0,
-            None => self.jobs().len() == 0 && self.waiting().len() == 0 && z.jobs().len() == 0 && z.waiting().len() == 0,
+    pub(super) closed spec fn jobs(self)->Seq<Job> {self.pending.order()}
+    pub(super) closed spec fn waiting(self)->Seq<(usize,usize)> {self.waiting.order()}
+    pub(super) closed spec fn serves(self,z:Self,j:Option<Step>)->bool {
+        if self.jobs().len()>0 {
+            self.waiting()==z.waiting() && (j matches Some(Step::Ready(job)) && self.pending.fifo(z.pending,Some(job)))
+        } else {
+            z.jobs().len()==0 && match j {
+                Some(Step::Unreached(i,k))=>self.waiting.fifo(z.waiting,Some((i,k))),
+                None=>self.waiting.fifo(z.waiting,None),
+                _=>false,
+            }
         }
     }
     pub(super) closed spec fn sound(self) -> bool {
-        &&& self.pending@.no_duplicates() && self.waiting@.no_duplicates()
-        &&& forall |j: Job| #![trigger self.queued@.contains(j)] #![trigger self.pending@.contains(j)] #![trigger self.waiting@.contains(j)]
-            self.pending@.contains(j) == (self.queued@.contains(j) && !(j is Unreached)) && self.waiting@.contains(j) == (self.queued@.contains(j) && j is Unreached)
+        self.pending.sound() && self.waiting.sound()
     }
     pub(super) open spec fn routes(self, z: Self, id: usize, edge: Dependency, started: (usize, usize), a: ValueState, b: ValueState, specialize: bool, out: bool) -> bool {
         let data = a.facts != b.facts;

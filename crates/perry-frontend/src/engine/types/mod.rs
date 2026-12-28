@@ -13,7 +13,6 @@ mod unions;
 mod values;
 use perry_mir::join::Monotone;
 mod wit;
-use super::BitSet;
 use crate::{Absence, TypeName};
 pub(crate) use idx::*;
 pub(crate) use literals::comparison;
@@ -406,7 +405,7 @@ impl TypeTable {
 #[test]
 fn scalar_bounds_preserve_bits_and_context() {
     use perry_mir::domain::Values;
-    let free = &BitSet::default();
+    let free = &[];
     let mut types = TypeTable::new();
     let yes = types.boolean_literal(true);
     let no = types.boolean_literal(false);
@@ -561,7 +560,7 @@ fn closed_results_require_a_discriminant_and_total_payloads() {
         },
         WitView::Definition,
     );
-    let free = &BitSet::default();
+    let free = &[];
     let Storage::Present(Body::Cases(cases), None) =
         t.decide(t.alternatives(&ty), Need::Store, free).storage
     else {
@@ -599,7 +598,7 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
     let merged = |types: &mut TypeTable, a, b| {
         let joined = types.join(a, b);
         let Storage::Present(Body::Record(plan), None) = types
-            .decide(types.alternatives(&joined), Need::Store, &BitSet::default())
+            .decide(types.alternatives(&joined), Need::Store, &[])
             .storage
         else {
             panic!("expected closed record storage")

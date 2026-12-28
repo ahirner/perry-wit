@@ -65,22 +65,6 @@ impl<T: Copy> Log<T> {
     { unimplemented!() }
 }
 
-#[verifier::external_body]
-pub struct BitSet;
-impl View for BitSet { type V = Set<usize>; uninterp spec fn view(&self) -> Set<usize>; }
-impl Default for BitSet {
-    #[verifier::external_body]
-    fn default() -> (s: Self) ensures s@ == Set::<usize>::empty() { unimplemented!() }
-}
-impl BitSet {
-    #[verifier::external_body]
-    pub fn contains(&self, i: usize) -> bool returns self@.contains(i) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn insert(&mut self, i: usize) -> (fresh: bool) ensures fresh == !old(self)@.contains(i), final(self)@ == old(self)@.insert(i) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn remove(&mut self, i: usize) -> (found: bool) ensures found == old(self)@.contains(i), final(self)@ == old(self)@.remove(i) { unimplemented!() }
-}
-
 pub uninterp spec fn before<T>(a: T, b: T) -> bool;
 pub open spec fn ordered<T>(s: Seq<T>) -> bool { forall |i: int, j: int| 0 <= i < j < s.len() ==> #[trigger] s[i] == #[trigger] s[j] || before(s[i], s[j]) }
 pub assume_specification<T>[std::slice::from_ref](x:&T) -> (s:&[T]) ensures s@==seq![*x];

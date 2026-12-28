@@ -39,7 +39,7 @@ impl TypeTable {
             _=>false,
         }
     }
-    pub(crate) open spec fn combination(&self,k:Class,s:Seq<Ty>,free:Set<usize>,body:Body)->bool {
+    pub(crate) open spec fn combination(&self,k:Class,s:Seq<Ty>,free:Seq<bool>,body:Body)->bool {
         match body {
             Body::Values(c)=>k is Tagged && self.collected(k,s,seq![],c@,seq![]),
             Body::Functions(f)=>k is Callable && self.collected(k,s,seq![],seq![],f@),
@@ -52,10 +52,10 @@ impl TypeTable {
                 }
         }
     }
-    pub(crate) closed spec fn decided(self,s:Seq<Ty>,need:Need,free:Set<usize>,out:Decision)->bool {
+    pub(crate) closed spec fn decided(self,s:Seq<Ty>,need:Need,free:Seq<bool>,out:Decision)->bool {
         exists |v:Values| #[trigger] self.picks(s,need,free,v,out)
     }
-    spec fn picks(self,s:Seq<Ty>,need:Need,free:Set<usize>,v:Values,out:Decision)->bool {
+    spec fn picks(self,s:Seq<Ty>,need:Need,free:Seq<bool>,v:Values,out:Decision)->bool {
         let b=v.present.unwrap();
         let c=b.class;
         let r=b.refinement;

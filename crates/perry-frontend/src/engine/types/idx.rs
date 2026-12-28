@@ -2,9 +2,7 @@
 use crate::TypeName;
 use indexmap::IndexMap;
 
-mod bitmap;
 mod keys;
-pub(crate) use bitmap::Bitmap;
 use keys::sealed;
 pub(crate) use keys::*;
 

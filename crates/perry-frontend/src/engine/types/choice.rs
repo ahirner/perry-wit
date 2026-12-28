@@ -1,6 +1,4 @@
-use super::{
-    BitSet, FuncIdentity, PropertiesId, Record, Ty, TyKind, TypeTable, representation::Branch,
-};
+use super::{FuncIdentity, PropertiesId, Record, Ty, TyKind, TypeTable, representation::Branch};
 use perry_mir::{Absence, TypeOf, domain::Class};
 
 pub(crate) enum Body {
@@ -39,7 +37,7 @@ pub(crate) struct Decision {
 
 impl TypeTable {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.decided(arms@,need,free@,out)))]
-    pub(crate) fn decide(&self, arms: &[Ty], need: Need, free: &BitSet) -> Decision {
+    pub(crate) fn decide(&self, arms: &[Ty], need: Need, free: &[bool]) -> Decision {
         let seen = self.enclose(arms);
         let read = seen.read();
         let storage = match read.present {
@@ -79,7 +77,7 @@ impl TypeTable {
         out matches Some(body) ==> self.combination(payload,arms@,free@,body),
         self.supported(payload,arms@) ==> out.is_some()
     ))]
-    fn combined(&self, payload: Class, arms: &[Ty], free: &BitSet) -> Option<Body> {
+    fn combined(&self, payload: Class, arms: &[Ty], free: &[bool]) -> Option<Body> {
         let mut records: Vec<PropertiesId> = Vec::new();
         let mut cases: Vec<(TypeOf, Ty)> = Vec::new();
         let mut functions: Vec<FuncIdentity> = Vec::new();

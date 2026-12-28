@@ -1,5 +1,5 @@
 use super::{
-    ExportRoot, HashMap, Reader, Slot, Worklist,
+    ExportRoot, HashMap, Reader, Slot,
     agenda::Agenda,
     export_root,
     fact::{Datum, Fact},
@@ -8,6 +8,7 @@ use super::{
 };
 use crate::engine::relation::OriginId;
 use crate::engine::types::{InstanceId, Ty, TypeListId, TypeTable};
+use perry_mir::worklist::Worklist;
 
 #[cfg(test)]
 use super::{
@@ -18,7 +19,7 @@ use super::{
 pub(super) struct Transfer {
     readers: HashMap<(u32, u32), Vec<Reader>>,
     index: Index,
-    ready: Worklist,
+    ready: Worklist<Reader>,
     #[cfg(test)]
     pub(super) offers: usize,
     #[cfg(test)]
@@ -166,7 +167,7 @@ impl Transfer {
 }
 
 #[cfg_attr(verus_keep_ghost,verus_spec(ensures old(ready)@<=final(ready)@,old(ready).sound()==>final(ready).sound(),forall |r:Reader| #[trigger] readers@.contains(r)==>final(ready)@.contains(r)))]
-fn notify(ready: &mut Worklist, readers: &[Reader]) {
+fn notify(ready: &mut Worklist<Reader>, readers: &[Reader]) {
     #[cfg_attr(verus_keep_ghost,verus_spec(invariant old(ready)@<=ready@,old(ready).sound()==>ready.sound(),forall |j:int| 0<=j<i ==> ready@.contains(#[trigger] readers@[j])))]
     for i in 0..readers.len() {
         ready.insert(readers[i]);

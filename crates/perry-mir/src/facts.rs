@@ -44,7 +44,7 @@ mod demand;
 mod layout;
 use demand::{Demand, Width};
 mod requirements;
-use requirements::{Argument, Dependency, Job as Work, Port, Queue, declared};
+use requirements::{Argument, Dependency, Job as Work, Port, Queue, Step, declared};
 mod binding;
 use binding::{Binding, Family, Key, Signature};
 mod transfer;
@@ -882,7 +882,7 @@ impl Solver {
             match item {
                 // Initial jobs are consecutive in allocation order. Release each before
                 // processing it so a change during service can schedule another visit.
-                Work::Body(id) => {
+                Step::Ready(Work::Body(id)) => {
                     let count = solver.analysis.body(id).constraints.len();
                     solver.analysis.constraint_visits += count;
                     for i in 0..count {
@@ -891,11 +891,15 @@ impl Solver {
                     }
                     continue;
                 }
-                Work::Operation(id, index) => solver.process(ctx, id, index)?,
-                Work::Argument(id, index, position) => solver.argument(ctx, id, index, position)?,
-                Work::ResultDemand(id, position) => solver.deliver_demand(id, position),
-                Work::OpenObject(object) => solver.open_object(ctx, object)?,
-                Work::Unreached(id, index) => solver.bind_unreached(ctx, id, index)?,
+                Step::Ready(Work::Operation(id, index)) => solver.process(ctx, id, index)?,
+                Step::Ready(Work::Argument(id, index, position)) => {
+                    solver.argument(ctx, id, index, position)?
+                }
+                Step::Ready(Work::ResultDemand(id, position)) => {
+                    solver.deliver_demand(id, position)
+                }
+                Step::Ready(Work::OpenObject(object)) => solver.open_object(ctx, object)?,
+                Step::Unreached(id, index) => solver.bind_unreached(ctx, id, index)?,
             }
             solver.analysis.constraint_visits += 1;
         }

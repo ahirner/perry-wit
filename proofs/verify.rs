@@ -53,16 +53,10 @@ pub open spec fn space() -> bool { !cfg!(ignore_space) }
 checked!(join, "../runtime/abi/src/join.rs", "join.rs");
 checked!(domain, "../crates/perry-mir/src/domain.rs", "domain.rs");
 checked!(events, "../crates/perry-frontend/src/engine/solve/events.rs");
-modules!("../crates/perry-frontend/src/engine/solve/", property, scheduling, member, index, fact, projection, sharing, specialize, agenda, transfer, kernel);
+modules!("../crates/perry-frontend/src/engine/solve/", property, member, index, fact, projection, sharing, specialize, agenda, transfer, kernel);
 use property::{Part, Property, Provenance};
-#[verifier::loop_isolation(false)]
-mod bitmap {
-    use vstd::prelude::*;
-    include!("../crates/perry-frontend/src/engine/types/idx/bitmap.rs");
-}
-
 use events::Reader;
-use scheduling::Worklist;
+checked!(worklist, "../crates/perry-mir/src/worklist.rs", "worklist.rs");
 use property::Value;
 mod wit { pub(crate) type ResourceId = u32; }
 checked!(hir_compat, "../crates/perry-input/src/hir_compat/target.rs");

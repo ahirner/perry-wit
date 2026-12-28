@@ -32,6 +32,7 @@ mod json_schema;
 mod lifetimes;
 mod normalize_copy;
 mod parse_stringify;
+pub mod worklist;
 use pliron_control::liveness;
 mod contracts;
 mod literals;

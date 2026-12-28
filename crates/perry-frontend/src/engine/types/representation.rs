@@ -1,6 +1,4 @@
-use super::{
-    BitSet, CaptureOwner, FuncIdentity, Idx, PropertiesId, Ty, TyKind, TypeName, TypeTable,
-};
+use super::{CaptureOwner, FuncIdentity, Idx, PropertiesId, Ty, TyKind, TypeName, TypeTable};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
@@ -20,15 +18,18 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 
 impl FuncIdentity {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.erased(capture_free@)))]
-    pub(crate) fn zero_sized(self, capture_free: &BitSet) -> bool {
+    pub(crate) fn zero_sized(self, capture_free: &[bool]) -> bool {
         matches!(self.capture_owner, CaptureOwner::None)
-            && capture_free.contains(self.template.index())
+            && capture_free
+                .get(self.template.index())
+                .copied()
+                .unwrap_or(false)
     }
 }
 
 impl TypeTable {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.erases(ty,capture_free@)))]
-    pub(crate) fn is_zero_sized_func(&self, ty: Ty, capture_free: &BitSet) -> bool {
+    pub(crate) fn is_zero_sized_func(&self, ty: Ty, capture_free: &[bool]) -> bool {
         matches!(self.kind(ty), TyKind::Func(f) if f.zero_sized(capture_free))
     }
 
@@ -36,7 +37,7 @@ impl TypeTable {
         out matches Some((label,payload)) ==> self.encodes(self.data.props(props),free@,label,payload),
         out.is_some() == self.encodable(props,free@),
     ))]
-    fn case(&self, props: PropertiesId, free: &BitSet) -> Option<Branch> {
+    fn case(&self, props: PropertiesId, free: &[bool]) -> Option<Branch> {
         let fields = self.object_slice(props);
         proof_decl! { reveal_byteslit(b"tag"); reveal_byteslit(b"val"); reveal_byteslit(b"ok");
         reveal_byteslit(b"value"); reveal_byteslit(b"error"); }
@@ -112,7 +113,7 @@ impl TypeTable {
     pub(crate) fn disjoint_cases(
         &self,
         records: &[PropertiesId],
-        free: &BitSet,
+        free: &[bool],
     ) -> Option<Vec<Branch>> {
         let mut cases: Vec<Branch> = Vec::with_capacity(records.len());
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant cases@.len()==i,self.distinct_arms(records@,cases@,free@)))]

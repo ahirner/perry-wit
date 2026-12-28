@@ -12,7 +12,6 @@ mod member;
 mod projection;
 mod property;
 mod root;
-mod scheduling;
 mod sharing;
 mod specialize;
 mod transfer;
@@ -27,10 +26,7 @@ mod storage_tests;
 mod tests;
 
 use super::relation::Slot;
-use super::{
-    BitSet,
-    types::{Idx, InstanceId, InvocationId, LocalIdx, TemplateId, Ty, TypeTable},
-};
+use super::types::{Idx, InstanceId, InvocationId, LocalIdx, TemplateId, Ty, TypeTable};
 use events::Reader;
 use input::ModuleIndex;
 use kernel::Kernel;
@@ -42,7 +38,6 @@ use property::{Provenance, Value};
 pub(crate) use root::ExportRoot;
 use root::export_root;
 use rustc_hash::FxHashMap as HashMap;
-use scheduling::Worklist;
 
 enum Closed<'a, 'r> {
     Specialized(&'a Kernel, Witnesses<'r, ExportRoot>),

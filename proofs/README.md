@@ -28,7 +28,7 @@ Direct calls and ordinary member effects run to closure for a subset of HIR. Exp
 | [Alternatives](unions.rs) | R3 | `TypeTable::join` produces exactly the union of the two input sets. Empty rows contribute no alternatives. Inclusion checks every source alternative against a covering destination. | Raw type and list interning, ordering in binary search and single-element slices use [storage contracts](adapters.rs). Structural subtyping of distinct record identities is outside this check. |
 | [Common bound](values.rs) | R3 | [Observation](kind.rs) classifies each stored type, retaining the literal or layout ID. Folding the alternatives yields the least common bound. An integer double must fit i32 and preserve the sign of zero. | The classifier takes the stored kind and its ID. It does not resolve source names or authorize arithmetic rewrites. |
 | [Record fields](records.rs) | R3 | For supplied closed shapes, `merge_records` includes every key once. Each key retains its possible values, omissions and read-only constraints. Following a finite path through its alternatives reaches exactly the leaves reachable from the original rows, even on a cyclic graph. | The selector supplies closed record alternatives. Field and type IDs must refer to immutable entries. Generating field loads remains open. |
-| [Closed cases](representation.rs) | R3 | Every live field is required. Distinct string labels use `tag` and `val`. `ok: true` selects `value` and `ok: false` selects `error`. A case encodes exactly the payload of its source row. | Given the interned shape and capture-free bitmap. WIT projection, construction and runtime validation remain open. |
+| [Closed cases](representation.rs) | R3 | Every live field is required. Distinct string labels use `tag` and `val`. `ok: true` selects `value` and `ok: false` selects `error`. A case encodes exactly the payload of its source row. | Given the interned shape and capture flags. WIT projection, construction and runtime validation remain open. |
 | [Union representation](choice.rs) | R3 | `TypeTable::decide` takes the least bound of normalized arms. Each present scalar has its carrier. Each missing state survives. Mixed values with distinct tags, known functions and closed variants with distinct labels retain their alternatives. Widening to unknown selects general storage. | The caller supplies normalized alternatives and capture evidence. The graph and MIR consumer remain unconnected. |
 | [Boundary policy](choice.rs) | R3 | Empty guest observations stay pending. A direct guest use requires a covering arm for every alternative. A guarded use retains its requested type. Every WIT request selects validation against the declared type. | Selection of the requested view, guard execution and boundary validation remain open. |
 | [Absence tests](absence.rs) | R2 | A branch retains exactly the admitted states consistent with its test. Strict tests group omitted values with `undefined`. Loose tests also include `null`. | MIR supplies the input states and the branch outcome. |
@@ -68,7 +68,7 @@ One insertion log stores all facts. Register and member indexes hold offsets int
 | --- | --- | --- | --- |
 | [Subscriptions](transfer.rs) | R2 | `observe` adds exactly one registration even for an empty row. It distinguishes pending, single and mixed evidence without changing stored facts. | Iteration over values is separate. |
 | [Notifications](transfer.rs) | R3 | A new publication or declaration at a registered slot leaves its reader pending, even when the descriptor projection already exists. | The pending set is verified. The driver has no general callback scheduler yet. |
-| [Reader queue](scheduling.rs) | R2 | Taking the head removes exactly that reader from the pending set. A reader can be reactivated immediately. An empty queue has no pending reader. | Marks and queue agree at entry. The driver still has to service each removed reader. |
+| [Reader queue](worklist.rs) | R2 | Taking the head removes exactly that reader from the pending set. A reader can be reactivated immediately. An empty queue has no pending reader. | Marks and queue agree at entry. The driver still has to service each removed reader. |
 | [WIT field names](names.rs) | R3 | For each supplied record field, the graph registers a write from the input slot on the supplied object at the guest's camel-case key. The same conversion generates the SDK name. | The interner preserves the supplied UTF-8 bytes. WIT traversal and object allocation remain outside the proof. |
 | [Argument admission](agenda.rs) | R2 | An absent WIT option seeds null. An omitted JavaScript argument seeds undefined. | The visitor classifies the input and supplies its row. |
 | [Batch closure](transfer.rs) | R3 | `Transfer::finish` computes the unique least fixed point of the [interaction rules](fact.rs). Extending a closed answer gives the same answer as starting with both batches. More inputs cannot remove facts. A region with no seeds or first incoming derivation stays unchanged. | Every set of identities containing the inputs contains the result. Requires a closed graph and stable interning. The driver must provide all input facts. |
@@ -98,8 +98,8 @@ Let B count initial queue entries, including duplicates. Let P sum the product o
 | --- | --- | --- | --- |
 | [Fact storage](index.rs) | R3 | The log stores each distinct fact once. A register publication has one offset. A member access has two, one for its direction and one for its key class. | The count covers log entries. Allocated capacity and peak scratch space remain open. |
 | [Subscriptions](transfer.rs) | R3 | Each row retains at most one entry per reader. | The initial reader lists are unique. |
-| [Pending work](scheduling.rs) | R2 | The queue contains no duplicate reader. | A reader can run again after removal. This bounds queue occupancy, leaving service cost open. |
-| [MIR queue](requirements.rs) | R2 | Each pending job and each waiting call occurs once. A pop removes the first job and releases its membership. Calls that wait for an argument come after every pending job, and the queue runs dry only when none is left. | The initial membership set agrees with the queue. A call that waited gets a context. |
+| [Pending work](worklist.rs) | R2 | The queue contains no duplicate reader. | A reader can run again after removal. This bounds queue occupancy, leaving service cost open. |
+| [MIR queue](requirements.rs) | R2 | Each pending job and each waiting call occurs once. A pop removes the first job and releases its membership. Calls that wait for an argument come after every pending job, and the queue runs dry only when none is left. | Both queues use the same FIFO and the pliron set contract. The caller constructs the context for a waiting call. |
 | [Weak tables](ephemeron.rs) | R2 | A full table gets room for twice its live entries, in at most eight buckets or four per live entry. | The collector clears the keys of dead entries. A table without insertions keeps its buckets. |
 
 ## Mutations
@@ -148,14 +148,14 @@ These are checks on the named operations. The last column names the contract exp
 | `Queue::request` | Raise the demand without queuing its job | Return demand |
 | `Queue::revisit` | Queue the operation at the first-pass cursor | Operation revisits, work only |
 | `Queue::revisit` | Ignore a changed demand on a joined promise | Dependency routing |
-| `Queue::pop` | Leave the popped job marked as queued | MIR queue |
+| `Queue::pop` | Serve a waiting call before a pending job | MIR queue |
 | `Queue::pop` | Run dry while calls wait | MIR queue |
 | `Implementations::visit` | Link the function that the call names instead of the selected one | Specialized helpers |
 | `Implementations::visit` | Ignore the functions of earlier entries | Specialized helpers |
 | `Implementations::select` | Record the generic helper only | Specialized helpers |
 | `Implementations::select` | Redirect the variant to the generic helper | Specialized helpers |
 | `Implementations::assign` | Accept a second variant | Specialized helpers |
-| `Queue::wait` | Add a call that waits already | MIR queue |
+| `Queue::wait` | Lose a waiting call | MIR queue |
 | `ephemeron::buckets` | Leave no room beyond the live entries | Weak tables |
 | `Width::join` | Keep the left width when no integer holds both | Monotone updates |
 | `Interval::coverage` | Prefer signed integers | Integer coverage |

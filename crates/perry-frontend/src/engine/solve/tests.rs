@@ -80,3 +80,27 @@ impl Kernel {
         );
     }
 }
+
+#[test]
+fn pending_order_for_reactivated_readers() {
+    use super::{InstanceId, InvocationId, Reader};
+    use perry_mir::worklist::Worklist;
+
+    let a = Reader::Body(InstanceId(0));
+    let b = Reader::Callback(InvocationId(0));
+    let mut work = Worklist::default();
+    work.insert(a);
+    work.insert(b);
+    for _ in 0..4096 {
+        work.insert(a);
+        work.insert(b);
+    }
+    assert_eq!(work.take(), Some(a));
+    work.insert(a);
+    assert_eq!(work.take(), Some(b));
+    assert_eq!(work.take(), Some(a));
+    assert_eq!(work.take(), None);
+    work.insert(a);
+    assert_eq!(work.take(), Some(a));
+    assert_eq!(work.take(), None);
+}
