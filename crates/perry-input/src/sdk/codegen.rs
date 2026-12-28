@@ -181,7 +181,8 @@ fn world_type_declarations(names: &TsNames<'_>) -> String {
 
 /// Generates TypeScript declarations (.d.ts) for a given WIT world.
 pub(super) fn generate_world_declarations(resolve: &Resolve, world: &World) -> Result<String> {
-    perry_contract::export_names::validate_implementation_names(resolve, world)
+    let exports = perry_contract::export_names::implementations(resolve, world);
+    perry_contract::export_names::ClaimedNames::validate(&exports)
         .map_err(|error| Diagnostic::new(codes::CONTRACT_MISMATCH, error.to_string()))?;
     let names = &TsNames::new(resolve, world);
     let mut out = String::new();
@@ -242,12 +243,13 @@ pub(super) fn generate_world_declarations(resolve: &Resolve, world: &World) -> R
     out.push_str(
         "export interface ComponentImplementation {\n  readonly [name: string]: unknown;\n",
     );
-    for entry in perry_contract::world_functions(resolve, world.exports.iter()) {
+    for item in exports {
+        let entry = item.entry;
         let opt = if entry.is_command() { "?" } else { "" };
         let _ = writeln!(
             out,
             "  {}{opt}: {};",
-            entry.implementation_name(world),
+            item.name,
             implementation_signature(names, entry.function, Completion::Either),
         );
     }

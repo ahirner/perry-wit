@@ -800,6 +800,59 @@ mod tests {
     use perry_hir::types::Type as HirType;
 
     #[test]
+    fn sdk_and_source_bind_the_same_qualified_exports_in_world_order() {
+        let mut resolve = wit_parser::Resolve::default();
+        let wit = "package test:names;
+            interface api { read: func(); write: func(); }
+            world example { export api; export api-read: func(); }";
+        let package = resolve.push_source("world.wit", wit).unwrap();
+        let world = resolve.select_world(&[package], None).unwrap();
+        let files = crate::sdk::declarations(&resolve, world).unwrap();
+        let sdk = std::str::from_utf8(&files[0].contents)
+            .unwrap()
+            .split_once("export interface ComponentImplementation {")
+            .unwrap()
+            .1;
+        let source = "export function apiRead(){} export function apiWrite(){} export function testNamesApiRead(){}";
+        let sources = Default::default();
+        let program = crate::prepare(
+            source,
+            "entry.ts",
+            &sources,
+            &Default::default(),
+            Some((&resolve, world)),
+        )
+        .unwrap();
+        let mut sdk_lines = sdk.lines();
+        let expected = [
+            ("api-read", "apiRead"),
+            ("test:names/api#read", "testNamesApiRead"),
+            ("test:names/api#write", "apiWrite"),
+        ];
+        assert_eq!(program.exports.len(), expected.len());
+        for (export, (wit, name)) in program.exports.iter().zip(expected) {
+            let Witness::Export(ExportDeclaration::Function(entry, _), Target::Function(id)) =
+                export
+            else {
+                panic!("expected a direct function")
+            };
+            assert_eq!(entry.core_name(), wit);
+            let f = program
+                .source
+                .bodies
+                .functions
+                .iter()
+                .find(|f| f.id == *id)
+                .unwrap();
+            assert_eq!(f.name, name);
+            assert!(
+                sdk_lines.any(|line| line.trim_start().starts_with(&format!("{name}:"))),
+                "{sdk}"
+            );
+        }
+    }
+
+    #[test]
     fn constructor_preservation_respects_lexical_bindings() {
         let source = r#"
 class Map<T> { constructor(value:T) {} }
