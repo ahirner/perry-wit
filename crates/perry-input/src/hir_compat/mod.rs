@@ -21,6 +21,7 @@ use reference::member;
 pub use reference::{Access, MemberKey, Reference};
 mod classes;
 mod dispose;
+mod failure;
 use crate::source::{Binding, Locations, display_name, is_object_literal};
 use dispose::dispose_method;
 mod methods;
@@ -564,19 +565,12 @@ pub(crate) fn lower<'s, 'r>(
     let result = perry_hir::lower_module(&ast, "main", identity);
     perry_hir::ir::clear_current_module_source();
     let mut module = result.map_err(|error| {
-        let lower_error = error.downcast_ref::<perry_hir::error::LowerError>();
-        let span = lower_error.and_then(|error| error.span);
-        let detail = format!("{error:#}");
-        let code = if lower_error.is_some() {
-            codes::UNSUPPORTED_CONSTRUCT
-        } else {
-            classify_hir_error(&detail)
+        let (code, span) = match error.downcast_ref::<perry_hir::error::LowerError>() {
+            Some(lower) => (codes::UNSUPPORTED_CONSTRUCT, lower.span),
+            None => failure::source_error(&ast, unresolved),
         };
-        let diagnostic = Diagnostic::new(code, format!("failed to lower {identity}: {detail}"));
-        match span {
-            Some(span) => locations.annotate(diagnostic, span),
-            None => diagnostic,
-        }
+        let diagnostic = Diagnostic::new(code, format!("failed to lower {identity}: {error:#}"));
+        diagnostic.with_fallback_span(span.and_then(|s| locations.span(s)))
     })?;
     for interface in &mut module.interfaces {
         interface.type_params.retain_mut(|p| {
@@ -770,34 +764,41 @@ fn type_parameter(name: ast::Ident, default: Option<Box<ast::TsType>>) -> ast::T
     }
 }
 
-fn classify_hir_error(message: &str) -> perry_wit_diagnostics::Code {
-    if message.starts_with("SyntaxError:") {
-        codes::PARSE_ERROR
-    } else if message.starts_with("for-of pattern head not pre-resolved")
-        || message.starts_with("lower_body_stmt: unhandled statement variant")
-        || message.starts_with("__perry_declared_keys")
-    {
-        codes::INTERNAL
-    } else if (message.contains(" requires ")
-        && (message.contains("argument") || message.contains("initializer")))
-        || message.starts_with("Assignment to undeclared variable")
-        || message.starts_with("Invalid assignment target pattern")
-        || message.starts_with("Invalid binding pattern")
-        || message.starts_with("Rest pattern outside")
-        || message.starts_with("Update expression only supports")
-        || message.starts_with("Private name brand check is only supported")
-    {
-        codes::TYPE_MISMATCH
-    } else {
-        codes::UNSUPPORTED_CONSTRUCT
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::source::constructors;
     use perry_hir::types::Type as HirType;
+
+    #[test]
+    fn lowering_errors_keep_their_category_and_source_site() {
+        for (src, code, issue) in [
+            (
+                "function f(atob:any){atob();}\nbtoa();",
+                codes::TYPE_MISMATCH,
+                "btoa()",
+            ),
+            (
+                "import.meta.require();",
+                codes::UNSUPPORTED_CONSTRUCT,
+                "import.meta.require()",
+            ),
+            (
+                "class C { static prototype = 1; }",
+                codes::PARSE_ERROR,
+                "prototype",
+            ),
+            ("__perry_declared_keys(1);", codes::INTERNAL, "1"),
+        ] {
+            let modules = Default::default();
+            let err = crate::prepare(src, "case.ts", &modules, &Default::default(), None)
+                .err()
+                .unwrap();
+            assert_eq!(err.code(), code, "{err}");
+            let span = err.span().unwrap();
+            assert_eq!(&src[span.start_byte..span.end_byte], issue, "{err}");
+        }
+    }
 
     #[test]
     fn sdk_and_source_bind_the_same_qualified_exports_in_world_order() {

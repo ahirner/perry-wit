@@ -114,7 +114,7 @@ fn constructor_marker(types: &[Type]) -> Option<(&str, &[Type])> {
     Some((marker, types))
 }
 
-fn global(callee: &ast::Expr, unresolved: SyntaxContext) -> Option<&str> {
+pub(crate) fn global(callee: &ast::Expr, unresolved: SyntaxContext) -> Option<&str> {
     match callee.unwrap_parens() {
         ast::Expr::Ident(id) if id.ctxt == unresolved => Some(&id.sym),
         ast::Expr::Member(member) if matches!(member.obj.unwrap_parens(), ast::Expr::Ident(id) if id.ctxt == unresolved && id.sym == "globalThis") => {
