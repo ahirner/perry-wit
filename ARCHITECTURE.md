@@ -62,9 +62,9 @@ A WIT resolver and declaration ID identify one type across SDK paths, re-exports
 
 `perry_input::prepare` returns the module bodies and export witnesses. A witness identifies a source function or a WIT operation. The frontend borrows HIR while building one summary per reached template.
 
-A summary uses registers local to its template. A call maps every operand and result through the same binding. Argument edges point into the callee. Return, throw and escape edges point back to the caller. A recursive call can reuse an ancestor frame. The precision of that choice remains an open obligation.
+A summary uses registers local to its template. A call maps every operand and result through the same binding. Argument edges point into the callee. Return, throw and escape edges point back to the caller. A self-call can reuse its frame when it passes the same parameters unchanged and no reachable body allocates. The policy also excludes receivers, rest and spread from this reuse.
 
-A row holds distinct observations, outgoing edges and readers. New observations travel to existing consumers. A new consumer receives the observations already stored. Reads subscribe even when a row is empty. A changed row schedules each affected reader at most once until it runs. The queue releases that reader before evaluation so an update during evaluation can schedule it again.
+One insertion log holds distinct facts. The index matches a publication to the consumers of its register in either arrival order. Only matching positions enter propagation. Reads subscribe even when a row is empty. A changed row schedules each affected reader at most once until it runs. The queue releases that reader before evaluation so an update during evaluation can schedule it again.
 
 Member accesses combine a receiver, key and source or destination. A read and write may arrive in either order. The access history matches them by object and overlapping key. WIT records supply guest property names, and an absent WIT option supplies `null`. An omitted argument supplies `undefined`.
 

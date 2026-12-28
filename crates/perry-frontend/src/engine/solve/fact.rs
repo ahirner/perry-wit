@@ -3,6 +3,7 @@ use super::{
     member::{Access, Key, Object, Port, Reference},
     property::{Part, Property, Provenance, Selector, Value},
 };
+use crate::engine::types::TypeTable;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Datum {
@@ -33,9 +34,33 @@ impl Fact {
     }
 }
 
+impl Fact {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures forall |f:Fact| out==Some(f) <==> #[trigger] interaction(t,self,other,f)))]
+    pub(super) fn interact(self, other: Self, t: &TypeTable) -> Option<Self> {
+        use Fact::*;
+        match (self, other) {
+            (Publish(i, d), Consume(j, u)) | (Consume(j, u), Publish(i, d)) => {
+                if i == j {
+                    u.receive(d)
+                } else {
+                    None
+                }
+            }
+            (Site(a), Site(b)) => {
+                let edge = a.connect(b, t)?;
+                Some(Consume(edge.source, Use::Copy(edge.target)))
+            }
+            (Declare(i, p, k), Declare(j, q, w)) if i == j && p == q && k == w => {
+                Some(Publish(i, Datum::Descriptor(p, k.unresolved())))
+            }
+            _ => None,
+        }
+    }
+}
+
 impl Use {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |f:Fact| out==Some(f) <==> #[trigger] delivery(self,d,f)))]
-    pub(super) fn receive(self, d: Datum) -> Option<Fact> {
+    fn receive(self, d: Datum) -> Option<Fact> {
         use Fact::*;
         let value = match (self, d) {
             (Self::Copy(t), Datum::Descriptor(part, key)) => return Some(Declare(t, part, key)),
@@ -50,7 +75,7 @@ impl Use {
                     Provenance::Open => Object::Exposed,
                     _ => return None,
                 };
-                proof_decl! { assert(identifies(value,object)); }
+
                 match key {
                     Key::Fixed(k) => (object, part, k, port),
                     Key::Computed(i) => return Some(Consume(i, Self::Name(object, part, port))),

@@ -1,0 +1,219 @@
+use super::{
+    HashMap, Idx, InventoryId,
+    agenda::Agenda,
+    fact::Fact,
+    log::Log,
+    member::{Access, Object, Port},
+    property::{Property, Selector},
+};
+use crate::engine::types::TypeTable;
+
+type Bucket = (u64, u64);
+type Positions = HashMap<Bucket, Offsets>;
+
+enum Offsets {
+    Empty,
+    Single(usize),
+    Shared(Vec<usize>),
+}
+
+/// Each fact has one stable offset, even when both exact and wildcard lookups need it.
+pub(super) struct Index {
+    entries: Log<Fact>,
+    positions: Positions,
+}
+
+const OBJECTS: u64 = u32::MAX as u64 + 1;
+const COMPUTED: u64 = 2;
+// Even offsets reserve one adjacent list for each direction.
+const TEXT: u64 = 4;
+const ADDRESS_SPACE: u64 = 2 * OBJECTS;
+const SYMBOL: u64 = TEXT + ADDRESS_SPACE;
+const ITEM: u64 = SYMBOL + ADDRESS_SPACE;
+
+impl Access {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == self.start(t)))]
+    fn key_offset(self, t: &TypeTable) -> u64 {
+        let key = match self.property {
+            Selector::Member(_, key)
+            | Selector::Own(_, key)
+            | Selector::Has(key)
+            | Selector::Absent(key)
+            | Selector::Reconfigured(key) => key,
+            _ => return COMPUTED,
+        };
+        match key {
+            Property::Field(id) => match perry_mir::array_index(t.bytes(id)) {
+                Some(i) => ITEM + 2 * i as u64,
+                None => TEXT + 2 * id.index() as u64,
+            },
+            Property::Item(i) => ITEM + 2 * i as u64,
+            Property::Symbol(id) => SYMBOL + 2 * id.index() as u64,
+            _ => COMPUTED,
+        }
+    }
+}
+
+impl Fact {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.0==self.group(),out.1==self.lane(),out.2==self.key(t)))]
+    fn address(self, t: &TypeTable) -> (u64, u64, u64) {
+        match self {
+            Self::Publish(i, _) => (i.index() as u64, 0, 0),
+            Self::Consume(i, _) => (i.index() as u64, 1, 0),
+            Self::Declare(i, ..) => (i.index() as u64, 2, 0),
+            Self::Site(a) => {
+                let group = match a.object {
+                    Object::Local(id) => OBJECTS + id.index() as u64,
+                    Object::Exposed => 2 * OBJECTS,
+                };
+                (
+                    group,
+                    matches!(a.port, Port::Write(_)) as u64,
+                    a.key_offset(t),
+                )
+            }
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires hash_map_inv(m),ensures out@ == offsets(m@,k)))]
+fn lookup(m: &Positions, k: Bucket) -> &[usize] {
+    match m.get(&k) {
+        Some(Offsets::Single(i)) => std::slice::from_ref(i),
+        Some(Offsets::Shared(v)) => v.as_slice(),
+        None | Some(Offsets::Empty) => &[],
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(requires hash_map_inv(old(m)),ensures hash_map_inv(final(m)),appended(old(m)@,final(m)@,k,i)))]
+fn append(m: &mut Positions, k: Bucket, i: usize) {
+    let v = m.entry(k).or_insert(Offsets::Empty);
+    proof_decl! { let ghost prior=v@; }
+    match v {
+        Offsets::Empty => *v = Offsets::Single(i),
+        Offsets::Single(j) => {
+            let mut list = Vec::with_capacity(2);
+            list.push(*j);
+            list.push(i);
+            *v = Offsets::Shared(list);
+        }
+        Offsets::Shared(list) => list.push(i),
+    }
+    proof_decl! { assert(v@ =~= prior.push(i)); }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Index {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out@.len()==0, forall |t:&TypeTable| #[trigger] out.valid(t)))]
+    pub(super) fn empty() -> Self {
+        Self {
+            entries: Log::default(),
+            positions: HashMap::default(),
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(fresh=>requires old(self).valid(t),
+        ensures old(self).recorded(*final(self),a,fresh,*old(q),*final(q),t)))]
+    pub(super) fn record(&mut self, a: Fact, q: &mut Agenda, t: &TypeTable) -> Option<usize> {
+        let n = self.entries.len();
+        if !self.entries.insert(a) {
+            return None;
+        }
+        let (g, side, start) = a.address(t);
+        let other = if side == 0 { 1 } else { 0 };
+        let (x, y) = if side == 2 {
+            (&[] as &[usize], &[] as &[usize])
+        } else if start <= COMPUTED {
+            (lookup(&self.positions, (g, other)), &[] as &[usize])
+        } else {
+            (
+                lookup(&self.positions, (g, start + other)),
+                lookup(&self.positions, (g, COMPUTED + other)),
+            )
+        };
+        proof_decl! {
+            let ghost p=old(self)@;
+            let ghost accept=|b:Fact|a.candidate(t,b);
+            if start<=2 {assert(y@ =~=Seq::<usize>::empty());}
+            if side==2 {assert(x@ =~=Seq::<usize>::empty());}
+            old(self).select(a,x@,y@,t);
+            assert(p.take(0) =~=Seq::<Fact>::empty());
+            reveal(Seq::filter);
+            let ghost mut out=Seq::<Fact>::empty();
+        }
+        emit(q, a, a, t);
+        let (mut i, mut j) = (0, 0);
+        #[cfg_attr(verus_keep_ghost,verus_spec(
+            invariant progress(p,accept,x@,y@,i as int,j as int,out),
+                out.len()==i+j,image(t,a,facts(out),old(q)@,q@),q.size()<=old(q).size()+out.len()+unary(a),
+                self.entries@.items == p.push(a),self.entries@.offers==old(self).entries@.offers+1,
+                self.entries@.reads == old(self).entries@.reads + out,
+            decreases x.len()-i + (y.len()-j),
+        ))]
+        while i < x.len() || j < y.len() {
+            proof_decl! { let ghost u=i as int; let ghost v=j as int; }
+            let at = if j == y.len() || (i < x.len() && x[i] < y[j]) {
+                let k = x[i];
+                i += 1;
+                k
+            } else {
+                let k = y[j];
+                j += 1;
+                k
+            };
+            proof_decl! { advance(p,accept,x@,y@,u,v,out,at); let ghost prev=q@; }
+            let b = self.entries.read(at);
+            emit(q, a, b, t);
+            proof_decl! {advance_pair(t,a,out,old(q)@,prev,q@,b);out=out.push(b);}
+        }
+        proof_decl! {
+            finish(p,accept,x@,y@,out);
+            complete(t,p,a,old(q)@,q@);
+            p.lemma_filter_len(accept);
+        }
+        append(&mut self.positions, (g, side), n);
+        proof_decl! { let ghost mid=self.positions@; }
+        if start != 0 {
+            append(&mut self.positions, (g, start + side), n);
+        }
+        proof_decl! { old(self).update(*self,a,mid,t); }
+        Some(i + j)
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).indexed(),ensures old(self).observed(*final(self),i,out)))]
+    pub(super) fn singleton(&mut self, i: InventoryId) -> (usize, Option<Fact>) {
+        let v = lookup(&self.positions, (i.index() as u64, 0));
+        proof_decl! { old(self).column_order(i,v@,v@.len() as int); }
+        let one = if v.len() == 1 {
+            Some(self.entries.read(v[0]))
+        } else {
+            None
+        };
+        proof_decl! {let ghost t=choose |t:&TypeTable|old(self).valid(t);assert(self.valid(t));}
+        (v.len(), one)
+    }
+
+    #[cfg(test)]
+    pub(super) fn column(&self, i: InventoryId, side: u64) -> impl Iterator<Item = Fact> + '_ {
+        lookup(&self.positions, (i.index() as u64, side))
+            .iter()
+            .map(|&j| self.entries.at(j))
+    }
+    #[cfg(test)]
+    pub(super) fn accesses(&self) -> impl Iterator<Item = Access> + '_ {
+        self.entries.iter().filter_map(|f| match f {
+            Fact::Site(a) => Some(a),
+            _ => None,
+        })
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ensures
+    final(q).size()<=old(q).size()+1, a==b ==> final(q).size()<=old(q).size()+unary(a),
+    adds(t,a,b,old(q)@,final(q)@)))]
+fn emit(q: &mut Agenda, a: Fact, b: Fact, t: &TypeTable) {
+    if let Some(f) = a.interact(b, t) {
+        proof_decl! { assert(interaction(t,a,b,f)); }
+        q.push(f);
+    }
+}

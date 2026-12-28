@@ -43,10 +43,11 @@ impl Access {
 verus! {
 broadcast use vstd::seq_lib::lemma_seq_contains_after_push;
 
-pub(super) open spec fn identifies(v:Value,o:Object) -> bool {
-    match o {
-        Object::Local(id) => v.origin == Provenance::Object(id),
-        Object::Exposed => v.origin is Open,
+pub(super) open spec fn identity(v:Value)->Option<Object> {
+    match v.origin {
+        Provenance::Object(id)=>Some(Object::Local(id)),
+        Provenance::Open=>Some(Object::Exposed),
+        _=>None,
     }
 }
 pub(super) open spec fn property(v:Value) -> Property {

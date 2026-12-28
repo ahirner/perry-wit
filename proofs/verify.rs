@@ -44,8 +44,6 @@ pub open spec fn space() -> bool { !cfg!(ignore_space) }
 
 checked!(join, "../runtime/abi/src/join.rs", "join.rs");
 checked!(domain, "../crates/perry-mir/src/domain.rs", "domain.rs");
-checked!(execution, "../crates/perry-frontend/src/engine/solve/execution.rs", "execution.rs");
-use execution::{Delivery, Execution};
 checked!(events, "../crates/perry-frontend/src/engine/solve/events.rs");
 checked!(property, "../crates/perry-frontend/src/engine/solve/property.rs", "property.rs");
 use property::{Part, Property, Provenance};
@@ -65,7 +63,7 @@ checked!(root, "../crates/perry-frontend/src/engine/solve/root.rs");
 use root::ExportRoot;
 use root::export_root;
 checked!(member, "../crates/perry-frontend/src/engine/solve/member.rs","member.rs");
-checked!(access,"../crates/perry-frontend/src/engine/solve/access.rs","access.rs");
+checked!(index,"../crates/perry-frontend/src/engine/solve/index.rs","index.rs");
 checked!(fact, "../crates/perry-frontend/src/engine/solve/fact.rs", "fact.rs");
 checked!(body, "../crates/perry-frontend/src/engine/solve/body.rs");
 checked!(projection, "../crates/perry-frontend/src/engine/solve/projection.rs", "projection.rs");
@@ -104,7 +102,6 @@ checked!(absence, "../crates/perry-mir/src/absence.rs", "absence.rs");
 use absence::Absence;
 checked!(carrier, "../crates/perry-mir/src/types/carrier.rs", "carrier.rs");
 checked!(record, "../crates/perry-mir/src/json_copy/record.rs", "record.rs");
-checked!(arrays, "../crates/perry-frontend/src/engine/types/arrays.rs", "arrays.rs");
 checked!(records, "../crates/perry-frontend/src/engine/types/records.rs", "records.rs");
 mod properties {
     use crate::adapters::heap_reads::*;

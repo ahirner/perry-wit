@@ -58,7 +58,11 @@ answer  = ⋃ n ≥ 0 . stepⁿ(∅)
 
 The answer contains the seeds and is closed under all interactions. It lies inside every other closed set containing those seeds. This excludes facts supported only by a cycle. Extending an earlier answer gives the same least fixed point as starting over with all seeds. An unaffected region has no new seed, and every derivation of a new fact there would already need another new fact in the region. Induction excludes all such changes.
 
-`Transfer::finish` keeps admitted facts and a queue. Only a fresh fact visits its earlier counterparts. A new copy replays old observations and receives future ones. Every possible new interaction is either admitted or queued. Each removal decreases the number of unoccupied entries or leaves that count fixed and shortens the queue. A registered reader becomes pending when its evidence changes. Absence decisions remain provisional until closure.
+`Transfer::finish` keeps admitted facts and a queue. Each fact has one position in insertion order. Register lookups use the opposite side of the same register. A named access merges the matching and wildcard positions on its object in order. A wildcard uses all opposite positions.
+
+For a new fact a, processed partners V and initial queue Q, an upper bound Z contains the updated queue exactly when it contains Q and every result R(a, b, f) with b in V or b = a. This equality for every Z fixes the queue contents. Each step reads the next matching position once. A duplicate probes the log once and leaves the queue unchanged.
+
+Only a fresh fact visits its earlier counterparts. A new copy replays old observations and receives future ones. Every possible new interaction is either admitted or queued. Each removal decreases the number of unoccupied entries or leaves that count fixed and shortens the queue. A registered reader becomes pending when its evidence changes. Absence decisions remain provisional until closure.
 
 ## Precision and handoff
 

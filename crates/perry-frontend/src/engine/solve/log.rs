@@ -23,6 +23,12 @@ impl<T: Copy + Eq + Hash> Log<T> {
         self.0[index]
     }
 
+    #[cfg(test)]
+    pub(super) fn at(&self, index: usize) -> T {
+        self.0[index]
+    }
+
+    #[cfg(test)]
     pub(super) fn iter(&self) -> impl Iterator<Item = T> {
         self.0.iter().copied()
     }

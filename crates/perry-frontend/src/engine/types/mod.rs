@@ -1,5 +1,4 @@
 //! Immutable type IDs, alternative sets and projections.
-pub(super) mod arrays;
 mod choice;
 pub(super) mod context;
 mod fields;

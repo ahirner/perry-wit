@@ -99,8 +99,11 @@ impl Inspection {
             .any(|v| v.origin == Provenance::Open)
     }
     fn keys(&self, name: &str) -> Vec<(Part, Property)> {
-        self.graph.rows.objects[self.single(name)]
-            .iter()
+        let object = Object::Local(self.single(name));
+        self.graph
+            .rows
+            .accesses()
+            .filter(|a| a.object == object)
             .filter_map(|a| match (a.port, a.property) {
                 (Port::Write(_), Member(part, key)) => Some((part, key)),
                 _ => None,
@@ -125,12 +128,7 @@ impl Inspection {
     fn work(&self) -> [usize; 3] {
         [
             self.graph.rows.offers,
-            self.graph
-                .rows
-                .objects
-                .iter()
-                .map(|log| log.iter().count())
-                .sum(),
+            self.graph.rows.accesses().count(),
             self.graph.frames.items.len(),
         ]
     }
@@ -155,7 +153,7 @@ impl Kernel {
         self.flush();
     }
     fn descriptors(&self, slot: InventoryId) -> Vec<(Part, Property)> {
-        self.rows.rows[slot].descriptors()
+        self.rows.descriptors(slot)
     }
 }
 
@@ -983,13 +981,12 @@ console.log(result, viaSuper, untouched, inheritedStatic, proto);
             .any(|v| matches!(s.types.kind(v.ty), TyKind::ClassConstructor(_)))
     );
     s.single("inheritedStatic");
-    for accesses in s.graph.rows.objects.iter() {
-        assert!(
-            accesses
-                .iter()
-                .all(|a| !matches!((a.property, a.port), (Selector::Prototype, Port::Write(_))))
-        );
-    }
+    assert!(
+        s.graph
+            .rows
+            .accesses()
+            .all(|a| !matches!((a.property, a.port), (Selector::Prototype, Port::Write(_))))
+    );
 }
 
 #[test]

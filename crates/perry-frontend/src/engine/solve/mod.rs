@@ -1,11 +1,10 @@
 //! Solve directed HIR effects before materializing typed MIR sites and WIT roots.
-mod access;
 mod agenda;
 mod body;
 mod entries;
 mod events;
-mod execution;
 mod fact;
+mod index;
 mod input;
 mod kernel;
 mod log;

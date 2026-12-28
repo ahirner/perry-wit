@@ -91,14 +91,14 @@ impl<I: Idx, T> std::ops::IndexMut<I> for IdxVec<I, T> {
     { &mut self.data[i.index()] }
 }
 
-pub ghost struct Trace<T> { pub items: Seq<T>, pub offers: nat, pub reads: nat }
+pub ghost struct Trace<T> { pub items: Seq<T>, pub offers: nat, pub reads: Seq<T> }
 #[verifier::external_body]
 #[verifier::reject_recursive_types(T)]
 pub struct Log<T>(PhantomData<T>);
 impl<T> View for Log<T> { type V = Trace<T>; uninterp spec fn view(&self) -> Trace<T>; }
 impl<T> Default for Log<T> {
     #[verifier::external_body]
-    fn default() -> (out: Self) ensures out@ == (Trace { items: Seq::<T>::empty(), offers: 0, reads: 0 }) { unimplemented!() }
+    fn default() -> (out: Self) ensures out@ == (Trace { items: Seq::<T>::empty(), offers: 0, reads: Seq::empty() }) { unimplemented!() }
 }
 impl<T: Copy> Log<T> {
     #[verifier::external_body]
@@ -114,7 +114,7 @@ impl<T: Copy> Log<T> {
     pub fn read(&mut self, i: usize) -> (x: T)
         requires i < old(self)@.items.len(),
         ensures x == old(self)@.items[i as int],
-            final(self)@ == (Trace { reads: old(self)@.reads + 1, ..old(self)@ }),
+            final(self)@ == (Trace { reads: old(self)@.reads.push(x), ..old(self)@ }),
     { unimplemented!() }
 }
 

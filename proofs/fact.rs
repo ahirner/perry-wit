@@ -1,6 +1,6 @@
 verus! {
-use crate::member::{identifies,property};
-use crate::types::TypeTable;
+use crate::member::{identity,property};
+
 impl Fact {
     pub(super) open spec fn fits(self,n:nat,m:nat)->bool {
         match self {
@@ -25,7 +25,7 @@ pub(super) open spec fn delivery(u:Use,d:Datum,f:Fact) -> bool {
         (Use::Copy(t),Datum::Descriptor(p,n)) => f==Fact::Declare(t,p,n),
         (Use::Copy(t),Datum::Value(_)) => f==Fact::Publish(t,d),
         (Use::Select(key,p,port),Datum::Value(v)) =>
-            exists |o:Object| #[trigger] identifies(v,o) && f==match key {
+            identity(v) matches Some(o) && f==match key {
                 Key::Fixed(n) => Fact::Site(Access{object:o,property:Selector::Member(p,n),port}),
                 Key::Computed(i) => Fact::Consume(i,Use::Name(o,p,port)),
             },
@@ -36,6 +36,7 @@ pub(super) open spec fn delivery(u:Use,d:Datum,f:Fact) -> bool {
 }
 
 pub(super) type Facts = ISet<Fact>;
+pub(super) open spec fn facts(s:Seq<Fact>)->Facts { ISet::new(|x:Fact|s.contains(x)) }
 
 pub(super) open spec fn projection(i:InventoryId,p:Part,k:Property) -> Fact {
     Fact::Publish(i,Datum::Descriptor(p,crate::property::canonical(k)))
@@ -74,28 +75,29 @@ pub(super) open spec fn frontier(t:&TypeTable,seeds:Facts,w:Facts,todo:Facts) ->
     &&& forall |x:Fact,y:Fact,f:Fact| w.contains(x) && w.contains(y) && #[trigger] interaction(t,x,y,f) ==> b.contains(f)
     &&& forall |z:Facts| seeds<=z && #[trigger] closed(t,z) ==> b<=z
 }
-pub(super) open spec fn delta(t:&TypeTable,w:Facts,a:Fact,f:Fact) -> bool {
-    !w.contains(a) && (interaction(t,a,a,f) || exists |b:Fact| w.contains(b) && #[trigger] interaction(t,a,b,f))
+/// The batch contains exactly the results forced by the new fact and its partners.
+/// Quantifying over upper bounds works for a prefix of either arrival order.
+pub(super) open spec fn covers(t:&TypeTable,a:Fact,v:Facts,z:Facts)->bool {
+    forall |b:Fact,f:Fact| (b==a || v.contains(b)) && #[trigger] interaction(t,a,b,f) ==> z.contains(f)
 }
-
+pub(super) open spec fn image(t:&TypeTable,a:Fact,v:Facts,q:Facts,r:Facts)->bool {
+    forall |z:Facts| #[trigger] r.subset_of(z) <==> (q<=z && covers(t,a,v,z))
+}
+pub(super) open spec fn transition(t:&TypeTable,w:Facts,a:Fact,q:Facts,r:Facts)->bool {
+    if w.contains(a) {q==r} else {image(t,a,w,q,r)}
+}
 pub(super) proof fn advance(t:&TypeTable,s:Facts,w:Facts,a:Fact,q:Facts,r:Facts)
-    requires frontier(t,s,w,q.insert(a)),
-        forall |f:Fact| #[trigger] r.contains(f) <==> q.contains(f) || delta(t,w,a,f),
+    requires frontier(t,s,w,q.insert(a)),transition(t,w,a,q,r)
     ensures frontier(t,s,w.insert(a),r)
 {
     let next=w.insert(a).union(r);
+    assert(r<=r);
     assert forall |x:Fact,y:Fact,f:Fact| w.insert(a).contains(x) && w.insert(a).contains(y)
         && #[trigger] interaction(t,x,y,f) implies next.contains(f) by {
         if !w.contains(y) {assert(interaction(t,a,x,f));}
-        if !w.contains(x) || !w.contains(y) {assert(delta(t,w,a,f));}
     }
     assert forall |z:Facts| s<=z && #[trigger] closed(t,z) implies next<=z by {
-        assert forall |f:Fact| #[trigger] next.contains(f) implies z.contains(f) by {
-            if !q.contains(f) && r.contains(f) && !interaction(t,a,a,f) {
-                let b=choose |b:Fact| w.contains(b) && #[trigger] interaction(t,a,b,f);
-                assert(z.contains(b));
-            }
-        }
+        assert(covers(t,a,w,z)); assert(r<=z);
     }
 }
 
