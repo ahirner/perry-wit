@@ -4,16 +4,6 @@ use crate::engine::types::{LocId, Ty, TyKind, VariantCase, known};
 use crate::shapes::generics::{Resolver, UnionFamily};
 
 impl Shapes<'_, Preparing<'_>> {
-    fn runtime_properties(&self, props: PropertiesId) -> impl Iterator<Item = (&str, Ty)> {
-        let types = &self.types.source;
-
-        types
-            .object_slice(props)
-            .iter()
-            .filter(|p| !types.is_zero_sized_func(p.ty, &self.specialization.capture_free))
-            .map(|p| (types.name_str(p.name), p.ty))
-    }
-
     pub(super) fn solved_union(
         &mut self,
         ctx: &Context,
@@ -129,7 +119,11 @@ impl Shapes<'_, Preparing<'_>> {
                     })
             })
             .collect::<Result<Vec<_>>>()?;
-        if let Some(payloads) = self.result_payloads(&records) {
+        if let Some(payloads) = self
+            .types
+            .source
+            .result_payloads(&records, &self.specialization.capture_free)
+        {
             let record = self.types.source.result_record(payloads);
             return Ok(self.project_type(ctx, record, visiting)?.carrier);
         }
@@ -241,33 +235,6 @@ impl Shapes<'_, Preparing<'_>> {
                 !field.optional && matches!(types.kind(field.ty), TyKind::Literal(label) if labels.insert(label))
             })
         })
-    }
-
-    fn result_payloads(&self, alternatives: &[PropertiesId]) -> Option<[Option<Ty>; 2]> {
-        use perry_mir::{RESULT_PAYLOADS, RESULT_TAG};
-        if alternatives.len() != 2
-            && !matches!(alternatives, [props] if self.runtime_properties(*props).count() == 1)
-        {
-            return None;
-        }
-        let mut payloads = [None; 2];
-        for &props in alternatives {
-            let mut tagged = false;
-            for (name, ty) in self.runtime_properties(props) {
-                if name == RESULT_TAG && ty == Ty::BOOLEAN {
-                    tagged = true;
-                } else {
-                    let slot = RESULT_PAYLOADS.iter().position(|&field| field == name)?;
-                    if payloads[slot].replace(ty).is_some() {
-                        return None;
-                    }
-                }
-            }
-            if !tagged {
-                return None;
-            }
-        }
-        Some(payloads)
     }
 
     pub(super) fn variant_layout(

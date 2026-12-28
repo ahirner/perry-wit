@@ -63,4 +63,56 @@ impl TypeTable {
         proof_decl! { assert(fields@.take(fields@.len() as int)==fields@); }
         Some((tag?, payload))
     }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        out.is_some() ==> forall |i:int| 0<=i<alternatives@.len() ==> self.required_ok(#[trigger] alternatives@[i])
+    ))]
+    pub(crate) fn result_payloads(
+        &self,
+        alternatives: &[PropertiesId],
+        capture_free: &BitSet,
+    ) -> Option<[Option<Ty>; 2]> {
+        if alternatives.len() != 1 && alternatives.len() != 2 {
+            return None;
+        }
+        let mut payloads = [None; 2];
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+            forall |k:int| 0<=k<i ==> self.required_ok(#[trigger] alternatives@[k])
+        ))]
+        for i in 0..alternatives.len() {
+            let fields = self.object_slice(alternatives[i]);
+            let mut tagged = false;
+            #[cfg_attr(verus_keep_ghost,verus_spec(invariant tagged ==> self.required_ok(alternatives@[i as int])))]
+            for j in 0..fields.len() {
+                let field = fields[j];
+                if self.is_zero_sized_func(field.ty, capture_free) {
+                    continue;
+                }
+                let key = self.bytes(field.name);
+                if key == b"ok" && field.ty == Ty::BOOLEAN {
+                    tagged = true;
+                    proof_decl! { assert(key@==b"ok"@); assert(fields@.contains(field)); }
+                } else {
+                    if alternatives.len() == 1 {
+                        return None;
+                    }
+                    let slot = if key == b"value" {
+                        0
+                    } else if key == b"error" {
+                        1
+                    } else {
+                        return None;
+                    };
+                    if payloads[slot].is_some() {
+                        return None;
+                    }
+                    payloads[slot] = Some(field.ty);
+                }
+            }
+            if !tagged {
+                return None;
+            }
+        }
+        Some(payloads)
+    }
 }

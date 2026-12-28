@@ -7,6 +7,10 @@ impl FuncIdentity {
     }
 }
 impl TypeTable {
+    pub(crate) open spec fn required_ok(&self,props:PropertiesId) -> bool {
+        exists |f:ObjectProp| #[trigger] self.data.props(props).contains(f) &&
+            self.spelling(f.name)==b"ok"@ && f.ty==Ty::BOOLEAN && !f.optional
+    }
     pub(crate) open spec fn erases(&self,ty:Ty,free:Set<usize>) -> bool {
         self.form(ty) matches TyKind::Func(f) && f.erased(free)
     }
