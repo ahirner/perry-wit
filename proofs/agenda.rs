@@ -136,12 +136,12 @@ impl<'a> Dispatch<'a> {
             z.contains(Fact::Consume(Slot((i as u32,(u32::MAX-2) as u32)),Use::Select(Key::Fixed(Property::Element),
                 Part::Data,Port::Read(Slot((i as u32,(u32::MAX-5) as u32))))))
     }
-    spec fn includes(self,i:int,z:Facts)->bool {
+    spec fn includes(self,i:int,n:nat,z:Facts)->bool {
         let s=self.summary(i);
-        self.requested(i,z) && Batch::Body(InstanceId(i as u32),&s).accepts(s.effects@.len(),z) && self.calls(i,s.calls@.len(),z)
+        self.requested(i,z) && Batch::Body(InstanceId(i as u32),&s).accepts(s.effects@.len(),z) && self.calls(i,n,z)
     }
     spec fn batch(self,q:Facts,r:Facts,n:nat)->bool {
-        generated(q,r,|z:Facts|forall |i:int| 0<=i<n ==> #[trigger] self.includes(i,z))
+        generated(q,r,|z:Facts|forall |i:int| 0<=i<n ==> #[trigger] self.includes(i,self.summary(i).calls@.len(),z))
     }
     pub(super) open spec fn ready(self)->bool {
         &&& self.contracts@.len()<=self.frames.items@.len()<=u32::MAX+1

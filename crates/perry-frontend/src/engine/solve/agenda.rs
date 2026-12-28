@@ -56,7 +56,9 @@ impl Default for Agenda {
 }
 
 impl Agenda {
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures final(self)@ == old(self)@.insert(f), final(self).pending@==old(self).pending@.push(f)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures
+        final(self)@ == old(self)@.insert(f), final(self).pending@==old(self).pending@.push(f),
+        generated(old(self)@,final(self)@,|z:Facts|z.contains(f))))]
     pub(super) fn push(&mut self, f: Fact) {
         self.pending.push_back(f);
     }
@@ -132,15 +134,8 @@ impl Batch<'_> {
                     Fact::Consume(flow.source, Use::Copy(flow.target))
                 }
             };
-            proof_decl! {
-                let ghost prev=q@;
-                assert(self.produces(i as int,fact));
-            }
+            proof_decl! {assert(self.produces(i as int,fact));}
             q.push(fact);
-            proof_decl! {
-                assert forall |z:Facts| #[trigger] q@.subset_of(z) <==> (old(q)@<=z && self.accepts((i+1) as nat,z))
-                    by {assert(prev<=z <==> (old(q)@<=z && self.accepts(i as nat,z)));}
-            }
         }
     }
 }
@@ -238,8 +233,7 @@ impl Dispatch<'_> {
                     ),
                 ));
             }
-            proof_decl! { let ghost prefix=q@; }
-            #[cfg_attr(verus_keep_ghost,verus_spec(invariant generated(prefix,q@,|z:Facts|self.calls(i as int,j as nat,z))))]
+            #[cfg_attr(verus_keep_ghost,verus_spec(invariant generated(prev,q@,|z:Facts|self.includes(i as int,j as nat,z))))]
             for j in 0..body.calls.len() {
                 let site = &body.calls[j];
                 let target = self.frames.targets[first + j];
@@ -252,12 +246,7 @@ impl Dispatch<'_> {
                 proof_decl! { assert(call==self.at(i as int,j as int)); }
                 call.append(q);
             }
-            proof_decl! {
-                self.frames.next(self.code@,i as int);
-                assert forall |z:Facts| #[trigger] q@.subset_of(z) <==> (prev<=z && self.includes(i as int,z)) by {
-                    assert(prefix<=z <==> (prev<=z && Batch::Body(owner,body).accepts(body.effects@.len(),z) && self.requested(i as int,z)));
-                }
-            }
+            proof_decl! { self.frames.next(self.code@,i as int); }
             first += body.calls.len();
         }
     }
