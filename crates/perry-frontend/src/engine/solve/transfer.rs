@@ -79,37 +79,29 @@ impl Transfer {
                 let ghost h=*self;
                 let ghost tail=*q;
             }
-            self.insert(q, a, types);
-            proof_decl! { advance(types,start,h.facts(),a,tail@,q@); }
-        }
-        proof_decl! {crate::fact::finish(types,old(self).facts(),old(q)@,self.facts());}
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(requires old(self).valid(t),
-        ensures old(self).added(*final(self),*old(q),*final(q),a,t)))]
-    fn insert(&mut self, q: &mut Agenda, a: Fact, t: &TypeTable) {
-        #[cfg(test)]
-        if matches!(a, Fact::Publish(_, Datum::Value(_)) | Fact::Declare(..)) {
-            self.offers += 1;
-        }
-        let Some(_visited) = self.index.record(a, q, t) else {
-            return;
-        };
-        #[cfg(test)]
-        if matches!(a, Fact::Site(_)) {
-            self.probes += _visited;
-        }
-        if let Fact::Publish(i, _) | Fact::Declare(i, ..) = a {
-            if let Some(readers) = self.readers.get(&i.0) {
-                notify(&mut self.ready, readers);
+            #[cfg(test)]
+            if matches!(a, Fact::Publish(_, Datum::Value(_)) | Fact::Declare(..)) {
+                self.offers += 1;
+            }
+            if let Some(_visited) = self.index.record(a, q, types) {
+                #[cfg(test)]
+                if matches!(a, Fact::Site(_)) {
+                    self.probes += _visited;
+                }
+                if let Fact::Publish(i, _) | Fact::Declare(i, ..) = a {
+                    if let Some(readers) = self.readers.get(&i.0) {
+                        notify(&mut self.ready, readers);
+                    }
+                }
+                proof_decl! { assert(self.index@.drop_last() =~= h.index@); }
+            }
+            proof_decl! {
+                assert(self.facts() =~= h.facts().insert(a));
+                assert(h.informs(*self));
+                advance(types,start,h.facts(),a,tail@,q@);
             }
         }
-        proof_decl! {
-            let ghost h=*old(self);
-            assert(self.facts() =~= h.facts().insert(a));
-            assert(self.index@.drop_last() =~= h.index@);
-            assert(self.informs(*self));
-        }
+        proof_decl! {crate::fact::finish(types,old(self).facts(),old(q)@,self.facts());}
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).can_take(),ensures old(self).scheduled(*final(self),out)))]

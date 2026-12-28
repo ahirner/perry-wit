@@ -27,17 +27,35 @@ const MEMBERS: u64 = 4;
 const EXPOSED: u64 = 6;
 // The low three bits belong to the port and address space.
 const STRIDE: u64 = 8;
-const COMPUTED: u64 = 2;
-// Even offsets reserve one adjacent list for each direction.
-const TEXT: u64 = 4;
-const ADDRESS_SPACE: u64 = 2 * (u32::MAX as u64 + 1);
-const SYMBOL: u64 = TEXT + ADDRESS_SPACE;
-const ITEM: u64 = SYMBOL + ADDRESS_SPACE;
+const COMPUTED: u64 = STRIDE;
+const TEXT: u64 = 2 * STRIDE;
+const RANGE: u64 = STRIDE * (u32::MAX as u64 + 1);
+const SYMBOL: u64 = TEXT + RANGE;
+const ITEM: u64 = SYMBOL + RANGE;
 
-impl Access {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == self.start(t)))]
-    fn key_offset(self, t: &TypeTable) -> u64 {
-        let key = match self.property {
+impl Fact {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec), verus_spec(returns self.lane()))]
+    fn lane(self) -> Bucket {
+        match self {
+            Self::Publish(i, _) => (i.0, 0),
+            Self::Consume(i, _) => (i.0, 1),
+            Self::Declare(i, ..) => (i.0, 2),
+            Self::Site(a) => {
+                let (group, base) = match a.object {
+                    Object::Local(id) => (id.0, MEMBERS),
+                    Object::Exposed => ((0, 0), EXPOSED),
+                };
+                (group, base + matches!(a.port, Port::Write(_)) as u64)
+            }
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==self.key(t)))]
+    fn offset(self, t: &TypeTable) -> u64 {
+        let Self::Site(a) = self else {
+            return 0;
+        };
+        let key = match a.property {
             Selector::Member(_, key)
             | Selector::Own(_, key)
             | Selector::Has(key)
@@ -47,34 +65,12 @@ impl Access {
         };
         match key {
             Property::Field(id) => match perry_mir::array_index(t.bytes(id)) {
-                Some(i) => ITEM + 2 * i as u64,
-                None => TEXT + 2 * id.index() as u64,
+                Some(i) => ITEM + STRIDE * i as u64,
+                None => TEXT + STRIDE * id.index() as u64,
             },
-            Property::Item(i) => ITEM + 2 * i as u64,
-            Property::Symbol(id) => SYMBOL + 2 * id.index() as u64,
+            Property::Item(i) => ITEM + STRIDE * i as u64,
+            Property::Symbol(id) => SYMBOL + STRIDE * id.index() as u64,
             _ => COMPUTED,
-        }
-    }
-}
-
-impl Fact {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.0==self.group(),out.1==self.lane(),out.2==self.key(t)))]
-    fn address(self, t: &TypeTable) -> ((u32, u32), u64, u64) {
-        match self {
-            Self::Publish(i, _) => (i.0, 0, 0),
-            Self::Consume(i, _) => (i.0, 1, 0),
-            Self::Declare(i, ..) => (i.0, 2, 0),
-            Self::Site(a) => {
-                let (group, base) = match a.object {
-                    Object::Local(id) => (id.0, MEMBERS),
-                    Object::Exposed => ((0, 0), EXPOSED),
-                };
-                (
-                    group,
-                    base + matches!(a.port, Port::Write(_)) as u64,
-                    a.key_offset(t),
-                )
-            }
         }
     }
 }
@@ -109,6 +105,7 @@ fn append(m: &mut Positions, k: Bucket, i: usize) {
 impl Index {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out@.len()==0, forall |t:&TypeTable| #[trigger] out.valid(t)))]
     pub(super) fn empty() -> Self {
+        proof_decl! {reveal(Seq::filter);}
         Self {
             entries: Log::default(),
             positions: HashMap::default(),
@@ -122,7 +119,8 @@ impl Index {
         if !self.entries.insert(a) {
             return None;
         }
-        let (g, side, start) = a.address(t);
+        let (g, side) = a.lane();
+        let start = a.offset(t);
         let other = if side == 0 || side == MEMBERS || side == EXPOSED {
             side + 1
         } else {
@@ -134,31 +132,35 @@ impl Index {
             (lookup(&self.positions, (g, other)), &[] as &[usize])
         } else {
             (
-                lookup(&self.positions, (g, start * STRIDE + other)),
-                lookup(&self.positions, (g, COMPUTED * STRIDE + other)),
+                lookup(&self.positions, (g, start + other)),
+                lookup(&self.positions, (g, COMPUTED + other)),
             )
         };
         proof_decl! {
             let ghost p=old(self)@;
             let ghost accept=|b:Fact|a.candidate(t,b);
-            if start<=2 {assert(y@ =~=Seq::<usize>::empty());}
+            if start<=COMPUTED {assert(y@ =~=Seq::<usize>::empty());}
             if side==2 {assert(x@ =~=Seq::<usize>::empty());}
-            old(self).select(a,x@,y@,t);
+            old(self).select(a,x@,y@,other,t);
             assert(p.take(0) =~=Seq::<Fact>::empty());
             reveal(Seq::filter);
             let ghost mut out=Seq::<Fact>::empty();
+            let ghost mut pos=0int;
         }
         emit(q, a, a, t);
         let (mut i, mut j) = (0, 0);
         #[cfg_attr(verus_keep_ghost,verus_spec(
-            invariant progress(p,accept,x@,y@,i as int,j as int,out),
+            invariant 0<=pos<=p.len(),cursor(x@,i as int,pos),cursor(y@,j as int,pos),
+                out==p.take(pos).filter(accept),
                 out.len()==i+j,image(t,a,facts(out),old(q)@,q@),q.size()<=old(q).size()+out.len()+unary(a),
                 self.entries@.items == p.push(a),self.entries@.offers==old(self).entries@.offers+1,
                 self.entries@.reads == old(self).entries@.reads + out,
             decreases x.len()-i + (y.len()-j),
         ))]
         while i < x.len() || j < y.len() {
-            proof_decl! { let ghost u=i as int; let ghost v=j as int; }
+            proof_decl! { let ghost u=i as int; let ghost v=j as int;
+            if i<x.len() {assert(x@.contains(x@[u]));}
+            if j<y.len() {assert(y@.contains(y@[v]));} }
             let at = if j == y.len() || (i < x.len() && x[i] < y[j]) {
                 let k = x[i];
                 i += 1;
@@ -168,20 +170,28 @@ impl Index {
                 j += 1;
                 k
             };
-            proof_decl! { advance(p,accept,x@,y@,u,v,out,at); let ghost prev=q@; }
+            proof_decl! {
+                gap(p,accept,x@,y@,u,v,pos,at as int);
+                assert(x@.contains(at) || y@.contains(at));
+                assert(accept(p[at as int]));
+                p.lemma_take_succ_push(at as int);
+                p.take(at as int).lemma_filter_push(p[at as int],accept);
+                pos=at+1;
+                let ghost prev=q@;
+            }
             let b = self.entries.read(at);
             emit(q, a, b, t);
             proof_decl! {advance_pair(t,a,out,old(q)@,prev,q@,b);out=out.push(b);}
         }
         proof_decl! {
-            finish(p,accept,x@,y@,out);
+            gap(p,accept,x@,y@,i as int,j as int,pos,p.len() as int);
             complete(t,p,a,old(q)@,q@);
             p.lemma_filter_len(accept);
         }
         append(&mut self.positions, (g, side), n);
         proof_decl! { let ghost mid=self.positions@; }
         if start != 0 {
-            append(&mut self.positions, (g, start * STRIDE + side), n);
+            append(&mut self.positions, (g, start + side), n);
         }
         proof_decl! { old(self).update(*self,a,mid,t); }
         Some(i + j)
@@ -190,7 +200,7 @@ impl Index {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).indexed(),ensures old(self).observed(*final(self),i,out)))]
     pub(super) fn singleton(&mut self, i: Slot) -> (usize, Option<Fact>) {
         let v = lookup(&self.positions, (i.0, 0));
-        proof_decl! { old(self).column_order(i,v@,v@.len() as int); }
+        proof_decl! { old(self).column_order(i,v@); }
         let one = if v.len() == 1 {
             Some(self.entries.read(v[0]))
         } else {

@@ -1,6 +1,6 @@
 use vstd::std_specs::hash::hash_map_inv;
 verus! {
-use crate::{fact::{Facts,advance,closed,transition,interaction,frontier,incremental,facts},member::{Key,Object}};
+use crate::fact::{Facts,advance,closed,frontier,incremental,facts};
 broadcast use {vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_filter_push,Seq::<_>::lemma_filter_len_push,Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_take_len};
 type History=Seq<Fact>;
 spec fn pairs(t:&TypeTable,s:History)->History decreases s.len() {
@@ -34,14 +34,6 @@ impl Transfer {
         &&& self.readers==z.readers && self.ready@<=z.ready@
         &&& forall |i:Slot,r:Reader| self.readers@.contains_key(i.0) && #[trigger] self.readers@[i.0]@.contains(r) ==>
             z.ready@.contains(r) || self.evidence(i)==z.evidence(i)
-    }
-    spec fn added(self,z:Self,q:Agenda,r:Agenda,a:Fact,t:&TypeTable)->bool {
-        &&& z.valid(t) && self.informs(z) && z.facts() =~= self.facts().insert(a)
-        &&& transition(t,self.facts(),a,q@,r@)
-        &&& z.index.probes()==self.index.probes()+1 && self.cost(z,q.size()+1,r.size(),t)
-        &&& z.index@.len()<=usize::MAX
-        &&& if self.index@.contains(a) { z.index@==self.index@ && q.size()==r.size() }
-            else {z.index@==self.index@.push(a)}
     }
     pub(super) closed spec fn start(self,t:&TypeTable)->bool { self.valid(t) && closed(t,self.facts()) }
     pub(super) closed spec fn saturated(self,z:Self,q:Agenda,t:&TypeTable)->bool {
