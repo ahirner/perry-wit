@@ -51,8 +51,6 @@ id_type!(
     InstanceId,
     ClassInstId,
     LocId,
-    OriginId,
-    InventoryId,
     EdgeId,
     InvocationId,
     NameId,

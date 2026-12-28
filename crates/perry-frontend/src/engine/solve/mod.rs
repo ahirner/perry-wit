@@ -26,11 +26,10 @@ mod storage_tests;
 #[cfg(test)]
 mod tests;
 
+use super::relation::Slot;
 use super::{
     BitSet,
-    types::{
-        Idx, IdxVec, InstanceId, InventoryId, InvocationId, LocalIdx, TemplateId, Ty, TypeTable,
-    },
+    types::{Idx, IdxVec, InstanceId, InvocationId, LocalIdx, TemplateId, Ty, TypeTable},
 };
 use events::Reader;
 use input::ModuleIndex;
@@ -126,9 +125,7 @@ impl<'h> Program<'h, '_> {
             pending.extend(body.calls.iter().map(|call| call.callee));
             self.code[id] = Some(body);
         }
-        graph
-            .enter(template, self.code[template].as_ref().unwrap(), self.types)
-            .ok_or_else(|| Diagnostic::internal("missing HIR register"))
+        Ok(graph.enter(template))
     }
 
     fn export(

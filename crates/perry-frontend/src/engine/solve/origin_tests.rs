@@ -9,7 +9,8 @@ use super::{
     transfer::Evidence,
     *,
 };
-use crate::engine::types::{OriginId, TyKind};
+use crate::engine::relation::OriginId;
+use crate::engine::types::TyKind;
 use perry_hir::ir::Stmt;
 use std::collections::BTreeSet;
 
@@ -50,7 +51,7 @@ fn inspect(source: &str) -> Inspection {
     for stmt in program.index.view(TemplateId::INIT).body {
         if let Stmt::Let { id, name, .. } = stmt {
             let at = body.locals[id];
-            let slot = graph.registers[owner].places[at];
+            let slot = body.binding(owner).local(at).unwrap();
             locals.insert(name.to_string(), graph.values(slot));
         }
     }
@@ -62,7 +63,13 @@ fn inspect(source: &str) -> Inspection {
                 .map(|_| program.index.view(id).name.to_string())
         })
         .collect();
-    let escaped = objects(&graph.values(graph.registers[owner].escaped));
+    let escaped = objects(
+        &graph.values(
+            body.binding(owner)
+                .resolve(crate::engine::relation::Place::Outside)
+                .unwrap(),
+        ),
+    );
     Inspection {
         graph,
         types,
@@ -148,11 +155,11 @@ fn check_growth(mut compile: impl FnMut(usize) -> [usize; 3]) {
 }
 
 impl Kernel {
-    fn describe(&mut self, slot: InventoryId, part: Part, property: Property) {
+    fn describe(&mut self, slot: Slot, part: Part, property: Property) {
         self.agenda.push(fact::Fact::Declare(slot, part, property));
         self.flush();
     }
-    fn descriptors(&self, slot: InventoryId) -> Vec<(Part, Property)> {
+    fn descriptors(&self, slot: Slot) -> Vec<(Part, Property)> {
         self.rows.descriptors(slot)
     }
 }
@@ -1229,7 +1236,8 @@ fn repeated_calls_preserve_each_binding_without_expanding_the_call_tree() {
 
     let s = inspect("function rec(x: number[]): number[] { return rec([1]); } rec([2]);");
     assert!(s.graph.frames.guarded);
-    assert_eq!(s.graph.registers.len(), 1);
+    assert!(s.graph.agenda.pending.is_empty());
+    assert_eq!(s.graph.rows.offers, 0);
     assert_eq!(s.graph.frames.items.len(), 1 + (1 + 2) * 2);
 }
 

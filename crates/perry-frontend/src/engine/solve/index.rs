@@ -1,5 +1,5 @@
 use super::{
-    HashMap, Idx, InventoryId,
+    HashMap, Idx, Slot,
     agenda::Agenda,
     fact::Fact,
     log::Log,
@@ -8,7 +8,7 @@ use super::{
 };
 use crate::engine::types::TypeTable;
 
-type Bucket = (u64, u64);
+type Bucket = ((u32, u32), u64);
 type Positions = HashMap<Bucket, Offsets>;
 
 enum Offsets {
@@ -23,11 +23,12 @@ pub(super) struct Index {
     positions: Positions,
 }
 
-const OBJECTS: u64 = u32::MAX as u64 + 1;
+const MEMBERS: u64 = 4;
+const EXPOSED: u64 = ITEM + ADDRESS_SPACE;
 const COMPUTED: u64 = 2;
 // Even offsets reserve one adjacent list for each direction.
 const TEXT: u64 = 4;
-const ADDRESS_SPACE: u64 = 2 * OBJECTS;
+const ADDRESS_SPACE: u64 = 2 * (u32::MAX as u64 + 1);
 const SYMBOL: u64 = TEXT + ADDRESS_SPACE;
 const ITEM: u64 = SYMBOL + ADDRESS_SPACE;
 
@@ -56,19 +57,19 @@ impl Access {
 
 impl Fact {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.0==self.group(),out.1==self.lane(),out.2==self.key(t)))]
-    fn address(self, t: &TypeTable) -> (u64, u64, u64) {
+    fn address(self, t: &TypeTable) -> ((u32, u32), u64, u64) {
         match self {
-            Self::Publish(i, _) => (i.index() as u64, 0, 0),
-            Self::Consume(i, _) => (i.index() as u64, 1, 0),
-            Self::Declare(i, ..) => (i.index() as u64, 2, 0),
+            Self::Publish(i, _) => (i.0, 0, 0),
+            Self::Consume(i, _) => (i.0, 1, 0),
+            Self::Declare(i, ..) => (i.0, 2, 0),
             Self::Site(a) => {
-                let group = match a.object {
-                    Object::Local(id) => OBJECTS + id.index() as u64,
-                    Object::Exposed => 2 * OBJECTS,
+                let (group, base) = match a.object {
+                    Object::Local(id) => (id.0, MEMBERS),
+                    Object::Exposed => ((0, 0), EXPOSED),
                 };
                 (
                     group,
-                    matches!(a.port, Port::Write(_)) as u64,
+                    base + matches!(a.port, Port::Write(_)) as u64,
                     a.key_offset(t),
                 )
             }
@@ -120,7 +121,11 @@ impl Index {
             return None;
         }
         let (g, side, start) = a.address(t);
-        let other = if side == 0 { 1 } else { 0 };
+        let other = if side == 0 || side == MEMBERS || side == EXPOSED {
+            side + 1
+        } else {
+            side - 1
+        };
         let (x, y) = if side == 2 {
             (&[] as &[usize], &[] as &[usize])
         } else if start <= COMPUTED {
@@ -181,8 +186,8 @@ impl Index {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).indexed(),ensures old(self).observed(*final(self),i,out)))]
-    pub(super) fn singleton(&mut self, i: InventoryId) -> (usize, Option<Fact>) {
-        let v = lookup(&self.positions, (i.index() as u64, 0));
+    pub(super) fn singleton(&mut self, i: Slot) -> (usize, Option<Fact>) {
+        let v = lookup(&self.positions, (i.0, 0));
         proof_decl! { old(self).column_order(i,v@,v@.len() as int); }
         let one = if v.len() == 1 {
             Some(self.entries.read(v[0]))
@@ -194,8 +199,8 @@ impl Index {
     }
 
     #[cfg(test)]
-    pub(super) fn column(&self, i: InventoryId, side: u64) -> impl Iterator<Item = Fact> + '_ {
-        lookup(&self.positions, (i.index() as u64, side))
+    pub(super) fn column(&self, i: Slot, side: u64) -> impl Iterator<Item = Fact> + '_ {
+        lookup(&self.positions, (i.0, side))
             .iter()
             .map(|&j| self.entries.at(j))
     }

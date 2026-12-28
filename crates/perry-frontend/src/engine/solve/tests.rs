@@ -5,7 +5,7 @@ use super::{
     property::{Part, Property, Selector},
     *,
 };
-use crate::engine::types::OriginId;
+use crate::engine::relation::OriginId;
 use std::collections::VecDeque;
 
 pub(super) fn owner() -> InstanceId {
@@ -18,11 +18,11 @@ impl Kernel {
         self.rows.finish(&mut self.agenda, types);
     }
 
-    pub(super) fn read(&mut self, slot: InventoryId, owner: InstanceId) -> transfer::Evidence {
+    pub(super) fn read(&mut self, slot: Slot, owner: InstanceId) -> transfer::Evidence {
         self.rows.observe(slot, Reader::Body(owner))
     }
 
-    pub(super) fn values(&mut self, slot: InventoryId) -> Vec<Value> {
+    pub(super) fn values(&mut self, slot: Slot) -> Vec<Value> {
         self.rows.observe(slot, Reader::Body(owner()));
         self.rows.values(slot).collect()
     }
@@ -34,17 +34,17 @@ impl Kernel {
     pub(super) fn members(&mut self, id: InstanceId, summary: &body::Summary, t: &TypeTable) {
         assert!(
             self.agenda
-                .body_effects(&self.registers[id], &[], &summary.members)
+                .body_effects(summary.binding(id), &summary.effects)
         );
         self.finish(t);
     }
 
-    pub(super) fn add(&mut self, slot: InventoryId, value: Value) {
+    pub(super) fn add(&mut self, slot: Slot, value: Value) {
         self.seed(slot, Input::Supplied(value));
         self.flush();
     }
 
-    pub(super) fn edge(&mut self, source: InventoryId, target: InventoryId) {
+    pub(super) fn edge(&mut self, source: Slot, target: Slot) {
         self.agenda.push(Fact::Consume(source, Use::Copy(target)));
         self.flush();
     }
@@ -58,7 +58,7 @@ impl Kernel {
         types: &TypeTable,
         object: Object,
         property: Selector,
-        port: Port<InventoryId>,
+        port: Port<Slot>,
     ) {
         self.agenda.push(Fact::Site(Access {
             object,
@@ -73,7 +73,7 @@ impl Kernel {
         types: &TypeTable,
         object: OriginId,
         property: Property,
-        port: Port<InventoryId>,
+        port: Port<Slot>,
     ) {
         self.access(
             types,

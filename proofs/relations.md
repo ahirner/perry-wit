@@ -41,9 +41,11 @@ With R root frames and C static call sites, the plan admits at most (R + C)C dis
 
 ## Instantiation
 
-Each root and each newly allocated call frame reserves disjoint storage for its locals, receiver, return, exception and escape. For each allocation in a body, the frame contributes a fresh identity. Constants, assignments and members refer to that frame’s registers. A shared callee receives its body effects once and keeps every caller’s result edge.
+A local place is the pair of its frame and register. Four distinct positions name the receiver and exits. Boundary inputs occupy a separate column. An allocation takes the frame and the ordinal of its effect. Reusing the frame preserves identity. Distinct frames cannot share a local or allocation by accident.
 
-For an initial closed store H, pending root facts Q, installed body effects B and call edges E, a specialized result is the least closed extension of H ∪ Q ∪ B ∪ E. The [kernel](kernel.rs) records the intermediate stores in a proof-only sequence. Each step must extend the previous agenda exactly and the final one must feed the [fixed point](transfer.rs). This statement assumes valid root bindings and resolved, well-formed summaries.
+A body contributes one effect per constant, allocation, assignment or member operation. A call contributes the edges of its binding. For a closed store H, pending inputs Q, body effects B and call edges E, [dispatch](agenda.rs) and [closure](transfer.rs) give the least closed extension of H ∪ Q ∪ B ∪ E. This assumes valid root inputs and resolved summaries. Guarded execution contributes no partial batch.
+
+The same [law](law.rs) characterizes a batch, a row of interactions and a record projection. An upper bound contains the output exactly when it contains the initial set and every result required by the relation. This accounts for both missing and spurious effects. Closure preserves any sets of place and object identities covering the inputs.
 
 ## Closure
 

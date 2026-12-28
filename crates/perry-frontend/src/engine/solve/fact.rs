@@ -1,5 +1,5 @@
 use super::{
-    InventoryId,
+    Slot,
     member::{Access, Key, Object, Port, Reference},
     property::{Part, Property, Provenance, Selector, Value},
 };
@@ -13,17 +13,17 @@ pub(super) enum Datum {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Use {
-    Copy(InventoryId),
-    Select(Key, Part, Port<InventoryId>),
-    Name(Object, Part, Port<InventoryId>),
+    Copy(Slot),
+    Select(Key, Part, Port<Slot>),
+    Name(Object, Part, Port<Slot>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Fact {
-    Publish(InventoryId, Datum),
-    Consume(InventoryId, Use),
+    Publish(Slot, Datum),
+    Consume(Slot, Use),
     Site(Access),
-    Declare(InventoryId, Part, Property),
+    Declare(Slot, Part, Property),
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]

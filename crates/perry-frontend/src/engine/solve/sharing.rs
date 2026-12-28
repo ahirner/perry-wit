@@ -1,6 +1,6 @@
 use super::{
     Idx, IdxVec, TemplateId,
-    body::{Call, Summary},
+    body::{Call, Effect, Summary},
 };
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires code@.len()<=u32::MAX+1,ensures
@@ -19,7 +19,14 @@ pub(super) fn reusable(code: &IdxVec<TemplateId, Option<Summary>>) -> Option<Vec
         users.push(Vec::<usize>::new());
         proof_decl! { assert(users@.drop_last() =~= old); }
         let safe = match &code[code.id_at(i)] {
-            Some(b) => b.allocations.is_empty(),
+            Some(b) => b
+                .effects
+                .iter()
+                .position(
+                    #[cfg_attr(verus_keep_ghost,verus_spec(r=>ensures r==(*e is Allocate)))]
+                    |e: &Effect| -> bool { matches!(e, Effect::Allocate(..)) },
+                )
+                .is_none(),
             None => false,
         };
         proof_decl! { if eligible(code@,i as int) {

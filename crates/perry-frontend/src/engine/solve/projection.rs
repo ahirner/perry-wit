@@ -1,3 +1,4 @@
+use super::body::Effect;
 use super::{
     Ty, TypeTable,
     body::Summary,
@@ -20,17 +21,19 @@ pub(super) struct Projection<'e> {
 }
 
 impl Projection<'_> {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.connected(values@,old(actions)@,final(actions)@,out)))]
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.connected(values@,old(effects)@,final(effects)@,out)))]
     pub(super) fn connect(
         self,
         values: [Option<Register>; 4],
-        actions: &mut Vec<Action>,
+        effects: &mut Vec<Effect>,
     ) -> Option<Register> {
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant actions@==self.links(old(actions)@,values@,i as nat),
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant effects@==self.links(old(effects)@,values@,i as nat),
             forall |j:int| 0<=j<i ==> (#[trigger] self.inputs@[j]).is_some()==values@[j].is_some()))]
         for i in 0..4 {
             match (self.inputs[i], values[i]) {
-                (Some(operand), Some(value)) => actions.push(Action::Assign(operand.slot, value)),
+                (Some(operand), Some(value)) => {
+                    effects.push(Effect::Direct(Action::Assign(operand.slot, value)))
+                }
                 (None, None) => {}
                 _ => return None,
             }
@@ -85,7 +88,8 @@ impl Summary {
                     let slot = result;
                     inputs[2] = Some(Operand { expr: value, slot });
                     result = self.register();
-                    self.constants.push((result, Value::scalar(Ty::BOOLEAN)));
+                    self.effects
+                        .push(Effect::Literal(result, Value::scalar(Ty::BOOLEAN)));
                     Port::Write(slot)
                 } else {
                     Port::Read(result)
@@ -100,9 +104,10 @@ impl Summary {
                 port
             }
             Access::Delete => {
-                self.constants.push((result, Value::scalar(Ty::BOOLEAN)));
+                self.effects
+                    .push(Effect::Literal(result, Value::scalar(Ty::BOOLEAN)));
                 let missing = self.register();
-                self.constants.push((
+                self.effects.push(Effect::Literal(
                     missing,
                     Value {
                         ty: Ty::VOID,
@@ -113,25 +118,27 @@ impl Summary {
             }
             Access::Update { .. } => {
                 let old = self.register();
-                self.members.push(Member {
+                self.effects.push(Effect::Access(Member {
                     base,
                     receiver,
                     key,
                     part: Part::Data,
                     port: Port::Read(old),
-                });
-                self.constants.push((result, Value::scalar(Ty::NUMBER)));
-                self.constants.push((result, Value::scalar(Ty::BIGINT)));
+                }));
+                self.effects
+                    .push(Effect::Literal(result, Value::scalar(Ty::NUMBER)));
+                self.effects
+                    .push(Effect::Literal(result, Value::scalar(Ty::BIGINT)));
                 Port::Write(result)
             }
         };
-        self.members.push(Member {
+        self.effects.push(Effect::Access(Member {
             base,
             receiver,
             key,
             part: Part::Data,
             port,
-        });
+        }));
         let plan = Projection { inputs, result };
         proof_decl! { assert(old(self).realizes(*self,r,types,plan)); }
         Some(plan)

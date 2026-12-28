@@ -1,12 +1,9 @@
 verus! {
 type Code=Seq<Option<Summary>>;
 type Birth=Seq<Option<(usize,usize)>>;
-spec fn calls(b:Option<Summary>)->nat {
-    match b { Some(s)=>s.calls@.len(),None=>0 }
-}
 use crate::law::total;
 broadcast use {Seq::<_>::lemma_take_len,crate::law::total_update};
-pub(super) closed spec fn sites(c:Code)->nat {total(c,|b:Option<Summary>|calls(b))}
+use crate::sharing::{length as calls,edges as sites};
 #[verifier::opaque]
 pub(super) closed spec fn quota(r:nat,c:Code)->nat {(r+sites(c))*sites(c)}
 

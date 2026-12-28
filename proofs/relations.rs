@@ -34,9 +34,15 @@ impl<T> Env<T> {
     }
 }
 
-impl<T: Copy> Binding<T> {
-    pub(crate) open spec fn env(self) -> Env<T> {
-        Env { places: self.places@, receiver: self.receiver, result: self.result, thrown: self.thrown, escaped: self.escaped }
+impl Binding {
+    pub(crate) open spec fn valid(self)->bool { self.size <= LOCAL_LIMIT }
+    pub(crate) open spec fn env(self)->Env<Slot> {
+        let f=self.owner.0;
+        Env {
+            places: Seq::new(self.size as nat,|i:int| Slot((f,i as u32))),
+            receiver: Slot((f,(u32::MAX-1) as u32)), result: Slot((f,(u32::MAX-2) as u32)),
+            thrown: Slot((f,(u32::MAX-3) as u32)), escaped: Slot((f,(u32::MAX-4) as u32)),
+        }
     }
 }
 

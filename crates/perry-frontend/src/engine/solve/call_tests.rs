@@ -1,3 +1,4 @@
+use super::body::Effect;
 use super::{
     body::{Call, Summary},
     member::{Member, Port},
@@ -15,7 +16,10 @@ fn recursive_set_includes_each_back_edge_once() {
         let mut code = Summary {
             size: 2,
             parameters: vec![0],
-            actions: vec![Action::Return(0), Action::Return(1)],
+            effects: vec![
+                Effect::Direct(Action::Return(0)),
+                Effect::Direct(Action::Return(1)),
+            ],
             ..Default::default()
         };
         let template = TemplateId::test_id(1);
@@ -27,7 +31,7 @@ fn recursive_set_includes_each_back_edge_once() {
             result: 1,
         };
         code.calls.push(site);
-        let id = graph.enter(template, &code, &TypeTable::new()).unwrap();
+        let id = graph.enter(template);
         let mut program = IdxVec::default();
         program.push(None);
         program.push(Some(code));
@@ -38,7 +42,10 @@ fn recursive_set_includes_each_back_edge_once() {
         assert_eq!(graph.frames.items[id].calls, [id]);
         let code = program[template].as_ref().unwrap();
         let source = graph.parameter(id, code, 0);
-        let result = graph.registers[id].result;
+        let result = code
+            .binding(id)
+            .resolve(crate::engine::relation::Place::Result)
+            .unwrap();
         let mut values = Vec::new();
         for _ in 0..n {
             for _ in 0..stride {
@@ -53,13 +60,13 @@ fn recursive_set_includes_each_back_edge_once() {
         assert_eq!(graph.values(result), values);
         let stable = graph.rows.offers;
         assert!(stable - count <= 5 * n);
-        let slots = graph.rows.rows.len();
+        let slots = graph.frames.items.len();
         for _ in 0..n {
             graph.edge(source, source);
             assert_eq!(graph.values(result), values);
         }
         assert_eq!(graph.rows.offers, stable);
-        assert_eq!(graph.rows.rows.len(), slots);
+        assert_eq!(graph.frames.items.len(), slots);
     }
 }
 
@@ -72,7 +79,7 @@ fn allocation_transfers_follow_new_slots_actuals_and_subscriptions() {
         ..Default::default()
     };
     let types = TypeTable::new();
-    let id = graph.enter(TemplateId::INIT, &code, &types).unwrap();
+    let id = graph.enter(TemplateId::INIT);
     let object = graph.object();
     let base = graph.parameter(id, &code, 0);
     let arg = graph.parameter(id, &code, 1);
@@ -86,13 +93,13 @@ fn allocation_transfers_follow_new_slots_actuals_and_subscriptions() {
         let read = graph.slot();
         graph.data(&types, object, key, Port::Read(read));
         assert_eq!(graph.read(read, owner()), Evidence::Pending);
-        code.members.push(Member {
+        code.effects.push(Effect::Access(Member {
             base: 0,
             receiver: 0,
             part: Part::Data,
             key: member::Key::Fixed(key),
             port: Port::Write(1),
-        });
+        }));
         graph.members(id, &code, &types);
         assert_eq!(graph.wave(), [Reader::Body(id)]);
         assert_eq!(graph.values(read), [first]);

@@ -1,3 +1,4 @@
+use super::body::Effect;
 use super::{
     HashMap, LocalId, TemplateId, Ty, TypeTable, Value,
     body::{Call, Summary},
@@ -86,7 +87,8 @@ pub(super) fn summarize(
         if p.is_rest {
             let items = body.register();
             body.rest = Some(items);
-            body.allocations.push((at, types.array(Ty::BOTTOM)));
+            body.effects
+                .push(Effect::Allocate(at, types.array(Ty::BOTTOM)));
             body.member(at, Key::Fixed(Property::Element), Port::Write(items));
         } else {
             body.parameters.push(at);
@@ -101,7 +103,10 @@ pub(super) fn summarize(
     };
     if !input.block(statements)? {
         let result = input.body.constant(Ty::VOID, Provenance::Scalar);
-        input.body.actions.push(Action::Return(result));
+        input
+            .body
+            .effects
+            .push(Effect::Direct(Action::Return(result)));
     }
     Ok(input.body)
 }
@@ -116,23 +121,23 @@ impl Summary {
 
     fn fresh(&mut self, ty: Ty) -> Register {
         let id = self.register();
-        self.allocations.push((id, ty));
+        self.effects.push(Effect::Allocate(id, ty));
         id
     }
 
     fn member(&mut self, object: Register, key: Key<Register>, port: Port<Register>) {
-        self.members.push(Member {
+        self.effects.push(Effect::Access(Member {
             base: object,
             receiver: object,
             part: Part::Data,
             key,
             port,
-        });
+        }));
     }
 
     fn constant(&mut self, ty: Ty, origin: Provenance) -> Register {
         let id = self.register();
-        self.constants.push((id, Value { ty, origin }));
+        self.effects.push(Effect::Literal(id, Value { ty, origin }));
         id
     }
 }
@@ -144,19 +149,25 @@ impl Input<'_, '_> {
                 Stmt::Let { id, init, .. } => {
                     let slot = self.body.local(*id);
                     let value = self.optional(init.as_ref())?;
-                    self.body.actions.push(Action::Assign(slot, value));
+                    self.body
+                        .effects
+                        .push(Effect::Direct(Action::Assign(slot, value)));
                 }
                 Stmt::Expr(e) => {
                     self.expr(e)?;
                 }
                 Stmt::Return(value, _) => {
                     let source = self.optional(value.as_ref())?;
-                    self.body.actions.push(Action::Return(source));
+                    self.body
+                        .effects
+                        .push(Effect::Direct(Action::Return(source)));
                     return Ok(true);
                 }
                 Stmt::Throw(value) => {
                     let source = self.expr(value)?;
-                    self.body.actions.push(Action::Throw(source));
+                    self.body
+                        .effects
+                        .push(Effect::Direct(Action::Throw(source)));
                     return Ok(true);
                 }
                 Stmt::If {
@@ -195,7 +206,7 @@ impl Input<'_, '_> {
                     *slot = Some(self.expr(operand.expr)?);
                 }
             }
-            plan.connect(values, &mut self.body.actions)
+            plan.connect(values, &mut self.body.effects)
                 .ok_or_else(|| Diagnostic::internal("incomplete member operands"))?
         } else {
             self.operand(e)?
@@ -237,7 +248,9 @@ impl Input<'_, '_> {
             };
             if expand || spread.is_some() {
                 let tail = *spread.get_or_insert_with(|| self.body.register());
-                self.body.actions.push(Action::Assign(tail, at));
+                self.body
+                    .effects
+                    .push(Effect::Direct(Action::Assign(tail, at)));
             } else {
                 arguments.push(at);
             }
@@ -272,7 +285,9 @@ impl Input<'_, '_> {
             Expr::LocalSet(id, value) => {
                 let dst = self.body.local(*id);
                 let src = self.expr(value)?;
-                self.body.actions.push(Action::Assign(dst, src));
+                self.body
+                    .effects
+                    .push(Effect::Direct(Action::Assign(dst, src)));
                 return Ok(src);
             }
             Expr::Call { callee, args, .. } | Expr::RegionCall { callee, args } => {
@@ -360,9 +375,10 @@ impl Input<'_, '_> {
                 let a = self.expr(then_expr)?;
                 let b = self.expr(else_expr)?;
                 let slot = self.body.register();
-                self.body
-                    .actions
-                    .extend([Action::Assign(slot, a), Action::Assign(slot, b)]);
+                self.body.effects.extend([
+                    Effect::Direct(Action::Assign(slot, a)),
+                    Effect::Direct(Action::Assign(slot, b)),
+                ]);
                 return Ok(slot);
             }
             Expr::Compare { left, right, .. } => {

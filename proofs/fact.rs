@@ -2,15 +2,15 @@ verus! {
 use crate::member::{identity,property};
 
 impl Fact {
-    pub(super) open spec fn fits(self,n:nat,m:nat)->bool {
+    pub(super) open spec fn fits(self,n:ISet<Slot>,m:ISet<crate::OriginId>)->bool {
         match self {
-            Fact::Publish(i,d) => i.0<n && (d matches Datum::Value(Value{origin:Provenance::Object(o),..}) ==> o.0<m),
-            Fact::Declare(i,..)=>i.0<n,
-            Fact::Site(a)=>(a.object matches Object::Local(id) ==> id.0<m) && a.at().0<n,
-            Fact::Consume(i,u)=>i.0<n && match u {
-                Use::Copy(j)=>j.0<n,
-                Use::Select(k,_,p)=>p.slot().0<n && (k matches Key::Computed(j) ==> j.0<n),
-                Use::Name(o,_,p)=>p.slot().0<n && (o matches Object::Local(a) ==> a.0<m),
+            Fact::Publish(i,d) => n.contains(i) && (d matches Datum::Value(Value{origin:Provenance::Object(o),..}) ==> m.contains(o)),
+            Fact::Declare(i,..)=>n.contains(i),
+            Fact::Site(a)=>(a.object matches Object::Local(id) ==> m.contains(id)) && n.contains(a.at()),
+            Fact::Consume(i,u)=>n.contains(i) && match u {
+                Use::Copy(j)=>n.contains(j),
+                Use::Select(k,_,p)=>n.contains(p.slot()) && (k matches Key::Computed(j) ==> n.contains(j)),
+                Use::Name(o,_,p)=>n.contains(p.slot()) && (o matches Object::Local(a) ==> m.contains(a)),
             },
         }
     }
@@ -38,7 +38,7 @@ pub(super) open spec fn delivery(u:Use,d:Datum,f:Fact) -> bool {
 pub(super) type Facts = ISet<Fact>;
 pub(super) open spec fn facts(s:Seq<Fact>)->Facts { ISet::new(|x:Fact|s.contains(x)) }
 
-pub(super) open spec fn projection(i:InventoryId,p:Part,k:Property) -> Fact {
+pub(super) open spec fn projection(i:Slot,p:Part,k:Property) -> Fact {
     Fact::Publish(i,Datum::Descriptor(p,crate::property::canonical(k)))
 }
 pub(super) open spec fn interaction(t:&TypeTable,x:Fact,y:Fact,f:Fact) -> bool {
@@ -62,8 +62,12 @@ pub(super) open spec fn solution(t:&TypeTable,s:Facts,w:Facts) -> bool {
     &&& s <= w && closed(t,w)
     &&& forall |z:Facts| s<=z && #[trigger] closed(t,z) ==> w<=z
 }
+pub(super) open spec fn scoped(s:Facts,n:ISet<Slot>,m:ISet<crate::OriginId>)->bool {
+    forall |x:Fact| #[trigger] s.contains(x) ==> x.fits(n,m)
+}
 pub(super) open spec fn exact(t:&TypeTable,s:Facts,w:Facts) -> bool {
     &&& solution(t,s,w)
+    &&& forall |n:ISet<Slot>,m:ISet<crate::OriginId>| #[trigger] scoped(s,n,m) ==> scoped(w,n,m)
     &&& forall |f:Fact| #[trigger] w.contains(f) <==> s.contains(f) || derives(t,w,f)
     &&& forall |a:Facts,z:Facts| s<=a && #[trigger] solution(t,a,z) ==> w<=z && (s==a ==> w==z)
     &&& forall |a:Facts| #[trigger] solution(t,a,s) ==> w==s
@@ -136,6 +140,10 @@ proof fn least(t:&TypeTable,s:Facts,w:Facts)
     requires solution(t,s,w)
     ensures exact(t,s,w)
 {
+    assert forall |n:ISet<Slot>,m:ISet<crate::OriginId>| #[trigger] scoped(s,n,m) implies scoped(w,n,m) by {
+        let cap=ISet::new(|f:Fact|f.fits(n,m));
+        assert(s<=cap); assert(closed(t,cap)); assert(w<=cap);
+    }
     let n=ISet::new(|f:Fact| s.contains(f) || derives(t,w,f));
     assert forall |f:Fact| #[trigger] n.contains(f) implies w.contains(f) by {
         if derives(t,w,f) {

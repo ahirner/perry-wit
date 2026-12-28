@@ -9,16 +9,21 @@ pub(super) struct Call {
     pub(super) result: Register,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Effect {
+    Direct(Action),
+    Access(Member),
+    Literal(Register, Value),
+    Allocate(Register, Ty),
+}
+
 #[derive(Default)]
 pub(super) struct Summary {
     pub(super) size: usize,
     pub(super) parameters: Vec<Register>,
     pub(super) rest: Option<Register>,
-    pub(super) allocations: Vec<(Register, Ty)>,
     pub(super) locals: HashMap<LocalId, Register>,
     pub(super) sites: Vec<Register>,
-    pub(super) constants: Vec<(Register, Value)>,
-    pub(super) actions: Vec<Action>,
-    pub(super) members: Vec<Member>,
+    pub(super) effects: Vec<Effect>,
     pub(super) calls: Vec<Call>,
 }

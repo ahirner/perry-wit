@@ -62,7 +62,7 @@ A WIT resolver and declaration ID identify one type across SDK paths, re-exports
 
 `perry_input::prepare` returns the module bodies and export witnesses. A witness identifies a source function or a WIT operation. The frontend borrows HIR while building one summary per reached template.
 
-A summary uses registers local to its template. A call maps every operand and result through the same binding. Argument edges point into the callee. Return, throw and escape edges point back to the caller. A self-call can reuse its frame when it passes the same parameters unchanged and no reachable body allocates. The policy also excludes receivers, rest and spread from this reuse.
+A summary stores local effects in one sequence. The frame and register identify a place. The frame and effect position identify an allocation. A call maps every operand and result through the same binding. Argument edges point into the callee. Return, throw and escape edges point back to the caller. A self-call can reuse its frame when it passes the same parameters unchanged and no reachable body allocates. The policy also excludes receivers, rest and spread from this reuse.
 
 One insertion log holds distinct facts. The index matches a publication to the consumers of its register in either arrival order. Only matching positions enter propagation. Reads subscribe even when a row is empty. A changed row schedules each affected reader at most once until it runs. The queue releases that reader before evaluation so an update during evaluation can schedule it again.
 

@@ -3,7 +3,7 @@ type Code=Seq<Option<Summary>>;
 type Users=Seq<Vec<usize>>;
 use crate::law::total;
 spec fn stored(r:Users)->nat{total(r,|v:Vec<usize>|v@.len())}
-spec fn edges(c:Code)->nat{total(c,|b:Option<Summary>|length(b))}
+pub(super) open spec fn edges(c:Code)->nat{total(c,|b:Option<Summary>|length(b))}
 broadcast use {Seq::<_>::lemma_take_len,crate::law::total_update,vstd::seq_lib::lemma_seq_contains_after_push};
 pub(super) open spec fn identical(a:Call,b:Call)->bool {
     a.callee==b.callee && a.receiver==b.receiver && a.spread==b.spread && a.arguments@==b.arguments@
@@ -21,8 +21,8 @@ pub(super) proof fn callee(c:Code,i:int,j:int)
     requires defined(c), 0<=i<c.len(),c[i] is Some,0<=j<(c[i]->Some_0).calls@.len()
     ensures ({let k=(c[i]->Some_0).calls@[j].callee.index() as int; k<c.len() && c[k] is Some})
 {}
-spec fn length(b:Option<Summary>)->nat { match b {Some(x)=>x.calls@.len(),None=>0} }
-pub(super) open spec fn sterile(b:Option<Summary>)->bool { b matches Some(x) && x.allocations@.len()==0 }
+pub(super) open spec fn length(b:Option<Summary>)->nat { match b {Some(x)=>x.calls@.len(),None=>0} }
+pub(super) closed spec fn sterile(b:Option<Summary>)->bool { b matches Some(x) && forall |i:int| 0<=i<x.effects@.len() ==> !(#[trigger] x.effects@[i] is Allocate) }
 spec fn eligible(c:Code,i:int)->bool {exists |m:Seq<bool>| certificate(c,m) && m[i]}
 pub(super) closed spec fn greatest(c:Code,m:Seq<bool>)->bool {
     certificate(c,m) && (forall |i:int| 0<=i<c.len() && eligible(c,i) ==> #[trigger] m[i])

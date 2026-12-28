@@ -69,70 +69,63 @@ impl Frames {
         };
         let mut recent = vec![(0usize, 0usize); code.len()];
         let mut i = 0;
+        let mut j = 0;
         #[cfg_attr(verus_keep_ghost,verus_spec(
             invariant !self.guarded, self.items@.len()<=u32::MAX+1, i<=self.items@.len(), recent@.len()==code@.len(),
                 self.items@.len()<=roots+self.attempts(),self.attempts()+left==limited(bound),
-                self.known(code@),
-                self.origins(*old(self),birth),self.expanded(code@,mask@,birth,i as int,0),
-            decreases u32::MAX+1-i,
+                self.known(code@),self.origins(*old(self),birth),self.expanded(code@,mask@,birth,i as int,j as nat),
+                j>0 ==> i<self.items@.len() && {
+                    let b=code@[self.items@[i as int].template.index() as int]->Some_0;
+                    let p=b.calls@[j-1].callee.index();
+                    j<=b.calls@.len() && p<recent@.len() && recent@[p as int]==(i,(j-1) as usize)
+                },
+            decreases u32::MAX+1-i, left,
         ))]
         while i < self.items.len() {
             let owner = self.items.id_at(i);
             let template = self.items[owner].template;
-            if template.index() >= code.len() {
-                return false;
+            let body = code[template].as_ref().unwrap();
+            if j == body.calls.len() {
+                i += 1;
+                j = 0;
+                continue;
             }
-            let Some(body) = &code[template] else {
-                return false;
+            if left == 0 || self.items.len() > u32::MAX as usize {
+                self.guarded = true;
+                proof_decl! { assert(self.origins(*old(self),birth)); }
+                return true;
+            }
+            left -= 1;
+            let site = &body.calls[j];
+            let key = site.callee.index();
+            proof_decl! { sharing::callee(code@,template.index() as int,j as int); }
+            let (caller, at) = recent[key];
+            recent[key] = (i, j);
+            let target = if mask[key]
+                && site.callee == template
+                && site.receiver.is_none()
+                && site.spread.is_none()
+                && body.rest.is_none()
+                && sharing::same(&body.parameters, &site.arguments)
+            {
+                owner
+            } else if mask[key]
+                && caller == i
+                && at < j
+                && sharing::same_binding(&body.calls[at], site)
+            {
+                self.items[owner].calls[at]
+            } else {
+                proof_decl! { let ghost prev=self.items@; }
+                let id = self.allocate(site.callee);
+                proof_decl! {
+                    birth=birth.push(Some((i,j)));
+                    assert(self.items@.drop_last() =~= prev);
+                }
+                id
             };
-            #[cfg_attr(verus_keep_ghost,verus_spec(
-                invariant !self.guarded,self.items@.len()<=u32::MAX+1, i<self.items@.len(), recent@.len()==code@.len(),
-                    self.items@.len()<=roots+self.attempts(),self.attempts()+left==limited(bound),
-                    self.known(code@),self.origins(*old(self),birth),
-                    j>0 ==> body.calls@[j-1].callee.index()<recent@.len() && recent@[body.calls@[j-1].callee.index() as int]==(i,(j-1) as usize),
-                    self.items@[i as int].template==template,self.expanded(code@,mask@,birth,i as int,j as nat),
-            ))]
-            for j in 0..body.calls.len() {
-                if left == 0 || self.items.len() > u32::MAX as usize {
-                    self.guarded = true;
-                    proof_decl! { assert(self.origins(*old(self),birth)); }
-                    return true;
-                }
-                left -= 1;
-                let site = &body.calls[j];
-                let key = site.callee.index();
-                proof_decl! { sharing::callee(code@,template.index() as int,j as int); }
-                if key >= code.len() {
-                    return false;
-                }
-                let (caller, at) = recent[key];
-                recent[key] = (i, j);
-                let target = if mask[key]
-                    && site.callee == template
-                    && site.receiver.is_none()
-                    && site.spread.is_none()
-                    && body.rest.is_none()
-                    && sharing::same(&body.parameters, &site.arguments)
-                {
-                    owner
-                } else if mask[key]
-                    && caller == i
-                    && at < j
-                    && sharing::same_binding(&body.calls[at], site)
-                {
-                    self.items[owner].calls[at]
-                } else {
-                    proof_decl! { let ghost prev=self.items@; }
-                    let id = self.allocate(site.callee);
-                    proof_decl! {
-                        birth=birth.push(Some((i,j)));
-                        assert(self.items@.drop_last() =~= prev);
-                    }
-                    id
-                };
-                self.items[owner].calls.push(target);
-            }
-            i += 1;
+            self.items[owner].calls.push(target);
+            j += 1;
         }
         proof_decl! { assert(old(self).complete(*self,code@,mask@,birth)); }
         true

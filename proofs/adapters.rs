@@ -24,7 +24,7 @@ macro_rules! ids {
         }
     )* } };
 }
-ids!(ClassId TypeListId InstanceId InvocationId LocId TemplateId Ty InventoryId NameId OriginId LocalIdx);
+ids!(ClassId TypeListId InstanceId InvocationId LocId TemplateId Ty NameId LocalIdx);
 pub type LocalId = u32;
 
 pub type HashMap<K, V> = std::collections::HashMap<K, V>;
@@ -60,8 +60,6 @@ macro_rules! slots {
 }
  } };
 }
-slots!(InventoryId);
-slots!(OriginId);
 slots!(InstanceId);
 impl<I,T> IdxVec<I,T> {
     pub fn len(&self)->(n:usize) ensures n==self@.len() { self.data.len() }

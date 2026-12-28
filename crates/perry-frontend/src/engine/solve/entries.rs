@@ -1,6 +1,6 @@
 use super::{
-    ClassId, InstanceId, InventoryId, Kernel, Program, TemplateId, Ty, TypeTable, Value,
-    agenda::Input, body::Summary, property::Provenance,
+    ClassId, InstanceId, Kernel, Program, Slot, TemplateId, Ty, TypeTable, Value, agenda::Input,
+    body::Summary, property::Provenance,
 };
 use super::{
     ExportRoot,
@@ -9,7 +9,7 @@ use super::{
     property::{Part, Property, Selector},
     transfer::{Element, ListResult},
 };
-use crate::engine::types::OriginId;
+use crate::engine::relation::OriginId;
 use crate::engine::types::WitView;
 use perry_input::{ExportDeclaration, ResourceClasses, Target, Witnesses, wit::WitValue};
 use perry_wit_diagnostics::Result;
@@ -69,7 +69,7 @@ impl Program<'_, '_> {
         Ok(owner)
     }
 
-    fn input(&mut self, graph: &mut Kernel, slot: InventoryId, value: WitValue<'_>) {
+    fn input(&mut self, graph: &mut Kernel, slot: Slot, value: WitValue<'_>) {
         let value = value.canonical();
         let ty = self.types.wit_type(self.ctx, value, WitView::Reference);
         let kind = match value.ty {
@@ -123,11 +123,7 @@ pub(super) enum Root {
 }
 
 impl Kernel {
-    pub(super) fn object(&mut self) -> OriginId {
-        self.rows.object()
-    }
-
-    pub(super) fn list_input(&mut self, object: OriginId, source: InventoryId) {
+    pub(super) fn list_input(&mut self, object: OriginId, source: Slot) {
         let access = Access {
             object: Object::Local(object),
             property: Selector::Member(Part::Data, Property::Element),
@@ -136,16 +132,12 @@ impl Kernel {
         self.agenda.push(Fact::Site(access));
     }
 
-    pub(super) fn slot(&mut self) -> InventoryId {
-        self.rows.allocate()
-    }
-
-    pub(super) fn seed(&mut self, slot: InventoryId, observation: Input) {
+    pub(super) fn seed(&mut self, slot: Slot, observation: Input) {
         self.agenda.admit(slot, observation);
     }
 
-    pub(super) fn parameter(&self, owner: InstanceId, code: &Summary, index: usize) -> InventoryId {
-        self.registers[owner].places[code.parameters[index]]
+    pub(super) fn parameter(&self, owner: InstanceId, code: &Summary, index: usize) -> Slot {
+        code.binding(owner).local(code.parameters[index]).unwrap()
     }
 
     pub(super) fn record_input(
@@ -153,14 +145,14 @@ impl Kernel {
         object: OriginId,
         name: &str,
         types: &mut TypeTable,
-    ) -> InventoryId {
-        let source = self.rows.allocate();
+    ) -> Slot {
+        let source = self.slot();
         self.agenda.record_field(object, name, source, types);
         source
     }
 
     pub(super) fn element(&mut self, object: OriginId) -> Element {
-        let slot = self.rows.allocate();
+        let slot = self.slot();
         self.agenda.push(Fact::Site(Access {
             object: Object::Local(object),
             property: Selector::Member(Part::Data, Property::Element),

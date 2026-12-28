@@ -35,6 +35,7 @@ checked!(literal, "../crates/perry-frontend/src/engine/types/context.rs", "conte
 mod law;
 checked!(relation, "../crates/perry-frontend/src/engine/relation.rs", "relations.rs");
 use adapters::*;
+use relation::{Slot,OriginId};
 use records::Record;
 mod types { pub(crate) use crate::{adapters::*,CellKind,TyKind, dense::materialize}; }
 use vstd::prelude::verus;

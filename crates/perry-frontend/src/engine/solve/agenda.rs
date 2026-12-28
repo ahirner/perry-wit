@@ -1,16 +1,48 @@
 use super::{
-    IdxVec, InstanceId, InventoryId, TemplateId,
-    body::{Call, Summary},
+    Idx, IdxVec, InstanceId, Slot, TemplateId,
+    body::{Call, Effect, Summary},
     fact::{Datum, Fact, Use},
-    member::{Access, Member, Object, Port},
+    member::{Access, Object, Port},
     property::{Part, Property, Provenance, Selector, Value},
     specialize::Frames,
 };
 use crate::engine::{
-    relation::{Action, Binding, Flow},
-    types::{OriginId, Ty, TypeTable},
+    relation::OriginId,
+    relation::{Binding, Flow, Place},
+    types::{Ty, TypeTable},
 };
 use std::collections::VecDeque;
+
+const UNDEFINED: Slot = Slot((u32::MAX, u32::MAX));
+
+impl Summary {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==(Binding{owner,size:self.size})))]
+    pub(super) fn binding(&self, owner: InstanceId) -> Binding {
+        Binding {
+            owner,
+            size: self.size,
+        }
+    }
+}
+impl Effect {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires b.valid(),i<u32::MAX,self.defined(b.size as nat),ensures
+        out is Some, forall |f:Fact| #[trigger] self.produces(b,i as int,f) <==> out==Some(f)
+    ))]
+    fn instantiate(self, b: Binding, i: usize) -> Option<Fact> {
+        Some(match self {
+            Self::Direct(a) => {
+                let edge = b.apply_summary(a)?;
+                Fact::Consume(edge.source, Use::Copy(edge.target))
+            }
+            Self::Access(m) => Fact::member(m.bind(b)?),
+            Self::Allocate(r, ty) => {
+                let origin = Provenance::Object(OriginId((b.owner.index() as u32, i as u32)));
+                Fact::Publish(b.local(r)?, Datum::Value(Value { ty, origin }))
+            }
+            Self::Literal(r, x) => Fact::Publish(b.local(r)?, Datum::Value(x)),
+        })
+    }
+}
 
 pub(super) struct Agenda {
     pub(super) pending: VecDeque<Fact>,
@@ -58,7 +90,7 @@ impl Agenda {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(ensures final(self)@ == old(self)@.insert(admission(slot,input))))]
-    pub(super) fn admit(&mut self, slot: InventoryId, input: Input) {
+    pub(super) fn admit(&mut self, slot: Slot, input: Input) {
         let v = match input {
             Input::Supplied(value) => value,
             Input::WitNone => Value {
@@ -78,7 +110,7 @@ impl Agenda {
         &mut self,
         object: OriginId,
         name: &str,
-        source: InventoryId,
+        source: Slot,
         types: &mut TypeTable,
     ) {
         let id = types.intern_name(&perry_contract::names::to_camel_case(name));
@@ -91,53 +123,53 @@ impl Agenda {
     }
 
     #[must_use]
-    #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures old(self).body(*final(self), b, actions@, members@,ok)))]
-    pub(super) fn body_effects(
-        &mut self,
-        b: &Binding<InventoryId>,
-        actions: &[Action],
-        members: &[Member],
-    ) -> bool {
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant old(self).body(*self,b,actions@.take(i as int),Seq::empty(),true)))]
-        for i in 0..actions.len() {
-            let Some(flow) = b.apply_summary(actions[i]) else {
+    #[cfg_attr(verus_keep_ghost, verus_spec(ok=>requires b.valid(),valid(effects@,b.size as nat),ensures
+        ok,body(b,effects@,effects@.len(),old(self)@,final(self)@)
+    ))]
+    pub(super) fn body_effects(&mut self, b: Binding, effects: &[Effect]) -> bool {
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant body(b,effects@,i as nat,old(self)@,self@)))]
+        for i in 0..effects.len() {
+            let Some(f) = effects[i].instantiate(b, i) else {
                 return false;
             };
-            self.push(Fact::Consume(flow.source, Use::Copy(flow.target)));
-            proof_decl! { assert(actions@.take(i+1) =~= actions@.take(i as int).push(actions@[i as int])); }
-        }
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant old(self).body(*self,b,actions@,members@.take(i as int),true)))]
-        for i in 0..members.len() {
-            let Some(r) = members[i].bind(b) else {
-                return false;
-            };
-            self.push(Fact::member(r));
-            proof_decl! { assert(scheduled(select(r),b.places@,members@[i as int]));assert(members@.take(i+1) =~= members@.take(i as int).push(members@[i as int])); }
+            proof_decl! {
+                assert forall |z:Facts| #[trigger] accepts(b,effects@,(i+1) as nat,z)
+                    <==> (accepts(b,effects@,i as nat,z) && z.contains(f))
+                    by {assert(effects@[i as int].produces(b,i as int,f));}
+            }
+            self.push(f);
         }
         true
     }
 
     #[must_use]
-    #[cfg_attr(verus_keep_ghost, verus_spec(ok => requires c.valid(),ensures ok,linked(old(self)@,final(self)@,c.undefined),final(self)@==c.append(old(self)@,c.count())))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(ok => requires c.valid(),ensures ok,generated(old(self)@,final(self)@,|z:Facts|c.accepts(c.count(),z))))]
     fn call(&mut self, c: &Invocation<'_>) -> bool {
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant linked(old(self)@,self@,c.undefined),self@==c.append(old(self)@,i as nat)))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant generated(old(self)@,self@,|z:Facts|c.accepts(i as nat,z))))]
         for i in 0..c.len() {
             let Some(flow) = c.connection(i) else {
                 return false;
             };
-            proof_decl! { assert(c.defined(i as int)); assert(flow.source.0<=c.undefined.0 && flow.target.0<c.undefined.0); }
+            proof_decl! {
+                assert(c.defined(i as int));
+                assert(c.edge(i as int)==Fact::Consume(flow.source,Use::Copy(flow.target)));
+                let ghost prev=self@;
+            }
             self.push(Fact::Consume(flow.source, Use::Copy(flow.target)));
+            proof_decl! {
+                assert forall |z:Facts| #[trigger] self@.subset_of(z) <==> (old(self)@<=z && c.accepts((i+1) as nat,z))
+                    by {assert(prev<=z <==> (old(self)@<=z && c.accepts(i as nat,z)));}
+            }
         }
         true
     }
 }
 
 struct Invocation<'a> {
-    caller: &'a Binding<InventoryId>,
+    caller: Binding,
     site: &'a Call,
-    callee: &'a Binding<InventoryId>,
+    callee: Binding,
     body: &'a Summary,
-    undefined: InventoryId,
 }
 
 impl Invocation<'_> {
@@ -158,21 +190,27 @@ impl Invocation<'_> {
         4 + p + rest + spread
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires i < self.count(), ensures out.is_some() == self.defined(i as int), out matches Some(f) ==> self.edge(i as int)==Fact::Consume(f.source,Use::Copy(f.target))))]
-    fn connection(&self, i: usize) -> Option<Flow<InventoryId>> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.valid(), i < self.count(), ensures out.is_some() == self.defined(i as int), out matches Some(f) ==> self.edge(i as int)==Fact::Consume(f.source,Use::Copy(f.target))))]
+    fn connection(&self, i: usize) -> Option<Flow<Slot>> {
         let (source, target) = match i {
             0 => (
-                self.callee.result,
-                *self.caller.places.get(self.site.result)?,
+                self.callee.resolve(Place::Result)?,
+                self.caller.local(self.site.result)?,
             ),
-            1 => (self.callee.thrown, self.caller.thrown),
-            2 => (self.callee.escaped, self.caller.escaped),
+            1 => (
+                self.callee.resolve(Place::Exception)?,
+                self.caller.resolve(Place::Exception)?,
+            ),
+            2 => (
+                self.callee.resolve(Place::Outside)?,
+                self.caller.resolve(Place::Outside)?,
+            ),
             3 => (
                 match self.site.receiver {
-                    Some(at) => *self.caller.places.get(at)?,
-                    None => self.undefined,
+                    Some(at) => self.caller.local(at)?,
+                    None => UNDEFINED,
                 },
-                self.callee.receiver,
+                self.callee.resolve(Place::Receiver)?,
             ),
             _ => {
                 let n = i - 4;
@@ -192,10 +230,10 @@ impl Invocation<'_> {
                     (Some(self.site.spread?), dst)
                 };
                 let value = match arg {
-                    Some(r) => *self.caller.places.get(r)?,
-                    None => self.undefined,
+                    Some(r) => self.caller.local(r)?,
+                    None => UNDEFINED,
                 };
-                (value, *self.callee.places.get(param)?)
+                (value, self.callee.local(param)?)
             }
         };
         Some(Flow { source, target })
@@ -203,37 +241,44 @@ impl Invocation<'_> {
 }
 
 pub(super) struct Dispatch<'a> {
-    pub(super) registers: &'a IdxVec<InstanceId, Binding<InventoryId>>,
     pub(super) frames: &'a Frames,
     pub(super) code: &'a IdxVec<TemplateId, Option<Summary>>,
-    pub(super) undefined: InventoryId,
 }
 
 impl Dispatch<'_> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(ok=>requires self.ready(),ensures ok, linked(old(q)@,final(q)@,self.undefined),self.submitted(*old(q),*final(q))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(ok=>requires self.ready(),ensures ok, self.submitted(*old(q),*final(q))))]
     pub(super) fn submit(&self, q: &mut Agenda) -> bool {
-        q.admit(self.undefined, Input::Omitted);
+        q.admit(UNDEFINED, Input::Omitted);
         proof_decl! { let ghost start=q@; }
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant linked(old(q)@,q@,self.undefined),q@==self.batch(start,i as nat)))]
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.batch(start,q@,i as nat)))]
         for i in 0..self.frames.items.len() {
             let owner = self.frames.items.id_at(i);
             let frame = &self.frames.items[owner];
             let body = self.code[frame.template].as_ref().unwrap();
+            let caller = body.binding(owner);
+            proof_decl! { let ghost prev=q@; }
+            if !q.body_effects(caller, &body.effects) {
+                return false;
+            }
             proof_decl! { let ghost prefix=q@; }
-            #[cfg_attr(verus_keep_ghost,verus_spec(invariant linked(old(q)@,q@,self.undefined),q@==self.effects(prefix,i as int,j as nat)))]
+            #[cfg_attr(verus_keep_ghost,verus_spec(invariant generated(prefix,q@,|z:Facts|self.calls(i as int,j as nat,z))))]
             for j in 0..body.calls.len() {
                 let site = &body.calls[j];
                 let target = frame.calls[j];
                 let call = Invocation {
-                    caller: &self.registers[owner],
+                    caller,
                     site,
-                    callee: &self.registers[target],
+                    callee: self.code[site.callee].as_ref().unwrap().binding(target),
                     body: self.code[site.callee].as_ref().unwrap(),
-                    undefined: self.undefined,
                 };
                 proof_decl! { assert(call==self.at(i as int,j as int));self.check(i as int,j as int); }
                 if !q.call(&call) {
                     return false;
+                }
+            }
+            proof_decl! {
+                assert forall |z:Facts| #[trigger] q@.subset_of(z) <==> (prev<=z && self.includes(i as int,z)) by {
+                    assert(prefix<=z <==> (prev<=z && accepts(caller,body.effects@,body.effects@.len(),z)));
                 }
             }
         }

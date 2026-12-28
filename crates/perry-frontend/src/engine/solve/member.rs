@@ -1,16 +1,17 @@
 use super::{
-    InventoryId,
+    Slot,
     property::{Part, Property, Selector},
 };
 use crate::engine::{
+    relation::OriginId,
     relation::{Binding, Flow, Register},
-    types::{OriginId, TypeTable},
+    types::TypeTable,
 };
 
-pub(super) type Reference = Member<InventoryId>;
+pub(super) type Reference = Member<Slot>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub(super) enum Key<I = InventoryId> {
+pub(super) enum Key<I = Slot> {
     Fixed(Property),
     Computed(I),
 }
@@ -41,24 +42,23 @@ pub(super) enum Object {
 pub(super) struct Access {
     pub(super) object: Object,
     pub(super) property: Selector,
-    pub(super) port: Port<InventoryId>,
+    pub(super) port: Port<Slot>,
 }
 
 impl Member {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.resolves(frame.places@,out)))]
-    pub(super) fn bind(self, frame: &Binding<InventoryId>) -> Option<Reference> {
-        let reg = &frame.places;
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires frame.valid(),ensures self.resolves(frame.env().places,out)))]
+    pub(super) fn bind(self, frame: Binding) -> Option<Reference> {
         Some(Reference {
-            base: *reg.get(self.base)?,
-            receiver: *reg.get(self.receiver)?,
+            base: frame.local(self.base)?,
+            receiver: frame.local(self.receiver)?,
             key: match self.key {
                 Key::Fixed(k) => Key::Fixed(k),
-                Key::Computed(i) => Key::Computed(*reg.get(i)?),
+                Key::Computed(i) => Key::Computed(frame.local(i)?),
             },
             part: self.part,
             port: match self.port {
-                Port::Read(r) => Port::Read(*reg.get(r)?),
-                Port::Write(w) => Port::Write(*reg.get(w)?),
+                Port::Read(r) => Port::Read(frame.local(r)?),
+                Port::Write(w) => Port::Write(frame.local(w)?),
             },
         })
     }
@@ -66,7 +66,7 @@ impl Member {
 
 impl Reference {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.owner()))]
-    pub(super) fn storage(self) -> InventoryId {
+    pub(super) fn storage(self) -> Slot {
         match self.port {
             Port::Read(_) => self.base,
             Port::Write(_) => self.receiver,
@@ -75,7 +75,7 @@ impl Reference {
 }
 impl Access {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.matches_access(other, types, out)))]
-    pub(super) fn connect(self, other: Self, types: &TypeTable) -> Option<Flow<InventoryId>> {
+    pub(super) fn connect(self, other: Self, types: &TypeTable) -> Option<Flow<Slot>> {
         if self.object != other.object {
             return None;
         }

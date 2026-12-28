@@ -1,5 +1,6 @@
 use super::LocalIdx;
-use crate::engine::types::{NameId, OriginId, Ty, TypeTable};
+use crate::engine::relation::OriginId;
+use crate::engine::types::{NameId, Ty, TypeTable};
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Part {
