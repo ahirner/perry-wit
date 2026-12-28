@@ -1,7 +1,7 @@
 //! Compile a source for a single-world WIT package and instantiate the component, which
 //! imports nothing from the host.
 use anyhow::Result;
-use perry_wit::api::{Program, Wit};
+use perry_wit::input::{Program, Wit};
 use wasmtime::{
     Engine, Store,
     component::{Component, Instance, Linker},

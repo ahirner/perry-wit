@@ -38,16 +38,22 @@ use pliron::{
 };
 use pliron_wasm::emit::{DataSegment, EmitOptions, Memory, emit_module};
 
+pub mod abi;
 mod aggregates;
 mod analysis;
 mod async_split;
-pub mod boundary;
+mod body;
+mod boundary;
 mod builder;
+mod compare;
 mod dates;
 mod exceptions;
+mod export;
 mod function;
 mod host;
+mod image;
 mod intrinsics;
+mod jobs;
 mod json;
 mod lease;
 mod memory;
@@ -55,10 +61,15 @@ mod module;
 mod numeric;
 mod ops;
 mod optional;
+mod promise;
+mod records;
 mod repr;
 mod root_frame;
 mod runtime;
+mod sentinel;
+mod slots;
 mod strings;
+mod suspend;
 mod temporal;
 mod values;
 mod variants;
@@ -84,9 +95,9 @@ pub enum Exports {
     Canonical {
         /// Test-only forced collection and reclamation poisoning at existing safe points.
         memory_checks: bool,
-        exports: Vec<boundary::Export>,
+        exports: Vec<crate::abi::Export>,
         imports: std::collections::HashSet<String>,
-        bindings: Vec<boundary::Import>,
+        bindings: Vec<crate::abi::Import>,
         resources: perry_contract::ResourceDefinitions,
     },
 }

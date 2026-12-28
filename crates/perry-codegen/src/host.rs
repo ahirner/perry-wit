@@ -1,6 +1,6 @@
 //! Canonical built-ins and host functions that compiled code imports directly, outside the
 //! runtime's helper module.
-use crate::{MONOTONIC_CLOCK, boundary::core_types};
+use crate::{MONOTONIC_CLOCK, abi::core_types};
 use pliron::{
     context::Context,
     ident,

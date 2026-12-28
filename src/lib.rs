@@ -11,6 +11,7 @@ pub use perry_wit_diagnostics::{
     Code, CompileError, Diagnostic, ErrorKind, Note, SourceSpan, codes,
 };
 pub mod component;
+pub mod input;
 mod link;
 pub mod sdk;
 mod strip;

@@ -1,12 +1,12 @@
 //! Compact finite variants: tag string, traced payload owner, and one eight-byte value slot.
 use crate::{
-    function::FunctionLowering,
-    repr::{Repr, i32_type, repr, slot_kind},
+    body::Body,
+    repr::{Repr, repr, slot_kind},
     runtime::Runtime,
 };
 use perry_abi::layout::variant;
-use perry_mir::{CompareKind, PlironResultExt as _};
-use perry_wit_diagnostics::{Diagnostic, Result};
+use perry_mir::PlironResultExt as _;
+use perry_wit_diagnostics::Result;
 use pliron::{context::Context, r#type::TypeHandle, value::Value};
 use pliron_wasm::attrs::{MemKind, NumOpcode};
 
@@ -16,129 +16,97 @@ pub(crate) enum Tag {
     Text(Value),
 }
 
-impl FunctionLowering<'_, '_> {
-    /// Discriminant for a matching case name, or -1 if the tag is unknown.
-    pub(crate) fn case_index<'n>(
-        &mut self,
-        ctx: &mut Context,
-        names: impl Iterator<Item = (usize, &'n str)>,
-        source: Tag,
-    ) -> Value {
-        let mut tag = self.i32_const(ctx, -1);
-        for (index, name) in names {
-            let text = self.state.data.string(name);
-            let text = self.i32_const(ctx, text as i32);
-            let matches = match source {
-                Tag::Interned(value) => self.num(ctx, NumOpcode::I32Eq, vec![value, text]),
-                Tag::Text(value) => {
-                    let comparison = self.runtime(ctx, Runtime::StringCompare, vec![value, text]);
-                    self.num(ctx, NumOpcode::I32Eqz, vec![comparison])
-                }
-            };
-            let index = self.i32_const(ctx, index as i32);
-            tag = self.select(ctx, matches, index, tag);
-        }
-        tag
-    }
-
-    pub(super) fn value_union_equal(
-        &mut self,
-        ctx: &mut Context,
-        ty: TypeHandle,
-        a: Value,
-        b: Value,
-    ) -> Result<Value> {
-        let result_type = i32_type(ctx);
-        let done = self.new_block(ctx, vec![result_type]);
-        let tag_a = self.load(ctx, MemKind::I32, a, variant::TAG);
-        let tag_b = self.load(ctx, MemKind::I32, b, variant::TAG);
-        let same_tag = self.num(ctx, NumOpcode::I32Eq, vec![tag_a, tag_b]);
-        let no = self.i32_const(ctx, 0);
-        self.br_unless(ctx, same_tag, (done, vec![no]));
-        let cases = perry_mir::variant_cases(ctx, ty).to_diag(ctx)?;
-        for (index, (tag, payload)) in cases.iter().enumerate() {
-            let payload =
-                payload.ok_or_else(|| Diagnostic::internal("value union without a payload"))?;
-            let next = (index + 1 < cases.len()).then(|| {
-                let tag = self.state.data.string(tag);
-                let tag = self.i32_const(ctx, tag as i32);
-                let matches = self.num(ctx, NumOpcode::I32Eq, vec![tag_a, tag]);
-                self.enter_if(ctx, matches)
-            });
-            let kind = slot_kind(ctx, payload)?;
-            let values = [a, b].map(|v| self.load(ctx, kind, v, variant::VALUE));
-            let equal = self.compare_payload(ctx, payload, CompareKind::Eq, values, None)?;
-            self.br(ctx, done, vec![equal]);
-            if let Some(next) = next {
-                self.block = next;
+/// Discriminant for a matching case name, or -1 if the tag is unknown.
+pub(crate) fn case_index<'n>(
+    body: &mut Body<'_, '_>,
+    ctx: &mut Context,
+    names: impl Iterator<Item = (usize, &'n str)>,
+    source: Tag,
+) -> Value {
+    let mut tag = body.cursor.i32_const(ctx, -1);
+    for (index, name) in names {
+        let text = body.state.data.string(name);
+        let text = body.cursor.i32_const(ctx, text as i32);
+        let matches = match source {
+            Tag::Interned(value) => body.cursor.num(ctx, NumOpcode::I32Eq, vec![value, text]),
+            Tag::Text(value) => {
+                let comparison = body.runtime(ctx, Runtime::StringCompare, vec![value, text]);
+                body.cursor.num(ctx, NumOpcode::I32Eqz, vec![comparison])
             }
-        }
-        self.block = done;
-        Ok(done.deref(ctx).get_argument(0))
-    }
-
-    pub(super) fn variant_new(
-        &mut self,
-        ctx: &mut Context,
-        tag: &str,
-        payload: Option<(TypeHandle, Value)>,
-    ) -> Result<Value> {
-        let size = self.i32_const(
-            ctx,
-            (variant::SIZE + u32::from(self.state.retains_json) * 8) as i32,
-        );
-        let object = if self.state.collectible {
-            let pointers = [variant::OWNER, variant::JSON];
-            let shape = self
-                .state
-                .data
-                .pointer_shape(&pointers[..1 + usize::from(self.state.retains_json)]);
-            let shape = self.i32_const(ctx, shape as i32);
-            self.runtime(ctx, Runtime::GcAlloc, vec![size, shape])
-        } else {
-            self.alloc(ctx, size)
         };
-        if self.state.retains_json {
-            let zero = self.i32_const(ctx, 0);
-            self.store(ctx, MemKind::I32, object, variant::JSON, zero);
-        }
-        let text = self.state.data.string(tag);
-        let text = self.i32_const(ctx, text as i32);
-        self.store(ctx, MemKind::I32, object, variant::TAG, text);
-        let owner = match payload {
-            Some((ty, value)) if repr(ctx, ty)? == Repr::Ref => value,
-            _ => self.i32_const(ctx, 0),
-        };
-        self.store(ctx, MemKind::I32, object, variant::OWNER, owner);
-        if let Some((ty, value)) = payload {
-            self.store(ctx, slot_kind(ctx, ty)?, object, variant::VALUE, value);
-        }
-        Ok(object)
+        let index = body.cursor.i32_const(ctx, index as i32);
+        tag = body.cursor.select(ctx, matches, index, tag);
     }
+    tag
+}
 
-    pub(super) fn variant_payload(
-        &mut self,
-        ctx: &mut Context,
-        ty: TypeHandle,
-        object: Value,
-        result: TypeHandle,
-    ) -> Result<Value> {
-        let cases = perry_mir::projected_cases(ctx, ty, result).to_diag(ctx)?;
-        let tag = self.load(ctx, MemKind::I32, object, variant::TAG);
-        let names = cases
-            .iter()
-            .map(|(name, present)| (usize::from(*present), name.as_str()));
-        let present = self.case_index(ctx, names, Tag::Interned(tag));
-        let invalid = self.i32_const(ctx, -1);
-        let invalid = self.num(ctx, NumOpcode::I32Eq, vec![present, invalid]);
-        self.throw_if(ctx, invalid, perry_mir::ErrorKind::TypeError);
-        let kind = slot_kind(ctx, result)?;
-        let value = self.load(ctx, kind, object, variant::VALUE);
-        if perry_mir::admits_undefined(ctx, result) {
-            let undefined = self.undefined(ctx, result)?;
-            Ok(self.select(ctx, present, value, undefined))
-        } else {
-            Ok(value)
-        }
+pub(crate) fn variant_new(
+    body: &mut Body<'_, '_>,
+    ctx: &mut Context,
+    tag: &str,
+    payload: Option<(TypeHandle, Value)>,
+) -> Result<Value> {
+    let size = body.cursor.i32_const(
+        ctx,
+        (variant::SIZE + u32::from(body.state.retains_json) * 8) as i32,
+    );
+    let object = if body.state.collectible {
+        let pointers = [variant::OWNER, variant::JSON];
+        let shape = body
+            .state
+            .data
+            .pointer_shape(&pointers[..1 + usize::from(body.state.retains_json)]);
+        let shape = body.cursor.i32_const(ctx, shape as i32);
+        body.runtime(ctx, Runtime::GcAlloc, vec![size, shape])
+    } else {
+        crate::memory::alloc(body, ctx, size)
+    };
+    if body.state.retains_json {
+        let zero = body.cursor.i32_const(ctx, 0);
+        body.cursor
+            .store(ctx, MemKind::I32, object, variant::JSON, zero);
+    }
+    let text = body.state.data.string(tag);
+    let text = body.cursor.i32_const(ctx, text as i32);
+    body.cursor
+        .store(ctx, MemKind::I32, object, variant::TAG, text);
+    let owner = match payload {
+        Some((ty, value)) if repr(ctx, ty)? == Repr::Ref => value,
+        _ => body.cursor.i32_const(ctx, 0),
+    };
+    body.cursor
+        .store(ctx, MemKind::I32, object, variant::OWNER, owner);
+    if let Some((ty, value)) = payload {
+        body.cursor
+            .store(ctx, slot_kind(ctx, ty)?, object, variant::VALUE, value);
+    }
+    Ok(object)
+}
+
+pub(crate) fn variant_payload(
+    body: &mut Body<'_, '_>,
+    ctx: &mut Context,
+    ty: TypeHandle,
+    object: Value,
+    result: TypeHandle,
+) -> Result<Value> {
+    let cases = perry_mir::projected_cases(ctx, ty, result).to_diag(ctx)?;
+    let tag = body.cursor.load(ctx, MemKind::I32, object, variant::TAG);
+    let names = cases
+        .iter()
+        .map(|(name, present)| (usize::from(*present), name.as_str()));
+    let present = case_index(body, ctx, names, Tag::Interned(tag));
+    let invalid = body.cursor.i32_const(ctx, -1);
+    let invalid = body
+        .cursor
+        .num(ctx, NumOpcode::I32Eq, vec![present, invalid]);
+    crate::exceptions::throw_if(body, ctx, invalid, perry_mir::ErrorKind::TypeError);
+    let kind = slot_kind(ctx, result)?;
+    let value = body.cursor.load(ctx, kind, object, variant::VALUE);
+    if perry_mir::admits_undefined(ctx, result) {
+        let undefined = crate::sentinel::undefined(&mut body.cursor, ctx, result)?;
+        Ok(body.cursor.select(ctx, present, value, undefined))
+    } else {
+        Ok(value)
     }
 }

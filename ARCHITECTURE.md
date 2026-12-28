@@ -46,7 +46,9 @@ The compiler workspace separates these responsibilities:
 | `perry-wit` | Orchestrates WIT loading, contract binding, HTTP handler adaptation, runtime linking, component encoding, and the CLI and SDK surfaces. |
 | `perry-conformance` | Runs differential capability and contract suites comparing Wasmtime execution against Node.js. |
 
-`perry-input` owns source analysis. It shares the dialect vocabulary with `perry-mir` and has no dependency on the solver. `perry-frontend` consumes those inputs. The compiler driver owns contract checks and the remaining stages.
+`perry-input` owns source analysis. It shares the dialect vocabulary with `perry-mir` and has no dependency on the solver. `perry-frontend` consumes those inputs. The compiler driver owns contract checks and the remaining stages. The driver and WIT resolver read the same in-memory packages from `input`. Only the driver calls the compiler.
+
+In `perry-codegen`, `abi` describes canonical layouts. Lifting and lowering each walk those layouts in one direction. `image` owns the module's data and imports. Each function has its own block map, live roots and exits. Instructions that only change the insertion point or emit Wasm take a `Cursor`.
 
 The [verification inventory](proofs/README.md) lists the proved properties, trusted operations and open connections.
 

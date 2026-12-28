@@ -1,66 +1,79 @@
 //! Boxed UTC dates and their calendar helper calls.
-use crate::{function::FunctionLowering, runtime::Runtime};
+use crate::{body::Body, runtime::Runtime};
 use perry_mir::Intrinsic;
 use perry_wit_diagnostics::Result;
 use perry_wit_diagnostics::bail_internal;
 use pliron::{context::Context, value::Value};
 use pliron_wasm::attrs::{MemKind, NumOpcode};
 
-impl FunctionLowering<'_, '_> {
-    /// Lower a `Date` intrinsic operating on boxed `f64` time values.
-    pub(super) fn date_intrinsic(
-        &mut self,
-        ctx: &mut Context,
-        intrinsic: Intrinsic,
-        args: Vec<Value>,
-    ) -> Result<Value> {
-        Ok(match intrinsic {
-            Intrinsic::DateFromTime => {
-                // TimeClip: NaN beyond ±8.64e15 ms, else the integer part, without -0.
-                let t = args[0];
-                let magnitude = self.num(ctx, NumOpcode::F64Abs, vec![t]);
-                let limit = self.f64_const(ctx, 8.64e15);
-                let valid = self.num(ctx, NumOpcode::F64Le, vec![magnitude, limit]);
-                let truncated = self.num(ctx, NumOpcode::F64Trunc, vec![t]);
-                let zero = self.f64_const(ctx, 0.0);
-                let clipped = self.num(ctx, NumOpcode::F64Add, vec![truncated, zero]);
-                let nan = self.f64_const(ctx, f64::NAN);
-                let time = self.select(ctx, valid, clipped, nan);
-                let size = self.i32_const(ctx, 8);
-                let date = self.alloc(ctx, size);
-                self.store(ctx, MemKind::F64, date, 0, time);
-                date
-            }
-            Intrinsic::DateTime => self.load(ctx, MemKind::F64, args[0], 0),
-            Intrinsic::DateParse => {
-                let data = self.load(ctx, MemKind::I32, args[0], perry_abi::layout::string::DATA);
-                let len = self.load(ctx, MemKind::I32, args[0], perry_abi::layout::string::LEN);
-                let out = self.numeric_result_slot(ctx);
-                let packed = self.runtime(ctx, Runtime::TimeDateParse, vec![data, len, out]);
-                self.check_time_status(
-                    ctx,
-                    packed,
-                    "Unsupported legacy Date string format; use an ISO date or date-time string",
-                );
-                self.load(ctx, MemKind::F64, out, 0)
-            }
-            Intrinsic::DatePart => {
-                let time = self.load(ctx, MemKind::F64, args[0], 0);
-                let part = self.num(ctx, NumOpcode::I32TruncSatF64U, vec![args[1]]);
-                self.runtime(ctx, Runtime::TimeDatePart, vec![time, part])
-            }
-            Intrinsic::DateSet => {
-                let date = args[0];
-                let time = self.load(ctx, MemKind::F64, date, 0);
-                let part = self.num(ctx, NumOpcode::I32TruncSatF64U, vec![args[1]]);
-                let count = self.num(ctx, NumOpcode::I32TruncSatF64U, vec![args[2]]);
-                let mut values = vec![time, part, count];
-                values.extend_from_slice(&args[3..]);
-                let updated = self.runtime(ctx, Runtime::TimeDateSet, values);
-                self.store(ctx, MemKind::F64, date, 0, updated);
-                updated
-            }
-            other => bail_internal!("{other:?} is not a date intrinsic"),
-        })
-    }
+/// Lower a `Date` intrinsic operating on boxed `f64` time values.
+pub(crate) fn date_intrinsic(
+    body: &mut Body<'_, '_>,
+    ctx: &mut Context,
+    intrinsic: Intrinsic,
+    args: Vec<Value>,
+) -> Result<Value> {
+    Ok(match intrinsic {
+        Intrinsic::DateFromTime => {
+            // TimeClip: NaN beyond ±8.64e15 ms, else the integer part, without -0.
+            let t = args[0];
+            let magnitude = body.cursor.num(ctx, NumOpcode::F64Abs, vec![t]);
+            let limit = body.cursor.f64_const(ctx, 8.64e15);
+            let valid = body
+                .cursor
+                .num(ctx, NumOpcode::F64Le, vec![magnitude, limit]);
+            let truncated = body.cursor.num(ctx, NumOpcode::F64Trunc, vec![t]);
+            let zero = body.cursor.f64_const(ctx, 0.0);
+            let clipped = body
+                .cursor
+                .num(ctx, NumOpcode::F64Add, vec![truncated, zero]);
+            let nan = body.cursor.f64_const(ctx, f64::NAN);
+            let time = body.cursor.select(ctx, valid, clipped, nan);
+            let size = body.cursor.i32_const(ctx, 8);
+            let date = crate::memory::alloc(body, ctx, size);
+            body.cursor.store(ctx, MemKind::F64, date, 0, time);
+            date
+        }
+        Intrinsic::DateTime => body.cursor.load(ctx, MemKind::F64, args[0], 0),
+        Intrinsic::DateParse => {
+            let data =
+                body.cursor
+                    .load(ctx, MemKind::I32, args[0], perry_abi::layout::string::DATA);
+            let len = body
+                .cursor
+                .load(ctx, MemKind::I32, args[0], perry_abi::layout::string::LEN);
+            let out = body.numeric_result_slot(ctx);
+            let packed = body.runtime(ctx, Runtime::TimeDateParse, vec![data, len, out]);
+            crate::temporal::check_time_status(
+                body,
+                ctx,
+                packed,
+                "Unsupported legacy Date string format; use an ISO date or date-time string",
+            );
+            body.cursor.load(ctx, MemKind::F64, out, 0)
+        }
+        Intrinsic::DatePart => {
+            let time = body.cursor.load(ctx, MemKind::F64, args[0], 0);
+            let part = body
+                .cursor
+                .num(ctx, NumOpcode::I32TruncSatF64U, vec![args[1]]);
+            body.runtime(ctx, Runtime::TimeDatePart, vec![time, part])
+        }
+        Intrinsic::DateSet => {
+            let date = args[0];
+            let time = body.cursor.load(ctx, MemKind::F64, date, 0);
+            let part = body
+                .cursor
+                .num(ctx, NumOpcode::I32TruncSatF64U, vec![args[1]]);
+            let count = body
+                .cursor
+                .num(ctx, NumOpcode::I32TruncSatF64U, vec![args[2]]);
+            let mut values = vec![time, part, count];
+            values.extend_from_slice(&args[3..]);
+            let updated = body.runtime(ctx, Runtime::TimeDateSet, values);
+            body.cursor.store(ctx, MemKind::F64, date, 0, updated);
+            updated
+        }
+        other => bail_internal!("{other:?} is not a date intrinsic"),
+    })
 }

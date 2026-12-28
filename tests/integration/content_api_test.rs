@@ -1,7 +1,10 @@
 //! Embedding consumes explicit bytes; host files and ambient WIT cannot supply dependencies.
 use crate::world::{program, wit};
 use anyhow::Result;
-use perry_wit::api::{self, Module, Options, Package, Program, Wit};
+use perry_wit::{
+    api::{self, Options},
+    input::{Module, Package, Program, Wit},
+};
 
 const WORLD: &str = "package test:bytes; world example { export run: func(n: f64) -> f64; }";
 

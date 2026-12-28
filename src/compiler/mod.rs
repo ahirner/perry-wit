@@ -186,11 +186,12 @@ fn compile_resolved(
     options: WorldOptions,
 ) -> Result<Compiled> {
     let mut ctx = Context::new();
-    let mut layouts = abi::Layouts::for_world(resolve, world)?;
+    let abi = link::canonical::WorldAbi { resolve, id: world };
+    let (mut layouts, byte_stream) = abi::Layouts::for_world(abi)?;
     let imports = perry_contract::world_interfaces(&resolve.worlds[world].imports)
         .map(|(key, _)| resolve.name_world_key(key))
         .collect();
-    let (mut foreign, bindings) = imports::bindings(&mut layouts, &imports)?;
+    let (mut foreign, bindings) = imports::bindings(abi, &mut layouts, &imports)?;
     if let Some((types_resolve, types_world)) = extra_types {
         foreign.merge_types_from(types_resolve, types_world);
     }
@@ -205,7 +206,8 @@ fn compile_resolved(
         &foreign,
         Some((resolve, world)),
     )?;
-    let mut exports = bind::exports(&mut layouts, &mut ctx, targets)?;
+    let mut exports = bind::exports(abi, &mut layouts, &mut ctx, targets)?;
+    drop(layouts);
     let analyses = optimize(&mut ctx, &mir, options.limits)?;
     bind::finalize_exports(&ctx, &mir, &mut exports)?;
     let stdout = uses_stdout(&ctx, &mir);
@@ -221,8 +223,8 @@ fn compile_resolved(
     let core = perry_codegen::compile(ctx, mir, &exports, analyses, Some(&mut allocation_report))?;
     let (core, helpers) = finish(
         core,
-        layouts.byte_stream.as_ref(),
-        &link::canonical::Requirements::for_world(layouts.world),
+        byte_stream.as_ref(),
+        &link::canonical::Requirements::for_world(abi),
         |module, _| match module {
             "wasi:cli/stdout@0.3.0" => !stdout,
             "wasi:cli/stderr@0.3.0" => !stderr,
@@ -312,7 +314,7 @@ fn optimize(
 
 fn finish(
     core: perry_codegen::Unlinked,
-    streams: Option<&perry_codegen::boundary::CanonicalAnchor>,
+    streams: Option<&perry_codegen::abi::CanonicalAnchor>,
     canonical: &link::canonical::Requirements,
     stub_runtime_import: impl Fn(&str, &str) -> bool,
 ) -> Result<(Vec<u8>, u32)> {

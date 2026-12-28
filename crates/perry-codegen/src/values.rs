@@ -1,14 +1,11 @@
 //! Multi-carrier lowering for MIR values whose runtime representation uses a register pair.
-use crate::{function::FunctionLowering, repr::wasm_type};
-use perry_wit_diagnostics::{Diagnostic, Result, ensure_internal, internal};
+use crate::repr::wasm_type;
+use perry_wit_diagnostics::{Result, internal};
 use pliron::{
-    builtin::types::{FP32Type, FP64Type, IntegerType, Signedness},
-    context::{Context, Ptr},
-    operation::Operation,
-    r#type::{TypeHandle, Typed},
-    value::Value,
+    builtin::types::{IntegerType, Signedness},
+    context::Context,
+    r#type::TypeHandle,
 };
-use pliron_wasm::attrs::NumOpcode;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Carriers<T> {
@@ -113,85 +110,4 @@ pub(crate) fn signature(
         result.extend(carriers(ctx, ty)?.iter());
     }
     Ok(result)
-}
-
-impl FunctionLowering<'_, '_> {
-    /// Preserve the low bits when moving a core value between Wasm numeric carriers.
-    pub(super) fn repack_bits(
-        &mut self,
-        ctx: &mut Context,
-        value: Value,
-        target: TypeHandle,
-    ) -> Value {
-        let from = value.get_type(ctx);
-        if from == target {
-            return value;
-        }
-        let f32 = FP32Type::get(ctx).into();
-        let f64 = FP64Type::get(ctx).into();
-        let i64 = IntegerType::get(ctx, 64, Signedness::Signless).into();
-        let bits = if from == f32 {
-            self.num(ctx, NumOpcode::I32ReinterpretF32, vec![value])
-        } else if from == f64 {
-            self.num(ctx, NumOpcode::I64ReinterpretF64, vec![value])
-        } else {
-            value
-        };
-        let bits = match (bits.get_type(ctx) == i64, target == i64 || target == f64) {
-            (false, true) => self.num(ctx, NumOpcode::I64ExtendI32U, vec![bits]),
-            (true, false) => self.num(ctx, NumOpcode::I32WrapI64, vec![bits]),
-            _ => bits,
-        };
-        if target == f32 {
-            self.num(ctx, NumOpcode::F32ReinterpretI32, vec![bits])
-        } else if target == f64 {
-            self.num(ctx, NumOpcode::F64ReinterpretI64, vec![bits])
-        } else {
-            bits
-        }
-    }
-
-    pub(crate) fn slot_bits(&mut self, ctx: &mut Context, value: Value) -> Value {
-        self.repack_bits(
-            ctx,
-            value,
-            IntegerType::get(ctx, 64, Signedness::Signless).into(),
-        )
-    }
-
-    pub(crate) fn bind_values(
-        &mut self,
-        ctx: &Context,
-        logical: impl IntoIterator<Item = Value>,
-        physical: impl IntoIterator<Item = Value>,
-    ) -> Result<()> {
-        let mut physical = physical.into_iter();
-        for value in logical {
-            let parts = carriers(ctx, value.get_type(ctx))?.try_map(|ty| {
-                let carrier = physical
-                    .next()
-                    .ok_or_else(|| Diagnostic::internal("missing value carrier"))?;
-                ensure_internal!(carrier.get_type(ctx) == ty, "value carrier type mismatch");
-                Ok(carrier)
-            })?;
-            self.values.insert(value, parts);
-        }
-        ensure_internal!(physical.next().is_none(), "unexpected value carrier");
-        Ok(())
-    }
-
-    pub(crate) fn flatten_operands(
-        &mut self,
-        ctx: &mut Context,
-        op: Ptr<Operation>,
-        start: usize,
-    ) -> Result<Vec<Value>> {
-        let count = op.deref(ctx).get_num_operands();
-        let mut result = Vec::new();
-        for index in start..count {
-            let value = op.deref(ctx).get_operand(index);
-            result.extend(self.mapped_value(ctx, value)?.iter());
-        }
-        Ok(result)
-    }
 }

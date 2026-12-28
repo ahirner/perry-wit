@@ -10,7 +10,7 @@ use exports::perry::compiler::api::{
     Artifact, CompileOptions, Compiled, ComponentOutput, Diagnostic, ErrorKind, Guest, Module,
     Note, Program, Source, SourceSpan, WitInput, WitPackage,
 };
-use perry_wit::api;
+use perry_wit::{api, input};
 
 // This WASI command also exports a library API. Calling an export bypasses the
 // command's startup, and only a cdylib supplies the _initialize wit-bindgen expects.
@@ -26,7 +26,7 @@ fn initialize() {
     });
 }
 
-impl From<Source> for api::Source {
+impl From<Source> for input::Source {
     fn from(source: Source) -> Self {
         Self {
             name: source.name,
@@ -34,7 +34,7 @@ impl From<Source> for api::Source {
         }
     }
 }
-impl From<Module> for api::Module {
+impl From<Module> for input::Module {
     fn from(module: Module) -> Self {
         Self {
             name: module.name,
@@ -42,7 +42,7 @@ impl From<Module> for api::Module {
         }
     }
 }
-impl From<Program> for api::Program {
+impl From<Program> for input::Program {
     fn from(program: Program) -> Self {
         Self {
             source: program.source.into(),
@@ -50,7 +50,7 @@ impl From<Program> for api::Program {
         }
     }
 }
-impl From<WitPackage> for api::Package {
+impl From<WitPackage> for input::Package {
     fn from(package: WitPackage) -> Self {
         match package {
             WitPackage::Sources(sources) => {
@@ -60,7 +60,7 @@ impl From<WitPackage> for api::Package {
         }
     }
 }
-impl From<WitInput> for api::Wit {
+impl From<WitInput> for input::Wit {
     fn from(wit: WitInput) -> Self {
         Self {
             application: wit.application.into(),

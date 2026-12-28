@@ -1,6 +1,6 @@
 //! Binding WIT world exports to exported TypeScript functions.
 use super::abi::Layouts;
-use perry_codegen::boundary::{AbiKind, Export, ExportKind};
+use perry_codegen::abi::{AbiKind, Export, ExportKind};
 use perry_mir::PlironResultExt as _;
 use perry_wit_diagnostics::{Diagnostic, Result, diag};
 use pliron::{
@@ -104,12 +104,13 @@ fn constrain_numbers(ctx: &mut Context, function: &FuncOp, exports: &[&Export]) 
 }
 
 pub(super) fn exports(
+    abi: crate::link::canonical::WorldAbi,
     layouts: &mut Layouts,
     ctx: &mut Context,
     targets: Vec<perry_frontend::ExportTarget>,
 ) -> Result<Vec<Export>> {
     use perry_frontend::ExportTarget;
-    let resolve = layouts.world.resolve;
+    let resolve = abi.resolve;
     let mut bound = Vec::with_capacity(targets.len());
     for target in targets {
         let (mir_function, entry, annotations, source_name, command) = match target {
@@ -144,7 +145,7 @@ pub(super) fn exports(
         };
         let function = entry.function;
         let core_name = entry.core_name();
-        let signature = layouts.world.export_signature(function);
+        let signature = abi.export_signature(function);
         let implementation = mir_function.get_symbol_name(ctx).to_string();
         let expected_async = function.kind.is_async();
         if !command && perry_mir::is_async(ctx, &mir_function) != expected_async {
@@ -186,9 +187,9 @@ pub(super) fn exports(
             ExportKind::Async {
                 task_return: (module, function.name.clone()),
                 completion: if command {
-                    perry_codegen::boundary::AsyncCompletion::Command
+                    perry_codegen::abi::AsyncCompletion::Command
                 } else {
-                    perry_codegen::boundary::AsyncCompletion::Function
+                    perry_codegen::abi::AsyncCompletion::Function
                 },
             }
         } else {
@@ -284,7 +285,12 @@ mod tests {
         )?;
         let mut targets = program.exports;
         targets.reverse();
-        let bound = exports(&mut Layouts::for_world(&resolve, world)?, ctx, targets)?;
+        let abi = crate::link::canonical::WorldAbi {
+            resolve: &resolve,
+            id: world,
+        };
+        let (mut layouts, _) = Layouts::for_world(abi)?;
+        let bound = exports(abi, &mut layouts, ctx, targets)?;
         assert_eq!(
             bound
                 .iter()

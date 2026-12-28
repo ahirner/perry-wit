@@ -3,8 +3,9 @@ use crate::world::{program, wit as package};
 use anyhow::Context as _;
 use perry_wit::{
     CompileOptions, ErrorKind, SdkOptions,
-    api::{self, Module, Options, Program, Source},
+    api::{self, Options},
     codes, generate_sdk_files,
+    input::{Module, Program, Source},
 };
 
 fn program_with(name: &str, source: &str, modules: &[(&str, &str)]) -> Program {
