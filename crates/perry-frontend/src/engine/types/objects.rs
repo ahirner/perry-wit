@@ -393,6 +393,9 @@ impl TypeTable {
     }
 
     fn connect_slots(&mut self, left: Ty, right: Ty) -> bool {
+        if self.canonical(left) == self.canonical(right) {
+            return false;
+        }
         let mut merged = false;
         let [left, right] = [left, right].map(|ty| self.alternatives(ty).to_vec());
         for &a in &left {
