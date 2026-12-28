@@ -504,6 +504,16 @@ impl History {
         &&& o matches Object::Local(id) ==> id.0 < self.objects@.len()
         &&& forall |i:int| 0<=i<self.at(o).len() ==> g.settled((#[trigger] self.at(o)[i]).at())
     }
+    pub(super) closed spec fn installed(self,z:Self,f:WitField,g:Transfer,h:Transfer,t:&TypeTable) -> bool {
+        exists |id:crate::types::NameId| {
+            &&& #[trigger] t.spelling(id) == vstd::utf8::encode_utf8(crate::names::spelling(f.name@,false).0)
+            &&& self.recorded(z,Access {
+                object: Object::Local(f.object),
+                property: Selector::Member(Part::Data,Property::Field(id)),
+                port: Port::Write(f.source),
+            },g,h,t)
+        }
+    }
     pub(super) closed spec fn recorded(self,z:Self,a:Access,g:Transfer,h:Transfer,t:&TypeTable) -> bool {
         let p = self.at(a.object);
         &&& z.objects@.len()==self.objects@.len()

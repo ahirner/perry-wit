@@ -147,6 +147,7 @@ impl Transfer {
         requires old(self).stable(), old(self).settled(field.source),
             old(book).live(*old(self), Object::Local(field.object)), old(readers).ready(),
         ensures old(self).informs(*old(readers),old(ready)@,*final(self),*final(readers),final(ready)@),
+            old(book).installed(*final(book),field,*old(self),*final(self),final(types)),
     ))]
     pub(super) fn record_field(
         &mut self,
@@ -163,6 +164,8 @@ impl Transfer {
             port: Port::Write(field.source),
         };
         self.register(book, site, types, readers, ready);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! { let ghost _s = types.spelling(name); }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).stable(),old(self).settled(site.at()),old(book).live(*old(self),site.object),old(readers).ready(), ensures old(book).recorded(*final(book),site,*old(self),*final(self),types),old(self).informs(*old(readers),old(ready)@,*final(self),*final(readers),final(ready)@)))]
