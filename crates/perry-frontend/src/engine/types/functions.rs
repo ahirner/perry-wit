@@ -1,6 +1,14 @@
 //! Function identities, erased dispatch members, and callback type contracts.
 use super::*;
 
+/// The members of a value that a declaration has to accept. TypeScript also narrows a value by
+/// casts and guards that the solver does not follow.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::engine) enum Fitting {
+    Every,
+    Any,
+}
+
 impl FuncIdentity {
     pub(in crate::engine) fn zero_sized(self, capture_free: &BitSet) -> bool {
         self.capture_owner.is_none() && capture_free.contains(self.template.index())
@@ -115,8 +123,13 @@ impl TypeTable {
         self.functions::<_, ()>(ty, |_| Some(())).is_some()
     }
 
-    pub(in crate::engine) fn accepts(&mut self, expected: Ty, actual: Ty) -> bool {
-        self.accepts_in(expected, actual, &mut Vec::new())
+    pub(in crate::engine) fn accepts(
+        &mut self,
+        expected: Ty,
+        actual: Ty,
+        fitting: Fitting,
+    ) -> bool {
+        self.accepts_in(expected, actual, fitting, &mut Vec::new())
     }
 
     fn declaration(&self, ty: Ty) -> Ty {
@@ -126,7 +139,13 @@ impl TypeTable {
         }
     }
 
-    fn accepts_in(&mut self, mut expected: Ty, actual: Ty, visiting: &mut Vec<(Ty, Ty)>) -> bool {
+    fn accepts_in(
+        &mut self,
+        mut expected: Ty,
+        actual: Ty,
+        fitting: Fitting,
+        visiting: &mut Vec<(Ty, Ty)>,
+    ) -> bool {
         if matches!(expected, Ty::OPEN | Ty::DYNAMIC)
             || matches!(actual, Ty::NEVER | Ty::DYNAMIC)
             || self.declared(expected) == Some(self.canonical(actual))
@@ -143,12 +162,15 @@ impl TypeTable {
             .integer_domain(actual)
             .map_or(actual, Ty::integer_value);
         if value != actual {
-            return self.accepts_in(expected, value, visiting);
+            return self.accepts_in(expected, value, fitting, visiting);
         }
         let mut accepts =
-            |types: &mut Self, wanted, value| types.accepts_in(wanted, value, visiting);
+            |types: &mut Self, wanted, value| types.accepts_in(wanted, value, fitting, visiting);
         match (self.kind(expected), self.kind(actual)) {
             (wanted, kind) if wanted == kind => true,
+            (_, TyKind::Union(items)) if fitting == Fitting::Any => self
+                .items(items)
+                .any(|item| accepts(self, expected, self[item])),
             (_, TyKind::Union(items)) => self
                 .items(items)
                 .all(|item| accepts(self, expected, self[item])),

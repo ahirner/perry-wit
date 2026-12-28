@@ -1,6 +1,6 @@
 //! Expression, property, collection-constructor, and object-spread evaluation.
 use super::*;
-use crate::engine::types::PropertiesId;
+use crate::engine::types::{Fitting, PropertiesId};
 use crate::source::constructors;
 
 impl<'h, 'a> Solver<'h, 'a> {
@@ -74,11 +74,19 @@ impl<'h, 'a> Solver<'h, 'a> {
                     declared.any(|declared| declared.name == field.name)
                 })
             };
-            if written.iter().all(named) && self.types.accepts(arm, fresh) {
+            if written.iter().all(named) {
                 arms.push((arm, fields));
             }
         }
-        arms
+        for fitting in [Fitting::Every, Fitting::Any] {
+            let accepting: Vec<_> = (arms.iter().copied())
+                .filter(|&(arm, _)| self.types.accepts(arm, fresh, fitting))
+                .collect();
+            if !accepting.is_empty() {
+                return accepting;
+            }
+        }
+        Vec::new()
     }
 
     fn contextual_branch(&mut self, expr: &Expr, inferred: Ty, other: Ty) -> Ty {

@@ -6,6 +6,7 @@ mod storage;
 pub(crate) use storage::UnionFamily;
 mod fields;
 mod functions;
+pub(in crate::engine) use functions::Fitting;
 mod idx;
 mod joins;
 mod literals;
