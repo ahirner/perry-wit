@@ -3,6 +3,29 @@ use anyhow::Context as _;
 use anyhow::Result;
 
 #[tokio::test(flavor = "current_thread")]
+async fn closed_variants_require_a_present_tag_and_payload() -> Result<()> {
+    for (arm, value, first) in [
+        (r#"{ tag?: "x", val: number }"#, "{ val: 42 }", "- 42"),
+        (r#"{ tag: "x", val?: number }"#, r#"{ tag: "x" }"#, "x -"),
+    ] {
+        let run = execute(&format!(
+            r#"
+type Entry = {arm} | {{ tag: "y", val: string }};
+function show(e: Entry) {{
+    console.log(e.tag ?? "-", e.val ?? "-");
+}}
+show({value});
+show({{ tag: "y", val: "ok" }});
+"#
+        ))
+        .await?;
+        assert!(run.ok, "{}", run.stderr);
+        assert_eq!(run.stdout, format!("{first}\ny ok\n"));
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn writes_through_stored_tuple_members_reach_the_original_array() -> Result<()> {
     for (store, load) in [
         (r#"rows.push([a, "x"])"#, "rows[0][0]"),

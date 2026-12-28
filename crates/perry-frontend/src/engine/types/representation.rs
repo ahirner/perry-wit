@@ -43,6 +43,9 @@ impl TypeTable {
             if self.is_zero_sized_func(field.ty, capture_free) {
                 continue;
             }
+            if field.optional {
+                return None;
+            }
             let key = self.bytes(field.name);
             if key == b"tag" {
                 let TyKind::Literal(name) = self.kind(field.ty) else {
