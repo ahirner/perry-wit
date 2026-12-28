@@ -422,7 +422,7 @@ pub(crate) enum BuiltinContract {
 }
 
 /// The service `op` calls, if it is a `perry.intrinsic`.
-pub(crate) fn intrinsic_of(ctx: &Context, op: Ptr<Operation>) -> Option<Intrinsic> {
+pub fn intrinsic_of(ctx: &Context, op: Ptr<Operation>) -> Option<Intrinsic> {
     Operation::get_op::<IntrinsicOp>(op, ctx).map(|op| op.intrinsic(ctx))
 }
 

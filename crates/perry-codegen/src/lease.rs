@@ -16,7 +16,7 @@
 //!
 //! Unproven operations allocate fresh objects on each call.
 use perry_mir::{
-    AwaitOp, CompareOp, Intrinsic, IntrinsicOp, IsAbsentOp, OptionalCastOp, UnwrapOp, WrapOp,
+    AwaitOp, CompareOp, Intrinsic, IsAbsentOp, OptionalCastOp, UnwrapOp, WrapOp, intrinsic_of,
 };
 use pliron::{
     builtin::ops::FuncOp,
@@ -30,10 +30,6 @@ use std::collections::HashSet;
 /// same class.
 const CLASSES: [&[Intrinsic]; 2] = [&[Intrinsic::ReaderRead], &[Intrinsic::WriterWrite]];
 
-fn intrinsic(ctx: &Context, op: Ptr<Operation>) -> Option<Intrinsic> {
-    Operation::get_op::<IntrinsicOp>(op, ctx).map(|i| i.intrinsic(ctx))
-}
-
 /// The leased operations of `function`.
 pub(crate) fn leased(
     ctx: &Context,
@@ -46,7 +42,7 @@ pub(crate) fn leased(
         let members: Vec<_> = ops
             .iter()
             .copied()
-            .filter(|op| intrinsic(ctx, *op).is_some_and(|i| class.contains(&i)))
+            .filter(|op| intrinsic_of(ctx, *op).is_some_and(|i| class.contains(&i)))
             .collect();
         if members.is_empty() || !receivers_stay_local(ctx, &members) {
             continue;
@@ -74,7 +70,7 @@ fn receivers_stay_local(ctx: &Context, members: &[Ptr<Operation>]) -> bool {
         receiver
             .uses(ctx)
             .iter()
-            .all(|u| intrinsic(ctx, u.user_op()).is_some())
+            .all(|u| intrinsic_of(ctx, u.user_op()).is_some())
     })
 }
 
@@ -97,7 +93,7 @@ fn derived(ctx: &Context, members: &[Ptr<Operation>]) -> Option<HashSet<Value>> 
                 work.push(result());
             } else if perry_mir::is_any::<(IsAbsentOp, CompareOp)>(ctx, user) {
                 // Tests read the value.
-            } else if let Some(builtin) = intrinsic(ctx, user) {
+            } else if let Some(builtin) = intrinsic_of(ctx, user) {
                 match builtin {
                     // Views of the leased object.
                     Intrinsic::ReadValue | Intrinsic::BytesRange => work.push(result()),

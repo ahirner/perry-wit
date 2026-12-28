@@ -168,9 +168,7 @@ impl<'h> Shapes<'h, Preparing<'h>> {
 impl<'h, T> Shapes<'h, T> {
     pub(super) fn local_name(&self, id: perry_hir::types::LocalId) -> Option<&str> {
         let span = self.specialization.instances.locals.row(id)?.span?;
-        self.locations
-            .source_at(span.lo.0)?
-            .get(..span.hi.0.checked_sub(span.lo.0)? as usize)
+        self.locations.source_text(span)
     }
 
     pub(super) fn annotate_local(

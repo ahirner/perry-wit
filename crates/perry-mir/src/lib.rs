@@ -120,7 +120,7 @@ pub use intrinsics::{
     AsyncResultOp, Combinator, Intrinsic, IntrinsicCall, IntrinsicOp, JsonCopyOp, JsonDecodeOp,
     JsonStringifyOp, MONOTONIC_CLOCK, PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp,
     PromiseResolvedOp, PromiseSettleOp, PromiseValueOp, SYSTEM_CLOCK, SettleKind, TypedArrayOps,
-    ValueIntrinsic, VoidIntrinsic, may_throw,
+    ValueIntrinsic, VoidIntrinsic, intrinsic_of, may_throw,
 };
 pub use json_copy::{CopySlot, JsonCopyPlan};
 pub use json_schema::JsonSchema;

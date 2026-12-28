@@ -205,8 +205,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 ArrayType::get(ctx, element).into(),
             )?))
         } else {
-            let value = self.expression_with(ctx, expr, Some(element))?;
-            Ok(ArrayOutput::Item(self.fit(ctx, value, element)?))
+            Ok(ArrayOutput::Item(self.coerced_operand(ctx, expr, element)?))
         }
     }
 }

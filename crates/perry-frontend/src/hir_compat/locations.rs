@@ -389,7 +389,7 @@ impl<'s> Locations<'s> {
             .get((position - file.positions.start()) as usize..)
     }
 
-    pub(super) fn source_text(&self, span: Span) -> Option<&'s str> {
+    pub(crate) fn source_text(&self, span: Span) -> Option<&'s str> {
         self.source_at(span.lo.0)?
             .get(..(span.hi.0.checked_sub(span.lo.0)?) as usize)
     }

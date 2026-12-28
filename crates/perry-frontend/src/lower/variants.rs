@@ -71,8 +71,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         "variant val must match its active case"
                     )
                 })?;
-                let raw = self.expression_with(ctx, arg, Some(payload))?;
-                value = Some(self.fit(ctx, raw, payload)?);
+                value = Some(self.coerced_operand(ctx, arg, payload)?);
             } else if name != "tag" {
                 bail_diag!(codes::TYPE_MISMATCH, "variants have tag and val only");
             }
