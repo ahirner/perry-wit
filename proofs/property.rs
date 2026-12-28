@@ -218,3 +218,9 @@ proof fn denials_last(t: &TypeTable, body: Body, exposed: bool, symbolic: bool, 
     }
 }
 }
+
+verus! {
+pub(super) proof fn scalar_origin()
+    ensures Provenance::EMPTY == Provenance::Known(Members::Empty)
+{}
+}

@@ -516,3 +516,18 @@ impl History {
     }
 }
 }
+
+verus! {
+impl Transfer {
+    pub(super) closed spec fn admitted(self,z:Self,s:InventoryId,input:Input) -> bool {
+        let v = match input {
+            Input::WitNone => Value { ty: Ty::NULL, origin: Provenance::Known(Members::Empty) },
+            Input::Omitted => Value { ty: Ty::VOID, origin: Provenance::Known(Members::Empty) },
+            Input::Supplied(value) => value,
+        };
+        &&& z.stable() && z.edges()==self.edges()
+        &&& answer(self.values().insert((s,v)),self.edges(),z.values())
+        &&& forall |t:InventoryId| #[trigger] self.linked(s,t) ==> z.values().contains((t,v))
+    }
+}
+}

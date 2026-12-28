@@ -110,7 +110,7 @@ pub(super) struct History {
 }
 
 impl Transfer {
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).stable(),old(self).settled(slot),old(readers).ready(), ensures final(self).stable(), old(self).informs(*old(readers),old(ready)@,*final(self),*final(readers),final(ready)@)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).stable(),old(self).settled(slot),old(readers).ready(), ensures old(self).admitted(*final(self),slot,input), old(self).informs(*old(readers),old(ready)@,*final(self),*final(readers),final(ready)@)))]
     pub(super) fn admit(
         &mut self,
         slot: InventoryId,
@@ -126,6 +126,11 @@ impl Transfer {
             },
         };
         self.seed(slot, value, readers, ready);
+        proof_decl! {
+            crate::property::scalar_origin();
+            assert(self.values().contains((slot,value)));
+            assert forall |t:InventoryId| #[trigger] old(self).linked(slot,t) implies self.values().contains((t,value)) by { assert(self.edges().contains((slot,t))); }
+        }
     }
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).stable(),old(self).settled(site.at()),old(book).live(*old(self),site.object),old(readers).ready(), ensures old(book).recorded(*final(book),site,*old(self),*final(self),types),old(self).informs(*old(readers),old(ready)@,*final(self),*final(readers),final(ready)@)))]
     pub(super) fn register(
