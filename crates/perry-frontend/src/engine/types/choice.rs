@@ -1,18 +1,17 @@
 use super::{FuncIdentity, PropertiesId, Record, Ty, TyKind, TypeTable, representation::Branch};
-use perry_mir::{Absence, TypeOf, domain::Class};
+use perry_mir::{
+    Primitive,
+    domain::{self, Class},
+};
+pub(crate) type Decision = domain::Decision<Ty, Body>;
+pub(crate) type Access = domain::Access<Ty>;
+pub(crate) type Storage = domain::Storage<Ty, Body>;
 
 pub(crate) enum Body {
     Record(Record),
-    Values(Vec<TypeOf>, Option<PropertiesId>),
+    Values(Vec<Primitive>, Option<PropertiesId>),
     Cases(Vec<Branch>),
     Functions(Vec<FuncIdentity>),
-}
-
-pub(crate) enum Storage {
-    Empty(Option<Absence>),
-    One(Ty, Option<Absence>),
-    Composite(Box<Body>, Option<Absence>),
-    General,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -22,19 +21,6 @@ pub(crate) enum Need {
     Wit(Ty),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Access {
-    Pending,
-    Direct,
-    Guard(Ty),
-    Validate(Ty),
-}
-
-pub(crate) struct Decision {
-    pub(crate) storage: Storage,
-    pub(crate) access: Access,
-}
-
 impl TypeTable {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.decided(arms@,need,free@,out)))]
     pub(crate) fn decide(&self, arms: &[Ty], need: Need, free: &[bool]) -> Decision {
@@ -42,27 +28,18 @@ impl TypeTable {
         let read = seen.read();
         let storage = match read.present {
             None => Storage::Empty(read.absent),
-            Some(b) => {
-                let single = match b.class {
-                    Class::Boolean => Some(Ty::BOOLEAN),
-                    Class::Int32 => Some(Ty::INT32),
-                    Class::Number => Some(Ty::NUMBER),
-                    Class::String => Some(Ty::STRING),
-                    Class::BigInt => Some(Ty::BIGINT),
-                    Class::Dynamic | Class::Open | Class::Callable | Class::Tagged => None,
-                    _ => match b.refinement {
-                        Some(i) => Some(Ty::from_refinement(i)),
-                        None => None,
-                    },
-                };
-                if let Some(t) = single {
-                    Storage::One(t, read.absent)
-                } else if let Some(body) = self.combined(b.class, arms, free) {
-                    Storage::Composite(Box::new(body), read.absent)
-                } else {
-                    Storage::General
+            Some(b) => match (b.class, b.refinement) {
+                (Class::Scalar(p), _) => Storage::Scalar(p, read.absent),
+                (Class::Open | Class::Dynamic, _) => Storage::General,
+                (Class::Callable | Class::Tagged, _) | (Class::Record, None) => {
+                    match self.combined(b.class, arms, free) {
+                        Some(body) => Storage::Composite(Box::new(body), read.absent),
+                        None => Storage::General,
+                    }
                 }
-            }
+                (_, Some(i)) => Storage::One(Ty::from_refinement(i), read.absent),
+                _ => Storage::General,
+            },
         };
         let access = match need {
             Need::Wit(t) => Access::Validate(t),
@@ -79,11 +56,8 @@ impl TypeTable {
         self.supported(payload,arms@) ==> out.is_some()
     ))]
     fn combined(&self, payload: Class, arms: &[Ty], free: &[bool]) -> Option<Body> {
-        if !matches!(payload, Class::Callable | Class::Tagged | Class::Record) {
-            return None;
-        }
         let mut records: Vec<PropertiesId> = Vec::new();
-        let mut cases: Vec<TypeOf> = Vec::new();
+        let mut cases: Vec<Primitive> = Vec::new();
         let mut functions: Vec<FuncIdentity> = Vec::new();
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             self.collected(payload,arms@.take(i as int),records@,cases@,functions@)
@@ -108,12 +82,12 @@ impl TypeTable {
                 }
                 (Class::Callable, TyKind::Func(f)) => functions.push(f),
                 (Class::Tagged, _) => {
-                    let tag = match kind {
-                        TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 => TypeOf::Number,
-                        TyKind::String | TyKind::Literal(_) => TypeOf::String,
-                        TyKind::BigInt => TypeOf::BigInt,
-                        TyKind::Boolean | TyKind::BooleanLiteral(_) => TypeOf::Boolean,
-                        _ => return None,
+                    let Class::Scalar(p) = kind.observation(item).present?.class else {
+                        return None;
+                    };
+                    let tag = match p {
+                        Primitive::Int32 => Primitive::Number,
+                        _ => p,
                     };
                     if !cases.contains(&tag) {
                         cases.push(tag);

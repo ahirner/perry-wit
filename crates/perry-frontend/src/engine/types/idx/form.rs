@@ -26,15 +26,16 @@ pub(crate) fn scalar_equality(
 
 impl TyKind {
     pub(crate) fn direct(self) -> Option<ValueKind> {
-        use ValueKind as K;
-        match self {
-            Self::Number | Self::NumberLiteral(_) | Self::Int32 => Some(K::Number),
-            Self::String | Self::Literal(_) => Some(K::String),
-            Self::Boolean | Self::BooleanLiteral(_) => Some(K::Boolean),
-            Self::BigInt => Some(K::BigInt),
-            Self::Func(_) => Some(K::Callable),
-            _ => None,
-        }
+        use perry_mir::{Primitive, domain::Class};
+        let Class::Scalar(p) = self.observation(Ty::BOTTOM).present?.class else {
+            return None;
+        };
+        Some(match p {
+            Primitive::Int32 | Primitive::Number => ValueKind::Number,
+            Primitive::Boolean => ValueKind::Boolean,
+            Primitive::String => ValueKind::String,
+            Primitive::BigInt => ValueKind::BigInt,
+        })
     }
 
     pub(crate) fn widened(self, ty: Ty) -> Ty {

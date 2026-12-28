@@ -33,7 +33,6 @@ checked!(kind, "../crates/perry-frontend/src/engine/types/idx/observe.rs", "kind
 modules!("../crates/perry-frontend/src/engine/types/", values, unions, representation, choice, records);
 
 
-use json::TypeOf;
 
 checked!(literal, "../crates/perry-frontend/src/engine/types/context.rs", "context.rs");
 mod law;

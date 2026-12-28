@@ -16,6 +16,8 @@ mod control;
 mod counted_loops;
 mod diagnostics;
 pub mod domain;
+mod primitive;
+pub use primitive::Primitive;
 mod edits;
 mod effects;
 mod exceptions;

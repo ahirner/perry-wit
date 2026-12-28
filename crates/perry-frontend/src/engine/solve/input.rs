@@ -5,7 +5,10 @@ use super::{
     member::{Key, Port},
     property::{Property, Provenance},
 };
-use crate::engine::relation::{Place, Register};
+use crate::engine::{
+    relation::{Place, Register},
+    types::TyKind,
+};
 use perry_hir::ir::{ArrayElement, BinaryOp, CallArg, Expr, Stmt};
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::context::Context;
@@ -126,8 +129,12 @@ impl Input<'_, '_> {
             match stmt {
                 Stmt::Let { id, ty, init, .. } => {
                     let slot = self.body.local(*id);
-                    self.body.requests[slot as usize] = self.types.intern_hir(self.ctx, ty, true);
-                    let value = self.optional(init.as_ref())?;
+                    let target = self.types.intern_hir(self.ctx, ty, true);
+                    self.body.requests[slot as usize] = target;
+                    let value = match init {
+                        Some(e) => self.expecting(e, target)?,
+                        None => self.body.constant(Ty::VOID, Provenance::Scalar),
+                    };
                     self.body
                         .effects
                         .push(Effect::Copy(value, Place::Local(slot)));
@@ -176,11 +183,24 @@ impl Input<'_, '_> {
     }
 
     fn expr(&mut self, e: &Expr) -> Result<Register> {
-        if let Some(reference) = perry_input::Reference::bind(e, |child| self.expr(child))? {
-            Ok(self.body.project(reference, self.types))
-        } else {
-            self.operand(e)
+        self.expecting(e, Ty::OPEN)
+    }
+
+    fn expecting(&mut self, e: &Expr, target: Ty) -> Result<Register> {
+        let start = self.body.requests.len();
+        let reg =
+            if let Some(reference) = perry_input::Reference::bind(e, |child| self.expr(child))? {
+                self.body.project(reference, self.types)
+            } else {
+                self.operand(e, target)?
+            };
+        if target != Ty::OPEN
+            && reg as usize >= start
+            && self.body.requests[reg as usize] == Ty::OPEN
+        {
+            self.body.requests[reg as usize] = target;
         }
+        Ok(reg)
     }
 
     fn read(&mut self, object: Register, key: Key<Register>) -> Register {
@@ -226,18 +246,42 @@ impl Input<'_, '_> {
 
     fn object<'a>(
         &mut self,
-        fields: impl Iterator<Item = (&'a str, &'a Expr)>,
+        target: Ty,
+        fields: impl Iterator<Item = (&'a str, &'a Expr)> + Clone,
     ) -> Result<Register> {
+        let context = match self.types.kind(target) {
+            TyKind::Union(_) => {
+                let writes = fields
+                    .clone()
+                    .map(|(name, e)| {
+                        let ty = match e {
+                            Expr::String(s) => self.types.literal(self.ctx, s.as_str()),
+                            Expr::Bool(b) => self.types.boolean_literal(*b),
+                            Expr::Number(n) => self.types.number_literal(*n),
+                            Expr::Integer(n) => self.types.number_literal(*n as f64),
+                            _ => Ty::BOTTOM,
+                        };
+                        (self.types.intern_name(name), ty)
+                    })
+                    .collect::<Vec<_>>();
+                self.types.literal_context(target, &writes)
+            }
+            _ => self.types.literal_context(target, &[]),
+        };
         let obj = self.body.fresh(self.types.object(&[], None));
-        for (name, value) in fields {
-            let key = Property::Field(self.types.intern_name(name));
-            let src = self.expr(value)?;
-            self.body.member(obj, Key::Fixed(key), Port::Write(src));
+        for (i, (name, value)) in fields.enumerate() {
+            let key = self.types.intern_name(name);
+            let request = context
+                .and_then(|p| self.types.matching_field(p, i, key))
+                .map_or(Ty::OPEN, |(_, field)| field.ty);
+            let src = self.expecting(value, request)?;
+            self.body
+                .member(obj, Key::Fixed(Property::Field(key)), Port::Write(src));
         }
         Ok(obj)
     }
 
-    fn operand(&mut self, e: &Expr) -> Result<Register> {
+    fn operand(&mut self, e: &Expr, target: Ty) -> Result<Register> {
         let ty = match e {
             Expr::LocalGet(id) => return Ok(self.body.local(*id)),
             Expr::LocalSet(id, value) => {
@@ -259,7 +303,7 @@ impl Input<'_, '_> {
                 );
             }
             Expr::Object(entries) => {
-                return self.object(entries.iter().map(|(n, e)| (n.as_str(), e)));
+                return self.object(target, entries.iter().map(|(n, e)| (n.as_str(), e)));
             }
             Expr::New {
                 class_name,
@@ -268,7 +312,10 @@ impl Input<'_, '_> {
                 ..
             } => {
                 if let Some(fields) = self.index.literals.fields(class_name, args.len()) {
-                    return self.object(fields.iter().zip(args).map(|(f, e)| (f.name.as_str(), e)));
+                    return self.object(
+                        target,
+                        fields.iter().zip(args).map(|(f, e)| (f.name.as_str(), e)),
+                    );
                 }
                 unimplemented!("project a constructor call")
             }

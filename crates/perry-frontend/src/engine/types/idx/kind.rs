@@ -1,7 +1,7 @@
 use super::{InstanceId, NameId, PropertiesId, TemplateId, Ty, TypeListId};
 use crate::TypeName;
 use perry_input::ClassId;
-use perry_mir::RegexShape;
+use perry_mir::{Primitive, RegexShape};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) enum CaptureOwner {
@@ -23,13 +23,9 @@ pub(crate) enum TyKind {
     Never,
     Void,
     Null,
-    Boolean,
-    Number,
+    Scalar(Primitive),
     NumberLiteral(u64),
     BooleanLiteral(bool),
-    Int32,
-    BigInt,
-    String,
     Symbol,
     Timer,
     Named(TypeName),
@@ -92,11 +88,11 @@ builtins! {
     NEVER => TyKind::Never,
     VOID => TyKind::Void,
     NULL => TyKind::Null,
-    BOOLEAN => TyKind::Boolean,
-    NUMBER => TyKind::Number,
-    INT32 => TyKind::Int32,
-    BIGINT => TyKind::BigInt,
-    STRING => TyKind::String,
+    BOOLEAN => TyKind::Scalar(Primitive::Boolean),
+    NUMBER => TyKind::Scalar(Primitive::Number),
+    INT32 => TyKind::Scalar(Primitive::Int32),
+    BIGINT => TyKind::Scalar(Primitive::BigInt),
+    STRING => TyKind::Scalar(Primitive::String),
     SYMBOL => TyKind::Symbol,
     TIMER => TyKind::Timer,
     BOXED_REASON => TyKind::BoxedReason,

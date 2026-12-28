@@ -216,6 +216,6 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
     assert_eq!(read.result.access, Access::Validate(optional));
     assert!(matches!(
         read.result.storage,
-        Storage::One(Ty::STRING, Some(crate::Absence::Null))
+        Storage::Scalar(perry_mir::Primitive::String, Some(crate::Absence::Null))
     ));
 }

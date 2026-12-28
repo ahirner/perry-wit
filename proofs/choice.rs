@@ -2,12 +2,9 @@ use crate::domain::Values;
 verus! {
 broadcast use {vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_push_map_commute, Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_take_len};
 impl TypeTable {
-    spec fn tag(&self,t:Ty)->Option<TypeOf> {
-        match self.form(t) {
-            TyKind::Boolean|TyKind::BooleanLiteral(_)=>Some(TypeOf::Boolean),
-            TyKind::Number|TyKind::NumberLiteral(_)|TyKind::Int32=>Some(TypeOf::Number),
-            TyKind::String|TyKind::Literal(_)=>Some(TypeOf::String),
-            TyKind::BigInt=>Some(TypeOf::BigInt),
+    spec fn tag(&self,t:Ty)->Option<Primitive> {
+        match self.bound(t).present {
+            Some(crate::domain::Bound{class:Class::Scalar(p),..}) => Some(if p is Int32 {Primitive::Number} else {p}),
             _=>None,
         }
     }
@@ -22,7 +19,7 @@ impl TypeTable {
         &&& k is Tagged ==> forall |p,q| #[trigger] forms.contains(TyKind::Object{props:p,index:None})
             && #[trigger] forms.contains(TyKind::Object{props:q,index:None}) ==> p==q
     }
-    spec fn collected(&self,k:Class,s:Seq<Ty>,r:Seq<PropertiesId>,c:Seq<TypeOf>,f:Seq<FuncIdentity>)->bool {
+    spec fn collected(&self,k:Class,s:Seq<Ty>,r:Seq<PropertiesId>,c:Seq<Primitive>,f:Seq<FuncIdentity>)->bool {
         let forms=s.map_values(|t:Ty|self.form(t));
         &&& c.no_duplicates() && r.no_duplicates()
         &&& forall |p| #[trigger] r.contains(p) ==> forms.contains(TyKind::Object{props:p,index:None})
@@ -58,15 +55,8 @@ impl TypeTable {
         let b=v.present.unwrap();
         let c=b.class;
         let r=b.refinement;
-        let single=match c {
-            Class::Boolean=>Some(Ty::BOOLEAN),
-            Class::Number=>Some(Ty::NUMBER),
-            Class::Int32=>Some(Ty::INT32),
-            Class::String=>Some(Ty::STRING),
-            Class::BigInt=>Some(Ty::BIGINT),
-            Class::Dynamic|Class::Open|Class::Callable|Class::Tagged=>None,
-            _=>match r {Some(i)=>Some(Ty(i)),None=>None},
-        };
+        let single=c !is Scalar && c !is Dynamic && c !is Open && c !is Callable && c !is Tagged && r.is_some();
+        let represents=|a:Option<crate::Absence>|v.present.is_some() && v.reads(Values{present:v.present,absent:a,missing:false});
         &&& self.envelope(s,v)
         &&& (out.access is Pending)==(v==Values::EMPTY && need !is Wit)
         &&& (out.access is Validate)==(need is Wit) && (need matches Need::Wit(t) ==> out.access==Access::Validate(t))
@@ -74,9 +64,10 @@ impl TypeTable {
         &&& (out.access matches Access::Guard(t) ==> need==Need::Guest(t))
         &&& match out.storage {
             Storage::Empty(a)=>v.present.is_none() && v.reads(Values{present:None,absent:a,missing:false}),
-            Storage::General=>v.present.is_some() && single.is_none() && !self.supported(c,s),
-            Storage::One(t,a)=>v.present.is_some() && v.reads(Values{present:v.present,absent:a,missing:false}) && single==Some(t),
-            Storage::Composite(body,a)=>v.present.is_some() && v.reads(Values{present:v.present,absent:a,missing:false}) && single.is_none() && self.combination(c,s,free,*body)
+            Storage::General=>v.present.is_some() && c !is Scalar && !single && !self.supported(c,s),
+            Storage::Scalar(p,a)=>represents(a) && c==Class::Scalar(p),
+            Storage::One(t,a)=>represents(a) && single && r==Some(t.0),
+            Storage::Composite(body,a)=>represents(a) && !single && self.combination(c,s,free,*body)
         }
     }
 }

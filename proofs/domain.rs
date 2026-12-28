@@ -2,8 +2,8 @@ use crate::law::{Order,least};
 verus! {
 impl Order for Class {
     open spec fn le(self,b:Self) -> bool {
-        self==b || b is Open || (self !is Open && b is Dynamic) || (self is Int32 && b is Number) ||
-            (b is Tagged && (self is Int32 || self is Number || self is BigInt || self is String || self is Boolean || self is Record))
+        self==b || b is Open || (self !is Open && b is Dynamic) || (self==Class::Scalar(Primitive::Int32) && b==Class::Scalar(Primitive::Number)) ||
+            (b is Tagged && (self is Scalar || self is Record))
     }
     proof fn ordered(self,b:Self,c:Self) {}
 }

@@ -1,7 +1,7 @@
 use super::{Ty, TyKind};
 
 use perry_mir::{
-    Absence,
+    Absence, Primitive,
     domain::{Bound, Class, Values, fits_i32},
 };
 
@@ -33,22 +33,18 @@ impl TyKind {
                     missing: false,
                 };
             }
-            Boolean => (Class::Boolean, None),
-            Int32 => (Class::Int32, None),
-            Number => (Class::Number, None),
-            String => (Class::String, None),
-            BigInt => (Class::BigInt, None),
+            Scalar(p) => (Class::Scalar(p), None),
             other => {
                 let class = match other {
-                    BooleanLiteral(_) => Class::Boolean,
+                    BooleanLiteral(_) => Class::Scalar(Primitive::Boolean),
                     NumberLiteral(n) => {
                         if fits_i32(n) {
-                            Class::Int32
+                            Class::Scalar(Primitive::Int32)
                         } else {
-                            Class::Number
+                            Class::Scalar(Primitive::Number)
                         }
                     }
-                    Literal(_) => Class::String,
+                    Literal(_) => Class::Scalar(Primitive::String),
                     Object { .. } => Class::Record,
                     Promise(..) => Class::Promise,
                     Array(_) | Tuple(_) => Class::List,

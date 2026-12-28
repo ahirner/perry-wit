@@ -1,13 +1,11 @@
 use crate::{Absence, join::Monotone};
 
+use crate::Primitive;
+
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Class {
-    Boolean,
-    Int32,
-    Number,
-    String,
-    BigInt,
+    Scalar(Primitive),
     Record,
     List,
     Callable,
@@ -19,19 +17,31 @@ pub enum Class {
     Open,
 }
 
+pub enum Storage<T, Group> {
+    Empty(Option<Absence>),
+    Scalar(Primitive, Option<Absence>),
+    One(T, Option<Absence>),
+    Composite(Box<Group>, Option<Absence>),
+    General,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Access<T> {
+    Pending,
+    Direct,
+    Guard(T),
+    Validate(T),
+}
+
+pub struct Decision<T, Group> {
+    pub storage: Storage<T, Group>,
+    pub access: Access<T>,
+}
+
 impl Class {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.le(Self::Tagged)))]
     fn taggable(self) -> bool {
-        matches!(
-            self,
-            Self::Int32
-                | Self::Number
-                | Self::Boolean
-                | Self::String
-                | Self::BigInt
-                | Self::Record
-                | Self::Tagged
-        )
+        matches!(self, Self::Scalar(_) | Self::Record | Self::Tagged)
     }
 }
 
@@ -40,7 +50,10 @@ impl Monotone for Class {
         match (self, other) {
             (x, y) if x == y => x,
             (Self::Open, _) | (_, Self::Open) => Self::Open,
-            (Self::Int32, Self::Number) | (Self::Number, Self::Int32) => Self::Number,
+            (Self::Scalar(Primitive::Int32), Self::Scalar(Primitive::Number))
+            | (Self::Scalar(Primitive::Number), Self::Scalar(Primitive::Int32)) => {
+                Self::Scalar(Primitive::Number)
+            }
             (a, b) if a.taggable() && b.taggable() => Self::Tagged,
             _ => Self::Dynamic,
         }

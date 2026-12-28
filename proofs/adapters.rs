@@ -4,6 +4,9 @@ pub(crate) mod source { pub(crate) use crate::ClassId; }
 pub(crate) type PropertiesId = u32;
 pub(crate) type RegexShape = u32;
 #[vstd::prelude::verus_verify]
+mod primitive { use vstd::prelude::*; include!("../crates/perry-mir/src/primitive.rs"); }
+pub use primitive::Primitive;
+#[vstd::prelude::verus_verify]
 mod forms {
     use vstd::prelude::*;
     include!("../crates/perry-frontend/src/engine/types/idx/kind.rs");

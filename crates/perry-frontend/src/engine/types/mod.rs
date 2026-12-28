@@ -1,6 +1,6 @@
 //! Immutable type IDs, alternative sets and projections.
 mod choice;
-pub(super) mod context;
+mod context;
 mod idx;
 mod literals;
 mod records;
@@ -333,7 +333,7 @@ fn scalar_bounds_preserve_bits_and_context() {
     let no = types.boolean_literal(false);
     assert!(matches!(
         types.decide(&[yes], Need::Store, free).storage,
-        Storage::One(Ty::BOOLEAN, None)
+        Storage::Scalar(perry_mir::Primitive::Boolean, None)
     ));
     let alternatives = types.union(&[yes, no]);
     assert_eq!(types.values(alternatives), types.values(Ty::BOOLEAN));
@@ -344,6 +344,27 @@ fn scalar_bounds_preserve_bits_and_context() {
         Access::Direct
     );
     assert!(!types.covers(yes, &[no]));
+    let t = types.property("tag", yes, false);
+    let f = types.property("tag", no, false);
+    let add = types.property("add", Ty::NUMBER, false);
+    let left = types.object(&[t, add], None);
+    let right = types.object(&[f], None);
+    let union = types.union(&[right, left]);
+    assert_eq!(
+        types.literal_context(union, &[(t.name, no)]),
+        types.closed_record(right)
+    );
+    assert_eq!(
+        types.literal_context(union, &[(t.name, no), (add.name, Ty::BOTTOM)]),
+        None
+    );
+    for hole in [Ty::NEVER, Ty::BOTTOM] {
+        assert_eq!(types.literal_context(union, &[(t.name, hole)]), None);
+        assert_eq!(
+            types.literal_context(union, &[(t.name, hole), (add.name, hole)]),
+            types.closed_record(left)
+        );
+    }
     let one = types.number_literal(1.0);
     for (n, bound) in [
         (2., Ty::INT32),
