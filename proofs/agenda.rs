@@ -144,7 +144,9 @@ impl<'a> Dispatch<'a> {
         generated(q,r,|z:Facts|forall |i:int| 0<=i<n ==> #[trigger] self.includes(i,z))
     }
     pub(super) open spec fn ready(self)->bool {
-        &&& self.contracts@.len()<=self.frames.items@.len()<=u32::MAX+1 && self.frames.routable(self.code@)
+        &&& self.contracts@.len()<=self.frames.items@.len()<=u32::MAX+1
+        &&& self.frames.known(self.code@) && self.frames.targets@.len()<=usize::MAX
+        &&& exists |m:Seq<bool>,b| #[trigger] self.frames.expanded(self.code@,m,b,self.frames.items@.len() as int,0)
         &&& forall |i:int| 0<=i<self.code@.len() ==> (#[trigger] self.code@[i]).defined()
     }
     pub(super) closed spec fn submitted(self,q:Agenda,z:Agenda)->bool {

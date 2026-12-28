@@ -12,14 +12,14 @@ impl Kernel {
     #[verifier::opaque]
     spec fn run(self,z:Self,code:&[Summary],t:&TypeTable,q:Agenda,w:Transfer,free:Seq<bool>,out:Option<Closure>)->bool {
         let d=Dispatch{frames:&z.frames,contracts:&self.contracts,types:t,code};
-        &&& self.frames.exact(z.frames,code@) && d.ready() && z.agenda.size()==0
+        &&& d.ready() && z.agenda.size()==0
         &&& d.submitted(self.agenda,q) && self.rows.saturated(w,q,t)
         &&& out matches Some(Closure::Specialized(xs)) && w.handoff(z.rows,self.contracts@,t,free,xs@)
     }
     pub(super) closed spec fn completed(self,z:Self,c:&[Summary],t:&TypeTable,free:Seq<bool>,out:Option<Closure>)->bool {
-        &&& self.frames.bounded(z.frames,c@) && z.boundary==self.boundary && z.contracts==self.contracts
-        &&& if z.frames.guarded {
-            out==Some(Closure::Guarded) && self.frames.exhausted(z.frames,c@) && self.agenda==z.agenda && self.rows==z.rows
+        &&& z.frames.placed(self.frames,c@,out==Some(Closure::Guarded)) && z.boundary==self.boundary && z.contracts==self.contracts
+        &&& if out==Some(Closure::Guarded) {
+            self.agenda==z.agenda && self.rows==z.rows
         } else {
             exists |q:Agenda,w:Transfer| #[trigger] self.run(z,c,t,q,w,free,out)
         }

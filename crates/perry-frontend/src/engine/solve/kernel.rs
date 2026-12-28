@@ -3,7 +3,7 @@ use super::{
     agenda::{Agenda, Dispatch},
     body::Summary,
     root::{Contract, ExportRoot},
-    specialize::Frames,
+    specialize::{Expansion, Frames},
     transfer::Transfer,
 };
 use crate::engine::relation::OriginId;
@@ -60,13 +60,9 @@ impl Kernel {
         types: &TypeTable,
         free: &[bool],
     ) -> Option<Closure> {
-        if !self.frames.expand(code) {
-            return None;
-        }
-        if self.frames.guarded {
+        if let Expansion::Exhausted = self.frames.expand(code)? {
             return Some(Closure::Guarded);
         }
-        proof_decl! {old(self).frames.routes(self.frames,code@);}
         let dispatch = Dispatch {
             frames: &self.frames,
             contracts: &self.contracts,

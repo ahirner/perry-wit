@@ -27,6 +27,7 @@ fn objects(values: &[Value]) -> Objects {
 }
 
 struct Inspection {
+    status: kernel::Closure,
     graph: Kernel,
     types: TypeTable,
     locals: HashMap<String, Vec<Value>>,
@@ -45,7 +46,7 @@ fn inspect(source: &str) -> Inspection {
     let mut program = Program::new(&ctx, &source.bodies, &mut types);
     let mut graph = Kernel::default();
     let owner = program.enter(&mut graph, TemplateId::INIT, None).unwrap();
-    graph
+    let status = graph
         .close(&program.code, program.types, &program.index.capture_free)
         .unwrap();
     let mut locals = HashMap::default();
@@ -62,6 +63,7 @@ fn inspect(source: &str) -> Inspection {
         .collect();
     let escaped = objects(&graph.values(owner.resolve(crate::engine::relation::Place::Outside)));
     Inspection {
+        status,
         graph,
         types,
         locals,
@@ -1206,7 +1208,7 @@ fn repeated_calls_preserve_each_binding_without_expanding_the_call_tree() {
         s.expect(&["right"], &["b"]);
         let sites = 2 * (depth + 1);
         assert!(s.graph.frames.items.len() <= 1 + (1 + sites) * sites);
-        assert!(!s.graph.frames.guarded);
+        assert!(matches!(s.status, kernel::Closure::Specialized(_)));
         assert_eq!(s.graph.frames.items.len(), 1 + sites);
     }
     let s = inspect(
@@ -1226,7 +1228,7 @@ fn repeated_calls_preserve_each_binding_without_expanding_the_call_tree() {
     s.expect(&["q"], &["y"]);
 
     let s = inspect("function rec(x: number[]): number[] { return rec([1]); } rec([2]);");
-    assert!(s.graph.frames.guarded);
+    assert!(matches!(s.status, kernel::Closure::Guarded));
     assert!(s.graph.agenda.pending.is_empty());
     assert_eq!(s.graph.rows.offers, 0);
     assert_eq!(s.graph.frames.items.len(), 1 + (1 + 2) * 2);

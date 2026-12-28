@@ -127,7 +127,7 @@ These are checks on the named operations. The last column names the contract exp
 | `Access::connect` | Connect distinct objects or skip a reader that arrives last | Access history |
 | `Agenda::record_field` | Register a hyphenated wire spelling unchanged | WIT field names |
 | `Agenda::admit` | Treat an absent WIT option as an omitted argument | Argument admission |
-| `Frames::expand` | Reuse another caller's target, drop a call, always guard or skip the dispatch charge | Direct specialization and frame allocation |
+| `Frames::expand` | Reuse another caller's target, drop a call, guard after the last call or skip the dispatch charge | Direct specialization and frame allocation |
 | `reusable` | Ignore a callee's allocation, double an incoming edge or refuse all sharing | Direct specialization and frame allocation |
 | `Batch::append` | Route an output to its source or skip an argument | Call bindings |
 | `Invocation::connection` | Route both endpoints through the caller or exchange exception and escape | Call bindings |

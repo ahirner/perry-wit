@@ -12,14 +12,7 @@ impl Frames {
         }
     }
 
-    pub(super) closed spec fn exhausted(self,z:Self,c:Code)->bool {
-        &&& z.guarded && (z.targets@.len()==limited(quota(self.items@.len(),c)) || z.items@.len()>u32::MAX)
-        &&& exists |b:Birth| #[trigger] z.origins(self,b)
-    }
-    pub(super) closed spec fn bounded(self,z:Self,c:Code)->bool {
-        z.items@.len()<=self.items@.len()+z.targets@.len() && z.targets@.len()<=quota(self.items@.len(),c)
-    }
-    pub(super) closed spec fn roots(self)->bool { !self.guarded && self.targets@.len()==0 }
+    pub(super) closed spec fn roots(self)->bool { self.targets@.len()==0 }
     pub(super) open spec fn offset(self,c:Code,i:int)->nat {
         total(self.items@.take(i),|t:TemplateId|calls(c[t.0 as int]))
     }
@@ -30,28 +23,11 @@ impl Frames {
         requires 0<=i<self.items@.len()
         ensures self.offset(c,i+1)==self.offset(c,i)+calls(c[self.items@[i].0 as int])
     {assert(self.items@.take(i+1).drop_last() =~= self.items@.take(i));}
-    pub(super) proof fn routes(self,z:Self,c:Code)
-        requires self.exact(z,c),!z.guarded
-        ensures z.routable(c),self.items@.len()<=z.items@.len()<=u32::MAX+1,forall |i:int| 0<=i<self.items@.len() ==> (#[trigger] z.items@[i])==self.items@[i]
-    {
-        let (m,b)=choose |m:Seq<bool>,b:Birth| self.complete(z,c,m,b);
-        assert forall |i:int| 0<=i<self.items@.len() implies (#[trigger] z.items@[i])==self.items@[i] by { assert(b[i] is None); }
-    }
-
-    pub(super) open spec fn routable(self,c:Code)->bool{
-        &&& !self.guarded && self.known(c) && self.targets@.len()<=usize::MAX
-        &&& forall |i:int| 0<=i<self.items@.len() ==>
-            #[trigger] self.offset(c,i)+calls(c[self.items@[i].0 as int])<=self.targets@.len()
-        &&& forall |i:int,j:int| 0<=i<self.items@.len() && 0<=j<calls(c[self.items@[i].0 as int]) ==> {
-            let k=(#[trigger] self.target(c,i,j)).0 as int;
-            k<self.items@.len() && self.items@[k]==c[self.items@[i].0 as int].calls@[j].callee
-        }
-    }
-    spec fn origins(self,r:Self,b:Birth)->bool {
+    pub(super) open spec fn origins(self,r:Self,b:Birth)->bool {
         &&& r.items@.len()<=self.items@.len()==b.len()
         &&& forall |k:int| 0<=k<r.items@.len() ==> #[trigger] b[k] is None && self.items@[k]==r.items@[k]
     }
-    spec fn expanded(self,c:Code,m:Seq<bool>,birth:Birth,owner:int,at:nat)->bool {
+    pub(super) open spec fn expanded(self,c:Code,m:Seq<bool>,birth:Birth,owner:int,at:nat)->bool {
         &&& forall |i:int| 0<=i<owner ==> #[trigger] self.offset(c,i)+calls(c[self.items@[i].0 as int])<=self.targets@.len()
         &&& forall |i:int,j:int| 0<=i<self.items@.len() && i<=owner && 0<=j<(if i==owner {at}else{calls(c[self.items@[i].0 as int])}) ==> {
             let k=(#[trigger] self.target(c,i,j)).0 as int;
@@ -64,11 +40,19 @@ impl Frames {
             &&& forall |h:int| 0<=h && h+1==j && share && sharing::identical(b.calls@[h],site) ==> k==(#[trigger] self.target(c,i,h)).0
         }
     }
-    spec fn complete(self,z:Self,c:Code,m:Seq<bool>,b:Birth)->bool {
-        z.known(c) && z.targets@.len()<=usize::MAX && z.items@.len()<=u32::MAX+1 && sharing::greatest(c,m) && z.origins(self,b) && z.expanded(c,m,b,z.items@.len() as int,0)
-    }
-    pub(super) closed spec fn exact(self,z:Self,c:Code)->bool {
-        exists |m:Seq<bool>,b:Birth| self.complete(z,c,m,b)
+    pub(super) open spec fn placed(self,r:Self,c:Code,guarded:bool)->bool {
+        &&& self.known(c) && self.targets@.len()<=usize::MAX
+        &&& r.items@.len()<=self.items@.len()<=u32::MAX+1
+        &&& self.items@.len()<=r.items@.len()+self.targets@.len()
+        &&& self.targets@.len()<=quota(r.items@.len(),c)
+        &&& exists |m:Seq<bool>,b:Birth,i:int,j:nat| {
+            &&& sharing::greatest(c,m) && self.origins(r,b) && #[trigger] self.expanded(c,m,b,i,j)
+            &&& self.offset(c,i)+j==self.targets@.len()
+            &&& if guarded {
+                &&& self.targets@.len()==limited(quota(r.items@.len(),c)) || self.items@.len()>u32::MAX
+                &&& 0<=i<self.items@.len() && j<calls(c[self.items@[i].0 as int])
+            } else { i==self.items@.len() && j==0 }
+        }
     }
 }
 }
