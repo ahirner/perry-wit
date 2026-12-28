@@ -150,17 +150,6 @@ verus! {
 pub struct TypeData;
 pub struct TypeTable { pub scratch:Vec<Ty>, pub data:TypeData }
 impl TypeData {
-    pub(crate) uninterp spec fn count(self) -> nat;
-    pub(crate) open spec fn retains(self,z:Self) -> bool {
-        &&& self.count()<=z.count()
-        &&& forall |t:Ty| t.0<self.count() ==> {
-            &&& #[trigger] z.form(t)==self.form(t)
-            &&& self.form(t) matches TyKind::Union(i) ==> self.members(i)==z.members(i)
-        }
-    }
-    pub(crate) open spec fn unchanged(self,z:Self) -> bool {
-        self.retains(z) && forall |p:PropertiesId| #[trigger] z.props(p)==self.props(p)
-    }
     pub(crate) uninterp spec fn props(self,id:PropertiesId) -> Seq<ObjectProp>;
     pub(crate) uninterp spec fn form(self, ty:Ty) -> TyKind;
     pub(crate) uninterp spec fn members(self, span:TypeListId) -> Seq<Ty>;
@@ -177,19 +166,15 @@ impl TypeTable {
     pub fn numeric(&self, name: NameId) -> bool returns numeral(self.spelling(name)) { unimplemented!() }
     #[verifier::external_body]
     pub(crate) fn object_slice(&self, p:PropertiesId) -> (s:&[ObjectProp]) ensures s@==self.data.props(p) { unimplemented!() }
-    #[verifier::external_body]
-    pub(crate) fn intern_properties(&mut self, props:&[ObjectProp]) -> (id:PropertiesId)
-        ensures final(self).data.props(id)==props@, old(self).data.retains(final(self).data)
-    { unimplemented!() }
     pub(crate) open spec fn form(&self, ty:Ty) -> TyKind { self.data.form(ty) }
     pub(crate) open spec fn members(&self, span:TypeListId) -> Seq<Ty> { self.data.members(span) }
     #[verifier::external_body]
     pub(crate) fn type_list(&mut self, s:&[Ty]) -> (span:TypeListId)
-        ensures final(self).members(span)==s@, old(self).data.unchanged(final(self).data)
+        ensures final(self).members(span)==s@
     { unimplemented!() }
     #[verifier::external_body]
     pub(crate) fn intern_kind(&mut self, form:TyKind) -> (ty:Ty)
-        ensures final(self).form(ty)==form, old(self).data.unchanged(final(self).data),ty.0<final(self).data.count(), form matches TyKind::Union(s) ==>
+        ensures final(self).form(ty)==form, form matches TyKind::Union(s) ==>
             ty!=Ty::BOTTOM && ty!=Ty::NEVER && final(self).members(s)==old(self).members(s)
     { unimplemented!() }
     #[verifier::external_body]

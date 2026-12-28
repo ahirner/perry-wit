@@ -81,7 +81,7 @@ pub(super) open spec fn covers(t:&TypeTable,a:Fact,v:Facts,z:Facts)->bool {
     forall |b:Fact,f:Fact| (b==a || v.contains(b)) && #[trigger] interaction(t,a,b,f) ==> z.contains(f)
 }
 pub(super) open spec fn image(t:&TypeTable,a:Fact,v:Facts,q:Facts,r:Facts)->bool {
-    forall |z:Facts| #[trigger] r.subset_of(z) <==> (q<=z && covers(t,a,v,z))
+    crate::law::generated(q,r,|z:Facts|covers(t,a,v,z))
 }
 pub(super) open spec fn transition(t:&TypeTable,w:Facts,a:Fact,q:Facts,r:Facts)->bool {
     if w.contains(a) {q==r} else {image(t,a,w,q,r)}

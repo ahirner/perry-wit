@@ -6,6 +6,7 @@ mod functions;
 mod idx;
 mod literals;
 mod records;
+pub(crate) use records::Record;
 mod representation;
 pub(crate) use choice::{Body, UnionPlan};
 mod unions;
@@ -539,12 +540,24 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
     let right = types.object(&[label, id], None);
     let merged = |types: &mut TypeTable, a, b| {
         let joined = types.join(a, b);
-        let rows: Vec<_> = types
-            .alternatives(&joined)
+        let Body::Record(plan) = types
+            .plan(types.alternatives(&joined), &BitSet::default())
+            .body
+        else {
+            panic!("expected closed record storage")
+        };
+        let fields = plan
+            .fields
             .iter()
-            .map(|&id| types.closed_record(id).unwrap())
-            .collect();
-        types.merge_records(&rows)
+            .enumerate()
+            .map(|(i, f)| ObjectProp {
+                name: f.name,
+                optional: plan.optional(i),
+                readonly: f.readonly,
+                ty: types.intern_alternatives(&f.alternatives),
+            })
+            .collect::<Vec<_>>();
+        types.intern_properties(&fields)
     };
     assert_eq!(
         merged(&mut types, left, right),

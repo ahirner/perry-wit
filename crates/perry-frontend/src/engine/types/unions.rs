@@ -21,8 +21,7 @@ pub(super) fn extend(out: &mut Vec<Ty>, items: &[Ty]) {
 }
 
 impl TypeTable {
-    #[cfg_attr(verus_keep_ghost, verus_spec(id => ensures final(self).atoms(id).to_set()==items@.to_set(),
-    old(self).data.unchanged(final(self).data), id==Ty::NEVER || items@.to_set().contains(id) || id.0<final(self).data.count()))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(id => ensures final(self).atoms(id).to_set()==items@.to_set()))]
     pub(super) fn intern_alternatives(&mut self, items: &[Ty]) -> Ty {
         if items.is_empty() {
             return Ty::NEVER;

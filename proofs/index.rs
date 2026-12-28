@@ -4,8 +4,7 @@ use crate::fact::{interaction,image,covers,transition,Facts,facts};
 broadcast use vstd::seq_lib::lemma_seq_contains_after_push;
 pub(super) open spec fn unary(a:Fact)->nat { if a is Declare {1} else {0} }
 spec fn adds(t:&TypeTable,a:Fact,b:Fact,q:Facts,r:Facts)->bool {
-    forall |c:Facts| #[trigger] r.subset_of(c) <==>
-        (q<=c && forall |f:Fact| #[trigger] interaction(t,a,b,f) ==> c.contains(f))
+    crate::law::generated(q,r,|c:Facts|forall |f:Fact| #[trigger] interaction(t,a,b,f) ==> c.contains(f))
 }
 proof fn advance_pair(t:&TypeTable,a:Fact,v:Row,q:Facts,r:Facts,z:Facts,b:Fact)
     requires image(t,a,facts(v),q,r),adds(t,a,b,r,z)

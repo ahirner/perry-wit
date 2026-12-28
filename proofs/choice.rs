@@ -18,7 +18,6 @@ impl TypeTable {
     }
     pub(crate) open spec fn supported(&self,k:Payload,s:Seq<Ty>,free:Set<usize>)->bool {
         &&& k is Tags || k is Functions || k is Records
-        &&& k is Records ==> forall |r| #[trigger] self.collected(k,s,r,seq![],seq![]) ==> self.distinct_tags(r,free)
         &&& forall |t| #[trigger] s.contains(t) ==> match self.form(t) {
             TyKind::Null|TyKind::Void|TyKind::Bottom|TyKind::Never=>true,
             kind=>if k is Tags {self.tag(t).is_some()} else if k is Functions {kind is Func} else {kind matches TyKind::Object{index:None,..}},
@@ -46,6 +45,7 @@ impl TypeTable {
             _=> k is Records && exists |r:Seq<PropertiesId>| #[trigger] self.collected(k,s,r,seq![],seq![]) &&
                 match body {
                     Body::Result(_)=> forall |i:int| 0<=i<r.len() ==> self.required_ok(#[trigger] r[i]),
+                    Body::Record(v)=>self.product(r,v) && !self.distinct_tags(r,free),
                     Body::Variants(c)=>c@.len()==r.len() && self.distinct_arms(r,c@,free),
                     _=>false,
                 }

@@ -61,6 +61,16 @@ pub broadcast proof fn total_update<T>(s: Seq<T>, i: int, x: T, f: spec_fn(T) ->
     else { assert(z.drop_last() =~= s.drop_last().update(i, x)); total_update(s.drop_last(), i, x, f); }
 }
 
+/// Every upper bound contains the seeds and all images, and these suffice.
+pub open spec fn generated<B>(seed:ISet<B>,out:ISet<B>,closed:spec_fn(ISet<B>)->bool)->bool {
+    forall |z:ISet<B>| #[trigger] out.subset_of(z) <==> (seed<=z && closed(z))
+}
+
+pub open spec fn image<A,B>(src:ISet<A>,rel:spec_fn(A,B)->bool,out:ISet<B>)->bool {
+    generated(ISet::empty(),out,|z:ISet<B>|
+        forall |x:A,y:B| src.contains(x) && #[trigger] rel(x,y) ==> z.contains(y))
+}
+
 pub trait Order: Sized + Structural {
     spec fn le(self, rhs: Self) -> bool;
     proof fn ordered(self, b: Self, c: Self)
