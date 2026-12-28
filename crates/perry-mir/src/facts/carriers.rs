@@ -1,13 +1,8 @@
-use super::{Integer, Interval, Repr};
+use super::{
+    Integer, Interval, Repr,
+    state::{Fact, Range},
+};
 use crate::join::Monotone;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Range {
-    #[default]
-    Bottom,
-    Bounds(Interval),
-    Unknown,
-}
 
 impl Range {
     pub(super) fn interval(self) -> Option<Interval> {
@@ -61,18 +56,6 @@ impl Monotone for Range {
             _ => Self::Unknown,
         }
     }
-}
-
-/// Literal integer values are eligible for specialization, but do not themselves impose
-/// wrapping semantics on an unconstrained TypeScript computation.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Fact {
-    #[default]
-    Bottom,
-    Literal,
-    Integer(Integer),
-    Numeric,
-    Original,
 }
 
 impl Fact {

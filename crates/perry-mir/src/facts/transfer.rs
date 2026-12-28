@@ -819,7 +819,7 @@ impl Solver {
         }
         let entry = self.analysis.states[id].values.entry(value).or_default();
         let before = *entry;
-        if entry.require(demand) {
+        if entry.demand.advance(demand) {
             let after = *entry;
             self.changed(id, value, (before, after));
         }

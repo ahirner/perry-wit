@@ -79,7 +79,7 @@ One insertion log stores all facts. Register and member indexes hold offsets int
 | [Literal context](context.rs) | R2 | The literal selector returns the fields of the only compatible union arm. An unknown discriminant alone cannot rule an arm out. | The arm list and constraints come from the caller. Selection of a physical field layout is outside this proof. |
 | [Descriptor closure](fact.rs) | R3 | Each declaration publishes its projected key. Consumers copy projections in both arrival orders, including cycles. | HIR coverage of descriptor producers is open. |
 | [Return demand](requirements.rs) | R3 | A declared integer width keeps the demand and queue unchanged. Otherwise a request takes the least join. Only strict growth adds a result job, and an existing job stays in place. | MIR supplies the signature and current demand. Delivery to return sites lies beyond the queue. |
-| [Dependency routing](requirements.rs) | R2 | Operation revisits depend on the port, visible change, specialization and first-pass position. A change in the parameter-visible shape schedules the input argument. | [The verifier](verify.rs) models `ValueState` as two opaque facts and a demand. MIR constructs the dependencies and the before and after states. |
+| [Dependency routing](requirements.rs) | R3 | [Value state](../crates/perry-mir/src/facts/state.rs) determines the visible changes for each port. A change to range, presence, promise outcome or regex facts schedules the input argument. Demand can mask a carrier change. An operand observes widening while a parameter ignores it. | MIR supplies the states, dependency, specialization flag and cursor. The model compares regex shapes by identity. Propagation to the next value remains open. |
 
 ## Time complexity
 
@@ -123,7 +123,7 @@ These are checks on the named operations. The last column names the contract exp
 | `Reference::storage` | Write on the lookup base instead of the receiver | Bound members |
 | `Effect::instantiate` | Skip a member instruction | Bound members |
 | `Use::receive` | Replace a known key with a wildcard | Bound members |
-| `Index::record` | Reverse the two streams or use the same port for both sides | Member matching |
+| `Index::partners` | Match a different receiver or read the same port on both sides | Member matching |
 | `Access::connect` | Connect distinct objects or skip a reader that arrives last | Access history |
 | `Agenda::record_field` | Register a hyphenated wire spelling unchanged | WIT field names |
 | `Agenda::admit` | Treat an absent WIT option as an omitted argument | Argument admission |
@@ -135,7 +135,7 @@ These are checks on the named operations. The last column names the contract exp
 | `Effect::instantiate` | Merge allocations across frames or drop a member | Program closure |
 | `Kernel::close` | Skip expansion, dispatch or propagation, always guard or accept an incomplete plan | Program closure |
 | `Transfer::finish` | Bypass propagation | Batch closure |
-| `Index::record` | Skip the later write, forget a wildcard or drop a consumer | Batch closure |
+| `Index::partners` | Skip the later write, forget a wildcard or drop a consumer | Batch closure |
 | `Fact::interact` | Reverse a directed copy or publish an unprojected key | Descriptor closure |
 | `Index::record` | Probe a duplicate twice | Batch work |
 | `Index::record` | Read a consumer twice | Batch work |
@@ -149,6 +149,8 @@ These are checks on the named operations. The last column names the contract exp
 | `Worklist::take` | Leave the head marked after removing it | Reader queue |
 | `Queue::request` | Raise the demand without queuing its job | Return demand |
 | `Queue::revisit` | Queue the operation at the first-pass cursor | Operation revisits, work only |
+| `ValueState::facts` | Expose a refined domain under original demand | Dependency routing |
+| `ValueFacts::parameter` | Propagate the widening flag | Dependency routing |
 | `Queue::revisit` | Ignore a changed demand on a joined promise | Dependency routing |
 | `Queue::pop` | Serve a waiting call before a pending job | MIR queue |
 | `Queue::pop` | Run dry while calls wait | MIR queue |

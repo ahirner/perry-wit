@@ -1,27 +1,8 @@
-use super::{Demand, Fact, Integer, Range};
+use super::{
+    Integer,
+    state::{Fact, Presence, Range, ValueFacts, ValueState},
+};
 use crate::{Absence, join::Monotone};
-
-/// Promise states possible now or after settlement. No bits means no producer reached the value.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Outcomes(u8);
-
-impl Outcomes {
-    pub(super) const PENDING: Self = Self(1);
-    pub(super) const FULFILLED: Self = Self(2);
-    pub(super) const REJECTED: Self = Self(4);
-    pub(super) const ANY: Self = Self(7);
-
-    pub(super) fn join(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    pub(super) fn may_reject(self) -> bool {
-        self.0 & Self::REJECTED.0 != 0
-    }
-}
-
-/// Possible present, null and undefined states; the empty set is an unreachable value.
-pub(crate) type Presence = crate::types::Carrier<bool>;
 
 impl Monotone for Presence {
     fn join(self, other: Self) -> Self {
@@ -68,55 +49,12 @@ impl Presence {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct ValueState {
-    facts: ValueFacts,
-    demand: Demand,
-}
-
 impl ValueState {
-    pub(super) fn new(facts: ValueFacts) -> Self {
-        Self {
-            facts,
-            demand: Demand::None,
-        }
-    }
-
-    pub(super) fn facts(&self) -> ValueFacts {
-        match self.demand {
-            Demand::Original => ValueFacts {
-                domain: Fact::Original,
-                ..self.facts
-            },
-            _ => self.facts,
-        }
-    }
-
-    pub(super) fn demand(&self) -> Demand {
-        self.demand
-    }
-
-    pub(super) fn require(&mut self, d: Demand) -> bool {
-        self.demand.advance(d)
-    }
-
     pub(super) fn update(&mut self, input: ValueFacts, specialize: bool) -> (bool, bool) {
         let before = self.facts();
         let (_, widened) = self.facts.join(input, Representation::Value { specialize });
-        (before != self.facts(), widened)
+        (before.differs(self.facts()), widened)
     }
-}
-
-/// Numeric representation, interval, absence and promise settlement share the same edges.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct ValueFacts {
-    pub(super) domain: Fact,
-    pub(super) range: Range,
-    pub(super) outcome: Outcomes,
-    pub(super) presence: Presence,
-    /// Absence contributes no pattern. An unknown present pattern can lose both refinements.
-    pub(super) regex: Option<crate::RegexShape>,
-    pub(super) expanded: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -131,14 +69,6 @@ impl ValueFacts {
             return None;
         }
         self.joined_domain(other).integer()
-    }
-
-    pub(super) fn parameter(self) -> Self {
-        Self {
-            domain: Fact::Bottom,
-            expanded: false,
-            ..self
-        }
     }
 
     pub(super) fn numeric(domain: Fact, range: Range) -> Self {
@@ -214,6 +144,6 @@ impl ValueFacts {
             }
             _ => hull,
         };
-        (*self != before, self.range != hull)
+        (self.differs(before), self.range != hull)
     }
 }

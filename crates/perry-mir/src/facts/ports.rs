@@ -116,7 +116,7 @@ impl Contract<'_> {
         };
         match (facts.domain, facts.range) {
             (Fact::Literal, Range::Bounds(interval)) => {
-                interval.include(state.demand().register().unwrap_or(base))
+                interval.include(state.demand.register().unwrap_or(base))
             }
             _ => facts.domain.integer(),
         }

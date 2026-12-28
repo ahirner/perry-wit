@@ -128,11 +128,11 @@ impl Binding {
                 self.observe(family, keys, input(before), input(after), |s| s.args.get(i));
             }
             Port::Output(i) => {
-                let output = |v: ValueState| contract.output(i, v.demand());
+                let output = |v: ValueState| contract.output(i, v.demand);
                 self.observe(family, keys, output(before), output(after), |s| {
                     s.results.get(i)
                 });
-                return Some((i, after.demand()));
+                return Some((i, after.demand));
             }
         }
         None
@@ -257,7 +257,7 @@ impl Solver {
             let results = operation
                 .results()
                 .enumerate()
-                .map(|(i, v)| contract.output(i, value(v).demand()))
+                .map(|(i, v)| contract.output(i, value(v).demand))
                 .collect();
             Signature { args, results }
         };

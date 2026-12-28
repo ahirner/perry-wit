@@ -1,4 +1,4 @@
-use super::{Integer, demand::Demand, heap::ObjectId, value::ValueState};
+use super::{Integer, demand::Demand, heap::ObjectId, state::ValueState};
 use crate::join::Monotone;
 use crate::worklist::Worklist;
 
@@ -84,8 +84,10 @@ impl Queue {
         specialize: bool,
     ) -> bool {
         let (a, b) = change;
-        let data = a.facts() != b.facts();
-        let request = a.demand() != b.demand();
+        let left = a.facts();
+        let right = b.facts();
+        let data = left.differs(right);
+        let request = a.demand != b.demand;
         let observed = match edge.port {
             Port::Operand => data,
             Port::Demand => request,
@@ -97,7 +99,7 @@ impl Queue {
             self.insert(Job::Operation(id, edge.constraint));
         }
         match edge.port {
-            Port::Input(position, _) if a.facts().parameter() != b.facts().parameter() => {
+            Port::Input(position, _) if left.parameter().differs(right.parameter()) => {
                 self.insert(Job::Argument(id, edge.constraint, position));
             }
             _ => {}

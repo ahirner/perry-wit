@@ -28,11 +28,12 @@ use std::collections::BTreeSet;
 
 mod carriers;
 mod domains;
-use carriers::{Fact, Range};
+mod state;
 use perry_abi::layout::{
     descriptor::Repr,
     numeric::{Integer, Interval},
 };
+use state::{Fact, Outcomes, Presence, Range, ValueFacts, ValueState};
 pub(crate) mod guards;
 mod heap;
 pub(crate) mod paths;
@@ -55,7 +56,7 @@ use domains::{MirInteger, arithmetic_range, comparison_domain};
 pub(crate) use rewrite::verify_lossless_module;
 pub(crate) use rewrite::{specialize, verify_lossless_operations};
 mod value;
-use value::{Outcomes, Presence, Representation, ValueFacts, ValueState};
+use value::Representation;
 mod outcomes;
 pub(crate) use outcomes::project_fulfilled;
 
@@ -421,9 +422,7 @@ impl State {
         self.value(value).range
     }
     fn usage(&self, value: Value) -> Demand {
-        self.values
-            .get(&value)
-            .map_or(Demand::None, ValueState::demand)
+        self.values.get(&value).map_or(Demand::None, |v| v.demand)
     }
     fn is_constrained(&self, value: Value) -> bool {
         matches!(self.usage(value), Demand::Truncated(_))
@@ -706,7 +705,7 @@ impl Solver {
         }
         if self.analysis.keys[id].specialize
             && let Some(position) = parameter
-            && before.demand() != after.demand()
+            && before.demand != after.demand
             && declared(body.declared_args(), position).is_none()
         {
             for &(caller, index) in &self.analysis.states[id].callers {
