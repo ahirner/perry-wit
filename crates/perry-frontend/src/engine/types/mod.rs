@@ -398,7 +398,7 @@ fn scalar_bounds_preserve_bits_and_context() {
         types.decide(&[yes], Need::Store, free).storage,
         Storage::Present(Body::One(Ty::BOOLEAN), None)
     ));
-    let alternatives = types.join(yes, no);
+    let alternatives = types.union(&[yes, no]);
     assert_eq!(types.values(alternatives), types.values(Ty::BOOLEAN));
     assert_eq!(types.union(&[no, yes, no]), alternatives);
     assert_ne!(types.values(yes), types.values(Ty::BOOLEAN));
@@ -406,7 +406,7 @@ fn scalar_bounds_preserve_bits_and_context() {
         types.decide(&[yes], Need::Guest(Ty::BOOLEAN), free).access,
         Access::Direct
     );
-    assert!(!types.covers_alternatives(yes, no));
+    assert!(!types.covers(yes, &[no]));
     let one = types.number_literal(1.0);
     for (n, bound) in [
         (2., Ty::INT32),
@@ -421,18 +421,18 @@ fn scalar_bounds_preserve_bits_and_context() {
         (f64::INFINITY, Ty::NUMBER),
     ] {
         let value = types.number_literal(n);
-        assert_eq!(types.join(value, value), value);
-        let combined = types.join(one, value);
+        assert_eq!(types.union(&[value, value]), value);
+        let combined = types.union(&[one, value]);
         assert_eq!(types.values(combined), types.values(bound), "{n:?}");
         assert_eq!(
             types.values(value).extend(types.values(one), false),
             types.values(bound)
         );
         assert_eq!(types.union(&[value, one, Ty::NEVER, value]), combined);
-        let integer = types.join(Ty::INT32, value);
+        let integer = types.union(&[Ty::INT32, value]);
         assert_eq!(types.values(integer), types.values(bound));
         let fits = bound == Ty::INT32;
-        assert_eq!(types.covers_alternatives(Ty::INT32, value), fits);
+        assert_eq!(types.covers(Ty::INT32, &[value]), fits);
         assert_ne!(types.values(bound), types.values(value));
         let access = |ty| types.decide(&[value], Need::Guest(ty), free).access;
         assert_eq!(
@@ -449,14 +449,14 @@ fn scalar_bounds_preserve_bits_and_context() {
             Access::Validate(Ty::INT32)
         );
     }
-    assert!(types.covers_alternatives(Ty::NUMBER, Ty::INT32));
+    assert!(types.covers(Ty::NUMBER, &[Ty::INT32]));
     let nested = types.union(&[one, Ty::NULL]);
     let nullable = types.union(&[Ty::INT32, Ty::NULL]);
-    let combined = types.join(nested, Ty::INT32);
+    let combined = types.union(&[nested, Ty::INT32]);
     assert_eq!(types.values(combined), types.values(nullable));
-    let dynamic = types.join(nested, Ty::DYNAMIC);
+    let dynamic = types.union(&[nested, Ty::DYNAMIC]);
     assert_eq!(types.values(dynamic), types.values(Ty::DYNAMIC));
-    let open = types.join(Ty::DYNAMIC, Ty::OPEN);
+    let open = types.union(&[Ty::DYNAMIC, Ty::OPEN]);
     assert_eq!(types.values(open), Values::UNKNOWN);
     let child = types.tuple(&[Ty::NULL, Ty::NULL]);
     let parent = types.tuple(&[child, child]);
@@ -474,9 +474,9 @@ fn scalar_bounds_preserve_bits_and_context() {
         types.decide(&[no], Need::Guest(pair), free).access,
         Access::Guard(pair)
     );
-    let members = types.join(child, parent);
-    assert_eq!(types.join(members, parent), members);
-    assert_eq!(types.join(child, members), members);
+    let members = types.union(&[child, parent]);
+    assert_eq!(types.union(&[members, parent]), members);
+    assert_eq!(types.union(&[child, members]), members);
 }
 
 #[test]
@@ -581,7 +581,7 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
     let left = types.object(&[id, label], None);
     let right = types.object(&[label, id], None);
     let merged = |types: &mut TypeTable, a, b| {
-        let joined = types.join(a, b);
+        let joined = types.union(&[a, b]);
         let Storage::Present(Body::Record(plan), None) = types
             .decide(types.alternatives(&joined), Need::Store, &[])
             .storage

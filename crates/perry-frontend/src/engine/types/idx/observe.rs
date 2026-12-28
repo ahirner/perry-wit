@@ -9,7 +9,6 @@ impl TyKind {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.describes(id,out)))]
     pub(crate) fn observation(self, id: Ty) -> Values {
         use TyKind::*;
-        #[cfg(verus_keep_ghost)]
         proof_decl! { crate::domain::bounds(); }
         let (class, refinement) = match self {
             Bottom | Never => return Values::EMPTY,

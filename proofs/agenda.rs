@@ -1,6 +1,6 @@
 verus! {
 use crate::{fact::{Facts,select}, relation::{Register,LOCAL_LIMIT},law::generated,member::Member};
-broadcast use {crate::law::tail_contains, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_len};
+broadcast use {vstd::seq_lib::lemma_seq_concat_contains_all_elements, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_len};
 impl View for Agenda {
     type V=Facts;
     closed spec fn view(&self)->Facts { ISet::new(|x:Fact| self.pending@.contains(x)) }

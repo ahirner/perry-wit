@@ -241,8 +241,6 @@ impl Index {
             };
             proof_decl! {
                 assert(item==xs[j as int]);
-                assert(ids.take(j+1).drop_last() =~= ids.take(j as int));
-                assert(ids.take(j+1).last()==arm(item));
                 assert(xs.take(j+1) =~= xs.take(j as int).push(item));
             }
         }

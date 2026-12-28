@@ -40,7 +40,6 @@ impl Transfer {
     }
     pub(super) closed spec fn scheduled(self,z:Self,out:Option<Reader>)->bool {
         &&& z.facts() =~= self.facts() && z.ready.sound() && self.ready.fifo(z.ready,out)
-        &&& match out { Some(r)=>self.ready@.contains(r) && z.ready@ =~= self.ready@.remove(r), None=>self.ready@ =~= ISet::empty() }
     }
     pub(super) closed spec fn observed(self,z:Self,i:Slot,r:Reader,t:&TypeTable,a:Seq<Ty>,out:Evidence)->bool {
         &&& self.index@==z.index@ && z.listens(i,r) && self.ready==z.ready

@@ -121,9 +121,12 @@ impl Inspection {
         self.read(name, Member(Data, Property::Element))
     }
     fn ty(&mut self, name: &str) -> Ty {
-        self.locals[name]
-            .iter()
-            .fold(Ty::BOTTOM, |t, v| self.types.join(t, v.ty))
+        let values = &self.locals[name];
+        if values.is_empty() {
+            return Ty::BOTTOM;
+        }
+        let members: Vec<_> = values.iter().map(|v| v.ty).collect();
+        self.types.union(&members)
     }
     fn work(&self) -> [usize; 3] {
         [

@@ -22,11 +22,11 @@ mod tests {
         assert_eq!(u1, u2);
 
         let u3 = table.union(&[u1, Ty::VOID]);
-        let u4 = table.join(Ty::VOID, u2);
+        let u4 = table.union(&[Ty::VOID, u2]);
         assert_eq!(u3, u4);
 
-        assert_eq!(table.join(Ty::BOTTOM, Ty::NUMBER), Ty::NUMBER);
-        assert_eq!(table.join(Ty::NUMBER, Ty::NEVER), Ty::NUMBER);
+        assert_eq!(table.union(&[Ty::BOTTOM, Ty::NUMBER]), Ty::NUMBER);
+        assert_eq!(table.union(&[Ty::NUMBER, Ty::NEVER]), Ty::NUMBER);
 
         let absent = table.union(&[Ty::NULL, Ty::VOID]);
         assert_eq!(
@@ -88,8 +88,8 @@ mod tests {
         let pending = table.promise_rejecting(Ty::NULL, Ty::NUMBER);
         let resolved = table.promise_rejecting(nullable, Ty::STRING);
         let joined = table.promise_rejecting(nullable, u1);
-        let both = table.join(pending, resolved);
-        assert_eq!(table.join(resolved, pending), both);
+        let both = table.union(&[pending, resolved]);
+        assert_eq!(table.union(&[resolved, pending]), both);
         let (values, reasons): (Vec<_>, Vec<_>) = table
             .alternatives(&both)
             .iter()

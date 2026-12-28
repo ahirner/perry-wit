@@ -13,17 +13,6 @@ pub broadcast proof fn inserts<T>(s: Seq<T>, i: int, x: T)
     }
 }
 
-pub broadcast proof fn tail_contains<T>(s: Seq<T>, x: T)
-    requires s.len() > 0,
-    ensures
-        s.contains(x) <==> #[trigger] s.subrange(1, s.len() as int).contains(x) || x==s[0],
-        s.no_duplicates() ==> (s.subrange(1, s.len() as int).contains(x) <==> s.contains(x) && x!=s[0]),
-{
-    let t = s.subrange(1, s.len() as int);
-    if s.contains(x) && x != s[0] { assert(t[s.index_of(x) - 1] == x); }
-    if t.contains(x) { assert(s[t.index_of(x) + 1] == x); }
-}
-
 pub broadcast proof fn word_quotient(n: int, d: int)
     requires d == 8 || d == 16,
     ensures #[trigger] (n / d) == if d == 16 { n / 16 } else { n / 8 },

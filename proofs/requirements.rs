@@ -1,6 +1,6 @@
 use crate::{law::{Order,least},worklist::with};
 verus! {
-broadcast use { crate::law::dominated, crate::law::reflexive, vstd::seq_lib::lemma_seq_contains_after_push, crate::law::tail_contains };
+broadcast use { crate::law::dominated, crate::law::reflexive, vstd::seq_lib::lemma_seq_contains_after_push };
 impl Queue {
     pub(super) closed spec fn jobs(self)->Seq<Job> {self.pending.order()}
     pub(super) closed spec fn waiting(self)->Seq<(usize,usize)> {self.waiting.order()}

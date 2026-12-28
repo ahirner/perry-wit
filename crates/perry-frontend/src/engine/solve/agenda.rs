@@ -70,7 +70,7 @@ impl Agenda {
     pub(super) fn take(&mut self) -> Option<Fact> {
         let v = self.pending.pop_front();
         proof_decl! {
-            if v is Some {assert(self.pending@ =~= old(self).pending@.skip(1));}
+            if let Some(f)=v {assert(old(self).pending@ =~= seq![f]+self.pending@);}
         }
         v
     }
