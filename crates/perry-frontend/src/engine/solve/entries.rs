@@ -24,7 +24,7 @@ impl Program<'_, '_> {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        self.enter(graph, TemplateId::INIT, None)?;
+        self.enter(graph, TemplateId::INIT)?;
         roots
             .into_iter()
             .map(|w| w.try_map(|decl, t| t.try_map(|id| self.entry(graph, decl, id))))
@@ -59,22 +59,15 @@ impl Program<'_, '_> {
             ExportDeclaration::Source(_) => None,
             ExportDeclaration::Destructor(_) => unimplemented!("resource destructor"),
         };
-        let dynamic;
-        let params = match contract {
-            Some(c) => self.types.ty_slice(c.params),
-            None => {
-                dynamic = vec![Ty::DYNAMIC; self.code[callee.index()].parameters.len()];
-                &dynamic
-            }
-        };
-        if !adapter.adapt(self.types, callee, params) {
+        let n = self.code[callee.index()].parameters.len();
+        if !adapter.adapt(self.types, callee, contract, n) {
             return Err(Diagnostic::internal("export exceeds register limit"));
         }
         let id = TemplateId(
             u32::try_from(self.code.len()).map_err(|_| Diagnostic::internal("template limit"))?,
         );
         self.code.push(adapter);
-        Ok(graph.enter(id, contract))
+        Ok(graph.frames.allocate(id))
     }
 }
 

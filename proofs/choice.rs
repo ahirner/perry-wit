@@ -40,7 +40,6 @@ impl TypeTable {
         match body {
             Body::Values(c,r)=>k is Tagged && self.collected(k,s,match r {Some(p)=>seq![p],None=>seq![]},c@,seq![]),
             Body::Functions(f)=>k is Callable && self.collected(k,s,seq![],seq![],f@),
-            Body::One(_)=>false,
             _=> k is Record && exists |r:Seq<PropertiesId>| #[trigger] self.collected(k,s,r,seq![],seq![]) &&
                 match body {
                     Body::Record(v)=>self.product(r,v) && !self.distinct_tags(r,free),
@@ -76,11 +75,8 @@ impl TypeTable {
         &&& match out.storage {
             Storage::Empty(a)=>v.present.is_none() && v.reads(Values{present:None,absent:a,missing:false}),
             Storage::General=>v.present.is_some() && single.is_none() && !self.supported(c,s),
-            Storage::Present(body,a)=>v.present.is_some() && v.reads(Values{present:v.present,absent:a,missing:false}) &&
-                match single {
-                    Some(t)=>body==Body::One(t),
-                    None=>self.combination(c,s,free,body),
-                }
+            Storage::One(t,a)=>v.present.is_some() && v.reads(Values{present:v.present,absent:a,missing:false}) && single==Some(t),
+            Storage::Composite(body,a)=>v.present.is_some() && v.reads(Values{present:v.present,absent:a,missing:false}) && single.is_none() && self.combination(c,s,free,*body)
         }
     }
 }

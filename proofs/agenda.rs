@@ -118,7 +118,7 @@ impl<'a> Dispatch<'a> {
         forall |j:int| 0<=j<n ==> (#[trigger] self.at(i,j)).accepts(self.at(i,j).count(),z)
     }
     spec fn requested(self,i:int,z:Facts)->bool {
-        i<self.contracts@.len() && (self.contracts@[i] matches Some(c) && self.types.form(c.result) is Array) ==>
+        (self.summary(i).contract matches Some(c) && self.types.form(c.result) is Array) ==>
             z.contains(Fact::Consume(Slot((i as u32,(u32::MAX-2) as u32)),Use::Select(Key::Fixed(Property::Element),
                 Part::Data,Port::Read(Slot((i as u32,(u32::MAX-5) as u32))))))
     }
@@ -130,7 +130,7 @@ impl<'a> Dispatch<'a> {
         generated(q,r,|z:Facts|forall |i:int| 0<=i<n ==> #[trigger] self.includes(i,self.summary(i).calls@.len(),z))
     }
     pub(super) open spec fn ready(self)->bool {
-        &&& self.contracts@.len()<=self.frames.items@.len()<=u32::MAX+1
+        &&& self.frames.items@.len()<=u32::MAX+1
         &&& self.frames.known(self.code@) && self.frames.targets@.len()<=usize::MAX
         &&& exists |m:Seq<bool>,b| #[trigger] self.frames.expanded(self.code@,m,b,self.frames.items@.len() as int,0)
         &&& forall |i:int| 0<=i<self.code@.len() ==> (#[trigger] self.code@[i]).defined()

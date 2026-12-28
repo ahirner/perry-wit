@@ -88,12 +88,7 @@ pub(crate) fn analyze<'r>(
 }
 
 impl<'h> Program<'h, '_> {
-    fn enter(
-        &mut self,
-        graph: &mut Kernel,
-        template: TemplateId,
-        contract: Option<Contract>,
-    ) -> Result<InstanceId> {
+    fn enter(&mut self, graph: &mut Kernel, template: TemplateId) -> Result<InstanceId> {
         while let Some(view) = self.index.pending(self.code.len()) {
             self.code.push(input::summarize(
                 self.ctx,
@@ -102,7 +97,7 @@ impl<'h> Program<'h, '_> {
                 view,
             )?);
         }
-        Ok(graph.enter(template, contract))
+        Ok(graph.frames.allocate(template))
     }
 
     fn emit<'r>(self, _closed: Closed<'_, 'r>) -> Result<crate::LoweredProgram<'r>> {

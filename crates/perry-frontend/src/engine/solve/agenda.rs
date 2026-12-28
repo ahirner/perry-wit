@@ -4,7 +4,6 @@ use super::{
     fact::{Datum, Fact, Use},
     member::{Key, Port},
     property::{Part, Property, Provenance, Value},
-    root::Contract,
     specialize::Frames,
 };
 use crate::engine::{
@@ -164,7 +163,6 @@ impl Invocation<'_> {
 
 pub(super) struct Dispatch<'a> {
     pub(super) frames: &'a Frames,
-    pub(super) contracts: &'a Vec<Option<Contract>>,
     pub(super) types: &'a TypeTable,
     pub(super) code: &'a [Summary],
 }
@@ -185,7 +183,7 @@ impl Dispatch<'_> {
             let body = &self.code[template.index()];
             proof_decl! { let ghost prev=q@; }
             Batch::Body(owner, body).append(q);
-            if matches!(self.contracts.get(i), Some(Some(c)) if matches!(self.types.kind(c.result),TyKind::Array(_)))
+            if matches!(body.contract, Some(c) if matches!(self.types.kind(c.result),TyKind::Array(_)))
             {
                 q.push(Fact::Consume(
                     owner.resolve(Place::Result),

@@ -62,7 +62,7 @@ impl Transfer {
         }
     }
     spec fn delivered(self,i:int,d:&Dispatch,free:Seq<bool>,out:FramePlan)->bool {
-        let c=if i<d.contracts@.len() {d.contracts@[i]} else {None};
+        let c=d.summary(i).contract;
         let t=d.types;
         let at=Slot((i as u32,(u32::MAX-2) as u32));
         let el=Slot((i as u32,(u32::MAX-5) as u32));

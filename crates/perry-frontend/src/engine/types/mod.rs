@@ -333,7 +333,7 @@ fn scalar_bounds_preserve_bits_and_context() {
     let no = types.boolean_literal(false);
     assert!(matches!(
         types.decide(&[yes], Need::Store, free).storage,
-        Storage::Present(Body::One(Ty::BOOLEAN), None)
+        Storage::One(Ty::BOOLEAN, None)
     ));
     let alternatives = types.union(&[yes, no]);
     assert_eq!(types.values(alternatives), types.values(Ty::BOOLEAN));
@@ -482,11 +482,11 @@ fn closed_results_require_a_discriminant_and_total_payloads() {
         },
     );
     let free = &[];
-    let Storage::Present(Body::Cases(cases), None) =
-        t.decide(t.alternatives(&ty), Need::Store, free).storage
+    let Storage::Composite(body, None) = t.decide(t.alternatives(&ty), Need::Store, free).storage
     else {
         panic!()
     };
+    let Body::Cases(cases) = *body else { panic!() };
     assert!(cases.contains(&(Label::Status(false), Some(Ty::STRING))));
     assert!(cases.contains(&(Label::Status(true), Some(Ty::NUMBER))));
 
@@ -503,7 +503,7 @@ fn closed_results_require_a_discriminant_and_total_payloads() {
         let row = t.object(&fields, None);
         assert!(matches!(
             t.decide(&[row, failure], Need::Store, free).storage,
-            Storage::Present(Body::Record(_), None)
+            Storage::Composite(body, None) if matches!(*body, Body::Record(_))
         ));
     }
 }
@@ -518,12 +518,13 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
     let right = types.object(&[label, id], None);
     let merged = |types: &mut TypeTable, a, b| {
         let joined = types.union(&[a, b]);
-        let Storage::Present(Body::Record(plan), None) = types
+        let Storage::Composite(body, None) = types
             .decide(types.alternatives(&joined), Need::Store, &[])
             .storage
         else {
             panic!("expected closed record storage")
         };
+        let Body::Record(plan) = *body else { panic!() };
         let fields = plan
             .fields
             .iter()

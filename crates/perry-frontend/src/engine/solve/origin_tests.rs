@@ -45,7 +45,7 @@ fn inspect(source: &str) -> Inspection {
     let mut types = TypeTable::new();
     let mut program = Program::new(&ctx, &source.bodies, &mut types);
     let mut graph = Kernel::default();
-    let owner = program.enter(&mut graph, TemplateId::INIT, None).unwrap();
+    let owner = program.enter(&mut graph, TemplateId::INIT).unwrap();
     let status = graph
         .close(&program.code, program.types, &program.index.capture_free)
         .unwrap();

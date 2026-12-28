@@ -3,6 +3,7 @@ use super::{
     body::{Effect, Summary},
     member::{Key, Member, Port},
     property::{Part, Property, Provenance, Value},
+    root::Contract,
 };
 use crate::engine::{
     relation::{LOCAL_LIMIT, Place, Register},
@@ -11,16 +12,30 @@ use crate::engine::{
 
 impl Summary {
     #[cfg_attr(verus_keep_ghost, verus_spec(ok=>requires old(self).requests@.len()==0,old(self).calls@.len()==0,old(self).effects@.len()==0,
-        ensures final(self).adapter(t,callee,params@,ok)))]
-    pub(super) fn adapt(&mut self, t: &TypeTable, callee: TemplateId, params: &[Ty]) -> bool {
-        let mut arguments = Vec::with_capacity(params.len());
-        let mut inputs = Vec::new();
-        inputs.extend_from_slice(params);
+        ensures ok ==> final(self).contract==contract,final(self).adapter(t,callee,params(contract,t,n),ok)))]
+    pub(super) fn adapt(
+        &mut self,
+        t: &TypeTable,
+        callee: TemplateId,
+        contract: Option<Contract>,
+        n: usize,
+    ) -> bool {
+        let mut inputs = match contract {
+            Some(c) => {
+                let mut v = Vec::new();
+                v.extend_from_slice(t.ty_slice(c.params));
+                v
+            }
+            None => vec![Ty::DYNAMIC; n],
+        };
+        let arity = inputs.len();
+        proof_decl! { assert(inputs@ =~= params(contract,t,n)); let ghost params=inputs@; }
+        let mut arguments = Vec::with_capacity(arity);
         let mut i = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
-            invariant params.len()<=inputs.len(),i<=inputs.len(),i<=LOCAL_LIMIT,self.calls@.len()==0,
-                (inputs@,self.effects@)==expansion(t,params@,i as nat),
-                arguments@==positions(params@.len(),i as nat),
+            invariant arity<=inputs.len(),i<=inputs.len(),i<=LOCAL_LIMIT,self.calls@.len()==0,
+                (inputs@,self.effects@)==expansion(t,params,i as nat),
+                arguments@==positions(params.len(),i as nat),
             decreases LOCAL_LIMIT-i
         ))]
         while i < inputs.len() {
@@ -28,7 +43,7 @@ impl Summary {
                 return false;
             }
             let reg = i as Register;
-            if i < params.len() {
+            if i < arity {
                 arguments.push(reg);
             }
             let ty = inputs[i];
@@ -89,7 +104,7 @@ impl Summary {
                     None => self.effects.push(Effect::Copy(child, Place::Local(reg))),
                 }
             }
-            proof_decl! {assert(arguments@ =~= positions(params@.len(),(i+1) as nat));}
+            proof_decl! {assert(arguments@ =~= positions(params.len(),(i+1) as nat));}
             i += 1;
         }
         if i >= LOCAL_LIMIT as usize {
@@ -98,6 +113,7 @@ impl Summary {
         self.requests = inputs;
         let result = self.call(callee, arguments, None);
         self.effects.push(Effect::Copy(result, Place::Result));
+        self.contract = contract;
         true
     }
 }

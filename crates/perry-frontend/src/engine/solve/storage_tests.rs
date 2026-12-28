@@ -84,7 +84,7 @@ fn nested_array_joins_reach_a_fixed_point_in_one_pass() {
 #[test]
 fn list_validation_uses_the_returned_alias_after_wrapper_writes() {
     use super::root::Conversion;
-    use crate::engine::types::{Access, Body, Storage};
+    use crate::engine::types::{Access, Storage};
     let mut resolve = wit_parser::Resolve::default();
     let pkg = resolve
         .push_str(
@@ -137,7 +137,7 @@ fn list_validation_uses_the_returned_alias_after_wrapper_writes() {
         assert_eq!(results.len(), graph.frames.items.len());
         let out = &results[1];
         assert_eq!(out.result.access, Access::Validate(list));
-        assert!(matches!(out.result.storage,Storage::Present(Body::One(t),None) if t==list));
+        assert!(matches!(out.result.storage,Storage::One(t,None) if t==list));
         assert_eq!(
             matches!(out.boundary, Some((_, Conversion::Identity))),
             direct,
@@ -149,7 +149,7 @@ fn list_validation_uses_the_returned_alias_after_wrapper_writes() {
 #[test]
 fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
     use super::root::Conversion;
-    use crate::engine::types::{Access, Body, Storage};
+    use crate::engine::types::{Access, Storage};
     let mut resolve = wit_parser::Resolve::default();
     let pkg = resolve
         .push_str(
@@ -210,14 +210,12 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
         .unwrap();
     let argument = &results[declared].registers[0];
     assert_eq!(argument.access, Access::Guard(Ty::NUMBER));
-    assert!(
-        matches!(argument.storage,Storage::Present(Body::One(t),None) if t==types.ty_slice(*params)[0])
-    );
+    assert!(matches!(argument.storage,Storage::One(t,None) if t==types.ty_slice(*params)[0]));
     let read = &results[2];
     let optional = types.union(&[Ty::NULL, Ty::STRING]);
     assert_eq!(read.result.access, Access::Validate(optional));
     assert!(matches!(
         read.result.storage,
-        Storage::Present(Body::One(Ty::STRING), Some(crate::Absence::Null))
+        Storage::One(Ty::STRING, Some(crate::Absence::Null))
     ));
 }

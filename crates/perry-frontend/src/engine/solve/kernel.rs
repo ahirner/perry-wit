@@ -1,8 +1,8 @@
 use super::{
-    InstanceId, TemplateId, TypeTable,
+    TypeTable,
     agenda::{Agenda, Dispatch},
     body::Summary,
-    root::{Contract, FramePlan},
+    root::FramePlan,
     specialize::{Expansion, Frames},
     transfer::Transfer,
 };
@@ -11,7 +11,6 @@ use super::{
 pub(super) struct Kernel {
     #[cfg(test)]
     pub(super) fixture: u32,
-    contracts: Vec<Option<Contract>>,
     pub(super) frames: Frames,
     pub(super) agenda: Agenda,
     pub(super) rows: Transfer,
@@ -23,13 +22,6 @@ pub(super) enum Closure {
 }
 
 impl Kernel {
-    #[cfg_attr(verus_keep_ghost, verus_spec(id=>requires old(self).can_enter(),
-        ensures old(self).introduced(*final(self),template,contract,id)))]
-    pub(super) fn enter(&mut self, template: TemplateId, contract: Option<Contract>) -> InstanceId {
-        self.contracts.push(contract);
-        self.frames.allocate(template)
-    }
-
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires old(self).ready(code@,types),
         ensures old(self).completed(*final(self),code,types,free@,out)
@@ -45,7 +37,6 @@ impl Kernel {
         }
         let dispatch = Dispatch {
             frames: &self.frames,
-            contracts: &self.contracts,
             types,
             code,
         };

@@ -1,5 +1,8 @@
 verus! {
 use crate::body::Call;
+pub(super) open spec fn params(c:Option<Contract>,t:&TypeTable,n:usize)->Seq<Ty> {
+    match c {Some(w)=>t.members(w.params),None=>Seq::new(n as nat,|_:int| Ty::DYNAMIC)}
+}
 type Tree=(Seq<Ty>,Seq<Effect>);
 type Child=(Ty,Option<Property>,bool);
 spec fn children(t:&TypeTable,x:Ty)->Seq<Child> {

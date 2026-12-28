@@ -2,7 +2,6 @@ use super::{FuncIdentity, PropertiesId, Record, Ty, TyKind, TypeTable, represent
 use perry_mir::{Absence, TypeOf, domain::Class};
 
 pub(crate) enum Body {
-    One(Ty),
     Record(Record),
     Values(Vec<TypeOf>, Option<PropertiesId>),
     Cases(Vec<Branch>),
@@ -11,7 +10,8 @@ pub(crate) enum Body {
 
 pub(crate) enum Storage {
     Empty(Option<Absence>),
-    Present(Body, Option<Absence>),
+    One(Ty, Option<Absence>),
+    Composite(Box<Body>, Option<Absence>),
     General,
 }
 
@@ -43,23 +43,24 @@ impl TypeTable {
         let storage = match read.present {
             None => Storage::Empty(read.absent),
             Some(b) => {
-                let body = match b.class {
-                    Class::Boolean => Some(Body::One(Ty::BOOLEAN)),
-                    Class::Int32 => Some(Body::One(Ty::INT32)),
-                    Class::Number => Some(Body::One(Ty::NUMBER)),
-                    Class::String => Some(Body::One(Ty::STRING)),
-                    Class::BigInt => Some(Body::One(Ty::BIGINT)),
-                    Class::Dynamic | Class::Open => None,
-                    Class::Callable | Class::Tagged => self.combined(b.class, arms, free),
+                let single = match b.class {
+                    Class::Boolean => Some(Ty::BOOLEAN),
+                    Class::Int32 => Some(Ty::INT32),
+                    Class::Number => Some(Ty::NUMBER),
+                    Class::String => Some(Ty::STRING),
+                    Class::BigInt => Some(Ty::BIGINT),
+                    Class::Dynamic | Class::Open | Class::Callable | Class::Tagged => None,
                     _ => match b.refinement {
-                        Some(i) => Some(Body::One(Ty::from_refinement(i))),
-                        None if b.class == Class::Record => self.combined(b.class, arms, free),
+                        Some(i) => Some(Ty::from_refinement(i)),
                         None => None,
                     },
                 };
-                match body {
-                    Some(body) => Storage::Present(body, read.absent),
-                    None => Storage::General,
+                if let Some(t) = single {
+                    Storage::One(t, read.absent)
+                } else if let Some(body) = self.combined(b.class, arms, free) {
+                    Storage::Composite(Box::new(body), read.absent)
+                } else {
+                    Storage::General
                 }
             }
         };
@@ -78,6 +79,9 @@ impl TypeTable {
         self.supported(payload,arms@) ==> out.is_some()
     ))]
     fn combined(&self, payload: Class, arms: &[Ty], free: &[bool]) -> Option<Body> {
+        if !matches!(payload, Class::Callable | Class::Tagged | Class::Record) {
+            return None;
+        }
         let mut records: Vec<PropertiesId> = Vec::new();
         let mut cases: Vec<TypeOf> = Vec::new();
         let mut functions: Vec<FuncIdentity> = Vec::new();

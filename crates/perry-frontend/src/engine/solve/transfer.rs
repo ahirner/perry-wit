@@ -4,7 +4,7 @@ use super::{
     fact::{Datum, Fact},
     index::{Evidence, Index},
     property::{Provenance, Value},
-    root::{Contract, Conversion, FramePlan},
+    root::{Conversion, FramePlan},
 };
 
 use crate::engine::relation::Place;
@@ -128,7 +128,8 @@ impl Transfer {
         ))]
         for i in 0..d.frames.items.len() {
             let owner = InstanceId(i as u32);
-            let requests = &d.code[d.frames.items[i].index()].requests;
+            let summary = &d.code[d.frames.items[i].index()];
+            let requests = &summary.requests;
             let mut registers = Vec::with_capacity(requests.len());
             #[cfg_attr(verus_keep_ghost,verus_spec(invariant
                 old(self).handoff(*self,d,free@,plans@),
@@ -147,7 +148,7 @@ impl Transfer {
                 proof_decl! { assert(t.decided(arms@,need,free@,decision)); }
                 registers.push(decision);
             }
-            let contract = d.contracts.get(i).copied().unwrap_or(None);
+            let contract = summary.contract;
             let slot = owner.resolve(Place::Result);
             let need = match contract {
                 Some(c) => Need::Wit(c.result),

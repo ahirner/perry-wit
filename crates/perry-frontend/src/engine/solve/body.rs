@@ -19,6 +19,7 @@ pub(super) enum Effect {
 
 #[derive(Default)]
 pub(super) struct Summary {
+    pub(super) contract: Option<super::root::Contract>,
     pub(super) requests: Vec<Ty>,
     pub(super) parameters: Vec<Register>,
     pub(super) rest: Option<Register>,
