@@ -76,6 +76,22 @@ pub trait Order: Sized + Structural {
 pub open spec fn least<T: Order>(a: T, b: T, j: T) -> bool {
     a.le(j) && b.le(j) && forall |u: T| a.le(u) && b.le(u) ==> #[trigger] j.le(u)
 }
+pub open spec fn sup<A,T:Order>(s:Seq<A>, f:spec_fn(A)->T, x:T) -> bool {
+    forall |u:T| #[trigger] x.le(u) <==> (forall |a:A| #[trigger] s.contains(a) ==> f(a).le(u))
+}
+pub proof fn fold<A,T:Order>(s:Seq<A>,f:spec_fn(A)->T,a:A,x:T,y:T)
+    requires sup(s,f,x), least(x,f(a),y),
+    ensures sup(s.push(a),f,y)
+{
+    broadcast use vstd::seq_lib::lemma_seq_contains_after_push;
+    let t=s.push(a);
+    assert forall |u:T| #[trigger] y.le(u) <==> (forall |b:A| #[trigger] t.contains(b) ==> f(b).le(u)) by {
+        x.ordered(y,u);
+        f(a).ordered(y,u);
+        assert(t.contains(a));
+        assert forall |b:A| #[trigger] s.contains(b) implies t.contains(b) by {}
+    }
+}
 pub broadcast proof fn dominated<T: Order>(a: T, b: T, j: T)
     requires #[trigger] least(a, b, j),
     ensures a.le(b) <==> j == b, b.le(a) <==> j == a,

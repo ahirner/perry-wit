@@ -29,8 +29,8 @@ Direct calls and ordinary member effects run to closure for a subset of HIR. Exp
 | [Common bound](values.rs) | R3 | [Observation](kind.rs) classifies each stored type, retaining the literal or layout ID. Folding the alternatives yields the least common bound. An integer double must fit i32 and preserve the sign of zero. | The classifier takes the stored kind and its ID. It does not resolve source names or authorize arithmetic rewrites. |
 | [Record fields](records.rs) | R3 | For supplied closed shapes, `merge_records` includes every key once. Each key retains its possible values, omissions and read-only constraints. Following a finite path through its alternatives reaches exactly the leaves reachable from the original rows, even on a cyclic graph. | The selector supplies closed record alternatives. Field and type IDs must refer to immutable entries. Generating field loads remains open. |
 | [Closed cases](representation.rs) | R3 | Every live field is required. Distinct string labels use `tag` and `val`. `ok: true` selects `value` and `ok: false` selects `error`. A case encodes exactly the payload of its source row. | Given the interned shape and capture-free bitmap. WIT projection, construction and runtime validation remain open. |
-| [Union representation](choice.rs) | R3 | `TypeTable::plan` takes the least bound of normalized arms. Each present scalar has its carrier. Each missing state survives. Mixed values with distinct tags, known functions and closed variants with distinct labels retain their alternatives. Widening to unknown selects general storage. | The caller supplies normalized alternatives and capture evidence. The graph and MIR consumer remain unconnected. |
-| [Boundary policy](domain.rs) | R2 | Empty observations stay pending. Direct guest access requires inclusion. WIT access requires validation. | Selection of the requested view, guard execution and boundary validation remain open. |
+| [Union representation](choice.rs) | R3 | `TypeTable::decide` takes the least bound of normalized arms. Each present scalar has its carrier. Each missing state survives. Mixed values with distinct tags, known functions and closed variants with distinct labels retain their alternatives. Widening to unknown selects general storage. | The caller supplies normalized alternatives and capture evidence. The graph and MIR consumer remain unconnected. |
+| [Boundary policy](choice.rs) | R3 | Empty guest observations stay pending. A direct guest use requires a covering arm for every alternative. A guarded use retains its requested type. Every WIT request selects validation against the declared type. | Selection of the requested view, guard execution and boundary validation remain open. |
 | [Absence tests](absence.rs) | R2 | A branch retains exactly the admitted states consistent with its test. Strict tests group omitted values with `undefined`. Loose tests also include `null`. | MIR supplies the input states and the branch outcome. |
 
 ### Representation
@@ -171,8 +171,8 @@ These are checks on the named operations. The last column names the contract exp
 | `fits_i32` | Accept the next larger exponent | Common bound |
 | `TypeTable::case` | Exchange success and failure, make an optional payload mandatory or accept a broad boolean | Closed cases |
 | `TypeTable::combined` | Drop a closed record, function or string alternative | Union representation |
-| `Values::layout` | Discard the tagged or shared carrier decision | Union representation |
-| `Values::access` | Treat a nonempty input as pending | Boundary policy |
+| `TypeTable::decide` | Lose absence or assign a scalar to an open value | Union representation |
+| `TypeTable::decide` | Compare only the common bounds, bypass validation or validate the wrong type | Boundary policy |
 | `Elements::capacity` | Omit the header from the limit | Array capacity |
 | `ArrayExtent::dense` | Accept an unknown extent | Dense arrays |
 | `StringUnit::extend` | Truncate the total to 32 bits before comparing it | String length |

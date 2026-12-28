@@ -1,10 +1,7 @@
 use super::{
     BitSet, FuncIdentity, PropertiesId, Record, Ty, TyKind, TypeTable, representation::Branch,
 };
-use perry_mir::{
-    Absence, TypeOf,
-    domain::{Layout, Payload},
-};
+use perry_mir::{Absence, TypeOf, domain::Class};
 
 pub(crate) enum Body {
     One(Ty),
@@ -14,59 +11,75 @@ pub(crate) enum Body {
     Functions(Vec<FuncIdentity>),
 }
 
-pub(crate) struct UnionPlan {
-    pub(crate) body: Body,
-    pub(crate) absent: Option<Absence>,
+pub(crate) enum Storage {
+    Empty(Option<Absence>),
+    Present(Body, Option<Absence>),
+    General,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Need {
+    Store,
+    Guest(Ty),
+    Wit(Ty),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Access {
+    Pending,
+    Direct,
+    Guard(Ty),
+    Validate(Ty),
+}
+
+pub(crate) struct Decision {
+    pub(crate) storage: Storage,
+    pub(crate) access: Access,
 }
 
 impl TypeTable {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
-        exists |v:Values,l:Layout| self.envelope(arms@,v) && v.stores(l) && self.chosen(arms@,free@,l,out)
-    ))]
-    pub(crate) fn plan(&self, arms: &[Ty], free: &BitSet) -> UnionPlan {
-        let general = UnionPlan {
-            body: Body::One(Ty::DYNAMIC),
-            absent: None,
-        };
-        let (payload, absent) = match self.representation(arms) {
-            Layout::Pending => {
-                return UnionPlan {
-                    body: Body::One(Ty::NEVER),
-                    absent: None,
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.decided(arms@,need,free@,out)))]
+    pub(crate) fn decide(&self, arms: &[Ty], need: Need, free: &BitSet) -> Decision {
+        let seen = self.enclose(arms);
+        let read = seen.read();
+        let storage = match read.present {
+            None => Storage::Empty(read.absent),
+            Some(b) => {
+                let body = match b.class {
+                    Class::Boolean => Some(Body::One(Ty::BOOLEAN)),
+                    Class::Int32 => Some(Body::One(Ty::INT32)),
+                    Class::Number => Some(Body::One(Ty::NUMBER)),
+                    Class::String => Some(Body::One(Ty::STRING)),
+                    Class::BigInt => Some(Body::One(Ty::BIGINT)),
+                    Class::Dynamic | Class::Open => None,
+                    Class::Callable | Class::Tagged => self.combined(b.class, arms, free),
+                    _ => match b.refinement {
+                        Some(i) => Some(Body::One(Ty::from_refinement(i))),
+                        None if b.class == Class::Record => self.combined(b.class, arms, free),
+                        None => None,
+                    },
                 };
-            }
-            Layout::General => return general,
-            Layout::Absent(a) => {
-                return UnionPlan {
-                    body: Body::One(Ty::NEVER),
-                    absent: Some(a),
-                };
-            }
-            Layout::Present(payload, absent) => (payload, absent),
-        };
-        let body = match payload {
-            Payload::Boolean => Body::One(Ty::BOOLEAN),
-            Payload::Int32 => Body::One(Ty::INT32),
-            Payload::Number => Body::One(Ty::NUMBER),
-            Payload::String => Body::One(Ty::STRING),
-            Payload::BigInt => Body::One(Ty::BIGINT),
-            Payload::Exact(id) => Body::One(Ty::from_refinement(id)),
-            Payload::Shared => return general,
-            kind => {
-                let Some(body) = self.combined(kind, arms, free) else {
-                    return general;
-                };
-                body
+                match body {
+                    Some(body) => Storage::Present(body, read.absent),
+                    None => Storage::General,
+                }
             }
         };
-        UnionPlan { body, absent }
+        let access = match need {
+            Need::Wit(t) => Access::Validate(t),
+            _ if seen == perry_mir::domain::Values::EMPTY => Access::Pending,
+            Need::Guest(t) if !self.covers(t, arms) => Access::Guard(t),
+            _ => Access::Direct,
+        };
+        proof_decl! { assert(self.picks(arms@,need,free@,seen,Decision{storage,access})); }
+        Decision { storage, access }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
         out matches Some(body) ==> self.combination(payload,arms@,free@,body),
-        self.supported(payload,arms@,free@) ==> out.is_some()
+        self.supported(payload,arms@) ==> out.is_some()
     ))]
-    fn combined(&self, payload: Payload, arms: &[Ty], free: &BitSet) -> Option<Body> {
+    fn combined(&self, payload: Class, arms: &[Ty], free: &BitSet) -> Option<Body> {
         let mut records: Vec<PropertiesId> = Vec::new();
         let mut cases: Vec<(TypeOf, Ty)> = Vec::new();
         let mut functions: Vec<FuncIdentity> = Vec::new();
@@ -78,18 +91,7 @@ impl TypeTable {
             let kind = self.kind(item);
             proof_decl! {
                 let ghost prefix=arms@.take(i as int);
-                let ghost next=arms@.take(i+1);
-                assert(next =~= prefix.push(item));
                 assert(arms@.contains(item));
-                assert(next.contains(item));
-                assert forall |p| #[trigger] cases@.contains(p) implies exists |t| #[trigger] next.contains(t) && self.tag(t)==Some(p) by {
-                    let ghost t=choose |t| #[trigger] prefix.contains(t) && self.tag(t)==Some(p);
-                    assert(next.contains(t));
-                }
-                assert forall |p| #[trigger] records@.contains(p) implies exists |t| #[trigger] next.contains(t) && self.form(t)==(TyKind::Object{props:p,index:None}) by {
-                    let ghost t=choose |t| #[trigger] prefix.contains(t) && self.form(t)==(TyKind::Object{props:p,index:None});
-                    assert(next.contains(t));
-                }
             }
             if matches!(
                 kind,
@@ -98,13 +100,13 @@ impl TypeTable {
                 continue;
             }
             match (payload, kind) {
-                (Payload::Records, TyKind::Object { props, index: None }) => {
+                (Class::Record, TyKind::Object { props, index: None }) => {
                     if !records.contains(&props) {
                         records.push(props);
                     }
                 }
-                (Payload::Functions, TyKind::Func(f)) => functions.push(f),
-                (Payload::Tags, _) => {
+                (Class::Callable, TyKind::Func(f)) => functions.push(f),
+                (Class::Tagged, _) => {
                     let pair = match kind {
                         TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 => {
                             (TypeOf::Number, Ty::NUMBER)
@@ -121,7 +123,8 @@ impl TypeTable {
                     if !insert_case(&mut cases, pair) {
                         proof_decl! {
                             let ghost q=choose |q| #[trigger] old_cases.contains(q) && q.0==pair.0 && q!=pair;
-                            let ghost t=choose |t| #[trigger] prefix.contains(t) && self.tag(t)==Some(q);
+                            let ghost j=prefix.map_values(|t:Ty|self.tag(t)).index_of(Some(q));
+                            let ghost t=prefix[j];
                             assert(arms@.contains(t));
                         }
                         return None;
@@ -130,11 +133,10 @@ impl TypeTable {
                 _ => return None,
             }
         }
-        proof_decl! { assert(arms@.take(arms@.len() as int)==arms@); }
         match payload {
-            Payload::Functions => Some(Body::Functions(functions)),
-            Payload::Tags => Some(Body::Values(cases)),
-            Payload::Records => {
+            Class::Callable => Some(Body::Functions(functions)),
+            Class::Tagged => Some(Body::Values(cases)),
+            Class::Record => {
                 proof_decl! { assert(self.collected(payload,arms@,records@,seq![],seq![])); }
                 if let Some(tags) = self.disjoint_cases(&records, free) {
                     Some(Body::Cases(tags))

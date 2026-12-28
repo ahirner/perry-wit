@@ -13,7 +13,10 @@ impl TypeTable {
         exists |j:int| 0<=j<s.len() && self.admits_type(a,#[trigger] s[j])
     }
     pub(crate) closed spec fn includes(&self,wide:Ty,narrow:Ty)->bool {
-        forall |i:int| 0<=i<self.atoms(narrow).len() ==> self.accepts_atom(self.atoms(wide),#[trigger] self.atoms(narrow)[i])
+        self.accepts(wide,self.atoms(narrow))
+    }
+    pub(crate) closed spec fn accepts(&self,wide:Ty,s:Seq<Ty>)->bool {
+        forall |i:int| 0<=i<s.len() ==> self.accepts_atom(self.atoms(wide),#[trigger] s[i])
     }
 }
 impl crate::adapters::TypeData {

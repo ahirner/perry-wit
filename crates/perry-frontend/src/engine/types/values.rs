@@ -1,8 +1,5 @@
 use super::{Ty, TyKind, TypeTable};
-use perry_mir::{
-    domain::{Layout, Values},
-    join::Monotone,
-};
+use perry_mir::{domain::Values, join::Monotone};
 
 impl Ty {
     /// An empty slot has no evidence against any contextual type.
@@ -29,13 +26,8 @@ impl TypeTable {
         self.enclose(self.alternatives(&ty))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures exists |v:Values| #[trigger] self.envelope(variants@,v) && v.stores(out)))]
-    pub(crate) fn representation(&self, variants: &[Ty]) -> Layout {
-        self.enclose(variants).layout()
-    }
-
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.envelope(variants@,out)))]
-    fn enclose(&self, variants: &[Ty]) -> Values {
+    pub(super) fn enclose(&self, variants: &[Ty]) -> Values {
         let mut current = Values::EMPTY;
         #[cfg(verus_keep_ghost)]
         proof_decl! { crate::domain::bounds(); }
@@ -45,11 +37,11 @@ impl TypeTable {
             let observation = self.kind(item).observation(item);
             let joined = current.join(observation);
             #[cfg(verus_keep_ghost)]
-            proof_decl! { self.enlarge(variants@,i as int,current,observation,joined); }
+            proof_decl! {
+                fold(variants@.take(i as int), |a:Ty| self.bound(a), item, current, joined);
+            }
             current = joined;
         }
-        #[cfg(verus_keep_ghost)]
-        proof_decl! { assert(variants@.take(variants@.len() as int)==variants@); }
         current
     }
 }

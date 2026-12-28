@@ -89,44 +89,6 @@ impl Monotone for Values {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Access {
-    Pending,
-    Direct,
-    Guard,
-    Validate,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Boundary {
-    Guest,
-    Wit,
-}
-
-/// Only structural combinations require a second witness (a field product,
-/// disjoint tags, or one shared carrier for every reference).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Payload {
-    Boolean,
-    Int32,
-    Number,
-    String,
-    BigInt,
-    Exact(u32),
-    Records,
-    Tags,
-    Functions,
-    Shared,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Layout {
-    Pending,
-    General,
-    Absent(Absence),
-    Present(Payload, Option<Absence>),
-}
-
 impl Values {
     pub const EMPTY: Self = Self {
         present: None,
@@ -162,49 +124,6 @@ impl Values {
             Self::UNKNOWN
         } else {
             self.join(incoming)
-        }
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.stores(out)))]
-    pub fn layout(self) -> Layout {
-        let v = self.read();
-        let Some(bound) = v.present else {
-            return match v.absent {
-                Some(a) => Layout::Absent(a),
-                None => Layout::Pending,
-            };
-        };
-        let payload = match bound.class {
-            Class::Open | Class::Dynamic => return Layout::General,
-            Class::Boolean => Payload::Boolean,
-            Class::Int32 => Payload::Int32,
-            Class::Number => Payload::Number,
-            Class::String => Payload::String,
-            Class::BigInt => Payload::BigInt,
-            Class::Tagged => Payload::Tags,
-            Class::Callable => Payload::Functions,
-            _ => match bound.refinement {
-                Some(id) => Payload::Exact(id),
-                None => match bound.class {
-                    Class::Record => Payload::Records,
-                    Class::List | Class::Promise => Payload::Shared,
-                    _ => return Layout::General,
-                },
-            },
-        };
-        Layout::Present(payload, v.absent)
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.permits(request,boundary,out)))]
-    pub fn access(self, request: Self, boundary: Boundary) -> Access {
-        if self == Self::EMPTY {
-            Access::Pending
-        } else if matches!(boundary, Boundary::Wit) {
-            Access::Validate
-        } else if self.is_subset_of(request) {
-            Access::Direct
-        } else {
-            Access::Guard
         }
     }
 }

@@ -8,7 +8,7 @@ mod literals;
 mod records;
 pub(crate) use records::Record;
 mod representation;
-pub(crate) use choice::{Body, UnionPlan};
+pub(crate) use choice::{Access, Body, Decision, Need, Storage};
 mod unions;
 mod values;
 use perry_mir::join::Monotone;
@@ -405,22 +405,21 @@ impl TypeTable {
 
 #[test]
 fn scalar_bounds_preserve_bits_and_context() {
-    use perry_mir::domain::{Access, Boundary, Values};
+    use perry_mir::domain::Values;
+    let free = &BitSet::default();
     let mut types = TypeTable::new();
     let yes = types.boolean_literal(true);
     let no = types.boolean_literal(false);
     assert!(matches!(
-        types.plan(&[yes], &BitSet::default()).body,
-        Body::One(Ty::BOOLEAN)
+        types.decide(&[yes], Need::Store, free).storage,
+        Storage::Present(Body::One(Ty::BOOLEAN), None)
     ));
     let alternatives = types.join(yes, no);
     assert_eq!(types.values(alternatives), types.values(Ty::BOOLEAN));
     assert_eq!(types.union(&[no, yes, no]), alternatives);
     assert_ne!(types.values(yes), types.values(Ty::BOOLEAN));
     assert_eq!(
-        types
-            .values(yes)
-            .access(types.values(Ty::BOOLEAN), Boundary::Guest),
+        types.decide(&[yes], Need::Guest(Ty::BOOLEAN), free).access,
         Access::Direct
     );
     assert!(!types.covers_alternatives(yes, no));
@@ -451,21 +450,19 @@ fn scalar_bounds_preserve_bits_and_context() {
         let fits = bound == Ty::INT32;
         assert_eq!(types.covers_alternatives(Ty::INT32, value), fits);
         assert_ne!(types.values(bound), types.values(value));
-        let access = |ty| {
-            types
-                .values(value)
-                .access(types.values(ty), Boundary::Guest)
-        };
+        let access = |ty| types.decide(&[value], Need::Guest(ty), free).access;
         assert_eq!(
             access(Ty::INT32),
-            if fits { Access::Direct } else { Access::Guard }
+            if fits {
+                Access::Direct
+            } else {
+                Access::Guard(Ty::INT32)
+            }
         );
         assert_eq!(access(Ty::NUMBER), Access::Direct);
         assert_eq!(
-            types
-                .values(value)
-                .access(types.values(Ty::INT32), Boundary::Wit),
-            Access::Validate
+            types.decide(&[value], Need::Wit(Ty::INT32), free).access,
+            Access::Validate(Ty::INT32)
         );
     }
     assert!(types.covers_alternatives(Ty::NUMBER, Ty::INT32));
@@ -483,7 +480,16 @@ fn scalar_bounds_preserve_bits_and_context() {
     let widened = a.extend(b, true);
     assert_eq!(widened, Values::UNKNOWN);
     assert_ne!(b.extend(a, false), Values::UNKNOWN);
-    assert_eq!(widened.access(a, Boundary::Guest), Access::Guard);
+    assert!(!widened.is_subset_of(a));
+    assert!(
+        matches!(types.decide(&[Ty::OPEN], Need::Guest(child), free),
+        Decision {storage:Storage::General, access:Access::Guard(t)} if t==child)
+    );
+    let pair = types.union(&[one, yes]);
+    assert_eq!(
+        types.decide(&[no], Need::Guest(pair), free).access,
+        Access::Guard(pair)
+    );
     let members = types.join(child, parent);
     assert_eq!(types.join(members, parent), members);
     assert_eq!(types.join(child, members), members);
@@ -556,7 +562,9 @@ fn closed_results_require_a_discriminant_and_total_payloads() {
         WitView::Definition,
     );
     let free = &BitSet::default();
-    let Body::Cases(cases) = t.plan(t.alternatives(&ty), free).body else {
+    let Storage::Present(Body::Cases(cases), None) =
+        t.decide(t.alternatives(&ty), Need::Store, free).storage
+    else {
         panic!()
     };
     assert!(cases.contains(&(Label::Status(false), Some(Ty::STRING))));
@@ -574,8 +582,8 @@ fn closed_results_require_a_discriminant_and_total_payloads() {
     for fields in [[ok, optional], [broad, value], [ok, error], [err, value]] {
         let row = t.object(&fields, None);
         assert!(matches!(
-            t.plan(&[row, failure], free).body,
-            Body::Record(_)
+            t.decide(&[row, failure], Need::Store, free).storage,
+            Storage::Present(Body::Record(_), None)
         ));
     }
 }
@@ -590,9 +598,9 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
     let right = types.object(&[label, id], None);
     let merged = |types: &mut TypeTable, a, b| {
         let joined = types.join(a, b);
-        let Body::Record(plan) = types
-            .plan(types.alternatives(&joined), &BitSet::default())
-            .body
+        let Storage::Present(Body::Record(plan), None) = types
+            .decide(types.alternatives(&joined), Need::Store, &BitSet::default())
+            .storage
         else {
             panic!("expected closed record storage")
         };
