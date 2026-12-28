@@ -26,8 +26,8 @@ use crate::{Absence, shapes};
 pub(crate) use idx::*;
 pub(crate) use literals::comparison;
 use pliron::context::Context;
+use rustc_hash::FxHashMap as HashMap;
 use std::cell::Cell;
-use std::collections::HashMap;
 pub(in crate::engine) use unions::Item;
 use unions::insert_type;
 pub(crate) use wit::WitView;
@@ -88,7 +88,7 @@ impl Ty {
 impl TypeTable {
     pub(crate) fn new() -> Self {
         let mut table = Self {
-            kind_index: HashMap::with_capacity(64),
+            kind_index: HashMap::with_capacity_and_hasher(64, Default::default()),
             ..Self::default()
         };
         for kind in INITIAL_KINDS {

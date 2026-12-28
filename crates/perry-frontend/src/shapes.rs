@@ -3,7 +3,7 @@
 use perry_contract::types::{INTEGERS, Integer};
 use perry_wit_diagnostics::Result;
 use pliron::context::Context;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 pub(crate) mod imports;
 pub(crate) use imports::Imported;
 pub(crate) type TypeName = pliron::uniqued_any::Uniqued<String>;
@@ -67,7 +67,7 @@ impl<'h> Declarations<'h> {
     ) -> Result<Self> {
         let foreign = world.foreign();
         let mut declarations = Self {
-            symbols: HashMap::new(),
+            symbols: HashMap::default(),
             world,
         };
         for interface in interfaces {

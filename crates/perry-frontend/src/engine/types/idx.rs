@@ -135,7 +135,7 @@ impl OriginUnion {
 pub(crate) type VariantCase = (shapes::TypeName, Option<Ty>);
 
 /// Stable, typed keys for append-only sets. Borrow slices on a hit.
-pub(crate) type Interned<I, K, S = std::hash::RandomState> = Keyed<I, K, (), S>;
+pub(crate) type Interned<I, K, S = rustc_hash::FxBuildHasher> = Keyed<I, K, (), S>;
 pub(in crate::engine) type Keyed<I, K, V, S> = dense::Table<I, IndexMap<K, V, S>>;
 
 impl<I: sealed::MintIdx, T: Eq + std::hash::Hash, V, S: std::hash::BuildHasher> Keyed<I, T, V, S> {

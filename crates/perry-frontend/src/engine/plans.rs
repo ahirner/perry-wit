@@ -7,7 +7,7 @@ use perry_hir::{
     ir::{ClassField, Expr, Stmt},
     types::FuncId,
 };
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 pub(crate) use super::types::ExprIdx;
 mod rows;
