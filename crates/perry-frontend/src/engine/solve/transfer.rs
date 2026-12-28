@@ -157,7 +157,7 @@ impl Transfer {
         readers: &mut Subscriptions,
         ready: &mut Worklist,
     ) {
-        let name = types.intern_name(field.name);
+        let name = types.intern_name(&perry_contract::names::to_camel_case(field.name));
         let site = Access {
             object: Object::Local(field.object),
             property: Selector::Member(Part::Data, Property::Field(name)),
