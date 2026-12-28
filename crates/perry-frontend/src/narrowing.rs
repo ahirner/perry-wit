@@ -123,9 +123,6 @@ fn absence_test<'a>(
     ))
 }
 
-/// The `undefined` a destructuring default's test, [Expr::IsUndefinedOrBareNan], compares with.
-static UNDEFINED: Expr = Expr::Undefined;
-
 #[derive(Clone, Copy)]
 pub(crate) struct Branch {
     execution: Execution,
@@ -293,7 +290,6 @@ impl<'s> Guards<'s> {
             Expr::Compare {
                 op, left, right, ..
             } => (*op, left.as_ref(), right.as_ref()),
-            Expr::IsUndefinedOrBareNan(value) => (CompareOp::Eq, value.as_ref(), &UNDEFINED),
             Expr::In { object, property } if truth => {
                 if let (Expr::LocalGet(base), Expr::LocalGet(key)) =
                     (object.as_ref(), property.as_ref())

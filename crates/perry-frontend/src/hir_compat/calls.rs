@@ -166,7 +166,11 @@ pub(crate) fn member(callee: &Expr) -> Option<(&Expr, MemberKey<'_>)> {
             byte_offset,
             ..
         } => Some((object, MemberKey::computed(index, *byte_offset))),
-        Expr::Uint8ArrayGet { array, index } => Some((array, MemberKey::computed(index, 0))),
+        Expr::Uint8ArrayGet {
+            array,
+            index,
+            element_offset,
+        } => Some((array, MemberKey::computed(index, *element_offset))),
         _ => None,
     }
 }
@@ -229,7 +233,12 @@ impl<'h> Reference<'h> {
                 array,
                 index,
                 value,
-            } => (array, MemberKey::computed(index, 0), Assign(value)),
+                element_offset,
+            } => (
+                array,
+                MemberKey::computed(index, *element_offset),
+                Assign(value),
+            ),
             Expr::PropertyUpdate {
                 object,
                 property,

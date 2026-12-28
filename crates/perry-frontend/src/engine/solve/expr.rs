@@ -670,17 +670,18 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             // The message converts with ToString, and the cause and options are stored where
             // dynamic code reads them.
-            Expr::ErrorNew(Some(message))
-            | Expr::TypeErrorNew(message)
-            | Expr::RangeErrorNew(message)
-            | Expr::ReferenceErrorNew(message)
-            | Expr::SyntaxErrorNew(message) => {
+            Expr::ErrorNew(Some(message), _)
+            | Expr::TypeErrorNew(message, _)
+            | Expr::RangeErrorNew(message, _)
+            | Expr::ReferenceErrorNew(message, _)
+            | Expr::SyntaxErrorNew(message, _) => {
                 self.eval_children(s, expr, &[message])?;
                 Ok(builtins::leaf_expr_type(self.ctx, self.types, expr))
             }
             Expr::ErrorNewWithCause {
                 message,
                 cause: options,
+                ..
             }
             | Expr::ErrorNewWithOptions {
                 message, options, ..
@@ -767,10 +768,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::Void(operand) => {
                 self.eval_expr(s, operand)?;
                 Ok(Ty::VOID)
-            }
-            Expr::IsUndefinedOrBareNan(value) => {
-                self.eval_expr(s, value)?;
-                Ok(Ty::BOOLEAN)
             }
             Expr::Sequence(parts) if let Some(items) = hir_compat::const_tuple(parts) => {
                 self.tuple_literal(s, expr, items, None)

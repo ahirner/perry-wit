@@ -374,10 +374,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::Compare {
                 op, left, right, ..
             } => self.comparison(ctx, op, [left, right], [None; 2])?,
-            Expr::IsUndefinedOrBareNan(value) => {
-                let value = self.expression(ctx, value)?;
-                self.absence_match(ctx, value, Absence::Undefined)?
-            }
             Expr::Logical {
                 op, left, right, ..
             } => self.logical(ctx, op, left, right, expected)?,
@@ -464,34 +460,35 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let value = self.expression(ctx, value)?;
                 self.type_of(ctx, value)?
             }
-            Expr::ErrorNew(message) => {
+            Expr::ErrorNew(message, _) => {
                 let message = match message {
                     Some(message) => self.error_message(ctx, message)?,
                     None => self.no_error_message(ctx),
                 };
                 self.emit_value(ErrorNewOp::new(ctx, ErrorKind::Any, message), ctx)
             }
-            Expr::TypeErrorNew(message)
-            | Expr::RangeErrorNew(message)
-            | Expr::ReferenceErrorNew(message)
-            | Expr::SyntaxErrorNew(message) => {
+            Expr::TypeErrorNew(message, _)
+            | Expr::RangeErrorNew(message, _)
+            | Expr::ReferenceErrorNew(message, _)
+            | Expr::SyntaxErrorNew(message, _) => {
                 let kind = match expr {
-                    Expr::TypeErrorNew(_) => ErrorKind::TypeError,
-                    Expr::RangeErrorNew(_) => ErrorKind::RangeError,
-                    Expr::ReferenceErrorNew(_) => ErrorKind::ReferenceError,
+                    Expr::TypeErrorNew(..) => ErrorKind::TypeError,
+                    Expr::RangeErrorNew(..) => ErrorKind::RangeError,
+                    Expr::ReferenceErrorNew(..) => ErrorKind::ReferenceError,
                     _ => ErrorKind::SyntaxError,
                 };
                 let message = self.error_message(ctx, message)?;
                 self.emit_value(ErrorNewOp::new(ctx, kind, message), ctx)
             }
             // Literal causes keep their authored value through the shared cause conversion.
-            Expr::ErrorNewWithCause { message, cause } => {
+            Expr::ErrorNewWithCause { message, cause, .. } => {
                 self.error_with_cause(ctx, ErrorKind::Any, message, cause)?
             }
             Expr::ErrorNewWithOptions {
                 kind: error_kind,
                 message,
                 options,
+                ..
             } => self.error_with_options(ctx, *error_kind, message, options)?,
             Expr::InstanceOf {
                 expr: value,

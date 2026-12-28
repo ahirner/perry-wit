@@ -215,6 +215,7 @@ impl<'s> SourceCall<'s> {
                 method_name,
                 args,
                 byte_offset,
+                ..
             } => (
                 Callee::Static {
                     class: class_name,

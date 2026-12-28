@@ -610,6 +610,7 @@ fn local_live_intervals_match_pliron_queries_through_loops() -> Result<()> {
             .try_get_analysis_mut::<Liveness<LivenessTq>>(root)
             .unwrap();
         let mut dominance = analyses.try_get_analysis_mut::<DomInfo>(root).unwrap();
+        let mut order = pliron::analyses::relative_order::OpOrderAnalysis::default();
         for function in crate::aggregates::functions(root, ctx) {
             let values: Vec<_> = crate::function_values(ctx, &function);
             for op in crate::aggregates::operations(ctx, &function) {
@@ -620,7 +621,13 @@ fn local_live_intervals_match_pliron_queries_through_loops() -> Result<()> {
                     ] {
                         assert_eq!(
                             set.contains(&value),
-                            upstream.is_live_at_point(ctx, &mut dominance, value, point),
+                            upstream.is_live_at_point(
+                                ctx,
+                                &mut dominance,
+                                &mut order,
+                                value,
+                                point
+                            ),
                             "{value:?} at {point:?}"
                         );
                     }
