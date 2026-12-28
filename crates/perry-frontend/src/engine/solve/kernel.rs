@@ -1,16 +1,16 @@
 use super::{
-    InstanceId, Slot, TemplateId, TypeTable,
+    InstanceId, TemplateId, TypeTable,
     agenda::{Agenda, Dispatch},
     body::Summary,
     root::{Contract, ExportRoot},
     specialize::{Expansion, Frames},
     transfer::Transfer,
 };
-use crate::engine::relation::OriginId;
 
 #[derive(Default)]
 pub(super) struct Kernel {
-    boundary: u32,
+    #[cfg(test)]
+    pub(super) fixture: u32,
     contracts: Vec<Option<Contract>>,
     pub(super) frames: Frames,
     pub(super) agenda: Agenda,
@@ -28,26 +28,6 @@ impl Kernel {
     pub(super) fn enter(&mut self, template: TemplateId, contract: Option<Contract>) -> InstanceId {
         self.contracts.push(contract);
         self.frames.allocate(template)
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(z=>requires old(self).boundary()<u32::MAX,
-        ensures z==(old(self).boundary(),u32::MAX), *final(self)==(Self{boundary:(z.0+1) as u32,..*old(self)})))]
-    fn external(&mut self) -> (u32, u32) {
-        let n = self.boundary;
-        self.boundary += 1;
-        (n, u32::MAX)
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(slot=>requires old(self).boundary()<u32::MAX,
-        ensures slot.0==(old(self).boundary(),u32::MAX),final(self).boundary()==old(self).boundary()+1))]
-    pub(super) fn slot(&mut self) -> Slot {
-        Slot(self.external())
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(id=>requires old(self).boundary()<u32::MAX,
-        ensures id.0==(old(self).boundary(),u32::MAX),final(self).boundary()==old(self).boundary()+1))]
-    pub(super) fn object(&mut self) -> OriginId {
-        OriginId(self.external())
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>

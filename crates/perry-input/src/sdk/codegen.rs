@@ -40,7 +40,7 @@ fn type_to_ts(names: &TsNames<'_>, input: Input) -> String {
             Contract::Record(fields) => {
                 let mut out = String::from("{\n");
                 for (name, ty) in fields {
-                    let _ = writeln!(out, "  {name}: {ty};");
+                    let _ = writeln!(out, "  {}: {ty};", to_camel_case(name));
                 }
                 out.push('}');
                 out

@@ -190,12 +190,23 @@ impl Index {
             }
             let b = self.entries.read(at);
             emit(q, a, b, t);
-            proof_decl! {advance_pair(t,a,out,old(q)@,prev,q@,b);out=out.push(b);}
+            proof_decl! {
+                let ghost seen=out;out=out.push(b);
+                assert forall |c:Facts| #[trigger] q@.subset_of(c) <==> (old(q)@<=c && covers(t,a,facts(out),c))
+                    by {assert(prev.subset_of(c) <==> (old(q)@<=c && covers(t,a,facts(seen),c)));}
+            }
         }
         proof_decl! {
             gap(p,accept,x@,y@,i as int,j as int,pos,p.len() as int);
-            complete(t,p,a,old(q)@,q@);
             p.lemma_filter_len(accept);
+            assert forall |b:Fact,f:Fact| #[trigger] interaction(t,a,b,f) && b!=a implies out.contains(b)==p.contains(b) by {
+                a.covers(b,t,f);
+                if p.contains(b) {p.lemma_filter_contains(accept,p.index_of(b));}
+                if out.contains(b) {p.lemma_filter_contains_rev(accept,b);}
+            }
+            assert forall |c:Facts| #[trigger] q@.subset_of(c) <==> (old(q)@<=c && covers(t,a,facts(p),c))
+                by { assert(covers(t,a,facts(p),c)==covers(t,a,facts(out),c)); }
+
         }
         append(&mut self.positions, (g, side), n);
         proof_decl! { let ghost mid=self.positions@; }

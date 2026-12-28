@@ -4,7 +4,6 @@ use crate::TypeName;
 use perry_hir::ir::CompareOp;
 use perry_mir::CompareKind;
 use pliron::context::Context;
-use std::collections::HashSet;
 
 pub(crate) fn comparison(op: CompareOp) -> (CompareKind, bool) {
     use CompareKind::*;
@@ -21,20 +20,6 @@ pub(crate) fn comparison(op: CompareOp) -> (CompareKind, bool) {
 }
 
 impl TypeTable {
-    pub(crate) fn literal_names<'c>(
-        &self,
-        ctx: &'c Context,
-        alternatives: &[Ty],
-    ) -> Option<HashSet<&'c str>> {
-        alternatives
-            .iter()
-            .map(|&ty| match self.kind(ty) {
-                TyKind::Literal(name) => Some(name.get(ctx).as_str()),
-                _ => None,
-            })
-            .collect()
-    }
-
     pub(crate) fn number_literal(&mut self, n: f64) -> Ty {
         self.intern_kind(TyKind::NumberLiteral(n.to_bits()))
     }
@@ -49,79 +34,16 @@ impl TypeTable {
 
     /// The truthiness (or, with `nullish`, the nullishness) of a literal type. Wider types
     /// stay undecided: an unchecked index or field read may still produce `undefined`.
-    pub(crate) fn truth(&self, ctx: &Context, ty: Ty, nullish: bool) -> Option<bool> {
-        Some(match self.kind(ty) {
-            TyKind::Void | TyKind::Null => nullish,
-            TyKind::NumberLiteral(bits) => {
-                !nullish && f64::from_bits(bits) != 0.0 && !f64::from_bits(bits).is_nan()
-            }
-            TyKind::BooleanLiteral(value) => !nullish && value,
-            TyKind::Literal(text) => !nullish && !text.get(ctx).is_empty(),
-            _ => return None,
-        })
-    }
-
-    /// The `typeof` tag of one alternative, when its static type decides it. Every built-in
-    /// value type, such as `Uint8Array` or `Date`, is an object, except `Error`, which also
-    /// carries a caught value of any kind.
-    pub(crate) fn typeof_tag(&self, ctx: &Context, ty: Ty) -> Option<&'static str> {
-        let kind = self.kind(ty);
-        if let TyKind::Named(name) = kind
-            && perry_mir::ValueKind::builtin(name.get(ctx))
-                .is_some_and(|kind| kind != perry_mir::ValueKind::Exception)
-        {
-            return Some(perry_mir::TypeOf::Object.name());
-        }
-        Some(kind.known_class()?.type_of().name())
-    }
-
-    /// Whether a value of `ty` is an instance of the built-in class `class`, such as `Array`,
-    /// `Date` or `Uint8Array`, when every alternative decides it alike: a value of a built-in
-    /// type is an instance of its own class only, and a primitive, a function or a plain object
-    /// of none. An instance of a source class may extend `class`, which leaves the test open.
-    pub(crate) fn instance_test(&self, ctx: &Context, ty: Ty, class: &str) -> Option<bool> {
-        if self
-            .alternatives(&ty)
-            .iter()
-            .any(|&alternative| self.caught_reason(alternative).is_some())
-        {
-            return None;
-        }
-        if matches!(
-            class,
-            "NativeCursor" | "Array Iterator" | "Map Iterator" | "Set Iterator"
-        ) {
-            return Some(
-                self.kind(ty)
-                    .iterator_view(ctx)
-                    .is_some_and(|view| class == "NativeCursor" || class == view.brand()),
-            );
-        }
-        if !builtin_class(class) {
-            return None;
-        }
-        self.builtin_test(ctx, ty, |name| name == class)
-    }
-
-    pub(crate) fn builtin_test(
+    pub(in crate::engine) fn common<T: Copy + Eq>(
         &self,
-        ctx: &Context,
         ty: Ty,
-        matches: impl Fn(&str) -> bool,
-    ) -> Option<bool> {
+        project: impl Fn(TyKind) -> Option<T>,
+    ) -> Option<T> {
         known(
-            &mut self.alternatives(&ty).iter().map(|&t| match self.kind(t) {
-                TyKind::Array(_) | TyKind::Tuple(_) => Some(matches("Array")),
-                TyKind::Cell { kind, .. } if kind.is_array() => Some(matches("Array")),
-                TyKind::Regex(_) => Some(matches("RegExp")),
-                _ if self.is_promise_ty(t) => Some(matches("Promise")),
-                TyKind::ClassInst(_) => None,
-                _ if self.caught_reason(t).is_some() => None,
-                kind => match kind.nominal() {
-                    Some((name, _)) if builtin_class(name.get(ctx)) => Some(matches(name.get(ctx))),
-                    _ => self.typeof_tag(ctx, t).map(|_| false),
-                },
-            }),
+            &mut self
+                .alternatives(&ty)
+                .iter()
+                .map(|&t| project(self.kind(t))),
         )
     }
 
@@ -186,11 +108,4 @@ fn literal_comparison_stops_at_the_decisive_pair() {
         assert_eq!(types.compare_literals(op, left, other), result);
         assert_eq!(PAIRS.get(), pairs);
     }
-}
-
-/// Whether `name` is a built-in class whose instances have a type of their own.
-fn builtin_class(name: &str) -> bool {
-    matches!(name, "Array" | "Map" | "Set" | "RegExp" | "Promise")
-        || perry_mir::ValueKind::builtin(name)
-            .is_some_and(|kind| kind != perry_mir::ValueKind::Exception)
 }

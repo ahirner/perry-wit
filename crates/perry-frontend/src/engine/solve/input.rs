@@ -1,9 +1,9 @@
 use super::body::Effect;
 use super::{
-    HashMap, Idx, LocalId, TemplateId, Ty, TypeTable, Value,
-    body::{Call, Summary},
-    member::{Key, Member, Port},
-    property::{Part, Property, Provenance},
+    HashMap, Idx, LocalId, TemplateId, Ty, TypeTable,
+    body::Summary,
+    member::{Key, Port},
+    property::{Property, Provenance},
 };
 use crate::engine::relation::{Place, Register};
 use perry_hir::ir::{ArrayElement, BinaryOp, CallArg, Expr, Stmt};
@@ -117,28 +117,6 @@ impl Summary {
         self.locals.insert(id, r);
         r
     }
-
-    fn fresh(&mut self, ty: Ty) -> Register {
-        let id = self.register();
-        self.effects.push(Effect::Allocate(id, ty));
-        id
-    }
-
-    fn member(&mut self, object: Register, key: Key<Register>, port: Port<Register>) {
-        self.effects.push(Effect::Access(Member {
-            base: object,
-            receiver: object,
-            part: Part::Data,
-            key,
-            port,
-        }));
-    }
-
-    fn constant(&mut self, ty: Ty, origin: Provenance) -> Register {
-        let id = self.register();
-        self.effects.push(Effect::Literal(id, Value { ty, origin }));
-        id
-    }
 }
 
 impl Input<'_, '_> {
@@ -241,15 +219,7 @@ impl Input<'_, '_> {
                 arguments.push(at);
             }
         }
-        let result = self.body.register();
-        self.body.calls.push(Call {
-            callee,
-            arguments,
-            spread,
-            receiver: None,
-            result,
-        });
-        Ok(result)
+        Ok(self.body.call(callee, arguments, spread))
     }
 
     fn object<'a>(

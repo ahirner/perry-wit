@@ -1,21 +1,12 @@
-use super::{
-    CasesId, ClassInstId, InstanceId, LocId, NameId, PropertiesId, TemplateId, Ty, TypeListId,
-};
+use super::{InstanceId, NameId, PropertiesId, TemplateId, Ty, TypeListId};
 use crate::TypeName;
 use perry_input::ClassId;
 use perry_mir::RegexShape;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub(crate) enum Receiver<T = Ty> {
-    Class(ClassInstId),
-    Object(T),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) enum CaptureOwner {
     None,
     Instance(InstanceId),
-    Template(TemplateId, Option<Receiver>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -24,12 +15,6 @@ pub(crate) struct FuncIdentity {
     pub(crate) capture_owner: CaptureOwner,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(crate) enum CellKind {
-    Array,
-    LocalArray,
-    Promise,
-}
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum TyKind {
     Bottom,
@@ -51,7 +36,6 @@ pub(crate) enum TyKind {
     Literal(TypeName),
     Regex(RegexShape),
     WitCarrier(pliron::r#type::TypeHandle),
-    Variant(CasesId),
     Signature {
         params: PropertiesId,
         result: Ty,
@@ -60,14 +44,8 @@ pub(crate) enum TyKind {
     },
     TypeVar(TypeName),
     Array(Ty),
-    Cell {
-        loc: LocId,
-        kind: CellKind,
-    },
     /// An unknown thrown value whose exception owner already holds its boxed representation.
     BoxedReason,
-    /// An exception owner carrying a source-level thrown value.
-    Caught(Ty),
     /// Fulfillment value and rejection reason.
     Promise(Ty, Ty),
     Tuple(TypeListId),
@@ -82,7 +60,6 @@ pub(crate) enum TyKind {
     },
     Func(FuncIdentity),
     ClassConstructor(ClassId),
-    ClassInst(ClassInstId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

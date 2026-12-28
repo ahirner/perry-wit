@@ -8,7 +8,7 @@ For a subset of HIR, direct calls and member effects reach a fixed point and sup
 
 | Path | Open work |
 | --- | --- |
-| `Program::seed` | Complete WIT projections and resource bindings. Field registration covers a supplied record field. Traversal must still supply all fields and each owning object. |
+| `Program::seed` | Bind resource methods and destructors. Connect each prepared witness to its entry template. |
 | `input::summarize` | Cover indirect calls, captures, descriptors, arithmetic, remaining control flow and implicit effects. Connect each HIR site to its symbolic register and effect. |
 | Dynamic inputs | Supply explicit conservative observations when the HIR leaves an operand open. A missing register is an internal error. |
 | Layout selection | Prove alias expansion, record grouping and class layout. Connect storage and coercion to MIR construction and guards. |
@@ -69,8 +69,8 @@ One insertion log stores all facts. Register and member indexes hold offsets int
 | [Subscriptions](transfer.rs) | R3 | Each root subscribes to its return slot, including empty slots. One traversal produces the exact alternatives and distinguishes a single value from a pending or mixed row. Previous subscriptions survive. | Subscription to other slots depends on the consumer. |
 | [Notifications](transfer.rs) | R3 | A new publication or declaration at a registered slot leaves its reader pending, even when the descriptor projection already exists. | The pending set is verified. The driver has no general callback scheduler yet. |
 | [Reader queue](worklist.rs) | R2 | Taking the head removes exactly that reader from the pending set. A reader can be reactivated immediately. An empty queue has no pending reader. | Marks and queue agree at entry. The driver still has to service each removed reader. |
-| [WIT field names](names.rs) | R3 | For each supplied record field, the graph registers a write from the input slot on the supplied object at the guest's camel-case key. The same conversion generates the SDK name. | The interner preserves the supplied UTF-8 bytes. WIT traversal and object allocation remain outside the proof. |
-| [Argument admission](agenda.rs) | R2 | An absent WIT option seeds null. An omitted JavaScript argument seeds undefined. | The visitor classifies the input and supplies its row. |
+| [WIT field names](names.rs) | R3 | `wit_field` interns the guest spelling of each wire key. [Argument expansion](arguments.rs) writes each field on its own object at that key. The SDK and ABI use the same case conversion. | The interner preserves UTF-8 bytes. The WIT visitor supplies the declared names and types. |
+| [Argument admission](arguments.rs) | R3 | Every parameter enters one ordered call. Every union arm flows into its parent. Each list, tuple and record has a fresh identity and receives its own children. [WIT options](unions.rs) include null. [Omitted arguments](agenda.rs) receive undefined. | Starts with normalized parameter types and an empty adapter. The type table supplies complete fields in declaration order. |
 | [Batch closure](transfer.rs) | R3 | `Transfer::finish` computes the unique least fixed point of the [interaction rules](fact.rs). Extending a closed answer gives the same answer as starting with both batches. More inputs cannot remove facts. A region with no seeds or first incoming derivation stays unchanged. | Every set of identities containing the inputs contains the result. Requires a closed graph and stable interning. The driver must provide all input facts. |
 | [Direct specialization](specialize.rs) | R3 | The [greatest allocation-free subgraph](sharing.rs) controls reuse. Each complete dispatch names the declared callee. A shared frame requires the same caller and binding or a recursive identity. Eligible adjacent calls agree. Only quota or ID exhaustion permits a guarded plan. | Takes resolved direct calls and explicit allocation sites. HIR coverage and the guarded MIR path are open. |
 | [Call bindings](relations.rs) | R3 | `Batch::append` installs the entire call relation, including the receiver, fixed prefix, omitted arguments, spread and rest rows, result, exception and escape. Each effect adds exactly one fact to the queue. `InstanceId::compose` agrees with direct evaluation through any pair of endpoint mappings. | The caller supplies a well-formed summary and initial export arguments. |
@@ -125,8 +125,9 @@ These are checks on the named operations. The last column names the contract exp
 | `Use::receive` | Replace a known key with a wildcard | Bound members |
 | `Index::partners` | Match a different receiver or read the same port on both sides | Member matching |
 | `Access::connect` | Connect distinct objects or skip a reader that arrives last | Access history |
-| `Agenda::record_field` | Register a hyphenated wire spelling unchanged | WIT field names |
-| `Agenda::admit` | Treat an absent WIT option as an omitted argument | Argument admission |
+| `TypeTable::wit_field` | Intern a hyphenated wire spelling unchanged | WIT field names |
+| `Summary::adapt` | Cross arguments, reverse a union copy, omit an arm, write on the child or return the wrong result | Argument admission |
+| `TypeTable::wit_option`, `Dispatch::submit` | Exchange null and undefined | Argument admission |
 | `Frames::expand` | Reuse another caller's target, drop a call, guard after the last call or skip the dispatch charge | Direct specialization and frame allocation |
 | `reusable` | Ignore a callee's allocation, double an incoming edge or refuse all sharing | Direct specialization and frame allocation |
 | `Batch::append` | Route an output to its source or skip an argument | Call bindings |

@@ -155,7 +155,9 @@ impl<'r> Layouts<'r> {
             }
             Contract::Record(fields) => {
                 let layouts = self.fields(fields.iter().map(|(_, ty)| ty))?;
-                let names = fields.into_iter().map(|(name, _)| name);
+                let names = fields
+                    .into_iter()
+                    .map(|(name, _)| perry_contract::names::to_camel_case(name));
                 AbiKind::record(ty, names.zip(layouts))
             }
             Contract::Option(item) => {

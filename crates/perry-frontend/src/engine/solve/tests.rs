@@ -1,6 +1,5 @@
 use super::{
-    agenda::Input,
-    fact::{Fact, Use},
+    fact::{Datum, Fact, Use},
     member::{Access, Object, Port},
     property::{Part, Property, Selector},
     *,
@@ -13,6 +12,14 @@ pub(super) fn owner() -> InstanceId {
 }
 
 impl Kernel {
+    pub(super) fn slot(&mut self) -> Slot {
+        self.fixture += 1;
+        Slot((self.fixture, u32::MAX))
+    }
+    pub(super) fn object(&mut self) -> OriginId {
+        OriginId(self.slot().0)
+    }
+
     #[cfg(test)]
     pub(super) fn finish(&mut self, types: &TypeTable) {
         self.rows.finish(&mut self.agenda, types);
@@ -37,7 +44,7 @@ impl Kernel {
     }
 
     pub(super) fn add(&mut self, slot: Slot, value: Value) {
-        self.seed(slot, Input::Supplied(value));
+        self.agenda.push(Fact::Publish(slot, Datum::Value(value)));
         self.flush();
     }
 

@@ -26,7 +26,7 @@ pub(crate) struct Slot(pub(crate) (u32, u32));
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(crate) struct OriginId(pub(crate) (u32, u32));
 
-// Boundary inputs, receiver, three exits and a list element observation.
+// Shared undefined, receiver, three exits and a list element observation.
 pub(crate) const UNDEFINED: Slot = Slot((u32::MAX, u32::MAX));
 pub(crate) const LOCAL_LIMIT: Register = u32::MAX - 5;
 

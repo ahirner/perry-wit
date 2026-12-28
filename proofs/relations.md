@@ -31,6 +31,12 @@ A summary stores directed copies, observations, allocations and member effects. 
 
 The required equality is extensional. For every binding, input and pair of places, the instantiated summary contains the pair if and only if a direct operation requires it. A wrapper with binding `c` preserves this equality since instantiating each endpoint twice gives `(c ∘ b)(s)` and `(c ∘ b)(t)`. A missing binding cannot silently remove an operation.
 
+## Boundary arguments
+
+An export adapter calls the guest once with its declared parameters in order. The roots of the input forest occupy consecutive registers. Each child has its own register, even when two fields have the same type. A union collects its alternatives by directed copies. Records, lists and tuples own separate allocations. Each child writes to its parent at the guest field name, the list element or the tuple position. Optional fields admit `undefined`. A WIT option admits `null`.
+
+A breadth-first walk appends children to the end of one type vector. The processed prefix determines both the pending suffix and the complete effect sequence. Each step consumes one register. A successful expansion ends with an empty suffix and a copy from the call result to the export result. The original world declaration retains integer widths and ownership for ABI validation.
+
 ## Direct specialization
 
 For the reachable direct-call graph, take the greatest set of bodies that allocate no objects and call only members of that set. Start with allocation sites and propagate exclusion to callers. An allocation inside a wrapper excludes every caller of the wrapper. A cycle with no path to an allocation stays eligible.

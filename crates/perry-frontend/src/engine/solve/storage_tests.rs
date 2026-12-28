@@ -11,8 +11,12 @@ fn incompatible_array_alternatives_leave_storage_unchanged() {
     let item = graph.slot();
     let source = Value::scalar(Ty::NUMBER);
     graph.add(item, source);
-    graph.list_input(list, item);
-    graph.finish(&types);
+    graph.access(
+        &types,
+        member::Object::Local(list),
+        property::Selector::Member(property::Part::Data, property::Property::Element),
+        member::Port::Write(item),
+    );
     graph.add(dynamic, Value::dynamic(Provenance::Open));
     let choice = graph.slot();
     for input in [numbers, dynamic, positional] {
@@ -37,8 +41,7 @@ fn merging_equal_layouts_resubscribes_readers_of_the_retired_location() {
     graph.edge(left, right);
     assert_eq!(graph.wave(), [Reader::Body(owner())]);
     graph.read(right, owner(), &types);
-    graph.seed(left, agenda::Input::Omitted);
-    graph.flush();
+    graph.add(left, Value::scalar(Ty::VOID));
     assert_eq!(graph.wave(), [Reader::Body(owner())]);
     assert!(graph.values(right).contains(&Value::scalar(Ty::VOID)));
     let callback = InvocationId(0);
@@ -141,4 +144,63 @@ fn list_validation_uses_the_returned_alias_after_wrapper_writes() {
             "{from} -> {to}"
         );
     }
+}
+
+#[test]
+fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
+    use super::root::Conversion;
+    use crate::engine::types::{Access, Body, Storage};
+    let mut resolve = wit_parser::Resolve::default();
+    let pkg = resolve
+        .push_str(
+            "entries.wit",
+            r#"
+        package test:entries;
+        world entries {
+            record person { first-name: option<string> }
+            export same: func(x: person) -> person;
+            export read: func(x: person) -> option<string>;
+        }
+    "#,
+        )
+        .unwrap();
+    let world = resolve.packages[pkg].worlds["entries"];
+    let mut wit = perry_input::wit::WorldTypes::default();
+    wit.merge_types_from(&resolve, world);
+    let src = r#"
+        export function same(x: any) { return x; }
+        export function read(x: any) { return same(x).firstName; }
+    "#;
+    let files = Default::default();
+    let input =
+        perry_input::prepare(src, "entries.ts", &files, &wit, Some((&resolve, world))).unwrap();
+    let ctx = Context::new();
+    let mut types = TypeTable::new();
+    let mut program = Program::new(&ctx, &input.source.bodies, &mut types);
+    let mut graph = Kernel::default();
+    let roots = program
+        .seed(&mut graph, input.exports, input.source.resources)
+        .unwrap();
+    let kernel::Closure::Specialized(results) = graph
+        .close(&program.code, program.types, &program.index.capture_free)
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(roots.len(), 2);
+    let record = &results[1];
+    let (params, Conversion::Identity) = record.boundary.as_ref().unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        record.result.access,
+        Access::Validate(types.ty_slice(*params)[0])
+    );
+    let read = &results[2];
+    let optional = types.union(&[Ty::NULL, Ty::STRING]);
+    assert_eq!(read.result.access, Access::Validate(optional));
+    assert!(matches!(
+        read.result.storage,
+        Storage::Present(Body::One(Ty::STRING), Some(crate::Absence::Null))
+    ));
 }

@@ -33,6 +33,18 @@ impl Record {
 }
 
 impl TypeTable {
+    #[cfg_attr(verus_keep_ghost, verus_spec(p=>ensures final(self).spelling(p.name)==vstd::utf8::encode_utf8(crate::names::spelling(name@,false).0),
+        p.ty==ty,p.optional==optional,!p.readonly))]
+    pub(super) fn wit_field(&mut self, name: &str, ty: Ty, optional: bool) -> ObjectProp {
+        let name = self.intern_name(&perry_contract::names::to_camel_case(name));
+        ObjectProp {
+            name,
+            ty,
+            optional,
+            readonly: false,
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures self.product(shapes@,out)))]
     pub(crate) fn merge_records(&self, shapes: &[PropertiesId]) -> Record {
         let mut positions = HashMap::<usize, usize>::default();

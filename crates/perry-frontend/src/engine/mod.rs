@@ -47,9 +47,18 @@ mod tests {
         assert_ne!(f1, f2);
         let nullable_fn = table.union(&[f1, Ty::NULL]);
         let mixed = table.union(&[f1, Ty::STRING]);
-        assert!(table.is_function_set(nullable_fn));
-        assert!(!table.is_function_set(absent));
-        assert!(!table.is_function_set(mixed));
+        use super::types::{Body, Need, Storage};
+        let function_set = |ty| {
+            matches!(
+                table
+                    .decide(table.alternatives(&ty), Need::Store, &[])
+                    .storage,
+                Storage::Present(Body::Functions(_), _)
+            )
+        };
+        assert!(function_set(nullable_fn));
+        assert!(!function_set(absent));
+        assert!(!function_set(mixed));
 
         let captures = Some((1, true));
         let pattern = table.regex(perry_mir::RegexShape {

@@ -32,7 +32,6 @@ mod adapters;
 checked!(kind, "../crates/perry-frontend/src/engine/types/idx/observe.rs", "kind.rs");
 modules!("../crates/perry-frontend/src/engine/types/", values, unions, representation, choice, records);
 
-type VariantCase=(TypeName,Option<Ty>);
 
 use json::TypeOf;
 
@@ -42,7 +41,7 @@ checked!(relation, "../crates/perry-frontend/src/engine/relation.rs", "relations
 use adapters::*;
 use relation::{Slot,OriginId};
 use records::Record;
-mod types { pub(crate) use crate::{adapters::*,carrier::Carrier,CellKind,TyKind,choice::{Need,Decision,Storage,Access},unions::extend as extend_types}; }
+mod types { pub(crate) use crate::{adapters::*,carrier::Carrier,TyKind,choice::{Need,Decision,Storage,Access},unions::extend as extend_types}; }
 use vstd::prelude::verus;
 verus! {
 pub open spec fn work() -> bool { !cfg!(ignore_work) }
@@ -52,7 +51,7 @@ pub open spec fn space() -> bool { !cfg!(ignore_space) }
 checked!(join, "../runtime/abi/src/join.rs", "join.rs");
 checked!(domain, "../crates/perry-mir/src/domain.rs", "domain.rs");
 checked!(events, "../crates/perry-frontend/src/engine/solve/events.rs");
-modules!("../crates/perry-frontend/src/engine/solve/", property, member, index, fact, projection, sharing, specialize, agenda, transfer, kernel);
+modules!("../crates/perry-frontend/src/engine/solve/", property, member, index, fact, arguments, projection, sharing, specialize, agenda, transfer, kernel);
 use property::{Part, Property, Provenance};
 use events::Reader;
 checked!(worklist, "../crates/perry-mir/src/worklist.rs", "worklist.rs");

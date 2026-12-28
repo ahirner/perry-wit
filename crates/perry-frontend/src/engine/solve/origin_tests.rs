@@ -898,7 +898,7 @@ console.log(result);
         s.locals["result"]
             .iter()
             .any(|v| matches!(v.origin, Provenance::Object(_))
-                && matches!(s.types.kind(v.ty), TyKind::Array(_) | TyKind::Cell { .. }))
+                && matches!(s.types.kind(v.ty), TyKind::Array(_)))
     );
 }
 

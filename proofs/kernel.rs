@@ -2,7 +2,6 @@ verus! {
 use crate::sharing;
 type Code=Seq<Summary>;
 impl Kernel {
-    pub(super) closed spec fn boundary(self)->u32 {self.boundary}
     pub(super) closed spec fn can_enter(self)->bool { self.contracts@.len()==self.frames.items@.len()<=u32::MAX }
     pub(super) closed spec fn ready(self,c:Code,t:&TypeTable)->bool {
         &&& self.frames.roots() && self.can_enter() && self.rows.start(t)
@@ -17,7 +16,7 @@ impl Kernel {
         &&& out matches Some(Closure::Specialized(xs)) && w.handoff(z.rows,self.contracts@,t,free,xs@)
     }
     pub(super) closed spec fn completed(self,z:Self,c:&[Summary],t:&TypeTable,free:Seq<bool>,out:Option<Closure>)->bool {
-        &&& z.frames.placed(self.frames,c@,out==Some(Closure::Guarded)) && z.boundary==self.boundary && z.contracts==self.contracts
+        &&& z.frames.placed(self.frames,c@,out==Some(Closure::Guarded)) && z.contracts==self.contracts
         &&& if out==Some(Closure::Guarded) {
             self.agenda==z.agenda && self.rows==z.rows
         } else {

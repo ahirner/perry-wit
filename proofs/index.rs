@@ -7,29 +7,6 @@ pub(super) open spec fn unary(a:Fact)->nat { if a is Declare {1} else {0} }
 spec fn adds(t:&TypeTable,a:Fact,b:Fact,q:Facts,r:Facts)->bool {
     crate::law::generated(q,r,|c:Facts|forall |f:Fact| #[trigger] interaction(t,a,b,f) ==> c.contains(f))
 }
-proof fn advance_pair(t:&TypeTable,a:Fact,v:Row,q:Facts,r:Facts,z:Facts,b:Fact)
-    requires image(t,a,facts(v),q,r),adds(t,a,b,r,z)
-    ensures image(t,a,facts(v.push(b)),q,z)
-{
-    assert forall |c:Facts| #[trigger] z.subset_of(c) <==> (q<=c && covers(t,a,facts(v.push(b)),c)) by {
-        assert(r.subset_of(c) <==> (q<=c && covers(t,a,facts(v),c)));
-    }
-}
-proof fn complete(t:&TypeTable,p:Row,a:Fact,q:Facts,r:Facts)
-    requires image(t,a,facts(p.filter(|b:Fact|a.candidate(t,b))),q,r)
-    ensures image(t,a,facts(p),q,r)
-{
-    let key=|b:Fact|a.candidate(t,b);
-    let s=p.filter(key);
-    assert forall |b:Fact,f:Fact| #[trigger] interaction(t,a,b,f) && b!=a implies s.contains(b)==p.contains(b) by {
-        a.covers(b,t,f);
-        if p.contains(b) {p.lemma_filter_contains(key,p.index_of(b));}
-        if s.contains(b) {p.lemma_filter_contains_rev(key,b);}
-    }
-    assert forall |c:Facts| #[trigger] r.subset_of(c) <==> (q<=c && covers(t,a,facts(p),c)) by {
-        assert(covers(t,a,facts(p),c)==covers(t,a,facts(s),c));
-    }
-}
 type Row=Seq<Fact>;
 type List=Seq<usize>;
 type Posts=Map<Bucket,Offsets>;

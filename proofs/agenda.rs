@@ -5,25 +5,11 @@ impl View for Agenda {
     type V=Facts;
     closed spec fn view(&self)->Facts { ISet::new(|x:Fact| self.pending@.contains(x)) }
 }
-pub(super) open spec fn admission(slot:Slot,input:Input)->Fact {
-    Fact::Publish(slot,Datum::Value(match input {
-        Input::Omitted=>Value{ty:Ty::VOID,origin:Provenance::Scalar},
-        Input::WitNone=>Value{ty:Ty::NULL,origin:Provenance::Scalar},
-        Input::Supplied(v)=>v,
-    }))
-}
 pub(super) open spec fn scheduled(f:Fact,b:InstanceId,m:Member)->bool {
     exists |r:crate::member::Reference| #[trigger] m.resolves(b,r) && f==select(r)
 }
 impl Agenda {
     pub(super) open spec fn size(self)->nat { self.pending@.len() }
-    pub(super) closed spec fn installed(self,z:Self,o:OriginId,n:&str,s:Slot,t:&TypeTable)->bool {
-        exists |id:crate::types::NameId| {
-            &&& #[trigger] t.spelling(id) == vstd::utf8::encode_utf8(crate::names::spelling(n@,false).0)
-            &&& z@ == self@.insert(Fact::Site(Access{object:Object::Local(o),property:Selector::Member(Part::Data,Property::Field(id)),port:Port::Write(s)}))
-        }
-    }
-
 }
 
 impl Effect {
@@ -150,7 +136,7 @@ impl<'a> Dispatch<'a> {
         &&& forall |i:int| 0<=i<self.code@.len() ==> (#[trigger] self.code@[i]).defined()
     }
     pub(super) closed spec fn submitted(self,q:Agenda,z:Agenda)->bool {
-        self.batch(q@.insert(admission(UNDEFINED,Input::Omitted)),z@,self.frames.items@.len())
+        self.batch(q@.insert(Fact::Publish(UNDEFINED,Datum::Value(Value{ty:Ty::VOID,origin:Provenance::Scalar}))),z@,self.frames.items@.len())
     }
 }
 }

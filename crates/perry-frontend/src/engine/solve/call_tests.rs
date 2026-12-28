@@ -39,7 +39,7 @@ fn recursive_set_includes_each_back_edge_once() {
         ));
         assert_eq!(graph.frames.targets, [id]);
         let code = &program[template.index()];
-        let source = graph.parameter(id, code, 0);
+        let source = id.local(code.parameters[0]);
         let result = id.resolve(Place::Result);
         let mut values = Vec::new();
         for _ in 0..n {
@@ -76,8 +76,8 @@ fn allocation_transfers_follow_new_slots_actuals_and_subscriptions() {
     let types = TypeTable::new();
     let id = graph.enter(TemplateId::INIT, None);
     let object = graph.object();
-    let base = graph.parameter(id, &code, 0);
-    let arg = graph.parameter(id, &code, 1);
+    let base = id.local(code.parameters[0]);
+    let arg = id.local(code.parameters[1]);
     let [first, second] = [(); 2].map(|_| Value::dynamic(Provenance::Object(graph.object())));
     graph.add(base, Value::dynamic(Provenance::Object(object)));
     graph.add(arg, first);

@@ -1,8 +1,6 @@
 //! Immutable type IDs, alternative sets and projections.
 mod choice;
 pub(super) mod context;
-mod fields;
-mod functions;
 mod idx;
 mod literals;
 mod records;
@@ -20,33 +18,25 @@ use perry_hir::types::Type as HirType;
 use pliron::context::Context;
 use std::collections::HashMap;
 pub(crate) use unions::extend as extend_types;
-pub(crate) use wit::WitView;
 
 #[derive(Default)]
 pub(crate) struct TypeTable {
     entries: Interned<Ty, TyKind>,
     members: Interned<TypeListId, Box<[Ty]>>,
     properties: Interned<PropertiesId, Box<[ObjectProp]>>,
-    cases: Interned<CasesId, Box<[VariantCase]>>,
     names: Interned<NameId, Box<str>>,
     scratch: Vec<Ty>,
-    wit_shapes: HashMap<wit::WitKey, Ty>,
-}
-
-/// An interned list remains immutable while the table grows.
-#[derive(Clone, Copy)]
-pub(crate) struct TypeItem(TypeListId, usize);
-
-impl std::ops::Index<TypeItem> for TypeTable {
-    type Output = Ty;
-    fn index(&self, TypeItem(list, i): TypeItem) -> &Ty {
-        &self.members[list][i]
-    }
+    wit_shapes: HashMap<(*const wit_parser::Resolve, wit_parser::Type), Ty>,
 }
 
 impl Ty {
     fn absence_in(self, states: Absence) -> Option<Absence> {
-        self.absence().filter(|s| s.is_subset_of(states))
+        match self {
+            Self::NULL => Some(Absence::Null),
+            Self::VOID => Some(Absence::Undefined),
+            _ => None,
+        }
+        .filter(|s| s.is_subset_of(states))
     }
 
     pub(crate) fn excluding(
@@ -74,21 +64,6 @@ impl TypeTable {
 
     pub(crate) fn kind(&self, ty: Ty) -> TyKind {
         self.entries[ty]
-    }
-    pub(crate) fn items(
-        &self,
-        list: TypeListId,
-    ) -> impl ExactSizeIterator<Item = TypeItem> + Clone + use<> {
-        (0..self.members[list].len()).map(move |i| TypeItem(list, i))
-    }
-    pub(crate) fn tuple_slice(&self, ty: Ty) -> &[Ty] {
-        match self.kind(ty) {
-            TyKind::Tuple(span) => self.ty_slice(span),
-            _ => &[],
-        }
-    }
-    pub(crate) fn variant_cases(&self, id: CasesId) -> &[VariantCase] {
-        &self.cases[id]
     }
     pub(crate) fn object_slice(&self, id: PropertiesId) -> &[ObjectProp] {
         &self.properties[id]
@@ -133,17 +108,6 @@ impl TypeTable {
     pub(crate) fn named(&mut self, ctx: &Context, name: &str) -> Ty {
         self.intern_kind(TyKind::Named(TypeName::new(ctx, name.into())))
     }
-    pub(crate) fn caught_value(&mut self, reason: Ty) -> Ty {
-        self.intern_kind(TyKind::Caught(reason))
-    }
-
-    pub(crate) fn caught_reason(&self, ty: Ty) -> Option<Ty> {
-        match self.kind(ty) {
-            TyKind::Caught(reason) => Some(reason),
-            _ => None,
-        }
-    }
-
     pub(crate) fn regex(&mut self, shape: perry_mir::RegexShape) -> Ty {
         self.intern_kind(TyKind::Regex(shape))
     }
@@ -169,10 +133,6 @@ impl TypeTable {
     }
     pub(crate) fn class_constructor(&mut self, id: perry_input::ClassId) -> Ty {
         self.intern_kind(TyKind::ClassConstructor(id))
-    }
-
-    pub(crate) fn class_inst(&mut self, inst: ClassInstId) -> Ty {
-        self.intern_kind(TyKind::ClassInst(inst))
     }
 
     pub(crate) fn type_list(&mut self, items: &[Ty]) -> TypeListId {
@@ -238,16 +198,6 @@ impl TypeTable {
         self.partition_absences(ty, Absence::Both)
     }
 
-    pub(crate) fn with_absences(&mut self, ty: Ty, states: impl Into<Option<Absence>>) -> Ty {
-        match states.into() {
-            None => ty,
-            _ if ty == Ty::BOTTOM => ty,
-            Some(Absence::Undefined) => self.union(&[ty, Ty::VOID]),
-            Some(Absence::Null) => self.union(&[ty, Ty::NULL]),
-            Some(Absence::Both) => self.union(&[ty, Ty::VOID, Ty::NULL]),
-        }
-    }
-
     pub(crate) fn exclude_absences(&mut self, ty: Ty, excluded: Absence) -> Ty {
         self.partition_absences(ty, excluded).0
     }
@@ -277,13 +227,6 @@ impl TypeTable {
         (result, removed)
     }
 
-    pub(crate) fn is_promise_ty(&self, ty: Ty) -> bool {
-        match self.kind(ty) {
-            TyKind::Union(span) => self.ty_slice(span).iter().any(|&m| self.is_promise_ty(m)),
-            kind => kind.is_promise(),
-        }
-    }
-
     pub(crate) fn intern_hir(&mut self, ctx: &Context, ty: &HirType, explicit: bool) -> Ty {
         match ty {
             HirType::Unknown if explicit => Ty::DYNAMIC,
@@ -301,13 +244,7 @@ impl TypeTable {
                 self.intern_kind(TyKind::TypeVar(TypeName::new(ctx, name.clone())))
             }
             HirType::StringLiteral(value) => self.literal(ctx, value),
-            HirType::Named(name) => {
-                let id = TypeName::new(ctx, name.clone());
-                self.wit_shapes
-                    .get(&wit::WitKey::Local(id))
-                    .copied()
-                    .unwrap_or_else(|| self.intern_kind(TyKind::Named(id)))
-            }
+            HirType::Named(name) => self.named(ctx, name),
             HirType::Function(signature) => {
                 let params: Vec<_> = signature
                     .params
@@ -543,7 +480,6 @@ fn closed_results_require_a_discriminant_and_total_payloads() {
             resolve: &resolve,
             ty: Type::Id(result),
         },
-        WitView::Definition,
     );
     let free = &[];
     let Storage::Present(Body::Cases(cases), None) =

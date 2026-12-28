@@ -44,12 +44,9 @@ id_type!(
     Ty,
     TemplateId,
     InstanceId,
-    ClassInstId,
-    LocId,
     InvocationId,
     NameId,
     PropertiesId,
-    CasesId,
     TypeListId,
     LocalIdx,
 );

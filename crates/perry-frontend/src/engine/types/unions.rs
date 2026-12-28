@@ -13,6 +13,11 @@ pub(crate) fn extend(out: &mut Vec<Ty>, items: &[Ty]) {
 }
 
 impl TypeTable {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures final(self).atoms(out).to_set()==old(self).data.flatten(seq![item,Ty::NULL])))]
+    pub(super) fn wit_option(&mut self, item: Ty) -> Ty {
+        self.union(&[item, Ty::NULL])
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(id => ensures final(self).atoms(id).to_set()==items@.to_set()))]
     pub(super) fn intern_alternatives(&mut self, items: &[Ty]) -> Ty {
         if items.is_empty() {

@@ -1,4 +1,4 @@
-use super::{CellKind, Ty, TyKind};
+use super::{Ty, TyKind};
 
 use perry_mir::{
     Absence,
@@ -49,14 +49,9 @@ impl TyKind {
                         }
                     }
                     Literal(_) => Class::String,
-                    Object { .. } | ClassInst(_) => Class::Record,
-                    Variant(_) => Class::Variant,
-                    Promise(..)
-                    | Cell {
-                        kind: CellKind::Promise,
-                        ..
-                    } => Class::Promise,
-                    Array(_) | Tuple(_) | Cell { .. } => Class::List,
+                    Object { .. } => Class::Record,
+                    Promise(..) => Class::Promise,
+                    Array(_) | Tuple(_) => Class::List,
                     Signature { .. } | Func(_) | ClassConstructor(_) => Class::Callable,
                     _ => Class::Other,
                 };

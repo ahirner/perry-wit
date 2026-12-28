@@ -4,7 +4,7 @@ use perry_mir::{Absence, TypeOf, domain::Class};
 pub(crate) enum Body {
     One(Ty),
     Record(Record),
-    Values(Vec<(TypeOf, Ty)>),
+    Values(Vec<TypeOf>, Option<PropertiesId>),
     Cases(Vec<Branch>),
     Functions(Vec<FuncIdentity>),
 }
@@ -79,7 +79,7 @@ impl TypeTable {
     ))]
     fn combined(&self, payload: Class, arms: &[Ty], free: &[bool]) -> Option<Body> {
         let mut records: Vec<PropertiesId> = Vec::new();
-        let mut cases: Vec<(TypeOf, Ty)> = Vec::new();
+        let mut cases: Vec<TypeOf> = Vec::new();
         let mut functions: Vec<FuncIdentity> = Vec::new();
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             self.collected(payload,arms@.take(i as int),records@,cases@,functions@)
@@ -88,7 +88,6 @@ impl TypeTable {
             let item = arms[i];
             let kind = self.kind(item);
             proof_decl! {
-                let ghost prefix=arms@.take(i as int);
                 assert(arms@.contains(item));
             }
             if matches!(
@@ -98,34 +97,22 @@ impl TypeTable {
                 continue;
             }
             match (payload, kind) {
-                (Class::Record, TyKind::Object { props, index: None }) => {
+                (Class::Tagged | Class::Record, TyKind::Object { props, index: None }) => {
                     if !records.contains(&props) {
                         records.push(props);
                     }
                 }
                 (Class::Callable, TyKind::Func(f)) => functions.push(f),
                 (Class::Tagged, _) => {
-                    let pair = match kind {
-                        TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 => {
-                            (TypeOf::Number, Ty::NUMBER)
-                        }
-                        TyKind::String | TyKind::Literal(_) => (TypeOf::String, Ty::STRING),
-                        TyKind::BigInt => (TypeOf::BigInt, Ty::BIGINT),
-                        TyKind::Boolean | TyKind::BooleanLiteral(_) => {
-                            (TypeOf::Boolean, Ty::BOOLEAN)
-                        }
-                        TyKind::Object { index: None, .. } => (TypeOf::Object, item),
+                    let tag = match kind {
+                        TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 => TypeOf::Number,
+                        TyKind::String | TyKind::Literal(_) => TypeOf::String,
+                        TyKind::BigInt => TypeOf::BigInt,
+                        TyKind::Boolean | TyKind::BooleanLiteral(_) => TypeOf::Boolean,
                         _ => return None,
                     };
-                    proof_decl! { let ghost old_cases=cases@; assert(self.tag(item)==Some(pair)); }
-                    if !insert_case(&mut cases, pair) {
-                        proof_decl! {
-                            let ghost q=choose |q| #[trigger] old_cases.contains(q) && q.0==pair.0 && q!=pair;
-                            let ghost j=prefix.map_values(|t:Ty|self.tag(t)).index_of(Some(q));
-                            let ghost t=prefix[j];
-                            assert(arms@.contains(t));
-                        }
-                        return None;
+                    if !cases.contains(&tag) {
+                        cases.push(tag);
                     }
                 }
                 _ => return None,
@@ -133,7 +120,17 @@ impl TypeTable {
         }
         match payload {
             Class::Callable => Some(Body::Functions(functions)),
-            Class::Tagged => Some(Body::Values(cases)),
+            Class::Tagged => match records.len() {
+                0 => Some(Body::Values(cases, None)),
+                1 => {
+                    proof_decl! { assert(records@ =~= seq![records@[0]]); }
+                    Some(Body::Values(cases, Some(records[0])))
+                }
+                _ => {
+                    proof_decl! { assert(records@.contains(records@[0]) && records@.contains(records@[1])); }
+                    None
+                }
+            },
             Class::Record => {
                 proof_decl! { assert(self.collected(payload,arms@,records@,seq![],seq![])); }
                 if let Some(tags) = self.disjoint_cases(&records, free) {
@@ -145,22 +142,4 @@ impl TypeTable {
             _ => None,
         }
     }
-}
-
-#[cfg_attr(verus_keep_ghost,verus_spec(ok =>
-    requires unique(old(cases)@),
-    ensures !ok ==> exists |x| #[trigger] old(cases)@.contains(x) && x.0==pair.0 && x!=pair,
-        ok ==> unique(final(cases)@) && (forall |x| #[trigger] final(cases)@.contains(x) == (old(cases)@.contains(x) || x==pair))
-))]
-fn insert_case(cases: &mut Vec<(TypeOf, Ty)>, pair: (TypeOf, Ty)) -> bool {
-    #[cfg_attr(verus_keep_ghost,verus_spec(invariant forall |j:int| 0<=j<i ==> (#[trigger] cases@[j]).0!=pair.0))]
-    for i in 0..cases.len() {
-        let (tag, ty) = cases[i];
-        if tag == pair.0 {
-            proof_decl! { assert(cases@.contains((tag,ty))); }
-            return ty == pair.1;
-        }
-    }
-    cases.push(pair);
-    true
 }

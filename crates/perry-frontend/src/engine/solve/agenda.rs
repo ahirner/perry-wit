@@ -2,8 +2,8 @@ use super::{
     Idx, InstanceId, Slot,
     body::{Call, Effect, Summary},
     fact::{Datum, Fact, Use},
-    member::{Access, Key, Object, Port},
-    property::{Part, Property, Provenance, Selector, Value},
+    member::{Key, Port},
+    property::{Part, Property, Provenance, Value},
     root::Contract,
     specialize::Frames,
 };
@@ -38,13 +38,6 @@ pub(super) struct Agenda {
     pub(super) pending: VecDeque<Fact>,
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Input {
-    Omitted,
-    WitNone,
-    Supplied(Value),
-}
-
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Default for Agenda {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out@ =~= ISet::empty()))]
@@ -73,39 +66,6 @@ impl Agenda {
             if let Some(f)=v {assert(old(self).pending@ =~= seq![f]+self.pending@);}
         }
         v
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures final(self)@ == old(self)@.insert(admission(slot,input))))]
-    pub(super) fn admit(&mut self, slot: Slot, input: Input) {
-        let v = match input {
-            Input::Supplied(value) => value,
-            Input::WitNone => Value {
-                ty: Ty::NULL,
-                origin: Provenance::Scalar,
-            },
-            Input::Omitted => Value {
-                ty: Ty::VOID,
-                origin: Provenance::Scalar,
-            },
-        };
-        self.push(Fact::Publish(slot, Datum::Value(v)));
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures old(self).installed(*final(self),object,name,source,final(types))))]
-    pub(super) fn record_field(
-        &mut self,
-        object: OriginId,
-        name: &str,
-        source: Slot,
-        types: &mut TypeTable,
-    ) {
-        let id = types.intern_name(&perry_contract::names::to_camel_case(name));
-        self.push(Fact::Site(Access {
-            object: Object::Local(object),
-            property: Selector::Member(Part::Data, Property::Field(id)),
-            port: Port::Write(source),
-        }));
-        proof_decl! { let ghost _s=types.spelling(id); }
     }
 }
 
@@ -212,7 +172,10 @@ pub(super) struct Dispatch<'a> {
 impl Dispatch<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(requires self.ready(),ensures self.submitted(*old(q),*final(q))))]
     pub(super) fn submit(&self, q: &mut Agenda) {
-        q.admit(UNDEFINED, Input::Omitted);
+        q.push(Fact::Publish(
+            UNDEFINED,
+            Datum::Value(Value::scalar(Ty::VOID)),
+        ));
         proof_decl! { let ghost start=q@; }
         let mut first = 0;
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.batch(start,q@,i as nat),first==self.frames.offset(self.code@,i as int)))]

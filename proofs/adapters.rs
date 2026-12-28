@@ -1,8 +1,6 @@
 #![verus::trusted]
 pub(crate) type TypeName = u32;
 pub(crate) mod source { pub(crate) use crate::ClassId; }
-pub(crate) type CasesId = u32;
-pub(crate) type ClassInstId = u32;
 pub(crate) type PropertiesId = u32;
 pub(crate) type RegexShape = u32;
 #[vstd::prelude::verus_verify]
@@ -10,7 +8,7 @@ mod forms {
     use vstd::prelude::*;
     include!("../crates/perry-frontend/src/engine/types/idx/kind.rs");
 }
-pub(crate) use forms::{TyKind,CellKind,ObjectProp,CaptureOwner,FuncIdentity};
+pub(crate) use forms::{TyKind,ObjectProp,CaptureOwner,FuncIdentity};
 use vstd::prelude::*;
 use std::marker::PhantomData;
 
@@ -24,7 +22,7 @@ macro_rules! ids {
         }
     )* } };
 }
-ids!(ClassId TypeListId InstanceId InvocationId LocId TemplateId Ty NameId LocalIdx);
+ids!(ClassId TypeListId InstanceId InvocationId TemplateId Ty NameId LocalIdx);
 pub type LocalId = u32;
 
 pub type HashMap<K, V> = std::collections::HashMap<K, V>;

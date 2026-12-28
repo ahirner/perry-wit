@@ -16,12 +16,11 @@ impl TyKind {
                 &&& (c is Boolean) == (self is Boolean || self is BooleanLiteral)
                 &&& (c is String) == (self is String || self is Literal)
                 &&& (c is BigInt) == (self is BigInt)
-                &&& (c is Record) == (self is Object || self is ClassInst)
-                &&& (c is Variant) == (self is Variant)
+                &&& (c is Record) == (self is Object)
                 &&& (c is Callable) == (self is Func || self is ClassConstructor || self is Signature)
-                &&& (c is Promise) == (self is Promise || (self matches TyKind::Cell {kind,..} && kind is Promise))
-                &&& (c is List || c is Promise) == (self is Cell || self is Promise || self is Tuple || self is Array)
-                &&& c !is Open && c !is Dynamic && c !is Tagged
+                &&& (c is Promise) == (self is Promise)
+                &&& (c is List || c is Promise) == (self is Promise || self is Tuple || self is Array)
+                &&& c !is Variant && c !is Open && c !is Dynamic && c !is Tagged
             } else { true }
     }
 }
