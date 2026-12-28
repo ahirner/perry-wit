@@ -69,40 +69,40 @@ struct Input<'a, 'h> {
     body: Summary,
 }
 
-impl Summary {
-    pub(super) fn from_hir(
-        ctx: &Context,
-        types: &mut TypeTable,
-        index: &ModuleIndex<'_>,
-        template: TemplateId,
-    ) -> Result<Self> {
-        let view = index.view(template);
-        let mut body = Self::default();
-        for p in view.params.iter().filter(|p| p.arguments_object.is_none()) {
-            let at = body.local(p.id);
-            if p.is_rest {
-                let items = body.register();
-                body.rest = Some(items);
-                body.allocations.push((at, types.array(Ty::BOTTOM)));
-                body.member(at, Key::Fixed(Property::Element), Port::Write(items));
-            } else {
-                body.parameters.push(at);
-            }
+pub(super) fn summarize(
+    ctx: &Context,
+    types: &mut TypeTable,
+    index: &ModuleIndex<'_>,
+    template: TemplateId,
+) -> Result<Summary> {
+    let view = index.view(template);
+    let mut body = Summary::default();
+    for p in view.params.iter().filter(|p| p.arguments_object.is_none()) {
+        let at = body.local(p.id);
+        if p.is_rest {
+            let items = body.register();
+            body.rest = Some(items);
+            body.allocations.push((at, types.array(Ty::BOTTOM)));
+            body.member(at, Key::Fixed(Property::Element), Port::Write(items));
+        } else {
+            body.parameters.push(at);
         }
-        let statements = view.body;
-        let mut input = Input {
-            ctx,
-            types,
-            index,
-            body,
-        };
-        if !input.block(statements)? {
-            let result = input.body.constant(Ty::VOID, Provenance::Scalar);
-            input.body.actions.push(Action::Return(result));
-        }
-        Ok(input.body)
     }
+    let statements = view.body;
+    let mut input = Input {
+        ctx,
+        types,
+        index,
+        body,
+    };
+    if !input.block(statements)? {
+        let result = input.body.constant(Ty::VOID, Provenance::Scalar);
+        input.body.actions.push(Action::Return(result));
+    }
+    Ok(input.body)
+}
 
+impl Summary {
     fn register(&mut self) -> Register {
         let id = self.size;
         self.size += 1;

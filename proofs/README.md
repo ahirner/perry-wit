@@ -9,7 +9,7 @@ Direct calls and ordinary member effects run to closure for a subset of HIR. Exp
 | Path | Open work |
 | --- | --- |
 | `Program::seed` | Complete WIT projections and resource bindings. Field registration covers a supplied record field. Traversal must still supply all fields and each owning object. |
-| `Program::evaluate` | Cover indirect calls, captures, descriptors, arithmetic, remaining control flow and implicit effects. Prove the recursion strategy and the driver reach closure. |
+| `input::summarize` | Cover indirect calls, captures, descriptors, arithmetic, remaining control flow and implicit effects. Connect register allocation and every HIR site to closure. |
 | Dynamic inputs | Supply explicit conservative observations when the HIR leaves an operand open. A missing register is an internal error. |
 | Layout selection | Prove alias expansion, record grouping and class layout. Connect storage and coercion to MIR construction and guards. |
 | `Program::export` | Supply the returned identity, evidence row and required layout for each WIT declaration. |
@@ -72,7 +72,8 @@ A transfer row stores each observation in its export log. Descriptors keep their
 | [WIT field names](names.rs) | R3 | For each supplied record field, the graph registers a write from the input slot on the supplied object at the guest's camel-case key. The same conversion generates the SDK name. | The interner preserves the supplied UTF-8 bytes. WIT traversal and object allocation remain outside the proof. |
 | [Argument admission](agenda.rs) | R2 | An absent WIT option seeds null. An omitted JavaScript argument seeds undefined. | The visitor classifies the input and supplies its row. |
 | [Batch closure](transfer.rs) | R3 | `Transfer::finish` computes the unique least fixed point of the [interaction rules](fact.rs). Extending a closed answer gives the same answer as starting with both batches. More inputs cannot remove facts. A region with no seeds or first incoming derivation stays unchanged. | Requires an initially closed graph, stable interning and allocated places. The driver must provide all input facts. |
-| [Call bindings](relations.rs) | R3 | `Agenda::call` installs the entire call relation, including the receiver, fixed prefix, omitted arguments, spread and rest rows, result, exception and escape. `Binding::compose` agrees with direct evaluation under a composed environment. | The caller supplies targets and registers. Correct allocation, alias classification and recursive reuse are open. |
+| [Direct specialization](specialize.rs) | R3 | The [greatest allocation-free subgraph](sharing.rs) controls reuse. Each complete dispatch names the declared callee. A shared frame requires the same caller and binding or a recursive identity. Eligible adjacent calls agree. Only quota or ID exhaustion permits a guarded plan. | Takes resolved direct calls and explicit allocation sites. HIR coverage and the guarded MIR path are open. |
+| [Call bindings](relations.rs) | R3 `Agenda::call` installs the entire call relation, including the receiver, fixed prefix, omitted arguments, spread and rest rows, result, exception and escape. `Binding::compose` agrees with direct evaluation under a composed environment. | The driver still supplies the register map and iterates the planned calls. |
 | [List export](transfer.rs) | R2 | `list_root` selects a direct export exactly when identity, single element evidence and result layout agree. | The WIT visitor does not supply all three inputs yet. Runtime validation and adapter execution are open. |
 | [Literal context](context.rs) | R2 | The literal selector returns the fields of the only compatible union arm. An unknown discriminant alone cannot rule an arm out. | The arm list and constraints come from the caller. Selection of a physical field layout is outside this proof. |
 | [Descriptor closure](fact.rs) | R3 | Declared keys project into the export log. Consumers copy projections in both arrival orders, including cycles. | HIR coverage of descriptor producers is open. |
@@ -85,6 +86,7 @@ Let B count initial queue entries, including duplicates. Let P sum the product o
 
 | Scope | Level | Bound | Boundary |
 | --- | --- | --- | --- |
+| [Frame allocation](specialize.rs) | R3 | For R roots and C static calls, at most Q = (R + C)C dispatches and R + Q frames, even on a partial expansion. The reverse index stores C caller entries and processes each template at most once. | Each dispatch compares at most two register vectors with the current arguments. Excludes later register installation and propagation. |
 | [Member matching](access.rs) | R3 | New accesses read exactly ΔM entries in insertion order. A duplicate reads none. Each fresh access adds two postings and looks up at most two lists. | Text, symbol and index lists are disjoint. Canonical decimal text shares the matching index. Unresolved keys can visit the whole opposite list. The descriptor part can still rule out a flow. |
 | [Batch work](transfer.rs) | R3 | Each queue removal probes exactly one insertion log. Total probes are at most B + Δ(P + D + M). The number of value and consumer reads is exactly ΔP. | The [log adapter](adapters.rs) counts insertions and indexed reads. This excludes internal hashing, allocations, notification scans and reader execution. |
 | [Operation revisits](requirements.rs) | R2 | An eligible operation enters the queue only if it precedes the first-pass cursor and is absent from the queue. | One dependency per call. MIR determines how often it presents that dependency. |
@@ -122,6 +124,8 @@ These are checks on the named operations. The last column names the contract exp
 | `Access::connect` | Connect distinct objects or skip a reader that arrives last | Access history |
 | `Agenda::record_field` | Register a hyphenated wire spelling unchanged | WIT field names |
 | `Agenda::admit` | Treat an absent WIT option as an omitted argument | Argument admission |
+| `Frames::expand` | Reuse another caller's target, drop a call, always guard or skip the dispatch charge | Direct specialization and frame allocation |
+| `reusable` | Ignore a callee's allocation, double an incoming edge or refuse all sharing | Direct specialization and frame allocation |
 | `Agenda::call` | Route an output to its source | Call bindings |
 | `Transfer::finish` | Bypass propagation | Batch closure |
 | `Transfer::insert` | Skip the later write, change the object or drop a consumer | Batch closure |

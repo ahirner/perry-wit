@@ -44,7 +44,7 @@ fn inspect(source: &str) -> Inspection {
     let mut program = Program::new(&ctx, &source.bodies, &mut types);
     let mut graph = Kernel::default();
     let owner = program.enter(&mut graph, TemplateId::INIT).unwrap();
-    program.close(&mut graph).unwrap();
+    graph.close(&program.code, program.types).unwrap();
     let mut locals = HashMap::default();
     let body = program.code[TemplateId::INIT].as_ref().unwrap();
     for stmt in program.index.view(TemplateId::INIT).body {
@@ -1195,7 +1195,7 @@ fn growing_source_sets_deliver_only_changed_members() {
 
 #[test]
 fn repeated_calls_preserve_each_binding_without_expanding_the_call_tree() {
-    for depth in [1, 4, 8, 12] {
+    for depth in [1, 4, 8, 12, 32, 128] {
         let mut source = String::from("function f0(x: number[]) { return x; }\n");
         for i in 1..=depth {
             let prev = i - 1;
@@ -1211,5 +1211,27 @@ fn repeated_calls_preserve_each_binding_without_expanding_the_call_tree() {
         s.expect(&["right"], &["b"]);
         let sites = 2 * (depth + 1);
         assert!(s.graph.frames.items.len() <= 1 + (1 + sites) * sites);
+        assert!(!s.graph.frames.guarded);
+        assert_eq!(s.graph.frames.items.len(), 1 + sites);
     }
+    let s = inspect(
+        r#"
+        function make() { return [1]; }
+        function wrap() { return make(); }
+        function set(dst: number[][], src: number[]) { dst[0] = src; return dst; }
+        const a = wrap(), b = wrap(), x: number[][] = [], y: number[][] = [];
+        const p = set(x, a), q = set(y, b), r = set(x, a);
+        const first = p[0], second = q[0], again = r[0];
+    "#,
+    );
+    assert_ne!(s.single("a"), s.single("b"));
+    s.expect(&["first", "again"], &["a"]);
+    s.expect(&["second"], &["b"]);
+    s.expect(&["p", "r"], &["x"]);
+    s.expect(&["q"], &["y"]);
+
+    let s = inspect("function rec(x: number[]): number[] { return rec([1]); } rec([2]);");
+    assert!(s.graph.frames.guarded);
+    assert_eq!(s.graph.registers.len(), 1);
+    assert_eq!(s.graph.frames.items.len(), 1 + (1 + 2) * 2);
 }

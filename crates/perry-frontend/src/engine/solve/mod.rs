@@ -13,6 +13,7 @@ mod member;
 mod property;
 mod root;
 mod scheduling;
+mod sharing;
 mod specialize;
 mod transfer;
 
@@ -43,6 +44,11 @@ pub(crate) use root::ExportRoot;
 use root::export_root;
 use rustc_hash::FxHashMap as HashMap;
 use scheduling::Worklist;
+
+enum Closed<'a, 'r> {
+    Specialized(&'a Kernel, Witnesses<'r, ExportRoot>),
+    Guarded(Witnesses<'r, perry_input::Target<TemplateId>>),
+}
 
 struct Program<'h, 'a> {
     ctx: &'a Context,
@@ -86,7 +92,13 @@ pub(crate) fn analyze<'r>(
         })
         .collect::<Result<Vec<_>>>()?;
     let roots = program.seed(&mut graph, TemplateId::INIT, roots, resources)?;
-    program.close(&mut graph)?;
+    if let kernel::Closure::Guarded(roots_by_id) = graph.close(&program.code, program.types)? {
+        let entries = roots
+            .into_iter()
+            .map(|w| w.try_map(|_, target| target.try_map(|id| Ok(roots_by_id[id].template))))
+            .collect::<Result<_>>()?;
+        return program.emit(Closed::Guarded(entries));
+    }
     let bindings = roots
         .into_iter()
         .map(|w| {
@@ -96,7 +108,7 @@ pub(crate) fn analyze<'r>(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    program.emit(graph, bindings)
+    program.emit(Closed::Specialized(&graph, bindings))
 }
 
 impl<'h> Program<'h, '_> {
@@ -106,17 +118,11 @@ impl<'h> Program<'h, '_> {
             if self.code[id].is_some() {
                 continue;
             }
-            let body = body::Summary::from_hir(self.ctx, self.types, &self.index, id)?;
+            let body = input::summarize(self.ctx, self.types, &self.index, id)?;
             pending.extend(body.calls.iter().map(|call| call.callee));
             self.code[id] = Some(body);
         }
         graph.enter(template, self.code[template].as_ref().unwrap())
-    }
-
-    fn close(&mut self, graph: &mut Kernel) -> Result<()> {
-        graph.expand(&self.code)?;
-        graph.finish(self.types);
-        Ok(())
     }
 
     fn export(
@@ -128,11 +134,7 @@ impl<'h> Program<'h, '_> {
         unimplemented!("resolve the WIT declaration against the closed graph")
     }
 
-    fn emit<'r>(
-        self,
-        _graph: Kernel,
-        _bindings: Witnesses<'r, ExportRoot>,
-    ) -> Result<crate::LoweredProgram<'r>> {
+    fn emit<'r>(self, _closed: Closed<'_, 'r>) -> Result<crate::LoweredProgram<'r>> {
         unimplemented!("select typed MIR sites from closed facts")
     }
 }

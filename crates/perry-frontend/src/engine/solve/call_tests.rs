@@ -31,10 +31,12 @@ fn recursive_set_includes_each_back_edge_once() {
         let mut program = IdxVec::default();
         program.push(None);
         program.push(Some(code));
-        graph.expand(&program).unwrap();
+        assert!(matches!(
+            graph.close(&program, &TypeTable::new()).unwrap(),
+            kernel::Closure::Specialized
+        ));
         assert_eq!(graph.frames.items[id].calls, [id]);
         let code = program[template].as_ref().unwrap();
-        graph.flush();
         let source = graph.registers[id].parameter(code, 0).unwrap();
         let result = graph.registers[id].result;
         let mut values = Vec::new();

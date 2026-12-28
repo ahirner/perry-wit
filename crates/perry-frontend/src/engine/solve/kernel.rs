@@ -5,7 +5,7 @@ use super::{
     fact::Fact,
     member::{Access, Object, Port},
     property::{Part, Property, Selector},
-    specialize::Frames,
+    specialize::{Frame, Frames},
     transfer::{Element, Evidence, ListResult, Transfer},
 };
 use crate::engine::{
@@ -49,20 +49,32 @@ pub(super) struct Kernel {
     elements: FxHashMap<OriginId, InventoryId>,
 }
 
+pub(super) enum Closure<'a> {
+    Specialized,
+    Guarded(&'a IdxVec<InstanceId, Frame>),
+}
+
 pub(super) enum Root {
     List(InstanceId, Element, ListResult),
 }
 
 impl Kernel {
     pub(super) fn enter(&mut self, template: TemplateId, code: &Summary) -> Result<InstanceId> {
-        let id = self.frames.root(template);
+        let id = self.frames.allocate(template);
         self.install(id, code)?;
         Ok(id)
     }
 
-    pub(super) fn expand(&mut self, code: &IdxVec<TemplateId, Option<Summary>>) -> Result<()> {
+    pub(super) fn close(
+        &mut self,
+        code: &IdxVec<TemplateId, Option<Summary>>,
+        types: &TypeTable,
+    ) -> Result<Closure<'_>> {
         if !self.frames.expand(code) {
             return Err(Diagnostic::internal("invalid direct call graph"));
+        }
+        if self.frames.guarded {
+            return Ok(Closure::Guarded(&self.frames.items));
         }
         for i in self.registers.len()..self.frames.items.len() {
             let id = self.frames.items.id_at(i);
@@ -78,7 +90,8 @@ impl Kernel {
                 self.connect(owner, target, site, code[site.callee].as_ref().unwrap())?;
             }
         }
-        Ok(())
+        self.rows.finish(&mut self.agenda, types);
+        Ok(Closure::Specialized)
     }
 
     fn install(&mut self, id: InstanceId, code: &Summary) -> Result<()> {
@@ -140,6 +153,7 @@ impl Kernel {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn finish(&mut self, types: &TypeTable) {
         self.rows.finish(&mut self.agenda, types);
     }

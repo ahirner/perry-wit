@@ -66,6 +66,12 @@ slots!(InstanceId);
 impl<I,T> IdxVec<I,T> {
     pub fn len(&self)->(n:usize) ensures n==self@.len() { self.data.len() }
 }
+impl<T> IdxVec<TemplateId,T> {
+    pub fn id_at(&self,i:usize)->(id:TemplateId)
+        requires i<self@.len(),i<=u32::MAX,
+        ensures id.0==i
+    { TemplateId(i as u32) }
+}
 impl<T> IdxVec<InstanceId,T> {
     pub fn id_at(&self,i:usize)->(id:InstanceId)
         requires i<self@.len(),i<=u32::MAX,

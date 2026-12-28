@@ -31,6 +31,14 @@ A summary records the two symbolic endpoints of each requirement. For a binding 
 
 The required equality is extensional. For every binding, input and pair of places, the instantiated summary contains the pair if and only if a direct operation requires it. A wrapper with binding `c` preserves this equality since instantiating each endpoint twice gives `(c ∘ b)(s)` and `(c ∘ b)(t)`. A missing binding cannot silently remove an operation.
 
+## Direct specialization
+
+For the reachable direct-call graph, take the greatest set of bodies that allocate no objects and call only members of that set. Start with allocation sites and propagate exclusion to callers. An allocation inside a wrapper excludes every caller of the wrapper. A cycle with no path to an allocation stays eligible.
+
+A frame binds one body to one caller and call site. The last call to each callee is a reuse candidate only within the same caller frame. Reusing an eligible target requires identical receiver, ordered argument registers and spread. Each site keeps its own result edge. A recursive call may target its own frame when the body is eligible, passes the formals unchanged and uses no receiver, spread or rest parameter.
+
+With R root frames and C static call sites, the plan admits at most (R + C)C dispatches. Each consumes one unit, creates at most one frame and performs at most two comparisons of argument vectors. The reverse index contains C edges. Each excluded body visits its callers once. A partially expanded graph supplies no specialization facts. On exhaustion only the root templates and their contracts pass to guarded emission. Guest operations then need dynamic semantics and the WIT boundary still requires validation.
+
 ## Closure
 
 The [direct model](fact.rs) has four kinds of facts. A register publishes a value or descriptor. A consumer copies a register, selects a member or waits for a key. A declaration gives the original descriptor. An access records a read or write at one object and key.
