@@ -2,10 +2,7 @@
 use perry_hir::ir::Expr;
 use perry_parser::swc_ecma_ast as ast;
 use perry_wit_diagnostics::{Diagnostic, LineStarts, Result, SourceSpan, codes};
-use std::{
-    collections::{HashMap, HashSet},
-    path::PathBuf,
-};
+use std::{collections::HashMap, path::PathBuf};
 use swc_common::{Span, Spanned};
 use swc_ecma_visit::{Visit, VisitWith};
 

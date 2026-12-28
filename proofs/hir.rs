@@ -2,8 +2,11 @@
 use vstd::prelude::*;
 verus! {
 pub type BinaryOp = u32;
+#[allow(inconsistent_fields)]
 pub enum Expr {
     Other(usize), String(String),
+    ReflectGet{target:Box<Expr>,key:Box<Expr>,receiver:Option<Box<Expr>>},
+    ReflectSet{target:Box<Expr>,key:Box<Expr>,value:Box<Expr>,receiver:Option<Box<Expr>>},
     PropertyGet { object:Box<Expr>, property:String, byte_offset:u32 },
     PropertySet { object:Box<Expr>, property:String, value:Box<Expr>, byte_offset:u32 },
     PropertyUpdate { object:Box<Expr>, property:String, byte_offset:u32, op:BinaryOp, prefix:bool, strict:bool },

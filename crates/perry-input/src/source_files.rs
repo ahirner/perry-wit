@@ -5,7 +5,7 @@ use perry_wit_diagnostics::{Diagnostic, codes, ensure_diag, internal};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use crate::source::normalize;

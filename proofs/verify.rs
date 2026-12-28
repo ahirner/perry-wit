@@ -17,6 +17,7 @@ use hir_compat::Target;
 extern crate self as perry_contract;
 checked!(names, "../crates/perry-contract/src/names/case.rs","names.rs");
 #[path = "hir.rs"] mod ir;
+use reference::{Access, MemberKey, Reference};
 checked!(reference, "../crates/perry-input/src/hir_compat/reference.rs", "reference.rs");
 extern crate self as pliron;
 use crate as engine;
@@ -67,6 +68,7 @@ checked!(member, "../crates/perry-frontend/src/engine/solve/member.rs","member.r
 checked!(access,"../crates/perry-frontend/src/engine/solve/access.rs","access.rs");
 checked!(fact, "../crates/perry-frontend/src/engine/solve/fact.rs", "fact.rs");
 checked!(body, "../crates/perry-frontend/src/engine/solve/body.rs");
+checked!(projection, "../crates/perry-frontend/src/engine/solve/projection.rs", "projection.rs");
 checked!(sharing, "../crates/perry-frontend/src/engine/solve/sharing.rs","sharing.rs");
 checked!(specialize, "../crates/perry-frontend/src/engine/solve/specialize.rs","specialize.rs");
 checked!(agenda, "../crates/perry-frontend/src/engine/solve/agenda.rs", "agenda.rs");

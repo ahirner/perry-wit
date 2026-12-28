@@ -122,6 +122,7 @@ impl Value {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns Self::scalar(ty)))]
     pub(super) fn scalar(ty: Ty) -> Self {
         Self {
             ty,
@@ -134,6 +135,7 @@ impl Value {
 pub(super) enum Provenance {
     #[default]
     Scalar,
+    Missing,
     Object(OriginId),
     Open,
     Key(Property),

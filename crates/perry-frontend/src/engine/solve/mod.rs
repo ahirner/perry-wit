@@ -10,6 +10,7 @@ mod input;
 mod kernel;
 mod log;
 mod member;
+mod projection;
 mod property;
 mod root;
 mod scheduling;

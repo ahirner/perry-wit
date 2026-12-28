@@ -2,12 +2,12 @@
 use crate::intrinsics::GeneratorKind;
 use crate::modules;
 use perry_hir::{
-    ir::{CompareOp, Expr, Stmt},
+    ir::{Expr, Stmt},
     types::LocalId,
 };
 use perry_parser::swc_ecma_ast as ast;
 use perry_wit_diagnostics::Result;
-use perry_wit_diagnostics::{Diagnostic, bail_internal, codes};
+use perry_wit_diagnostics::{Diagnostic, codes};
 use rustc_hash::FxHashSet;
 use std::collections::HashMap;
 use swc_common::util::take::Take;
@@ -22,7 +22,7 @@ pub use reference::{Access, MemberKey, Reference};
 mod classes;
 mod dispose;
 mod failure;
-use crate::source::{Binding, Locations, display_name, is_object_literal};
+use crate::source::{Binding, Locations, display_name};
 use dispose::dispose_method;
 mod methods;
 mod streams;
@@ -874,8 +874,8 @@ function builtin() { return new Set<string>(); }
             if function.name == "builtin" {
                 assert!(matches!(
                     constructors::collection(expr),
-                    Some(crate::source::Constructor {
-                        kind: crate::source::CollectionKind::Set,
+                    Some(crate::source::constructors::Constructor {
+                        kind: crate::source::constructors::CollectionKind::Set,
                         name: "Set",
                         types: [HirType::String],
                         args: [],

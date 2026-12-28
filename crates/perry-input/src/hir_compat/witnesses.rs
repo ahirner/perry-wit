@@ -443,6 +443,7 @@ impl<'r> Roots<'r> {
     ) -> Result<Exports<'r>> {
         use perry_hir::ir::{Expr, Stmt};
         let reference = |e: &Expr| matches!(e, Expr::FuncRef(_) | Expr::ClassRef(_));
+        let shapes = crate::LiteralShapes::new(&module.classes);
         module.init.retain(|stmt| match stmt {
             Stmt::Let {
                 id,
@@ -457,8 +458,13 @@ impl<'r> Roots<'r> {
                 match init {
                     Expr::Object(fields) => !fields.iter().all(|(_, e)| reference(e)),
                     Expr::New {
-                        class_name, args, ..
-                    } if super::is_object_literal(class_name) => !args.iter().all(reference),
+                        class_name,
+                        args,
+                        cap_args_appended: 0,
+                        ..
+                    } if shapes.fields(class_name, args.len()).is_some() => {
+                        !args.iter().all(reference)
+                    }
                     _ => true,
                 }
             }

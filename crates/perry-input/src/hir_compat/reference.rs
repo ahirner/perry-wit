@@ -17,25 +17,6 @@ impl<'h> MemberKey<'h> {
             _ => Self::Computed(expr, offset),
         }
     }
-
-    pub(crate) fn offset(self) -> u32 {
-        match self {
-            Self::Named(_, offset) | Self::Computed(_, offset) => offset,
-        }
-    }
-    pub(crate) fn expression(self) -> Option<&'h Expr> {
-        match self {
-            Self::Computed(index, _) => Some(index),
-            Self::Named(..) => None,
-        }
-    }
-
-    pub(crate) fn name(self) -> Option<&'h str> {
-        match self {
-            Self::Named(name, _) => Some(name),
-            Self::Computed(..) => None,
-        }
-    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures read(callee,out)))]
@@ -70,6 +51,8 @@ pub(crate) fn member(callee: &Expr) -> Option<(&Expr, MemberKey<'_>)> {
 pub enum Access<'h> {
     Read,
     Assign(&'h Expr),
+    ReflectGet(Option<&'h Expr>),
+    ReflectSet(&'h Expr, Option<&'h Expr>),
     Update {
         op: &'h perry_hir::ir::BinaryOp,
         prefix: bool,
@@ -92,6 +75,34 @@ impl<'h> Reference<'h> {
         use Access::*;
         use MemberKey::*;
         let (object, key, access): (&Expr, _, _) = match expr {
+            Expr::ReflectGet {
+                target,
+                key,
+                receiver,
+            } => (
+                target,
+                Computed(key, 0),
+                ReflectGet(match receiver {
+                    Some(r) => Some(&**r),
+                    None => None,
+                }),
+            ),
+            Expr::ReflectSet {
+                target,
+                key,
+                value,
+                receiver,
+            } => (
+                target,
+                Computed(key, 0),
+                ReflectSet(
+                    value,
+                    match receiver {
+                        Some(r) => Some(&**r),
+                        None => None,
+                    },
+                ),
+            ),
             Expr::UrlSetPathname { url, value } => (url, Named("pathname", 0), Assign(value)),
             Expr::PropertySet {
                 object,
@@ -180,10 +191,5 @@ impl<'h> Reference<'h> {
             key,
             access,
         })
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == !(self.access is Read)))]
-    pub(crate) fn writes(self) -> bool {
-        !matches!(self.access, Access::Read)
     }
 }

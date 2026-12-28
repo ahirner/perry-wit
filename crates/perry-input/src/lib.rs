@@ -11,7 +11,7 @@ pub use hir_compat::{
     Access, ExportDeclaration, MemberKey, Reference, ResourceClasses, SourceWitness, Target,
     Witness, Witnesses,
 };
-pub use source::{Bodies, ClassHome, ClassId, SourceModule, normalize};
+pub use source::{Bodies, ClassHome, ClassId, LiteralShapes, SourceModule, normalize};
 pub use source_files::load;
 
 use perry_wit_diagnostics::Result;

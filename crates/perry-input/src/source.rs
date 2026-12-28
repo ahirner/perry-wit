@@ -2,7 +2,6 @@
 mod locations;
 pub(crate) use locations::{Locations, display_name};
 pub(crate) mod constructors;
-pub(crate) use constructors::{CollectionKind, Constructor};
 mod declarations;
 mod names;
 mod parser;
@@ -32,8 +31,22 @@ pub(crate) enum Binding {
 }
 pub(crate) const RUNTIME_MODULE: &str = "perry:runtime";
 
-pub(crate) fn is_object_literal(name: &str) -> bool {
-    name.starts_with("__AnonShape_")
+pub struct LiteralShapes<'h>(rustc_hash::FxHashMap<&'h str, &'h [perry_hir::ir::ClassField]>);
+
+impl<'h> LiteralShapes<'h> {
+    pub fn new(classes: &'h [perry_hir::ir::Class]) -> Self {
+        Self(
+            classes
+                .iter()
+                .filter(|c| c.is_literal_shape())
+                .map(|c| (c.name.as_str(), c.fields.as_slice()))
+                .collect(),
+        )
+    }
+
+    pub fn fields(&self, name: &str, arity: usize) -> Option<&'h [perry_hir::ir::ClassField]> {
+        self.0.get(name).copied().filter(|f| f.len() == arity)
+    }
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -60,7 +73,7 @@ impl LocalFlags {
 
 impl ClassId {
     pub(crate) fn of(class: &perry_hir::ir::Class) -> Option<Self> {
-        (!is_object_literal(&class.name)).then_some(Self(class.id))
+        (!class.is_literal_shape()).then_some(Self(class.id))
     }
 }
 

@@ -9,13 +9,13 @@ use crate::engine::{
     types::IdxVec,
 };
 use perry_hir::ir::{ArrayElement, BinaryOp, CallArg, Expr, Stmt};
-use perry_input::{Access, MemberKey, Reference};
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::context::Context;
 
 use perry_hir::{ir::Param, types::FuncId};
 
 pub(super) struct ModuleIndex<'h> {
+    literals: perry_input::LiteralShapes<'h>,
     functions: HashMap<FuncId, TemplateId>,
     bodies: IdxVec<TemplateId, Definition<'h>>,
 }
@@ -46,7 +46,11 @@ impl<'h> ModuleIndex<'h> {
             });
             functions.insert(f.id, id);
         }
-        Self { bodies, functions }
+        Self {
+            bodies,
+            functions,
+            literals: perry_input::LiteralShapes::new(&hir.classes),
+        }
     }
 
     pub(super) fn template_of_func(&self, id: FuncId) -> Option<TemplateId> {
@@ -103,12 +107,6 @@ pub(super) fn summarize(
 }
 
 impl Summary {
-    fn register(&mut self) -> Register {
-        let id = self.size;
-        self.size += 1;
-        id
-    }
-
     fn local(&mut self, id: LocalId) -> Register {
         *self.locals.entry(id).or_insert_with(|| {
             self.size += 1;
@@ -190,30 +188,20 @@ impl Input<'_, '_> {
     }
 
     fn expr(&mut self, e: &Expr) -> Result<Register> {
-        let reg = if let Some(reference) = Reference::of(e) {
-            self.reference(reference)?
+        let reg = if let Some(plan) = self.body.project(e, self.types) {
+            let mut values = [None; 4];
+            for (slot, input) in values.iter_mut().zip(plan.inputs) {
+                if let Some(operand) = input {
+                    *slot = Some(self.expr(operand.expr)?);
+                }
+            }
+            plan.connect(values, &mut self.body.actions)
+                .ok_or_else(|| Diagnostic::internal("incomplete member operands"))?
         } else {
             self.operand(e)?
         };
         self.body.sites.push(reg);
         Ok(reg)
-    }
-
-    fn reference(&mut self, r: Reference<'_>) -> Result<Register> {
-        let object = self.expr(r.object)?;
-        let key = match r.key {
-            MemberKey::Named(n, _) => Key::Fixed(Property::Field(self.types.intern_name(n))),
-            MemberKey::Computed(index, _) => Key::Computed(self.expr(index)?),
-        };
-        match r.access {
-            Access::Read => Ok(self.read(object, key)),
-            Access::Assign(value) => {
-                let value = self.expr(value)?;
-                self.body.member(object, key, Port::Write(value));
-                Ok(value)
-            }
-            _ => unimplemented!("project descriptor updates and deletions"),
-        }
     }
 
     fn read(&mut self, object: Register, key: Key<Register>) -> Register {
@@ -265,6 +253,19 @@ impl Input<'_, '_> {
         Ok(result)
     }
 
+    fn object<'a>(
+        &mut self,
+        fields: impl Iterator<Item = (&'a str, &'a Expr)>,
+    ) -> Result<Register> {
+        let obj = self.body.fresh(self.types.object(&[], None));
+        for (name, value) in fields {
+            let key = Property::Field(self.types.intern_name(name));
+            let src = self.expr(value)?;
+            self.body.member(obj, Key::Fixed(key), Port::Write(src));
+        }
+        Ok(obj)
+    }
+
     fn operand(&mut self, e: &Expr) -> Result<Register> {
         let ty = match e {
             Expr::LocalGet(id) => return Ok(self.body.local(*id)),
@@ -287,13 +288,18 @@ impl Input<'_, '_> {
                 );
             }
             Expr::Object(entries) => {
-                let obj = self.body.fresh(self.types.object(&[], None));
-                for (name, value) in entries {
-                    let key = Property::Field(self.types.intern_name(name));
-                    let value = self.expr(value)?;
-                    self.body.member(obj, Key::Fixed(key), Port::Write(value));
+                return self.object(entries.iter().map(|(n, e)| (n.as_str(), e)));
+            }
+            Expr::New {
+                class_name,
+                args,
+                cap_args_appended: 0,
+                ..
+            } => {
+                if let Some(fields) = self.index.literals.fields(class_name, args.len()) {
+                    return self.object(fields.iter().zip(args).map(|(f, e)| (f.name.as_str(), e)));
                 }
-                return Ok(obj);
+                unimplemented!("project a constructor call")
             }
             Expr::Array(items, _) => {
                 let list = self.body.fresh(self.types.array(Ty::BOTTOM));
@@ -358,28 +364,6 @@ impl Input<'_, '_> {
                     .actions
                     .extend([Action::Assign(slot, a), Action::Assign(slot, b)]);
                 return Ok(slot);
-            }
-            Expr::ReflectSet {
-                target,
-                key,
-                value,
-                receiver,
-            } => {
-                let target = self.expr(target)?;
-                let key = self.expr(key)?;
-                let value = self.expr(value)?;
-                let receiver = match receiver {
-                    Some(e) => self.expr(e)?,
-                    None => target,
-                };
-                self.body.members.push(Member {
-                    base: target,
-                    key: Key::Computed(key),
-                    port: Port::Write(value),
-                    part: Part::Data,
-                    receiver,
-                });
-                Ty::BOOLEAN
             }
             Expr::Compare { left, right, .. } => {
                 self.expr(left)?;

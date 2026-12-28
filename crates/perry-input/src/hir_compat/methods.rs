@@ -21,9 +21,14 @@ pub(super) fn preserve_arguments(
         && class.ctxt == unresolved
         && let Some(method) = crate::source::static_name(&member.prop)
     {
-        // A dense argument list reaches the native ReflectApply unchanged.
+        // Perry drops surplus arguments to native statics. Keep calls that must evaluate them.
         if class.sym == "Reflect" {
             if locations.in_runtime(class.span.lo.0) {
+                return;
+            }
+            if matches!((method, call.args.len()), ("get", 2..=3) | ("set", 3..=4))
+                && call.args.iter().all(|arg| arg.spread.is_none())
+            {
                 return;
             }
             if method == "apply"

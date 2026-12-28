@@ -78,6 +78,8 @@ An empty element row is pending. A mixed row has no single-element witness. A di
 
 A register holds observations. A member instruction also identifies its lookup base, receiver, key and operand. A call maps every register, including the register of a computed key, through one frame. It has separate normal and exceptional exits. Repeated argument positions can map to one register. A callee's writable parameter is a local copy.
 
+Project each ordinary reference into the base, optional computed key, optional assigned value and optional explicit receiver in evaluation order. Each requested expression supplies one register. Assignment returns the assigned value. A reflective write has a separate boolean result. A deletion contributes absence to the selected property and a boolean result. The collecting semantics retains earlier writes and cannot conclude that a key is definitely present.
+
 A data read looks up an object at the base. An ordinary data write stores on the receiver. A setter is looked up on the base and called with the receiver. The distinction matters for inherited properties. A fixed key is its own observation. A computed key comes from the bound key register. Both the object and key are dependencies, even when one has no observations yet.
 
 For every writer and reader, add a flow from the written value to the read result exactly when a common object and overlapping keys witness that pair. Match within the same descriptor part. A reader installed later sees earlier writes, and a writer installed later reaches earlier readers. An alias contributes another way to witness the same edge. Direct calls instantiate the callee's operations in the caller's frame. Recursion closes a cycle on an existing frame.

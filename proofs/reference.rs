@@ -21,6 +21,8 @@ pub(crate) open spec fn read(e:&Expr,out:Option<(&Expr,MemberKey)>) -> bool {
 }
 pub closed spec fn extracts(e:&Expr,out:Option<Reference>) -> bool {
     match e {
+        Expr::ReflectGet{target,key,receiver} => out matches Some(r) && r.object==&**target && r.key==MemberKey::Computed(key,0) && r.access==Access::ReflectGet(match receiver { Some(r)=>Some(&**r),None=>None }),
+        Expr::ReflectSet{target,key,value,receiver} => out matches Some(r) && r.object==&**target && r.key==MemberKey::Computed(key,0) && r.access==Access::ReflectSet(value,match receiver { Some(r)=>Some(&**r),None=>None }),
         Expr::PropertySet{object,property,value,byte_offset,..} =>
             out matches Some(r) && r.object==&**object && r.access==Access::Assign(value) && (r.key matches MemberKey::Named(n,i) && n@==property@ && i==*byte_offset),
         Expr::IndexSet{object,index,value,byte_offset,..} |

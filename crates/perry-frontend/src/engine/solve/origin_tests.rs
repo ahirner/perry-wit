@@ -1235,3 +1235,38 @@ fn repeated_calls_preserve_each_binding_without_expanding_the_call_tree() {
     assert_eq!(s.graph.registers.len(), 1);
     assert_eq!(s.graph.frames.items.len(), 1 + (1 + 2) * 2);
 }
+
+#[test]
+fn computed_stores_keep_their_receiver_and_report_absence_through_aliases() {
+    let g = inspect(
+        r#"
+function write(target:any, key:string, value:any, receiver:any) {
+    return Reflect.set(target, key, value, receiver)
+}
+const source = {}, receiver = {}, alias = receiver, value = {}, other = {};
+const changed = write(source, 'x', value, receiver);
+const prior = alias.x;
+const assigned = (other.x = source);
+const before = source.x;
+const removed = delete receiver.x;
+const after = alias.x;
+const untouched = other.x;
+"#,
+    );
+    g.expect(&["prior", "after"], &["value"]);
+    g.expect(&["before"], &[]);
+    g.expect(&["assigned", "untouched"], &["source"]);
+    for key in ["changed", "removed"] {
+        assert_eq!(g.locals[key], [Value::scalar(Ty::BOOLEAN)]);
+    }
+    assert!(
+        g.locals["after"]
+            .iter()
+            .any(|v| v.origin == Provenance::Missing)
+    );
+    assert!(
+        g.locals["untouched"]
+            .iter()
+            .all(|v| v.origin != Provenance::Missing)
+    );
+}
