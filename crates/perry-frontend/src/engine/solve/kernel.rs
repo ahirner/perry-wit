@@ -1,5 +1,5 @@
 use super::{
-    IdxVec, InstanceId, Slot, TemplateId, TypeTable,
+    InstanceId, Slot, TemplateId, TypeTable,
     agenda::{Agenda, Dispatch},
     body::Summary,
     specialize::Frames,
@@ -51,11 +51,7 @@ impl Kernel {
         requires old(self).ready(code@,types),
         ensures old(self).completed(*final(self),code,types,out)
     ))]
-    pub(super) fn close(
-        &mut self,
-        code: &IdxVec<TemplateId, Option<Summary>>,
-        types: &TypeTable,
-    ) -> Option<Closure> {
+    pub(super) fn close(&mut self, code: &[Option<Summary>], types: &TypeTable) -> Option<Closure> {
         if !self.frames.expand(code) {
             return None;
         }

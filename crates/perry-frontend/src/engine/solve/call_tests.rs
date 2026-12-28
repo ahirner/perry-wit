@@ -22,7 +22,7 @@ fn recursive_set_includes_each_back_edge_once() {
             ],
             ..Default::default()
         };
-        let template = TemplateId::test_id(1);
+        let template = TemplateId(1);
         let site = Call {
             callee: template,
             arguments: vec![0],
@@ -32,15 +32,13 @@ fn recursive_set_includes_each_back_edge_once() {
         };
         code.calls.push(site);
         let id = graph.enter(template);
-        let mut program = IdxVec::default();
-        program.push(None);
-        program.push(Some(code));
+        let program = [None, Some(code)];
         assert!(matches!(
             graph.close(&program, &TypeTable::new()).unwrap(),
             kernel::Closure::Specialized
         ));
-        assert_eq!(graph.frames.items[id].calls, [id]);
-        let code = program[template].as_ref().unwrap();
+        assert_eq!(graph.frames.targets, [id]);
+        let code = program[template.index()].as_ref().unwrap();
         let source = graph.parameter(id, code, 0);
         let result = code
             .binding(id)

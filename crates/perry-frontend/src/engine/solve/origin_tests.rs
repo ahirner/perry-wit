@@ -47,7 +47,7 @@ fn inspect(source: &str) -> Inspection {
     let owner = program.enter(&mut graph, TemplateId::INIT).unwrap();
     graph.close(&program.code, program.types).unwrap();
     let mut locals = HashMap::default();
-    let body = program.code[TemplateId::INIT].as_ref().unwrap();
+    let body = program.code[TemplateId::INIT.index()].as_ref().unwrap();
     for stmt in program.index.view(TemplateId::INIT).body {
         if let Stmt::Let { id, name, .. } = stmt {
             let at = body.locals[id];
@@ -57,10 +57,11 @@ fn inspect(source: &str) -> Inspection {
     }
     let code = program
         .code
-        .iter_enumerated()
+        .iter()
+        .enumerate()
         .filter_map(|(id, body)| {
             body.as_ref()
-                .map(|_| program.index.view(id).name.to_string())
+                .map(|_| program.index.view(TemplateId(id as u32)).name.to_string())
         })
         .collect();
     let escaped = objects(

@@ -40,7 +40,7 @@ fn merging_equal_layouts_resubscribes_readers_of_the_retired_location() {
     graph.flush();
     assert_eq!(graph.wave(), [Reader::Body(owner())]);
     assert!(graph.values(right).contains(&Value::scalar(Ty::VOID)));
-    let callback = IdxVec::<InvocationId, ()>::default().next_id();
+    let callback = InvocationId(0);
     graph.rows.observe(right, Reader::Callback(callback));
     graph.add(earlier, Value::scalar(Ty::STRING));
     graph.edge(earlier, left);

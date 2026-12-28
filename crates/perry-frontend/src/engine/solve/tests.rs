@@ -9,7 +9,7 @@ use crate::engine::relation::OriginId;
 use std::collections::VecDeque;
 
 pub(super) fn owner() -> InstanceId {
-    IdxVec::<InstanceId, ()>::default().next_id()
+    InstanceId(0)
 }
 
 impl Kernel {

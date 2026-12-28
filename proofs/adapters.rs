@@ -11,7 +11,7 @@ mod forms {
     include!("../crates/perry-frontend/src/engine/types/idx/kind.rs");
 }
 pub(crate) use forms::{TyKind,CellKind,ObjectProp,CaptureOwner,FuncIdentity};
-use vstd::{prelude::*, std_specs::core::IndexSpecImpl};
+use vstd::prelude::*;
 use std::marker::PhantomData;
 
 macro_rules! ids {
@@ -36,57 +36,6 @@ pub trait Idx: Copy {
     spec fn at(self) -> usize;
     #[verifier::when_used_as_spec(at)]
     fn index(self) -> (i: usize) returns self.at();
-}
-
-#[verifier::reject_recursive_types(I)]
-pub struct IdxVec<I, T> { pub data: Vec<T>, pub key: PhantomData<I> }
-impl<I, T> View for IdxVec<I, T> {
-    type V = Seq<T>;
-    open spec fn view(&self) -> Seq<T> { self.data@ }
-}
-impl<I, T> Default for IdxVec<I, T> {
-    fn default() -> (t:Self) ensures t@.len()==0 { IdxVec { data: Vec::new(), key: PhantomData } }
-}
-macro_rules! slots {
-    ($id:ident) => { verus! { impl<T> IdxVec<$id, T> {
-    pub fn push(&mut self, value: T) -> (id: $id)
-        requires old(self)@.len() <= u32::MAX,
-        ensures id.0 == old(self)@.len(), final(self)@ == old(self)@.push(value),
-    {
-        let id = $id(self.data.len() as u32);
-        self.data.push(value);
-        id
-    }
-}
- } };
-}
-slots!(InstanceId);
-impl<I,T> IdxVec<I,T> {
-    pub fn len(&self)->(n:usize) ensures n==self@.len() { self.data.len() }
-}
-impl<T> IdxVec<TemplateId,T> {
-    pub fn id_at(&self,i:usize)->(id:TemplateId)
-        requires i<self@.len(),i<=u32::MAX,
-        ensures id.0==i
-    { TemplateId(i as u32) }
-}
-impl<T> IdxVec<InstanceId,T> {
-    pub fn id_at(&self,i:usize)->(id:InstanceId)
-        requires i<self@.len(),i<=u32::MAX,
-        ensures id.0==i
-    { InstanceId(i as u32) }
-}
-impl<I: Idx, T> IndexSpecImpl<I> for IdxVec<I, T> {
-    open spec fn index_req(&self, i: &I) -> bool { i.at() < self@.len() }
-}
-impl<I: Idx, T> std::ops::Index<I> for IdxVec<I, T> {
-    type Output = T;
-    fn index(&self, i: I) -> (out: &T) ensures *out == self@[i.at() as int] { &self.data[i.index()] }
-}
-impl<I: Idx, T> std::ops::IndexMut<I> for IdxVec<I, T> {
-    fn index_mut(&mut self, i: I) -> (out: &mut T)
-        ensures *out == old(self)@[i.at() as int], final(self)@ == old(self)@.update(i.at() as int, *final(out)),
-    { &mut self.data[i.index()] }
 }
 
 pub ghost struct Trace<T> { pub items: Seq<T>, pub offers: nat, pub reads: Seq<T> }
@@ -179,8 +128,6 @@ impl TypeTable {
     pub(crate) fn kind(&self, ty: Ty) -> TyKind returns self.form(ty) { unimplemented!() }
     #[verifier::external_body]
     pub(crate) fn ty_slice(&self, span:TypeListId) -> (s:&[Ty]) ensures s@==self.members(span) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn intern_symbol(&mut self, ctx: &context::Context, name: u32) -> NameId { unimplemented!() }
 }
 pub uninterp spec fn numeral(key: Seq<u8>) -> bool;
 #[verifier::external_body]
@@ -192,8 +139,6 @@ pub uninterp spec fn array_position(key: Seq<u8>) -> Option<u32>;
 pub fn array_index(key: &[u8]) -> Option<u32> returns array_position(key@) { unimplemented!() }
 
 }
-pub mod sealed { pub(crate) trait MintIdx: super::Idx { fn from_usize(n: usize) -> Self; } }
-pub mod context { use vstd::prelude::*; verus! { pub struct Context; } }
 pub mod log { pub(crate) use super::Log; }
 verus! {
 #[verifier::external_body]

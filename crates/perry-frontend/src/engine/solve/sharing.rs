@@ -1,12 +1,12 @@
 use super::{
-    Idx, IdxVec, TemplateId,
+    Idx,
     body::{Call, Effect, Summary},
 };
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires code@.len()<=u32::MAX+1,ensures
     defined(code@) ==> out is Some, out matches Some(mask) ==> mask@.len()==code@.len() && greatest(code@,mask@),
 ))]
-pub(super) fn reusable(code: &IdxVec<TemplateId, Option<Summary>>) -> Option<Vec<bool>> {
+pub(super) fn reusable(code: &[Option<Summary>]) -> Option<Vec<bool>> {
     let n = code.len();
     let mut users = Vec::with_capacity(n);
     let mut reuse = Vec::with_capacity(n);
@@ -18,7 +18,7 @@ pub(super) fn reusable(code: &IdxVec<TemplateId, Option<Summary>>) -> Option<Vec
         proof_decl! { let ghost old=users@; }
         users.push(Vec::<usize>::new());
         proof_decl! { assert(users@.drop_last() =~= old); }
-        let safe = match &code[code.id_at(i)] {
+        let safe = match &code[i] {
             Some(b) => b
                 .effects
                 .iter()
@@ -44,7 +44,7 @@ pub(super) fn reusable(code: &IdxVec<TemplateId, Option<Summary>>) -> Option<Vec
     ))]
     for i in 0..n {
         proof_decl! { assert(code@.take(i+1).drop_last() =~= code@.take(i as int)); }
-        let Some(b) = &code[code.id_at(i)] else {
+        let Some(b) = &code[i] else {
             continue;
         };
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant clean(users@,code@),users@.len()==n,stored(users@)==edges(code@.take(i as int))+j,

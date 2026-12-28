@@ -4,10 +4,6 @@ pub(super) mod sealed {
     pub(crate) trait MintIdx: Idx {
         fn from_usize(n: usize) -> Self;
     }
-    pub(crate) trait MintSpan: Copy + Eq {
-        fn from_range(start: usize, len: usize) -> Self;
-        fn range(self) -> std::ops::Range<usize>;
-    }
 }
 
 pub(crate) trait Idx: Copy + Eq {
@@ -30,7 +26,7 @@ macro_rules! id_type {
             // Byte alignment lets a tagged ID carry its discriminant without padding.
             #[repr(Rust, packed)]
             #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
-            pub(crate) struct $name(pub(super) u32);
+            pub(crate) struct $name(pub(crate) u32);
             impl Idx for $name {
                 fn raw(self) -> u32 { self.0 }
             }
@@ -45,20 +41,15 @@ macro_rules! id_type {
 }
 
 id_type!(
-    DeclaredId,
     Ty,
     TemplateId,
     InstanceId,
     ClassInstId,
     LocId,
-    EdgeId,
     InvocationId,
     NameId,
     PropertiesId,
     CasesId,
     TypeListId,
     LocalIdx,
-    DispatcherId,
-    TimerId,
-    ArmsId,
 );

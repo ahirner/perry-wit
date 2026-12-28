@@ -1,21 +1,34 @@
-//! Index-typed vectors, dense IDs, and canonical type keys.
+//! Interned types and their stable identifiers.
 use crate::TypeName;
 use indexmap::IndexMap;
 
-mod dense;
-mod keys;
-pub(crate) use dense::IdxVec;
-pub(in crate::engine) use dense::materialize;
 mod bitmap;
+mod keys;
 pub(crate) use bitmap::Bitmap;
 use keys::sealed;
 pub(crate) use keys::*;
 
 pub(crate) type VariantCase = (TypeName, Option<Ty>);
 
+/// A table indexed only by the key minted for its storage.
+#[derive(Clone, PartialEq, Eq)]
+pub(in crate::engine) struct Table<I, C> {
+    data: C,
+    marker: std::marker::PhantomData<fn(I) -> I>,
+}
+
+impl<I, C: Default> Default for Table<I, C> {
+    fn default() -> Self {
+        Self {
+            data: C::default(),
+            marker: std::marker::PhantomData,
+        }
+    }
+}
+
 /// Stable, typed keys for append-only sets. Borrow slices on a hit.
 pub(crate) type Interned<I, K, S = std::hash::RandomState> = Keyed<I, K, (), S>;
-pub(in crate::engine) type Keyed<I, K, V, S> = dense::Table<I, IndexMap<K, V, S>>;
+pub(in crate::engine) type Keyed<I, K, V, S> = Table<I, IndexMap<K, V, S>>;
 
 impl<I: sealed::MintIdx, T: Eq + std::hash::Hash, V, S: std::hash::BuildHasher> Keyed<I, T, V, S> {
     pub(in crate::engine) fn id<Q: ?Sized + Eq + std::hash::Hash>(&self, key: &Q) -> Option<I>
@@ -77,87 +90,6 @@ impl<I: sealed::MintIdx, T: Eq + std::hash::Hash, S: std::hash::BuildHasher> Int
 
 impl TemplateId {
     pub(crate) const INIT: Self = Self(0);
-    #[cfg(test)]
-    pub(crate) fn test_id(n: u32) -> Self {
-        Self(n)
-    }
-}
-
-/// Append-only slice pool whose typed spans have private fields and are minted only by [`Pool`].
-pub(crate) type Pool<S, T> = dense::Table<S, Vec<T>>;
-
-#[allow(private_bounds)]
-impl<S: sealed::MintSpan, T> Pool<S, T> {
-    pub(in crate::engine) fn clear(&mut self) {
-        self.data.clear();
-    }
-
-    pub(crate) fn extend(&mut self, items: impl IntoIterator<Item = T>) -> S {
-        let start = self.data.len();
-        self.data.extend(items);
-        S::from_range(start, self.data.len() - start)
-    }
-}
-
-macro_rules! span_type {
-    ($($name:ident),* $(,)?) => {
-        $(
-            #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-            pub(crate) struct $name {
-                start: u32,
-                len: u32,
-            }
-            impl<T> std::ops::Index<$name> for Pool<$name, T> {
-                type Output = [T];
-                fn index(&self, span: $name) -> &[T] {
-                    &self.data[sealed::MintSpan::range(span)]
-                }
-            }
-            impl sealed::MintSpan for $name {
-                fn from_range(start: usize, len: usize) -> Self {
-                    debug_assert!(u32::try_from(start).is_ok() && u32::try_from(len).is_ok(), "pool span overflow");
-                    Self {
-                        start: start as u32,
-                        len: len as u32,
-                    }
-                }
-                fn range(self) -> std::ops::Range<usize> {
-                    let s = self.start as usize;
-                    s..s + self.len as usize
-                }
-            }
-        )*
-    };
-}
-
-span_type!(
-    ExportParams,
-    BindingSpan,
-    PlanSpan,
-    ExceptionSpan,
-    LocalPlanSpan,
-    EnvFieldSpan,
-    CaptureConversionSpan,
-    CaptureSpan,
-    LocationSpan,
-    KeySpan,
-);
-
-impl<T> IdxVec<LocId, T> {
-    pub(in crate::engine) fn append_locations(
-        &mut self,
-        values: impl ExactSizeIterator<Item = T>,
-    ) -> LocationSpan {
-        let span = sealed::MintSpan::from_range(self.data.len(), values.len());
-        self.data.extend(values);
-        span
-    }
-}
-
-impl LocationSpan {
-    pub(in crate::engine) fn locations(self) -> impl ExactSizeIterator<Item = LocId> {
-        sealed::MintSpan::range(self).map(sealed::MintIdx::from_usize)
-    }
 }
 
 impl CaptureOwner {

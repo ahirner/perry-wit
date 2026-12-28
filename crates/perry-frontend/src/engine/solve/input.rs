@@ -1,14 +1,11 @@
 use super::body::Effect;
 use super::{
-    HashMap, LocalId, TemplateId, Ty, TypeTable, Value,
+    HashMap, Idx, LocalId, TemplateId, Ty, TypeTable, Value,
     body::{Call, Summary},
     member::{Key, Member, Port},
     property::{Part, Property, Provenance},
 };
-use crate::engine::{
-    relation::{Action, Register},
-    types::IdxVec,
-};
+use crate::engine::relation::{Action, Register};
 use perry_hir::ir::{ArrayElement, BinaryOp, CallArg, Expr, Stmt};
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::context::Context;
@@ -18,7 +15,7 @@ use perry_hir::{ir::Param, types::FuncId};
 pub(super) struct ModuleIndex<'h> {
     literals: perry_input::LiteralShapes<'h>,
     functions: HashMap<FuncId, TemplateId>,
-    bodies: IdxVec<TemplateId, Definition<'h>>,
+    bodies: Vec<Definition<'h>>,
 }
 
 pub(super) struct Definition<'h> {
@@ -30,7 +27,7 @@ pub(super) struct Definition<'h> {
 
 impl<'h> ModuleIndex<'h> {
     pub(super) fn new(hir: &'h super::Bodies) -> Self {
-        let mut bodies = IdxVec::default();
+        let mut bodies = Vec::new();
         let mut functions = HashMap::default();
         bodies.push(Definition {
             #[cfg(test)]
@@ -39,7 +36,8 @@ impl<'h> ModuleIndex<'h> {
             body: &hir.init,
         });
         for f in &hir.functions {
-            let id = bodies.push(Definition {
+            let id = TemplateId(u32::try_from(bodies.len()).expect("template limit"));
+            bodies.push(Definition {
                 #[cfg(test)]
                 name: &f.name,
                 params: &f.params,
@@ -59,11 +57,11 @@ impl<'h> ModuleIndex<'h> {
     }
 
     pub(super) fn view(&self, id: TemplateId) -> &Definition<'h> {
-        &self.bodies[id]
+        &self.bodies[id.index()]
     }
 
-    pub(super) fn empty_bodies(&self) -> IdxVec<TemplateId, Option<Summary>> {
-        self.bodies.map(|_| None)
+    pub(super) fn empty_bodies(&self) -> Vec<Option<Summary>> {
+        self.bodies.iter().map(|_| None).collect()
     }
 }
 

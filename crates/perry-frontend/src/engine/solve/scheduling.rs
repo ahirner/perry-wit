@@ -56,10 +56,10 @@ impl Worklist {
 
 #[test]
 fn pending_order_for_reactivated_readers() {
-    use super::{IdxVec, InstanceId, InvocationId};
+    use super::{InstanceId, InvocationId};
 
-    let a = Reader::Body(IdxVec::<InstanceId, ()>::default().next_id());
-    let b = Reader::Callback(IdxVec::<InvocationId, ()>::default().next_id());
+    let a = Reader::Body(InstanceId(0));
+    let b = Reader::Callback(InvocationId(0));
     let mut work = Worklist::default();
     work.insert(a);
     work.insert(b);

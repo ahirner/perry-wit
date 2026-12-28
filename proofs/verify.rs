@@ -3,11 +3,17 @@
 #![allow(dead_code, unused_imports)]
 
 macro_rules! checked {
-    ($name:ident, $($file:literal),+) => {
+    ($name:ident, $($file:expr),+) => {
         #[vstd::prelude::verus_verify]
         #[verifier::loop_isolation(false)]
         mod $name { use vstd::{prelude::*, std_specs::iter::IteratorSpec as _}; $(include!($file);)+ }
     };
+}
+
+macro_rules! modules {
+    ($root:literal, $($name:ident),+) => {$(
+        checked!($name, concat!($root,stringify!($name),".rs"),concat!(stringify!($name),".rs"));
+    )+};
 }
 
 extern crate self as perry_mir;
@@ -25,19 +31,19 @@ use crate as solve;
 
 mod adapters;
 checked!(kind, "../crates/perry-frontend/src/engine/types/idx/observe.rs", "kind.rs");
-checked!(values, "../crates/perry-frontend/src/engine/types/values.rs", "values.rs");
-checked!(unions, "../crates/perry-frontend/src/engine/types/unions.rs", "unions.rs");
+modules!("../crates/perry-frontend/src/engine/types/", values, unions, representation, choice, records);
+
 type VariantCase=(TypeName,Option<Ty>);
-checked!(representation, "../crates/perry-frontend/src/engine/types/representation.rs", "representation.rs");
+
 use json::TypeOf;
-checked!(choice, "../crates/perry-frontend/src/engine/types/choice.rs", "choice.rs");
+
 checked!(literal, "../crates/perry-frontend/src/engine/types/context.rs", "context.rs");
 mod law;
 checked!(relation, "../crates/perry-frontend/src/engine/relation.rs", "relations.rs");
 use adapters::*;
 use relation::{Slot,OriginId};
 use records::Record;
-mod types { pub(crate) use crate::{adapters::*,CellKind,TyKind, dense::materialize}; }
+mod types { pub(crate) use crate::{adapters::*,CellKind,TyKind}; }
 use vstd::prelude::verus;
 verus! {
 pub open spec fn work() -> bool { !cfg!(ignore_work) }
@@ -47,15 +53,14 @@ pub open spec fn space() -> bool { !cfg!(ignore_space) }
 checked!(join, "../runtime/abi/src/join.rs", "join.rs");
 checked!(domain, "../crates/perry-mir/src/domain.rs", "domain.rs");
 checked!(events, "../crates/perry-frontend/src/engine/solve/events.rs");
-checked!(property, "../crates/perry-frontend/src/engine/solve/property.rs", "property.rs");
+modules!("../crates/perry-frontend/src/engine/solve/", property, scheduling, member, index, fact, projection, sharing, specialize, agenda, transfer, kernel);
 use property::{Part, Property, Provenance};
 #[verifier::loop_isolation(false)]
-mod dense {
-    use vstd::{prelude::*, std_specs::iter::IteratorSpec as _};
-    include!("../crates/perry-frontend/src/engine/types/idx/dense.rs");
-    include!("dense.rs");
+mod bitmap {
+    use vstd::prelude::*;
+    include!("../crates/perry-frontend/src/engine/types/idx/bitmap.rs");
 }
-checked!(scheduling, "../crates/perry-frontend/src/engine/solve/scheduling.rs", "scheduling.rs");
+
 use events::Reader;
 use scheduling::Worklist;
 use property::Value;
@@ -64,17 +69,9 @@ checked!(hir_compat, "../crates/perry-input/src/hir_compat/target.rs");
 checked!(root, "../crates/perry-frontend/src/engine/solve/root.rs");
 use root::ExportRoot;
 use root::export_root;
-checked!(member, "../crates/perry-frontend/src/engine/solve/member.rs","member.rs");
-checked!(index,"../crates/perry-frontend/src/engine/solve/index.rs","index.rs");
-checked!(fact, "../crates/perry-frontend/src/engine/solve/fact.rs", "fact.rs");
-checked!(body, "../crates/perry-frontend/src/engine/solve/body.rs");
-checked!(projection, "../crates/perry-frontend/src/engine/solve/projection.rs", "projection.rs");
-checked!(sharing, "../crates/perry-frontend/src/engine/solve/sharing.rs","sharing.rs");
-checked!(specialize, "../crates/perry-frontend/src/engine/solve/specialize.rs","specialize.rs");
-checked!(agenda, "../crates/perry-frontend/src/engine/solve/agenda.rs", "agenda.rs");
-checked!(transfer, "../crates/perry-frontend/src/engine/solve/transfer.rs", "transfer.rs");
 
-checked!(kernel,"../crates/perry-frontend/src/engine/solve/kernel.rs","kernel.rs");
+checked!(body, "../crates/perry-frontend/src/engine/solve/body.rs");
+
 checked!(numeric, "../runtime/abi/src/layout/numeric.rs", "numeric.rs");
 use numeric::{Integer, Interval};
 mod heap { pub(crate) type ObjectId = u32; }
@@ -104,7 +101,7 @@ checked!(absence, "../crates/perry-mir/src/absence.rs", "absence.rs");
 use absence::Absence;
 checked!(carrier, "../crates/perry-mir/src/types/carrier.rs", "carrier.rs");
 checked!(record, "../crates/perry-mir/src/json_copy/record.rs", "record.rs");
-checked!(records, "../crates/perry-frontend/src/engine/types/records.rs", "records.rs");
+
 mod properties {
     use crate::adapters::heap_reads::*;
     checked!(holder, "../runtime/std/src/json/properties/holder.rs", "holder.rs");

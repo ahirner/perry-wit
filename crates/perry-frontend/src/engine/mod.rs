@@ -43,8 +43,8 @@ mod tests {
         let without_undef = table.exclude_absences(u3, Absence::Undefined);
         assert_eq!(without_undef, u1);
 
-        let f1 = table.func(TemplateId::test_id(1).uncaptured());
-        let f2 = table.func(TemplateId::test_id(2).uncaptured());
+        let f1 = table.func(TemplateId(1).uncaptured());
+        let f2 = table.func(TemplateId(2).uncaptured());
         assert_ne!(f1, f2);
         let nullable_fn = table.union(&[f1, Ty::NULL]);
         let mixed = table.union(&[f1, Ty::STRING]);

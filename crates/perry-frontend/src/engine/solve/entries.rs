@@ -1,6 +1,6 @@
 use super::{
-    ClassId, InstanceId, Kernel, Program, Slot, TemplateId, Ty, TypeTable, Value, agenda::Input,
-    body::Summary, property::Provenance,
+    ClassId, Idx, InstanceId, Kernel, Program, Slot, TemplateId, Ty, TypeTable, Value,
+    agenda::Input, body::Summary, property::Provenance,
 };
 use super::{
     ExportRoot,
@@ -40,9 +40,9 @@ impl Program<'_, '_> {
         id: TemplateId,
     ) -> Result<InstanceId> {
         let owner = self.enter(graph, id)?;
-        let count = self.code[id].as_ref().unwrap().parameters.len();
+        let count = self.code[id.index()].as_ref().unwrap().parameters.len();
         for index in 0..count {
-            let code = self.code[id].as_ref().unwrap();
+            let code = self.code[id.index()].as_ref().unwrap();
             let slot = graph.parameter(owner, code, index);
             match decl {
                 ExportDeclaration::Function(f, _) => match f.function.params.get(index) {
@@ -123,6 +123,16 @@ pub(super) enum Root {
 }
 
 impl Kernel {
+    pub(super) fn guarded_roots<'r>(
+        self,
+        roots: Witnesses<'r, Target<InstanceId>>,
+    ) -> Result<Witnesses<'r, Target<TemplateId>>> {
+        roots
+            .into_iter()
+            .map(|w| w.try_map(|_, target| target.try_map(|id| Ok(self.frames.items[id.index()]))))
+            .collect()
+    }
+
     pub(super) fn list_input(&mut self, object: OriginId, source: Slot) {
         let access = Access {
             object: Object::Local(object),

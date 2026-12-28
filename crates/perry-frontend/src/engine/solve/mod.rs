@@ -29,7 +29,7 @@ mod tests;
 use super::relation::Slot;
 use super::{
     BitSet,
-    types::{Idx, IdxVec, InstanceId, InvocationId, LocalIdx, TemplateId, Ty, TypeTable},
+    types::{Idx, InstanceId, InvocationId, LocalIdx, TemplateId, Ty, TypeTable},
 };
 use events::Reader;
 use input::ModuleIndex;
@@ -53,7 +53,7 @@ struct Program<'h, 'a> {
     ctx: &'a Context,
     index: ModuleIndex<'h>,
     types: &'a mut TypeTable,
-    code: IdxVec<TemplateId, Option<body::Summary>>,
+    code: Vec<Option<body::Summary>>,
 }
 
 impl<'h, 'a> Program<'h, 'a> {
@@ -95,12 +95,7 @@ pub(crate) fn analyze<'r>(
         .close(&program.code, program.types)
         .ok_or_else(|| Diagnostic::internal("invalid direct call graph"))?
     {
-        let roots_by_id = &graph.frames.items;
-        let entries = roots
-            .into_iter()
-            .map(|w| w.try_map(|_, target| target.try_map(|id| Ok(roots_by_id[id].template))))
-            .collect::<Result<_>>()?;
-        return program.emit(Closed::Guarded(entries));
+        return program.emit(Closed::Guarded(graph.guarded_roots(roots)?));
     }
     let bindings = roots
         .into_iter()
@@ -118,12 +113,12 @@ impl<'h> Program<'h, '_> {
     fn enter(&mut self, graph: &mut Kernel, template: TemplateId) -> Result<InstanceId> {
         let mut pending = vec![template];
         while let Some(id) = pending.pop() {
-            if self.code[id].is_some() {
+            if self.code[id.index()].is_some() {
                 continue;
             }
             let body = input::summarize(self.ctx, self.types, &self.index, id)?;
             pending.extend(body.calls.iter().map(|call| call.callee));
-            self.code[id] = Some(body);
+            self.code[id.index()] = Some(body);
         }
         Ok(graph.enter(template))
     }

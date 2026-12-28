@@ -122,11 +122,11 @@ impl Summary {
 }
 impl<'a> Dispatch<'a> {
     spec fn summary(self,i:int)->Summary {
-        self.code@[self.frames.items@[i].template.0 as int]->Some_0
+        self.code@[self.frames.items@[i].0 as int]->Some_0
     }
     spec fn binding(self,i:int)->Binding {Binding{owner:InstanceId(i as u32),size:self.summary(i).size}}
     spec fn at(self,i:int,j:int)->Invocation<'a> {
-        let k=self.frames.items@[i].calls@[j].0 as int;
+        let k=self.frames.target(self.code@,i,j).0 as int;
         Invocation{caller:self.binding(i),site:&self.summary(i).calls@[j],callee:self.binding(k),body:&self.summary(k)}
     }
     spec fn calls(self,i:int,n:nat,z:Facts)->bool {
@@ -144,10 +144,11 @@ impl<'a> Dispatch<'a> {
         &&& forall |i:int| 0<=i<self.code@.len() ==> (#[trigger] self.code@[i] matches Some(b) ==> b.defined())
     }
     proof fn check(self,i:int,j:int)
-        requires self.ready(),0<=i<self.frames.items@.len(),0<=j<self.frames.items@[i].calls@.len()
+        requires self.ready(),0<=i<self.frames.items@.len(),0<=j<self.summary(i).calls@.len()
         ensures self.at(i,j).valid()
     {
         let c=self.at(i,j);
+        assert(self.frames.known(self.code@));
         assert(self.summary(i).defined());
         assert(c.body.defined());
         assert forall |a:int| 0<=a<c.count() implies #[trigger] c.defined(a) by {}

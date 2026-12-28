@@ -1,5 +1,5 @@
 use super::{
-    Idx, IdxVec, InstanceId, Slot, TemplateId,
+    Idx, InstanceId, Slot,
     body::{Call, Effect, Summary},
     fact::{Datum, Fact, Use},
     member::{Access, Object, Port},
@@ -133,11 +133,15 @@ impl Agenda {
                 return false;
             };
             proof_decl! {
-                assert forall |z:Facts| #[trigger] accepts(b,effects@,(i+1) as nat,z)
-                    <==> (accepts(b,effects@,i as nat,z) && z.contains(f))
-                    by {assert(effects@[i as int].produces(b,i as int,f));}
+                let ghost prev=self@;
+                assert(effects@[i as int].produces(b,i as int,f));
             }
             self.push(f);
+            proof_decl! {
+                assert forall |z:Facts| #[trigger] self@.subset_of(z) <==>
+                    (old(self)@<=z && accepts(b,effects@,(i+1) as nat,z))
+                    by {assert(prev<=z <==> (old(self)@<=z && accepts(b,effects@,i as nat,z)));}
+            }
         }
         true
     }
@@ -242,7 +246,7 @@ impl Invocation<'_> {
 
 pub(super) struct Dispatch<'a> {
     pub(super) frames: &'a Frames,
-    pub(super) code: &'a IdxVec<TemplateId, Option<Summary>>,
+    pub(super) code: &'a [Option<Summary>],
 }
 
 impl Dispatch<'_> {
@@ -250,11 +254,12 @@ impl Dispatch<'_> {
     pub(super) fn submit(&self, q: &mut Agenda) -> bool {
         q.admit(UNDEFINED, Input::Omitted);
         proof_decl! { let ghost start=q@; }
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.batch(start,q@,i as nat)))]
+        let mut first = 0;
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.batch(start,q@,i as nat),first==self.frames.offset(self.code@,i as int)))]
         for i in 0..self.frames.items.len() {
-            let owner = self.frames.items.id_at(i);
-            let frame = &self.frames.items[owner];
-            let body = self.code[frame.template].as_ref().unwrap();
+            let owner = InstanceId(i as u32);
+            let template = self.frames.items[i];
+            let body = self.code[template.index()].as_ref().unwrap();
             let caller = body.binding(owner);
             proof_decl! { let ghost prev=q@; }
             if !q.body_effects(caller, &body.effects) {
@@ -264,12 +269,15 @@ impl Dispatch<'_> {
             #[cfg_attr(verus_keep_ghost,verus_spec(invariant generated(prefix,q@,|z:Facts|self.calls(i as int,j as nat,z))))]
             for j in 0..body.calls.len() {
                 let site = &body.calls[j];
-                let target = frame.calls[j];
+                let target = self.frames.targets[first + j];
                 let call = Invocation {
                     caller,
                     site,
-                    callee: self.code[site.callee].as_ref().unwrap().binding(target),
-                    body: self.code[site.callee].as_ref().unwrap(),
+                    callee: self.code[site.callee.index()]
+                        .as_ref()
+                        .unwrap()
+                        .binding(target),
+                    body: self.code[site.callee.index()].as_ref().unwrap(),
                 };
                 proof_decl! { assert(call==self.at(i as int,j as int));self.check(i as int,j as int); }
                 if !q.call(&call) {
@@ -277,10 +285,12 @@ impl Dispatch<'_> {
                 }
             }
             proof_decl! {
+                self.frames.next(self.code@,i as int);
                 assert forall |z:Facts| #[trigger] q@.subset_of(z) <==> (prev<=z && self.includes(i as int,z)) by {
                     assert(prefix<=z <==> (prev<=z && accepts(caller,body.effects@,body.effects@.len(),z)));
                 }
             }
+            first += body.calls.len();
         }
         true
     }
