@@ -71,6 +71,8 @@ struct Active {
 #[derive(Default)]
 pub(super) struct NamedTypes<'h> {
     applications: indexmap::IndexMap<Application, Ty>,
+    /// The meaning of each written type that is outside of any type parameters.
+    closed: HashMap<(*const HirType, Ty), Ty>,
     active: Vec<Active>,
     objects: Vec<(Ty, Body<'h>)>,
     classes: Vec<ClassInstId>,
@@ -87,6 +89,10 @@ impl<'h> Solver<'h, '_> {
         if let Some(ty) = Ty::primitive(ty) {
             return ty;
         }
+        let closed = arguments.is_empty().then_some((&raw const *ty, unknown));
+        if let Some(&known) = closed.and_then(|key| self.names.closed.get(&key)) {
+            return self.types.canonical(known);
+        }
         if self.names_no_layout(ty, 0) {
             return Ty::OPEN;
         }
@@ -99,7 +105,9 @@ impl<'h> Solver<'h, '_> {
         let ty = self.resolve(&scope, ty, false);
         self.types.enter_write(outer);
         self.settle_names();
-        self.types.canonical(ty)
+        let ty = self.types.canonical(ty);
+        self.names.closed.extend(closed.map(|key| (key, ty)));
+        ty
     }
 
     pub(super) fn settle_names(&mut self) {
