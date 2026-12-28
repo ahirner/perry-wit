@@ -1,4 +1,5 @@
 //! Solve directed HIR effects before materializing typed MIR sites and WIT roots.
+mod access;
 mod binding;
 mod entries;
 mod events;

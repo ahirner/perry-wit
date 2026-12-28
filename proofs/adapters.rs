@@ -45,18 +45,23 @@ impl<I, T> View for IdxVec<I, T> {
     open spec fn view(&self) -> Seq<T> { self.data@ }
 }
 impl<I, T> Default for IdxVec<I, T> {
-    fn default() -> Self { IdxVec { data: Vec::new(), key: PhantomData } }
+    fn default() -> (t:Self) ensures t@.len()==0 { IdxVec { data: Vec::new(), key: PhantomData } }
 }
-impl<T> IdxVec<InventoryId, T> {
-    pub fn push(&mut self, value: T) -> (id: InventoryId)
+macro_rules! slots {
+    ($id:ident) => { verus! { impl<T> IdxVec<$id, T> {
+    pub fn push(&mut self, value: T) -> (id: $id)
         requires old(self)@.len() <= u32::MAX,
         ensures id.0 == old(self)@.len(), final(self)@ == old(self)@.push(value),
     {
-        let id = InventoryId(self.data.len() as u32);
+        let id = $id(self.data.len() as u32);
         self.data.push(value);
         id
     }
 }
+ } };
+}
+slots!(InventoryId);
+slots!(OriginId);
 impl<I: Idx, T> IndexSpecImpl<I> for IdxVec<I, T> {
     open spec fn index_req(&self, i: &I) -> bool { i.at() < self@.len() }
 }

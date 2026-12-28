@@ -335,22 +335,6 @@ impl Transfer {
     }
 }
 
-impl Access {
-    spec fn name(self) -> Option<crate::types::NameId> {
-        match self.property {
-            Selector::Member(_,k) | Selector::Own(_,k) | Selector::Has(k)
-            | Selector::Absent(k) | Selector::Reconfigured(k) => match k {
-                Property::Field(n) | Property::Symbol(n) => Some(n),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-    spec fn candidate(self,b:Self) -> bool {
-        (self.port is Read) != (b.port is Read) &&
-            (self.name() is None || b.name() is None || self.name() == b.name())
-    }
-}
 impl Rules<'_> {
     /// The batch visits each potentially communicating pair once, in arrival order.
     pub(super) closed spec fn screens(self,a:Access,prior:Seq<Access>) -> bool {
@@ -488,7 +472,7 @@ impl Transfer {
         }
     }
     pub(super) closed spec fn ran(self,z:Self,e:Effects,n:int,m:int) -> bool {
-        &&& z.inputs(e) && e.complete(m) && self.charged(z,n)
+        &&& z.inputs(e) && e.complete(m) && self.charged(z,n) && self.rows@.len()==z.rows@.len()
         &&& forall |s:InventoryId,t:InventoryId| #[trigger] z.linked(s,t) <==> self.linked(s,t) || e.needs(m,s,t)
         &&& answer(self.values().union(e.seeds_at(n)),z.edges(),z.values())
     }
@@ -542,10 +526,52 @@ impl Transfer {
 
 verus! {
 impl History {
-    spec fn at(self,o:Object) -> Seq<Access> {
-        match o { Object::Local(id) => self.objects@[id.0 as int]@, Object::Exposed => self.exposed@ }
+    pub closed spec fn start(self) -> bool { self.objects@.len()==0 && self.exposed.valid() && self.exposed@.len()==0 }
+    pub(super) closed spec fn room(self) -> bool { self.objects@.len()<=u32::MAX }
+    pub(super) closed spec fn created(self,z:Self,id:OriginId) -> bool {
+        &&& id.0==self.objects@.len() && z.objects@.len()==self.objects@.len()+1
+        &&& forall |g:Transfer| #[trigger] z.live(g,Object::Local(id))
+        &&& z.at(Object::Local(id)).len()==0
+        &&& forall |o:Object| (o matches Object::Local(i) ==> i.0 < self.objects@.len()) ==> #[trigger] z.log(o)==self.log(o)
+    }
+    spec fn log(self,o:Object) -> AccessLog {
+        match o { Object::Local(id) => self.objects@[id.0 as int], Object::Exposed => self.exposed }
+    }
+    spec fn at(self,o:Object) -> Seq<Access> { self.log(o)@ }
+    proof fn batch(self,a:Access,g:Transfer,peers:Seq<Access>,t:&TypeTable,e:Effects)
+        requires e.rules matches Rules::Member(site,v,types) && v@==peers && a==site && types==t, self.live(g,a.object), peers==self.at(a.object).filter(|b:Access|a.candidate(b)),
+        ensures forall |i:int| 0<=i<peers.len() ==> g.settled((#[trigger] peers[i]).at()),
+            forall |s:InventoryId,d:InventoryId| #[trigger] e.needs(e.rules.count() as int,s,d)
+                <==> (exists |i:int| 0<=i<self.at(a.object).len() && #[trigger] a.pair(self.at(a.object)[i],t,s,d))
+    {
+        let p=self.at(a.object);
+        let pred=|b:Access|a.candidate(b);
+        assert forall |i:int| 0<=i<peers.len() implies g.settled((#[trigger] peers[i]).at()) by {
+            assert(peers.contains(peers[i]));
+            p.lemma_filter_contains_rev(pred,peers[i]);
+            let j=choose |j:int| 0<=j<p.len() && #[trigger] p[j]==peers[i];
+        }
+        assert forall |s:InventoryId,d:InventoryId|
+            #[trigger] e.needs(e.rules.count() as int,s,d)
+            <==> (exists |i:int| 0<=i<p.len() && #[trigger] a.pair(p[i],t,s,d)) by {
+            if e.needs(e.rules.count() as int,s,d) {
+                let i=choose |i:int| 0<=i<peers.len() && #[trigger] e.rules.edge(i,s,d);
+                assert(peers.contains(peers[i]));
+                p.lemma_filter_contains_rev(pred,peers[i]);
+                let j=choose |j:int| 0<=j<p.len() && #[trigger] p[j]==peers[i];
+                assert(a.pair(p[j],t,s,d));
+            }
+            if exists |i:int| 0<=i<p.len() && #[trigger] a.pair(p[i],t,s,d) {
+                let i=choose |i:int| 0<=i<p.len() && #[trigger] a.pair(p[i],t,s,d);
+                a.covers_pair(p[i],t,s,d);
+                p.lemma_filter_contains(pred,i);
+                let j=choose |j:int| 0<=j<peers.len() && #[trigger] peers[j]==p[i];
+                assert(e.rules.edge(j,s,d));
+            }
+        }
     }
     pub(super) closed spec fn live(self,g:Transfer,o:Object) -> bool {
+        &&& self.log(o).valid()
         &&& o matches Object::Local(id) ==> id.0 < self.objects@.len()
         &&& forall |i:int| 0<=i<self.at(o).len() ==> g.settled((#[trigger] self.at(o)[i]).at())
     }
@@ -559,9 +585,25 @@ impl History {
             },g,h,t)
         }
     }
+    proof fn preserve(self,z:Self,a:Access,g:Transfer,h:Transfer)
+        requires self.live(g,a.object),g.settled(a.at()),h.stable(),g.rows@.len()==h.rows@.len(),
+            z.at(a.object)==graph::add(self.at(a.object),a),z.log(a.object).valid(),z.objects@.len()==self.objects@.len(),
+            forall |o:Object| (o matches Object::Local(i) ==> i.0 < self.objects@.len()) && o!=a.object ==> #[trigger] z.log(o)==self.log(o),
+        ensures forall |o:Object| #[trigger] self.live(g,o) ==> z.live(h,o)
+    {
+        assert forall |o:Object| #[trigger] self.live(g,o) implies z.live(h,o) by {
+            assert forall |i:int| 0<=i<z.at(o).len() implies h.settled((#[trigger] z.at(o)[i]).at()) by {
+                if i < self.at(o).len() { assert(g.settled(self.at(o)[i].at())); }
+            }
+        }
+    }
     pub(super) closed spec fn recorded(self,z:Self,a:Access,g:Transfer,h:Transfer,t:&TypeTable) -> bool {
         let p = self.at(a.object);
         &&& z.objects@.len()==self.objects@.len()
+        &&& forall |o:Object| #[trigger] self.live(g,o) ==> z.live(h,o)
+        &&& h.rows@.len()==g.rows@.len()
+        &&& self.log(a.object).recorded(z.log(a.object),a,!p.contains(a),z.peers@)
+        &&& forall |o:Object| (o matches Object::Local(i) ==> i.0 < self.objects@.len()) && o!=a.object ==> #[trigger] z.log(o)==self.log(o)
         &&& forall |o:Object| (o matches Object::Local(i) ==> i.0 < self.objects@.len()) ==> #[trigger] z.at(o)==if o==a.object { graph::add(p,a) } else { self.at(o) }
         &&& if p.contains(a) { g==h } else {
             &&& forall |s:InventoryId,d:InventoryId| #[trigger] h.linked(s,d) <==>

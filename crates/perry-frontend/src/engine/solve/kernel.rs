@@ -158,7 +158,7 @@ impl Kernel {
     }
 
     pub(super) fn object(&mut self) -> OriginId {
-        self.history.objects.push(Vec::new())
+        self.history.object()
     }
 
     pub(super) fn list_input(&mut self, object: OriginId, source: InventoryId, types: &TypeTable) {

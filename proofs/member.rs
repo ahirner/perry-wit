@@ -104,3 +104,14 @@ impl Reference {
     }
 }
 }
+
+verus! {
+impl Access {
+    pub(super) proof fn covers_pair(self,b:Self,t:&TypeTable,s:InventoryId,d:InventoryId)
+        requires self.pair(b,t,s,d)
+        ensures self.candidate(b)
+    {
+        broadcast use crate::adapters::interned;
+    }
+}
+}

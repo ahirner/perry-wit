@@ -57,7 +57,7 @@ Direct calls and ordinary member effects run to closure for a subset of HIR. Exp
 | [Key projection](../crates/perry-frontend/src/engine/solve/property.rs) | R2 | An unresolved argument projects to `Any`. Concrete names survive projection. | The transfer operation accepts descriptor keys. The HIR producer of such keys is missing. |
 | [HIR references](reference.rs) | R3 | `Reference::of` preserves the receiver of an ordinary assignment, its right-hand side and its fixed or computed key. Reads, updates and deletes keep their distinct operations. | The [syntax mirror](hir.rs) lists the matched Perry variants. Ordinary `PutValueSet` repeats its target as receiver. An explicit `Reflect.set` receiver is outside this projection. Numeric key parsing uses the array index adapter. |
 | [Bound members](member.rs) | R3 | `Transfer::resolve` binds a member in one frame, observes its owner and computed key, and expands every identified object against every observed key. Both reads subscribe even on empty rows. | The HIR visitor builds the registers. Their correspondence to the reference operands remains open. A local object has one identity per observation. An open reference uses a shared exposed object. Exposure analysis remains open. |
-| [Access history](transfer.rs) | R3 | A new access pairs with every earlier access on the same object. Exactly matching writes reach the read result. Registration keeps the access for later arrivals. | The history needs a bucket for each object and a valid initial graph. `Kernel::members` dispatches the batch. Its loop coverage remains open. |
+| [Access history](transfer.rs) | R3 | For any history, a fresh read connects to every matching prior write on its object. A fresh write reaches every matching prior read. Other objects keep their histories. Duplicate registrations leave the graph unchanged. | The interner identifies equal names. The driver supplies every HIR access. |
 | [Runtime lookup](holder.rs) | R2 | A readable lookup selects the nearest own entry along the permitted chain. An inherited lookup that misses a numeric key on a typed array stops there and identifies that array. | [Heap reads](adapters.rs) supply ownership and a parent of strictly lower rank. Interpreting an explicit null prototype is part of the adapter. |
 
 ### Scheduling
@@ -86,6 +86,7 @@ For each source i, Qᵢ counts distinct exports and Dᵢ counts distinct consume
 
 | Scope | Level | Bound | Boundary |
 | --- | --- | --- | --- |
+| [Member matching](access.rs) | R3 | A new access reads one log entry per earlier opposite port with the same name or an unresolved name on either side. The batch preserves insertion order. A duplicate reads none. | Counts log reads. Index and deduplication costs depend on the hash tables. |
 | [Batch work](transfer.rs) | R3 | For every source, a complete batch reads exactly the increase in its export × consumer product. The batch offers one insertion per seed plus one per read. | The [log adapter](adapters.rs) counts indexed reads. This excludes access matching and reader execution. |
 | [Descriptor offers](transfer.rs) | R3 | Export logs receive A + ΔP insertion attempts, including duplicates. An incoming descriptor also visits the local log once. Consumer logs receive S attempts. | Reader fan-out and collection costs are separate. |
 | [Operation revisits](requirements.rs) | R2 | An eligible operation enters the queue only if it precedes the first-pass cursor and is absent from the queue. | One dependency per call. MIR determines how often it presents that dependency. |
@@ -120,7 +121,7 @@ These are checks on the named operations. The last column names the contract exp
 | `Reference::of` | Exchange the target and value of an assignment | HIR references |
 | `Transfer::resolve` | Skip the owner or the computed key | Bound members |
 | `Reference::expand` | Collapse local owners to the exposed bucket | Bound members |
-| `Transfer::register` | Omit the new access from the history | Access history |
+| `AccessLog::record` | Reverse the two streams or use the same port for both sides | Member matching |
 | `Transfer::offer` | Announce a descriptor only when its projection is new | Notifications |
 | `Member::bind` | Use the base register as the computed key | Bound members |
 | `Reference::storage` | Write to the lookup base instead of the receiver | Bound members |

@@ -125,7 +125,12 @@ impl Inspection {
     fn work(&self) -> [usize; 3] {
         [
             self.graph.rows.offers,
-            self.graph.history.objects.iter().map(Vec::len).sum(),
+            self.graph
+                .history
+                .objects
+                .iter()
+                .map(|log| log.iter().count())
+                .sum(),
             self.graph.frames.len(),
         ]
     }

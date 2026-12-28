@@ -1,4 +1,4 @@
-use super::{InventoryId, log::Log};
+use super::{InventoryId, access::AccessLog, log::Log};
 use crate::engine::{
     relation::{Action, Binding, Call, Flow},
     solve::{
@@ -117,12 +117,32 @@ pub(super) struct Observations {
     pub(super) accesses: Vec<Access>,
 }
 
-#[derive(Default)]
 pub(super) struct History {
     #[cfg(test)]
     pub(super) probes: usize,
-    pub(super) objects: IdxVec<OriginId, Vec<Access>>,
-    exposed: Vec<Access>,
+    pub(super) objects: IdxVec<OriginId, AccessLog>,
+    exposed: AccessLog,
+    peers: Vec<Access>,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Default for History {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.start()))]
+    fn default() -> Self {
+        Self {
+            objects: IdxVec::default(),
+            exposed: AccessLog::empty(),
+            peers: Vec::new(),
+            #[cfg(test)]
+            probes: 0,
+        }
+    }
+}
+impl History {
+    #[cfg_attr(verus_keep_ghost, verus_spec(id => requires old(self).room(), ensures old(self).created(*final(self),id)))]
+    pub(super) fn object(&mut self) -> OriginId {
+        self.objects.push(AccessLog::empty())
+    }
 }
 
 impl Transfer {
@@ -171,45 +191,36 @@ impl Transfer {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).stable(),old(self).settled(site.at()),old(book).live(*old(self),site.object), ensures old(book).recorded(*final(book),site,*old(self),*final(self),types),old(self).informs(*final(self))))]
     pub(super) fn register(&mut self, book: &mut History, site: Access, types: &TypeTable) {
-        let peers = match site.object {
+        let log = match site.object {
             Object::Local(id) => &mut book.objects[id],
             Object::Exposed => &mut book.exposed,
         };
-        proof_decl! {
-            let ghost p = old(book).at(site.object);
-            assert(peers@ == p);
-            assert forall |i:int| 0<=i<p.len() implies self.settled((#[trigger] peers@[i]).at()) by { let _ = p[i]; }
+        proof_decl! { let ghost p = old(book).at(site.object); }
+        let peers = &mut book.peers;
+        if !log.record(site, peers) {
+            proof_decl! { old(book).preserve(*book,site,*old(self),*self); }
+            return;
         }
         #[cfg(test)]
         {
             book.probes += peers.len();
         }
-        if peers.contains(&site) {
-            return;
-        }
         let effects = Effects {
             seeds: &[],
             rules: Rules::Member(site, peers, types),
         };
-        proof_decl! { assert(effects.rules.screens(site,p)); }
+        proof_decl! {
+            assert(effects.rules.screens(site,p));
+            old(book).batch(site,*self,peers@,types,effects);
+        }
         let complete = self.apply(effects, None);
         assert!(complete);
         proof_decl! {
             assert(old(self).values().union(effects.seeds_at(0)) =~= old(self).values());
-            assert forall |s:InventoryId,d:InventoryId| #[trigger] self.linked(s,d) <==>
-                 old(self).linked(s,d) || exists |i:int| 0<=i<p.len() && #[trigger] site.pair(p[i],types,s,d)
-                by {
-                    if effects.needs(p.len() as int,s,d) {
-                        let i = choose |i:int| 0<=i<p.len() && #[trigger] effects.rules.edge(i,s,d);
-                        assert(site.pair(p[i],types,s,d));
-                    } else if exists |i:int| 0<=i<p.len() && #[trigger] site.pair(p[i],types,s,d) {
-                        let i = choose |i:int| 0<=i<p.len() && #[trigger] site.pair(p[i],types,s,d);
-                        assert(effects.rules.edge(i,s,d));
-                    }
-                }
+            old(book).preserve(*book,site,*old(self),*self);
         }
-        peers.push(site);
     }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).bound(b.env()), ensures m.resolves(b.places@,out), out matches Some(r) ==> old(self).resolved(*final(self),owner,r,*final(batch))))]
     pub(super) fn resolve(
         &mut self,

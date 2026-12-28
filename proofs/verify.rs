@@ -68,6 +68,7 @@ use root::ExportRoot;
 use root::export_root;
 checked!(binding, "../crates/perry-frontend/src/engine/solve/binding.rs", "binding.rs");
 checked!(member, "../crates/perry-frontend/src/engine/solve/member.rs","member.rs");
+checked!(access,"../crates/perry-frontend/src/engine/solve/access.rs","access.rs");
 checked!(transfer, "../crates/perry-frontend/src/engine/solve/transfer.rs", "transfer.rs");
 
 checked!(numeric, "../runtime/abi/src/layout/numeric.rs", "numeric.rs");

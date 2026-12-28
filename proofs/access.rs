@@ -1,0 +1,150 @@
+use vstd::std_specs::hash::hash_map_inv;
+verus! {
+impl Access {
+    pub(super) open spec fn name(self) -> Option<crate::types::NameId> {
+        match self.property {
+            Selector::Member(_,k) | Selector::Own(_,k) | Selector::Has(k)
+            | Selector::Absent(k) | Selector::Reconfigured(k) => match k {
+                Property::Field(n) | Property::Symbol(n) => Some(n),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    pub(super) open spec fn candidate(self,b:Self) -> bool {
+        (self.port is Read) != (b.port is Read) &&
+            (self.name() is None || b.name() is None || self.name() == b.name())
+    }
+}
+
+type Row = Seq<Access>;
+type List = Seq<usize>;
+type Positions = Map<u64,Vec<usize>>;
+impl View for AccessLog {
+    type V = Row;
+    closed spec fn view(&self)-> Row { self.entries@.items }
+}
+spec fn offsets(m:Positions,k:u64) -> List {
+    if m.contains_key(k) {m[k]@} else { Seq::empty() }
+}
+spec fn appended(m:Positions,z:Positions,key:u64,n:usize) -> bool {
+    forall |k:u64| #[trigger] offsets(z,k) == if k == key { offsets(m,k).push(n) } else { offsets(m,k) }
+}
+impl Access {
+    spec fn lane(self) -> int { if self.port is Read {0} else {1} }
+    spec fn start(self) -> int {
+        match self.name() { Some(n) => 4 + 2*n.0, None => 2 }
+    }
+    spec fn posts(self,k:u64) -> bool { k==self.lane() || k==self.lane()+self.start() }
+}
+spec fn sorted(p:Row,x:List) -> bool {
+    &&& forall |i:int| 0<=i<x.len() ==> #[trigger] x[i]<p.len()
+    &&& forall |i:int,j:int| 0<=i<j<x.len() ==> #[trigger] x[i] < #[trigger] x[j]
+}
+spec fn index(p:Row,k:u64,x:List) -> bool {
+    &&& sorted(p,x)
+    &&& forall |i:usize| i < p.len() ==> (#[trigger] x.contains(i) <==> p[i as int].posts(k))
+}
+spec fn selected(p:Row,a:Access,x:List,y:List) -> bool {
+    &&& p.len()<=usize::MAX && sorted(p,x) && sorted(p,y)
+    &&& forall |r:usize| #![trigger x.contains(r)] #![trigger y.contains(r)] r<p.len() ==> {
+        &&& !(x.contains(r) && y.contains(r))
+        &&& (a.candidate(p[r as int]) <==> x.contains(r) || y.contains(r))
+    }
+}
+impl AccessLog {
+    pub(super) closed spec fn valid(self)->bool {
+        hash_map_inv(&self.positions) && forall |k:u64| index(self@,k,#[trigger] offsets(self.positions@,k))
+    }
+    pub(super) closed spec fn reads(self) -> nat { self.entries@.reads }
+    pub(super) open spec fn recorded(self,z:Self,a:Access,fresh:bool,out:Row) -> bool {
+        &&& fresh == !self@.contains(a) && z.valid()
+        &&& z@ == if fresh {self@.push(a)} else {self@}
+        &&& out == if fresh {self@.filter(|b:Access| a.candidate(b))} else {Seq::empty()}
+        &&& crate::work() ==> z.reads()==self.reads()+out.len()
+    }
+    proof fn update(self,z:Self,a:Access,mid:Positions)
+        requires self.valid(),z@==self@.push(a),hash_map_inv(&z.positions),
+            appended(self.positions@,mid,a.lane() as u64,self@.len() as usize),
+            appended(mid,z.positions@,(a.lane()+a.start()) as u64,self@.len() as usize),self@.len()<usize::MAX,
+        ensures z.valid()
+    {
+        broadcast use vstd::seq_lib::lemma_seq_contains_after_push;
+        assert forall |k:u64| index(z@,k,#[trigger] offsets(z.positions@,k)) by {
+            let prev=offsets(self.positions@,k);
+            let next=offsets(z.positions@,k);
+            assert(index(self@,k,prev));
+            assert(next == if a.posts(k) {prev.push(self@.len() as usize)} else {prev});
+            assert forall |i:usize| i<z@.len() implies (#[trigger] next.contains(i) <==> z@[i as int].posts(k)) by {
+                if prev.contains(i) { let j=choose |j:int| 0<=j<prev.len() && #[trigger] prev[j]==i; }
+            }
+        }
+    }
+    proof fn select(self,a:Access,x:List,y:List)
+        requires self.valid(),self@.len()<=usize::MAX,
+            x==offsets(self.positions@,(1-a.lane() + if a.start()==2 {0} else {a.start()}) as u64),
+            y==if a.start()==2 {Seq::<usize>::empty()} else {offsets(self.positions@,(3-a.lane()) as u64)},
+        ensures selected(self@,a,x,y)
+    {
+        let k=(1-a.lane() + if a.start()==2 {0} else {a.start()}) as u64;
+        assert(index(self@,k,x));
+        if a.start()!=2 {assert(index(self@,(3-a.lane()) as u64,y));}
+        assert forall |r:usize| r<self@.len() implies {
+            &&& !(#[trigger] x.contains(r) && #[trigger] y.contains(r))
+            &&& (#[trigger] a.candidate(self@[r as int]) <==> x.contains(r) || y.contains(r))
+        } by {
+            let b=self@[r as int];
+            if a.start()==2 { assert(!y.contains(r)); }
+            if let (Some(k1),Some(k2))=(a.name(),b.name()) {assert(k1.0==k2.0 ==> k1==k2);}
+        }
+    }
+}
+
+spec fn past(x:List,i:int)->int { if i==0 {0} else {x[i-1]+1} }
+spec fn cut(x:List,y:List,i:int,j:int)->int { vstd::math::max(past(x,i),past(y,j)) }
+spec fn progress(p:Row,a:Access,x:List,y:List,i:int,j:int,out:Row)->bool {
+    let n=cut(x,y,i,j);
+    &&& selected(p,a,x,y) && 0<=i<=x.len() && 0<=j<=y.len()
+    &&& 0<=n<=p.len() && (i<x.len() ==> n<=x[i]) && (j<y.len() ==> n<=y[j])
+    &&& out==p.take(n).filter(|b:Access| a.candidate(b))
+}
+proof fn skip(p:Row,a:Access,x:List,y:List,i:int,j:int,out:Row,h:int)
+    requires progress(p,a,x,y,i,j,out), cut(x,y,i,j)<=h<=p.len(),
+        i<x.len() ==> h<=x[i], j<y.len() ==> h<=y[j],
+    ensures out==p.take(h).filter(|b:Access| a.candidate(b)),
+    decreases h
+{
+    if h>cut(x,y,i,j) {
+        skip(p,a,x,y,i,j,out,h-1);
+        let r=(h-1) as usize;
+        if x.contains(r) { let k=choose |k:int| 0<=k<x.len() && #[trigger] x[k]==r; assert(false); }
+        if y.contains(r) { let k=choose |k:int| 0<=k<y.len() && #[trigger] y[k]==r; assert(false); }
+        assert(!a.candidate(p[h-1]));
+        assert(p.take(h).drop_last() =~= p.take(h-1));
+        reveal(Seq::filter);
+    }
+}
+proof fn advance(p:Row,a:Access,x:List,y:List,i:int,j:int,out:Row,at:usize)
+    requires progress(p,a,x,y,i,j,out), i<x.len() || j<y.len(),
+        at == if j==y.len() || (i<x.len() && x[i]<y[j]) {x[i]} else {y[j]},
+    ensures at<p.len(), progress(p,a,x,y,
+        if j==y.len() || (i<x.len() && x[i]<y[j]) {i+1} else {i},
+        if j==y.len() || (i<x.len() && x[i]<y[j]) {j} else {j+1}, out.push(p[at as int]))
+{
+    if i<x.len() { assert(x.contains(x[i])); }
+    if j<y.len() { assert(y.contains(y[j])); }
+    skip(p,a,x,y,i,j,out,at as int);
+    assert(x.contains(at) || y.contains(at));
+    assert(a.candidate(p[at as int]));
+    assert(p.take(at+1).drop_last() =~= p.take(at as int));
+    reveal(Seq::filter);
+    assert(p.take(at+1).filter(|b:Access| a.candidate(b)) == out.push(p[at as int]));
+}
+proof fn finish(p:Row,a:Access,x:List,y:List,out:Row)
+    requires progress(p,a,x,y,x.len() as int,y.len() as int,out)
+    ensures out==p.filter(|b:Access| a.candidate(b))
+{
+    skip(p,a,x,y,x.len() as int,y.len() as int,out,p.len() as int);
+    assert(p.take(p.len() as int) =~=p);
+}
+}
