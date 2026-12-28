@@ -1,19 +1,7 @@
 //! Function identities, erased dispatch members, and callback type contracts.
 use super::*;
 
-impl FuncIdentity {
-    pub(in crate::engine) fn zero_sized(self, capture_free: &BitSet) -> bool {
-        self.capture_owner.is_none() && capture_free.contains(self.template.index())
-    }
-}
-
 impl TypeTable {
-    pub(crate) fn is_zero_sized_func(&self, ty: Ty, capture_free: &BitSet) -> bool {
-        self.kind(ty)
-            .function()
-            .is_some_and(|id| id.zero_sized(capture_free))
-    }
-
     pub(crate) fn runtime_arguments<'a>(
         &'a self,
         tuple: Ty,

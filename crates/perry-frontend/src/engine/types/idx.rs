@@ -217,19 +217,6 @@ impl LocationSpan {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub(crate) enum Receiver<T = Ty> {
-    Class(ClassInstId),
-    Object(T),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub(crate) enum CaptureOwner {
-    None,
-    Instance(InstanceId),
-    Template(TemplateId, Option<Receiver>),
-}
-
 impl CaptureOwner {
     pub(crate) fn is_none(self) -> bool {
         matches!(self, Self::None)
@@ -245,12 +232,6 @@ impl CaptureOwner {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub(crate) struct FuncIdentity {
-    pub(crate) template: TemplateId,
-    pub(crate) capture_owner: CaptureOwner,
-}
-
 impl TemplateId {
     pub(crate) fn uncaptured(self) -> FuncIdentity {
         FuncIdentity {
@@ -264,7 +245,9 @@ mod form;
 mod kind;
 mod observe;
 pub(crate) use form::{ScalarEquality, scalar_equality};
-pub(crate) use kind::{CellKind, INITIAL_KINDS, ObjectProp, TyKind};
+pub(crate) use kind::{
+    CaptureOwner, CellKind, FuncIdentity, INITIAL_KINDS, ObjectProp, Receiver, TyKind,
+};
 
 impl TyKind {
     pub(crate) fn iterator_view(

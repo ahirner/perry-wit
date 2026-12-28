@@ -142,7 +142,11 @@ impl Shapes<'_, Preparing<'_>> {
         }
         let mut cases = indexmap::IndexMap::with_capacity(records.len());
         for props in records {
-            let Some((tag, payload)) = self.variant_case(props) else {
+            let Some((tag, payload)) = self
+                .types
+                .source
+                .variant_case(props, &self.specialization.capture_free)
+            else {
                 return Ok(perry_mir::JsonType::get(ctx).into());
             };
             if cases.insert(tag, payload).is_some() {
@@ -211,9 +215,12 @@ impl Shapes<'_, Preparing<'_>> {
             return false;
         };
         if rest.is_empty()
-            || records
-                .iter()
-                .all(|&props| self.variant_case(props).is_some())
+            || records.iter().all(|&props| {
+                self.types
+                    .source
+                    .variant_case(props, &self.specialization.capture_free)
+                    .is_some()
+            })
         {
             return false;
         }
@@ -261,19 +268,6 @@ impl Shapes<'_, Preparing<'_>> {
             }
         }
         Some(payloads)
-    }
-
-    fn variant_case(&self, props: PropertiesId) -> Option<VariantCase> {
-        let mut tag = None;
-        let mut payload = None;
-        for (name, ty) in self.runtime_properties(props) {
-            match (name, self.types.source.kind(ty)) {
-                ("tag", TyKind::Literal(name)) => tag = Some(name),
-                ("val", _) => payload = Some(ty),
-                _ => return None,
-            }
-        }
-        Some((tag?, payload))
     }
 
     pub(super) fn variant_layout(

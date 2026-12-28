@@ -1,6 +1,27 @@
-use super::{CasesId, ClassInstId, FuncIdentity, LocId, NameId, PropertiesId, Ty, TypeListId};
+use super::{
+    CasesId, ClassInstId, InstanceId, LocId, NameId, PropertiesId, TemplateId, Ty, TypeListId,
+};
 use crate::{shapes::TypeName, source::ClassId};
 use perry_mir::RegexShape;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub(crate) enum Receiver<T = Ty> {
+    Class(ClassInstId),
+    Object(T),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub(crate) enum CaptureOwner {
+    None,
+    Instance(InstanceId),
+    Template(TemplateId, Option<Receiver>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub(crate) struct FuncIdentity {
+    pub(crate) template: TemplateId,
+    pub(crate) capture_owner: CaptureOwner,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum CellKind {

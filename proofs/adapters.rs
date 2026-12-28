@@ -3,7 +3,6 @@ pub(crate) mod shapes { pub(crate) type TypeName = u32; }
 pub(crate) mod source { pub(crate) use crate::ClassId; }
 pub(crate) type CasesId = u32;
 pub(crate) type ClassInstId = u32;
-pub(crate) type FuncIdentity = u32;
 pub(crate) type PropertiesId = u32;
 pub(crate) type RegexShape = u32;
 #[vstd::prelude::verus_verify]
@@ -11,7 +10,7 @@ mod forms {
     use vstd::prelude::*;
     include!("../crates/perry-frontend/src/engine/types/idx/kind.rs");
 }
-pub(crate) use forms::{TyKind,CellKind,ObjectProp};
+pub(crate) use forms::{TyKind,CellKind,ObjectProp,CaptureOwner,FuncIdentity};
 use vstd::{prelude::*, std_specs::core::IndexSpecImpl};
 use std::marker::PhantomData;
 

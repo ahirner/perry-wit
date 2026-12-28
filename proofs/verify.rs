@@ -24,6 +24,8 @@ mod adapters;
 checked!(kind, "../crates/perry-frontend/src/engine/types/idx/observe.rs", "kind.rs");
 checked!(values, "../crates/perry-frontend/src/engine/types/values.rs", "values.rs");
 checked!(unions, "../crates/perry-frontend/src/engine/types/unions.rs", "unions.rs");
+type VariantCase=(shapes::TypeName,Option<Ty>);
+checked!(representation, "../crates/perry-frontend/src/engine/types/representation.rs", "representation.rs");
 checked!(literal, "../crates/perry-frontend/src/engine/types/context.rs", "context.rs");
 mod law;
 checked!(relation, "../crates/perry-frontend/src/engine/relation.rs", "relations.rs");
