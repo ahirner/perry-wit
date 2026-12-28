@@ -33,18 +33,18 @@ The required equality is extensional. For every binding, input and pair of place
 
 ## Closure
 
-Let `S` contain the observations produced without following an edge and `E` the union of the bound relations. With pairs ordered as place and observation, define
+The [direct model](fact.rs) has four kinds of facts. A register publishes a value or descriptor. A consumer copies a register, selects a member or waits for a key. A declaration gives the original descriptor. An access records a read or write at one object and key.
+
+A declaration projects its key. A publication and consumer at the same register produce their delivery. Matching accesses on one object produce a directed copy. Write `R(x,y,f)` when such an interaction derives `f`. A projection uses `x = y`. For initial facts `S`,
 
 ```text
-step(X) = S ∪ { (t,v) | (s,t) ∈ E and (s,v) ∈ X }
+step(X) = S ∪ { f | x,y ∈ X and R(x,y,f) }
 answer  = ⋃ n ≥ 0 . stepⁿ(∅)
 ```
 
-Every answer has a finite derivation from a seed. Equivalently, the answer contains the seeds, respects every edge and lies inside every other relation with these two properties. The last condition rules out invented flows, including facts supplied only by a cycle. Recursive identity returns exactly the incoming observations.
+The answer contains the seeds and is closed under all interactions. It lies inside every other closed set containing those seeds. This excludes facts supported only by a cycle. Extending an earlier answer gives the same least fixed point as starting over with all seeds. An unaffected region has no new seed, and every derivation of a new fact there would already need another new fact in the region. Induction excludes all such changes.
 
-For any earlier seed set that explains the closed state, adding a complete batch gives the same least fixed point as starting over with both seed sets and all edges. This makes the result independent of insertion order. A set of places keeps exactly its old observations if all its old inputs lie inside the set, no new seed lands there, and every new edge into it is an identity. This covers a recursive self-copy and separates calls with disjoint inputs.
-
-A new seed traverses all previously registered edges. A new edge replays old source observations, then carries subsequent additions. When a growing fact invalidates a provisional absence, its reader becomes pending before the solver may finalize a result. A negative decision remains provisional until closure. For a finite set of places and observations each pair can be inserted only once.
+`Transfer::finish` keeps admitted facts and a queue. Only a fresh fact visits its earlier counterparts. A new copy replays old observations and receives future ones. Every possible new interaction is either admitted or queued. Each removal decreases the number of unoccupied entries or leaves that count fixed and shortens the queue. A registered reader becomes pending when its evidence changes. Absence decisions remain provisional until closure.
 
 ## Precision and handoff
 
@@ -56,11 +56,9 @@ The external contracts are the normalization of Perry HIR operations and call ta
 
 ## Array copies
 
-The exact case starts with a stored value whose origins all read the same element slot. The read and the destination must name inputs of the same body. A fixed parameter or receiver resolves to a single actual object. Two aliases share a row. A copy to a distinct object adds a directed edge between rows. A spread leaves earlier argument positions intact.
+The source read produces values in the register used by the destination write. Both accesses use the ordinary member rules. An object observation retains its identity when copied. Mutating a referenced object can therefore reach both aliases. A transfer between distinct arrays does not create a reverse edge.
 
-Each distinct observation must remain in the graph, including null, undefined and absence. An empty row is pending. A mixed row has no single-element witness. At a list export, the returned object must own the observed row, its single element type must match and its layout must agree with the WIT result. Otherwise a tracked list needs an adapter.
-
-The element operation assumes a complete set of loads and a consistent map from objects to rows. The list operation assumes the identity and required layout. Neither has a producer yet. Mixed observations need a covering representation. Ambiguous targets, captured receivers and exposed objects need explicit effects or conservative widening. These cases and adapter execution are open.
+An empty element row is pending. A mixed row has no single-element witness. A direct list export needs the returned identity, one matching element type and the required layout. The WIT result visitor still has to supply these inputs from the closed graph. Mixed observations need a covering representation. Captured receivers, exposure and adapter execution remain open.
 
 ## From HIR to edges
 

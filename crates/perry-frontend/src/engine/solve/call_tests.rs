@@ -25,9 +25,12 @@ fn recursive_set_includes_each_back_edge_once() {
         let site = Call {
             callee: template,
             arguments: vec![0],
+            spread: None,
+            receiver: None,
             result: 1,
         };
         graph.connect(id, recursive, &site, &code).unwrap();
+        graph.flush();
         let source = graph.frames[id].parameter(&code, 0).unwrap();
         let result = graph.frames[id].result;
         let mut values = Vec::new();
@@ -35,7 +38,7 @@ fn recursive_set_includes_each_back_edge_once() {
             for _ in 0..stride {
                 graph.object();
             }
-            values.push(Value::dynamic(Provenance::one(graph.object())));
+            values.push(Value::dynamic(Provenance::Object(graph.object())));
         }
         let count = graph.rows.offers;
         for &value in &values {
@@ -67,8 +70,8 @@ fn allocation_transfers_follow_new_slots_actuals_and_subscriptions() {
     let object = graph.object();
     let base = graph.frames[id].parameter(&code, 0).unwrap();
     let arg = graph.frames[id].parameter(&code, 1).unwrap();
-    let [first, second] = [(); 2].map(|_| Value::dynamic(Provenance::one(graph.object())));
-    graph.add(base, Value::dynamic(Provenance::one(object)));
+    let [first, second] = [(); 2].map(|_| Value::dynamic(Provenance::Object(graph.object())));
+    graph.add(base, Value::dynamic(Provenance::Object(object)));
     graph.add(arg, first);
     graph.wave();
     let mut outputs = Vec::new();
@@ -77,17 +80,18 @@ fn allocation_transfers_follow_new_slots_actuals_and_subscriptions() {
         let read = graph.slot();
         graph.data(&types, object, key, Port::Read(read));
         assert_eq!(graph.read(read, owner()), Evidence::Pending);
-        code.members.push(Member::Define {
-            object: 0,
+        code.members.push(Member {
+            base: 0,
+            receiver: 0,
             part: Part::Data,
-            key,
-            value: 1,
+            key: member::Key::Fixed(key),
+            port: Port::Write(1),
         });
-        graph.members(id, &code, &types).unwrap();
+        graph.members(id, &code, &types);
         assert_eq!(graph.wave(), [Reader::Body(id)]);
         assert_eq!(graph.values(read), [first]);
         let stable = graph.rows.offers;
-        graph.members(id, &code, &types).unwrap();
+        graph.members(id, &code, &types);
         assert_eq!(graph.rows.offers, stable);
         outputs.push(read);
     }

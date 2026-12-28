@@ -1,9 +1,10 @@
 //! Solve directed HIR effects before materializing typed MIR sites and WIT roots.
 mod access;
-mod binding;
+mod agenda;
 mod entries;
 mod events;
 mod execution;
+mod fact;
 mod input;
 mod kernel;
 mod log;
@@ -11,7 +12,6 @@ mod member;
 mod property;
 mod root;
 mod scheduling;
-mod sites;
 mod transfer;
 
 #[cfg(test)]
@@ -26,15 +26,14 @@ mod tests;
 use super::{
     BitSet,
     types::{
-        BoxedId, Idx, IdxVec, InstanceId, InventoryId, InvocationId, LocId, LocalIdx, Pool,
-        TemplateId, Ty, TypeTable,
+        Idx, IdxVec, InstanceId, InventoryId, InvocationId, LocalIdx, TemplateId, Ty, TypeTable,
     },
 };
 use events::Reader;
 use input::ModuleIndex;
 use kernel::Kernel;
 use perry_hir::types::LocalId;
-use perry_input::{Bodies, ClassHome, ClassId, SourceModule, SourceWitness, Witnesses};
+use perry_input::{Bodies, ClassId, SourceModule, SourceWitness, Witnesses};
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::context::Context;
 use property::{Provenance, Value};
@@ -121,6 +120,7 @@ impl<'h> Program<'h, '_> {
         while let Some(activation) = graph.activate() {
             self.evaluate(activation, graph)?;
         }
+        graph.finish(self.types);
         Ok(())
     }
 
@@ -137,7 +137,7 @@ impl<'h> Program<'h, '_> {
             let site = &self.code[template].as_ref().unwrap().calls[i];
             graph.connect(owner, callee, site, self.code[called].as_ref().unwrap())?;
         }
-        graph.members(owner, self.code[template].as_ref().unwrap(), self.types)
+        Ok(())
     }
 
     fn export(

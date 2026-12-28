@@ -45,7 +45,6 @@ macro_rules! id_type {
 }
 
 id_type!(
-    ExprIdx,
     DeclaredId,
     Ty,
     TemplateId,
@@ -56,14 +55,11 @@ id_type!(
     InventoryId,
     EdgeId,
     InvocationId,
-    OriginSetId,
-    WordId,
     NameId,
     PropertiesId,
     CasesId,
     TypeListId,
     LocalIdx,
-    BoxedId,
     DispatcherId,
     TimerId,
     ArmsId,

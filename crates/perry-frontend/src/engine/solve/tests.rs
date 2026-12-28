@@ -1,7 +1,8 @@
 use super::{
+    agenda::Input,
+    fact::{Fact, Use},
     member::{Access, Object, Port},
     property::{Part, Property, Selector},
-    transfer::Input,
     *,
 };
 use crate::engine::types::OriginId;
@@ -13,17 +14,30 @@ pub(super) fn owner() -> InstanceId {
 
 impl Kernel {
     pub(super) fn values(&mut self, slot: InventoryId) -> Vec<Value> {
-        let mut out = Vec::new();
-        self.rows.collect(slot, Reader::Body(owner()), &mut out);
-        out
+        self.rows.observe(slot, Reader::Body(owner()));
+        self.rows.values(slot).collect()
+    }
+
+    pub(super) fn flush(&mut self) {
+        self.finish(&TypeTable::new());
+    }
+
+    pub(super) fn members(&mut self, id: InstanceId, summary: &input::Summary, t: &TypeTable) {
+        assert!(
+            self.agenda
+                .body_effects(&self.frames[id].binding(), &[], &summary.members)
+        );
+        self.finish(t);
     }
 
     pub(super) fn add(&mut self, slot: InventoryId, value: Value) {
         self.seed(slot, Input::Supplied(value));
+        self.flush();
     }
 
     pub(super) fn edge(&mut self, source: InventoryId, target: InventoryId) {
-        self.rows.subscribe(source, target);
+        self.agenda.push(Fact::Consume(source, Use::Copy(target)));
+        self.flush();
     }
 
     pub(super) fn wave(&mut self) -> VecDeque<Reader> {
@@ -35,17 +49,14 @@ impl Kernel {
         types: &TypeTable,
         object: Object,
         property: Selector,
-        port: Port,
+        port: Port<InventoryId>,
     ) {
-        self.rows.register(
-            &mut self.history,
-            Access {
-                object,
-                property,
-                port,
-            },
-            types,
-        );
+        self.agenda.push(Fact::Site(Access {
+            object,
+            property,
+            port,
+        }));
+        self.finish(types);
     }
 
     pub(super) fn data(
@@ -53,7 +64,7 @@ impl Kernel {
         types: &TypeTable,
         object: OriginId,
         property: Property,
-        port: Port,
+        port: Port<InventoryId>,
     ) {
         self.access(
             types,

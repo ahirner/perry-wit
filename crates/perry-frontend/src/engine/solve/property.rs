@@ -1,5 +1,5 @@
 use super::LocalIdx;
-use crate::engine::types::{NameId, OriginId, OriginSetId, Ty, TypeTable};
+use crate::engine::types::{NameId, OriginId, Ty, TypeTable};
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Part {
@@ -94,28 +94,6 @@ impl Property {
 
 use Part::Data;
 impl Selector {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns anonymous(self)))]
-    pub(super) fn erases_origin(self) -> bool {
-        use Property::*;
-        match self {
-            Self::Member(_, k) | Self::Own(_, k) | Self::Enumerated(_, k) => {
-                matches!(k, Any | Argument(_) | Index | AnySymbol)
-            }
-            _ => false,
-        }
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |t: &TypeTable, q: Selector| keyed(q) && #[trigger] sees(t, q, self) ==> out || indexed(q, self)))]
-    pub(super) fn answers_other_keys(self) -> bool {
-        match self {
-            Self::Member(_, key) | Self::Absent(key) | Self::Reconfigured(key) => {
-                !matches!(key, Property::Field(_))
-            }
-            Self::Reentry | Self::Prototype | Self::Own(..) => true,
-            _ => false,
-        }
-    }
-
     #[cfg_attr(verus_keep_ghost, verus_spec(returns sees(types, self, other)))]
     pub(super) fn overlaps(self, other: Self, types: &TypeTable) -> bool {
         use Selector::*;
@@ -155,7 +133,7 @@ impl Value {
     pub(super) fn scalar(ty: Ty) -> Self {
         Self {
             ty,
-            origin: Provenance::EMPTY,
+            origin: Provenance::Scalar,
         }
     }
 }
@@ -163,46 +141,14 @@ impl Value {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) enum Provenance {
     #[default]
-    Pending,
-    Known(Members),
-    Open(Members),
+    Scalar,
+    Object(OriginId),
+    Open,
     Key(Property),
-    /// An unmodified scalar argument can specialize a property key or stored value.
-    Parameter(u32),
-    /// A scalar depends on a field without aliasing the receiver.
-    Field(Members, NameId),
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(super) enum Members {
-    #[default]
-    Empty,
-    One(OriginId),
-    Set(OriginSetId),
-}
-
-impl Provenance {
-    pub(super) fn members(self) -> Members {
-        match self {
-            Self::Pending | Self::Key(_) | Self::Parameter(_) | Self::Field(..) => Members::Empty,
-            Self::Known(members) | Self::Open(members) => members,
-        }
-    }
-
-    pub(super) const EMPTY: Self = Self::Known(Members::Empty);
-    pub(super) const UNKNOWN: Self = Self::Open(Members::Empty);
-
-    pub(super) fn one(id: OriginId) -> Self {
-        Self::Known(Members::One(id))
-    }
-
-    pub(super) fn is_open(self) -> bool {
-        matches!(self, Self::Open(_))
-    }
 }
 
 impl Property {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns canonical(self)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==canonical(self),forall |t:&TypeTable,n:Name| #[trigger] self.names(t,n) ==> out.names(t,n)))]
     pub(super) fn unresolved(self) -> Self {
         match self {
             Self::Argument(_) => Self::Any,

@@ -1,17 +1,15 @@
 use super::{
     ExportRoot, IdxVec, InstanceId, InventoryId, Reader, TemplateId, TypeTable, Value,
-    binding::{Actuals, Origin, element_effect},
+    agenda::{Agenda, Input},
+    fact::Fact,
     input::{Call, Summary},
     member::{Access, Object, Port},
-    property::{Part, Property, Provenance, Selector},
-    transfer::{
-        Effects, Element, Evidence, History, Input, ListResult, Observations, Rules, Transfer,
-        WitField,
-    },
+    property::{Part, Property, Selector},
+    transfer::{Element, Evidence, ListResult, Transfer},
 };
 use crate::engine::{
-    relation::{Binding, Call as Connection, Flow},
-    types::{OriginId, Ty},
+    relation::{Binding, Call as Connection},
+    types::OriginId,
 };
 use perry_wit_diagnostics::{Diagnostic, Result};
 use rustc_hash::FxHashMap;
@@ -46,12 +44,10 @@ impl Frame {
 #[derive(Default)]
 pub(super) struct Kernel {
     pub(super) frames: IdxVec<InstanceId, Frame>,
-    pub(super) history: History,
-    observations: Observations,
-    constants: Vec<(InventoryId, Value)>,
+    pub(super) agenda: Agenda,
+    pending: Vec<InstanceId>,
     undefined: Option<InventoryId>,
     pub(super) rows: Transfer,
-    objects: IdxVec<OriginId, Origin>,
     elements: FxHashMap<OriginId, InventoryId>,
 }
 
@@ -90,18 +86,23 @@ impl Kernel {
             escaped: self.slot(),
             calls: Vec::with_capacity(code.calls.len()),
         };
-        self.constants.clear();
-        self.constants
-            .extend(code.constants.iter().map(|&(i, v)| (frame.places[i], v)));
-        let body = Effects {
-            seeds: &self.constants,
-            rules: Rules::Body(frame.binding(), &code.actions),
-        };
-        let id = self.frames.next_id();
-        if !self.rows.apply(body, Some(Reader::Body(id))) {
+        for &(i, v) in &code.constants {
+            self.agenda.admit(frame.places[i], Input::Supplied(v));
+        }
+        for &(i, ty) in &code.allocations {
+            let origin = super::Provenance::Object(self.rows.object());
+            self.agenda
+                .admit(frame.places[i], Input::Supplied(Value { ty, origin }));
+        }
+        if !self
+            .agenda
+            .body_effects(&frame.binding(), &code.actions, &code.members)
+        {
             return Err(Diagnostic::internal("missing HIR register"));
         }
-        Ok(self.frames.push(frame))
+        let id = self.frames.push(frame);
+        self.pending.push(id);
+        Ok(id)
     }
 
     pub(super) fn connect(
@@ -122,61 +123,41 @@ impl Kernel {
         let call = Connection {
             caller: self.frames[owner].binding(),
             arguments: &site.arguments,
-            receiver: None,
+            receiver: site.receiver,
+            spread: site.spread,
+            rest: body.rest,
             result: site.result,
             callee: self.frames[target].binding(),
             parameters: &body.parameters,
             undefined,
         };
-        let batch = Effects {
-            seeds: &[],
-            rules: Rules::Call(call),
-        };
-        if !self.rows.apply(batch, None) {
+        if !self.agenda.call(&call) {
             return Err(Diagnostic::internal("missing argument or result register"));
         }
         self.frames[owner].calls.push(target);
         Ok(())
     }
 
-    pub(super) fn members(
-        &mut self,
-        owner: InstanceId,
-        code: &Summary,
-        types: &TypeTable,
-    ) -> Result<()> {
-        let b = self.frames[owner].binding();
-        for &m in &code.members {
-            self.rows
-                .resolve(owner, m, &b, &mut self.observations)
-                .ok_or_else(|| Diagnostic::internal("missing member operand"))?;
-            for &access in &self.observations.accesses {
-                self.rows.register(&mut self.history, access, types);
-            }
-        }
-        Ok(())
+    pub(super) fn finish(&mut self, types: &TypeTable) {
+        self.rows.finish(&mut self.agenda, types);
     }
 
     pub(super) fn object(&mut self) -> OriginId {
-        self.history.object()
+        self.rows.object()
     }
 
-    pub(super) fn list_input(&mut self, object: OriginId, source: InventoryId, types: &TypeTable) {
+    pub(super) fn list_input(&mut self, object: OriginId, source: InventoryId) {
         let access = Access {
             object: Object::Local(object),
             property: Selector::Member(Part::Data, Property::Element),
             port: Port::Write(source),
         };
-        self.rows.register(&mut self.history, access, types);
+        self.agenda.push(Fact::Site(access));
         let slot = self.element(object).slot;
-        self.rows.register(
-            &mut self.history,
-            Access {
-                port: Port::Read(slot),
-                ..access
-            },
-            types,
-        );
+        self.agenda.push(Fact::Site(Access {
+            port: Port::Read(slot),
+            ..access
+        }));
     }
 
     pub(super) fn slot(&mut self) -> InventoryId {
@@ -184,7 +165,7 @@ impl Kernel {
     }
 
     pub(super) fn seed(&mut self, slot: InventoryId, observation: Input) {
-        self.rows.admit(slot, observation);
+        self.agenda.admit(slot, observation);
     }
 
     pub(super) fn read(&mut self, slot: InventoryId, owner: InstanceId) -> Evidence {
@@ -192,9 +173,7 @@ impl Kernel {
     }
 
     pub(super) fn activate(&mut self) -> Option<Activation> {
-        let Reader::Body(owner) = self.rows.take()? else {
-            unimplemented!("activate a captured callback")
-        };
+        let owner = self.pending.pop()?;
         let frame = &self.frames[owner];
         Some(Activation {
             owner,
@@ -216,15 +195,7 @@ impl Kernel {
         types: &mut TypeTable,
     ) -> InventoryId {
         let source = self.rows.allocate();
-        self.rows.record_field(
-            &mut self.history,
-            WitField {
-                object,
-                name,
-                source,
-            },
-            types,
-        );
+        self.agenda.record_field(object, name, source, types);
         source
     }
 
@@ -234,23 +205,6 @@ impl Kernel {
             .entry(object)
             .or_insert_with(|| self.rows.allocate());
         Element { object, slot }
-    }
-
-    pub(super) fn copy(
-        &mut self,
-        call: Actuals<'_>,
-        dst: OriginId,
-        input: Provenance,
-        loads: impl Iterator<Item = OriginId>,
-    ) -> Option<Ty> {
-        let name = |id| self.objects[id];
-        let write = element_effect(input, loads.map(name), dst, name)?;
-        let pair = call.element_write(write)?;
-        let rows = Flow {
-            source: self.element(pair.source),
-            target: self.element(pair.target),
-        };
-        self.rows.element_type(call, write, rows, call.site.owner)
     }
 
     pub(super) fn root(&mut self, root: Root) -> ExportRoot {

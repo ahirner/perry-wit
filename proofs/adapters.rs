@@ -24,7 +24,7 @@ macro_rules! ids {
         }
     )* } };
 }
-ids!(ClassId TypeListId InstanceId InvocationId LocId TemplateId Ty ExprIdx InventoryId NameId OriginId OriginSetId LocalIdx);
+ids!(ClassId TypeListId InstanceId InvocationId LocId TemplateId Ty InventoryId NameId OriginId LocalIdx);
 pub type LocalId = u32;
 
 pub type HashMap<K, V> = std::collections::HashMap<K, V>;
@@ -191,17 +191,6 @@ pub broadcast proof fn interned(t: &TypeTable, a: NameId, b: NameId)
 pub uninterp spec fn array_position(key: Seq<u8>) -> Option<u32>;
 #[verifier::external_body]
 pub fn array_index(key: &[u8]) -> Option<u32> returns array_position(key@) { unimplemented!() }
-
-#[derive(Clone, Copy)]
-pub struct Invocation(u8);
-impl Invocation {
-    pub uninterp spec fn native(self, runtime: bool) -> bool;
-    pub uninterp spec fn dispatched(self) -> bool;
-    #[verifier::external_body]
-    pub fn runs_natively(self, runtime: bool) -> bool returns self.native(runtime) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn boxed(self) -> bool returns self.dispatched() { unimplemented!() }
-}
 
 }
 pub mod sealed { pub(crate) trait MintIdx: super::Idx { fn from_usize(n: usize) -> Self; } }

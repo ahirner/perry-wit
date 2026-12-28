@@ -1,6 +1,6 @@
 use super::{
-    ClassId, InstanceId, InventoryId, Kernel, Program, TemplateId, Ty, Value, property::Provenance,
-    transfer::Input,
+    ClassId, InstanceId, InventoryId, Kernel, Program, TemplateId, Ty, Value, agenda::Input,
+    property::Provenance,
 };
 use crate::engine::types::WitView;
 use perry_input::{ExportDeclaration, ResourceClasses, Target, Witnesses, wit::WitValue};
@@ -52,7 +52,7 @@ impl Program<'_, '_> {
                     slot,
                     Input::Supplied(Value {
                         ty: Ty::DYNAMIC,
-                        origin: Provenance::UNKNOWN,
+                        origin: Provenance::Open,
                     }),
                 ),
                 ExportDeclaration::Destructor(_) => unimplemented!("resource destructor"),
@@ -80,8 +80,8 @@ impl Program<'_, '_> {
                         ..value
                     },
                 );
-                graph.list_input(object, child, self.types);
-                Provenance::one(object)
+                graph.list_input(object, child);
+                Provenance::Object(object)
             }
             Some(TypeDefKind::Record(record)) => {
                 let object = graph.object();
@@ -96,14 +96,14 @@ impl Program<'_, '_> {
                         },
                     );
                 }
-                Provenance::one(object)
+                Provenance::Object(object)
             }
             Some(TypeDefKind::Option(item)) => {
                 self.input(graph, slot, WitValue { ty: *item, ..value });
                 graph.seed(slot, Input::WitNone);
                 return;
             }
-            None | Some(TypeDefKind::Enum(_)) => Provenance::EMPTY,
+            None | Some(TypeDefKind::Enum(_)) => Provenance::Scalar,
             _ => unimplemented!("project a compound WIT parameter"),
         };
         graph.seed(slot, Input::Supplied(Value { ty, origin }));

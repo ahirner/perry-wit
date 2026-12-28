@@ -2,70 +2,14 @@
 use crate::TypeName;
 use indexmap::IndexMap;
 
-mod keys;
-mod words;
-pub(in crate::engine) use words::{LEAF_WORDS, OriginNode, OriginWord};
-mod origin_sets;
-pub(in crate::engine) use origin_sets::OriginSets;
 mod dense;
+mod keys;
 pub(crate) use dense::IdxVec;
 pub(in crate::engine) use dense::materialize;
 mod bitmap;
 pub(crate) use bitmap::Bitmap;
 use keys::sealed;
 pub(crate) use keys::*;
-
-/// Accumulate by word. Only occupied words survive in an interned key.
-#[derive(Default)]
-pub(in crate::engine) struct OriginUnion {
-    words: IdxVec<WordId, u32>,
-    key: Vec<OriginWord>,
-}
-
-impl Extend<OriginWord> for OriginUnion {
-    #[inline]
-    fn extend<T: IntoIterator<Item = OriginWord>>(&mut self, words: T) {
-        for word in words {
-            let bits = self.words.slot(word.index);
-            if *bits == 0 {
-                self.key.push(word);
-            }
-            *bits |= word.bits;
-        }
-    }
-}
-
-impl OriginUnion {
-    pub(in crate::engine) fn start(&mut self) {
-        self.key.clear();
-    }
-
-    #[inline]
-    pub(in crate::engine) fn extend_slice(&mut self, words: &[OriginWord]) {
-        let Some(last) = words.last() else {
-            return;
-        };
-        let need = last.index.index() + 1;
-        if need > self.words.len() {
-            self.words.data.resize(need, 0);
-        }
-        for &word in words {
-            let bits = &mut self.words[word.index];
-            if *bits == 0 {
-                self.key.push(word);
-            }
-            *bits |= word.bits;
-        }
-    }
-
-    pub(in crate::engine) fn finish(&mut self) -> &[OriginWord] {
-        for word in &mut self.key {
-            word.bits = std::mem::take(&mut self.words[word.index]);
-        }
-        self.key.sort_unstable_by_key(|word| word.index.index());
-        &self.key
-    }
-}
 
 pub(crate) type VariantCase = (TypeName, Option<Ty>);
 

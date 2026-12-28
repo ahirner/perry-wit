@@ -52,15 +52,21 @@ spec fn selected(p:Row,a:Access,x:List,y:List) -> bool {
         &&& (a.candidate(p[r as int]) <==> x.contains(r) || y.contains(r))
     }
 }
+spec fn pairs(v:Row)->nat decreases v.len() {
+    if v.len()==0 {0} else {let p=v.drop_last(); pairs(p)+p.filter(|b:Access|v.last().candidate(b)).len()}
+}
 impl AccessLog {
     pub(super) closed spec fn valid(self)->bool {
         hash_map_inv(&self.positions) && forall |k:u64| index(self@,k,#[trigger] offsets(self.positions@,k))
     }
     pub(super) closed spec fn reads(self) -> nat { self.entries@.reads }
+    pub(super) closed spec fn probes(self) -> nat { self.entries@.offers }
+    pub(super) closed spec fn matches(self) -> nat { pairs(self@) }
     pub(super) open spec fn recorded(self,z:Self,a:Access,fresh:bool,out:Row) -> bool {
-        &&& fresh == !self@.contains(a) && z.valid()
+        &&& fresh == !self@.contains(a) && z.valid() && z@.len()<=usize::MAX
         &&& z@ == if fresh {self@.push(a)} else {self@}
         &&& out == if fresh {self@.filter(|b:Access| a.candidate(b))} else {Seq::empty()}
+        &&& z.probes()==self.probes()+1 && z.matches()==self.matches()+out.len()
         &&& crate::work() ==> z.reads()==self.reads()+out.len()
     }
     proof fn update(self,z:Self,a:Access,mid:Positions)

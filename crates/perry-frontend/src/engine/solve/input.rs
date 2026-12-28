@@ -1,13 +1,13 @@
 use super::{
     HashMap, LocalId, TemplateId, Ty, TypeTable, Value,
-    member::Member,
+    member::{Key, Member, Port},
     property::{Part, Property, Provenance},
 };
 use crate::engine::{
     relation::{Action, Register},
-    types::{IdxVec, NameId},
+    types::IdxVec,
 };
-use perry_hir::ir::{BinaryOp, Expr, Stmt};
+use perry_hir::ir::{ArrayElement, BinaryOp, CallArg, Expr, Stmt};
 use perry_input::{Access, MemberKey, Reference};
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::context::Context;
@@ -61,14 +61,11 @@ impl<'h> ModuleIndex<'h> {
     }
 }
 
-enum Key {
-    Fixed(NameId),
-    Computed(Register),
-}
-
 pub(super) struct Call {
     pub(super) callee: TemplateId,
     pub(super) arguments: Vec<Register>,
+    pub(super) spread: Option<Register>,
+    pub(super) receiver: Option<Register>,
     pub(super) result: Register,
 }
 
@@ -76,6 +73,8 @@ pub(super) struct Call {
 pub(super) struct Summary {
     pub(super) size: usize,
     pub(super) parameters: Vec<Register>,
+    pub(super) rest: Option<Register>,
+    pub(super) allocations: Vec<(Register, Ty)>,
     pub(super) locals: HashMap<LocalId, Register>,
     pub(super) sites: Vec<Register>,
     pub(super) constants: Vec<(Register, Value)>,
@@ -102,7 +101,14 @@ impl Summary {
         let mut body = Self::default();
         for p in view.params.iter().filter(|p| p.arguments_object.is_none()) {
             let at = body.local(p.id);
-            body.parameters.push(at);
+            if p.is_rest {
+                let items = body.register();
+                body.rest = Some(items);
+                body.allocations.push((at, types.array(Ty::BOTTOM)));
+                body.member(at, Key::Fixed(Property::Element), Port::Write(items));
+            } else {
+                body.parameters.push(at);
+            }
         }
         let statements = view.body;
         let mut input = Input {
@@ -112,7 +118,7 @@ impl Summary {
             body,
         };
         if !input.block(statements)? {
-            let result = input.body.constant(Ty::VOID, Provenance::EMPTY);
+            let result = input.body.constant(Ty::VOID, Provenance::Scalar);
             input.body.actions.push(Action::Return(result));
         }
         Ok(input.body)
@@ -129,6 +135,22 @@ impl Summary {
             self.size += 1;
             self.size - 1
         })
+    }
+
+    fn fresh(&mut self, ty: Ty) -> Register {
+        let id = self.register();
+        self.allocations.push((id, ty));
+        id
+    }
+
+    fn member(&mut self, object: Register, key: Key<Register>, port: Port<Register>) {
+        self.members.push(Member {
+            base: object,
+            receiver: object,
+            part: Part::Data,
+            key,
+            port,
+        });
     }
 
     fn constant(&mut self, ty: Ty, origin: Provenance) -> Register {
@@ -184,7 +206,7 @@ impl Input<'_, '_> {
     fn optional(&mut self, e: Option<&Expr>) -> Result<Register> {
         match e {
             Some(e) => self.expr(e),
-            None => Ok(self.body.constant(Ty::VOID, Provenance::EMPTY)),
+            None => Ok(self.body.constant(Ty::VOID, Provenance::Scalar)),
         }
     }
 
@@ -201,37 +223,65 @@ impl Input<'_, '_> {
     fn reference(&mut self, r: Reference<'_>) -> Result<Register> {
         let object = self.expr(r.object)?;
         let key = match r.key {
-            MemberKey::Named(n, _) => Key::Fixed(self.types.intern_name(n)),
+            MemberKey::Named(n, _) => Key::Fixed(Property::Field(self.types.intern_name(n))),
             MemberKey::Computed(index, _) => Key::Computed(self.expr(index)?),
         };
-        let result = match r.access {
-            Access::Read => self.body.register(),
-            Access::Assign(value) => self.expr(value)?,
+        match r.access {
+            Access::Read => Ok(self.read(object, key)),
+            Access::Assign(value) => {
+                let value = self.expr(value)?;
+                self.body.member(object, key, Port::Write(value));
+                Ok(value)
+            }
             _ => unimplemented!("project descriptor updates and deletions"),
+        }
+    }
+
+    fn read(&mut self, object: Register, key: Key<Register>) -> Register {
+        let out = self.body.register();
+        self.body.member(object, key, Port::Read(out));
+        out
+    }
+
+    fn elements(&mut self, e: &Expr) -> Result<Register> {
+        let list = self.expr(e)?;
+        Ok(self.read(list, Key::Fixed(Property::Element)))
+    }
+
+    fn call<'b>(
+        &mut self,
+        callee: &Expr,
+        args: impl ExactSizeIterator<Item = (&'b Expr, bool)>,
+    ) -> Result<Register> {
+        let Expr::FuncRef(id) = callee else {
+            unimplemented!("resolve indirect call targets")
         };
-        self.body.members.push(match (key, r.access) {
-            (Key::Fixed(property), Access::Read) => Member::PropertyGet {
-                object,
-                property,
-                result,
-            },
-            (Key::Computed(index), Access::Read) => Member::IndexGet {
-                object,
-                index,
-                result,
-            },
-            (Key::Fixed(name), _) => Member::Define {
-                object,
-                part: Part::Data,
-                key: Property::Field(name),
-                value: result,
-            },
-            (Key::Computed(key), _) => Member::PutValueSet {
-                target: object,
-                receiver: object,
-                key,
-                value: result,
-            },
+        let callee = self
+            .index
+            .template_of_func(*id)
+            .ok_or_else(|| Diagnostic::internal("missing call template"))?;
+        let mut arguments = Vec::with_capacity(args.len());
+        let mut spread = None;
+        for (expr, expand) in args {
+            let at = if expand {
+                self.elements(expr)?
+            } else {
+                self.expr(expr)?
+            };
+            if expand || spread.is_some() {
+                let tail = *spread.get_or_insert_with(|| self.body.register());
+                self.body.actions.push(Action::Assign(tail, at));
+            } else {
+                arguments.push(at);
+            }
+        }
+        let result = self.body.register();
+        self.body.calls.push(Call {
+            callee,
+            arguments,
+            spread,
+            receiver: None,
+            result,
         });
         Ok(result)
     }
@@ -245,25 +295,75 @@ impl Input<'_, '_> {
                 self.body.actions.push(Action::Assign(dst, src));
                 return Ok(src);
             }
-            Expr::Call { callee, args, .. } => {
-                let Expr::FuncRef(id) = &**callee else {
-                    unimplemented!("resolve indirect call targets")
-                };
-                let callee = self
-                    .index
-                    .template_of_func(*id)
-                    .ok_or_else(|| Diagnostic::internal("missing call template"))?;
-                let arguments = args
-                    .iter()
-                    .map(|arg| self.expr(arg))
-                    .collect::<Result<_>>()?;
-                let result = self.body.register();
-                self.body.calls.push(Call {
+            Expr::Call { callee, args, .. } | Expr::RegionCall { callee, args } => {
+                return self.call(callee, args.iter().map(|arg| (arg, false)));
+            }
+            Expr::CallSpread { callee, args, .. } => {
+                return self.call(
                     callee,
-                    arguments,
-                    result,
-                });
-                return Ok(result);
+                    args.iter().map(|arg| match arg {
+                        CallArg::Expr(e) => (e, false),
+                        CallArg::Spread(e) => (e, true),
+                    }),
+                );
+            }
+            Expr::Object(entries) => {
+                let obj = self.body.fresh(self.types.object(&[], None));
+                for (name, value) in entries {
+                    let key = Property::Field(self.types.intern_name(name));
+                    let value = self.expr(value)?;
+                    self.body.member(obj, Key::Fixed(key), Port::Write(value));
+                }
+                return Ok(obj);
+            }
+            Expr::Array(items, _) => {
+                let list = self.body.fresh(self.types.array(Ty::BOTTOM));
+                for (i, item) in items.iter().enumerate() {
+                    let value = self.expr(item)?;
+                    self.body
+                        .member(list, Key::Fixed(Property::item(i)), Port::Write(value));
+                }
+                return Ok(list);
+            }
+            Expr::ArraySpread(items) => {
+                let list = self.body.fresh(self.types.array(Ty::BOTTOM));
+                let mut fixed = true;
+                for (i, item) in items.iter().enumerate() {
+                    let value = match item {
+                        ArrayElement::Expr(e) => self.expr(e)?,
+                        ArrayElement::Hole => self.body.constant(Ty::VOID, Provenance::Scalar),
+                        ArrayElement::Spread(e) => {
+                            fixed = false;
+                            self.elements(e)?
+                        }
+                    };
+                    let key = if fixed {
+                        Property::item(i)
+                    } else {
+                        Property::Element
+                    };
+                    self.body.member(list, Key::Fixed(key), Port::Write(value));
+                }
+                return Ok(list);
+            }
+            Expr::ArrayPush {
+                array_id,
+                value,
+                field_writeback: None,
+            }
+            | Expr::ArrayPushSpread {
+                array_id,
+                source: value,
+            } => {
+                let object = self.body.local(*array_id);
+                let value = if matches!(e, Expr::ArrayPushSpread { .. }) {
+                    self.elements(value)?
+                } else {
+                    self.expr(value)?
+                };
+                self.body
+                    .member(object, Key::Fixed(Property::Element), Port::Write(value));
+                Ty::NUMBER
             }
             Expr::Conditional {
                 condition,
@@ -293,10 +393,11 @@ impl Input<'_, '_> {
                     Some(e) => self.expr(e)?,
                     None => target,
                 };
-                self.body.members.push(Member::PutValueSet {
-                    target,
-                    key,
-                    value,
+                self.body.members.push(Member {
+                    base: target,
+                    key: Key::Computed(key),
+                    port: Port::Write(value),
+                    part: Part::Data,
                     receiver,
                 });
                 Ty::BOOLEAN
@@ -339,6 +440,6 @@ impl Input<'_, '_> {
             Expr::BigInt(_) => Ty::BIGINT,
             _ => unimplemented!("project HIR operand into a summary"),
         };
-        Ok(self.body.constant(ty, Provenance::EMPTY))
+        Ok(self.body.constant(ty, Provenance::Scalar))
     }
 }

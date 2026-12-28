@@ -58,17 +58,15 @@ checked!(scheduling, "../crates/perry-frontend/src/engine/solve/scheduling.rs", 
 use events::Reader;
 use scheduling::Worklist;
 use property::Value;
-type ClassHome = u32;
-type BoxedId = u32;
-mod sites { pub(super) use crate::{adapters::Invocation, binding::{Actuals,supplied}}; pub(crate) type Site = (); pub(crate) type ArgumentPack = u32; }
 mod wit { pub(crate) type ResourceId = u32; }
 checked!(hir_compat, "../crates/perry-input/src/hir_compat/target.rs");
 checked!(root, "../crates/perry-frontend/src/engine/solve/root.rs");
 use root::ExportRoot;
 use root::export_root;
-checked!(binding, "../crates/perry-frontend/src/engine/solve/binding.rs", "binding.rs");
 checked!(member, "../crates/perry-frontend/src/engine/solve/member.rs","member.rs");
 checked!(access,"../crates/perry-frontend/src/engine/solve/access.rs","access.rs");
+checked!(fact, "../crates/perry-frontend/src/engine/solve/fact.rs", "fact.rs");
+checked!(agenda, "../crates/perry-frontend/src/engine/solve/agenda.rs", "agenda.rs");
 checked!(transfer, "../crates/perry-frontend/src/engine/solve/transfer.rs", "transfer.rs");
 
 checked!(numeric, "../runtime/abi/src/layout/numeric.rs", "numeric.rs");

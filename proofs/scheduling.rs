@@ -14,7 +14,7 @@ impl Worklist {
             None => self.pending@.len() == 0,
         }
     }
-    pub(crate) closed spec fn sound(self) -> bool {
+    pub closed spec fn sound(self) -> bool {
         &&& self.pending@.no_duplicates()
         &&& forall |r:Reader| #[trigger] self.pending@.contains(r) <==> #[trigger] self.marks@.contains(r.index())
     }

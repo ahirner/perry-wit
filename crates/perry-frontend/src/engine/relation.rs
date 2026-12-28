@@ -62,7 +62,7 @@ impl<T: Copy> Binding<'_, T> {
         })
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures bound(self.env(), flow, out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures bound(self.env(), flow, out),composes(self.env(),flow,out)))]
     pub(crate) fn compose(&self, flow: Flow<Place>) -> Option<Flow<T>> {
         Some(Flow {
             source: self.resolve(flow.source)?,
@@ -74,22 +74,13 @@ impl<T: Copy> Binding<'_, T> {
     pub(crate) fn apply_summary(&self, action: Action) -> Option<Flow<T>> {
         self.compose(action.summarize())
     }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |e:Flow<Place>| #[trigger] evaluates(inner.env(), action, Some(e)) ==> bound(self.env(), e, out), forall |d: Env<T>| #[trigger] chain(inner.env(), self.env(), d) ==> evaluates(d, action, out)))]
-    pub(crate) fn through(&self, inner: &Binding<'_, Place>, action: Action) -> Option<Flow<T>> {
-        let edge = inner.apply_summary(action);
-        let out = match edge {
-            None => None,
-            Some(flow) => self.compose(flow),
-        };
-        proof_decl! { substitute(action, inner.env(), self.env(), edge, out); }
-        out
-    }
 }
 
 pub(crate) struct Call<'a, T> {
     pub(crate) caller: Binding<'a, T>,
     pub(crate) arguments: &'a [Register],
+    pub(crate) spread: Option<Register>,
+    pub(crate) rest: Option<Register>,
     pub(crate) receiver: Option<Register>,
     pub(crate) result: Register,
     pub(crate) callee: Binding<'a, T>,
@@ -98,7 +89,24 @@ pub(crate) struct Call<'a, T> {
 }
 
 impl<T: Copy> Call<'_, T> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires i < self.parameters.len() + 4, ensures out.is_some() == self.defined(i as int), forall |s:T,t:T| out==Some(Flow{source:s,target:t}) <==> (self.defined(i as int) && #[trigger] self.links(i as int,s,t))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.count() <= usize::MAX, ensures out == self.count()))]
+    pub(crate) fn len(&self) -> usize {
+        let p = self.parameters.len();
+        let a = self.arguments.len();
+        let rest = if self.rest.is_some() && a > p {
+            a - p
+        } else {
+            0
+        };
+        let spread = if self.spread.is_some() {
+            (if a < p { p - a } else { 0 }) + self.rest.is_some() as usize
+        } else {
+            0
+        };
+        4 + p + rest + spread
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires i < self.count(), ensures out.is_some() == self.defined(i as int), forall |s:T,t:T| out==Some(Flow{source:s,target:t}) <==> (self.defined(i as int) && #[trigger] self.links(i as int,s,t))))]
     pub(crate) fn connection(&self, i: usize) -> Option<Flow<T>> {
         let (source, target) = match i {
             0 => (self.callee.result, *self.caller.places.get(self.result)?),
@@ -112,13 +120,27 @@ impl<T: Copy> Call<'_, T> {
                 self.callee.receiver,
             ),
             _ => {
-                let at = i - 4;
-                let dst = *self.callee.places.get(self.parameters[at])?;
-                let src = match self.arguments.get(at) {
-                    Some(arg) => *self.caller.places.get(*arg)?,
+                let n = i - 4;
+                let p = self.parameters.len();
+                let a = self.arguments.len();
+                let (arg, param) = if n < p {
+                    (self.arguments.get(n).copied(), self.parameters[n])
+                } else if n < a {
+                    (Some(self.arguments[n]), self.rest?)
+                } else {
+                    let k = if a < p { a + (n - p) } else { p };
+                    let dst = if k < p {
+                        self.parameters[k]
+                    } else {
+                        self.rest?
+                    };
+                    (Some(self.spread?), dst)
+                };
+                let value = match arg {
+                    Some(r) => *self.caller.places.get(r)?,
                     None => self.undefined,
                 };
-                (src, dst)
+                (value, *self.callee.places.get(param)?)
             }
         };
         Some(Flow { source, target })

@@ -1,0 +1,135 @@
+verus! {
+use crate::member::{identifies,property};
+use crate::types::TypeTable;
+pub(super) open spec fn select(r:Reference) -> Fact {
+    Fact::Consume(r.owner(),Use::Select(r.key,r.part,r.port))
+}
+
+pub(super) open spec fn delivery(u:Use,d:Datum,f:Fact) -> bool {
+    match (u,d) {
+        (Use::Copy(t),Datum::Descriptor(p,n)) => f==Fact::Declare(t,p,n),
+        (Use::Copy(t),Datum::Value(_)) => f==Fact::Publish(t,d),
+        (Use::Select(key,p,port),Datum::Value(v)) =>
+            exists |o:Object| #[trigger] identifies(v,o) && f==match key {
+                Key::Fixed(n) => Fact::Site(Access{object:o,property:Selector::Member(p,n),port}),
+                Key::Computed(i) => Fact::Consume(i,Use::Name(o,p,port)),
+            },
+        (Use::Name(o,p,port),Datum::Value(v)) =>
+            f==Fact::Site(Access{object:o,property:Selector::Member(p,property(v)),port}),
+        _ => false,
+    }
+}
+
+pub(super) type Facts = ISet<Fact>;
+
+pub(super) open spec fn projection(i:InventoryId,p:Part,k:Property) -> Fact {
+    Fact::Publish(i,Datum::Descriptor(p,crate::property::canonical(k)))
+}
+pub(super) open spec fn interaction(t:&TypeTable,x:Fact,y:Fact,f:Fact) -> bool {
+    match (x,y) {
+        (Fact::Publish(i,d),Fact::Consume(j,u)) | (Fact::Consume(j,u),Fact::Publish(i,d)) =>
+            i==j && delivery(u,d,f),
+        (Fact::Site(a),Fact::Site(b)) =>
+            f matches Fact::Consume(s,Use::Copy(r)) && a.pair(b,t,s,r),
+        (Fact::Declare(i,p,k),_) => x==y && f==projection(i,p,k),
+        _ => false,
+    }
+}
+
+pub(super) open spec fn derives(t:&TypeTable,w:Facts,f:Fact) -> bool {
+    exists |x:Fact,y:Fact| w.contains(x) && w.contains(y) && #[trigger] interaction(t,x,y,f)
+}
+pub(super) open spec fn closed(t:&TypeTable,w:Facts) -> bool {
+    forall |x:Fact,y:Fact,f:Fact| w.contains(x) && w.contains(y) && #[trigger] interaction(t,x,y,f) ==> w.contains(f)
+}
+pub(super) open spec fn solution(t:&TypeTable,s:Facts,w:Facts) -> bool {
+    &&& s <= w && closed(t,w)
+    &&& forall |z:Facts| s<=z && #[trigger] closed(t,z) ==> w<=z
+}
+pub(super) open spec fn exact(t:&TypeTable,s:Facts,w:Facts) -> bool {
+    &&& solution(t,s,w)
+    &&& forall |f:Fact| #[trigger] w.contains(f) <==> s.contains(f) || derives(t,w,f)
+    &&& forall |a:Facts,z:Facts| s<=a && #[trigger] solution(t,a,z) ==> w<=z && (s==a ==> w==z)
+    &&& forall |a:Facts| #[trigger] solution(t,a,s) ==> w==s
+}
+
+pub(super) open spec fn frontier(t:&TypeTable,seeds:Facts,w:Facts,todo:Facts) -> bool {
+    let b=w.union(todo);
+    &&& seeds<=b
+    &&& forall |x:Fact,y:Fact,f:Fact| w.contains(x) && w.contains(y) && #[trigger] interaction(t,x,y,f) ==> b.contains(f)
+    &&& forall |z:Facts| seeds<=z && #[trigger] closed(t,z) ==> b<=z
+}
+pub(super) open spec fn delta(t:&TypeTable,w:Facts,a:Fact,f:Fact) -> bool {
+    !w.contains(a) && (interaction(t,a,a,f) || exists |b:Fact| w.contains(b) && #[trigger] interaction(t,a,b,f))
+}
+
+pub(super) proof fn advance(t:&TypeTable,s:Facts,w:Facts,a:Fact,q:Facts,r:Facts)
+    requires frontier(t,s,w,q.insert(a)),
+        forall |f:Fact| #[trigger] r.contains(f) <==> q.contains(f) || delta(t,w,a,f),
+    ensures frontier(t,s,w.insert(a),r)
+{
+    let next=w.insert(a).union(r);
+    assert forall |x:Fact,y:Fact,f:Fact| w.insert(a).contains(x) && w.insert(a).contains(y)
+        && #[trigger] interaction(t,x,y,f) implies next.contains(f) by {
+        if !w.contains(y) {assert(interaction(t,a,x,f));}
+        if !w.contains(x) || !w.contains(y) {assert(delta(t,w,a,f));}
+    }
+    assert forall |z:Facts| s<=z && #[trigger] closed(t,z) implies next<=z by {
+        assert forall |f:Fact| #[trigger] next.contains(f) implies z.contains(f) by {
+            if !q.contains(f) && r.contains(f) && !interaction(t,a,a,f) {
+                let b=choose |b:Fact| w.contains(b) && #[trigger] interaction(t,a,b,f);
+                assert(z.contains(b));
+            }
+        }
+    }
+}
+
+pub(super) open spec fn untouched(t:&TypeTable,w:Facts,new:Facts,z:Facts,c:Facts)->bool {
+    &&& forall |f:Fact| #[trigger] c.contains(f) ==> !new.contains(f)
+    &&& forall |x:Fact,y:Fact,f:Fact| z.contains(x) && z.contains(y) && #[trigger] interaction(t,x,y,f)
+        && c.contains(f) && !w.contains(f) ==> c.contains(x) && !w.contains(x) || c.contains(y) && !w.contains(y)
+}
+pub(super) open spec fn incremental(t:&TypeTable,w:Facts,new:Facts,z:Facts)->bool {
+    &&& exact(t,w.union(new),z)
+    &&& forall |s:Facts| #[trigger] solution(t,s,w) ==> exact(t,s.union(new),z)
+    &&& forall |c:Facts| #[trigger] untouched(t,w,new,z,c) ==> z.intersect(c)==w.intersect(c)
+}
+pub(super) proof fn finish(t:&TypeTable,w:Facts,new:Facts,z:Facts)
+    requires frontier(t,w.union(new),z,ISet::empty()),
+    ensures incremental(t,w,new,z)
+{
+    assert(z.union(ISet::empty()) =~= z);
+    assert(solution(t,w.union(new),z));
+    least(t,w.union(new),z);
+    assert forall |s:Facts| #[trigger] solution(t,s,w) implies exact(t,s.union(new),z) by {
+        assert forall |b:Facts| s.union(new)<=b && #[trigger] closed(t,b) implies z<=b by {
+            assert(s<=b);assert(w<=b);assert(w.union(new)<=b);
+        }
+        least(t,s.union(new),z);
+    }
+    assert forall |c:Facts| #[trigger] untouched(t,w,new,z,c) implies z.intersect(c)==w.intersect(c) by {
+        let cap=ISet::new(|x:Fact| z.contains(x) && (w.contains(x) || !c.contains(x)));
+        assert(w.union(new)<=cap);
+        assert(closed(t,cap));
+        assert(z<=cap);
+        assert(z.intersect(c) =~= w.intersect(c));
+    }
+}
+proof fn least(t:&TypeTable,s:Facts,w:Facts)
+    requires solution(t,s,w)
+    ensures exact(t,s,w)
+{
+    let n=ISet::new(|f:Fact| s.contains(f) || derives(t,w,f));
+    assert forall |f:Fact| #[trigger] n.contains(f) implies w.contains(f) by {
+        if derives(t,w,f) {
+            let (x,y)=choose |x:Fact,y:Fact| w.contains(x) && w.contains(y) && #[trigger] interaction(t,x,y,f);
+        }
+    }
+    assert(closed(t,n));
+    assert(w<=n);
+    assert forall |a:Facts,z:Facts| s<=a && #[trigger] solution(t,a,z) implies w<=z && (s==a ==> w==z) by {
+        if s==a {assert(z<=w); assert(w =~= z);}
+    }
+    assert forall |a:Facts| #[trigger] solution(t,a,s) implies w==s by {assert(w<=s);assert(w =~= s);}
+}
+}

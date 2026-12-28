@@ -11,8 +11,9 @@ fn incompatible_array_alternatives_leave_storage_unchanged() {
     let item = graph.slot();
     let source = Value::scalar(Ty::NUMBER);
     graph.add(item, source);
-    graph.list_input(list, item, &types);
-    graph.add(dynamic, Value::dynamic(Provenance::UNKNOWN));
+    graph.list_input(list, item);
+    graph.finish(&types);
+    graph.add(dynamic, Value::dynamic(Provenance::Open));
     let choice = graph.slot();
     for input in [numbers, dynamic, positional] {
         graph.edge(input, choice);
@@ -35,7 +36,8 @@ fn merging_equal_layouts_resubscribes_readers_of_the_retired_location() {
     graph.edge(left, right);
     assert_eq!(graph.wave(), [Reader::Body(owner())]);
     graph.read(right, owner());
-    graph.seed(left, transfer::Input::Omitted);
+    graph.seed(left, agenda::Input::Omitted);
+    graph.flush();
     assert_eq!(graph.wave(), [Reader::Body(owner())]);
     assert!(graph.values(right).contains(&Value::scalar(Ty::VOID)));
     let callback = IdxVec::<InvocationId, ()>::default().next_id();
@@ -57,7 +59,7 @@ fn nested_array_joins_reach_a_fixed_point_in_one_pass() {
     let item = types.array(nested);
     let inputs = [(); 2].map(|_| Value {
         ty: item,
-        origin: Provenance::one(graph.object()),
+        origin: Provenance::Object(graph.object()),
     });
     let slot = graph.slot();
     assert_eq!(graph.read(slot, owner()), Evidence::Pending);

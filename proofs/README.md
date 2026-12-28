@@ -53,11 +53,11 @@ Direct calls and ordinary member effects run to closure for a subset of HIR. Exp
 
 | Scope | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
-| [Key overlap](property.rs) | R2 | Overlap accounts for shared text or symbol names and compatible index positions. Distinct concrete indices stay disjoint. Selector matching respects descriptor parts. A stored selector that can match a different key is reported as such. | The [name adapter](adapters.rs) supplies interned spellings, decimal indices and numeric names. |
+| [Key overlap](property.rs) | R2 | Two keys overlap if they share a name or compatible array position. Distinct indices are disjoint. | Assumes interned spellings, number recognition and array-index parsing. |
 | [Key projection](../crates/perry-frontend/src/engine/solve/property.rs) | R2 | An unresolved argument projects to `Any`. Concrete names survive projection. | The transfer operation accepts descriptor keys. The HIR producer of such keys is missing. |
 | [HIR references](reference.rs) | R3 | `Reference::of` preserves the receiver of an ordinary assignment, its right-hand side and its fixed or computed key. Reads, updates and deletes keep their distinct operations. | The [syntax mirror](hir.rs) lists the matched Perry variants. Ordinary `PutValueSet` repeats its target as receiver. An explicit `Reflect.set` receiver is outside this projection. Numeric key parsing uses the array index adapter. |
-| [Bound members](member.rs) | R3 | `Transfer::resolve` binds a member in one frame, observes its owner and computed key, and expands every identified object against every observed key. Both reads subscribe even on empty rows. | The HIR visitor builds the registers. Their correspondence to the reference operands remains open. A local object has one identity per observation. An open reference uses a shared exposed object. Exposure analysis remains open. |
-| [Access history](transfer.rs) | R3 | For any history, a fresh read connects to every matching prior write on its object. A fresh write reaches every matching prior read. Other objects keep their histories. Duplicate registrations leave the graph unchanged. | The interner identifies equal names. The driver supplies every HIR access. |
+| [Bound members](member.rs) | R3 | `Agenda::body_effects` binds the base, receiver, key and port in one frame. Reads select the lookup base. Writes select the receiver. [Delivery](fact.rs) waits for both object and computed key in either arrival order. | The HIR visitor supplies the register map, effects and identity observations. Accessors and implicit effects remain open. |
+| [Access history](transfer.rs) | R3 | A matching write and read on one object derive a directed copy from the written register to the read result. Both insertion orders give the same answer. The same key on a different local object cannot witness the pair. | Assumes correct object identity. Exposed objects share a conservative identity. |
 | [Runtime lookup](holder.rs) | R2 | A readable lookup selects the nearest own entry along the permitted chain. An inherited lookup that misses a numeric key on a typed array stops there and identifies that array. | [Heap reads](adapters.rs) supply ownership and a parent of strictly lower rank. Interpreting an explicit null prototype is part of the adapter. |
 
 ### Scheduling
@@ -66,38 +66,34 @@ A transfer row stores each observation in its export log. Descriptors keep their
 
 | Scope | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
-| [Subscriptions](transfer.rs) | R3 | Both collection and singleton observation register the reader on the observed row, including empty rows. Subsequent propagation preserves every registration. | A registration lasts for the lifetime of the graph. Callback scheduling still needs a producer. |
-| [Notifications](transfer.rs) | R3 | Publishing an observation or attaching a new edge leaves every affected reader pending. A new original descriptor also wakes readers when its projection already exists. | The worklist starts coherent. Servicing pending readers remains a driver obligation. |
+| [Subscriptions](transfer.rs) | R2 | `observe` adds exactly one registration even for an empty row. It distinguishes pending, single and mixed evidence without changing stored facts. | Iteration over values is separate. |
+| [Notifications](transfer.rs) | R3 | A change to a registered export or raw descriptor log leaves its reader pending, even when the descriptor projection already exists. | The pending set is verified. The driver has no general callback scheduler yet. |
 | [Reader queue](scheduling.rs) | R2 | Taking the head removes exactly that reader from the pending set. A reader can be reactivated immediately. An empty queue has no pending reader. | Marks and queue agree at entry. The driver still has to service each removed reader. |
 | [WIT field names](names.rs) | R3 | For each supplied record field, the graph registers a write from the input slot on the supplied object at the guest's camel-case key. The same conversion generates the SDK name. | The interner preserves the supplied UTF-8 bytes. WIT traversal and object allocation remain outside the proof. |
-| [Argument admission](transfer.rs) | R3 | An absent WIT option adds null to the least closure. An omitted JavaScript argument adds undefined. Existing readers of the parameter see that distinction. | The entry visitor classifies the input and supplies its row. Runtime lifting and validation remain open. |
-| [Batch closure](transfer.rs) | R3 | For every complete batch, `Transfer::apply` adds exactly its bound edges and reaches the unique least fixed point of [direct propagation](relations.rs). Extending the seeds or edges can only add observations. A region with closed inputs stays unchanged if it gains only identity edges and no seeds. | Requires a closed graph and allocated registers. The driver must supply all HIR effects and service pending readers. |
-| [Call bindings](relations.rs) | R3 | Applying a direct call connects actuals and the receiver to the formals, including omitted arguments, and routes the result, exception and escape channels back to that caller. Composition of symbolic actions preserves both endpoints. | The driver supplies the target, register map and omitted-argument slot. Allocation, capture and recursive frame reuse remain open. |
-| [Argument prefixes](binding.rs) | R2 | A spread preserves all earlier fixed positions. | No active producer installs a spread call yet. |
-| [Element copies](transfer.rs) | R2 | Given a resolved pair and distinct rows for distinct identities, `element_type` installs the directed edge and observes the source. `list_root` selects a direct export only on matching identity, single element evidence and result layout. | No active caller supplies the pair, allocation map or list evidence. The two operations have separate contracts. Mixed inputs, validation and adapter execution remain open. |
+| [Argument admission](agenda.rs) | R2 | An absent WIT option seeds null. An omitted JavaScript argument seeds undefined. | The visitor classifies the input and supplies its row. |
+| [Batch closure](transfer.rs) | R3 | `Transfer::finish` computes the unique least fixed point of the [interaction rules](fact.rs). Extending a closed answer gives the same answer as starting with both batches. More inputs cannot remove facts. A region with no seeds or first incoming derivation stays unchanged. | Requires an initially closed graph, stable interning and allocated places. The driver must provide all input facts. |
+| [Call bindings](relations.rs) | R3 | `Agenda::call` installs the entire call relation, including the receiver, fixed prefix, omitted arguments, spread and rest rows, result, exception and escape. `Binding::compose` agrees with direct evaluation under a composed environment. | The caller supplies targets and registers. Correct allocation, alias classification and recursive reuse are open. |
+| [List export](transfer.rs) | R2 | `list_root` selects a direct export exactly when identity, single element evidence and result layout agree. | The WIT visitor does not supply all three inputs yet. Runtime validation and adapter execution are open. |
 | [Literal context](context.rs) | R2 | The literal selector returns the fields of the only compatible union arm. An unknown discriminant alone cannot rule an arm out. | The arm list and constraints come from the caller. Selection of a physical field layout is outside this proof. |
-| [Descriptor closure](transfer.rs) | R3 | Publishing a key or attaching a consumer computes the least closed extension, including cycles and late consumers. Changed inventories notify their readers. | This connects transfer operations to notifications. It assumes stable row IDs, a closed graph and an empty job stack. No proof yet connects all HIR writes to publication. |
+| [Descriptor closure](fact.rs) | R3 | Declared keys project into the export log. Consumers copy projections in both arrival orders, including cycles. | HIR coverage of descriptor producers is open. |
 | [Return demand](requirements.rs) | R3 | A declared integer width keeps the demand and queue unchanged. Otherwise a request takes the least join. Only strict growth adds a result job, and an existing job stays in place. | MIR supplies the signature and current demand. Delivery to return sites lies beyond the queue. |
 | [Dependency routing](requirements.rs) | R2 | Operation revisits depend on the port, visible change, specialization and first-pass position. A change in the parameter-visible shape schedules the input argument. | [The verifier](verify.rs) models `ValueState` as two opaque facts and a demand. MIR constructs the dependencies and the before and after states. |
 
 ## Time complexity
 
-For each source i, Qᵢ counts distinct exports and Dᵢ counts distinct consumers. Each export goes to each consumer, giving P = Σᵢ (Qᵢ × Dᵢ) deliveries. Across completed calls, ΔP counts newly enabled deliveries. A counts external calls to `publish` and S counts calls to `subscribe`, including repeated inputs.
+Let B count initial queue entries, including duplicates. Let P sum the product of exports and consumers at each register. Let D count distinct original descriptors and M count opposite-port pairs on one object with compatible index buckets. Δ measures growth across one batch.
 
 | Scope | Level | Bound | Boundary |
 | --- | --- | --- | --- |
-| [Member matching](access.rs) | R3 | A new access reads one log entry per earlier opposite port with the same name or an unresolved name on either side. The batch preserves insertion order. A duplicate reads none. | Counts log reads. Index and deduplication costs depend on the hash tables. |
-| [Batch work](transfer.rs) | R3 | For every source, a complete batch reads exactly the increase in its export × consumer product. The batch offers one insertion per seed plus one per read. | The [log adapter](adapters.rs) counts indexed reads. This excludes access matching and reader execution. |
-| [Descriptor offers](transfer.rs) | R3 | Export logs receive A + ΔP insertion attempts, including duplicates. An incoming descriptor also visits the local log once. Consumer logs receive S attempts. | Reader fan-out and collection costs are separate. |
+| [Member matching](access.rs) | R3 | New accesses read exactly ΔM entries in insertion order. A duplicate reads none. Each fresh access adds two postings and looks up at most two lists. | The current index separates distinct interned names. Numeric and wildcard accesses still share a list. A candidate need not create a flow. |
+| [Batch work](transfer.rs) | R3 | Each queue removal probes exactly one insertion log. Total probes are at most B + Δ(P + D + M). The number of value and consumer reads is exactly ΔP. | The [log adapter](adapters.rs) counts insertions and indexed reads. This excludes internal hashing, allocations, notification scans and reader execution. |
 | [Operation revisits](requirements.rs) | R2 | An eligible operation enters the queue only if it precedes the first-pass cursor and is absent from the queue. | One dependency per call. MIR determines how often it presents that dependency. |
-
-The counted accesses total O(A + S + ΔP). From empty rows, a constant bound on exports per source reduces this to O(A + S). The bound excludes frame creation, subscription scans and execution of scheduled bodies.
 
 ## Space complexity
 
 | Scope | Level | Live logical records | Boundary |
 | --- | --- | --- | --- |
-| [Descriptor rows](transfer.rs) | R2 | Each row stores distinct original descriptors, Qᵢ distinct exports and Dᵢ distinct consumers. Values occupy only the export log. | The count covers log entries. Allocated capacity and peak scratch space remain open. |
+| [Descriptor rows](transfer.rs) | R2 | Each row stores distinct original descriptors, distinct exports and distinct consumers. Values occupy only the export log. | The count covers log entries. Allocated capacity and peak scratch space remain open. |
 | [Subscriptions](transfer.rs) | R3 | Each row retains at most one entry per reader. | The initial reader lists are unique. |
 | [Pending work](scheduling.rs) | R2 | The queue contains no duplicate reader. | A reader can run again after removal. This bounds queue occupancy, leaving service cost open. |
 | [MIR queue](requirements.rs) | R2 | Each pending job and each waiting call occurs once. A pop removes the first job and releases its membership. Calls that wait for an argument come after every pending job, and the queue runs dry only when none is left. | The initial membership set agrees with the queue. A call that waited gets a context. |
@@ -109,7 +105,6 @@ These are checks on the named operations. The last column names the contract exp
 
 | Owner | Defect | Must fail |
 | --- | --- | --- |
-| `Selector::answers_other_keys` | Answer no for a recorded reentry | Key overlap |
 | `AbsenceStorage::after` | Keep the absences of growing storage | Absent entries |
 | `AbsenceStorage::shares` | Share fixed storage that admits different absences | Absent entries |
 | `AbsenceStorage::shares` | Keep iterators apart whose collections admit different absences | Absent entries |
@@ -119,34 +114,25 @@ These are checks on the named operations. The last column names the contract exp
 | `Property::unresolved` | Map argument keys to the first index | Key projection |
 | `lookup_holder` | Skip a typed array that claims the key or report the receiver in its place | Runtime lookup |
 | `Reference::of` | Exchange the target and value of an assignment | HIR references |
-| `Transfer::resolve` | Skip the owner or the computed key | Bound members |
-| `Reference::expand` | Collapse local owners to the exposed bucket | Bound members |
-| `AccessLog::record` | Reverse the two streams or use the same port for both sides | Member matching |
-| `Transfer::offer` | Announce a descriptor only when its projection is new | Notifications |
 | `Member::bind` | Use the base register as the computed key | Bound members |
-| `Reference::storage` | Write to the lookup base instead of the receiver | Bound members |
-| `Access::connect` | Connect distinct objects or skip a reader that arrives last | Bound members |
-| `Transfer::apply_summary` | Ignore the first matching member | Bound effects |
-| `Transfer::record_field` | Register a hyphenated wire spelling unchanged | WIT field names |
-| `Transfer::admit` | Treat an absent WIT option as an omitted argument | Argument admission |
-| `Transfer::apply` | Skip a call, its second action or one seed | Bound effects |
-| `Binding::through` | Lose a directed copy inside a wrapper | Call bindings |
-| `Actuals::element_write` | Bind inputs from different scopes | Call bindings |
-| `Actuals::element_copy` | Drop an alias or transpose the operands | Call bindings |
-| `Transfer::forward` | Connect an earlier consumer to the next call | Element copies |
-| `Transfer::publish` | Skip a destination that already has an element | Element copies |
-| `Transfer::observe` | Ignore a reader until a value arrives | Element copies |
-| `Transfer::list_root` | Use a direct export with different element evidence | Element copies |
+| `Reference::storage` | Write on the lookup base instead of the receiver | Bound members |
+| `Agenda::body_effects` | Skip a member instruction | Bound members |
+| `Use::receive` | Replace a known key with a wildcard | Bound members |
+| `AccessLog::record` | Reverse the two streams or use the same port for both sides | Member matching |
+| `Access::connect` | Connect distinct objects or skip a reader that arrives last | Access history |
+| `Agenda::record_field` | Register a hyphenated wire spelling unchanged | WIT field names |
+| `Agenda::admit` | Treat an absent WIT option as an omitted argument | Argument admission |
+| `Agenda::call` | Route an output to its source | Call bindings |
+| `Transfer::finish` | Bypass propagation | Batch closure |
+| `Transfer::insert` | Skip the later write, change the object or drop a consumer | Batch closure |
+| `Transfer::insert` | Publish a raw key without projection | Descriptor closure |
+| `Transfer::insert` | Probe a duplicate twice | Batch work |
+| `broadcast_value` | Read a consumer twice | Batch work |
+| `replay` | Queue each delivery twice | Batch work |
+| `notify` | Skip a waiting reader | Notifications |
+| `Transfer::observe` | Skip registration when the slot is empty | Subscriptions |
+| `Transfer::list_root` | Accept a different element type | List export |
 | `Context::fields` | Discard the unique match in a union | Literal context |
-| `Transfer::offer` | Export the key without projecting it | Descriptor closure |
-| `Transfer::offer` | Add a key without queuing a waiting reader | Notifications |
-| `Transfer::offer` | Insert each export twice | Descriptor offers, work only |
-| `Transfer::publish` | Call `offer` twice in a row for each consumer | Descriptor offers, work only |
-| `Transfer::subscribe` | Skip the first existing export | Descriptor closure |
-| `Transfer::subscribe` | Insert an existing consumer again | Descriptor offers, work only |
-| `Transfer::subscribe` | Insert a new consumer twice | Descriptor offers, work only |
-| `Transfer::subscribe` | Read each export twice | Descriptor reads, work only |
-| `watch` | Insert a reader that is already present | Subscriptions |
 | `Worklist::take` | Leave the head marked after removing it | Reader queue |
 | `Queue::request` | Raise the demand without queuing its job | Return demand |
 | `Queue::revisit` | Queue the operation at the first-pass cursor | Operation revisits, work only |

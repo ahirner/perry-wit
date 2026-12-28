@@ -21,19 +21,8 @@ impl Property {
     pub(crate) open spec fn positions(self) -> bool {
         self is Any || self is Argument || self is Item || self is Element || self is Index
     }
-    pub(crate) open spec fn wildcard(self) -> bool { self is Any || self is Argument || self is Index || self is AnySymbol }
 }
 pub(crate) open spec fn canonical(k: Property) -> Property { if k is Argument { Property::Any } else { k } }
-pub(crate) proof fn projection(t: &TypeTable, k: Property, name: Name)
-    ensures k.names(t, name) ==> canonical(k).names(t, name), !(canonical(k) is Argument), !(k is Argument) ==> canonical(k) == k,
-{}
-pub(crate) proof fn wildcards(t: &TypeTable, k: Property)
-    requires k.wildcard(),
-    ensures (forall |s: Seq<u8>| k.names(t, Name::Text(s))) || (forall |n: NameId| k.names(t, Name::Symbol(n))),
-{}
-pub(crate) open spec fn anonymous(s: Selector) -> bool {
-    match s { Selector::Member(_, k) | Selector::Own(_, k) | Selector::Enumerated(_, k) => k.wildcard(), _ => false }
-}
 pub(crate) open spec fn meets(t: &TypeTable, a: Property, b: Property) -> bool {
     exists |k: Name| #[trigger] a.names(t, k) && b.names(t, k)
 }
@@ -52,7 +41,7 @@ pub(crate) open spec fn overlap(t: &TypeTable, a: Property, b: Property) -> bool
         if let Property::Symbol(n) = a { assert(a.names(t, Name::Symbol(n))); }
     }
 }
-pub(crate) use naming::{Name, anonymous, canonical, meets, overlap};
+pub(crate) use naming::{Name, canonical, overlap};
 
 pub(super) open spec fn sees(t: &TypeTable, query: Selector, stored: Selector) -> bool {
     use Selector::*;
@@ -65,20 +54,4 @@ pub(super) open spec fn sees(t: &TypeTable, query: Selector, stored: Selector) -
         _ => stored == query,
     }
 }
-pub(super) open spec fn keyed(q: Selector) -> bool {
-    q matches Selector::Member(_, Property::Field(_)) || q matches Selector::Own(_, Property::Field(_))
-}
-pub(super) open spec fn indexed(q: Selector, stored: Selector) -> bool {
-    match (stored, q) {
-        (Selector::Member(x, k), Selector::Member(y, n) | Selector::Own(y, n)) => x == y && k == n,
-        (Selector::Absent(k), Selector::Member(Part::Data, n)) => k == n,
-        _ => false,
-    }
-}
-
-}
-verus! {
-pub(super) proof fn scalar_origin()
-    ensures Provenance::EMPTY == Provenance::Known(Members::Empty)
-{}
 }

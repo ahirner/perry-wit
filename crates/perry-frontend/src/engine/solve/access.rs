@@ -56,7 +56,7 @@ fn append(m: &mut HashMap<u64, Vec<usize>>, k: u64, i: usize) {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl AccessLog {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.valid(),out@ == Seq::<Access>::empty(),out.reads() == 0))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.valid(),out@ == Seq::<Access>::empty(),out.reads() == 0,out.probes()==0,out.matches()==0))]
     pub(super) fn empty() -> Self {
         Self {
             entries: Log::default(),
@@ -95,7 +95,7 @@ impl AccessLog {
         let (mut i, mut j) = (0, 0);
         #[cfg_attr(verus_keep_ghost,verus_spec(
             invariant progress(p,a,x@,y@,i as int,j as int,out@),
-                self.entries@.items == p.push(a),
+                self.entries@.items == p.push(a),self.entries@.offers==old(self).entries@.offers+1,
                 self.entries@.reads == old(self).entries@.reads + out@.len(),
             decreases x.len()-i + (y.len()-j),
         ))]
@@ -117,7 +117,7 @@ impl AccessLog {
         append(&mut self.positions, side, n);
         proof_decl! { let ghost mid=self.positions@; }
         append(&mut self.positions, start + side, n);
-        proof_decl! { old(self).update(*self,a,mid); }
+        proof_decl! { old(self).update(*self,a,mid);assert(self@.drop_last() =~= p); }
         true
     }
 }

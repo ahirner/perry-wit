@@ -1,10 +1,20 @@
 use super::{BitSet, Reader};
 use std::collections::VecDeque;
 
-#[derive(Default)]
 pub(super) struct Worklist {
     pending: VecDeque<Reader>,
     marks: BitSet,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Default for Worklist {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.sound(),out@ =~= ISet::empty()))]
+    fn default() -> Self {
+        Self {
+            pending: VecDeque::new(),
+            marks: BitSet::default(),
+        }
+    }
 }
 
 impl Worklist {

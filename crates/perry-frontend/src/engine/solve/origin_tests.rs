@@ -1,13 +1,12 @@
 use super::{
     member::{Object, Port},
     property::{
-        Members,
         Part::{self, *},
         Property,
         Selector::{self, Member},
     },
     tests::owner,
-    transfer::{Evidence, Key},
+    transfer::Evidence,
     *,
 };
 use crate::engine::types::{OriginId, TyKind};
@@ -19,10 +18,9 @@ type Objects = BTreeSet<OriginId>;
 fn objects(values: &[Value]) -> Objects {
     values
         .iter()
-        .filter_map(|v| match v.origin.members() {
-            Members::Empty => None,
-            Members::One(id) => Some(id),
-            Members::Set(_) => panic!("a row must contain individual observations"),
+        .filter_map(|v| match v.origin {
+            Provenance::Object(id) => Some(id),
+            _ => None,
         })
         .collect()
 }
@@ -96,10 +94,12 @@ impl Inspection {
         self.escaped.contains(&self.single(name))
     }
     fn open(&self, name: &str) -> bool {
-        self.locals[name].iter().any(|v| v.origin.is_open())
+        self.locals[name]
+            .iter()
+            .any(|v| v.origin == Provenance::Open)
     }
     fn keys(&self, name: &str) -> Vec<(Part, Property)> {
-        self.graph.history.objects[self.single(name)]
+        self.graph.rows.objects[self.single(name)]
             .iter()
             .filter_map(|a| match (a.port, a.property) {
                 (Port::Write(_), Member(part, key)) => Some((part, key)),
@@ -126,7 +126,7 @@ impl Inspection {
         [
             self.graph.rows.offers,
             self.graph
-                .history
+                .rows
                 .objects
                 .iter()
                 .map(|log| log.iter().count())
@@ -151,7 +151,8 @@ fn check_growth(mut compile: impl FnMut(usize) -> [usize; 3]) {
 
 impl Kernel {
     fn describe(&mut self, slot: InventoryId, part: Part, property: Property) {
-        self.rows.publish(slot, Key::Descriptor(part, property));
+        self.agenda.push(fact::Fact::Declare(slot, part, property));
+        self.flush();
     }
     fn descriptors(&self, slot: InventoryId) -> Vec<(Part, Property)> {
         self.rows.rows[slot].descriptors()
@@ -162,7 +163,7 @@ impl Kernel {
 fn overlapping_sets_have_one_key_across_sparse_word_boundaries() {
     let mut g = Kernel::default();
     let values: Vec<_> = (0..=4098)
-        .map(|_| Value::dynamic(Provenance::one(g.object())))
+        .map(|_| Value::dynamic(Provenance::Object(g.object())))
         .collect();
     let low: Vec<usize> = (0..20).map(|i| i * 32).collect();
     let middle: Vec<_> = (10..30).map(|i| i * 32 + 1).collect();
@@ -187,8 +188,8 @@ fn overlapping_sets_have_one_key_across_sparse_word_boundaries() {
         let expected: Objects = xs
             .iter()
             .chain(ys)
-            .map(|&i| match values[i].origin.members() {
-                Members::One(id) => id,
+            .map(|&i| match values[i].origin {
+                Provenance::Object(id) => id,
                 _ => unreachable!(),
             })
             .collect();
@@ -210,7 +211,7 @@ fn a_missing_member_wakes_the_reader_and_changes_the_current_lookup() {
     let g = &mut s.graph;
     let key = Property::Field(s.types.intern_name("child"));
     let [first, paired, stored] = [(); 3].map(|_| g.slot());
-    g.add(stored, Value::dynamic(Provenance::one(item)));
+    g.add(stored, Value::dynamic(Provenance::Object(item)));
     g.data(&s.types, receiver, key, Port::Read(first));
     for base in [receiver, other] {
         g.data(&s.types, base, key, Port::Read(paired));
@@ -225,7 +226,7 @@ fn a_missing_member_wakes_the_reader_and_changes_the_current_lookup() {
     assert_eq!(objects(&g.values(first)), [item].into());
     g.data(&s.types, alias, key, Port::Write(stored));
     assert!(g.wave().is_empty());
-    g.add(stored, Value::dynamic(Provenance::one(other)));
+    g.add(stored, Value::dynamic(Provenance::Object(other)));
     assert_eq!(objects(&g.values(first)), [item, other].into());
 }
 
@@ -240,7 +241,7 @@ fn a_late_inspection_slot_cannot_detach_an_earlier_alias() {
     g.access(&types, child, Selector::Prototype, Port::Read(chain));
     assert_eq!(g.read(chain, owner()), Evidence::Pending);
     g.access(&types, child, Selector::Prototype, Port::Write(slot));
-    let base = Value::dynamic(Provenance::one(g.object()));
+    let base = Value::dynamic(Provenance::Object(g.object()));
     g.add(slot, base);
     assert_eq!(g.wave(), [Reader::Body(owner())]);
     assert_eq!(g.values(chain), [base]);
@@ -895,7 +896,7 @@ console.log(result);
     assert!(
         s.locals["result"]
             .iter()
-            .any(|v| matches!(v.origin.members(), Members::One(_))
+            .any(|v| matches!(v.origin, Provenance::Object(_))
                 && matches!(s.types.kind(v.ty), TyKind::Array(_) | TyKind::Cell { .. }))
     );
 }
@@ -982,7 +983,7 @@ console.log(result, viaSuper, untouched, inheritedStatic, proto);
             .any(|v| matches!(s.types.kind(v.ty), TyKind::ClassConstructor(_)))
     );
     s.single("inheritedStatic");
-    for accesses in s.graph.history.objects.iter() {
+    for accesses in s.graph.rows.objects.iter() {
         assert!(
             accesses
                 .iter()
@@ -1069,12 +1070,12 @@ fn named_field_layout_only_visits_applicable_slots() {
             let mut reads = Vec::new();
             for (i, &key) in fields.iter().enumerate() {
                 let slot = g.slot();
-                let prior = g.history.probes;
+                let prior = g.rows.probes;
                 g.data(&types, base, key, Port::Read(slot));
                 let expected = (i < width).then_some(Value::scalar(Ty::INT32));
                 assert_eq!(g.values(slot).as_slice(), expected.as_slice());
                 assert!(
-                    g.history.probes - prior <= 1 + usize::from(i < width) + usize::from(mixed),
+                    g.rows.probes - prior <= 1 + usize::from(i < width) + usize::from(mixed),
                     "visited unrelated keys"
                 );
                 reads.push(slot);
@@ -1116,7 +1117,7 @@ fn matching_deletions_keep_their_place_among_computed_writes() {
         let mut expected = Vec::new();
         for key in events.into_iter().chain([Selector::Absent(y)]) {
             let at = g.slot();
-            let v = Value::dynamic(Provenance::one(g.object()));
+            let v = Value::dynamic(Provenance::Object(g.object()));
             if key != Selector::Absent(y) {
                 expected.push(v);
             }
@@ -1156,11 +1157,11 @@ fn growing_source_sets_deliver_only_changed_members() {
         assert_eq!(g.descriptors(receiver).last(), Some(&(Data, late)));
         g.edge(receiver, escapes);
         for &source in &slots {
-            let v = Value::dynamic(Provenance::one(g.object()));
+            let v = Value::dynamic(Provenance::Object(g.object()));
             g.add(source, v);
         }
         assert_eq!(objects(&g.values(escapes)).len(), n);
-        let child = Value::dynamic(Provenance::one(g.object()));
+        let child = Value::dynamic(Provenance::Object(g.object()));
         assert!(!g.values(escapes).contains(&child));
         g.add(slots[0], child);
         assert!(g.values(escapes).contains(&child));
