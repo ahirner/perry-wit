@@ -71,7 +71,7 @@ impl Interner for Layouts<'_> {
                 let fields = ts
                     .into_iter()
                     .enumerate()
-                    .map(|(i, h)| (i.to_string(), h))
+                    .map(|(i, h)| (perry_contract::names::tuple_field(i), h))
                     .collect();
                 self.record(RecordKind::Tuple, fields, None)?
             }

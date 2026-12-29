@@ -230,6 +230,8 @@ macro_rules! intrinsic_catalog {
                 JsonHasProperty = "std_json_has_property" [JsonHasProperty = "json_has_property" (Json, Json, Bool) -> (Bool), Throws, Conservative;];
                 JsonPropertyWrite = "std_json_property_write" [JsonPropertyWrite = "json_property_write" (Json, Json, Json, Bool) -> (Json), Throws, Conservative;];
                 JsonOwnData = "std_json_own_data" [JsonOwnData = "json_own_data" (Json, Json) -> (Json), Effectful, None;];
+                JsonOpenPath = "std_json_open_path" [JsonOpenPath = "json_open_path" (Json, JsonArray) -> (), Effectful, Conservative;];
+                JsonSnapshot = "std_json_snapshot" [JsonSnapshot = "json_snapshot" (Json) -> (Json), Effectful, Conservative;];
                 JsonPropertyRead = "std_json_property_read" [JsonPropertyRead = "json_property_read" (Json, Json, Bool) -> (Json), Throws, Conservative;];
                 JsonCopyKeys = "std_json_copy_keys" [JsonCopyKeys = "json_copy_keys" (Json) -> (JsonArray), Throws, Conservative;];
                 JsonCheckKeyBase = "std_json_check_key_base" [JsonCheckKeyBase = "json_check_key_base" (Json, Json, Bool) -> (), Throws, None;];

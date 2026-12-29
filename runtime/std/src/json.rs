@@ -565,6 +565,47 @@ fn arguments(
 }
 
 #[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_open_path(
+    value: Json,
+    path: &perry_rt_sys::layout::array::Header,
+) {
+    // All owners are fresh WIT inputs here. Their fields cannot have getters or aliases.
+    fn open(owner: Json, mut steps: impl Iterator<Item = Json> + Clone) -> Json {
+        let owner = view::std_json_snapshot(owner);
+        let Some(key) = steps.next() else {
+            return owner;
+        };
+        // SAFETY: the snapshot contains only initialized data fields and dense array elements.
+        unsafe {
+            match tag(owner) {
+                OBJECT if tag(key) == STRING => {
+                    if let Some(old) = properties::own_entry(owner, Name::of(key)) {
+                        let value = open(old.value(), steps);
+                        properties::put_member(owner, key, value, member::ENUMERABLE);
+                    }
+                }
+                ARRAY => {
+                    let n = object::length(owner);
+                    let indices = if let Some(i) = json_number(key) {
+                        let i = i.as_f64() as u32;
+                        i..i.saturating_add(1).min(n)
+                    } else {
+                        0..n
+                    };
+                    for i in indices {
+                        let value = open(object::element(owner, i), steps.clone());
+                        object::store_element(owner, i, value);
+                    }
+                }
+                _ => {}
+            }
+        }
+        owner
+    }
+    open(value, arguments(path));
+}
+
+#[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_arguments(items: &perry_rt_sys::layout::array::Header) -> Json {
     let result = new_node(OBJECT);
     // SAFETY: a fresh ordinary object.

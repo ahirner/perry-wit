@@ -1,7 +1,7 @@
 use crate::engine::types::TyKind;
 use perry_mir::{
     self as mir, Absent,
-    movement::{Packing, Payload, Transport},
+    movement::{Packing, Payload},
 };
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{
@@ -174,19 +174,4 @@ pub(super) fn pack(
         }
     };
     checked(ctx, out, target)
-}
-
-pub(super) fn boundary(
-    block: Block,
-    ctx: &mut Context,
-    v: Value,
-    c: mir::site::Crossing<crate::engine::types::Ty, crate::engine::relation::Slot>,
-    types: &mir::RegisterTypes,
-) -> Result<Value> {
-    checked(ctx, v, c.source)?;
-    let route = match c.transport(ctx, types) {
-        Some(Transport::Direct(p)) => Some(p),
-        _ => None,
-    };
-    pack(block, ctx, v, c.target, route)
 }

@@ -4,7 +4,11 @@ use crate::engine::{
     solve::{member::Key, property::Property},
     types::TypeTable,
 };
-use perry_mir::{self as mir, Intrinsic as I, movement::Movement, site::Operation};
+use perry_mir::{
+    self as mir, Intrinsic as I,
+    movement::Movement,
+    site::{Operation, Sequence},
+};
 use perry_wit_diagnostics::Result;
 use pliron::{
     context::Context,
@@ -43,6 +47,17 @@ impl Code<'_> {
     ) -> Result<Option<Value>> {
         let obj = self.json(ctx, base);
         let spec = match op {
+            Operation::Sequence(_, Sequence::Append, slot) => {
+                let v = read(ctx, slot)?;
+                let item = self.json(ctx, v);
+                let items = put(
+                    self.block,
+                    mir::ArrayNewOp::new(ctx, self.types.dynamic, vec![item]),
+                    ctx,
+                );
+                self.service(ctx, I::JsonArrayPush, vec![obj, items]);
+                return Ok(None);
+            }
             Operation::FieldGet(_, k)
             | Operation::FieldSet(_, k, _)
             | Operation::FieldPresent(_, k)

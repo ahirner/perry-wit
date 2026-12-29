@@ -5,6 +5,10 @@ use wit_parser::{LiveTypes, Resolve, Type, TypeDefKind, TypeId, TypeOwner, World
 mod case;
 pub use case::{to_camel_case, to_pascal_case};
 
+pub fn tuple_field(index: usize) -> String {
+    format!("_{index}")
+}
+
 /// Resolve aliases while preserving renamed declarations in the generated SDK.
 pub fn declaration_id(resolve: &Resolve, mut id: TypeId) -> TypeId {
     while let TypeDefKind::Type(Type::Id(inner)) = resolve.types[id].kind {

@@ -1,5 +1,6 @@
 //! The module owns all function symbols before any call is issued.
 mod access;
+mod boundary;
 mod closures;
 mod dynamic;
 mod execute;

@@ -32,6 +32,10 @@ pub(super) fn allocate(
     t: TypeHandle,
 ) -> Result<Value> {
     let out = match kind {
+        TyKind::ListLiteral if t == code.types.dynamic => {
+            let empty = put(code.block, mir::ArrayNewOp::new(ctx, t, vec![]), ctx);
+            code.service(ctx, mir::Intrinsic::JsonArrayConstruct, vec![empty])
+        }
         TyKind::ListLiteral => {
             let ty = element(ctx, t)?;
             put(code.block, mir::ArrayNewOp::new(ctx, ty, vec![]), ctx)

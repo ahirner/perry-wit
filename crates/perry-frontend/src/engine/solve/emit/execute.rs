@@ -66,6 +66,7 @@ pub(super) fn body(
     let block = function.op.get_entry_block(ctx);
     let mut flow = super::flow::Flow::new(ctx, &function.op);
     let mut regs = Registers::new(ctx, block, plan, summary)?;
+    let mut boundary = super::boundary::Boundary::new(plan, dispatch.types);
     let adapter = matches!(function.entry, Entry::Adapter);
     let arguments = if adapter {
         &summary.calls[0].inputs.arguments
@@ -75,10 +76,7 @@ pub(super) fn body(
     for (i, &r) in arguments.iter().enumerate() {
         let v = block.deref(ctx).get_argument(i);
         let param = if plan.boundary.is_some() {
-            let c = plan
-                .crossing(Wire::Parameter(i))
-                .ok_or_else(|| Diagnostic::internal("missing parameter check"))?;
-            value::boundary(block, ctx, v, c, dispatch.types.registers())?
+            boundary.cross(block, ctx, v, Wire::Parameter(i))?
         } else {
             v
         };
@@ -129,7 +127,7 @@ pub(super) fn body(
                 executing = true;
                 invoke(block, ctx, &mut regs, call, functions)?;
             }
-            _ if !executing => continue,
+            _ if !executing => boundary.prepare(code, ctx, &regs, instruction)?,
             Effect::Literal(r, val) => {
                 let t = plan.registers[r as usize].site.storage;
                 let v = value::literal(
@@ -156,10 +154,7 @@ pub(super) fn body(
                     Place::Local(k) => regs.assign(block, ctx, k, v, pc as usize)?,
                     Place::Result => {
                         let reply = if plan.boundary.is_some() {
-                            let c = plan
-                                .crossing(Wire::Result)
-                                .ok_or_else(|| Diagnostic::internal("missing result check"))?;
-                            value::boundary(block, ctx, v, c, dispatch.types.registers())?
+                            boundary.cross(block, ctx, v, Wire::Result)?
                         } else if adapter {
                             let mov = plan.source_result(dispatch.types);
                             pack(

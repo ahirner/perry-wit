@@ -150,7 +150,7 @@ impl<'r> Layouts<'r> {
             Contract::Bytes => AbiKind::List(self.value(Type::U8)?),
             Contract::List(item) => AbiKind::List(self.value(item)?),
             Contract::Tuple(types) => {
-                let names = (0..types.len()).map(|i| format!("_{i}"));
+                let names = (0..types.len()).map(perry_contract::names::tuple_field);
                 AbiKind::record(ty, names.zip(self.fields(types.iter())?))
             }
             Contract::Record(fields) => {

@@ -45,6 +45,49 @@ export function run(n: number) {
 }
 
 #[test]
+fn widened_inputs_are_mutable_until_their_return_is_checked() -> Result<()> {
+    boundary!(
+        "package test:updates; world boundary {
+            record entry { n: f64 }
+            record holder { items: list<entry> }
+            export same: func(container: holder) -> bool;
+            export run: func(a: list<f64>, b: list<f64>) -> tuple<list<f64>, list<f64>>;
+        }"
+    );
+    let mut guest = Instance::compile(
+        WIT,
+        r#"
+export function same(container: {items: {n:number}[]}) {
+    const item: any = container.items[0];
+    item.n = "temporary";
+    return item === container.items[0];
+}
+export function run(a: number[], b: number[]) {
+    const alias: any = a;
+    alias[0] = "temporary";
+    a[0] = b[0];
+    return [alias, b];
+}
+"#,
+    )?;
+    guest.check(
+        "same",
+        (Holder {
+            items: vec![Entry { n: 1.0 }],
+        },),
+        &true,
+    )?;
+    guest.check(
+        "run",
+        (vec![1.0, 3.0], vec![2.0]),
+        &(vec![2.0, 3.0], vec![2.0]),
+    )?;
+    let bad = guest.call::<_, (Vec<f64>, Vec<f64>)>("run", (vec![1.0], Vec::<f64>::new()));
+    assert!(bad.is_err());
+    Ok(())
+}
+
+#[test]
 fn nested_copies_preserve_direction_and_object_identity() -> Result<()> {
     boundary!(
         r#"

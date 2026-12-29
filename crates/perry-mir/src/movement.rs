@@ -113,12 +113,25 @@ pub enum Transport {
 }
 
 impl<T, V> Crossing<T, V> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures self.delivers(*layouts,*types,out)))]
-    pub fn transport(&self, layouts: &impl Layouts, types: &RegisterTypes) -> Option<Transport> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures self.delivers(*layouts,*types,Some(out))))]
+    pub fn transport(&self, layouts: &impl Layouts, types: &RegisterTypes) -> Transport {
         let edge = Movement {
             source: self.source,
             target: self.target,
         };
-        Some(Transport::Direct(edge.packing(layouts, types)?))
+        if matches!(self.port, Wire::Parameter(_))
+            && self.source != self.target
+            && (self.target == types.dynamic
+                || layouts.carrier(self.target).present == types.dynamic)
+        {
+            return Transport::Import;
+        }
+        match edge.packing(layouts, types) {
+            Some(p) => Transport::Direct(p),
+            None => match self.port {
+                Wire::Parameter(_) => Transport::Import,
+                Wire::Result => Transport::Export,
+            },
+        }
     }
 }
