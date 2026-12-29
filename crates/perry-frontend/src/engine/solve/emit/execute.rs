@@ -4,7 +4,7 @@ use super::{
     value::{self, Block, checked, pack},
 };
 use crate::engine::{
-    relation::Place,
+    relation::{OriginId, Place},
     solve::{
         agenda::{Actual, Dispatch},
         body::{Branch, Effect},
@@ -102,7 +102,6 @@ pub(super) fn body(
     plans: &super::super::transfer::Bodies,
     plan: &FramePlan,
     functions: &Symbols,
-    closures: &mut super::closures::Closures,
 ) -> Result<()> {
     let function = &functions[plan.owner];
     let summary = &dispatch.code[dispatch.frames.items[plan.owner.index()].index()];
@@ -129,7 +128,7 @@ pub(super) fn body(
         );
     }
     let mut steps = Instructions::new(dispatch, plans, plan.owner);
-    closures.open(block, ctx, &mut regs, plan, summary, &steps)?;
+    super::closures::open(block, ctx, &mut regs, plan, summary, &steps)?;
     let mut executing = !adapter;
     while let Some((pc, instruction)) = steps.next(ctx) {
         regs.enter(
@@ -262,16 +261,14 @@ pub(super) fn body(
                         types: dispatch.types,
                     }
                     .allocate(code, ctx, &regs, &mut steps)?,
-                    Allocation::Closure(function) => closures.allocate(
+                    Allocation::Closure(function) => super::closures::allocate(
                         code,
                         ctx,
                         &regs,
-                        super::closures::Creation {
-                            plan,
-                            code: dispatch.code,
-                            pc,
-                            function,
-                        },
+                        &steps,
+                        &dispatch,
+                        OriginId((plan.owner.0, pc)),
+                        function,
                     )?,
                     Allocation::Array => super::access::allocate(code, ctx, t)?,
                     Allocation::Witness(kind) => unimplemented!("allocate {kind:?}"),

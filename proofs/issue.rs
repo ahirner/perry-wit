@@ -181,12 +181,33 @@ impl<'a> Instructions<'a> {
         &&& i<self.dispatch.frames.items@.len() && pc<body.effects@.len()
         &&& body.effects@[pc] matches Effect::Allocate(_,k) && self.dispatch.types.form(k)==TyKind::Func(FuncIdentity::Capturing(t))
     }
-    pub(super) closed spec fn earlier(self,o:OriginId)->bool {
-        self.plans.positions@[o.0.0 as int]<self.plans.positions@[self.plan.owner.0 as int]
-    }
     pub(super) closed spec fn provides(self,out:Option<(OriginId,crate::TemplateId)>)->bool {
         &&& out matches Some(pair) ==> self.opens(Some(pair))
         &&& forall |o:OriginId,t:crate::TemplateId| #[trigger] self.factory(o,t) ==> out==Some((o,t))
+    }
+    pub(super) closed spec fn emits(self,o:OriginId,t:crate::TemplateId,b:Self)->bool {
+        self.factory(o,t) && b.valid() && b.plan.owner.0==o.0.0 && b.starts(&self.dispatch,self.plans,b.plan.owner)
+    }
+    pub(super) closed spec fn level(self)->nat {
+        self.dispatch.frames.items@[self.plan.owner.0 as int].0 as nat
+    }
+    pub(super) closed spec fn carries(self,r:Register,out:Option<Captured>)->bool
+        decreases self.level()
+    {
+        let v=self.plan.captures@;
+        let env=self.source.environment@;
+        let local=forall |j:int| 0<=j<env.len() ==> (#[trigger] env[j]).inner!=r;
+        if r>=self.plan.registers@.len() {out is None} else if local {
+            out matches Some(c) && {
+            &&& c.owner==self.plan.owner && c.slot==r
+            &&& r<self.plan.registers@.len() && c.storage==self.plan.registers@[r as int].site.storage
+            &&& (exists |i:int| 0<=i<v.len() && (#[trigger] v[i]).slot==r && v[i].installation()==c.installation)
+                || (c.installation is Snapshot && forall |i:int| 0<=i<v.len() ==> (#[trigger] v[i]).slot!=r)
+            }
+        } else if forall |o:OriginId,t:crate::TemplateId| !(#[trigger] self.factory(o,t)) { out is None } else {
+            exists |i:int,b:Self,o:OriginId,t:crate::TemplateId| 0<=i<env.len() && (#[trigger] env[i]).inner==r
+                && #[trigger] self.emits(o,t,b) && (if b.level()<self.level() { b.carries(env[i].outer,out) } else {out is None})
+        }
     }
     pub(super) closed spec fn starts(self,d:&Dispatch,xs:&Bodies,owner:InstanceId)->bool {
         self.pc==0 && self.dispatch==*d && self.plans==xs && *self.plan==xs.chosen(owner) && *self.source==d.summary(owner.0 as int)

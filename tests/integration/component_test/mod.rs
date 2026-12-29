@@ -236,6 +236,24 @@ export function run() {
 }
 
 #[test]
+fn forwarded_closures_share_only_their_own_counter() -> Result<()> {
+    let mut guest = Instance::compile(
+        "package test:captures; world boundary { export run: func(seed: f64) -> f64; }",
+        r#"
+function counter(n: number, offset: number) {
+    return () => () => ++n + offset;
+}
+function via(n: number) { return counter(n, 1); }
+export function run(seed: number) {
+    const a = via(seed), b = via(seed + 1);
+    return a()() * 100 + b()() * 10 + a()();
+}
+"#,
+    )?;
+    guest.check("run", (1.0,), &344.0)
+}
+
+#[test]
 fn nested_copies_preserve_direction_and_object_identity() -> Result<()> {
     boundary!(
         r#"

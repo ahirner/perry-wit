@@ -4,7 +4,10 @@ use super::{
 };
 use crate::engine::{
     relation::{Place, Register},
-    solve::body::{Address, Branch, Effect},
+    solve::{
+        body::{Address, Branch, Effect},
+        issue::Captured,
+    },
 };
 use perry_mir::{
     self as mir, PlironResultExt, RecordType,
@@ -71,6 +74,29 @@ pub(super) struct Registers {
     reservations: Vec<(usize, Register, Option<usize>)>,
 }
 
+impl Captured {
+    pub(super) fn cell(&self, ctx: &Context) -> Result<Option<(TypedHandle<RecordType>, State)>> {
+        let mut fields = Vec::new();
+        let state = match self.installation {
+            Installation::Snapshot => return Ok(None),
+            Installation::AtEntry(_) => {
+                fields.push((
+                    "initialized".into(),
+                    mir::SignatureType::Predicate.canonical(ctx),
+                ));
+                State::Checked(None)
+            }
+            Installation::AtDeclaration => State::Ready,
+        };
+        fields.push(("value".into(), self.storage));
+        let name = super::symbol(format!("binding_{}_{}", self.owner.0, self.slot))?;
+        Ok(Some((
+            RecordType::get(ctx, name, Some(fields)).to_diag(ctx)?,
+            state,
+        )))
+    }
+}
+
 impl Registers {
     pub(super) fn new(
         ctx: &mut Context,
@@ -81,23 +107,18 @@ impl Registers {
         let mut cells = vec![Cell::Empty; plan.registers.len()];
         let mut reservations = Vec::new();
         for &c in &plan.captures {
-            let mut fields = Vec::new();
-            match c.installation() {
-                Installation::Snapshot => continue,
-                Installation::AtEntry(w) => {
-                    reservations.push((w.enter, c.slot, w.initialize));
-                    fields.push((
-                        "initialized".into(),
-                        mir::SignatureType::Predicate.canonical(ctx),
-                    ));
-                }
-                Installation::AtDeclaration => {}
+            let binding = Captured {
+                owner: plan.owner,
+                slot: c.slot,
+                storage: plan.registers[c.slot as usize].site.storage,
+                installation: c.installation(),
+            };
+            let Some((ty, _)) = binding.cell(ctx)? else {
+                continue;
+            };
+            if let Installation::AtEntry(w) = binding.installation {
+                reservations.push((w.enter, c.slot, w.initialize));
             }
-
-            let t = plan.registers[c.slot as usize].site.storage;
-            let name = super::symbol(format!("binding_{}_{}", plan.owner.0, c.slot))?;
-            fields.push(("value".into(), t));
-            let ty = RecordType::get(ctx, name, Some(fields)).to_diag(ctx)?;
             let ptr = matches!(c.scope, Scope::Iteration(_))
                 .then(|| put(block, mir::LocalOp::new(ctx, ty.into()), ctx));
             cells[c.slot as usize] = Cell::Pending(ty, ptr);
@@ -176,21 +197,10 @@ impl Registers {
         self.cells[r as usize] = Cell::Direct(v);
     }
 
-    pub(super) fn location(
-        &self,
-        block: Block,
-        ctx: &mut Context,
-        r: Register,
-    ) -> Result<Option<(Value, State)>> {
+    pub(super) fn location(&self, block: Block, ctx: &mut Context, r: Register) -> Result<Value> {
         match self.cells[r as usize] {
-            Cell::Binding(loc, state) => Ok(Some((
-                loc.load(block, ctx)?,
-                match state {
-                    State::Checked(_) => State::Checked(None),
-                    State::Ready => State::Ready,
-                },
-            ))),
-            _ => Ok(None),
+            Cell::Binding(loc, _) => loc.load(block, ctx),
+            _ => Err(Diagnostic::internal("capture requires a binding location")),
         }
     }
 

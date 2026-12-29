@@ -227,6 +227,14 @@ impl Branch {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Captured {
+    pub(super) owner: InstanceId,
+    pub(super) slot: Register,
+    pub(super) storage: TypeHandle,
+    pub(super) installation: capture::Installation,
+}
+
 pub(super) struct Instructions<'a> {
     dispatch: Dispatch<'a>,
     plans: &'a super::transfer::Bodies,
@@ -257,7 +265,7 @@ impl<'a> Instructions<'a> {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),ensures self.opens(out)))]
-    pub(super) fn receiver(&self) -> Option<(OriginId, super::TemplateId)> {
+    fn receiver(&self) -> Option<(OriginId, super::TemplateId)> {
         let f = self.dispatch.frames;
         let (owner, pc) = self.plan.receiver?.original(&f.origins)?.0;
         let actor = f.first.get(&owner)?;
@@ -269,17 +277,69 @@ impl<'a> Instructions<'a> {
         ))
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),vstd::std_specs::hash::hash_map_inv(schemas),
-        forall |o:OriginId,t:super::TemplateId| #[trigger] self.factory(o,t)
-            && self.earlier(o) ==> schemas@.contains_key(o.0),
-        ensures self.provides(match out {Some((o,t,_))=>Some((o,t)),None=>None})))]
-    pub(super) fn environment<'b, T>(
-        &self,
-        schemas: &'b super::HashMap<(u32, u32), T>,
-    ) -> Option<(OriginId, super::TemplateId, &'b T)> {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),
+        ensures self.provides(match out {Some((o,t,_))=>Some((o,t)),None=>None}),
+            out matches Some((o,t,b)) ==> self.emits(o,t,b)))]
+    pub(super) fn environment(&self) -> Option<(OriginId, super::TemplateId, Self)> {
+        if self.source.environment.is_empty() {
+            return None;
+        }
         let (origin, template) = self.receiver()?;
-        let schema = schemas.get(&origin.0)?;
-        Some((origin, template, schema))
+        let (i, pc) = origin.0;
+        let body = &self.dispatch.code[self.dispatch.frames.items[i as usize].index()];
+        let Effect::Allocate(_, ty) = *body.effects.get(pc as usize)? else {
+            return None;
+        };
+        let TyKind::Func(FuncIdentity::Capturing(t)) = self.dispatch.types.kind(ty) else {
+            return None;
+        };
+        if t.0 != template.0 {
+            return None;
+        }
+        Some((
+            origin,
+            template,
+            Self::new(self.dispatch, self.plans, InstanceId(i)),
+        ))
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),
+        ensures self.carries(r,out),decreases self.level()))]
+    pub(super) fn captured(&self, r: Register) -> Option<Captured> {
+        let owner = self.plan.owner;
+        let storage = self.plan.registers.get(r as usize)?.site.storage;
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+            forall |j:int| 0<=j<i ==> (#[trigger] self.source.environment@[j]).inner!=r))]
+        for i in 0..self.source.environment.len() {
+            let binding = self.source.environment[i];
+            if binding.inner == r {
+                let (_origin, template, parent) = self.environment()?;
+                proof_decl! {assert(self.emits(_origin,template,parent));}
+                if self.dispatch.frames.items[parent.plan.owner.index()].0 >= template.0 {
+                    return None;
+                }
+                return parent.captured(binding.outer);
+            }
+        }
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+            forall |j:int| 0<=j<i ==> (#[trigger] self.plan.captures@[j]).slot!=r))]
+        for i in 0..self.plan.captures.len() {
+            let b = self.plan.captures[i];
+            if b.slot == r {
+                return Some(Captured {
+                    owner,
+                    slot: r,
+                    storage,
+                    installation: b.installation(),
+                });
+            }
+        }
+        Some(Captured {
+            owner,
+            slot: r,
+            storage,
+            installation: capture::Installation::Snapshot,
+        })
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(),ensures

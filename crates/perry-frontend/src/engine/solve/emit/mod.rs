@@ -184,9 +184,8 @@ pub(super) fn module<'r>(
         first,
         entries: functions,
     };
-    let mut closures = closures::Closures::default();
     for plan in emitted {
-        execute::body(ctx, d, plans, plan, &functions, &mut closures)?;
+        execute::body(ctx, d, plans, plan, &functions)?;
     }
     let mut exports = Vec::with_capacity(roots.len());
     for root in roots {
