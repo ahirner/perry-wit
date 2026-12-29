@@ -1,6 +1,6 @@
 use super::{
     FramePlan,
-    registers::Registers,
+    registers::{Registers, State},
     value::{Block, checked, put},
 };
 use crate::engine::{
@@ -21,8 +21,8 @@ use pliron::{
 };
 
 enum Field {
-    Location,
-    Reference,
+    Location(State),
+    Reference(State),
     Snapshot,
 }
 
@@ -91,7 +91,7 @@ impl Closures {
                     continue;
                 };
                 let (v, how) = match regs.location(block, ctx, r)? {
-                    Some(p) => (p, Field::Reference),
+                    Some((p, guard)) => (p, Field::Reference(guard)),
                     None => (regs.read(block, ctx, r)?, Field::Snapshot),
                 };
                 fields.insert(id, how);
@@ -99,9 +99,10 @@ impl Closures {
                 values.push(v);
             }
             let env = if values.len() == 1
-                && let Some(field @ Field::Reference) = fields.values_mut().next()
+                && let Some(field) = fields.values_mut().next()
+                && let Field::Reference(guard) = *field
             {
-                *field = Field::Location;
+                *field = Field::Location(guard);
                 values[0]
             } else {
                 let name = super::symbol(format!("captures_{}_{pc}", plan.owner.0))?;
@@ -173,18 +174,21 @@ impl Closures {
             };
             let field = schema.fields.get(&id).ok_or_else(mismatch)?;
             let value = match field {
-                Field::Location => env,
+                Field::Location(_) => env,
                 _ => put(
                     block,
                     mir::FieldGetOp::new(ctx, env, key(id)).to_diag(ctx)?,
                     ctx,
                 ),
             };
-            let snapshot = matches!(field, Field::Snapshot);
-            if snapshot {
-                checked(ctx, value, plan.registers[r as usize].site.storage)?;
-            }
-            regs.bind(r, value, snapshot);
+            let guarded = match field {
+                Field::Snapshot => {
+                    checked(ctx, value, plan.registers[r as usize].site.storage)?;
+                    None
+                }
+                Field::Location(checked) | Field::Reference(checked) => Some(*checked),
+            };
+            regs.bind(r, value, guarded);
         }
         Ok(())
     }

@@ -26,11 +26,50 @@ enum Cell {
     Slot(Value),
     Global(Value),
     Pending(TypedHandle<RecordType>, Option<Value>),
-    Binding(Value),
+    Binding(Pointer, State),
+}
+
+#[derive(Clone, Copy)]
+enum Pointer {
+    Fixed(Value),
     Generation(Value),
 }
 
-pub(super) struct Registers(Vec<Cell>);
+impl Pointer {
+    fn load(self, b: Block, ctx: &mut Context) -> Result<Value> {
+        match self {
+            Self::Fixed(p) => Ok(p),
+            Self::Generation(s) => Ok(put(b, mir::LoadOp::new(ctx, s).to_diag(ctx)?, ctx)),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum State {
+    Ready,
+    Checked(Option<usize>),
+}
+
+impl State {
+    fn check(self, b: Block, ctx: &mut Context, p: Value) -> Result<()> {
+        if let State::Checked(_) = self {
+            let ready = put(
+                b,
+                mir::FieldGetOp::new(ctx, p, "initialized".into()).to_diag(ctx)?,
+                ctx,
+            );
+            mir::RequireInitializedOp::new(ctx, ready)
+                .get_operation()
+                .insert_at_back(b, ctx);
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Registers {
+    cells: Vec<Cell>,
+    reservations: Vec<(usize, Register, Option<usize>)>,
+}
 
 impl Registers {
     pub(super) fn new(
@@ -40,13 +79,25 @@ impl Registers {
         summary: &crate::engine::solve::body::Summary,
     ) -> Result<Self> {
         let mut cells = vec![Cell::Empty; plan.registers.len()];
+        let mut reservations = Vec::new();
         for &c in &plan.captures {
-            if c.installation() == Installation::Snapshot {
-                continue;
+            let mut fields = Vec::new();
+            match c.installation() {
+                Installation::Snapshot => continue,
+                Installation::AtEntry(w) => {
+                    reservations.push((w.enter, c.slot, w.initialize));
+                    fields.push((
+                        "initialized".into(),
+                        mir::SignatureType::Predicate.canonical(ctx),
+                    ));
+                }
+                Installation::AtDeclaration => {}
             }
+
             let t = plan.registers[c.slot as usize].site.storage;
             let name = super::symbol(format!("binding_{}_{}", plan.owner.0, c.slot))?;
-            let ty = RecordType::get(ctx, name, Some(vec![("value".into(), t)])).to_diag(ctx)?;
+            fields.push(("value".into(), t));
+            let ty = RecordType::get(ctx, name, Some(fields)).to_diag(ctx)?;
             let ptr = matches!(c.scope, Scope::Iteration(_))
                 .then(|| put(block, mir::LocalOp::new(ctx, ty.into()), ctx));
             cells[c.slot as usize] = Cell::Pending(ty, ptr);
@@ -78,13 +129,18 @@ impl Registers {
                 _ => {}
             }
         }
-        Ok(Self(cells))
+        reservations.sort_unstable_by_key(|r| std::cmp::Reverse(r.0));
+        Ok(Self {
+            cells,
+            reservations,
+        })
     }
     pub(super) fn read(&self, block: Block, ctx: &mut Context, r: Register) -> Result<Value> {
-        match self.0[r as usize] {
+        match self.cells[r as usize] {
             Cell::Direct(v) => Ok(v),
-            Cell::Binding(_) | Cell::Generation(_) => {
-                let ptr = self.location(block, ctx, r)?.unwrap();
+            Cell::Binding(loc, state) => {
+                let ptr = loc.load(block, ctx)?;
+                state.check(block, ctx, ptr)?;
                 Ok(put(
                     block,
                     mir::FieldGetOp::new(ctx, ptr, "value".into()).to_diag(ctx)?,
@@ -102,8 +158,25 @@ impl Registers {
             ))),
         }
     }
+    pub(super) fn check(&self, b: Block, ctx: &mut Context, r: Register) -> Result<()> {
+        match self.cells[r as usize] {
+            Cell::Global(s) => {
+                let flag = put(b, mir::GlobalInitializedOp::new(ctx, s), ctx);
+                mir::RequireInitializedOp::new(ctx, flag)
+                    .get_operation()
+                    .insert_at_back(b, ctx);
+            }
+            Cell::Binding(loc, state) => {
+                let ptr = loc.load(b, ctx)?;
+                state.check(b, ctx, ptr)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     pub(super) fn store(&mut self, r: Register, v: Value) {
-        self.0[r as usize] = Cell::Direct(v);
+        self.cells[r as usize] = Cell::Direct(v);
     }
 
     pub(super) fn location(
@@ -111,51 +184,95 @@ impl Registers {
         block: Block,
         ctx: &mut Context,
         r: Register,
-    ) -> Result<Option<Value>> {
-        Ok(match self.0[r as usize] {
-            Cell::Binding(v) => Some(v),
-            Cell::Generation(s) => Some(put(block, mir::LoadOp::new(ctx, s).to_diag(ctx)?, ctx)),
-            _ => None,
-        })
+    ) -> Result<Option<(Value, State)>> {
+        match self.cells[r as usize] {
+            Cell::Binding(loc, state) => Ok(Some((
+                loc.load(block, ctx)?,
+                match state {
+                    State::Checked(_) => State::Checked(None),
+                    State::Ready => State::Ready,
+                },
+            ))),
+            _ => Ok(None),
+        }
     }
 
-    pub(super) fn bind(&mut self, r: Register, v: Value, by_value: bool) {
-        if !matches!(self.0[r as usize], Cell::Global(_)) {
-            self.0[r as usize] = if by_value {
-                Cell::Direct(v)
-            } else {
-                Cell::Binding(v)
+    pub(super) fn bind(&mut self, r: Register, v: Value, state: Option<State>) {
+        if !matches!(self.cells[r as usize], Cell::Global(_)) {
+            self.cells[r as usize] = match state {
+                None => Cell::Direct(v),
+                Some(s) => Cell::Binding(Pointer::Fixed(v), s),
             };
         }
     }
 
+    pub(super) fn enter(
+        &mut self,
+        block: Option<Block>,
+        ctx: &mut Context,
+        plan: &FramePlan,
+        pc: usize,
+    ) -> Result<()> {
+        while let Some((_, r, at)) = self.reservations.pop_if(|t| t.0 == pc) {
+            let Some(b) = block else { continue };
+            let ty = plan.registers[r as usize].site.storage;
+            let flag = put(b, mir::integer_constant(ctx, 1, 0), ctx);
+            let empty = put(b, mir::UndefOp::new(ctx, ty), ctx);
+            self.allocate(b, ctx, r, vec![flag, empty], State::Checked(at))?;
+        }
+        Ok(())
+    }
+
+    fn allocate(
+        &mut self,
+        b: Block,
+        ctx: &mut Context,
+        r: Register,
+        values: Vec<Value>,
+        state: State,
+    ) -> Result<()> {
+        let Cell::Pending(ty, addr) = self.cells[r as usize] else {
+            return Err(Diagnostic::internal("binding is already allocated"));
+        };
+        let cell = put(b, mir::AllocOp::capture_cell(ctx, ty, values), ctx);
+        let location = if let Some(s) = addr {
+            mir::StoreOp::new(ctx, s, cell)
+                .get_operation()
+                .insert_at_back(b, ctx);
+            Pointer::Generation(s)
+        } else {
+            Pointer::Fixed(cell)
+        };
+        self.cells[r as usize] = Cell::Binding(location, state);
+        Ok(())
+    }
+
     pub(super) fn assign(
         &mut self,
-        block: Block,
+        b: Block,
         ctx: &mut Context,
         r: Register,
         v: Value,
+        pc: usize,
     ) -> Result<()> {
-        match self.0[r as usize] {
+        match self.cells[r as usize] {
             Cell::Slot(s) | Cell::Global(s) => mir::StoreOp::new(ctx, s, v)
                 .get_operation()
-                .insert_at_back(block, ctx),
-            Cell::Pending(ty, slot) => {
-                let cell = put(block, mir::AllocOp::capture_cell(ctx, ty, vec![v]), ctx);
-                self.0[r as usize] = if let Some(s) = slot {
-                    mir::StoreOp::new(ctx, s, cell)
+                .insert_at_back(b, ctx),
+            Cell::Pending(..) => self.allocate(b, ctx, r, vec![v], State::Ready)?,
+            Cell::Binding(loc, state) => {
+                let ptr = loc.load(b, ctx)?;
+                if matches!(state, State::Checked(Some(k)) if k==pc) {
+                    let flag = put(b, mir::integer_constant(ctx, 1, 1), ctx);
+                    mir::FieldSetOp::new(ctx, ptr, "initialized".into(), flag)
                         .get_operation()
-                        .insert_at_back(block, ctx);
-                    Cell::Generation(s)
+                        .insert_at_back(b, ctx);
                 } else {
-                    Cell::Binding(cell)
-                };
-            }
-            Cell::Binding(_) | Cell::Generation(_) => {
-                let ptr = self.location(block, ctx, r)?.unwrap();
+                    state.check(b, ctx, ptr)?;
+                }
                 mir::FieldSetOp::new(ctx, ptr, "value".into(), v)
                     .get_operation()
-                    .insert_at_back(block, ctx);
+                    .insert_at_back(b, ctx);
             }
             _ => self.store(r, v),
         };
@@ -164,7 +281,7 @@ impl Registers {
 
     pub(super) fn carry(
         &self,
-        block: Block,
+        b: Block,
         ctx: &mut Context,
         plan: &FramePlan,
         branch: Branch,
@@ -176,22 +293,31 @@ impl Registers {
             if copy.home == Home::Value {
                 continue;
             }
-            let Cell::Generation(s) = self.0[copy.slot as usize] else {
+            let Cell::Binding(loc @ Pointer::Generation(s), state) = self.cells[copy.slot as usize]
+            else {
                 return Err(Diagnostic::internal(
                     "loop binding has no current generation",
                 ));
             };
-            let ptr = self.location(block, ctx, copy.slot)?.unwrap();
+            let ptr = loc.load(b, ctx)?;
             let ty = TypedHandle::<RecordType>::from_handle(ptr.get_type(ctx), ctx).to_diag(ctx)?;
-            let value = put(
-                block,
+            let mut fields = Vec::new();
+            if matches!(state, State::Checked(_)) {
+                fields.push(put(
+                    b,
+                    mir::FieldGetOp::new(ctx, ptr, "initialized".into()).to_diag(ctx)?,
+                    ctx,
+                ));
+            }
+            fields.push(put(
+                b,
                 mir::FieldGetOp::new(ctx, ptr, "value".into()).to_diag(ctx)?,
                 ctx,
-            );
-            let fresh = put(block, mir::AllocOp::capture_cell(ctx, ty, vec![value]), ctx);
+            ));
+            let fresh = put(b, mir::AllocOp::capture_cell(ctx, ty, fields), ctx);
             mir::StoreOp::new(ctx, s, fresh)
                 .get_operation()
-                .insert_at_back(block, ctx);
+                .insert_at_back(b, ctx);
         }
         Ok(())
     }

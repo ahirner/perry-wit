@@ -37,6 +37,7 @@ pub struct Capture {
     pub slot: u32,
     pub scope: Scope,
     pub mode: Mode,
+    pub reservation: Option<Reservation>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -76,7 +77,14 @@ pub struct Instruction<T> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Reservation {
+    pub enter: usize,
+    pub initialize: Option<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Installation {
+    AtEntry(Reservation),
     Snapshot,
     AtDeclaration,
 }
@@ -86,7 +94,10 @@ impl Capture {
     pub fn installation(self) -> Installation {
         match self.home(false) {
             Home::Value => Installation::Snapshot,
-            _ => Installation::AtDeclaration,
+            _ => match self.reservation {
+                Some(window) => Installation::AtEntry(window),
+                None => Installation::AtDeclaration,
+            },
         }
     }
 

@@ -306,6 +306,39 @@ console.log(wrapped.first.a.value, wrapped.first.b.value === sharedRow,
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn capturing_an_uninitialized_binding_does_not_read_it() -> Result<()> {
+    for (action, output) in [("", "rhs\n15\n"), ("read();", ""), ("write();", "rhs\n")] {
+        let run = execute(&format!(
+            r#"
+function sample() {{
+    const read = () => n;
+    const write = () => n = (console.log("rhs"), 8);
+    {action}
+    let n = 7;
+    const before = read();
+    write();
+    return before + read();
+}}
+console.log(sample());
+"#
+        ))
+        .await?;
+        assert_eq!(run.stdout, output);
+        if !action.is_empty() {
+            assert!(
+                !run.ok && run.stderr.contains("ReferenceError"),
+                "{} {}",
+                run.stdout,
+                run.stderr
+            );
+        } else {
+            assert!(run.ok, "{}", run.stderr);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn observers_follow_the_binding_through_a_loop_update() -> Result<()> {
     let run = execute(
         r#"

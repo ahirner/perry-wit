@@ -128,7 +128,7 @@ pub use facts::{
     wit_signature,
 };
 pub use foreign::{ForeignOp, Phase, ResourceAction, ResourceOp};
-pub use globals::{GlobalInitializedOp, GlobalLoadOp, GlobalOp, INITIALIZER};
+pub use globals::{GlobalInitializedOp, GlobalLoadOp, GlobalOp, INITIALIZER, RequireInitializedOp};
 pub use heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp};
 pub use integers::BigIntConstOp;
 pub use intrinsics::{

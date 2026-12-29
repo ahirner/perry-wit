@@ -4,7 +4,7 @@ use super::{
     member::Object,
 };
 use crate::engine::relation::{OriginId, Register};
-use perry_mir::capture::{Capture, Edge, Mode, Scope};
+use perry_mir::capture::{Capture, Edge, Mode, Reservation, Scope};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(super) struct Uses {
@@ -23,6 +23,7 @@ pub(super) struct Binding {
     pub(super) slot: Register,
     pub(super) scope: Scope,
     pub(super) initialized: bool,
+    pub(super) window: Reservation,
     pub(super) uses: Uses,
     pub(super) repeated: bool,
     pub(super) observers: Vec<Observer>,
@@ -47,6 +48,10 @@ impl Binding {
             slot,
             scope: Scope::Activation,
             initialized: false,
+            window: Reservation {
+                enter: 0,
+                initialize: None,
+            },
             uses: Uses {
                 reads: false,
                 writes: false,
@@ -143,6 +148,11 @@ impl Binding {
             slot: self.slot,
             scope: self.scope,
             mode,
+            reservation: if self.initialized {
+                None
+            } else {
+                Some(self.window)
+            },
         };
         proof_decl! {
             capture.simulation();

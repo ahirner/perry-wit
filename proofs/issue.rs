@@ -82,6 +82,7 @@ impl<'a> Instructions<'a> {
                 Effect::Invoke(call)=>self.source.effects@[i as int] matches Effect::Invoke(j) &&
                     call.call==self.dispatch.at(self.plan.owner.0 as int,j as int) && call.valid() && call.caller==self.plan &&
                     call.types==self.dispatch.types && *call.callee==self.plans@[call.call.target.0 as int],
+                Effect::CheckBinding(r)=>self.source.effects@[i as int]==Effect::CheckBinding(r),
                 Effect::Control(b)=>self.source.effects@[i as int]==Effect::Control(b),
                 Effect::Gather(p,x,y)=>self.source.effects@[i as int]==Effect::Gather(p,x,y),
                 Effect::Copy(r,p)=>{

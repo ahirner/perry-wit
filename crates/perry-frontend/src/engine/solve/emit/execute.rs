@@ -99,6 +99,12 @@ pub(super) fn body(
     let mut steps = Instructions::new(dispatch, plans, plan.owner);
     let mut executing = !adapter;
     while let Some((pc, instruction)) = steps.next(ctx) {
+        regs.enter(
+            flow.code(dispatch.types.registers()).map(|c| c.block),
+            ctx,
+            plan,
+            pc as usize,
+        )?;
         if let Effect::Control(branch) = instruction {
             if matches!(branch, Branch::Loop(Some(_)))
                 && let Some(code) = flow.code(dispatch.types.registers())
@@ -148,7 +154,7 @@ pub(super) fn body(
                 let v = checked(ctx, v, dest.movement.source)?;
                 let v = pack(block, ctx, v, dest.movement.target, dest.packing)?;
                 match dest.place {
-                    Place::Local(k) => regs.assign(block, ctx, k, v)?,
+                    Place::Local(k) => regs.assign(block, ctx, k, v, pc as usize)?,
                     Place::Result => {
                         let reply = if plan.boundary.is_some() {
                             let c = plan
@@ -172,6 +178,7 @@ pub(super) fn body(
                     _ => unimplemented!("nonlocal transfer"),
                 }
             }
+            Effect::CheckBinding(r) => regs.check(block, ctx, r)?,
             Effect::Module(..) => {}
             Effect::Control(..) => unreachable!(),
             Effect::Advance(op, r, dst) => {

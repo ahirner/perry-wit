@@ -125,6 +125,7 @@ impl Effect {
     pub(super) open spec fn defined(self,n:nat)->bool {
         match self {
             Effect::Control(_)|Effect::Invoke(_)=>true,
+            Effect::CheckBinding(r)=>r<n,
             Effect::Compute(e,r)=>r<n && match e {
                 Expression::Inspect(x)|Expression::Print(_,x)|Expression::Unary(_,x)|Expression::Numeric(x)|Expression::Narrow(_,x)=>x<n,
                 Expression::Binary(_,x,y)|Expression::Imul(x,y)|Expression::Compare(_,x,y)=>x<n && y<n,
@@ -151,7 +152,7 @@ impl Effect {
     }
     pub(super) open spec fn primary(self,b:InstanceId,i:int,f:Fact)->bool {
         match self {
-            Effect::Control(_)|Effect::Invoke(_)=>false,
+            Effect::Control(_)|Effect::Invoke(_)|Effect::CheckBinding(_)=>false,
             Effect::Compute(e,r)=>f==Fact::calculate(b,e,r),
             Effect::Gather(_,x,y)|Effect::Advance(_,x,y)=>f==Fact::Consume(b.at(x),Use::Copy(b.at(y))),
             Effect::Module(id,p)=>match p {
@@ -260,7 +261,7 @@ impl Summary {
 
     pub(super) closed spec fn seeds(self,n:nat)->nat {
         let xs=self.effects@.take(n as int);
-        xs.filter(|e:Effect| !(e is Control || e is Invoke)).len()+xs.filter(|e:Effect|e.response(InstanceId(0)) is Some).len()
+        xs.filter(|e:Effect| !(e is Control || e is Invoke || e is CheckBinding)).len()+xs.filter(|e:Effect|e.response(InstanceId(0)) is Some).len()
     }
     pub(super) open spec fn instantiated(self,owner:InstanceId,n:nat,z:Facts)->bool {
         forall |i:int,f:Fact| 0<=i<n && #[trigger] self.effects@[i].produces(owner,i,f) ==> z.contains(f)

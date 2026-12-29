@@ -9,7 +9,7 @@ spec fn later(h:Seq<Event>)->bool {
 }
 impl Binding {
     pub(super) closed spec fn records(self,h:Seq<Event>)->bool {
-        &&& self.initialized == arrivals(h).any(|a:Arrival| observers(a.0).len()==0 && a.1 is Declare)
+        &&& self.initialized == arrivals(h).any(|a:Arrival| a.1 is Declare && observers(a.0).len()==0)
         &&& self.uses.reads == h.any(|e:Event|e is Read || e is Update)
         &&& self.uses.passes == h.any(|e:Event|e is Forward)
         &&& self.uses.writes == (later(h) || h.any(|e:Event|e is Assign ||
@@ -36,6 +36,7 @@ impl Binding {
         let local=self.confined(p,t,f,n,true);
         let unique=self.owns(n) && n==1;
         &&& c.slot==self.slot && c.scope==self.scope && c.simulates()
+        &&& c.reservation==if self.initialized {None} else {Some(self.window)}
         &&& (c.mode is Snapshot)==(n>0 && stable)
         &&& (c.installation() is Snapshot)==(n>0 && stable)
         &&& forall |h:Seq<Event>| #[trigger] self.records(h) && n>0 &&

@@ -211,6 +211,7 @@ impl<'a> Instructions<'a> {
             }
             Effect::Access(m) => Effect::Access(self.plan.member(self.dispatch.types, m)),
             Effect::Control(b) => Effect::Control(b),
+            Effect::CheckBinding(r) => Effect::CheckBinding(r),
             Effect::Gather(part, src, dst) => Effect::Gather(part, src, dst),
             Effect::Counter(x, k, r) => Effect::Counter(x, k, r),
             Effect::Copy(r, place) => {

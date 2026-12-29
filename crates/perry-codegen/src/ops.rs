@@ -63,6 +63,12 @@ pub(crate) fn op(body: &mut Body<'_, '_>, ctx: &mut Context, op: Ptr<Operation>)
         body.define(ctx, op, cell);
         return Ok(());
     }
+    if Operation::is_op::<perry_mir::RequireInitializedOp>(op, ctx) {
+        let flag = body.operand(ctx, op, 0)?;
+        let missing = body.cursor.num(ctx, NumOpcode::I32Eqz, vec![flag]);
+        crate::exceptions::throw_if(body, ctx, missing, ErrorKind::ReferenceError);
+        return Ok(());
+    }
     if Operation::is_op::<perry_mir::GlobalInitializedOp>(op, ctx) {
         let slot = body.operand(ctx, op, 0)?;
         let initialized = body.cursor.load(ctx, MemKind::I32, slot, cell::INITIALIZED);

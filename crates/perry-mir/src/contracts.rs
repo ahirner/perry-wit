@@ -14,7 +14,7 @@ use crate::{
         TypedExceptionOp,
     },
     foreign::{ForeignOp, Phase},
-    globals::{GlobalInitializedOp, GlobalLoadOp, GlobalOp},
+    globals::{GlobalInitializedOp, GlobalLoadOp, GlobalOp, RequireInitializedOp},
     heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp},
     integers::BigIntConstOp,
     intrinsics::{
@@ -131,6 +131,9 @@ primitive_semantics! { _ctx, _this;
     }
     (Allocation::None, _this.get_attr_perry_initialized(_ctx).is_none().then_some(ErrorKind::ReferenceError), false) {
         GlobalLoadOp => OperationKind::GlobalLoad;
+    }
+    (Allocation::None, Some(ErrorKind::ReferenceError), false) {
+        RequireInitializedOp => OperationKind::Unknown;
     }
     (Allocation::Atomic, None, false) {
         AllocOp => OperationKind::Allocate { array: false };

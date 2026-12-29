@@ -12,6 +12,7 @@ pub(super) struct Call {
 #[derive(Clone, Copy)]
 pub(super) enum Effect<M = Member, C = usize, D = Place, E = super::arithmetic::Expression> {
     Control(Branch),
+    CheckBinding(Register),
     Invoke(C),
     Copy(Register, D),
     Counter(Register, Limit, Register),

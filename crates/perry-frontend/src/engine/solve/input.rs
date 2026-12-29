@@ -208,6 +208,7 @@ impl<'a, 'h> Input<'a, 'h> {
 
     fn block(&mut self, stmts: &'h [Stmt]) -> Result<bool> {
         let mut head = None;
+        let enter = self.body.effects.len();
         let mut previous = None;
         for stmt in stmts {
             let prior = previous.replace(stmt);
@@ -256,6 +257,12 @@ impl<'a, 'h> Input<'a, 'h> {
                         value: init.is_some(),
                         repeated,
                     });
+                    if !local.binding.initialized {
+                        local.binding.window = perry_mir::capture::Reservation {
+                            enter,
+                            initialize: Some(self.body.effects.len()),
+                        };
+                    }
                     if !mutable {
                         local.target = known;
                     }
@@ -424,7 +431,18 @@ impl<'a, 'h> Input<'a, 'h> {
         let start = self.body.requests.len();
         let rhs = match e {
             Expr::LocalSet(id, value) => {
-                let v = self.expr(value)?;
+                let v = match &**value {
+                    Expr::Call { args, .. } | Expr::RegionCall { args, .. }
+                        if args.len() == 3
+                            && perry_hir::tdz_check::checked_binding(value) == Some(*id) =>
+                    {
+                        let v = self.expr(&args[2])?;
+                        let r = self.local(*id).binding.slot;
+                        self.body.effects.push(Effect::CheckBinding(r));
+                        v
+                    }
+                    _ => self.expr(value)?,
+                };
                 Some(match self.local(*id).width {
                     Some(w) => self.body.compute(Expression::Narrow(w, v)),
                     None => v,
@@ -767,7 +785,14 @@ impl<'a, 'h> Input<'a, 'h> {
             Expr::Sequence(expressions) => {
                 if let Some((last, prior)) = expressions.split_last() {
                     for e in prior {
-                        self.expr(e)?;
+                        if perry_hir::tdz_check::is_read_check(e)
+                            && let Some(id) = perry_hir::tdz_check::checked_binding(e)
+                        {
+                            let r = self.local(id).binding.slot;
+                            self.body.effects.push(Effect::CheckBinding(r));
+                        } else {
+                            self.expr(e)?;
+                        }
                     }
                     return self.expecting(last, target, None);
                 }

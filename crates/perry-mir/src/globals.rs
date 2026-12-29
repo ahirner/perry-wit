@@ -1,6 +1,6 @@
 //! Typed module cells. Local slots promote to SSA values, while module cells persist across export calls.
 use crate::operation_schema::op_schema;
-use crate::signatures::Ty;
+use crate::signatures::{ResultType, Ty};
 use crate::types::SlotType;
 use pliron::{
     builtin::{
@@ -43,6 +43,21 @@ impl GlobalOp {
     pub fn of(ctx: &Context, slot: Value) -> Option<Self> {
         Operation::get_op::<Self>(slot.defining_op()?, ctx)
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("initialization requires a boolean flag")]
+struct InitializationFlag;
+
+op_schema! {
+    /// Reads and assignments before lexical initialization both raise ReferenceError.
+    pub RequireInitializedOp(flag) -> infallible;
+    name = "perry.require_initialized";
+    format = "$0";
+    constructors { pub new(flag: Value) => empty(); }
+    result(ctx): () = ();
+    error = InitializationFlag;
+    check Ty::Predicate.matches(ctx,flag.get_type(ctx)) => InitializationFlag;
 }
 
 op_schema! {
