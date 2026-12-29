@@ -53,7 +53,7 @@ spec fn appended(m:Posts,z:Posts,key:Bucket,n:usize) -> bool {
     forall |k:Bucket| #[trigger] offsets(z,k) == if k == key { offsets(m,k).push(n) } else { offsets(m,k) }
 }
 impl Access {
-    spec fn class(self,t:&TypeTable)->Option<Property> {
+    spec fn class(self,t:&TypeTable)->Option<Selector> {
         use Property::*;
         let key=match self.property {
             Selector::Member(_,k) | Selector::Own(_,k) | Selector::Has(k)
@@ -61,9 +61,9 @@ impl Access {
             _=>None,
         };
         match key {
-            Some(Field(n)) => match crate::array_position(t.spelling(n)) {Some(i)=>Some(Item(i)), None=>Some(Field(n))},
-            Some(Item(_) | Symbol(_))=>key,
-            _=>None,
+            Some(Field(n)) => Some(Selector::Member(Part::Data,match crate::array_position(t.spelling(n)) {Some(i)=>Item(i),None=>Field(n)})),
+            Some(k @ (Item(_) | Symbol(_)))=>Some(Selector::Member(Part::Data,k)),
+            _=>if self.property is Capture {Some(self.property)}else{None},
         }
     }
 }
@@ -71,9 +71,9 @@ impl Fact {
     spec fn key(self,t:&TypeTable)->int {
         match self {
             Self::Site(a)=>match a.class(t) {
-                Some(Property::Field(n))=>TEXT+STRIDE*n.0,
-                Some(Property::Item(i))=>ITEM+STRIDE*i,
-                Some(Property::Symbol(n))=>SYMBOL+STRIDE*n.0,
+                Some(Selector::Member(_,Property::Field(n)))=>TEXT+STRIDE*n.0,
+                Some(Selector::Member(_,Property::Item(i)))=>ITEM+STRIDE*i,
+                Some(Selector::Member(_,Property::Symbol(n)))=>SYMBOL+STRIDE*n.0,
                 _=>COMPUTED as int,
             },
             _=>0,
