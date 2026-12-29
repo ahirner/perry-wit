@@ -532,6 +532,11 @@ impl Module {
         if group == 0 {
             return Some(root);
         }
+        let home = root.original(&store.source)?;
+        let owner = home.0.0 as usize;
+        if owner < cells.len() && cells[owner].group == group {
+            return Some(home);
+        }
         let key = (group, root.0.0, root.0.1);
         if let Some(&v) = self.images.get(&key) {
             return Some(v);
