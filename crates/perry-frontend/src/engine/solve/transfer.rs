@@ -111,7 +111,8 @@ impl Transfer {
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(d.types),d.ready(),hash_map_inv(&d.frames.callbacks),
         ensures out matches Ok(None) ==> old(self).history()==final(self).history() && (exists |i:u32,j:usize| #[trigger] old(self).stale(d,i,j)),
-            out matches Ok(Some(v)) ==> old(self).handoff::<I>(*final(self),d,v@) && d.planned(v@) && d.resolved()
+            out matches Ok(Some(v)) ==> old(self).handoff::<I>(*final(self),d,v@) && d.planned(v@) && d.resolved(),
+            out matches Ok(Some(v)) ==> crate::requests::linear(d.bodies(v@))
     ))]
     pub(super) fn plan<I: Interner>(
         &mut self,

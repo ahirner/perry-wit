@@ -194,4 +194,18 @@ impl Transfer {
         &&& forall |i:int| 0<=i<out.len() ==> self.delivered::<I>(i,d,#[trigger] out[i])
     }
 }
+
+type Shape = (Seq<crate::TypeHandle>,crate::TypeHandle,Seq<crate::TemplateId>);
+impl Dispatch<'_> {
+    pub(super) open spec fn bodies(self, plans:Seq<FramePlan>) -> Seq<(u32,Shape)> {
+        plans.map_values(|p:FramePlan| {
+            let i=p.owner.0;
+            let body=self.summary(i as int);
+            let parameters=body.parameters@.map_values(|r:u32|p.registers@[r as int].site.storage);
+            let callbacks=Seq::new(body.callbacks@.len(),|j:int|
+                self.frames.items@[self.frames.callbacks@[(i,j as usize)].0 as int]);
+            (self.frames.items@[i as int].0,(parameters,p.result.storage,callbacks))
+        })
+    }
+}
 }
