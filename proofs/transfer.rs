@@ -70,14 +70,19 @@ impl FramePlan {
         }
     }
 }
-spec fn request(x:Ty)->Need {if x==Ty::OPEN {Need::Store} else {Need::Guest(x)}}
+spec fn request(p:Seq<Ty>,i:int,x:Ty)->Need {
+    if i<p.len() {Need::Wit(p[i])} else if x==Ty::OPEN {Need::Store} else {Need::Guest(x)}
+}
+spec fn inputs(c:Option<crate::root::Contract>,t:&TypeTable)->Seq<Ty> {
+    match c {Some(w)=>t.members(w.params),None=>seq![]}
+}
 spec fn requirement(x:Option<crate::root::Contract>)->Need {match x {Some(w)=>Need::Wit(w.result),None=>Need::Store}}
 impl Transfer {
     spec fn unique(self,i:Slot,y:Ty)->bool { crate::index::evidence(crate::index::published(self.index@,i)) matches Evidence::One(x) && x.ty==y }
-    spec fn planned(self,o:InstanceId,s:Seq<Ty>,t:&TypeTable,lay:Lay,v:Seq<RegisterPlan>)->bool {
+    spec fn planned(self,o:InstanceId,p:Seq<Ty>,s:Seq<Ty>,t:&TypeTable,lay:Lay,v:Seq<RegisterPlan>)->bool {
         s.len()==v.len() && forall |i:int| 0<=i<s.len() ==> {
             let candidate= #[trigger] v[i];
-            let n=request(s[i]);
+            let n=request(p,i,s[i]);
             let at=o.at(i as u32);
             (exists |k:bool| #[trigger] chooses(self.index@,at,t,n,lay,candidate,k))
         }
@@ -91,7 +96,7 @@ impl Transfer {
         &&& out.validates(c,t)
         &&& out.captures@.len()==d.summary(i).bindings@.len()
         &&& forall |j:int| 0<=j<out.captures@.len() ==> d.summary(i).bindings@[j].selects(self.index@,t,out.owner,#[trigger] out.captures@[j])
-        &&& out.aligned(d) && out.owner==InstanceId(i as u32) && self.planned(out.owner,d.summary(i).requests@,t,lay,out.registers@) && (exists |k:bool,v:RegisterPlan| {
+        &&& out.aligned(d) && out.owner==InstanceId(i as u32) && self.planned(out.owner,inputs(c,t),d.summary(i).requests@,t,lay,out.registers@) && (exists |k:bool,v:RegisterPlan| {
             &&& #[trigger] chooses(self.index@,at,t,n,lay,v,k)
             &&& out.result==v.site.command(at,Action::Cast,true)
             &&& out.result.operation==Operation::Alias(at)

@@ -134,6 +134,18 @@ fn list_validation_uses_the_returned_alias_after_wrapper_writes() {
         assert_eq!(results.len(), graph.frames.items.len());
         let out = &results[1];
         assert_eq!(out.result.route, Route::Validate(list));
+        for (i, input) in [list, program.types.array(Ty::STRING)]
+            .into_iter()
+            .enumerate()
+        {
+            let at = out.owner.local(i as u32);
+            let cast =
+                out.registers[i]
+                    .site
+                    .command::<_, ()>(at, perry_mir::site::Action::Cast, true);
+            assert_eq!(cast.route, Route::Validate(input));
+            assert_eq!(cast.operation, perry_mir::site::Operation::Alias(at));
+        }
         assert_eq!(
             out.result.storage,
             if direct {

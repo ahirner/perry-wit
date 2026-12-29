@@ -140,9 +140,15 @@ impl FramePlan {
             Port::Write(_) if matches!(r.part, Part::Absent) => Action::Delete(r.key),
             Port::Write(v) => Action::Set(r.key, v),
         };
+        // The boundary checks the record once. Its individual fields have their own types.
+        let access = match receiver.site.access {
+            perry_mir::site::Access::Validate(_) => perry_mir::site::Access::Direct,
+            access => access,
+        };
+        let local = Site::at(receiver.site.storage, access);
         MemberInstruction {
             reference: r,
-            command: receiver.site.command(at, action, direct),
+            command: local.command(at, action, direct),
         }
     }
 }

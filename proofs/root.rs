@@ -49,7 +49,8 @@ impl FramePlan {
         let r=q.reference;
         m.resolves(self.owner,r) && {
             let action=match r.port {Port::Read(_) if r.part.selector(Property::Any) is Has=>Action::Has(r.key),Port::Read(_)=>Action::Get(r.key),Port::Write(_) if r.part.selector(Property::Any) is Absent=>Action::Delete(r.key),Port::Write(v)=>Action::Set(r.key,v)};
-            q.command==reg.site.command(self.owner.at(a),action,direct)
+            let site=if reg.site.access is Validate {Site{storage:reg.site.storage,access:crate::site::Access::Direct}} else {reg.site};
+            site.simulates() && q.command==site.command(self.owner.at(a),action,direct)
         }
     }
 }

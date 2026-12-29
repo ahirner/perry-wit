@@ -154,15 +154,22 @@ impl Transfer {
             let owner = InstanceId(i as u32);
             let summary = &d.code[d.frames.items[i].index()];
             let requests = &summary.requests;
+            let contract = summary.contract;
+            let params: &[Ty] = match contract {
+                Some(c) => t.ty_slice(c.params),
+                None => &[],
+            };
             let mut registers = Vec::with_capacity(requests.len());
             #[cfg_attr(verus_keep_ghost,verus_spec(invariant
                 checks.current(self.index,t),lifetimes matches Some(l) ==> l.valid(self.index,t),render==f,old(self).handoff(*self,d,lay,plans@),
-                old(self).planned(owner,requests@.take(j as int),t,lay,registers@),registers@.len()==j
+                old(self).planned(owner,params@,requests@.take(j as int),t,lay,registers@),registers@.len()==j
             ))]
             for j in 0..requests.len() {
                 let at = owner.local(j as u32);
                 let req = requests[j];
-                let need = if req == Ty::OPEN {
+                let need = if j < params.len() {
+                    Need::Wit(params[j])
+                } else if req == Ty::OPEN {
                     Need::Store
                 } else {
                     Need::Guest(req)
@@ -170,7 +177,6 @@ impl Transfer {
                 let (_, plan, _kept) = self.index.select(at, t, need, &mut checks, &mut render)?;
                 registers.push(plan);
             }
-            let contract = summary.contract;
             let slot = owner.resolve(Place::Result);
             let need = match contract {
                 Some(c) => Need::Wit(c.result),

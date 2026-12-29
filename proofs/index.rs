@@ -378,7 +378,7 @@ pub(super) open spec fn selection(log:Row,i:Slot,t:&TypeTable,n:Need,out:crate::
     &&& reachable(log,i,t) == !crate::law::blocked(reasons(log,t,Query::Layout),Node::Slot(i))
     &&& retains(log,i,t,out.storage.present)
     &&& precise(log,i,t,out.storage.present)
-    &&& n matches Need::Wit(w) ==> out.access==crate::types::Access::Validate(w)
+    &&& n.boundary(out.access)
     &&& exists |s:Seq<Ty>,d:Decision,c:Decision|
         #[trigger] t.decided(s,n,d) && s.to_set()==alternatives(log,i,t) && #[trigger] proposal(log,i,t,d,c) &&
         kept==retains(log,i,t,c.storage.present) && out==if kept {c} else {t.general(n,c)}

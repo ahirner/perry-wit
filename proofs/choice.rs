@@ -4,6 +4,11 @@ broadcast use {vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_pus
 spec fn bound(f:Seq<FuncIdentity>)->bool {
     exists |i:int| 0<=i<f.len() && #[trigger] f[i] is Capturing
 }
+impl Need {
+    pub(crate) open spec fn boundary(self,a:Access)->bool {
+        match self {Need::Wit(t)=>a==Access::Validate(t),_=>a !is Validate}
+    }
+}
 impl TypeTable {
     pub(crate) open spec fn general(self,n:Need,d:Decision)->Decision {
         Decision{ storage:crate::Carrier{present:Storage::Typed(self.registers.dynamic),absent:d.storage.absent},
@@ -62,7 +67,7 @@ impl TypeTable {
     }
     pub(crate) open spec fn decided(self,s:Seq<Ty>,need:Need,out:Decision)->bool {
         &&& exists |v:Values| #[trigger] self.picks(s,need,v,out)
-        &&& need matches Need::Wit(t) ==> out.access==Access::Validate(t)
+        &&& need.boundary(out.access)
         &&& !(out.storage.present matches Storage::Composite(_,Some(_)))
     }
     pub(crate) closed spec fn picks(self,s:Seq<Ty>,need:Need,v:Values,out:Decision)->bool {
@@ -72,7 +77,7 @@ impl TypeTable {
         let single=c !is Scalar && c !is Dynamic && c !is Open && c !is Callable && c !is Tagged && r.is_some();
         &&& self.envelope(s,v)
         &&& (out.access is Pending)==(v==Values::EMPTY && need !is Wit)
-        &&& (out.access is Validate)==(need is Wit) && (need matches Need::Wit(t) ==> out.access==Access::Validate(t))
+        &&& need.boundary(out.access)
         &&& (out.access is Guard)==(need matches Need::Guest(t) && v!=Values::EMPTY && !self.accepts(t,s))
         &&& (out.access matches Access::Guard(t) ==> need==Need::Guest(t))
         &&& v.reads(Values{present:v.present,absent:out.storage.absent,missing:false})
