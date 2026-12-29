@@ -68,7 +68,7 @@ fn recursive_set_includes_each_back_edge_once() {
             graph.add(source, value);
         }
         assert_eq!(graph.values(result), values);
-        assert_eq!(graph.wave(), [Reader(id, 0)]);
+        assert_eq!(graph.wave(), [Reader::call(id, 0)]);
         let stable = graph.rows.offers;
         assert!(stable - count <= 5 * n);
         let slots = graph.frames.items.len();
@@ -112,7 +112,7 @@ fn allocation_transfers_follow_new_slots_actuals_and_subscriptions() {
             edit: member::Edit::Data(Port::Write(1)),
         }));
         graph.members(id, &code, &types);
-        assert_eq!(graph.wave(), [Reader(id, 0)]);
+        assert_eq!(graph.wave(), [Reader::call(id, 0)]);
         assert_eq!(graph.values(read), [first]);
         let stable = graph.rows.offers;
         graph.members(id, &code, &types);
@@ -120,7 +120,7 @@ fn allocation_transfers_follow_new_slots_actuals_and_subscriptions() {
         outputs.push(read);
     }
     graph.add(arg, second);
-    assert_eq!(graph.wave(), [Reader(id, 0)]);
+    assert_eq!(graph.wave(), [Reader::call(id, 0)]);
     for slot in outputs {
         assert_eq!(graph.values(slot), [first, second]);
     }

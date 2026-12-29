@@ -27,7 +27,7 @@ impl Kernel {
 
     pub(super) fn read(&mut self, slot: Slot, owner: InstanceId, t: &TypeTable) -> index::Evidence {
         self.rows
-            .subscribe(index::Node::Slot(slot), Reader(owner, 0), t);
+            .subscribe(index::Node::Slot(slot), Reader::call(owner, 0), t);
         self.rows.lookup(slot, t)
     }
 
@@ -105,8 +105,8 @@ fn pending_order_for_reactivated_readers() {
     use super::{InstanceId, Reader};
     use perry_mir::worklist::Worklist;
 
-    let a = Reader(InstanceId(0), 0);
-    let b = Reader(InstanceId(0), 1);
+    let a = Reader::call(InstanceId(0), 0);
+    let b = Reader::call(InstanceId(0), 1);
     let mut work = Worklist::default();
     work.insert(a);
     work.insert(b);

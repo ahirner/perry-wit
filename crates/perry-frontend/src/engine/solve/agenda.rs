@@ -218,9 +218,17 @@ impl Link {
         };
         match self.address {
             Address::Module(id) => Fact::Site(super::member::Access {
-                object: super::member::Object::Local(world),
+                object: super::member::Object::Local(if read {
+                    OriginId::module(0)
+                } else {
+                    world
+                }),
                 property: super::property::Selector::Capture(super::LocalIdx(id)),
-                port,
+                port: if read && owner.0 != 0 {
+                    Port::Read(Slot::module_input(id))
+                } else {
+                    port
+                },
             }),
             Address::Captured(_, id) | Address::Enclose(_, id, _) => Fact::Consume(
                 self.cell(owner),

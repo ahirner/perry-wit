@@ -242,9 +242,9 @@ impl Link {
         let x=b.at(self.local);
         match self.address {
             Address::Module(id)=>Fact::Site(crate::member::Access {
-                object: crate::member::Object::Local(world),
+                object: crate::member::Object::Local(if read {OriginId((0,u32::MAX))} else {world}),
                 property: crate::property::Selector::Capture(crate::LocalIdx(id)),
-                port:if read{Port::Read(x)}else{Port::Write(x)},
+                port:if read{Port::Read(if b.0==0{x}else{Slot::module_input(id)})}else{Port::Write(x)},
             }),
             Address::Captured(_,id)|Address::Enclose(_,id,_)=>Fact::Consume(self.location(b),Use::Select(Key::Capture(id),Part::Data,if read{Port::Read(x)}else{Port::Write(x)})),
         }

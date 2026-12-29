@@ -40,19 +40,19 @@ fn merging_equal_layouts_resubscribes_readers_of_the_retired_location() {
     graph.add(left, Value::scalar(Ty::NUMBER));
     assert_eq!(graph.read(right, owner(), &types), Evidence::Pending);
     graph.edge(left, right);
-    assert_eq!(graph.wave(), [Reader(owner(), 0)]);
+    assert_eq!(graph.wave(), [Reader::call(owner(), 0)]);
     graph.read(right, owner(), &types);
     graph.add(left, Value::scalar(Ty::VOID));
-    assert_eq!(graph.wave(), [Reader(owner(), 0)]);
+    assert_eq!(graph.wave(), [Reader::call(owner(), 0)]);
     assert!(graph.values(right).contains(&Value::scalar(Ty::VOID)));
-    let callback = Reader(InstanceId(0), 1);
+    let callback = Reader::call(InstanceId(0), 1);
     graph
         .rows
         .subscribe(index::Node::Slot(right), callback, &types);
     graph.add(earlier, Value::scalar(Ty::STRING));
     graph.edge(earlier, left);
     let wave = graph.wave();
-    assert!(wave.contains(&Reader(owner(), 0)));
+    assert!(wave.contains(&Reader::call(owner(), 0)));
     assert!(wave.contains(&callback));
     graph.edge(earlier, left);
     assert!(graph.wave().is_empty());
@@ -769,7 +769,7 @@ fn recursive_records_share_forward_handles_only_with_their_own_aliases() {
     let mut k = Kernel::default();
     k.frames.allocate(TemplateId::INIT);
     let image = k
-        .close(&[code], &t, &[(0, false)], Layouts::new(&ctx))
+        .close(&[code], &t, &[0], Layouts::new(&ctx))
         .unwrap()
         .unwrap();
     let frames = &image.plans;

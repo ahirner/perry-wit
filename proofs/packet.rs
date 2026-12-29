@@ -61,6 +61,9 @@ proof fn more(b:Batch,x:Objects,y:Objects,p:PortId,d:Datum,v:Payload,r:Log,a:Slo
 }
 
 type Roots=Seq<(u32,Slot)>;
+pub(super) open spec fn subscribed(t:Transfer,a:Roots,n:nat,r:Reader)->bool {
+    forall |i:int| 0<=i<n ==> t.watchers().contains((Node::Slot((#[trigger] a[i]).1),r))
+}
 pub(super) open spec fn returns(a:Roots)->bool {
     forall |i:int| 0<=i<a.len() ==> (#[trigger] a[i]).0<3
 }
@@ -92,6 +95,10 @@ impl Query {
             let n=Node::Object(Object::Local(x.last()));
             self.scan(h,x.drop_last(),m).watch(n).fields(h,(x.len()-1) as usize,m,history(h,n))
         }
+    }
+    spec fn tracks(self,t:Transfer,z:Transfer,r:Reader)->bool {
+        forall |k:Node| #[trigger] z.watchers().contains((k,r)) ==
+            (t.watchers().contains((k,r)) || self.reads.contains(k))
     }
     spec fn seen(self,b:Batch,n:Names,t:Transfer,r:Reader)->bool {
         &&& covered(b,n.objects@.len()) && n.valid()
@@ -138,6 +145,9 @@ impl Interface {
         forall |i:usize| i<n ==> #[trigger] crate::law::reachable(edges(self.0@),i)
     }
 
+    pub(super) closed spec fn dependencies(t:Transfer,z:Transfer,x:Names,a:Roots,m:usize,r:Reader)->bool {
+        Query::args(t.history(),a).scan(t.history(),x.objects@,m).tracks(t,z,r)
+    }
     pub(super) proof fn still(self,t:Transfer,z:Transfer,x:Names,a:Roots,m:usize,r:Reader)
         requires self.captures(t,x,a,m,r),t.history()==z.history(),t.watchers()<=z.watchers()
         ensures self.captures(z,x,a,m,r)

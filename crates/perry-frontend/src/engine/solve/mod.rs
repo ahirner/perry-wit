@@ -108,7 +108,7 @@ impl<'h> Program<'h, '_> {
     }
 }
 
-fn order(code: &[body::Summary]) -> Vec<(usize, bool)> {
+fn order(code: &[body::Summary]) -> Vec<usize> {
     let calls: Vec<Vec<_>> = code
         .iter()
         .map(|b| {
@@ -118,22 +118,14 @@ fn order(code: &[body::Summary]) -> Vec<(usize, bool)> {
                 .collect()
         })
         .collect();
-    let mut groups = vec![(0, false); code.len()];
+    let mut groups = vec![0; code.len()];
     for (i, c) in pliron_control::graph::components(&calls)
         .into_iter()
         .rev()
         .enumerate()
     {
-        let external = c.nodes.iter().any(|&k| {
-            code[k].calls.iter().any(|c| c.callee.is_none())
-                || code[k]
-                    .links
-                    .iter()
-                    .any(|l| matches!(l.address, body::Address::Module(_)))
-                || calls[k].iter().any(|&j| groups[j].1)
-        });
         for k in c.nodes {
-            groups[k] = (i, external);
+            groups[k] = i;
         }
     }
     groups

@@ -132,7 +132,8 @@ impl Datum {
 impl Interface {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(rows).valid(t),old(names).valid(),
         ensures old(rows).steady(*final(rows)),old(rows).ready==final(rows).ready,old(names).objects@.is_prefix_of(final(names).objects@),
-            owned(*old(rows),*final(rows),reader), final(names).valid(),out.fits(returns(roots@),final(names).objects@.len()),
+            Self::dependencies(*old(rows),*final(rows),*final(names),roots@,formals,reader),
+            owned(*old(rows),*final(rows),reader), subscribed(*final(rows),roots@,roots@.len(),reader),final(names).valid(),out.fits(returns(roots@),final(names).objects@.len()),
             old(names).objects@.len()==0 ==> out.rooted(final(names).objects@.len()),out.captures(*final(rows),*final(names),roots@,formals,reader)))]
     pub(super) fn observe(
         rows: &mut Transfer,
@@ -149,7 +150,8 @@ impl Interface {
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
             owned(*old(rows),*rows,reader),old(rows).steady(*rows),old(rows).ready==rows.ready,old(names).objects@.is_prefix_of(names.objects@),output.fits(returns(roots@),names.objects@.len()),
-            old(names).objects@.len()==0 ==> introduced(output.0@,names.objects@.len()),
+            subscribed(*rows,roots@,j as nat,reader),old(names).objects@.len()==0 ==> introduced(output.0@,names.objects@.len()),
+            Query::args(h,roots@.take(j as int)).tracks(*old(rows),*rows,reader),
             Query::args(h,roots@.take(j as int)).seen(output.0@,*names,*rows,reader)
         ))]
         for j in 0..roots.len() {
@@ -164,7 +166,8 @@ impl Interface {
         proof_decl! {let ghost start=Query::args(h,roots@);}
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
             owned(*old(rows),*rows,reader),old(rows).steady(*rows),old(rows).ready==rows.ready,old(names).objects@.is_prefix_of(names.objects@),output.fits(returns(roots@),names.objects@.len()),
-            old(names).objects@.len()==0 ==> introduced(output.0@,names.objects@.len()),
+            subscribed(*rows,roots@,roots@.len(),reader),old(names).objects@.len()==0 ==> introduced(output.0@,names.objects@.len()),
+            start.scan(h,names.objects@.take(i as int),formals).tracks(*old(rows),*rows,reader),
             i<=names.objects@.len(),start.scan(h,names.objects@.take(i as int),formals).seen(output.0@,*names,*rows,reader),
             decreases usize::MAX-i))]
         while i < names.objects.len() {
@@ -179,8 +182,9 @@ impl Interface {
             }
             #[cfg_attr(verus_keep_ghost, verus_spec(invariant
                 owned(*old(rows),*rows,reader),old(rows).steady(*rows),old(rows).ready==rows.ready,old(names).objects@.is_prefix_of(names.objects@),output.fits(returns(roots@),names.objects@.len()),
-            old(names).objects@.len()==0 ==> introduced(output.0@,names.objects@.len()),
+            subscribed(*rows,roots@,roots@.len(),reader),old(names).objects@.len()==0 ==> introduced(output.0@,names.objects@.len()),
                 i<names.objects@.len(),xs==names.objects@.take(i as int),names.objects@[i as int]==o,cursor<=w.len(),
+                g.fields(h,i,formals,w.take(cursor as int)).tracks(*old(rows),*rows,reader),
                 g.fields(h,i,formals,w.take(cursor as int)).seen(output.0@,*names,*rows,reader),
                 decreases usize::MAX-cursor))]
             while let Some(Fact::Site(Access {
