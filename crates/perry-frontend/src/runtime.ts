@@ -965,6 +965,7 @@ export function create(prototype, properties): any {
   return properties === undefined ? object : defineProperties(object, properties);
 }
 
+declare function regex_clone(source: RegExp): any;
 declare function json_copy_keys(source: unknown): unknown[];
 declare function json_typed_array_range(source: unknown, start: number, end: number, copied: number | undefined): any;
 declare function json_set(object: unknown, key: unknown, value: unknown): void;
@@ -991,6 +992,12 @@ export function cloneData(source: any): any {
   return cloneValue(source, copies);
 }
 
+function clonedError(source: any): any {
+  const copy: any = new Error(source.message);
+  Object.defineProperty(copy, "name", { value: source.name, writable: true, configurable: true });
+  return copy;
+}
+
 function cloneValue(source: any, copies: Map<unknown, unknown>): any {
   if (typeof source === "function" || typeof source === "symbol") {
     const error: any = new Error("The value could not be cloned");
@@ -1003,11 +1010,13 @@ function cloneValue(source: any, copies: Map<unknown, unknown>): any {
   const elements = json_typed_array_checked_length(source);
   const target: any = elements >= 0 ? json_typed_array_range(source, 0, elements, elements)
     : source instanceof Date ? new Date(source.getTime())
+    : source instanceof RegExp ? regex_clone(source)
+    : source instanceof Error ? clonedError(source)
     : source instanceof Map ? new Map<any, any>()
     : source instanceof Set ? new Set<any>()
     : Array.isArray(source) ? new Array(source.length) : {};
   copies.set(source, target);
-  if (elements >= 0 || source instanceof Date) return target;
+  if (elements >= 0 || source instanceof Date || source instanceof RegExp) return target;
   if (source instanceof Map) {
     for (const [key, value] of [...source]) target.set(cloneValue(key, copies), cloneValue(value, copies));
     return target;

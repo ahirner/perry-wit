@@ -475,8 +475,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Access::Changed(ty) = access {
                     self.forward_payload(ty);
                     self.box_slots(ty);
-                    if self.dynamic_types.remove(ty.index()) | self.follow_object(ty) {
+                    let viewed = self.dynamic_types.remove(ty.index());
+                    if self.follow_object(ty) {
                         self.make_dynamic(ty);
+                    } else if viewed {
+                        self.view_dynamic(ty);
                     }
                 }
             }

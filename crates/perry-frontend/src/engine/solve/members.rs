@@ -627,7 +627,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Read::Supplied
                 )
             {
-                self.make_dynamic(stripped);
+                self.box_receiver(s.inst, stripped, property);
                 self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
                 return Ok(Ty::DYNAMIC);
             }
@@ -645,7 +645,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(ty);
         }
         if self.own_error_property(stripped, property) || self.native_properties(stripped) {
-            self.make_dynamic(stripped);
+            self.box_receiver(s.inst, stripped, property);
             self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
             return Ok(Ty::DYNAMIC);
         }
@@ -851,7 +851,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let homes = self.member_homes(stripped);
             self.dynamic_property_plan(inst, site, homes, property)?;
             if dynamic_receiver {
-                self.make_dynamic(stripped);
+                self.box_receiver(inst, stripped, property);
             }
             return Ok(Some(Ty::DYNAMIC));
         } else if bytes_union
@@ -963,7 +963,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if ty.is_none() && matches!(self.types.kind(stripped), TyKind::Union(_)) {
             if !boxed {
-                self.make_dynamic(stripped);
+                self.box_receiver(inst, stripped, property);
             }
             let homes = self.member_homes(stripped);
             self.dynamic_property_plan(inst, site, homes, property)?;

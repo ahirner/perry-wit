@@ -198,9 +198,20 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.types.store(collection, entry);
     }
 
-    /// Record the runtime protocols and boxing requirements of a type. Object
-    /// exposure and later writes are tracked at their projected slots.
+    /// Dynamic code can hold a value of type `ty`, and everything that the value holds.
+    #[track_caller]
     pub(super) fn make_dynamic(&mut self, ty: Ty) {
+        self.box_parts(ty, true);
+    }
+
+    /// The runtime reads a value of type `ty` as a dynamic one and keeps no reference to it.
+    pub(super) fn view_dynamic(&mut self, ty: Ty) {
+        self.box_parts(ty, false);
+    }
+
+    /// Records the runtime protocols and boxing requirements of a type.
+    #[track_caller]
+    fn box_parts(&mut self, ty: Ty, held: bool) {
         match self.types.kind(ty) {
             TyKind::Bottom
             | TyKind::Open
@@ -245,7 +256,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             _ => {}
         }
-        if self.dynamic_types.contains(ty.index()) {
+        if self.dynamic_types.contains(ty.index()) && !(held && self.heap.hides(ty)) {
             return;
         }
         debug_assert!(self.dynamic_pending.is_empty());
@@ -259,7 +270,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 // The parent and the prototype of a class instance are no part of its layout.
                 let object = self.types.object_of(alternative).is_some()
                     && self.types.class_of(alternative).is_none();
-                if self.dynamic_types.contains(alternative.index())
+                let boxed = self.dynamic_types.contains(alternative.index());
+                if boxed && !(held && self.heap.hides(alternative))
                     || !visited.insert(alternative.index())
                 {
                     continue;
@@ -268,7 +280,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.dynamic_types.insert(alternative.index());
                 }
                 let kind = self.types.kind(alternative);
-                if kind.refers() {
+                if held && kind.refers() {
                     self.expose(alternative);
                 }
                 let homes = self.direct_homes(kind);
@@ -523,6 +535,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
+    #[track_caller]
     pub(super) fn box_function(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) {
         if self.types.has_func(ty) {
             self.pass_dynamic(inst, expr, ty);
@@ -531,9 +544,10 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     /// `expr` of type `ty`, read as a dynamic value that is not kept, as a serializer or
     /// ToPrimitive reads it. Only guest code that the read calls can hold the value.
+    #[track_caller]
     pub(super) fn read_dynamic(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) {
         if self.is_plain(inst, ty) && !self.operand_may_call(inst, expr, ty, true) {
-            self.make_dynamic(ty);
+            self.view_dynamic(ty);
         } else {
             self.pass_dynamic(inst, expr, ty);
         }
@@ -562,6 +576,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     /// `expr` of type `ty` handed to dynamic code: its functions become function objects, and an
     /// array keeps its element type.
+    #[track_caller]
     pub(super) fn pass_dynamic(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) {
         if ty != Ty::BOTTOM {
             self.track_function_escapes(ty, inst);

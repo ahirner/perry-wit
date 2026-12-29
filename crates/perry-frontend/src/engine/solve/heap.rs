@@ -55,6 +55,13 @@ impl<'e> Inputs<'e> {
     }
 }
 
+impl Heap<'_> {
+    /// Whether dynamic code holds no reference to the object yet.
+    pub(super) fn hides(&self, object: Ty) -> bool {
+        (self.objects.get(&object)).is_none_or(|history| !history.exposed)
+    }
+}
+
 impl<'h> Solver<'h, '_> {
     pub(super) fn note_initializer(&mut self, local: LocalIdx, value: &'h Expr) {
         self.heap.initializers.insert(local, value);
@@ -448,10 +455,12 @@ impl<'h> Solver<'h, '_> {
     }
 
     /// Dynamic code can hold the object from now on.
+    #[track_caller]
     pub(super) fn expose(&mut self, object: Ty) {
         let object = self.types.canonical(object);
         let history = self.heap.objects.entry(object).or_default();
         if !std::mem::replace(&mut history.exposed, true) {
+            if std::env::var("EXPOSE").is_ok_and(|want| want == object.raw().to_string()) { eprintln!("EXPOSED {}\n{}", self.dump(object, 0), std::panic::Location::caller()); }
             self.facts.mark(Fact::Edits(object));
             self.settle_dynamic(object);
             self.receive_stores(object);
@@ -640,6 +649,17 @@ impl<'h> Solver<'h, '_> {
                             )
                     })
                 })
+    }
+
+    /// Boxes a receiver for a read of the property `name`, which only an accessor keeps.
+    #[track_caller]
+    pub(super) fn box_receiver(&mut self, reader: InstanceId, receiver: Ty, name: &str) {
+        let key = Property::Field(self.types.intern_name(name));
+        if self.runs_accessor(reader, receiver, key) {
+            self.make_dynamic(receiver);
+        } else {
+            self.view_dynamic(receiver);
+        }
     }
 
     pub(super) fn property_key(
