@@ -112,7 +112,7 @@ impl Solver {
         let mut facts = ValueFacts::default();
         if let Some(result) = result {
             let slot = self.projected_slots(ctx, base)?.at(position);
-            self.share_layout(slot, result)?;
+            self.share_layout(slot, Position::Cell(result.0))?;
         }
         while let Some(object) = aliases.next(&self.analysis.heap) {
             let slot = self.analysis.heap[object].contents.slots().at(position);
@@ -191,6 +191,18 @@ impl Solver {
         }
         if !has_aggregate {
             return Ok(None);
+        }
+        let environment = if kind == OperationKind::Intrinsic(Intrinsic::JsonClosure) {
+            Some(operation.get_operand(1))
+        } else if Operation::is_op::<crate::CallableEnvironmentOp>(op, ctx) {
+            Some(operation.get_result(0))
+        } else {
+            None
+        };
+        if let Some(value) = environment
+            && let Some(place) = self.heap_value(ctx, id, value)
+        {
+            self.share_layout(place, Position::Environment(value.get_type(ctx)))?;
         }
         if let Some((name, value)) = Shared::stored(ctx, op, kind) {
             if let Some(from) = self.heap_value(ctx, id, value) {

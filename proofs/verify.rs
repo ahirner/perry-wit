@@ -77,6 +77,7 @@ checked!(numeric, "../runtime/abi/src/layout/numeric.rs", "numeric.rs");
 use numeric::{Integer, Interval};
 mod heap { pub(crate) type ObjectId = u32; }
 checked!(state, "../crates/perry-mir/src/facts/state.rs");
+checked!(groups, "../crates/perry-mir/src/facts/groups.rs","groups.rs");
 checked!(implementations, "../src/link/implementations.rs", "implementations.rs");
 checked!(binary, "../crates/perry-mir/src/binary.rs");
 checked!(precision, "../crates/perry-mir/src/facts/precision.rs", "precision.rs");

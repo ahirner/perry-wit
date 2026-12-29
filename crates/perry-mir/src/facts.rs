@@ -43,6 +43,7 @@ mod receivers;
 mod rewrite;
 use ports::{ArgumentDomain, Contract, ResultDomain};
 mod demand;
+mod groups;
 mod layout;
 use demand::{Demand, Width};
 mod requirements;

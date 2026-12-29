@@ -8,9 +8,9 @@ use std::fmt::Write;
 /// Per-rewrite memoization of converged cell layouts, projected value retypings, and lossless checks.
 #[derive(Default)]
 pub(in crate::facts) struct LayoutCache {
-    cell_types: HMap<(TypeHandle, CellId), Option<TypeHandle>>,
+    cell_types: HMap<(TypeHandle, usize), Option<TypeHandle>>,
     value_types: HMap<Value, Option<TypeHandle>>,
-    verified_lossless: HSet<(TypeHandle, CellId)>,
+    verified_lossless: HSet<(TypeHandle, usize)>,
 }
 
 impl LayoutCache {
@@ -150,18 +150,19 @@ impl ProgramFacts {
         cell: CellId,
         cache: &mut LayoutCache,
     ) -> Result<Option<TypeHandle>> {
-        let root = self.heap.layout_root(cell);
+        let key = self.heap.groups.key(ty, cell.0);
+        let root = CellId(key.1);
         if !self.heap.is_affected(root) {
             return Ok(None);
         }
-        if let Some(&cached) = cache.cell_types.get(&(ty, root)) {
+        if let Some(&cached) = cache.cell_types.get(&key) {
             return Ok(cached);
         }
         let nodes = LayoutPlanner::nodes(ctx, &self.heap, ty, root);
         let specialized = LayoutPlan::new(nodes)
             .map(|plan| plan.materialize(ctx, 0, &mut HMap::new()))
             .transpose()?;
-        cache.cell_types.insert((ty, root), specialized);
+        cache.cell_types.insert(key, specialized);
         Ok(specialized)
     }
 
@@ -173,8 +174,9 @@ impl ProgramFacts {
         cell: CellId,
         cache: &mut LayoutCache,
     ) -> pliron::result::Result<()> {
-        let root = self.heap.layout_root(cell);
-        if !self.heap.is_affected(root) || cache.verified_lossless.contains(&(ty, root)) {
+        let key = self.heap.groups.key(ty, cell.0);
+        let root = CellId(key.1);
+        if !self.heap.is_affected(root) || cache.verified_lossless.contains(&key) {
             return Ok(());
         }
         let nodes = LayoutPlanner::nodes(ctx, &self.heap, ty, root);
@@ -199,7 +201,7 @@ impl ProgramFacts {
                 );
             }
         }
-        cache.verified_lossless.insert((ty, root));
+        cache.verified_lossless.insert(key);
         Ok(())
     }
 }

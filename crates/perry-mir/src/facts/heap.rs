@@ -1,5 +1,6 @@
 //! Allocation identities and stable slot facts, independent of physical storage.
 //! Writes join into slots, and readers subscribe to slots and possible object identities.
+use super::groups::{Layouts, Position};
 use super::*;
 use crate::join::Monotone;
 use crate::{
@@ -64,7 +65,6 @@ enum Layout {
         reason = "An inline case table enlarges every heap cell"
     )]
     Cases(Box<std::collections::HashMap<String, CellId>>),
-    Link(CellId),
 }
 
 type Readers = SmallSet<Work, 2>;
@@ -122,6 +122,7 @@ enum Shared {
 #[derive(Default)]
 pub(super) struct HeapFacts {
     cells: Vec<Cell>,
+    groups: Layouts,
     affected: std::cell::OnceCell<ISet<usize>>,
     objects: Vec<Object>,
     summaries: HMap<TypeHandle, ObjectId>,
@@ -250,30 +251,17 @@ fn global(ctx: &Context, slot: Value) -> Option<Identifier> {
 }
 
 impl HeapFacts {
-    fn layout_root(&self, mut cell: CellId) -> CellId {
-        while let Layout::Link(next) = self[cell].layout {
-            cell = next;
-        }
-        cell
+    fn layout_root(&self, cell: CellId) -> CellId {
+        CellId(self.groups.root(cell.0))
     }
-
     fn layout_root_mut(&mut self, cell: CellId) -> CellId {
-        let root = self.layout_root(cell);
-        let mut current = cell;
-        while let Layout::Link(next) = self[current].layout {
-            if next == root {
-                break;
-            }
-            self[current].layout = Layout::Link(root);
-            current = next;
-        }
-        root
+        CellId(self.groups.compress(cell.0))
     }
 }
 
 impl Solver {
     fn heap_cell(&mut self, ty: TypeHandle) -> CellId {
-        let id = CellId(self.analysis.heap.cells.len());
+        let id = CellId(self.analysis.heap.groups.allocate());
         self.analysis.heap.cells.push(Cell {
             layout: Layout::Unknown,
             ty,
@@ -450,17 +438,15 @@ impl Solver {
     }
 
     /// Join physical positions before descending so recursive fields close on the same pair.
-    fn share_layout(&mut self, a: CellId, b: CellId) -> Result<()> {
+    fn share_layout(&mut self, a: CellId, peer: Position) -> Result<()> {
         let heap = &mut self.analysis.heap;
-        let a = heap.layout_root_mut(a);
-        let b = heap.layout_root_mut(b);
-        if a == b {
+        let Some((head, retired)) = heap.groups.require(a.0, peer) else {
             return Ok(());
-        }
-        let (root, alias) = if a < b { (a, b) } else { (b, a) };
-        let other = std::mem::replace(&mut heap[alias].layout, Layout::Link(root));
+        };
+        let alias = CellId(retired);
+        let other = std::mem::replace(&mut heap[alias].layout, Layout::Unknown);
         self.heap_changed(alias);
-        self.constrain_layout(root, other)
+        self.constrain_layout(CellId(head), other)
     }
 
     fn share_fields(&mut self, a: Slots, b: Slots) -> Result<()> {
@@ -478,7 +464,7 @@ impl Solver {
                 groups.union(a.start, b.start);
             }
             for (left, right) in a.iter().zip(b.iter()) {
-                self.share_layout(left, right)?;
+                self.share_layout(left, Position::Cell(right.0))?;
             }
         }
         Ok(())
@@ -519,7 +505,7 @@ impl Solver {
             return pliron::verify_err_noloc!(crate::types::InvalidVariant);
         };
         if let Some(&known) = cases.get(tag) {
-            self.share_layout(known, other)?;
+            self.share_layout(known, Position::Cell(other.0))?;
         } else {
             cases.insert(tag.into(), other);
         }
@@ -605,7 +591,7 @@ impl Solver {
         if from == to {
             return Ok(());
         }
-        self.share_layout(from, to)?;
+        self.share_layout(from, Position::Cell(to.0))?;
         let mut aliases = self.aliases(from, reader);
         while let Some(object) = aliases.next(&self.analysis.heap) {
             self.add_object(ctx, to, object)?;
