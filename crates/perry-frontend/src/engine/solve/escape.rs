@@ -560,7 +560,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 false
             }
             TyKind::Layout(_) => true,
-            TyKind::Union(_) => false,
+            TyKind::Bottom | TyKind::Union(_) => false,
             kind => ty == Ty::DYNAMIC || kind.refers(),
         });
         !runs && objects.into_iter().all(|object| self.shows_code(reader, object))

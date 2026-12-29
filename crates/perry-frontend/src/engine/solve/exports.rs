@@ -226,6 +226,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let item = self.outbound(item, Ty::NUMBER);
                 self.types.array(item)
             }
+            (TyKind::String | TyKind::Literal(_), TyKind::Native(Home::Uint8ArrayPrototype)) => ty,
             _ if boxed || !self.admits(host, ty) => {
                 self.map_children(host, |solver, part| solver.outbound(Ty::DYNAMIC, part))
             }

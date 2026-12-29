@@ -356,7 +356,9 @@ impl<'h> Solver<'h, '_> {
             history.edits.push(edit);
             self.facts.mark(Fact::Edits(object));
             self.facts.publish(Reach::Named, edit);
-            self.types.keep_records(object);
+            if change != Change::Undeclared {
+                self.types.keep_records(object);
+            }
             if !key.names_element() {
                 self.facts.reach(self.direct_homes(self.types.kind(object)));
             }
@@ -374,6 +376,9 @@ impl<'h> Solver<'h, '_> {
             Change::Absent => Ty::VOID,
             _ => return,
         };
+        if self.types.is_open(value) {
+            return;
+        }
         if change == Change::Value {
             if let (Property::Entry(slot), Some(Layout::Collection { .. })) =
                 (key, self.types.layout(object))
