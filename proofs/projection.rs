@@ -1,5 +1,26 @@
 verus! {
+use crate::{InstanceId,Primitive,TyKind,fact::{Fact,Datum,Facts,Use,closed,interaction}};
+spec fn numeric(k:TyKind)->Datum {
+    let ty=match k {
+        TyKind::Scalar(Primitive::BigInt)=>Ty::BIGINT,
+        TyKind::NumberLiteral(_)|TyKind::BooleanLiteral(_)|TyKind::Literal(_)|
+        TyKind::Scalar(_)|TyKind::Null|TyKind::Void=>Ty::NUMBER,
+        _=>Ty::DYNAMIC,
+    };
+    Datum::Value(Value::scalar(ty))
+}
+spec fn preserves(b:InstanceId,z:Facts,t:&TypeTable,dst:Register,out:Register)->bool {
+    let at=|r:Register,d:Datum| Fact::Publish(b.at(r),d);
+    &&& forall |d:Datum| #[trigger] z.contains(at(out,d)) && d is Value ==> z.contains(at(dst,d))
+    &&& forall |v:Value| #[trigger] z.contains(at(dst,Datum::Value(v))) ==> z.contains(at(out,numeric(t.form(v.ty))))
+}
 impl Summary {
+    /// An input arriving through a binding determines the numeric domain of
+    /// both the expression and the write back, even after the initial visit.
+    pub(super) closed spec fn updates(self,dst:Register,out:Register)->bool {
+        forall |b:InstanceId,z:Facts,t:&TypeTable| #[trigger] self.instantiated(b,self.effects@.len(),z) &&
+            #[trigger] closed(t,z) ==> preserves(b,z,t,dst,out)
+    }
     pub(super) closed spec fn projects(self,z:Self,r:Reference<Register>,t:&TypeTable,out:Register)->bool {
         let n=self.requests@.len() as Register;
         let next=(n+1) as Register;

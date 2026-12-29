@@ -22,7 +22,7 @@ impl Effect {
                 match m.port {Port::Read(r)|Port::Write(r)=>r<n}
         }
     }
-    spec fn produces(self,b:InstanceId,i:int,f:Fact)->bool {
+    pub(super) open spec fn produces(self,b:InstanceId,i:int,f:Fact)->bool {
         match self {
             Effect::Copy(x,y)=>f==Fact::Consume(b.at(x),Use::Copy((b.env())(y))),
             Effect::Access(m)=>scheduled(f,b,m),
@@ -80,7 +80,7 @@ impl Invocation<'_> {
     }
 }
 impl Summary {
-    pub(super) closed spec fn instantiated(self,owner:InstanceId,n:nat,z:Facts)->bool {
+    pub(super) open spec fn instantiated(self,owner:InstanceId,n:nat,z:Facts)->bool {
         forall |i:int,f:Fact| 0<=i<n && #[trigger] self.effects@[i].produces(owner,i,f) ==> z.contains(f)
     }
     pub(super) open spec fn defined(self)->bool {

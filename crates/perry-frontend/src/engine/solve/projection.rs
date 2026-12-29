@@ -10,10 +10,31 @@ use perry_input::{Access, MemberKey, Reference};
 
 impl Summary {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).requests@.len()<LOCAL_LIMIT,
-        ensures out==old(self).requests@.len()))]
+        ensures out==old(self).requests@.len(),final(self).updates(dst,out)))]
     pub(super) fn update(&mut self, dst: Register) -> Register {
         let number = self.constant(Ty::NUMBER, Provenance::Scalar);
         self.effects.push(Effect::Copy(number, Place::Local(dst)));
+        proof_decl! {
+            let ghost i=old(self).effects@.len() as int;
+            assert forall |b:InstanceId,z:Facts,t:&TypeTable| #[trigger] self.instantiated(b,self.effects@.len(),z) && #[trigger] closed(t,z)
+                implies preserves(b,z,t,dst,number) by {
+                let read=b.at(dst);
+                let out=b.at(number);
+                let send=Fact::Consume(out,Use::Copy(read));
+                let op=Fact::Publish(out,Datum::Value(Value::scalar(Ty::NUMBER)));
+                assert(self.effects@[i+1].produces(b,i+1,send));
+                assert(self.effects@[i].produces(b,i,op));
+                assert(z.contains(send) && z.contains(op));
+                assert forall |d:Datum| #[trigger] z.contains(Fact::Publish(out,d)) && d is Value implies z.contains(Fact::Publish(read,d))
+                    by {assert(interaction(t,Fact::Publish(out,d),send,Fact::Publish(read,d)));}
+                assert forall |v:Value| #[trigger] z.contains(Fact::Publish(read,Datum::Value(v))) implies
+                    z.contains(Fact::Publish(out,numeric(t.form(v.ty)))) by {
+                    if t.form(v.ty) == TyKind::Scalar(Primitive::BigInt) {
+                        assert(z.contains(Fact::Publish(out,Datum::Value(Value::scalar(Ty::BIGINT)))));
+                    }
+                }
+            }
+        }
         number
     }
 
