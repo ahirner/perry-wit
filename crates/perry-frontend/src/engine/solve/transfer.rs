@@ -156,7 +156,8 @@ impl Transfer {
                     Need::Guest(req)
                 };
                 let decision = t.decide(&arms, need, free);
-                proof_decl! { assert(t.decided(arms@,need,free@,decision)); }
+                proof_decl! { assert(t.decided(arms@,need,free@,decision));
+                    assert(self.covers_writes(at,t,decision.storage.present)); }
                 registers.push(Site {
                     storage: render(decision.storage)?,
                     access: decision.access,
@@ -171,7 +172,8 @@ impl Transfer {
 
             let value = self.index.collect(slot, t, &mut arms);
             let result = t.decide(&arms, need, free);
-            proof_decl! { assert(t.decided(arms@,need,free@,result)); }
+            proof_decl! { assert(t.decided(arms@,need,free@,result));
+                assert(self.covers_writes(slot,t,result.storage.present)); }
             let result = Site {
                 storage: render(result.storage)?,
                 access: result.access,

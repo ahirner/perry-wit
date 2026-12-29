@@ -56,10 +56,29 @@ impl Transfer {
         &&& out==crate::index::evidence(self.index.published(i)) && a.to_set()==self.index.alternatives(i,t)
         &&& z.index.reads()==self.index.reads()+self.index.published(i)
     }
+    spec fn covers_writes(self,i:Slot,t:&TypeTable,shape:Storage)->bool {
+        forall |v:Value,w:crate::member::Access|
+            #[trigger] self.index.published(i).contains(Fact::Publish(i,Datum::Value(v)))
+            && #[trigger] self.index@.contains(Fact::Site(w))
+            && w.port is Write && crate::member::identity(v)==Some(w.object)
+            ==> self.covers_write(t,shape,w)
+    }
+    spec fn covers_write(self,t:&TypeTable,shape:Storage,w:crate::member::Access)->bool {
+        use crate::property::{Selector,Part,Property};
+        let fits=|ty:Ty| exists |s:Seq<Ty>| s.to_set()==self.index.alternatives(w.at(),t) && #[trigger] t.accepts(ty,s);
+        match shape {
+            Storage::Array(e)=>w.property matches Selector::Member(Part::Data,Property::Item(_) | Property::Element) && fits(e),
+            Storage::Tuple(r)=>w.property matches Selector::Member(Part::Data,Property::Item(j)) &&
+                j<t.members(r).len() && fits(t.members(r)[j as int]),
+            Storage::Record(p)=>exists |f:crate::ObjectProp| #[trigger] t.data.props(p).contains(f) &&
+                w.property==Selector::Member(Part::Data,Property::Field(f.name)) && fits(f.ty),
+            _=>true,
+        }
+    }
     spec fn chooses(self,i:Slot,t:&TypeTable,need:Need,free:Seq<bool>,lay:Lay,out:Site)->bool {
         exists |s:Seq<Ty>,d:crate::types::Decision|
             #[trigger] t.decided(s,need,free,d) && s.to_set()==self.index.alternatives(i,t) &&
-            out.access==d.access && lay(d.storage,out.storage)
+            out.access==d.access && self.covers_writes(i,t,d.storage.present) && lay(d.storage,out.storage)
     }
     spec fn unique(self,i:Slot,y:Ty)->bool { crate::index::evidence(self.index.published(i)) matches Evidence::One(x) && x.ty==y }
     spec fn planned(self,o:InstanceId,s:Seq<Ty>,t:&TypeTable,free:Seq<bool>,lay:Lay,v:Seq<Site>)->bool {
