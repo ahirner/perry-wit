@@ -99,7 +99,45 @@ impl Query {
         &&& forall |k:Node| self.reads.contains(k) ==> #[trigger] listeners(t.readers@).contains((k,r))
     }
 }
+impl PortId {
+    spec fn parent(self) -> Option<usize> {
+        match self { Self::Register(_) => None, Self::Field(i,_) => Some(i) }
+    }
+}
+
+spec fn link(e:(PortId,Payload),i:usize)->bool {
+    (e.1 matches Payload::Reference(_,k) && k==i) && (e.0.parent() matches Some(k) ==> k<i)
+}
+spec fn earlier(b:Batch,i:usize)->bool {
+    exists |j:int| 0<=j<b.len() && #[trigger] link(b[j],i)
+}
+spec fn introduced(b:Batch,n:nat)->bool {
+    forall |i:usize| i<n ==> #[trigger] earlier(b,i)
+}
+spec fn edges(b:Batch) -> crate::law::Rule<usize> {
+    |i:usize, from:Option<usize>| exists |j:int| 0<=j<b.len() && {
+        let (port,x)=#[trigger] b[j];
+        port.parent()==from && (x matches Payload::Reference(_,k) && k==i)
+    }
+}
+proof fn trace(b:Batch,i:usize)
+    requires introduced(b,(i+1) as nat)
+    ensures crate::law::reachable(edges(b),i)
+    decreases i
+{
+    assert(earlier(b,i));
+    let j=choose |j:int| 0<=j<b.len() && link(b[j],i);
+    let p=b[j].0.parent();
+    if let Some(k)=p {trace(b,k);}
+    crate::law::follow(edges(b),p,i);
+}
+
 impl Interface {
+    /// Every object in the request has a finite path from an actual argument.
+    pub(super) closed spec fn rooted(self,n:nat)->bool {
+        forall |i:usize| i<n ==> #[trigger] crate::law::reachable(edges(self.0@),i)
+    }
+
     pub(super) proof fn still(self,t:Transfer,z:Transfer,x:Names,a:Roots,m:usize,r:Reader)
         requires self.captures(t,x,a,m,r),t.history()==z.history(),t.watchers()<=z.watchers()
         ensures self.captures(z,x,a,m,r)

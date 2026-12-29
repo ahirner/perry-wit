@@ -283,6 +283,7 @@ impl ApplicationStep {
         let k=id.0 as int;
         let c=b.cells@[k];
         &&& self.key.captures(rows,self.names,v.inputs(v.length()),0,r)
+        &&& self.key.rooted(f.len())
         &&& w.uses(v.template,f.len(),self.key,id)
         &&& entered(Tables{args:w.args,..a},w,id,t,*v.body,self.key,f,ext,start,self.q)
         &&& c.formals==f.len() && w.cells@[k].names.objects@.is_prefix_of(c.names.objects@)

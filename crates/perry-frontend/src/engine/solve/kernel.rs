@@ -366,7 +366,10 @@ impl Kernel {
             }
             let key = Interface::observe(&mut self.rows, &tables.args, &mut actuals, 0, job, types);
             proof_decl! { assert(crate::packet::owned(old(self).rows,self.rows,job)); }
-            proof_decl! {key.widen(crate::packet::returns(tables.args@),actuals.objects@.len(),actuals.objects@.len());}
+            proof_decl! {
+                assert(key.rooted(actuals.objects@.len()));
+                key.widen(crate::packet::returns(tables.args@),actuals.objects@.len(),actuals.objects@.len());
+            }
             proof_decl! {let ghost captured=self.rows; let ghost names=actuals;}
             let id = self.enter(
                 code,

@@ -132,7 +132,8 @@ impl Datum {
 impl Interface {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(rows).valid(t),old(names).valid(),
         ensures old(rows).steady(*final(rows)),old(rows).ready==final(rows).ready,old(names).objects@.is_prefix_of(final(names).objects@),
-            owned(*old(rows),*final(rows),reader), final(names).valid(),out.fits(returns(roots@),final(names).objects@.len()),out.captures(*final(rows),*final(names),roots@,formals,reader)))]
+            owned(*old(rows),*final(rows),reader), final(names).valid(),out.fits(returns(roots@),final(names).objects@.len()),
+            old(names).objects@.len()==0 ==> out.rooted(final(names).objects@.len()),out.captures(*final(rows),*final(names),roots@,formals,reader)))]
     pub(super) fn observe(
         rows: &mut Transfer,
         roots: &[(u32, Slot)],
@@ -148,6 +149,7 @@ impl Interface {
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
             owned(*old(rows),*rows,reader),old(rows).steady(*rows),old(rows).ready==rows.ready,old(names).objects@.is_prefix_of(names.objects@),output.fits(returns(roots@),names.objects@.len()),
+            old(names).objects@.len()==0 ==> introduced(output.0@,names.objects@.len()),
             Query::args(h,roots@.take(j as int)).seen(output.0@,*names,*rows,reader)
         ))]
         for j in 0..roots.len() {
@@ -162,6 +164,7 @@ impl Interface {
         proof_decl! {let ghost start=Query::args(h,roots@);}
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
             owned(*old(rows),*rows,reader),old(rows).steady(*rows),old(rows).ready==rows.ready,old(names).objects@.is_prefix_of(names.objects@),output.fits(returns(roots@),names.objects@.len()),
+            old(names).objects@.len()==0 ==> introduced(output.0@,names.objects@.len()),
             i<=names.objects@.len(),start.scan(h,names.objects@.take(i as int),formals).seen(output.0@,*names,*rows,reader),
             decreases usize::MAX-i))]
         while i < names.objects.len() {
@@ -176,6 +179,7 @@ impl Interface {
             }
             #[cfg_attr(verus_keep_ghost, verus_spec(invariant
                 owned(*old(rows),*rows,reader),old(rows).steady(*rows),old(rows).ready==rows.ready,old(names).objects@.is_prefix_of(names.objects@),output.fits(returns(roots@),names.objects@.len()),
+            old(names).objects@.len()==0 ==> introduced(output.0@,names.objects@.len()),
                 i<names.objects@.len(),xs==names.objects@.take(i as int),names.objects@[i as int]==o,cursor<=w.len(),
                 g.fields(h,i,formals,w.take(cursor as int)).seen(output.0@,*names,*rows,reader),
                 decreases usize::MAX-cursor))]
@@ -203,11 +207,20 @@ impl Interface {
             }
             i += 1;
         }
+        proof_decl! {
+            if old(names).objects@.len()==0 {
+                assert forall |i:usize| i<names.objects@.len() implies #[trigger] crate::law::reachable(edges(output.0@),i) by {
+                    trace(output.0@,i);
+                }
+            }
+        }
         output
     }
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(index).valid(t),old(names).valid(),covered(old(self).0@,old(names).objects@.len()),
+        port.parent() matches Some(j) ==> j<old(names).objects@.len(),
         ensures old(index).same(*final(index)),final(names).valid(),old(names).objects@.is_prefix_of(final(names).objects@),
         covered(final(self).0@,final(names).objects@.len()),
+        introduced(old(self).0@,old(names).objects@.len()) ==> introduced(final(self).0@,final(names).objects@.len()),
         forall |i:int| 0<=i<final(self).0@.len() ==> (#[trigger] final(self).0@[i]).0==if i<old(self).0@.len(){old(self).0@[i].0}else{port},
         values(final(self).0@,final(names).objects@)==values(old(self).0@,old(names).objects@).union(loads(port,history(old(index)@,Node::Slot(at))))
     ))]
@@ -227,6 +240,7 @@ impl Interface {
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
             old(index).same(*index),names.valid(),old(names).objects@.is_prefix_of(names.objects@),
+            introduced(old(self).0@,old(names).objects@.len()) ==> introduced(self.0@,names.objects@.len()),
             covered(self.0@,names.objects@.len()),cursor<=r.len(),self.0@.len()>=old(self).0@.len(),
             forall |i:int| 0<=i<self.0@.len() ==> (#[trigger] self.0@[i]).0==if i<old(self).0@.len(){old(self).0@[i].0}else{port},
             values(self.0@,names.objects@)==s.union(loads(port,r.take(cursor as int))),
@@ -243,6 +257,19 @@ impl Interface {
             proof_decl! {
                 let ghost k=cursor-1;
                 assert(r[k]==Fact::Publish(at,d));
+                let ghost b=self.0@;
+                let ghost y=b.push((port,x));
+                if introduced(b,prev.len()) {
+                    assert forall |i:usize| i<names.objects@.len() implies #[trigger] earlier(y,i) by {
+                        if i<prev.len() {
+                            assert(earlier(b,i));
+                            let j=choose |j:int| 0<=j<b.len() && link(b[j],i);
+                            assert(link(y[j],i));
+                        } else {
+                            assert(link(y[b.len() as int],i));
+                        }
+                    }
+                }
                 more(self.0@,prev,names.objects@,port,d,x,r.take(k),at);
                 assert(old(names).objects@.is_prefix_of(names.objects@));
                 assert(s.union(loads(port,r.take(k))).insert((port,d)) =~= s.union(loads(port,r.take(k+1))));
