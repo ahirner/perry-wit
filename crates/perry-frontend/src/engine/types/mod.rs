@@ -6,7 +6,7 @@ mod literals;
 mod records;
 pub(crate) use records::Record;
 mod representation;
-pub(crate) use choice::{Access, Body, Decision, Need, Site, Storage};
+pub(crate) use choice::{Access, Aggregate, Body, Decision, Need, Site, Storage};
 pub(crate) use representation::Label;
 mod unions;
 mod values;

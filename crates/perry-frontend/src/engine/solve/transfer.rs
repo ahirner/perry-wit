@@ -2,7 +2,7 @@ use super::{
     HashMap, Idx, Reader, Slot,
     agenda::{Agenda, Dispatch},
     fact::{Datum, Fact},
-    index::{Evidence, Index},
+    index::{Checks, Evidence, Index},
     property::{Provenance, Value},
     root::{Conversion, FramePlan},
 };
@@ -114,8 +114,8 @@ impl Transfer {
         self.index.collect(slot, t, arms)
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),
-        ensures final(self).valid(t),
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t), old(checks).exact(old(self).index@,t),
+        ensures final(self).valid(t), final(checks).exact(final(self).index@,t),
             out.0==crate::index::evidence(old(self).index.published(slot)),
             selected(final(self).index@,slot,t,need,free@,out.1,out.2),
             old(self).index@==final(self).index@,old(self).readers==final(self).readers,
@@ -127,12 +127,12 @@ impl Transfer {
         t: &TypeTable,
         need: Need,
         free: &[bool],
-        arms: &mut Vec<Ty>,
+        checks: &mut Checks,
     ) -> (Evidence, Decision, bool) {
-        let value = self.index.collect(slot, t, arms);
-        let mut d = t.decide(arms, need, free);
-        proof_decl! { assert(t.decided(arms@,need,free@,d)); }
-        let kept = self.index.supports(slot, t, &d.storage.present, arms);
+        let value = self.index.collect(slot, t, &mut checks.arms);
+        let mut d = t.decide(&checks.arms, need, free);
+        proof_decl! { assert(t.decided(checks.arms@,need,free@,d)); }
+        let kept = self.index.supports(slot, t, &d.storage.present, checks);
         if !kept {
             d = t.generalize(need, d);
         }
@@ -156,10 +156,10 @@ impl Transfer {
         if d.frames.items.len() > self.observing {
             self.observing = d.frames.items.len();
         }
-        let mut arms = Vec::new();
+        let mut checks = Checks::new();
         let mut plans = Vec::with_capacity(d.frames.items.len());
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            render==f,old(self).handoff(*self,d,free@,lay,plans@),plans@.len()==i
+            checks.exact(self.index@,t),render==f,old(self).handoff(*self,d,free@,lay,plans@),plans@.len()==i
         ))]
         for i in 0..d.frames.items.len() {
             let owner = InstanceId(i as u32);
@@ -167,7 +167,7 @@ impl Transfer {
             let requests = &summary.requests;
             let mut registers = Vec::with_capacity(requests.len());
             #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-                render==f,old(self).handoff(*self,d,free@,lay,plans@),
+                checks.exact(self.index@,t),render==f,old(self).handoff(*self,d,free@,lay,plans@),
                 old(self).planned(owner,requests@.take(j as int),t,free@,lay,registers@),registers@.len()==j
             ))]
             for j in 0..requests.len() {
@@ -178,7 +178,7 @@ impl Transfer {
                 } else {
                     Need::Guest(req)
                 };
-                let (_, decision, _kept) = self.select(at, t, need, free, &mut arms);
+                let (_, decision, _kept) = self.select(at, t, need, free, &mut checks);
                 proof_decl! {
                     assert(self.covers_writes(at,t,decision.storage.present));
                 }
@@ -196,7 +196,7 @@ impl Transfer {
                 None => Need::Store,
             };
 
-            let (value, result, kept) = self.select(slot, t, need, free, &mut arms);
+            let (value, result, kept) = self.select(slot, t, need, free, &mut checks);
             proof_decl! {
                 assert(self.covers_writes(slot,t,result.storage.present));
             }
@@ -210,7 +210,8 @@ impl Transfer {
                 Some(c) => {
                     let same = match (t.kind(c.result), value) {
                         (TyKind::Array(element), Evidence::One(v)) if v.ty == c.result => {
-                            let elements = self.index.collect(owner.elements(), t, &mut arms);
+                            let elements =
+                                self.index.collect(owner.elements(), t, &mut checks.arms);
                             matches!(v.origin, Provenance::Object(_))
                                 && matches!(elements,Evidence::One(e) if e.ty==element)
                         }

@@ -74,9 +74,9 @@ impl TypeTable {
             let m=self.registers;
             let stored=out.storage.present;
             match self.form(Ty(r.unwrap())) {
-                TyKind::Object{props,index:None}=>stored==Storage::Record(props),
-                TyKind::Tuple(items)=>stored==Storage::Tuple(items),
-                TyKind::Array(item)=>stored==Storage::Array(item),
+                TyKind::Object{props,index:None}=>stored==Storage::Fixed(Aggregate::Record(props)),
+                TyKind::Tuple(items)=>stored==Storage::Fixed(Aggregate::Tuple(items)),
+                TyKind::Array(item)=>stored==Storage::Fixed(Aggregate::Array(item)),
                 TyKind::Promise(t,e)=>stored==Storage::Promise(t,e),
                 TyKind::WitCarrier(h)=>stored==Storage::Typed(h),
                 TyKind::Regex(_)=>stored==Storage::Typed(m.regex),

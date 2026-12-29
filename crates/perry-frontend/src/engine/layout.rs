@@ -1,5 +1,7 @@
 //! Intern MIR handles for the storage selected by the graph.
-use super::types::{Body, Label, Need, PropertiesId, Record, Storage, Ty, TypeListId, TypeTable};
+use super::types::{
+    Aggregate, Body, Label, Need, PropertiesId, Record, Storage, Ty, TypeListId, TypeTable,
+};
 use perry_mir::{
     ArrayType, Carrier, OptionalType, PromiseType, RecordKind, RecordLayouts, SignatureType,
     ValueUnionType, VariantType,
@@ -38,10 +40,12 @@ impl<'a> Layouts<'a> {
         let ctx = self.ctx;
         let present = match choice.present {
             Storage::Typed(h) => h,
-            Storage::Array(item) => ArrayType::get(ctx, self.nested(item)?).into(),
+            Storage::Fixed(Aggregate::Array(item)) => {
+                ArrayType::get(ctx, self.nested(item)?).into()
+            }
             Storage::Promise(value, _) => PromiseType::get(ctx, self.nested(value)?).into(),
-            Storage::Tuple(items) => self.named(Key::Tuple(items))?,
-            Storage::Record(fields) => self.named(Key::Object(fields))?,
+            Storage::Fixed(Aggregate::Tuple(items)) => self.named(Key::Tuple(items))?,
+            Storage::Fixed(Aggregate::Record(fields)) => self.named(Key::Object(fields))?,
             Storage::Composite(body) => self.group(*body)?,
         };
         Ok(match choice.absent {

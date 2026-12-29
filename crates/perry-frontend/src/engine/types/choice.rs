@@ -8,11 +8,17 @@ use perry_mir::{
 pub(crate) type Decision = domain::Decision<Ty, perry_mir::Carrier<Storage>>;
 pub(crate) type Site = domain::Decision<Ty>;
 pub(crate) type Access = domain::Access<Ty>;
-pub(crate) enum Storage {
-    Typed(pliron::r#type::TypeHandle),
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub(crate) enum Aggregate {
     Record(PropertiesId),
     Tuple(TypeListId),
     Array(Ty),
+}
+
+pub(crate) enum Storage {
+    Typed(pliron::r#type::TypeHandle),
+    Fixed(Aggregate),
     Promise(Ty, Ty),
     Composite(Box<Body>),
 }
@@ -68,9 +74,11 @@ impl TypeTable {
                     }
                 }
                 (_, Some(i)) => match self.kind(Ty::from_refinement(i)) {
-                    TyKind::Object { props, index: None } => Storage::Record(props),
-                    TyKind::Tuple(items) => Storage::Tuple(items),
-                    TyKind::Array(item) => Storage::Array(item),
+                    TyKind::Object { props, index: None } => {
+                        Storage::Fixed(Aggregate::Record(props))
+                    }
+                    TyKind::Tuple(items) => Storage::Fixed(Aggregate::Tuple(items)),
+                    TyKind::Array(item) => Storage::Fixed(Aggregate::Array(item)),
                     TyKind::Promise(value, reason) => Storage::Promise(value, reason),
                     TyKind::WitCarrier(h) => Storage::Typed(h),
                     TyKind::Regex(_) => Storage::Typed(types.regex),
