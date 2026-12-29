@@ -25,7 +25,7 @@ impl Columns {
     }
     pub(crate) open spec fn initial(self,s:Fields)->bool {
         &&& self.valid()
-        &&& forall |n| #[trigger] self.has(n)==s.any(|x:ObjectProp|x.name==n) && self.values(n)==ISet::<Ty>::empty()
+        &&& forall |n| #![trigger self.has(n)] #![trigger self.values(n)] self.has(n)==s.any(|x:ObjectProp|x.name==n) && self.values(n)==ISet::<Ty>::empty()
     }
 }
 impl Record {

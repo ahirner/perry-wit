@@ -596,6 +596,7 @@ impl Log<Fact> {
             let ghost init=initial; if let Initial::List(items)=init {
                 assert(items@.to_set().to_iset() =~= ISet::empty());
             } else if let Initial::Record(r)=init {
+                assert(k matches TyKind::RecordLiteral(id) && r.initial(t.data.props(id)));
                 assert forall |n| #[trigger] r.has(n)==initializes(t,k,Some(n)) && r.values(n)==terms(p,t,xs.take(0),Some(n)) by {}
             }
             assert(initial.accumulated(p,t,k,xs.take(0)));
