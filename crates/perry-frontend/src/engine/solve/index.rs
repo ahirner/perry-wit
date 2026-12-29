@@ -119,6 +119,18 @@ pub(super) enum Evidence {
     Mixed,
 }
 
+impl Evidence {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures forall |k| out==Some(k) <==> #[trigger] self.names(t,k)))]
+    pub(super) fn template(self, t: &TypeTable) -> Option<super::TemplateId> {
+        use crate::engine::types::FuncIdentity;
+        let Self::One(v) = self else { return None };
+        match t.kind(v.ty) {
+            TyKind::Func(FuncIdentity::Capturing(k) | FuncIdentity::Fresh(k)) => Some(k),
+            _ => None,
+        }
+    }
+}
+
 /// Each fact has one stable offset, even when both exact and wildcard lookups need it.
 pub(super) struct Index {
     entries: Log<Fact>,

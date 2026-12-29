@@ -8,7 +8,7 @@ impl Fact {
             Fact::Declare(i,..)=>n.contains(i),
             Fact::Site(a)=>(a.object matches Object::Local(id) ==> m.contains(id)) && n.contains(a.at()),
             Fact::Consume(i,u)=>n.contains(i) && match u {
-                Use::Copy(j)|Use::Builtin(_,j)|Use::Unary(_,j)=>n.contains(j),
+                Use::Copy(j)|Use::Callable(j)|Use::Builtin(_,j)|Use::Unary(_,j)=>n.contains(j),
                 Use::Binary(_,r,j)=>n.contains(r) && n.contains(j),
                 Use::Select(k,_,p)=>n.contains(p.slot()) && (k matches Key::Computed(j) ==> n.contains(j)),
                 Use::Name(o,_,p)=>n.contains(p.slot()) && (o matches Object::Local(a) ==> m.contains(a)),
@@ -42,6 +42,7 @@ pub(super) open spec fn delivery(t:&TypeTable,u:Use,d:Datum,f:Fact) -> bool {
     match (u,d) {
         (Use::Copy(t),Datum::Descriptor(p,n)) => f==Fact::Declare(t,p,n),
         (Use::Copy(t),Datum::Value(_)) => f==Fact::Publish(t,d),
+        (Use::Callable(i),Datum::Value(v)) => (t.form(v.ty) is Func) && f==Fact::Publish(i,d),
         (Use::Builtin(key,out),Datum::Value(v)) =>
             f matches Fact::Publish(i,d) && i==out && builtin(t,v,key,d),
         (Use::Unary(op,out),Datum::Value(v)) =>

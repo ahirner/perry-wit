@@ -3,7 +3,7 @@ verus! {
 use crate::site::{Action,Operation,Route,Wire,Crossing};
 use crate::root::RegisterPlan;
 use crate::fact::{Facts,advance,closed,frontier,incremental,facts};
-broadcast use {crate::law::charge,crate::law::after,vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_filter_push,Seq::<_>::lemma_filter_len_push,Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_take_len};
+broadcast use {crate::index::unrelated,crate::law::charge,crate::law::after,vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_filter_push,Seq::<_>::lemma_filter_len_push,Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_take_len};
 type History=Seq<Fact>;
 use crate::index::chooses;
 use crate::index::{partners,deliveries};
@@ -11,8 +11,26 @@ spec fn work(t:&TypeTable,s:History,success:bool)->nat {
     crate::law::total(crate::law::arrivals(s),|a:(History,Fact)|
         if success {deliveries(a.0,a.1,t)} else {partners(a.0,a.1,t).len()})
 }
+pub(super) open spec fn count(d:&Dispatch,b:int)->nat {
+    crate::law::total(d.frames.items@.take(b),|id:crate::TemplateId|d.code@[id.0 as int].callbacks@.len())
+}
+proof fn step(d:&Dispatch,i:int)
+    requires 0<=i<d.frames.items@.len()
+    ensures count(d,i+1)==count(d,i)+d.summary(i).callbacks@.len()
+{assert(d.frames.items@.take(i+1).drop_last() =~=d.frames.items@.take(i));}
+proof fn more(d:&Dispatch,i:int,n:int)
+    requires 0<=i<=n<=d.frames.items@.len()
+    ensures count(d,n)>=count(d,i)
+    decreases n-i
+{ if i<n {step(d,n-1);more(d,i,n-1);} }
 impl Transfer {
-    pub(super) closed spec fn facts(self)->Facts { facts(self.index@) }
+    pub(super) closed spec fn history(self)->History { self.index@ }
+    pub(super) open spec fn facts(self)->Facts { facts(self.history()) }
+    pub(super) open spec fn steady(self,z:Self)->bool {
+        &&& self.history()==z.history()
+        &&& forall |t:&TypeTable| #[trigger] self.valid(t) ==> z.valid(t)
+        &&& forall |i:Slot,r:Reader| self.listens(i,r) ==> #[trigger] z.listens(i,r)
+    }
     pub(super) closed spec fn valid(self,t:&TypeTable)->bool {
         &&& self.ready.sound() && self.index.valid(t) && hash_map_inv(&self.readers)
         &&& forall |k:(u32,u32)| self.readers@.contains_key(k) ==> (#[trigger] self.readers@[k])@.no_duplicates()
@@ -23,9 +41,27 @@ impl Transfer {
         &&& z.index.probes()+work(t,self.index@,true)+remaining==self.index.probes()+work(t,z.index@,true)+budget
         &&& if done { crate::index::rescan(self.index@.len(),z.index@.len(),self.observing,extra) } else {extra==0}
     }
+    pub(super) closed spec fn pending(self)->ISet<Reader>{self.ready@}
+    pub(super) closed spec fn jobs(self)->nat{self.ready.order().len()}
+    pub(super) open spec fn at(self,i:Slot)->Evidence{crate::index::evidence(crate::index::published(self.history(),i))}
+    pub(super) closed spec fn looked(self,z:Self,i:Slot,r:Evidence)->bool {
+        self.index@==z.index@ && self.readers==z.readers && self.ready==z.ready && self.observing==z.observing && r==self.at(i)
+    }
+    spec fn subscribed(self,z:Self,i:Slot,r:Reader)->bool {
+        &&& self.index==z.index && self.ready==z.ready && self.observing==z.observing
+        &&& forall |t:&TypeTable| #[trigger] self.valid(t) ==> z.valid(t)
+        &&& forall |j:Slot,s:Reader| #![trigger z.listens(j,s)] #![trigger z.readers@[j.0]@.contains(s)] z.listens(j,s) <==> (j==i && s==r) || self.listens(j,s)
+    }
+    pub(super) open spec fn armed(self,d:&Dispatch,k:u32,h:usize)->bool {
+        let r=Reader::Callback(InstanceId(k),h);
+        self.pending().contains(r) && self.listens(InstanceId(k).at(d.summary(k as int).callbacks@[h as int].arguments@[0]),r)
+    }
+    pub(super) open spec fn registered(self,d:&Dispatch,lo:int,i:int,j:nat)->bool {
+        forall |k:u32,h:usize| lo<=k<=i && h<(if k==i {j}else{d.summary(k as int).callbacks@.len()}) ==> #[trigger] self.armed(d,k,h)
+    }
     pub(super) closed spec fn can_take(self)->bool { self.ready.sound() }
     pub closed spec fn initial(self)->bool {(forall |t:&TypeTable| #[trigger] self.valid(t)) && self.observing==0 && self.facts() =~= ISet::empty() && self.ready@ =~= ISet::empty()}
-    spec fn listens(self,i:Slot,r:Reader)->bool {
+    pub(super) closed spec fn listens(self,i:Slot,r:Reader)->bool {
         (i.0.0<self.observing && i.0.1!=u32::MAX && r==Reader::Body(InstanceId(i.0.0))) ||
         (self.readers@.contains_key(i.0) && self.readers@[i.0]@.contains(r))
     }
@@ -35,17 +71,24 @@ impl Transfer {
             _=>false,
         })
     }
+    pub(super) open spec fn alerts(self,z:Self)->bool {
+        forall |i:Slot,r:Reader| #[trigger] self.listens(i,r) ==>
+            z.listens(i,r) && (z.pending().contains(r) || self.at(i)==z.at(i))
+    }
     spec fn informs(self,z:Self)->bool {
+        &&& self.alerts(z)
         &&& self.observing==z.observing && self.readers==z.readers && self.ready@<=z.ready@
         &&& forall |i:Slot,r:Reader| self.listens(i,r) ==>
             #[trigger] z.ready@.contains(r) || #[trigger] self.evidence(i)==z.evidence(i)
     }
-    pub(super) closed spec fn start(self,t:&TypeTable)->bool { self.valid(t) && closed(t,self.facts()) }
+    pub(super) open spec fn start(self,t:&TypeTable)->bool { self.valid(t) && closed(t,self.facts()) }
     pub(super) closed spec fn saturated(self,z:Self,q:Agenda,t:&TypeTable)->bool {
         z.valid(t) && self.informs(z) && crate::index::invalidates(self.index@,z.index@,t,self.observing,z.ready@) && self.cost(z,q.size(),0,t,true) && incremental(t,self.facts(),q@,z.facts())
             && crate::index::once(z.index@,t,self.index@.len() as int)
     }
     pub(super) closed spec fn scheduled(self,z:Self,out:Option<Reader>)->bool {
+        &&& self.index==z.index && self.observing==z.observing && self.readers==z.readers
+        &&& forall |t:&TypeTable| #[trigger] self.valid(t) ==> z.valid(t)
         &&& z.facts() =~= self.facts() && z.ready.sound() && self.ready.fifo(z.ready,out)
     }
     pub(super) closed spec fn observed(self,z:Self,i:Slot,r:Reader,t:&TypeTable,a:Seq<Ty>,out:Evidence)->bool {
@@ -98,12 +141,23 @@ impl Transfer {
             (exists |k:bool| #[trigger] chooses::<I>(self.index@,at,t,n,candidate,k))
         }
     }
+    pub(super) open spec fn stale(self,d:&Dispatch,i:u32,j:usize)->bool {
+        i<d.frames.items@.len() && j<d.summary(i as int).callbacks@.len() && !self.linked(d,i,j)
+    }
+    pub(super) open spec fn linked(self,d:&Dispatch,i:u32,j:usize)->bool{
+        let targets=d.frames.callbacks@;
+        let target=targets[(i,j)].0;
+        let pos=d.summary(i as int).callbacks@[j as int].arguments@[0];
+        &&& targets.contains_key((i,j)) && target<d.frames.items@.len()
+        &&& self.at(InstanceId(i).at(pos)).names(d.types,d.frames.items@[target as int])
+    }
     spec fn delivered<I:Interner>(self,i:int,d:&Dispatch,out:FramePlan)->bool {
         let c=d.summary(i).contract;
         let t=d.types;
         let at=Slot((i as u32,(u32::MAX-2) as u32));
         let el=Slot((i as u32,(u32::MAX-5) as u32));
         let n=requirement(c);
+        &&& forall |j:usize| j<d.summary(i).callbacks@.len() ==> #[trigger] self.linked(d,i as u32,j)
         &&& out.validates(c,t)
         &&& out.receiver==self.receiver(out.owner,out.registers@.len() as int)
         &&& out.captures@.len()==d.summary(i).bindings@.len()

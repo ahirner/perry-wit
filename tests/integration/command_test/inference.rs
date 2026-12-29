@@ -363,6 +363,36 @@ console.log(sample(1), sample(2));
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn retained_observers_share_only_their_own_binding() -> Result<()> {
+    let run = execute(
+        r#"
+function pair() {
+    let n = 1;
+    return { inc: () => ++n, read: () => n };
+}
+function loop() {
+    const saved: (() => number)[] = [];
+    for (let i = 0; i < 5; i++) {
+        const inc = () => ++i;
+        saved.push(() => i);
+        inc();
+        if (i === 3) continue;
+    }
+    return saved;
+}
+const a = pair(), b = pair();
+a.inc();
+const saved = loop();
+console.log(a.read(), b.read(), saved[0](), saved[1](), saved[2]());
+"#,
+    )
+    .await?;
+    assert!(run.ok, "{}", run.stderr);
+    assert_eq!(run.stdout, "2 1 1 3 5\n");
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn callable_instances_preserve_arguments_identity_captures_and_exceptions() -> Result<()> {
     let run = execute(
         r#"

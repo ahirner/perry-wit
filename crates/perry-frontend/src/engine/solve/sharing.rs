@@ -14,22 +14,24 @@ pub(super) fn reusable(code: &[Summary], roots: usize) -> Option<(Vec<bool>, usi
     proof_decl! {reveal(limited);reveal(quota);}
     let mut count = 0usize;
     #[cfg_attr(verus_keep_ghost,verus_spec(invariant graph.valid(),graph.size()==n,
-        graph.links()==edges(code@.take(i as int)),count==limited(graph.links()),
+        graph.links()==edges(code@.take(i as int)),count==limited(sites(code@.take(i as int))),
         forall |k:int| 0<=k<i ==> valid(#[trigger] code@[k],length(code@[k]),code@.len()),
         forall |m:Seq<bool>| #[trigger] graph.admits(m) <==> accepts(code@,m,i as int)
     ))]
     for i in 0..n {
         proof_decl! { assert(code@.take(i+1).drop_last() =~= code@.take(i as int)); }
         let b = &code[i];
-        count = count.saturating_add(b.calls.len());
-        let permitted = b
-            .effects
-            .iter()
-            .position(
-                #[cfg_attr(verus_keep_ghost,verus_spec(r=>ensures r==(*e is Allocate)))]
-                |e: &Effect| -> bool { matches!(e, Effect::Allocate(..)) },
-            )
-            .is_none();
+        count = count
+            .saturating_add(b.calls.len())
+            .saturating_add(b.callbacks.len());
+        let permitted = b.callbacks.is_empty()
+            && b.effects
+                .iter()
+                .position(
+                    #[cfg_attr(verus_keep_ghost,verus_spec(r=>ensures r==(*e is Allocate)))]
+                    |e: &Effect| -> bool { matches!(e, Effect::Allocate(..)) },
+                )
+                .is_none();
         graph.constrain(i, permitted);
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant graph.valid(),graph.size()==n,
             graph.links()==edges(code@.take(i as int))+j,valid(*b,j as nat,code@.len()),
@@ -50,12 +52,12 @@ pub(super) fn reusable(code: &[Summary], roots: usize) -> Option<(Vec<bool>, usi
         assert forall |m:Seq<bool>| #[trigger] accepts(code@,m,code@.len() as int) implies crate::dependencies::subset(m,reuse@) by {
             assert(rules.admits(m));
         }
-        assert forall |i:int| 0<=i<code@.len() implies #[trigger] reuse@[i]==!crate::law::blocked(calls(code@),i)
+        assert forall |i:int| 0<=i<code@.len() implies #[trigger] reuse@[i]==!crate::law::reachable(calls(code@),i)
             by { trace(code@,reuse@,i); }
     }
     let limit = count.saturating_add(roots);
     proof_decl! {
-        let ghost n=edges(code@);
+        let ghost n=sites(code@);
         assert(limit*count<=(roots+n)*n) by(nonlinear_arith) requires limit<=roots+n,count<=n;
         if count>0 && limit==usize::MAX {
             assert(limit*count>=limit) by(nonlinear_arith) requires count>0;
@@ -74,7 +76,7 @@ pub(super) fn same(a: &[Register], b: &[Register]) -> bool {
 #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==identical(*a,*b)))]
 pub(super) fn same_binding(a: &Call, b: &Call) -> bool {
     a.callee == b.callee
-        && a.receiver == b.receiver
-        && a.spread == b.spread
-        && same(&a.arguments, &b.arguments)
+        && a.inputs.receiver == b.inputs.receiver
+        && a.inputs.spread == b.inputs.spread
+        && same(&a.inputs.arguments, &b.inputs.arguments)
 }

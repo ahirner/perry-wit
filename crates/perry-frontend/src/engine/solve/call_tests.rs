@@ -1,6 +1,6 @@
 use super::body::Effect;
 use super::{
-    body::{Call, Summary},
+    body::{Call, Inputs, Summary},
     index::Evidence,
     member::{Member, Port},
     property::Property,
@@ -25,10 +25,12 @@ fn recursive_set_includes_each_back_edge_once() {
         let template = TemplateId(1);
         let site = Call {
             callee: template,
-            arguments: vec![0],
-            spread: None,
-            receiver: None,
-            result: 1,
+            inputs: Inputs {
+                arguments: vec![0],
+                spread: None,
+                receiver: None,
+                result: 1,
+            },
         };
         code.effects.push(Effect::Invoke(0));
         code.calls.push(site);

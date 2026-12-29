@@ -141,7 +141,8 @@ pub(super) fn module<'r>(
                 }
                 ExportDeclaration::Source(name) => (
                     name.clone(),
-                    call.arguments
+                    call.inputs
+                        .arguments
                         .iter()
                         .map(|&r| plan.registers[r as usize].site.storage)
                         .collect(),

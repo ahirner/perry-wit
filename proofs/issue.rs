@@ -69,7 +69,7 @@ impl<'a> Instructions<'a> {
         self.pc==0 && self.dispatch==*d && self.plans==xs && *self.plan==xs@[owner.0 as int] && *self.source==d.summary(owner.0 as int)
     }
     pub(super) closed spec fn valid(self)->bool {
-        self.dispatch.ready() && self.dispatch.planned(self.plans@) && self.plan.owner.0<self.plans@.len() &&
+        self.dispatch.ready() && self.dispatch.resolved() && self.dispatch.planned(self.plans@) && self.plan.owner.0<self.plans@.len() &&
         *self.plan==self.plans@[self.plan.owner.0 as int] && self.pc<=self.source.effects@.len() &&
         *self.source==self.dispatch.summary(self.plan.owner.0 as int)
     }
@@ -79,9 +79,14 @@ impl<'a> Instructions<'a> {
             None=>self.pc==self.source.effects@.len() && z.pc==self.pc,
             Some((i,op))=>i==self.pc && z.pc==i+1 && match op {
                 Effect::Access(q)=>self.source.effects@[i as int] matches Effect::Access(m) && self.plan.addresses(self.dispatch.types,m,q),
-                Effect::Invoke(call)=>self.source.effects@[i as int] matches Effect::Invoke(j) &&
-                    call.call==self.dispatch.at(self.plan.owner.0 as int,j as int) && call.valid() && call.caller==self.plan &&
+                Effect::Invoke(call)=> (match self.source.effects@[i as int] {
+                    Effect::Invoke(j)=>call.call==self.dispatch.at(self.plan.owner.0 as int,j as int),
+                    Effect::Callback(j)=>call.call==self.dispatch.via(self.plan.owner.0 as int,j as int,self.dispatch.frames.callbacks@[(self.plan.owner.0,j)]),
+                    _=>false,
+                }) && call.valid() && call.caller==self.plan &&
                     call.types==self.dispatch.types && *call.callee==self.plans@[call.call.target.0 as int],
+                Effect::Callable(x,y)=>self.source.effects@[i as int]==Effect::Callable(x,y),
+                Effect::Callback(_)=>false,
                 Effect::CheckBinding(r)=>self.source.effects@[i as int]==Effect::CheckBinding(r),
                 Effect::Control(b)=>self.source.effects@[i as int]==Effect::Control(b),
                 Effect::Gather(p,x,y)=>self.source.effects@[i as int]==Effect::Gather(p,x,y),

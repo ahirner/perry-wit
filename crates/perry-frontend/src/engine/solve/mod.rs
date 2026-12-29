@@ -34,7 +34,7 @@ mod tests;
 
 use super::HashMap;
 use super::relation::{InstanceId, Slot};
-use super::types::{Idx, InvocationId, LocalIdx, TemplateId, Ty, TypeTable};
+use super::types::{Idx, LocalIdx, TemplateId, Ty, TypeTable};
 use events::Reader;
 use input::ModuleIndex;
 use kernel::Kernel;

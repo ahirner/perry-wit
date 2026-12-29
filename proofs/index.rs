@@ -116,7 +116,13 @@ spec fn selected(p:Row,accept:spec_fn(Fact)->bool,x:List,y:List) -> bool {
 pub(super) open spec fn arm(f:Fact)->Ty {
     match f { Fact::Publish(_,Datum::Value(v))=>v.ty, _=>Ty::NEVER }
 }
-    pub(super) open spec fn evidence(v:Row)->Evidence {
+    impl Evidence {
+    pub(super) open spec fn names(self,t:&TypeTable,k:crate::TemplateId)->bool {
+        use crate::FuncIdentity::*;
+        self matches Evidence::One(v) && (t.form(v.ty)==TyKind::Func(Capturing(k)) || t.form(v.ty)==TyKind::Func(Fresh(k)))
+    }
+}
+pub(super) open spec fn evidence(v:Row)->Evidence {
         if v.len()==0 {Evidence::Pending} else if v.len()==1 {
             match v[0] {Fact::Publish(_,Datum::Value(x))=>Evidence::One(x),_=>Evidence::Mixed}
         } else {Evidence::Mixed}
@@ -195,7 +201,7 @@ pub(super) open spec fn lifetime(p:Row,o:Object,t:&TypeTable)->(bool,bool) {
     (local(p,o,t,true),local(p,o,t,false))
 }
 broadcast proof fn trace(p:Row,t:&TypeTable,q:Query,x:Node)
-    ensures #[trigger] feasible(p,t,q,x) == !crate::law::blocked(reasons(p,t,q),x)
+    ensures #[trigger] feasible(p,t,q,x) == !crate::law::reachable(reasons(p,t,q),x)
 {
     reveal(reasons);
     let r=reasons(p,t,q);
@@ -351,7 +357,7 @@ pub(super) closed spec fn proposal(log:Row,i:Slot,t:&TypeTable,d:Decision,c:Deci
     }
 }
 pub(super) open spec fn selection(log:Row,i:Slot,t:&TypeTable,n:Need,out:crate::types::Decision,kept:bool)->bool {
-    &&& reachable(log,i,t) == !crate::law::blocked(reasons(log,t,Query::Layout),Node::Slot(i))
+    &&& reachable(log,i,t) == !crate::law::reachable(reasons(log,t,Query::Layout),Node::Slot(i))
     &&& retains(log,i,t,out.storage.present)
     &&& precise(log,i,t,out.storage.present)
     &&& n.boundary(out.access)
@@ -391,6 +397,10 @@ spec fn linked(p:Row,t:&TypeTable,s:Storage,c:Child)->bool {
 pub(super) open spec fn safe(log:Row,i:Slot,t:&TypeTable,storage:Storage)->bool {
     storage matches Storage::Fixed(s) ==> published(log,i).all(|a:Fact| valid_origin(log,a,t,s))
 }
+pub(super) broadcast proof fn unrelated(p:Row,a:Fact,i:Slot)
+    requires !(a matches Fact::Publish(k,_) && k==i)
+    ensures #[trigger] published(p.push(a),i)==published(p,i)
+{}
 pub(super) open spec fn published(log:Row,i:Slot)->Row {
     history(log,Node::Slot(i))
 }
@@ -573,7 +583,7 @@ spec fn maximal(p:Row,t:&TypeTable,m:Posts,b:Seq<bool>,q:Query)->bool {
 proof fn reflects(p:Row,t:&TypeTable,m:Posts,b:Seq<bool>,q:Query,x:Node)
     requires vertices(p,m),maximal(p,t,m,b,q)
     ensures (!(q is Escape) || ids(m,x).len()!=0) ==> policy(m,b,q)(x)==feasible(p,t,q,x),
-        feasible(p,t,q,x)==!crate::law::blocked(reasons(p,t,q),x)
+        feasible(p,t,q,x)==!crate::law::reachable(reasons(p,t,q),x)
 {
     trace(p,t,q,x);
     let candidate=policy(m,b,q);

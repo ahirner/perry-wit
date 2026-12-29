@@ -19,6 +19,7 @@ pub(super) enum Datum {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Use {
     Copy(Slot),
+    Callable(Slot),
     Builtin(Property, Slot),
     Unary(Apply, Slot),
     Binary(Binary, Slot, Slot),
@@ -87,6 +88,13 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
         (Use::Copy(t), Datum::Descriptor(part, key)) => return Some(Declare(t, part, key)),
         (Use::Copy(t), _) => return Some(Publish(t, d)),
         (_, Datum::Descriptor(..)) => return None,
+        (Use::Callable(out), Datum::Value(v)) => {
+            return if matches!(t.kind(v.ty), crate::engine::types::TyKind::Func(_)) {
+                Some(Publish(out, d))
+            } else {
+                None
+            };
+        }
         (Use::Binary(op, r, out), Datum::Value(v)) => {
             let lhs = Operand::of(t.kind(v.ty));
             return Some(Consume(r, Use::Unary(Apply::Right(op, lhs), out)));
@@ -157,7 +165,9 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
             };
             (object, part, k, port)
         }
-        Use::Builtin(..) | Use::Copy(_) | Use::Unary(..) | Use::Binary(..) => return None,
+        Use::Callable(_) | Use::Builtin(..) | Use::Copy(_) | Use::Unary(..) | Use::Binary(..) => {
+            return None;
+        }
     };
     Some(Site(Access {
         object,

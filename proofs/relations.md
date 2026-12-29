@@ -37,19 +37,21 @@ An export adapter validates each input before the call and the result before its
 
 A breadth-first walk appends children to the end of one type vector. The processed prefix determines both the pending suffix and the complete effect sequence. Each step consumes one register. A successful expansion ends with an empty suffix and a copy from the call result to the export result. The original world declaration retains integer widths and ownership for ABI validation.
 
-## Direct specialization
+## Specialization
 
-For the reachable direct-call graph, take the greatest set of bodies that allocate no objects and call only members of that set. Start with allocation sites and propagate exclusion to callers. An allocation inside a wrapper excludes every caller of the wrapper. A cycle with no path to an allocation stays eligible.
+For the reachable direct-call graph, take the greatest set of bodies that allocate no objects and call only members of that set. Start with allocations and indirect calls and propagate exclusion to callers. An allocation inside a wrapper excludes every caller of the wrapper. A cycle that reaches neither stays eligible.
 
 The input index assigns a template ID on first use and queues the definition once. Only reachable templates occupy the summary table. A frame binds one body to one caller and call site. Each callee has one index hint. It can select only an earlier call in the current body. Reuse requires the same eligible callee, receiver, ordered argument registers and spread. Each site keeps its own result edge. Targets appear once in call order. The offset of a frame is the sum of call counts in all preceding frames. Both expansion and effect installation use that offset. A recursive call may target its own frame when the body is eligible, passes the formals unchanged and uses no receiver, spread or rest parameter.
 
-With R root frames and C static call sites, the plan admits at most (R + C)C dispatches. Each consumes one unit, creates at most one frame and performs at most two comparisons of argument vectors. The reverse index contains C edges. Each excluded body visits its callers once. Both outcomes require a valid prefix of the same call relation. Guarded execution requires exhaustion with a call still outstanding. A partially expanded graph supplies no specialization facts. On exhaustion only the root templates and their contracts pass to guarded emission. Guest operations then need dynamic semantics and the WIT boundary still requires validation.
+An indirect call watches its function register, even when it is empty. Each pair of caller and site owns a separate frame. When an observation names one function, the solver binds the entire call and processes the new frames together. This can wake older readers. After the last round, every specialized call must still have a single matching observation. A missing or ambiguous target prevents specialization.
+
+Let R count roots and C count all direct and indirect sites in the input summaries. Each of the direct target vector and the callback table has at most Q = (R + C)C entries. Each entry creates at most one frame. A callback registration consumes budget even when its target is pending. The reverse dependency index stores one edge per direct site. All rounds share one vector of index hints. On exhaustion the compiler discards the partial plan. Guarded execution remains open.
 
 ## Instantiation
 
 A local place is the pair of its frame and register. Four distinct positions name the receiver and exits. Boundary inputs occupy a separate column. An allocation takes the frame and the ordinal of its effect. Reusing the frame preserves identity. Distinct frames cannot share a local or allocation by accident.
 
-A body contributes effects for constants, allocations, assignments, arithmetic and member operations. A call contributes the edges of its binding. For a closed store H, pending inputs Q, body effects B and call edges E, [dispatch](agenda.rs) and [closure](transfer.rs) give the least closed extension of H ∪ Q ∪ B ∪ E. This assumes valid root inputs and resolved summaries. Guarded execution contributes no partial batch.
+A body contributes effects for constants, allocations, assignments, arithmetic and member operations. A call contributes the edges of its binding. For a closed store H, pending inputs Q, body effects B and call edges E, [dispatch](agenda.rs) and [closure](transfer.rs) give the least closed extension of H ∪ Q ∪ B ∪ E. This assumes valid root inputs and resolved summaries. Only a complete plan supplies specialized instructions.
 
 The same [law](law.rs) characterizes a batch, a row of interactions and a record projection. An upper bound contains the output exactly when it contains the initial set and every result required by the relation. This accounts for both missing and spurious effects. Closure preserves any sets of place and object identities covering the inputs.
 

@@ -1,7 +1,7 @@
 use super::{
     Idx, InstanceId, Slot,
     arithmetic::{Apply, Binary as Pair, Expression},
-    body::{Call, Effect, Summary},
+    body::{Call, Effect, Inputs, Summary},
     fact::{Datum, Fact, Use},
     member::{Key, Port},
     property::{Part, Property, Provenance, Value},
@@ -89,13 +89,16 @@ impl Effect {
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires i<u32::MAX,ensures
         forall |f:Fact| #[trigger] self.primary(b,i as int,f) <==> out==Some(f),
-        out is None <==> self is Control || self is Invoke || self is CheckBinding,
+        out is None <==> self is Control || self is Invoke || self is CheckBinding || self is Callback,
         self matches Effect::Compute(e,r) ==> evaluates(out.unwrap(),b,e,r),
         self matches Effect::Counter(_,limit,r) ==> bounded(out.unwrap(),b,limit,r)
     ))]
     fn instantiate(self, b: InstanceId, i: usize) -> Option<Fact> {
         Some(match self {
-            Self::Control(_) | Self::Invoke(_) | Self::CheckBinding(_) => return None,
+            Self::Control(_) | Self::Invoke(_) | Self::CheckBinding(_) | Self::Callback(_) => {
+                return None;
+            }
+            Self::Callable(x, y) => Fact::Consume(b.local(x), Use::Callable(b.local(y))),
             Self::Module(id, port) => {
                 let home = Slot::module(id);
                 match port {
@@ -202,7 +205,8 @@ impl Summary {
 
 pub(super) struct Invocation<'a> {
     pub(super) caller: InstanceId,
-    pub(super) site: &'a Call,
+    pub(super) site: &'a Inputs,
+    pub(super) template: super::TemplateId,
     pub(super) target: InstanceId,
     pub(super) body: &'a Summary,
 }
@@ -242,7 +246,7 @@ impl Invocation<'_> {
     #[cfg_attr(verus_keep_ghost,verus_spec(ensures if repeated {
         generated(old(q)@,final(q)@,|z:Facts|self.returns_to(z)) && final(q).size()==old(q).size()+1
     } else {self.bound(*old(q),*final(q),self.length())}))]
-    fn bind(&self, q: &mut Agenda, repeated: bool) {
+    pub(super) fn bind(&self, q: &mut Agenda, repeated: bool) {
         use Place::*;
         let src = self.caller;
         let dst = self.target;
@@ -284,6 +288,26 @@ pub(super) struct Dispatch<'a> {
 }
 
 impl<'a> Dispatch<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires self.frames.known(self.code@),caller.0<self.frames.items@.len(),
+        j<self.summary(caller.0 as int).callbacks@.len(),target.0<self.frames.items@.len(),
+        returns self.via(caller.0 as int,j as int,target)))]
+    pub(super) fn callback(
+        &self,
+        caller: InstanceId,
+        j: usize,
+        target: InstanceId,
+    ) -> Invocation<'a> {
+        let owner = self.frames.items[caller.index()];
+        let template = self.frames.items[target.index()];
+        Invocation {
+            caller,
+            site: &self.code[owner.index()].callbacks[j],
+            template,
+            target,
+            body: &self.code[template.index()],
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(requires self.ready(),self.frames.valid_site(self.code@,owner.0 as int,j as int),
         first==self.frames.offset(self.code@,owner.0 as int),*site==self.summary(owner.0 as int).calls@[j as int],
         returns self.at(owner.0 as int,j as int)))]
@@ -297,22 +321,22 @@ impl<'a> Dispatch<'a> {
         let target = self.frames.targets[first + j];
         Invocation {
             caller: owner,
-            site,
+            site: &site.inputs,
+            template: site.callee,
             target,
             body: &self.code[site.callee.index()],
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires self.ready(),ensures self.submitted(*old(q),*final(q))))]
-    pub(super) fn submit(&self, q: &mut Agenda) {
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires self.ready(),begin<=self.frames.items@.len(),first==self.frames.offset(self.code@,begin as int),ensures self.submitted(*old(q),*final(q),begin as int)))]
+    pub(super) fn submit(&self, q: &mut Agenda, begin: usize, mut first: usize) {
         q.push(Fact::Publish(
             UNDEFINED,
             Datum::Value(Value::scalar(Ty::VOID)),
         ));
         proof_decl! { let ghost start=q@; self.frames.isolate(self.code@); }
-        let mut first = 0;
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.batch(start,q@,i as nat),first==self.frames.offset(self.code@,i as int)))]
-        for i in 0..self.frames.items.len() {
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.batch(start,q@,begin as int,i as nat),first==self.frames.offset(self.code@,i as int)))]
+        for i in begin..self.frames.items.len() {
             let owner = InstanceId(i as u32);
             let template = self.frames.items[i];
             let body = &self.code[template.index()];

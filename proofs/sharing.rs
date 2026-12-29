@@ -1,21 +1,22 @@
 verus! {
 type Code=Seq<Summary>;
 #[verifier::opaque]
-pub(super) closed spec fn quota(r:nat,c:Code)->nat {(r+edges(c))*edges(c)}
+pub(super) closed spec fn quota(r:nat,c:Code)->nat {(r+sites(c))*sites(c)}
+pub(super) open spec fn sites(c:Code)->nat { crate::law::total(c,|b:Summary|length(b)+b.callbacks@.len()) }
 
 #[verifier::opaque]
 pub(super) open spec fn limited(n:nat)->nat {if n<=usize::MAX {n} else {usize::MAX as nat}}
 pub(super) open spec fn edges(c:Code)->nat{crate::law::total(c,|b:Summary|length(b))}
 broadcast use {Seq::<_>::lemma_take_len,vstd::seq_lib::lemma_seq_contains_after_push};
 pub(super) open spec fn identical(a:Call,b:Call)->bool {
-    a.callee==b.callee && a.receiver==b.receiver && a.spread==b.spread && a.arguments@==b.arguments@
+    a.callee==b.callee && a.inputs.receiver==b.inputs.receiver && a.inputs.spread==b.inputs.spread && a.inputs.arguments@==b.inputs.arguments@
 }
 spec fn valid(b:Summary,n:nat,k:nat)->bool {forall |j:int| 0<=j<n ==> (#[trigger] b.calls@[j]).callee.index()<k}
 pub(super) open spec fn defined(c:Code)->bool {
     forall |i:int,j:int| 0<=i<c.len() && 0<=j<c[i].calls@.len() ==> (#[trigger] c[i].calls@[j]).callee.index()<c.len()
 }
 pub(super) open spec fn length(b:Summary)->nat { b.calls@.len() }
-pub(super) closed spec fn sterile(x:Summary)->bool { forall |i:int| 0<=i<x.effects@.len() ==> !(#[trigger] x.effects@[i] is Allocate) }
+pub(super) closed spec fn sterile(x:Summary)->bool { x.callbacks@.len()==0 && forall |i:int| 0<=i<x.effects@.len() ==> !(#[trigger] x.effects@[i] is Allocate) }
 spec fn follows(b:Summary,m:Seq<bool>,n:int)->bool {
     forall |i:int| 0<=i<n ==> m[(#[trigger] b.calls@[i]).callee.index() as int]
 }
@@ -35,7 +36,7 @@ spec fn calls(c:Code)->crate::law::Rule<int> {
 }
 proof fn trace(c:Code,m:Seq<bool>,i:int)
     requires defined(c),greatest(c,m),0<=i<c.len()
-    ensures m[i]==!crate::law::blocked(calls(c),i)
+    ensures m[i]==!crate::law::reachable(calls(c),i)
 {
     use crate::law::*;
     reveal(calls);
@@ -60,11 +61,11 @@ proof fn trace(c:Code,m:Seq<bool>,i:int)
     }
 }
 pub(super) closed spec fn justified(c:Code,m:Seq<bool>)->bool {
-    greatest(c,m) && forall |i:int| 0<=i<c.len() ==> #[trigger] m[i]==!crate::law::blocked(calls(c),i)
+    greatest(c,m) && forall |i:int| 0<=i<c.len() ==> #[trigger] m[i]==!crate::law::reachable(calls(c),i)
 }
 
 pub(super) closed spec fn permitted(c:Code,t:crate::TemplateId)->bool {
-    !crate::law::blocked(calls(c),t.0 as int)
+    !crate::law::reachable(calls(c),t.0 as int)
 }
 pub(super) proof fn eligible(c:Code,m:Seq<bool>,t:crate::TemplateId)
     requires justified(c,m),t.0<m.len(),m[t.0 as int]

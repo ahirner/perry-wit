@@ -45,15 +45,13 @@ fn merging_equal_layouts_resubscribes_readers_of_the_retired_location() {
     graph.add(left, Value::scalar(Ty::VOID));
     assert_eq!(graph.wave(), [Reader::Body(owner())]);
     assert!(graph.values(right).contains(&Value::scalar(Ty::VOID)));
-    let callback = InvocationId(0);
-    graph
-        .rows
-        .observe(right, Reader::Callback(callback), &types, &mut Vec::new());
+    let callback = Reader::Callback(InstanceId(0), 0);
+    graph.rows.observe(right, callback, &types, &mut Vec::new());
     graph.add(earlier, Value::scalar(Ty::STRING));
     graph.edge(earlier, left);
     let wave = graph.wave();
     assert!(wave.contains(&Reader::Body(owner())));
-    assert!(wave.contains(&Reader::Callback(callback)));
+    assert!(wave.contains(&callback));
     graph.edge(earlier, left);
     assert!(graph.wave().is_empty());
 }
@@ -444,9 +442,9 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
             body::Effect::Access(m) => reads.push(m),
             body::Effect::Invoke(invocation) => {
                 let (call, target) = (invocation.call.site, invocation.call.target);
-                assert_eq!(graph.frames.items[target.index()], call.callee);
+                assert_eq!(graph.frames.items[target.index()], invocation.call.template);
                 calls.push((
-                    program.index.view(call.callee).name,
+                    program.index.view(invocation.call.template).name,
                     results[declared].owner.local(call.result),
                 ));
             }
@@ -654,8 +652,8 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
             }
             Effect::Control(Branch::Continue(_)) => order.push("continue"),
             Effect::Invoke(invocation) => {
-                let (call, target) = (invocation.call.site, invocation.call.target);
-                assert_eq!(graph.frames.items[target.index()], call.callee);
+                let target = invocation.call.target;
+                assert_eq!(graph.frames.items[target.index()], invocation.call.template);
                 order.push("increment");
             }
             Effect::Advance(..) => order.push("step"),
@@ -718,7 +716,7 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
         code: &program.code,
     };
     let layouts = crate::engine::layout::Layouts::new(&ctx);
-    let updated = graph.rows.plan(&dispatch, layouts).unwrap();
+    let updated = graph.rows.plan(&dispatch, layouts).unwrap().unwrap();
     for i in changed {
         assert_eq!(updated[i].captures[0].mode, Mode::Shared);
     }

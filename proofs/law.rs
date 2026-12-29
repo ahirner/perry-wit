@@ -97,30 +97,34 @@ pub open spec fn trail<T>(r: Rule<T>, p: Seq<T>) -> bool {
     forall |i: int| 0 < i < p.len() ==> r(#[trigger] p[i], Some(p[i-1]))
 }
 #[verifier::opaque]
-pub open spec fn blocked<T>(r: Rule<T>, x: T) -> bool {
+pub open spec fn reachable<T>(r: Rule<T>, x: T) -> bool {
     exists |p: Seq<T>| #[trigger] trail(r, p) && p.last() == x
 }
 
-pub proof fn obstruction<T>(r: Rule<T>, x: T)
-    ensures blocked(r, x) == !survives(r, x)
+pub proof fn follow<T>(r: Rule<T>, y: Option<T>, x: T)
+    requires r(x, y), y matches Some(a) ==> reachable(r, a)
+    ensures reachable(r, x)
 {
-    reveal(blocked);
-    let keep = |a: T| !blocked(r, a);
+    reveal(reachable);
+    if let Some(a) = y {
+        let p = choose |p: Seq<T>| trail(r, p) && p.last() == a;
+        assert(trail(r, p.push(x)));
+    } else {
+        assert(trail(r, seq![x]));
+    }
+}
+
+pub proof fn obstruction<T>(r: Rule<T>, x: T)
+    ensures reachable(r, x) == !survives(r, x)
+{
+    reveal(reachable);
+    let keep = |a: T| !reachable(r, a);
     assert forall |a: T, y: Option<T>| #[trigger] r(a, y) && keep(a)
         implies (y matches Some(z) && keep(z)) by {
-        if let Some(b) = y {
-            if blocked(r, b) {
-                let p = choose |p: Seq<T>| trail(r, p) && p.last() == b;
-                assert(trail(r, p.push(a)));
-                assert(blocked(r, a));
-            }
-        } else {
-            assert(trail(r, seq![a]));
-            assert(blocked(r, a));
-        }
+        if y is None || reachable(r, y.unwrap()) { follow(r, y, a); }
     }
     assert(stable(r, keep));
-    if survives(r, x) && blocked(r, x) {
+    if survives(r, x) && reachable(r, x) {
         let m = choose |m: Keep<T>| stable(r, m) && m(x);
         let p = choose |p: Seq<T>| trail(r, p) && p.last() == x;
         let v = p.map_values(m);

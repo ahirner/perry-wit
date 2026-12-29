@@ -40,12 +40,4 @@ macro_rules! id_type {
     };
 }
 
-id_type!(
-    Ty,
-    TemplateId,
-    InvocationId,
-    NameId,
-    PropertiesId,
-    TypeListId,
-    LocalIdx,
-);
+id_type!(Ty, TemplateId, NameId, PropertiesId, TypeListId, LocalIdx,);

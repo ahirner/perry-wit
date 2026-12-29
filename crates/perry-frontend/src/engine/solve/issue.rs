@@ -172,7 +172,7 @@ pub(super) struct Instructions<'a> {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<'a> Instructions<'a> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires dispatch.ready(), dispatch.planned(plans@), owner.0<plans@.len(),
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires dispatch.ready(),dispatch.resolved(),dispatch.planned(plans@), owner.0<plans@.len(),
         ensures out.starts(&dispatch,plans,owner),out.valid()))]
     pub(super) fn new(dispatch: Dispatch<'a>, plans: &'a [FramePlan], owner: InstanceId) -> Self {
         let plan = &plans[owner.index()];
@@ -194,13 +194,20 @@ impl<'a> Instructions<'a> {
         let e = *self.source.effects.get(pc)?;
         self.pc += 1;
         let op = match e {
-            Effect::Invoke(j) => {
-                let call = self.dispatch.invoke(
-                    self.plan.owner,
-                    self.plan.first,
-                    j,
-                    &self.source.calls[j],
-                );
+            Effect::Callable(x, y) => Effect::Callable(x, y),
+            Effect::Invoke(j) | Effect::Callback(j) => {
+                let call = if matches!(e, Effect::Callback(_)) {
+                    let target = *self
+                        .dispatch
+                        .frames
+                        .callbacks
+                        .get(&(self.plan.owner.0, j))
+                        .expect("resolved callback");
+                    self.dispatch.callback(self.plan.owner, j, target)
+                } else {
+                    self.dispatch
+                        .invoke(self.plan.owner, self.plan.first, j, &self.source.calls[j])
+                };
                 let callee = &self.plans[call.target.index()];
                 Effect::Invoke(Applied {
                     call,

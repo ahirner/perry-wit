@@ -13,7 +13,7 @@ use crate::engine::{
         property::Provenance,
     },
 };
-use perry_mir::{self as mir, site::Wire};
+use perry_mir::{self as mir, PlironResultExt, site::Wire};
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{builtin::op_interfaces::SymbolOpInterface, context::Context, op::Op};
 
@@ -69,7 +69,7 @@ pub(super) fn body(
     let mut regs = Registers::new(ctx, block, plan, summary)?;
     let adapter = matches!(function.entry, Entry::Adapter);
     let arguments = if adapter {
-        &summary.calls[0].arguments
+        &summary.calls[0].inputs.arguments
     } else {
         &summary.parameters
     };
@@ -178,6 +178,20 @@ pub(super) fn body(
                     _ => unimplemented!("nonlocal transfer"),
                 }
             }
+            Effect::Callable(x, r) => {
+                let v = regs.read(block, ctx, x)?;
+                let v = if plan.registers[x as usize].optional {
+                    value::put(
+                        block,
+                        mir::UnwrapOp::receiver(ctx, v, || None).to_diag(ctx)?,
+                        ctx,
+                    )
+                } else {
+                    v
+                };
+                regs.store(r, checked(ctx, v, plan.registers[r as usize].site.storage)?);
+            }
+            Effect::Callback(_) => unreachable!(),
             Effect::CheckBinding(r) => regs.check(block, ctx, r)?,
             Effect::Module(..) => {}
             Effect::Control(..) => unreachable!(),

@@ -124,7 +124,7 @@ proof fn evaluate(b:InstanceId,e:Expression,r:Register)
 impl Effect {
     pub(super) open spec fn defined(self,n:nat)->bool {
         match self {
-            Effect::Control(_)|Effect::Invoke(_)=>true,
+            Effect::Control(_)|Effect::Invoke(_)|Effect::Callback(_)=>true,
             Effect::CheckBinding(r)=>r<n,
             Effect::Compute(e,r)=>r<n && match e {
                 Expression::Inspect(x)|Expression::Print(_,x)|Expression::Unary(_,x)|Expression::Numeric(x)|Expression::Narrow(_,x)=>x<n,
@@ -133,7 +133,7 @@ impl Effect {
                 Expression::Math(_,a,b)=>(a matches Some(r) ==> r<n) && (b matches Some(s) ==> s<n),
                 Expression::DateNow|Expression::Magnitude(_)=>true,
             },
-            Effect::Gather(_,x,y)|Effect::Advance(_,x,y)=>x<n && y<n,
+            Effect::Callable(x,y)|Effect::Gather(_,x,y)|Effect::Advance(_,x,y)=>x<n && y<n,
             Effect::Counter(x,k,r)=>x<n && r<n && k.1<n,
             Effect::Module(id,p)=>id<u32::MAX && match p { Port::Read(r)|Port::Write(r)=>r<n },
             Effect::Copy(x,y)=>x<n && (y matches Place::Local(k) ==> k<n) && !(y is Undefined),
@@ -152,7 +152,8 @@ impl Effect {
     }
     pub(super) open spec fn primary(self,b:InstanceId,i:int,f:Fact)->bool {
         match self {
-            Effect::Control(_)|Effect::Invoke(_)|Effect::CheckBinding(_)=>false,
+            Effect::Control(_)|Effect::Invoke(_)|Effect::CheckBinding(_)|Effect::Callback(_)=>false,
+            Effect::Callable(x,y)=>f==Fact::Consume(b.at(x),Use::Callable(b.at(y))),
             Effect::Compute(e,r)=>f==Fact::calculate(b,e,r),
             Effect::Gather(_,x,y)|Effect::Advance(_,x,y)=>f==Fact::Consume(b.at(x),Use::Copy(b.at(y))),
             Effect::Module(id,p)=>match p {
@@ -170,7 +171,7 @@ impl Effect {
 pub(super) open spec fn valid(e:Seq<Effect>,n:nat)->bool {
     e.len()<=u32::MAX && forall |i:int| 0<=i<e.len() ==> (#[trigger] e[i]).defined(n)
 }
-impl Call {
+impl Inputs {
     pub(super) open spec fn defined(self,size:nat)->bool {
         &&& self.arguments@.len()<=usize::MAX/4 && self.result<size
         &&& self.spread matches Some(i) ==> i<size
@@ -192,7 +193,7 @@ impl Invocation<'_> {
         let a=self.site.arguments@.len();
         if self.body.rest is Some && a>p {a} else {p}
     }
-    spec fn bundle(self,n:nat,z:Facts)->bool {
+    pub(super) open spec fn bundle(self,n:nat,z:Facts)->bool {
         let c=self.caller.env();
         let d=self.target.env();
         let a=self.site.arguments@;
@@ -211,11 +212,11 @@ impl Invocation<'_> {
         }
         &&& forall |i:int| p.len()<=i<n ==> sends(self.caller.at(#[trigger] a[i]),self.target.at(self.body.rest.unwrap()))
     }
-    spec fn returns_to(self,z:Facts)->bool {
+    pub(super) open spec fn returns_to(self,z:Facts)->bool {
         z.contains(Fact::Consume((self.target.env())(Place::Result),Use::Copy(self.caller.at(self.site.result))))
     }
-    spec fn connects(self,n:nat,z:Facts)->bool {self.returns_to(z) && self.bundle(n,z)}
-    spec fn bound(self,q:Agenda,r:Agenda,n:nat)->bool {
+    pub(super) open spec fn connects(self,n:nat,z:Facts)->bool {self.returns_to(z) && self.bundle(n,z)}
+    pub(super) open spec fn bound(self,q:Agenda,r:Agenda,n:nat)->bool {
         let a=self.site.arguments@.len();
         let extra=if self.site.spread is Some {
             (if n>a {n-a} else {0})+(self.body.rest is Some) as int
@@ -261,7 +262,7 @@ impl Summary {
 
     pub(super) closed spec fn seeds(self,n:nat)->nat {
         let xs=self.effects@.take(n as int);
-        xs.filter(|e:Effect| !(e is Control || e is Invoke || e is CheckBinding)).len()+xs.filter(|e:Effect|e.response(InstanceId(0)) is Some).len()
+        xs.filter(|e:Effect| !(e is Control || e is Invoke || e is CheckBinding || e is Callback)).len()+xs.filter(|e:Effect|e.response(InstanceId(0)) is Some).len()
     }
     pub(super) open spec fn instantiated(self,owner:InstanceId,n:nat,z:Facts)->bool {
         forall |i:int,f:Fact| 0<=i<n && #[trigger] self.effects@[i].produces(owner,i,f) ==> z.contains(f)
@@ -274,19 +275,33 @@ impl Summary {
     pub(super) open spec fn defined(self)->bool {
         &&& self.ordered() && self.requests@.len()<=LOCAL_LIMIT && valid(self.effects@,self.requests@.len())
         &&& forall |i:int| 0<=i<self.effects@.len() ==> (#[trigger] self.effects@[i] matches Effect::Invoke(j) ==> j<self.calls@.len())
+        &&& forall |i:int| 0<=i<self.effects@.len() ==> (#[trigger] self.effects@[i] matches Effect::Callback(j) ==> j<self.callbacks@.len())
+        &&& forall |j:int| 0<=j<self.callbacks@.len() ==> (#[trigger] self.callbacks@[j]).defined(self.requests@.len()) && self.callbacks@[j].arguments@.len()>0
         &&& self.parameters@.len()<=usize::MAX/4
         &&& forall |i:int| 0<=i<self.parameters@.len() ==> #[trigger] self.parameters@[i]<self.requests@.len()
         &&& self.rest matches Some(r) ==> r<self.requests@.len()
-        &&& forall |j:int| 0<=j<self.calls@.len() ==> (#[trigger] self.calls@[j]).defined(self.requests@.len())
+        &&& forall |j:int| 0<=j<self.calls@.len() ==> (#[trigger] self.calls@[j]).inputs.defined(self.requests@.len())
     }
 }
 impl<'a> Dispatch<'a> {
     pub(super) open spec fn summary(self,i:int)->Summary {
         self.code@[self.frames.items@[i].0 as int]
     }
+    pub(super) open spec fn via(self,i:int,j:int,k:InstanceId)->Invocation<'a> {
+        Invocation{caller:InstanceId(i as u32),site:&self.summary(i).callbacks@[j],template:self.frames.items@[k.0 as int],target:k,body:&self.summary(k.0 as int)}
+    }
+    pub(super) open spec fn assigned(self,i:u32,j:usize)->bool {
+        let map=self.frames.callbacks@;
+        map.contains_key((i,j)) && map[(i,j)].0<self.frames.items@.len()
+    }
+    pub(super) open spec fn resolved(self)->bool {
+        &&& vstd::std_specs::hash::hash_map_inv(&self.frames.callbacks)
+        &&& forall |i:u32,j:usize| #![trigger self.assigned(i,j)] #![trigger self.frames.callbacks@.contains_key((i,j))]
+            i<self.frames.items@.len() && j<self.summary(i as int).callbacks@.len() ==> self.assigned(i,j)
+    }
     pub(super) open spec fn at(self,i:int,j:int)->Invocation<'a> {
         let k=self.frames.target(self.code@,i,j).0 as int;
-        Invocation{caller:InstanceId(i as u32),site:&self.summary(i).calls@[j],target:InstanceId(k as u32),body:&self.summary(k)}
+        Invocation{caller:InstanceId(i as u32),site:&self.summary(i).calls@[j].inputs,template:self.summary(i).calls@[j].callee,target:InstanceId(k as u32),body:&self.summary(k)}
     }
     spec fn calls(self,i:int,n:nat,z:Facts)->bool {
         forall |j:int| 0<=j<n ==> (#[trigger] self.at(i,j)).connects(self.at(i,j).length(),z)
@@ -296,12 +311,12 @@ impl<'a> Dispatch<'a> {
             z.contains(Fact::Consume(Slot((i as u32,(u32::MAX-2) as u32)),Use::Select(Key::Fixed(Property::Element),
                 Part::Data,Port::Read(Slot((i as u32,(u32::MAX-5) as u32))))))
     }
-    spec fn includes(self,i:int,n:nat,z:Facts)->bool {
+    pub(super) closed spec fn includes(self,i:int,n:nat,z:Facts)->bool {
         let s=self.summary(i);
         self.requested(i,z) && s.instantiated(InstanceId(i as u32),s.effects@.len(),z) && self.calls(i,n,z)
     }
-    spec fn batch(self,q:Facts,r:Facts,n:nat)->bool {
-        generated(q,r,|z:Facts|forall |i:int| 0<=i<n ==> #[trigger] self.includes(i,self.summary(i).calls@.len(),z))
+    spec fn batch(self,q:Facts,r:Facts,start:int,n:nat)->bool {
+        generated(q,r,|z:Facts|forall |i:int| start<=i<n ==> #[trigger] self.includes(i,self.summary(i).calls@.len(),z))
     }
     pub(super) open spec fn ready(self)->bool {
         &&& self.frames.items@.len()<=u32::MAX+1
@@ -309,8 +324,8 @@ impl<'a> Dispatch<'a> {
         &&& exists |m:Seq<bool>,b| #[trigger] self.frames.expanded(self.code@,m,b,self.frames.items@.len() as int,0) && crate::sharing::justified(self.code@,m)
         &&& forall |i:int| 0<=i<self.code@.len() ==> (#[trigger] self.code@[i]).defined()
     }
-    pub(super) closed spec fn submitted(self,q:Agenda,z:Agenda)->bool {
-        self.frames.isolated(self.code@) && self.batch(q@.insert(Fact::Publish(UNDEFINED,Datum::Value(Value{ty:Ty::VOID,origin:Provenance::Scalar}))),z@,self.frames.items@.len())
+    pub(super) closed spec fn submitted(self,q:Agenda,z:Agenda,start:int)->bool {
+        self.frames.isolated(self.code@) && self.batch(q@.insert(Fact::Publish(UNDEFINED,Datum::Value(Value{ty:Ty::VOID,origin:Provenance::Scalar}))),z@,start,self.frames.items@.len())
     }
 }
 }

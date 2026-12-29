@@ -3,6 +3,10 @@ use crate::engine::relation::{Place, Register};
 
 pub(super) struct Call {
     pub(super) callee: TemplateId,
+    pub(super) inputs: Inputs,
+}
+
+pub(super) struct Inputs {
     pub(super) arguments: Vec<Register>,
     pub(super) spread: Option<Register>,
     pub(super) receiver: Option<Register>,
@@ -14,6 +18,8 @@ pub(super) enum Effect<M = Member, C = usize, D = Place, E = super::arithmetic::
     Control(Branch),
     CheckBinding(Register),
     Invoke(C),
+    Callback(usize),
+    Callable(Register, Register),
     Copy(Register, D),
     Counter(Register, Limit, Register),
     Gather(ArgumentPart, Register, Register),
@@ -67,4 +73,5 @@ pub(super) struct Summary {
     pub(super) locals: HashMap<LocalId, Register>,
     pub(super) effects: Vec<Effect>,
     pub(super) calls: Vec<Call>,
+    pub(super) callbacks: Vec<Inputs>,
 }

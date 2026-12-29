@@ -101,11 +101,11 @@ impl Kernel {
 
 #[test]
 fn pending_order_for_reactivated_readers() {
-    use super::{InstanceId, InvocationId, Reader};
+    use super::{InstanceId, Reader};
     use perry_mir::worklist::Worklist;
 
     let a = Reader::Body(InstanceId(0));
-    let b = Reader::Callback(InvocationId(0));
+    let b = Reader::Callback(InstanceId(0), 0);
     let mut work = Worklist::default();
     work.insert(a);
     work.insert(b);

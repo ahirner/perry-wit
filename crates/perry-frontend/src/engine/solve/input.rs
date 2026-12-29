@@ -571,16 +571,20 @@ impl<'a, 'h> Input<'a, 'h> {
         }
         let mut arguments = Vec::with_capacity(args.len() + 1);
         let callee = match callee {
-            Expr::FuncRef(id) => self
-                .index
-                .template_of_func(*id)
-                .ok_or_else(|| Diagnostic::internal("missing call template"))?,
+            Expr::FuncRef(id) => Some(
+                self.index
+                    .template_of_func(*id)
+                    .ok_or_else(|| Diagnostic::internal("missing call template"))?,
+            ),
             Expr::LocalGet(id) if self.local(*id).target.is_some() => {
                 let dest = self.local(*id).target.unwrap();
                 arguments.push(self.expr(callee)?);
-                dest
+                Some(dest)
             }
-            _ => unimplemented!("resolve indirect call targets"),
+            _ => {
+                arguments.push(self.expr(callee)?);
+                None
+            }
         };
         let mut spread = None;
         for (expr, expand) in args {
@@ -591,7 +595,10 @@ impl<'a, 'h> Input<'a, 'h> {
             };
             self.body.argument(&mut arguments, &mut spread, at, expand);
         }
-        Ok(self.body.call(callee, arguments, spread))
+        Ok(match callee {
+            Some(target) => self.body.call(target, arguments, spread),
+            None => self.body.callback(arguments, spread),
+        })
     }
 
     fn object<'n>(

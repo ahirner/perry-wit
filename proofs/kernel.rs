@@ -1,25 +1,122 @@
 verus! {
-use crate::sharing;
+use crate::{sharing,law::{reachable,follow,Rule},transfer::count};
+use vstd::std_specs::hash::hash_map_inv;
 type Code=Seq<Summary>;
+spec fn requested(d:&Dispatch,rows:Transfer,begin:usize,reader:Reader,o:InstanceId,j:usize,t:TemplateId)->bool {
+    reader==Reader::Callback(o,j) && o.0<begin && j<d.summary(o.0 as int).callbacks@.len() &&
+    !d.frames.callbacks@.contains_key((o.0,j)) && t.0<d.code@.len() &&
+    rows.at(o.at(d.summary(o.0 as int).callbacks@[j as int].arguments@[0])).names(d.types,t)
+}
+struct Cut {
+    frames:Frames, agenda:Agenda, log:Seq<crate::fact::Fact>, begin:int, left:nat,
+}
+struct Policy<'a> {
+    code:&'a [Summary], types:&'a TypeTable, mask:Seq<bool>, roots:nat, budget:nat,
+}
+impl<'a> Policy<'a> {
+    spec fn dispatch(self,f:Frames)->Dispatch<'a> { Dispatch{frames:&f,types:self.types,code:self.code} }
+    spec fn fits(self,f:Frames)->bool {
+        &&& f.targets@.len()<=self.budget && f.callbacks@.len()<=self.budget
+        &&& self.roots<=f.items@.len()<=self.roots+f.targets@.len()+f.callbacks@.len()
+        &&& f.items@.len()<=u32::MAX+1
+    }
+    spec fn wave(self,a:Cut,b:Cut,s:Transfer,q:Agenda,w:Transfer,r:Transfer)->bool {
+        let d=self.dispatch(b.frames);
+        &&& b.begin==b.frames.items@.len() && b.agenda.size()==0 && d.ready()
+        &&& b.frames.placed(a.frames,self.code@,self.mask,self.roots,self.budget,false)
+        &&& d.submitted(a.agenda,q,a.begin)
+        &&& s.history()==a.log && s.start(self.types) && s.saturated(w,q,self.types)
+        &&& w.steady(r) && r.history()==b.log && r.registered(&d,a.begin,b.begin,0)
+        &&& b.left+count(&d,b.begin)==a.left+count(&d,a.begin)
+    }
+    spec fn slot(self,f:Frames,i:u32,j:usize)->crate::Slot {
+        InstanceId(i).at(self.dispatch(f).summary(i as int).callbacks@[j as int].arguments@[0])
+    }
+    spec fn link(self,a:Cut,b:Cut,i:u32,j:usize)->bool {
+        let d=self.dispatch(b.frames);
+        let id=InstanceId(a.frames.items@.len() as u32);
+        let callee=b.frames.items@[id.0 as int];
+        let call=d.via(i as int,j as int,id);
+        &&& b.begin==a.begin && b.log==a.log && b.left==a.left
+        &&& i<a.begin && j<d.summary(i as int).callbacks@.len()
+        &&& crate::index::evidence(crate::index::published(a.log,self.slot(a.frames,i,j))).names(self.types,callee)
+        &&& !a.frames.callbacks@.contains_key((i,j))
+        &&& b.frames.callbacks@==a.frames.callbacks@.insert((i,j),id)
+        &&& b.frames.items@==a.frames.items@.push(callee) && b.frames.targets==a.frames.targets
+        &&& call.bound(a.agenda,b.agenda,call.length())
+    }
+    spec fn next(self,a:Cut,b:Cut)->bool {
+        self.fits(b.frames) && (
+                (exists |s:Transfer,q:Agenda,w:Transfer,r:Transfer| #[trigger] self.wave(a,b,s,q,w,r)) ||
+                (exists |i:u32,j:usize| #[trigger] self.link(a,b,i,j))
+        )
+    }
+    #[verifier::opaque]
+    spec fn rules(self,start:Kernel)->Rule<Cut> {
+        |b:Cut,p:Option<Cut>| match p {
+            None=>b==start.cut(0,self.budget),
+            Some(a)=>self.next(a,b),
+        }
+    }
+    spec fn covered(self,x:Kernel,i:u32,j:usize)->bool {
+        let p=self.slot(x.frames,i,j);
+        let r=Reader::Callback(InstanceId(i),j);
+        &&& x.rows.listens(p,r)
+        &&& x.rows.pending().contains(r) || x.frames.callbacks@.contains_key((i,j)) ||
+            forall |k:TemplateId| k.0<self.code@.len() ==> !#[trigger] x.rows.at(p).names(self.types,k)
+    }
+    spec fn live(self,start:Kernel,x:Kernel,i:int,left:nat)->bool {
+        let f=x.frames;
+        &&& self.fits(f) && left<=self.budget && f.known(self.code@)
+        &&& hash_map_inv(&f.callbacks) && f.separate(self.roots)
+        &&& f.active(self.code@,self.mask,self.roots,i) && x.rows.start(self.types)
+        &&& left+count(&self.dispatch(f),i)==self.budget
+        &&& reachable(self.rules(start),x.cut(i,left))
+        &&& forall |k:u32,h:usize| k<i && h<self.dispatch(f).summary(k as int).callbacks@.len() ==> #[trigger] self.covered(x,k,h)
+    }
+}
 impl Kernel {
+    spec fn cut(self,i:int,left:nat)->Cut {
+        Cut{frames:self.frames,agenda:self.agenda,log:self.rows.history(),begin:i,left}
+    }
     pub(super) closed spec fn ready(self,c:Code,t:&TypeTable)->bool {
-        &&& self.frames.roots() && self.frames.items@.len()<=u32::MAX && self.rows.start(t)
+        &&& self.frames.roots() && 0<self.frames.items@.len()<=u32::MAX && self.rows.start(t)
+        &&& hash_map_inv(&self.frames.callbacks)
         &&& self.frames.known(c) && sharing::defined(c) && c.len()<=u32::MAX+1
         &&& forall |i:int| 0<=i<c.len() ==> (#[trigger] c[i]).defined()
     }
     #[verifier::opaque]
-    spec fn run<I:Interner>(self,z:Self,code:&[Summary],t:&TypeTable,q:Agenda,w:Transfer,out:Option<Closure>)->bool {
-        let d=Dispatch{frames:&z.frames,types:t,code};
-        &&& d.ready() && z.agenda.size()==0
-        &&& d.submitted(self.agenda,q) && self.rows.saturated(w,q,t)
-        &&& out matches Some(Closure::Specialized(xs)) && w.handoff::<I>(z.rows,&d,xs@) && d.planned(xs@)
+    spec fn issued<I:Interner>(self,z:Self,p:Policy,w:Transfer,xs:Seq<FramePlan>,left:nat)->bool {
+        let d=p.dispatch(z.frames);
+        &&& p.live(self,Kernel{frames:z.frames,rows:w,agenda:z.agenda},z.frames.items@.len() as int,left)
+        &&& d.ready() && d.resolved() && z.agenda.size()==0 && w.pending()==ISet::empty()
+        &&& w.handoff::<I>(z.rows,&d,xs) && d.planned(xs)
+    }
+    spec fn obstruction(self,z:Self,p:Policy)->bool {
+        let f=z.frames;
+        let d=p.dispatch(f);
+        ||| f.targets@.len()==p.budget || f.items@.len()>=u32::MAX || f.callbacks@.len()==p.budget
+        ||| count(&d,f.items@.len() as int)>p.budget
+        ||| exists |i:u32,j:usize| #[trigger] z.rows.stale(&d,i,j) &&
+             (f.callbacks@.contains_key((i,j)) || forall |k:TemplateId| k.0<p.code@.len() ==> !#[trigger] z.rows.at(p.slot(f,i,j)).names(p.types,k))
+    }
+    spec fn sealed<I:Interner>(self,z:Self,c:&[Summary],t:&TypeTable,xs:Seq<FramePlan>)->bool {
+        let n=self.frames.items@.len();
+        let limit=sharing::limited(sharing::quota(n,c@));
+        exists |p:Policy,w:Transfer,left:nat| p.code==c && p.types==t &&
+                p.roots==n && p.budget==limit && sharing::justified(c@,p.mask) &&
+                #[trigger] self.issued::<I>(z,p,w,xs,left)
     }
     pub(super) closed spec fn completed<I:Interner>(self,z:Self,c:&[Summary],t:&TypeTable,out:Option<Closure>)->bool {
-        &&& z.frames.placed(self.frames,c@,out==Some(Closure::Guarded))
-        &&& if out==Some(Closure::Guarded) {
-            self.agenda==z.agenda && self.rows==z.rows
-        } else {
-            exists |q:Agenda,w:Transfer| #[trigger] self.run::<I>(z,c,t,q,w,out)
+        let n=self.frames.items@.len();
+        let limit=sharing::limited(sharing::quota(n,c@));
+        match out {
+            Some(Closure::Specialized(xs))=>self.sealed::<I>(z,c,t,xs@),
+            Some(Closure::Guarded)=>exists |m:Seq<bool>| {
+                let p=Policy{code:c,types:t,mask:m,roots:n,budget:limit};
+                #[trigger] sharing::justified(c@,m) && p.fits(z.frames) && self.obstruction(z,p)
+            },
+            None=>false
         }
     }
 }
