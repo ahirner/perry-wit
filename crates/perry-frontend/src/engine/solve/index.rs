@@ -295,6 +295,7 @@ impl Index {
             Storage::Fixed(shape) => self.supports(slot, t, *shape, checks),
             _ => true,
         };
+        proof_decl! { assert(kept==retains(self@,slot,t,d.storage.present)); }
         if !kept {
             d = t.generalize(need, d);
         }

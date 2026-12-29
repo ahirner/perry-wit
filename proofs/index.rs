@@ -92,11 +92,42 @@ pub(super) open spec fn arm(f:Fact)->Ty {
             match v[0] {Fact::Publish(_,Datum::Value(x))=>Evidence::One(x),_=>Evidence::Mixed}
         } else {Evidence::Mixed}
     }
+/// A slot can only keep native references to objects whose entire write graph is consistent.
+enum Node { Slot(Slot), Object(Object) }
+type Policy=spec_fn(Node)->bool;
+spec fn intrinsic(t:&TypeTable,x:Ty)->Option<Aggregate> {
+    use crate::TyKind::*;
+    match t.form(x) {
+        Array(y)=>Some(Aggregate::Array(y)),
+        Tuple(r)=>Some(Aggregate::Tuple(r)),
+        Object{props,index:None}=>Some(Aggregate::Record(props)),
+        _=>None,
+    }
+}
+spec fn respects(p:Row,t:&TypeTable,f:Fact,keep:Policy)->bool {
+    match f {
+        Fact::Publish(i,Datum::Value(v))=>crate::member::identity(v) matches Some(o) ==> {
+            &&& keep(Node::Slot(i)) ==> keep(Node::Object(o))
+            &&& keep(Node::Object(o)) ==> (intrinsic(t,v.ty) matches Some(s) ==> permits(p,o,t,s))
+        },
+        Fact::Site(w)=>w.port is Write && keep(Node::Object(w.object)) ==> keep(Node::Slot(w.at())),
+        _=>true,
+    }
+}
+spec fn coherent(p:Row,t:&TypeTable,keep:Policy)->bool {
+    forall |i:int| 0<=i<p.len() ==> respects(p,t,#[trigger] p[i],keep)
+}
+pub(super) closed spec fn reachable(p:Row,i:Slot,t:&TypeTable)->bool {
+    exists |keep:Policy| #[trigger] coherent(p,t,keep) && keep(Node::Slot(i))
+}
+pub(super) open spec fn retains(p:Row,i:Slot,t:&TypeTable,s:Storage)->bool {
+    safe(p,i,t,s) && (s is Fixed || s is Composite ==> reachable(p,i,t))
+}
 pub(super) open spec fn selection(log:Row,i:Slot,t:&TypeTable,n:Need,free:Seq<bool>,out:crate::types::Decision,kept:bool)->bool {
-    &&& safe(log,i,t,out.storage.present)
+    &&& retains(log,i,t,out.storage.present)
     &&& exists |s:Seq<Ty>,d:crate::types::Decision|
         #[trigger] t.decided(s,n,free,d) && s.to_set()==alternatives(log,i,t) &&
-        kept==safe(log,i,t,d.storage.present) && out==if kept {d} else {t.general(n,d)}
+        kept==retains(log,i,t,d.storage.present) && out==if kept {d} else {t.general(n,d)}
 }
 pub(super) open spec fn safe(log:Row,i:Slot,t:&TypeTable,storage:Storage)->bool {
     storage matches Storage::Fixed(shape) ==> (
