@@ -7,6 +7,7 @@ mod calls;
 mod classes;
 mod compare;
 mod declared;
+mod effects;
 mod escape;
 mod eval;
 mod exception;
@@ -18,12 +19,12 @@ use exception::PayloadUse;
 mod exports;
 mod expr;
 mod facts;
+mod heap;
 mod instances;
 mod ir;
 mod member_writes;
 mod members;
 mod methods;
-mod origins;
 mod promises;
 mod protocol;
 mod runtime;
@@ -38,30 +39,29 @@ use super::boundary::{
 use super::builtins;
 use super::types::{
     Access, BoxedId, Callee, CaptureOwner, ClassId, ClassInstId, Collection, DispatcherId,
-    FuncIdentity, Idx, IdxVec, InstanceId, InvocationId, Item, Layout, LocId, LocalIdx,
+    FuncIdentity, Idx, IdxVec, InstanceId, Item, Layout, LocId, LocalIdx,
     LocationSpan, ObjectProp, Pool, Read, Rebinding, TemplateId, Ty, TyKind, TypeContext,
     TypeTable, element, parameters, placed,
 };
 use crate::{
     Absence, hir_compat,
-    narrowing::{Delivery, Execution, Guards},
+    narrowing::Guards,
     shapes::{self, Declarations},
 };
 pub(crate) use facts::ProgramFlags;
 mod events;
-use events::{DynamicSource, Fact, Flag, Point};
+use effects::{Effects, Write};
+use events::{DynamicSource, Fact, Flag};
 use facts::Facts;
 pub(crate) use ir::*;
 use layouts::ArgumentKey;
-use locations::Locations;
-use origins::{Origins, Provenance, Selector, Value};
 use perry_hir::{
     ir::{CompareOp, Expr, LogicalOp, Stmt},
     types::{LocalId, Type as HirType},
 };
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
-use property::Change;
+use property::{Change, Probe};
 pub(super) use property::Property;
 pub(crate) use protocol::{IteratorTargets, Runtime};
 pub(crate) use runtime::GeneratedCalls;
@@ -70,7 +70,6 @@ use rustc_hash::FxHashMap as HashMap;
 pub(crate) use sites::Invocation;
 pub(super) use sites::PropertyCall;
 mod property;
-use property::Write;
 use writes::Writes;
 
 const INSTANCE_BUDGET: u16 = 256;
@@ -224,7 +223,6 @@ pub(crate) fn solve<'h, 'r: 'h>(
 }
 
 mod scheduling;
-use events::Reader;
 
 use scheduling::Worklist;
 
@@ -260,7 +258,9 @@ struct Solver<'h, 'a> {
     dynamic_pending: Vec<Ty>,
     helpers: Helpers,
     collapsed_locals: IdxVec<LocalIdx, Option<LocId>>,
-    observations: origins::Observations,
+    operands: expr::Operands,
+    heap: heap::Heap<'h>,
+    effects: Effects,
     guards: Guards<'h>,
     writes: Writes,
     inst_sites: IdxVec<InstanceId, InstanceSites>,
@@ -268,8 +268,6 @@ struct Solver<'h, 'a> {
     collapsed_closures: BitSet,
 
     class_insts: IdxVec<ClassInstId, ClassInst>,
-    /// The variables that a class captures, by class and environment slot.
-    class_captures: HashMap<(ClassId, u32), LocId>,
     class_index: HashMap<(ClassId, ArgumentKey), ClassInstId>,
     type_bindings: IdxVec<InstanceId, declared::Arguments<'h>>,
     names: names::NamedTypes<'h>,
@@ -278,7 +276,7 @@ struct Solver<'h, 'a> {
     generated_calls: GeneratedCalls,
     /// Whether the program stores a dynamic value in a property, a descriptor or a prototype.
     places_dynamic: bool,
-    raised: Value,
+    raised: Ty,
 }
 
 pub(crate) fn attach_inst_chain(
@@ -386,13 +384,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             collapsed_locals: index.locals.rows.filled(None),
             guards: Default::default(),
             writes: Writes::default(),
-            observations: Default::default(),
+            operands: Default::default(),
+            heap: Default::default(),
+            effects: Effects::default(),
             inst_sites: IdxVec::default(),
             inst_superseded: BitSet::default(),
             collapsed_closures: BitSet::default(),
 
             class_insts: IdxVec::default(),
-            class_captures: HashMap::default(),
             class_index: HashMap::with_capacity_and_hasher(16, Default::default()),
             type_bindings: IdxVec::default(),
             names: Default::default(),
@@ -400,7 +399,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             function_ids: super::function_ids::FunctionIds::after(index.max_func_id),
             generated_calls: GeneratedCalls::default(),
             places_dynamic: false,
-            raised: Value::pending(Ty::BOTTOM),
+            raised: Ty::BOTTOM,
         }
     }
 
@@ -475,7 +474,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Access::Changed(ty) = access {
                     self.forward_payload(ty);
                     self.box_slots(ty);
-                    if self.dynamic_types.remove(ty.index()) {
+                    if self.dynamic_types.remove(ty.index()) | self.follow_object(ty) {
                         self.make_dynamic(ty);
                     }
                 }
@@ -656,22 +655,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.enqueue(id);
                 }
             } else if self.inst_superseded.insert(idx) {
-                self.facts.origins.retire_instance(id);
                 retired = true;
             }
         }
         if retired {
-            let origins = &self.facts.origins;
-            self.facts
-                .subscriptions
-                .retain(|reader| live.contains(reader.site(origins).0.index()));
+            (self.facts.subscriptions).retain(|reader| live.contains(reader.index()));
         }
-        self.facts.include_callbacks(&mut self.worklist);
     }
 
     fn enqueue(&mut self, inst: InstanceId) {
         if !self.inst_superseded.contains(inst.index()) {
-            self.worklist.insert(Reader::Body(inst));
+            self.worklist.insert(inst);
         }
     }
 
@@ -761,9 +755,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
         }
-        if !changed {
-            changed = self.settle_references();
-        }
         self.sync();
         changed || !self.worklist.is_empty() || !self.facts.pending.is_empty()
     }
@@ -776,15 +767,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         let prev_inst_count = self.instances.len();
         let prev_loc_count = self.facts.len();
         let prev_object_count = self.types.object_count();
-        let origin_sizes = self.facts.origins.sizes();
+        let calls = self.effects.len();
         self.sync();
         self.facts.subscriptions.changed = false;
         let observed = self.facts.subscriptions.count();
         let mut readers = Worklist::default();
         for id in self.instances.ids().filter(|id| live.contains(id.index())) {
-            readers.insert(Reader::Body(id));
+            readers.insert(id);
         }
-        self.facts.include_callbacks(&mut readers);
         let mut wave = std::collections::VecDeque::new();
         readers.drain(&mut wave);
         for reader in wave {
@@ -800,9 +790,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 "fixed-point check spawned a new instance",
             ));
         }
-        if self.facts.origins.sizes() != origin_sizes {
+        if self.effects.len() != calls {
             return Err(Diagnostic::internal(
-                "fixed-point check extended the origin graph",
+                "fixed-point check linked a call",
             ));
         }
         if self.facts.len() != prev_loc_count || self.types.object_count() != prev_object_count {

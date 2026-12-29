@@ -60,7 +60,7 @@ impl<'h> Solver<'h, '_> {
         if let Some(Layout::Tuple(fields)) = self.types.layout(ty) {
             for (i, item) in items.iter().enumerate() {
                 let slot = self.types.ty_slice(fields)[i];
-                self.record_coercion(s.inst, item, self.operand(item).ty, slot);
+                self.record_coercion(s.inst, item, self.operand(item), slot);
             }
         }
         self.record_site(s.inst, expr, SiteResolution::ResultType(ty));

@@ -1,7 +1,32 @@
 //! Expression, property, collection-constructor, and object-spread evaluation.
 use super::*;
-use crate::engine::types::{Fitting, PropertiesId};
+use crate::engine::types::{ExprIdx, Fitting, PropertiesId};
 use crate::source::constructors;
+
+/// The types of the expressions that the body under evaluation has run.
+#[derive(Default)]
+pub(super) struct Operands {
+    types: IdxVec<ExprIdx, Option<Ty>>,
+    evaluated: Vec<ExprIdx>,
+}
+
+impl Operands {
+    fn get(&self, index: ExprIdx) -> Ty {
+        self.types.get(index).copied().flatten().unwrap_or(Ty::BOTTOM)
+    }
+
+    fn set(&mut self, index: ExprIdx, ty: Ty) {
+        if self.types.slot(index).replace(ty).is_none() {
+            self.evaluated.push(index);
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        for index in self.evaluated.drain(..) {
+            self.types[index] = None;
+        }
+    }
+}
 
 impl<'h, 'a> Solver<'h, 'a> {
     /// The objects of the declared record types that the literal can have, and the one that it
@@ -107,6 +132,49 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(self.literal_type(expr).unwrap_or(ty))
     }
 
+    /// The type that `expr` evaluated to in the body under evaluation.
+    pub(super) fn operand(&self, expr: &Expr) -> Ty {
+        let index = self.index.expressions.index(expr);
+        index.map_or(Ty::BOTTOM, |index| self.operands.get(index))
+    }
+
+    pub(super) fn complete_value(&mut self, owner: InstanceId, expr: &'h Expr, mut ty: Ty) -> Ty {
+        let Some(index) = self.index.expressions.index(expr) else {
+            return ty;
+        };
+        if ty != Ty::BOTTOM {
+            self.record_effects(owner, index, expr, ty);
+        }
+        if !self.index.in_runtime(self.instances[owner].template)
+            && self.array_annotation(ty)
+            && self.reconfigured_array(owner, ty)
+        {
+            self.push_element(ty, Ty::DYNAMIC);
+            self.record_coercion(owner, expr, ty, Ty::DYNAMIC);
+            let entry = self.inst_sites[owner].entry(index, SiteEntry::default);
+            // A list has no storage for sparse items.
+            if matches!(
+                expr,
+                Expr::Array(..) | Expr::ArraySpread(_) | Expr::New { .. }
+            ) {
+                entry.resolution = Some(SiteResolution::ResultType(Ty::DYNAMIC));
+            } else {
+                entry.protocol = true;
+            }
+            ty = Ty::DYNAMIC;
+        }
+        self.note_receiver(owner, expr, ty);
+        self.operands.set(index, ty);
+        ty
+    }
+
+    fn reconfigured_array(&mut self, reader: InstanceId, array: Ty) -> bool {
+        let length = Property::Field(self.types.intern_name("length"));
+        [Property::Element, length]
+            .into_iter()
+            .any(|key| self.changed(reader, array, Probe::Descriptor(key)))
+    }
+
     pub(super) fn literal_type(&mut self, expr: &Expr) -> Option<Ty> {
         Some(match expr {
             Expr::String(text) => self.types.literal(self.ctx, text),
@@ -156,15 +224,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         expr: &'h Expr,
         expected: Option<Ty>,
     ) -> Result<Ty> {
-        Ok(self.eval_operand(s, expr, expected)?.ty)
-    }
-
-    pub(super) fn eval_operand(
-        &mut self,
-        s: &mut EvalState,
-        expr: &'h Expr,
-        expected: Option<Ty>,
-    ) -> Result<Value> {
         self.eval_with(s, expr, expected, |_, value| Ok(value))
     }
 
@@ -173,14 +232,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         s: &mut EvalState,
         expr: &'h Expr,
         expected: Option<Ty>,
-        consume: impl FnOnce(&mut Self, Value) -> Result<R>,
+        consume: impl FnOnce(&mut Self, Ty) -> Result<R>,
     ) -> Result<R> {
         let site = self.index.expressions.index(expr);
-        let previous_site = self
-            .facts
-            .subscriptions
-            .active_site
-            .replace((s.inst, site.map(Point::Expression)));
+        let previous_site = (self.facts.subscriptions.active).replace((s.inst, site));
         if let Some(site) = site
             && let Some(entry) = self.inst_sites[s.inst].get_mut(site)
         {
@@ -199,11 +254,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.make_dynamic(ty);
             }
             let value = self.complete_value(s.inst, expr, ty);
-            self.record_function(s.inst, expr, value.ty);
+            self.record_function(s.inst, expr, value);
             consume(self, value)
         });
         s.current_span = previous;
-        self.facts.subscriptions.active_site = previous_site;
+        self.facts.subscriptions.active = previous_site;
         if let Some(site) = site {
             self.finish_writes(s.inst, site, expr);
         }
@@ -253,14 +308,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             let held = self.read_local_value(s.inst, local?)?;
             (self.types.names_object(held)).then(|| self.declared_type(held))
         });
-        let stored = self.eval_operand(s, value, context)?;
+        let stored = self.eval_expected(s, value, context)?;
         if let Some(local) = local {
             self.store_local(s, local, stored, declared)?;
             if let Some(held) = self.read_local_value(s.inst, local) {
-                self.record_coercion(s.inst, value, stored.ty, held);
+                self.record_coercion(s.inst, value, stored, held);
             }
         }
-        Ok(stored.ty)
+        Ok(stored)
     }
 
     fn explicit_local(&mut self, inst: InstanceId, local: LocalIdx) -> Option<Ty> {
@@ -272,11 +327,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         s: &mut EvalState,
         lidx: LocalIdx,
-        stored: Value,
+        val_ty: Ty,
         declared: Option<Ty>,
     ) -> Result<()> {
-        let val_ty = stored.ty;
-        self.bind_value(s.inst, lidx, stored);
         let Some(existing) = self.read_local_value(s.inst, lidx) else {
             return Ok(());
         };
@@ -494,16 +547,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                     "structuredClone requires one argument",
                 ));
             };
-            let input = self.eval_operand(s, source, None)?;
-            let native = self.types.kind(input.ty).is_array();
-            self.plan_runtime_call(s.inst, Runtime::CloneData)?;
-            self.box_function(s.inst, source, input.ty);
+            let input = self.eval_expr(s, source)?;
+            let native = self.types.kind(input).is_array();
+            self.plan_runtime_call(s.inst, Runtime::CloneData, &[(source, input)])?;
+            self.box_function(s.inst, source, input);
             if native {
-                self.record_site(s.inst, expr, SiteResolution::TypedArray(input.ty));
-            } else if input.ty == Ty::DYNAMIC {
+                self.record_site(s.inst, expr, SiteResolution::TypedArray(input));
+            } else if input == Ty::DYNAMIC {
                 self.record_site(s.inst, expr, SiteResolution::DynamicData(DataSource::Clone));
             }
-            return Ok(input.ty);
+            return Ok(input);
         }
         if let Some(call) = SourceCall::of(expr)
             && !(matches!(expr, Expr::New { .. }) && self.referenced_class(expr).is_some())
@@ -527,7 +580,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::StaticFieldSet { value, .. } => match self.index.expressions.static_field(expr) {
                 Some((local, Some(_))) => {
                     self.initialize_binding(s, local, Some(value))?;
-                    Ok(self.operand(value).ty)
+                    Ok(self.operand(value))
                 }
                 Some((local, None)) => self.assign_binding(s, Some(local), value),
                 None => {
@@ -549,7 +602,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Expr::RefreshClassExprCaptures { class_value, .. } = expr {
                     self.eval_expr(s, class_value)?;
                 }
-                self.eval_captures(s, expr, captures)?;
+                self.eval_captures(s, captures)?;
                 Ok(Ty::VOID)
             }
             Expr::ClassEnvGet { .. } => Ok(Ty::DYNAMIC),
@@ -786,7 +839,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let val_ty = self.eval_expr(s, value)?;
                 if let Some(lidx) = self.index.local_idx(*id) {
                     self.write_local_value(s, lidx, val_ty)?;
-                    self.bind_value(s.inst, lidx, self.operand(value));
+                    self.note_initializer(lidx, value);
                 }
                 self.eval_expected(s, body, expected)
             }
@@ -848,7 +901,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if stripped == Ty::DYNAMIC || !computed_keys.is_empty() {
                     return Ok(Ty::DYNAMIC);
                 }
-                if let Some(src_props) = self.copy_shape(s.inst, object, stripped) {
+                if let Some(src_props) = self.copy_shape(s.inst, stripped) {
                     let kept: Vec<_> = src_props
                         .into_iter()
                         .filter(|p| {
@@ -1059,7 +1112,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 for expr in sources {
                     self.eval_coerced(s, expr, Ty::DYNAMIC)?;
                 }
-                self.plan_runtime_call(s.inst, Runtime::Assign)?;
+                self.plan_runtime_call(s.inst, Runtime::Assign, &[])?;
                 Ok(Ty::DYNAMIC)
             }
             Expr::Compare {
@@ -1080,7 +1133,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let updated = self.coerce_numeric(s.inst, prev)?;
                 if let Some(local) = self.index.local_idx(*id) {
                     let declared = self.explicit_local(s.inst, local);
-                    self.store_local(s, local, Value::scalar(updated), declared)?;
+                    self.store_local(s, local, updated, declared)?;
                 }
                 Ok(updated)
             }

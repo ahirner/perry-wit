@@ -144,7 +144,6 @@ impl<'h> Solver<'h, '_> {
             return Ok(object);
         }
         let object = self.types.allocate(None, Ty::OPEN);
-        self.types.list(object);
         self.site_mut(inst, expr)?.object = Some(object);
         Ok(object)
     }
@@ -261,7 +260,6 @@ impl<'h> Solver<'h, '_> {
         self.types.link_equal();
         self.share_records();
         self.sync();
-        self.reconfigure_shared();
         !self.facts.pending.is_empty()
     }
 
@@ -529,5 +527,77 @@ impl<'h> Solver<'h, '_> {
             }
             _ => self.map_children(ty, |solver, slot| solver.described(slot, outer)),
         }
+    }
+
+    pub(super) fn closed_object(
+        &mut self,
+        reader: InstanceId,
+        expr: &'h Expr,
+        props: Vec<ObjectProp>,
+        expected: Option<Ty>,
+    ) -> Result<Ty> {
+        let written = self.types.object(&props, None);
+        let destination = self.destination(expr, &props, expected);
+        let dictionary = destination.is_some_and(|(_, object)| {
+            matches!(self.types.layout(object), Some(Layout::Dictionary(_)))
+        });
+        if !dictionary && self.reflects_fields(reader, expr, &props) {
+            for field in props {
+                self.make_dynamic(field.ty);
+            }
+            self.coerce_fields(reader, expr, Ty::DYNAMIC);
+            return Ok(Ty::DYNAMIC);
+        }
+        let (ty, object) = match destination {
+            Some((ty, object)) => {
+                self.place_at(reader, expr, object);
+                for field in props {
+                    let name = self.types.name_str(field.name).to_owned();
+                    self.write_field(object, Some(&name), field.ty);
+                }
+                (ty, object)
+            }
+            None => match self.types.layout(written) {
+                Some(layout) if !props.is_empty() && !self.types.is_open(written) => {
+                    let object = self.constructed(reader, expr, layout)?;
+                    (object, object)
+                }
+                _ => (written, written),
+            },
+        };
+        self.coerce_fields(reader, expr, object);
+        Ok(ty)
+    }
+
+    fn coerce_fields(&mut self, reader: InstanceId, expr: &'h Expr, object: Ty) {
+        let fields = self.index.expressions.object_fields(expr);
+        for (i, (name, value)) in fields.into_iter().flatten().enumerate() {
+            let slot = match self.types.layout(object) {
+                Some(Layout::Record(props)) => {
+                    let field = self.types.named_field(props, i, name);
+                    field.map(|(_, field)| field.ty)
+                }
+                Some(Layout::Dictionary(item)) => Some(item),
+                _ => Some(object),
+            };
+            if let Some(slot) = slot {
+                self.record_coercion(reader, value, self.operand(value), slot);
+            }
+        }
+    }
+
+    /// Whether a descriptor of the new object can reach one of its fields.
+    fn reflects_fields(&mut self, reader: InstanceId, expr: &Expr, props: &[ObjectProp]) -> bool {
+        let Some(site) = self.index.expressions.index(expr) else {
+            return false;
+        };
+        let Some(object) = (self.inst_sites[reader].get(site)).and_then(|entry| entry.object)
+        else {
+            return false;
+        };
+        let object = self.types.canonical(object);
+        (props.iter()).any(|field| {
+            self.changed(reader, object, Probe::Descriptor(Property::Field(field.name)))
+        })
     }
 }

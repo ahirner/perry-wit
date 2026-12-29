@@ -96,7 +96,7 @@ impl<'h> Solver<'h, '_> {
         library
             && matches!(expr, Expr::Call { callee, .. }
             if hir_compat::member(callee).is_some_and(|(object, _)| {
-                let object = self.operand(object).ty;
+                let object = self.operand(object);
                 object != Ty::DYNAMIC && self.types.layout(object).is_none()
             }))
     }

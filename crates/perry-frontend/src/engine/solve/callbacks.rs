@@ -33,50 +33,46 @@ impl<'h, 'a> Solver<'h, 'a> {
         expr: &'h Expr,
         input: &'h Expr,
     ) -> Result<Ty> {
-        let value = self.eval_operand(s, input, None)?;
+        let value = self.eval_expr(s, input)?;
         let [replacer, space] = hir_compat::stringify_options(expr);
         if replacer.is_some() {
-            self.pass_dynamic(s.inst, input, value.ty);
+            self.pass_dynamic(s.inst, input, value);
         } else {
-            self.read_dynamic(s.inst, input, value.ty);
+            self.read_dynamic(s.inst, input, value);
         }
         let list = if let Some(arg) = replacer {
-            let item = self.eval_operand(s, arg, None)?;
-            self.record_coercion(s.inst, arg, item.ty, Ty::DYNAMIC);
-            if !self.types.has_func(item.ty)
+            let item = self.eval_expr(s, arg)?;
+            self.record_coercion(s.inst, arg, item, Ty::DYNAMIC);
+            if !self.types.has_func(item)
                 && !matches!(arg, Expr::Closure { .. } | Expr::FuncRef(_))
             {
-                let names = builtins::iterated_element(self.types, item.ty).unwrap_or(Ty::DYNAMIC);
+                let names = builtins::iterated_element(self.types, item).unwrap_or(Ty::DYNAMIC);
                 self.read_listed_keys(s.inst, names);
             }
             item
         } else {
-            Value::scalar(Ty::VOID)
+            Ty::VOID
         };
         let gap = if let Some(arg) = space {
-            let item = self.eval_operand(s, arg, None)?;
-            self.record_coercion(s.inst, arg, item.ty, Ty::DYNAMIC);
+            let item = self.eval_expr(s, arg)?;
+            self.record_coercion(s.inst, arg, item, Ty::DYNAMIC);
             item
         } else {
-            Value::scalar(Ty::VOID)
+            Ty::VOID
         };
         if !self.runs_natively(s.inst)
-            && ![value.ty, list.ty, gap.ty].contains(&Ty::BOTTOM)
-            && (list.ty != Ty::VOID
-                || gap.ty != Ty::VOID
-                || self.operand_may_call(s.inst, input, value.ty, true))
+            && ![value, list, gap].contains(&Ty::BOTTOM)
+            && (list != Ty::VOID
+                || gap != Ty::VOID
+                || self.operand_may_call(s.inst, input, value, true))
         {
-            self.record_runtime_call(
-                s.inst,
-                Runtime::Stringify,
-                &[Value::dynamic(value.origin), list, gap],
-            )?;
+            self.record_runtime_call(s.inst, Runtime::Stringify, &[(input, value)])?;
         }
         let silent = replacer.is_some()
-            || self.types.has_func(value.ty)
+            || self.types.has_func(value)
             || self
                 .types
-                .alternatives(value.ty)
+                .alternatives(value)
                 .iter()
                 .any(|&ty| matches!(ty, Ty::DYNAMIC | Ty::VOID | Ty::SYMBOL));
         Ok(if silent {
@@ -252,7 +248,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             };
             let ty = field.ty;
             let written = if self.types.object_of(stored).is_some() {
-                Some(self.operand(operand).ty).filter(|&ty| ty != Ty::BOTTOM)
+                Some(self.operand(operand)).filter(|&ty| ty != Ty::BOTTOM)
             } else {
                 None
             };

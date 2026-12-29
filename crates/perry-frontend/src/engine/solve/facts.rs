@@ -1,5 +1,4 @@
-use super::origins::{Property, ShapeReads};
-use super::property::Changes;
+use super::property::{Change, Edit, Edits, Probe, Property, Reach};
 pub(super) use super::subscriptions::Subscriptions;
 use super::*;
 use crate::engine::types::Access;
@@ -7,8 +6,7 @@ use std::ops::Index;
 
 #[derive(Default)]
 pub(super) struct Facts {
-    pub(super) values: Locations,
-    pub(super) origins: Origins,
+    pub(super) values: IdxVec<LocId, Ty>,
     pub(super) subscriptions: Subscriptions,
     pub(super) pending: Worklist,
     pub(super) escaping: BitSet,
@@ -18,7 +16,10 @@ pub(super) struct Facts {
     pub(super) identified: BitSet,
     pub(super) assigned: BitSet,
     pub(super) flags: ProgramFlags,
-    pub(super) changes: Changes,
+    /// The edits of the program that other functions can observe.
+    published: Edits,
+    /// The keys under which source code gives an object a property of its own.
+    shadowed: Edits,
     pub(super) reads_constructor: bool,
 }
 
@@ -111,20 +112,37 @@ impl Facts {
         reached
     }
 
-    pub(super) fn modified(&mut self, kind: Change, key: Property) {
-        self.changes
-            .record(kind, key, &mut self.subscriptions, &mut self.pending);
+    pub(super) fn publish(&mut self, reach: Reach, edit: Edit) {
+        (self.published).record(reach, edit, &mut self.subscriptions, &mut self.pending);
     }
 
-    pub(super) fn modified_at(
+    pub(super) fn published(
         &mut self,
         types: &TypeTable,
         reader: InstanceId,
-        kind: Change,
-        key: Property,
+        reach: Reach,
+        probe: Probe,
     ) -> bool {
-        self.changes
-            .observes(types, kind, key, &mut self.subscriptions, reader)
+        (self.published).answer(types, reach, probe, &mut self.subscriptions, reader)
+    }
+
+    pub(super) fn all_published(
+        &mut self,
+        reader: InstanceId,
+        test: impl Fn(Edit) -> bool,
+    ) -> bool {
+        self.published.all(&mut self.subscriptions, reader, test)
+    }
+
+    /// Records that source code gives some object a property that can hide a built-in one.
+    pub(super) fn shadow(&mut self, key: Property) {
+        let edit = (Change::Value, key);
+        (self.shadowed).record(Reach::Named, edit, &mut self.subscriptions, &mut self.pending);
+    }
+
+    pub(super) fn shadows(&mut self, types: &TypeTable, reader: InstanceId, key: Property) -> bool {
+        let probe = Probe::Member(key);
+        (self.shadowed).answer(types, Reach::Named, probe, &mut self.subscriptions, reader)
     }
 
     pub(super) fn add_source(&mut self, source: DynamicSource) {
@@ -145,8 +163,7 @@ impl Facts {
     }
 
     pub(super) fn mark(&mut self, fact: Fact) {
-        self.bump_origin_rev(fact);
-        self.subscriptions.announce(&mut self.pending, fact, None);
+        self.subscriptions.announce(&mut self.pending, fact);
     }
 
     pub(super) fn mark_dynamic(&mut self, template: Option<TemplateId>) {
@@ -179,7 +196,7 @@ impl Facts {
         &mut self,
         values: impl ExactSizeIterator<Item = Ty>,
     ) -> LocationSpan {
-        self.values.append(values)
+        self.values.append_locations(values)
     }
 
     pub(super) fn read_storage(&mut self, reader: impl Into<Option<InstanceId>>, loc: LocId) {
@@ -189,7 +206,7 @@ impl Facts {
     }
 
     pub(super) fn sync(&mut self, accesses: &[Access]) {
-        let reader = self.subscriptions.active_site.map(|(owner, _)| owner);
+        let reader = self.subscriptions.active.map(|(owner, _)| owner);
         for &access in accesses {
             match (access, reader) {
                 (Access::Read(ty), Some(reader)) => {
@@ -214,7 +231,7 @@ impl Facts {
 
     pub(super) fn finish(self, types: &TypeTable) -> ResolvedFacts {
         ResolvedFacts {
-            locations: self.values.types(types),
+            locations: self.values.map(|&ty| types.canonical(ty)),
             escaping_env_templates: self.escaping,
             flags: self.flags,
         }
@@ -225,50 +242,6 @@ impl Index<LocId> for Facts {
     type Output = Ty;
 
     fn index(&self, loc: LocId) -> &Ty {
-        &self.values[loc].ty
-    }
-}
-
-impl Subscriptions {
-    pub(super) fn check_reader(&self, reader: InstanceId) {
-        assert!(matches!(self.active_site,Some((owner,_)) if owner==reader));
-    }
-
-    pub(super) fn read_cache(
-        &mut self,
-        reader: InstanceId,
-    ) -> &mut rustc_hash::FxHashMap<Provenance, ShapeReads> {
-        self.check_reader(reader);
-        &mut self.cache
-    }
-
-    pub(super) fn delivery(&self, fact: Fact) -> Delivery {
-        let (kind, id) = fact.key();
-        match self.rows[kind].get(id) {
-            Some(row) => row.delivery,
-            None => Delivery::Never,
-        }
-    }
-
-    #[inline]
-    pub(super) fn read(&mut self, reader: InstanceId, fact: Fact) -> Delivery {
-        self.subscribe(reader, fact, false)
-    }
-
-    #[inline]
-    pub(super) fn project(&mut self, reader: InstanceId, fact: Fact) -> Delivery {
-        self.subscribe(reader, fact, true)
-    }
-
-    pub(super) fn observed(&self, fact: Fact) -> bool {
-        let (kind, id) = fact.key();
-        match self.rows[kind].get(id) {
-            Some(row) => !row.readers.is_empty(),
-            None => false,
-        }
-    }
-
-    pub(super) fn count(&self) -> usize {
-        self.rows.iter().flatten().map(|r| r.readers.len()).sum()
+        &self.values[loc]
     }
 }

@@ -326,7 +326,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if scalar_equality(a, b, true).is_none() {
                 self.read_dynamic(s.inst, left, l);
                 self.read_dynamic(s.inst, right, r);
-                let args = [left, right].map(|expr| Value::dynamic(self.operand(expr).origin));
+                let args = [(left, l), (right, r)];
                 self.record_runtime_call(s.inst, Runtime::LooseEqual, &args)?;
                 return Ok(Ty::BOOLEAN);
             }

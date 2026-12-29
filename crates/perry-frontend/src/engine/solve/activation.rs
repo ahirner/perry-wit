@@ -384,21 +384,20 @@ impl<'h, 'a> Solver<'h, 'a> {
             return;
         }
         if let Some(expr @ (Expr::WellKnownSymbol(_) | Expr::SymbolFor(_))) = index {
-            self.facts
-                .modified(Change::Protocol, Property::symbol(self.types, expr));
+            let key = Property::symbol(self.types, expr);
+            self.facts.shadow(key);
             return;
         }
         for ty in self.types.alternatives(key).to_vec() {
-            if let Some(key) = Value::pending(ty).computed_key(self.types, self.ctx) {
-                self.facts.modified(Change::Protocol, key);
+            if let Some(key) = Property::computed(self.types, self.ctx, ty) {
+                self.facts.shadow(key);
             }
         }
     }
 
     pub(super) fn protocol_write(&mut self, reader: InstanceId, name: &str) -> bool {
-        let key = origins::Property::Field(self.types.intern_name(name));
-        self.facts
-            .modified_at(self.types, reader, Change::Protocol, key)
+        let key = Property::Field(self.types.intern_name(name));
+        self.facts.shadows(self.types, reader, key)
     }
 
     /// Records that `reader` mutates a dynamic object, unless it is a `runtime.ts` function.
@@ -423,7 +422,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn settle_dynamic(&mut self, reached: Ty) {
         for object in self.types.alternatives(reached).to_vec() {
-            if !self.types.is_listed(object) && !self.private_rows.contains(object.index()) {
+            if !self.private_rows.contains(object.index()) {
                 self.reshape(object, self.dynamic_needs);
             }
         }

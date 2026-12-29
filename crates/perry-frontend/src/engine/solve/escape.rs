@@ -266,9 +266,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 if object {
                     self.dynamic_types.insert(alternative.index());
-                    self.settle_dynamic(alternative);
                 }
                 let kind = self.types.kind(alternative);
+                if kind.refers() {
+                    self.expose(alternative);
+                }
                 let homes = self.direct_homes(kind);
                 converts |= homes.intersects(Homes::of(&[
                     Home::DatePrototype,
@@ -440,7 +442,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         // The global binding helpers receive names the source sites already observed.
         if self.runs_natively(s.inst) {
-            return Ok(self.complete_value(s.inst, object, Ty::DYNAMIC).ty);
+            return Ok(self.complete_value(s.inst, object, Ty::DYNAMIC));
         }
         self.facts.flags.uses_global_this = true;
         let key = match key {
@@ -461,7 +463,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 _ => self.facts.reach(Homes::GLOBAL),
             }
         }
-        Ok(self.complete_value(s.inst, object, Ty::DYNAMIC).ty)
+        Ok(self.complete_value(s.inst, object, Ty::DYNAMIC))
     }
 
     pub(super) fn clear_site(&mut self, inst: InstanceId, expr: &Expr) {
@@ -510,9 +512,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         src_ty: Ty,
         dst_ty: Ty,
     ) {
-        if src_ty == Ty::DYNAMIC {
-            self.constrain_references(self.operand(expr).origin, dst_ty);
-        }
         if self.is_boxed(dst_ty) {
             if matches!(
                 self.types.layout(src_ty),
@@ -533,7 +532,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// `expr` of type `ty`, read as a dynamic value that is not kept, as a serializer or
     /// ToPrimitive reads it. Only guest code that the read calls can hold the value.
     pub(super) fn read_dynamic(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) {
-        if self.is_plain(ty) && !self.operand_may_call(inst, expr, ty, true) {
+        if self.is_plain(inst, ty) && !self.operand_may_call(inst, expr, ty, true) {
             self.make_dynamic(ty);
         } else {
             self.pass_dynamic(inst, expr, ty);
@@ -541,11 +540,15 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     /// Whether neither the value nor anything that it holds is or can have code of its own.
-    pub(super) fn is_plain(&self, ty: Ty) -> bool {
-        !self.types.holds(ty, &mut |types, ty| {
+    pub(super) fn is_plain(&mut self, reader: InstanceId, ty: Ty) -> bool {
+        let mut records = Vec::new();
+        let runs = self.types.holds(ty, &mut |types, ty| {
             let kind = types.kind(ty);
             match kind {
-                TyKind::Layout(Layout::Record(_)) => !types.is_listed(ty),
+                TyKind::Layout(Layout::Record(_)) => {
+                    records.push(ty);
+                    false
+                }
                 TyKind::Layout(layout) => !matches!(
                     layout,
                     Layout::Array(_) | Layout::Tuple(_) | Layout::Dictionary(_)
@@ -553,7 +556,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 TyKind::Union(_) => false,
                 _ => ty == Ty::DYNAMIC || kind.refers(),
             }
-        })
+        });
+        !runs && (records.into_iter()).all(|record| self.copy_shape(reader, record).is_some())
     }
 
     /// `expr` of type `ty` handed to dynamic code: its functions become function objects, and an
@@ -561,9 +565,6 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn pass_dynamic(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) {
         if ty != Ty::BOTTOM {
             self.track_function_escapes(ty, inst);
-            if ty != Ty::DYNAMIC && !self.types.is_function_set(ty) {
-                self.expose(self.operand(expr).origin);
-            }
             self.make_dynamic(ty);
         }
     }

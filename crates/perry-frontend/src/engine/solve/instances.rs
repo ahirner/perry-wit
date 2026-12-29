@@ -48,6 +48,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
+    pub(super) fn request_call(&mut self, req: InstanceReq<'_>) -> Result<(InstanceId, Ty)> {
+        let caller = req.caller;
+        let target = self.request_instance(req)?;
+        let result = match caller {
+            Some(reader) => self.read_slot(reader, self.instances[target].return_loc),
+            None => Ty::BOTTOM,
+        };
+        Ok((target, result))
+    }
+
     pub(super) fn request_instance(&mut self, req: InstanceReq<'_>) -> Result<InstanceId> {
         let InstanceReq {
             witness,
@@ -414,7 +424,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.instance_index.insert(key, inst_id);
         self.inst_sites.push(InstanceSites::default());
         self.generated_calls.register_body();
-        self.facts.origins.scopes.push(Default::default());
+        self.effects.register();
         self.enqueue(inst_id);
         Ok(inst_id)
     }

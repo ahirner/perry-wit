@@ -341,9 +341,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let prototypes = self.receiver_homes(receiver);
         let reached = self.facts.reaches(reader, prototypes);
-        let member = name.map(|name| self.types.intern_name(name));
-        origins::Probe::guarding(self.types, receiver, member, reached)
-            .is_some_and(|probe| self.has_property(reader, self.operand(object).origin, probe))
+        let probe = match name {
+            Some(name) => Probe::Member(Property::Field(self.types.intern_name(name))),
+            None => Probe::Prototype,
+        };
+        reached && self.changed(reader, receiver, probe)
     }
 
     pub(super) fn native_properties(&self, receiver: Ty) -> bool {
@@ -364,11 +366,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn may_inherit_elements(&mut self, reader: InstanceId, object: &Expr) -> bool {
         !self.runs_natively(reader)
-            && self.has_property(
-                reader,
-                self.operand(object).origin,
-                origins::Probe::Prototype(Property::Element),
-            )
+            && self.changed(reader, self.operand(object), Probe::Prototype)
     }
 
     pub(super) fn eval_index(
@@ -536,8 +534,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             Assign(_) | Update { .. } => {
                 let position = key.expression().and_then(hir_compat::tuple_position);
                 let key = position.map_or(Property::Index, Property::item);
-                let write = Selector::Member(property::Part::Data, key);
-                self.reshape(receiver, write.needs(self.types))
+                let needs = property::Needs::of((Change::Value, key), self.types);
+                self.reshape(receiver, needs)
             }
         };
         match access {
@@ -570,7 +568,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let receiver = self.types.strip_nullish(receiver).0;
         let key_type = match key {
             Named(name, _) => self.types.literal(self.ctx, name),
-            Computed(index, _) => self.operand(index).ty,
+            Computed(index, _) => self.operand(index),
         };
         self.write_member(s.inst, receiver, (key, key_type), updated)?;
         Ok(updated)
@@ -785,12 +783,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         let probe = match self.types.read_field(record, name, false) {
             // A write under the name reaches the slot.
             Read::Field(ty) if self.types.may_be_undefined(ty) => {
-                origins::Probe::Prototype(Property::Field(name))
+                Probe::Prototype
             }
-            Read::Absent => origins::Probe::Field(name),
+            Read::Absent => Probe::Member(Property::Field(name)),
             read => return read,
         };
-        let added = self.has_property(inst, self.operand(object).origin, probe);
+        let added = self.changed(inst, record, probe);
         self.types.read_field(record, name, added)
     }
 
@@ -801,11 +799,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .is_some()
             || hir_compat::member(site).is_some_and(|(object, _)| {
                 let key = Property::Field(self.types.intern_name(property));
-                self.has_property(
-                    inst,
-                    self.operand(object).origin,
-                    origins::Probe::Method(key),
-                )
+                self.changed(inst, self.operand(object), Probe::Member(key))
             })
     }
 
@@ -1140,7 +1134,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     is_dynamic = true;
                     continue;
                 }
-                let Some(fields) = self.copy_shape(s.inst, val_expr, stripped) else {
+                let Some(fields) = self.copy_shape(s.inst, stripped) else {
                     is_dynamic |= self.may_be_object(stripped)
                         || self
                             .types

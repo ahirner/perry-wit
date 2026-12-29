@@ -487,7 +487,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(runtime_call) = hir_compat::runtime_call(callee, args) {
                 use hir_compat::RuntimeCall::*;
                 match runtime_call {
-                    ToNumeric(value) => return self.coerce_numeric(s.inst, self.operand(value).ty),
+                    ToNumeric(value) => return self.coerce_numeric(s.inst, self.operand(value)),
                     AppendArraySlot(array, value) => {
                         self.append_slot(s.inst, array, value);
                         return Ok(Ty::VOID);
@@ -522,7 +522,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         }
                         let known = if matches!(runtime_call, NativeArrayIterator) {
                             self.native_sequence(ty)
-                                && !self.iterator_overridden(s.inst, ty, operand)
+                                && !self.iterator_overridden(s.inst, ty)
                                 && !self.may_inherit_elements(s.inst, operand)
                         } else {
                             self.types.kind(ty).typed_array().is_some()
@@ -536,7 +536,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         return Ok(self.fold_bool(s.inst, expr, matches));
                     }
                     CopyArraySlots(first, _) => {
-                        let copy = self.settled(self.operand(first).ty);
+                        let copy = self.settled(self.operand(first));
                         return self.fresh_array(s.inst, expr, copy);
                     }
                     CaptureFree => {
@@ -568,7 +568,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         return Ok(self.fold_bool(s.inst, expr, known));
                     }
                     MapStorage(source) => {
-                        let input = self.operand(source).ty;
+                        let input = self.operand(source);
                         let storage = self.settled(input);
                         let row =
                             builtins::iterated_element(self.types, storage).unwrap_or(Ty::BOTTOM);
@@ -594,7 +594,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         return Ok(self.types.collection(map, &[key, value]));
                     }
                     Iterator(input, view) => {
-                        let source = self.settled(self.operand(input).ty);
+                        let source = self.settled(self.operand(input));
                         let home = view.home();
                         if let Some(view) = builtins::iterator_view(self.types, source, view) {
                             let iterator = self.created(s.inst, expr, view);
@@ -622,7 +622,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         if op == perry_mir::Intrinsic::JsonHasBrand
                             && let [input, Expr::String(class)] = args
                             && let Some(known) =
-                                self.types.instance_test(self.operand(input).ty, class)
+                                self.types.instance_test(self.operand(input), class)
                         {
                             return Ok(self.fold_bool(s.inst, expr, known));
                         }
@@ -761,7 +761,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return self.resource_call(s, call, owner, key);
                 }
                 if matches!(index, Expr::WellKnownSymbol("iterator"))
-                    && !self.iterator_overridden(s.inst, receiver, object)
+                    && !self.iterator_overridden(s.inst, receiver)
                     && let Some(template) =
                         self.member_function(receiver, BuiltinKey::Symbol("iterator"))?
                 {

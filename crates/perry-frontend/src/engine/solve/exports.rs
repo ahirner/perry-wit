@@ -19,7 +19,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         mut pending: hir_compat::ResourceClasses<ClassId>,
     ) -> Result<(InstanceId, Witnesses<'r, ExportRoot>)> {
         let init_inst = self.request_instance(InstanceReq::new(TemplateId::INIT, &[], None))?;
-        self.facts.origins.module = Some(init_inst);
         let mut constructors = HashMap::default();
         let mut bindings = Vec::with_capacity(witnesses.len());
         let mut inputs = Parameters::default();

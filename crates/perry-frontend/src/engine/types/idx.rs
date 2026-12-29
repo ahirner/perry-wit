@@ -13,10 +13,6 @@ use perry_mir::{
 use pliron::context::Context;
 
 mod keys;
-mod words;
-pub(in crate::engine) use words::{LEAF_WORDS, OriginNode, OriginWord};
-mod origin_sets;
-pub(in crate::engine) use origin_sets::OriginSets;
 mod dense;
 pub(crate) use dense::IdxVec;
 pub(in crate::engine) use dense::materialize;
@@ -24,113 +20,6 @@ mod bitmap;
 pub(crate) use bitmap::Bitmap;
 use keys::sealed;
 pub(crate) use keys::*;
-
-/// Nested calls can bind the same keys to different actuals. Each frame
-/// sees only its own bindings and restores the shadowed rows on return.
-/// `current` stores `row.raw() + 1` (`0` = unbound) for aligned 4-byte lookup.
-pub(in crate::engine) struct Scoped<K, I, V> {
-    current: IdxVec<K, u32>,
-    stack: IdxVec<I, (K, u32, V)>,
-}
-
-impl<K, I, V> Default for Scoped<K, I, V> {
-    fn default() -> Self {
-        Self {
-            current: IdxVec::default(),
-            stack: IdxVec::default(),
-        }
-    }
-}
-
-impl<K: Idx, I: sealed::MintIdx + Ord, V> Scoped<K, I, V> {
-    #[inline]
-    pub(in crate::engine) fn start(&self) -> I {
-        self.stack.next_id()
-    }
-
-    /// Return the current frame’s row and whether this call created it.
-    #[inline]
-    pub(in crate::engine) fn bind(
-        &mut self,
-        key: K,
-        start: I,
-        value: impl FnOnce() -> V,
-    ) -> (I, bool) {
-        let slot = self.current.slot(key);
-        let cur = *slot;
-        if cur > start.raw() {
-            return (I::from_usize((cur - 1) as usize), false);
-        }
-        let next = self.stack.next_id();
-        debug_assert!(next.raw() < u32::MAX, "scoped table overflow");
-        *slot = next.raw() + 1;
-        (self.stack.push((key, cur, value())), true)
-    }
-
-    #[inline]
-    pub(in crate::engine) fn at(&mut self, row: I) -> &mut V {
-        &mut self.stack[row].2
-    }
-
-    #[inline]
-    pub(in crate::engine) fn leave(&mut self, start: I) {
-        for (key, previous, _) in self.stack.unwind(start) {
-            self.current[key] = previous;
-        }
-    }
-}
-
-/// Accumulate by word. Only occupied words survive in an interned key.
-#[derive(Default)]
-pub(in crate::engine) struct OriginUnion {
-    words: IdxVec<WordId, u32>,
-    key: Vec<OriginWord>,
-}
-
-impl Extend<OriginWord> for OriginUnion {
-    #[inline]
-    fn extend<T: IntoIterator<Item = OriginWord>>(&mut self, words: T) {
-        for word in words {
-            let bits = self.words.slot(word.index);
-            if *bits == 0 {
-                self.key.push(word);
-            }
-            *bits |= word.bits;
-        }
-    }
-}
-
-impl OriginUnion {
-    pub(in crate::engine) fn start(&mut self) {
-        self.key.clear();
-    }
-
-    #[inline]
-    pub(in crate::engine) fn extend_slice(&mut self, words: &[OriginWord]) {
-        let Some(last) = words.last() else {
-            return;
-        };
-        let need = last.index.index() + 1;
-        if need > self.words.len() {
-            self.words.data.resize(need, 0);
-        }
-        for &word in words {
-            let bits = &mut self.words[word.index];
-            if *bits == 0 {
-                self.key.push(word);
-            }
-            *bits |= word.bits;
-        }
-    }
-
-    pub(in crate::engine) fn finish(&mut self) -> &[OriginWord] {
-        for word in &mut self.key {
-            word.bits = std::mem::take(&mut self.words[word.index]);
-        }
-        self.key.sort_unstable_by_key(|word| word.index.index());
-        &self.key
-    }
-}
 
 pub(crate) type VariantCase = (shapes::TypeName, Option<Ty>);
 
@@ -260,7 +149,6 @@ span_type!(
     EnvFieldSpan,
     CaptureSpan,
     LocationSpan,
-    KeySpan,
 );
 
 impl<T> IdxVec<LocId, T> {

@@ -54,7 +54,8 @@ impl Runtime {
     }
 }
 
-use super::protocol::{CallSite, Sites, at};
+use super::heap::Inputs;
+use super::protocol::{Sites, at};
 use crate::engine::types::ExprIdx;
 use std::collections::BTreeMap;
 
@@ -96,12 +97,13 @@ impl<'h> Solver<'h, '_> {
         &mut self,
         caller: InstanceId,
         function: Runtime,
-    ) -> Result<(CallSite, InstanceId)> {
+        operands: &[(&Expr, Ty)],
+    ) -> Result<()> {
         let site = self.generated_site(caller);
-        let target = self.resolve_runtime(caller, function)?;
+        let target = self.resolve_runtime(caller, function, &Inputs::plain(operands))?;
         self.generated_calls.by_body[caller]
-            .insert((super::protocol::position(site.1), function as u32), target);
-        Ok((site, target))
+            .insert((super::protocol::position(site), function as u32), target);
+        Ok(())
     }
 
     /// Whether `caller` runs with native operations in place of runtime calls: a function of the
@@ -121,14 +123,12 @@ impl<'h> Solver<'h, '_> {
         &mut self,
         caller: InstanceId,
         function: Runtime,
-        operands: &[Value],
+        operands: &[(&Expr, Ty)],
     ) -> Result<()> {
         if self.runs_natively(caller) {
             return Ok(());
         }
-        let (site, target) = self.plan_runtime_call(caller, function)?;
-        self.apply_generated(site, function, target, operands);
-        Ok(())
+        self.plan_runtime_call(caller, function, operands)
     }
 
     pub(super) fn plan_property_calls(&mut self) -> Result<()> {
@@ -170,7 +170,7 @@ impl<'h> Solver<'h, '_> {
 
     pub(super) fn plan_copy(&mut self, caller: InstanceId, excludes: bool) -> Result<()> {
         if excludes || self.facts.has_source(caller, DynamicSource::BoxedCall) {
-            self.plan_runtime_call(caller, Runtime::CopyProperties)?;
+            self.plan_runtime_call(caller, Runtime::CopyProperties, &[])?;
         }
         Ok(())
     }
@@ -211,7 +211,7 @@ impl<'h> Solver<'h, '_> {
                 | Runtime::DefineProperties
                 | Runtime::Create
         ) {
-            self.plan_runtime_call(caller, function)?;
+            self.plan_runtime_call(caller, function, &[])?;
             if let (Runtime::DefineProperty | Runtime::ReflectDefineProperty, [_, key, ..]) =
                 (function, operands)
             {
@@ -227,11 +227,7 @@ impl<'h> Solver<'h, '_> {
             (Runtime::ToPrimitive, [value, ..]) => std::slice::from_ref(value),
             (_, args) => args,
         };
-        let args = operands
-            .iter()
-            .map(|(expr, _)| Value::dynamic(self.operand(expr).origin))
-            .collect::<Vec<_>>();
-        self.record_runtime_call(caller, function, &args)
+        self.record_runtime_call(caller, function, operands)
     }
 
     pub(super) fn native_sequence(&self, ty: Ty) -> bool {
@@ -241,15 +237,8 @@ impl<'h> Solver<'h, '_> {
             || kind.typed_array().is_some()
     }
 
-    pub(super) fn iterator_overridden(
-        &mut self,
-        caller: InstanceId,
-        source: Ty,
-        operand: &Expr,
-    ) -> bool {
-        let origin = self.operand(operand).origin;
-        origins::Probe::protocol(self.types, source, self.iterator_key)
-            .is_some_and(|probe| self.has_property(caller, origin, probe))
+    pub(super) fn iterator_overridden(&mut self, caller: InstanceId, source: Ty) -> bool {
+        self.changed(caller, source, Probe::Member(self.iterator_key))
     }
 
     /// Infer the yielded element and register the guest protocol where iteration can call it.
@@ -278,7 +267,7 @@ impl<'h> Solver<'h, '_> {
             _ => source,
         };
         let element = self.iterated_item(read);
-        let mut overridden = self.iterator_overridden(caller, source, operand);
+        let mut overridden = self.iterator_overridden(caller, source);
         if let TyKind::Union(arms) = self.types.kind(source) {
             for id in self.types.items(arms) {
                 if let Some(view) = self.types.kind(self.types[id]).iterator_view() {
@@ -297,12 +286,7 @@ impl<'h> Solver<'h, '_> {
                     || self
                         .facts
                         .has_source(caller, DynamicSource::DynamicIterable)
-                    || self.facts.modified_at(
-                        self.types,
-                        caller,
-                        Change::Protocol,
-                        self.iterator_key,
-                    ))
+                    || self.facts.shadows(self.types, caller, self.iterator_key))
         {
             self.plan_iteration(caller)?;
         }
@@ -368,7 +352,7 @@ impl<'h> Solver<'h, '_> {
                     .is_none_or(|ty| self.operand_may_call(caller, value, ty, converts))
             });
         }
-        if self.is_plain(ty) {
+        if self.is_plain(caller, ty) {
             return converts
                 && (self.conversion_changed(caller) || self.protocol_write(caller, "toJSON"));
         }
@@ -475,10 +459,8 @@ impl<'h> Solver<'h, '_> {
     }
 
     fn conversion_changed(&mut self, reader: InstanceId) -> bool {
-        let primitive =
-            origins::Property::symbol(self.types, &Expr::WellKnownSymbol("toPrimitive"));
-        self.facts
-            .modified_at(self.types, reader, Change::Protocol, primitive)
+        let primitive = Property::symbol(self.types, &Expr::WellKnownSymbol("toPrimitive"));
+        self.facts.shadows(self.types, reader, primitive)
             || events::CONVERSION_KEYS
                 .into_iter()
                 .any(|key| self.protocol_write(reader, key))

@@ -1,0 +1,202 @@
+//! What a function can write, for itself and for its callers.
+use super::property::{Change, Edit, Property};
+use super::{IdxVec, InstanceId, LocalId, Ty};
+use crate::engine::types::ExprIdx;
+
+/// The object that a write changes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Place {
+    /// The object that the type names.
+    Object(Ty),
+    /// What the caller passes for a parameter of unknown type.
+    Parameter(u32),
+    Receiver,
+    /// An object that the function created itself.
+    Fresh,
+    /// Any object that dynamic code can hold.
+    Dynamic,
+}
+
+/// What a write stores.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Stored {
+    /// The slot has received the value.
+    Placed,
+    Type(Ty),
+    Parameter(u32),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Write {
+    Edit(Place, Edit, Stored),
+    Local(LocalId),
+    /// Code that this function does not know can run and change anything that it can reach.
+    Reentry,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Actual {
+    pub(super) place: Place,
+    /// The property that the argument names as a key.
+    pub(super) key: Property,
+    pub(super) stored: Stored,
+}
+
+impl Actual {
+    pub(super) const UNKNOWN: Self = Self {
+        place: Place::Dynamic,
+        key: Property::Any,
+        stored: Stored::Type(Ty::DYNAMIC),
+    };
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct Call {
+    pub(super) caller: InstanceId,
+    /// The expression that waits for the call. A later job runs a call without one.
+    pub(super) site: Option<ExprIdx>,
+    pub(super) callee: InstanceId,
+    pub(super) receiver: Place,
+    pub(super) args: Vec<Actual>,
+}
+
+impl Call {
+    fn actual(&self, position: u32) -> Actual {
+        match self.args.get(position as usize) {
+            Some(&actual) => actual,
+            None => Actual::UNKNOWN,
+        }
+    }
+
+    /// What `write` of the callee changes for the caller.
+    pub(super) fn import(&self, write: Write) -> Option<Write> {
+        let Write::Edit(place, (change, key), stored) = write else {
+            return Some(write);
+        };
+        let place = match place {
+            Place::Fresh => return None,
+            Place::Parameter(position) => self.actual(position).place,
+            Place::Receiver => self.receiver,
+            Place::Object(_) | Place::Dynamic => place,
+        };
+        let key = match key {
+            Property::Argument(position) => self.actual(position).key,
+            _ => key,
+        };
+        let stored = match stored {
+            Stored::Parameter(position) => self.actual(position).stored,
+            _ => stored,
+        };
+        Some(Write::Edit(place, (change, key), stored))
+    }
+}
+
+/// Beyond this many writes, a function stands for code that can change anything.
+const DISTINCT_WRITES: usize = 64;
+
+impl Write {
+    /// Whether the write changes what the caller chooses, which unknown code cannot stand for.
+    fn supplied(self) -> bool {
+        matches!(self, Self::Edit(Place::Parameter(_) | Place::Receiver, ..))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Summary {
+    writes: Vec<Write>,
+    callers: Vec<usize>,
+}
+
+impl Summary {
+    fn stands_for(&self, write: Write) -> bool {
+        !write.supplied() && self.writes.contains(&Write::Reentry)
+    }
+
+    fn insert(&mut self, write: Write) {
+        if write == Write::Reentry {
+            self.writes.retain(|held| held.supplied());
+        }
+        self.writes.push(write);
+    }
+}
+
+/// The writes of every function, which cover those of the functions that it calls.
+#[derive(Default)]
+pub(super) struct Effects {
+    functions: IdxVec<InstanceId, Summary>,
+    calls: Vec<Call>,
+}
+
+impl Effects {
+    pub(super) fn register(&mut self) {
+        self.functions.push(Summary::default());
+    }
+
+    pub(super) fn writes(&self, function: InstanceId) -> &[Write] {
+        &self.functions[function].writes
+    }
+
+    pub(super) fn call(&self, id: usize) -> &Call {
+        &self.calls[id]
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.calls.len()
+    }
+
+    /// Adds a write to `function` and to its callers, and lists what each of them writes.
+    pub(super) fn include(
+        &mut self,
+        function: InstanceId,
+        write: Write,
+        added: &mut Vec<(InstanceId, Write)>,
+    ) {
+        let mut pending = vec![(function, write)];
+        while let Some((function, write)) = pending.pop() {
+            let summary = &mut self.functions[function];
+            if summary.writes.contains(&write) {
+                continue;
+            }
+            added.push((function, write));
+            if summary.stands_for(write) {
+                continue;
+            }
+            let write = if summary.writes.len() >= DISTINCT_WRITES && !write.supplied() {
+                Write::Reentry
+            } else {
+                write
+            };
+            summary.insert(write);
+            for &id in &summary.callers {
+                let call = &self.calls[id];
+                if let Some(write) = call.import(write) {
+                    pending.push((call.caller, write));
+                }
+            }
+        }
+    }
+
+    /// Lets the caller write what the callee writes. `site` lists the calls of one expression.
+    pub(super) fn link(
+        &mut self,
+        call: Call,
+        site: &mut Vec<usize>,
+        added: &mut Vec<(InstanceId, Write)>,
+    ) -> bool {
+        if site.iter().any(|&id| self.calls[id] == call) {
+            return false;
+        }
+        let id = self.calls.len();
+        site.push(id);
+        let (caller, callee) = (call.caller, call.callee);
+        self.calls.push(call);
+        self.functions[callee].callers.push(id);
+        for at in 0..self.functions[callee].writes.len() {
+            let write = self.functions[callee].writes[at];
+            if let Some(write) = self.calls[id].import(write) {
+                self.include(caller, write, added);
+            }
+        }
+        true
+    }
+}

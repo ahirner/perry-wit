@@ -137,7 +137,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 | TyKind::Literal(_)
         ) || collection
             || kind.typed_array().is_some())
-            || self.iterator_overridden(reader, source, operand)
+            || self.iterator_overridden(reader, source)
         {
             return Ok(None);
         }
@@ -356,8 +356,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         reader: InstanceId,
         expr: &Expr,
-        input: Value,
-    ) -> Result<(Ty, Provenance)> {
+        input: Ty,
+    ) -> Result<Ty> {
         let site = self.index.expressions.index(expr);
         let key = (
             super::protocol::position(site),
@@ -371,36 +371,19 @@ impl<'h, 'a> Solver<'h, 'a> {
             && self.instances[reader].template
                 == self.index.runtime_template(Runtime::ReadPromise.name())?;
         let (plan, reason) = if primitive || payload {
-            (Settlement::Direct(input.ty), Ty::BOTTOM)
+            (Settlement::Direct(input), Ty::BOTTOM)
         } else {
-            self.adoption(reader, input.ty, Adoption::Resolve)?
+            self.adoption(reader, input, Adoption::Resolve)?
         };
-        let promise = match plan {
-            Settlement::Thenable(target) => {
-                self.generated_calls.by_body[reader].insert(key, target);
-                self.apply_generated(
-                    (reader, site),
-                    Runtime::AssimilateThenable,
-                    target,
-                    &[input],
-                )
-            }
-            _ => {
-                self.generated_calls.by_body[reader].remove(&key);
-                if matches!(plan, Settlement::Direct(_)) {
-                    return Ok((input.ty, input.origin));
-                }
-                input.origin
-            }
-        };
+        if let Settlement::Thenable(target) = plan {
+            self.generated_calls.by_body[reader].insert(key, target);
+            self.link_call(reader, site, target, &heap::Inputs::plain(&[(expr, input)]));
+        } else {
+            self.generated_calls.by_body[reader].remove(&key);
+        }
         let thrown = self.instances[reader].throw_loc;
         self.write_reason(thrown, reason);
-        let rejection = self.project(reader, expr, promise, Selector::Rejected);
-        self.facts.write_origin(thrown, rejection);
-        Ok((
-            plan.value(),
-            self.project(reader, expr, promise, Selector::Fulfilled),
-        ))
+        Ok(plan.value())
     }
 
     pub(super) fn eval_await(

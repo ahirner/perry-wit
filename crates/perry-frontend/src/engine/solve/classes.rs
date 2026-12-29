@@ -39,28 +39,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.index.expressions.symbol(self.decls, expr)?.class_id()
     }
 
-    pub(super) fn captured_variable(&mut self, class: ClassId, index: u32) -> LocId {
-        *(self.class_captures.entry((class, index)))
-            .or_insert_with(|| self.facts.alloc(Ty::DYNAMIC))
-    }
-
     pub(super) fn eval_captures(
         &mut self,
         s: &mut EvalState,
-        site: &'h Expr,
         captures: &'h [Expr],
     ) -> Result<()> {
-        let class = self.referenced_class(site);
-        for (index, value) in (0..).zip(captures) {
+        for value in captures {
             self.eval_coerced(s, value, Ty::DYNAMIC)?;
-            if let Some(class) = class {
-                let (environment, slot) = self.captured_slot(s.inst, class, index);
-                let origin = self.operand(value).origin;
-                self.store(s.inst, environment, slot, Value::dynamic(origin));
-                let variable = self.captured_variable(class, index);
-                let objects = self.denoted_objects(s.inst, origin);
-                self.facts.write_origin(variable, objects);
-            }
         }
         Ok(())
     }
@@ -82,7 +67,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let context = constructor.map(|template| (template, Ty::VOID));
         let (arg_tys, _) = self.call_inputs(s, Arguments::Plain(args), context)?;
         if let Some(cid) = class {
-            self.eval_captures(s, expr, captures)?;
+            self.eval_captures(s, captures)?;
             if arg_tys.contains(&Ty::BOTTOM) {
                 return Ok(Ty::BOTTOM);
             }
@@ -435,7 +420,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.boxed_arm(template.uncaptured(), s.inst)?;
                     }
                 }
-                self.eval_captures(s, expr, captures)?;
+                self.eval_captures(s, captures)?;
                 if let Some(parent) = parent {
                     self.eval_coerced(s, parent, Ty::DYNAMIC)?;
                 }

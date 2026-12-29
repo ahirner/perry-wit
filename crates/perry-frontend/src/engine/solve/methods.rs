@@ -346,17 +346,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(Ty::NUMBER);
             }
             if boxed {
-                let base = self.operand(object);
+                let site = self.index.expressions.index(call.site);
                 for arg in args {
-                    let item = self.operand(arg);
-                    if !matches!(item.ty, Ty::BOTTOM | Ty::DYNAMIC | Ty::OPEN) {
-                        self.store(
-                            s.inst,
-                            base.origin,
-                            Selector::Member(origins::Part::Data, origins::Property::Any),
-                            item,
-                        );
-                    }
+                    let value = Some((arg, self.operand(arg)));
+                    let edit = (Change::Value, Property::Element);
+                    self.edit(s.inst, site, (object, stripped), edit, value);
                 }
             }
         }
