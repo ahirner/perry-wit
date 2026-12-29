@@ -392,9 +392,7 @@ impl Index {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),
-        ensures final(self).valid(t),old(self)@==final(self)@,forall |c:Checks| #[trigger] c.current(*old(self),t) ==> c.current(*final(self),t),
-            old(self).same(*final(self)),
-            !(query is Layout) ==> old(self).probes()==final(self).probes(),
+        ensures old(self).same(*final(self)),
            out.1@.len()<=old(self)@.len(),
            !(query is Layout) ==> final(self).reads().len()==old(self).reads().len()+old(self)@.len(),
            match query {
@@ -414,9 +412,9 @@ impl Index {
             partition(p,m,t);
         }
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            self@==p,self.positions@==m,self.valid(t),
+            self@==p,self.positions@==m,self.valid(t),self.probes()==old(self).probes(),
             query is Layout ==> catalog(p,t,&recipes,i as int),
-            !(query is Layout) ==> self.probes()==old(self).probes(),!(query is Layout) ==> self.reads().len()==old(self).reads().len()+i,
+            !(query is Layout) ==> self.reads().len()==old(self).reads().len()+i,
             graph.valid(),graph.size()==n,graph.links()<=if query is Changed {2*i} else {i as int},
             forall |b:Seq<bool>| #[trigger] graph.admits(b) <==> allowed(p,t,m,b,i as int,query)
         ))]
@@ -492,8 +490,7 @@ impl Index {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),ensures
-        final(self).valid(t),old(self)@==final(self)@,out.valid(*final(self),t),
-        forall |c:Checks| #[trigger] c.current(*old(self),t) ==> c.current(*final(self),t),
+        old(self).same(*final(self)),out.valid(*final(self),t),
         final(self).reads().len()==old(self).reads().len()+2*old(self)@.len()))]
     pub(super) fn lifetimes(&mut self, t: &TypeTable) -> Lifetimes {
         Lifetimes {
@@ -518,9 +515,7 @@ impl Index {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(_types),
-        ensures final(self).valid(_types),old(self)@==final(self)@,
-            forall |c:Checks| #[trigger] c.current(*old(self),_types) ==> c.current(*final(self),_types),
-            forall |c:Lifetimes| #[trigger] c.valid(*old(self),_types) ==> c.valid(*final(self),_types),
+        ensures old(self).same(*final(self)),
             out==evidence(published(old(self)@,slot)),
             final(self).reads().len()==old(self).reads().len()+if published(old(self)@,slot).len()==1 {1int} else {0int}))]
     pub(super) fn elements(&mut self, slot: Slot, _types: &TypeTable) -> Evidence {
@@ -539,8 +534,7 @@ impl Index {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(one=>requires old(self).valid(t),
-        ensures final(self).valid(t),old(self)@==final(self)@,one==evidence(published(old(self)@,slot)),
-            forall |u:&TypeTable| #[trigger] old(self).valid(u) ==> final(self).valid(u),
+        ensures old(self).same(*final(self)),one==evidence(published(old(self)@,slot)),
             final(out)@.to_set()==alternatives(old(self)@,slot,t),
             final(self).reads()==old(self).reads()+published(old(self)@,slot)
     ))]
@@ -549,9 +543,8 @@ impl Index {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).valid(t),old(checks).current(*old(self),t),old(render).sealed(t,old(checks).book()),
-        ensures final(self).valid(t),old(self)@==final(self)@,final(checks).current(*final(self),t),
+        ensures old(self).same(*final(self)),final(checks).current(*final(self),t),
             out is Ok ==> final(render).sealed(t,final(checks).book()),
-            forall |c:Lifetimes| #[trigger] c.valid(*old(self),t) ==> c.valid(*final(self),t),
             out matches Ok((e,plan,kept)) ==> e==evidence(published(old(self)@,slot)) && chooses::<I>(old(self)@,slot,t,need,plan,kept)
     ))]
     pub(super) fn select<I: Interner>(
@@ -636,7 +629,7 @@ impl Index {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).valid(t),old(checks).current(*old(self),t),
-        ensures final(checks).book()==old(checks).book(),final(self).positions==old(self).positions,final(self).valid(t),final(checks).current(*final(self),t),old(self)@==final(self)@,out==safe(old(self)@,slot,t,Storage::Fixed(layout))))]
+        ensures final(checks).book()==old(checks).book(),old(self).same(*final(self)),final(checks).current(*final(self),t),out==safe(old(self)@,slot,t,Storage::Fixed(layout))))]
     fn supports(
         &mut self,
         slot: Slot,
@@ -649,7 +642,7 @@ impl Index {
             let ghost row=published(self@,slot);
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
-            self@==old(self)@,self.positions==old(self).positions,checks.current(*self,t),
+            self@==old(self)@,self.probes()==old(self).probes(),self.positions==old(self).positions,checks.current(*self,t),
             forall |i:int| 0<=i<j ==> valid_origin(old(self)@,#[trigger] row[i],t,layout)
         ))]
         for j in 0..v.len() {
@@ -705,7 +698,7 @@ impl Index {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Log<Fact> {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires hash_map_inv(m),indexed(old(self)@.items,m@,t),
-        ensures old(self)@.items==final(self)@.items,
+        ensures old(self)@.items==final(self)@.items,old(self)@.offers==final(self)@.offers,
             (out matches Some(Checked::Fixed)) == (k matches TyKind::Fixed(a) && permits(old(self)@.items,o,t,a)),
             (out matches Some(Checked::Projected(_)))==complete(t,k,writes(old(self)@.items,o)),
             out matches Some(Checked::Projected(b)) ==> projected(t,k,writes(old(self)@.items,o),Storage::Composite(b,None)) &&
@@ -742,7 +735,7 @@ impl Log<Fact> {
             assert(initial.accumulated(t,k,xs.take(0)));
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
-            self@.items==p,initial.accumulated(t,k,xs.take(j as int))
+            self@.items==p,self@.offers==old(self)@.offers,initial.accumulated(t,k,xs.take(j as int))
         ))]
         for j in 0..v.len() {
             proof_decl! {
@@ -843,7 +836,7 @@ impl Log<Fact> {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(one=>requires hash_map_inv(m),indexed(old(self)@.items,m@,t),
-        ensures old(self)@.items==final(self)@.items,one.0==evidence(published(old(self)@.items,slot)),one.1==data(old(self)@.items,slot),
+        ensures old(self)@.items==final(self)@.items,old(self)@.offers==final(self)@.offers,one.0==evidence(published(old(self)@.items,slot)),one.1==data(old(self)@.items,slot),
             final(out)@.to_set()==alternatives(old(self)@.items,slot,t),
             final(self)@.reads==old(self)@.reads+published(old(self)@.items,slot)
     ))]
@@ -866,7 +859,7 @@ impl Log<Fact> {
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             one==evidence(xs.take(j as int)),
             present==all_data(xs.take(j as int)),
-            self@.items==old(self)@.items,ordered(out@),out@.to_set()==t.data.flatten(ids.take(j as int)),
+            self@.items==old(self)@.items,self@.offers==old(self)@.offers,ordered(out@),out@.to_set()==t.data.flatten(ids.take(j as int)),
             self@.reads==old(self)@.reads+xs.take(j as int)
         ))]
         for j in 0..v.len() {

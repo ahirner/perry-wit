@@ -274,12 +274,11 @@ spec fn plain(t:&TypeTable,k:crate::TyKind,a:Write)->bool {
     &&& exists |n| #[trigger] writes_cell(a,n) && initializes(t,k,n)
     &&& all_data(a.1) && values(t,a.1).len()>0
 }
-spec fn agrees(w:Write,n:Option<crate::NameId>,c:Option<Child>)->bool {
-    writes_cell(w,n) ==> (c matches Some(i) && evidence(w.1)==Evidence::One(Value{ty:i.ty,origin:Provenance::Object(i.origin)}))
-}
 spec fn terms(t:&TypeTable,xs:Writes,n:Option<crate::NameId>)->Profile {
-    (xs.map_values(|w:Write| if writes_cell(w,n) {values(t,w.1)} else {Set::empty()}).to_set().flatten(),
-     ISet::new(|c:Option<Child>|xs.all(|w:Write|agrees(w,n,c))))
+    let written=|w:Write|writes_cell(w,n);
+    (xs.map_values(|w:Write| if written(w) {values(t,w.1)} else {Set::empty()}).to_set().flatten(),
+     ISet::new(|c:Option<Child>|xs.any(written) ==> (c matches Some(i) &&
+        xs.all(|w:Write|written(w) ==> evidence(w.1)==Evidence::One(Value{ty:i.ty,origin:Provenance::Object(i.origin)})))))
 }
 proof fn append_write(t:&TypeTable,xs:Writes,x:Write,n:Option<crate::NameId>,child:Option<Child>)
     requires child==match evidence(x.1) {
@@ -290,8 +289,12 @@ proof fn append_write(t:&TypeTable,xs:Writes,x:Write,n:Option<crate::NameId>,chi
     broadcast use Seq::<_>::lemma_push_map_commute;
     let q=if writes_cell(x,n){join(terms(t,xs,n),values(t,x.1),child)}else{terms(t,xs,n)};
     assert(terms(t,xs.push(x),n).0 =~= q.0);
+    let written=|w:Write|writes_cell(w,n);
+    crate::law::extend(xs,x,written);
     assert forall |c| #[trigger] terms(t,xs.push(x),n).1.contains(c) <==> q.1.contains(c) by {
-        crate::law::extend(xs,x,|w:Write|agrees(w,n,c));
+        if let Some(i)=c {
+            crate::law::extend(xs,x,|w:Write|written(w) ==> evidence(w.1)==Evidence::One(Value{ty:i.ty,origin:Provenance::Object(i.origin)}));
+        }
     }
     assert(terms(t,xs.push(x),n).1 =~= q.1);
 }
@@ -305,45 +308,18 @@ spec fn projected(t:&TypeTable,k:crate::TyKind,xs:Writes,s:Storage)->bool {
         _=>false,
     }
 }
-/// A column may name a child only when every contributing publication agrees.
-spec fn unanimous(xs:Writes,n:Option<crate::NameId>,v:Value)->bool {
-    &&& v.origin is Object
-    &&& xs.any(|w:Write|writes_cell(w,n))
-    &&& xs.all(|w:Write|writes_cell(w,n) ==> evidence(w.1)==Evidence::One(v))
-}
-/// The recipe must distinguish histories with different child identities.
+/// Equality of the selected layout preserves every cell observation, including identity.
 spec fn recoverable(t:&TypeTable,k:TyKind,xs:Writes,s:Storage)->bool {
-    forall |ys:Writes,n:Option<crate::NameId>,v:Value|
-        #[trigger] projected(t,k,ys,s) && complete(t,k,ys) && initializes(t,k,n) ==>
-        (unanimous(xs,n,v)==#[trigger] unanimous(ys,n,v))
-}
-proof fn candidate(t:&TypeTable,xs:Writes,n:Option<crate::NameId>,c:Child)
-    ensures unanimous(xs,n,Value{ty:c.ty,origin:Provenance::Object(c.origin)})==
-        (terms(t,xs,n).1.contains(Some(c)) && !terms(t,xs,n).1.contains(None))
-{
-    let v=Value{ty:c.ty,origin:Provenance::Object(c.origin)};
-    assert((|w:Write|agrees(w,n,Some(c))) =~= (|w:Write|writes_cell(w,n) ==> evidence(w.1)==Evidence::One(v)));
-    if !xs.any(|w:Write|writes_cell(w,n)) {
-        assert forall |i:int| 0<=i<xs.len() implies agrees(#[trigger] xs[i],n,None) by {assert(!(|w:Write|writes_cell(w,n))(xs[i]));}
-    }
+    forall |ys:Writes,n:Option<crate::NameId>| #[trigger] projected(t,k,ys,s) && initializes(t,k,n)
+        ==> terms(t,xs,n)==#[trigger] terms(t,ys,n)
 }
 proof fn unique(t:&TypeTable,k:TyKind,xs:Writes,s:Storage)
     requires projected(t,k,xs,s)
     ensures recoverable(t,k,xs,s)
 {
-    assert forall |ys:Writes,n:Option<crate::NameId>,v:Value|
-        #[trigger] projected(t,k,ys,s) && complete(t,k,ys) && initializes(t,k,n) implies
-        (unanimous(xs,n,v)==#[trigger] unanimous(ys,n,v)) by {
-        if let Storage::Composite(b,_)=s {
-            if let crate::choice::Body::Values(_,r)=*b {
-                assert(r.has(n.unwrap()));
-            }
-        }
-        assert(terms(t,xs,n)==terms(t,ys,n));
-        if let Provenance::Object(origin)=v.origin {
-            let c=Child{origin,ty:v.ty};
-            candidate(t,xs,n,c);
-            candidate(t,ys,n,c);
+    if let Storage::Composite(b,_)=s {
+        if let Body::Values(_,r)=*b {
+            assert forall |n| #[trigger] initializes(t,k,Some(n)) implies r.has(n) by {}
         }
     }
 }
@@ -640,7 +616,15 @@ pub(super) open spec fn alternatives(log:Row,i:Slot,t:&TypeTable)->Set<Ty> {
     values(t,published(log,i))
 }
 impl Index {
-    pub(super) closed spec fn same(self,y:Index)->bool { self@==y@ && self.positions@==y.positions@ }
+    pub(super) closed spec fn directory(self)->Positions { self.positions }
+    pub(super) open spec fn same(self,y:Index)->bool {
+        &&& self.directory()==y.directory()
+        &&& self@==y@
+        &&& self.probes()==y.probes()
+        &&& forall |t:&TypeTable| #[trigger] self.valid(t) ==> y.valid(t)
+        &&& forall |c:Checks,t:&TypeTable| #[trigger] c.current(self,t) ==> c.current(y,t)
+        &&& forall |c:Lifetimes,t:&TypeTable| #[trigger] c.valid(self,t) ==> c.valid(y,t)
+    }
     pub(super) closed spec fn valid(self,t:&TypeTable)->bool {
         self@.no_duplicates() && hash_map_inv(&self.positions) && indexed(self@,self.positions@,t)
     }
