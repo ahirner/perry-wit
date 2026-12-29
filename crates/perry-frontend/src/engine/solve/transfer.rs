@@ -410,7 +410,7 @@ impl Transfer {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(d.types),d.ready(),old(self).certified(d),
         roots<=d.frames.items@.len(),d.frames.wired(d.code@),d.frames.reachable(d.code@,roots,d.frames.active@),
         ensures out is Ok ==> old(self).history()==final(self).history() && old(self).ready==final(self).ready && old(self).readers==final(self).readers,
-        out matches Ok(None) ==> !d.resolved(),
+        out matches Ok(None) ==> !d.resolved() && final(image).origins==old(image).origins,
         out matches Ok(Some(v)) ==> {
             let e=Dispatch{frames:final(image),code:d.code,types:d.types};
             &&& final(image).origins==old(image).origins && d.resolved() && e.ready() && e.resolved()

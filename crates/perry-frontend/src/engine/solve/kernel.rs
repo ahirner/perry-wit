@@ -40,6 +40,7 @@ impl Kernel {
                 source: HashMap::default(),
             },
             created: HashMap::default(),
+            inputs: HashMap::default(),
             cells: Vec::with_capacity(roots),
             memo: HashMap::default(),
             members: HashMap::default(),
@@ -48,7 +49,7 @@ impl Kernel {
             UNDEFINED,
             Datum::Value(Value::scalar(Ty::VOID)),
         ));
-        proof_decl! {assert(self.run(code@,types,tables));}
+        proof_decl! {reveal(Tables::ranges);assert(self.run(code@,types,tables));}
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.run(code@,types,tables),
             self.frames==old(self).frames,tables.cells@.len()==_root,
             forall |r:Reader| r.0.0<_root && task(r,code@,self.frames.items@) ==> #[trigger] self.rows.ready@.contains(r)))]
@@ -91,6 +92,11 @@ impl Kernel {
         }
         let n = self.frames.items.len();
         let active = self.frames.live(code, roots);
+        proof_decl! {
+            let ghost reached=tables;
+            let ghost sites=reached.sites(self.frames,code@,active@,n as int,0);
+        }
+        tables.activate(&self.frames, code, &active);
         proof_decl! {let ghost raw=self.frames;}
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.frames.wired(code@),self.frames.items==raw.items,self.frames.targets==raw.targets,self.rows.valid(types),self.rows.ready@==ISet::empty(),self.current(code@,types),hash_map_inv(&self.frames.homes)))]
         for i in 0..n {
@@ -179,6 +185,7 @@ impl Kernel {
         let image = self.rows.plan(&d, render, roots, &mut self.issued)?;
         proof_decl! {
             self.admission(d);
+            assert(reached.selected(sites,self.issued.origins@));
             assert(image.is_some()==d.resolved());
             if image is Some {let ghost b=image.unwrap();
                 let e=Dispatch{frames:&self.issued,code,types};
@@ -201,6 +208,7 @@ use crate::engine::{
 };
 
 struct Application {
+    limit: usize,
     group: usize,
     formals: usize,
     names: Names,
@@ -211,6 +219,7 @@ struct Tables {
     store: Store,
     module: Module,
     created: HashMap<(u32, usize, usize), OriginId>,
+    inputs: HashMap<(u32, usize), (InstanceId, Vec<OriginId>)>,
     cells: Vec<Application>,
     memo: HashMap<(u32, usize, usize), Vec<(Interface, InstanceId)>>,
     members: HashMap<(usize, u32), InstanceId>,
@@ -221,8 +230,8 @@ impl Kernel {
     #[cfg_attr(verus_keep_ghost,verus_spec(requires
         old(tables).cells@.len()<old(self).frames.items@.len()<=u32::MAX,old(self).frames.known(code@),
         defined(code@),old(self).rows.valid(types),hash_map_inv(&old(tables).members),
-        ensures names.objects@.len()<=usize::MAX,old(self).frames==final(self).frames,old(self).rows.steady(final(self).rows),old(self).rows.readers==final(self).rows.readers,
-            final(self).seeded(*old(self),*old(tables),*final(tables),Application{group,formals:names.objects@.len() as usize,names},code@,types)
+        ensures names.objects@.len()<=usize::MAX,old(tables).store.source@.len()<=usize::MAX,old(self).frames==final(self).frames,old(self).rows.steady(final(self).rows),old(self).rows.readers==final(self).rows.readers,
+            final(self).seeded(*old(self),*old(tables),*final(tables),Application{limit:old(tables).store.source@.len() as usize,group,formals:names.objects@.len() as usize,names},code@,types)
     ))]
     fn start(
         &mut self,
@@ -267,6 +276,7 @@ impl Kernel {
             .members
             .insert((group, self.frames.items[owner.index()].0), owner);
         tables.cells.push(Application {
+            limit: tables.store.source.len(),
             group,
             formals: names.objects.len(),
             names,
@@ -281,7 +291,7 @@ impl Kernel {
             &&& z.run(code@,types,b) && b.cells@.len()==z.frames.items@.len()
             &&& old(self).grows(z,code@) && z.frames.targets==old(self).frames.targets && z.frames.links==old(self).frames.links && z.rows.readers==old(self).rows.readers
             &&& id.0<b.cells@.len() && z.frames.items@[id.0 as int]==template && b.cells@[id.0 as int].formals==x@.len()+1
-            &&& b.module==old(tables).module && old(tables).cells@.is_prefix_of(b.cells@)
+            &&& b.module==old(tables).module && b.inputs==old(tables).inputs && old(tables).cells@.is_prefix_of(b.cells@)
             &&& b.args==old(tables).args && b.uses(template,x@.len(),key,id)
             &&& entered(*old(tables),b,id,types,code@[template.0 as int],key,x@,old(self).agenda@,z.agenda@)
             &&& id.0==old(tables).cells@.len() ==> !old(tables).has(template,x@.len(),key)
@@ -332,7 +342,16 @@ impl Kernel {
             assert(tables.memo@[bucket]@[n as int].1==id);
             assert(key.sent(id,None,names.objects@,tables.store,old(self).agenda@,y));
             assert(tables.cells@[id.0 as int].names==names);
+            assert(tables.store.source@.len()==old(tables).store.source@.len()+x@.len());
             assert(renamed(old(tables).store,tables.store,x@,names.objects@,id));
+            reveal(Tables::ranges);
+            let ghost cell=tables.cells@[id.0 as int];
+            assert(cell.lower()==old(tables).store.source@.len());
+            assert forall |k:int| 0<=k<cell.width() implies
+                (#[trigger] cell.names.objects@[k]).0.0==u32::MAX && cell.names.objects@[k].0.1==cell.lower()+k by {
+                assert(names.objects@[k]==cell.names.objects@[k]);
+            }
+            assert(tables.partition());
             assert(generated(y,self.agenda@,|w:Facts|instance(code@[template.0 as int],types,id,id.0 as usize,w)));
             assert(entered(*old(tables),*tables,id,types,code@[template.0 as int],key,x@,old(self).agenda@,self.agenda@));
         }
@@ -398,7 +417,7 @@ impl Kernel {
                     id
                 }
             };
-            proof_decl! {let ghost base=self.agenda@; }
+            proof_decl! {let ghost base=self.agenda@;assert(tables.partition()) by {reveal(Tables::ranges);}}
             feedback(&mut self.agenda, id, &tables.args, exits);
             proof_decl! {
                 assert(tables.args@==call.inputs(call.length()) && call.exits()==exits@);
@@ -422,7 +441,8 @@ impl Kernel {
                 types,
             );
             proof_decl! { assert(crate::packet::owned(old(self).rows,self.rows,job));assert(crate::packet::returns(id.ports()));}
-            let objects = tables.restore(job, id, actuals.objects)?;
+            let arity = actuals.objects.len();
+            let mut objects = tables.restore(job, id, actuals.objects)?;
             let fields = answer.send(
                 owner,
                 Some(exits),
@@ -436,13 +456,22 @@ impl Kernel {
             } else {
                 self.frames.links.insert((owner.0, j), fields);
             }
+            proof_decl! {let ghost supplied=objects@;}
+            if arity == 0 {
+                tables.inputs.remove(&(owner.0, j));
+            } else {
+                objects.truncate(arity);
+                proof_decl! {assert(objects@ =~= names.objects@);}
+                tables.inputs.insert((owner.0, j), (id, objects));
+            }
             proof_decl! {
                 key.still(captured,self.rows,names,call.inputs(call.length()),0,job);
                 assert(entered(Tables{args:opened.args,..*old(tables)},opened,id,types,*call.body,key,names.objects@,call.promise(old(self).agenda@),start));
-                let ghost e=ApplicationStep{key,names,entered:opened,q:start,reply:answer,exits,actual:objects@};
+                let ghost e=ApplicationStep{key,names,entered:opened,q:start,reply:answer,exits,actual:supplied};
                 let ghost rel=self.frames.fields((owner.0,j));
+                opened.revision(*tables,id.0 as int,(owner.0,j));
                 assert(tables.incoming((owner.0,j),id)==names.objects@);
-                assert(rel==answer.links(tables.cells@[id.0 as int].names.objects@,objects@,tables.store));
+                assert(rel==answer.links(tables.cells@[id.0 as int].names.objects@,supplied,tables.store));
                 assert(Self::exchange(self.rows,self.agenda@,*old(tables),*tables,job,id,call,types,call.promise(old(self).agenda@),rel)) by {
                     reveal(Kernel::exchange);
                     assert(e.sends(*old(tables),*tables,job,id,call,types,call.promise(old(self).agenda@),self.rows,self.agenda@,rel));
@@ -493,7 +522,8 @@ impl Tables {
         ensures out matches Some(y) ==> {
             let z=*final(self); let c=z.cells@[id.0 as int];
             &&& z.store.valid() && z.module.valid(z.store.source@.len()) && z.separate()
-            &&& z.cells==old(self).cells && z.memo==old(self).memo && z.members==old(self).members && z.args==old(self).args
+            &&& old(self).store.source@.len()<=z.store.source@.len()
+            &&& z.cells==old(self).cells && z.inputs==old(self).inputs && z.memo==old(self).memo && z.members==old(self).members && z.args==old(self).args
             &&& y@.len()==c.names.objects@.len()
             &&& binds(objects@,z.created@,z.cells@[job.0.0 as int].group,job,c.names.objects@,old(self).module,z.module,z.store,z.cells@,y@)
         }
@@ -568,6 +598,52 @@ impl Tables {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Tables {
+    #[cfg_attr(verus_keep_ghost,verus_spec(requires
+        f.wired(code@),active@.len()==f.items@.len(),old(self).partition(),hash_map_inv(&old(self).inputs),
+        ensures old(self).selected(old(self).sites(*f,code@,active@,active@.len() as int,0),final(self).store.source@),
+            final(self).module==old(self).module))]
+    fn activate(&mut self, f: &Frames, code: &[Summary], active: &[bool]) {
+        proof_decl! {reveal(Tables::ranges);}
+        if self.inputs.is_empty() {
+            return;
+        }
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+            old(self).selected(old(self).sites(*f,code@,active@,i as int,0),self.store.source@)))]
+        for i in 0..active.len() {
+            if !active[i] {
+                proof_decl! {assert(old(self).sites(*f,code@,active@,i as int,0)=~=old(self).sites(*f,code@,active@,i+1,0));}
+                continue;
+            }
+            let n = code[f.items[i].index()].calls.len();
+            #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+                old(self).selected(old(self).sites(*f,code@,active@,i as int,j as int),self.store.source@)))]
+            for j in 0..n {
+                let key = (i as u32, j);
+                proof_decl! {
+                    let ghost m=old(self).sites(*f,code@,active@,i as int,j as int);
+                    let ghost b=old(self).sites(*f,code@,active@,i as int,j+1);
+                    let ghost u=self.store.source@;
+                }
+                if let Some((id, xs)) = self.inputs.get(&key) {
+                    if f.targets.get(&key) == Some(id) {
+                        let end = self.cells[id.index()].limit;
+                        let start = end - xs.len();
+                        self.store.source.as_mut_slice()[start..end].copy_from_slice(xs.as_slice());
+                        proof_decl! {
+                            assert(b =~= m.insert(key));
+                            old(self).install(m,key,u,self.store.source@);
+                        }
+                    }
+                }
+                proof_decl! {if !b.contains(key) {assert(b =~= m);}}
+            }
+            proof_decl! {assert(old(self).sites(*f,code@,active@,i as int,n as int)=~=old(self).sites(*f,code@,active@,i+1,0));}
+        }
+    }
+}
+
 struct Module {
     images: HashMap<(usize, u32, u32), OriginId>,
     source: HashMap<(u32, u32), OriginId>,
@@ -632,6 +708,7 @@ impl Kernel {
         tables: &mut Tables,
         job: Reader,
     ) -> Option<()> {
+        proof_decl! {reveal(Tables::ranges);}
         let Reader(owner, i, _) = job;
         let group = tables.cells[owner.index()].group;
         let link = code[self.frames.items[owner.index()].index()].links[i];
@@ -653,7 +730,7 @@ impl Kernel {
         let mut objects = names.objects;
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             tables.store.valid(),tables.module.valid(tables.store.source@.len()),old(tables).module.extends(tables.module),
-            objects@.len()==x.len(), tables.separate(),
+            objects@.len()==x.len(), tables.separate(), tables.partition(),
             forall |j:int| 0<=j<x.len() ==> if j<i {tables.module.names(tables.store,tables.cells@,group,x[j],#[trigger] objects@[j])} else {objects@[j]==x[j]}
         ))]
         for i in 0..objects.len() {
@@ -712,12 +789,13 @@ fn request(
 #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(store).valid(),id.0<u32::MAX,
     ensures out matches Some(y) ==> y.valid() && y.objects@.len()==xs@.len()+1 && final(store).valid()
         && final(store).atoms==old(store).atoms && old(store).source@.is_prefix_of(final(store).source@)
-        && renamed(*old(store),*final(store),xs@,y.objects@,id)
+        && final(store).source@.len()==old(store).source@.len()+xs@.len() && renamed(*old(store),*final(store),xs@,y.objects@,id)
 ))]
 fn inputs(store: &mut Store, xs: &[OriginId], id: InstanceId) -> Option<Names> {
     let mut names = Names::new();
     #[cfg_attr(verus_keep_ghost,verus_spec(invariant names.valid(), names.objects@.len()==i,store.valid(),
         store.atoms==old(store).atoms, old(store).source@.is_prefix_of(store.source@),
+        store.source@.len()==old(store).source@.len()+i,
         renamed(*old(store),*store,xs@,names.objects@,id)))]
     for i in 0..xs.len() {
         let o = store.fresh(xs[i])?;

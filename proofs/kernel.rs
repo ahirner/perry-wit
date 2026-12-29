@@ -104,7 +104,7 @@ impl Kernel {
         let id=InstanceId(i as u32);
         let k=self.frames.items@[i];
         let s=c[k.0 as int];
-        &&& b.module==a.module && b.cells@==a.cells@.push(cell) && b.store==a.store && b.args==a.args && b.memo==a.memo && b.created==a.created
+        &&& b.module==a.module && b.cells@==a.cells@.push(cell) && b.store==a.store && b.args==a.args && b.memo==a.memo && b.created==a.created && b.inputs==a.inputs
         &&& hash_map_inv(&b.members) && b.members@==a.members@.insert((cell.group,k.0),id)
         &&& self.rows.pending()==h.rows.pending().union(jobs(id,s.calls@.len())).union(loads(id,s,s.links@.len()))
         &&& generated(h.agenda@,self.agenda@,|z:Facts|instance(s,t,id,cell.group,z))
@@ -149,6 +149,8 @@ spec fn usable(c:Code,t:&TypeTable)->bool {
         ((#[trigger] c[i].calls@[j]).callee matches Some(id) ==> id.0<c.len())
 }
 impl Application {
+    spec fn width(self)->nat {if self.formals==0 {0} else {(self.formals-1) as nat}}
+    spec fn lower(self)->int {self.limit-self.width()}
     spec fn legal(self,c:Code,ids:Templates)->bool {
         &&& self.group<ids.len()
         &&& self.formals<=self.names.objects@.len() && self.names.valid()
@@ -190,6 +192,41 @@ impl Read {
     }
 }
 impl Tables {
+    spec fn partition(self)->bool {Self::ranges(self.cells@,self.store.source@.len(),self.inputs@)}
+    #[verifier::opaque]
+    spec fn ranges(v:Seq<Application>,n:nat,inputs:Map<Site,(InstanceId,Vec<OriginId>)>)->bool {
+        &&& forall |i:int| 0<=i<v.len() ==> {
+            let c=#[trigger] v[i];
+            &&& 0<=c.lower() && c.limit<=n
+            &&& forall |k:int| 0<=k<c.width() ==> (#[trigger] c.names.objects@[k]).0.0==u32::MAX && c.names.objects@[k].0.1==c.lower()+k
+        }
+        &&& forall |i:int,j:int| 0<=i<j<v.len() ==> (#[trigger] v[i]).limit<=(#[trigger] v[j]).lower()
+        &&& forall |s:Site| inputs.contains_key(s) ==> {
+            let (id,xs)=#[trigger] inputs[s];
+            id.0<v.len() && xs@.len()==v[id.0 as int].width()
+        }
+    }
+    proof fn revision(self,z:Self,i:int,s:Site)
+        requires self.partition(),0<=i<self.cells@.len()==z.cells@.len(),self.store.source@.len()<=z.store.source@.len(),
+            self.cells@[i].formals<=self.cells@[i].names.objects@.len(),
+            self.cells@[i].names.objects@.is_prefix_of(z.cells@[i].names.objects@),
+            z.cells@==self.cells@.update(i,Application{names:z.cells@[i].names,..self.cells@[i]}),
+            forall |k:Site| k!=s ==> #[trigger] z.inputs@.get(k)==self.inputs@.get(k),
+            z.inputs@.contains_key(s) ==> z.inputs@[s].0.0==i && z.inputs@[s].1@.len()==self.cells@[i].width()
+        ensures z.partition()
+    {
+        reveal(Tables::ranges);
+        let x=self.cells@[i];
+        let y=z.cells@[i];
+        assert forall |k:int| 0<=k<y.width() implies
+            (#[trigger] y.names.objects@[k]).0.0==u32::MAX && y.names.objects@[k].0.1==y.lower()+k by {
+            assert(x.names.objects@[k]==y.names.objects@[k]);
+        }
+        assert forall |k:Site| z.inputs@.contains_key(k) implies {
+            let (id,xs)=#[trigger] z.inputs@[k];
+            id.0<z.cells@.len() && xs@.len()==z.cells@[id.0 as int].width()
+        } by {if k!=s {assert(z.inputs@.get(k)==self.inputs@.get(k));}}
+    }
     spec fn uses(self,t:TemplateId,n:nat,q:Interface,i:InstanceId)->bool {
         let k=(t.0,n as usize,q.0@.len() as usize);
         self.memo@.contains_key(k) && exists |j:int| 0<=j<self.memo@[k]@.len() && {
@@ -201,8 +238,8 @@ impl Tables {
     }
     spec fn valid(self,c:Code,ids:Templates)->bool {
         let n=self.cells@.len();
-        &&& n<=ids.len() && self.store.valid() && self.module.valid(self.store.source@.len())
-        &&& self.separate() && hash_map_inv(&self.memo) && hash_map_inv(&self.members)
+        &&& self.partition() && n<=ids.len() && self.store.valid() && self.module.valid(self.store.source@.len())
+        &&& self.separate() && hash_map_inv(&self.inputs) && hash_map_inv(&self.memo) && hash_map_inv(&self.members)
         &&& forall |i:int| 0<=i<n ==> (#[trigger] self.cells@[i]).legal(c,ids)
         &&& forall |k:(usize,u32)| self.members@.contains_key(k) ==> {
             let i=(#[trigger] self.members@[k]).0 as int;
@@ -321,7 +358,7 @@ spec fn renamed(a:Store,b:Store,x:Seq<OriginId>,y:Seq<OriginId>,id:InstanceId)->
     forall |i:int| 0<=i<y.len() ==> {
         let o=#[trigger] y[i];
         if i==x.len() {o==OriginId::module(id.0 as usize)}
-        else { !a.knows(o) && b.knows(o) && b.knows(x[i]) && b.source@[o.0.1 as int]==x[i] && b.home(o)==b.home(x[i]) }
+        else { o.0.0==u32::MAX && o.0.1==a.source@.len()+i && !a.knows(o) && b.knows(o) && b.knows(x[i]) && b.source@[o.0.1 as int]==x[i] && b.home(o)==b.home(x[i]) }
     }
 }
 }
@@ -370,9 +407,56 @@ struct ApplicationStep {
     reply:Interface, exits:[Slot;3], actual:Seq<OriginId>,
 }
 impl Tables {
+    spec fn sites(self,f:Frames,code:Code,a:Seq<bool>,i:int,j:int)->ISet<Site> {
+        ISet::new(|s:Site| {
+            let u=s.0 as int;
+            (u<i || (u==i && s.1<j)) && u<a.len() && a[u] && s.1<code[f.items@[u].0 as int].calls@.len()
+                && self.inputs@.contains_key(s) && f.targets@.get(s)==Some(self.inputs@[s].0)
+        })
+    }
+    spec fn row(self,s:Site)->Application { self.cells@[self.inputs@[s].0.0 as int] }
+    spec fn represents(self,v:Seq<OriginId>,m:ISet<Site>,s:Site)->bool {
+        let c=self.row(s);
+        let id=self.inputs@[s].0;
+        m.contains(s) && v.subrange(c.lower(),c.limit as int)==self.incoming(s,id)
+    }
+    spec fn selected(self,m:ISet<Site>,v:Seq<OriginId>)->bool {
+        &&& v.len()==self.store.source@.len()
+        &&& forall |s:Site| #[trigger] m.contains(s) ==> exists |w:Site|
+            #[trigger] self.represents(v,m,w) && self.inputs@[s].0==self.inputs@[w].0
+        &&& forall |k:int| 0<=k<v.len() && (#[trigger] v[k])!=self.store.source@[k] ==>
+            exists |s:Site| #[trigger] m.contains(s) && self.row(s).lower()<=k<self.row(s).limit
+    }
+    proof fn install(self,m:ISet<Site>,s:Site,u:Seq<OriginId>,v:Seq<OriginId>)
+        requires self.partition(),self.selected(m,u),self.inputs@.contains_key(s),
+            forall |k:Site| #[trigger] m.contains(k) ==> self.inputs@.contains_key(k),
+            v.len()==u.len(), v.subrange(self.row(s).lower(),self.row(s).limit as int)==self.inputs@[s].1@,
+            forall |i:int| 0<=i<v.len() && !(self.row(s).lower()<=i<self.row(s).limit) ==> #[trigger] v[i]==u[i]
+        ensures self.selected(m.insert(s),v)
+    {
+        reveal(Tables::ranges);
+        let b=m.insert(s);
+        let t=self.inputs@[s].0;
+        assert(self.represents(v,b,s));
+        assert forall |k:Site| #[trigger] b.contains(k) implies exists |w:Site|
+            #[trigger] self.represents(v,b,w) && self.inputs@[k].0==self.inputs@[w].0 by {
+            if self.inputs@[k].0!=t {
+                let w=choose |w:Site| #[trigger] self.represents(u,m,w) && self.inputs@[k].0==self.inputs@[w].0;
+                let c=self.row(w);
+                assert(v.subrange(c.lower(),c.limit as int)=~=u.subrange(c.lower(),c.limit as int));
+                assert(self.represents(v,b,w));
+            }
+        }
+        assert forall |i:int| 0<=i<v.len() && (#[trigger] v[i])!=self.store.source@[i] implies
+            exists |k:Site| #[trigger] b.contains(k) && self.row(k).lower()<=i<self.row(k).limit by {
+            if v[i]==u[i] {
+                let w=choose |k:Site| #[trigger] m.contains(k) && self.row(k).lower()<=i<self.row(k).limit;
+                assert(b.contains(w));
+            }
+        }
+    }
     spec fn incoming(self,site:Site,id:InstanceId)->Seq<OriginId> {
-        let c=self.cells@[id.0 as int];
-        c.names.objects@.take(c.formals-1).map_values(|v:OriginId| self.store.source@[v.0.1 as int])
+        match self.inputs@.get(site) {Some((t,v)) if t==id=>v@,_=>seq![]}
     }
 }
 impl ApplicationStep {
