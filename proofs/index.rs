@@ -383,18 +383,13 @@ pub(super) open spec fn selection(log:Row,i:Slot,t:&TypeTable,n:Need,out:crate::
         #[trigger] t.decided(s,n,d) && s.to_set()==alternatives(log,i,t) && #[trigger] proposal(log,i,t,d,c) &&
         kept==retains(log,i,t,c.storage.present) && out==if kept {c} else {t.general(n,c)}
 }
-pub(super) type Lay=spec_fn(Carrier<Storage>, TypeHandle)->bool;
-#[verifier::prophetic]
-pub(super) open spec fn layouts<E,F:FnMut(Carrier<Storage>)->Result<TypeHandle,E>>(f:F)->Lay {
-    |s:Carrier<Storage>,h:TypeHandle| f.ensures((s,),Ok(h))
-}
 pub(super) closed spec fn connected(p:Row,i:Slot,t:&TypeTable,s:Storage,kept:bool)->bool {
     (evidence(published(p,i)) matches Evidence::One(Value{ty,origin:Provenance::Object(o)}) ==>
             (kept && complete(t,t.form(ty),writes(p,Object::Local(o))) ==> linked(p,t,s,Child{origin:o,ty})))
 }
-pub(super) open spec fn chooses(p:Row,i:Slot,t:&TypeTable,n:Need,lay:Lay,v:RegisterPlan,kept:bool)->bool {
+pub(super) open spec fn chooses<I:Interner>(p:Row,i:Slot,t:&TypeTable,n:Need,v:RegisterPlan,kept:bool)->bool {
     exists |d:Decision| #[trigger] selection(p,i,t,n,d,kept) &&
-        v.site.access==d.access && lay(d.storage,v.site.storage) && v.site.simulates() &&
+        v.site.access==d.access && crate::construction::installed::<I>(t,d.storage,v.site.storage) && v.site.simulates() &&
         connected(p,i,t,d.storage.present,kept) &&
         v.addressing.exact(t,d.storage)
 }

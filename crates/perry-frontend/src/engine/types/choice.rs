@@ -34,23 +34,6 @@ impl Child {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Projection {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires vstd::std_specs::hash::hash_map_inv(&*self.recipes),
-        ensures forall |c:Child| (out matches Some((id,_)) && id==c) <==>
-            (!cell@.1.contains(None) && #[trigger] cell@.1.contains(Some(c)) && self.recipes@.contains_key(c.address()) &&
-             (self.recipes@[c.address()] matches Some(Checked::Projected(_)))),
-            out matches Some((id,b)) ==> (self.recipes@[id.address()] matches Some(Checked::Projected(r)) && *r==*b)))]
-    pub(crate) fn child(&self, cell: &super::Cell) -> Option<(Child, &Body)> {
-        let c = cell.child()?;
-        proof_decl! { assert(cell@.1.contains(Some(c))); assert(!cell@.1.contains(None)); }
-        let Some(Checked::Projected(body)) = self.recipes.get(&c.address())? else {
-            return None;
-        };
-        Some((c, body))
-    }
-}
-
 pub(crate) enum Body {
     List(super::Cell),
     Values(Vec<Primitive>, Record),

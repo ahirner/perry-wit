@@ -8,18 +8,18 @@ impl Kernel {
         &&& forall |i:int| 0<=i<c.len() ==> (#[trigger] c[i]).defined()
     }
     #[verifier::opaque]
-    spec fn run(self,z:Self,code:&[Summary],t:&TypeTable,q:Agenda,w:Transfer,lay:crate::index::Lay,out:Option<Closure>)->bool {
+    spec fn run<I:Interner>(self,z:Self,code:&[Summary],t:&TypeTable,q:Agenda,w:Transfer,out:Option<Closure>)->bool {
         let d=Dispatch{frames:&z.frames,types:t,code};
         &&& d.ready() && z.agenda.size()==0
         &&& d.submitted(self.agenda,q) && self.rows.saturated(w,q,t)
-        &&& out matches Some(Closure::Specialized(xs)) && w.handoff(z.rows,&d,lay,xs@) && xs@.len()==z.frames.items@.len()
+        &&& out matches Some(Closure::Specialized(xs)) && w.handoff::<I>(z.rows,&d,xs@) && xs@.len()==z.frames.items@.len()
     }
-    pub(super) closed spec fn completed(self,z:Self,c:&[Summary],t:&TypeTable,lay:crate::index::Lay,out:Option<Closure>)->bool {
+    pub(super) closed spec fn completed<I:Interner>(self,z:Self,c:&[Summary],t:&TypeTable,out:Option<Closure>)->bool {
         &&& z.frames.placed(self.frames,c@,out==Some(Closure::Guarded))
         &&& if out==Some(Closure::Guarded) {
             self.agenda==z.agenda && self.rows==z.rows
         } else {
-            exists |q:Agenda,w:Transfer| #[trigger] self.run(z,c,t,q,w,lay,out)
+            exists |q:Agenda,w:Transfer| #[trigger] self.run::<I>(z,c,t,q,w,out)
         }
     }
 }

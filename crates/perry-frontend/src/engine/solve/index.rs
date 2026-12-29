@@ -11,13 +11,15 @@ use super::{
     property::{Property, Provenance, Selector, Value},
 };
 use super::{InstanceId, Reader};
+use crate::engine::construction::Interner;
 use crate::engine::postings::Offsets;
 use crate::engine::types::{
     Aggregate, Body, Cell, Checked, Child, Columns, Fields, Filter, Need, Projection, Recipes,
     Site, Storage, Ty, TyKind, TypeTable, extend_types,
 };
-use perry_mir::{Carrier, worklist::Worklist};
-use pliron::r#type::TypeHandle;
+#[cfg(verus_keep_ghost)]
+use perry_mir::Carrier;
+use perry_mir::worklist::Worklist;
 use std::rc::Rc;
 
 type Bucket = ((u32, u32), u64);
@@ -547,23 +549,18 @@ impl Index {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).valid(t),old(checks).current(*old(self),t),
-        forall |s|(*old(render)).requires((s,)),
         ensures final(self).valid(t),old(self)@==final(self)@,final(checks).current(*final(self),t),
             forall |c:Lifetimes| #[trigger] c.valid(*old(self),t) ==> c.valid(*final(self),t),
-            *final(render)==*old(render),
-            match out {
-                Ok((e,plan,kept))=>e==evidence(published(old(self)@,slot)) && chooses(old(self)@,slot,t,need,layouts(*old(render)),plan,kept),
-                Err(e)=>exists |x| (*old(render)).ensures((x,),Err(e)),
-            }
+            out matches Ok((e,plan,kept)) ==> e==evidence(published(old(self)@,slot)) && chooses::<I>(old(self)@,slot,t,need,plan,kept)
     ))]
-    pub(super) fn select<E, F: FnMut(Carrier<Storage>) -> Result<TypeHandle, E>>(
+    pub(super) fn select<I: Interner>(
         &mut self,
         slot: Slot,
         t: &TypeTable,
         need: Need,
         checks: &mut Checks,
-        render: &mut F,
-    ) -> Result<(Evidence, RegisterPlan, bool), E> {
+        render: &mut I,
+    ) -> Result<(Evidence, RegisterPlan, bool), I::Error> {
         let value = self
             .entries
             .gather(&self.positions, slot, t, &mut checks.arms)
@@ -574,7 +571,6 @@ impl Index {
             let ghost arms=checks.arms@;
             assert(t.decided(arms,need,d));
             let ghost p=self@;
-            let ghost lay=layouts(*render);
             reflects(p,t,self.positions@,checks.kept@,Query::Layout,Node::Slot(slot));
         }
         let object = match value {
@@ -631,10 +627,11 @@ impl Index {
             assert(selection(p,slot,t,need,d,kept));
         }
         let addressing = Addressing::for_storage(t, &d.storage, &mut checks.fields);
-        let handle = render(d.storage)?;
+        let shape = crate::engine::construction::Shape::of(&d.storage);
+        let handle = crate::engine::construction::intern(render, t, shape)?;
         let site = Site::at(handle, d.access);
         let plan = RegisterPlan { site, addressing };
-        proof_decl! { assert(chooses(p,slot,t,need,lay,plan,kept)); }
+        proof_decl! { assert(chooses::<I>(p,slot,t,need,plan,kept)); }
         Ok((value, plan, kept))
     }
 

@@ -9,10 +9,10 @@ use super::{
 use crate::engine::types::Aggregate;
 
 use super::InstanceId;
+use crate::engine::construction::Interner;
 use crate::engine::relation::Place;
-use crate::engine::types::{Need, Storage, Ty, TyKind, TypeTable};
-use perry_mir::{Carrier, worklist::Worklist};
-use pliron::r#type::TypeHandle;
+use crate::engine::types::{Need, Ty, TyKind, TypeTable};
+use perry_mir::worklist::Worklist;
 
 #[cfg(test)]
 use super::{
@@ -127,18 +127,14 @@ impl Transfer {
         self.index.collect(slot, t, arms)
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(d.types),d.ready(),forall |s| render.requires((s,)),
-        ensures match out {
-            Ok(v)=>old(self).handoff(*final(self),d,layouts(render),v@) && v@.len()==d.frames.items@.len(),
-            Err(e)=>exists |x| render.ensures((x,),Err(e)),
-        }
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(d.types),d.ready(),
+        ensures out matches Ok(v) ==> old(self).handoff::<I>(*final(self),d,v@) && v@.len()==d.frames.items@.len()
     ))]
-    pub(super) fn plan<E, F: FnMut(Carrier<Storage>) -> Result<TypeHandle, E>>(
+    pub(super) fn plan<I: Interner>(
         &mut self,
         d: &Dispatch<'_>,
-        mut render: F,
-    ) -> Result<Vec<FramePlan>, E> {
-        proof_decl! { let ghost lay=layouts(render); let ghost f=render; }
+        mut render: I,
+    ) -> Result<Vec<FramePlan>, I::Error> {
         let t = d.types;
         if d.frames.items.len() > self.observing {
             self.observing = d.frames.items.len();
@@ -148,7 +144,7 @@ impl Transfer {
         let mut plans = Vec::with_capacity(d.frames.items.len());
         let mut first = 0;
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            checks.current(self.index,t),lifetimes matches Some(l) ==> l.valid(self.index,t),render==f,old(self).handoff(*self,d,lay,plans@),plans@.len()==i,first==d.frames.offset(d.code@,i as int)
+            checks.current(self.index,t),lifetimes matches Some(l) ==> l.valid(self.index,t),old(self).handoff::<I>(*self,d,plans@),plans@.len()==i,first==d.frames.offset(d.code@,i as int)
         ))]
         for i in 0..d.frames.items.len() {
             let owner = InstanceId(i as u32);
@@ -161,8 +157,8 @@ impl Transfer {
             };
             let mut registers = Vec::with_capacity(requests.len());
             #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-                checks.current(self.index,t),lifetimes matches Some(l) ==> l.valid(self.index,t),render==f,old(self).handoff(*self,d,lay,plans@),
-                old(self).planned(owner,params@,requests@.take(j as int),t,lay,registers@),registers@.len()==j
+                checks.current(self.index,t),lifetimes matches Some(l) ==> l.valid(self.index,t),old(self).handoff::<I>(*self,d,plans@),
+                old(self).planned::<I>(owner,params@,requests@.take(j as int),t,registers@),registers@.len()==j
             ))]
             for j in 0..requests.len() {
                 let at = owner.local(j as u32);
@@ -233,7 +229,7 @@ impl Transfer {
             });
             proof_decl! {
                 assert(plans@[i as int].validates(contract,t));
-                assert(old(self).delivered(i as int,d,lay,plans@[i as int]));
+                assert(old(self).delivered::<I>(i as int,d,plans@[i as int]));
                 d.frames.next(d.code@,i as int);
             }
             first += summary.calls.len();

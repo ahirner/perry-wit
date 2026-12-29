@@ -1,4 +1,4 @@
-use super::{FuncIdentity, PropertiesId, Ty, TyKind, TypeName, TypeTable};
+use super::{FuncIdentity, NameId, PropertiesId, Ty, TyKind, TypeName, TypeTable};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
@@ -17,6 +17,11 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 }
 
 impl TypeTable {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out@==self.spelling(name)))]
+    pub(crate) fn bytes(&self, name: NameId) -> &[u8] {
+        self.name_str(name).as_bytes()
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
         out matches Some((label,payload)) ==> self.encodes(self.data.props(props),label,payload),
         out.is_some() == self.encodable(props),

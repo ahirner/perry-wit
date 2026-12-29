@@ -5,7 +5,7 @@ use crate::root::RegisterPlan;
 use crate::fact::{Facts,advance,closed,frontier,incremental,facts};
 broadcast use {crate::law::charge,crate::law::after,vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_filter_push,Seq::<_>::lemma_filter_len_push,Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_take_len};
 type History=Seq<Fact>;
-use crate::index::{Lay,layouts,chooses};
+use crate::index::chooses;
 use crate::index::{partners,deliveries};
 spec fn work(t:&TypeTable,s:History,success:bool)->nat {
     crate::law::total(crate::law::arrivals(s),|a:(History,Fact)|
@@ -79,15 +79,15 @@ spec fn inputs(c:Option<crate::root::Contract>,t:&TypeTable)->Seq<Ty> {
 spec fn requirement(x:Option<crate::root::Contract>)->Need {match x {Some(w)=>Need::Wit(w.result),None=>Need::Store}}
 impl Transfer {
     spec fn unique(self,i:Slot,y:Ty)->bool { crate::index::evidence(crate::index::published(self.index@,i)) matches Evidence::One(x) && x.ty==y }
-    spec fn planned(self,o:InstanceId,p:Seq<Ty>,s:Seq<Ty>,t:&TypeTable,lay:Lay,v:Seq<RegisterPlan>)->bool {
+    spec fn planned<I:Interner>(self,o:InstanceId,p:Seq<Ty>,s:Seq<Ty>,t:&TypeTable,v:Seq<RegisterPlan>)->bool {
         s.len()==v.len() && forall |i:int| 0<=i<s.len() ==> {
             let candidate= #[trigger] v[i];
             let n=request(p,i,s[i]);
             let at=o.at(i as u32);
-            (exists |k:bool| #[trigger] chooses(self.index@,at,t,n,lay,candidate,k))
+            (exists |k:bool| #[trigger] chooses::<I>(self.index@,at,t,n,candidate,k))
         }
     }
-    spec fn delivered(self,i:int,d:&Dispatch,lay:Lay,out:FramePlan)->bool {
+    spec fn delivered<I:Interner>(self,i:int,d:&Dispatch,out:FramePlan)->bool {
         let c=d.summary(i).contract;
         let t=d.types;
         let at=Slot((i as u32,(u32::MAX-2) as u32));
@@ -96,8 +96,8 @@ impl Transfer {
         &&& out.validates(c,t)
         &&& out.captures@.len()==d.summary(i).bindings@.len()
         &&& forall |j:int| 0<=j<out.captures@.len() ==> d.summary(i).bindings@[j].selects(self.index@,t,out.owner,#[trigger] out.captures@[j])
-        &&& out.aligned(d) && out.owner==InstanceId(i as u32) && self.planned(out.owner,inputs(c,t),d.summary(i).requests@,t,lay,out.registers@) && (exists |k:bool,v:RegisterPlan| {
-            &&& #[trigger] chooses(self.index@,at,t,n,lay,v,k)
+        &&& out.aligned(d) && out.owner==InstanceId(i as u32) && self.planned::<I>(out.owner,inputs(c,t),d.summary(i).requests@,t,out.registers@) && (exists |k:bool,v:RegisterPlan| {
+            &&& #[trigger] chooses::<I>(self.index@,at,t,n,v,k)
             &&& out.result==v.site.command(at,Action::Cast,true)
             &&& out.result.operation==Operation::Alias(at)
             &&& match c {
@@ -109,13 +109,13 @@ impl Transfer {
             },
         }})
     }
-    pub(super) closed spec fn handoff(self,z:Self,d:&Dispatch,lay:Lay,out:Seq<FramePlan>)->bool {
+    pub(super) closed spec fn handoff<I:Interner>(self,z:Self,d:&Dispatch,out:Seq<FramePlan>)->bool {
         &&& self.index@==z.index@ && z.valid(d.types) && z.ready==self.ready
         &&& z.readers==self.readers && z.observing>=self.observing && z.observing>=d.frames.items@.len()
         &&& forall |i:Slot,r:Reader| #[trigger] self.listens(i,r) ==> z.listens(i,r)
         &&& forall |s:Slot| s.0.0<d.frames.items@.len() && s.0.1!=u32::MAX ==>
             #[trigger] z.listens(s,Reader::Body(InstanceId(s.0.0)))
-        &&& forall |i:int| 0<=i<out.len() ==> self.delivered(i,d,lay,#[trigger] out[i])
+        &&& forall |i:int| 0<=i<out.len() ==> self.delivered::<I>(i,d,#[trigger] out[i])
     }
 }
 }

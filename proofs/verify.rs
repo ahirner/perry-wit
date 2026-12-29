@@ -37,7 +37,7 @@ modules!("../crates/perry-frontend/src/engine/types/", values, unions, represent
 
 
 
-modules!("../crates/perry-frontend/src/engine/", postings);
+modules!("../crates/perry-frontend/src/engine/", postings, construction);
 checked!(literal, "../crates/perry-frontend/src/engine/types/context.rs", "context.rs");
 mod law;
 #[vstd::prelude::verus_verify] mod quotient;
@@ -46,7 +46,7 @@ use adapters::*;
 use relation::{Slot,OriginId,InstanceId};
 use records::{Cell,Record};
 use carrier::Carrier;
-mod types { pub(crate) use crate::{adapters::*,carrier::Carrier,TyKind,records::{Cell,Child,Columns},literal::{Fields,Filter},choice::{Body,Checked,Need,Decision,Projection,Recipes,Storage,Access,Site},unions::extend as extend_types}; }
+mod types { pub(crate) use crate::{adapters::*,carrier::Carrier,TyKind,records::{Cell,Child,Columns,Record},literal::{Fields,Filter},representation::Label,choice::{Body,Checked,Need,Decision,Projection,Recipes,Storage,Access,Site},unions::extend as extend_types}; }
 use vstd::prelude::verus;
 verus! {
 pub open spec fn work() -> bool { !cfg!(ignore_work) }

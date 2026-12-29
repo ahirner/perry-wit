@@ -91,9 +91,9 @@ pub(crate) fn analyze<'r>(
 
 impl<'h> Program<'h, '_> {
     fn close(&self, graph: &mut Kernel) -> Result<kernel::Closure> {
-        let mut layouts = super::layout::Layouts::new(self.ctx, self.types);
+        let layouts = super::layout::Layouts::new(self.ctx);
         graph
-            .close(&self.code, self.types, |layout| layouts.resolve(layout))?
+            .close(&self.code, self.types, layouts)?
             .ok_or_else(|| Diagnostic::internal("invalid direct call graph"))
     }
 

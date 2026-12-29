@@ -179,6 +179,8 @@ Each nonempty column also records the intersection of its writers’ identity cl
 
 One traversal of the writers either validates a fixed layout or collects the columns of a fresh one. The closed table records the result by object and type, including rejections. An alias requesting a different layout must check that layout against the writers. It reserves a record handle when a cycle refers back to that record. A back edge to a list under construction uses the general element representation. The traversal and the pliron constructors remain outside the verified lookup.
 
+A constructor preserves each operand position. A record field contributes its exact spelling, child and optional state. A column names its child by allocation and type when every writer agrees and the closed table supplies a projection. Otherwise it contributes the whole set of alternatives. For any assignment of handles to those children, the assembled constructor must use the assigned handle at every position. Each tuple position and variant payload has the same obligation.
+
 Every alias goes through selection. The layout builder interns the present part by allocation and type, then applies the requested absence. Each register still checks its own permission and keeps its own access policy. In particular a returned alias can require WIT validation even if a local access was direct. Reuse ends with the closed batch.
 
 The key domain belongs to the selected carrier. A record exposes exactly its field names, a tuple the positions below its arity and a list the element operation. The list operation still needs runtime bounds and presence checks. A key outside this domain requires ordinary lookup. An absent field can be inherited or missing.

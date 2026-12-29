@@ -7,9 +7,7 @@ use super::{
     transfer::Transfer,
 };
 
-use crate::engine::types::Storage;
-use perry_mir::Carrier;
-use pliron::r#type::TypeHandle;
+use crate::engine::construction::Interner;
 
 #[derive(Default)]
 pub(super) struct Kernel {
@@ -27,18 +25,15 @@ pub(super) enum Closure {
 
 impl Kernel {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        requires old(self).ready(code@,types),forall |s| render.requires((s,)),
-        ensures match out {
-            Ok(c)=>old(self).completed(*final(self),code,types,super::index::layouts(render),c),
-            Err(e)=>exists |x| render.ensures((x,),Err(e)),
-        }
+        requires old(self).ready(code@,types),
+        ensures out matches Ok(c) ==> old(self).completed::<I>(*final(self),code,types,c)
     ))]
-    pub(super) fn close<E, F: FnMut(Carrier<Storage>) -> Result<TypeHandle, E>>(
+    pub(super) fn close<I: Interner>(
         &mut self,
         code: &[Summary],
         types: &TypeTable,
-        render: F,
-    ) -> Result<Option<Closure>, E> {
+        render: I,
+    ) -> Result<Option<Closure>, I::Error> {
         match self.frames.expand(code) {
             Some(Expansion::Exhausted) => return Ok(Some(Closure::Guarded)),
             None => return Ok(None),
@@ -56,7 +51,7 @@ impl Kernel {
         let plans = self.rows.plan(&dispatch, render)?;
         let out = Some(Closure::Specialized(plans));
         proof_decl! {
-            assert(old(self).run(*self,code,types,batch,closed,super::index::layouts(render),out)) by {reveal(Kernel::run);}
+            assert(old(self).run::<I>(*self,code,types,batch,closed,out)) by {reveal(Kernel::run);}
         }
         Ok(out)
     }

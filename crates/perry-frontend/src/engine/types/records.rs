@@ -16,6 +16,7 @@ pub(crate) struct Cell {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Cell {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out@.to_set()==self@.0))]
     pub(crate) fn alternatives(&self) -> &[Ty] {
         &self.alternatives
     }
@@ -58,12 +59,16 @@ impl Cell {
 
 pub(crate) struct Column {
     name: NameId,
-    pub(crate) data: Cell,
+    data: Cell,
     pub(crate) readonly: bool,
     required_through: usize,
 }
 
 impl Column {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out@==self.profile()))]
+    pub(crate) fn cell(&self) -> &Cell {
+        &self.data
+    }
     #[cfg_attr(verus_keep_ghost,verus_spec(returns self.key()))]
     pub(crate) fn name(&self) -> NameId {
         self.name

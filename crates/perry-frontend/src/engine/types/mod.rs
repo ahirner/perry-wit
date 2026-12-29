@@ -188,9 +188,6 @@ pub(in crate::engine) fn numeric_name(name: &str) -> bool {
 }
 
 impl TypeTable {
-    pub(crate) fn bytes(&self, name: NameId) -> &[u8] {
-        self.name_str(name).as_bytes()
-    }
     pub(crate) fn numeric(&self, name: NameId) -> bool {
         numeric_name(self.name_str(name))
     }
@@ -530,10 +527,14 @@ fn closed_results_require_a_discriminant_and_total_payloads() {
     assert!(cases.contains(&(Label::Status(false), Some(Ty::STRING))));
     assert!(cases.contains(&(Label::Status(true), Some(Ty::NUMBER))));
 
-    let mut layout = crate::engine::layout::Layouts::new(&ctx, &t);
-    let result = layout
-        .resolve(t.decide(t.alternatives(&ty), Need::Store).storage)
-        .unwrap();
+    let mut layout = crate::engine::layout::Layouts::new(&ctx);
+    use crate::engine::construction::{Shape, intern};
+    let result = intern(
+        &mut layout,
+        &t,
+        Shape::of(&t.decide(t.alternatives(&ty), Need::Store).storage),
+    )
+    .unwrap();
     let branches = perry_mir::variant_layout(&ctx, result).unwrap();
     assert_eq!(
         branches.cases(),
@@ -577,14 +578,18 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
     let right = types.object(&[label, id], None);
     let more = types.object(&[label, extra], None);
     let joined = types.union(&[left, more, Ty::INT32, Ty::NUMBER]);
-    let mut layout = crate::engine::layout::Layouts::new(&ctx, &types);
-    let combined = layout
-        .resolve(
-            types
+    let mut layout = crate::engine::layout::Layouts::new(&ctx);
+    use crate::engine::construction::{Shape, intern};
+    let combined = intern(
+        &mut layout,
+        &types,
+        Shape::of(
+            &types
                 .decide(types.alternatives(&joined), Need::Store)
                 .storage,
-        )
-        .unwrap();
+        ),
+    )
+    .unwrap();
     combined.deref(&ctx).verify(&ctx).unwrap();
     let sum = perry_mir::variant_layout(&ctx, combined).unwrap();
     let [(num, Some(number)), (obj, Some(record))] = sum.cases() else {
@@ -630,7 +635,7 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
                 name: f.name(),
                 optional: plan.optional(i),
                 readonly: f.readonly,
-                ty: types.intern_alternatives(f.data.alternatives()),
+                ty: types.intern_alternatives(f.cell().alternatives()),
             })
             .collect::<Vec<_>>();
         types.intern_properties(&fields)

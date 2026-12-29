@@ -648,8 +648,8 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
         types: program.types,
         code: &program.code,
     };
-    let mut layouts = crate::engine::layout::Layouts::new(&ctx, program.types);
-    let updated = graph.rows.plan(&dispatch, |s| layouts.resolve(s)).unwrap();
+    let layouts = crate::engine::layout::Layouts::new(&ctx);
+    let updated = graph.rows.plan(&dispatch, layouts).unwrap();
     for i in changed {
         assert_eq!(updated[i].captures[0].mode, Mode::Shared);
     }

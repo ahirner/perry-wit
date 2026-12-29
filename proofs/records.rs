@@ -57,7 +57,7 @@ impl Record {
             !self.missing(j) && c.profile()==terms(c.key())
         }
     }
-    pub(crate) closed spec fn width(self)->nat {self.fields@.len()}
+    pub(crate) open spec fn width(self)->nat {self.fields@.len()}
     pub(crate) closed spec fn missing(self,i:int)->bool { self.fields@[i].required_through<self.rows }
 }
 spec fn present(s:Fields,k:NameId)->bool {s.any(|x:ObjectProp|x.name==k)}
