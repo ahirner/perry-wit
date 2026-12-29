@@ -4,7 +4,7 @@ use super::{
     contexts::{Context, Contexts, Demand},
     fact::{Datum, Fact},
     index::{Bucket, Evidence, Index, Node, Query},
-    instances::{Frames, Layout},
+    instances::{Candidate, Image, Layout},
     property::{Provenance, Value},
     root::{Conversion, FramePlan},
 };
@@ -38,6 +38,13 @@ impl Reader {
     pub(super) fn call(owner: InstanceId, site: usize) -> Self {
         Self(owner, site, Topic::Call)
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Emission<'a> {
+    pub(super) frames: &'a Image,
+    pub(super) code: &'a [super::body::Summary],
+    pub(super) types: &'a TypeTable,
 }
 
 pub(super) struct Bodies {
@@ -291,8 +298,8 @@ impl Transfer {
             let o=old(work).nodes@[i as int].actor;
             &&& old(self).index.same(final(self).index) && final(self).readers==old(self).readers && final(self).ready==old(self).ready
             &&& final(work).bound(d) && old(work).nodes@.is_prefix_of(final(work).nodes@) && derived(old(self).index@,d,final(work).nodes@)
-            &&& old(self).observed().routes(d,final(work).nodes@,o,*plan,x.calls@)
-            &&& x.ports@==d.ports(o.0 as int,*plan) && x.calls@.len()==d.summary(o.0 as int).calls@.len()
+            &&& old(self).observed().routes(d,final(work).nodes@,o,*plan,x.0.calls@)
+            &&& x.0.template==d.frames.items@[o.0 as int] && x.1@==d.summary(o.0 as int).ports(*plan) && x.0.calls@.len()==d.summary(o.0 as int).calls@.len()
         }
     ))]
     fn shape<I: Interner>(
@@ -301,7 +308,7 @@ impl Transfer {
         work: &mut Contexts,
         i: usize,
         plan: &FramePlan,
-    ) -> Result<Layout, I::Error> {
+    ) -> Result<(Layout, Vec<pliron::r#type::TypeHandle>), I::Error> {
         let owner = work.nodes[i].actor;
         let t = d.types;
         let summary = &d.code[d.frames.items[owner.index()].index()];
@@ -400,11 +407,11 @@ impl Transfer {
             codes.push(out.index());
         }
         let shape = Layout {
-            ports,
+            template: d.frames.items[owner.index()],
             calls: codes,
         };
-        proof_decl! {assert(shape.ports@ =~= d.ports(owner.0 as int,*plan));}
-        Ok(shape)
+        proof_decl! {assert(ports@ =~= d.summary(owner.0 as int).ports(*plan));}
+        Ok((shape, ports))
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(d.types),d.ready(),old(self).certified(d),
@@ -412,8 +419,8 @@ impl Transfer {
         ensures out is Ok ==> old(self).history()==final(self).history() && old(self).ready==final(self).ready && old(self).readers==final(self).readers,
         out matches Ok(None) ==> !d.resolved() && final(image).origins==old(image).origins,
         out matches Ok(Some(v)) ==> {
-            let e=Dispatch{frames:final(image),code:d.code,types:d.types};
-            &&& final(image).origins==old(image).origins && d.resolved() && e.ready() && e.resolved()
+            let e=Emission{frames:final(image),code:d.code,types:d.types};
+            &&& final(image).origins==old(image).origins && d.resolved() && e.ready()
             &&& e.planned(v) && e.compact(v)
             &&& final(self).valid(d.types) && old(self).handoff::<I>(d,&e,v,roots)
         }
@@ -423,7 +430,7 @@ impl Transfer {
         d: &Dispatch<'_>,
         native: I,
         roots: usize,
-        image: &mut Frames,
+        image: &mut Image,
     ) -> Result<Option<Bodies>, I::Error> {
         let t = d.types;
         let mut checks = self.index.check(t, Query::Layout);
@@ -458,7 +465,7 @@ impl Transfer {
                 &mut render,
             )?;
             proof_decl! {let ghost before=work.nodes@;}
-            let shape = self.shape::<I>(d, &mut work, i, &plan)?;
+            let (shape, ports) = self.shape::<I>(d, &mut work, i, &plan)?;
             proof_decl! {
                 assert(work.nodes@[i as int]==before[i as int]);
                 assert(old(self).observed().delivered::<I>(d,work.nodes@[i as int],plan));
@@ -467,34 +474,30 @@ impl Transfer {
                 }
                 assert(old(self).staged::<I>(d,work.nodes@,shapes@,plans@));
             }
-            shapes.push(Some(shape));
-            plans.push(Some(plan));
+            shapes.push(shape);
+            plans.push(Candidate { ports, plan });
             i += 1;
         }
-        let mut origins = Vec::new();
-        std::mem::swap(&mut image.origins, &mut origins);
-        proof_decl! {old(self).assembled::<I>(d,work,shapes@,plans@);}
-        *image = work.issue(d, &shapes, origins);
-        let e = &Dispatch {
+        proof_decl! {let ghost staged=work;let ghost ps=plans@;}
+        image.items = shapes;
+        image.first = work.first;
+        let e = &Emission {
             frames: image,
             code: d.code,
             types: t,
         };
+        proof_decl! {old(self).rebase::<I>(d,e,staged,ps);}
+        let out = e.pack(plans);
         proof_decl! {
-            let ghost a=shapes@; let ghost ps=plans@;
-            old(self).rebase::<I>(d,e,work,a,ps);
-        }
-        let out = e.pack(&shapes, plans);
-        proof_decl! {
-            let ghost c=choose |c:Seq<usize>| e.frames.quotient(a,c) && #[trigger] e.picks(a,ps,c,out.positions@,out.plans@);
-            old(self).project(e,a,ps,c,out);
-            old(self).agree::<I>(d,e,work,a,ps,out);
-            old(self).cover(d,e,work.nodes@,a,out,roots);
+            let ghost c=choose |c:Seq<usize>| e.frames.quotient(ps,c) && #[trigger] e.picks(ps,c,out.positions@,out.plans@);
+            old(self).project(e,ps,c,out);
+            old(self).agree::<I>(d,e,staged,ps,out);
+            old(self).cover(d,e,staged.nodes@,out,roots);
             assert forall |i:int| 0<=i<out.plans@.len() implies {
                 let p=#[trigger] out.plans@[i];
                 old(self).observed().delivered::<I>(d,work.nodes@[p.owner.0 as int],p)
             } by {
-                assert(ps[out.plans@[i].owner.0 as int]==Some(out.plans@[i]));
+                assert(ps[out.plans@[i].owner.0 as int].plan==out.plans@[i]);
             }
             assert(old(self).handoff::<I>(d,e,out,roots));
         }
@@ -586,29 +589,27 @@ impl Dispatch<'_> {
         }
         true
     }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self.frames.graph(shapes@),plans@.len()==shapes@.len(),
-        forall |i:int| live(shapes@,i) ==> (#[trigger] plans@[i] matches Some(p) && p.owner.0==i),
-        ensures out.positions@.len()==shapes@.len(),exists |c:Seq<usize>| self.frames.quotient(shapes@,c)
-            && #[trigger] self.picks(shapes@,plans@,c,out.positions@,out.plans@)
+}
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Emission<'_> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self.frames.graph(),plans@.len()==self.frames.items@.len(),
+        forall |i:int| live(plans@,i) ==> (#[trigger] plans@[i]).plan.owner.0==i,
+        ensures out.positions@.len()==plans@.len(),exists |c:Seq<usize>| self.frames.quotient(plans@,c)
+            && #[trigger] self.picks(plans@,c,out.positions@,out.plans@)
     ))]
-    fn pack(&self, shapes: &[Option<Layout>], mut plans: Vec<Option<FramePlan>>) -> Bodies {
-        let n = shapes.len();
-        let active = &self.frames.active;
-        proof_decl! { let ghost ps=plans@;let ghost a=shapes@; }
-        let leaders = self.frames.partition(shapes);
-        let mut positions = Vec::with_capacity(n);
+    fn pack(&self, plans: Vec<Candidate>) -> Bodies {
+        let leaders = self.frames.partition(&plans);
+        let mut positions = Vec::with_capacity(plans.len());
         let mut unique = Vec::new();
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            plans@.len()==n,forall |h:int| i<=h<n ==> #[trigger] plans@[h]==ps[h],
-            positions@.len()==i,self.picks(a,ps,leaders@,positions@,unique@)
+        #[cfg_attr(verus_keep_ghost,verus_spec(it=>invariant
+            it.iter.obeys_prophetic_iter_laws(),it.seq()==plans@,positions@.len()==it.index@,
+            self.picks(plans@,leaders@,positions@,unique@)
         ))]
-        for i in 0..n {
-            if !active[i] {
-                positions.push(usize::MAX);
-            } else if leaders[i] == i {
+        for candidate in plans {
+            let i = positions.len();
+            if leaders[i] == i {
                 positions.push(unique.len());
-                unique.push(plans[i].take().unwrap());
+                unique.push(candidate.plan);
             } else {
                 positions.push(positions[leaders[i]]);
             }
@@ -617,7 +618,7 @@ impl Dispatch<'_> {
             plans: unique,
             positions,
         };
-        proof_decl! {assert(self.picks(a,ps,leaders@,out.positions@,out.plans@));}
+        proof_decl! {assert(self.picks(plans@,leaders@,out.positions@,out.plans@));}
         out
     }
 }

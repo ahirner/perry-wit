@@ -5,7 +5,7 @@ use super::{
 };
 use crate::engine::{
     relation::OriginId,
-    solve::{Idx, agenda::Dispatch, body::Summary, issue::Instructions},
+    solve::{Idx, body::Summary, issue::Instructions, transfer::Emission},
     types::FuncIdentity,
 };
 use perry_mir::{self as mir, PlironResultExt, RecordType};
@@ -64,7 +64,7 @@ pub(super) fn allocate(
     ctx: &mut Context,
     regs: &Registers,
     producer: &Instructions<'_>,
-    dispatch: &Dispatch<'_>,
+    dispatch: &Emission<'_>,
     origin: OriginId,
     function: FuncIdentity,
 ) -> Result<Value> {

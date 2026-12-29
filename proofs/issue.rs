@@ -79,9 +79,9 @@ impl Branch {
     }
 }
 impl FramePlan {
-    pub(super) open spec fn aligned(self,d:&Dispatch)->bool {
+    pub(super) open spec fn aligned(self,d:&Emission)->bool {
         let i=self.owner.0 as int;
-        &&& i<d.frames.items@.len() && d.frames.active@[i]
+        &&& i<d.frames.items@.len()
         &&& d.summary(i).requests@.len()==self.registers@.len()
         &&& forall |j:int| 0<=j<self.registers@.len() ==> (#[trigger] self.registers@[j]).addressing.valid()
     }
@@ -96,15 +96,35 @@ impl Bodies {
         self.plans@[self.positions@[id.0 as int] as int]
     }
 }
-impl Dispatch<'_> {
+impl<'a> Emission<'a> {
+    pub(super) open spec fn summary(self,i:int)->Summary {
+        self.code@[self.frames.items@[i].template.0 as int]
+    }
+    pub(super) open spec fn target(self,i:int,j:int)->InstanceId {
+        InstanceId(self.frames.items@[i].calls@[j] as u32)
+    }
+    pub(super) open spec fn at(self,i:int,j:int)->Invocation<'a> {
+        let k=self.target(i,j).0 as int;
+        Invocation{adapter:self.summary(i).adapter,caller:InstanceId(i as u32),site:&self.summary(i).calls@[j].inputs,template:self.frames.items@[k].template,body:&self.summary(k)}
+    }
+    pub(super) open spec fn ready(self)->bool {
+        let v=self.frames.items@;
+        &&& v.len()<=u32::MAX && self.frames.graph()
+        &&& vstd::std_specs::hash::hash_map_inv(&self.frames.first)
+        &&& forall |i:int| 0<=i<v.len() ==> {
+            let b=#[trigger] v[i];
+            b.template.index()<self.code@.len() && b.calls@.len()==self.summary(i).calls@.len() && self.summary(i).defined()
+        }
+    }
+
     pub(super) open spec fn planned(self,xs:Bodies)->bool {
         &&& xs.positions@.len()==self.frames.items@.len()
         &&& forall |i:int| 0<=i<xs.plans@.len() ==> {
             let b=#[trigger] xs.plans@[i];
             b.aligned(&self) && xs.positions@[b.owner.0 as int]==i
         }
-        &&& forall |id:InstanceId| #![trigger xs.has(id)] #![trigger xs.chosen(id)] id.0<self.frames.items@.len() && self.frames.active@[id.0 as int] ==>
-            xs.has(id) && self.frames.items@[xs.chosen(id).owner.0 as int]==self.frames.items@[id.0 as int]
+        &&& forall |id:InstanceId| #![trigger xs.has(id)] #![trigger xs.chosen(id)] id.0<self.frames.items@.len() ==>
+            xs.has(id) && self.frames.items@[xs.chosen(id).owner.0 as int].template==self.frames.items@[id.0 as int].template
     }
 }
 pub(super) trait Observation: Sized { spec fn term(self)->Term; }
@@ -169,7 +189,7 @@ impl<'a> Instructions<'a> {
         let home=match x {Some(o)=>crate::packet::owner(f.origins@,o),None=>None};
         match home {
             Some(OriginId((i,pc))) if f.first@.contains_key(i) && self.plans.has(f.first@[i])=>
-                out==Some((OriginId((self.plans.chosen(f.first@[i]).owner.0,pc)), f.items@[self.plan.owner.0 as int])),
+                out==Some((OriginId((self.plans.chosen(f.first@[i]).owner.0,pc)), f.items@[self.plan.owner.0 as int].template)),
             _=>out is None,
         }
     }
@@ -189,7 +209,7 @@ impl<'a> Instructions<'a> {
         self.factory(o,t) && b.valid() && b.plan.owner.0==o.0.0 && b.starts(&self.dispatch,self.plans,b.plan.owner)
     }
     pub(super) closed spec fn level(self)->nat {
-        self.dispatch.frames.items@[self.plan.owner.0 as int].0 as nat
+        self.dispatch.frames.items@[self.plan.owner.0 as int].template.0 as nat
     }
     pub(super) closed spec fn carries(self,r:Register,out:Option<Captured>)->bool
         decreases self.level()
@@ -209,11 +229,11 @@ impl<'a> Instructions<'a> {
                 && #[trigger] self.emits(o,t,b) && (if b.level()<self.level() { b.carries(env[i].outer,out) } else {out is None})
         }
     }
-    pub(super) closed spec fn starts(self,d:&Dispatch,xs:&Bodies,owner:InstanceId)->bool {
+    pub(super) closed spec fn starts(self,d:&Emission,xs:&Bodies,owner:InstanceId)->bool {
         self.pc==0 && self.dispatch==*d && self.plans==xs && *self.plan==xs.chosen(owner) && *self.source==d.summary(owner.0 as int)
     }
     pub(super) closed spec fn valid(self)->bool {
-        self.dispatch.ready() && self.dispatch.resolved() && self.dispatch.planned(*self.plans) && self.plans.has(self.plan.owner) &&
+        self.dispatch.ready() && self.dispatch.planned(*self.plans) && self.plans.has(self.plan.owner) &&
         *self.plan==self.plans.chosen(self.plan.owner) && self.plan.aligned(&self.dispatch) && self.pc<=self.source.effects@.len() &&
         *self.source==self.dispatch.summary(self.plan.owner.0 as int)
     }
@@ -226,7 +246,7 @@ impl<'a> Instructions<'a> {
                 Effect::Invoke(call)=> (match self.source.effects@[i as int] {
                     Effect::Invoke(j)=>{
                         let request=self.dispatch.at(self.plan.owner.0 as int,j as int);
-                        let chosen=self.plans.chosen(self.dispatch.frames.targets@[(self.plan.owner.0,j)]);
+                        let chosen=self.plans.chosen(self.dispatch.target(self.plan.owner.0 as int,j as int));
                         *call.callee==chosen && call.call==request
                     },
                     _=>false,

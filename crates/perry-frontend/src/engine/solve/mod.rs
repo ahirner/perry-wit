@@ -87,7 +87,7 @@ pub(crate) fn analyze<'r>(
     drop(kernel.frames);
     drop(kernel.rows);
     let Program { index, code, .. } = program;
-    let dispatch = agenda::Dispatch {
+    let dispatch = transfer::Emission {
         frames: &frames,
         code: &code,
         types: &types,

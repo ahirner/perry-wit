@@ -14,7 +14,7 @@ impl Frames {
 
 
     pub(super) open spec fn wired(self,c:Code)->bool {
-        &&& self.items@.len()<=u32::MAX && self.known(c) && hash_map_inv(&self.targets) && hash_map_inv(&self.links) && hash_map_inv(&self.first)
+        &&& self.items@.len()<=u32::MAX && self.known(c) && hash_map_inv(&self.targets) && hash_map_inv(&self.links)
         &&& forall |s:(u32,usize)| self.targets@.contains_key(s) ==> (#[trigger] self.targets@[s]).0<self.items@.len()
     }
     pub(super) open spec fn free(self,c:Code,r:usize,i:int,j:int,x:Seq<bool>)->bool {
@@ -40,19 +40,19 @@ impl Frames {
 }
 
 
-type Shapes=Seq<Option<Layout>>;
+pub(super) type Shapes=Seq<Candidate>;
 type Rank=Seq<usize>;
 type Ports=Seq<crate::TypeHandle>;
 type Partition=(u32,usize);
 pub(super) type Label=(u32,Ports,nat);
 pub(super) type Viewpoint=spec_fn(Seq<int>)->Option<Label>;
-pub(super) open spec fn live(a:Shapes,i:int)->bool {0<=i<a.len() && a[i].is_some()}
+pub(super) open spec fn live<A>(a:Seq<A>,i:int)->bool {0<=i<a.len()}
 impl Layout {
     pub(super) open spec fn safe(self,n:nat)->bool {
         forall |j:int| 0<=j<self.calls@.len() ==> #[trigger] self.calls@[j]<n
     }
-    pub(super) open spec fn observation(self,c:Rank)->(Ports,Rank) {
-        (self.ports@,self.calls@.map_values(|k:usize|c[k as int]))
+    pub(super) open spec fn observation(self,c:Rank)->Rank {
+        self.calls@.map_values(|k:usize|c[k as int])
     }
 }
 proof fn leader_bound(c:Rank)
@@ -64,24 +64,18 @@ proof fn leader_bound(c:Rank)
 spec fn leaders(c:Rank)->Set<int>{
     vstd::set_lib::set_int_range(0,c.len() as int).filter(|i:int| c[i]==i)
 }
-impl Frames {
-    pub(super) open spec fn graph(self,a:Shapes)->bool{
-        &&& self.items@.len()==a.len() && self.active@.len()==a.len()
-        &&& forall |i:int| 0<=i<a.len() ==> {
-            let x=#[trigger] a[i];
-            &&& x.is_some()==self.active@[i]
-            &&& x matches Some(l) ==> l.safe(a.len()) &&
-                forall |j:int| 0<=j<l.calls@.len() ==> live(a,#[trigger] l.calls@[j] as int)
-        }
+impl Image {
+    pub(super) open spec fn graph(self)->bool{
+        forall |i:int| live(self.items@,i) ==> (#[trigger] self.items@[i]).safe(self.items@.len())
     }
-    pub(super) open spec fn group(self,c:Rank,i:int)->Partition { (self.items@[i].0,c[i]) }
+    pub(super) open spec fn group(self,c:Rank,i:int)->Partition { (self.items@[i].template.0,c[i]) }
     pub(super) open spec fn key(self,a:Shapes,c:Rank,i:int)->(Partition,(Ports,Rank)){
-        (self.group(c,i),a[i].unwrap().observation(c))
+        (self.group(c,i),(a[i].ports@,self.items@[i].observation(c)))
     }
     pub(super) open spec fn canonical(self,a:Shapes,c:Rank)->bool {
         forall |i:int| 0<=i<c.len() ==> {
             let r=#[trigger] c[i] as int;
-            if a[i] is Some {0<=r<=i && live(a,r) && c[r]==r} else {r==0}
+            0<=r<=i && live(a,r) && c[r]==r
         }
     }
     pub(super) open spec fn refines(self,a:Shapes,c:Rank,d:Rank,n:nat)->bool {
@@ -92,14 +86,14 @@ impl Frames {
     pub(super) open spec fn catalog(self,c:Rank,d:Rank,m:Map<Partition,Vec<usize>>)->bool {
         forall |p:Partition,i:usize| #![trigger m[p]@.contains(i)] #![trigger self.group(c,i as int),m.contains_key(p)]
         m.contains_key(p) && m[p]@.contains(i) <==>
-        i<d.len() && self.active@[i as int] && d[i as int]==i && self.group(c,i as int)==p
+        i<d.len() && d[i as int]==i && self.group(c,i as int)==p
     }
 
     /// The observable ABI at a finite path of source call sites.
     pub(super) open spec fn trace(self,a:Shapes,i:int,w:Seq<int>)->Option<Label> decreases w.len() {
         if !live(a,i){None} else {
-        let x=a[i].unwrap();
-        if w.len()==0 {Some((self.items@[i].0,x.ports@,x.calls@.len()))}
+        let x=self.items@[i];
+        if w.len()==0 {Some((self.items@[i].template.0,a[i].ports@,x.calls@.len()))}
         else if 0<=w[0]<x.calls@.len() {self.trace(a,x.calls@[w[0]] as int,w.drop_first())}
         else {None}}
     }
@@ -120,20 +114,20 @@ impl Frames {
     }
 }
 
-impl Frames {
+impl Image {
     proof fn distinguish(self,a:Shapes,c:Rank,d:Rank)
-        requires self.graph(a),self.coarse(a,c),self.refines(a,c,d,a.len())
+        requires self.graph(),a.len()==self.items@.len(),self.coarse(a,c),self.refines(a,c,d,a.len())
         ensures self.coarse(a,d), c!=d ==> leaders(c).len()<leaders(d).len()
     {
         assert forall |i:int,j:int| live(a,i) && live(a,j) && self.view_at(a,i)==self.view_at(a,j)
             implies #[trigger] d[i]==#[trigger] d[j] by {
-            let x=a[i].unwrap();
-            let y=a[j].unwrap();
+            let x=self.items@[i];
+            let y=self.items@[j];
             let f=self.view_at(a,i);
             let g=self.view_at(a,j);
             crate::law::suffix(f,g,0);
             assert(f(seq![])==self.trace(a,i,seq![]) && g(seq![])==self.trace(a,j,seq![]));
-            assert(x.observation(c).1 =~= y.observation(c).1) by {
+            assert(x.observation(c) =~= y.observation(c)) by {
                 assert forall |h:int| 0<=h<x.calls@.len() implies
                   c[#[trigger] x.calls@[h] as int]==c[y.calls@[h] as int] by {
                     let p=x.calls@[h] as int;
@@ -178,24 +172,24 @@ impl Frames {
     }
 
     proof fn simulate(self,a:Shapes,c:Rank,i:int,j:int,w:Seq<int>)
-        requires self.graph(a),self.refines(a,c,c,a.len()),live(a,i),live(a,j),c[i]==c[j]
+        requires self.graph(),a.len()==self.items@.len(),self.refines(a,c,c,a.len()),live(a,i),live(a,j),c[i]==c[j]
         ensures self.trace(a,i,w)==self.trace(a,j,w)
         decreases w.len()
     {
-        let x=a[i].unwrap();
-        let y=a[j].unwrap();
+        let x=self.items@[i];
+        let y=self.items@[j];
         assert(self.key(a,c,i)==self.key(a,c,j));
-        assert(x.observation(c).1.len()==x.calls@.len());
-        assert(y.observation(c).1.len()==y.calls@.len());
+        assert(x.observation(c).len()==x.calls@.len());
+        assert(y.observation(c).len()==y.calls@.len());
         assert(x.calls@.len()==y.calls@.len());
         if w.len()>0 && 0<=w[0]<x.calls@.len() {
             assert(live(a,x.calls@[w[0]] as int) && live(a,y.calls@[w[0]] as int));
-            assert(x.observation(c).1[w[0]]==y.observation(c).1[w[0]]);
+            assert(x.observation(c)[w[0]]==y.observation(c)[w[0]]);
             self.simulate(a,c,x.calls@[w[0]] as int,y.calls@[w[0]] as int,w.drop_first());
         }
     }
     proof fn complete(self,a:Shapes,c:Rank)
-        requires self.graph(a),self.refines(a,c,c,a.len()),self.coarse(a,c)
+        requires self.graph(),a.len()==self.items@.len(),self.refines(a,c,c,a.len()),self.coarse(a,c)
         ensures self.quotient(a,c)
     {
         assert forall |i:int,j:int| live(a,i) && live(a,j) && #[trigger] c[i]==#[trigger] c[j] implies

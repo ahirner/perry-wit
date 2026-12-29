@@ -178,9 +178,9 @@ impl Observations {
     }
 }
 impl Transfer {
-    spec fn crosses(self,d:&Dispatch,e:&Dispatch,w:Seq<Context>,b:Bodies,i:u32,j:usize)->bool {
+    spec fn crosses(self,d:&Dispatch,e:&Emission,w:Seq<Context>,b:Bodies,i:u32,j:usize)->bool {
         let from=InstanceId(i);
-        let to=e.frames.targets@[(i,j)];
+        let to=e.target(i as int,j as int);
         let caller=w[i as int].actor;
         let callee=w[to.0 as int].actor;
         let c=d.at(caller.0 as int,j as int);
@@ -193,14 +193,13 @@ impl Transfer {
                 b.has(from) && b.has(to) && r<b.chosen(from).registers@.len() &&
                 b.chosen(to).result.storage==b.chosen(from).registers@[r as int].site.storage
     }
-    spec fn congruent(self,d:&Dispatch,e:&Dispatch,w:Seq<Context>,b:Bodies)->bool {
-        forall |i:u32,j:usize| #[trigger] e.frames.valid_site(e.code@,i as int,j as int) ==> self.crosses(d,e,w,b,i,j)
+    spec fn congruent(self,d:&Dispatch,e:&Emission,w:Seq<Context>,b:Bodies)->bool {
+        forall |i:u32,j:usize| #[trigger] e.site(i as int,j as int) ==> self.crosses(d,e,w,b,i,j)
     }
-    pub(super) closed spec fn handoff<I:Interner>(self,d:&Dispatch,e:&Dispatch,b:Bodies,roots:usize)->bool {
-        exists |w:Seq<Context>,a:Shapes| {
+    pub(super) closed spec fn handoff<I:Interner>(self,d:&Dispatch,e:&Emission,b:Bodies,roots:usize)->bool {
+        exists |w:Seq<Context>| {
             &&& crate::contexts::starts(w,roots)
-            &&& #[trigger] crate::contexts::maps(w,d,a,*e.frames,w.len() as int)
-            &&& crate::contexts::connected(w,d,a)
+            &&& #[trigger] e.presents(d,w)
             &&& self.congruent(d,e,w,b) && derived(self.index@,d,w)
             &&& forall |i:u32| i<d.frames.items@.len() && d.frames.active@[i as int] ==> #[trigger] e.frames.first@.contains_key(i)
             &&& forall |i:int| 0<=i<b.plans@.len() ==> {
@@ -219,107 +218,71 @@ impl Transfer {
     pub(super) open spec fn linked(self,d:&Dispatch,i:u32,j:usize)->bool{
         d.assigned(i,j) && self.target(d.types,InstanceId(i),d.summary(i as int).calls@[j as int])==Some(d.at(i as int,j as int).template)
     }
-    spec fn staged<I:Interner>(self,d:&Dispatch,w:Seq<Context>,a:Shapes,ps:Draft)->bool {
+    spec fn staged<I:Interner>(self,d:&Dispatch,w:Seq<Context>,a:Seq<Layout>,ps:Shapes)->bool {
         &&& ps.len()==a.len()<=w.len()
         &&& forall |i:int| #![trigger ps[i]] #![trigger a[i]] 0<=i<a.len() ==> {
             let from=w[i].actor;
-            let plan=ps[i].unwrap();
-            let shape=a[i].unwrap();
-            &&& ps[i] is Some && a[i] is Some && plan.owner.0==i
+            let plan=ps[i].plan;
+            let shape=a[i];
+            &&& shape.template==d.frames.items@[from.0 as int] && plan.owner.0==i
             &&& self.observed().delivered::<I>(d,w[i],plan)
             &&& self.observed().routes(d,w,from,plan,shape.calls@)
-            &&& shape.ports@==d.ports(from.0 as int,plan)
+            &&& ps[i].ports@==d.summary(from.0 as int).ports(plan)
             &&& shape.calls@.len()==d.summary(from.0 as int).calls@.len()
         }
     }
-    proof fn assembled<I:Interner>(self,d:&Dispatch,w:Contexts,a:Shapes,ps:Draft)
-        requires w.bound(d),self.staged::<I>(d,w.nodes@,a,ps),a.len()==w.nodes@.len()
-        ensures crate::contexts::connected(w.nodes@,d,a)
-    {
-        assert forall |i:int| 0<=i<w.nodes@.len() implies {
-            let c=#[trigger] w.nodes@[i];
-            let l=#[trigger] a[i];
-            &&& c.basis(d)
-            &&& l matches Some(x) && x.safe(w.nodes@.len()) && x.calls@.len()==d.summary(c.actor.0 as int).calls@.len()
-        } by {
-            assert(a[i] is Some);
-            assert(a[i].unwrap().safe(w.nodes@.len()));
-        }
-    }
-    proof fn rebase<I:Interner>(self,d:&Dispatch,e:&Dispatch,w:Contexts,a:Shapes,ps:Draft)
+    proof fn rebase<I:Interner>(self,d:&Dispatch,e:&Emission,w:Contexts,ps:Shapes)
         requires d.ready(),d.code==e.code,d.types==e.types,
-            w.bound(d),self.staged::<I>(d,w.nodes@,a,ps),a.len()==w.nodes@.len(),
-            crate::contexts::maps(w.nodes@,d,a,*e.frames,a.len() as int)
-        ensures e.ready(),e.resolved(),self.selects(e,a,ps),e.frames.graph(a)
+            w.bound(d),self.staged::<I>(d,w.nodes@,e.frames.items@,ps),e.frames.items@.len()==w.nodes@.len(),e.frames.first==w.first
+        ensures e.ready(),e.presents(d,w.nodes@),e.selects(ps)
     {
-        let f=e.frames;
-        self.assembled::<I>(d,w,a,ps);
-        assert forall |i:int| 0<=i<f.items@.len() implies (#[trigger] f.items@[i]).index()<e.code@.len() by {
-            let k=w.nodes@[i].actor;
-            assert(k.0<d.frames.items@.len());
-            assert(d.frames.items@[k.0 as int].index()<d.code@.len());
-        }
-        assert forall |i:u32,j:usize| f.valid_site(e.code@,i as int,j as int) implies #[trigger] e.assigned(i,j) by {
-            let l=a[i as int].unwrap();
-            assert(e.summary(i as int)==d.summary(w.nodes@[i as int].actor.0 as int));
-            assert(f.targets@.contains_key((i,j)));
-            assert(l.calls@[j as int]<w.nodes@.len());
-            assert(f.active@[l.calls@[j as int] as int]);
-        }
-        assert forall |i:int| #![trigger ps[i]] #![trigger a[i]] 0<=i<a.len() implies {
-            let plan=ps[i];
-            let l=a[i];
-            &&& l.is_some()==e.frames.active@[i] && plan.is_some()==l.is_some()
-            &&& l matches Some(x) ==> plan.unwrap().owner.0==i && plan.unwrap().aligned(e) && e.layout(i,x,plan.unwrap())
-        } by {
-            let b=ps[i].unwrap();
+        let v=e.frames.items@;
+        assert forall |i:int| 0<=i<v.len() implies {
+            let b=#[trigger] v[i];
             let u=w.nodes@[i].actor.0 as int;
+            &&& w.nodes@[i].basis(d) && b.template==d.frames.items@[u] && b.safe(v.len())
+            &&& b.template.index()<e.code@.len() && b.calls@.len()==e.summary(i).calls@.len() && e.summary(i).defined()
+            &&& ps[i].plan.owner.0==i && ps[i].plan.aligned(e) && ps[i].ports@==e.summary(i).ports(ps[i].plan)
+        } by {
+            let u=w.nodes@[i].actor.0 as int;
+            assert(w.nodes@[i].basis(d));
+            assert(d.frames.items@[u].index()<d.code@.len());
             assert(e.summary(i)==d.summary(u));
-            assert(e.ports(i,b)==d.ports(u,b));
-            assert forall |k:int| 0<=k<a[i].unwrap().calls@.len() implies
-                #[trigger] a[i].unwrap().calls@[k]==e.frames.targets@[(i as u32,k as usize)].0 by {
-                assert(k<usize::MAX);
-                assert(e.frames.targets@.contains_key((i as u32,k as usize)));
-            }
-            assert(b.aligned(e));
-        }
-        self.graph(e,a,ps);
-    }
-    spec fn selects(self,d:&Dispatch,a:Shapes,ps:Draft)->bool {
-        &&& ps.len()==a.len()
-        &&& forall |i:int| #![trigger ps[i]] #![trigger a[i]] 0<=i<a.len() ==> {
-            let plan=ps[i];
-            let l=a[i];
-            &&& l.is_some()==d.frames.active@[i] && plan.is_some()==l.is_some()
-            &&& l matches Some(x) ==> plan.unwrap().owner.0==i && plan.unwrap().aligned(d) && d.layout(i,x,plan.unwrap())
+            assert(ps[i].plan.aligned(e));
         }
     }
 }
 
-use crate::instances::{live,Viewpoint};
-type Shapes=Seq<Option<Layout>>;
-type Draft=Seq<Option<FramePlan>>;
-impl Dispatch<'_> {
-    spec fn ports(self,i:int,p:FramePlan)->Seq<crate::TypeHandle> {
-        let b=self.summary(i);
+use crate::instances::{Shapes,live,Viewpoint};
+impl crate::body::Summary {
+    pub(super) open spec fn ports(self,p:FramePlan)->Seq<crate::TypeHandle> {
+        let b=self;
         (b.parameters@.map_values(|r:u32|p.registers@[r as int].site.storage)
         + b.links@.map_values(|l:crate::body::Link|p.registers@[l.local as int].site.storage)).push(p.result.storage)+b.calls@.map_values(|c:crate::body::Call|p.registers@[c.inputs.result as int].site.storage)
     }
-    spec fn edges(self,i:int,xs:Seq<usize>)->bool {
-        forall |k:int| 0<=k<xs.len() ==> #[trigger] xs[k]==self.frames.targets@[(i as u32,k as usize)].0
+}
+impl Emission<'_> {
+    spec fn site(self,i:int,j:int)->bool {
+        0<=i<self.frames.items@.len() && 0<=j<self.summary(i).calls@.len()
     }
-    spec fn layout(self,i:int,x:Layout,p:FramePlan)->bool {
-        &&& x.ports@==self.ports(i,p)
-        &&& x.calls@.len()==self.summary(i).calls@.len() && self.edges(i,x.calls@)
+    spec fn presents(self,d:&Dispatch,w:Seq<Context>)->bool {
+        let v=self.frames.items@;
+        &&& v.len()==w.len() && crate::contexts::located(w,self.frames.first@)
+        &&& forall |i:int| live(v,i) ==> (#[trigger] w[i]).basis(d) && v[i].template==d.frames.items@[w[i].actor.0 as int]
+    }
+    spec fn selects(self,ps:Shapes)->bool {
+        let v=self.frames.items@;
+        &&& ps.len()==v.len()
+        &&& forall |i:int| live(v,i) ==> {let p=(#[trigger] ps[i]).plan; p.owner.0==i && p.aligned(&self) && ps[i].ports@==self.summary(i).ports(p)}
     }
     spec fn bodies(self,v:Bodies,a:Shapes)->Seq<(u32,Viewpoint)> {
-        v.plans@.map_values(|p:FramePlan| (self.frames.items@[p.owner.0 as int].0,self.frames.view_at(a,p.owner.0 as int)))
+        v.plans@.map_values(|p:FramePlan| (self.frames.items@[p.owner.0 as int].template.0,self.frames.view_at(a,p.owner.0 as int)))
     }
     spec fn represents(self,v:Bodies,a:Shapes)->bool {
-        &&& self.frames.graph(a)
-        &&& forall |i:int| live(a,i) ==> {
-            let p=#[trigger] v.chosen(InstanceId(i as u32));
-            self.layout(i,a[i].unwrap(),p) && self.frames.view_at(a,i)==self.frames.view_at(a,p.owner.0 as int)
+        &&& self.frames.graph() && self.frames.items@.len()==a.len()
+        &&& forall |i:int| #![trigger a[i]] live(a,i) ==> {
+            let p=v.chosen(InstanceId(i as u32));
+            a[i].ports@==self.summary(i).ports(p) && self.frames.view_at(a,i)==self.frames.view_at(a,p.owner.0 as int)
         }
     }
     pub(super) closed spec fn compact(self,v:Bodies)->bool {
@@ -327,12 +290,12 @@ impl Dispatch<'_> {
     }
 }
 
-impl Dispatch<'_> {
-    spec fn picks(self,a:Shapes,ps:Draft,c:Seq<usize>,p:Seq<usize>,v:Seq<FramePlan>)->bool {
+impl Emission<'_> {
+    spec fn picks(self,a:Shapes,c:Seq<usize>,p:Seq<usize>,v:Seq<FramePlan>)->bool {
         &&& forall |k:int| 0<=k<v.len() ==> {
             let b=#[trigger] v[k];
             let i=b.owner.0 as int;
-            i<p.len() && live(a,i) && p[i]==k && c[i]==i && ps[i]==Some(b)
+            i<p.len() && live(a,i) && p[i]==k && c[i]==i && a[i].plan==b
         }
         &&& forall |i:int| live(a,i) && i<p.len() ==> {
             let j=#[trigger] p[i] as int;
@@ -341,53 +304,51 @@ impl Dispatch<'_> {
     }
 }
 impl Transfer {
-    proof fn agree<I:Interner>(self,d:&Dispatch,e:&Dispatch,w:Contexts,a:Shapes,ps:Draft,b:Bodies)
+    proof fn agree<I:Interner>(self,d:&Dispatch,e:&Emission,w:Contexts,ps:Shapes,b:Bodies)
         requires d.ready(),d.resolved(),self.certified(d),d.code==e.code,d.types==e.types,
-            w.bound(d),self.staged::<I>(d,w.nodes@,a,ps),a.len()==w.nodes@.len(),
-            crate::contexts::maps(w.nodes@,d,a,*e.frames,a.len() as int),
-            e.ready(),e.resolved(),e.planned(b),self.selects(e,a,ps),e.represents(b,a)
+            self.staged::<I>(d,w.nodes@,e.frames.items@,ps),e.presents(d,w.nodes@),e.ready(),e.planned(b),e.represents(b,ps)
         ensures self.congruent(d,e,w.nodes@,b)
     {
-        assert forall |u:u32,j:usize| #[trigger] e.frames.valid_site(e.code@,u as int,j as int)
+        assert forall |u:u32,j:usize| #[trigger] e.site(u as int,j as int)
             implies self.crosses(d,e,w.nodes@,b,u,j) by {
             let i=u as int;
             let x=w.nodes@[i].actor;
-            let v=e.frames.targets@[(u,j)];
+            let v=e.target(u as int,j as int);
             let k=v.0 as int;
             let h=w.nodes@[k];
-            let p=ps[i].unwrap();
+            let p=ps[i].plan;
             let start=b.chosen(InstanceId(u));
             let end=b.chosen(v);
-            assert(e.assigned(u,j));
-            assert(a[i] is Some && a[k] is Some);
+            let a=e.frames.items@;
+            assert(ps[i].ports@==e.summary(i).ports(start));
+            assert(a[i].safe(a.len()));
             assert(e.summary(i)==d.summary(x.0 as int));
-            assert(e.frames.targets@.contains_key((u,j)));
-            assert(a[i].unwrap().calls@[j as int]==k);
+            assert(a[i].calls@[j as int]==k);
             assert(h.key()==self.observed().expected(d,x,j as int,p));
             assert(d.assigned(x.0,j));
             assert(h.actor==d.frames.targets@[(x.0,j)]);
             assert(d.summary(h.actor.0 as int)==e.summary(k));
-            assert(e.ports(i,p)==e.ports(i,start));
-            assert(e.ports(k,ps[k].unwrap())==e.ports(k,end));
+            assert(e.summary(i).ports(p)==e.summary(i).ports(start));
+            assert(e.summary(k).ports(ps[k].plan)==e.summary(k).ports(end));
             let c=d.at(x.0 as int,j as int);
             let r=c.site.result as int;
             let z=e.summary(i).parameters@.len()+e.summary(i).links@.len();
             let y=e.summary(k).parameters@.len() as int+e.summary(k).links@.len();
-            assert(e.ports(i,start)[z+1+j]==start.registers@[r].site.storage);
-            assert(e.ports(i,p)[z+1+j]==p.registers@[r].site.storage);
-            assert(e.ports(k,end)[y]==end.result.storage);
-            assert(e.ports(k,ps[k].unwrap())[y]==ps[k].unwrap().result.storage);
+            assert(e.summary(i).ports(start)[z+1+j]==start.registers@[r].site.storage);
+            assert(e.summary(i).ports(p)[z+1+j]==p.registers@[r].site.storage);
+            assert(e.summary(k).ports(end)[y]==end.result.storage);
+            assert(e.summary(k).ports(ps[k].plan)[y]==ps[k].plan.result.storage);
             assert(start.aligned(e));
             assert(r<start.registers@.len());
         }
     }
-    proof fn cover(self,d:&Dispatch,e:&Dispatch,w:Seq<Context>,a:Shapes,b:Bodies,roots:usize)
+    proof fn cover(self,d:&Dispatch,e:&Emission,w:Seq<Context>,b:Bodies,roots:usize)
         requires d.ready(),d.resolved(),roots<=d.frames.items@.len(),d.frames.wired(d.code@),d.frames.reachable(d.code@,roots,d.frames.active@),
-            d.code==e.code,e.ready(),e.resolved(),crate::contexts::starts(w,roots),crate::contexts::connected(w,d,a),
-            crate::contexts::maps(w,d,a,*e.frames,w.len() as int),self.congruent(d,e,w,b)
+            d.code==e.code,e.ready(),crate::contexts::starts(w,roots),e.presents(d,w),self.congruent(d,e,w,b)
         ensures forall |i:u32| i<d.frames.items@.len() && d.frames.active@[i as int] ==> #[trigger] e.frames.first@.contains_key(i)
     {
         let n=d.frames.items@.len();
+        reveal(crate::contexts::located);
         let f=e.frames.first@;
         let absent=Seq::new(n,|i:int| !f.contains_key(i as u32));
         assert forall |i:int| 0<=i<roots implies !#[trigger] absent[i] by {
@@ -399,11 +360,10 @@ impl Transfer {
             && absent[d.frames.targets@[(i,j)].0 as int] implies absent[i as int] by {
             if f.contains_key(i) {
                 let u=f[i].0;
-                let v=e.frames.targets@[(u,j)];
+                let v=e.target(u as int,j as int);
                 assert(w[u as int].actor==InstanceId(i));
                 assert(e.summary(u as int)==d.summary(i as int));
-                assert(e.frames.valid_site(e.code@,u as int,j as int));
-                assert(e.assigned(u,j));
+                assert(e.site(u as int,j as int));
                 assert(self.crosses(d,e,w,b,u,j));
                 assert(w[v.0 as int].actor==d.frames.targets@[(i,j)]);
                 assert(f.contains_key(w[v.0 as int].actor.0));
@@ -414,52 +374,31 @@ impl Transfer {
             assert(!absent[i as int]);
         }
     }
-    proof fn graph(self,d:&Dispatch,a:Shapes,ps:Draft)
-        requires d.ready(),d.resolved(),self.selects(d,a,ps),a.len()==d.frames.items@.len()
-        ensures d.frames.graph(a)
-    {
-        assert forall |i:int| 0<=i<a.len() implies {
-            let x=#[trigger] a[i];
-            &&& x.is_some()==d.frames.active@[i]
-            &&& x matches Some(l) ==> l.safe(a.len()) &&
-                forall |j:int| 0<=j<l.calls@.len() ==> live(a,#[trigger] l.calls@[j] as int)
-        } by {
-            if live(a,i) {
-                let l=a[i].unwrap();
-                assert forall |j:int| 0<=j<l.calls@.len() implies live(a,#[trigger] l.calls@[j] as int) by {
-                    assert(j<d.summary(i).calls@.len()<=usize::MAX);
-                    assert(d.assigned(i as u32,j as usize));
-                    assert(d.frames.active@[l.calls@[j] as int]);
-                }
-            }
-        }
-    }
-    proof fn project(self,d:&Dispatch,a:Shapes,ps:Draft,c:Seq<usize>,v:Bodies)
-        requires d.ready(),self.selects(d,a,ps),d.frames.graph(a),d.frames.quotient(a,c),
-            v.positions@.len()==a.len(),d.picks(a,ps,c,v.positions@,v.plans@)
+    proof fn project(self,d:&Emission,a:Shapes,c:Seq<usize>,v:Bodies)
+        requires d.ready(),d.selects(a),d.frames.graph(),d.frames.quotient(a,c),
+            v.positions@.len()==a.len(),d.picks(a,c,v.positions@,v.plans@)
         ensures d.planned(v),d.compact(v),d.represents(v,a),
-            forall |k:int| 0<=k<v.plans@.len() ==> ps[v.plans@[k].owner.0 as int]==Some(#[trigger] v.plans@[k])
+            forall |k:int| 0<=k<v.plans@.len() ==> a[v.plans@[k].owner.0 as int].plan==#[trigger] v.plans@[k]
     {
         let f=*d.frames;
-        assert forall |k:int| 0<=k<v.plans@.len() implies ps[v.plans@[k].owner.0 as int]==Some(#[trigger] v.plans@[k]) by {
+        assert forall |k:int| 0<=k<v.plans@.len() implies a[v.plans@[k].owner.0 as int].plan==#[trigger] v.plans@[k] by {
             let i=v.plans@[k].owner.0 as int;
-            assert(ps[i]==Some(v.plans@[k]));
-            assert(a[i] is Some);
+            assert(a[i].plan==v.plans@[k]);
+
         }
         assert forall |i:int| live(a,i) implies {
             let p=#[trigger] v.chosen(InstanceId(i as u32));
-            &&& v.has(InstanceId(i as u32)) && f.items@[p.owner.0 as int]==f.items@[i]
-            &&& d.layout(i,a[i].unwrap(),p) && f.view_at(a,i)==f.view_at(a,p.owner.0 as int)
+            &&& v.has(InstanceId(i as u32)) && f.items@[p.owner.0 as int].template==f.items@[i].template
+            &&& a[i].ports@==d.summary(i).ports(p) && f.view_at(a,i)==f.view_at(a,p.owner.0 as int)
         } by {
             let r=c[i] as int;
             assert(v.positions@[i]<v.plans@.len());
             assert(f.key(a,c,r)==f.key(a,c,i));
-            assert(a[r] is Some);
-            assert(ps[r]==Some(v.plans@[v.positions@[i] as int]));
+            assert(a[r].plan==v.plans@[v.positions@[i] as int]);
             assert(d.summary(i)==d.summary(r));
-            assert(d.layout(r,a[r].unwrap(),ps[r].unwrap()));
-            assert(d.ports(i,ps[r].unwrap())==d.ports(r,ps[r].unwrap()));
-            assert(a[i].unwrap().ports@==a[r].unwrap().ports@);
+            assert(a[r].ports@==d.summary(r).ports(a[r].plan));
+            assert(d.summary(i).ports(a[r].plan)==d.summary(r).ports(a[r].plan));
+            assert(a[i].ports@==a[r].ports@);
         }
         assert(d.represents(v,a));
         assert(d.planned(v));

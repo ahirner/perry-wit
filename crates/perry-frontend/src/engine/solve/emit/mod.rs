@@ -11,7 +11,7 @@ mod routine;
 mod scalar;
 mod value;
 
-use super::{FramePlan, Idx, InstanceId, agenda::Dispatch, input::ModuleIndex};
+use super::{FramePlan, Idx, InstanceId, input::ModuleIndex, transfer::Emission};
 use crate::{ExportTarget, LoweredProgram, MAIN};
 use perry_input::{ExportDeclaration, Target, Witness, Witnesses};
 use perry_wit_diagnostics::{Diagnostic, Result};
@@ -82,7 +82,7 @@ fn declare(
 
 pub(super) fn module<'r>(
     ctx: &mut Context,
-    d: Dispatch<'_>,
+    d: Emission<'_>,
     plans: &super::transfer::Bodies,
     index: &ModuleIndex<'_>,
     roots: Witnesses<'r, Target<InstanceId>>,
@@ -102,7 +102,7 @@ pub(super) fn module<'r>(
     let mut functions = Vec::with_capacity(emitted.len());
     for plan in emitted {
         let i = plan.owner.index();
-        let k = d.frames.items[i].index();
+        let k = d.frames.items[i].template.index();
         let body = &d.code[k];
         let f = if i == 0 {
             if exported {

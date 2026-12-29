@@ -7,7 +7,7 @@ pub(super) open spec fn heap(p:Seq<crate::fact::Fact>,s:Slot,t:&TypeTable)->Opti
         _=>None,
     }
 }
-impl Frames {
+impl crate::instances::Frames {
     pub(super) open spec fn fields(self,k:(u32,usize))->Seq<(OriginId,Slot)>{
         match self.links@.get(k) {Some(xs)=>xs@,None=>seq![]}
     }
@@ -50,28 +50,12 @@ impl Context {
 pub(super) open spec fn starts(w:Seq<Context>,roots:usize)->bool {
     roots<=w.len() && forall |i:int| 0<=i<roots ==> #[trigger] w[i]==(Context{actor:InstanceId(i as u32),result:None})
 }
-type Shapes=Seq<Option<Layout>>;
-pub(super) open spec fn connected(w:Seq<Context>,d:&Dispatch,a:Shapes)->bool{
-    &&& w.len()==a.len()
-    &&& forall |i:int| 0<=i<w.len() ==> {
-        let c=#[trigger] w[i];
-        let l=#[trigger] a[i];
-        &&& c.basis(d)
-        &&& l matches Some(x) && x.safe(w.len()) && x.calls@.len()==d.summary(c.actor.0 as int).calls@.len()
-    }
-}
-pub(super) open spec fn maps(w:Seq<Context>,d:&Dispatch,a:Shapes,f:Frames,n:int)->bool{
-    &&& f.items@.len()==n && f.active@.len()==n && f.items@.len()<=u32::MAX
-    &&& hash_map_inv(&f.targets) && hash_map_inv(&f.first) && hash_map_inv(&f.homes) && hash_map_inv(&f.links)
-    &&& forall |u:u32| f.first@.contains_key(u) ==> (#[trigger] f.first@[u]).0<n && w[f.first@[u].0 as int].actor.0==u
-    &&& forall |i:int| #![trigger f.items@[i]] #![trigger f.active@[i]] #![trigger w[i]] 0<=i<n ==> {
-        let k=w[i].actor;
-        &&& f.items@[i]==d.frames.items@[k.0 as int] && f.active@[i]
-        &&& f.first@.contains_key(k.0) && f.first@[k.0].0<=i && w[f.first@[k.0].0 as int].actor==k
-    }
-    &&& forall |i:u32,j:usize| i<n && j<a[i as int].unwrap().calls@.len() ==> {
-        &&& #[trigger] f.targets@.contains_key((i,j))
-        &&& f.targets@[(i,j)].0==a[i as int].unwrap().calls@[j as int]
+#[verifier::opaque]
+pub(super) open spec fn located(w:Seq<Context>,m:Map<u32,InstanceId>)->bool {
+    &&& forall |i:u32| m.contains_key(i) ==> (#[trigger] m[i]).0<w.len() && w[m[i].0 as int].actor.0==i
+    &&& forall |u:int| 0<=u<w.len() ==> {
+        let k=(#[trigger] w[u]).actor.0;
+        m.contains_key(k) && m[k].0<=u
     }
 }
 pub(super) open spec fn derived(p:Seq<crate::fact::Fact>,d:&Dispatch,w:Seq<Context>)->bool {
@@ -83,7 +67,7 @@ impl Contexts {
         self.valid() && forall |i:int| 0<=i<self.nodes@.len() ==> (#[trigger] self.nodes@[i]).basis(d)
     }
     pub(super) open spec fn valid(self)->bool {
-        &&& hash_map_inv(&self.ids)
+        &&& hash_map_inv(&self.ids) && hash_map_inv(&self.first) && located(self.nodes@,self.first@)
         &&& self.nodes@.len()<=u32::MAX
         &&& forall |i:int| 0<=i<self.nodes@.len() ==> self.ids@.get((#[trigger] self.nodes@[i]).key())==Some(InstanceId(i as u32))
         &&& forall |k:Key| self.ids@.contains_key(k) ==> {

@@ -78,9 +78,9 @@ impl Kernel {
 
     pub(super) closed spec fn independent<I:Interner>(self,code:&[Summary],types:&TypeTable,roots:usize,out:Option<Bodies>) -> bool {
         let d=Dispatch { frames:&self.frames,code,types };
-        let e=Dispatch { frames:&self.issued,code,types };
+        let e=crate::transfer::Emission { frames:&self.issued,code,types };
         d.ready() && self.observations(d,out is Some).exact() && (out matches Some(v) ==> {
-            &&& e.ready() && e.resolved() && e.planned(v) && e.compact(v)
+            &&& e.ready() && e.planned(v) && e.compact(v)
             &&& exists |r:Transfer| r.history()==self.rows.history() && #[trigger] r.handoff::<I>(&d,&e,v,roots)
         })
     }

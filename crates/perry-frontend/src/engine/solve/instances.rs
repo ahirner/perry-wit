@@ -3,11 +3,9 @@ use super::{Idx, InstanceId, TemplateId, body::Summary, dependencies::Dependenci
 pub(super) struct Frames {
     pub(super) items: Vec<TemplateId>,
     pub(super) active: Vec<bool>,
-    pub(super) origins: Vec<crate::engine::relation::OriginId>,
     pub(super) homes: super::HashMap<(u32, u32), super::Slot>,
     pub(super) links:
         super::HashMap<(u32, usize), Vec<(crate::engine::relation::OriginId, super::Slot)>>,
-    pub(super) first: super::HashMap<u32, InstanceId>,
     pub(super) targets: super::HashMap<(u32, usize), InstanceId>,
 }
 
@@ -52,8 +50,21 @@ impl Frames {
     }
 }
 
-pub(super) struct Layout {
+#[derive(Default)]
+pub(super) struct Image {
+    pub(super) items: Vec<Layout>,
+    pub(super) origins: Vec<crate::engine::relation::OriginId>,
+    pub(super) first: super::HashMap<u32, InstanceId>,
+}
+
+pub(super) struct Candidate {
+    pub(super) plan: super::root::FramePlan,
     pub(super) ports: Vec<pliron::r#type::TypeHandle>,
+}
+
+pub(super) struct Layout {
+    pub(super) template: TemplateId,
+
     pub(super) calls: Vec<usize>,
 }
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -62,12 +73,10 @@ impl Layout {
         ensures out==(self.observation(classes@)==other.observation(classes@))))]
     fn same(&self, other: &Self, classes: &[usize]) -> bool {
         proof_decl! {
-            assert(vstd::laws_eq::obeys_view_eq::<Vec<crate::TypeHandle>>());
-            reveal(vstd::laws_eq::obeys_view_eq);
-            assert(self.observation(classes@).1.len()==self.calls@.len());
-            assert(other.observation(classes@).1.len()==other.calls@.len());
+            assert(self.observation(classes@).len()==self.calls@.len());
+            assert(other.observation(classes@).len()==other.calls@.len());
         }
-        if self.ports != other.ports || self.calls.len() != other.calls.len() {
+        if self.calls.len() != other.calls.len() {
             return false;
         }
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
@@ -75,40 +84,37 @@ impl Layout {
         ))]
         for j in 0..self.calls.len() {
             if classes[self.calls[j]] != classes[other.calls[j]] {
-                proof_decl! {assert(self.observation(classes@).1[j as int]!=other.observation(classes@).1[j as int]);}
+                proof_decl! {assert(self.observation(classes@)[j as int]!=other.observation(classes@)[j as int]);}
                 return false;
             }
         }
-        proof_decl! {assert(self.observation(classes@).1 =~= other.observation(classes@).1);}
+        proof_decl! {assert(self.observation(classes@) =~= other.observation(classes@));}
         true
     }
 }
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Frames {
-    #[cfg_attr(verus_keep_ghost,verus_spec(next=>requires self.graph(layouts@),prev@.len()==layouts@.len(),
-        ensures self.refines(layouts@,prev@,next@,layouts@.len())))]
-    fn refine(&self, layouts: &[Option<Layout>], prev: &[usize]) -> Vec<usize> {
-        let mut next = Vec::with_capacity(layouts.len());
+impl Image {
+    #[cfg_attr(verus_keep_ghost,verus_spec(next=>requires self.graph() && candidates@.len()==self.items@.len(),prev@.len()==candidates@.len(),
+        ensures self.refines(candidates@,prev@,next@,candidates@.len())))]
+    fn refine(&self, candidates: &[Candidate], prev: &[usize]) -> Vec<usize> {
+        let mut next = Vec::with_capacity(self.items.len());
         let mut buckets: super::HashMap<(u32, usize), Vec<usize>> = super::HashMap::default();
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             vstd::std_specs::hash::hash_map_inv(&buckets),
-            self.refines(layouts@,prev@,next@,i as nat),self.catalog(prev@,next@,buckets@)
+            self.refines(candidates@,prev@,next@,i as nat),self.catalog(prev@,next@,buckets@)
         ))]
-        for i in 0..layouts.len() {
-            let Some(layout) = &layouts[i] else {
-                next.push(0);
-                continue;
-            };
-            let key = (self.items[i].0, prev[i]);
+        for i in 0..self.items.len() {
+            let layout = &self.items[i];
+            let key = (layout.template.0, prev[i]);
             proof_decl! {let ghost m=buckets@; let ghost d=next@;}
             let group = buckets.entry(key).or_insert(Vec::new());
             proof_decl! {
-                let ghost a=layouts@;let ghost c=prev@;let ghost index=i as int;
+                let ghost a=candidates@;let ghost c=prev@;let ghost index=i as int;
                 let ghost choice=self.key(a,c,index); let ghost before=group@;
                 assert forall |k:usize| group@.contains(k) <==>
-                    k<i && self.active@[k as int] && d[k as int]==k && self.group(c,k as int)==key by {
+                    k<i && d[k as int]==k && self.group(c,k as int)==key by {
                     assert(m.contains_key(key) && m[key]@.contains(k) <==>
-                    k<i && self.active@[k as int] && d[k as int]==k && self.group(c,k as int)==key);
+                    k<i && d[k as int]==k && self.group(c,k as int)==key);
                 }
             }
             let mut r = i;
@@ -117,8 +123,12 @@ impl Frames {
             ))]
             for j in 0..group.len() {
                 let k = group[j];
-                proof_decl! {assert(group@.contains(k));assert(live(layouts@,k as int));}
-                if layout.same(layouts[k].as_ref().unwrap(), prev) {
+                proof_decl! {assert(group@.contains(k));assert(live(candidates@,k as int));}
+                proof_decl! {
+                    assert(vstd::laws_eq::obeys_view_eq::<Vec<crate::TypeHandle>>());
+                    reveal(vstd::laws_eq::obeys_view_eq);
+                }
+                if candidates[i].ports == candidates[k].ports && layout.same(&self.items[k], prev) {
                     r = k;
                     break;
                 }
@@ -145,7 +155,7 @@ impl Frames {
             proof_decl! {
                 assert(self.refines(a,c,next@,(i+1) as nat));
                 assert forall |p:Partition,h:usize| buckets@.contains_key(p) && #[trigger] buckets@[p]@.contains(h) <==>
-                    h<next@.len() && self.active@[h as int] && next@[h as int]==h && self.group(c,h as int)==p by {
+                    h<next@.len() && next@[h as int]==h && self.group(c,h as int)==p by {
                     if p==key {
                         assert(buckets@.contains_key(p));
                         assert(buckets@[p]@.contains(h) == (before.contains(h) || (r==i && h==i))) by {
@@ -153,7 +163,7 @@ impl Frames {
                         }
                     } else {
                         assert(m.contains_key(p) && m[p]@.contains(h) <==>
-                            h<i && self.active@[h as int] && d[h as int]==h && self.group(c,h as int)==p);
+                            h<i && d[h as int]==h && self.group(c,h as int)==p);
                     }
                 }
             }
@@ -161,20 +171,20 @@ impl Frames {
         next
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.graph(layouts@),
-        ensures self.quotient(layouts@,out@)))]
-    pub(super) fn partition(&self, layouts: &[Option<Layout>]) -> Vec<usize> {
-        let mut classes = vec![0; layouts.len()];
-        proof_decl! {assert(classes@ =~= Seq::new(layouts@.len(),|_:int|0usize));leader_bound(classes@);}
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.coarse(layouts@,classes@),leaders(classes@).len()<=classes@.len(),
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.graph() && candidates@.len()==self.items@.len(),
+        ensures self.quotient(candidates@,out@)))]
+    pub(super) fn partition(&self, candidates: &[Candidate]) -> Vec<usize> {
+        let mut classes = vec![0; self.items.len()];
+        proof_decl! {assert(classes@ =~= Seq::new(candidates@.len(),|_:int|0usize));leader_bound(classes@);}
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.coarse(candidates@,classes@),leaders(classes@).len()<=classes@.len(),
             decreases classes@.len()-leaders(classes@).len()
         ))]
         loop {
-            let next = self.refine(layouts, &classes);
-            proof_decl! {self.distinguish(layouts@,classes@,next@);assert(vstd::laws_eq::obeys_view_eq::<Vec<usize>>());reveal(vstd::laws_eq::obeys_view_eq);
+            let next = self.refine(candidates, &classes);
+            proof_decl! {self.distinguish(candidates@,classes@,next@);assert(vstd::laws_eq::obeys_view_eq::<Vec<usize>>());reveal(vstd::laws_eq::obeys_view_eq);
             leader_bound(next@);}
             if next == classes {
-                proof_decl! {self.complete(layouts@,next@);}
+                proof_decl! {self.complete(candidates@,next@);}
                 return next;
             }
             proof_decl! {assert(next@!=classes@);assert(leaders(next@).len()>leaders(classes@).len());}

@@ -1,6 +1,7 @@
+use super::transfer::Emission;
 use super::{
     Idx,
-    agenda::{Actual, Dispatch, Invocation},
+    agenda::{Actual, Invocation},
     body::{Branch, Effect, Summary},
     root::{FramePlan, MemberInstruction},
 };
@@ -236,7 +237,7 @@ pub(super) struct Captured {
 }
 
 pub(super) struct Instructions<'a> {
-    dispatch: Dispatch<'a>,
+    dispatch: Emission<'a>,
     plans: &'a super::transfer::Bodies,
     plan: &'a FramePlan,
     source: &'a Summary,
@@ -245,15 +246,15 @@ pub(super) struct Instructions<'a> {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<'a> Instructions<'a> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires dispatch.ready(),dispatch.resolved(),dispatch.planned(*plans), owner.0<dispatch.frames.items@.len(),dispatch.frames.active@[owner.0 as int],
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires dispatch.ready(),dispatch.planned(*plans), owner.0<dispatch.frames.items@.len(),
         ensures out.starts(&dispatch,plans,owner),out.valid()))]
     pub(super) fn new(
-        dispatch: Dispatch<'a>,
+        dispatch: Emission<'a>,
         plans: &'a super::transfer::Bodies,
         owner: InstanceId,
     ) -> Self {
         let plan = plans.body(owner);
-        let template = dispatch.frames.items[plan.owner.index()];
+        let template = dispatch.frames.items[plan.owner.index()].template;
         let source = &dispatch.code[template.index()];
         Self {
             dispatch,
@@ -273,7 +274,7 @@ impl<'a> Instructions<'a> {
         let body = self.plans.plans.get(i)?;
         Some((
             OriginId((body.owner.0, pc)),
-            f.items[self.plan.owner.index()],
+            f.items[self.plan.owner.index()].template,
         ))
     }
 
@@ -286,7 +287,7 @@ impl<'a> Instructions<'a> {
         }
         let (origin, template) = self.receiver()?;
         let (i, pc) = origin.0;
-        let body = &self.dispatch.code[self.dispatch.frames.items[i as usize].index()];
+        let body = &self.dispatch.code[self.dispatch.frames.items[i as usize].template.index()];
         let Effect::Allocate(_, ty) = *body.effects.get(pc as usize)? else {
             return None;
         };
@@ -315,7 +316,11 @@ impl<'a> Instructions<'a> {
             if binding.inner == r {
                 let (_origin, template, parent) = self.environment()?;
                 proof_decl! {assert(self.emits(_origin,template,parent));}
-                if self.dispatch.frames.items[parent.plan.owner.index()].0 >= template.0 {
+                if self.dispatch.frames.items[parent.plan.owner.index()]
+                    .template
+                    .0
+                    >= template.0
+                {
                     return None;
                 }
                 return parent.captured(binding.outer);
@@ -351,7 +356,17 @@ impl<'a> Instructions<'a> {
         let op = match e {
             Effect::Callable(x, y) => Effect::Callable(x, y),
             Effect::Invoke(j) => {
-                let (id, call) = self.dispatch.invoke(self.plan.owner, j);
+                let caller = self.plan.owner;
+                let table = &self.dispatch.frames.items;
+                let id = InstanceId(table[caller.index()].calls[j] as u32);
+                let template = table[id.index()].template;
+                let call = Invocation {
+                    adapter: self.source.adapter,
+                    caller,
+                    site: &self.source.calls[j].inputs,
+                    template,
+                    body: &self.dispatch.code[template.index()],
+                };
                 let callee = self.plans.body(id);
                 Effect::Invoke(Applied {
                     call,

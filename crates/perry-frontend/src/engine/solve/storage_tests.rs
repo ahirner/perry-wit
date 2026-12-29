@@ -406,7 +406,7 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
     let declared = results
         .iter()
         .position(|f| {
-            let id = graph.issued.items[f.owner.index()];
+            let id = graph.issued.items[f.owner.index()].template;
             program
                 .index
                 .pending(id.index())
@@ -417,7 +417,7 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
     assert_eq!(argument.site.access, Access::Guard(Ty::NUMBER));
     assert_eq!(argument.site.storage, record.result.storage);
     for (i, expected) in [(1, Route::Native), (3, Route::General)] {
-        let adapter = &program.code[graph.issued.items[i].index()];
+        let adapter = &program.code[graph.issued.items[i].template.index()];
         let field = adapter
             .effects
             .iter()
@@ -432,7 +432,7 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
         );
         assert_eq!(write.command.route, expected);
     }
-    let dispatch = agenda::Dispatch {
+    let dispatch = transfer::Emission {
         frames: &graph.issued,
         types: program.types,
         code: &program.code,
@@ -445,7 +445,10 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
             body::Effect::Access(m) => reads.push(m),
             body::Effect::Invoke(invocation) => {
                 let (call, target) = (invocation.call.site, invocation.callee.owner);
-                assert_eq!(graph.issued.items[target.index()], invocation.call.template);
+                assert_eq!(
+                    graph.issued.items[target.index()].template,
+                    invocation.call.template
+                );
                 calls.push((
                     program.index.view(invocation.call.template).name,
                     results[declared].owner.local(call.result),
@@ -515,7 +518,7 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
             &dispatch,
             crate::engine::layout::Layouts::new(&ctx),
             roots.len() + 1,
-            &mut Frames::default(),
+            &mut instances::Image::default(),
         )
         .unwrap()
         .unwrap()
@@ -616,9 +619,15 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
     let find = |name: &str| {
         let i = frames
             .iter()
-            .position(|f| program.index.view(graph.issued.items[f.owner.index()]).name == name)
+            .position(|f| {
+                program
+                    .index
+                    .view(graph.issued.items[f.owner.index()].template)
+                    .name
+                    == name
+            })
             .unwrap();
-        let body = &program.code[graph.issued.items[frames[i].owner.index()].index()];
+        let body = &program.code[graph.issued.items[frames[i].owner.index()].template.index()];
         assert_eq!(frames[i].captures.len(), 1, "{name}");
         let c = frames[i].captures[0];
         let b = &body.bindings[0];
@@ -627,7 +636,13 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
     };
     let index = frames
         .iter()
-        .position(|f| program.index.view(graph.issued.items[f.owner.index()]).name == "two")
+        .position(|f| {
+            program
+                .index
+                .view(graph.issued.items[f.owner.index()].template)
+                .name
+                == "two"
+        })
         .unwrap();
     let [i, j] = frames[index].captures.as_slice() else {
         panic!("both loop bindings must be visible")
@@ -660,7 +675,7 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
     assert_eq!(find("outer").0.mode, Mode::Shared);
     assert_eq!(counter.mode, Mode::Shared);
 
-    let dispatch = agenda::Dispatch {
+    let dispatch = transfer::Emission {
         frames: &graph.issued,
         types: program.types,
         code: &program.code,
@@ -668,7 +683,13 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
     let frame = |name: &str| {
         frames
             .iter()
-            .find(|f| program.index.view(graph.issued.items[f.owner.index()]).name == name)
+            .find(|f| {
+                program
+                    .index
+                    .view(graph.issued.items[f.owner.index()].template)
+                    .name
+                    == name
+            })
             .unwrap()
     };
     let mut steps = issue::Instructions::new(dispatch, &image, frame("loop").owner);
@@ -682,7 +703,10 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
             Effect::Control(Branch::Continue(_)) => order.push("continue"),
             Effect::Invoke(invocation) => {
                 let target = invocation.callee.owner;
-                assert_eq!(graph.issued.items[target.index()], invocation.call.template);
+                assert_eq!(
+                    graph.issued.items[target.index()].template,
+                    invocation.call.template
+                );
                 order.push("increment");
             }
             Effect::Advance(..) => order.push("step"),
@@ -716,10 +740,16 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
     for name in ["local", "pair"] {
         let i = frames
             .iter()
-            .position(|f| program.index.view(graph.issued.items[f.owner.index()]).name == name)
+            .position(|f| {
+                program
+                    .index
+                    .view(graph.issued.items[f.owner.index()].template)
+                    .name
+                    == name
+            })
             .unwrap();
         let owner = frames[i].owner;
-        let summary = &program.code[graph.issued.items[owner.index()].index()];
+        let summary = &program.code[graph.issued.items[owner.index()].template.index()];
         let observer = summary.bindings[0].observers[1];
         let body::Effect::Allocate(read, _) = summary.effects[observer.allocation as usize] else {
             panic!()
@@ -748,7 +778,7 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
     let layouts = crate::engine::layout::Layouts::new(&ctx);
     let updated = graph
         .rows
-        .plan(&dispatch, layouts, 1, &mut Frames::default())
+        .plan(&dispatch, layouts, 1, &mut instances::Image::default())
         .unwrap()
         .unwrap()
         .plans;
@@ -847,14 +877,20 @@ fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
     program.enter(&mut graph.frames, TemplateId::INIT).unwrap();
     let image = program.inspect(&mut graph).unwrap().unwrap();
     let frames = &image.plans;
-    let dispatch = agenda::Dispatch {
+    let dispatch = transfer::Emission {
         frames: &graph.issued,
         types: program.types,
         code: &program.code,
     };
     let source = frames
         .iter()
-        .find(|f| program.index.view(graph.issued.items[f.owner.index()]).name == "supply")
+        .find(|f| {
+            program
+                .index
+                .view(graph.issued.items[f.owner.index()].template)
+                .name
+                == "supply"
+        })
         .unwrap();
     let mut args = issue::Instructions::new(dispatch, &image, source.owner);
     let mut group = vec![];
@@ -895,7 +931,13 @@ fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
     let returned = |name: &str| {
         let i = frames
             .iter()
-            .position(|f| program.index.view(graph.issued.items[f.owner.index()]).name == name)
+            .position(|f| {
+                program
+                    .index
+                    .view(graph.issued.items[f.owner.index()].template)
+                    .name
+                    == name
+            })
             .unwrap();
         let frame = &frames[i];
         let mut steps = issue::Instructions::new(dispatch, &image, frame.owner);

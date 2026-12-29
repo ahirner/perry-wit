@@ -177,9 +177,9 @@ These are checks on the named operations. The last column names the contract exp
 | `TypeTable::wit_field` | Intern a hyphenated wire spelling unchanged | WIT field names |
 | `Summary::adapt` | Replace source types with dynamic, read the first formal for every position, cross arguments, reverse a union copy, omit an arm or write on the child | Argument admission |
 | `TypeTable::wit_option`, `Invocation::bind` | Exchange null and undefined | Argument admission |
-| `Frames::refine`, `Frames::partition` | Ignore a port or successor, split equal layouts or stop before convergence | Body sharing |
-| `Dispatch::pack`, `Transfer::plan` | Issue every application, redirect a call or omit a layout | Body count and body sharing |
-| `Interface::send`, `Transfer::shape`, `Transfer::frame`, `Contexts::connect` | Omit a nested field, substitute the receiver, ignore a caller’s result layout or redirect a call | Call placement |
+| `Image::refine`, `Image::partition` | Ignore a port or successor, split equal layouts or stop before convergence | Body sharing |
+| `Emission::pack`, `Transfer::plan` | Issue every application, redirect a call or omit a layout | Body count and body sharing |
+| `Interface::send`, `Transfer::shape`, `Transfer::frame`, `Instructions::next` | Omit a nested field, substitute the receiver, ignore a caller’s result layout or redirect a call | Call placement |
 | `Dependencies::greatest` | Skip a parent, requeue a child or rule out an entire cycle without a conflict | Transitive exclusions |
 | `Effect::growth`, `receive`, `Log::project` | Attach a gap to another receiver, exclude index one, drop gap propagation or reject native hole storage | Array construction |
 | `Summary::instantiate` | Route an output to its source, skip an effect or omit a built-in length or possible array miss | Call bindings |

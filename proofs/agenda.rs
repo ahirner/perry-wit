@@ -391,7 +391,7 @@ impl<'a> Dispatch<'a> {
     pub(super) open spec fn ready(self)->bool {
         &&& self.frames.items@.len()<=u32::MAX && self.frames.active@.len()==self.frames.items@.len()
         &&& self.frames.known(self.code@)
-        &&& vstd::std_specs::hash::hash_map_inv(&self.frames.links) && vstd::std_specs::hash::hash_map_inv(&self.frames.first)
+        &&& vstd::std_specs::hash::hash_map_inv(&self.frames.links)
         &&& vstd::std_specs::hash::hash_map_inv(&self.frames.targets) && vstd::std_specs::hash::hash_map_inv(&self.frames.homes)
         &&& forall |i:int| 0<=i<self.code@.len() ==> (#[trigger] self.code@[i]).defined()
     }

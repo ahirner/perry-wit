@@ -6,10 +6,11 @@ use super::{
 use crate::engine::{
     relation::{OriginId, Place},
     solve::{
-        agenda::{Actual, Dispatch},
+        agenda::Actual,
         body::{Branch, Effect},
         issue::{Allocation, Applied, CallWriter, Instructions, Landing},
         property::Provenance,
+        transfer::Emission,
     },
 };
 use perry_mir::{self as mir, PlironResultExt, site::Wire};
@@ -98,13 +99,13 @@ fn invoke(
 
 pub(super) fn body(
     ctx: &mut Context,
-    dispatch: Dispatch<'_>,
+    dispatch: Emission<'_>,
     plans: &super::super::transfer::Bodies,
     plan: &FramePlan,
     functions: &Symbols,
 ) -> Result<()> {
     let function = &functions[plan.owner];
-    let summary = &dispatch.code[dispatch.frames.items[plan.owner.index()].index()];
+    let summary = &dispatch.code[dispatch.frames.items[plan.owner.index()].template.index()];
     let block = function.op.get_entry_block(ctx);
     let mut flow = super::flow::Flow::new(ctx, &function.op);
     let mut regs = Registers::new(ctx, block, plan, summary)?;

@@ -13,7 +13,7 @@ pub(super) struct Kernel {
     #[cfg(test)]
     pub(super) fixture: u32,
     pub(super) frames: Frames,
-    pub(super) issued: Frames,
+    pub(super) issued: super::instances::Image,
     pub(super) agenda: Agenda,
     pub(super) rows: Transfer,
 }
@@ -188,7 +188,7 @@ impl Kernel {
             assert(reached.selected(sites,self.issued.origins@));
             assert(image.is_some()==d.resolved());
             if image is Some {let ghost b=image.unwrap();
-                let e=Dispatch{frames:&self.issued,code,types};
+                let e=crate::engine::solve::transfer::Emission{frames:&self.issued,code,types};
                 assert(solved.handoff::<I>(&d,&e,b,roots));
             }
         }
