@@ -939,6 +939,7 @@ crate::operation::math! { builtins
 }
 
 pub enum Method<'h> {
+    Text(crate::Routine, &'h perry_hir::ir::Expr),
     Print(crate::Stream),
     Push(&'h perry_hir::ir::Expr),
 }
@@ -955,6 +956,29 @@ pub fn method(callee: &perry_hir::ir::Expr) -> Option<Method<'_>> {
         (Expr::GlobalGet(0), "log" | "info" | "debug") => Method::Print(crate::Stream::Stdout),
         (Expr::GlobalGet(0), "error" | "warn") => Method::Print(crate::Stream::Stderr),
         (obj, "push") => Method::Push(obj),
+        (obj, key) if !matches!(obj, Expr::GlobalGet(..)) => {
+            use crate::Routine::*;
+            Method::Text(
+                match key {
+                    "toUpperCase" => Upper,
+                    "toLowerCase" => Lower,
+                    "trim" => Trim,
+                    "trimStart" => TrimStart,
+                    "trimEnd" => TrimEnd,
+                    "charAt" => CharAt,
+                    "charCodeAt" => CharCodeAt,
+                    "startsWith" => StartsWith,
+                    "endsWith" => EndsWith,
+                    "includes" => Includes,
+                    "indexOf" => IndexOf,
+                    "repeat" => Repeat,
+                    "slice" => Slice,
+                    "substring" => Substring,
+                    _ => return None,
+                },
+                obj,
+            )
+        }
         _ => return None,
     })
 }

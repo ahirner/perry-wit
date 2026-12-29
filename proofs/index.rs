@@ -367,7 +367,7 @@ pub(super) open spec fn chooses<I:Interner>(p:Row,i:Slot,t:&TypeTable,n:Need,v:R
     exists |d:Decision| #[trigger] selection(p,i,t,n,d,kept) &&
         v.site.access==d.access && crate::construction::installed::<I>(t,d.storage,v.site.storage) && v.site.simulates() &&
         connected(p,i,t,d.storage.present,kept) &&
-        v.addressing.exact(t,d.storage)
+        v.optional==(d.storage.absent is Some) && v.addressing.exact(t,d.storage)
 }
 spec fn listed(p:Row,t:&TypeTable,m:&Recipes,o:Object,ty:Ty)->bool {
     let k=t.form(ty);

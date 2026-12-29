@@ -41,6 +41,28 @@ pub trait Layouts: Description {
 }
 
 impl Movement {
+    /// A dynamic property read can recover a proved scalar without
+    /// reconstructing an object that might still have live aliases.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.is_some()==self.scalar_read(*layouts,*types),
+        out matches Some(h) ==> h==if self.target==types.integer{types.number}else{self.target}))]
+    pub fn scalar_transport(
+        self,
+        layouts: &impl Layouts,
+        types: &RegisterTypes,
+    ) -> Option<TypeHandle> {
+        if self.source != types.dynamic || self.target == types.dynamic {
+            return None;
+        }
+        let h = layouts.carrier(self.target).present;
+        if self.target == types.integer {
+            Some(types.number)
+        } else if h == types.number || h == types.string || h == types.boolean {
+            Some(self.target)
+        } else {
+            None
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.preserves(*layouts,*types,out)))]
     pub fn packing(self, layouts: &impl Layouts, types: &RegisterTypes) -> Option<Packing> {
         if self.source == self.target {

@@ -13,7 +13,7 @@ impl Calculation {
                 _=>false,
             },
             Magnitude(_)=>self.domain is BigInt,
-            Narrow(..)|Inspect(_)|Print(..)=>self.domain is Direct,
+            Narrow(..)|Inspect(_)|Print(..)|Run(..)=>self.domain is Direct,
             Imul(..)=>self.domain is Int32,
             Unary(UnaryOp::Not,_)=>self.domain is Direct,
             DateNow|Math(..)|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)=>self.domain is Number,

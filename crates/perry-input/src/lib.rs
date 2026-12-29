@@ -4,7 +4,7 @@ pub use intrinsics::{Method, method};
 mod hir_compat;
 mod intrinsics;
 mod operation;
-pub use operation::{Math, Stream};
+pub use operation::{Math, Routine, Stream};
 mod modules;
 pub mod sdk;
 mod source;

@@ -1,6 +1,9 @@
 verus! {
 use crate::{Part,InstanceId,Primitive,TyKind,fact::{Fact,Datum,Facts,Use,closed,interaction}};
 use crate::agenda::numeric;
+pub(super) closed spec fn initializers(r:Register,fields:Seq<crate::ObjectProp>,values:Seq<Register>)->Seq<Effect> {
+    Seq::new(fields.len(),|i:int| Effect::Access(Member{base:r,receiver:r,key:Key::Fixed(Property::Field(fields[i].name)),edit:Edit::Data(Port::Write(values[i]))}))
+}
 impl Summary {
     pub(super) closed spec fn test_bound(self,t:&TypeTable)->Option<crate::body::Limit> {
         use crate::body::{Bound,Limit};

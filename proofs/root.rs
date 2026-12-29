@@ -4,7 +4,7 @@ broadcast use {Seq::<_>::lemma_take_any_succ,Seq::<_>::lemma_take_len};
 /// A named operation needs a field of this carrier. Array operations also check
 /// length and presence at execution. A tuple has only its declared positions.
 pub(super) closed spec fn contains(t:&crate::TypeTable,s:Carrier<Storage>,k:Property)->bool {
-    s.absent is None && match (s.present,k) {
+    match (s.present,k) {
         (Storage::Fixed(Aggregate::Record(p)),Property::Field(n))=>
             t.data.props(p).any(|f:crate::ObjectProp|f.name==n),
         (Storage::Fixed(Aggregate::Tuple(p)),Property::Item(i))=>i<t.members(p).len(),
@@ -39,6 +39,7 @@ impl Addressing {
     }
     pub(super) open spec fn exact(self,t:&crate::TypeTable,s:Carrier<Storage>)->bool {
         &&& self.valid()
+        &&& (self is Text)==(s.present==Storage::Typed(t.registers.string) && !(s.absent==Some(crate::Absence::Undefined) && s.present==Storage::Typed(t.registers.never)))
         &&& (self is Undefined)==(s.absent==Some(crate::Absence::Undefined) && s.present==Storage::Typed(t.registers.never))
         &&& forall |k:Property| #[trigger] self.permits(k) == contains(t,s,k)
     }
@@ -60,12 +61,12 @@ impl FramePlan {
             Key::Computed(k)=>{let ty=self.registers@[k as int].site.storage;ty==t.registers.number || ty==t.registers.integer},
             _=>false,
         };
-        let size=(reg.addressing is Array || reg.site.storage==t.registers.string) &&
+        let size=(reg.addressing is Array || reg.addressing is Text) &&
             (m.key matches Key::Fixed(Property::Field(n)) && t.spelling(n)==b"length"@) &&
             (m.edit is Data || m.edit is ReflectGet) && m.edit.port() is Read;
         let direct=m.base==m.receiver && (m.edit.part() is Data || m.edit.part().selector(Property::Any) is Has && m.edit.port() is Read) && (size || offset || (m.key matches Key::Fixed(k) && reg.addressing.permits(k)));
         let r=q.reference;
-        (q.address is Length)==size && (q.address is Index)==offset && m.resolves(self.owner,r) && {
+        q.require_present==reg.optional && (q.address is Length)==size && (q.address is Index)==offset && m.resolves(self.owner,r) && {
             let action=match r.edit.port() {
                 Port::Read(_) if r.edit.part().selector(Property::Any) is Has=>Action::Has(r.key),
                 Port::Read(_) if r.edit is ReflectGet=>Action::ReflectGet(r.receiver,r.key),

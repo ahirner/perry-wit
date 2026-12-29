@@ -19,6 +19,11 @@ impl Payload {
     }
 }
 impl Movement {
+    pub closed spec fn scalar_read<L:Description>(self,l:L,r:RegisterTypes)->bool {
+        let t=l.shape(self.target).present;
+        self.source==r.dynamic && self.target!=r.dynamic && (self.target==r.integer || t==r.number || t==r.boolean || t==r.string)
+    }
+
     pub closed spec fn preserves<L:Description>(self,l:L,r:RegisterTypes,x:Option<Packing>)->bool {
         let f=l.shape(self.source);
         let t=l.shape(self.target);

@@ -168,10 +168,21 @@ pub(super) fn body(
             }
             Effect::Allocate(r, ty) => {
                 let t = plan.registers[r as usize].site.storage;
-                let v = super::access::allocate(code, ctx, dispatch.types.kind(ty), t)?;
+                let v = match dispatch.types.kind(ty) {
+                    crate::engine::types::TyKind::RecordLiteral(p) => super::record::Literal {
+                        object: plan.owner.local(r),
+                        storage: t,
+                        keys: dispatch.types.object_slice(p),
+                        types: dispatch.types,
+                    }
+                    .allocate(code, ctx, &regs, &mut steps)?,
+                    kind => super::access::allocate(code, ctx, kind, t)?,
+                };
                 regs.store(r, v);
             }
-            Effect::Access(m) => super::access::execute(code, ctx, plan, &mut regs, m)?,
+            Effect::Access(m) => {
+                super::access::execute(code, ctx, dispatch.types, plan, &mut regs, m)?
+            }
             Effect::Gather(..) => unimplemented!("variable arguments"),
         }
     }

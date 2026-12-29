@@ -16,6 +16,7 @@ pub(super) enum Addressing {
     Fields(Rc<HashMap<u32, ()>>),
     Tuple(usize),
     Array,
+    Text,
     Undefined,
     General,
 }
@@ -46,16 +47,15 @@ impl Addressing {
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires current(old(dirs),t),aligned(t,s.present),ensures current(final(dirs),t),out.exact(t,*s)))]
     pub(super) fn for_storage(t: &TypeTable, s: &Carrier<Storage>, dirs: &mut Directories) -> Self {
-        if let Some(state) = s.absent {
-            if matches!(state, perry_mir::Absence::Undefined)
-                && matches!(s.present,Storage::Typed(h) if h==t.registers().never)
+        let mut names = HashMap::default();
+        match &s.present {
+            Storage::Typed(h)
+                if *h == t.registers().never
+                    && matches!(s.absent, Some(perry_mir::Absence::Undefined)) =>
             {
                 return Self::Undefined;
             }
-            return Self::General;
-        }
-        let mut names = HashMap::default();
-        match &s.present {
+            Storage::Typed(h) if *h == t.registers().string => return Self::Text,
             Storage::Fixed(Aggregate::Record(id)) => {
                 return Self::declared(t, *id, dirs);
             }
@@ -99,6 +99,7 @@ impl Addressing {
 
 pub(super) struct RegisterPlan {
     pub(super) site: Site,
+    pub(super) optional: bool,
     pub(super) addressing: Addressing,
 }
 
@@ -111,6 +112,7 @@ pub(super) enum Address {
 
 pub(super) struct MemberInstruction {
     pub(super) address: Address,
+    pub(super) require_present: bool,
     pub(super) reference: super::member::Reference,
     pub(super) command: Instruction<Ty, Slot, Key<Slot>>,
 }
@@ -182,7 +184,7 @@ impl FramePlan {
         let types = t.registers();
         let address = match m.key {
             Key::Fixed(Property::Field(name))
-                if (list || receiver.site.storage == types.string)
+                if (list || matches!(receiver.addressing, Addressing::Text))
                     && t.is_length(name)
                     && matches!(m.edit, Edit::Data(Port::Read(_)) | Edit::ReflectGet(_)) =>
             {
@@ -215,6 +217,7 @@ impl FramePlan {
         let action = match r.edit {
             Edit::Sequence(step, v) => {
                 return MemberInstruction {
+                    require_present: receiver.optional,
                     address,
                     reference: r,
                     command: local.issue(
@@ -231,6 +234,7 @@ impl FramePlan {
             Edit::ReflectGet(_) => Action::ReflectGet(r.receiver, r.key),
         };
         MemberInstruction {
+            require_present: receiver.optional,
             address,
             reference: r,
             command: local.command(at, action, direct),

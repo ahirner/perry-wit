@@ -120,7 +120,7 @@ impl FramePlan {
                 }
             }
             Magnitude(_) => BigInt,
-            Narrow(..) | Inspect(_) | Print(..) => Direct,
+            Narrow(..) | Inspect(_) | Print(..) | Run(..) => Direct,
             Imul(..) => Int32,
             DateNow | Math(..) | Binary(BinaryOp::UShr, ..) | Unary(UnaryOp::Pos, _) => Number,
             Unary(UnaryOp::Not, _) => Direct,

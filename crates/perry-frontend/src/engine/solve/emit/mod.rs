@@ -1,8 +1,11 @@
 //! The module owns all function symbols before any call is issued.
 mod access;
+mod dynamic;
 mod execute;
 mod flow;
+mod record;
 mod registers;
+mod routine;
 mod scalar;
 mod value;
 

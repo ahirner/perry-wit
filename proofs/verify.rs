@@ -26,7 +26,7 @@ use reference::{Access, MemberKey, Reference};
 checked!(binding,"../crates/perry-input/src/binding.rs");
 pub use binding::Binding;
 checked!(operation, "../crates/perry-input/src/operation.rs");
-pub use operation::{Math,Stream};
+pub use operation::{Math,Routine,Stream};
 pub use ir::LocalDeclaration;
 checked!(reference, "../crates/perry-input/src/hir_compat/reference.rs", "reference.rs");
 extern crate self as pliron;

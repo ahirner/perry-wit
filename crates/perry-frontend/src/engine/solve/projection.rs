@@ -11,6 +11,34 @@ use perry_input::{Access, MemberKey, Reference};
 use perry_mir::site::Sequence;
 
 impl Summary {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires fields@.len()==values@.len(),old(self).requests@.len()<LOCAL_LIMIT,
+        ensures out==old(self).requests@.len(),final(self).requests@==old(self).requests@.push(Ty::OPEN),
+        *final(self)==(Summary{effects:final(self).effects,requests:final(self).requests,..*old(self)}),
+        final(self).effects@ == old(self).effects@.push(Effect::Allocate(out,ty)) + initializers(out,fields@,values@)))]
+    pub(super) fn construct(
+        &mut self,
+        ty: Ty,
+        fields: &[crate::engine::types::ObjectProp],
+        values: &[Register],
+    ) -> Register {
+        let obj = self.fresh(ty);
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+            self.requests@==old(self).requests@.push(Ty::OPEN),
+            *self==(Summary{effects:self.effects,requests:self.requests,..*old(self)}),
+            self.effects@==old(self).effects@.push(Effect::Allocate(obj,ty))+initializers(obj,fields@,values@).take(i as int)
+        ))]
+        for i in 0..fields.len() {
+            self.member(
+                obj,
+                Key::Fixed(Property::Field(fields[i].name)),
+                Port::Write(values[i]),
+            );
+            proof_decl! {broadcast use {Seq::<_>::lemma_take_succ_push,Seq::<_>::push_distributes_over_add};}
+        }
+        proof_decl! {broadcast use Seq::<_>::lemma_take_len;}
+        obj
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==self.test_bound(t)))]
     pub(super) fn limit(&self, t: &TypeTable) -> Option<super::body::Limit> {
         use super::body::{Bound, Limit};

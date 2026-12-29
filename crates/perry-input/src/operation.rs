@@ -55,3 +55,31 @@ pub enum Stream {
     Stdout,
     Stderr,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Routine {
+    Number,
+    Boolean,
+    String,
+    Template,
+    BigInt,
+    TypeOf,
+    ParseFloat,
+    ParseInt,
+    Upper,
+    Lower,
+    Trim,
+    TrimStart,
+    TrimEnd,
+    CharAt,
+    CharCodeAt,
+    StartsWith,
+    EndsWith,
+    Includes,
+    IndexOf,
+    Repeat,
+    Slice,
+    Substring,
+    FromCodePoint,
+    FromCharCode,
+}

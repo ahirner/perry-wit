@@ -37,6 +37,7 @@ spec fn domain(e:Expression,x:TyKind,y:TyKind)->Datum {
     let signed=Datum::Value(Value::scalar(Ty::INT32));
     match e {
         DateNow|Math(..)|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)=>number,
+        Run(op,..)=>Datum::Value(Value::scalar(crate::arithmetic::result_of(op))),
         Inspect(_)=>Datum::Value(Value::scalar(Ty::STRING)),
         Print(..)=>Datum::Value(Value::scalar(Ty::VOID)),
         Compare(..)|Unary(UnaryOp::Not,_)=>Datum::Value(Value::scalar(Ty::BOOLEAN)),
@@ -56,6 +57,7 @@ spec fn inputs(e:Expression,b:InstanceId,z:Facts,x:Value,y:Value)->bool {
     match e {
         Expression::Inspect(r)|Expression::Print(_,r)|Expression::Unary(_,r)|Expression::Numeric(r)|Expression::Narrow(_,r)=>v(r,x),
         Expression::Binary(_,r,s)|Expression::Imul(r,s)|Expression::Compare(_,r,s)=>v(r,x) && v(s,y),
+        Expression::Run(..)=>true,
         Expression::Math(_,a,b)=>(a matches Some(r) ==> v(r,x)) && (b matches Some(s) ==> v(s,y)),
         Expression::DateNow|Expression::Magnitude(_)=>true,
     }
@@ -126,6 +128,7 @@ impl Effect {
             Effect::Compute(e,r)=>r<n && match e {
                 Expression::Inspect(x)|Expression::Print(_,x)|Expression::Unary(_,x)|Expression::Numeric(x)|Expression::Narrow(_,x)=>x<n,
                 Expression::Binary(_,x,y)|Expression::Imul(x,y)|Expression::Compare(_,x,y)=>x<n && y<n,
+                Expression::Run(_,r,x,y)=>r<n && (x matches Some(i) ==> i<n) && (y matches Some(i) ==> i<n),
                 Expression::Math(_,a,b)=>(a matches Some(r) ==> r<n) && (b matches Some(s) ==> s<n),
                 Expression::DateNow|Expression::Magnitude(_)=>true,
             },

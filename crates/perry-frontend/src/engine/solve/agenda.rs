@@ -31,6 +31,10 @@ impl Fact {
             DateNow | Math(..) | Binary(BinaryOp::UShr, ..) | Unary(UnaryOp::Pos, _) => {
                 Self::Publish(out, Datum::Value(Value::scalar(Ty::NUMBER)))
             }
+            Run(op, ..) => Self::Publish(
+                out,
+                Datum::Value(Value::scalar(super::arithmetic::result_of(op))),
+            ),
             Inspect(_) => Self::Publish(out, Datum::Value(Value::scalar(Ty::STRING))),
             Print(..) => Self::Publish(out, Datum::Value(Value::scalar(Ty::VOID))),
             Compare(..) | Unary(UnaryOp::Not, _) => {

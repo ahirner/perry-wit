@@ -20,6 +20,12 @@ pub(super) enum Expression {
     Compare(CompareOp, Register, Register),
     Magnitude(crate::TypeName),
     DateNow,
+    Run(
+        perry_input::Routine,
+        Register,
+        Option<Register>,
+        Option<Register>,
+    ),
     Inspect(Register),
     Print(perry_input::Stream, Register),
     Math(perry_input::Math, Option<Register>, Option<Register>),
@@ -109,5 +115,16 @@ impl Apply {
                 },
             })
         }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns result_of(op)))]
+pub(super) fn result_of(op: perry_input::Routine) -> Ty {
+    use perry_input::Routine::*;
+    match op {
+        Number | CharCodeAt | IndexOf | ParseFloat | ParseInt => Ty::NUMBER,
+        StartsWith | EndsWith | Includes | Boolean => Ty::BOOLEAN,
+        BigInt => Ty::BIGINT,
+        _ => Ty::STRING,
     }
 }

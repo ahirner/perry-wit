@@ -262,6 +262,12 @@ impl Code<'_> {
                 let wrapped = self.cast(ctx, x, width);
                 self.cast(ctx, wrapped, calc.result)
             }
+            Run(op, r, a, b) => {
+                let x = read(ctx, r)?;
+                let y = a.map(|i| read(ctx, i)).transpose()?;
+                let z = b.map(|i| read(ctx, i)).transpose()?;
+                self.run(ctx, op, x, y, z)?
+            }
             DateNow => self.service(ctx, I::DateNow, vec![]),
             Inspect(r) => {
                 let v = read(ctx, r)?;

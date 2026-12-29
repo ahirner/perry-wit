@@ -485,6 +485,22 @@ impl<'a, 'h> Input<'a, 'h> {
         use perry_input::Method;
         if let Some(method) = perry_input::method(callee) {
             return match method {
+                Method::Text(f, obj) => {
+                    let r = self.expr(obj)?;
+                    let mut params = [None; 2];
+                    for (i, (arg, spread)) in args.enumerate() {
+                        if spread {
+                            unimplemented!("variadic text operation")
+                        }
+                        let x = self.expr(arg)?;
+                        if let Some(slot) = params.get_mut(i) {
+                            *slot = Some(x);
+                        }
+                    }
+                    Ok(self
+                        .body
+                        .compute(Expression::Run(f, r, params[0], params[1])))
+                }
                 Method::Print(stream) => {
                     let mut inputs = Vec::with_capacity(args.len());
                     for (e, spread) in args {
@@ -588,18 +604,17 @@ impl<'a, 'h> Input<'a, 'h> {
             .clone()
             .map(|(name, _)| self.types.property(name, Ty::BOTTOM, false))
             .collect::<Vec<_>>();
-        let obj = self.body.fresh(self.types.record_literal(&keys));
+        let ty = self.types.record_literal(&keys);
+        let mut values = Vec::with_capacity(keys.len());
         let mut lookup = Fields::new();
         for (i, (field, (_, value))) in keys.iter().zip(fields).enumerate() {
             let key = field.name;
             let request = context
                 .and_then(|p| self.types.find_field(&mut lookup, p, i, key, Filter::Any))
                 .map_or(Ty::OPEN, |field| field.ty);
-            let src = self.expecting(value, request, None)?;
-            self.body
-                .member(obj, Key::Fixed(Property::Field(key)), Port::Write(src));
+            values.push(self.expecting(value, request, None)?);
         }
-        Ok(obj)
+        Ok(self.body.construct(ty, &keys, &values))
     }
 
     fn operand(&mut self, e: &'h Expr, target: Ty) -> Result<Register> {
@@ -775,6 +790,40 @@ impl<'a, 'h> Input<'a, 'h> {
             Expr::Unary { op, operand } => {
                 let x = self.expr(operand)?;
                 return Ok(self.body.compute(Expression::Unary(*op, x)));
+            }
+            Expr::NumberCoerce(x)
+            | Expr::BooleanCoerce(x)
+            | Expr::StringCoerce(x)
+            | Expr::TemplateStringCoerce(x)
+            | Expr::BigIntCoerce(x)
+            | Expr::TypeOf(x)
+            | Expr::ParseFloat(x)
+            | Expr::StringFromCharCode(x)
+            | Expr::StringFromCodePoint(x) => {
+                use perry_input::Routine::*;
+                let operation = match e {
+                    Expr::NumberCoerce(_) => Number,
+                    Expr::BooleanCoerce(_) => Boolean,
+                    Expr::StringCoerce(_) => String,
+                    Expr::TemplateStringCoerce(_) => Template,
+                    Expr::BigIntCoerce(_) => BigInt,
+                    Expr::TypeOf(_) => TypeOf,
+                    Expr::ParseFloat(_) => ParseFloat,
+                    Expr::StringFromCharCode(_) => FromCharCode,
+                    _ => FromCodePoint,
+                };
+                let x = self.expr(x)?;
+                return Ok(self.body.compute(Expression::Run(operation, x, None, None)));
+            }
+            Expr::ParseInt { string, radix } => {
+                let x = self.expr(string)?;
+                let y = radix.as_deref().map(|e| self.expr(e)).transpose()?;
+                return Ok(self.body.compute(Expression::Run(
+                    perry_input::Routine::ParseInt,
+                    x,
+                    y,
+                    None,
+                )));
             }
             Expr::MathImul(left, right) => {
                 let x = self.expr(left)?;

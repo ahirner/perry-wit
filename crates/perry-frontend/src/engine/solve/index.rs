@@ -630,7 +630,11 @@ impl Index {
         let addressing = Addressing::for_storage(t, &d.storage, &mut checks.fields);
         let handle = render.intern(t, checks.recipes(), &d.storage)?;
         let site = Site::at(handle, d.access);
-        let plan = RegisterPlan { site, addressing };
+        let plan = RegisterPlan {
+            site,
+            addressing,
+            optional: d.storage.absent.is_some(),
+        };
         proof_decl! { assert(chooses::<I>(p,slot,t,need,plan,kept)); }
         Ok((value, plan, kept))
     }
