@@ -1,7 +1,9 @@
 verus! {
 use crate::{body::Call, member::Member, Part};
-pub(super) open spec fn params(c:Option<Contract>,t:&TypeTable,n:usize)->Seq<Ty> {
-    match c {Some(w)=>t.members(w.params),None=>Seq::new(n as nat,|_:int| Ty::DYNAMIC)}
+pub(super) open spec fn params(c:Option<Contract>,t:&TypeTable,body:&Summary)->Seq<Ty> {
+    match c {Some(w)=>t.members(w.params),None=>body.parameters@.map_values(|r:Register| {
+        let ty=body.requests@[r as int]; if ty==Ty::OPEN {Ty::DYNAMIC} else {ty}
+    })}
 }
 type Tree=(Seq<Ty>,Seq<Effect>);
 type Child=(Ty,Option<Property>,bool);

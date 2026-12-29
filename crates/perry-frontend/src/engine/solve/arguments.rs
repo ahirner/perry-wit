@@ -12,14 +12,14 @@ use crate::engine::{
 };
 
 impl Summary {
-    #[cfg_attr(verus_keep_ghost, verus_spec(ok=>requires old(self).requests@.len()==0,old(self).calls@.len()==0,old(self).effects@.len()==0,
-        ensures ok ==> final(self).contract==contract,final(self).adapter(t,callee,params(contract,t,n),ok)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(ok=>requires body.defined(),old(self).requests@.len()==0,old(self).calls@.len()==0,old(self).effects@.len()==0,
+        ensures ok ==> final(self).contract==contract,final(self).adapter(t,callee,params(contract,t,body),ok)))]
     pub(super) fn adapt(
         &mut self,
         t: &TypeTable,
         callee: TemplateId,
         contract: Option<Contract>,
-        n: usize,
+        body: &Summary,
     ) -> bool {
         let mut inputs = match contract {
             Some(c) => {
@@ -27,10 +27,10 @@ impl Summary {
                 v.extend_from_slice(t.ty_slice(c.params));
                 v
             }
-            None => vec![Ty::DYNAMIC; n],
+            None => vec![Ty::DYNAMIC; body.parameters.len()],
         };
         let arity = inputs.len();
-        proof_decl! { assert(inputs@ =~= params(contract,t,n)); let ghost params=inputs@; }
+        proof_decl! { assert(inputs@ =~= params(contract,t,body)); let ghost params=inputs@; }
         let mut arguments = Vec::with_capacity(arity);
         let mut i = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(

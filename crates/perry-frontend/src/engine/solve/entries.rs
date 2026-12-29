@@ -59,8 +59,7 @@ impl Program<'_, '_> {
             ExportDeclaration::Source(_) => None,
             ExportDeclaration::Destructor(_) => unimplemented!("resource destructor"),
         };
-        let n = self.code[callee.index()].parameters.len();
-        if !adapter.adapt(self.types, callee, contract, n) {
+        if !adapter.adapt(self.types, callee, contract, &self.code[callee.index()]) {
             return Err(Diagnostic::internal("export exceeds register limit"));
         }
         let id = TemplateId(
