@@ -185,10 +185,7 @@ impl FunctionLowering<'_, '_> {
                     .deref(ctx)
                     .is::<perry_mir::ArrayType>() =>
             {
-                let source = op.deref(ctx).get_operand(1);
-                if self.state.program_facts.may_hold_properties(ctx, source) {
-                    self.runtime_void(ctx, Runtime::StdArrayCopyProperties, args);
-                }
+                self.runtime_void(ctx, Runtime::StdArrayCopyProperties, args);
                 None
             }
             Intrinsic::JsonSpread => {

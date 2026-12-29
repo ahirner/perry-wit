@@ -246,6 +246,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let stored = b.collect_items(ctx, source, |b, ctx, item, _, _| {
                     b.fit(ctx, item, element).map(ArrayOutput::Item)
                 })?;
+                b.intrinsic_void(ctx, VoidIntrinsic::JsonSpread, vec![stored, array]);
                 b.fit(ctx, stored, target)
             },
         )

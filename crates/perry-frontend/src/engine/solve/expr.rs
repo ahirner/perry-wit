@@ -149,14 +149,17 @@ impl<'h, 'a> Solver<'h, 'a> {
             && self.array_annotation(ty)
             && self.reconfigured_array(owner, ty)
         {
-            self.push_element(ty, Ty::DYNAMIC);
-            self.record_coercion(owner, expr, ty, Ty::DYNAMIC);
-            let entry = self.inst_sites[owner].entry(index, SiteEntry::default);
             // A list has no storage for sparse items.
-            if matches!(
+            let literal = matches!(
                 expr,
                 Expr::Array(..) | Expr::ArraySpread(_) | Expr::New { .. }
-            ) {
+            );
+            if literal {
+                self.push_element(ty, Ty::DYNAMIC);
+            }
+            self.record_coercion(owner, expr, ty, Ty::DYNAMIC);
+            let entry = self.inst_sites[owner].entry(index, SiteEntry::default);
+            if literal {
                 entry.resolution = Some(SiteResolution::ResultType(Ty::DYNAMIC));
             } else {
                 entry.protocol = true;
