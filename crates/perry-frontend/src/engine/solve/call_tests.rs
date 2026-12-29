@@ -24,13 +24,13 @@ fn recursive_set_includes_each_back_edge_once() {
         };
         let template = TemplateId(1);
         let site = Call {
-            after: code.effects.len(),
             callee: template,
             arguments: vec![0],
             spread: None,
             receiver: None,
             result: 1,
         };
+        code.effects.push(Effect::Invoke(0));
         code.calls.push(site);
         let id = graph.frames.allocate(template);
         let program = [Summary::default(), code];

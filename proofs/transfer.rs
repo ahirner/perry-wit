@@ -77,7 +77,7 @@ impl Transfer {
         let n=requirement(c);
         &&& out.captures@.len()==d.summary(i).bindings@.len()
         &&& forall |j:int| 0<=j<out.captures@.len() ==> d.summary(i).bindings@[j].selects(self.index@,t,out.owner,#[trigger] out.captures@[j])
-        &&& out.owner==InstanceId(i as u32) && self.planned(out.owner,d.summary(i).requests@,t,lay,out.registers@) && (exists |k:bool,v:RegisterPlan| {
+        &&& out.aligned(d) && out.owner==InstanceId(i as u32) && self.planned(out.owner,d.summary(i).requests@,t,lay,out.registers@) && (exists |k:bool,v:RegisterPlan| {
             &&& #[trigger] chooses(self.index@,at,t,n,lay,v,k)
             &&& out.result==v.site.command(at,Action::Cast,true)
             &&& out.result.operation==Operation::Alias(at)

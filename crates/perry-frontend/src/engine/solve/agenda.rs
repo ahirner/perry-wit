@@ -52,11 +52,13 @@ impl Fact {
 
 impl Effect {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires i<u32::MAX,ensures
-        forall |f:Fact| #[trigger] self.produces(b,i as int,f) <==> out==f,
-        self matches Effect::Compute(e,r) ==> evaluates(out,b,e,r)
+        forall |f:Fact| #[trigger] self.produces(b,i as int,f) <==> out==Some(f),
+        out is None <==> self is Control || self is Invoke,
+        self matches Effect::Compute(e,r) ==> evaluates(out.unwrap(),b,e,r)
     ))]
-    fn instantiate(self, b: InstanceId, i: usize) -> Fact {
-        match self {
+    fn instantiate(self, b: InstanceId, i: usize) -> Option<Fact> {
+        Some(match self {
+            Self::Control(_) | Self::Invoke(_) => return None,
             Self::Module(id, port) => {
                 let home = Slot::module(id);
                 match port {
@@ -81,7 +83,7 @@ impl Effect {
                 Fact::Publish(b.local(r), Datum::Value(Value { ty, origin }))
             }
             Self::Literal(r, x) => Fact::Publish(b.local(r), Datum::Value(x)),
-        }
+        })
     }
 }
 
@@ -129,17 +131,20 @@ impl Agenda {
 
 impl Summary {
     #[cfg_attr(verus_keep_ghost, verus_spec(requires self.defined(), ensures
-        final(q).size()==old(q).size()+self.effects@.len(),
+        final(q).size()==old(q).size()+self.seeds(self.effects@.len()),
         generated(old(q)@,final(q)@,|z:Facts|self.instantiated(owner,self.effects@.len(),z))
     ))]
     pub(super) fn instantiate(&self, owner: InstanceId, q: &mut Agenda) {
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            q.size()==old(q).size()+i,generated(old(q)@,q@,|z:Facts|self.instantiated(owner,i as nat,z))
+            q.size()==old(q).size()+self.seeds(i as nat),generated(old(q)@,q@,|z:Facts|self.instantiated(owner,i as nat,z))
         ))]
         for i in 0..self.effects.len() {
-            let fact = self.effects[i].instantiate(owner, i);
-            proof_decl! { assert(self.effects@[i as int].produces(owner,i as int,fact)); }
-            q.push(fact);
+            let seed = self.effects[i].instantiate(owner, i);
+            proof_decl! { broadcast use {Seq::<_>::lemma_take_succ_push,Seq::<_>::lemma_filter_push}; }
+            if let Some(fact) = seed {
+                proof_decl! { assert(self.effects@[i as int].produces(owner,i as int,fact)); }
+                q.push(fact);
+            }
         }
     }
 }

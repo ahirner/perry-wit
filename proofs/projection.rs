@@ -102,9 +102,9 @@ impl Summary {
                 MemberKey::Computed(k,_)=>m.key==Key::Computed(k)
             }
             &&& m.base==r.object && m.receiver==recv.unwrap_or(m.base)
-            &&& if m.port is Write {occupancy(m.part,r.access !is Delete)} else {m.part==Part::Data}
+            &&& if m.port is Write {occupancy(m.part,r.access !is Delete)} else if r.access is Has {m.part.selector(Property::Any)==Selector::Has(Property::Any)} else {m.part==Part::Data}
             &&& m.port==match r.access {
-                Access::Read|Access::ReflectGet(_)=>Port::Read(n),
+                Access::Has|Access::Read|Access::ReflectGet(_)=>Port::Read(n),
                 Access::Delete=>Port::Write(next),
                 Access::Update{..}=>Port::Write(written),
                 _=>Port::Write(a),

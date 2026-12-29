@@ -5,6 +5,7 @@ use crate::engine::types::{NameId, Ty, TypeTable};
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Part {
     Data,
+    Presence,
     Absent,
     Getter,
     Setter,
@@ -60,6 +61,7 @@ impl Part {
     pub(super) fn selector(self, key: Property) -> Selector {
         match self {
             Self::Absent => Selector::Absent(key),
+            Self::Presence => Selector::Has(key),
             _ => Selector::Member(self, key),
         }
     }

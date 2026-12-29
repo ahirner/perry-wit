@@ -14,6 +14,7 @@ pub struct LocalDeclaration {pub kind:Option<crate::Binding>}
 pub enum Expr {
     LocalGet(u32), LocalSet(u32,Box<Expr>), Update{id:u32,op:UpdateOp,prefix:bool},
     Other(usize), String(String),
+    In { property:Box<Expr>, object:Box<Expr> },
     ReflectGet{target:Box<Expr>,key:Box<Expr>,receiver:Option<Box<Expr>>},
     ReflectSet{target:Box<Expr>,key:Box<Expr>,value:Box<Expr>,receiver:Option<Box<Expr>>},
     PropertyGet { object:Box<Expr>, property:String, byte_offset:u32 },

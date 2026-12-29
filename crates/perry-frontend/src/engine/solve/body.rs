@@ -2,7 +2,6 @@ use super::{HashMap, LocalId, TemplateId, Ty, Value, member::Member};
 use crate::engine::relation::{Place, Register};
 
 pub(super) struct Call {
-    pub(super) after: usize,
     pub(super) callee: TemplateId,
     pub(super) arguments: Vec<Register>,
     pub(super) spread: Option<Register>,
@@ -11,12 +10,14 @@ pub(super) struct Call {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Effect {
+pub(super) enum Effect<M = Member, C = usize> {
+    Control(Branch),
+    Invoke(C),
     Copy(Register, Place),
     Module(LocalId, super::member::Port<Register>),
     Compute(super::arithmetic::Expression, Register),
     Advance(perry_hir::ir::UpdateOp, Register, Register),
-    Access(Member),
+    Access(M),
     Literal(Register, Value),
     Allocate(Register, Ty),
 }
@@ -35,15 +36,9 @@ pub(super) enum Branch {
     Continue(Option<crate::engine::types::NameId>),
 }
 
-pub(super) struct Boundary {
-    pub(super) effects: usize,
-    pub(super) calls: usize,
-    pub(super) branch: Branch,
-}
-
 #[derive(Default)]
 pub(super) struct Summary {
-    pub(super) blocks: Vec<Boundary>,
+    pub(super) block: usize,
     pub(super) bindings: Vec<super::bindings::Binding>,
     pub(super) contract: Option<super::root::Contract>,
     pub(super) requests: Vec<Ty>,

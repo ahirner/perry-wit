@@ -82,14 +82,14 @@ impl Local {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(ensures
-        *final(self)==(Local{version:Some((old(body).blocks@.len() as usize,old(body).calls@.len() as usize,value)),..*old(self)}),old(body).blocks@.len()<=usize::MAX,old(body).calls@.len()<=usize::MAX,
+        *final(self)==(Local{version:Some((old(body).block,old(body).calls@.len() as usize,value)),..*old(self)}),old(body).calls@.len()<=usize::MAX,
         final(body).effects@==old(body).effects@.push(Effect::Copy(value,Place::Local(old(self).binding.slot))),
         *final(body)==(Summary{effects:final(body).effects,..*old(body)})
     ))]
     pub(super) fn store(&mut self, body: &mut Summary, value: Register) {
         body.effects
             .push(Effect::Copy(value, Place::Local(self.binding.slot)));
-        self.version = Some((body.blocks.len(), body.calls.len(), value));
+        self.version = Some((body.block, body.calls.len(), value));
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(slot=>ensures slot==old(self).binding.slot,
@@ -149,7 +149,7 @@ pub(super) fn project_local(
         }
         Expr::Update { op, prefix, .. } => {
             let (before, after) = body.update(at, *op);
-            local.version = Some((body.blocks.len(), body.calls.len(), after));
+            local.version = Some((body.block, body.calls.len(), after));
             Some(if *prefix { after } else { before })
         }
         _ => {
@@ -158,7 +158,7 @@ pub(super) fn project_local(
                     if !local.imported
                         && local.binding.observers.is_empty()
                         && (!shared(src, id) || call == body.calls.len())
-                        && block == body.blocks.len()
+                        && block == body.block
                         && value != at =>
                 {
                     return Some(value);
@@ -167,7 +167,7 @@ pub(super) fn project_local(
             }
             let copy = body.register();
             body.effects.push(Effect::Copy(at, Place::Local(copy)));
-            local.version = Some((body.blocks.len(), body.calls.len(), copy));
+            local.version = Some((body.block, body.calls.len(), copy));
             Some(copy)
         }
     }

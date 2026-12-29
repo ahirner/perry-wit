@@ -3,7 +3,7 @@ verus! {
 broadcast use {Seq::<_>::lemma_take_any_succ,Seq::<_>::lemma_take_len};
 /// A named operation needs a field of this carrier. Array operations also check
 /// length and presence at execution. A tuple has only its declared positions.
-spec fn contains(t:&crate::TypeTable,s:Carrier<Storage>,k:Property)->bool {
+pub(super) closed spec fn contains(t:&crate::TypeTable,s:Carrier<Storage>,k:Property)->bool {
     s.absent is None && match (s.present,k) {
         (Storage::Fixed(Aggregate::Record(p)),Property::Field(n))=>
             t.data.props(p).any(|f:crate::ObjectProp|f.name==n),
@@ -29,7 +29,7 @@ impl Addressing {
     pub(super) closed spec fn valid(self)->bool {
         self matches Addressing::Fields(m) ==> hash_map_inv(&*m)
     }
-    spec fn permits(self,k:Property)->bool {
+    pub(super) closed spec fn permits(self,k:Property)->bool {
         match (self,k) {
             (Addressing::Fields(m),Property::Field(n))=>(*m)@.contains_key(n.at() as u32),
             (Addressing::Tuple(len),Property::Item(i))=>i<len,
@@ -37,7 +37,7 @@ impl Addressing {
             _=>false,
         }
     }
-    pub(super) closed spec fn exact(self,t:&crate::TypeTable,s:Carrier<Storage>)->bool {
+    pub(super) open spec fn exact(self,t:&crate::TypeTable,s:Carrier<Storage>)->bool {
         self.valid() && forall |k:Property| #[trigger] self.permits(k) == contains(t,s,k)
     }
 }
@@ -45,10 +45,10 @@ impl FramePlan {
     pub(super) closed spec fn addresses(self,m:Member,q:MemberInstruction)->bool {
         let a=if m.port is Write {m.receiver} else {m.base};
         let reg=self.registers@[a as int];
-        let direct=m.base==m.receiver && m.part is Data && (m.key matches Key::Fixed(k) && reg.addressing.permits(k));
+        let direct=m.base==m.receiver && (m.part is Data || m.part.selector(Property::Any) is Has && m.port is Read) && (m.key matches Key::Fixed(k) && reg.addressing.permits(k));
         let r=q.reference;
         m.resolves(self.owner,r) && {
-            let action=match r.port {Port::Read(_)=>Action::Get(r.key),Port::Write(_) if r.part.selector(Property::Any) is Absent=>Action::Delete(r.key),Port::Write(v)=>Action::Set(r.key,v)};
+            let action=match r.port {Port::Read(_) if r.part.selector(Property::Any) is Has=>Action::Has(r.key),Port::Read(_)=>Action::Get(r.key),Port::Write(_) if r.part.selector(Property::Any) is Absent=>Action::Delete(r.key),Port::Write(v)=>Action::Set(r.key,v)};
             q.command==reg.site.command(self.owner.at(a),action,direct)
         }
     }

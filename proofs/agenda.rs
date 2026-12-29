@@ -79,8 +79,9 @@ proof fn evaluate(b:InstanceId,e:Expression,r:Register)
     }
 }
 impl Effect {
-    spec fn defined(self,n:nat)->bool {
+    pub(super) open spec fn defined(self,n:nat)->bool {
         match self {
+            Effect::Control(_)|Effect::Invoke(_)=>true,
             Effect::Compute(e,r)=>r<n && match e {
                 Expression::Unary(_,x)|Expression::Numeric(x)=>x<n,
                 Expression::Binary(_,x,y)|Expression::Imul(x,y)|Expression::Compare(_,x,y)=>x<n && y<n,
@@ -97,6 +98,7 @@ impl Effect {
     }
     pub(super) open spec fn produces(self,b:InstanceId,i:int,f:Fact)->bool {
         match self {
+            Effect::Control(_)|Effect::Invoke(_)=>false,
             Effect::Compute(e,r)=>f==Fact::calculate(b,e,r),
             Effect::Advance(_,x,y)=>f==Fact::Consume(b.at(x),Use::Copy(b.at(y))),
             Effect::Module(id,p)=>match p {
@@ -110,7 +112,7 @@ impl Effect {
         }
     }
 }
-pub(super) closed spec fn valid(e:Seq<Effect>,n:nat)->bool {
+pub(super) open spec fn valid(e:Seq<Effect>,n:nat)->bool {
     e.len()<=u32::MAX && forall |i:int| 0<=i<e.len() ==> (#[trigger] e[i]).defined(n)
 }
 impl Call {
@@ -159,11 +161,20 @@ impl Invocation<'_> {
     }
 }
 impl Summary {
+    pub(super) closed spec fn seeds(self,n:nat)->nat {
+        self.effects@.take(n as int).filter(|e:Effect| !(e is Control || e is Invoke)).len()
+    }
     pub(super) open spec fn instantiated(self,owner:InstanceId,n:nat,z:Facts)->bool {
         forall |i:int,f:Fact| 0<=i<n && #[trigger] self.effects@[i].produces(owner,i,f) ==> z.contains(f)
     }
+    pub(super) open spec fn ordered(self)->bool {
+        let sites=self.effects@.filter(|e:Effect| e is Invoke);
+        &&& sites.len()==self.calls@.len()
+        &&& forall |j:int| 0<=j<sites.len() ==> #[trigger] sites[j]==Effect::Invoke(j as usize)
+    }
     pub(super) open spec fn defined(self)->bool {
-        &&& self.requests@.len()<=LOCAL_LIMIT && valid(self.effects@,self.requests@.len())
+        &&& self.ordered() && self.requests@.len()<=LOCAL_LIMIT && valid(self.effects@,self.requests@.len())
+        &&& forall |i:int| 0<=i<self.effects@.len() ==> (#[trigger] self.effects@[i] matches Effect::Invoke(j) ==> j<self.calls@.len())
         &&& self.parameters@.len()<=usize::MAX/4
         &&& forall |i:int| 0<=i<self.parameters@.len() ==> #[trigger] self.parameters@[i]<self.requests@.len()
         &&& self.rest matches Some(r) ==> r<self.requests@.len()

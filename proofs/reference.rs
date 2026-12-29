@@ -40,6 +40,7 @@ pub closed spec fn binds<'h,T,E,F:FnMut(&'h Expr)->Result<T,E>>(
     match out {
         Err(err)=>exists |x:&'h Expr| f.ensures((x,),Err(err)),
         Ok(_)=>match e {
+            Expr::In{property,object}=>v is Some && r.access is Has && indexed(object,property,0),
             Expr::ReflectGet{target,key,receiver} => v is Some && address(target,MemberKey::Computed(&**key,0),r)
                 && (r.access matches Access::ReflectGet(b) && recv(*receiver,b)),
             Expr::ReflectSet{target,key,value,receiver} => v is Some && address(target,MemberKey::Computed(&**key,0),r)

@@ -113,6 +113,7 @@ pub(super) enum Conversion {
 
 pub(super) struct FramePlan {
     pub(super) owner: InstanceId,
+    pub(super) first: usize,
     pub(super) registers: Vec<RegisterPlan>,
     pub(super) captures: Vec<perry_mir::capture::Capture>,
     pub(super) result: Instruction<Ty, Slot, ()>,
@@ -128,9 +129,13 @@ impl FramePlan {
         let at = r.storage();
         let receiver = &self.registers[at.0.1 as usize];
         let direct = m.base == m.receiver
-            && matches!(m.part, Part::Data)
+            && matches!(
+                (m.part, m.port),
+                (Part::Data, _) | (Part::Presence, Port::Read(_))
+            )
             && matches!(m.key, Key::Fixed(k) if receiver.addressing.accepts(k));
         let action = match r.port {
+            Port::Read(_) if matches!(r.part, Part::Presence) => Action::Has(r.key),
             Port::Read(_) => Action::Get(r.key),
             Port::Write(_) if matches!(r.part, Part::Absent) => Action::Delete(r.key),
             Port::Write(v) => Action::Set(r.key, v),

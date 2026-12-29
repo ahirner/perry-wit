@@ -1311,6 +1311,9 @@ const after = alias.x;
 const untouched = other.x;
 const sparse = [,], explicit = [undefined], copy = [...sparse];
 const fromHole = sparse[0], fromCopy = copy[0];
+const vacant = 0 in sparse, present = 0 in explicit, spread = 0 in copy;
+const inherited = 'x' in alias;
+
 "#,
     );
     assert!(!g.read("sparse", Selector::Holes).is_empty());
@@ -1321,7 +1324,14 @@ const fromHole = sparse[0], fromCopy = copy[0];
     g.expect(&["prior", "after"], &["value"]);
     g.expect(&["before"], &[]);
     g.expect(&["assigned", "untouched"], &["source"]);
-    for key in ["changed", "removed"] {
+    for key in [
+        "changed",
+        "removed",
+        "vacant",
+        "present",
+        "spread",
+        "inherited",
+    ] {
         assert_eq!(g.locals[key], [Value::scalar(Ty::BOOLEAN)]);
     }
     assert!(

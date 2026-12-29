@@ -1,6 +1,6 @@
 use super::{
     TemplateId, Ty, TypeTable,
-    body::{Call, Summary},
+    body::{Branch, Call, Summary},
     member::{Key, Member, Port},
     property::{Part, Property, Provenance, Value},
 };
@@ -10,6 +10,18 @@ use perry_hir::ir::{ArrayElement, BinaryOp, UpdateOp};
 use perry_input::{Access, MemberKey, Reference};
 
 impl Summary {
+    #[cfg_attr(verus_keep_ghost,verus_spec(ensures
+        final(self).block==old(self).effects@.len()+1,
+        final(self).effects@==old(self).effects@.push(Effect::Control(branch)),
+        *final(self)==(Summary{block:final(self).block,effects:final(self).effects,..*old(self)}),
+        old(self).ordered() ==> final(self).ordered()
+    ))]
+    pub(super) fn boundary(&mut self, branch: Branch) {
+        self.effects.push(Effect::Control(branch));
+        self.block = self.effects.len();
+        proof_decl! {broadcast use Seq::<_>::lemma_filter_push;}
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(
         requires old(self).requests@.len()<LOCAL_LIMIT,!(item is Hole) ==> input is Some,
         ensures old(self).element_at(*final(self),list,key,item,input)
@@ -82,8 +94,9 @@ impl Summary {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).requests@.len()<LOCAL_LIMIT,ensures
-        out==old(self).requests@.len(),final(self).requests@==old(self).requests@.push(Ty::OPEN),final(self).effects==old(self).effects,
-        final(self).calls@==old(self).calls@.push(Call{after:old(self).effects@.len() as usize,callee,arguments,spread,receiver:None,result:out})))]
+        old(self).ordered() ==> final(self).ordered(),
+        out==old(self).requests@.len(),final(self).requests@==old(self).requests@.push(Ty::OPEN),final(self).effects@==old(self).effects@.push(Effect::Invoke(old(self).calls@.len() as usize)),
+        final(self).calls@==old(self).calls@.push(Call{callee,arguments,spread,receiver:None,result:out})))]
     pub(super) fn call(
         &mut self,
         callee: TemplateId,
@@ -91,8 +104,9 @@ impl Summary {
         spread: Option<Register>,
     ) -> Register {
         let result = self.register();
+        proof_decl! {broadcast use Seq::<_>::lemma_filter_push;}
+        self.effects.push(Effect::Invoke(self.calls.len()));
         self.calls.push(Call {
-            after: self.effects.len(),
             callee,
             arguments,
             spread,
@@ -162,7 +176,7 @@ impl Summary {
             _ => self.register(),
         };
         let port = match r.access {
-            Access::Read | Access::ReflectGet(_) => Port::Read(result),
+            Access::Has | Access::Read | Access::ReflectGet(_) => Port::Read(result),
             Access::Assign(_) => Port::Write(result),
             Access::ReflectSet(v, _) => {
                 self.effects
@@ -202,7 +216,11 @@ impl Summary {
             base,
             receiver,
             key,
-            part: Part::Data,
+            part: if matches!(r.access, Access::Has) {
+                Part::Presence
+            } else {
+                Part::Data
+            },
             port,
         }));
         result

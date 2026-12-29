@@ -272,7 +272,14 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
     wit.merge_types_from(&resolve, world);
     let src = r#"
         export function same(x: any) { return x; }
-        function declared(x: number) { const r = same(x); r.unknown; return r.firstName; }
+        function key(){return 'firstName'}
+        function declared(x: number) {
+            const r = same(x);
+            r.unknown;
+            'firstName' in r;
+            key() in same(r);
+            return r.firstName;
+        }
         export function read(x: any) { return declared(x); }
         function change(p: any) { p.firstName = 1; }
         export function mutate(x: any) { change(same(x)); return x; }
@@ -345,13 +352,43 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
         );
         assert_eq!(write.command.route, expected);
     }
-    let body = &program.code[graph.frames.items[declared].index()];
-    let mut reads = body.effects.iter().filter_map(|effect| match effect {
-        body::Effect::Access(m) => Some(results[declared].member(*m)),
-        _ => None,
-    });
-    let missing = reads.next().unwrap();
-    let get = reads.next().unwrap();
+    let dispatch = agenda::Dispatch {
+        frames: &graph.frames,
+        types: program.types,
+        code: &program.code,
+    };
+    let mut stream = dispatch.instructions(&results[declared]);
+    let mut calls = Vec::new();
+    let mut reads = Vec::new();
+    while let Some((_, op)) = stream.next() {
+        match op {
+            body::Effect::Access(m) => reads.push(m),
+            body::Effect::Invoke((call, target)) => {
+                assert_eq!(graph.frames.items[target.index()], call.callee);
+                calls.push((
+                    program.index.view(call.callee).name,
+                    results[declared].owner.local(call.result),
+                ));
+            }
+            _ => {}
+        }
+    }
+    let [("same", _), ("key", k), ("same", r)] = calls.as_slice() else {
+        panic!("the key must run once before its receiver")
+    };
+    let [missing, has, computed, get] = reads.as_slice() else {
+        panic!("missing property operation")
+    };
+    assert_eq!(has.command.route, Route::Native);
+    assert_eq!(
+        has.command.operation,
+        perry_mir::site::Operation::FieldPresent(has.reference.base, get.reference.key)
+    );
+    assert_eq!(
+        computed.command.operation,
+        perry_mir::site::Operation::FieldPresent(*r, member::Key::Computed(*k))
+    );
+    assert_eq!(computed.command.route, Route::General);
     assert_eq!(missing.command.storage, get.command.storage);
     assert_eq!(missing.command.route, Route::General);
     assert!(matches!(
@@ -515,6 +552,50 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
     );
     assert_eq!(find("outer").0.mode, Mode::Shared);
     assert_eq!(counter.mode, Mode::Shared);
+
+    let dispatch = agenda::Dispatch {
+        frames: &graph.frames,
+        types: program.types,
+        code: &program.code,
+    };
+    let frame = |name: &str| {
+        frames
+            .iter()
+            .find(|f| program.index.view(graph.frames.items[f.owner.index()]).name == name)
+            .unwrap()
+    };
+    let mut steps = dispatch.instructions(frame("loop"));
+    let mut order = Vec::new();
+    while let Some((_, instruction)) = steps.next() {
+        use body::{Branch, Effect};
+        match instruction {
+            Effect::Control(branch) if branch.carry(counter, false).is_some() => {
+                order.push("carry")
+            }
+            Effect::Control(Branch::Continue(_)) => order.push("continue"),
+            Effect::Invoke((call, target)) => {
+                assert_eq!(graph.frames.items[target.index()], call.callee);
+                order.push("increment");
+            }
+            Effect::Advance(..) => order.push("step"),
+            _ => {}
+        }
+    }
+    assert_eq!(order, ["carry", "increment", "continue", "carry", "step"]);
+    let mut steps = dispatch.instructions(frame("two"));
+    let mut carried = Vec::new();
+    while let Some((_, op)) = steps.next() {
+        let body::Effect::Control(branch) = op else {
+            continue;
+        };
+        carried.extend(
+            [*i, *j]
+                .into_iter()
+                .filter_map(|c| branch.carry(c, false))
+                .map(|inst| inst.slot),
+        );
+    }
+    assert_eq!(carried, [i.slot, j.slot, i.slot, j.slot]);
     assert!(!find("early").1.initialized);
     assert_ne!(find("early").0.mode, Mode::Snapshot);
     assert_eq!(find("child").0.mode, Mode::Shared);

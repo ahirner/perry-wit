@@ -1,7 +1,7 @@
 use super::{
     HashMap, Idx, LocalId, TemplateId, Ty, TypeTable,
     bindings::Event,
-    body::{Boundary, Branch, Summary},
+    body::{Branch, Summary},
     lexical::{Local, enclose, project_local},
     member::{Key, Port},
     property::{Property, Provenance},
@@ -194,14 +194,6 @@ impl<'a, 'h> Input<'a, 'h> {
         Ok(at)
     }
 
-    fn boundary(&mut self, branch: Branch) {
-        self.body.blocks.push(Boundary {
-            effects: self.body.effects.len(),
-            calls: self.body.calls.len(),
-            branch,
-        });
-    }
-
     fn block(&mut self, stmts: &'h [Stmt]) -> Result<bool> {
         let mut head = None;
         for stmt in stmts {
@@ -209,7 +201,7 @@ impl<'a, 'h> Input<'a, 'h> {
             let mut labels = 0;
             while let Stmt::Labeled { label, body } = statement {
                 let name = self.types.intern_name(label);
-                self.boundary(Branch::Label(name));
+                self.body.boundary(Branch::Label(name));
                 labels += 1;
                 statement = body;
             }
@@ -255,7 +247,7 @@ impl<'a, 'h> Input<'a, 'h> {
                     let source = self.optional(value.as_ref())?;
                     self.body.effects.push(Effect::Copy(source, Place::Result));
                     for _ in 0..labels {
-                        self.boundary(Branch::End);
+                        self.body.boundary(Branch::End);
                     }
                     return Ok(true);
                 }
@@ -265,7 +257,7 @@ impl<'a, 'h> Input<'a, 'h> {
                         .effects
                         .push(Effect::Copy(source, Place::Exception));
                     for _ in 0..labels {
-                        self.boundary(Branch::End);
+                        self.body.boundary(Branch::End);
                     }
                     return Ok(true);
                 }
@@ -275,11 +267,11 @@ impl<'a, 'h> Input<'a, 'h> {
                     else_branch,
                 } => {
                     let test = self.expr(condition)?;
-                    self.boundary(Branch::If(test));
+                    self.body.boundary(Branch::If(test));
                     let a = self.block(then_branch)?;
-                    self.boundary(Branch::Else);
+                    self.body.boundary(Branch::Else);
                     let b = self.block(else_branch.as_deref().unwrap_or_default())?;
-                    self.boundary(Branch::End);
+                    self.body.boundary(Branch::End);
                     if a && b && labels == 0 {
                         return Ok(true);
                     }
@@ -317,7 +309,7 @@ impl<'a, 'h> Input<'a, 'h> {
                         }
                         _ => None,
                     };
-                    self.boundary(
+                    self.body.boundary(
                         if matches!(statement, Stmt::Continue | Stmt::LabeledContinue(_)) {
                             Branch::Continue(name)
                         } else {
@@ -334,7 +326,7 @@ impl<'a, 'h> Input<'a, 'h> {
                 _ => unimplemented!("project HIR control flow into a summary"),
             }
             for _ in 0..labels {
-                self.boundary(Branch::End);
+                self.body.boundary(Branch::End);
             }
         }
         Ok(false)
@@ -349,21 +341,21 @@ impl<'a, 'h> Input<'a, 'h> {
         post: bool,
     ) -> Result<()> {
         self.loops += 1;
-        self.boundary(Branch::Loop(head));
+        self.body.boundary(Branch::Loop(head));
         if !post && let Some(e) = condition {
             let at = self.expr(e)?;
-            self.boundary(Branch::Test(at));
+            self.body.boundary(Branch::Test(at));
         }
         self.block(body)?;
-        self.boundary(Branch::Advance(head));
+        self.body.boundary(Branch::Advance(head));
         if let Some(e) = update {
             self.expecting(e, Ty::OPEN, head)?;
         }
         if post && let Some(e) = condition {
             let at = self.expr(e)?;
-            self.boundary(Branch::Test(at));
+            self.body.boundary(Branch::Test(at));
         }
-        self.boundary(Branch::End);
+        self.body.boundary(Branch::End);
         self.loops -= 1;
         Ok(())
     }
@@ -625,13 +617,13 @@ impl<'a, 'h> Input<'a, 'h> {
             } => {
                 let test = self.expr(condition)?;
                 let slot = self.body.register();
-                self.boundary(Branch::If(test));
+                self.body.boundary(Branch::If(test));
                 let a = self.expecting(then_expr, target, None)?;
                 self.body.effects.push(Effect::Copy(a, Place::Local(slot)));
-                self.boundary(Branch::Else);
+                self.body.boundary(Branch::Else);
                 let b = self.expecting(else_expr, target, None)?;
                 self.body.effects.push(Effect::Copy(b, Place::Local(slot)));
-                self.boundary(Branch::End);
+                self.body.boundary(Branch::End);
                 return Ok(slot);
             }
             Expr::Logical {
@@ -641,16 +633,16 @@ impl<'a, 'h> Input<'a, 'h> {
                 let x = self.expr(left)?;
                 let slot = self.body.register();
                 self.body.effects.push(Effect::Copy(x, Place::Local(slot)));
-                self.boundary(match op {
+                self.body.boundary(match op {
                     LogicalOp::Coalesce => Branch::Nullish(x),
                     _ => Branch::If(x),
                 });
                 if matches!(op, LogicalOp::Or) {
-                    self.boundary(Branch::Else);
+                    self.body.boundary(Branch::Else);
                 }
                 let y = self.expecting(right, target, None)?;
                 self.body.effects.push(Effect::Copy(y, Place::Local(slot)));
-                self.boundary(Branch::End);
+                self.body.boundary(Branch::End);
                 return Ok(slot);
             }
             Expr::Sequence(expressions) => {

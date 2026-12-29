@@ -50,7 +50,7 @@ impl Summary {
             &&& r<LOCAL_LIMIT && xs.len()==r && p.len()<=r && self.requests@==xs.push(Ty::OPEN)
             &&& self.calls@.len()==1 && self.calls@[0].arguments@==positions(p.len(),p.len())
             &&& self.calls@[0]==(Call{callee,spread:None,receiver:None,result:r,..self.calls@[0]})
-            &&& self.effects@==es.push(Effect::Copy(r,Place::Result))
+            &&& self.effects@==es.push(Effect::Invoke(0)).push(Effect::Copy(r,Place::Result))
         } else {
             exists |i:nat| i<=LOCAL_LIMIT && {
                 let xs=(#[trigger] expansion(t,p,i)).0;

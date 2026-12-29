@@ -62,7 +62,7 @@ spec fn access(d:Declarations,e:&Expr,rhs:Option<Register>,head:Option<Register>
             let slot=m[*i].binding.slot;
             &&& recorded(l,m,a,*i,Event::Read)
             &&& if l.contains_key(*i) && !src.imported && src.binding.observers@.len()==0 &&
-                    (src.version matches Some((block,calls,x)) && block==a.blocks@.len() && x!=slot && (!module(d,*i) || calls==a.calls@.len())) {
+                    (src.version matches Some((block,calls,x)) && block==a.block && x!=slot && (!module(d,*i) || calls==a.calls@.len())) {
                 out==Some(src.version.unwrap().2) && a.effects==b.effects
             } else {
                 out matches Some(r) && r==a.requests@.len()+(!l.contains_key(*i)) as int &&
@@ -72,14 +72,14 @@ spec fn access(d:Declarations,e:&Expr,rhs:Option<Register>,head:Option<Register>
         Expr::LocalSet(i,_)=>{
             &&& recorded(l,m,a,*i,Event::Assign) && out==rhs
             &&& b.effects@==a.effects@.push(Effect::Copy(rhs.unwrap(),Place::Local(m[*i].binding.slot)))
-            &&& m[*i].version matches Some((block,call,x)) && x==rhs.unwrap() && block==b.blocks@.len() && call==b.calls@.len()
+            &&& m[*i].version matches Some((block,call,x)) && x==rhs.unwrap() && block==b.block && call==b.calls@.len()
         },
         Expr::Update{id,op,prefix}=>{
             let slot=m[*id].binding.slot;
             let x=(a.requests@.len()+(!l.contains_key(*id)) as int) as Register;
             let y=(x+1) as Register;
             &&& recorded(l,m,a,*id,Event::Update(head)) && out==Some(if *prefix {y} else {x})
-            &&& b.updates(slot,y) && x<y && m[*id].version==Some((b.blocks@.len() as usize,b.calls@.len() as usize,y))
+            &&& b.updates(slot,y) && x<y && m[*id].version==Some((b.block,b.calls@.len() as usize,y))
             &&& b.effects@==a.effects@.push(Effect::Compute(Expression::Numeric(slot),x))
                 .push(Effect::Advance(*op,x,y)).push(Effect::Copy(y,Place::Local(slot)))
         }

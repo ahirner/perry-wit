@@ -57,6 +57,7 @@ pub enum Access<'h, T = &'h Expr> {
         strict: bool,
     },
     Delete,
+    Has,
 }
 
 pub struct Reference<'h, T> {
@@ -76,6 +77,17 @@ impl<'h, T> Reference<'h, T> {
         use Access::*;
         use MemberKey::*;
         let (object, key, access): (&Expr, MemberKey<'h>, Access<'h>) = match expr {
+            Expr::In { property, object } => {
+                let key = match MemberKey::computed(property, 0) {
+                    Named(s, at) => Named(s, at),
+                    Computed(x, at) => Computed(visit(x)?, at),
+                };
+                return Ok(Some(Reference {
+                    key,
+                    object: visit(object)?,
+                    access: Has,
+                }));
+            }
             Expr::ReflectGet {
                 target,
                 key,
@@ -204,6 +216,7 @@ impl<'h, T> Reference<'h, T> {
             }),
             Update { op, prefix, strict } => Update { op, prefix, strict },
             Delete => Delete,
+            Has => Has,
         };
         Ok(Some(Reference {
             object,

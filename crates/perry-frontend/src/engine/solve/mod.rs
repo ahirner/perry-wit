@@ -10,6 +10,7 @@ mod events;
 mod fact;
 mod index;
 mod input;
+mod issue;
 mod kernel;
 mod lexical;
 mod log;

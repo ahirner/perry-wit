@@ -146,8 +146,9 @@ impl Transfer {
         let mut checks = self.index.check(t, Query::Layout).0;
         let mut lifetimes: Option<super::index::Lifetimes> = None;
         let mut plans = Vec::with_capacity(d.frames.items.len());
+        let mut first = 0;
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            checks.current(self.index,t),lifetimes matches Some(l) ==> l.valid(self.index,t),render==f,old(self).handoff(*self,d,lay,plans@),plans@.len()==i
+            checks.current(self.index,t),lifetimes matches Some(l) ==> l.valid(self.index,t),render==f,old(self).handoff(*self,d,lay,plans@),plans@.len()==i,first==d.frames.offset(d.code@,i as int)
         ))]
         for i in 0..d.frames.items.len() {
             let owner = InstanceId(i as u32);
@@ -218,12 +219,17 @@ impl Transfer {
             }
             plans.push(FramePlan {
                 owner,
+                first,
                 captures,
                 registers,
                 result: result.command(slot, perry_mir::site::Action::Cast, true),
                 boundary,
             });
-            proof_decl! {assert(old(self).delivered(i as int,d,lay,plans@[i as int]));}
+            proof_decl! {
+                assert(old(self).delivered(i as int,d,lay,plans@[i as int]));
+                d.frames.next(d.code@,i as int);
+            }
+            first += summary.calls.len();
         }
         Ok(plans)
     }

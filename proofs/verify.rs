@@ -58,7 +58,7 @@ checked!(domain, "../crates/perry-mir/src/domain.rs", "domain.rs");
 checked!(capture, "../crates/perry-mir/src/capture.rs", "capture.rs");
 checked!(site, "../crates/perry-mir/src/site.rs", "site.rs");
 checked!(events, "../crates/perry-frontend/src/engine/solve/events.rs");
-modules!("../crates/perry-frontend/src/engine/solve/", bindings, property, member, index, fact, dependencies, arguments, projection, lexical, sharing, specialize, agenda, transfer, kernel);
+modules!("../crates/perry-frontend/src/engine/solve/", bindings, property, member, index, fact, dependencies, arguments, projection, issue, lexical, sharing, specialize, agenda, transfer, kernel);
 use property::{Part, Property, Provenance};
 use events::Reader;
 checked!(worklist, "../crates/perry-mir/src/worklist.rs", "worklist.rs");
