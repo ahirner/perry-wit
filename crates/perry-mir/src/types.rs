@@ -235,15 +235,6 @@ impl RecordType {
         }
     }
 
-    pub fn lists_keys_of(&self, other: &Self) -> bool {
-        match (&self.fields, &other.fields) {
-            (Some(own), Some(other)) => {
-                own.len() == other.len() && own.iter().zip(other).all(|(own, other)| own.0 == other.0)
-            }
-            _ => false,
-        }
-    }
-
     /// Index and type of `field`, if the record is defined and has it.
     pub fn field(&self, field: &str) -> Option<(usize, TypeHandle)> {
         self.fields

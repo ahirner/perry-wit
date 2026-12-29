@@ -16,7 +16,7 @@ use crate::{
     },
     foreign::{ForeignOp, Phase},
     globals::{GlobalInitializedOp, GlobalLoadOp, GlobalOp},
-    heap::{AllocOp, CopyKeyOrderOp, FieldGetOp, FieldPresentOp, FieldSetOp},
+    heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp},
     integers::BigIntConstOp,
     intrinsics::{
         AsyncResultOp, Combinator, Intrinsic, IntrinsicOp, JsonCopyOp, JsonDecodeOp,
@@ -296,7 +296,7 @@ primitive_semantics! { _ctx, _this;
         BinaryOp => OperationKind::Binary { op: _this.kind(_ctx), bigint: bigint_result(_ctx, _this) };
     }
     (Allocation::None, None, true) {
-        CopyKeyOrderOp, InstallCallableMetaOp => OperationKind::Unknown;
+        InstallCallableMetaOp => OperationKind::Unknown;
     }
     (Allocation::Conservative, None, false) {
         ErrorNewOp, TypedExceptionOp => OperationKind::Unknown;

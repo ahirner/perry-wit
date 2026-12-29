@@ -502,6 +502,17 @@ impl<'s> FunctionBuilder<'s, '_> {
             let boxed = self.box_json(ctx, value)?;
             return self.boundary_fit(ctx, boxed, target, side);
         }
+        if let (Some(from), Some(to)) = (absence(ctx, ty), absence(ctx, target))
+            && !from.is_subset_of(to)
+        {
+            return self.map_present(
+                ctx,
+                value,
+                target,
+                |b, ctx, _| b.absent_literal(ctx, to.prefer_null(), Some(target)),
+                |b, ctx, value| b.boundary_fit(ctx, value, target, side),
+            );
+        }
         if optional_value(ctx, ty).is_some() && present_type(ctx, ty) != wanted {
             return self.fit_present(ctx, value, target, |b, ctx, value, target| {
                 b.boundary_fit(ctx, value, target, side)

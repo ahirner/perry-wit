@@ -294,12 +294,6 @@ impl FunctionLowering<'_, '_> {
             self.define(ctx, op, object);
             return Ok(true);
         }
-        if Operation::is_op::<perry_mir::CopyKeyOrderOp>(op, ctx) {
-            let operands = self.operands(ctx, op)?;
-            let order = self.load(ctx, MemKind::I32, operands[1], record::ORDER);
-            self.store(ctx, MemKind::I32, operands[0], record::ORDER, order);
-            return Ok(true);
-        }
         if let Some(get) = Operation::get_op::<FieldGetOp>(op, ctx) {
             let record = op.deref(ctx).get_operand(0);
             let RecordField { offset, ty, .. } = self.field_slot(ctx, record, &get.field(ctx))?;
