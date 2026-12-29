@@ -373,6 +373,12 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
 fn captured_bindings_follow_observers_across_calls_and_iterations() {
     use perry_mir::capture::{Mode, Scope};
     let text = r#"
+    function hoisted() { const read=()=>n; var n=2; return read(); }
+    function repeated() {
+        const a:(()=>number)[]=[];
+        for (let i=0;i<3;i++) { var n=i; a.push(()=>n); }
+        return a;
+    }
     function pair(exported:boolean) {
         let n=1;
         const inc=()=>++n, read=()=>n;
@@ -399,7 +405,7 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
         dst.read=()=>n;
     }
     const box={};install(box);
-    pair(true);local();later();ref();loop();early();child();given();
+    repeated();hoisted();pair(true);local();later();ref();loop();early();child();given();
     "#;
     let files = Default::default();
     let input =
@@ -427,6 +433,12 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
         (c, b)
     };
     let (pair, bindings) = find("pair");
+    assert_eq!(find("hoisted").0.mode, Mode::Frame);
+    let (iterated, _) = find("repeated");
+    assert_eq!(
+        (iterated.scope, iterated.mode),
+        (Scope::Activation, Mode::Shared)
+    );
     assert!(bindings.observers[0].uses.writes);
     assert!(bindings.observers[1].uses.reads && !bindings.observers[1].uses.writes);
     assert_eq!(pair.mode, Mode::OnEscape);

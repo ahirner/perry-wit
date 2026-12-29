@@ -71,7 +71,8 @@ impl Binding {
     ))]
     pub(super) fn record(&mut self, event: Event) -> Register {
         match event {
-            Event::Declare { .. } => {
+            Event::Declare { value, repeated } => {
+                self.uses.writes |= value && (repeated || !self.observers.is_empty());
                 if self.observers.is_empty() {
                     self.initialized = true;
                 }
