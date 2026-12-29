@@ -1,7 +1,7 @@
 use super::{
     Idx, InstanceId, Slot,
     arithmetic::{Apply, Binary as Pair, Expression},
-    body::{Call, Effect, Inputs, Summary},
+    body::{Address, Call, Effect, Inputs, Link, Summary},
     fact::{Datum, Fact, Use},
     member::{Key, Port},
     property::{Part, Property, Provenance, Value},
@@ -99,13 +99,6 @@ impl Effect {
                 return None;
             }
             Self::Callable(x, y) => Fact::Consume(b.local(x), Use::Callable(b.local(y))),
-            Self::Module(id, port) => {
-                let home = Slot::module(id);
-                match port {
-                    Port::Read(r) => Fact::Consume(home, Use::Copy(b.local(r))),
-                    Port::Write(w) => Fact::Consume(b.local(w), Use::Copy(home)),
-                }
-            }
             Self::Compute(e, out) => {
                 proof_decl! {evaluate(b,e,out);}
                 Fact::calculate(b, e, out)
@@ -174,10 +167,38 @@ impl Agenda {
     }
 }
 
+impl Link {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==self.edge(owner,read)))]
+    fn bind(self, owner: InstanceId, read: bool) -> Fact {
+        let reg = owner.local(self.local);
+        match self.address {
+            Address::Module(id) => {
+                let home = Slot::module(id);
+                if read {
+                    Fact::Consume(home, Use::Copy(reg))
+                } else {
+                    Fact::Consume(reg, Use::Copy(home))
+                }
+            }
+            Address::Captured(env, id) => {
+                let port = if read {
+                    Port::Read(reg)
+                } else {
+                    Port::Write(reg)
+                };
+                Fact::Consume(
+                    owner.local(env),
+                    Use::Select(Key::Capture(id), Part::Data, port),
+                )
+            }
+        }
+    }
+}
+
 impl Summary {
     #[cfg_attr(verus_keep_ghost, verus_spec(requires self.defined(), ensures
-        final(q).size()==old(q).size()+self.seeds(self.effects@.len()),
-        generated(old(q)@,final(q)@,|z:Facts|self.instantiated(owner,self.effects@.len(),z)),
+        final(q).size()==old(q).size()+self.seeds(self.effects@.len())+self.edges(self.links@.len()),
+        generated(old(q)@,final(q)@,|z:Facts|self.instantiated(owner,self.effects@.len(),z) && self.linked(owner,self.links@.len(),z)),
         forall |t:&TypeTable,z:Facts| final(q)@<=z && #[trigger] closed(t,z) ==> self.observes(owner,self.effects@.len(),z,t)
     ))]
     pub(super) fn instantiate(&self, owner: InstanceId, q: &mut Agenda) {
@@ -194,6 +215,20 @@ impl Summary {
             if let Some(response) = self.effects[i].response(owner) {
                 proof_decl! { assert(self.effects@[i as int].produces(owner,i as int,response)); }
                 q.push(response);
+            }
+        }
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+            q.size()==old(q).size()+self.seeds(self.effects@.len())+self.edges(i as nat),
+            generated(old(q)@,q@,|z:Facts|self.instantiated(owner,self.effects@.len(),z) && self.linked(owner,i as nat,z))
+        ))]
+        for i in 0..self.links.len() {
+            proof_decl! {broadcast use {Seq::<_>::lemma_take_succ_push,Seq::<_>::lemma_filter_push};}
+            let link = self.links[i];
+            if link.read {
+                q.push(link.bind(owner, true));
+            }
+            if link.write {
+                q.push(link.bind(owner, false));
             }
         }
         proof_decl! {

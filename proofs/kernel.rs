@@ -3,7 +3,7 @@ use crate::{sharing,law::{reachable,follow,Rule},transfer::count};
 use vstd::std_specs::hash::hash_map_inv;
 type Code=Seq<Summary>;
 spec fn requested(d:&Dispatch,rows:Transfer,begin:usize,reader:Reader,o:InstanceId,j:usize,t:TemplateId)->bool {
-    reader==Reader::Callback(o,j) && o.0<begin && j<d.summary(o.0 as int).callbacks@.len() &&
+    reader==Reader(o,j) && o.0<begin && j<d.summary(o.0 as int).callbacks@.len() &&
     !d.frames.callbacks@.contains_key((o.0,j)) && t.0<d.code@.len() &&
     rows.at(o.at(d.summary(o.0 as int).callbacks@[j as int].arguments@[0])).names(d.types,t)
 }
@@ -60,7 +60,7 @@ impl<'a> Policy<'a> {
     }
     spec fn covered(self,x:Kernel,i:u32,j:usize)->bool {
         let p=self.slot(x.frames,i,j);
-        let r=Reader::Callback(InstanceId(i),j);
+        let r=Reader(InstanceId(i),j);
         &&& x.rows.listens(p,r)
         &&& x.rows.pending().contains(r) || x.frames.callbacks@.contains_key((i,j)) ||
             forall |k:TemplateId| k.0<self.code@.len() ==> !#[trigger] x.rows.at(p).names(self.types,k)
@@ -107,7 +107,10 @@ impl Kernel {
                 p.roots==n && p.budget==limit && sharing::justified(c@,p.mask) &&
                 #[trigger] self.issued::<I>(z,p,w,xs,left)
     }
-    pub(super) closed spec fn completed<I:Interner>(self,z:Self,c:&[Summary],t:&TypeTable,out:Option<Closure>)->bool {
+    pub(super) closed spec fn terminal<I:Interner>(self,c:&[Summary],t:&TypeTable,r:Option<(Frames,Closure)>)->bool {
+        r matches Some((f,plan)) && exists |z:Self| z.frames==f && #[trigger] self.completed::<I>(z,c,t,Some(plan))
+    }
+    closed spec fn completed<I:Interner>(self,z:Self,c:&[Summary],t:&TypeTable,out:Option<Closure>)->bool {
         let n=self.frames.items@.len();
         let limit=sharing::limited(sharing::quota(n,c@));
         match out {

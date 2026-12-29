@@ -7,7 +7,6 @@ mod body;
 mod dependencies;
 mod emit;
 mod entries;
-mod events;
 mod fact;
 mod index;
 mod input;
@@ -35,7 +34,6 @@ mod tests;
 use super::HashMap;
 use super::relation::{InstanceId, Slot};
 use super::types::{Idx, LocalIdx, TemplateId, Ty, TypeTable};
-use events::Reader;
 use input::ModuleIndex;
 use kernel::Kernel;
 use perry_hir::types::LocalId;
@@ -44,6 +42,7 @@ use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::context::Context;
 use property::{Provenance, Value};
 use root::{Contract, FramePlan};
+use transfer::Reader;
 
 struct Program<'h, 'a> {
     ctx: &'a Context,
@@ -74,14 +73,15 @@ pub(crate) fn analyze<'r>(
     let mut program = Program::new(ctx, &source.bodies, &mut types);
     let mut graph = Kernel::default();
     let roots = program.seed(&mut graph, witnesses, resources)?;
-    let plans = match program.close(&mut graph)? {
+    let layouts = super::layout::Layouts::new(program.ctx);
+    let (frames, outcome) = graph
+        .seal(&program.code, program.types, layouts)?
+        .ok_or_else(|| Diagnostic::internal("invalid direct call graph"))?;
+    let plans = match outcome {
         kernel::Closure::Guarded => unimplemented!("emit widened recursive components"),
         kernel::Closure::Specialized(plans) => plans,
     };
     let Program { index, code, .. } = program;
-    let frames = graph.frames;
-    drop(graph.rows);
-    drop(graph.agenda);
     let dispatch = agenda::Dispatch {
         frames: &frames,
         code: &code,
@@ -91,10 +91,11 @@ pub(crate) fn analyze<'r>(
 }
 
 impl<'h> Program<'h, '_> {
-    fn close(&self, graph: &mut Kernel) -> Result<kernel::Closure> {
+    #[cfg(test)]
+    fn inspect(&self, graph: &mut Kernel) -> Result<kernel::Closure> {
         let layouts = super::layout::Layouts::new(self.ctx);
         graph
-            .close(&self.code, self.types, layouts)?
+            .inspect(&self.code, self.types, layouts)?
             .ok_or_else(|| Diagnostic::internal("invalid direct call graph"))
     }
 

@@ -5,12 +5,8 @@ use super::{
 };
 use crate::engine::{
     relation::{OriginId, Register},
-    solve::{
-        HashMap,
-        body::{Effect, Summary},
-        member::{Edit, Key, Port},
-    },
-    types::{FuncIdentity, LocalIdx, TemplateId},
+    solve::{HashMap, Idx, body::Summary},
+    types::{FuncIdentity, TemplateId},
 };
 use perry_mir::{self as mir, PlironResultExt, RecordType};
 use perry_wit_diagnostics::{Diagnostic, Result};
@@ -29,14 +25,14 @@ enum Field {
 struct Environment {
     template: TemplateId,
     record: TypeHandle,
-    fields: HashMap<LocalIdx, Field>,
+    fields: Vec<Field>,
 }
 
 #[derive(Default)]
 pub(super) struct Closures(HashMap<OriginId, Environment>);
 
-fn key(id: LocalIdx) -> String {
-    format!("local_{}", { id.0 })
+fn key(index: usize) -> String {
+    format!("local_{index}")
 }
 
 fn mismatch() -> Diagnostic {
@@ -45,7 +41,7 @@ fn mismatch() -> Diagnostic {
 
 pub(super) struct Creation<'a> {
     pub(super) plan: &'a FramePlan,
-    pub(super) summary: &'a Summary,
+    pub(super) code: &'a [Summary],
     pub(super) pc: u32,
     pub(super) slot: Register,
     pub(super) function: FuncIdentity,
@@ -61,7 +57,7 @@ impl Closures {
     ) -> Result<Value> {
         let Creation {
             plan,
-            summary,
+            code,
             pc,
             slot,
             function,
@@ -78,34 +74,31 @@ impl Closures {
             ctx,
         )];
         if captured {
-            let mut fields = HashMap::default();
-            let mut values = Vec::new();
-            let mut names = Vec::new();
-            for e in &summary.effects[pc as usize + 1..] {
-                let Effect::Access(m) = *e else { break };
-                let Key::Capture(id) = m.key else { break };
-                if m.base != slot || m.receiver != slot {
-                    break;
-                }
-                let Edit::Data(Port::Write(r)) = m.edit else {
-                    continue;
-                };
+            let layout = &code[template.index()].environment;
+            let mut fields = Vec::with_capacity(layout.len());
+            let mut values = Vec::with_capacity(layout.len());
+            for capture in layout {
+                let r = capture.outer;
                 let (v, how) = match regs.location(block, ctx, r)? {
                     Some((p, guard)) => (p, Field::Reference(guard)),
                     None => (regs.read(block, ctx, r)?, Field::Snapshot),
                 };
-                fields.insert(id, how);
-                names.push((key(id), v.get_type(ctx)));
+                fields.push(how);
                 values.push(v);
             }
             let env = if values.len() == 1
-                && let Some(field) = fields.values_mut().next()
+                && let Some(field) = fields.first_mut()
                 && let Field::Reference(guard) = *field
             {
                 *field = Field::Location(guard);
                 values[0]
             } else {
                 let name = super::symbol(format!("captures_{}_{pc}", plan.owner.0))?;
+                let names = values
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| (key(i), v.get_type(ctx)))
+                    .collect();
                 let record = RecordType::get(ctx, name, Some(names)).to_diag(ctx)?;
                 put(block, mir::AllocOp::new(ctx, record, values), ctx)
             };
@@ -137,47 +130,35 @@ impl Closures {
         summary: &Summary,
         template: TemplateId,
     ) -> Result<()> {
-        let Some(&receiver) = summary.parameters.first() else {
+        if summary.environment.is_empty() {
             return Ok(());
-        };
-        let mut object = None;
-        for e in &summary.effects {
-            let Effect::Access(m) = *e else { continue };
-            let Key::Capture(id) = m.key else { continue };
-            if m.base != receiver || m.receiver != receiver {
-                continue;
-            }
-            let Edit::Data(Port::Read(r) | Port::Write(r)) = m.edit else {
-                return Err(mismatch());
-            };
-            let (schema, env) = if let Some(pair) = object {
-                pair
-            } else {
-                let origin = plan.receiver.ok_or_else(mismatch)?;
-                let schema = self.0.get(&origin).ok_or_else(mismatch)?;
-                if schema.template != template || receiver != 0 {
-                    return Err(mismatch());
-                }
-                let base = regs.read(block, ctx, receiver)?;
-                let opaque = put(
-                    block,
-                    mir::FieldGetOp::new(ctx, base, "env".into()).to_diag(ctx)?,
-                    ctx,
-                );
-                let env = put(
-                    block,
-                    mir::EnvironmentViewOp::new(ctx, opaque, schema.record),
-                    ctx,
-                );
-                object = Some((schema, env));
-                (schema, env)
-            };
-            let field = schema.fields.get(&id).ok_or_else(mismatch)?;
+        }
+        let origin = plan.receiver.ok_or_else(mismatch)?;
+        let schema = self.0.get(&origin).ok_or_else(mismatch)?;
+        if schema.template != template
+            || summary.parameters.first() != Some(&0)
+            || schema.fields.len() != summary.environment.len()
+        {
+            return Err(mismatch());
+        }
+        let base = regs.read(block, ctx, 0)?;
+        let opaque = put(
+            block,
+            mir::FieldGetOp::new(ctx, base, "env".into()).to_diag(ctx)?,
+            ctx,
+        );
+        let env = put(
+            block,
+            mir::EnvironmentViewOp::new(ctx, opaque, schema.record),
+            ctx,
+        );
+        for (i, (field, capture)) in schema.fields.iter().zip(&summary.environment).enumerate() {
+            let r = capture.inner;
             let value = match field {
                 Field::Location(_) => env,
                 _ => put(
                     block,
-                    mir::FieldGetOp::new(ctx, env, key(id)).to_diag(ctx)?,
+                    mir::FieldGetOp::new(ctx, env, key(i)).to_diag(ctx)?,
                     ctx,
                 ),
             };

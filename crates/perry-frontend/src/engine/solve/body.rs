@@ -23,7 +23,6 @@ pub(super) enum Effect<M = Member, C = usize, D = Place, E = super::arithmetic::
     Copy(Register, D),
     Counter(Register, Limit, Register),
     Gather(ArgumentPart, Register, Register),
-    Module(LocalId, super::member::Port<Register>),
     Compute(E, Register),
     Advance(perry_hir::ir::UpdateOp, Register, Register),
     Access(M),
@@ -61,8 +60,30 @@ pub(super) enum Branch {
     Continue(Option<crate::engine::types::NameId>),
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Address {
+    Module(LocalId),
+    Captured(Register, super::LocalIdx),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Link {
+    pub(super) address: Address,
+    pub(super) local: Register,
+    pub(super) read: bool,
+    pub(super) write: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Capture {
+    pub(super) outer: Register,
+    pub(super) inner: Register,
+}
+
 #[derive(Default)]
 pub(super) struct Summary {
+    pub(super) environment: Vec<Capture>,
+    pub(super) links: Vec<Link>,
     pub(super) block: usize,
     pub(super) bindings: Vec<super::bindings::Binding>,
     pub(super) contract: Option<super::root::Contract>,

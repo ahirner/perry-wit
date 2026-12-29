@@ -1,7 +1,7 @@
 use vstd::std_specs::hash::hash_map_inv;
 verus! {
-use crate::{member::Member,property::Part,arithmetic::Expression};
-broadcast use {vstd::seq_lib::lemma_seq_contains_after_push,Seq::<_>::lemma_flat_map_take_append,Seq::<_>::lemma_take_succ_push,Seq::<_>::lemma_take_len,Seq::<_>::lemma_index_contains,
+use crate::{arithmetic::Expression};
+broadcast use {vstd::seq_lib::lemma_seq_contains_after_push,Seq::<_>::lemma_take_succ_push,Seq::<_>::lemma_take_len,Seq::<_>::lemma_index_contains,
     Seq::<_>::lemma_filter_push,Seq::<_>::lemma_push_map_commute,Seq::<_>::push_distributes_over_add};
 pub(super) closed spec fn generation(src:Seq<Option<LocalDeclaration>>,id:LocalId,slot:Register,prior:Option<Register>,next:Option<Register>,lexical:bool,nested:bool,scope:Scope)->bool {
     let kind=if id<src.len() && src[id as int] is Some {src[id as int].unwrap().kind} else {None};
@@ -38,25 +38,12 @@ type Declarations=Seq<Option<LocalDeclaration>>;
 spec fn module(src:Declarations,id:LocalId)->bool {
     id<src.len() && (src[id as int] matches Some(d) && d.kind==Some(Kind::Module))
 }
-spec fn appended(b:Summary,start:nat,frame:crate::InstanceId,f:crate::fact::Fact)->bool {
-    exists |i:int| start<=i<b.effects@.len() && #[trigger] b.effects@[i].produces(frame,i,f)
-}
-/// The same declaration has one location in every activation. The location
-/// exports to readers and receives from writers, including the initializer.
 pub(super) closed spec fn linked(src:Declarations,id:LocalId,x:Local,a:Summary,b:Summary)->bool {
-    use crate::{Slot,InstanceId,fact::{Fact,Use}};
-    let s=a.effects@.len();
-    let t=b.effects@.len();
-    let home=Slot((id,u32::MAX));
-    let u=x.binding.uses;
-    &&& s<=t && b.effects@.take(s as int)==a.effects@
-    &&& forall |frame:InstanceId,f:Fact| {
-        let reg=frame.at(x.binding.slot);
-        #[trigger] appended(b,s,frame,f) <==>
-        module(src,id) && (
-            (u.reads || u.passes) && f==Fact::Consume(home,Use::Copy(reg)) ||
-            (u.writes || (x.binding.initialized && !x.imported)) && f==Fact::Consume(reg,Use::Copy(home)))
-    }
+    let v=x.binding;
+    &&& b.effects==a.effects
+    &&& b.links@==if module(src,id) {
+        a.links@.push(Link{address:Address::Module(id),local:v.slot,read:v.uses.reads || v.uses.passes,write:v.uses.writes || (v.initialized && !x.imported)})
+    }else{a.links@}
 }
 /// A call can replace a module value even when its explicit capture list is empty.
 pub(super) closed spec fn refresh(src:Declarations,e:&Expr,l:Vars,a:Summary,b:Summary,out:Option<Register>)->bool {
@@ -127,26 +114,16 @@ spec fn recorded(l:Vars,m:Vars,a:Summary,id:LocalId,event:Event)->bool {
         dst.slot==prior.slot && dst.scope==prior.scope && forall |h| #[trigger] prior.records(h) ==> dst.records(h.push(event))
     } else {dst.slot==a.requests@.len() && dst.records(seq![event])}
 }
-spec fn channels(l:Vars,n:Vars,base:Register,inside:bool)->spec_fn(LocalId)->Seq<Effect> {
-    |k:LocalId| {
-        let b=n[k].binding;
-        let slot=if inside {b.slot} else {l[k].binding.slot};
-        let access=|port|Effect::Access(Member{base,receiver:base,key:Key::Capture(LocalIdx(k)),edit:crate::member::Edit::Data(port)});
-        let send=access(Port::Write(slot));
-        let receive=access(Port::Read(slot));
-        if inside {
-            (if b.uses.reads || b.uses.passes {seq![receive]} else {seq![]})+
-            (if b.uses.writes {seq![send]} else {seq![]})
-        } else {
-            seq![send]+(if b.uses.writes {seq![receive]} else {seq![]})
-        }
-    }
-}
 pub(super) closed spec fn connected(a:Summary,b:Summary,l:Vars,c:Summary,d:Summary,m:Vars,n:Vars,keys:Keys,ty:Ty,at:Register,repeat:bool)->bool {
-    &&& c.requests@==a.requests@.push(Ty::OPEN) && c==(Summary{requests:c.requests,effects:c.effects,..a})
-    &&& d==(Summary{effects:d.effects,..b})
-    &&& c.effects@==a.effects@.push(Effect::Allocate(at,ty))+keys.flat_map(channels(l,n,at,false))
-    &&& d.effects@==b.effects@+keys.flat_map(channels(l,n,b.parameters@[0],true))
+    &&& c.requests@==a.requests@.push(Ty::OPEN) && c==(Summary{requests:c.requests,effects:c.effects,links:c.links,..a})
+    &&& c.effects@==a.effects@.push(Effect::Allocate(at,ty))
+    &&& d==(Summary{links:d.links,environment:d.environment,..b})
+    &&& d.environment@==b.environment@+keys.map_values(|k:LocalId|crate::body::Capture{outer:l[k].binding.slot,inner:n[k].binding.slot})
+    &&& c.links@==a.links@+keys.map_values(|k:LocalId|Link{address:Address::Captured(at,LocalIdx(k)),local:l[k].binding.slot,read:n[k].binding.uses.writes,write:true})
+    &&& d.links@==b.links@+keys.map_values(|k:LocalId|{
+        let v=n[k].binding;
+        Link{address:Address::Captured(b.parameters@[0],LocalIdx(k)),local:v.slot,read:v.uses.reads || v.uses.passes,write:v.uses.writes}
+    })
     &&& l.dom()==m.dom()
     &&& forall |k| #[trigger] l.contains_key(k) ==> registered(l[k],m[k],n,keys,k,a.effects@.len() as u32,repeat)
 }

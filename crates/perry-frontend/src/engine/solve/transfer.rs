@@ -1,5 +1,5 @@
 use super::{
-    HashMap, Idx, Reader, Slot,
+    HashMap, Idx, Slot,
     agenda::{Agenda, Dispatch},
     fact::{Datum, Fact},
     index::{Evidence, Index, Query},
@@ -20,8 +20,11 @@ use super::{
     property::{Part, Property},
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub(super) struct Reader(pub(super) InstanceId, pub(super) usize);
+
 pub(super) struct Transfer {
-    observing: usize,
     readers: HashMap<(u32, u32), Vec<Reader>>,
     index: Index,
     ready: Worklist<Reader>,
@@ -36,7 +39,6 @@ impl Default for Transfer {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.initial()))]
     fn default() -> Self {
         Self {
-            observing: 0,
             readers: HashMap::default(),
             index: Index::empty(),
             ready: Worklist::default(),
@@ -54,12 +56,11 @@ impl Transfer {
         ensures old(self).saturated(*final(self),*old(q),types),old(self).alerts(*final(self)),old(self).pending()<=final(self).pending(),final(self).start(types),final(q).size()==0
     ))]
     pub(super) fn finish(&mut self, q: &mut Agenda, types: &TypeTable) {
-        let prefix = self.index.len();
         proof_decl! {
             let ghost start=old(self).facts().union(old(q)@);
         }
         #[cfg_attr(verus_keep_ghost,verus_spec(
-            invariant self.valid(types),frontier(types,start,self.facts(),q@),old(self).informs(*self),old(self).cost(*self,old(q).size(),q.size(),types,false),
+            invariant self.valid(types),frontier(types,start,self.facts(),q@),old(self).informs(*self),old(self).cost(*self,old(q).size(),q.size(),types),
             decreases usize::MAX-self.index@.len(),q.size()
         ))]
         while let Some(a) = q.take() {
@@ -77,9 +78,6 @@ impl Transfer {
                     self.probes += _visited;
                 }
                 if let Fact::Publish(i, _) | Fact::Declare(i, ..) = a {
-                    if (i.0.0 as usize) < self.observing && i.0.1 != u32::MAX {
-                        self.ready.insert(Reader::Body(InstanceId(i.0.0)));
-                    }
                     if let Some(readers) = self.readers.get(&i.0) {
                         notify(&mut self.ready, readers);
                     }
@@ -94,12 +92,6 @@ impl Transfer {
             }
         }
         proof_decl! {
-            assert(self.index@.take(prefix as int) =~= old(self).index@);
-        }
-        self.index
-            .invalidate(prefix, self.observing, &mut self.ready, types);
-        proof_decl! {
-            assert(crate::index::invalidates(old(self).index@,self.index@,types,self.observing,self.ready@));
             crate::fact::finish(types,old(self).facts(),old(q)@,self.facts());
             crate::index::owned(self.index,types,old(self).index@.len() as int);
         }
@@ -115,25 +107,6 @@ impl Transfer {
         self.ready.take()
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).valid(t),
-        ensures old(self).observed(*final(self),slot,r,t,final(arms)@,out)
-    ))]
-    pub(super) fn observe(
-        &mut self,
-        slot: Slot,
-        r: Reader,
-        t: &TypeTable,
-        arms: &mut Vec<Ty>,
-    ) -> Evidence {
-        self.subscribe(slot, r, t);
-        proof_decl! {let ghost mid=*self;}
-        let result = self.index.collect(slot, t, arms);
-        proof_decl! { assert forall |j:Slot,s:Reader| #[trigger] self.listens(j,s) <==> (j==slot && s==r) || old(self).listens(j,s) by {
-            assert(self.listens(j,s)==mid.listens(j,s));
-        }}
-        result
-    }
-
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(d.types),d.ready(),hash_map_inv(&d.frames.callbacks),
         ensures out matches Ok(None) ==> old(self).history()==final(self).history() && (exists |i:u32,j:usize| #[trigger] old(self).stale(d,i,j)),
             out matches Ok(Some(v)) ==> old(self).handoff::<I>(*final(self),d,v@) && d.planned(v@) && d.resolved()
@@ -144,10 +117,7 @@ impl Transfer {
         native: I,
     ) -> Result<Option<Vec<FramePlan>>, I::Error> {
         let t = d.types;
-        if d.frames.items.len() > self.observing {
-            self.observing = d.frames.items.len();
-        }
-        let mut checks = self.index.check(t, Query::Layout).0;
+        let mut checks = self.index.check(t, Query::Layout);
         let mut render = crate::engine::construction::Pool::new(native);
         let mut lifetimes: Option<super::index::Lifetimes> = None;
         let mut plans = Vec::with_capacity(d.frames.items.len());
@@ -325,7 +295,7 @@ fn notify(ready: &mut Worklist<Reader>, readers: &[Reader]) {
 impl Transfer {
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).valid(_t),ensures
         final(self).valid(_t),old(self).subscribed(*final(self),slot,r)))]
-    fn subscribe(&mut self, slot: Slot, r: Reader, _t: &TypeTable) {
+    pub(super) fn subscribe(&mut self, slot: Slot, r: Reader, _t: &TypeTable) {
         let readers = self.readers.entry(slot.0).or_insert(Vec::new());
         if !readers.contains(&r) {
             readers.push(r);
@@ -357,7 +327,7 @@ impl Transfer {
             ))]
             for j in 0..sites.len() {
                 let slot = owner.local(sites[j].arguments[0]);
-                let reader = Reader::Callback(owner, j);
+                let reader = Reader(owner, j);
                 proof_decl! {let ghost was=*self;}
                 self.subscribe(slot, reader, d.types);
                 proof_decl! {let ghost mid=*self;}

@@ -40,7 +40,7 @@ fn recursive_set_includes_each_back_edge_once() {
         let types = TypeTable::new(&ctx);
         let layouts = crate::engine::layout::Layouts::new(&ctx);
         let kernel::Closure::Specialized(plans) =
-            graph.close(&program, &types, layouts).unwrap().unwrap()
+            graph.inspect(&program, &types, layouts).unwrap().unwrap()
         else {
             panic!()
         };
@@ -62,12 +62,13 @@ fn recursive_set_includes_each_back_edge_once() {
             }
             values.push(Value::dynamic(Provenance::Object(graph.object())));
         }
+        assert_eq!(graph.read(result, id, &types), Evidence::Pending);
         let count = graph.rows.offers;
         for &value in &values {
             graph.add(source, value);
         }
         assert_eq!(graph.values(result), values);
-        assert_eq!(graph.wave(), [Reader::Body(id)]);
+        assert_eq!(graph.wave(), [Reader(id, 0)]);
         let stable = graph.rows.offers;
         assert!(stable - count <= 5 * n);
         let slots = graph.frames.items.len();
@@ -111,7 +112,7 @@ fn allocation_transfers_follow_new_slots_actuals_and_subscriptions() {
             edit: member::Edit::Data(Port::Write(1)),
         }));
         graph.members(id, &code, &types);
-        assert_eq!(graph.wave(), [Reader::Body(id)]);
+        assert_eq!(graph.wave(), [Reader(id, 0)]);
         assert_eq!(graph.values(read), [first]);
         let stable = graph.rows.offers;
         graph.members(id, &code, &types);
@@ -119,7 +120,7 @@ fn allocation_transfers_follow_new_slots_actuals_and_subscriptions() {
         outputs.push(read);
     }
     graph.add(arg, second);
-    assert_eq!(graph.wave(), [Reader::Body(id)]);
+    assert_eq!(graph.wave(), [Reader(id, 0)]);
     for slot in outputs {
         assert_eq!(graph.values(slot), [first, second]);
     }

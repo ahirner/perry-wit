@@ -242,7 +242,6 @@ impl<'a> Instructions<'a> {
                     },
                 )
             }
-            Effect::Module(id, p) => Effect::Module(id, p),
             Effect::Compute(e, r) => Effect::Compute(
                 self.plan.calculation(self.dispatch.types.registers(), e, r),
                 r,

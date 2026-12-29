@@ -135,7 +135,6 @@ impl Effect {
             },
             Effect::Callable(x,y)|Effect::Gather(_,x,y)|Effect::Advance(_,x,y)=>x<n && y<n,
             Effect::Counter(x,k,r)=>x<n && r<n && k.1<n,
-            Effect::Module(id,p)=>id<u32::MAX && match p { Port::Read(r)|Port::Write(r)=>r<n },
             Effect::Copy(x,y)=>x<n && (y matches Place::Local(k) ==> k<n) && !(y is Undefined),
             Effect::Literal(r,v)=>r<n && !(v.origin is Object),
             Effect::Allocate(r,_)=>r<n,
@@ -156,10 +155,6 @@ impl Effect {
             Effect::Callable(x,y)=>f==Fact::Consume(b.at(x),Use::Callable(b.at(y))),
             Effect::Compute(e,r)=>f==Fact::calculate(b,e,r),
             Effect::Gather(_,x,y)|Effect::Advance(_,x,y)=>f==Fact::Consume(b.at(x),Use::Copy(b.at(y))),
-            Effect::Module(id,p)=>match p {
-                Port::Read(r)=>f==Fact::Consume(Slot((id,u32::MAX)),Use::Copy(b.at(r))),
-                Port::Write(w)=>f==Fact::Consume(b.at(w),Use::Copy(Slot((id,u32::MAX)))),
-            },
             Effect::Counter(_,k,r)=>f==Fact::Consume(b.at(k.1),Use::Unary(Apply::Counter(k.0),b.at(r))),
             Effect::Copy(x,y)=>f==Fact::Consume(b.at(x),Use::Copy((b.env())(y))),
             Effect::Access(m)=>scheduled(f,b,m),
@@ -224,7 +219,31 @@ impl Invocation<'_> {
         r.size()==q.size()+4+n+extra && generated(q@,r@,|z:Facts|self.connects(n,z))
     }
 }
+impl Link {
+    pub(super) open spec fn edge(self,b:InstanceId,read:bool)->Fact {
+        let x=b.at(self.local);
+        match self.address {
+            Address::Module(id)=>{
+                let y=Slot((id,u32::MAX));
+                if read {Fact::Consume(y,Use::Copy(x))} else {Fact::Consume(x,Use::Copy(y))}
+            },
+            Address::Captured(k,id)=>Fact::Consume(b.at(k),Use::Select(Key::Capture(id),Part::Data,if read{Port::Read(x)}else{Port::Write(x)})),
+        }
+    }
+}
 impl Summary {
+    pub(super) closed spec fn linked(self,b:InstanceId,n:nat,z:Facts)->bool {
+        forall |i:int| 0<=i<n ==> {
+            let link=#[trigger] self.links@[i];
+            &&& link.read ==> z.contains(link.edge(b,true))
+            &&& link.write ==> z.contains(link.edge(b,false))
+        }
+    }
+    pub(super) closed spec fn edges(self,n:nat)->nat {
+        let xs=self.links@.take(n as int);
+        xs.filter(|p:Link|p.read).len()+xs.filter(|p:Link|p.write).len()
+    }
+
     /// Initial absence and built-in lengths are observable without any matching store.
     /// The receiver may arrive through any alias, including after the read.
     pub(super) closed spec fn observes(self,b:InstanceId,n:nat,z:Facts,t:&TypeTable)->bool {
@@ -273,6 +292,10 @@ impl Summary {
         &&& forall |j:int| 0<=j<sites.len() ==> #[trigger] sites[j]==Effect::Invoke(j as usize)
     }
     pub(super) open spec fn defined(self)->bool {
+        &&& forall |i:int| 0<=i<self.links@.len() ==> {
+            let w=#[trigger] self.links@[i];
+            w.local<self.requests@.len() && match w.address {Address::Module(id)=>id<u32::MAX,Address::Captured(r,_)=>r<self.requests@.len()}
+        }
         &&& self.ordered() && self.requests@.len()<=LOCAL_LIMIT && valid(self.effects@,self.requests@.len())
         &&& forall |i:int| 0<=i<self.effects@.len() ==> (#[trigger] self.effects@[i] matches Effect::Invoke(j) ==> j<self.calls@.len())
         &&& forall |i:int| 0<=i<self.effects@.len() ==> (#[trigger] self.effects@[i] matches Effect::Callback(j) ==> j<self.callbacks@.len())
@@ -313,7 +336,7 @@ impl<'a> Dispatch<'a> {
     }
     pub(super) closed spec fn includes(self,i:int,n:nat,z:Facts)->bool {
         let s=self.summary(i);
-        self.requested(i,z) && s.instantiated(InstanceId(i as u32),s.effects@.len(),z) && self.calls(i,n,z)
+        self.requested(i,z) && s.linked(InstanceId(i as u32),s.links@.len(),z) && s.instantiated(InstanceId(i as u32),s.effects@.len(),z) && self.calls(i,n,z)
     }
     spec fn batch(self,q:Facts,r:Facts,start:int,n:nat)->bool {
         generated(q,r,|z:Facts|forall |i:int| start<=i<n ==> #[trigger] self.includes(i,self.summary(i).calls@.len(),z))

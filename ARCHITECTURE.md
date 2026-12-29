@@ -66,7 +66,7 @@ A summary orders local effects, calls and control transfers in one sequence. Eac
 
 An indirect call subscribes to its function register. Once a single target reaches the register, the caller and site identify a new frame. The next round adds the effects of those new frames to the closed graph. Before handing the result to MIR, the solver checks every selection against the final observations. A missing or ambiguous target stops specialization.
 
-One insertion log holds distinct facts. The index matches a publication to the consumers of its register in either arrival order. Only matching positions enter propagation. Reads subscribe even when a row is empty. A changed row schedules each affected reader at most once until it runs. The queue releases that reader before evaluation so an update during evaluation can schedule it again.
+One insertion log holds distinct facts. The index matches a publication to the consumers of its register in either arrival order. Only matching positions enter propagation. Indirect calls subscribe even when a row is empty. A changed row schedules each affected reader at most once until it runs. The queue releases a reader before evaluation so an update can schedule it again. The kernel selects layouts and capture modes after the last update, then consumes the graph and returns the plans with their dispatch.
 
 Member accesses combine a receiver, key and source or destination. A read and write may arrive in either order. The access history matches them by object and overlapping key. WIT records supply guest property names, and an absent WIT option supplies `null`. An omitted argument supplies `undefined`.
 

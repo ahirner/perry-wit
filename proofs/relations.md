@@ -96,9 +96,9 @@ Write x R y when keeping x requires keeping y. The greatest permitted set is the
 
 A template requires every callee. Allocation excludes that template from reuse. A slot requires its published objects. Each object requires the source of every write to it. An incompatible write excludes the object. For example, a returned envelope requires its allocation, the slot that writes its inner field and that slot’s object. A conflicting write on this last object rules out the envelope’s fixed storage. An unrelated envelope survives. Witness paths exist in the proof and need no runtime storage.
 
-After a batch, start from changed slots and new writes. Layouts depend on their contents. Lifetimes depend on their containers. Follow both directions through active slots and objects. Outside this closure, the publications and writers agree before and after the batch. Intersecting a valid policy with the unchanged region carries it into the other history in either direction. A change to a layout permission or an observer’s lifetime must therefore reach its defining frame. A new write of an existing function to an exposed object can outlive that frame without publishing any new value in the function’s slot.
+During closure the only provisional decisions are indirect call targets. Each one subscribes to the slot that justifies it. A later observation schedules that reader again. Every target must still agree with the final evidence.
 
-The history of a slot contains its publications. The history of an object contains its writes. Pair each write with the publications of its source. Outside the affected region both histories agree with their prefixes. Every layout request therefore has the same set of admissible decisions, including the field types of fresh records. This is stronger than preserving the permission to specialize.
+Storage and lifetime decisions use the entire closed log. A write to an exposed object can extend a closure’s lifetime without publishing a new value in its slot. Deriving these decisions after the last update includes such writes. Sealing consumes the graph and returns the dispatch and its plans together.
 
 ## Captures and lifetime
 
@@ -152,13 +152,15 @@ For a copy from S to T, every sentinel in S must survive in T. A dynamic box can
 
 ## From HIR to edges
 
-A summary orders assignments, observations, calls and control transfers. Removing the control transfers and call markers leaves exactly the seeds for the local dataflow graph. Reading the original sequence with a frame plan preserves each position. The call at ordinal j uses target j of this frame and borrows its original arguments.
+A summary orders assignments, observations, calls and control transfers. Data effects and binding links supply the seeds for the local dataflow graph. Reading the original sequence with a frame plan preserves each position. The call at ordinal j uses target j of this frame and borrows its original arguments.
 
 One binding resolves each call for propagation and the instruction reader. The argument prefix stays in registers. The first spread starts a tail. A later scalar contributes one position and a later range contributes every iterated value. The possible elements of the tail share a fact register. Parameter i beyond the prefix reads the tail at i minus the prefix length, or reads undefined if the position is missing. A reply always moves from the callee’s result to this call’s own destination.
 
 A register holds observations. A member instruction also identifies its lookup base, receiver, key and operand. A call maps every register, including the register of a computed key, through one frame. It has separate normal and exceptional exits. Repeated argument positions can map to one register. A callee's writable parameter is a local copy.
 
 A binding has one logical write location per generation. A read observes a value at its evaluation point. In a straight-line block, a read after an unshared assignment uses the assigned operand. At a join or after capture, a read takes a fresh snapshot from the location. The snapshot of an object keeps its identity. Changing a field remains visible through aliases, while rebinding the variable does not change an earlier operand. An update converts its operand to a numeric value once, writes the successor and yields the old value for postfix or the successor for prefix.
+
+Binding links have no instruction position. Each capture pairs two registers in declaration order. The parent writes the initial value and reads back any rebindings. The child reads, writes or forwards the same private key according to its observed uses.
 
 A module declaration has one identity across activations. Each body sends initializations and rebindings to that location and receives its observations on reads. A call invalidates the block’s cached value of a module binding. Its slot cannot overlap a register or an exit. A value stored there may outlive its writer.
 

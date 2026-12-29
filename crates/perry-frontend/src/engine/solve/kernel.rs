@@ -24,11 +24,39 @@ pub(super) enum Closure {
 }
 
 impl Kernel {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self.ready(code@,types),
+        ensures out matches Ok(c) ==> self.terminal::<I>(code,types,c)))]
+    pub(super) fn seal<I: Interner>(
+        self,
+        code: &[Summary],
+        types: &TypeTable,
+        render: I,
+    ) -> Result<Option<(Frames, Closure)>, I::Error> {
+        let mut kernel = self;
+        let outcome = kernel.close(code, types, render)?;
+        let result = match outcome {
+            Some(plan) => Some((kernel.frames, plan)),
+            None => None,
+        };
+        proof_decl! {assert(self.terminal::<I>(code,types,result));}
+        Ok(result)
+    }
+
+    #[cfg(test)]
+    pub(super) fn inspect<I: Interner>(
+        &mut self,
+        code: &[Summary],
+        types: &TypeTable,
+        render: I,
+    ) -> Result<Option<Closure>, I::Error> {
+        self.close(code, types, render)
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires old(self).ready(code@,types),
         ensures out matches Ok(c) ==> old(self).completed::<I>(*final(self),code,types,c)
     ))]
-    pub(super) fn close<I: Interner>(
+    fn close<I: Interner>(
         &mut self,
         code: &[Summary],
         types: &TypeTable,
@@ -92,7 +120,7 @@ impl Kernel {
                 follow(rules,Some(a),b);
                 assert forall |k:u32,h:usize| k<begin && h<d.summary(k as int).callbacks@.len() implies #[trigger] p.covered(*self,k,h) by {
                     let at=p.slot(self.frames,k,h);
-                    let r=Reader::Callback(InstanceId(k),h);
+                    let r=Reader(InstanceId(k),h);
                     if k<a.begin {
                         assert(p.covered(prev,k,h));
                         assert(at==p.slot(prev.frames,k,h));
@@ -155,7 +183,7 @@ impl Kernel {
                         assert(p.covered(old_state,k,h));
                         let a=p.slot(self.frames,k,h);
                         let o=InstanceId(k);
-                        let r=Reader::Callback(o,h);
+                        let r=Reader(o,h);
                         if !self.rows.pending().contains(r) && !self.frames.callbacks@.contains_key((k,h)) {
                             assert forall |t:TemplateId| t.0<code@.len() implies !#[trigger] self.rows.at(a).names(types,t) by {
                                 if self.rows.at(a).names(types,t) {
@@ -215,9 +243,7 @@ fn demand(
     begin: usize,
     reader: Reader,
 ) -> Option<(InstanceId, usize, TemplateId)> {
-    let Reader::Callback(owner, j) = reader else {
-        return None;
-    };
+    let Reader(owner, j) = reader;
     if owner.index() >= begin || d.frames.callbacks.contains_key(&(owner.0, j)) {
         return None;
     }

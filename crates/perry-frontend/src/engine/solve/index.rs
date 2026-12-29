@@ -1,3 +1,5 @@
+#[cfg(verus_keep_ghost)]
+use super::InstanceId;
 use super::dependencies::Dependencies;
 use super::fact::Datum;
 use super::property::Part;
@@ -10,7 +12,6 @@ use super::{
     member::{Access, Object, Port},
     property::{Property, Provenance, Selector, Value},
 };
-use super::{InstanceId, Reader};
 use crate::engine::construction::Interner;
 use crate::engine::postings::Offsets;
 use crate::engine::types::{
@@ -19,7 +20,6 @@ use crate::engine::types::{
 };
 #[cfg(verus_keep_ghost)]
 use perry_mir::Carrier;
-use perry_mir::worklist::Worklist;
 use std::rc::Rc;
 
 type Bucket = ((u32, u32), u64);
@@ -69,21 +69,11 @@ pub(super) enum Node {
 #[derive(Clone, Copy)]
 pub(super) enum Query {
     Layout,
-    Changed(usize),
     Escape(bool),
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Node {
-    #[cfg_attr(verus_keep_ghost,verus_verify(dual_spec),verus_spec(returns self.frame()))]
-    fn frame(self) -> Option<u32> {
-        match self {
-            Self::Slot(i) if i.0.1 != u32::MAX => Some(i.0.0),
-            Self::Object(Object::Local(o)) => Some(o.0.0),
-            _ => None,
-        }
-    }
-
     #[cfg_attr(verus_keep_ghost,verus_spec(returns visible(self,returns)))]
     fn exposed(self, returns: bool) -> bool {
         match self {
@@ -344,87 +334,15 @@ impl Index {
         Some(i + j)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==self@.len()))]
-    pub(super) fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(requires old(self).valid(t),start<=old(self)@.len(),old(ready).sound(),
-        ensures old(self)@==final(self)@,final(self).valid(t),old(self).probes()==final(self).probes(),
-          old(ready)@<=final(ready)@,final(ready).sound(),
-          rescan(start as nat,final(self)@.len(),frames,final(self).reads().len()-old(self).reads().len()),
-          invalidates(old(self)@.take(start as int),old(self)@,t,frames,final(ready)@)
-    ))]
-    pub(super) fn invalidate(
-        &mut self,
-        start: usize,
-        frames: usize,
-        ready: &mut Worklist<Reader>,
-        t: &TypeTable,
-    ) {
-        let n = self.entries.len();
-        if frames == 0 || start == n {
-            return;
-        }
-        let (_checks, changed) = self.check(t, Query::Changed(start));
-        proof_decl! {
-            let ghost p=self@;
-            let ghost m=self.positions@;
-            let ghost clean=policy(m,_checks.kept@,Query::Changed(start));
-            assert(unchanged(p,t,start as int,clean));
-        }
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            self@==p,self.valid(t),self.probes()==old(self).probes(),self.reads().len()==old(self).reads().len()+n+j,
-            ready.sound(),old(ready)@<=ready@,
-            forall |h:int| 0<=h<j ==> (owner(p[#[trigger] changed@[h] as int]) matches Some(x) ==> x.frame() matches Some(i) ==> i<frames ==>
-                ready@.contains(Reader::Body(InstanceId(i))))
-        ))]
-        for j in 0..changed.len() {
-            if let Some((source, _)) = self.entries.read(changed[j]).relation() {
-                if let Some(frame) = source.frame() {
-                    if (frame as usize) < frames {
-                        ready.insert(Reader::Body(InstanceId(frame)));
-                    }
-                }
-            }
-        }
-        proof_decl! {
-            assert forall |x:Node| (x.frame() matches Some(i) && i<frames && !ready@.contains(Reader::Body(InstanceId(i))))
-                implies #[trigger] clean(x) by {
-                if !clean(x) {
-                    let j=ids(m,x)[0] as int;
-                    assert(owner(p[j])==Some(x));
-                    assert(changed@.contains(j as usize));
-                    let h=changed@.index_of(j as usize);
-                    assert(changed@[h]==j);
-                }
-            }
-            assert forall |i:Slot| i.0.0<frames && i.0.1!=u32::MAX &&
-                !(#[trigger] ready@.contains(Reader::Body(InstanceId(i.0.0))))
-                implies unchanged_slot(p.take(start as int),p,i,t) by {
-                unchanged_choice(p,t,start as int,clean,i);
-            }
-            assert forall |o:crate::relation::OriginId| o.0.0<frames &&
-                !(#[trigger] ready@.contains(Reader::Body(InstanceId(o.0.0))))
-                implies lifetime(p.take(start as int),Object::Local(o),t)==lifetime(p,Object::Local(o),t) by {
-                stable_locations(p,t,start as int,clean);
-                steady(p,t,start as int,clean,Query::Escape(true));
-                steady(p,t,start as int,clean,Query::Escape(false));
-            }
-        }
-    }
-
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),
         ensures old(self).same(*final(self)),
-           out.1@.len()<=old(self)@.len(),
            !(query is Layout) ==> final(self).reads().len()==old(self).reads().len()+old(self)@.len(),
            match query {
-              Query::Layout=>out.0.current(*final(self),t) && hash_map_inv(out.0.book()),
-              Query::Changed(k)=>out.0.clean(*final(self),t,k,out.1@),
-              Query::Escape(_)=>out.0.solves(*old(self),t,query)
+              Query::Layout=>out.current(*final(self),t) && hash_map_inv(out.book()),
+              Query::Escape(_)=>out.solves(*old(self),t,query)
            }
     ))]
-    pub(super) fn check(&mut self, t: &TypeTable, query: Query) -> (Checks, Vec<usize>) {
+    pub(super) fn check(&mut self, t: &TypeTable, query: Query) -> Checks {
         let n = self.entries.len();
         let mut graph = Dependencies::new(n);
         let mut recipes = Recipes::default();
@@ -438,7 +356,7 @@ impl Index {
             self@==p,self.positions@==m,self.valid(t),self.probes()==old(self).probes(),
             query is Layout ==> catalog(p,t,&recipes,i as int),
             !(query is Layout) ==> self.reads().len()==old(self).reads().len()+i,
-            graph.valid(),graph.size()==n,graph.links()<=if query is Changed {2*i} else {i as int},
+            graph.valid(),graph.size()==n,graph.links()<=i,
             forall |b:Seq<bool>| #[trigger] graph.admits(b) <==> allowed(p,t,m,b,i as int,query)
         ))]
         for i in 0..n {
@@ -467,13 +385,8 @@ impl Index {
             };
             proof_decl! {has_source(p,i as int); assert(active(p,source)); assert(ids(m,source).len()>0);}
             let at = lookup(&self.positions, source.bucket())[0];
-            let fresh = match query {
-                Query::Changed(k) => i >= k,
-                Query::Layout => false,
-                Query::Escape(returns) => source.exposed(returns),
-            };
-            if fresh {
-                graph.constrain(at, false);
+            if let Query::Escape(returns) = query {
+                graph.constrain(at, !source.exposed(returns));
             }
             let Some(target) = edge else {
                 continue;
@@ -484,10 +397,8 @@ impl Index {
             let Some(&next) = lookup(&self.positions, target.bucket()).first() else {
                 continue;
             };
-            if !matches!(query, Query::Layout) {
-                graph.require(next, at);
-            }
             if matches!(query, Query::Escape(_)) {
+                graph.require(next, at);
                 if let (Node::Object(Object::Local(receiver)), Node::Slot(value)) = (source, target)
                 {
                     graph.constrain(next, receiver.0.0 == value.0.0);
@@ -498,7 +409,7 @@ impl Index {
             graph.constrain(next, permit);
         }
         proof_decl! { let ghost rules=graph; }
-        let (kept, changed) = graph.greatest();
+        let kept = graph.greatest();
         let mut fields = super::root::directories();
         if matches!(query, Query::Layout) {
             std::mem::swap(&mut self.fields, &mut fields);
@@ -513,7 +424,7 @@ impl Index {
             assert forall |b:Seq<bool>| #[trigger] allowed(p,t,m,b,p.len() as int,query)
                 implies crate::dependencies::subset(b,checks.kept@) by { assert(rules.admits(b)); }
         }
-        (checks, changed)
+        checks
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),ensures
@@ -521,8 +432,8 @@ impl Index {
         final(self).reads().len()==old(self).reads().len()+2*old(self)@.len()))]
     pub(super) fn lifetimes(&mut self, t: &TypeTable) -> Lifetimes {
         Lifetimes {
-            confined: self.check(t, Query::Escape(true)).0.kept,
-            deferred: self.check(t, Query::Escape(false)).0.kept,
+            confined: self.check(t, Query::Escape(true)).kept,
+            deferred: self.check(t, Query::Escape(false)).kept,
         }
     }
 
@@ -558,15 +469,6 @@ impl Index {
             },
             _ => Evidence::Mixed,
         }
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(one=>requires old(self).valid(t),
-        ensures old(self).same(*final(self)),one==evidence(published(old(self)@,slot)),
-            final(out)@.to_set()==alternatives(old(self)@,slot,t),
-            final(self).reads()==old(self).reads()+published(old(self)@,slot)
-    ))]
-    pub(super) fn collect(&mut self, slot: Slot, t: &TypeTable, out: &mut Vec<Ty>) -> Evidence {
-        self.entries.gather(&self.positions, slot, t, out).0
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).valid(t),old(checks).current(*old(self),t),old(render).sealed(t,old(checks).book()),

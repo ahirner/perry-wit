@@ -51,9 +51,9 @@ impl Dependencies {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),
-        ensures complement(out.0@,out.1@),out.1@.len()<=self.size(),self.admits(out.0@),
-            forall |m:Seq<bool>| #[trigger] self.admits(m) ==> subset(m,out.0@)))]
-    pub(super) fn greatest(mut self) -> (Vec<bool>, Vec<usize>) {
+        ensures self.admits(out@),
+            forall |m:Seq<bool>| #[trigger] self.admits(m) ==> subset(m,out@)))]
+    pub(super) fn greatest(mut self) -> Vec<bool> {
         proof_decl! { let ghost start=self; }
         let mut cursor = 0;
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
@@ -91,7 +91,8 @@ impl Dependencies {
                     by { let j=self.work@.index_of(i); assert(domain[i as int]==i); }
             }
             vstd::set_lib::lemma_len_subset(self.work@.to_set(),domain.to_set());
+            assert(cursor<=start.size());
         }
-        (self.allowed, self.work)
+        self.allowed
     }
 }

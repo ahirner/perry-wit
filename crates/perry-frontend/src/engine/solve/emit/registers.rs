@@ -4,7 +4,7 @@ use super::{
 };
 use crate::engine::{
     relation::{Place, Register},
-    solve::body::{Branch, Effect},
+    solve::body::{Address, Branch, Effect},
 };
 use perry_mir::{
     self as mir, PlironResultExt, RecordType,
@@ -102,19 +102,17 @@ impl Registers {
                 .then(|| put(block, mir::LocalOp::new(ctx, ty.into()), ctx));
             cells[c.slot as usize] = Cell::Pending(ty, ptr);
         }
-        for e in &summary.effects {
-            match *e {
-                Effect::Module(id, port) => {
-                    use crate::engine::solve::member::Port;
-                    let (Port::Read(r) | Port::Write(r)) = port;
-                    let cell = &mut cells[r as usize];
-                    if !matches!(cell, Cell::Global(_)) {
-                        let name = super::symbol(format!("binding_{id}"))?;
-                        let ty = plan.registers[r as usize].site.storage;
-                        *cell = Cell::Global(put(block, mir::GlobalOp::new(ctx, name, ty), ctx));
-                    }
-                }
-                Effect::Copy(_, Place::Local(r)) if summary.block != 0 => {
+        for link in &summary.links {
+            if let Address::Module(id) = link.address {
+                let i = link.local as usize;
+                let name = super::symbol(format!("binding_{id}"))?;
+                let ty = plan.registers[i].site.storage;
+                cells[i] = Cell::Global(put(block, mir::GlobalOp::new(ctx, name, ty), ctx));
+            }
+        }
+        if summary.block != 0 {
+            for e in &summary.effects {
+                if let Effect::Copy(_, Place::Local(r)) = *e {
                     let i = r as usize;
                     cells[i] = match cells[i] {
                         Cell::Empty => Cell::Single,
@@ -126,7 +124,6 @@ impl Registers {
                         other => other,
                     };
                 }
-                _ => {}
             }
         }
         reservations.sort_unstable_by_key(|r| std::cmp::Reverse(r.0));

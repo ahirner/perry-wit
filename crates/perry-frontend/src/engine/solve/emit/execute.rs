@@ -9,7 +9,6 @@ use crate::engine::{
         agenda::{Actual, Dispatch},
         body::{Branch, Effect},
         issue::{Applied, Instructions},
-        member::Key,
         property::Provenance,
     },
 };
@@ -193,7 +192,6 @@ pub(super) fn body(
             }
             Effect::Callback(_) => unreachable!(),
             Effect::CheckBinding(r) => regs.check(block, ctx, r)?,
-            Effect::Module(..) => {}
             Effect::Control(..) => unreachable!(),
             Effect::Advance(op, r, dst) => {
                 let v = regs.read(block, ctx, r)?;
@@ -223,7 +221,7 @@ pub(super) fn body(
                         &regs,
                         super::closures::Creation {
                             plan,
-                            summary,
+                            code: dispatch.code,
                             pc,
                             slot: r,
                             function,
@@ -233,7 +231,6 @@ pub(super) fn body(
                 };
                 regs.store(r, v);
             }
-            Effect::Access(m) if matches!(m.reference.key, Key::Capture(_)) => {}
             Effect::Access(m) => {
                 super::access::execute(code, ctx, dispatch.types, plan, &mut regs, m)?
             }

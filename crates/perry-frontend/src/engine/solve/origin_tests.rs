@@ -47,7 +47,7 @@ fn inspect(source: &str) -> Inspection {
     let mut program = Program::new(&ctx, &source.bodies, &mut types);
     let mut graph = Kernel::default();
     let owner = program.enter(&mut graph, TemplateId::INIT).unwrap();
-    let status = program.close(&mut graph).unwrap();
+    let status = program.inspect(&mut graph).unwrap();
     let mut locals = HashMap::default();
     let body = &program.code[TemplateId::INIT.index()];
     for stmt in program.index.view(TemplateId::INIT).body {
@@ -242,7 +242,7 @@ fn a_missing_member_wakes_the_reader_and_changes_the_current_lookup() {
     assert!(g.values(first).is_empty());
     g.wave();
     g.data(&s.types, alias, key, Port::Write(stored));
-    assert!(g.wave().contains(&Reader::Body(owner())));
+    assert!(g.wave().contains(&Reader(owner(), 0)));
     assert_eq!(objects(&g.values(first)), [item].into());
     g.data(&s.types, alias, key, Port::Write(stored));
     assert!(g.wave().is_empty());
@@ -263,7 +263,7 @@ fn a_late_inspection_slot_cannot_detach_an_earlier_alias() {
     g.access(&types, child, Selector::Prototype, Port::Write(slot));
     let base = Value::dynamic(Provenance::Object(g.object()));
     g.add(slot, base);
-    assert_eq!(g.wave(), [Reader::Body(owner())]);
+    assert_eq!(g.wave(), [Reader(owner(), 0)]);
     assert_eq!(g.values(chain), [base]);
     let name = Property::Field(types.intern_name("late"));
     g.describe(a, Getter, name);
@@ -304,7 +304,7 @@ fn accessor_connections_follow_growth_on_the_same_call_edge() {
     );
     g.read(receiver, owner(), &types);
     g.edge(added, actuals);
-    assert_eq!(g.wave(), [Reader::Body(owner())]);
+    assert_eq!(g.wave(), [Reader(owner(), 0)]);
     g.edge(actuals, receiver);
     assert_eq!(
         g.descriptors(receiver),
@@ -1135,7 +1135,7 @@ fn named_field_layout_only_visits_applicable_slots() {
             g.read(reads[0], owner(), &types);
             g.wave();
             g.add(wild, Value::scalar(Ty::STRING));
-            assert!(g.wave().contains(&Reader::Body(owner())));
+            assert!(g.wave().contains(&Reader(owner(), 0)));
             assert!(g.values(reads[0]).contains(&Value::scalar(Ty::STRING)));
         }
     }

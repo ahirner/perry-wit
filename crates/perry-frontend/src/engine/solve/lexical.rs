@@ -2,8 +2,7 @@ use super::body::Effect;
 use super::{
     HashMap, LocalId, LocalIdx, TemplateId, Ty,
     bindings::{Binding, Event, Observer},
-    body::Summary,
-    member::{Key, Port},
+    body::{Address, Link, Summary},
 };
 use crate::engine::relation::Place;
 use crate::engine::relation::{LOCAL_LIMIT, Register};
@@ -85,25 +84,17 @@ impl Local {
     pub(super) fn finish(self, body: &mut Summary, src: &[Option<LocalDeclaration>], id: LocalId) {
         #[cfg(test)]
         body.locals.insert(id, self.binding.slot);
-        proof_decl! {let ghost start=body.effects@.len();}
         if shared(src, id) {
-            let uses = self.binding.uses;
-            let at = self.binding.slot;
-            if uses.reads || uses.passes {
-                body.effects.push(Effect::Module(id, Port::Read(at)));
-            }
-            if uses.writes || (self.binding.initialized && !self.imported) {
-                body.effects.push(Effect::Module(id, Port::Write(at)));
-            }
+            let b = &self.binding;
+            body.links.push(Link {
+                address: Address::Module(id),
+                local: b.slot,
+                read: b.uses.reads || b.uses.passes,
+                write: b.uses.writes || (b.initialized && !self.imported),
+            });
         }
         if !self.binding.observers.is_empty() {
             body.bindings.push(self.binding);
-        }
-        proof_decl! {
-            assert(body.effects@.take(start as int) =~= old(body).effects@);
-            assert forall |b:crate::InstanceId,f:crate::fact::Fact| #[trigger] appended(*body,start,b,f)
-                <==> (start<body.effects@.len() && body.effects@[start as int].produces(b,start as int,f) ||
-                    start+1<body.effects@.len() && body.effects@[start as int+1].produces(b,start as int+1,f)) by {}
         }
     }
 
@@ -252,28 +243,29 @@ pub(super) fn enclose(
             let ghost l=old(locals)@;
             let ghost ks=captures@.take(i+1);
             let ghost pri=locals@;
-            let ghost send=channels(l,nested@,at,false);
-            let ghost recv=channels(l,nested@,env,true);
-            captures@.lemma_flat_map_take_append(send,i as int);
-            captures@.lemma_flat_map_take_append(recv,i as int);
         }
-        let key = Key::Capture(LocalIdx(id));
         let var = &nested.get(&id).expect("declared capture").binding;
         let uses = var.uses;
-        if uses.reads || uses.passes {
-            child.member(env, key, Port::Read(var.slot));
-        }
-        if uses.writes {
-            child.member(env, key, Port::Write(var.slot));
-        }
+        child.links.push(Link {
+            address: Address::Captured(env, LocalIdx(id)),
+            local: var.slot,
+            read: uses.reads || uses.passes,
+            write: uses.writes,
+        });
         let Entry::Occupied(slot) = locals.entry(id) else {
             unreachable!()
         };
         let local = slot.into_mut();
-        owner.member(at, key, Port::Write(local.binding.slot));
-        if uses.writes {
-            owner.member(at, key, Port::Read(local.binding.slot));
-        }
+        child.environment.push(super::body::Capture {
+            outer: local.binding.slot,
+            inner: var.slot,
+        });
+        owner.links.push(Link {
+            address: Address::Captured(at, LocalIdx(id)),
+            local: local.binding.slot,
+            read: uses.writes,
+            write: true,
+        });
         local.binding.record(if local.imported {
             Event::Forward(uses)
         } else {
@@ -281,8 +273,6 @@ pub(super) fn enclose(
         });
         proof_decl! {
             assert(l.dom()=~=locals@.dom());
-            assert(owner.effects@ =~= old(owner).effects@.push(Effect::Allocate(at,ty))+ks.flat_map(send));
-            assert(child.effects@ =~= old(child).effects@+ks.flat_map(recv));
             assert forall |k| #[trigger] l.contains_key(k) implies registered(l[k],locals@[k],nested@,ks,k,allocation,repeated) by {
                 assert(registered(l[k],pri[k],nested@,captures@.take(i as int),k,allocation,repeated));
             }

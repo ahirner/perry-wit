@@ -40,17 +40,17 @@ fn merging_equal_layouts_resubscribes_readers_of_the_retired_location() {
     graph.add(left, Value::scalar(Ty::NUMBER));
     assert_eq!(graph.read(right, owner(), &types), Evidence::Pending);
     graph.edge(left, right);
-    assert_eq!(graph.wave(), [Reader::Body(owner())]);
+    assert_eq!(graph.wave(), [Reader(owner(), 0)]);
     graph.read(right, owner(), &types);
     graph.add(left, Value::scalar(Ty::VOID));
-    assert_eq!(graph.wave(), [Reader::Body(owner())]);
+    assert_eq!(graph.wave(), [Reader(owner(), 0)]);
     assert!(graph.values(right).contains(&Value::scalar(Ty::VOID)));
-    let callback = Reader::Callback(InstanceId(0), 0);
-    graph.rows.observe(right, callback, &types, &mut Vec::new());
+    let callback = Reader(InstanceId(0), 1);
+    graph.rows.subscribe(right, callback, &types);
     graph.add(earlier, Value::scalar(Ty::STRING));
     graph.edge(earlier, left);
     let wave = graph.wave();
-    assert!(wave.contains(&Reader::Body(owner())));
+    assert!(wave.contains(&Reader(owner(), 0)));
     assert!(wave.contains(&callback));
     graph.edge(earlier, left);
     assert!(graph.wave().is_empty());
@@ -127,7 +127,7 @@ fn list_validation_uses_the_returned_alias_after_wrapper_writes() {
         let roots = program
             .seed(&mut graph, input.exports, input.source.resources)
             .unwrap();
-        let kernel::Closure::Specialized(results) = program.close(&mut graph).unwrap() else {
+        let kernel::Closure::Specialized(results) = program.inspect(&mut graph).unwrap() else {
             panic!()
         };
         assert_eq!(roots.len(), 1);
@@ -257,7 +257,7 @@ fn literal_storage_follows_the_writes_on_each_returned_object() {
     let roots = program
         .seed(&mut graph, input.exports, input.source.resources)
         .unwrap();
-    let kernel::Closure::Specialized(frames) = program.close(&mut graph).unwrap() else {
+    let kernel::Closure::Specialized(frames) = program.inspect(&mut graph).unwrap() else {
         panic!()
     };
     assert_eq!(roots.len(), 12);
@@ -355,7 +355,7 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
     let roots = program
         .seed(&mut graph, input.exports, input.source.resources)
         .unwrap();
-    let kernel::Closure::Specialized(results) = program.close(&mut graph).unwrap() else {
+    let kernel::Closure::Specialized(results) = program.inspect(&mut graph).unwrap() else {
         panic!()
     };
     assert_eq!(roots.len(), 6);
@@ -475,7 +475,7 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
     ));
     assert_eq!(get.command.route, Route::Native);
     let read = &results[2];
-    let optional = types.union(&[Ty::NULL, Ty::STRING]);
+    let optional = program.types.union(&[Ty::NULL, Ty::STRING]);
     assert_eq!(read.result.route, Route::Validate(optional));
     let text = perry_mir::SignatureType::NullString.canonical(&ctx);
     assert_eq!(read.result.storage, text);
@@ -491,18 +491,43 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
     let Provenance::Object(inner) = nested[0].origin else {
         panic!()
     };
-    let key = property::Property::Field(types.intern_name("firstName"));
+    let key = property::Property::Field(program.types.intern_name("firstName"));
     let number = graph.slot();
     graph.agenda.push(fact::Fact::Publish(
         number,
         fact::Datum::Value(Value::scalar(Ty::NUMBER)),
     ));
-    graph.data(&types, inner, key, member::Port::Write(number));
-    let pending = graph.wave();
-    assert!(pending.contains(&Reader::Body(envelope)));
-    assert!(!pending.contains(&Reader::Body(InstanceId(1))));
-    graph.data(&types, inner, key, member::Port::Write(number));
-    assert!(graph.wave().is_empty());
+    graph.data(program.types, inner, key, member::Port::Write(number));
+    let offers = graph.rows.offers;
+    graph.data(program.types, inner, key, member::Port::Write(number));
+    assert_eq!(graph.rows.offers, offers);
+    let dispatch = agenda::Dispatch {
+        frames: &graph.frames,
+        types: program.types,
+        code: &program.code,
+    };
+    let updated = graph
+        .rows
+        .plan(&dispatch, crate::engine::layout::Layouts::new(&ctx))
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        updated[envelope.index()].boundary,
+        Some((_, Conversion::Adapt))
+    ));
+    assert!(matches!(
+        updated[1].boundary,
+        Some((_, Conversion::Identity))
+    ));
+    let after = perry_mir::typed::<perry_mir::RecordType>(&ctx, updated[1].result.storage).unwrap();
+    assert_eq!(
+        after.deref(&ctx).fields().unwrap(),
+        row.deref(&ctx).fields().unwrap()
+    );
+    assert_eq!(
+        updated[1].result.storage,
+        updated[1].boundary.as_ref().unwrap().0.result
+    );
 }
 
 #[test]
@@ -577,7 +602,7 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
     let mut program = Program::new(&ctx, &input.source.bodies, &mut types);
     let mut graph = Kernel::default();
     program.enter(&mut graph, TemplateId::INIT).unwrap();
-    let kernel::Closure::Specialized(frames) = program.close(&mut graph).unwrap() else {
+    let kernel::Closure::Specialized(frames) = program.inspect(&mut graph).unwrap() else {
         panic!()
     };
     let find = |name: &str| {
@@ -698,16 +723,10 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
             panic!()
         };
         let retained = member::Port::Write(owner.local(read));
-        assert!(graph.wave().is_empty());
         graph.access(program.types, member::Object::Exposed, property, retained);
-        let wave = graph.wave();
-        assert!(wave.contains(&Reader::Body(owner)));
-        assert_eq!(
-            wave.contains(&Reader::Body(frames[0].owner)),
-            name == "pair"
-        );
+        let count = graph.rows.accesses().count();
         graph.access(program.types, member::Object::Exposed, property, retained);
-        assert!(graph.wave().is_empty());
+        assert_eq!(graph.rows.accesses().count(), count);
         changed.push(i);
     }
     let dispatch = agenda::Dispatch {
@@ -717,8 +736,12 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
     };
     let layouts = crate::engine::layout::Layouts::new(&ctx);
     let updated = graph.rows.plan(&dispatch, layouts).unwrap().unwrap();
-    for i in changed {
-        assert_eq!(updated[i].captures[0].mode, Mode::Shared);
+    for (i, (a, b)) in frames.iter().zip(&updated).enumerate() {
+        if changed.contains(&i) {
+            assert_eq!(b.captures[0].mode, Mode::Shared);
+        } else {
+            assert_eq!(a.captures, b.captures);
+        }
     }
 }
 
@@ -749,7 +772,7 @@ fn recursive_records_share_forward_handles_only_with_their_own_aliases() {
     let mut k = Kernel::default();
     k.frames.allocate(TemplateId::INIT);
     let kernel::Closure::Specialized(frames) =
-        k.close(&[code], &t, Layouts::new(&ctx)).unwrap().unwrap()
+        k.inspect(&[code], &t, Layouts::new(&ctx)).unwrap().unwrap()
     else {
         panic!()
     };
@@ -806,7 +829,7 @@ fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
     let mut program = Program::new(&ctx, &input.source.bodies, &mut types);
     let mut graph = Kernel::default();
     program.enter(&mut graph, TemplateId::INIT).unwrap();
-    let kernel::Closure::Specialized(frames) = program.close(&mut graph).unwrap() else {
+    let kernel::Closure::Specialized(frames) = program.inspect(&mut graph).unwrap() else {
         panic!()
     };
     let dispatch = agenda::Dispatch {
