@@ -61,7 +61,8 @@ impl Kernel {
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires old(self).ready(code@,types),
-        ensures out matches Ok(c) ==> old(self).completed::<I>(*final(self),code,types,c)
+        ensures out matches Ok(c) ==> old(self).completed::<I>(*final(self),code,types,c),
+            out matches Ok(c) ==> final(self).independent(code,types,c)
     ))]
     fn close<I: Interner>(
         &mut self,

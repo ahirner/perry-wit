@@ -129,4 +129,51 @@ impl Kernel {
         }
     }
 }
+type Site = (u32,usize,bool);
+type Interface = (TemplateId,Seq<Option<crate::Ty>>);
+impl Kernel {
+    spec fn formal(self, owner:u32, reg:u32) -> Option<crate::Ty> {
+        match self.rows.at(InstanceId(owner).at(reg)) {
+            crate::index::Evidence::One(v) => Some(v.ty),
+            _ => None,
+        }
+    }
+
+    spec fn request(self,d:Dispatch,s:Site) -> Option<Interface> {
+        let (i,j,indirect)=s;
+        let b=d.summary(i as int);
+        let a=if indirect {b.callbacks@[j as int]} else {b.calls@[j as int].inputs};
+        let function=if indirect {self.rows.at(InstanceId(i).at(a.arguments@[0]))} else {crate::index::Evidence::Pending};
+        if indirect && !(exists |k:TemplateId| k.0<d.code@.len() && #[trigger] function.names(d.types,k)) {
+            None
+        } else {
+            let t=if indirect {choose |k:TemplateId| k.0<d.code@.len() && #[trigger] function.names(d.types,k)}
+                else {b.calls@[j as int].callee};
+            Some((t,Seq::new(d.code@[t.0 as int].parameters@.len(),|r:int|
+                if r<a.arguments@.len() { self.formal(i,a.arguments@[r]) }
+                else if a.spread.is_some() { None } else { Some(crate::Ty::VOID) })))
+        }
+    }
+
+    spec fn issued_body(self,d:Dispatch,s:Site) -> Option<Interface> {
+        let (i,j,indirect)=s;
+        if indirect && !d.assigned(i,j) {None} else {
+            let id=if indirect {d.frames.callbacks@[(i,j)]} else {d.frames.target(d.code@,i as int,j as int)};
+            let b=d.summary(id.0 as int);
+            Some((d.frames.items@[id.0 as int],b.parameters@.map_values(|r:u32|self.formal(id.0,r))))
+        }
+    }
+
+    closed spec fn independent(self,code:&[Summary],types:&TypeTable,out:Option<Closure>) -> bool {
+        let d=Dispatch { frames:&self.frames,code,types };
+        let batch=crate::requests::Calls {
+            sites:ISet::new(|s:Site| s.0<self.frames.items@.len() && s.1<
+                if s.2 {d.summary(s.0 as int).callbacks@.len()} else {d.summary(s.0 as int).calls@.len()}),
+            required:|s:Site|self.request(d,s),
+            issued:|s:Site|self.issued_body(d,s),
+            accepted:out matches Some(Closure::Specialized(_)),
+        };
+        d.ready() && batch.exact()
+    }
+}
 }
