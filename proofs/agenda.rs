@@ -34,26 +34,6 @@ impl Effect {
 pub(super) closed spec fn valid(e:Seq<Effect>,n:nat)->bool {
     e.len()<=u32::MAX && forall |i:int| 0<=i<e.len() ==> (#[trigger] e[i]).defined(n)
 }
-impl Batch<'_> {
-    pub(super) closed spec fn count(self)->nat {
-        match self { Batch::Body(_,e)=>e.effects@.len(), Batch::Call(c)=>c.count() }
-    }
-    pub(super) closed spec fn valid(self)->bool {
-        match self {
-            Batch::Body(_,e)=>e.defined(),
-            Batch::Call(c)=>c.valid(),
-        }
-    }
-    spec fn produces(self,i:int,f:Fact)->bool {
-        match self {
-            Batch::Body(id,e)=>e.effects@[i].produces(id,i,f),
-            Batch::Call(c)=>c.edge(i)==f,
-        }
-    }
-    pub(super) closed spec fn accepts(self,n:nat,z:Facts)->bool {
-        forall |i:int,f:Fact| 0<=i<n && #[trigger] self.produces(i,f) ==> z.contains(f)
-    }
-}
 impl Call {
     pub(super) open spec fn defined(self,size:nat)->bool {
         &&& self.arguments@.len()<=usize::MAX/4 && self.result<size
@@ -63,41 +43,43 @@ impl Call {
     }
 }
 impl Invocation<'_> {
-    spec fn count(self) -> nat {
+    spec fn length(self)->nat {
         let p=self.body.parameters@.len();
         let a=self.site.arguments@.len();
-        4 + p + (if self.body.rest is Some { if a>p {(a-p) as nat}else{0nat} } else { 0 })
-            + (if self.site.spread is Some { (if p>a {(p-a) as nat}else{0nat}) + (if self.body.rest is Some {1nat} else {0nat}) } else { 0 })
+        if self.body.rest is Some && a>p {a} else {p}
     }
-    spec fn arg(self,n:int) -> Option<Register> {
-        if n<self.site.arguments.len() { Some(self.site.arguments@[n]) }
-        else if n<self.body.parameters.len() { None } else { self.site.spread }
-    }
-    spec fn formal(self,n:int) -> Register {
-        let p=self.body.parameters.len();
-        let j=n+self.site.arguments.len()-p;
-        if n<p { self.body.parameters@[n] } else if j<p && n>=self.site.arguments.len() { self.body.parameters@[j] }
-        else { self.body.rest->Some_0 }
-    }
-    spec fn edge(self,i:int)->Fact {
+    spec fn connects(self,n:nat,z:Facts)->bool {
         let c=self.caller.env();
-        let target=self.target;
-        let d=target.env();
-        let (s,t)=if i==0 { (d(Place::Result),self.caller.at(self.site.result)) }
-        else if i==1 { (d(Place::Exception),c(Place::Exception)) }
-        else if i==2 { (d(Place::Outside),c(Place::Outside)) }
-        else {
-            let input=if i==3 {self.site.receiver} else {self.arg(i-4)};
-            (match input { Some(r)=>self.caller.at(r), None=>UNDEFINED },
-                if i==3 {d(Place::Receiver)} else {target.at(self.formal(i-4))})
-        };
-        Fact::Consume(s,Use::Copy(t))
+        let d=self.target.env();
+        let a=self.site.arguments@;
+        let p=self.body.parameters@;
+        let input=|r:Option<Register>| match r {Some(k)=>self.caller.at(k),None=>UNDEFINED};
+        let sends=|i:Slot,j:Slot|z.contains(Fact::Consume(i,Use::Copy(j)));
+        &&& sends(d(Place::Result),self.caller.at(self.site.result))
+        &&& sends(d(Place::Exception),c(Place::Exception))
+        &&& sends(d(Place::Outside),c(Place::Outside))
+        &&& sends(input(self.site.receiver),d(Place::Receiver))
+        &&& self.body.rest matches Some(k) ==> self.site.spread is Some ==> sends(input(self.site.spread),self.target.at(k))
+        &&& forall |i:int| 0<=i<n && i<p.len() ==> {
+            let dst=self.target.at(#[trigger] p[i]);
+            if i<a.len(){sends(self.caller.at(a[i]),dst)}else{
+                sends(UNDEFINED,dst) && (self.site.spread is Some ==> sends(input(self.site.spread),dst))
+            }
+        }
+        &&& forall |i:int| p.len()<=i<n ==> sends(self.caller.at(#[trigger] a[i]),self.target.at(self.body.rest.unwrap()))
     }
-    pub(super) closed spec fn valid(self)->bool {
-        self.count()<=usize::MAX
+    spec fn bound(self,q:Agenda,r:Agenda,n:nat)->bool {
+        let a=self.site.arguments@.len();
+        let extra=if self.site.spread is Some {
+            (if n>a {n-a} else {0})+(self.body.rest is Some) as int
+        } else {0};
+        r.size()==q.size()+4+n+extra && generated(q@,r@,|z:Facts|self.connects(n,z))
     }
 }
 impl Summary {
+    pub(super) closed spec fn instantiated(self,owner:InstanceId,n:nat,z:Facts)->bool {
+        forall |i:int,f:Fact| 0<=i<n && #[trigger] self.effects@[i].produces(owner,i,f) ==> z.contains(f)
+    }
     pub(super) open spec fn defined(self)->bool {
         &&& self.requests@.len()<=LOCAL_LIMIT && valid(self.effects@,self.requests@.len())
         &&& self.parameters@.len()<=usize::MAX/4
@@ -110,12 +92,12 @@ impl<'a> Dispatch<'a> {
     pub(super) open spec fn summary(self,i:int)->Summary {
         self.code@[self.frames.items@[i].0 as int]
     }
-    spec fn at(self,i:int,j:int)->Batch<'a> {
+    spec fn at(self,i:int,j:int)->Invocation<'a> {
         let k=self.frames.target(self.code@,i,j).0 as int;
-        Batch::Call(Invocation{caller:InstanceId(i as u32),site:&self.summary(i).calls@[j],target:InstanceId(k as u32),body:&self.summary(k)})
+        Invocation{caller:InstanceId(i as u32),site:&self.summary(i).calls@[j],target:InstanceId(k as u32),body:&self.summary(k)}
     }
     spec fn calls(self,i:int,n:nat,z:Facts)->bool {
-        forall |j:int| 0<=j<n ==> (#[trigger] self.at(i,j)).accepts(self.at(i,j).count(),z)
+        forall |j:int| 0<=j<n ==> (#[trigger] self.at(i,j)).connects(self.at(i,j).length(),z)
     }
     spec fn requested(self,i:int,z:Facts)->bool {
         (self.summary(i).contract matches Some(c) && self.types.form(c.result) is Array) ==>
@@ -124,7 +106,7 @@ impl<'a> Dispatch<'a> {
     }
     spec fn includes(self,i:int,n:nat,z:Facts)->bool {
         let s=self.summary(i);
-        self.requested(i,z) && Batch::Body(InstanceId(i as u32),&s).accepts(s.effects@.len(),z) && self.calls(i,n,z)
+        self.requested(i,z) && s.instantiated(InstanceId(i as u32),s.effects@.len(),z) && self.calls(i,n,z)
     }
     spec fn batch(self,q:Facts,r:Facts,n:nat)->bool {
         generated(q,r,|z:Facts|forall |i:int| 0<=i<n ==> #[trigger] self.includes(i,self.summary(i).calls@.len(),z))

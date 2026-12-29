@@ -39,7 +39,7 @@ impl Kernel {
     }
 
     pub(super) fn members(&mut self, id: InstanceId, summary: &body::Summary, t: &TypeTable) {
-        agenda::Batch::Body(id, summary).append(&mut self.agenda);
+        summary.instantiate(id, &mut self.agenda);
         self.finish(t);
     }
 

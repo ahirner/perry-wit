@@ -48,6 +48,13 @@ impl Default for Agenda {
 }
 
 impl Agenda {
+    #[cfg_attr(verus_keep_ghost,verus_spec(ensures
+        final(self).size()==old(self).size()+1,
+        generated(old(self)@,final(self)@,|z:Facts|z.contains(Fact::Consume(edge.source,Use::Copy(edge.target))))))]
+    fn copy(&mut self, edge: Flow<Slot>) {
+        self.push(Fact::Consume(edge.source, Use::Copy(edge.target)));
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(ensures
         final(self)@ == old(self)@.insert(f), final(self).pending@==old(self).pending@.push(f),
         generated(old(self)@,final(self)@,|z:Facts|z.contains(f))))]
@@ -68,38 +75,24 @@ impl Agenda {
     }
 }
 
-pub(super) enum Batch<'a> {
-    Body(InstanceId, &'a Summary),
-    Call(Invocation<'a>),
-}
-
-impl Batch<'_> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires self.valid(),ensures
-        final(q).size()==old(q).size()+self.count(),generated(old(q)@,final(q)@,|z:Facts|self.accepts(self.count(),z))
+impl Summary {
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires self.defined(), ensures
+        final(q).size()==old(q).size()+self.effects@.len(),
+        generated(old(q)@,final(q)@,|z:Facts|self.instantiated(owner,self.effects@.len(),z))
     ))]
-    pub(super) fn append(&self, q: &mut Agenda) {
-        let n = match self {
-            Self::Body(_, body) => body.effects.len(),
-            Self::Call(c) => c.len(),
-        };
+    pub(super) fn instantiate(&self, owner: InstanceId, q: &mut Agenda) {
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            q.size()==old(q).size()+i,generated(old(q)@,q@,|z:Facts|self.accepts(i as nat,z))
+            q.size()==old(q).size()+i,generated(old(q)@,q@,|z:Facts|self.instantiated(owner,i as nat,z))
         ))]
-        for i in 0..n {
-            let fact = match self {
-                Self::Body(id, body) => body.effects[i].instantiate(*id, i),
-                Self::Call(c) => {
-                    let flow = c.connection(i);
-                    Fact::Consume(flow.source, Use::Copy(flow.target))
-                }
-            };
-            proof_decl! {assert(self.produces(i as int,fact));}
+        for i in 0..self.effects.len() {
+            let fact = self.effects[i].instantiate(owner, i);
+            proof_decl! { assert(self.effects@[i as int].produces(owner,i as int,fact)); }
             q.push(fact);
         }
     }
 }
 
-pub(super) struct Invocation<'a> {
+struct Invocation<'a> {
     caller: InstanceId,
     site: &'a Call,
     target: InstanceId,
@@ -107,57 +100,46 @@ pub(super) struct Invocation<'a> {
 }
 
 impl Invocation<'_> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.count() <= usize::MAX, ensures out == self.count()))]
-    fn len(&self) -> usize {
-        let p = self.body.parameters.len();
-        let a = self.site.arguments.len();
-        let rest = if self.body.rest.is_some() && a > p {
-            a - p
-        } else {
-            0
-        };
-        let spread = if self.site.spread.is_some() {
-            (if a < p { p - a } else { 0 }) + self.body.rest.is_some() as usize
-        } else {
-            0
-        };
-        4 + p + rest + spread
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.valid(), i < self.count(), ensures self.edge(i as int)==Fact::Consume(out.source,Use::Copy(out.target))))]
-    fn connection(&self, i: usize) -> Flow<Slot> {
+    #[cfg_attr(verus_keep_ghost,verus_spec(ensures self.bound(*old(q),*final(q),self.length())))]
+    fn bind(&self, q: &mut Agenda) {
         use Place::*;
-        let callee = self.target;
-        let (source, target) = match i {
-            0 => return callee.compose(Result, self.caller, Local(self.site.result)),
-            1 => return callee.compose(Exception, self.caller, Exception),
-            2 => return callee.compose(Outside, self.caller, Outside),
-            3 => (self.site.receiver, Receiver),
-            _ => {
-                let n = i - 4;
-                let p = self.body.parameters.len();
-                let a = self.site.arguments.len();
-                let (arg, param) = if n < p {
-                    (self.site.arguments.get(n).copied(), self.body.parameters[n])
-                } else if n < a {
-                    (Some(self.site.arguments[n]), self.body.rest.unwrap())
-                } else {
-                    let k = if a < p { a + (n - p) } else { p };
-                    let dst = if k < p {
-                        self.body.parameters[k]
-                    } else {
-                        self.body.rest.unwrap()
-                    };
-                    (Some(self.site.spread.unwrap()), dst)
-                };
-                (arg, Local(param))
-            }
-        };
-        let src = match source {
-            Some(r) => Local(r),
+        let src = self.caller;
+        let dst = self.target;
+        let call = self.site;
+        let args = &call.arguments;
+        let params = &self.body.parameters;
+        q.copy(dst.compose(Result, src, Local(call.result)));
+        q.copy(dst.compose(Exception, src, Exception));
+        q.copy(dst.compose(Outside, src, Outside));
+        let receiver = match call.receiver {
+            Some(k) => Local(k),
             None => Undefined,
         };
-        self.caller.compose(src, callee, target)
+        q.copy(src.compose(receiver, dst, Receiver));
+        if let (Some(tail), Some(rest)) = (call.spread, self.body.rest) {
+            q.copy(src.compose(Local(tail), dst, Local(rest)));
+        }
+        let count = if self.body.rest.is_some() && args.len() > params.len() {
+            args.len()
+        } else {
+            params.len()
+        };
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.bound(*old(q),*q,i as nat)))]
+        for i in 0..count {
+            let input = match args.get(i) {
+                Some(r) => Local(*r),
+                None => Undefined,
+            };
+            let output = if i < params.len() {
+                params[i]
+            } else {
+                self.body.rest.unwrap()
+            };
+            q.copy(src.compose(input, dst, Local(output)));
+            if let (true, Some(tail)) = (i >= args.len(), call.spread) {
+                q.copy(src.compose(Local(tail), dst, Local(output)));
+            }
+        }
     }
 }
 
@@ -182,7 +164,7 @@ impl Dispatch<'_> {
             let template = self.frames.items[i];
             let body = &self.code[template.index()];
             proof_decl! { let ghost prev=q@; }
-            Batch::Body(owner, body).append(q);
+            body.instantiate(owner, q);
             if matches!(body.contract, Some(c) if matches!(self.types.kind(c.result),TyKind::Array(_)))
             {
                 q.push(Fact::Consume(
@@ -198,14 +180,14 @@ impl Dispatch<'_> {
             for j in 0..body.calls.len() {
                 let site = &body.calls[j];
                 let target = self.frames.targets[first + j];
-                let call = Batch::Call(Invocation {
+                let call = Invocation {
                     caller: owner,
                     site,
                     target,
                     body: &self.code[site.callee.index()],
-                });
+                };
                 proof_decl! { assert(call==self.at(i as int,j as int)); }
-                call.append(q);
+                call.bind(q);
             }
             proof_decl! { self.frames.next(self.code@,i as int); }
             first += body.calls.len();
