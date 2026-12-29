@@ -128,13 +128,9 @@ impl Applied<'_> {
     }
 }
 
-pub(super) enum Fields {
-    Properties(PropertiesId),
-    Closure(FuncIdentity),
-}
-
 pub(super) enum Allocation {
-    Record(Fields),
+    Record(PropertiesId),
+    Closure(FuncIdentity),
     Array,
     Witness(TyKind),
 }
@@ -332,8 +328,8 @@ impl<'a> Instructions<'a> {
             Effect::Allocate(r, t) => Effect::Allocate(
                 r,
                 match self.dispatch.types.kind(t) {
-                    TyKind::Func(f) => Allocation::Record(Fields::Closure(f)),
-                    TyKind::RecordLiteral(p) => Allocation::Record(Fields::Properties(p)),
+                    TyKind::Func(f) => Allocation::Closure(f),
+                    TyKind::RecordLiteral(p) => Allocation::Record(p),
                     TyKind::ListLiteral => Allocation::Array,
                     other => Allocation::Witness(other),
                 },

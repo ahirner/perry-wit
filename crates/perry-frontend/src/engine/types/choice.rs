@@ -1,6 +1,4 @@
-use super::{
-    Aggregate, FuncIdentity, PropertiesId, Record, Ty, TyKind, TypeTable, representation::Branch,
-};
+use super::{Aggregate, PropertiesId, Record, Ty, TyKind, TypeTable, representation::Branch};
 use crate::engine::{HashMap, types::Child};
 use perry_mir::{Primitive, domain::Class, site};
 use std::rc::Rc;
@@ -38,10 +36,6 @@ pub(crate) enum Body {
     List(super::Cell),
     Values(Vec<Primitive>, Record),
     Cases(Vec<Branch>),
-    Functions {
-        targets: Vec<FuncIdentity>,
-        environment: bool,
-    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -91,13 +85,13 @@ impl TypeTable {
             None => Storage::Typed(types.never),
             Some(b) => match (b.class, b.refinement) {
                 (Class::Scalar(p), _) => Storage::Typed(self.primitive(p)),
-                (Class::Open | Class::Dynamic, _) => Storage::Typed(types.dynamic),
-                (Class::Callable | Class::Tagged, _) | (Class::Record, None) => {
-                    match self.combined(b.class, arms) {
-                        Some(body) => Storage::Composite(Rc::new(body), None),
-                        None => Storage::Typed(types.dynamic),
-                    }
+                (Class::Open | Class::Dynamic | Class::Callable, _) => {
+                    Storage::Typed(types.dynamic)
                 }
+                (Class::Tagged, _) | (Class::Record, None) => match self.combined(b.class, arms) {
+                    Some(body) => Storage::Composite(Rc::new(body), None),
+                    None => Storage::Typed(types.dynamic),
+                },
                 (_, Some(i)) => match self.kind(Ty::from_refinement(i)) {
                     TyKind::Promise(value, reason) => Storage::Promise(value, reason),
                     TyKind::WitCarrier(h) => Storage::Typed(h),
@@ -130,9 +124,8 @@ impl TypeTable {
     fn combined(&self, payload: Class, arms: &[Ty]) -> Option<Body> {
         let mut records: Vec<PropertiesId> = Vec::new();
         let mut cases: Vec<Primitive> = Vec::new();
-        let mut functions: Vec<FuncIdentity> = Vec::new();
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            self.collected(payload,arms@.take(i as int),records@,cases@,functions@)
+            self.collected(payload,arms@.take(i as int),records@,cases@)
         ))]
         for i in 0..arms.len() {
             let item = arms[i];
@@ -152,9 +145,6 @@ impl TypeTable {
                         records.push(props);
                     }
                 }
-                (Class::Callable, TyKind::Func(f)) => {
-                    functions.push(f);
-                }
                 (Class::Tagged, _) => {
                     let Class::Scalar(p) = kind.observation(item).present?.class else {
                         return None;
@@ -170,15 +160,8 @@ impl TypeTable {
                 _ => return None,
             }
         }
-        proof_decl! { assert(self.collected(payload,arms@,records@,cases@,functions@)); }
+        proof_decl! { assert(self.collected(payload,arms@,records@,cases@)); }
         match payload {
-            Class::Callable => Some(Body::Functions {
-                environment: functions.iter().position(
-                    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==(*x is Capturing)))]
-                    |x:&FuncIdentity| -> bool { matches!(x,FuncIdentity::Capturing(_)) }
-                ).is_some(),
-                targets: functions,
-            }),
             Class::Tagged | Class::Record => {
                 if payload == Class::Record {
                     if let Some(tags) = self.disjoint_cases(&records) {

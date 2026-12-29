@@ -218,7 +218,7 @@ macro_rules! intrinsic_catalog {
                 JsonFunctionReceiver = "std_json_function_receiver" [JsonFunctionReceiver = "json_function_receiver" (Json, Json, Bool) -> (Json), Pure, None;];
                 JsonFunctionArguments = "std_json_function_arguments" [JsonFunctionArguments = "json_function_arguments" (Json, JsonArray) -> (JsonArray), Effectful, Conservative;];
                 JsonFunctionIndex = "std_json_function_index" [JsonFunctionIndex = "json_function_index" (Json, Bool) -> (Number), Throws, None;];
-                JsonClosure = "std_json_closure" [JsonClosure = "json_closure" (Index, Reference, Index, Json) -> (Json), Effectful, Atomic;];
+                JsonClosure = "std_json_closure" [JsonClosure = "json_closure" (Index, Reference) -> (Json), Effectful, Atomic;];
                 JsonInstallFunctionMeta = "std_json_install_function_meta" (I32);
                 JsonSetFunctionName = "std_json_set_function_name" [JsonSetFunctionName = "json_set_function_name" (Json, Json, Index) -> (), Effectful, Conservative;];
                 JsonIsConstructor = "std_json_is_constructor" [JsonIsConstructor = "json_is_constructor" (Json) -> (Bool), Pure, None;];

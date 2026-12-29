@@ -4,10 +4,8 @@ impl Allocation {
     spec fn erased(self,native:bool)->(TyKind, Option<u32>, bool) {
         use crate::json::kind::*;
         match self {
-            Allocation::Record(fields)=>(match fields {
-                Fields::Properties(p)=>TyKind::RecordLiteral(p),
-                Fields::Closure(f)=>TyKind::Func(f),
-            },Some(if native {VIEW} else {OBJECT}),false),
+            Allocation::Record(p)=>(TyKind::RecordLiteral(p),Some(if native {VIEW} else {OBJECT}),false),
+            Allocation::Closure(f)=>(TyKind::Func(f),Some(FUNCTION),false),
             Allocation::Array=>(TyKind::ListLiteral,Some(if native {VIEW} else {ARRAY}),true),
             Allocation::Witness(k)=>(k,None,false),
         }

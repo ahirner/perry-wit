@@ -73,12 +73,8 @@ impl JsonSchema {
     fn supports_input(ctx: &Context, root: TypeHandle, usage: Usage) -> bool {
         crate::nested_types(ctx, [root]).all(|ty| {
             if usage == Usage::Graph
-                && crate::typed::<RecordType>(ctx, ty).is_some_and(|r| {
-                    matches!(
-                        r.deref(ctx).kind(),
-                        RecordKind::Iterable(_) | RecordKind::Callable
-                    )
-                })
+                && crate::typed::<RecordType>(ctx, ty)
+                    .is_some_and(|r| matches!(r.deref(ctx).kind(), RecordKind::Iterable(_)))
             {
                 return true;
             }

@@ -4,8 +4,8 @@ use super::{
     types::{Child, Label, TypeTable},
 };
 use perry_mir::{
-    ArrayType, OptionalType, PromiseType, RecordKind, RecordLayouts, RecordType, SignatureType,
-    ValueUnionType, VariantType,
+    ArrayType, OptionalType, PromiseType, RecordKind, RecordLayouts, RecordType, ValueUnionType,
+    VariantType,
 };
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{context::Context, r#type::TypeHandle};
@@ -105,13 +105,6 @@ impl Interner for Layouts<'_> {
                     .collect::<Result<Vec<_>>>()?;
                 let sum = VariantType::get(ctx, perry_mir::Labels::Named, variants);
                 ValueUnionType::get(ctx, sum.into()).into()
-            }
-            Constructor::Callable(environment) => {
-                let mut fields = vec![("id".into(), SignatureType::Index.canonical(ctx))];
-                if environment {
-                    fields.push(("env".into(), perry_mir::EnvironmentType::get(ctx).into()));
-                }
-                self.record(RecordKind::Callable, fields, None)?
             }
         })
     }

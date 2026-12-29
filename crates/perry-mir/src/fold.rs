@@ -109,6 +109,23 @@ fn forward(
 }
 
 #[op_interface_impl]
+impl CanonicalizeInterface for crate::CallableEnvironmentOp {
+    fn canonicalize(&self, ctx: &mut Context, rewriter: &mut dyn Rewriter) -> IRStatus {
+        let Some(op) = self.get_operand(ctx).defining_op() else {
+            return IRStatus::Unchanged;
+        };
+        if crate::intrinsics::intrinsic_of(ctx, op) != Some(crate::Intrinsic::JsonClosure) {
+            return IRStatus::Unchanged;
+        }
+        let env = op.deref(ctx).get_operand(1);
+        if env.get_type(ctx) != self.get_result(ctx).get_type(ctx) {
+            return IRStatus::Unchanged;
+        }
+        forward(ctx, rewriter, self, env)
+    }
+}
+
+#[op_interface_impl]
 impl CanonicalizeInterface for IsAbsentOp {
     fn canonicalize(&self, ctx: &mut Context, rewriter: &mut dyn Rewriter) -> IRStatus {
         let Some(def) = self.get_operand(ctx).defining_op() else {

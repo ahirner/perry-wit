@@ -34,7 +34,6 @@ impl Product<'_> {
 }
 pub(super) closed spec fn represents(b:Body,g:Option<&Recipes>,a:Shape)->bool {
     match b {
-        Body::Functions{environment,..}=>a==Shape::Callable(environment),
         Body::Cases(c)=> a matches Shape::Cases(s) && s@==c@,
         Body::List(c)=> a matches Shape::List(e) && edge(c@,g,e),
         Body::Values(v,r)=> if v@.len()==0 {a==Shape::Object(Product::Joined(&r,g))} else {
@@ -108,7 +107,6 @@ pub(super) closed spec fn built<I:Dictionary>(t:&TypeTable,s:Shape,id:Option<Chi
         Shape::Values(ts,r)=>exists |v:Vec<TypeHandle>| #[trigger] I::contains(t,Constructor::Values(v),h) &&
             v@.len()==ts@.len()+(if r is Some {1nat} else {0nat}) && tags_match(t,ts@,v@,ts@.len() as int) &&
             (r matches Some(row) ==> row.built::<I>(t,None,v@.last())),
-        Shape::Callable(e)=>I::contains(t,Constructor::Callable(e),h),
     }
 }
 pub(super) closed spec fn formed<I:Dictionary>(t:&TypeTable,s:Storage,h:TypeHandle)->bool {

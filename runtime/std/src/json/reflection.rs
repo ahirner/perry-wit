@@ -402,25 +402,12 @@ pub(crate) extern "C" fn std_json_set_function_name(func: Json, key: Json, prefi
     properties::put_member(props, name_key, name_node, member::READ_ONLY);
 }
 
-/// A function object of `kind`: 0 a function that is no constructor, 1 a constructor, 2 a
-/// class whose prototype is `shared`, 3 a generator function, which is no constructor and
-/// whose own properties are `shared` ([properties::std_json_generator_properties]),
-/// [function::BUILTIN_CONSTRUCTOR], and from [function::BUILTIN_CALL] on a built-in
-/// constructor with an arm of its own for a call.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_closure(index: u32, env: Json, kind: u32, shared: Json) -> Json {
+pub(crate) extern "C" fn std_json_closure(index: u32, env: Json) -> Json {
     let value = new_node(FUNCTION);
     unsafe {
         set_word(value, function::INDEX, index);
         set_word(value, function::ENVIRONMENT, address(env));
-        if kind == 3 {
-            set_word(value, function::PROPERTIES, address(shared));
-        } else {
-            set_word(value, function::CONSTRUCTIBLE, kind);
-        }
-    }
-    if kind == 2 {
-        function_properties(value, shared);
     }
     value
 }
@@ -542,7 +529,7 @@ pub(crate) extern "C" fn std_json_bind(
     };
     let properties = object::new_object(prototype);
     install_identity(properties, length, name);
-    let bound = std_json_closure(function::BOUND, packed, 0, null_mut());
+    let bound = std_json_closure(function::BOUND, packed);
     // SAFETY: bind has checked that its receiver is callable. No constructor
     // prototype is created for the bound function itself.
     unsafe {

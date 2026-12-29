@@ -8,7 +8,7 @@ use crate::engine::{
     solve::{
         agenda::{Actual, Dispatch},
         body::{Branch, Effect},
-        issue::{Allocation, Applied, CallWriter, Fields, Instructions, Landing},
+        issue::{Allocation, Applied, CallWriter, Instructions, Landing},
         property::Provenance,
     },
 };
@@ -263,22 +263,21 @@ pub(super) fn body(
             Effect::Allocate(r, init) => {
                 let t = plan.registers[r as usize].site.storage;
                 let v = match init {
-                    Allocation::Record(Fields::Properties(p)) => super::record::Literal {
+                    Allocation::Record(p) => super::record::Literal {
                         object: plan.owner.local(r),
                         storage: t,
                         keys: dispatch.types.object_slice(p),
                         types: dispatch.types,
                     }
                     .allocate(code, ctx, &regs, &mut steps)?,
-                    Allocation::Record(Fields::Closure(function)) => closures.allocate(
-                        block,
+                    Allocation::Closure(function) => closures.allocate(
+                        code,
                         ctx,
                         &regs,
                         super::closures::Creation {
                             plan,
                             code: dispatch.code,
                             pc,
-                            slot: r,
                             function,
                         },
                     )?,

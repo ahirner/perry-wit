@@ -75,8 +75,6 @@ macro_rules! catalog {
         Regex => RegexType("perry.regex", [RegExpPrototype]);
     }
     internal {
-        /// The environment reference of a callable. Its template determines the field layout.
-        EnvironmentType => "perry.environment";
         /// The uninhabited payload of a call that cannot return or a promise that cannot fulfill.
         NeverType => "perry.never";
         /// A numeric value retaining an exact signed/unsigned 64-bit integer or IEEE double.
@@ -110,7 +108,7 @@ macro_rules! kinds {
     ) => {
         /// Language-level value family of a concrete MIR type.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub enum ValueKind { Number, Boolean, Callable, $($variant,)* $($family,)* }
+        pub enum ValueKind { Number, Boolean, $($variant,)* $($family,)* }
     }
 }
 
@@ -124,7 +122,6 @@ impl ValueKind {
             Self::Boolean => Some(T::Boolean),
             Self::BigInt => Some(T::BigInt),
             Self::String => Some(T::String),
-            Self::Callable => Some(T::Function),
             Self::Json | Self::Exception | Self::ValueUnion => None,
             _ => Some(T::Object),
         }

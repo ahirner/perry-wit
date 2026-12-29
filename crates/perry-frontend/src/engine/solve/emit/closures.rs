@@ -4,7 +4,7 @@ use super::{
     value::{Block, checked, put},
 };
 use crate::engine::{
-    relation::{OriginId, Register},
+    relation::OriginId,
     solve::{HashMap, Idx, body::Summary},
     types::{FuncIdentity, TemplateId},
 };
@@ -43,14 +43,13 @@ pub(super) struct Creation<'a> {
     pub(super) plan: &'a FramePlan,
     pub(super) code: &'a [Summary],
     pub(super) pc: u32,
-    pub(super) slot: Register,
     pub(super) function: FuncIdentity,
 }
 
 impl Closures {
     pub(super) fn allocate(
         &mut self,
-        block: Block,
+        operations: super::scalar::Code,
         ctx: &mut Context,
         regs: &Registers,
         op: Creation<'_>,
@@ -59,21 +58,19 @@ impl Closures {
             plan,
             code,
             pc,
-            slot,
             function,
         } = op;
         let (template, captured) = match function {
             FuncIdentity::Static(t) | FuncIdentity::Fresh(t) => (t, false),
             FuncIdentity::Capturing(t) => (t, true),
         };
-        let ty = plan.registers[slot as usize].site.storage;
-        let callable = mir::typed::<RecordType>(ctx, ty).ok_or_else(mismatch)?;
-        let mut args = vec![put(
+        let block = operations.block;
+        let id = put(
             block,
             mir::integer_constant(ctx, 32, template.0 as u64),
             ctx,
-        )];
-        if captured {
+        );
+        let env = if captured {
             let layout = &code[template.index()].environment;
             let mut fields = Vec::with_capacity(layout.len());
             let mut values = Vec::with_capacity(layout.len());
@@ -111,14 +108,11 @@ impl Closures {
                     fields,
                 },
             );
-            let sealed = mir::EnvironmentType::get(ctx);
-            args.push(put(
-                block,
-                mir::EnvironmentViewOp::new(ctx, env, sealed.into()),
-                ctx,
-            ));
-        }
-        Ok(put(block, mir::AllocOp::new(ctx, callable, args), ctx))
+            env
+        } else {
+            operations.service(ctx, mir::Intrinsic::JsonUndefined, vec![])
+        };
+        Ok(operations.service(ctx, mir::Intrinsic::JsonClosure, vec![id, env]))
     }
 
     pub(super) fn open(
@@ -142,14 +136,9 @@ impl Closures {
             return Err(mismatch());
         }
         let base = regs.read(block, ctx, 0)?;
-        let opaque = put(
-            block,
-            mir::FieldGetOp::new(ctx, base, "env".into()).to_diag(ctx)?,
-            ctx,
-        );
         let env = put(
             block,
-            mir::EnvironmentViewOp::new(ctx, opaque, schema.record),
+            mir::CallableEnvironmentOp::new(ctx, base, schema.record),
             ctx,
         );
         for (i, (field, capture)) in schema.fields.iter().zip(&summary.environment).enumerate() {

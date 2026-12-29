@@ -100,6 +100,7 @@ fn wire_projection_checks_the_entire_return() -> Result<()> {
             "package test:projection; world boundary {
             export empty: func() -> option<string>;
             export choose: func(first: bool, filled: bool) -> string;
+            export observe: func(use-list: bool) -> string;
             type answer = result<f64, string>;
             export twice: func(x: f64) -> answer;
             export numeric: func(ok: bool) -> result<f64, f64>;
@@ -115,6 +116,13 @@ function part(filled: boolean) { return filled ? 1 : undefined; }
 export function choose(first: boolean, filled: boolean) {
     const value = first ? part(filled) : "x";
     return typeof value;
+}
+export function observe(useList: boolean) {
+    const f = () => useList;
+    const box: any = { value: f };
+    if (useList) box.value = [];
+    if (!useList && box.value !== f) throw "changed identity";
+    return typeof box.value;
 }
 export function twice(x: number) {
     if (x < 0) throw "negative";
@@ -147,6 +155,8 @@ export function pair() { return [7, 8, 9]; }
     guest.check("choose", (true, false), &"undefined".to_owned())?;
     guest.check("choose", (true, true), &"number".to_owned())?;
     guest.check("choose", (false, true), &"string".to_owned())?;
+    guest.check("observe", (false,), &"function".to_owned())?;
+    guest.check("observe", (true,), &"object".to_owned())?;
     guest.check("entries", (true,), &vec![None, Some(7.0), None])?;
     assert!(
         guest

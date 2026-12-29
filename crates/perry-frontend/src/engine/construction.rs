@@ -28,7 +28,6 @@ pub(super) enum Shape<'a> {
     Object(Product<'a>),
     Cases(&'a [(Label, Option<Ty>)]),
     Values(&'a [Primitive], Option<Product<'a>>),
-    Callable(bool),
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -79,7 +78,6 @@ impl<'a> Shape<'a> {
         match b {
             Body::List(c) => Self::List(Edge::of(c, links)),
             Body::Cases(cases) => Self::Cases(cases),
-            Body::Functions { environment, .. } => Self::Callable(*environment),
             Body::Values(tags, row) => {
                 let fields = Product::Joined(row, links);
                 if tags.is_empty() {
@@ -147,7 +145,6 @@ pub(super) enum Constructor {
     Object(Vec<(String, TypeHandle)>, Option<Child>, Option<TypeHandle>),
     Cases(Vec<(Label, Option<TypeHandle>)>),
     Values(Vec<TypeHandle>),
-    Callable(bool),
     Optional(TypeHandle, perry_mir::Absence),
 }
 
@@ -214,7 +211,6 @@ impl Shape<'_> {
             Self::List(e) => Constructor::List(absence_payload(t, b.resolve(t, m, e, depth)?)),
             Self::Promise(ty) => Constructor::Promise(b.resolve(t, m, Edge::Type(ty), depth)?),
             Self::Object(row) => return row.build(t, m, id, b, depth),
-            Self::Callable(env) => Constructor::Callable(env),
             Self::Tuple(id) => Constructor::Tuple(b.handles(t, m, t.ty_slice(id), depth)?),
             Self::Cases(cases) => {
                 let mut variants = Vec::with_capacity(cases.len());

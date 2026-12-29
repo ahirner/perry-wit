@@ -83,7 +83,6 @@ use crate::iteration::IterableRecord;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RecordKind {
     Object,
-    Callable,
     Tuple,
     DictionaryEntry,
     Iterable(IterableRecord),
@@ -93,7 +92,6 @@ impl RecordKind {
     pub fn name(self) -> &'static str {
         match self {
             Self::Object => "object",
-            Self::Callable => "callable",
             Self::Tuple => "tuple",
             Self::DictionaryEntry => "dict_tuple",
             Self::Iterable(record) => record.record_name(),
@@ -101,15 +99,10 @@ impl RecordKind {
     }
 
     fn parse(name: &str) -> Option<Self> {
-        [
-            Self::Object,
-            Self::Callable,
-            Self::Tuple,
-            Self::DictionaryEntry,
-        ]
-        .into_iter()
-        .find(|k| k.name() == name)
-        .or_else(|| IterableRecord::from_record_name(name).map(Self::Iterable))
+        [Self::Object, Self::Tuple, Self::DictionaryEntry]
+            .into_iter()
+            .find(|k| k.name() == name)
+            .or_else(|| IterableRecord::from_record_name(name).map(Self::Iterable))
     }
 }
 
@@ -231,7 +224,7 @@ impl RecordType {
     }
 
     pub fn is_tuple(&self) -> bool {
-        !matches!(self.kind, RecordKind::Object | RecordKind::Callable)
+        self.kind != RecordKind::Object
     }
 
     pub fn kind(&self) -> RecordKind {

@@ -38,9 +38,6 @@ macro_rules! value_types {
                         _ => None,
                     };
                 }
-                if ty.downcast_ref::<RecordType>().is_some_and(|r| r.kind() == crate::RecordKind::Callable) {
-                    return Some(Self::Callable);
-                }
                 $(if ty.is::<$ty>() { return Some(Self::$variant); })*
                 $(if ty.is::<$structure>() { return Some(Self::$family); })*
                 None
@@ -50,7 +47,6 @@ macro_rules! value_types {
                 match self {
                     Self::Number => "number",
                     Self::Boolean => "boolean",
-                    Self::Callable => "function",
                     $(Self::$variant => value_types!(@label [$($label)?] [$($home),*]),)*
                     $(Self::$family => $description,)*
                 }

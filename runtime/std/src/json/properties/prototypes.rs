@@ -212,7 +212,7 @@ fn prototype_entry(registry: Json, name: &[u8]) -> (Json, bool) {
         return (stored, false);
     }
     let result = match name {
-        b"Function" => reflection::std_json_closure(function::PROTOTYPE, null_mut(), 0, null_mut()),
+        b"Function" => reflection::std_json_closure(function::PROTOTYPE, null_mut()),
         b"Number" => reflection::std_json_to_object(std_json_from_number(0.0)),
         b"Boolean" => reflection::std_json_to_object(object::boolean(false)),
         b"String" => reflection::std_json_to_object(string_node(b"")),

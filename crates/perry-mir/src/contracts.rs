@@ -31,7 +31,7 @@ use crate::{
     scalar::{BinaryOp, CompareOp, NumericCastOp},
     types::{BigIntType, RecordType},
     variants::{VariantNewOp, VariantPayloadOp, VariantTagOp},
-    views::{AggregateViewOp, EnvironmentViewOp},
+    views::AggregateViewOp,
 };
 use pliron::{
     builtin::attributes::StringAttr, context::Context, derive::op_interface_impl, op::Op,
@@ -105,7 +105,7 @@ primitive_semantics! { _ctx, _this;
     (Allocation::None, None, false) {
         AsyncResultOp => OperationKind::Unknown;
         PromiseValueOp => OperationKind::PromiseValue;
-        AggregateViewOp, EnvironmentViewOp => OperationKind::Alias;
+        AggregateViewOp => OperationKind::Alias;
         WrapOp => OperationKind::Project(Projection::Wrap);
         ToNumberOp => OperationKind::Project(Projection::ToNumber);
         FieldGetOp => field_slot(_ctx, _this.get_operation().deref(_ctx).get_operand(0), _this.get_attr_perry_get_field(_ctx).as_deref())
@@ -234,7 +234,10 @@ impl PrimitiveSemantics for IntrinsicOp {
 #[op_interface_impl]
 impl pliron::opts::dce::SideEffects for IntrinsicOp {
     fn has_self_side_effects(&self, ctx: &Context) -> bool {
-        self.intrinsic(ctx).policy().effect != crate::intrinsics::ServiceEffect::Pure
+        let service = self.intrinsic(ctx);
+        // A live function retains its environment. A dead one has no observable allocation.
+        (service != crate::Intrinsic::JsonClosure
+            && service.policy().effect != crate::intrinsics::ServiceEffect::Pure)
             || self.may_throw(ctx)
     }
 }
