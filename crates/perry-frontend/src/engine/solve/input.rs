@@ -1,7 +1,8 @@
 use super::{
     HashMap, Idx, LocalId, TemplateId, Ty, TypeTable,
-    bindings::{Binding, Event, Observer},
+    bindings::Event,
     body::Summary,
+    lexical::{Local, enclose, project_local},
     member::{Key, Port},
     property::{Property, Provenance},
 };
@@ -10,8 +11,7 @@ use crate::engine::{
     relation::{Place, Register},
     types::{Fields, Filter, TyKind},
 };
-use perry_hir::ir::{ArrayElement, CallArg, Expr, Stmt, UpdateOp};
-use perry_mir::capture::Scope;
+use perry_hir::ir::{ArrayElement, CallArg, Expr, Stmt};
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::context::Context;
 
@@ -92,12 +92,6 @@ impl<'h> ModuleIndex<'h> {
     }
 }
 
-struct Local {
-    binding: Binding,
-    target: Option<TemplateId>,
-    imported: bool,
-}
-
 struct Input<'a, 'h> {
     ctx: &'a Context,
     types: &'a mut TypeTable,
@@ -106,16 +100,6 @@ struct Input<'a, 'h> {
     locals: HashMap<LocalId, Local>,
     closures: HashMap<Register, TemplateId>,
     loops: usize,
-}
-
-impl Local {
-    fn new(body: &mut Summary) -> Self {
-        Self {
-            binding: Binding::new(body.register()),
-            target: None,
-            imported: false,
-        }
-    }
 }
 
 impl<'a, 'h> Input<'a, 'h> {
@@ -170,13 +154,7 @@ impl<'a, 'h> Input<'a, 'h> {
     }
 
     fn local(&mut self, id: LocalId) -> &mut Local {
-        self.locals
-            .entry(id)
-            .or_insert_with(|| Local::new(&mut self.body))
-    }
-
-    fn access(&mut self, id: LocalId, event: Event) -> Register {
-        self.local(id).binding.record(event)
+        Local::resolve(&mut self.locals, &mut self.body, id)
     }
 
     fn closure(&mut self, view: Definition<'h>, captures: &[LocalId]) -> Result<Register> {
@@ -192,6 +170,7 @@ impl<'a, 'h> Input<'a, 'h> {
                 repeated: false,
             });
             var.imported = true;
+            Local::resolve(&mut self.locals, &mut self.body, id);
         }
         child.project(view)?;
         use crate::engine::types::FuncIdentity;
@@ -200,33 +179,16 @@ impl<'a, 'h> Input<'a, 'h> {
         } else {
             FuncIdentity::Capturing(template)
         });
-        let allocation = u32::try_from(self.body.effects.len()).expect("effect limit");
-        let at = self.body.fresh(ty);
+        let at = enclose(
+            &mut self.body,
+            &mut self.locals,
+            &mut child.body,
+            &child.locals,
+            captures,
+            ty,
+            self.loops > 0,
+        );
         self.closures.insert(at, template);
-        for &id in captures {
-            let var = &child.locals[&id];
-            let uses = var.binding.uses;
-            let key = Key::Capture(super::LocalIdx(id));
-            if uses.reads || uses.passes {
-                child.body.member(env, key, Port::Read(var.binding.slot));
-            }
-            if uses.writes {
-                child.body.member(env, key, Port::Write(var.binding.slot));
-            }
-            let local = self
-                .locals
-                .entry(id)
-                .or_insert_with(|| Local::new(&mut self.body));
-            self.body.member(at, key, Port::Write(local.binding.slot));
-            if uses.writes {
-                self.body.member(at, key, Port::Read(local.binding.slot));
-            }
-            local.binding.record(if local.imported {
-                Event::Forward(uses)
-            } else {
-                Event::Observe(Observer { allocation, uses }, self.loops > 0)
-            });
-        }
         let summary = child.finish();
         self.index.closures.insert(template, summary);
         Ok(at)
@@ -248,20 +210,18 @@ impl<'a, 'h> Input<'a, 'h> {
                     lexical,
                     ..
                 } => {
-                    let slot = self.local(*id).binding.slot;
-                    let scope = match self.index.source.iteration(*id) {
-                        Some(perry_input::Binding::PerIteration) => {
-                            Scope::Iteration(*head.get_or_insert(slot))
-                        }
-                        Some(perry_input::Binding::Element) => Scope::Block,
-                        None if self.loops > 0 && *lexical => Scope::Block,
-                        None => Scope::Activation,
-                    };
-                    self.local(*id).binding.scope = scope;
+                    let local = Local::resolve(&mut self.locals, &mut self.body, *id);
+                    let slot = local.declare(
+                        self.index.source.declarations(),
+                        *id,
+                        &mut head,
+                        *lexical,
+                        self.loops > 0,
+                    );
                     let target = self.types.intern_hir(self.ctx, ty, true);
                     self.body.requests[slot as usize] = target;
                     let value = match init {
-                        Some(e) => self.expecting(e, target)?,
+                        Some(e) => self.expecting(e, target, None)?,
                         None => self.body.constant(Ty::VOID, Provenance::Scalar),
                     };
                     let known = self.closures.get(&value).copied();
@@ -320,14 +280,8 @@ impl<'a, 'h> Input<'a, 'h> {
                     }
                     self.block(body)?;
                     let current = head.take();
-                    match update {
-                        Some(Expr::Update { id, op, prefix }) => {
-                            self.update(*id, *op, *prefix, current);
-                        }
-                        Some(e) => {
-                            self.expr(e)?;
-                        }
-                        None => {}
+                    if let Some(e) = update {
+                        self.expecting(e, Ty::OPEN, current)?;
                     }
                     self.loops -= 1;
                 }
@@ -351,17 +305,22 @@ impl<'a, 'h> Input<'a, 'h> {
     }
 
     fn expr(&mut self, e: &'h Expr) -> Result<Register> {
-        self.expecting(e, Ty::OPEN)
+        self.expecting(e, Ty::OPEN, None)
     }
 
-    fn expecting(&mut self, e: &'h Expr, target: Ty) -> Result<Register> {
+    fn expecting(&mut self, e: &'h Expr, target: Ty, head: Option<Register>) -> Result<Register> {
         let start = self.body.requests.len();
-        let reg =
-            if let Some(reference) = perry_input::Reference::bind(e, |child| self.expr(child))? {
-                self.body.project(reference, self.types)
-            } else {
-                self.operand(e, target)?
-            };
+        let rhs = match e {
+            Expr::LocalSet(_, value) => Some(self.expr(value)?),
+            _ => None,
+        };
+        let reg = if let Some(reg) = project_local(&mut self.locals, &mut self.body, e, rhs, head) {
+            reg
+        } else if let Some(reference) = perry_input::Reference::bind(e, |child| self.expr(child))? {
+            self.body.project(reference, self.types)
+        } else {
+            self.operand(e, target)?
+        };
         if target != Ty::OPEN
             && reg as usize >= start
             && self.body.requests[reg as usize] == Ty::OPEN
@@ -467,22 +426,11 @@ impl<'a, 'h> Input<'a, 'h> {
             let request = context
                 .and_then(|p| self.types.find_field(&mut lookup, p, i, key, Filter::Any))
                 .map_or(Ty::OPEN, |field| field.ty);
-            let src = self.expecting(value, request)?;
+            let src = self.expecting(value, request, None)?;
             self.body
                 .member(obj, Key::Fixed(Property::Field(key)), Port::Write(src));
         }
         Ok(obj)
-    }
-
-    fn update(
-        &mut self,
-        id: LocalId,
-        op: UpdateOp,
-        prefix: bool,
-        head: Option<Register>,
-    ) -> Register {
-        let dst = self.access(id, Event::Update(head));
-        self.body.update(dst, op, prefix)
     }
 
     fn operand(&mut self, e: &'h Expr, target: Ty) -> Result<Register> {
@@ -504,14 +452,6 @@ impl<'a, 'h> Input<'a, 'h> {
                     },
                     captures,
                 );
-            }
-            Expr::Update { id, op, prefix } => return Ok(self.update(*id, *op, *prefix, None)),
-            Expr::LocalGet(id) => return Ok(self.access(*id, Event::Read)),
-            Expr::LocalSet(id, value) => {
-                let dst = self.access(*id, Event::Assign);
-                let src = self.expr(value)?;
-                self.body.effects.push(Effect::Copy(src, Place::Local(dst)));
-                return Ok(src);
             }
             Expr::Call { callee, args, .. } | Expr::RegionCall { callee, args } => {
                 return self.call(callee, args.iter().map(|arg| (arg, false)));
@@ -581,7 +521,7 @@ impl<'a, 'h> Input<'a, 'h> {
                 array_id,
                 source: value,
             } => {
-                let object = self.access(*array_id, Event::Read);
+                let object = self.local(*array_id).binding.record(Event::Read);
                 let value = if matches!(e, Expr::ArrayPushSpread { .. }) {
                     self.elements(value)?
                 } else {

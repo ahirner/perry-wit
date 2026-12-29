@@ -53,9 +53,9 @@ fn dense<T>(entries: impl IntoIterator<Item = (u32, T)>) -> Vec<Option<T>> {
     column
 }
 
-pub(crate) struct LocalDeclaration {
+pub struct LocalDeclaration {
     pub(crate) initial: super::InitialValue,
-    pub(crate) iteration: Option<Binding>,
+    pub iteration: Option<Binding>,
     pub(crate) span: swc_common::Span,
     pub(crate) flags: LocalFlags,
 }
@@ -182,7 +182,7 @@ pub struct Bodies {
 }
 
 impl Bodies {
-    pub fn iteration(&self, id: LocalId) -> Option<Binding> {
-        self.locals.get(id as usize)?.as_ref()?.iteration
+    pub fn declarations(&self) -> &[Option<LocalDeclaration>] {
+        &self.locals
     }
 }

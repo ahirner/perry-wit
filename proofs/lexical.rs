@@ -1,0 +1,71 @@
+use vstd::std_specs::hash::hash_map_inv;
+verus! {
+use crate::{member::Member,property::Part,arithmetic::Expression};
+broadcast use {vstd::seq_lib::lemma_seq_contains_after_push,Seq::<_>::lemma_flat_map_take_append,Seq::<_>::lemma_take_succ_push,Seq::<_>::lemma_take_len,Seq::<_>::lemma_index_contains,
+    Seq::<_>::lemma_filter_push,Seq::<_>::lemma_push_map_commute,Seq::<_>::push_distributes_over_add};
+pub(super) closed spec fn generation(src:Seq<Option<LocalDeclaration>>,id:LocalId,slot:Register,prior:Option<Register>,next:Option<Register>,lexical:bool,nested:bool,scope:Scope)->bool {
+    let kind=if id<src.len() && src[id as int] is Some {src[id as int].unwrap().iteration} else {None};
+    &&& kind is Some && kind.unwrap() is PerIteration <==> scope is Iteration
+    &&& (scope is Block)==(kind==Some(Iteration::Element) || kind is None && nested && lexical)
+    &&& if let Scope::Iteration(i)=scope {next==Some(i) && i==prior.unwrap_or(slot)} else {next==prior}
+}
+type Vars=Map<LocalId,Local>;
+type Keys=Seq<LocalId>;
+pub(super) closed spec fn available(keys:Keys,l:Vars,n:Vars)->bool {
+    forall |k| #[trigger] keys.contains(k) ==> l.contains_key(k) && n.contains_key(k)
+}
+pub(super) closed spec fn accessed(e:&Expr,rhs:Option<Register>,head:Option<Register>,l:Vars,m:Vars,a:Summary,b:Summary,out:Option<Register>)->bool {
+    match e {
+        Expr::LocalGet(i)=>recorded(l,m,a,*i,Event::Read) && out==Some(m[*i].binding.slot) && a.effects==b.effects,
+        Expr::LocalSet(i,_)=>recorded(l,m,a,*i,Event::Assign) && out==rhs &&
+            b.effects@==a.effects@.push(Effect::Copy(rhs.unwrap(),Place::Local(m[*i].binding.slot))),
+        Expr::Update{id,op,prefix}=>{
+            let slot=m[*id].binding.slot;
+            out matches Some(r) && recorded(l,m,a,*id,Event::Update(head)) &&
+            r==a.requests@.len()+(!l.contains_key(*id)) as int && b.updates(slot,r) &&
+                b.effects@==a.effects@.push(Effect::Compute(Expression::Update(*op,*prefix,slot),r)).push(Effect::Copy(r,Place::Local(slot)))
+        }
+        _=>out is None && l==m && a==b,
+    }
+}
+spec fn recorded(l:Vars,m:Vars,a:Summary,id:LocalId,event:Event)->bool {
+    let dst=m[id].binding;
+    &&& m==l.insert(id,m[id])
+    &&& if l.contains_key(id) {
+        let prior=l[id].binding;
+        dst.slot==prior.slot && dst.scope==prior.scope && forall |h| #[trigger] prior.records(h) ==> dst.records(h.push(event))
+    } else {dst.slot==a.requests@.len() && dst.records(seq![event])}
+}
+spec fn channels(l:Vars,n:Vars,base:Register,inside:bool)->spec_fn(LocalId)->Seq<Effect> {
+    |k:LocalId| {
+        let b=n[k].binding;
+        let slot=if inside {b.slot} else {l[k].binding.slot};
+        let access=|port|Effect::Access(Member{base,receiver:base,part:Part::Data,key:Key::Capture(LocalIdx(k)),port});
+        let send=access(Port::Write(slot));
+        let receive=access(Port::Read(slot));
+        if inside {
+            (if b.uses.reads || b.uses.passes {seq![receive]} else {seq![]})+
+            (if b.uses.writes {seq![send]} else {seq![]})
+        } else {
+            seq![send]+(if b.uses.writes {seq![receive]} else {seq![]})
+        }
+    }
+}
+pub(super) closed spec fn connected(a:Summary,b:Summary,l:Vars,c:Summary,d:Summary,m:Vars,n:Vars,keys:Keys,ty:Ty,at:Register,repeat:bool)->bool {
+    &&& c.requests@==a.requests@.push(Ty::OPEN) && c==(Summary{requests:c.requests,effects:c.effects,..a})
+    &&& d==(Summary{effects:d.effects,..b})
+    &&& c.effects@==a.effects@.push(Effect::Allocate(at,ty))+keys.flat_map(channels(l,n,at,false))
+    &&& d.effects@==b.effects@+keys.flat_map(channels(l,n,b.parameters@[0],true))
+    &&& l.dom()==m.dom()
+    &&& forall |k| #[trigger] l.contains_key(k) ==> registered(l[k],m[k],n,keys,k,a.effects@.len() as u32,repeat)
+}
+spec fn registered(x:Local,y:Local,n:Vars,keys:Keys,k:LocalId,allocation:u32,repeat:bool)->bool {
+    if !n.contains_key(k) {x==y} else {
+        let uses=n[k].binding.uses;
+        let obs=Observer{allocation,uses};
+        let events=keys.filter(|i|i==k).map_values(|_|if x.imported {Event::Forward(uses)}else{Event::Observe(obs,repeat)});
+        &&& x.imported==y.imported && x.target==y.target && x.binding.slot==y.binding.slot && x.binding.scope==y.binding.scope
+        &&& forall |h| #[trigger] x.binding.records(h) ==> y.binding.records(h+events)
+    }
+}
+}

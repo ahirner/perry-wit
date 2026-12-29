@@ -11,7 +11,8 @@ use perry_input::{Access, MemberKey, Reference};
 
 impl Summary {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).requests@.len()<LOCAL_LIMIT,
-        ensures out==old(self).requests@.len(),final(self).updates(dst,out)))]
+        ensures out==old(self).requests@.len(),final(self).updates(dst,out),
+            final(self).effects@==old(self).effects@.push(Effect::Compute(Expression::Update(op,prefix,dst),out)).push(Effect::Copy(out,Place::Local(dst)))))]
     pub(super) fn update(&mut self, dst: Register, op: UpdateOp, prefix: bool) -> Register {
         let number = self.compute(Expression::Update(op, prefix, dst));
         self.effects.push(Effect::Copy(number, Place::Local(dst)));
@@ -70,7 +71,7 @@ impl Summary {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).requests@.len()<LOCAL_LIMIT,ensures
-        out==old(self).requests@.len(),final(self).requests@==old(self).requests@.push(Ty::OPEN),final(self).effects@==old(self).effects@.push(Effect::Allocate(out,ty))))]
+        out==old(self).requests@.len(),*final(self)==(Summary{effects:final(self).effects,requests:final(self).requests,..*old(self)}),final(self).requests@==old(self).requests@.push(Ty::OPEN),final(self).effects@==old(self).effects@.push(Effect::Allocate(out,ty))))]
     pub(super) fn fresh(&mut self, ty: Ty) -> Register {
         let id = self.register();
         self.effects.push(Effect::Allocate(id, ty));

@@ -8,8 +8,10 @@ pub enum UnaryOp { Neg, Not, BitNot, Pos }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum UpdateOp { Increment, Decrement }
 pub type CompareOp=u32;
+pub struct LocalDeclaration {pub iteration:Option<crate::Binding>}
 #[allow(inconsistent_fields)]
 pub enum Expr {
+    LocalGet(u32), LocalSet(u32,Box<Expr>), Update{id:u32,op:UpdateOp,prefix:bool},
     Other(usize), String(String),
     ReflectGet{target:Box<Expr>,key:Box<Expr>,receiver:Option<Box<Expr>>},
     ReflectSet{target:Box<Expr>,key:Box<Expr>,value:Box<Expr>,receiver:Option<Box<Expr>>},

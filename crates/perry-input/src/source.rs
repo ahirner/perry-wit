@@ -11,7 +11,7 @@ pub(crate) use names::{FreshNames, MODULE_PREFIX, is_reserved_binding, module_bi
 pub(crate) use parser::parse;
 use perry_parser::swc_ecma_ast as ast;
 use perry_wit_diagnostics::{Diagnostic, Result, codes, unsupported};
-pub use program::{Bodies, SourceModule};
+pub use program::{Bodies, LocalDeclaration, SourceModule};
 use std::collections::{HashMap, HashSet};
 use swc_common::{Span, Spanned};
 use swc_ecma_visit::{Visit, VisitMut, VisitMutWith, VisitWith};
@@ -24,11 +24,7 @@ pub enum ClassHome {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ClassId(pub(crate) u32);
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Binding {
-    PerIteration,
-    Element,
-}
+use crate::binding::Binding;
 pub(crate) const RUNTIME_MODULE: &str = "perry:runtime";
 
 pub struct LiteralShapes<'h>(rustc_hash::FxHashMap<&'h str, &'h [perry_hir::ir::ClassField]>);

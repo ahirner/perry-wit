@@ -11,6 +11,7 @@ mod fact;
 mod index;
 mod input;
 mod kernel;
+mod lexical;
 mod log;
 mod member;
 mod projection;

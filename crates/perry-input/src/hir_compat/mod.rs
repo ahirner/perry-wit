@@ -22,7 +22,10 @@ pub use reference::{Access, MemberKey, Reference};
 mod classes;
 mod dispose;
 mod failure;
-use crate::source::{Binding, Locations, display_name};
+use crate::{
+    Binding,
+    source::{Locations, display_name},
+};
 use dispose::dispose_method;
 mod methods;
 mod streams;

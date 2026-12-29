@@ -378,6 +378,15 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
         for (let i=0;i<3;i++) { a.push(()=>i); if(i===1)continue; }
         return a;
     }
+    function two() {
+        const f:(()=>number)[]=[];
+        for (let i=0, j=10;i<3;i++) {
+            const inc=()=>++j;
+            const read=()=>i*10+j;
+            inc(); f.push(read);
+        }
+        return f;
+    }
     function outer() {
         const a:(()=>number)[]=[];
         for (let i=0;i<3;i++) { a.push(()=>i); for(;i<2;i++){} }
@@ -422,7 +431,7 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
         return n;
     }
     const box={};install(box);publish({},false);
-    values();outer();repeated();hoisted();pair(true);local();later();ref();loop();early();child();given();
+    two();values();outer();repeated();hoisted();pair(true);local();later();ref();loop();early();child();given();
     "#;
     let files = Default::default();
     let input =
@@ -449,6 +458,20 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
         assert_eq!(c.slot, b.slot);
         (c, b)
     };
+    let index = graph
+        .frames
+        .items
+        .iter()
+        .position(|&id| program.index.view(id).name == "two")
+        .unwrap();
+    let [i, j] = frames[index].captures.as_slice() else {
+        panic!("both loop bindings must be visible")
+    };
+    assert_eq!(
+        (i.scope, j.scope),
+        (Scope::Iteration(i.slot), Scope::Iteration(i.slot))
+    );
+    assert_eq!((i.mode, j.mode), (Mode::Snapshot, Mode::Shared));
     let (pair, bindings) = find("pair");
     assert_eq!(find("hoisted").0.mode, Mode::Frame);
     let (iterated, _) = find("repeated");

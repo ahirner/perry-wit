@@ -1,0 +1,167 @@
+use super::body::Effect;
+use super::{
+    HashMap, LocalId, LocalIdx, TemplateId, Ty,
+    bindings::{Binding, Event, Observer},
+    body::Summary,
+    member::{Key, Port},
+};
+use crate::engine::relation::Place;
+use crate::engine::relation::{LOCAL_LIMIT, Register};
+use perry_hir::ir::Expr;
+use perry_input::{Binding as Iteration, LocalDeclaration};
+use perry_mir::capture::Scope;
+use std::collections::hash_map::Entry;
+
+pub(super) struct Local {
+    pub(super) binding: Binding,
+    pub(super) target: Option<TemplateId>,
+    pub(super) imported: bool,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Local {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires hash_map_inv(old(vars)),old(body).requests@.len()<LOCAL_LIMIT,
+        ensures hash_map_inv(final(vars)),final(vars)@==old(vars)@.insert(id,*final(out)),
+        *final(body)==(Summary{requests:final(body).requests,..*old(body)}),
+        if old(vars)@.contains_key(id) {*out==old(vars)@[id] && final(body).requests==old(body).requests}
+        else {out.binding.slot==old(body).requests@.len() && out.binding.records(seq![]) && !out.imported && out.target is None &&
+            final(body).requests@==old(body).requests@.push(Ty::OPEN)}
+    ))]
+    pub(super) fn resolve<'a>(
+        vars: &'a mut HashMap<LocalId, Local>,
+        body: &mut Summary,
+        id: LocalId,
+    ) -> &'a mut Local {
+        match vars.entry(id) {
+            Entry::Occupied(slot) => slot.into_mut(),
+            Entry::Vacant(slot) => slot.insert(Self {
+                binding: Binding::new(body.register()),
+                target: None,
+                imported: false,
+            }),
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(slot=>ensures slot==old(self).binding.slot,
+        *final(self)==(Local{binding:Binding{scope:final(self).binding.scope,..old(self).binding},..*old(self)}),
+        generation(src@,id,slot,*old(head),*final(head),lexical,nested,final(self).binding.scope)))]
+    pub(super) fn declare(
+        &mut self,
+        src: &[Option<LocalDeclaration>],
+        id: LocalId,
+        head: &mut Option<Register>,
+        lexical: bool,
+        nested: bool,
+    ) -> Register {
+        let slot = self.binding.slot;
+        let iteration = match src.get(id as usize) {
+            Some(Some(info)) => info.iteration,
+            _ => None,
+        };
+        self.binding.scope = match iteration {
+            Some(Iteration::PerIteration) => Scope::Iteration(*head.get_or_insert(slot)),
+            Some(Iteration::Element) => Scope::Block,
+            None if nested && lexical => Scope::Block,
+            None => Scope::Activation,
+        };
+        slot
+    }
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(out=>
+    requires hash_map_inv(old(vars)),old(body).requests@.len()<=LOCAL_LIMIT-2,e is LocalSet ==> rhs is Some,
+    ensures hash_map_inv(final(vars)),accessed(e,rhs,head,old(vars)@,final(vars)@,*old(body),*final(body),out)
+))]
+pub(super) fn project_local(
+    vars: &mut HashMap<LocalId, Local>,
+    body: &mut Summary,
+    e: &Expr,
+    rhs: Option<Register>,
+    head: Option<Register>,
+) -> Option<Register> {
+    let (id, access) = match e {
+        Expr::LocalGet(id) => (*id, Event::Read),
+        Expr::LocalSet(id, _) => (*id, Event::Assign),
+        Expr::Update { id, .. } => (*id, Event::Update(head)),
+        _ => return None,
+    };
+    let at = Local::resolve(vars, body, id).binding.record(access);
+    proof_decl! { assert(seq![access] =~= Seq::<Event>::empty().push(access)); }
+    match e {
+        Expr::LocalSet(..) => {
+            let value = rhs.expect("assignment operand");
+            body.effects.push(Effect::Copy(value, Place::Local(at)));
+            Some(value)
+        }
+        Expr::Update { op, prefix, .. } => Some(body.update(at, *op, *prefix)),
+        _ => Some(at),
+    }
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(at=>
+    requires old(owner).requests@.len()<LOCAL_LIMIT,old(owner).effects@.len()<u32::MAX,old(child).parameters@.len()>0,
+        hash_map_inv(old(locals)),hash_map_inv(nested),available(captures@,old(locals)@,nested@),
+    ensures at==old(owner).requests@.len(),final(owner).requests@==old(owner).requests@.push(Ty::OPEN),
+        connected(*old(owner),*old(child),old(locals)@,*final(owner),*final(child),final(locals)@,nested@,captures@,ty,at,repeated),
+        hash_map_inv(final(locals))
+))]
+pub(super) fn enclose(
+    owner: &mut Summary,
+    locals: &mut HashMap<LocalId, Local>,
+    child: &mut Summary,
+    nested: &HashMap<LocalId, Local>,
+    captures: &[LocalId],
+    ty: Ty,
+    repeated: bool,
+) -> Register {
+    let allocation = u32::try_from(owner.effects.len()).expect("effect limit");
+    let at = owner.fresh(ty);
+    let env = child.parameters[0];
+    #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+        hash_map_inv(locals),
+        connected(*old(owner),*old(child),old(locals)@,*owner,*child,locals@,nested@,captures@.take(i as int),ty,at,repeated)
+    ))]
+    for i in 0..captures.len() {
+        let id = captures[i];
+        proof_decl! {
+            let ghost l=old(locals)@;
+            let ghost ks=captures@.take(i+1);
+            let ghost pri=locals@;
+            let ghost send=channels(l,nested@,at,false);
+            let ghost recv=channels(l,nested@,env,true);
+            captures@.lemma_flat_map_take_append(send,i as int);
+            captures@.lemma_flat_map_take_append(recv,i as int);
+        }
+        let key = Key::Capture(LocalIdx(id));
+        let var = &nested.get(&id).expect("declared capture").binding;
+        let uses = var.uses;
+        if uses.reads || uses.passes {
+            child.member(env, key, Port::Read(var.slot));
+        }
+        if uses.writes {
+            child.member(env, key, Port::Write(var.slot));
+        }
+        let Entry::Occupied(slot) = locals.entry(id) else {
+            unreachable!()
+        };
+        let local = slot.into_mut();
+        owner.member(at, key, Port::Write(local.binding.slot));
+        if uses.writes {
+            owner.member(at, key, Port::Read(local.binding.slot));
+        }
+        local.binding.record(if local.imported {
+            Event::Forward(uses)
+        } else {
+            Event::Observe(Observer { allocation, uses }, repeated)
+        });
+        proof_decl! {
+            assert(l.dom()=~=locals@.dom());
+            assert(owner.effects@ =~= old(owner).effects@.push(Effect::Allocate(at,ty))+ks.flat_map(send));
+            assert(child.effects@ =~= old(child).effects@+ks.flat_map(recv));
+            assert forall |k| #[trigger] l.contains_key(k) implies registered(l[k],locals@[k],nested@,ks,k,allocation,repeated) by {
+                assert(registered(l[k],pri[k],nested@,captures@.take(i as int),k,allocation,repeated));
+            }
+        }
+    }
+    at
+}
