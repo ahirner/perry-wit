@@ -62,4 +62,12 @@ proof fn trace(c:Code,m:Seq<bool>,i:int)
 pub(super) closed spec fn justified(c:Code,m:Seq<bool>)->bool {
     greatest(c,m) && forall |i:int| 0<=i<c.len() ==> #[trigger] m[i]==!crate::law::blocked(calls(c),i)
 }
+
+pub(super) closed spec fn permitted(c:Code,t:crate::TemplateId)->bool {
+    !crate::law::blocked(calls(c),t.0 as int)
+}
+pub(super) proof fn eligible(c:Code,m:Seq<bool>,t:crate::TemplateId)
+    requires justified(c,m),t.0<m.len(),m[t.0 as int]
+    ensures permitted(c,t)
+{}
 }

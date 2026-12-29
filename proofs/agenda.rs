@@ -48,14 +48,13 @@ impl Invocation<'_> {
         let a=self.site.arguments@.len();
         if self.body.rest is Some && a>p {a} else {p}
     }
-    spec fn connects(self,n:nat,z:Facts)->bool {
+    spec fn bundle(self,n:nat,z:Facts)->bool {
         let c=self.caller.env();
         let d=self.target.env();
         let a=self.site.arguments@;
         let p=self.body.parameters@;
         let input=|r:Option<Register>| match r {Some(k)=>self.caller.at(k),None=>UNDEFINED};
         let sends=|i:Slot,j:Slot|z.contains(Fact::Consume(i,Use::Copy(j)));
-        &&& sends(d(Place::Result),self.caller.at(self.site.result))
         &&& sends(d(Place::Exception),c(Place::Exception))
         &&& sends(d(Place::Outside),c(Place::Outside))
         &&& sends(input(self.site.receiver),d(Place::Receiver))
@@ -68,6 +67,10 @@ impl Invocation<'_> {
         }
         &&& forall |i:int| p.len()<=i<n ==> sends(self.caller.at(#[trigger] a[i]),self.target.at(self.body.rest.unwrap()))
     }
+    spec fn returns_to(self,z:Facts)->bool {
+        z.contains(Fact::Consume((self.target.env())(Place::Result),Use::Copy(self.caller.at(self.site.result))))
+    }
+    spec fn connects(self,n:nat,z:Facts)->bool {self.returns_to(z) && self.bundle(n,z)}
     spec fn bound(self,q:Agenda,r:Agenda,n:nat)->bool {
         let a=self.site.arguments@.len();
         let extra=if self.site.spread is Some {
@@ -114,11 +117,11 @@ impl<'a> Dispatch<'a> {
     pub(super) open spec fn ready(self)->bool {
         &&& self.frames.items@.len()<=u32::MAX+1
         &&& self.frames.known(self.code@) && self.frames.targets@.len()<=usize::MAX
-        &&& exists |m:Seq<bool>,b| #[trigger] self.frames.expanded(self.code@,m,b,self.frames.items@.len() as int,0)
+        &&& exists |m:Seq<bool>,b| #[trigger] self.frames.expanded(self.code@,m,b,self.frames.items@.len() as int,0) && crate::sharing::justified(self.code@,m)
         &&& forall |i:int| 0<=i<self.code@.len() ==> (#[trigger] self.code@[i]).defined()
     }
     pub(super) closed spec fn submitted(self,q:Agenda,z:Agenda)->bool {
-        self.batch(q@.insert(Fact::Publish(UNDEFINED,Datum::Value(Value{ty:Ty::VOID,origin:Provenance::Scalar}))),z@,self.frames.items@.len())
+        self.frames.isolated(self.code@) && self.batch(q@.insert(Fact::Publish(UNDEFINED,Datum::Value(Value{ty:Ty::VOID,origin:Provenance::Scalar}))),z@,self.frames.items@.len())
     }
 }
 }

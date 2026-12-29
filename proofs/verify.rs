@@ -36,6 +36,7 @@ modules!("../crates/perry-frontend/src/engine/types/", values, unions, represent
 
 checked!(literal, "../crates/perry-frontend/src/engine/types/context.rs", "context.rs");
 mod law;
+#[vstd::prelude::verus_verify] mod quotient;
 checked!(relation, "../crates/perry-frontend/src/engine/relation.rs", "relations.rs");
 use adapters::*;
 use relation::{Slot,OriginId};

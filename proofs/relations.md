@@ -74,6 +74,14 @@ Only a fresh fact visits its earlier counterparts. A new copy replays old observ
 
 For an old history F and fresh entries Δ, the new ordered pairs are F × Δ, Δ × F and Δ × Δ. The [arrival law](law.rs) charges the pair to its greater insertion index. A self-pair costs no lookup. Only a declaration produces its own projection. Reading a candidate and producing a consequence are separate events. The write and read ports determine the direction of a copy in either arrival order.
 
+## Sharing a context
+
+Let q rename registers and leave heap identities fixed. Every interaction survives renaming. For the least closure C, this gives q(C(S)) ⊆ C(q(S)). Equality holds exactly when q(C(S)) is closed. New matches at a merged register can violate that condition.
+
+A [sufficient condition](quotient.rs) for exact reuse is that each original destination has every incoming producer of its representative after renaming. Take the producer for the requested destination first. The other premise can then be recovered at its input. This lifts each interaction, so every publication at a representative holds at **each** original slot. An output that is only possible for one caller cannot become possible for another.
+
+[Dispatch](specialize.rs) checks binding equality within the caller and rules out reachable allocations. A recursive edge can reuse the current frame only with its parameters unchanged. Adjacent calls to the same frame install the common inputs, exception and escape edges once. The result still goes to each call’s own destination. Thus `left = id(a)` and `right = id(b)` keep distinct inputs. The general renaming theorem also applies to graphs beyond this policy when their seed condition holds.
+
 ## Permissions and conflict paths
 
 Write x R y when keeping x requires keeping y. The greatest permitted set is the complement of the least set containing the local conflicts and closed under reverse edges. A [finite path](law.rs) to a conflict excludes its starting point. Conversely, the nodes without such a path form a consistent choice. This also covers cycles. Rules with two premises still require the [interaction closure](fact.rs).

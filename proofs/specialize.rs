@@ -43,6 +43,34 @@ impl Frames {
             self.routes(c,m,birth,i,j)
         }
     }
+    pub(super) open spec fn call(self,c:Code,i:int,j:int)->crate::body::Call {
+        c[self.items@[i].0 as int].calls@[j]
+    }
+    pub(super) open spec fn valid_site(self,c:Code,i:int,j:int)->bool {
+        0<=i<self.items@.len() && 0<=j<calls(c[self.items@[i].0 as int])
+    }
+    pub(super) open spec fn agrees(self,c:Code,i:int,j:int,h:int,k:int)->bool {
+        let t=self.target(c,i,j).0;
+        self.valid_site(c,i,j) && self.valid_site(c,h,k) && self.target(c,i,j)==self.target(c,h,k) && (i!=h || j!=k) ==> {
+            &&& sharing::permitted(c,self.items@[t as int])
+            &&& (i==t)==(h==t) ==> i==h && sharing::identical(self.call(c,i,j),self.call(c,h,k))
+        }
+    }
+    pub(super) open spec fn isolated(self,c:Code)->bool {
+        forall |i:int,j:int,h:int,k:int| #[trigger] self.agrees(c,i,j,h,k)
+    }
+    pub(super) proof fn isolate(self,c:Code)
+        requires exists |m:Seq<bool>,b| #[trigger] self.expanded(c,m,b,self.items@.len() as int,0) && sharing::justified(c,m)
+        ensures self.isolated(c)
+    {
+        let (m,b)=choose |m:Seq<bool>,b| #[trigger] self.expanded(c,m,b,self.items@.len() as int,0) && sharing::justified(c,m);
+        assert forall |i:int,j:int,h:int,k:int| #[trigger] self.agrees(c,i,j,h,k) by {
+            if self.valid_site(c,i,j) && self.valid_site(c,h,k) && self.target(c,i,j)==self.target(c,h,k) && (i!=h || j!=k) {
+                assert(self.routes(c,m,b,i,j));assert(self.routes(c,m,b,h,k));
+                sharing::eligible(c,m,self.items@[self.target(c,i,j).0 as int]);
+            }
+        }
+    }
     pub(super) open spec fn placed(self,r:Self,c:Code,guarded:bool)->bool {
         &&& self.known(c) && self.targets@.len()<=usize::MAX
         &&& r.items@.len()<=self.items@.len()<=u32::MAX+1

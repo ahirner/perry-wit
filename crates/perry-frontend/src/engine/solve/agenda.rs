@@ -100,8 +100,10 @@ struct Invocation<'a> {
 }
 
 impl Invocation<'_> {
-    #[cfg_attr(verus_keep_ghost,verus_spec(ensures self.bound(*old(q),*final(q),self.length())))]
-    fn bind(&self, q: &mut Agenda) {
+    #[cfg_attr(verus_keep_ghost,verus_spec(ensures if repeated {
+        generated(old(q)@,final(q)@,|z:Facts|self.returns_to(z)) && final(q).size()==old(q).size()+1
+    } else {self.bound(*old(q),*final(q),self.length())}))]
+    fn bind(&self, q: &mut Agenda, repeated: bool) {
         use Place::*;
         let src = self.caller;
         let dst = self.target;
@@ -109,6 +111,9 @@ impl Invocation<'_> {
         let args = &call.arguments;
         let params = &self.body.parameters;
         q.copy(dst.compose(Result, src, Local(call.result)));
+        if repeated {
+            return;
+        }
         q.copy(dst.compose(Exception, src, Exception));
         q.copy(dst.compose(Outside, src, Outside));
         let receiver = match call.receiver {
@@ -156,7 +161,7 @@ impl Dispatch<'_> {
             UNDEFINED,
             Datum::Value(Value::scalar(Ty::VOID)),
         ));
-        proof_decl! { let ghost start=q@; }
+        proof_decl! { let ghost start=q@; self.frames.isolate(self.code@); }
         let mut first = 0;
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.batch(start,q@,i as nat),first==self.frames.offset(self.code@,i as int)))]
         for i in 0..self.frames.items.len() {
@@ -187,7 +192,16 @@ impl Dispatch<'_> {
                     body: &self.code[site.callee.index()],
                 };
                 proof_decl! { assert(call==self.at(i as int,j as int)); }
-                call.bind(q);
+                let repeated = j > 0 && self.frames.targets[first + j - 1] == target;
+                proof_decl! {
+                    if repeated {
+                        assert(self.frames.agrees(self.code@,i as int,j as int,i as int,j-1));
+                        let ghost previous=self.at(i as int,j-1);
+                        assert forall |z:Facts| #[trigger] self.includes(i as int,j as nat,z)
+                            implies call.bundle(call.length(),z) by {assert(previous.connects(previous.length(),z));}
+                    }
+                }
+                call.bind(q, repeated);
             }
             proof_decl! { self.frames.next(self.code@,i as int); }
             first += body.calls.len();

@@ -69,7 +69,7 @@ pub(super) open spec fn scoped(s:Facts,n:ISet<Slot>,m:ISet<crate::OriginId>)->bo
     forall |x:Fact| #[trigger] s.contains(x) ==> x.fits(n,m)
 }
 pub(super) open spec fn exact(t:&TypeTable,s:Facts,w:Facts) -> bool {
-    &&& solution(t,s,w)
+    &&& solution(t,s,w) && crate::quotient::sound(t,s,w)
     &&& forall |n:ISet<Slot>,m:ISet<crate::OriginId>| #[trigger] scoped(s,n,m) ==> scoped(w,n,m)
     &&& forall |f:Fact| #[trigger] w.contains(f) <==> s.contains(f) || derives(t,w,f)
     &&& forall |a:Facts,z:Facts| s<=a && #[trigger] solution(t,a,z) ==> w<=z && (s==a ==> w==z)
@@ -143,6 +143,7 @@ proof fn least(t:&TypeTable,s:Facts,w:Facts)
     requires solution(t,s,w)
     ensures exact(t,s,w)
 {
+    crate::quotient::preserve(t,s,w);
     assert forall |n:ISet<Slot>,m:ISet<crate::OriginId>| #[trigger] scoped(s,n,m) implies scoped(w,n,m) by {
         let cap=ISet::new(|f:Fact|f.fits(n,m));
         assert(s<=cap); assert(closed(t,cap)); assert(w<=cap);
