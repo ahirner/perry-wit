@@ -11,6 +11,36 @@ pub(super) closed spec fn generation(src:Seq<Option<LocalDeclaration>>,id:LocalI
 }
 type Vars=Map<LocalId,Local>;
 type Keys=Seq<LocalId>;
+type Declarations=Seq<Option<LocalDeclaration>>;
+spec fn module(src:Declarations,id:LocalId)->bool {
+    id<src.len() && (src[id as int] matches Some(d) && d.kind==Some(Kind::Module))
+}
+spec fn appended(b:Summary,start:nat,frame:crate::InstanceId,f:crate::fact::Fact)->bool {
+    exists |i:int| start<=i<b.effects@.len() && #[trigger] b.effects@[i].produces(frame,i,f)
+}
+/// The same declaration has one location in every activation. The location
+/// exports to readers and receives from writers, including the initializer.
+pub(super) closed spec fn linked(src:Declarations,id:LocalId,x:Local,a:Summary,b:Summary)->bool {
+    use crate::{Slot,InstanceId,fact::{Fact,Use}};
+    let s=a.effects@.len();
+    let t=b.effects@.len();
+    let home=Slot((id,u32::MAX));
+    let u=x.binding.uses;
+    &&& s<=t && b.effects@.take(s as int)==a.effects@
+    &&& forall |frame:InstanceId,f:Fact| {
+        let reg=frame.at(x.binding.slot);
+        #[trigger] appended(b,s,frame,f) <==>
+        module(src,id) && (
+            (u.reads || u.passes) && f==Fact::Consume(home,Use::Copy(reg)) ||
+            (u.writes || (x.binding.initialized && !x.imported)) && f==Fact::Consume(reg,Use::Copy(home)))
+    }
+}
+/// A call can replace a module value even when its explicit capture list is empty.
+pub(super) closed spec fn refresh(src:Declarations,e:&Expr,l:Vars,a:Summary,b:Summary,out:Option<Register>)->bool {
+    e matches Expr::LocalGet(i) ==> (module(src,*i) && l.contains_key(*i) &&
+        (l[*i].version matches Some((_,calls,_)) && calls<a.calls@.len()) ==>
+        (out matches Some(r) && b.effects@==a.effects@.push(Effect::Copy(l[*i].binding.slot,Place::Local(r)))))
+}
 pub(super) closed spec fn available(keys:Keys,l:Vars,n:Vars)->bool {
     forall |k| #[trigger] keys.contains(k) ==> l.contains_key(k) && n.contains_key(k)
 }

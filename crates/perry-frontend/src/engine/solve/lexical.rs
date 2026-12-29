@@ -22,6 +22,7 @@ pub(super) struct Local {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Local {
     #[cfg_attr(verus_keep_ghost,verus_spec(ensures
+        linked(_src@,_id,self,*old(body),*final(body)),
         final(body).bindings@==if self.binding.observers@.len()==0 {old(body).bindings@} else {old(body).bindings@.push(self.binding)}
     ))]
     pub(super) fn finish(
@@ -100,7 +101,8 @@ impl Local {
 #[cfg_attr(verus_keep_ghost,verus_spec(out=>
     requires hash_map_inv(old(vars)),old(body).requests@.len()<=LOCAL_LIMIT-3,e is LocalSet ==> rhs is Some,
         e matches Expr::LocalGet(i) ==> (old(vars)@.contains_key(*i) ==> old(vars)@[*i].binding.slot < old(body).requests@.len()),
-    ensures hash_map_inv(final(vars)),accessed(e,rhs,head,old(vars)@,final(vars)@,*old(body),*final(body),out)
+    ensures refresh(_src@,e,old(vars)@,*old(body),*final(body),out),
+        hash_map_inv(final(vars)),accessed(e,rhs,head,old(vars)@,final(vars)@,*old(body),*final(body),out)
 ))]
 pub(super) fn project_local(
     vars: &mut HashMap<LocalId, Local>,
