@@ -1,6 +1,5 @@
 //! Physical storage used by the canonical ABI conversion traversal.
 use super::*;
-use crate::builder::Cursor;
 use perry_wit_diagnostics::Diagnostic;
 
 pub(super) enum Canonical<F> {
@@ -20,7 +19,7 @@ impl<F: std::ops::DerefMut> Canonical<F> {
 impl Canonical<&mut &[Value]> {
     pub(super) fn read(
         &mut self,
-        builder: &mut Cursor,
+        builder: &mut FunctionLowering<'_, '_>,
         ctx: &mut Context,
         kind: MemKind,
         offset: u32,
@@ -58,7 +57,7 @@ impl<'a> Canonical<&'a [Value]> {
 
     pub(super) fn case<'s>(
         &self,
-        b: &mut Cursor,
+        b: &mut FunctionLowering<'_, '_>,
         ctx: &mut Context,
         field: &AbiField,
         slots: &'s mut Vec<Value>,
@@ -73,7 +72,7 @@ impl<'a> Canonical<&'a [Value]> {
                         .get(..layout.len())
                         .ok_or_else(|| internal!("too few joined flat values"))?,
                 );
-                coerce_slots(b, ctx, slots, layout)?;
+                b.coerce_slots(ctx, slots, layout)?;
                 Canonical::Flat(slots)
             }
         })
@@ -83,7 +82,7 @@ impl<'a> Canonical<&'a [Value]> {
 impl Canonical<&mut Vec<Value>> {
     pub(super) fn write(
         &mut self,
-        builder: &mut Cursor,
+        builder: &mut FunctionLowering<'_, '_>,
         ctx: &mut Context,
         kind: MemKind,
         offset: u32,
@@ -167,17 +166,4 @@ impl AbiType {
         }
         Some(())
     }
-}
-
-pub(super) fn coerce_slots(
-    b: &mut Cursor,
-    ctx: &mut Context,
-    values: &mut [Value],
-    to: &[WasmType],
-) -> Result<()> {
-    ensure_internal!(values.len() <= to.len(), "invalid joined payload layout");
-    for (value, &ty) in values.iter_mut().zip(to) {
-        *value = b.repack_bits(ctx, *value, flat_type(ctx, ty));
-    }
-    Ok(())
 }

@@ -690,7 +690,7 @@ world shapes {
 "#;
     let (sdk_resolve, sdk_pkg) = perry_wit::component::wit::resolve_source("shapes.wit", sdk_wit)?;
     let sdk_world = sdk_resolve.select_world(&[sdk_pkg], Some("shapes"))?;
-    let sdk_files = perry_input::sdk::declarations(&sdk_resolve, sdk_world)?;
+    let sdk_files = perry_frontend::sdk::declarations(&sdk_resolve, sdk_world)?;
     let world_dts = sdk_files
         .iter()
         .find(|d| d.name == "world.d.ts")

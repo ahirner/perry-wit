@@ -2,7 +2,7 @@
 
 `perry-conformance` tests Perry-WIT differentially against Node.js.
 A contract names one capability, such as `ecma.string.operations`, and supplies directed cases plus a property-based generator (`proptest`) of TypeScript programs and inputs.
-Executable cases and their metamorphic variants run under Node.js and as compiled components in Wasmtime with WASI 0.3, fuel metering, and memory limits. Aggregate cases with exact integers beyond 2^53 compare against an expected-value model instead.
+Executable cases and their metamorphic variants run under Node.js and as compiled components in Wasmtime with WASI 0.3, fuel metering, and memory limits.
 The runner checks that each variant matches its oracle and that transformations preserve return values, evaluation traces and standard streams. Rejection cases and their variants must report the required diagnostic.
 
 ## Expected Outcomes

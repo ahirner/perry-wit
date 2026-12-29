@@ -57,7 +57,7 @@ pub extern "C" fn perry_promise_new_typed(payload: u32) -> *mut u8 {
             queued: 0,
             owner: ptr::null_mut(),
             forward: ptr::null_mut(),
-            references: payload != Elements::Scalar as u32,
+            references: payload == Elements::References as u32,
             cancellation_owned: false,
             observed: false,
         });
@@ -459,7 +459,6 @@ struct Combinator {
     kind: u32,
     result: *mut u8,
     values: *mut Array,
-    numeric: bool,
     remaining: usize,
     completed: *mut Promise,
 }
@@ -477,18 +476,7 @@ impl Combinator {
                 return true;
             }
             let data = (*self.values).data;
-            let value = (*promise).value;
-            if self.numeric {
-                // A promise holds a pointer to a numeric pair. Arrays store the pair inline.
-                let words = Elements::Numeric.words();
-                ptr::copy_nonoverlapping(
-                    value as usize as *const u64,
-                    data.add(index * words),
-                    words,
-                );
-            } else {
-                *data.add(index) = value;
-            }
+            *data.add(index) = (*promise).value;
         }
         self.remaining -= 1;
         self.remaining == 0
@@ -523,7 +511,6 @@ fn combine(result: *mut u8, inputs: &[u64], collect: Option<Elements>) {
             kind: COMBINATOR_KIND,
             result,
             values,
-            numeric: collect == Some(Elements::Numeric),
             remaining: inputs.len(),
             completed: ptr::null_mut(),
         });
@@ -620,38 +607,6 @@ fn publish(frame: *mut u8) {
 mod tests {
     use super::*;
     use crate::{RuntimeInstance, region};
-
-    #[test]
-    fn all_unpacks_both_words_of_each_numeric_input() {
-        RuntimeInstance::default().enter(|| {
-            region::perry_task_enter();
-            let input = perry_promise_new_typed(Elements::Numeric as u32);
-            let pair = [crate::layout::numeric::UNSIGNED as u64, u64::MAX];
-            perry_promise_resolve(input, pair.as_ptr() as usize as u64);
-            let mut data = [input as usize as u64; 2];
-            let mut inputs = Array {
-                len: 2,
-                cap: 2,
-                data: data.as_mut_ptr(),
-                holes: ptr::null_mut(),
-            };
-            let result = perry_promise_combine(
-                ptr::from_mut(&mut inputs).cast(),
-                1,
-                Elements::Numeric as u32,
-            );
-            for _ in 0..2 {
-                perry_combinator_step(perry_promise_next());
-            }
-            // SAFETY: the pair and the fulfilled result array are live throughout this task.
-            unsafe {
-                let array = (*result.cast::<Promise>()).value as usize as *const Array;
-                assert_eq!((*array).len, 2);
-                assert_eq!(*(*array).data.cast::<[[u64; 2]; 2]>(), [pair; 2]);
-            }
-            region::perry_task_free();
-        });
-    }
 
     #[test]
     fn cancellation_follows_a_losing_race_input_through_pending_adoption() {

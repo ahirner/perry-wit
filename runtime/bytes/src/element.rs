@@ -1,15 +1,9 @@
-use perry_rt_sys::{
-    alloc,
-    layout::{ElementKind, Integer, bigint},
-    number::Number,
-};
+use perry_rt_sys::{layout::ElementKind, number::to_int32};
 
 pub(crate) trait ElementCodec {
     fn view(self, raw: *mut u8) -> crate::Elements;
     fn encode(self, value: f64) -> u64;
     fn decode(self, bits: u64) -> f64;
-    fn integer(self, bits: u64) -> Integer;
-    fn bigint_value(self, bits: u64) -> *mut Integer;
 }
 
 impl ElementCodec for ElementKind {
@@ -23,7 +17,7 @@ impl ElementCodec for ElementKind {
             Self::Float16 => u64::from(half_bits(value)),
             Self::Float32 => u64::from((value as f32).to_bits()),
             Self::Float64 => value.to_bits(),
-            _ => Number::Float(value).to_int32() as u64,
+            _ => to_int32(value) as u64,
         }
     }
 
@@ -44,30 +38,6 @@ impl ElementCodec for ElementKind {
             }
             Self::BigInt64 | Self::BigUint64 => unreachable!(),
         }
-    }
-
-    fn integer(self, bits: u64) -> Integer {
-        let negative = self == Self::BigInt64 && (bits as i64) < 0;
-        Integer {
-            magnitude: if negative { bits.wrapping_neg() } else { bits },
-            negative: u32::from(negative),
-            extra_len: 0,
-        }
-    }
-
-    fn bigint_value(self, bits: u64) -> *mut Integer {
-        let result = alloc(bigint::SIZE).cast::<Integer>();
-        // SAFETY: fresh storage for the inline magnitude, with no trailing limbs.
-        unsafe { result.write(self.integer(bits)) };
-        result
-    }
-}
-
-pub fn bigint_bits(value: &Integer) -> u64 {
-    if value.negative == 0 {
-        value.magnitude
-    } else {
-        value.magnitude.wrapping_neg()
     }
 }
 

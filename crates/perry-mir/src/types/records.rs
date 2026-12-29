@@ -1,5 +1,7 @@
-use super::{Context, Fields, Identifier, RecordKind, RecordType, Result, TypeHandle, TypedHandle};
+use super::{Context, Identifier, RecordKind, RecordType, Result, TypeHandle, TypedHandle};
 use pliron::utils::table::HMap;
+
+type Fields = Vec<(String, TypeHandle)>;
 
 /// Nominal identities and canonical structural carriers in one compilation.
 #[derive(Default)]
@@ -35,12 +37,12 @@ impl RecordLayouts {
         &mut self,
         ctx: &Context,
         kind: RecordKind,
-        mut fields: Vec<(String, TypeHandle)>,
+        mut fields: Fields,
     ) -> Result<TypedHandle<RecordType>> {
         if kind == RecordKind::Object {
             fields.sort_unstable_by(|left, right| left.0.cmp(&right.0));
         }
-        let key = (kind, Fields::from(fields));
+        let key = (kind, fields);
         if let Some(record) = self.records.get(&key) {
             return Ok(*record);
         }

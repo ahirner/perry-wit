@@ -36,7 +36,7 @@ pub(crate) fn val_type(ctx: &Context, ty: TypeHandle) -> Option<ValType> {
 }
 
 /// The pliron type for a numeric Wasm value type.
-pub(crate) fn pliron_type(ctx: &mut Context, ty: ValType) -> TypeHandle {
+pub(crate) fn pliron_type(ctx: &Context, ty: ValType) -> TypeHandle {
     match ty {
         ValType::I32 => IntegerType::get(ctx, 32, Signedness::Signless).into(),
         ValType::I64 => IntegerType::get(ctx, 64, Signedness::Signless).into(),
@@ -54,7 +54,7 @@ pub(crate) const I32_BITS: NonZeroUsize = NonZeroUsize::new(32).expect("32 is no
 pub(crate) const I64_BITS: NonZeroUsize = NonZeroUsize::new(64).expect("64 is non-zero");
 
 /// A signless integer attribute of `bits` width holding `value`.
-pub(crate) fn integer_attr(ctx: &mut Context, bits: NonZeroUsize, value: u64) -> IntegerAttr {
+pub(crate) fn integer_attr(ctx: &Context, bits: NonZeroUsize, value: u64) -> IntegerAttr {
     let ty = IntegerType::get(ctx, bits.get() as u32, Signedness::Signless);
     IntegerAttr::new(ty, APInt::from_u64(value, bits))
 }

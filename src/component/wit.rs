@@ -1,6 +1,5 @@
 //! Versioned WASI and custom WIT package resolution.
 
-use crate::input;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -39,7 +38,7 @@ mod embedded {
     include!(concat!(env!("OUT_DIR"), "/wasi_packages.rs"));
 }
 
-fn source_package(sources: &[input::Source]) -> Result<UnresolvedPackageGroup> {
+fn source_package(sources: &[crate::api::Source]) -> Result<UnresolvedPackageGroup> {
     if sources.is_empty() {
         return Err(Diagnostic::new(
             crate::codes::INVALID_INPUT,
@@ -48,7 +47,7 @@ fn source_package(sources: &[input::Source]) -> Result<UnresolvedPackageGroup> {
     }
     let mut map = SourceMap::new();
     for (index, source) in sources.iter().enumerate() {
-        let text = input::text(&source.contents, source.name.as_deref())?;
+        let text = crate::api::text(&source.contents, source.name.as_deref())?;
         match source.name.as_deref() {
             Some(name) => map.push_str(name, text),
             None => map.push_str(&format!("source-{index}.wit"), text),
@@ -58,7 +57,7 @@ fn source_package(sources: &[input::Source]) -> Result<UnresolvedPackageGroup> {
 }
 
 /// Resolve only supplied package contents and the compiler's pinned standard packages.
-pub(crate) fn resolve_contents(input: &input::Wit) -> Result<(Resolve, PackageId)> {
+pub(crate) fn resolve_contents(input: &crate::api::Wit) -> Result<(Resolve, PackageId)> {
     let mut resolve = Resolve::new();
     let mut decode_encoded = |bytes: &[u8]| -> Result<PackageId> {
         let decoded = wit_parser::decoding::decode(bytes)
@@ -75,8 +74,8 @@ pub(crate) fn resolve_contents(input: &input::Wit) -> Result<(Resolve, PackageId
         Ok(remap.packages[package.index()])
     };
     let (main, application) = match &input.application {
-        input::Package::Sources(sources) => (source_package(sources)?, None),
-        input::Package::Encoded(bytes) => {
+        crate::api::Package::Sources(sources) => (source_package(sources)?, None),
+        crate::api::Package::Encoded(bytes) => {
             let package = decode_encoded(bytes)?;
             // push_groups needs a main package; the marker only anchors explicit dependencies.
             let marker = UnresolvedPackageGroup::parse(
@@ -92,8 +91,8 @@ pub(crate) fn resolve_contents(input: &input::Wit) -> Result<(Resolve, PackageId
     let mut groups = Vec::new();
     for package in &input.dependencies {
         match package {
-            input::Package::Sources(sources) => groups.push(source_package(sources)?),
-            input::Package::Encoded(bytes) => {
+            crate::api::Package::Sources(sources) => groups.push(source_package(sources)?),
+            crate::api::Package::Encoded(bytes) => {
                 decode_encoded(bytes)?;
             }
         }
@@ -103,8 +102,8 @@ pub(crate) fn resolve_contents(input: &input::Wit) -> Result<(Resolve, PackageId
 }
 
 pub(crate) fn resolve_embedded_source(name: &str, source: &str) -> Result<(Resolve, PackageId)> {
-    resolve_contents(&input::Wit {
-        application: input::Package::Sources(vec![input::Source {
+    resolve_contents(&crate::api::Wit {
+        application: crate::api::Package::Sources(vec![crate::api::Source {
             name: Some(name.into()),
             contents: source.as_bytes().to_vec(),
         }]),

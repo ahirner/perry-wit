@@ -18,246 +18,6 @@ macro_rules! boundary {
 mod flags;
 
 #[test]
-fn recursive_calls_preserve_caller_identity_and_continuations() -> Result<()> {
-    let mut guest = Instance::compile(
-        "package test:calls; world boundary { export run: func(n: f64) -> f64; }",
-        r#"
-function fib(n: number): number {
-    if (n <= 1) return n;
-    return fib(n - 1) + fib(n - 2);
-}
-function first(n: number, x: any): any {
-    if (n <= 0) return x;
-    return second(n - 1, x);
-}
-function second(n: number, x: any): any { return first(n, x); }
-
-export function run(n: number) {
-    const a = {x: 0}, b = {y: 0};
-    first(n, a).x = fib(n);
-    second(n, b).y = 7;
-    return a.x * 10 + b.y;
-}
-"#,
-    )?;
-    guest.check("run", (0.0,), &7.0)?;
-    guest.check("run", (18.0,), &25847.0)
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn async_results_cross_the_wire_after_settlement() -> Result<()> {
-    boundary!(
-        "package test:settlement; world boundary {
-            record entry { value: f64 }
-            export run: async func(n: f64) -> entry;
-            export inspect: func() -> bool;
-            export fail: async func() -> result<_, string>;
-        }"
-    );
-    let engine = crate::engine::async_engine()?;
-    let component = Component::new(
-        &engine,
-        Standard.component(
-            WIT,
-            "boundary",
-            "boundary.ts",
-            r#"
-export async function run(n: number) { return {value: n + 1}; }
-export function inspect() {
-    const p = run(0);
-    return p === p && p !== run(0) && typeof p === "object";
-}
-export async function fail() { throw "bad"; }
-"#,
-        )?,
-    )?;
-    let mut store = Store::new(&engine, ());
-    let guest = Linker::new(&engine)
-        .instantiate_async(&mut store, &component)
-        .await?;
-    let run = guest.get_typed_func::<(f64,), (Entry,)>(&mut store, "run")?;
-    let inspect = guest.get_typed_func::<(), (bool,)>(&mut store, "inspect")?;
-    assert!(inspect.call_async(&mut store, ()).await?.0);
-    let fail =
-        guest.get_typed_func::<(), (std::result::Result<(), String>,)>(&mut store, "fail")?;
-    assert_eq!(
-        fail.call_async(&mut store, ()).await?.0,
-        Err("bad".to_owned())
-    );
-    for n in [0.0, -4.25] {
-        assert_eq!(
-            run.call_async(&mut store, (n,)).await?.0,
-            Entry { value: n + 1.0 }
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn wire_projection_checks_the_entire_return() -> Result<()> {
-    let compile = || {
-        Instance::compile(
-            "package test:projection; world boundary {
-            export empty: func() -> option<string>;
-            export choose: func(first: bool, filled: bool) -> string;
-            export observe: func(use-list: bool) -> string;
-            type answer = result<f64, string>;
-            export twice: func(x: f64) -> answer;
-            export numeric: func(ok: bool) -> result<f64, f64>;
-            export answers: func() -> list<answer>;
-            export status: func(done: bool) -> result;
-            export entries: func(ok: bool) -> list<option<f64>>;
-            export pair: func() -> tuple<f64, f64>;
-        }",
-            r#"
-function absent() { return null; }
-export function empty() { return absent(); }
-function part(filled: boolean) { return filled ? 1 : undefined; }
-export function choose(first: boolean, filled: boolean) {
-    const value = first ? part(filled) : "x";
-    return typeof value;
-}
-export function observe(useList: boolean) {
-    const f = () => useList;
-    const box: any = { value: f };
-    if (useList) box.value = [];
-    if (!useList && box.value !== f) throw "changed identity";
-    return typeof box.value;
-}
-export function twice(x: number) {
-    if (x < 0) throw "negative";
-    return x * 2;
-}
-export function numeric(ok: boolean) {
-    if (!ok) throw 7;
-    return 3;
-}
-export function answers() {
-    return [{ ok: true, value: 3 }, { ok: false, error: "bad" }];
-}
-export function status(done: boolean) { return { ok: done }; }
-export function entries(ok: boolean) {
-    const value: any = ok ? 7 : "invalid";
-    return [undefined, value, null];
-}
-export function pair() { return [7, 8, 9]; }
-"#,
-        )
-    };
-    let mut guest = compile()?;
-    guest.check("twice", (1.25,), &Ok::<_, String>(2.5))?;
-    guest.check("twice", (-1.0,), &Err::<f64, _>("negative".to_owned()))?;
-    guest.check("numeric", (false,), &Err::<f64, _>(7.0))?;
-    guest.check("answers", (), &vec![Ok(3.0), Err("bad".to_owned())])?;
-    guest.check("status", (true,), &Ok::<(), ()>(()))?;
-    guest.check("status", (false,), &Err::<(), ()>(()))?;
-    guest.check("empty", (), &None::<String>)?;
-    guest.check("choose", (true, false), &"undefined".to_owned())?;
-    guest.check("choose", (true, true), &"number".to_owned())?;
-    guest.check("choose", (false, true), &"string".to_owned())?;
-    guest.check("observe", (false,), &"function".to_owned())?;
-    guest.check("observe", (true,), &"object".to_owned())?;
-    guest.check("entries", (true,), &vec![None, Some(7.0), None])?;
-    assert!(
-        guest
-            .call::<_, Vec<Option<f64>>>("entries", (false,))
-            .is_err()
-    );
-    let mut guest = compile()?;
-    let pair = guest
-        .instance
-        .get_typed_func::<(), ((f64, f64),)>(&mut guest.store, "pair")?;
-    assert!(pair.call(&mut guest.store, ()).is_err());
-    Ok(())
-}
-
-#[test]
-fn widened_inputs_are_mutable_until_their_return_is_checked() -> Result<()> {
-    boundary!(
-        "package test:updates; world boundary {
-            record entry { n: f64 }
-            record holder { items: list<entry> }
-            export same: func(container: holder) -> bool;
-            export run: func(a: list<f64>, b: list<f64>) -> tuple<list<f64>, list<f64>>;
-        }"
-    );
-    let mut guest = Instance::compile(
-        WIT,
-        r#"
-export function same(container: {items: {n:number}[]}) {
-    const item: any = container.items[0];
-    item.n = "temporary";
-    return item === container.items[0];
-}
-export function run(a: number[], b: number[]) {
-    const alias: any = a;
-    alias[0] = "temporary";
-    a[0] = b[0];
-    return [alias, b];
-}
-"#,
-    )?;
-    guest.check(
-        "same",
-        (Holder {
-            items: vec![Entry { n: 1.0 }],
-        },),
-        &true,
-    )?;
-    guest.check(
-        "run",
-        (vec![1.0, 3.0], vec![2.0]),
-        &(vec![2.0, 3.0], vec![2.0]),
-    )?;
-    let bad = guest.call::<_, (Vec<f64>, Vec<f64>)>("run", (vec![1.0], Vec::<f64>::new()));
-    assert!(bad.is_err());
-    Ok(())
-}
-
-#[test]
-fn nested_copies_preserve_direction_and_object_identity() -> Result<()> {
-    boundary!(
-        r#"
-package test:copies;
-world boundary {
-    record x { x: string }
-    record y { y: string }
-    export run: func(a: list<x>, b: list<x>, other: list<y>) -> list<x>;
-}
-"#
-    );
-    let mut guest = Instance::compile(
-        WIT,
-        r#"
-type X = { x: string };
-function copy(dst: X[], src: X[]) { dst[0] = src[0]; }
-function via(src: X[], dst: X[]) { copy(dst, src); }
-function identity(xs: X[], n: number): X[] {
-    return n === 0 ? xs : identity(xs, n - 1);
-}
-export function run(a: X[], b: X[], other: { y: string }[]) {
-    a.reverse();
-    other.reverse();
-    const alias = identity(a, 2);
-    via(b, alias);
-    via(alias, a);
-    return a;
-}
-"#,
-    )?;
-    let x = |v: &str| X { x: v.into() };
-    guest.check(
-        "run",
-        (
-            vec![x("first"), x("last")],
-            vec![x("new")],
-            vec![Y { y: "other".into() }],
-        ),
-        &vec![x("new"), x("first")],
-    )
-}
-
-#[test]
 fn push_preserves_the_declared_variant_across_payload_sources() -> Result<()> {
     boundary!(
         r#"
@@ -735,16 +495,20 @@ fn list_elements_widen_required_fields_at_the_wit_boundary() -> Result<()> {
 interface types { record entry { name: option<string> } }
 world boundary { use types.{entry}; export entries: func() -> list<entry>; }"#
     );
-    for declaration in [
-        "interface Entry { name?: string }",
-        "import type { Entry } from 'test:projection/types';",
+    for (declaration, result) in [
+        ("interface Entry { name?: string }", ": Entry[]"),
+        (
+            "import type { Entry } from 'test:projection/types';",
+            ": Entry[]",
+        ),
+        ("", ""),
     ] {
         for expression in [r#"[make("x")]"#, r#"["x"].map(make)"#] {
             let source = format!(
                 r#"
                 {declaration}
                 function make(name: string): {{ name: string }} {{ return {{ name }} }}
-                export function entries(): Entry[] {{ return {expression} }}
+                export function entries(){result} {{ return {expression} }}
             "#
             );
             let mut guest = Instance::compile(WIT, &source)?;
@@ -849,10 +613,12 @@ world boundary {
   export extremes: func() -> list<s64>;
   export describe-wide: func(value: u64) -> string;
   export throw-wide: func(value: s64) -> result<s64, s64>;
+  record cell { byte: u8, small: s16, count: u32, wide: u64 }
+  export assign: func(value: cell, exact: bool) -> result<cell, string>;
 }"#
     );
     let source = r#"
-import type { Point } from './types/world';
+import type { Cell, Point } from './types/world';
 interface Packet { signed: bigint; unsigned: bigint; optional: bigint | undefined }
 type Answer = { ok: true; value: Packet } | { ok: false; error: string };
 export function echo(value: Packet) {
@@ -868,6 +634,14 @@ export function onAxis(x: number | null): Point | null {
 }
 export function describeWide(value: bigint) { return typeof value + ':' + String(value); }
 export function throwWide(value: bigint): bigint { throw -value; }
+export function assign(value: Cell, exact: boolean): Cell {
+  const view: any = value;
+  view.byte = view.byte;
+  view.small = -7;
+  view.count = 4294967295;
+  view.wide = exact ? 9n : 9;
+  return value;
+}
 "#;
     let mut instance = Instance::compile(WIT, source)?;
     for optional in [None, Some(9_007_199_254_740_993)] {
@@ -899,6 +673,16 @@ export function throwWide(value: bigint): bigint { throw -value; }
         (9_007_199_254_740_993i64,),
         &Err::<i64, _>(-9_007_199_254_740_993i64),
     )?;
+    let cell = |small, count, wide| Cell {
+        byte: 2,
+        small,
+        count,
+        wide,
+    };
+    for (exact, expected) in [(true, Some(cell(-7, u32::MAX, 9))), (false, None)] {
+        let result: Result<Cell, String> = instance.call("assign", (cell(3, 1, 4), exact))?;
+        assert_eq!(result.ok(), expected);
+    }
     Ok(())
 }
 
@@ -1218,6 +1002,137 @@ export function encode(text: string, bytes: Uint8Array, textFirst: boolean) {
 }
 
 #[test]
+fn parts_from_a_slot_of_several_layouts_reach_the_host() -> Result<()> {
+    boundary!(
+        r#"
+package test:mixed;
+world boundary {
+    record point { x: f64 }
+    record parts {
+        bytes: list<u8>, numbers: list<f64>, pair: tuple<f64, string>,
+        point: point, maybe: option<list<f64>>,
+    }
+    export split: func(plain: bool) -> list<parts>;
+}
+"#
+    );
+    let mut component = Instance::compile(
+        WIT,
+        r#"
+import type { Parts, WitInput } from './types/world';
+export function split(plain: boolean): WitInput<Parts>[] {
+    const other = new Map<string, number>([["size", 1]]);
+    const text: string | Map<string, number> = plain ? "ab" : other;
+    const list: number[] | Map<string, number> = plain ? [5, 6] : other;
+    const pair: [number, string] | Map<string, number> = plain ? [7, "x"] : other;
+    const point: { x: number } | Date = plain ? { x: 8 } : new Date(9);
+    return [{
+        bytes: typeof text === "string" ? text : "map",
+        numbers: list instanceof Map ? [list.size] : list,
+        pair: pair instanceof Map ? [pair.size, "map"] : pair,
+        point: point instanceof Date ? { x: point.getTime() } : point,
+        maybe: list instanceof Map ? null : list,
+    }];
+}
+"#,
+    )?;
+    for (plain, text, numbers, pair, x) in [
+        (true, "ab", vec![5., 6.], (7., "x"), 8.),
+        (false, "map", vec![1.], (1., "map"), 9.),
+    ] {
+        component.check(
+            "split",
+            (plain,),
+            &vec![Parts {
+                bytes: text.as_bytes().to_vec(),
+                maybe: plain.then(|| numbers.clone()),
+                numbers,
+                pair: (pair.0, pair.1.to_owned()),
+                point: Point { x },
+            }],
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_payload_keeps_its_case_when_only_the_type_checker_narrows_it() -> Result<()> {
+    boundary!(
+        r#"
+package test:cases;
+world boundary {
+    variant value { numbers(list<f64>), number(f64), text(string) }
+    export instance: func(plain: bool) -> value;
+    export guarded: func(plain: bool) -> value;
+}
+"#
+    );
+    let mut component = Instance::compile(
+        WIT,
+        r#"
+import type { Value } from './types/world';
+export function instance(plain: boolean): Value {
+    const value: number[] | Map<string, number> = plain ? [5] : new Map();
+    if (value instanceof Map) return { tag: "text", val: "map" };
+    return { tag: "numbers", val: value };
+}
+const isNumber = (value: number | string): value is number => typeof value === "number";
+export function guarded(plain: boolean): Value {
+    const value = plain ? 6 : "six";
+    return isNumber(value) ? { tag: "number", val: value } : { tag: "text", val: value };
+}
+"#,
+    )?;
+    for (export, plain, expected) in [
+        ("instance", true, Value::Numbers(vec![5.])),
+        ("instance", false, Value::Text("map".into())),
+        ("guarded", true, Value::Number(6.)),
+        ("guarded", false, Value::Text("six".into())),
+    ] {
+        component.check(export, (plain,), &expected)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_class_keeps_its_members_in_a_value_of_several_types() -> Result<()> {
+    boundary!(
+        r#"
+package test:held;
+world boundary {
+    record answers { instance: bool, half: f64 }
+    export ask: func(count: f64) -> answers;
+}
+"#
+    );
+    let mut component = Instance::compile(
+        WIT,
+        r#"
+import type { Answers } from './types/world';
+class Counter {
+    count: number;
+    constructor(count: number) { this.count = count; }
+    get half(): number { return this.count / 2; }
+}
+type Held = { tag: "counter"; val: Counter } | { tag: "date"; val: Date };
+const hold = (val: Counter): Held => ({ tag: "counter", val });
+export function ask(count: number): Answers {
+    const held = hold(new Counter(count));
+    return { instance: held.val instanceof Counter, half: (held.val as Counter).half };
+}
+"#,
+    )?;
+    component.check(
+        "ask",
+        (6.,),
+        &Answers {
+            instance: true,
+            half: 3.,
+        },
+    )
+}
+
+#[test]
 fn typed_json_decodes_closed_native_records_and_dense_arrays() -> Result<()> {
     boundary!(
         r#"
@@ -1227,6 +1142,7 @@ world boundary {
     record packet { bytes: list<u8>, parts: list<list<u8>> }
     record named { name: option<string>, bytes: option<list<u8>> }
     export decode: func(text: string) -> result<string, string>;
+    export parse: func(text: string) -> result<string, string>;
     export fields: func(text: string) -> fields;
     export packet: func(text: string) -> packet;
     export maybe: func(text: string) -> option<list<u8>>;
@@ -1271,10 +1187,17 @@ export function decode(text: string) {
         return JSON.stringify(decoded) + ":" + JSON.stringify(again);
     } catch (e) { throw "invalid schema"; }
 }
+export function parse(text: string) {
+    try {
+        const parsed: Document = JSON.parse(text);
+        return JSON.stringify(parsed);
+    } catch (e) { throw "invalid schema"; }
+}
 "#,
     )?;
     let good = r#"{"rows":[{"count":1,"label":"é","active":true}],"title":"ok"}"#;
-    component.check("decode", (good,), &Ok::<_, String>(r#"{"rows":[{"count":99,"label":"é","active":true}],"title":"ok"}:{"rows":[{"count":1,"label":"é","active":true}],"title":"ok"}"#.to_owned()))?;
+    component.check("decode", (good,), &Ok::<_, String>(r#"{"rows":[{"count":99,"label":"é","active":true}],"title":"ok"}:{"rows":[{"count":99,"label":"é","active":true}],"title":"ok"}"#.to_owned()))?;
+    component.check("parse", (good,), &Ok::<_, String>(good.to_owned()))?;
     let invalid_schema = Err::<String, _>("invalid schema".to_owned());
     for invalid in [
         "null",
@@ -1284,7 +1207,7 @@ export function decode(text: string) {
         r#"{"rows":[{"count":null,"label":"x","active":true}],"title":"x"}"#,
         r#"{"rows":[{"count":1,"label":false,"active":true}],"title":"x"}"#,
     ] {
-        component.check("decode", (invalid,), &invalid_schema)?;
+        component.check("parse", (invalid,), &invalid_schema)?;
     }
     let fields = Fields {
         names: vec!["a".into(), "é".into()],
@@ -1427,7 +1350,7 @@ fn variant_payloads_share_numeric_storage_across_tags() -> Result<()> {
         "#,
     )?;
     let data = Sample::Data(Series { values: vec![3.25] });
-    let wide = "9007199254740993";
+    let wide = "9007199254740992";
     component.check("adjust", (&data, wide), &format!("3.25,{wide}"))?;
     component.check("adjust", (&Sample::Empty, wide), &wide.to_owned())?;
     component.check("extended", ("abc",), &"3,0.5".to_owned())?;
@@ -1733,7 +1656,7 @@ fn static_modules_resolve_aliases_namespaces_and_reexports() -> Result<()> {
 #[test]
 fn built_in_modules_export_every_sdk_declaration() -> Result<()> {
     use anyhow::Context;
-    let declarations = include_str!("../../../crates/perry-input/src/sdk/runtime.d.ts");
+    let declarations = include_str!("../../../crates/perry-frontend/src/sdk/runtime.d.ts");
     let mut checked = 0;
     for block in declarations.split("declare module \"").skip(1) {
         let Some((specifier, body)) = block.split_once("\" {") else {

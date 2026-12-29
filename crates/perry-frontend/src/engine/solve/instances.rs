@@ -1,181 +1,460 @@
-use super::{Idx, InstanceId, TemplateId, body::Summary, dependencies::Dependencies};
-#[derive(Default)]
-pub(super) struct Frames {
-    pub(super) items: Vec<TemplateId>,
-    pub(super) active: Vec<bool>,
-    pub(super) origins: Vec<crate::engine::relation::OriginId>,
-    pub(super) homes: super::HashMap<(u32, u32), super::Slot>,
-    pub(super) targets: super::HashMap<(u32, usize), InstanceId>,
-}
+//! Specialize function and class instances.
+use super::*;
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Frames {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.wired(code@),roots<=self.items@.len(),ensures self.reachable(code@,roots,out@)))]
-    pub(super) fn live(&self, code: &[Summary], roots: usize) -> Vec<bool> {
-        let n = self.items.len();
-        let mut d = Dependencies::new(n);
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.state(code@,i,0,0,d)))]
-        for i in 0..roots {
-            d.constrain(i, false);
+impl<'h, 'a> Solver<'h, 'a> {
+    pub(super) fn declared_arguments(&mut self, template: TemplateId) -> Result<Vec<Ty>> {
+        let view = self.index.view(template);
+        let mut arguments: Vec<(&'h str, Ty)> = Vec::new();
+        for parameter in view.type_params {
+            let bound = (parameter.constraint.as_deref()).or(parameter.default.as_deref());
+            let bound = bound.map_or(Ty::OPEN, |ty| {
+                self.written_in(&arguments.as_slice().into(), ty)
+            });
+            arguments.push((&parameter.name, bound));
         }
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.state(code@,roots,i as int,0,d)))]
-        for i in 0..n {
-            let b = &code[self.items[i].index()];
-            #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.state(code@,roots,i as int,j as int,d)))]
-            for j in 0..b.calls.len() {
-                if let Some(target) = self.targets.get(&(i as u32, j)) {
-                    d.require(target.index(), i);
-                }
-            }
-        }
-        let mut live = d.greatest();
-        proof_decl! { let ghost dead=live@; }
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant live@.len()==n,
-            forall |k:int| 0<=k<n ==> #[trigger] live@[k]==(dead[k]!=(k<i))))]
-        for i in 0..n {
-            live[i] = !live[i];
-        }
-        proof_decl! {assert(live@.map_values(|v:bool| !v) =~= dead);}
-        live
+        let arguments = arguments.into();
+        (view.params.iter())
+            .map(|param| Ok(self.declared_in(&arguments, self.index.param_local(param)?)))
+            .collect()
     }
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).items@.len()<=u32::MAX,ensures
-        out.index()==old(self).items@.len(),
-        *final(self)==(Self{items:final(self).items,..*old(self)}),final(self).items@==old(self).items@.push(template)
-    ))]
-    pub(super) fn allocate(&mut self, template: TemplateId) -> InstanceId {
-        let id = InstanceId(self.items.len() as u32);
-        self.items.push(template);
-        id
-    }
-}
 
-pub(super) struct Layout {
-    pub(super) ports: Vec<pliron::r#type::TypeHandle>,
-    pub(super) calls: Vec<usize>,
-}
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Layout {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.safe(classes@.len()),other.safe(classes@.len()),
-        ensures out==(self.observation(classes@)==other.observation(classes@))))]
-    fn same(&self, other: &Self, classes: &[usize]) -> bool {
-        proof_decl! {
-            assert(vstd::laws_eq::obeys_view_eq::<Vec<crate::TypeHandle>>());
-            reveal(vstd::laws_eq::obeys_view_eq);
-            assert(self.observation(classes@).1.len()==self.calls@.len());
-            assert(other.observation(classes@).1.len()==other.calls@.len());
-        }
-        if self.ports != other.ports || self.calls.len() != other.calls.len() {
-            return false;
-        }
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            forall |k:int| 0<=k<j ==> classes@[#[trigger] self.calls@[k] as int]==classes@[other.calls@[k] as int]
-        ))]
-        for j in 0..self.calls.len() {
-            if classes[self.calls[j]] != classes[other.calls[j]] {
-                proof_decl! {assert(self.observation(classes@).1[j as int]!=other.observation(classes@).1[j as int]);}
-                return false;
-            }
-        }
-        proof_decl! {assert(self.observation(classes@).1 =~= other.observation(classes@).1);}
-        true
+    pub(super) fn regex_annotation(&self, ty: Ty) -> bool {
+        matches!(self.types.kind(ty), TyKind::Regex(_))
     }
-}
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Frames {
-    #[cfg_attr(verus_keep_ghost,verus_spec(next=>requires self.graph(layouts@),prev@.len()==layouts@.len(),
-        ensures self.refines(layouts@,prev@,next@,layouts@.len())))]
-    fn refine(&self, layouts: &[Option<Layout>], prev: &[usize]) -> Vec<usize> {
-        let mut next = Vec::with_capacity(layouts.len());
-        let mut buckets: super::HashMap<(u32, usize), Vec<usize>> = super::HashMap::default();
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            vstd::std_specs::hash::hash_map_inv(&buckets),
-            self.refines(layouts@,prev@,next@,i as nat),self.catalog(prev@,next@,buckets@)
-        ))]
-        for i in 0..layouts.len() {
-            let Some(layout) = &layouts[i] else {
-                next.push(0);
-                continue;
-            };
-            let key = (self.items[i].0, prev[i]);
-            proof_decl! {let ghost m=buckets@; let ghost d=next@;}
-            let group = buckets.entry(key).or_insert(Vec::new());
-            proof_decl! {
-                let ghost a=layouts@;let ghost c=prev@;let ghost index=i as int;
-                let ghost choice=self.key(a,c,index); let ghost before=group@;
-                assert forall |k:usize| group@.contains(k) <==>
-                    k<i && self.active@[k as int] && d[k as int]==k && self.group(c,k as int)==key by {
-                    assert(m.contains_key(key) && m[key]@.contains(k) <==>
-                    k<i && self.active@[k as int] && d[k as int]==k && self.group(c,k as int)==key);
+
+    fn annotated_argument(&mut self, declared: Ty, value: Ty, inferred: bool) -> Option<Ty> {
+        match self.types.kind(declared) {
+            TyKind::Dynamic if !inferred => {
+                if value != Ty::BOTTOM {
+                    self.make_dynamic(value);
                 }
+                Some(declared)
             }
-            let mut r = i;
-            #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-                r==i,forall |h:int| 0<=h<j ==> self.key(a,c,#[trigger] group@[h] as int)!=choice
-            ))]
-            for j in 0..group.len() {
-                let k = group[j];
-                proof_decl! {assert(group@.contains(k));assert(live(layouts@,k as int));}
-                if layout.same(layouts[k].as_ref().unwrap(), prev) {
-                    r = k;
-                    break;
+            _ if value == Ty::DYNAMIC && self.types.kind(declared).dynamic_view().is_some() => {
+                Some(declared)
+            }
+            _ => None,
+        }
+    }
+
+    /// The runtime accepts a boxed operand when the source has no concrete native layout.
+    /// The source expression is still checked when it is lowered at the call site.
+    fn runtime_argument(&mut self, ty: Ty) -> Ty {
+        if ty != Ty::BOTTOM && self.types.is_open(ty) {
+            self.make_dynamic(ty);
+            Ty::DYNAMIC
+        } else {
+            ty
+        }
+    }
+
+    pub(super) fn request_instance(&mut self, req: InstanceReq<'_>) -> Result<InstanceId> {
+        let InstanceReq {
+            witness,
+            template,
+            receiver,
+            capture_owner,
+            args,
+            explicit_type_args,
+            call_byte_offset,
+            caller,
+            invocation,
+            given,
+        } = req;
+        let view = self.index.view(template);
+        let runtime = self.index.in_runtime(template);
+        let settle = view.kind.resolve_site().and_then(|site| {
+            let ty = *self.index.expressions.settled.get(site)?;
+            let ty = self.written(capture_owner.instance()?, ty);
+            Some(self.types.dynamic_any(ty))
+        });
+        let settle = if settle.is_some()
+            && let (Some(&input), Some(reader)) = (args.first(), caller)
+            && self.may_have_then(reader, input)?
+        {
+            None
+        } else {
+            settle
+        };
+        let args = if matches!(view.kind, TemplateKind::Settler { .. }) {
+            &args[..args.len().min(view.input_arity())]
+        } else {
+            args
+        };
+        let receiver = if view.captures_this {
+            capture_owner.receiver(&self.instances)
+        } else if let Some(Receiver::Object(ty)) = receiver
+            && runtime
+        {
+            Some(Receiver::Object(self.runtime_argument(ty)))
+        } else {
+            receiver
+        };
+        let receiver = match receiver {
+            Some(Receiver::Object(ty)) => Some(Receiver::Object(self.types.canonical(ty))),
+            _ => receiver,
+        };
+        let argc = match view.arguments {
+            Some(ArgumentsUse::Count(_)) => {
+                given.map_or(Ty::NUMBER, |n| self.types.number_literal(n as f64))
+            }
+            Some(ArgumentsUse::Object(_)) => {
+                self.require_shared(Runtime::ArgumentObject)?;
+                for &ty in args {
+                    self.make_dynamic(ty);
                 }
+                Ty::DYNAMIC
             }
-            proof_decl! {
-                assert(r==i ==> forall |k:usize| group@.contains(k) ==> self.key(a,c,k as int)!=choice) by {
-                    if r==i {
-                        assert forall |k:usize| group@.contains(k) implies self.key(a,c,k as int)!=choice by {
-                            assert(group@[group@.index_of(k)]==k);
+            None => Ty::VOID,
+        };
+        let index = self.index;
+        let mut outer = receiver
+            .and_then(Receiver::class)
+            .map_or_else(Vec::new, |class| self.class_arguments(class));
+        if let Some(owner) = capture_owner.instance() {
+            outer.extend_from_slice(&self.type_bindings[owner]);
+        }
+        let mut dynamic: Vec<_> = (view.type_params.iter())
+            .map(|p| (p.name.as_str(), Ty::DYNAMIC))
+            .collect();
+        dynamic.extend_from_slice(&outer);
+        let dynamic: declared::Arguments<'h> = dynamic.into();
+        // Switch parameters keep their literal arguments; dynamic parameters take their declared
+        // type; others take the widened type.
+        let widened: Vec<Ty> = args
+            .iter()
+            .enumerate()
+            .map(|(i, &ty)| {
+                if witness.is_none()
+                    && let Some(param) = view.params.get(i)
+                {
+                    use crate::engine::boundary::ParameterUse;
+                    match index.parameter_use(template, param) {
+                        ParameterUse::Unused => return Ty::DYNAMIC,
+                        ParameterUse::Dynamic => {
+                            self.make_dynamic(ty);
+                            return Ty::DYNAMIC;
                         }
+                        ParameterUse::Typed => {}
                     }
                 }
-                assert(r<i ==> d[r as int]==r && self.key(a,c,r as int)==choice);
-                assert forall |h:int| 0<=h<i && live(a,h) implies (#[trigger] d[h]==r)==(self.key(a,c,h)==choice) by {
-                    let k=d[h];
-                    assert(self.key(a,c,k as int)==self.key(a,c,h));
-                    if self.key(a,c,h)==choice {assert(group@.contains(k));}
+                if let Some(Layout::Function(Callee::Body(identity))) = self.types.layout(ty) {
+                    self.capture_at_call(identity, caller, view.is_async);
                 }
-            }
-            if r == i {
-                group.push(i);
-            }
-            next.push(r);
-            proof_decl! {
-                assert(self.refines(a,c,next@,(i+1) as nat));
-                assert forall |p:Partition,h:usize| buckets@.contains_key(p) && #[trigger] buckets@[p]@.contains(h) <==>
-                    h<next@.len() && self.active@[h as int] && next@[h as int]==h && self.group(c,h as int)==p by {
-                    if p==key {
-                        assert(buckets@.contains_key(p));
-                        assert(buckets@[p]@.contains(h) == (before.contains(h) || (r==i && h==i))) by {
-                            broadcast use vstd::seq_lib::lemma_seq_contains_after_push;
-                        }
+                let ty = if runtime {
+                    self.runtime_argument(ty)
+                } else {
+                    ty
+                };
+                let value = self.types.canonical(ty);
+                if let Some(declared) = settle {
+                    let actual = self.types.widened(value);
+                    return if self.types.is_promise_ty(actual) {
+                        actual
                     } else {
-                        assert(m.contains_key(p) && m[p]@.contains(h) <==>
-                            h<i && self.active@[h as int] && d[h as int]==h && self.group(c,h as int)==p);
+                        self.stored_layout(declared, actual)
+                    };
+                }
+                let wide = self.types.widened(value);
+                let Some(param) = view.params.get(i).filter(|param| !param.is_rest) else {
+                    return wide;
+                };
+                let Some(local) = index.local_idx(param.id) else {
+                    return wide;
+                };
+                let declared = self.declared_in(&dynamic, local);
+                let inferred = hir_compat::mentions(&param.ty, view.type_params);
+                if let Some(declared) = self.annotated_argument(declared, value, inferred) {
+                    return declared;
+                }
+                let flags = index.locals.rows[local].flags;
+                if wide != value && flags.contains(LocalFlags::SWITCH_PARAMETER) {
+                    value
+                } else if !inferred
+                    && self.types.fixes_layout(declared)
+                    && !self.types.may_reference(wide)
+                {
+                    self.stored_layout(declared, wide)
+                } else {
+                    wide
+                }
+            })
+            .collect();
+        let args = widened.as_slice();
+        let inputs = self.types.tuple(args);
+        let args_key = self.argument_key(inputs);
+        let receiver_key = receiver.map(|receiver| match receiver {
+            Receiver::Object(ty) => Receiver::Object(self.argument_key(ty)),
+            Receiver::Class(class) => Receiver::Class(class),
+        });
+        let mut arguments = vec![Ty::OPEN; view.type_params.len()];
+        for (slot, &ty) in arguments.iter_mut().zip(explicit_type_args) {
+            if !self.types.is_open(ty) {
+                *slot = ty;
+            }
+        }
+        if arguments.contains(&Ty::OPEN) {
+            self.unify_params(view, args, (view.type_params, &outer), &mut arguments);
+        }
+        // An argument the call does not infer takes the parameter's default, as TypeScript
+        // does; a witness, which has no call, also takes its constraint.
+        let mut type_bindings: Vec<(&'h str, Ty)> =
+            Vec::with_capacity(arguments.len() + outer.len());
+        for (slot, parameter) in arguments.iter_mut().zip(view.type_params) {
+            let fallback = match witness {
+                Some(_) => (parameter.constraint.as_deref()).or(parameter.default.as_deref()),
+                None => parameter.default.as_deref(),
+            };
+            if *slot == Ty::OPEN
+                && let Some(default) = fallback
+            {
+                *slot = self.written_in(&type_bindings.as_slice().into(), default);
+            }
+            type_bindings.push((&parameter.name, *slot));
+        }
+        type_bindings.extend(outer);
+        let type_bindings: declared::Arguments<'h> = type_bindings.into();
+        let type_arguments = self.types.tuple(&arguments);
+        let type_arguments_key = self.argument_key(type_arguments);
+        let mut key: InstanceKey = (
+            template,
+            receiver_key,
+            self.capture_key(capture_owner),
+            args_key,
+            type_arguments_key,
+            argc,
+            invocation,
+        );
+        if self.template_counts[template] >= SEPARATE_INSTANCES
+            && !self.instance_index.contains_key(&key)
+        {
+            if let Some(Receiver::Object(ty)) = receiver {
+                key.1 = Some(Receiver::Object(self.shared_key(ty)));
+            }
+            key.3 = self.shared_key(inputs);
+        }
+        if let Some(&id) = self.instance_index.get(&key) {
+            self.types.connect(inputs, self.instances[id].args);
+            for (&argument, (_, bound)) in arguments.iter().zip(&*self.type_bindings[id].clone()) {
+                self.types.connect(argument, *bound);
+            }
+            if let (Some(Receiver::Object(actual)), Some(Receiver::Object(original))) =
+                (receiver, self.instances[id].receiver)
+            {
+                self.types.connect(actual, original);
+            }
+            self.instances[id].is_witness |= witness.is_some();
+            if caller.is_none() && !std::mem::replace(&mut self.instances[id].hosted, true) {
+                self.enqueue(id);
+            }
+            return Ok(id);
+        }
+
+        if let Some((index, value)) =
+            self.recursive_argument(template, (args_key, req.args), caller)
+        {
+            let mut args = req.args.to_vec();
+            args[index] = value;
+            return self.request_instance(InstanceReq { args: &args, ..req });
+        }
+        if self.template_counts[template] >= INSTANCE_BUDGET {
+            self.refresh_reachability();
+            if self.template_counts[template] >= INSTANCE_BUDGET {
+                let name = hir_compat::function_label(&view.name);
+                let err = Diagnostic::unsupported(format!(
+                    "generic specialization limit of {INSTANCE_BUDGET} distinct argument lists reached for {name}"
+                ));
+                return Err(self.hir.locations.annotate_call(err, call_byte_offset));
+            }
+        }
+        bump_count(&mut self.template_counts, template);
+
+        let activation_slots = self.index.activation_slots(template);
+        let mut local_slots = Vec::with_capacity(activation_slots);
+        for (p_idx, param) in view.params.iter().enumerate() {
+            let local = self.index.param_local(param)?;
+            let declared = self.declared_in(&type_bindings, local);
+            let supplied = self.types.tuple_slice(inputs).get(p_idx).copied();
+            let bound_ty = if param.arguments_object.is_some() {
+                argc
+            } else if matches!(view.kind, TemplateKind::ClassConstructor(_)) {
+                // The receiver supplies type arguments. Each construction writes its values
+                // into the same parameter slots and the same rest element cell.
+                if view.class_capture(p_idx).is_some() {
+                    Ty::DYNAMIC
+                } else if self.fixes_slot(declared) {
+                    declared
+                } else if param.is_rest {
+                    self.types.allocate(Layout::Array(Ty::NEVER), Ty::OPEN)
+                } else {
+                    Ty::BOTTOM
+                }
+            } else if param.is_rest {
+                if supplied.is_some()
+                    && let Some(Layout::Tuple(items)) = self.types.layout(inputs)
+                {
+                    let extra_args = self.types.items(items).skip(p_idx);
+                    let elem = extra_args.clone().fold(Ty::BOTTOM, |acc, id| {
+                        let norm = self.types.normalize_for_storage(self.types[id]);
+                        self.types.join(acc, norm)
+                    });
+                    self.share_slot(elem);
+                    if elem == Ty::DYNAMIC {
+                        for id in extra_args {
+                            self.make_dynamic(self.types[id]);
+                        }
                     }
+                    self.types.array(elem)
+                } else if !self.types.is_open(declared) {
+                    declared
+                } else {
+                    self.types.array(Ty::NEVER)
+                }
+            } else {
+                let incoming = supplied.unwrap_or(Ty::VOID);
+                let incoming = if self.index.locals.rows[local].reassigned() {
+                    self.types.widened(incoming)
+                } else {
+                    incoming
+                };
+                if incoming == Ty::OPEN || incoming == Ty::BOTTOM {
+                    declared
+                } else if self.types.widened(incoming) != incoming {
+                    incoming
+                } else {
+                    self.stored_layout(declared, incoming)
+                }
+            };
+            let bound_ty = if param.default.is_some()
+                && supplied.is_none_or(|ty| self.types.may_be_undefined(ty))
+            {
+                self.types.with_absences(bound_ty, Absence::Undefined)
+            } else {
+                bound_ty
+            };
+            let bound_ty = if param.is_rest
+                && !self.types.fixes_layout(declared)
+                && let Some(Layout::Array(element)) = self.types.layout(bound_ty)
+            {
+                self.types.allocate(Layout::Array(element), Ty::OPEN)
+            } else {
+                self.realize(Ty::BOTTOM, bound_ty)
+            };
+            self.annotate_lists(declared, bound_ty);
+            local_slots.push(bound_ty);
+            if let Some(cloc) = self.collapsed_locals[local] {
+                self.write_loc(cloc, bound_ty);
+            }
+        }
+        local_slots.resize(activation_slots, Ty::BOTTOM);
+
+        let explicit_return = if invocation.boxed() && !view.is_async {
+            Some(Ty::DYNAMIC)
+        } else if view.explicit_return {
+            let ret = self.written_in(&type_bindings, view.result);
+            (!self.types.is_open(ret)).then_some(ret)
+        } else {
+            None
+        };
+        let promised = |ty| matches!(self.types.layout(ty), Some(Layout::Promise(..)));
+        let return_loc =
+            if view.is_async && !view.body.is_empty() && explicit_return.is_none_or(promised) {
+                let promise = Layout::Promise(Ty::BOTTOM, Ty::BOTTOM);
+                let promise = self.types.allocate(promise, Ty::OPEN);
+                self.facts.alloc(promise)
+            } else {
+                let initial = explicit_return.filter(|&ty| {
+                    view.body.is_empty() || invocation.boxed() && !self.types.annotates_function(ty)
+                });
+                let initial = initial.unwrap_or(Ty::BOTTOM);
+                let initial = if let Some(Layout::Promise(value, _)) = self.types.layout(initial) {
+                    self.types.promise_rejecting(value, Ty::BOTTOM)
+                } else {
+                    initial
+                };
+                let initial = self.realize(Ty::BOTTOM, initial);
+                self.facts.alloc(initial)
+            };
+
+        let original = (witness.is_some() || matches!(view.kind, TemplateKind::Function))
+            .then_some(view.func_id);
+        let emitted_func_id = self.function_ids.assign(original)?;
+        let emitted_name = if let Some(Export::Source(name)) = witness {
+            name.to_owned()
+        } else if !pliron::identifier::Identifier::is_valid(&view.name)
+            || view.kind.is_class_member()
+            || view.kind.constructs_instance()
+        {
+            format!("{}{emitted_func_id}", self.hir.member_prefix)
+        } else if template == TemplateId::INIT || emitted_func_id == view.func_id {
+            view.raw_name()
+        } else {
+            format!("{}_instance_{emitted_func_id}", view.raw_name())
+        };
+        let activation = self.facts.alloc_locations(local_slots.into_iter());
+        let inst_id = self.instances.push(Instance {
+            activation,
+            is_witness: witness.is_some(),
+            hosted: caller.is_none(),
+            template,
+            receiver,
+            capture_owner,
+            args: inputs,
+            return_loc,
+            throw_loc: self.facts.alloc(Ty::BOTTOM),
+            partial_record_result: None,
+            declared_result: explicit_return,
+            caller,
+            call_byte_offset,
+            invocation,
+            emitted_func_id,
+            emitted_name,
+        });
+        self.type_bindings.push(type_bindings);
+        self.instance_index.insert(key, inst_id);
+        self.inst_sites.push(InstanceSites::default());
+        self.generated_calls.register_body();
+        self.facts.origins.scopes.push(Default::default());
+        self.enqueue(inst_id);
+        Ok(inst_id)
+    }
+
+    /// The argument of a recursive call that adds an object to the argument of an outer call.
+    /// The two are one object, which then contains itself. Other growing values are dynamic.
+    fn recursive_argument(
+        &mut self,
+        template: TemplateId,
+        (next, args): (ArgumentKey, &[Ty]),
+        caller: Option<InstanceId>,
+    ) -> Option<(usize, Ty)> {
+        let outer: Vec<_> = std::iter::successors(caller, |&id| self.instances[id].caller)
+            .filter(|&id| self.instances[id].template == template)
+            .map(|id| self.instances[id].args)
+            .collect();
+        let next = self.types.tuple_slice(next.0).to_vec();
+        let mut growing = None;
+        for inputs in outer {
+            let previous = self.argument_key(inputs);
+            let previous = self.types.tuple_slice(previous.0).to_vec();
+            for (index, (&previous, &next)) in previous.iter().zip(&next).enumerate() {
+                if previous == next || !self.types.may_reference(previous) {
+                    continue;
+                }
+                let grows = self.types.contains_ty(next, previous);
+                if !grows && !self.types.names_new_object(next) {
+                    continue;
+                }
+                let outer = self.types.tuple_slice(inputs)[index];
+                if self.types.connect(outer, args[index]) {
+                    return Some((index, self.types.canonical(args[index])));
+                }
+                if grows {
+                    growing.get_or_insert(index);
                 }
             }
         }
-        next
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.graph(layouts@),
-        ensures self.quotient(layouts@,out@)))]
-    pub(super) fn partition(&self, layouts: &[Option<Layout>]) -> Vec<usize> {
-        let mut classes = vec![0; layouts.len()];
-        proof_decl! {assert(classes@ =~= Seq::new(layouts@.len(),|_:int|0usize));leader_bound(classes@);}
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.coarse(layouts@,classes@),leaders(classes@).len()<=classes@.len(),
-            decreases classes@.len()-leaders(classes@).len()
-        ))]
-        loop {
-            let next = self.refine(layouts, &classes);
-            proof_decl! {self.distinguish(layouts@,classes@,next@);assert(vstd::laws_eq::obeys_view_eq::<Vec<usize>>());reveal(vstd::laws_eq::obeys_view_eq);
-            leader_bound(next@);}
-            if next == classes {
-                proof_decl! {self.complete(layouts@,next@);}
-                return next;
-            }
-            proof_decl! {assert(next@!=classes@);assert(leaders(next@).len()>leaders(classes@).len());}
-            classes = next;
-        }
+        let index = growing?;
+        self.make_dynamic(args[index]);
+        Some((index, Ty::DYNAMIC))
     }
 }

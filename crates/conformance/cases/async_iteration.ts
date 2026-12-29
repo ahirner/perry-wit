@@ -171,3 +171,14 @@ const closed: any = messages;
 console.log("completed", (await closed.next()).done, await closed.return(10).then((step: any) => step.value));
 console.log("rejected", await closed.throw("reason").catch((reason: string) => reason));
 console.log("cleanup", await closed.next().finally(() => Promise.reject("cleanup failed")).catch((e: string) => e));
+
+{
+  const five = () => 5;
+  const single: Promise<() => number> = Promise.resolve(() => 1);
+  const jobs = [Promise.resolve(() => 2), Promise.resolve(five)];
+  const held = new Map([["job", { run: Promise.resolve(() => 3) }]]);
+  const calls = [(await single)(), (await held.get("job")!.run)()];
+  for (const job of jobs) calls.push((await job)());
+  for (const run of await Promise.all([Promise.resolve(() => 4)])) calls.push(run());
+  console.log("promised functions", calls.join());
+}

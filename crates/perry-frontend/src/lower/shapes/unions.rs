@@ -1,0 +1,143 @@
+//! Optional, scalar, and discriminated union layouts shared by declarations and solver types.
+use super::*;
+use crate::engine::types::{Layout, Ty, TyKind, UnionFamily, VariantCase, known};
+
+impl Shapes<'_, Preparing<'_>> {
+    pub(super) fn solved_union(
+        &mut self,
+        ctx: &Context,
+        types: &[Ty],
+        visiting: &mut Vec<Ty>,
+    ) -> Result<TypeHandle> {
+        let mut members = types.to_vec();
+        let mut absence = None;
+        members.retain(Ty::excluding(perry_mir::Absence::Both, &mut absence));
+        let classes = &self.specialization.bodies.classes;
+        let family = (self.types.source).union_family(&members, |id| classes[id].mode.reflective());
+        if family == UnionFamily::Boxed {
+            return Ok(perry_mir::JsonType::get(ctx).into());
+        }
+        let inner = match (members.as_slice(), absence) {
+            ([], Some(_)) => perry_mir::NeverType::get(ctx).into(),
+            ([one], Some(_)) => self.project_type(ctx, *one, visiting)?.carrier,
+            (members, _)
+                if members
+                    .iter()
+                    .all(|ty| matches!(self.types.source.kind(*ty), TyKind::Literal(_))) =>
+            {
+                StringType::get(ctx).into()
+            }
+            (members, _) => self.union_layout(ctx, members, family, visiting)?,
+        };
+        Ok(absence.map_or(inner, |states| {
+            super::super::coerce::admitting(ctx, inner, states)
+        }))
+    }
+
+    fn union_layout(
+        &mut self,
+        ctx: &Context,
+        members: &[Ty],
+        family: UnionFamily,
+        visiting: &mut Vec<Ty>,
+    ) -> Result<TypeHandle> {
+        let types = &self.types.source;
+        if family == UnionFamily::Scalar {
+            let mut cases = Vec::with_capacity(members.len());
+            for member in members {
+                let ty = self.project_type(ctx, *member, visiting)?.carrier;
+                let Some(tag) = perry_mir::value_tag(ctx, ty) else {
+                    return Ok(perry_mir::JsonType::get(ctx).into());
+                };
+                if let Some((_, payload)) = cases.iter().find(|(name, _)| name == tag) {
+                    if *payload != Some(ty) {
+                        return Ok(perry_mir::JsonType::get(ctx).into());
+                    }
+                } else {
+                    cases.push((tag.to_owned(), Some(ty)));
+                }
+            }
+            let variants = perry_mir::VariantType::get(ctx, cases).into();
+            return Ok(perry_mir::ValueUnionType::get(ctx, variants).into());
+        }
+        if members.iter().all(|&member| {
+            matches!(
+                self.types.source.layout(member),
+                Some(Layout::Array(_) | Layout::Promise(..) | Layout::Collection { .. })
+            ) || matches!(types.kind(member), TyKind::Native(home) if perry_mir::ValueKind::of_home(home).is_some())
+        }) && !members.is_empty()
+        {
+            let carriers = members
+                .iter()
+                .map(|&member| self.project_type(ctx, member, visiting).map(|b| b.carrier))
+                .collect::<Result<Vec<_>>>()?;
+            let accepts = |to: TypeHandle, from| {
+                from == to
+                    || to.deref(ctx).is::<PromiseType>() && perry_mir::can_widen(ctx, from, to)
+            };
+            let common = carriers
+                .iter()
+                .copied()
+                .reduce(|a, b| if accepts(a, b) { a } else { b });
+            if let Some(common) = common
+                && carriers.iter().all(|&from| accepts(common, from))
+            {
+                return Ok(common);
+            }
+            if carriers.iter().all(|&ty| {
+                ty.deref(ctx).is::<ArrayType>()
+                    || ty.deref(ctx).is::<PromiseType>()
+                    || self.collection_box(ctx, ty).is_some()
+            }) {
+                return Ok(perry_mir::JsonType::get(ctx).into());
+            }
+        }
+        let capture_free = &self.specialization.capture_free;
+        let records = members
+            .iter()
+            .map(|&ty| {
+                self.types.source.closed_record(ty).ok_or_else(|| {
+                    Diagnostic::new(
+                        codes::UNSUPPORTED_TYPE,
+                        "unions other than tagged object types are not supported yet",
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if let Some(payloads) = self.types.source.result_payloads(&records, capture_free) {
+            let record = self.types.source.result_record(payloads);
+            return Ok(self.project_type(ctx, record, visiting)?.carrier);
+        }
+        if let Some(props) = known(&mut members.iter().map(|&arm| self.types.source.carrier(arm))) {
+            return self.structural_record(ctx, props);
+        }
+        let mut cases = indexmap::IndexMap::with_capacity(records.len());
+        for props in records {
+            let Some((tag, payload)) = self.types.source.variant_case(props, capture_free) else {
+                return Ok(perry_mir::JsonType::get(ctx).into());
+            };
+            if cases.insert(tag, payload).is_some() {
+                return Ok(perry_mir::JsonType::get(ctx).into());
+            }
+        }
+        self.variant_layout(ctx, cases, visiting)
+    }
+
+    pub(super) fn variant_layout(
+        &mut self,
+        ctx: &Context,
+        cases: impl IntoIterator<Item = VariantCase>,
+        visiting: &mut Vec<Ty>,
+    ) -> Result<TypeHandle> {
+        let cases = cases
+            .into_iter()
+            .map(|(tag, payload)| {
+                let ty = payload
+                    .map(|ty| self.project_type(ctx, ty, visiting).map(|b| b.carrier))
+                    .transpose()?;
+                Ok((tag.get(ctx).clone(), ty))
+            })
+            .collect::<Result<_>>()?;
+        Ok(perry_mir::VariantType::get(ctx, cases).into())
+    }
+}

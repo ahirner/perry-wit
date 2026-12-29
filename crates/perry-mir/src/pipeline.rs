@@ -1,9 +1,6 @@
 //! Function-local cleanup and module-wide analysis over Perry MIR.
-use crate::{
-    attrs::{STATISTICS, optimization_statistics},
-    edits::{Edits, Pending},
-};
 use pliron::{
+    builtin::ops::FuncOp,
     context::{Context, Ptr},
     irbuild::{IRStatus, match_rewrite::PassWrapper},
     op::Op,
@@ -15,6 +12,92 @@ use pliron::{
     pass::{AnalysisManager, PMConfig, Pass, PassManager, PassResult, Passes},
     result::Result,
 };
+
+#[derive(Default)]
+pub(crate) struct Pending {
+    pub(crate) local: pliron::utils::table::ISet<FuncOp>,
+    summaries: pliron::utils::table::HMap<FuncOp, crate::aggregates::InlineBody>,
+}
+
+impl Pending {
+    #[cfg(test)]
+    pub(crate) fn all(root: Ptr<Operation>, ctx: &Context) -> Self {
+        Self {
+            local: crate::functions(root, ctx).into_iter().collect(),
+            ..Self::default()
+        }
+    }
+
+    fn changed(&mut self, f: FuncOp) {
+        self.summaries.remove(&f);
+        self.local.insert(f);
+    }
+}
+
+pub(crate) struct Edits<'a> {
+    ctx: &'a mut Context,
+    pending: &'a mut Pending,
+    pub(crate) result: PassResult,
+}
+
+impl<'a> Edits<'a> {
+    pub(crate) fn new(ctx: &'a mut Context, pending: &'a mut Pending) -> Self {
+        Self {
+            ctx,
+            pending,
+            result: PassResult::default(),
+        }
+    }
+
+    pub(crate) fn copy_plan<R>(
+        &mut self,
+        pair: crate::json_copy::TypePair,
+        read: impl FnOnce(&Context, &crate::JsonCopyPlan) -> R,
+    ) -> Result<Option<R>> {
+        crate::JsonCopyPlan::with(self.ctx, pair, read)
+    }
+
+    pub(crate) fn summary(&mut self, f: FuncOp) -> &crate::aggregates::InlineBody {
+        self.pending
+            .summaries
+            .entry(f)
+            .or_insert_with(|| crate::aggregates::InlineBody::new(self.ctx, f))
+    }
+
+    pub(crate) fn erase(&mut self, function: FuncOp) {
+        self.pending.summaries.remove(&function);
+        self.pending.local.swap_remove(&function);
+        self.result.ir_changed = IRStatus::Changed;
+        Operation::erase(function.get_operation(), self.ctx);
+    }
+
+    pub(crate) fn edit(&mut self, function: FuncOp) -> &mut Context {
+        self.pending.changed(function);
+        self.result.ir_changed = IRStatus::Changed;
+        self.ctx
+    }
+}
+
+impl std::ops::Deref for Edits<'_> {
+    type Target = Context;
+    fn deref(&self) -> &Context {
+        self.ctx
+    }
+}
+
+pliron::dict_key!(STATISTICS, "perry_optimization_statistics");
+
+/// Compilation measurements attached to `root` by the optimizer.
+pub fn optimization_statistics(
+    root: Ptr<Operation>,
+    ctx: &Context,
+) -> crate::attrs::OptimizationStatistics {
+    root.deref(ctx)
+        .attributes
+        .get::<crate::attrs::OptimizationStatistics>(&STATISTICS)
+        .copied()
+        .unwrap_or_default()
+}
 
 /// Well-founded lexicographical ranking tuple proving termination of the `cleanup` fixed-point loop.
 /// Calls come first: inlining a leaf removes its call and adds none.
@@ -57,7 +140,7 @@ impl IrPotential {
             return Self::default();
         }
         let mut p = Self::default();
-        for f in pliron_control::functions(root, ctx) {
+        for f in crate::aggregates::functions(root, ctx) {
             for b in f.get_region(ctx).deref(ctx).iter(ctx) {
                 p.blocks += 1;
                 p.block_args += b.deref(ctx).arguments().count();
@@ -127,6 +210,38 @@ pub(crate) fn run_to_fixpoint(
     }
 }
 
+fn prove_bounds(
+    root: Ptr<Operation>,
+    ctx: &mut Edits,
+    analyses: &mut AnalysisManager,
+) -> Result<()> {
+    ctx.result
+        .set_preserved::<pliron::graph::dominance::DomInfo>();
+    loop {
+        analyses.compute_analysis::<crate::ProgramFacts>(root, ctx)?;
+        analyses.compute_analysis::<pliron::graph::dominance::DomInfo>(root, ctx)?;
+        let bounds = {
+            let Some(facts) = analyses.try_get_analysis::<crate::ProgramFacts>(root) else {
+                return pliron::input_err_noloc!(perry_wit_diagnostics::Diagnostic::internal(
+                    "missing program facts"
+                ));
+            };
+            let Some(mut dom) =
+                analyses.try_get_analysis_mut::<pliron::graph::dominance::DomInfo>(root)
+            else {
+                return pliron::input_err_noloc!(perry_wit_diagnostics::Diagnostic::internal(
+                    "missing dominance info"
+                ));
+            };
+            crate::ranges::prove_bounds(root, ctx, &facts, &mut dom)?
+        };
+        if !bounds.apply(ctx)? {
+            return Ok(());
+        }
+        analyses.retain_preserved(&ctx.result);
+    }
+}
+
 /// Promote locals and simplify to a fixed point before ownership and lifetime lowering.
 pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisManager> {
     if cfg!(any(test, debug_assertions)) {
@@ -140,11 +255,22 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     let mut preparation = Passes::default();
     preparation.add_pass(Mem2RegPass);
     preparation.add_pass(pass("prove-initialized", crate::globals::prove_initialized));
-    preparation.add_pass(pass("specialize-numeric-domains", crate::facts::specialize));
     preparation.run(root, ctx, &mut analyses)?;
 
     // Keep inline summaries warm across preparation and the cleanup fixed points.
     let mut pending = Pending::default();
+    apply(
+        &mut editing(&mut pending, "prove-early-bounds", prove_bounds),
+        root,
+        ctx,
+        &mut analyses,
+    )?;
+    apply(
+        &mut pass("specialize-numeric-domains", crate::facts::specialize),
+        root,
+        ctx,
+        &mut analyses,
+    )?;
     apply(&mut inline(&mut pending), root, ctx, &mut analyses)?;
     apply(
         &mut editing(&mut pending, "promote-arguments", |root, ctx, _| {
@@ -190,37 +316,8 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     };
     rewrite("reuse-unwraps", crate::unwraps::reuse_unwraps)?;
     rewrite("project-fulfilled", crate::facts::project_fulfilled)?;
-    rewrite(
-        "normalize-json-copy",
-        crate::normalize_copy::normalize_json_copy,
-    )?;
-    rewrite("prove-bounds", |root, ctx, analyses| {
-        ctx.preserve_dominance();
-        loop {
-            analyses.compute_analysis::<crate::Inference<false>>(root, ctx)?;
-            analyses.compute_analysis::<pliron::graph::dominance::DomInfo>(root, ctx)?;
-            let bounds = {
-                let Some(facts) = analyses.try_get_analysis::<crate::Inference<false>>(root) else {
-                    return pliron::input_err_noloc!(perry_wit_diagnostics::Diagnostic::internal(
-                        "missing program facts"
-                    ));
-                };
-                let facts = &facts.facts;
-                let Some(mut dom) =
-                    analyses.try_get_analysis_mut::<pliron::graph::dominance::DomInfo>(root)
-                else {
-                    return pliron::input_err_noloc!(perry_wit_diagnostics::Diagnostic::internal(
-                        "missing dominance info"
-                    ));
-                };
-                crate::ranges::prove_bounds(root, ctx, &facts, &mut dom)?
-            };
-            if !bounds.apply(ctx)? {
-                return Ok(());
-            }
-            ctx.invalidate(analyses);
-        }
-    })?;
+    rewrite("normalize-json-copy", crate::json_copy::normalize_json_copy)?;
+    rewrite("prove-bounds", prove_bounds)?;
     rounds += run_to_fixpoint(&mut cleanup, &mut pending, root, ctx, &mut analyses)?;
 
     let mut ownership = Passes::default();
@@ -239,12 +336,10 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     ));
     ownership.add_pass(pass("split-functions", crate::outline::split_functions));
     ownership.add_pass(pass("assign-lifetimes", |root, ctx, analyses| {
-        let effects = &analyses
-            .get_analysis::<crate::Inference<false>>(root, ctx)?
-            .facts;
+        let effects = analyses.get_analysis::<crate::facts::ProgramFacts>(root, ctx)?;
         let mut result = PassResult::default();
-        result.ir_changed = crate::lifetimes::assign(root, ctx, effects);
-        result.set_preserved::<crate::Inference<false>>();
+        result.ir_changed = crate::lifetimes::assign(root, ctx, &effects);
+        result.set_preserved::<crate::facts::ProgramFacts>();
         result.set_preserved::<crate::liveness::LiveValues>();
         result.set_preserved::<pliron::graph::dominance::DomInfo>();
         Ok(result)
@@ -258,7 +353,6 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     if cfg!(any(test, debug_assertions)) {
         verify_operation(root, ctx)?;
     }
-    crate::facts::verify_lossless_operations(root, ctx)?;
     Ok(analyses)
 }
 
@@ -304,7 +398,7 @@ fn editing(
     pass(name, move |root, ctx, analyses| {
         let mut edits = Edits::new(ctx, pending.borrow_mut());
         step(root, &mut edits, analyses)?;
-        Ok(edits.finish())
+        Ok(edits.result)
     })
 }
 

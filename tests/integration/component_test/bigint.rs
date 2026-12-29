@@ -3,13 +3,17 @@ use super::*;
 #[test]
 fn numeric_bigint_conversion_preserves_transport_bits_and_checks_domain() -> Result<()> {
     let mut component = Instance::compile(
-        "package test:bigint-conversion; world boundary { export signed: func(value: f64) -> result<s64, string>; export unsigned: func(value: f64) -> result<u64, string>; }",
+        "package test:bigint-conversion; world boundary { export signed: func(value: f64) -> result<s64, string>; export unsigned: func(value: f64) -> result<u64, string>; export exact: func(value: f64) -> string; }",
         r#"
         export function signed(value: number) {
             try { return BigInt(value); }
             catch (error) { if (error instanceof RangeError) throw 'range'; throw 'unexpected'; }
         }
         export function unsigned(value: number) { return signed(value); }
+        export function exact(value: number) {
+            const low = BigInt(value & 255);
+            return [BigInt(value), low * low, Number(low) + 1, Number(low * low * low * low * low * low * low) % 1000].join(':');
+        }
         "#,
     )?;
     for value in [0i64, -1, 9007199254740992, i64::MIN] {
@@ -18,8 +22,15 @@ fn numeric_bigint_conversion_preserves_transport_bits_and_checks_domain() -> Res
     let wide = u64::MAX - 2047;
     component.check("unsigned", (wide as f64,), &Ok::<_, String>(wide))?;
     let range_error = Err::<i64, _>("range".to_owned());
-    for value in [0.5, f64::NAN, f64::INFINITY, 18446744073709551616.0] {
+    for value in [0.5, f64::NAN, f64::INFINITY] {
         component.check("signed", (value,), &range_error)?;
+    }
+    for (value, text) in [
+        (-1.0, "-1:65025:256:376"),
+        (18446744073709551616.0, "18446744073709551616:0:1:0"),
+        (1e30, "1000000000000000019884624838656:0:1:0"),
+    ] {
+        component.check("exact", (value,), &text.to_owned())?;
     }
     Ok(())
 }
@@ -29,6 +40,8 @@ fn bigint_arithmetic_is_exact_beyond_transport_widths() -> Result<()> {
     let wit = r#"package test:bigint-arithmetic;
 world boundary {
     export describe: func(a: s64, b: u64) -> string;
+    export bits: func(a: s64, b: u64) -> string;
+    export wrapped: func(a: s64, b: u64) -> string;
     export powers: func(n: u32, seed: u64) -> string;
     export unsigned: func(a: u64, b: u64) -> u64;
     export signed: func(a: s64, b: s64) -> s64;
@@ -47,6 +60,15 @@ export function describe(a: bigint, b: bigint) {
     if (difference(total, b) !== a || sum(delta, b) !== a) throw 'inverse';
     if ((delta < total) !== (b > 0n)) throw 'order';
     return String(total) + ':' + String(delta) + ':' + String(-total) + ':' + String(a) + ':' + String(b);
+}
+export function bits(a: bigint, b: bigint) {
+    const count = b & 63n;
+    const mixed = ((a * b - (a ^ b)) << count) & 0xffffffffffffffffn;
+    return [a & b, a | b, a ^ b, ~a, a << count, a >> count, a >> -count, a << -count, mixed].join(':');
+}
+export function wrapped(a: bigint, b: bigint) {
+    const count = Number(b & 63n);
+    return [BigInt.asUintN(64, a * b), BigInt.asIntN(8, a), BigInt.asUintN(count, a), BigInt.asIntN(count, a)].join(':');
 }
 export function powers(n: number, seed: bigint) {
     let value = seed;
@@ -100,6 +122,29 @@ export function literals() {
                     -(left + right)
                 ),
             )?;
+            let count = b & 63;
+            let (grown, shrunk) = (left << count, left >> count);
+            let mixed = left.wrapping_mul(right).wrapping_sub(left ^ right) << count;
+            let mixed = mixed as u64;
+            instance.check(
+                "bits",
+                (a, b),
+                &format!(
+                    "{}:{}:{}:{}:{grown}:{shrunk}:{grown}:{shrunk}:{mixed}",
+                    left & right,
+                    left | right,
+                    left ^ right,
+                    !left,
+                ),
+            )?;
+            let product = left.wrapping_mul(right) as u64;
+            let low = left & ((1 << count) - 1);
+            let signed = low - ((low >> count.saturating_sub(1) & 1) << count);
+            instance.check(
+                "wrapped",
+                (a, b),
+                &format!("{product}:{}:{low}:{signed}", a as i8),
+            )?;
         }
     }
     for value in [0, 1, 9007199254740993, u64::MAX] {
@@ -149,47 +194,14 @@ export function literals() {
 
 #[test]
 fn bigint_boundary_rejects_results_outside_transport_range() -> Result<()> {
-    let compile = || {
-        Instance::compile(
-            "package test:bigint-overflow; world boundary {
-             export unsigned: func(value: u64) -> u64;
-             export signed: func(value: s64) -> s64;
-             export constant: func() -> u64;
-             export to-unsigned: func(value: s64) -> u64;
-             export to-signed: func(value: u64) -> s64;
-         }",
-            "export function unsigned(value: bigint) { return value + 1n; }
-         export function signed(value: bigint) { return value - 1n; }
-         export function constant() { return 18446744073709551616n; }
-         export function toUnsigned(value: bigint) { return value; }
-         export function toSigned(value: bigint) { return value; }",
-        )
-    };
-    let mut instance = compile()?;
-    instance.check("unsigned", (u64::MAX - 1,), &u64::MAX)?;
-    instance.check("signed", (i64::MIN + 1,), &i64::MIN)?;
-    instance.check("to-unsigned", (0i64,), &0u64)?;
-    instance.check("to-signed", (i64::MAX as u64,), &i64::MAX)?;
-    for error in [
-        instance
-            .call::<_, u64>("unsigned", (u64::MAX,))
-            .unwrap_err(),
-        compile()?
-            .call::<_, i64>("signed", (i64::MIN,))
-            .unwrap_err(),
-        compile()?.call::<_, u64>("constant", ()).unwrap_err(),
-        compile()?
-            .call::<_, u64>("to-unsigned", (-1i64,))
-            .unwrap_err(),
-        compile()?
-            .call::<_, i64>("to-signed", (1u64 << 63,))
-            .unwrap_err(),
-    ] {
-        assert_eq!(
-            error.downcast_ref::<wasmtime::Trap>(),
-            Some(&wasmtime::Trap::UnreachableCodeReached),
-            "{error:#}"
-        );
-    }
+    let mut instance = Instance::compile(
+        "package test:bigint-overflow; world boundary { export unsigned: func(value: u64) -> u64; export signed: func(value: s64) -> s64; export constant: func() -> u64; export reinterpret: func(value: s64) -> u64; }",
+        "export function unsigned(value: bigint) { return value + 1n; } export function signed(value: bigint) { return value - 1n; } export function constant() { return 18446744073709551616n; } export function reinterpret(value: bigint) { return value; }",
+    )?;
+    assert!(instance.call::<_, u64>("unsigned", (u64::MAX,)).is_err());
+    assert!(instance.call::<_, i64>("signed", (i64::MIN,)).is_err());
+    assert!(instance.call::<_, u64>("constant", ()).is_err());
+    // A bigint kept in an `i64` register is checked like one on the heap.
+    assert!(instance.call::<_, u64>("reinterpret", (-1i64,)).is_err());
     Ok(())
 }

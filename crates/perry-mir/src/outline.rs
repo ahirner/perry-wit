@@ -16,7 +16,7 @@
 //! leaves both functions with its status as before; inside a `try`, its edges to a handler that
 //! takes only the status rethrow it instead, and the call observes it to branch there.
 use crate::{
-    block_operations,
+    aggregates::{block_operations, functions},
     calls::{CallOp, is_atomic_construction},
     control::{BrOp, BrTableOp, ReturnOp},
     exceptions::{CaughtOp, RaiseOp, RethrowOp, branch_on_throw},
@@ -55,7 +55,6 @@ use pliron::{
     utils::table::{HMap, HSet},
     value::Value,
 };
-use pliron_control::functions;
 use std::{
     cmp::Reverse,
     ops::{Index, IndexMut},

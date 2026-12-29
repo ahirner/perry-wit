@@ -1,6 +1,6 @@
 //! Alias, JSON-residue, and intervening-write queries over converged `HeapFacts`.
 use super::*;
-use crate::{effects::Observed, semantics::Mutation};
+use crate::effects::{Mutation, Observed};
 use pliron::builtin::op_interfaces::OneOpdInterface;
 
 /// The allocations reachable through value aliases, and whether they may hold unmodelled contents.
@@ -102,26 +102,27 @@ enum Tracked<'a> {
 /// Whether an operation may change what a client read.
 /// Unanalyzed functions and callees invalidate every read.
 struct Interference<'a> {
+    facts: &'a ProgramFacts,
     ctx: &'a Context,
     observed: Observed,
     tracked: Tracked<'a>,
     calls: HMap<usize, bool>,
 }
 
-impl ProgramFacts {
-    fn invalidates(&self, query: &mut Interference, op: Ptr<Operation>) -> bool {
-        let (state, aliases) = match &query.tracked {
+impl Interference<'_> {
+    fn invalidates(&mut self, op: Ptr<Operation>) -> bool {
+        let (state, aliases) = match &self.tracked {
             Tracked::Unknown => return true,
             Tracked::Global(name) => {
                 // Only a store to its slot writes a binding; callees summarize theirs.
-                return match OperationKind::classify(query.ctx, op) {
+                return match OperationKind::classify(self.ctx, op) {
                     OperationKind::Mutate(Mutation::Local) => {
-                        (op.deref(query.ctx).operands().next())
-                            .is_none_or(|slot| global(query.ctx, slot).as_ref() == Some(name))
+                        (op.deref(self.ctx).operands().next())
+                            .is_none_or(|slot| global(self.ctx, slot).as_ref() == Some(name))
                     }
-                    OperationKind::Call { .. } => crate::calls::callee(query.ctx, op)
-                        .and_then(|callee| self.effects(&callee))
-                        .is_none_or(|summary| summary.effects.may_change(query.observed)),
+                    OperationKind::Call { .. } => crate::calls::callee(self.ctx, op)
+                        .and_then(|callee| self.facts.effects(&callee))
+                        .is_none_or(|summary| summary.effects.may_change(self.observed)),
                     OperationKind::Await | OperationKind::Foreign(_) => true,
                     _ => false,
                 };
@@ -131,20 +132,20 @@ impl ProgramFacts {
         if aliases.objects.is_empty() && !aliases.open {
             return false;
         }
-        let kind = OperationKind::classify(query.ctx, op);
+        let kind = OperationKind::classify(self.ctx, op);
         if !matches!(kind, OperationKind::Call { .. }) {
-            return aliases.changed_by(query.observed, state, op, kind);
+            return aliases.changed_by(self.observed, state, op, kind);
         }
         let Some(callee) =
-            crate::calls::callee(query.ctx, op).and_then(|name| self.generic_context(&name))
+            crate::calls::callee(self.ctx, op).and_then(|name| self.facts.generic_context(&name))
         else {
             return true;
         };
-        if let Some(&changes) = query.calls.get(&callee) {
+        if let Some(&changes) = self.calls.get(&callee) {
             return changes;
         }
-        let changes = self.call_changes(callee, aliases, query.observed);
-        query.calls.insert(callee, changes);
+        let changes = self.facts.call_changes(callee, aliases, self.observed);
+        self.calls.insert(callee, changes);
         changes
     }
 }
@@ -168,6 +169,7 @@ impl ProgramFacts {
             }
         };
         Interference {
+            facts: self,
             ctx,
             observed,
             tracked,
@@ -246,7 +248,7 @@ impl ProgramFacts {
         };
         let mut interference = self.interference(ctx, function, source, observed);
         super::super::paths::preserves(ctx, read, repeated, (), |op, ()| {
-            (!self.invalidates(&mut interference, op)).then_some(())
+            (!interference.invalidates(op)).then_some(())
         })
     }
 
@@ -258,7 +260,7 @@ impl ProgramFacts {
     ) -> impl FnMut(Ptr<Operation>) -> bool + 'a {
         let mut interference =
             self.interference(ctx, function.get_operation(), array, Observed::Length);
-        move |op| self.invalidates(&mut interference, op)
+        move |op| interference.invalidates(op)
     }
 
     /// Whether any operation on a path from the stringify to the consumer of `site` may change
@@ -267,7 +269,7 @@ impl ProgramFacts {
         &self,
         ctx: &Context,
         function: &FuncOp,
-        site: &crate::parse_stringify::ParseStringifySite,
+        site: &crate::json_copy::ParseStringifySite,
         records: bool,
     ) -> bool {
         let parse = site.intermediate_parse_op;
@@ -301,7 +303,7 @@ impl ProgramFacts {
                 }
                 // An exception the rewrite moves to the consumer would follow these effects.
                 let reorders = parse_throws && crate::effects::observable(ctx, op);
-                (!reorders && !self.invalidates(&mut interference, op)).then_some(parse_throws)
+                (!reorders && !interference.invalidates(op)).then_some(parse_throws)
             },
         )
     }

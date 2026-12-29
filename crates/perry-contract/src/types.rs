@@ -66,7 +66,7 @@ pub enum Contract<'a, T> {
     Option(T),
     Result { ok: Option<T>, err: Option<T> },
     Tuple(Vec<T>),
-    Record(Vec<(&'a str, T)>),
+    Record(Vec<(String, T)>),
     Flags(&'a wit_parser::Flags),
     Enum(&'a Enum),
     Variant(Int, Vec<(&'a str, Option<T>)>),
@@ -127,7 +127,7 @@ pub fn project<T>(
             record
                 .fields
                 .iter()
-                .map(|field| (field.name.as_str(), child(&field.ty)))
+                .map(|field| (crate::names::to_camel_case(&field.name), child(&field.ty)))
                 .collect(),
         ),
         TypeDefKind::Variant(variant) => Contract::Variant(

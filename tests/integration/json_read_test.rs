@@ -308,7 +308,7 @@ export function mixed(x:number) {
  const parsed:Mixed=JSON.parse('{"inner":{"n":0.5},"values":[0.5],"optional":null,"optional":0.5}');
  const copy:Mixed=JSON.parse(JSON.stringify(native));
  const selected=x===0?native:parsed;
- const expected=x===0?'{"inner":{"n":9007199254740993},"values":[9007199254740993],"optional":9007199254740993}':'{"inner":{"n":0.5},"values":[0.5],"optional":0.5}';
+ const expected=x===0?'{"inner":{"n":9007199254740992},"values":[9007199254740992],"optional":9007199254740992}':'{"inner":{"n":0.5},"values":[0.5],"optional":0.5}';
  if(JSON.stringify(selected)!==expected)return 1;
  copy.inner.n=7;
  if(native.inner.n===7)return 2;
@@ -374,6 +374,29 @@ export function depth(n:number) {
             ),
             (0.0, 0)
         );
+    }
+    for (receiver, write, member) in [
+        (
+            "row",
+            "Object.defineProperty(o, 0, { get: () => 9, enumerable: true })",
+            r#""0":9,"n":1"#,
+        ),
+        ("row", "o.extra = { toJSON: () => 9 }", r#""n":1,"extra":9"#),
+        (
+            "new Map<string, any>([['row', row]]).get('row')",
+            "o.extra = { get n() { return 9 } }",
+            r#""n":1,"extra":{"n":9}"#,
+        ),
+    ] {
+        let source = format!(
+            "export function run() {{
+ const row = {{ n: 1 }}, o: any = {receiver};
+ {write};
+ return JSON.stringify(row) === '{{{member}}}' ? 1 : 0;
+}}"
+        );
+        let mut hidden = Program::checked(&source, "hidden-member.ts");
+        assert_eq!(hidden.outcome("run", &[]), (1.0, 0), "{write}");
     }
 }
 
@@ -771,18 +794,21 @@ export function run() {
  return 0;
 }
 export function retained() {
- for(const input of ['{"tag":"ok","val":{"n":1},"extra":true,"extra":7}',
-                     '{"extra":7,"val":{"n":1},"tag":"ok"}']) {
+ for(const [input,expected,keys] of [
+   ['{"tag":"ok","val":{"n":1},"extra":true,"extra":7}','{"tag":"ok","val":{"n":1},"extra":7}','["tag","val","extra"]'],
+   ['{"extra":7,"val":{"n":1},"tag":"ok"}','{"extra":7,"val":{"n":1},"tag":"ok"}','["extra","val","tag"]']]) {
    const cursor:Choice = JSON.parse(input);
    const graph = JSON.parse(input);
-   const decoded:Choice = graph;
-   for(const choice of [cursor,decoded]) {
-     if(JSON.stringify(choice,(key,value) => value)!=='{"tag":"ok","val":{"n":1},"extra":7}') return 1;
+   const held:Choice = graph;
+   for(const choice of [cursor,held]) {
+     const text = choice===held ? expected : '{"tag":"ok","val":{"n":1},"extra":7}';
+     if(JSON.stringify(choice,(key,value) => value)!==text) return 1;
      const boxed:Box = {value:choice};
-     if(JSON.stringify(Object.keys(boxed.value))!=='["tag","val","extra"]') return 2;
-     const copy:Choice = boxed.value;
-     if(JSON.stringify(copy)!=='{"tag":"ok","val":{"n":1},"extra":7}') return 3;
+     if(JSON.stringify(Object.keys(boxed.value))!==(choice===held ? keys : '["tag","val","extra"]')) return 2;
+     const same:Choice = boxed.value;
+     if(same!==choice || JSON.stringify(same)!==text) return 3;
    }
+   if(held!==graph) return 9;
  }
  const empty:MaybeChoice = JSON.parse('{"val":{"n":2},"tag":"empty","extra":7}');
  if(JSON.stringify(empty,(key,value) => value)!=='{"tag":"empty","val":{"n":2},"extra":7}') return 4;
@@ -878,7 +904,7 @@ export function identity() {
  if(cast!==item || item.id!==2 || item.list.length!==2) return 3;
  const wider = error.cause as (number|undefined)[];
  numbers.push(4);
- if(wider.length!==3) return 4;
+ if(wider!==first || wider.length!==4) return 4;
  const names = ["a"];
  const raw = {names};
  const held: Box = {value:raw};

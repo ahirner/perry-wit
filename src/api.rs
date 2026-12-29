@@ -7,7 +7,7 @@
 //!
 //! ```
 //! # fn main() -> Result<(), perry_wit::CompileError> {
-//! use perry_wit::{api::compile_core, input::Program};
+//! use perry_wit::api::{compile_core, Program};
 //! let program = Program {
 //!     source: b"export function twice(n: number): number { return n * 2; }".as_slice().into(),
 //!     ..Default::default()
@@ -21,7 +21,52 @@
 use perry_wit_diagnostics::{Result, ensure_diag};
 use std::collections::BTreeMap;
 
-use crate::input::{Program, Wit, text};
+#[derive(Clone, Debug, Default)]
+pub struct Source {
+    /// Optional diagnostic name. For a TypeScript entrypoint, this also serves as its logical identity.
+    pub name: Option<String>,
+    pub contents: Vec<u8>,
+}
+
+impl From<&[u8]> for Source {
+    fn from(contents: &[u8]) -> Self {
+        Self {
+            contents: contents.to_vec(),
+            name: None,
+        }
+    }
+}
+
+/// A supplied dependency module resolved from in-memory contents by package-relative name.
+#[derive(Clone, Debug)]
+pub struct Module {
+    pub name: String,
+    pub contents: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Program {
+    pub source: Source,
+    pub modules: Vec<Module>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Package {
+    Sources(Vec<Source>),
+    Encoded(Vec<u8>),
+}
+
+impl From<&[u8]> for Package {
+    fn from(contents: &[u8]) -> Self {
+        Self::Sources(vec![contents.into()])
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Wit {
+    pub application: Package,
+    pub dependencies: Vec<Package>,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Options {
@@ -30,7 +75,17 @@ pub struct Options {
     pub core_only: bool,
 }
 
-use perry_input::sdk::Declaration;
+pub use perry_frontend::sdk::Declaration as Artifact;
+
+pub(crate) fn text<'a>(contents: &'a [u8], name: Option<&str>) -> Result<&'a str> {
+    std::str::from_utf8(contents).map_err(|error| {
+        crate::Diagnostic::new(
+            crate::codes::INVALID_UTF8,
+            format!("{} is not UTF-8", name.unwrap_or("input")),
+        )
+        .with_source_notes(&error)
+    })
+}
 
 fn module_name(name: &str) -> Result<&str> {
     ensure_diag!(
@@ -72,7 +127,7 @@ fn program(input: &Program) -> Result<(&str, &str, BTreeMap<String, String>)> {
 ///
 /// ```
 /// # fn main() -> Result<(), perry_wit::CompileError> {
-/// use perry_wit::{api::{self, Options}, input::{Program, Wit}};
+/// use perry_wit::api::{self, Options, Program, Wit};
 ///
 /// let program = Program {
 ///     source: br#"
@@ -132,11 +187,8 @@ pub fn compile_core(input: &Program) -> Result<Vec<u8>, crate::CompileError> {
 }
 
 /// Generate declaration contents for the selected world.
-pub fn generate_sdk(
-    wit: &Wit,
-    world: Option<&str>,
-) -> Result<Vec<Declaration>, crate::CompileError> {
+pub fn generate_sdk(wit: &Wit, world: Option<&str>) -> Result<Vec<Artifact>, crate::CompileError> {
     let (resolve, package) = crate::component::wit::resolve_contents(wit)?;
     let world = crate::component::wit::select_world(&resolve, package, world)?;
-    perry_input::sdk::declarations(&resolve, world).map_err(Into::into)
+    perry_frontend::sdk::declarations(&resolve, world).map_err(Into::into)
 }

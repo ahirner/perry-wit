@@ -1,116 +1,120 @@
-use crate::adapters::ordered;
-use vstd::std_specs::hash::hash_map_inv;
+use crate::{adapters::{form, props}, form::{Content, admits, alternatives, distinct, within}, joins::laws::{later, stores}};
 verus! {
-broadcast use {Seq::<_>::to_set_ensures,Seq::<_>::lemma_take_any_succ,Seq::<_>::lemma_take_len};
-pub(crate) type Profile=(Set<Ty>,ISet<Option<Child>>);
-pub(crate) open spec fn empty()->Profile {
-    (Set::empty(),ISet::new(|_:Option<Child>|true))
+broadcast use { crate::adapters::sound, crate::form::laws::lists, later, laws::pushed, laws::shared, laws::complete, laws::collects, laws::answered, laws::appended };
+pub(crate) use laws::{uses, answers, carries, collected, covers, extended, integer_type, is_record, joined, lacks, lists, placed};
+pub(super) open spec fn located(f: Seq<ObjectProp>, name: NameId, found: Option<usize>) -> bool {
+    match found { Some(i) => i < f.len() && f[i as int].name == name, None => lacks(f, name) }
 }
-pub(crate) open spec fn join(a:Profile,b:Set<Ty>,child:Option<Child>)->Profile {
-    (a.0.union(b),ISet::new(|c:Option<Child>|a.1.contains(c) && c is Some && child==c))
-}
-impl Cell {
-    pub(crate) closed spec fn valid(&self)->bool { ordered(self.alternatives@) }
-}
-impl View for Cell {
-    type V=Profile;
-    closed spec fn view(&self)->Profile {
-        (self.alternatives@.to_set(),ISet::new(|c:Option<Child>|self.alternatives@.len()==0 || (c is Some && self.child==c)))
-    }
-}
-type Fields=Seq<ObjectProp>;
-type Rows=Seq<PropertiesId>;
-pub(crate) closed spec fn indexed(v:Seq<Column>,m:Map<usize,usize>)->bool {
-    &&& forall |j:int| 0<=j<v.len() ==> {let k=(#[trigger] v[j]).name.at(); m.contains_key(k) && m[k]==j}
-    &&& forall |n:NameId| #[trigger] m.contains_key(n.at()) ==> m[n.at()]<v.len() && v[m[n.at()] as int].name==n
-}
-impl Column {
-    pub(crate) closed spec fn profile(self)->Profile { self.data@ }
-    pub(crate) closed spec fn key(self)->NameId { self.name }
-}
-impl Columns {
-    pub(crate) closed spec fn valid(self)->bool {
-        hash_map_inv(&self.positions) && indexed(self.fields@,self.positions@) &&
-        forall |j:int| 0<=j<self.fields@.len() ==> {
-            let c=#[trigger] self.fields@[j];
-            c.required_through==1 && ordered(c.data.alternatives@)
-        }
-    }
-    pub(crate) closed spec fn has(self,n:NameId)->bool { self.positions@.contains_key(n.at()) }
-    pub(crate) closed spec fn values(self,n:NameId)->Profile {
-        if self.has(n) {self.fields@[self.positions@[n.at()] as int].data@} else {empty()}
-    }
-    pub(crate) open spec fn initial(self,s:Fields)->bool {
-        &&& self.valid()
-        &&& forall |n| #![trigger self.has(n)] #![trigger self.values(n)] self.has(n)==s.any(|x:ObjectProp|x.name==n) && self.values(n)==empty()
+pub(crate) open spec fn record(kind: TyKind) -> Option<PropertiesId> { match kind { TyKind::Layout(Layout::Record(props)) => Some(props), _ => None } }
+/// A read gives what each record holds under the name, and `undefined` for a record that lacks the member. It uses
+/// a slot only if a record has one. If a prototype or a write can add the member, the slots never answer `undefined`.
+pub(super) open spec fn finds(t: &TypeTable, ty: Ty, name: NameId, added: bool, out: Read) -> bool {
+    let arms = alternatives(t.now(ty));
+    match out {
+        Read::Field(read) => {
+            &&& exists |i: int| 0 <= i < arms.len() && lists(t.look(#[trigger] arms[i]), name)
+            &&& forall |i: int| 0 <= i < arms.len() ==> answers(t, #[trigger] arms[i], name, read)
+            &&& added ==> read != Ty::BOTTOM && !admits(read, Content::Undefined)
+        },
+        Read::Absent => !added && forall |i: int| 0 <= i < arms.len() ==> t.look(#[trigger] arms[i]) is Layout && !lists(t.look(arms[i]), name),
+        Read::Supplied => added,
+        Read::Foreign => exists |i: int| 0 <= i < arms.len() && !is_record(t.look(#[trigger] arms[i])),
     }
 }
-impl Record {
-    pub(crate) open spec fn has(self,n:NameId)->bool {
-        self.fields@.any(|c:Column| c.key()==n)
-    }
-    pub(crate) open spec fn exact(self,keys:spec_fn(NameId)->bool,terms:spec_fn(NameId)->Profile)->bool {
-        &&& exists |m:Map<usize,usize>| #[trigger] indexed(self.fields@,m)
-        &&& forall |n:NameId| #[trigger] self.has(n)==keys(n)
-        &&& forall |j:int| 0<=j<self.fields@.len() ==> {
-            let c=#[trigger] self.fields@[j];
-            !self.missing(j) && c.profile()==terms(c.key())
-        }
-    }
-    pub(crate) open spec fn width(self)->nat {self.fields@.len()}
-    pub(crate) closed spec fn missing(self,i:int)->bool { self.fields@[i].required_through<self.rows }
+/// A write changes every slot that a read of the same member uses, and no slot of another member.
+pub(super) open spec fn changes(kind: TyKind, key: Option<NameId>, at: int, out: bool) -> bool {
+    &&& forall |name: NameId| (key is None || key == Some(name)) && #[trigger] uses(kind, name, at) ==> out
+    &&& key matches Some(name) ==> out ==> uses(kind, name, at)
 }
-spec fn present(s:Fields,k:NameId)->bool {s.any(|x:ObjectProp|x.name==k)}
-spec fn frozen(s:Fields,k:NameId)->bool {s.any(|x:ObjectProp|x.name==k && x.readonly)}
-spec fn needed(s:Fields,k:NameId)->bool {s.any(|x:ObjectProp|x.name==k && !x.optional)}
-impl TypeTable {
-    spec fn yields(&self,s:Fields,k:NameId,t:Ty)->bool {
-        s.any(|x:ObjectProp|x.name==k && self.atoms(x.ty).to_set().contains(t))
+/// The slot holds what each of the first `n` fields holds.
+pub(crate) open spec fn collects_fields(list: Seq<Ty>, x: Seq<ObjectProp>, n: int, y: Ty) -> bool { forall |i: int| 0 <= i < n ==> stores(list, (#[trigger] x[i]).ty, y) }
+/// The field holds what the copy wrote. Where the copy can leave the literal as it was, the field also holds what the
+/// earlier field held, and it can be absent exactly if that field could.
+pub(super) open spec fn overlays(earlier: Option<ObjectProp>, copied: ObjectProp, skips: bool, out: ObjectProp) -> bool {
+    let leaves = skips || copied.optional;
+    &&& out.name == copied.name && within(copied.ty, out.ty)
+    &&& out.optional == (leaves && (earlier matches Some(field) ==> field.optional))
+    &&& if leaves { earlier matches Some(field) ==> within(field.ty, out.ty) } else { out.ty == copied.ty }
+}
+pub(crate) mod laws {
+    use super::*;
+    pub(crate) open spec fn fields(kind: TyKind) -> Seq<ObjectProp> { match kind { TyKind::Layout(Layout::Record(p) | Layout::Instance { fields: p, .. }) => props(p), _ => seq![] } }
+    /// A read of the member uses this slot. A dictionary has one slot for every member.
+    pub(crate) open spec fn uses(kind: TyKind, name: NameId, at: int) -> bool {
+        if kind matches TyKind::Layout(Layout::Dictionary(_)) { at == 0 } else { 0 <= at < fields(kind).len() && fields(kind)[at].name == name }
     }
-    spec fn column(&self,r:Rows,s:Fields,k:NameId,terms:Seq<Ty>,readonly:bool,count:usize)->bool {
-        let absent=r.any(|p:PropertiesId|!needed(self.data.props(p),k));
-        &&& count<=r.len()+1
-        &&& (count<r.len())==absent
-        &&& (count>r.len())==(!absent && needed(s,k))
-        &&& readonly==(frozen(s,k)||r.any(|p:PropertiesId|frozen(self.data.props(p),k)))
-        &&& ordered(terms)
-        &&& forall |t:Ty| #[trigger] terms.to_set().contains(t) <==>
-            self.yields(s,k,t)||r.any(|p:PropertiesId|self.yields(self.data.props(p),k,t))
+    pub(crate) open spec fn slot_at(kind: TyKind, at: int) -> Ty { match kind { TyKind::Layout(Layout::Dictionary(item)) => item, _ => fields(kind)[at].ty } }
+    pub(crate) open spec fn is_record(kind: TyKind) -> bool { kind matches TyKind::Layout(Layout::Record(_) | Layout::Dictionary(_)) }
+    pub(crate) open spec fn named(f: Seq<ObjectProp>, name: NameId) -> bool { exists |k: int| 0 <= k < f.len() && name == (#[trigger] f[k]).name }
+    pub(crate) open spec fn lists(kind: TyKind, name: NameId) -> bool { kind matches TyKind::Layout(Layout::Dictionary(_)) || is_record(kind) && named(fields(kind), name) }
+    /// Each slot that the record has for the name is read, and `undefined` if the record can lack the member.
+    pub(crate) open spec fn holds(kind: TyKind, name: NameId, read: spec_fn(Ty) -> bool, undefined: bool) -> bool {
+        &&& is_record(kind) && forall |at: int| #[trigger] uses(kind, name, at) ==> read(slot_at(kind, at)) && (at < fields(kind).len() && fields(kind)[at].optional ==> undefined)
+        &&& !named(fields(kind), name) ==> undefined
     }
-    spec fn columns(&self,r:Rows,s:Fields,mode:Input,m:Map<usize,usize>,v:Seq<Column>)->bool {
-        &&& indexed(v,m)
-        &&& forall |k:NameId| {
-            let seen=#[trigger] m.contains_key(k.at());
-            let j=m[k.at()] as int;
-            &&& seen == (present(s,k)||r.any(|p:PropertiesId|present(self.data.props(p),k)))
-            &&& if seen {
-                let c=v[j];
-                match mode {
-                    Input::Keys=> c.required_through==1 && ordered(c.data.alternatives@) && c.data.alternatives@.len()==0 && c.data.child is None && !c.readonly,
-                    Input::Types=>c.data.child is None && self.column(r,s,k,c.data.alternatives@,c.readonly,c.required_through),
-                }
-            } else {mode is Types ==> self.column(r,s,k,seq![],false,0)}
-        }
+    pub(crate) open spec fn integer_type(domain: crate::numeric::Integer) -> Ty { if domain.width() == 64 { Ty::BIGINT } else { Ty::NUMBER } }
+    pub(crate) open spec fn read_as(t: &TypeTable, slot: Ty) -> Ty { match t.look(slot) { TyKind::Integer(domain) => integer_type(domain), _ => slot } }
+    pub(crate) open spec fn answers(t: &TypeTable, arm: Ty, name: NameId, read: Ty) -> bool {
+        holds(t.look(arm), name, |slot: Ty| within(read_as(t, slot), read), read == Ty::BOTTOM || admits(read, Content::Undefined))
     }
-    pub(crate) closed spec fn product(&self,r:Rows,out:Record)->bool {
-        out.rows==r.len() && exists |m:Map<usize,usize>| #[trigger] self.columns(r,seq![],Input::Types,m,out.fields@)
+    pub(crate) open spec fn collected(t: &TypeTable, arm: Ty, name: NameId, values: Seq<Ty>, absent: Option<Absence>) -> bool {
+        &&& holds(t.look(arm), name, |slot: Ty| values.contains(read_as(t, slot)), absent == Some(Absence::Undefined))
+        &&& lists(t.look(arm), name) ==> values.len() > 0
     }
-
-    /// The continuation can observe any remaining path through recursive field types.
-    proof fn projection<A>(&self,r:Rows,out:Record,i:int,next:spec_fn(ISet<Ty>)->A)
-        requires self.product(r,out),0<=i<out.fields@.len()
-        ensures ({
-            let c=out.fields@[i];
-            let original=ISet::new(|t:Ty|r.any(|p:PropertiesId|self.yields(self.data.props(p),c.name,t)));
-            &&& out.missing(i)==r.any(|p:PropertiesId|!needed(self.data.props(p),c.name))
-            &&& next(c.data.alternatives@.to_set().to_iset())==next(original)
-        })
+    pub(crate) broadcast proof fn appended(values: Seq<Ty>, value: Ty)
+        ensures (#[trigger] values.push(value)).contains(value),
+    { assert(values.push(value)[values.len() as int] == value); }
+    pub(crate) broadcast proof fn collects(t: &TypeTable, arm: Ty, name: NameId, values: Seq<Ty>, absent: Option<Absence>, value: Ty)
+        requires #[trigger] collected(t, arm, name, values, absent),
+        ensures
+            collected(t, arm, name, values, Some(Absence::Undefined)),
+            collected(t, arm, name, #[trigger] values.push(value), absent), collected(t, arm, name, values.push(value), Some(Absence::Undefined)),
     {
-        let m=choose |m:Map<usize,usize>|self.columns(r,seq![],Input::Types,m,out.fields@);
-        let c=out.fields@[i];
-        assert(m.contains_key(c.name.at()));
-        assert(c.data.alternatives@.to_set().to_iset() =~=
-            ISet::new(|t:Ty|r.any(|p:PropertiesId|self.yields(self.data.props(p),c.name,t))));
+        assert forall |x: Ty| values.contains(x) implies #[trigger] values.push(value).contains(x) by { assert(values.push(value)[values.index_of(x)] == x); }
+    }
+    pub(crate) broadcast proof fn answered(t: &TypeTable, arm: Ty, name: NameId, values: Seq<Ty>, absent: Option<Absence>, read: Ty)
+        requires
+            #[trigger] collected(t, arm, name, values, absent),
+            forall |i: int| 0 <= i < values.len() ==> within(#[trigger] values[i], read),
+            absent == Some(Absence::Undefined) ==> read == Ty::BOTTOM || admits(read, Content::Undefined),
+        ensures #[trigger] answers(t, arm, name, read),
+    {}
+pub(crate) open spec fn lacks(f: Seq<ObjectProp>, name: NameId) -> bool { forall |j: int| 0 <= j < f.len() ==> (#[trigger] f[j]).name != name }
+/// The slot holds what the field holds. It can be absent if the field can, and code writes it if it writes the field.
+pub(crate) open spec fn covers(list: Seq<Ty>, x: ObjectProp, y: ObjectProp) -> bool { x.name == y.name && (x.optional ==> y.optional) && (y.readonly ==> x.readonly) && stores(list, x.ty, y.ty) }
+pub(crate) open spec fn placed(list: Seq<Ty>, x: ObjectProp, y: Seq<ObjectProp>) -> bool { exists |k: int| 0 <= k < y.len() && covers(list, x, #[trigger] y[k]) }
+/// The second record has a slot for each field of the first, and every other slot can be absent.
+pub(crate) open spec fn carries(list: Seq<Ty>, x: Seq<ObjectProp>, y: Seq<ObjectProp>) -> bool {
+    &&& forall |i: int| 0 <= i < x.len() ==> placed(list, #[trigger] x[i], y)
+    &&& forall |k: int| 0 <= k < y.len() && lacks(x, (#[trigger] y[k]).name) ==> y[k].optional
+}
+/// The first fields of the left record, each with what the field of that name in the right record holds.
+pub(crate) open spec fn joined(list: Seq<Ty>, x: Seq<ObjectProp>, y: Seq<ObjectProp>, n: int, f: Seq<ObjectProp>) -> bool {
+    &&& n <= f.len() && n <= x.len() && forall |i: int| #![trigger x[i]] #![trigger f[i]] 0 <= i < n ==> covers(list, x[i], f[i]) && (lacks(y, x[i].name) ==> f[i].optional)
+    &&& forall |i: int, j: int| 0 <= i < n && 0 <= j < y.len() && (#[trigger] f[i]).name == (#[trigger] y[j]).name ==> covers(list, y[j], f[i])
+}
+/// The fields of the left record and the first ones that only the right record has.
+pub(crate) open spec fn extended(list: Seq<Ty>, x: Seq<ObjectProp>, y: Seq<ObjectProp>, n: int, f: Seq<ObjectProp>) -> bool {
+    &&& joined(list, x, y, x.len() as int, f) && distinct(f)
+    &&& forall |k: int| x.len() <= k < f.len() ==> f[k].optional && exists |j: int| 0 <= j < n && #[trigger] y[j].name == (#[trigger] f[k]).name
+    &&& forall |j: int| 0 <= j < n ==> placed(list, #[trigger] y[j], f)
+}
+    pub(crate) broadcast proof fn pushed(list: Seq<Ty>, p: ObjectProp, f: Seq<ObjectProp>, q: ObjectProp)
+        ensures #[trigger] placed(list, p, f.push(q)) == (placed(list, p, f) || covers(list, p, q)),
+    {
+        assert(f.push(q)[f.len() as int] == q);
+        if placed(list, p, f) { let k = choose |k: int| 0 <= k < f.len() && covers(list, p, #[trigger] f[k]); assert(f.push(q)[k] == f[k]); }
+    }
+    pub(crate) broadcast proof fn shared(list: Seq<Ty>, x: Seq<ObjectProp>, y: Seq<ObjectProp>, n: int, f: Seq<ObjectProp>, i: int, j: int)
+        requires #[trigger] joined(list, x, y, n, f), 0 <= i < n, 0 <= j < y.len(), (#[trigger] x[i]).name == (#[trigger] y[j]).name,
+        ensures placed(list, y[j], f),
+    { assert(f[i].name == y[j].name); }
+    pub(crate) broadcast proof fn complete(list: Seq<Ty>, x: Seq<ObjectProp>, y: Seq<ObjectProp>, n: int, f: Seq<ObjectProp>)
+        requires #[trigger] extended(list, x, y, n, f), n == y.len(),
+        ensures carries(list, x, f), carries(list, y, f),
+    {
+        assert forall |i: int| 0 <= i < x.len() implies placed(list, #[trigger] x[i], f) by { assert(covers(list, x[i], f[i])); }
+        assert forall |k: int| 0 <= k < f.len() && lacks(x, (#[trigger] f[k]).name) implies f[k].optional by { if k < x.len() { assert(x[k].name == f[k].name); } }
     }
 }
 }

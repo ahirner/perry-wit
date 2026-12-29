@@ -34,7 +34,7 @@ const CLASSES: [&[Intrinsic]; 2] = [&[Intrinsic::ReaderRead], &[Intrinsic::Write
 pub(crate) fn leased(
     ctx: &Context,
     function: &FuncOp,
-    live: &pliron_control::liveness::LiveValues,
+    live: &perry_mir::LiveValues,
 ) -> HashSet<Ptr<Operation>> {
     let ops = perry_mir::operations(ctx, function);
     let mut leased = HashSet::new();

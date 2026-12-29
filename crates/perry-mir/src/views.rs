@@ -1,6 +1,5 @@
 //! Alias-preserving widening of closed aggregates with identical storage layouts.
 use crate::join::Monotone;
-use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract};
 use crate::types::{ArrayType, ByteInputType, BytesType, OptionalType, RecordType, VariantType};
 use pliron::{
@@ -13,33 +12,7 @@ use pliron::{
     utils::table::HSet,
     value::Value,
 };
-
-impl crate::movement::Layouts for Context {
-    fn promise(&self, h: TypeHandle) -> TypeHandle {
-        crate::PromiseType::get(self, h).into()
-    }
-
-    fn carrier(&self, h: TypeHandle) -> crate::Carrier<TypeHandle> {
-        crate::Carrier::of(self, h)
-    }
-
-    fn compatible(&self, a: TypeHandle, b: TypeHandle) -> bool {
-        can_widen(self, a, b)
-    }
-
-    fn member(&self, value: TypeHandle, union: TypeHandle) -> Option<usize> {
-        if !union.deref(self).is::<crate::ValueUnionType>() {
-            return None;
-        }
-        let name = crate::value_tag(self, value)?;
-        let variants = crate::variant_layout(self, union).ok()?;
-        let cases = variants.cases();
-        let i = cases
-            .binary_search_by(|(tag, _)| tag.as_str().cmp(name))
-            .ok()?;
-        (cases[i].1 == Some(value)).then_some(i)
-    }
-}
+use pliron_control::op_schema;
 
 /// Only matching record fields, array elements, and variant cases may widen their admitted states.
 /// No field is added, removed, reordered or converted to another representation.
@@ -77,10 +50,8 @@ impl Relation {
         let (a, b) = (source.deref(ctx), target.deref(ctx));
         if self == Self::Widen && a.is::<crate::ValueUnionType>() && b.is::<crate::ValueUnionType>()
         {
-            let (Ok(a), Ok(b)) = (
-                crate::variant_layout(ctx, source),
-                crate::variant_layout(ctx, target),
-            ) else {
+            let (Ok(a), Ok(b)) = (VariantType::of(ctx, source), VariantType::of(ctx, target))
+            else {
                 return false;
             };
             return a.cases().iter().all(|(tag, ty)| b.case(tag) == Some(*ty));
@@ -99,7 +70,9 @@ impl Relation {
             b.downcast_ref::<OptionalType>(),
         ) {
             let (from, to) = (a.absence(), b.absence());
-            return from.is_subset_of(to) && self.accepts(ctx, a.value(), b.value(), seen);
+            let uninhabited = self == Self::Import && a.value().deref(ctx).is::<crate::NeverType>();
+            return from.is_subset_of(to)
+                && (uninhabited || self.accepts(ctx, a.value(), b.value(), seen));
         }
         if let (Some(a), Some(b)) = (a.downcast_ref::<ArrayType>(), b.downcast_ref::<ArrayType>()) {
             return self.accepts(ctx, a.element(), b.element(), seen);
@@ -142,9 +115,6 @@ impl Relation {
             a.downcast_ref::<VariantType>(),
             b.downcast_ref::<VariantType>(),
         ) {
-            if a.labels() != b.labels() {
-                return false;
-            }
             let mut payloads = |from: Option<TypeHandle>, to: Option<TypeHandle>| match (from, to) {
                 (None, None) => true,
                 (Some(from), Some(to)) => self.accepts(ctx, from, to, seen),
@@ -190,14 +160,8 @@ fn is_tagged_result_record(ctx: &Context, fields: &[(String, TypeHandle)]) -> bo
 op_schema! {
     pub AggregateViewOp(value) -> infallible;
     name = "perry.aggregate_view";
-    format = "$0 ` : ` type($0)";
     constructors { pub new(value: Value, target: TypeHandle) => explicit(target); }
     result(ctx, value: Value): impl OutputContract = Accepts(move |ctx: &Context, target| {
         can_widen(ctx, value.get_type(ctx), target)
     });
-    error = IncompatibleLayout;
 }
-
-#[derive(Debug, thiserror::Error)]
-#[error("aggregate widening requires compatible layouts")]
-struct IncompatibleLayout;

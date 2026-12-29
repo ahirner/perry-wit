@@ -157,6 +157,9 @@ pub(crate) extern "C" fn accessor(pair: Json, write: bool) -> Json {
 /// A miss leaves key conversion, virtual properties and getter calls to ordinary lookup.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_own_data(value: Json, key: Json) -> Json {
+    if let Some((_, element)) = dense_element(value, key) {
+        return member_value(element);
+    }
     if tag(value) != OBJECT || !matches!(tag(key), STRING | SYMBOL) {
         return null_mut();
     }

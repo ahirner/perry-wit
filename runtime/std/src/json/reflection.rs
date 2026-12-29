@@ -4,11 +4,11 @@ use super::*;
 use crate::integers::{self, Integer};
 use core::cmp::Ordering;
 use core::ptr::null_mut;
+use perry_rt_sys::number::to_int32;
 use perry_rt_sys::static_text;
 use perry_rt_sys::{
     json::{function, keys, kind::*},
     layout::{descriptor, exception::*},
-    number::Number,
 };
 
 /// The value a thrown value other than an error boxes: a catch binding boxes primitive throws
@@ -101,20 +101,20 @@ fn own_properties(error: &Exception) -> Json {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_is_finite(value: Json) -> bool {
-    json_number(value).is_some_and(|n| n.as_f64().is_finite())
+    json_number(value).is_some_and(|n| n.is_finite())
 }
 
 /// `Number.isNaN`: a number that is NaN, without converting another value.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_is_nan(value: Json) -> bool {
-    json_number(value).is_some_and(|n| n.as_f64().is_nan())
+    json_number(value).is_some_and(|n| n.is_nan())
 }
 
 /// `Number.isSafeInteger`: an integer whose magnitude is at most 2^53 - 1.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_is_safe_integer(value: Json) -> bool {
     std_json_is_integer(value)
-        && json_number(value).is_some_and(|n| libm::fabs(n.as_f64()) <= 9_007_199_254_740_991.0)
+        && json_number(value).is_some_and(|n| libm::fabs(n) <= 9_007_199_254_740_991.0)
 }
 
 /// `Error.isError`: a native error, which an error's dynamic view is.
@@ -402,12 +402,25 @@ pub(crate) extern "C" fn std_json_set_function_name(func: Json, key: Json, prefi
     properties::put_member(props, name_key, name_node, member::READ_ONLY);
 }
 
+/// A function object of `kind`: 0 a function that is no constructor, 1 a constructor, 2 a
+/// class whose prototype is `shared`, 3 a generator function, which is no constructor and
+/// whose own properties are `shared` ([properties::std_json_generator_properties]),
+/// [function::BUILTIN_CONSTRUCTOR], and from [function::BUILTIN_CALL] on a built-in
+/// constructor with an arm of its own for a call.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_closure(index: u32, env: Json) -> Json {
+pub(crate) extern "C" fn std_json_closure(index: u32, env: Json, kind: u32, shared: Json) -> Json {
     let value = new_node(FUNCTION);
     unsafe {
         set_word(value, function::INDEX, index);
         set_word(value, function::ENVIRONMENT, address(env));
+        if kind == 3 {
+            set_word(value, function::PROPERTIES, address(shared));
+        } else {
+            set_word(value, function::CONSTRUCTIBLE, kind);
+        }
+    }
+    if kind == 2 {
+        function_properties(value, shared);
     }
     value
 }
@@ -529,7 +542,7 @@ pub(crate) extern "C" fn std_json_bind(
     };
     let properties = object::new_object(prototype);
     install_identity(properties, length, name);
-    let bound = std_json_closure(function::BOUND, packed);
+    let bound = std_json_closure(function::BOUND, packed, 0, null_mut());
     // SAFETY: bind has checked that its receiver is callable. No constructor
     // prototype is created for the bound function itself.
     unsafe {
@@ -604,19 +617,19 @@ pub(crate) extern "C" fn std_json_function_index(value: Json, construct: bool) -
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_number_same_value(left: f64, right: f64, signed_zero: bool) -> bool {
-    Number::Float(left).same_value(Number::Float(right), signed_zero)
+    perry_rt_sys::number::same_value(left, right, signed_zero)
 }
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_same_value(left: Json, right: Json, signed_zero: bool) -> bool {
     if let (Some(a), Some(b)) = (json_number(left), json_number(right)) {
-        a.same_value(b, signed_zero)
+        std_number_same_value(a, b, signed_zero)
     } else {
         std_json_strict_equal(left, right) != 0
     }
 }
 
-fn bigint(value: Json) -> Option<&'static Integer> {
+pub(super) fn bigint(value: Json) -> Option<&'static Integer> {
     (tag(value) == BIGINT).then(|| unsafe { &*pointer(value, 8).cast() })
 }
 
@@ -694,7 +707,14 @@ fn arithmetic(
     }
     if let Some(integer) = integer {
         match (bigint(left), bigint(right)) {
-            (Some(a), Some(b)) => return scalar_node(BIGINT, integer(a, b) as u32),
+            (Some(a), Some(b)) => {
+                let result = integer(a, b);
+                return if result.is_null() {
+                    null_mut()
+                } else {
+                    scalar_node(BIGINT, result as u32)
+                };
+            }
             (None, None) => {}
             _ => {
                 perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::MixedBigInt));
@@ -726,19 +746,21 @@ arithmetic! {
     std_json_div, std_json_div_numeric, |a, b| a / b, integers::std_bigint_div, false;
     std_json_rem, std_json_rem_numeric, |a, b| a % b, integers::std_bigint_rem, false;
     std_json_pow, std_json_pow_numeric, |base, exponent| crate::math::pow(base, exponent), integers::std_bigint_pow, false;
+    std_json_and, std_json_and_numeric, |a, b| f64::from(to_int32(a) & to_int32(b)), integers::std_bigint_and, false;
+    std_json_or, std_json_or_numeric, |a, b| f64::from(to_int32(a) | to_int32(b)), integers::std_bigint_or, false;
+    std_json_xor, std_json_xor_numeric, |a, b| f64::from(to_int32(a) ^ to_int32(b)), integers::std_bigint_xor, false;
+    std_json_shl, std_json_shl_numeric, |a, b| f64::from(to_int32(a).wrapping_shl(to_int32(b) as u32)), integers::std_bigint_shl, false;
+    std_json_shr, std_json_shr_numeric, |a, b| f64::from(to_int32(a).wrapping_shr(to_int32(b) as u32)), integers::std_bigint_shr, false;
 }
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_is_integer(value: Json) -> bool {
-    json_number(value).is_some_and(|n| {
-        let n = n.as_f64();
-        n.is_finite() && libm::trunc(n) == n
-    })
+    json_number(value).is_some_and(|n| n.is_finite() && libm::trunc(n) == n)
 }
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_to_element_bigint(value: Json) -> *const Integer {
-    if matches!(tag(value), NUMBER | INT64 | UINT64) {
+    if tag(value) == NUMBER {
         perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::NumberToBigInt));
         return core::ptr::null();
     }
@@ -759,7 +781,7 @@ pub(crate) extern "C" fn std_json_to_bigint(value: Json) -> *const crate::intege
             perry_rt_sys::raise_static!(crate::runtime::SYNTAX_ERROR, "Invalid BigInt string");
             return core::ptr::null();
         }
-        NUMBER | BOOLEAN | INT64 | UINT64 => {
+        NUMBER | BOOLEAN => {
             return crate::integers::std_bigint_from_number(unsafe { std_json_to_number(value) });
         }
         _ => {}
@@ -779,13 +801,13 @@ fn order(left: Json, right: Json, integer: impl Fn(&Integer, Json) -> Option<Ord
     } else if tag(left) == STRING && tag(right) == STRING {
         Some(unsafe { perry_rt_sys::string_order(left, right) })
     } else {
-        order_number(left).order(order_number(right))
+        order_number(left).partial_cmp(&order_number(right))
     };
     order.map_or(f64::NAN, |ord| f64::from(ord as i8))
 }
 
-fn order_number(value: Json) -> Number {
-    json_number(value).unwrap_or_else(|| Number::Float(unsafe { std_json_to_number(value) }))
+fn order_number(value: Json) -> f64 {
+    json_number(value).unwrap_or_else(|| unsafe { std_json_to_number(value) })
 }
 
 #[unsafe(no_mangle)]
@@ -819,12 +841,7 @@ pub(crate) extern "C" fn std_json_strict_equal(left: Json, right: Json) -> u32 {
     unsafe {
         u32::from(match class {
             Some(ValueClass::Null | ValueClass::Undefined) => true,
-            Some(ValueClass::Number) => {
-                json_number(left)
-                    .unwrap()
-                    .order(json_number(right).unwrap())
-                    == Some(Ordering::Equal)
-            }
+            Some(ValueClass::Number) => json_number(left) == json_number(right),
             Some(ValueClass::Boolean) => word(left, 8) == word(right, 8),
             Some(ValueClass::String) => perry_rt_sys::string_order(left, right).is_eq(),
             Some(ValueClass::BigInt) => {
@@ -846,14 +863,15 @@ pub(crate) extern "C" fn std_json_to_exception(value: Json) -> *mut u8 {
     if value.is_null() {
         return perry_rt_sys::exception_value(TAG_UNDEFINED, 0);
     }
-    if let Some(number) = json_number(value) {
-        return perry_rt_sys::exception_value(TAG_NUMBER, number.as_f64().to_bits());
-    }
     let (tag, bits) = unsafe {
         match word(value, 0) {
             EXCEPTION => return pointer(value, 8),
             NULL => (TAG_NULL, 0),
             BOOLEAN => (TAG_BOOLEAN, word(value, 8) as u64),
+            NUMBER => {
+                // SAFETY: this node holds a numeric payload.
+                (TAG_NUMBER, *value.add(8).cast::<u64>())
+            }
             STRING => (TAG_STRING, std_json_to_string(value) as usize as u64),
             BIGINT => (TAG_BIGINT, u64::from(word(value, 8))),
             _ => (TAG_JSON, value as usize as u64),
@@ -934,8 +952,7 @@ pub(crate) extern "C" fn std_json_primitive_string(value: Json, primitive: Json)
 pub(crate) fn primitive_text(value: Json) -> Option<*mut u8> {
     let value = std_json_primitive_value(value);
     if let Some(number) = json_number(value) {
-        let (tag, bits) = number.into_numeric();
-        return Some(crate::number::std_number_to_string(tag, bits));
+        return Some(crate::number::text(number));
     }
     unsafe {
         Some(match tag(value) {
@@ -954,21 +971,28 @@ pub(crate) fn primitive_text(value: Json) -> Option<*mut u8> {
 }
 
 #[unsafe(export_name = "std_json_box")]
-pub(super) extern "C" fn box_slot(bits: u64, tag: i32, desc: *mut u8) -> Json {
+pub(super) extern "C" fn box_slot(bits: u64, desc: *mut u8) -> Json {
     let flags = address(desc) & descriptor::ABSENCE_MASK;
     unsafe {
         let (kind, repr) = descriptor::header(address(desc));
         let desc = node(address(desc) & descriptor::SCHEMA_MASK as u32);
-        let value = descriptor::NativeValue { bits, tag }.normalized(repr);
-        let bits = value.bits;
-        if let Some(absent) = value.absence(repr, flags) {
+        let bits = repr.normalize(bits);
+        if let Some(absent) = repr.absence(bits, flags) {
             return match absent {
                 descriptor::Absent::Null => new_node(NULL),
                 descriptor::Absent::Undefined | descriptor::Absent::Omitted => null_mut(),
             };
         }
-        if let Some(value) = value.number(repr) {
-            return numeric_node(value);
+        if let descriptor::Repr::Integer(domain) = repr
+            && domain.bits() == 64
+        {
+            let integer = perry_rt_sys::new_integer(bits, domain.signed());
+            let value = scalar_node(BIGINT, address(integer.cast()));
+            set_word(value, DECLARED_INTEGER, 1);
+            return value;
+        }
+        if let Some(number) = repr.number(bits) {
+            return std_json_from_number(number);
         }
         match kind {
             descriptor::BOOLEAN => scalar_node(BOOLEAN, bits as u32),
@@ -994,12 +1018,8 @@ pub(super) extern "C" fn box_slot(bits: u64, tag: i32, desc: *mut u8) -> Json {
             | descriptor::JSON_DATE => native_view(bits as u32, address(desc)),
             descriptor::JSON_VALUE => node(bits as u32),
             descriptor::JSON_BIGINT => scalar_node(BIGINT, bits as u32),
-            descriptor::JSON_VALUE_UNION => {
-                let value = node(bits as u32);
-                view::variant_case(value, desc).map_or(null_mut(), |case| {
-                    box_slot(*value.add(8).cast::<u64>(), 0, pointer(case, 4))
-                })
-            }
+            descriptor::JSON_VALUE_UNION => view::union_case(desc, bits)
+                .map_or(null_mut(), |case| box_slot(bits, pointer(case, 4))),
             descriptor::EXCEPTION => std_json_from_exception(node(bits as u32)),
             code if perry_rt_sys::layout::ElementKind::from_descriptor(code).is_some() => {
                 native_view(bits as u32, address(desc))

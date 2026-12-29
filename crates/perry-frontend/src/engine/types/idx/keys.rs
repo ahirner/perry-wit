@@ -4,6 +4,10 @@ pub(super) mod sealed {
     pub(crate) trait MintIdx: Idx {
         fn from_usize(n: usize) -> Self;
     }
+    pub(crate) trait MintSpan: Copy + Eq {
+        fn from_range(start: usize, len: usize) -> Self;
+        fn range(self) -> std::ops::Range<usize>;
+    }
 }
 
 pub(crate) trait Idx: Copy + Eq {
@@ -26,7 +30,7 @@ macro_rules! id_type {
             // Byte alignment lets a tagged ID carry its discriminant without padding.
             #[repr(Rust, packed)]
             #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
-            pub(crate) struct $name(pub(crate) u32);
+            pub(crate) struct $name(pub(super) u32);
             impl Idx for $name {
                 fn raw(self) -> u32 { self.0 }
             }
@@ -40,4 +44,43 @@ macro_rules! id_type {
     };
 }
 
-id_type!(Ty, TemplateId, NameId, PropertiesId, TypeListId, LocalIdx,);
+id_type!(
+    ExprIdx,
+    DeclaredId,
+    Ty,
+    TemplateId,
+    InstanceId,
+    ClassInstId,
+    LocId,
+    ObjectId,
+    OriginId,
+    InventoryId,
+    TransferId,
+    SubstitutionId,
+    SetImageId,
+    ProjectionId,
+    EdgeId,
+    InvocationId,
+    OriginSetId,
+    WordId,
+    NameId,
+    PropertiesId,
+    CasesId,
+    TypeListId,
+    LocalIdx,
+    BoxedId,
+    DispatcherId,
+    TimerId,
+    ArmsId,
+);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct ObjectProp {
+    pub(crate) name: NameId,
+    pub(crate) ty: Ty,
+    pub(crate) optional: bool,
+    pub(crate) readonly: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct ClassId(pub(crate) u32);

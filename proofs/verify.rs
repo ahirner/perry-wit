@@ -3,96 +3,108 @@
 #![allow(dead_code, unused_imports)]
 
 macro_rules! checked {
-    ($name:ident, $($file:expr),+) => {
+    ($name:ident, $($file:literal),+) => {
         #[vstd::prelude::verus_verify]
         #[verifier::loop_isolation(false)]
         mod $name { use vstd::{prelude::*, std_specs::iter::IteratorSpec as _}; $(include!($file);)+ }
     };
 }
 
-macro_rules! modules {
-    ($root:literal, $($name:ident),+) => {$(
-        checked!($name, concat!($root,stringify!($name),".rs"),concat!(stringify!($name),".rs"));
-    )+};
-}
-
 extern crate self as perry_mir;
-extern crate self as perry_hir;
-extern crate self as perry_input;
-extern crate self as perry_contract;
-checked!(names, "../crates/perry-contract/src/names/case.rs","names.rs");
-#[path = "hir.rs"] mod ir;
-use reference::{Access, MemberKey, Reference};
-checked!(binding,"../crates/perry-input/src/binding.rs");
-pub use binding::Binding;
-checked!(operation, "../crates/perry-input/src/operation.rs");
-pub use operation::{Math,Routine,Stream};
-pub use ir::LocalDeclaration;
-checked!(reference, "../crates/perry-input/src/hir_compat/reference.rs", "reference.rs");
 extern crate self as pliron;
 use crate as engine;
 use crate as solve;
 
 mod adapters;
-checked!(kind, "../crates/perry-frontend/src/engine/types/idx/observe.rs", "kind.rs");
-modules!("../crates/perry-frontend/src/engine/types/", values, unions, representation, choice, records);
-
-
-
-modules!("../crates/perry-frontend/src/engine/", postings, construction);
-checked!(literal, "../crates/perry-frontend/src/engine/types/context.rs", "context.rs");
 mod law;
-#[vstd::prelude::verus_verify] mod requests;
-#[vstd::prelude::verus_verify] mod quotient;
-checked!(relation, "../crates/perry-frontend/src/engine/relation.rs", "relations.rs");
 use adapters::*;
-use relation::{Slot,OriginId,InstanceId};
-use records::{Cell,Record};
-use carrier::Carrier;
-mod types { pub(crate) use crate::{numeric::Integer,adapters::*,carrier::Carrier,TyKind,records::{Cell,Child,Columns,Record},literal::{Fields,Filter},representation::Label,choice::{Body,Checked,Need,Decision,Projection,Recipes,Storage,Access,Site},unions::extend as extend_types}; }
+mod types { pub(crate) use crate::{adapters::*, dense::materialize, form::{Layout, TyKind}, TypeTable}; }
+mod shapes { pub(crate) use crate::adapters::TypeName; }
+mod source { pub(crate) use crate::adapters::ClassId; }
 use vstd::prelude::verus;
 verus! {
 pub open spec fn work() -> bool { !cfg!(ignore_work) }
 pub open spec fn space() -> bool { !cfg!(ignore_space) }
 }
 
-checked!(conversion,"../runtime/abi/src/conversion.rs","conversion.rs");
+checked!(index, "../runtime/abi/src/json/index.rs", "index.rs");
+use index::{array_index, array_position};
 checked!(join, "../runtime/abi/src/join.rs", "join.rs");
-checked!(domain, "../crates/perry-mir/src/domain.rs", "domain.rs");
-checked!(capture, "../crates/perry-mir/src/capture.rs", "capture.rs");
-checked!(movement, "../crates/perry-mir/src/movement.rs", "movement.rs");
-checked!(site, "../crates/perry-mir/src/site.rs", "site.rs");
-modules!("../crates/perry-frontend/src/engine/solve/", bindings, property, member, index, fact, dependencies, arguments, projection, issue, lexical, instances, agenda, packet, transfer, kernel);
+checked!(execution, "../crates/perry-frontend/src/narrowing/execution.rs", "execution.rs");
+use execution::{Delivery, Execution};
+checked!(events, "../crates/perry-frontend/src/engine/solve/events.rs");
+use events::Reader;
+checked!(property, "../crates/perry-frontend/src/engine/solve/property.rs", "property.rs");
 use property::{Part, Property, Provenance};
-use transfer::Reader;
-checked!(worklist, "../crates/perry-mir/src/worklist.rs", "worklist.rs");
-use property::Value;
-checked!(root, "../crates/perry-frontend/src/engine/solve/root.rs","root.rs");
-
-
-checked!(arithmetic, "../crates/perry-frontend/src/engine/solve/arithmetic.rs");
-checked!(body, "../crates/perry-frontend/src/engine/solve/body.rs");
+type Key = (Part, Property);
+#[verifier::loop_isolation(false)]
+mod dense {
+    use vstd::{prelude::*, std_specs::iter::IteratorSpec as _};
+    include!("../crates/perry-frontend/src/engine/types/idx/dense.rs");
+    include!("dense.rs");
+}
+checked!(subscriptions, "../crates/perry-frontend/src/engine/solve/subscriptions.rs", "subscriptions.rs");
+checked!(rows, "../crates/perry-frontend/src/engine/plans/rows.rs", "rows.rs");
+checked!(function_ids, "../crates/perry-frontend/src/engine/function_ids.rs", "function_ids.rs");
+checked!(scheduling, "../crates/perry-frontend/src/engine/solve/scheduling.rs", "scheduling.rs");
+use scheduling::Worklist;
+mod sites { pub(crate) use crate::adapters::Invocation; pub(crate) type Actuals<'a> = crate::adapters::Supplied<'a, crate::property::Value>; }
+mod facts { pub(crate) use crate::subscriptions::Subscriptions; }
+checked!(transfer, "../crates/perry-frontend/src/engine/solve/origins/inventory/transfer.rs", "transfer.rs");
 
 checked!(numeric, "../runtime/abi/src/layout/numeric.rs", "numeric.rs");
 use numeric::{Integer, Interval};
+checked!(range, "../runtime/abi/src/layout/range.rs", "range.rs");
+use range::Range;
+use property::Value;
+use events::Fact;
+type Facts = adapters::Facts<locations::Locations, Fact>;
+checked!(locations, "../crates/perry-frontend/src/engine/solve/locations.rs", "locations.rs");
+mod lower { pub(crate) use crate::adapters::lowering::*; checked!(objects, "../crates/perry-frontend/src/lower/objects.rs"); }
 mod heap { pub(crate) type ObjectId = u32; }
-checked!(state, "../crates/perry-mir/src/facts/state.rs");
+mod value {
+    use crate::requirements::Demand;
+    use vstd::prelude::*;
+    verus! {
+    #[derive(Clone, Copy, PartialEq, Eq, StructuralEq)]
+    pub(crate) struct ValueFacts { pub(crate) domain: u64, pub(crate) shape: u64 }
+    impl ValueFacts { pub(crate) fn parameter(self) -> Self returns (ValueFacts { domain: 0, ..self }) { Self { domain: 0, ..self } } }
+    pub(crate) struct ValueState { pub(crate) facts: ValueFacts, pub(crate) demand: Demand }
+    impl ValueState {
+        pub(crate) fn facts(&self) -> ValueFacts returns self.facts { self.facts }
+        pub(crate) fn demand(&self) -> Demand returns self.demand { self.demand }
+    }
+    }
+}
 checked!(implementations, "../src/link/implementations.rs", "implementations.rs");
-checked!(binary, "../crates/perry-mir/src/binary.rs");
-checked!(precision, "../crates/perry-mir/src/facts/precision.rs", "precision.rs");
-checked!(demand, "../crates/perry-mir/src/facts/demand.rs", "demand.rs");
 checked!(requirements, "../crates/perry-mir/src/facts/requirements.rs", "requirements.rs");
+checked!(slack, "../crates/perry-mir/src/ranges/slack.rs", "slack.rs");
 
 checked!(json, "../runtime/abi/src/json/tags.rs");
 use json::{Absent, ValueClass};
-checked!(wide, "../crates/perry-codegen/src/boundary/wide.rs", "wide.rs");
 checked!(native, "../runtime/abi/src/layout/native.rs", "native.rs");
+use native::dense_indices;
+checked!(keys, "../crates/perry-mir/src/attrs/keys.rs", "keys.rs");
 checked!(ephemeron, "../runtime/abi/src/ephemeron.rs", "ephemeron.rs");
-checked!(absence, "../crates/perry-mir/src/absence.rs", "absence.rs");
+checked!(absence, "../crates/perry-mir/src/attrs/absence.rs", "absence.rs");
 use absence::Absence;
-checked!(carrier, "../crates/perry-mir/src/types/carrier.rs", "carrier.rs");
+checked!(carrier, "../crates/perry-mir/src/optional/carrier.rs", "carrier.rs");
 checked!(record, "../crates/perry-mir/src/json_copy/record.rs", "record.rs");
-
+checked!(shape, "../crates/perry-mir/src/regex/shape.rs", "shape.rs");
+use shape::RegexShape;
+checked!(catalog, "../crates/perry-mir/src/types/kinds/catalog.rs");
+use catalog::ValueKind;
+checked!(form, "../crates/perry-frontend/src/engine/types/idx/form.rs", "form.rs");
+use form::{Layout, TyKind};
+type TypeTable = adapters::Table<TyKind>;
+checked!(fields, "../crates/perry-frontend/src/engine/types/fields.rs", "fields.rs");
+checked!(unions, "../crates/perry-frontend/src/engine/types/unions.rs", "unions.rs");
+checked!(algebra, "../crates/perry-frontend/src/engine/types/algebra.rs", "algebra.rs");
+checked!(joins, "../crates/perry-frontend/src/engine/types/joins.rs", "joins.rs");
+checked!(arguments, "../crates/perry-frontend/src/engine/types/arguments.rs", "arguments.rs");
+checked!(slots, "../crates/perry-frontend/src/engine/types/slots.rs", "slots.rs");
+checked!(storage, "../crates/perry-frontend/src/engine/types/storage.rs", "storage.rs");
+checked!(records, "../crates/perry-frontend/src/engine/types/records.rs", "records.rs");
 mod properties {
     use crate::adapters::heap_reads::*;
     checked!(holder, "../runtime/std/src/json/properties/holder.rs", "holder.rs");

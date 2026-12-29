@@ -1,0 +1,130 @@
+//! Signatures for promise handles and specialized runtime helpers.
+use super::InstancePlanner;
+use crate::engine::solve::{HelperId, Instance, Settler};
+use crate::engine::types::Ty;
+use crate::engine::{NativeBody, NativeFunction, NativeParam};
+use perry_wit_diagnostics::Result;
+
+impl<'h> InstancePlanner<'h, '_, '_> {
+    pub(super) fn promise_handle_function(&mut self, inst: &Instance, body: Settler) -> Result<()> {
+        let identity = inst.identity();
+        self.environment(identity)?;
+        let mut params = vec![NativeParam::Environment(identity)];
+        if let [ty] = self.types.tuple_slice(inst.args) {
+            params.push(NativeParam::Value(*ty));
+        }
+        self.native.push((
+            inst.emitted_func_id,
+            NativeFunction {
+                name: inst.emitted_name.clone(),
+                params,
+                result: Ty::VOID,
+                is_async: false,
+                body: NativeBody::Settle(body),
+            },
+        ));
+        Ok(())
+    }
+
+    pub(super) fn prepare_helper(&mut self, id: HelperId) -> Result<()> {
+        let fid = self.function_ids.assign(None)?;
+        self.plans.targets.helpers.insert(id, fid);
+        let helpers = &self.solved.helpers;
+        let function = |label: &str, params, result, is_async, body| NativeFunction {
+            name: format!("__{label}_{fid}"),
+            params,
+            result,
+            is_async,
+            body,
+        };
+        let native = match id {
+            HelperId::Boxed => function(
+                "dynamic_call",
+                vec![
+                    NativeParam::Value(Ty::DYNAMIC),
+                    NativeParam::Value(Ty::DYNAMIC),
+                    NativeParam::Value(Ty::DYNAMIC_ARRAY),
+                    NativeParam::Value(Ty::BOOLEAN),
+                ],
+                Ty::DYNAMIC,
+                false,
+                NativeBody::BoxedDispatcher,
+            ),
+            HelperId::Resume => function(
+                "generator_resume",
+                vec![
+                    NativeParam::Value(Ty::DYNAMIC),
+                    NativeParam::Value(Ty::NUMBER),
+                    NativeParam::Value(Ty::NUMBER),
+                    NativeParam::Value(Ty::DYNAMIC),
+                ],
+                Ty::DYNAMIC,
+                false,
+                NativeBody::GeneratorResume,
+            ),
+            HelperId::Dispatcher(id) => {
+                let dispatch = helpers.dispatchers[id];
+                let args = self
+                    .types
+                    .runtime_arguments(dispatch.arg_tys, &self.solved.escaping_env_templates);
+                let params = std::iter::once(dispatch.callee_ty)
+                    .chain(dispatch.recv_ty)
+                    .map(NativeParam::Value)
+                    .chain(args.map(|(index, ty)| {
+                        let position = 1 + usize::from(dispatch.recv_ty.is_some()) + index;
+                        if dispatch.spread == Some(index) {
+                            NativeParam::Rest { position, ty }
+                        } else {
+                            NativeParam::Argument { position, ty }
+                        }
+                    }))
+                    .collect();
+                let result = dispatch.result;
+                let erased =
+                    matches!(result, Ty::BOTTOM | Ty::NEVER) || self.is_zero_sized_func(result);
+                let is_async = self.solved.dispatch_arms[dispatch.arms]
+                    .iter()
+                    .all(|arm| self.index.view(arm.identity.template).is_async);
+                if let Some(&offset) = helpers.offsets.get(&id) {
+                    self.locations.record_instantiation(
+                        format!("__dispatch_{fid}"),
+                        "dispatch".into(),
+                        offset,
+                        None,
+                    );
+                }
+                function(
+                    "dispatch",
+                    params,
+                    if erased { Ty::VOID } else { result },
+                    is_async,
+                    NativeBody::Dispatcher(dispatch),
+                )
+            }
+            HelperId::Timer(id) => {
+                let timer = helpers.timers[id];
+                let mut params = vec![NativeParam::Value(Ty::TIMER)];
+                params.extend(
+                    self.types
+                        .tuple_slice(timer.inputs)
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, _)| *index != 0 || timer.cb_call.needs_value())
+                        .map(|(index, &ty)| NativeParam::Argument {
+                            position: index + 1,
+                            ty,
+                        }),
+                );
+                function(
+                    "timer",
+                    params,
+                    Ty::VOID,
+                    true,
+                    NativeBody::Timer(timer.schedule, timer.cb_call),
+                )
+            }
+        };
+        self.native.push((fid, native));
+        Ok(())
+    }
+}

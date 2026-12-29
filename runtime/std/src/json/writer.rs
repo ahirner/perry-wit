@@ -1,27 +1,17 @@
 //! ECMAScript serialization of graph nodes and native storage views.
 use super::*;
 use crate::runtime::Buffer;
-use perry_rt_sys::{json::MAX_DEPTH, number::format_integer};
+use perry_rt_sys::json::MAX_DEPTH;
 
-pub(super) fn append_number(text: &mut Buffer, number: Number) {
-    let (magnitude, negative) = match number {
-        Number::Float(number) => {
-            if let Some(bits) = descriptor::json_float(number.to_bits()) {
-                let mut digits = [0; 40];
-                text.extend_from_slice(crate::runtime::number_format(
-                    f64::from_bits(bits),
-                    &mut digits,
-                ));
-            } else {
-                text.extend_from_slice(b"null");
-            }
-            return;
-        }
-        Number::Signed(value) => (value.unsigned_abs(), value < 0),
-        Number::Unsigned(value) => (value, false),
-    };
-    let mut digits = [0; 66];
-    text.extend_from_slice(format_integer(magnitude, negative, 10, &mut digits));
+pub(super) fn append_number(text: &mut Buffer, number: f64) {
+    if let Some(bits) = descriptor::json_float(number.to_bits()) {
+        text.extend_from_slice(crate::runtime::number_format(
+            f64::from_bits(bits),
+            &mut [0; 40],
+        ));
+    } else {
+        text.extend_from_slice(b"null");
+    }
 }
 
 /// Append a JSON string literal, quotes included.
@@ -67,6 +57,15 @@ pub(super) unsafe fn write_scalar(text: &mut Buffer, value: *mut u8) -> Option<b
             b"false"
         }),
         STRING => quote(text, value),
+        BIGINT if unsafe { word(value, DECLARED_INTEGER) } != 0 => {
+            let integer = reflection::bigint(value)?;
+            text.extend_from_slice(perry_rt_sys::number::format_integer(
+                integer.magnitude,
+                integer.negative != 0,
+                10,
+                &mut [0; 66],
+            ));
+        }
         BIGINT => {
             perry_rt_sys::raise_static!(TYPE_ERROR, "Do not know how to serialize a BigInt");
             return Some(false);
@@ -175,8 +174,8 @@ fn value_text(text: &mut Buffer, value: Json) -> bool {
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_stringify(bits: u64, tag: i32, schema: *mut u8) -> *mut u8 {
-    serialize(reflection::box_slot(bits, tag, schema))
+pub(crate) extern "C" fn std_json_stringify(bits: u64, schema: *mut u8) -> *mut u8 {
+    serialize(reflection::box_slot(bits, schema))
 }
 
 fn serialize(value: Json) -> *mut u8 {

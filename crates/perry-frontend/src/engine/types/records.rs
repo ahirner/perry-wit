@@ -1,241 +1,196 @@
-use super::Idx;
-use super::{NameId, ObjectProp, PropertiesId, Ty, TypeTable, unions};
-use crate::engine::{HashMap, relation::OriginId};
+use super::{
+    Layout, NameId, ObjectProp, PropertiesId, Ty, TyKind, TypeTable, arguments::element, fields,
+};
+use perry_mir::Absence;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
-pub(crate) struct Child {
-    pub(crate) origin: OriginId,
-    pub(crate) ty: Ty,
-}
-
-pub(crate) struct Cell {
-    alternatives: Vec<Ty>,
-    child: Option<Child>,
+/// How code reads a named member of a record, or of any record of a union.
+pub(in crate::engine) enum Read {
+    Field(Ty),
+    Absent,
+    /// A prototype or a write can supply what the slots lack.
+    Supplied,
+    /// Another object than a record or a dictionary can be read.
+    Foreign,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Cell {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out@.to_set()==self@.0))]
-    pub(crate) fn alternatives(&self) -> &[Ty] {
-        &self.alternatives
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures forall |c:Child| Some(c)==out <==>
-        (!self@.1.contains(None) && #[trigger] self@.1.contains(Some(c)))))]
-    pub(crate) fn child(&self) -> Option<Child> {
-        if self.alternatives.is_empty() {
-            None
+impl Ty {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns integer_type(domain)))]
+    pub(crate) fn integer_value(domain: perry_mir::Integer) -> Self {
+        if domain.bits() == 64 {
+            Self::BIGINT
         } else {
-            self.child
-        }
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.valid(),out@==empty()))]
-    pub(crate) fn new() -> Self {
-        Self {
-            alternatives: Vec::new(),
-            child: None,
-        }
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(requires old(self).valid(),terms@.len()>0,
-        ensures final(self).valid(),final(self)@==join(old(self)@,terms@.to_set(),child)))]
-    pub(crate) fn include(&mut self, terms: &[Ty], child: Option<Child>) {
-        if self.alternatives.is_empty() {
-            self.child = child;
-        } else if self.child != child {
-            self.child = None;
-        }
-        unions::extend(&mut self.alternatives, terms);
-        proof_decl! {
-            assert(terms@.to_set().contains(terms@[0]));
-            assert(self.alternatives@.to_set().contains(terms@[0]));
-            assert(self.alternatives@.len()>0);
-            assert(self@.1 =~= join(old(self)@,terms@.to_set(),child).1);
+            Self::NUMBER
         }
     }
 }
 
-pub(crate) struct Column {
-    name: NameId,
-    data: Cell,
-    pub(crate) readonly: bool,
-    required_through: usize,
-}
-
-impl Column {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out@==self.profile()))]
-    pub(crate) fn cell(&self) -> &Cell {
-        &self.data
-    }
-    #[cfg_attr(verus_keep_ghost,verus_spec(returns self.key()))]
-    pub(crate) fn name(&self) -> NameId {
-        self.name
-    }
-}
-
-pub(crate) struct Record {
-    pub(crate) fields: Vec<Column>,
-    pub(crate) rows: usize,
-}
-
-pub(crate) struct Columns {
-    fields: Vec<Column>,
-    positions: HashMap<usize, usize>,
-}
-
-#[derive(Clone, Copy)]
-enum Input {
-    Keys,
-    Types,
-}
-
-impl Columns {
-    #[cfg_attr(verus_keep_ghost, verus_spec(ok=>requires old(self).valid(),terms@.len()>0,
-        ensures ok==old(self).has(key),final(self).valid(),
-          forall |n| #[trigger] final(self).has(n)==old(self).has(n) &&
-              final(self).values(n)==if n==key && ok {join(old(self).values(n),terms@.to_set(),child)} else {old(self).values(n)}
-    ))]
-    pub(crate) fn write(&mut self, key: NameId, terms: &[Ty], child: Option<Child>) -> bool {
-        let Some(&j) = self.positions.get(&key.index()) else {
-            return false;
-        };
-        let col = &mut self.fields[j];
-        col.data.include(terms, child);
-        proof_decl! {
-            assert forall |n:NameId| #[trigger] self.has(n) implies self.values(n)==
-                if n==key {join(old(self).values(n),terms@.to_set(),child)} else {old(self).values(n)} by {
-                if n==key {assert(self.values(n) =~= join(old(self).values(n),terms@.to_set(),child));}
-            }
-        }
-        true
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),ensures
-        out matches Some(row) ==> row.exact(|n|self.has(n),|n|self.values(n)),
-        out.is_some()==(forall |n| #[trigger] self.has(n) ==> self.values(n).0!=Set::<Ty>::empty())
-    ))]
-    pub(crate) fn finish(self) -> Option<Record> {
-        if let Some(_i) = self.fields.iter().position(
-            #[cfg_attr(verus_keep_ghost, verus_spec(missing=>ensures missing==(c.data.alternatives@.len()==0)))]
-            |c:&Column| ->bool {c.data.alternatives.is_empty()}
-        ) {
-            proof_decl! {
-                let ghost n=self.fields@[_i as int].name;
-                assert(self.has(n)); assert(self.values(n)==empty());
-            }
-            return None;
-        }
-        let row = Record {
-            fields: self.fields,
-            rows: 1,
-        };
-        proof_decl! {
-            assert forall |n:NameId| #[trigger] self.has(n) implies self.values(n).0!=Set::<Ty>::empty() by {
-                let v=self.fields@[self.positions@[n.at()] as int].data.alternatives@;
-                assert(v.len()>0); assert(v.contains(v[0])); assert(self.values(n).0.contains(v[0]));
-            }
-            assert(indexed(row.fields@,self.positions@));
-            assert forall |n:NameId| #[trigger] row.has(n)==self.has(n) by {
-                if self.has(n) {assert((|c:Column| c.key()==n)(row.fields@[self.positions@[n.at()] as int]));}
-            }
-            assert(row.exact(|n|self.has(n),|n|self.values(n)));
-        }
-        Some(row)
-    }
-}
-
-impl Record {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires i<self.width(),ensures out==self.missing(i as int)))]
-    pub(crate) fn optional(&self, i: usize) -> bool {
-        self.fields[i].required_through < self.rows
-    }
-}
-
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl TypeTable {
-    #[cfg_attr(verus_keep_ghost, verus_spec(p=>ensures final(self).spelling(p.name)==vstd::utf8::encode_utf8(crate::names::spelling(name@,false).0),
-        p.ty==ty,p.optional==optional,!p.readonly))]
-    pub(super) fn wit_field(&mut self, name: &str, ty: Ty, optional: bool) -> ObjectProp {
-        let name = self.intern_name(&perry_contract::names::to_camel_case(name));
-        ObjectProp {
-            name,
-            ty,
-            optional,
-            readonly: false,
+    /// The current layout of an object, or the layout that a type without a location describes.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match out { Some(layout) => self.look(ty) == TyKind::Layout(layout), None => !(self.look(ty) is Layout) }))]
+    pub(crate) fn layout(&self, ty: Ty) -> Option<Layout> {
+        match self.kind(ty) {
+            TyKind::Layout(layout) => Some(layout),
+            _ => None,
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures self.product(shapes@,out)))]
-    pub(crate) fn merge_records(&self, shapes: &[PropertiesId]) -> Record {
-        let columns = self.collect_columns(shapes, Input::Types);
-        let row = Record {
-            fields: columns.fields,
-            rows: shapes.len(),
-        };
-        proof_decl! { assert(self.columns(shapes@,seq![],Input::Types,columns.positions@,row.fields@)); assert(self.product(shapes@,row)); }
-        row
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.initial(self.data.props(shape))))]
-    pub(crate) fn initial_columns(&self, shape: PropertiesId) -> Columns {
-        let c = self.collect_columns(std::slice::from_ref(&shape), Input::Keys);
-        proof_decl! {
-            assert(c.valid());
-            assert forall |n| #[trigger] c.has(n)==present(self.data.props(shape),n) && c.values(n)==empty() by {
-                let f=|p:PropertiesId|present(self.data.props(p),n);
-                assert(f(seq![shape][0])==f(shape));
-                assert(c.values(n)==empty());
-            }
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == record(self.look(ty))))]
+    pub(crate) fn closed_record(&self, ty: Ty) -> Option<PropertiesId> {
+        match self.layout(ty) {
+            Some(Layout::Record(props)) => Some(props),
+            _ => None,
         }
-        c
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures hash_map_inv(&out.positions),
-        self.columns(shapes@,seq![],mode,out.positions@,out.fields@)))]
-    fn collect_columns(&self, shapes: &[PropertiesId], mode: Input) -> Columns {
-        let mut positions = HashMap::<usize, usize>::default();
-        let initial = match shapes.first() {
-            Some(&p) => self.object_slice(p).len(),
-            None => 0,
-        };
-        let mut fields = Vec::<Column>::with_capacity(initial);
-        positions.reserve(initial);
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant hash_map_inv(&positions),
-            self.columns(shapes@.take(i as int),seq![],mode,positions@,fields@)))]
-        for i in 0..shapes.len() {
-            let input = self.object_slice(shapes[i]);
-            proof_decl! { assert(input@.take(0) =~= seq![]); }
-            #[cfg_attr(verus_keep_ghost, verus_spec(invariant hash_map_inv(&positions),
-                self.columns(shapes@.take(i as int),input@.take(j as int),mode,positions@,fields@)))]
-            for j in 0..input.len() {
-                let item = input[j];
-                let key = item.name;
-                let id = *positions.entry(key.index()).or_insert(fields.len());
-                if id == fields.len() {
-                    fields.push(Column {
-                        name: key,
-                        data: Cell {
-                            alternatives: Vec::new(),
-                            child: None,
-                        },
-                        readonly: false,
-                        required_through: 0,
-                    });
-                }
-                let col = &mut fields[id];
-                match mode {
-                    Input::Keys => col.required_through = 1,
-                    Input::Types => {
-                        unions::extend(&mut col.data.alternatives, self.alternatives(&item.ty));
-                        col.readonly |= item.readonly;
-                        if !item.optional && col.required_through == i {
-                            col.required_through = i + 1;
-                        }
+    /// `added` tells whether a prototype or a write can supply the member where the slots lack it.
+    #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures finds(old(self), ty, name, added, out)))]
+    pub(in crate::engine) fn read_field(&mut self, ty: Ty, name: NameId, added: bool) -> Read {
+        let mut values: Vec<Ty> = Vec::new();
+        let mut absent = None;
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int| 0 <= i < it.index@ ==> collected(self, #[trigger] alternatives(self.now(ty))[i], name, values@, absent), values@.len() > 0 ==> exists |i: int| 0 <= i < it.index@ && lists(self.look(#[trigger] alternatives(self.now(ty))[i]), name)))]
+        for &arm in self.alternatives(ty) {
+            let (slot, optional) = match self.layout(arm) {
+                Some(Layout::Record(props)) => {
+                    let fields = self.object_slice(props);
+                    match field_index(fields, 0, name) {
+                        Some(at) => (Some(fields[at].ty), fields[at].optional),
+                        None => (None, true),
                     }
                 }
+                Some(Layout::Dictionary(item)) => (Some(item), true),
+                _ => return Read::Foreign,
+            };
+            if let Some(slot) = slot {
+                values.push(match self.kind(slot) {
+                    TyKind::Integer(domain) => Ty::integer_value(domain),
+                    _ => slot,
+                });
+            }
+            if optional {
+                absent = Some(Absence::Undefined);
             }
         }
-        Columns { fields, positions }
+        if values.is_empty() {
+            return if added { Read::Supplied } else { Read::Absent };
+        }
+        let read = element(self, &values);
+        let read = fields::with_absences(self, read, absent);
+        // A slot that holds `undefined` does not tell whether the object has the member.
+        if added && self.may_be_undefined(read) {
+            return Read::Supplied;
+        }
+        Read::Field(read)
     }
+
+    /// Whether a write changes the slot at `position`. `None` stands for a key that can name any member.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures changes(self.look(object), key, position as int, out)))]
+    pub(in crate::engine) fn writes(
+        &self,
+        object: Ty,
+        key: Option<NameId>,
+        position: usize,
+    ) -> bool {
+        let props = match self.layout(object) {
+            Some(Layout::Record(props) | Layout::Instance { fields: props, .. }) => props,
+            Some(Layout::Dictionary(_)) => return position == 0,
+            _ => return false,
+        };
+        let fields = self.object_slice(props);
+        match key {
+            Some(name) => position < fields.len() && fields[position].name == name,
+            None => true,
+        }
+    }
+
+    /// The slot of a dictionary that also holds the members of a record.
+    #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures stores(final(self).objects.outgrown@, item, out), collects_fields(final(self).objects.outgrown@, props(fields), props(fields).len() as int, out), final(self).extends(old(self))))]
+    pub(in crate::engine) fn join_members(&mut self, fields: PropertiesId, item: Ty) -> Ty {
+        let mut joined = item;
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant stores(self.objects.outgrown@, item, joined), collects_fields(self.objects.outgrown@, props(fields), i as int, joined), self.extends(old(self))))]
+        for i in 0..self.object_slice(fields).len() {
+            joined = self.grow(joined, self.object_slice(fields)[i].ty);
+        }
+        joined
+    }
+
+    /// A slot for every field of either record. A field that one record lacks is optional.
+    #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires distinct(props(left)), distinct(props(right)), ensures distinct(props(out)), carries(final(self).objects.outgrown@, props(left), props(out)), carries(final(self).objects.outgrown@, props(right), props(out)), final(self).extends(old(self))))]
+    pub(in crate::engine) fn join_fields(
+        &mut self,
+        left: PropertiesId,
+        right: PropertiesId,
+    ) -> PropertiesId {
+        let mut fields: Vec<ObjectProp> = Vec::new();
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant fields.len() == i, joined(self.objects.outgrown@, props(left), props(right), i as int, fields@), self.extends(old(self))))]
+        for i in 0..self.object_slice(left).len() {
+            let field = self.object_slice(left)[i];
+            let field = match field_index(self.object_slice(right), i, field.name) {
+                Some(at) => {
+                    let other = self.object_slice(right)[at];
+                    ObjectProp {
+                        ty: self.grow(field.ty, other.ty),
+                        optional: field.optional || other.optional,
+                        readonly: field.readonly && other.readonly,
+                        ..field
+                    }
+                }
+                None => ObjectProp {
+                    optional: true,
+                    ..field
+                },
+            };
+            fields.push(field);
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant extended(self.objects.outgrown@, props(left), props(right), i as int, fields@), self.extends(old(self))))]
+        for i in 0..self.object_slice(right).len() {
+            let field = self.object_slice(right)[i];
+            if field_index(self.object_slice(left), i, field.name).is_none() {
+                fields.push(ObjectProp {
+                    optional: true,
+                    ..field
+                });
+            }
+        }
+        self.intern_properties(&fields)
+    }
+
+    /// The field of a literal after a copy of `copied`. A source that is nullish `skips` the copy.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures overlays(earlier, copied, skips, out), final(self).extends(old(self))))]
+    pub(in crate::engine) fn copied_field(
+        &mut self,
+        earlier: Option<ObjectProp>,
+        copied: ObjectProp,
+        skips: bool,
+    ) -> ObjectProp {
+        if !skips && !copied.optional {
+            return copied;
+        }
+        match earlier {
+            Some(field) => ObjectProp {
+                ty: self.join(field.ty, copied.ty),
+                optional: field.optional,
+                ..copied
+            },
+            None => ObjectProp {
+                optional: true,
+                ..copied
+            },
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(found => ensures located(fields@, name, found)))]
+pub(super) fn field_index(fields: &[ObjectProp], position: usize, name: NameId) -> Option<usize> {
+    if position != 0 && position < fields.len() && fields[position].name == name {
+        return Some(position);
+    }
+    fields.iter().position(
+        #[cfg_attr(verus_keep_ghost, verus_spec(same => ensures same == (field.name == name)))]
+        |field: &ObjectProp| -> bool { field.name == name },
+    )
 }

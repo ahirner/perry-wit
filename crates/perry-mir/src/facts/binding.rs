@@ -128,11 +128,11 @@ impl Binding {
                 self.observe(family, keys, input(before), input(after), |s| s.args.get(i));
             }
             Port::Output(i) => {
-                let output = |v: ValueState| contract.output(i, v.demand);
+                let output = |v: ValueState| contract.output(i, v.demand());
                 self.observe(family, keys, output(before), output(after), |s| {
                     s.results.get(i)
                 });
-                return Some((i, after.demand));
+                return Some((i, after.demand()));
             }
         }
         None
@@ -148,18 +148,9 @@ impl Body {
             .enumerate()
             .map(|(idx, param)| {
                 let ty = param.get_type(ctx);
-                if let Some(integer) =
-                    declared(self.declared_args(), idx).or_else(|| Integer::from_type(ctx, ty))
-                {
-                    return ArgumentDomain::Integer(integer);
-                }
-                // Unconstrained numbers stay lossless unless an async payload keeps its carrier.
-                let number = crate::types::present_type(ctx, ty);
-                if !is_async && number.deref(ctx).is::<pliron::builtin::types::FP64Type>() {
-                    ArgumentDomain::Numeric
-                } else {
-                    ArgumentDomain::Original
-                }
+                declared(self.declared_args(), idx)
+                    .or_else(|| Integer::from_type(ctx, ty))
+                    .into()
             })
             .collect();
         let res_types = self.signature.deref(ctx).res_types();
@@ -257,7 +248,7 @@ impl Solver {
             let results = operation
                 .results()
                 .enumerate()
-                .map(|(i, v)| contract.output(i, value(v).demand))
+                .map(|(i, v)| contract.output(i, value(v).demand()))
                 .collect();
             Signature { args, results }
         };

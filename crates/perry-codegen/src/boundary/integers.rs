@@ -1,58 +1,78 @@
-//! Pliron instructions for the canonical integer boundary.
+//! Exact 64-bit integer lifting and lowering across the canonical ABI boundary.
 use super::*;
-use crate::builder::Cursor;
 use perry_abi::layout::bigint;
 
-pub(super) struct Writer<'a>(pub(super) &'a mut Cursor, pub(super) &'a mut Context);
-
-impl wide::Emit for Writer<'_> {
-    type V = Value;
-    type Result = Value;
-
-    fn load(&mut self, v: Value) -> (Value, Value, Value) {
-        let Self(c, ctx) = self;
-        (
-            c.load(ctx, MemKind::I64, v, bigint::MAGNITUDE),
-            c.load(ctx, MemKind::I32, v, bigint::NEGATIVE),
-            c.load(ctx, MemKind::I32, v, bigint::EXTRA_LEN),
-        )
+impl FunctionLowering<'_, '_> {
+    pub(crate) fn lift_integer(
+        &mut self,
+        ctx: &mut Context,
+        signed: bool,
+        mir: TypeHandle,
+        raw: Value,
+    ) -> Result<Value> {
+        ensure_diag!(
+            mir.deref(ctx).is::<perry_mir::BigIntType>(),
+            codes::CONTRACT_MISMATCH,
+            "WIT 64-bit integers require TypeScript bigint; use Number(value) for an explicit lossy conversion"
+        );
+        let zero = self.i64_const(ctx, 0);
+        let negative = if signed {
+            self.num(ctx, NumOpcode::I64LtS, vec![raw, zero])
+        } else {
+            self.i32_const(ctx, 0)
+        };
+        let magnitude = self.apply_integer_sign(ctx, raw, negative);
+        let size = self.i32_const(ctx, bigint::SIZE as i32);
+        let value = self.alloc(ctx, size);
+        self.store(ctx, MemKind::I64, value, bigint::MAGNITUDE, magnitude);
+        self.store(ctx, MemKind::I32, value, bigint::NEGATIVE, negative);
+        let extra_len = self.i32_const(ctx, 0);
+        self.store(ctx, MemKind::I32, value, bigint::EXTRA_LEN, extra_len);
+        Ok(value)
     }
 
-    fn select(&mut self, test: Value, yes: u64, no: u64) -> Value {
-        let Self(c, ctx) = self;
-        let a = c.i64_const(ctx, yes);
-        let b = c.i64_const(ctx, no);
-        c.select(ctx, test, a, b)
+    pub(super) fn lower_integer(
+        &mut self,
+        ctx: &mut Context,
+        signed: bool,
+        mir: TypeHandle,
+        value: Value,
+    ) -> Result<Value> {
+        ensure_diag!(
+            mir.deref(ctx).is::<perry_mir::BigIntType>(),
+            codes::CONTRACT_MISMATCH,
+            "WIT 64-bit integers require TypeScript bigint"
+        );
+        let magnitude = self.load(ctx, MemKind::I64, value, bigint::MAGNITUDE);
+        let negative = self.load(ctx, MemKind::I32, value, bigint::NEGATIVE);
+        let invalid = if signed {
+            let max_positive = self.i64_const(ctx, i64::MAX as u64);
+            let max_negative = self.i64_const(ctx, i64::MIN as u64);
+            let limit = self.select(ctx, negative, max_negative, max_positive);
+            self.num(ctx, NumOpcode::I64GtU, vec![magnitude, limit])
+        } else {
+            negative
+        };
+        let extra_len = self.load(ctx, MemKind::I32, value, bigint::EXTRA_LEN);
+        let invalid = self.num(ctx, NumOpcode::I32Or, vec![invalid, extra_len]);
+        // An invalid canonical value cannot cross the boundary. Compiled bigint arithmetic
+        // remains outside the transport domain, so overflow is never silently truncated.
+        self.trap_if(ctx, invalid);
+        Ok(self.apply_integer_sign(ctx, magnitude, negative))
     }
 
-    fn greater(&mut self, x: Value, y: Value) -> Value {
-        self.0.num(self.1, NumOpcode::I64GtU, vec![x, y])
+    /// Trap when a 64-bit `raw` value crosses to the other signedness with its top bit set:
+    /// that value is out of range either way, so a register-held bigint is checked like a heap one.
+    pub(super) fn check_integer_signedness(&mut self, ctx: &mut Context, raw: Value) {
+        let zero = self.i64_const(ctx, 0);
+        let outside = self.num(ctx, NumOpcode::I64LtS, vec![raw, zero]);
+        self.trap_if(ctx, outside);
     }
 
-    fn high(&mut self, x: Value) -> Value {
-        let zero = self.0.i64_const(self.1, 0);
-        self.0.num(self.1, NumOpcode::I64LtS, vec![x, zero])
+    /// Continue only when `condition` is false; otherwise trap.
+    pub(super) fn trap_if(&mut self, ctx: &mut Context, condition: Value) {
+        let valid = self.enter_if(ctx, condition);
+        self.trap(ctx);
+        self.block = valid;
     }
-
-    fn either(&mut self, x: Value, y: Value) -> Value {
-        self.0.num(self.1, NumOpcode::I32Or, vec![x, y])
-    }
-
-    fn sign(&mut self, x: Value, neg: Value) -> Value {
-        crate::numeric::apply_integer_sign(self.0, self.1, x, neg)
-    }
-
-    fn write(self, x: Value, invalid: Option<Value>) -> Value {
-        if let Some(flag) = invalid {
-            trap_if(self.0, self.1, flag);
-        }
-        x
-    }
-}
-
-/// Continue only when `condition` is false; otherwise trap.
-pub(super) fn trap_if(cursor: &mut Cursor, ctx: &mut Context, condition: Value) {
-    let valid = cursor.enter_if(ctx, condition);
-    cursor.trap(ctx);
-    cursor.block = valid;
 }

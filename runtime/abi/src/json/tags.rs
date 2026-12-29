@@ -18,8 +18,6 @@ pub mod kind {
         ARRAY = 5,
         OBJECT = 6,
         EXCEPTION = 7,
-        INT64 = 9,
-        UINT64 = 10,
         VIEW = 11,
         BIGINT = 12,
         UNDEFINED = 13,
@@ -91,7 +89,6 @@ pub mod member {
 macro_rules! type_names {
     ($($raw:pat => $name:ident = $text:literal),+ $(,)?) => {
         #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-        #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
         #[repr(u32)]
         pub enum TypeOf { $($name),+ }
 
@@ -101,13 +98,11 @@ macro_rules! type_names {
         pub enum ValueClass { Null, $($name),+ }
 
         impl ValueClass {
-            #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns Self::from_tag(tag)))]
             pub fn from_tag(tag: u32) -> Option<Self> {
                 use kind::*;
                 match tag { NULL => Some(Self::Null), $($raw => Some(Self::$name),)+ _ => None }
             }
 
-            #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.type_of()))]
             pub fn type_of(self) -> TypeOf {
                 match self { Self::Null => TypeOf::Object, $(Self::$name => TypeOf::$name),+ }
             }
@@ -137,13 +132,14 @@ type_names! {
     FUNCTION => Function = "function",
     SYMBOL => Symbol = "symbol",
     BOOLEAN => Boolean = "boolean",
-    NUMBER | INT64 | UINT64 => Number = "number",
+    NUMBER => Number = "number",
     STRING => String = "string",
     BIGINT => BigInt = "bigint",
     ARRAY | OBJECT | EXCEPTION | VIEW | ITERATOR => Object = "object",
 }
 
 impl ValueClass {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.constant_truth()))]
     pub fn constant_truth(self) -> Option<bool> {
         match self {
             Self::Null | Self::Undefined => Some(false),

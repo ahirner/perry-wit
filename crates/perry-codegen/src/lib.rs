@@ -38,22 +38,16 @@ use pliron::{
 };
 use pliron_wasm::emit::{DataSegment, EmitOptions, Memory, emit_module};
 
-pub mod abi;
 mod aggregates;
 mod analysis;
 mod async_split;
-mod body;
-mod boundary;
+pub mod boundary;
 mod builder;
-mod compare;
 mod dates;
 mod exceptions;
-mod export;
 mod function;
 mod host;
-mod image;
 mod intrinsics;
-mod jobs;
 mod json;
 mod lease;
 mod memory;
@@ -61,15 +55,10 @@ mod module;
 mod numeric;
 mod ops;
 mod optional;
-mod promise;
-mod records;
 mod repr;
 mod root_frame;
 mod runtime;
-mod sentinel;
-mod slots;
 mod strings;
-mod suspend;
 mod temporal;
 mod values;
 mod variants;
@@ -95,9 +84,9 @@ pub enum Exports {
     Canonical {
         /// Test-only forced collection and reclamation poisoning at existing safe points.
         memory_checks: bool,
-        exports: Vec<crate::abi::Export>,
+        exports: Vec<boundary::Export>,
         imports: std::collections::HashSet<String>,
-        bindings: Vec<crate::abi::Import>,
+        bindings: Vec<boundary::Import>,
         resources: perry_contract::ResourceDefinitions,
     },
 }
@@ -115,6 +104,7 @@ pub enum BoxedElements {
 pub struct RuntimeFeatures {
     pub error_views: bool,
     pub boxed_elements: BoxedElements,
+    pub bigints: bool,
     pub user_prototypes: bool,
     pub builtin_tags: bool,
     pub unpaired_surrogates: bool,
@@ -146,7 +136,7 @@ pub fn compile(
         verify_after_all: cfg!(debug_assertions),
         ..PMConfig::default()
     });
-    for function in pliron_control::functions(wasm.get_operation(), ctx) {
+    for function in perry_mir::functions(wasm.get_operation(), ctx) {
         let op = function.get_operation();
         while cleanup.run(op, ctx, &mut local).to_diag(ctx)?.ir_changed == IRStatus::Changed {}
         // Resuming an `await` inside a loop enters the loop at a second block.

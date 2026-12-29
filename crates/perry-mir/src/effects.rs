@@ -1,9 +1,8 @@
 //! Runtime capabilities and transitive effects shared by optimization and ProgramFacts.
 use crate::{
-    Allocation,
     calls::{CallGraph, is_async},
     collections::StringConstOp,
-    semantics::{Mutation, OperationKind, PrimitiveSemantics},
+    semantics::{OperationKind, PrimitiveSemantics},
 };
 use pliron::{
     builtin::{
@@ -80,6 +79,39 @@ impl Failure {
     }
 }
 
+/// Explicit storage mutations. Operand zero is the destination.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mutation {
+    Field { slot: crate::semantics::Slot },
+    Element { index: Option<usize> },
+    InBoundsElement,
+    Hole,
+    Extend,
+    Truncate,
+    Local,
+}
+
+impl Mutation {
+    pub(crate) fn stored_operand(self) -> Option<usize> {
+        match self {
+            Self::Element { index: Some(_) } | Self::InBoundsElement => Some(2),
+            Self::Truncate | Self::Hole => None,
+            _ => Some(1),
+        }
+    }
+}
+
+/// Whether an operation allocates, and whether its implementation can observe caller roots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Allocation {
+    None,
+    /// Single-step allocation where collection may occur at the compiled safe point preceding
+    /// the operation.
+    Atomic,
+    /// Caller roots must remain published throughout the operation.
+    Conservative,
+}
+
 /// Allocation includes hidden temporaries and exception construction inside helpers.
 pub fn allocation(ctx: &Context, op: Ptr<Operation>) -> Allocation {
     op_cast::<dyn PrimitiveSemantics>(Operation::get_op_dyn(op, ctx).as_ref())
@@ -104,7 +136,7 @@ pub(crate) fn observable(ctx: &Context, op: Ptr<Operation>) -> bool {
         Some(effects) => effects.has_self_side_effects(ctx),
         None => !matches!(
             OperationKind::classify(ctx, op),
-            OperationKind::Absent(_) | OperationKind::Branch | OperationKind::PresenceTest
+            OperationKind::Absent(_) | OperationKind::Branch | OperationKind::PresenceTest { .. }
         ),
     }
 }
@@ -250,7 +282,7 @@ pub(crate) fn may_change_fields(
         let writes = group
             .nodes
             .iter()
-            .any(|&i| changes[i] || graph.targets(i).iter().any(|&j| changes[j]));
+            .any(|&i| changes[i] || graph.callees[i].iter().any(|&j| changes[j]));
         for i in group.nodes {
             changes[i] = writes;
         }
@@ -410,7 +442,7 @@ pub(crate) fn prepare(
                     });
             if !wait && (!call || async_call) {
                 let throws = match intrinsic {
-                    Some(i) => crate::literals::throws_at(i, ctx, op),
+                    Some(i) => i.throws_at(ctx, op),
                     None => exc.is_some(),
                 };
                 // The raw ABI keeps the unwrap status even when a presence
@@ -443,8 +475,7 @@ pub(crate) fn prepare(
                 });
             effects.unknown_helper_bound |= foreign
                 || intrinsic.is_some_and(|i| {
-                    i.policy().allocation == Allocation::Conservative
-                        && !crate::literals::bounded_buffer(i, ctx, op)
+                    i.policy().allocation == Allocation::Conservative && !i.bounded_buffer(ctx, op)
                 })
                 || matches!(kind, OperationKind::Stringify | OperationKind::JsonDecode);
             if call && target.is_none() {
@@ -474,7 +505,7 @@ pub(crate) fn prepare(
         let mut summary = Effects::default();
         for &i in &group.nodes {
             summary.include(local[i]);
-            for &j in graph.targets(i) {
+            for &j in &graph.callees[i] {
                 summary.include(local[j]);
             }
             summary.repeated_allocations |= loop_calls[i].iter().any(|&j| local[j].allocates);

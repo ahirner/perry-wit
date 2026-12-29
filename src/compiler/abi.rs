@@ -1,6 +1,6 @@
 //! Canonical wasm32 layouts at the WIT binding boundary.
 use crate::link::canonical::WorldAbi;
-use perry_codegen::abi::{AbiField, AbiKind, AbiType, CanonicalAnchor, SumLayout};
+use perry_codegen::boundary::{AbiField, AbiKind, AbiType, CanonicalAnchor, SumLayout};
 use perry_contract::{
     names::{canonical_type, to_camel_case},
     types::{Contract, project},
@@ -8,23 +8,20 @@ use perry_contract::{
 use perry_wit_diagnostics::{Diagnostic, Result, diag};
 use std::{collections::HashMap, sync::Arc};
 use wit_parser::{
-    Function, Int, Resolve, SizeAlign, Type, TypeDefKind, TypeId,
+    Function, Int, Resolve, SizeAlign, Type, TypeDefKind, TypeId, WorldId,
     abi::{FlatTypes, WasmSignature, WasmType},
 };
 
 pub(super) struct Layouts<'r> {
-    world: WorldAbi<'r>,
+    pub(super) world: WorldAbi<'r>,
     sizes: SizeAlign,
     types: HashMap<Type, Arc<AbiType>>,
     futures: HashMap<TypeId, CanonicalAnchor>,
+    pub(super) byte_stream: Option<CanonicalAnchor>,
 }
 
 impl<'r> Layouts<'r> {
-    pub(super) fn for_world(abi: WorldAbi<'r>) -> Result<(Self, Option<CanonicalAnchor>)> {
-        let WorldAbi {
-            resolve,
-            id: world_id,
-        } = abi;
+    pub(super) fn for_world(resolve: &'r Resolve, world_id: WorldId) -> Result<Self> {
         let mut sizes = SizeAlign::default();
         sizes
             .fill(resolve, world_id)
@@ -70,15 +67,16 @@ impl<'r> Layouts<'r> {
                 }
             }
         }
-        Ok((
-            Self {
-                world: abi,
-                sizes,
-                types: HashMap::new(),
-                futures,
+        Ok(Self {
+            world: WorldAbi {
+                resolve,
+                id: world_id,
             },
-            byte_stream.or(stdio_stream),
-        ))
+            sizes,
+            types: HashMap::new(),
+            futures,
+            byte_stream: byte_stream.or(stdio_stream),
+        })
     }
     fn fields<'a>(&mut self, types: impl Iterator<Item = &'a Type>) -> Result<Vec<AbiField>> {
         self.sizes
@@ -150,14 +148,12 @@ impl<'r> Layouts<'r> {
             Contract::Bytes => AbiKind::List(self.value(Type::U8)?),
             Contract::List(item) => AbiKind::List(self.value(item)?),
             Contract::Tuple(types) => {
-                let names = (0..types.len()).map(perry_contract::names::tuple_field);
+                let names = (0..types.len()).map(|i| format!("_{i}"));
                 AbiKind::record(ty, names.zip(self.fields(types.iter())?))
             }
             Contract::Record(fields) => {
                 let layouts = self.fields(fields.iter().map(|(_, ty)| ty))?;
-                let names = fields
-                    .into_iter()
-                    .map(|(name, _)| perry_contract::names::to_camel_case(name));
+                let names = fields.into_iter().map(|(name, _)| name);
                 AbiKind::record(ty, names.zip(layouts))
             }
             Contract::Option(item) => {
@@ -241,10 +237,7 @@ world remote { import handles; export api; }
         )?;
         for (name, borrowed) in [("local", WasmType::Pointer), ("remote", WasmType::I32)] {
             let world = resolve.select_world(&[package], Some(name))?;
-            let (mut layouts, _) = Layouts::for_world(WorldAbi {
-                resolve: &resolve,
-                id: world,
-            })?;
+            let mut layouts = Layouts::for_world(&resolve, world)?;
             let entry =
                 perry_contract::world_functions(&resolve, resolve.worlds[world].exports.iter())
                     .find(|entry| entry.function.name == "check")

@@ -106,7 +106,7 @@ fn compile_world(
     world: wit_parser::WorldId,
     options: WorldOptions,
 ) -> Result<Compiled> {
-    let modules = perry_input::load(source, file_name)?;
+    let modules = perry_frontend::source_files::load(source, file_name)?;
     compile_sources(source, file_name, modules, resolve, world, options)
 }
 
@@ -146,7 +146,7 @@ pub(crate) fn compile_sources(
             .map_err(|err| {
                 crate::Diagnostic::internal_from("selecting embedded handler world", err.as_ref())
             })?;
-        let user_path = perry_input::normalize(Path::new(identity));
+        let user_path = perry_frontend::source_files::normalize(Path::new(identity));
         let user_identity = user_path.to_string_lossy().into_owned();
         let file_name = user_path
             .file_name()
@@ -186,12 +186,11 @@ fn compile_resolved(
     options: WorldOptions,
 ) -> Result<Compiled> {
     let mut ctx = Context::new();
-    let abi = link::canonical::WorldAbi { resolve, id: world };
-    let (mut layouts, byte_stream) = abi::Layouts::for_world(abi)?;
+    let mut layouts = abi::Layouts::for_world(resolve, world)?;
     let imports = perry_contract::world_interfaces(&resolve.worlds[world].imports)
         .map(|(key, _)| resolve.name_world_key(key))
         .collect();
-    let (mut foreign, bindings) = imports::bindings(abi, &mut layouts, &imports)?;
+    let (mut foreign, bindings) = imports::bindings(&mut layouts, &imports)?;
     if let Some((types_resolve, types_world)) = extra_types {
         foreign.merge_types_from(types_resolve, types_world);
     }
@@ -206,8 +205,7 @@ fn compile_resolved(
         &foreign,
         Some((resolve, world)),
     )?;
-    let mut exports = bind::exports(abi, &mut layouts, &mut ctx, targets)?;
-    drop(layouts);
+    let mut exports = bind::exports(&mut layouts, &mut ctx, targets)?;
     let analyses = optimize(&mut ctx, &mir, options.limits)?;
     bind::finalize_exports(&ctx, &mir, &mut exports)?;
     let stdout = uses_stdout(&ctx, &mir);
@@ -223,8 +221,8 @@ fn compile_resolved(
     let core = perry_codegen::compile(ctx, mir, &exports, analyses, Some(&mut allocation_report))?;
     let (core, helpers) = finish(
         core,
-        byte_stream.as_ref(),
-        &link::canonical::Requirements::for_world(abi),
+        layouts.byte_stream.as_ref(),
+        &link::canonical::Requirements::for_world(layouts.world),
         |module, _| match module {
             "wasi:cli/stdout@0.3.0" => !stdout,
             "wasi:cli/stderr@0.3.0" => !stderr,
@@ -245,7 +243,7 @@ fn compile_resolved(
 }
 
 fn compile_core_with(source: &str, file_name: &str, memory_checks: bool) -> Result<Vec<u8>> {
-    let modules = perry_input::load(source, file_name)?;
+    let modules = perry_frontend::source_files::load(source, file_name)?;
     compile_core_sources(source, file_name, &modules, memory_checks)
 }
 
@@ -291,7 +289,7 @@ fn lower(
     source: &str,
     file_name: &str,
     modules: &BTreeMap<String, String>,
-    foreign: &perry_input::wit::WorldTypes,
+    foreign: &perry_frontend::wit::WorldTypes,
     limits: perry_mir::FactLimits,
 ) -> Result<(pliron::builtin::ops::ModuleOp, AnalysisManager)> {
     let mir = perry_frontend::lower_sources(ctx, source, file_name, modules, foreign)?;
@@ -314,7 +312,7 @@ fn optimize(
 
 fn finish(
     core: perry_codegen::Unlinked,
-    streams: Option<&perry_codegen::abi::CanonicalAnchor>,
+    streams: Option<&perry_codegen::boundary::CanonicalAnchor>,
     canonical: &link::canonical::Requirements,
     stub_runtime_import: impl Fn(&str, &str) -> bool,
 ) -> Result<(Vec<u8>, u32)> {
@@ -327,7 +325,7 @@ fn finish(
 
 fn uses_stdout(ctx: &Context, mir: &pliron::builtin::ops::ModuleOp) -> bool {
     use perry_mir::{Intrinsic, IntrinsicOp};
-    pliron_control::functions(mir.get_operation(), ctx)
+    perry_mir::functions(mir.get_operation(), ctx)
         .iter()
         .flat_map(|f| perry_mir::operations(ctx, f))
         .filter_map(|op| pliron::operation::Operation::get_op::<IntrinsicOp>(op, ctx))

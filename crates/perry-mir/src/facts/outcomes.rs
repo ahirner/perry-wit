@@ -40,7 +40,7 @@ impl ProgramFacts {
 /// await retains its suspension even when the outcome is known.
 pub(crate) fn project_fulfilled(
     root: Ptr<Operation>,
-    ctx: &mut crate::edits::Edits,
+    ctx: &mut crate::pipeline::Edits,
     analyses: &mut AnalysisManager,
 ) -> Result<()> {
     let mut uses = Vec::new();
@@ -61,9 +61,7 @@ pub(crate) fn project_fulfilled(
     if uses.is_empty() {
         return Ok(());
     }
-    let facts = &analyses
-        .get_analysis::<crate::Inference<false>>(root, ctx)?
-        .facts;
+    let facts = analyses.get_analysis::<ProgramFacts>(root, ctx)?;
     for (function, call, index) in uses {
         let op = call.get_operation();
         let promise = op.deref(ctx).get_operand(index);

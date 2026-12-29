@@ -4,7 +4,7 @@ use crate::{
     exceptions::caught,
     optional::{IsAbsentOp, ToNumberOp, ToStringOp, UnwrapOp, WrapOp},
     scalar::{CompareOp, NumericCastOp},
-    types::{BigIntType, NumericType, StringType},
+    types::{BigIntType, StringType},
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -109,23 +109,6 @@ fn forward(
 }
 
 #[op_interface_impl]
-impl CanonicalizeInterface for crate::CallableEnvironmentOp {
-    fn canonicalize(&self, ctx: &mut Context, rewriter: &mut dyn Rewriter) -> IRStatus {
-        let Some(op) = self.get_operand(ctx).defining_op() else {
-            return IRStatus::Unchanged;
-        };
-        if crate::intrinsics::intrinsic_of(ctx, op) != Some(crate::Intrinsic::JsonClosure) {
-            return IRStatus::Unchanged;
-        }
-        let env = op.deref(ctx).get_operand(1);
-        if env.get_type(ctx) != self.get_result(ctx).get_type(ctx) {
-            return IRStatus::Unchanged;
-        }
-        forward(ctx, rewriter, self, env)
-    }
-}
-
-#[op_interface_impl]
 impl CanonicalizeInterface for IsAbsentOp {
     fn canonicalize(&self, ctx: &mut Context, rewriter: &mut dyn Rewriter) -> IRStatus {
         let Some(def) = self.get_operand(ctx).defining_op() else {
@@ -206,7 +189,7 @@ impl CanonicalizeInterface for ConcatOp {
 }
 
 impl NumericCastOp {
-    fn exact_integer(&self, ctx: &Context) -> Option<(Value, TypedHandle<IntegerType>)> {
+    pub(crate) fn exact_integer(&self, ctx: &Context) -> Option<(Value, TypedHandle<IntegerType>)> {
         let input = self.get_operand(ctx);
         let source = crate::typed::<IntegerType>(ctx, input.get_type(ctx))?;
         let width = source.deref(ctx).width();
@@ -216,12 +199,6 @@ impl NumericCastOp {
     }
 
     fn bypass(&self, ctx: &Context, target: TypeHandle) -> Option<Value> {
-        if self.result_type(ctx).deref(ctx).is::<NumericType>() {
-            let input = self.get_operand(ctx);
-            return (crate::optional_value(ctx, input.get_type(ctx)).is_none()
-                && crate::optional_value(ctx, target).is_none())
-            .then_some(input);
-        }
         let (input, source) = self.exact_integer(ctx)?;
         let target = crate::typed::<IntegerType>(ctx, target)?.deref(ctx);
         let source = source.deref(ctx);
@@ -262,8 +239,7 @@ impl CanonicalizeInterface for CompareOp {
     fn canonicalize(&self, ctx: &mut Context, rewriter: &mut dyn Rewriter) -> IRStatus {
         let op = self.get_operation();
         if let Some((input, tag)) = self.type_test(ctx) {
-            let query = crate::IntrinsicOp::new(ctx, crate::Intrinsic::JsonTypeTag, vec![input]);
-            let value = query.get_operation().deref(ctx).get_result(0);
+            let (query, value) = crate::ValueIntrinsic::JsonTypeTag.build(ctx, vec![input]);
             let constant = crate::integer_constant(ctx, 32, tag as u64);
             rewriter.set_insertion_point_before_operation(op);
             rewriter.insert_operation(ctx, query.get_operation());

@@ -245,3 +245,53 @@ console.log("number-boolean", Number(true), Number(false), Number(true) + Number
   dates.push(new Date(0));
   console.log("to-primitive-getter", getter + 1, `${getter}`, Number(dates[0]), dates[0] * 1, dates[0] < 1);
 }
+
+function product(a: number, b: number) { return a * b; }
+function relations(a: number, b: number) { return [a === b, a !== b, a < b, a <= b, a > b, a >= b].map(Number).join(""); }
+function reciprocalSign(value: number) { return `${value}:${1 / value}`; }
+for (const wide of [true, false]) {
+  const parsed = parseInt(wide ? "9007199254740993" : "7");
+  const rounded = parseFloat(wide ? "9007199254740992" : "0.5");
+  const minimum = parseInt(wide ? "-9223372036854775808" : "-7");
+  const maximum = parseInt(wide ? "18446744073709551615" : "6");
+  const zero = parseFloat(wide ? "0" : "1.5");
+  const mixed: (number | string)[] = [parsed, "x", 0.5, -zero, NaN];
+  let sum = 0;
+  for (let i = 0; i < 5; i++) sum += wide ? 3 * 2 ** 51 : 0.5;
+  console.log("wide", parsed, parsed + 1, parsed * 2, parsed % 10, String(parsed), JSON.stringify([parsed, maximum]),
+    maximum, maximum % 2, sum, sum + 1 === sum, product(maximum, 3), (maximum * maximum) | 0);
+  console.log("wide-order", relations(parsed, rounded), relations(minimum, -(2 ** 63)), relations(maximum, 2 ** 64),
+    relations(parsed, Infinity), relations(parsed, parseInt(wide ? "bad" : "1")));
+  console.log("wide-math", Math.trunc(parsed), Math.abs(minimum), Math.max(parsed, rounded), Math.min(NaN, parsed),
+    Math.hypot(parsed, 1), reciprocalSign(minimum % -1), reciprocalSign(Math.min(zero, -zero)), reciprocalSign(Math.max(-zero, zero)));
+  console.log("wide-mixed", mixed.join(), mixed[0] === parsed, Object.is(mixed[3], -0), JSON.stringify(mixed));
+}
+console.log("wide-text", 9007199254740993, 18446744073709551615, (2 ** 53 + 1) % 2, parseInt("18446744073709551616"),
+  parseInt("\u008510"), parseInt("7fffffffffffffff", 16).toString(36), (2 ** 53 + 2).toString(3), 1e300.toString(7), 0.9999999999999999.toString(3), Number("0x200000000000011"),
+  JSON.stringify(JSON.parse("[9007199254740993,18446744073709551615,-9223372036854775809]")));
+{
+  const one = parseInt("1"), zero = parseInt("0");
+  const flips = (start: number, count: number) => { let zero = start; for (let i = 0; i < count; i++) zero = zero * -1; return zero; };
+  const chosen = (left: boolean, a: number, b: number) => left ? a : b;
+  const least = (n: number) => Math.abs(n | 0);
+  const clamp = (i: number, n: number) => Math.max(0, Math.min(i, n - 1));
+  console.log("extremes", Math.max(5000000000, one | 0) | 0, Math.min(-5000000000, one | 0) >>> 0, least(-2147483648), least(-2147483648) | 0,
+    clamp(9, 6), clamp(-4, 6));
+  console.log("negative-zeros", 1 / Math.max(flips(0, one), -5 | 0), 1 / (flips(0, one) - (zero | 0)), 1 / (flips(0, 2) - (zero | 0)),
+    1 / (chosen(true, 0, 5) * -1 - 0), 1 / (chosen(true, -4, 5) % 2 - (zero | 0)), 1 / Math.floor(chosen(true, 0, 5) * -1));
+  let power = 1;
+  for (let i = 0; i < 1100; i++) power = power * 2;
+  const row = [7, 8, 9];
+  row[power % 2] = 99;
+  console.log("remainder-of-infinity", row[power % 2], row[0], row.length);
+  console.log("limits", chosen(true, 9223372036854775808, 9223373136366403584) + chosen(true, -9223372036854775808, -5),
+    (chosen(true, 10, 20) + chosen(false, -5, -10)) >>> 0);
+  const count = (limit: number) => { let i = 0; while (i < (limit | 0)) i++; return i; };
+  console.log("counted", count(5), count(-5), count(4294967290));
+  const failures: string[] = [];
+  const divisor: any = 0n, dividend: any = 1n, exponent: any = -1n;
+  for (const run of [() => String(dividend / divisor), () => String(dividend % divisor), () => String(dividend ** exponent), () => JSON.stringify((1n & 255n) + 1n)]) {
+    try { failures.push(run()); } catch (error) { failures.push((error as Error).name); }
+  }
+  console.log("bigint-failures", failures.join());
+}

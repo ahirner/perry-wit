@@ -1,11 +1,170 @@
-use crate::{Absent, JsonSchema, absence, present_type, types::RecordType};
-use perry_abi::layout::descriptor::{COPY_ELEMENT, COPY_FIELD, COPY_ROOT, Repr};
-use pliron::{
-    context::Context,
-    result::Result,
-    r#type::TypeHandle,
-    utils::table::{HMap, HSet},
+use pliron::builtin::ops::FuncOp;
+use pliron::context::{Context, Ptr};
+use pliron::irbuild::{
+    inserter::{Inserter, OpInsertionPoint},
+    listener::DummyListener,
+    rewriter::{IRRewriter, Rewriter},
 };
+use pliron::op::Op;
+use pliron::operation::Operation;
+use pliron::pass::AnalysisManager;
+use pliron::result::Result;
+use pliron::r#type::{TypeHandle, Typed};
+use pliron::utils::table::{HMap, HSet};
+use pliron::value::Value;
+
+use crate::intrinsics::{Intrinsic, JsonStringifyOp, intrinsic_of};
+use crate::optional::{UnwrapOp, absence};
+use crate::types::RecordType;
+use crate::{Absent, JsonSchema};
+use perry_abi::layout::descriptor::{COPY_ELEMENT, COPY_FIELD, COPY_ROOT, Repr};
+
+/// MIR pass that recognizes `JSON.parse<T>(JSON.stringify(value))` and rewrites
+/// provably compatible schemas into a schema-driven deep-copy and normalization helper.
+pub(crate) fn normalize_json_copy(
+    root: Ptr<Operation>,
+    ctx: &mut crate::pipeline::Edits,
+    analyses: &mut AnalysisManager,
+) -> Result<()> {
+    let mut rewrites = Vec::new();
+    let mut missed = 0;
+
+    for func in crate::functions(root, ctx) {
+        let sites: Vec<_> = crate::block_operations(ctx, &func)
+            .filter_map(|(_, op)| ParseStringifySite::at(ctx, op))
+            .collect();
+        for site in sites {
+            let facts = analyses.get_analysis::<crate::ProgramFacts>(root, ctx)?;
+            if can_rewrite_parse_stringify(ctx, &facts, func, &site)? {
+                rewrites.push((func, site));
+            } else {
+                missed += 1;
+            }
+        }
+    }
+
+    if !rewrites.is_empty() || missed > 0 {
+        let mut stats = crate::pipeline::optimization_statistics(root, ctx);
+        stats.parse_stringify_rewrites += rewrites.len() as u64;
+        stats.parse_stringify_missed += missed;
+        root.deref_mut(ctx)
+            .attributes
+            .set(crate::pipeline::STATISTICS.clone(), stats);
+    }
+    for (function, site) in rewrites {
+        rewrite_site(ctx.edit(function), &site);
+    }
+    Ok(())
+}
+
+pub(crate) struct ParseStringifySite {
+    pub(crate) stringify_op: Ptr<Operation>,
+    pub(crate) unwrap_op: Option<Ptr<Operation>>,
+    pub(crate) consumer_op: Ptr<Operation>,
+    pub(crate) intermediate_parse_op: Option<Ptr<Operation>>,
+    target_ty: TypeHandle,
+}
+
+impl ParseStringifySite {
+    pub(crate) fn source(&self, ctx: &Context) -> Value {
+        self.stringify_op.deref(ctx).get_operand(0)
+    }
+
+    fn producers(&self) -> impl Iterator<Item = Ptr<Operation>> {
+        self.intermediate_parse_op
+            .into_iter()
+            .chain(self.unwrap_op)
+            .chain([self.stringify_op])
+    }
+
+    pub(crate) fn at(ctx: &Context, op: Ptr<Operation>) -> Option<Self> {
+        if !is_unary(ctx, op) {
+            return None;
+        }
+        let arg = op.deref(ctx).get_operand(0);
+        let (intermediate_parse_op, text) = if is_value_decoder(ctx, op) {
+            let parse_op = arg.defining_op()?;
+            let parses = intrinsic_of(ctx, parse_op) == Some(Intrinsic::JsonParse);
+            (parses && parse_op.deref(ctx).get_num_operands() == 1)
+                .then(|| (Some(parse_op), parse_op.deref(ctx).get_operand(0)))?
+        } else if Operation::is_op::<crate::JsonDecodeOp>(op, ctx)
+            || intrinsic_of(ctx, op) == Some(Intrinsic::JsonParse)
+            // A parse a value decoder consumes is matched from that decoder instead.
+            && !op.deref(ctx).get_result(0).uses(ctx).iter().any(|use_site| {
+                let user = use_site.user_op();
+                is_unary(ctx, user) && is_value_decoder(ctx, user)
+            })
+        {
+            (None, arg)
+        } else {
+            return None;
+        };
+        let def_op = text.defining_op()?;
+        let (stringify_op, unwrap_op) = if Operation::is_op::<UnwrapOp>(def_op, ctx)
+            && def_op.deref(ctx).get_num_operands() == 1
+        {
+            (
+                def_op.deref(ctx).get_operand(0).defining_op()?,
+                Some(def_op),
+            )
+        } else {
+            (def_op, None)
+        };
+        if !Operation::is_op::<JsonStringifyOp>(stringify_op, ctx) || !is_unary(ctx, stringify_op) {
+            return None;
+        }
+        Some(Self {
+            stringify_op,
+            unwrap_op,
+            consumer_op: op,
+            intermediate_parse_op,
+            target_ty: op.deref(ctx).get_result(0).get_type(ctx),
+        })
+    }
+}
+
+fn is_unary(ctx: &Context, op: Ptr<Operation>) -> bool {
+    let operation = op.deref(ctx);
+    operation.get_num_operands() == 1 && operation.get_num_results() == 1
+}
+
+/// Whether the consumer decodes a JSON graph instead of parsing text directly.
+fn is_value_decoder(ctx: &Context, op: Ptr<Operation>) -> bool {
+    if Operation::is_op::<crate::JsonDecodeOp>(op, ctx) {
+        let input = op.deref(ctx).get_operand(0).get_type(ctx);
+        return !input.deref(ctx).is::<crate::StringType>();
+    }
+    matches!(
+        intrinsic_of(ctx, op),
+        Some(Intrinsic::JsonToNumber | Intrinsic::JsonNumberCall)
+    )
+}
+
+fn can_rewrite_parse_stringify(
+    ctx: &mut crate::pipeline::Edits,
+    facts: &crate::ProgramFacts,
+    func: FuncOp,
+    site: &ParseStringifySite,
+) -> Result<bool> {
+    if site
+        .producers()
+        .any(|op| op.deref(ctx).get_result(0).uses(ctx).len() != 1)
+    {
+        return Ok(false);
+    }
+
+    let source = site.source(ctx);
+    let pair = (source.get_type(ctx), site.target_ty);
+    Ok(ctx
+        .copy_plan(pair, |ctx, plan| {
+            (site.intermediate_parse_op.is_none()
+                || !plan.needs_validation
+                || absence(ctx, pair.0).is_none() && facts.exact_integer(ctx, source))
+                && !facts.may_prevent_json_copy_between(ctx, &func, site, plan.has_records)
+        })?
+        .unwrap_or(false))
+}
+
 pub(crate) type TypePair = (TypeHandle, TypeHandle);
 
 mod record;
@@ -16,9 +175,9 @@ type CopyPlans = HMap<TypePair, JsonCopyPlan>;
 
 #[derive(Default)]
 pub struct JsonCopyPlan {
-    pub(crate) has_records: bool,
+    has_records: bool,
     pub graph_numbers: bool,
-    pub(crate) needs_validation: bool,
+    needs_validation: bool,
     // A reference to an unfinished node is a cycle. Only completed plans reach codegen.
     nodes: HMap<TypePair, Option<CopyNode>>,
 }
@@ -95,8 +254,8 @@ impl JsonCopyPlan {
         position: i32,
     ) -> Option<u32> {
         use JsonSchema::*;
-        let src = crate::types::Carrier::of(ctx, source);
-        let dst = crate::types::Carrier::of(ctx, target);
+        let src = crate::optional::Carrier::of(ctx, source);
+        let dst = crate::optional::Carrier::of(ctx, target);
         // A graph decoder reports errors by kind. The text decoder has one schema error.
         self.needs_validation |= src
             .absent
@@ -150,9 +309,7 @@ impl JsonCopyPlan {
                 let mut shapes = HSet::new();
                 for (_, payload) in variant.cases() {
                     let child = if let Some(ty) = *payload {
-                        if !shapes.insert(PayloadShape::of(ctx, ty))
-                            || present_type(ctx, ty).deref(ctx).is::<crate::NumericType>()
-                        {
+                        if !shapes.insert(PayloadShape::of(ctx, ty)) {
                             return None;
                         }
                         contained((ty, ty))
@@ -197,6 +354,20 @@ impl PayloadShape {
             Some(JsonSchema::Array(_) | JsonSchema::Dictionary { .. }) => Self::Sequence,
             _ => Self::Value(ty),
         }
+    }
+}
+
+fn rewrite_site(ctx: &mut Context, site: &ParseStringifySite) {
+    let mut rewriter = IRRewriter::<DummyListener>::default();
+    rewriter.set_insertion_point(OpInsertionPoint::BeforeOperation(site.consumer_op));
+    let call = crate::JsonCopyOp::new(ctx, site.source(ctx), site.target_ty);
+    rewriter.insert_operation(ctx, call.get_operation());
+    // Keep any CaughtOp immediately following `site.consumer_op` intact so it now
+    // checks whether normalization raised an exception inside a try block.
+    rewriter.replace_operation(ctx, site.consumer_op, call.get_operation());
+    for op in site.producers() {
+        crate::exceptions::clear_caught(ctx, op);
+        rewriter.erase_operation(ctx, op);
     }
 }
 

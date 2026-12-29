@@ -1,5 +1,5 @@
 //! ECMAScript Math operations over binary64 numbers.
-use perry_rt_sys::layout::{array, descriptor::NativeValue};
+use perry_rt_sys::layout::array;
 
 /// `base ** exponent` of two numbers: IEEE pow, except that a NaN exponent, or an infinite one
 /// on a base of magnitude 1, gives NaN.
@@ -17,24 +17,7 @@ pub(crate) extern "C" fn std_math_hypot(values: &array::Header) -> f64 {
     // SAFETY: the compiler selects this entry point for dense f64 arrays.
     let values =
         unsafe { core::slice::from_raw_parts(values.data.cast::<f64>(), values.len as usize) };
-    hypot(values.iter().copied())
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_math_hypot_numeric(values: &array::Header) -> f64 {
-    // SAFETY: a dense array of tagged numbers. The padding after each tag is uninitialized.
-    let slots = unsafe {
-        core::slice::from_raw_parts(values.data.cast::<NativeValue>(), values.len as usize)
-    };
-    hypot(
-        slots
-            .iter()
-            .map(|slot| crate::number::number(slot.tag, slot.bits).as_f64()),
-    )
-}
-
-/// Scale by the largest magnitude and sum with compensation, as in V8.
-fn hypot(values: impl Iterator<Item = f64> + Clone) -> f64 {
+    let values = values.iter().copied();
     let max = values.clone().map(f64::abs).fold(0.0, f64::max);
     if max == f64::INFINITY {
         return f64::INFINITY;
@@ -70,9 +53,5 @@ pub(crate) extern "C" fn std_math_f16round(x: f64) -> f64 {
 /// `Math.clz32`: the leading zero bits of ToUint32 of `x`.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_math_clz32(x: f64) -> f64 {
-    f64::from(
-        perry_rt_sys::number::Number::Float(x)
-            .to_int32()
-            .leading_zeros(),
-    )
+    f64::from(perry_rt_sys::number::to_int32(x).leading_zeros())
 }

@@ -1,6 +1,5 @@
 //! Typed module cells. Local slots promote to SSA values, while module cells persist across export calls.
-use crate::operation_schema::op_schema;
-use crate::signatures::{ResultType, Ty};
+use crate::signatures::Ty;
 use crate::types::SlotType;
 use pliron::{
     builtin::{
@@ -16,6 +15,7 @@ use pliron::{
     r#type::{TypeHandle, Typed, TypedHandle},
     value::Value,
 };
+use pliron_control::op_schema;
 
 pub const INITIALIZER: &str = "perry_module_init";
 
@@ -24,19 +24,13 @@ op_schema! {
     pub GlobalOp() -> fallible;
     name = "perry.global";
     format = "attr($perry_global, $IdentifierAttr) ` : ` type($0)";
-    attributes = (perry_global: IdentifierAttr);
     constructors {
         pub new(name: Identifier, value: TypeHandle) -> infallible
             => explicit(SlotType::get(ctx, value).into());
     }
-    attribute(name: Identifier, get_attr_perry_global, set_attr_perry_global) = IdentifierAttr::new(name);
-    prepare(this) {
-        <Self as OneResultInterface>::verify(this, ctx)?;
-        let value = this.get_result(ctx).get_type(ctx);
-    }
-    result(ctx, value: TypeHandle): TypeHandle =
-        Ok(TypedHandle::<SlotType>::from_handle(value, ctx)?.into());
-    error = crate::locals::LocalErr::NotSlot("perry.global");
+    attribute(name: Identifier, perry_global: IdentifierAttr, get_attr_perry_global, set_attr_perry_global) = IdentifierAttr::new(name);
+    prepare(this) { let value = this.get_result(ctx).get_type(ctx); }
+    result(ctx, value: TypeHandle): TypeHandle = Ok(TypedHandle::<SlotType>::from_handle(value, ctx)?.into());
 }
 
 impl GlobalOp {
@@ -45,30 +39,12 @@ impl GlobalOp {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("initialization requires a boolean flag")]
-struct InitializationFlag;
-
-op_schema! {
-    /// Reads and assignments before lexical initialization both raise ReferenceError.
-    pub RequireInitializedOp(flag) -> infallible;
-    name = "perry.require_initialized";
-    format = "$0";
-    constructors { pub new(flag: Value) => empty(); }
-    result(ctx): () = ();
-    error = InitializationFlag;
-    check Ty::Predicate.matches(ctx,flag.get_type(ctx)) => InitializationFlag;
-}
-
 op_schema! {
     /// Whether a persistent cell has received its first store.
     pub GlobalInitializedOp(slot) -> infallible;
     name = "perry.global_initialized";
-    format = "$0 ` : ` type($0)";
-    constructors { pub new(slot: Value) => infer(); }
     result(ctx): Ty = Ty::Predicate;
-    error = crate::locals::LocalErr::NotSlot("perry.global_initialized");
-    require TypedHandle::<SlotType>::from_handle(slot.get_type(ctx), ctx)?;
+    require crate::locals::slot_value(ctx, slot)?;
 }
 
 op_schema! {
@@ -77,13 +53,7 @@ op_schema! {
     name = "perry.global_load";
     format = "$0 ` : ` type($0) opt_attr($perry_initialized, $UnitAttr, label($initialized))";
     attributes = (perry_initialized: UnitAttr);
-    constructors { pub new(slot: Value) => infer(slot); }
-    result(ctx, slot: Value): TypeHandle = Ok(
-        TypedHandle::<SlotType>::from_handle(slot.get_type(ctx), ctx)?
-            .deref(ctx)
-            .value(),
-    );
-    error = crate::locals::LocalErr::Type("perry.global_load");
+    result(ctx, slot: Value): TypeHandle = crate::locals::slot_value(ctx, slot);
 }
 
 impl GlobalLoadOp {
@@ -107,7 +77,7 @@ pub(super) fn prove_initialized(
         builtin::op_interfaces::{OneOpdInterface, SymbolOpInterface},
         utils::table::HSet,
     };
-    let functions = pliron_control::functions(root, ctx);
+    let functions = crate::aggregates::functions(root, ctx);
     let Some(init) = functions
         .iter()
         .find(|f| f.get_symbol_name(ctx).as_ref() == INITIALIZER)
@@ -144,7 +114,7 @@ pub(super) fn prove_initialized(
         if f.get_symbol_name(ctx).as_ref() == INITIALIZER {
             continue;
         }
-        for op in crate::operations(ctx, f).into_iter().rev() {
+        for op in crate::aggregates::operations(ctx, f).into_iter().rev() {
             if let Some(load) = Operation::get_op::<GlobalLoadOp>(op, ctx)
                 && let Some(cell) = GlobalOp::of(ctx, load.get_operand(ctx))
                 && initialized.contains(&cell.name(ctx))

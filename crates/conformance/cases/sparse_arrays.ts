@@ -33,21 +33,21 @@ console.log('copies', Object.keys(sparse.slice()).join(','), Object.keys(sparse.
   catch (error) { console.log("with-limit", order, (error as Error).name); }
 }
 {
-  const high = Number("4294967294");
+  const high = Number("4294967294"), below = Number("-1");
   function set(...args: unknown[]) { return (Reflect.set as any)(...args); }
   const target = [1], receiver = [2];
   console.log("sparse-receiver", set(target, high, 9, receiver), receiver[high], receiver.length, target.length,
     set(target, 0, 3, undefined), set(target, 0, 4), target[0]);
 
-  const sized = new Array<number>(high);
-  const resized: number[] = [7];
+  const sized: any = Reflect.construct(Array, [high]);
+  const resized: any = JSON.parse("[7]");
   resized.length = high;
   console.log("sparse-length", sized.length, 0 in sized, resized.length, resized[0], 1 in resized);
 
   function write(values: number[], index: number) { values[index] = index + 2; }
   const jumps: number[] = [];
-  for (let power = 2; power <= 4294967296; power *= 2) write(jumps, power - 2);
-  console.log("sparse-writes", jumps.length, jumps[high], jumps[0], Object.keys(jumps).length);
+  for (let power = 1; power <= 65536; power *= 2) write(jumps, power - 2);
+  console.log("sparse-writes", jumps.length, jumps[65534], jumps[below], jumps[0], Object.keys(jumps).length);
   const snapshot: number[] = structuredClone(jumps);
   jumps.length = 1;
   jumps.length = 4;
@@ -55,8 +55,8 @@ console.log('copies', Object.keys(sparse.slice()).join(','), Object.keys(sparse.
   console.log("sparse-regrow", Object.keys(jumps).join(","), JSON.stringify(jumps), high in jumps);
   const dense = [5];
   const copy = structuredClone(dense);
-  copy[high] = 3;
-  console.log("sparse-clone", snapshot.length, snapshot[high], 1 in snapshot, copy[high], dense.length);
+  copy[below] = 3;
+  console.log("sparse-clone", snapshot.length, snapshot[65534], snapshot[below], 1 in snapshot, copy[below], dense[below]);
 
   const source: number[] = [1];
   const nested: number[][] = [source];
@@ -67,8 +67,8 @@ console.log('copies', Object.keys(sparse.slice()).join(','), Object.keys(sparse.
     return found ? memo.get(key)! : null;
   }
   const alias = lookup(true)!;
-  alias[high] = 8;
-  console.log("sparse-alias", alias === source, source[high], Array.isArray(lookup(false)));
+  alias[below] = 8;
+  console.log("sparse-alias", alias === source, source[below], Array.isArray(lookup(false)));
 
   function borrow(record: { items: number[] }): number[] { return record.items; }
   class Box {
@@ -78,9 +78,9 @@ console.log('copies', Object.keys(sparse.slice()).join(','), Object.keys(sparse.
   }
   const first = [1], second = [2];
   const field = borrow({ items: first }), member = new Box(second).borrow();
-  field[high] = 3;
-  member[high] = 4;
-  console.log("sparse-fields", first === field, second === member, first[high], second[high]);
+  field[below] = 3;
+  member[below] = 4;
+  console.log("sparse-fields", first === field, second === member, first[below], second[below]);
 }
 console.log('materialized', Object.keys([...sparse]).join(','), Object.keys(Array.from(sparse)).join(','));
 console.log('reverse', JSON.stringify(sparse.toReversed()), Object.keys(sparse.toReversed()).join(','));
@@ -153,3 +153,60 @@ function cachedKeys(input: any, tags: any) {
   return go("all");
 }
 console.log("cached-keys", cachedKeys(JSON.parse('{"a":1,"b":2}'), JSON.parse('["keys","keys"]')).join(","));
+function describeKeys(values: number[]) { return [values.length, Object.keys(values).join(",")].join(":"); }
+const belowZero: number[] = [], byHalves: number[] = [], rewound: number[] = [], strided: number[] = [], wrapped: number[] = [], shifted: number[] = [];
+for (let i = -1; i < 2; i++) belowZero[i] = 7;
+for (let i = 0; i < 2; i += 0.5) byHalves[i] = i;
+for (let i = 0, turns = 0; i < 3; i++) { rewound[i] = i; if (turns++ < 2) i = -1.5; }
+for (let i = 2; i * i < 20; i++) for (let j = i * i; j < 20; j = j + i) strided[j] = i;
+for (let i = 2147483648; i < 2147483652; i++) wrapped[i | 0] = wrapped[i % 4] = i;
+let position = 2;
+while (position >= -1) { shifted[position--] = position; shifted[position & 5] = 9; }
+console.log("counted-keys", describeKeys(belowZero), describeKeys(byHalves), describeKeys(rewound), describeKeys(strided), describeKeys(wrapped.slice(0, 4)), Object.keys(wrapped).length, describeKeys(shifted));
+const boxedSlots: any[] = [1, "text", undefined, , 5];
+for (const key of [0, 2, 3, 4, 5]) boxedSlots[key] = (boxedSlots[key] ?? 10) + 1;
+const frozenSlots: any[] = Object.freeze([1, "text"]) as any;
+let refused = "";
+try { for (let i = 0; i * i < 2; i++) frozenSlots[i] = 3; } catch (error) { refused = (error as Error).name; }
+console.log("boxed-slots", JSON.stringify(boxedSlots), JSON.stringify(frozenSlots), refused);
+const minus = Number("-1"), half = Number("0.5"), beyond = Number("4294967295");
+function keyed<T>(values: T[], first: T, second: T): string {
+  values[minus] = first; values[half] = second; values[beyond] = first;
+  return [values.length, Object.keys(values).join(), minus in values, delete values[half], half in values, values[minus] === first, values[beyond] === first].join(" ");
+}
+console.log("number-keys", keyed([1], 2, 3), keyed(["a"], "b", "c"), keyed([true], false, true), keyed([1n], 2n ** 70n, 3n), keyed([{ x: 1 }], { x: 2 }, { x: 3 }), keyed([[1]], [2], [3]), keyed([new Error("a")], new Error("b"), new Error("c")), keyed([() => 1], () => 2, () => 3), keyed<number | null | undefined>([1], null, undefined));
+const kept: string[] = ["x"];
+kept[minus] = "kept" + kept.length;
+for (let i = 0; i < 2000; i++) kept.push("garbage" + i);
+let popped = 0;
+class Stack { items: number[] = []; size = 0; push(value: number) { this.items[this.size++] = value; } pop() { return this.items[--this.size]; } }
+const stack = new Stack();
+stack.push(4); stack.push(5);
+for (let i = 0; i < 4; i++) popped = popped * 10 + (stack.pop() ?? 0);
+stack.push(6);
+console.log("kept-keys", kept[minus], popped, stack.size, stack.items.length, stack.items[-2], JSON.stringify({ ...stack.items }), JSON.stringify(stack.items));
+{
+  const values: number[] = [10, 20];
+  const segments: number[][] = [values, values];
+  delete segments[0];
+  console.log("spread-after-delete", segments.length, 0 in segments, [1].concat(...segments.slice(1)).join());
+}
+{
+  const defined: number[] = [1];
+  Object.defineProperty(defined, "-1", { value: 42, enumerable: true, writable: true, configurable: true });
+  Object.defineProperties(defined, { "-4": { value: 10 } });
+  Reflect.set(defined, "-2", 7);
+  Object.assign(defined, { "-3": 8 });
+  console.log("defined-keys", (defined as any)[-1], -1 in defined, (defined as any)[-4], (defined as any)[-2],
+    (defined as any)[-3], defined.length, Object.keys(defined).join());
+  const refusals: string[] = [];
+  const frozen: any = Object.freeze([1]), closed: any = Object.preventExtensions([1]);
+  for (const write of [() => { frozen[-1] = 99; }, () => { closed[1.5] = 1; }]) {
+    try { write(); refusals.push("stored"); } catch (error) { refusals.push((error as Error).name); }
+  }
+  let seen = 0;
+  const watched: any = [1];
+  Object.defineProperty(watched, "-1", { get() { return seen + 10; }, set(value) { seen = value; } });
+  watched[-1] = 5;
+  console.log("guarded-keys", refusals.join(), frozen[-1], closed[1.5], watched[-1], seen);
+}

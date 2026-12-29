@@ -1,6 +1,5 @@
 //! Immutable literal regular expressions, compiled before guest execution.
 
-use crate::operation_schema::op_schema;
 use crate::signatures::Ty;
 use pliron::{
     builtin::attributes::StringAttr,
@@ -13,6 +12,7 @@ use pliron::{
     printable::{Printable, State},
     result::Result,
 };
+use pliron_control::op_schema;
 
 use perry_regex::{Error, ParsedRegex};
 use perry_wit_diagnostics::{Diagnostic, codes, diag};
@@ -69,11 +69,24 @@ impl Parsable for RegexLiteral {
 }
 
 mod shape;
-
+use crate::join::Monotone;
 pub use shape::RegexShape;
 
 impl RegexShape {
     pub const UNKNOWN_FLAGS: &'static str = "regex flags must be statically known; use a regex literal or a local assigned only literals with the same g flag";
+
+    pub fn of(ctx: &Context, value: pliron::value::Value) -> Self {
+        crate::facts::guards::join_origins(
+            ctx,
+            value,
+            |op| {
+                let regex = Operation::get_op::<RegexConstOp>(op, ctx)?;
+                regex.literal(ctx).shape(ctx).ok()
+            },
+            |a, b| Some(a.join(b)),
+        )
+        .unwrap_or_default()
+    }
 
     pub fn split(self) -> crate::Intrinsic {
         match self.captures {
@@ -148,14 +161,7 @@ op_schema! {
     pub RegexConstOp() -> infallible;
     name = "perry.regex_const";
     format = "attr($perry_regex_literal, $RegexLiteral) ` : ` type($0)";
-    attributes = (perry_regex_literal: RegexLiteral);
     constructors { pub from_literal(literal: RegexLiteral) => infer(); }
-    attribute(literal: RegexLiteral, get_attr_perry_regex_literal, set_attr_perry_regex_literal) =
-        literal => InvalidConstant;
+    attribute(literal: RegexLiteral, perry_regex_literal: RegexLiteral, get_attr_perry_regex_literal, set_attr_perry_regex_literal) = literal;
     result(ctx): Ty = Ty::Regex;
-    error = InvalidConstant;
 }
-
-#[derive(Debug, thiserror::Error)]
-#[error("literal regex requires pattern, flags and a regex result")]
-struct InvalidConstant;

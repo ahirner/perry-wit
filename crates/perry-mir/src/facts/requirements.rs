@@ -1,6 +1,68 @@
-use super::{Integer, demand::Demand, heap::ObjectId, state::ValueState};
+use super::{Integer, heap::ObjectId, value::ValueState};
 use crate::join::Monotone;
-use crate::worklist::Worklist;
+use pliron::utils::table::HSet;
+use std::collections::VecDeque;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub(super) enum Width {
+    Fixed(Integer),
+    Mixed,
+}
+
+impl Monotone for Width {
+    fn join(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Fixed(a), Self::Fixed(b)) => match a.exact_common(b) {
+                Some(integer) => Self::Fixed(integer),
+                None => Self::Mixed,
+            },
+            _ => Self::Mixed,
+        }
+    }
+}
+
+/// Requirements join by width and observation strength. Retaining the source carrier is
+/// terminal. Later integer consumers convert at their uses instead of retyping the value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub(super) enum Demand {
+    #[default]
+    None,
+    Truncated(Width),
+    Observed(Option<Width>),
+    Original,
+}
+
+impl Demand {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.width()))]
+    pub(super) fn requirement(self) -> Option<Width> {
+        match self {
+            Self::Truncated(width) => Some(width),
+            Self::Observed(width) => width,
+            Self::None | Self::Original => None,
+        }
+    }
+
+    pub(super) fn register(self) -> Option<Integer> {
+        match self.requirement()? {
+            Width::Fixed(integer) => Some(integer.register()),
+            Width::Mixed if matches!(self, Self::Truncated(_)) => Some(Integer::U64),
+            Width::Mixed => None,
+        }
+    }
+}
+
+impl Monotone for Demand {
+    fn join(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Original, _) | (_, Self::Original) => Self::Original,
+            (Self::None, demand) | (demand, Self::None) => demand,
+            (Self::Truncated(a), Self::Truncated(b)) => Self::Truncated(a.join(b)),
+            _ => Self::Observed(self.requirement().join(other.requirement())),
+        }
+    }
+}
 
 /// The declared WIT integer domain at `position`, if the signature has one there.
 #[cfg_attr(verus_keep_ghost, verus_spec(returns fixed(domains@, position)))]
@@ -39,39 +101,42 @@ pub(super) enum Job {
     Argument(usize, usize, usize),
     ResultDemand(usize, usize),
     OpenObject(ObjectId),
-}
-
-pub(super) enum Step {
-    Ready(Job),
     /// A call whose arguments never got a value still needs a context for its signature.
     Unreached(usize, usize),
 }
 
 #[derive(Default)]
 pub(super) struct Queue {
-    pending: Worklist<Job>,
-    waiting: Worklist<(usize, usize)>,
+    pending: VecDeque<Job>,
+    queued: HSet<Job>,
+    waiting: VecDeque<Job>,
 }
 
 impl Queue {
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).sound(), ensures final(self).sound(), final(self).waiting() == old(self).waiting(), final(self).jobs() == with(old(self).jobs(), Some(job))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).sound(), !(job is Unreached), ensures final(self).sound(), final(self).waiting() == old(self).waiting(), final(self).jobs() == with(old(self).jobs(), Some(job))))]
     pub(super) fn insert(&mut self, job: Job) {
-        self.pending.insert(job);
+        if self.queued.insert(job) {
+            self.pending.push_back(job);
+        }
     }
 
     /// Give the call at `index` of context `id` a context once nothing else is pending.
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).sound(), ensures final(self).sound(), final(self).jobs() == old(self).jobs(), final(self).waiting() == with(old(self).waiting(), Some((id, index)))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).sound(), ensures final(self).sound(), final(self).jobs() == old(self).jobs(), final(self).waiting() == with(old(self).waiting(), Some(Job::Unreached(id, index)))))]
     pub(super) fn wait(&mut self, id: usize, index: usize) {
-        self.waiting.insert((id, index));
+        let job = Job::Unreached(id, index);
+        if self.queued.insert(job) {
+            self.waiting.push_back(job);
+        }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(job => requires old(self).sound(), ensures final(self).sound(), old(self).serves(*final(self), job)))]
-    pub(super) fn pop(&mut self) -> Option<Step> {
-        if let Some(job) = self.pending.take() {
-            return Some(Step::Ready(job));
-        }
-        let (id, index) = self.waiting.take()?;
-        Some(Step::Unreached(id, index))
+    pub(super) fn pop(&mut self) -> Option<Job> {
+        let job = match self.pending.pop_front() {
+            Some(job) => job,
+            None => self.waiting.pop_front()?,
+        };
+        self.queued.remove(&job);
+        Some(job)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).sound(), ensures old(self).routes(*final(self), id, edge, started, change.0, change.1, specialize, out)))]
@@ -84,10 +149,8 @@ impl Queue {
         specialize: bool,
     ) -> bool {
         let (a, b) = change;
-        let left = a.facts();
-        let right = b.facts();
-        let data = left.differs(right);
-        let request = a.demand != b.demand;
+        let data = a.facts() != b.facts();
+        let request = a.demand() != b.demand();
         let observed = match edge.port {
             Port::Operand => data,
             Port::Demand => request,
@@ -99,7 +162,7 @@ impl Queue {
             self.insert(Job::Operation(id, edge.constraint));
         }
         match edge.port {
-            Port::Input(position, _) if left.parameter().differs(right.parameter()) => {
+            Port::Input(position, _) if a.facts().parameter() != b.facts().parameter() => {
                 self.insert(Job::Argument(id, edge.constraint, position));
             }
             _ => {}

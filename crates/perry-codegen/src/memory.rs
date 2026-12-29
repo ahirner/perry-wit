@@ -1,13 +1,13 @@
 //! Precise compiled roots and closed-aggregate pointer maps.
 use crate::{
-    body::Body,
-    image::StaticTable,
-    repr::{Repr, i32_type, repr},
+    function::FunctionLowering,
+    module::StaticTable,
+    repr::{i32_type, is_traced, repr},
     root_frame::RootFrame,
     runtime::Runtime,
 };
-use perry_abi::layout::{array, roots as root_stack};
-use perry_mir::{AsyncCallOp, CallOp, PlironResultExt as _, RecordType};
+use perry_abi::layout::roots as root_stack;
+use perry_mir::{ArrayPushOp, ArraySetOp, AsyncCallOp, CallOp, PlironResultExt as _, RecordType};
 use perry_wit_diagnostics::Result;
 use perry_wit_diagnostics::bail_internal;
 use pliron::{
@@ -19,7 +19,7 @@ use pliron::{
 };
 use pliron_wasm::attrs::MemKind;
 
-pub(super) fn export_checks(ctx: &mut Context, state: &mut crate::image::ModuleState) {
+pub(super) fn export_checks(ctx: &mut Context, state: &mut crate::module::ModuleState) {
     use pliron::builtin::{ops::FuncOp, types::FunctionType};
     use pliron_wasm::ops::set_export;
     for runtime in [Runtime::GcDebug, Runtime::GcCounter] {
@@ -28,22 +28,22 @@ pub(super) fn export_checks(ctx: &mut Context, state: &mut crate::image::ModuleS
         let export = crate::host::symbol(pliron::ident!("__"), runtime.name());
         let function = FuncOp::new(ctx, export.clone(), ty);
         set_export(ctx, &function, export.as_ref());
-        let mut b = Body::glue(state, ctx, &function);
+        let mut b = FunctionLowering::glue(state, ctx, &function);
         let mut args = b.parameters(ctx);
         let value = if runtime == Runtime::GcCounter {
             // Counter 7 counts root slots reserved so far, kept in a data cell.
-            let seven = b.cursor.i32_const(ctx, 7);
-            let compiled = b.cursor.num(
+            let seven = b.i32_const(ctx, 7);
+            let compiled = b.num(
                 ctx,
                 pliron_wasm::attrs::NumOpcode::I32Eq,
                 vec![args[0], seven],
             );
-            let zero = b.cursor.i32_const(ctx, 0);
-            args[0] = b.cursor.select(ctx, compiled, zero, args[0]);
+            let zero = b.i32_const(ctx, 0);
+            args[0] = b.select(ctx, compiled, zero, args[0]);
             let counted = b.runtime(ctx, runtime, args);
-            let address = b.cursor.i32_const(ctx, crate::DATA_BASE as i32);
-            let count = b.cursor.load(ctx, MemKind::I64, address, 0);
-            vec![b.cursor.select(ctx, compiled, count, counted)]
+            let address = b.i32_const(ctx, crate::DATA_BASE as i32);
+            let count = b.load(ctx, MemKind::I64, address, 0);
+            vec![b.select(ctx, compiled, count, counted)]
         } else {
             b.runtime_void(ctx, runtime, args);
             vec![]
@@ -60,7 +60,7 @@ pub(crate) fn needs_collector(
     summaries: &perry_mir::ProgramFacts,
 ) -> Result<bool> {
     use pliron::builtin::op_interfaces::SymbolOpInterface;
-    let initialized = summaries.effects(&crate::image::INITIALIZER).is_some();
+    let initialized = summaries.effects(&crate::module::INITIALIZER).is_some();
     for function in functions {
         let name = function.get_symbol_name(ctx);
         let effects = &summaries
@@ -84,7 +84,7 @@ pub(super) fn explain_tiers(
     ctx: &Context,
     module: &pliron::builtin::ops::ModuleOp,
     functions: &[pliron::builtin::ops::FuncOp],
-    state: &crate::image::ModuleState,
+    state: &crate::module::ModuleState,
     report: &mut String,
 ) -> Result<()> {
     use pliron::builtin::op_interfaces::SymbolOpInterface;
@@ -153,559 +153,564 @@ enum Collection {
     Check,
 }
 
-use crate::body::RecordStorage;
-pub(crate) fn prepare_record_storage(
-    body: &mut Body<'_, '_>,
-    ctx: &mut Context,
-    function: &pliron::builtin::ops::FuncOp,
-) -> Result<()> {
-    use perry_mir::{AllocOp, Tier};
-    use pliron::builtin::op_interfaces::OneResultInterface;
-    let mut bytes = 0;
-    let mut cells = indexmap::IndexMap::<_, Vec<_>>::new();
-    for (block, op) in perry_mir::block_operations(ctx, function) {
-        let Some(allocation) = Operation::get_op::<AllocOp>(op, ctx) else {
-            continue;
+#[derive(Clone, Copy)]
+pub(crate) enum RecordStorage {
+    Frame(u32),
+    Combined { size: u32, shape: u32 },
+    Interior { owner: Value, offset: u32 },
+}
+
+impl FunctionLowering<'_, '_> {
+    pub(super) fn prepare_record_storage(
+        &mut self,
+        ctx: &mut Context,
+        function: &pliron::builtin::ops::FuncOp,
+    ) -> Result<()> {
+        use perry_mir::{AllocOp, Tier};
+        use pliron::builtin::op_interfaces::OneResultInterface;
+        let mut bytes = 0;
+        let mut cells = indexmap::IndexMap::<_, Vec<_>>::new();
+        for (block, op) in perry_mir::block_operations(ctx, function) {
+            let Some(allocation) = Operation::get_op::<AllocOp>(op, ctx) else {
+                continue;
+            };
+            let value = allocation.get_result(ctx);
+            if allocation.tier(ctx) == Tier::Frame {
+                let record = TypedHandle::<RecordType>::from_handle(value.get_type(ctx), ctx)
+                    .to_diag(ctx)?;
+                self.record_slots.insert(op, RecordStorage::Frame(bytes));
+                bytes += self.state.record_layouts.get(ctx, record)?.size;
+            } else if self.state.collectible
+                && allocation.get_attr_perry_capture_cell(ctx).is_some()
+                && let [usage] = value.uses(ctx).as_slice()
+                && usage.user_op().deref(ctx).get_parent_block() == Some(block)
+                && let Some(env) = Operation::get_op::<AllocOp>(usage.user_op(), ctx)
+                && env.tier(ctx) != Tier::Frame
+                && env.get_attr_perry_capture_cell(ctx).is_none()
+            {
+                cells
+                    .entry((usage.user_op(), env.get_result(ctx)))
+                    .or_default()
+                    .push((op, value));
+            }
+        }
+        // The first cell is live up to the environment allocation. The collector
+        // zeroes the whole payload and marks the owner of any interior root.
+        for (environment, mut members) in cells {
+            members.push(environment);
+            let (first, owner) = members[0];
+            let mut size = 0u32;
+            let mut offsets = Vec::new();
+            for (member, value) in members {
+                let record = TypedHandle::<RecordType>::from_handle(value.get_type(ctx), ctx)
+                    .to_diag(ctx)?;
+                let layout = self.state.record_layouts.get(ctx, record)?;
+                let offset = size.next_multiple_of(8);
+                offsets.extend(
+                    layout
+                        .pointer_offsets(self.state.retains_json)
+                        .map(|p| offset + p),
+                );
+                size = offset + layout.size;
+                if member != first {
+                    self.record_slots
+                        .insert(member, RecordStorage::Interior { owner, offset });
+                }
+            }
+            let shape = self.state.data.pointer_shape(&offsets);
+            self.record_slots
+                .insert(first, RecordStorage::Combined { size, shape });
+        }
+        if bytes != 0 {
+            let frame = if self.state.collectible {
+                let frame = self.managed_record(ctx, bytes, 0);
+                if !self.atomic_construction {
+                    self.publish_root(ctx, frame);
+                }
+                frame
+            } else {
+                let size = self.i32_const(ctx, bytes as i32);
+                self.alloc(ctx, size)
+            };
+            self.local_frame = Some(frame);
+        }
+        Ok(())
+    }
+
+    /// Run synchronous module initialization once, trapping if initialization fails or re-enters.
+    pub(super) fn initialize_module(&mut self, ctx: &mut Context) {
+        let Some(status) = self.initialization_status(ctx) else {
+            return;
         };
-        let value = allocation.get_result(ctx);
-        if allocation.tier(ctx) == Tier::Frame {
-            let record =
-                TypedHandle::<RecordType>::from_handle(value.get_type(ctx), ctx).to_diag(ctx)?;
-            body.storage.slots.insert(op, RecordStorage::Frame(bytes));
-            bytes += body.state.record_layouts.get(ctx, record)?.size;
-        } else if body.state.collectible
-            && allocation.get_attr_perry_capture_cell(ctx).is_some()
-            && let [usage] = value.uses(ctx).as_slice()
-            && usage.user_op().deref(ctx).get_parent_block() == Some(block)
-            && let Some(env) = Operation::get_op::<AllocOp>(usage.user_op(), ctx)
-            && env.tier(ctx) != Tier::Frame
-            && env.get_attr_perry_capture_cell(ctx).is_none()
+        let ready = self.enter_if(ctx, status);
+        self.task_free(ctx);
+        self.trap(ctx);
+        self.block = ready;
+    }
+
+    /// Initialize once, retaining a failed exception as an instance root for later callers.
+    pub(super) fn initialization_status(&mut self, ctx: &mut Context) -> Option<Value> {
+        use crate::module::Initializer;
+        use pliron_wasm::{attrs::NumOpcode, ops::CallOp};
+        let function = crate::module::INITIALIZER;
+        let address = match self.state.initializer? {
+            Initializer::Async(_) => return None,
+            Initializer::Sync(address) => address,
+            Initializer::Fixed { flag, allocate } => {
+                let cell = self.i32_const(ctx, flag as i32);
+                let state = self.load(ctx, MemKind::I32, cell, 0);
+                let fresh = self.num(ctx, NumOpcode::I32Eqz, vec![state]);
+                let done = self.enter_if(ctx, fresh);
+                let caller = allocate.then(|| self.runtime(ctx, Runtime::InstanceEnter, vec![]));
+                self.call_void(ctx, function, vec![]);
+                if let Some(caller) = caller {
+                    self.runtime_void(ctx, Runtime::TaskResume, vec![caller]);
+                }
+                let one = self.i32_const(ctx, 1);
+                self.store(ctx, MemKind::I32, cell, 0, one);
+                self.br(ctx, done, vec![]);
+                self.block = done;
+                return None;
+            }
+        };
+        let cell = self.i32_const(ctx, address as i32);
+        let error_cell = self.i32_const(ctx, (address + 16) as i32);
+        let state = self.load(ctx, MemKind::I32, cell, 0);
+        let two = self.i32_const(ctx, 2);
+        let ready = self.num(ctx, NumOpcode::I32Eq, vec![state, two]);
+        let i32 = i32_type(ctx);
+        let done = self.new_block(ctx, vec![i32]);
+        let zero = self.i32_const(ctx, 0);
+        self.br_if(ctx, ready, (done, vec![zero]));
+        let start = self.enter_if(ctx, state);
+        let exception = self.load(ctx, MemKind::I32, error_cell, 0);
+        let existing = self.new_block(ctx, vec![]);
+        let raised = self.new_block(ctx, vec![i32]);
+        self.br_if(ctx, exception, (existing, vec![]));
+        let kind = self.i32_const(ctx, 6);
+        let tag = self.i32_const(ctx, 3);
+        let message = self
+            .state
+            .data
+            .string("Module initialization is still in progress");
+        let message = self.i64_const(ctx, message as u64);
+        let cycle = self.runtime(ctx, Runtime::ExceptionNew, vec![kind, tag, message]);
+        self.br(ctx, raised, vec![cycle]);
+        self.block = existing;
+        let exception = self.join_value(ctx, raised, exception);
+        let status = self.runtime(ctx, Runtime::ExceptionRaise, vec![exception]);
+        self.br(ctx, done, vec![status]);
+        self.block = start;
+        let one = self.i32_const(ctx, 1);
+        self.store(ctx, MemKind::I32, cell, 0, one);
+        let throws = self.state.may_throw(&function);
+        let results = if throws { vec![i32] } else { vec![] };
+        let call = CallOp::new(ctx, function, vec![], results).get_operation();
+        self.insert(ctx, call);
+        if throws {
+            let status = call.deref(ctx).get_result(0);
+            let initialized = self.enter_if(ctx, status);
+            let exception = self.runtime(ctx, Runtime::ExceptionCatch, vec![status]);
+            self.runtime_void(ctx, Runtime::GcStoreGlobal, vec![error_cell, exception]);
+            let three = self.i32_const(ctx, 3);
+            self.store(ctx, MemKind::I32, cell, 0, three);
+            self.runtime(ctx, Runtime::ExceptionRaise, vec![exception]);
+            self.br(ctx, done, vec![status]);
+            self.block = initialized;
+        }
+        self.store(ctx, MemKind::I32, cell, 0, two);
+        Some(self.join_value(ctx, done, zero))
+    }
+
+    /// Start asynchronous initialization once and share its fulfillment or rejection.
+    pub(super) fn initialization_promise(&mut self, ctx: &mut Context) -> Result<Value> {
+        use pliron_wasm::ops::CallOp;
+        let Some(crate::module::Initializer::Async(address)) = self.state.initializer else {
+            bail_internal!("module_initialize without an async initializer");
+        };
+        let function = crate::module::INITIALIZER;
+        let cell = self.i32_const(ctx, address as i32);
+        let previous = self.load(ctx, MemKind::I32, cell, 0);
+        let i32 = i32_type(ctx);
+        let done = self.new_block(ctx, vec![i32]);
+        self.br_if(ctx, previous, (done, vec![previous]));
+        let call = CallOp::new(ctx, function, vec![], vec![i32]).get_operation();
+        self.insert(ctx, call);
+        let promise = call.deref(ctx).get_result(0);
+        self.runtime_void(ctx, Runtime::GcStoreGlobal, vec![cell, promise]);
+        Ok(self.join_value(ctx, done, promise))
+    }
+
+    fn root_stack(&mut self, ctx: &mut Context) -> Value {
+        if let Some(stack) = self.root_stack {
+            return stack;
+        }
+        // Late-discovered boundary roots must also dominate every exit and branch.
+        let stack = self.entry_runtime(ctx, Runtime::RootsState);
+        self.root_stack = Some(stack);
+        stack
+    }
+
+    /// The root stack top: the mark that releases every root slot reserved after it.
+    pub(super) fn root_mark(&mut self, ctx: &mut Context) -> Value {
+        let stack = self.root_stack(ctx);
+        self.load(ctx, MemKind::I32, stack, root_stack::TOP)
+    }
+
+    pub(super) fn reset_roots(&mut self, ctx: &mut Context, mark: Value) {
+        let stack = self.root_stack(ctx);
+        self.store(ctx, MemKind::I32, stack, root_stack::TOP, mark);
+    }
+
+    /// Reserve `count` root slots, zeroed when `zero`, and return their address, which is also
+    /// the mark that releases them. Small frames bump the descriptor in place.
+    fn reserve_roots(&mut self, ctx: &mut Context, count: u32, zero: bool) -> Value {
+        use pliron_wasm::attrs::NumOpcode;
+        if self.state.count_roots {
+            let counter = self.i32_const(ctx, crate::DATA_BASE as i32);
+            let before = self.load(ctx, MemKind::I64, counter, 0);
+            let count = self.i64_const(ctx, u64::from(count));
+            let total = self.num(ctx, NumOpcode::I64Add, vec![before, count]);
+            self.store(ctx, MemKind::I64, counter, 0, total);
+        }
+        let slots = self.i32_const(ctx, count as i32);
+        if count > INLINE_ROOT_FRAME {
+            return self.runtime(ctx, Runtime::RootsFrame, vec![slots]);
+        }
+        let stack = self.root_stack(ctx);
+        let top = self.load(ctx, MemKind::I32, stack, root_stack::TOP);
+        let size = self.i32_const(ctx, (count * 4) as i32);
+        let end = self.num(ctx, NumOpcode::I32Add, vec![top, size]);
+        let bottom = self.load(ctx, MemKind::I32, stack, root_stack::BOTTOM);
+        let limit = self.load(ctx, MemKind::I32, stack, root_stack::LIMIT);
+        let above = self.num(ctx, NumOpcode::I32GeU, vec![top, bottom]);
+        let within = self.num(ctx, NumOpcode::I32LeU, vec![end, limit]);
+        let fits = self.num(ctx, NumOpcode::I32And, vec![above, within]);
+        let i32 = i32_type(ctx);
+        let reserved = self.new_block(ctx, vec![i32]);
+        let bump = self.new_block(ctx, vec![]);
+        self.br_if(ctx, fits, (bump, vec![]));
+        let base = self.runtime(ctx, Runtime::RootsFrame, vec![slots]);
+        self.br(ctx, reserved, vec![base]);
+        self.block = bump;
+        self.store(ctx, MemKind::I32, stack, root_stack::TOP, end);
+        if zero {
+            let null = self.i32_const(ctx, 0);
+            for slot in 0..count {
+                self.store(ctx, MemKind::I32, top, slot * 4, null);
+            }
+        }
+        self.join_value(ctx, reserved, top)
+    }
+
+    /// Root `value` until the returned mark is restored.
+    pub(super) fn publish_root(&mut self, ctx: &mut Context, value: Value) -> Value {
+        let mark = self.reserve_roots(ctx, 1, false);
+        let reference = self.traced_reference(ctx, value);
+        self.store(ctx, MemKind::I32, mark, 0, reference);
+        mark
+    }
+
+    /// Root `values` in consecutive slots at the returned mark until it is restored.
+    pub(super) fn publish_roots(&mut self, ctx: &mut Context, values: &[Value]) -> Result<Value> {
+        let Ok(count) = u32::try_from(values.len()) else {
+            bail_internal!("{} roots exceed one root frame", values.len());
+        };
+        let mark = self.reserve_roots(ctx, count, false);
+        for (offset, &value) in (0..).step_by(4).zip(values) {
+            let reference = self.traced_reference(ctx, value);
+            self.store(ctx, MemKind::I32, mark, offset, reference);
+        }
+        Ok(mark)
+    }
+
+    /// Enter the current export's task, and with it the collector: the task's scheduler
+    /// roots register, and resources released since the last entry are dropped.
+    pub(super) fn task_enter(&mut self, ctx: &mut Context) -> Value {
+        let task = self.runtime(ctx, Runtime::TaskEnter, vec![]);
+        if self.state.collectible {
+            if self.state.memory_checks {
+                let flags = self.i32_const(ctx, 3);
+                self.runtime_void(ctx, Runtime::GcDebug, vec![flags]);
+            }
+            self.runtime_void(ctx, Runtime::GcTaskEnter, vec![]);
+            self.drain_resources(ctx);
+        }
+        task
+    }
+
+    /// Release the current task's storage after unregistering its collector roots and reclaiming
+    /// any empty instance heap.
+    pub(super) fn task_free(&mut self, ctx: &mut Context) {
+        if self.state.collectible {
+            self.runtime_void(ctx, Runtime::GcTaskLeave, vec![]);
+        }
+        self.runtime_void(ctx, Runtime::TaskFree, vec![]);
+        if self.state.collectible {
+            self.runtime_void(ctx, Runtime::GcTaskEnd, vec![]);
+        }
+    }
+
+    /// Task storage of `size` bytes. While canonical arguments are borrowed, the area is a
+    /// root until the boundary code releases it.
+    pub(super) fn alloc(&mut self, ctx: &mut Context, size: Value) -> Value {
+        let area = self.runtime(ctx, Runtime::Alloc, vec![size]);
+        if self.canonical_borrows {
+            self.publish_root(ctx, area);
+        }
+        area
+    }
+
+    pub(super) fn frame_or_static(&self, ctx: &Context, value: &Value) -> bool {
+        perry_mir::is_constant(ctx, value)
+            || self
+                .frame
+                .as_ref()
+                .is_some_and(|frame| frame.slots.contains_key(value))
+    }
+
+    /// Reserve the activation's root frame, giving each reference live at a safe point a slot
+    /// it is stored in where it is defined (see [RootFrame]). Every exit restores the frame's
+    /// mark; `restore` keeps the entry mark for exits even when no value needs a slot.
+    pub(super) fn enter_roots(
+        &mut self,
+        ctx: &mut Context,
+        mir: &pliron::builtin::ops::FuncOp,
+        restore: bool,
+    ) -> Result<()> {
+        if !self.state.collectible {
+            return Ok(());
+        }
+        let shared: &Context = ctx;
+        let plan = RootFrame::plan(
+            shared,
+            self.state.live,
+            mir,
+            |op| self.collection(shared, op) != Collection::None,
+            |value| {
+                Ok(!self.frame_or_static(shared, &value)
+                    && is_traced(shared, value.get_type(shared))?)
+            },
+        )?;
+        let size = plan.size();
+        self.root_frame = plan;
+        self.root_base = if size != 0 {
+            Some(self.reserve_roots(ctx, size, true))
+        } else if restore {
+            Some(self.root_mark(ctx))
+        } else {
+            None
+        };
+        Ok(())
+    }
+
+    /// Store the rooted values among `values`, just defined, into their root slots. A static
+    /// address needs no root, and its slot keeps its stale state.
+    pub(super) fn root_definitions(&mut self, ctx: &mut Context, values: &[Value]) -> Result<()> {
+        let Some(base) = self.root_base else {
+            return Ok(());
+        };
+        for value in values {
+            let Some(slot) = self.root_frame.slot(value) else {
+                continue;
+            };
+            let reference = self.mapped(ctx, *value)?;
+            if !reference
+                .defining_op()
+                .is_some_and(|op| Operation::is_op::<pliron::builtin::ops::ConstantOp>(op, ctx))
+            {
+                self.root_frame.define(slot);
+                let reference = self.traced_reference(ctx, reference);
+                self.store(ctx, MemKind::I32, base, slot * 4, reference);
+            }
+        }
+        Ok(())
+    }
+
+    /// Zero the root slots of references that died since the last safe point.
+    pub(super) fn zero_stale_roots(&mut self, ctx: &mut Context) {
+        let Some(base) = self.root_base else {
+            return;
+        };
+        while let Some((slot, paired)) = self.root_frame.next_clear() {
+            let (kind, zero) = if paired {
+                (MemKind::I64, self.i64_const(ctx, 0))
+            } else {
+                (MemKind::I32, self.i32_const(ctx, 0))
+            };
+            self.store(ctx, kind, base, slot * 4, zero);
+        }
+    }
+
+    pub(super) fn leave_roots(&mut self, ctx: &mut Context) {
+        if let Some(base) = self.root_base {
+            self.reset_roots(ctx, base);
+        }
+        if self.state.collectible
+            && let Some(frame) = self.local_frame
         {
-            cells
-                .entry((usage.user_op(), env.get_result(ctx)))
-                .or_default()
-                .push((op, value));
+            self.runtime_void(ctx, Runtime::FrameFree, vec![frame]);
         }
     }
-    // The first cell is live up to the environment allocation. The collector
-    // zeroes the whole payload and marks the owner of any interior root.
-    for (environment, mut members) in cells {
-        members.push(environment);
-        let (first, owner) = members[0];
-        let mut size = 0u32;
-        let mut offsets = Vec::new();
-        for (member, value) in members {
-            let record =
-                TypedHandle::<RecordType>::from_handle(value.get_type(ctx), ctx).to_diag(ctx)?;
-            let layout = body.state.record_layouts.get(ctx, record)?;
-            let offset = size.next_multiple_of(8);
-            offsets.extend(
-                layout
-                    .pointer_offsets(body.state.retains_json)
-                    .map(|p| offset + p),
-            );
-            size = offset + layout.size;
-            if member != first {
-                body.storage
-                    .slots
-                    .insert(member, RecordStorage::Interior { owner, offset });
-            }
-        }
-        let shape = body.state.data.pointer_shape(&offsets);
-        body.storage
-            .slots
-            .insert(first, RecordStorage::Combined { size, shape });
-    }
-    if bytes != 0 {
-        let frame = if body.state.collectible {
-            let frame = managed_record(body, ctx, bytes, 0);
-            if !body.storage.atomic {
-                publish_root(body, ctx, frame);
-            }
-            frame
-        } else {
-            let size = body.cursor.i32_const(ctx, bytes as i32);
-            alloc(body, ctx, size)
-        };
-        body.storage.local = Some(frame);
-    }
-    Ok(())
-}
 
-/// Run synchronous module initialization once, trapping if initialization fails or re-enters.
-pub(crate) fn initialize_module(body: &mut Body<'_, '_>, ctx: &mut Context) {
-    let Some(status) = initialization_status(body, ctx) else {
-        return;
-    };
-    let ready = body.cursor.enter_if(ctx, status);
-    task_free(body, ctx);
-    body.cursor.trap(ctx);
-    body.cursor.block = ready;
-}
-
-/// Initialize once, retaining a failed exception as an instance root for later callers.
-pub(crate) fn initialization_status(body: &mut Body<'_, '_>, ctx: &mut Context) -> Option<Value> {
-    use crate::image::Initializer;
-    use pliron_wasm::{attrs::NumOpcode, ops::CallOp};
-    let function = crate::image::INITIALIZER;
-    let address = match body.state.initializer? {
-        Initializer::Async(_) => return None,
-        Initializer::Sync(address) => address,
-        Initializer::Fixed { flag, allocate } => {
-            let cell = body.cursor.i32_const(ctx, flag as i32);
-            let state = body.cursor.load(ctx, MemKind::I32, cell, 0);
-            let fresh = body.cursor.num(ctx, NumOpcode::I32Eqz, vec![state]);
-            let done = body.cursor.enter_if(ctx, fresh);
-            let caller = allocate.then(|| body.runtime(ctx, Runtime::InstanceEnter, vec![]));
-            body.cursor.call_void(ctx, function, vec![]);
-            if let Some(caller) = caller {
-                body.runtime_void(ctx, Runtime::TaskResume, vec![caller]);
-            }
-            let one = body.cursor.i32_const(ctx, 1);
-            body.cursor.store(ctx, MemKind::I32, cell, 0, one);
-            body.cursor.br(ctx, done, vec![]);
-            body.cursor.block = done;
-            return None;
-        }
-    };
-    let cell = body.cursor.i32_const(ctx, address as i32);
-    let error_cell = body.cursor.i32_const(ctx, (address + 16) as i32);
-    let state = body.cursor.load(ctx, MemKind::I32, cell, 0);
-    let two = body.cursor.i32_const(ctx, 2);
-    let ready = body.cursor.num(ctx, NumOpcode::I32Eq, vec![state, two]);
-    let i32 = i32_type(ctx);
-    let done = body.cursor.new_block(ctx, vec![i32]);
-    let zero = body.cursor.i32_const(ctx, 0);
-    body.cursor.br_if(ctx, ready, (done, vec![zero]));
-    let start = body.cursor.enter_if(ctx, state);
-    let exception = body.cursor.load(ctx, MemKind::I32, error_cell, 0);
-    let existing = body.cursor.new_block(ctx, vec![]);
-    let raised = body.cursor.new_block(ctx, vec![i32]);
-    body.cursor.br_if(ctx, exception, (existing, vec![]));
-    let kind = body.cursor.i32_const(ctx, 6);
-    let tag = body.cursor.i32_const(ctx, 3);
-    let message = body
-        .state
-        .data
-        .string("Module initialization is still in progress");
-    let message = body.cursor.i64_const(ctx, message as u64);
-    let cycle = body.runtime(ctx, Runtime::ExceptionNew, vec![kind, tag, message]);
-    body.cursor.br(ctx, raised, vec![cycle]);
-    body.cursor.block = existing;
-    let exception = body.cursor.join_value(ctx, raised, exception);
-    let status = body.runtime(ctx, Runtime::ExceptionRaise, vec![exception]);
-    body.cursor.br(ctx, done, vec![status]);
-    body.cursor.block = start;
-    let one = body.cursor.i32_const(ctx, 1);
-    body.cursor.store(ctx, MemKind::I32, cell, 0, one);
-    let throws = body.state.may_throw(&function);
-    let results = if throws { vec![i32] } else { vec![] };
-    let call = CallOp::new(ctx, function, vec![], results).get_operation();
-    body.cursor.insert(ctx, call);
-    if throws {
-        let status = call.deref(ctx).get_result(0);
-        let initialized = body.cursor.enter_if(ctx, status);
-        let exception = body.runtime(ctx, Runtime::ExceptionCatch, vec![status]);
-        body.runtime_void(ctx, Runtime::GcStoreGlobal, vec![error_cell, exception]);
-        let three = body.cursor.i32_const(ctx, 3);
-        body.cursor.store(ctx, MemKind::I32, cell, 0, three);
-        body.runtime(ctx, Runtime::ExceptionRaise, vec![exception]);
-        body.cursor.br(ctx, done, vec![status]);
-        body.cursor.block = initialized;
-    }
-    body.cursor.store(ctx, MemKind::I32, cell, 0, two);
-    Some(body.cursor.join_value(ctx, done, zero))
-}
-
-/// Start asynchronous initialization once and share its fulfillment or rejection.
-pub(crate) fn initialization_promise(body: &mut Body<'_, '_>, ctx: &mut Context) -> Result<Value> {
-    use pliron_wasm::ops::CallOp;
-    let Some(crate::image::Initializer::Async(address)) = body.state.initializer else {
-        bail_internal!("module_initialize without an async initializer");
-    };
-    let function = crate::image::INITIALIZER;
-    let cell = body.cursor.i32_const(ctx, address as i32);
-    let previous = body.cursor.load(ctx, MemKind::I32, cell, 0);
-    let i32 = i32_type(ctx);
-    let done = body.cursor.new_block(ctx, vec![i32]);
-    body.cursor.br_if(ctx, previous, (done, vec![previous]));
-    let call = CallOp::new(ctx, function, vec![], vec![i32]).get_operation();
-    body.cursor.insert(ctx, call);
-    let promise = call.deref(ctx).get_result(0);
-    body.runtime_void(ctx, Runtime::GcStoreGlobal, vec![cell, promise]);
-    Ok(body.cursor.join_value(ctx, done, promise))
-}
-
-fn root_stack(body: &mut Body<'_, '_>, ctx: &mut Context) -> Value {
-    if let Some(stack) = body.roots.stack {
-        return stack;
-    }
-    // Late-discovered boundary roots must also dominate every exit and branch.
-    let stack = body.entry_runtime(ctx, Runtime::RootsState);
-    body.roots.stack = Some(stack);
-    stack
-}
-
-/// The root stack top: the mark that releases every root slot reserved after it.
-pub(crate) fn root_mark(body: &mut Body<'_, '_>, ctx: &mut Context) -> Value {
-    let stack = root_stack(body, ctx);
-    body.cursor.load(ctx, MemKind::I32, stack, root_stack::TOP)
-}
-
-pub(crate) fn reset_roots(body: &mut Body<'_, '_>, ctx: &mut Context, mark: Value) {
-    let stack = root_stack(body, ctx);
-    body.cursor
-        .store(ctx, MemKind::I32, stack, root_stack::TOP, mark);
-}
-
-/// Reserve `count` root slots, zeroed when `zero`, and return their address, which is also
-/// the mark that releases them. Small frames bump the descriptor in place.
-fn reserve_roots(body: &mut Body<'_, '_>, ctx: &mut Context, count: u32, zero: bool) -> Value {
-    use pliron_wasm::attrs::NumOpcode;
-    if body.state.count_roots {
-        let counter = body.cursor.i32_const(ctx, crate::DATA_BASE as i32);
-        let before = body.cursor.load(ctx, MemKind::I64, counter, 0);
-        let count = body.cursor.i64_const(ctx, u64::from(count));
-        let total = body.cursor.num(ctx, NumOpcode::I64Add, vec![before, count]);
-        body.cursor.store(ctx, MemKind::I64, counter, 0, total);
-    }
-    let slots = body.cursor.i32_const(ctx, count as i32);
-    if count > INLINE_ROOT_FRAME {
-        return body.runtime(ctx, Runtime::RootsFrame, vec![slots]);
-    }
-    let stack = root_stack(body, ctx);
-    let top = body.cursor.load(ctx, MemKind::I32, stack, root_stack::TOP);
-    let size = body.cursor.i32_const(ctx, (count * 4) as i32);
-    let end = body.cursor.num(ctx, NumOpcode::I32Add, vec![top, size]);
-    let bottom = body
-        .cursor
-        .load(ctx, MemKind::I32, stack, root_stack::BOTTOM);
-    let limit = body
-        .cursor
-        .load(ctx, MemKind::I32, stack, root_stack::LIMIT);
-    let above = body.cursor.num(ctx, NumOpcode::I32GeU, vec![top, bottom]);
-    let within = body.cursor.num(ctx, NumOpcode::I32LeU, vec![end, limit]);
-    let fits = body.cursor.num(ctx, NumOpcode::I32And, vec![above, within]);
-    let i32 = i32_type(ctx);
-    let reserved = body.cursor.new_block(ctx, vec![i32]);
-    let bump = body.cursor.new_block(ctx, vec![]);
-    body.cursor.br_if(ctx, fits, (bump, vec![]));
-    let base = body.runtime(ctx, Runtime::RootsFrame, vec![slots]);
-    body.cursor.br(ctx, reserved, vec![base]);
-    body.cursor.block = bump;
-    body.cursor
-        .store(ctx, MemKind::I32, stack, root_stack::TOP, end);
-    if zero {
-        let null = body.cursor.i32_const(ctx, 0);
-        for slot in 0..count {
-            body.cursor.store(ctx, MemKind::I32, top, slot * 4, null);
-        }
-    }
-    body.cursor.join_value(ctx, reserved, top)
-}
-
-/// Root `value` until the returned mark is restored.
-pub(crate) fn publish_root(body: &mut Body<'_, '_>, ctx: &mut Context, value: Value) -> Value {
-    let mark = reserve_roots(body, ctx, 1, false);
-    body.cursor.store(ctx, MemKind::I32, mark, 0, value);
-    mark
-}
-
-/// Root `values` in consecutive slots at the returned mark until it is restored.
-pub(crate) fn publish_roots(
-    body: &mut Body<'_, '_>,
-    ctx: &mut Context,
-    values: &[Value],
-) -> Result<Value> {
-    let Ok(count) = u32::try_from(values.len()) else {
-        bail_internal!("{} roots exceed one root frame", values.len());
-    };
-    let mark = reserve_roots(body, ctx, count, false);
-    for (offset, &value) in (0..).step_by(4).zip(values) {
-        body.cursor.store(ctx, MemKind::I32, mark, offset, value);
-    }
-    Ok(mark)
-}
-
-/// Release the current task's storage after unregistering its collector roots and reclaiming
-/// any empty instance heap.
-pub(crate) fn task_free(body: &mut Body<'_, '_>, ctx: &mut Context) {
-    if body.state.collectible {
-        body.runtime_void(ctx, Runtime::GcTaskLeave, vec![]);
-    }
-    body.runtime_void(ctx, Runtime::TaskFree, vec![]);
-    if body.state.collectible {
-        body.runtime_void(ctx, Runtime::GcTaskEnd, vec![]);
-    }
-}
-
-/// Task storage of `size` bytes. While canonical arguments are borrowed, the area is a
-/// root until the boundary code releases it.
-pub(crate) fn alloc(body: &mut Body<'_, '_>, ctx: &mut Context, size: Value) -> Value {
-    let area = body.runtime(ctx, Runtime::Alloc, vec![size]);
-    if body.roots.canonical_borrows {
-        publish_root(body, ctx, area);
-    }
-    area
-}
-
-pub(crate) fn frame_or_static(body: &Body<'_, '_>, ctx: &Context, value: &Value) -> bool {
-    perry_mir::is_constant(ctx, value)
-        || body
-            .frame
-            .as_ref()
-            .is_some_and(|frame| frame.slots.contains_key(value))
-}
-
-/// Reserve the activation's root frame, giving each reference live at a safe point a slot
-/// it is stored in where it is defined (see [RootFrame]). Every exit restores the frame's
-/// mark; `restore` keeps the entry mark for exits even when no value needs a slot.
-pub(crate) fn enter_roots(
-    body: &mut Body<'_, '_>,
-    ctx: &mut Context,
-    mir: &pliron::builtin::ops::FuncOp,
-    restore: bool,
-) -> Result<()> {
-    if !body.state.collectible {
-        return Ok(());
-    }
-    let shared: &Context = ctx;
-    let plan = RootFrame::plan(
-        shared,
-        body.state.live,
-        mir,
-        |op| collection(body, shared, op) != Collection::None,
-        |value| {
-            Ok(!frame_or_static(body, shared, &value)
-                && repr(shared, value.get_type(shared))? == Repr::Ref)
-        },
-    )?;
-    let size = plan.size();
-    body.roots.frame = plan;
-    body.roots.base = if size != 0 {
-        Some(reserve_roots(body, ctx, size, true))
-    } else if restore {
-        Some(root_mark(body, ctx))
-    } else {
-        None
-    };
-    Ok(())
-}
-
-/// Store the rooted values among `values`, just defined, into their root slots. A static
-/// address needs no root, and its slot keeps its stale state.
-pub(crate) fn root_definitions(
-    body: &mut Body<'_, '_>,
-    ctx: &mut Context,
-    values: &[Value],
-) -> Result<()> {
-    let Some(base) = body.roots.base else {
-        return Ok(());
-    };
-    for value in values {
-        let Some(slot) = body.roots.frame.slot(value) else {
-            continue;
-        };
-        let reference = body.mapped(ctx, *value)?;
-        if !reference
-            .defining_op()
-            .is_some_and(|op| Operation::is_op::<pliron::builtin::ops::ConstantOp>(op, ctx))
+    /// Whether and how `op` can collect. References live before it are rooted either way.
+    fn collection(&self, ctx: &Context, op: Ptr<Operation>) -> Collection {
+        if !self.state.collectible
+            || self.atomic_construction
+            || matches!(
+                self.record_slots.get(&op),
+                Some(RecordStorage::Interior { .. })
+            )
         {
-            body.roots.frame.define(slot);
-            body.cursor
-                .store(ctx, MemKind::I32, base, slot * 4, reference);
+            return Collection::None;
         }
-    }
-    Ok(())
-}
-
-/// Zero the root slots of references that died since the last safe point.
-pub(crate) fn zero_stale_roots(body: &mut Body<'_, '_>, ctx: &mut Context) {
-    let Some(base) = body.roots.base else {
-        return;
-    };
-    while let Some((slot, paired)) = body.roots.frame.next_clear() {
-        let (kind, zero) = if paired {
-            (MemKind::I64, body.cursor.i64_const(ctx, 0))
-        } else {
-            (MemKind::I32, body.cursor.i32_const(ctx, 0))
+        if perry_mir::allocates(ctx, op) || Operation::get_op::<AsyncCallOp>(op, ctx).is_some() {
+            return Collection::Check;
+        }
+        let Some(call) = Operation::get_op::<CallOp>(op, ctx) else {
+            return Collection::None;
         };
-        body.cursor.store(ctx, kind, base, slot * 4, zero);
-    }
-}
-
-pub(crate) fn leave_roots(body: &mut Body<'_, '_>, ctx: &mut Context) {
-    if let Some(base) = body.roots.base {
-        reset_roots(body, ctx, base);
-    }
-    if body.state.collectible
-        && let Some(frame) = body.storage.local
-    {
-        body.runtime_void(ctx, Runtime::FrameFree, vec![frame]);
-    }
-}
-
-/// Whether and how `op` can collect. References live before it are rooted either way.
-fn collection(body: &Body<'_, '_>, ctx: &Context, op: Ptr<Operation>) -> Collection {
-    if !body.state.collectible
-        || body.storage.atomic
-        || matches!(
-            body.storage.slots.get(&op),
-            Some(RecordStorage::Interior { .. })
-        )
-    {
-        return Collection::None;
-    }
-    if perry_mir::allocates(ctx, op) || Operation::get_op::<AsyncCallOp>(op, ctx).is_some() {
-        return Collection::Check;
-    }
-    let Some(call) = Operation::get_op::<CallOp>(op, ctx) else {
-        return Collection::None;
-    };
-    match body.state.program_facts.effects(&call.callee(ctx)) {
-        None => Collection::Check,
-        Some(effect) if !(effect.effects.may_collect() || effect.effects.allocates) => {
-            Collection::None
+        match self.state.program_facts.effects(&call.callee(ctx)) {
+            None => Collection::Check,
+            Some(effect) if !(effect.effects.may_collect() || effect.effects.allocates) => {
+                Collection::None
+            }
+            Some(effect) if effect.effects.atomic_construction => Collection::Check,
+            Some(_) => Collection::Callee,
         }
-        Some(effect) if effect.effects.atomic_construction => Collection::Check,
-        Some(_) => Collection::Callee,
     }
-}
 
-/// Before `op`: clear dead frame slots and, unless the callee checks itself, collect when due.
-pub(crate) fn safe_point(body: &mut Body<'_, '_>, ctx: &mut Context, op: Ptr<Operation>) {
-    let collection = collection(body, ctx, op);
-    if collection == Collection::None {
-        return;
+    /// Before `op`: clear dead frame slots and collect when due, unless the callee checks itself or
+    /// an array write checks where it grows the array.
+    pub(super) fn safe_point(&mut self, ctx: &mut Context, op: Ptr<Operation>) {
+        let collection = self.collection(ctx, op);
+        if collection == Collection::None {
+            return;
+        }
+        self.clear_dead_frame_slots(ctx, self.state.live.before(op));
+        self.zero_stale_roots(ctx);
+        if !perry_mir::is_any::<(ArrayPushOp, ArraySetOp)>(ctx, op) {
+            self.collect_when_due(ctx, op);
+        }
     }
-    clear_dead_frame_slots(body, ctx, body.state.live.before(op));
-    zero_stale_roots(body, ctx);
-    if collection == Collection::Check {
-        if body.state.resources.is_empty() {
-            body.runtime_void(ctx, Runtime::GcCheck, vec![]);
+
+    pub(super) fn collect_when_due(&mut self, ctx: &mut Context, op: Ptr<Operation>) {
+        if self.collection(ctx, op) != Collection::Check {
+            return;
+        }
+        if self.state.resources.is_empty() {
+            self.runtime_void(ctx, Runtime::GcCheck, vec![]);
         } else {
-            body.state.uses_gc_poll = true;
+            self.state.uses_gc_poll = true;
             let call =
                 pliron_wasm::ops::CallOp::new(ctx, pliron::ident!("perry_gc_poll"), vec![], vec![])
                     .get_operation();
-            body.cursor.insert(ctx, call);
+            self.insert(ctx, call);
         }
     }
-}
 
-pub(crate) fn clear_dead_frame_slots(
-    body: &mut Body<'_, '_>,
-    ctx: &mut Context,
-    live: pliron_control::liveness::LiveSet<'_>,
-) {
-    if !body.state.collectible {
-        return;
-    }
-    let Some(frame) = &mut body.frame else {
-        return;
-    };
-    let pointer = frame.frame;
-    let mut dead: Vec<_> = frame
-        .slots
-        .iter()
-        .filter_map(|(value, slot)| {
-            (!live.contains(value)
-                && repr(ctx, value.get_type(ctx)).is_ok_and(|kind| kind == Repr::Ref)
-                && frame.cleared.insert(*value))
-            .then(|| slot.scalar().ok().map(|(offset, _)| offset))
-            .flatten()
-        })
-        .collect();
-    dead.sort_unstable();
-    if !dead.is_empty() {
-        let zero = body.cursor.i32_const(ctx, 0);
-        for offset in dead {
-            body.cursor.store(ctx, MemKind::I32, pointer, offset, zero);
+    pub(super) fn clear_dead_frame_slots(
+        &mut self,
+        ctx: &mut Context,
+        live: perry_mir::LiveSet<'_>,
+    ) {
+        if !self.state.collectible {
+            return;
+        }
+        let Some(frame) = &mut self.frame else {
+            return;
+        };
+        let pointer = frame.frame;
+        let mut dead: Vec<_> = frame
+            .slots
+            .iter()
+            .filter_map(|(value, slot)| {
+                (!live.contains(value)
+                    && is_traced(ctx, value.get_type(ctx)).is_ok_and(|traced| traced)
+                    && frame.cleared.insert(*value))
+                .then_some(slot.0)
+            })
+            .collect();
+        dead.sort_unstable();
+        if !dead.is_empty() {
+            let zero = self.i32_const(ctx, 0);
+            for offset in dead {
+                self.store(ctx, MemKind::I32, pointer, offset, zero);
+            }
         }
     }
-}
 
-pub(crate) fn new_promise(
-    body: &mut Body<'_, '_>,
-    ctx: &mut Context,
-    payload: TypeHandle,
-) -> Result<Value> {
-    let payload = body
-        .cursor
-        .i32_const(ctx, repr(ctx, payload)?.elements() as i32);
-    Ok(body.runtime(ctx, Runtime::PromiseNew, vec![payload]))
-}
-
-pub(crate) fn rejected_promise(body: &mut Body<'_, '_>, ctx: &mut Context, status: Value) -> Value {
-    let scalar = body.cursor.i32_const(ctx, 0);
-    let promise = body.runtime(ctx, Runtime::PromiseNew, vec![scalar]);
-    body.runtime_void(ctx, Runtime::PromiseReject, vec![promise, status]);
-    promise
-}
-
-pub(crate) fn allocate_record(
-    body: &mut Body<'_, '_>,
-    ctx: &mut Context,
-    op: Ptr<Operation>,
-    layout: &crate::records::RecordLayout,
-) -> Result<Value> {
-    let (base, offset) = match body.storage.slots.get(&op).copied() {
-        None => return record_storage(body, ctx, layout),
-        Some(RecordStorage::Combined { size, shape }) => {
-            return Ok(managed_record(body, ctx, size, shape));
-        }
-        Some(RecordStorage::Frame(offset)) => {
-            let Some(base) = body.storage.local else {
-                bail_internal!("frame-resident record without frame storage")
-            };
-            (base, offset)
-        }
-        Some(RecordStorage::Interior { owner, offset }) => (body.mapped(ctx, owner)?, offset),
-    };
-    let offset = body.cursor.i32_const(ctx, offset as i32);
-    Ok(body.cursor.num(
-        ctx,
-        pliron_wasm::attrs::NumOpcode::I32Add,
-        vec![base, offset],
-    ))
-}
-
-pub(crate) fn record_storage(
-    body: &mut Body<'_, '_>,
-    ctx: &mut Context,
-    layout: &crate::records::RecordLayout,
-) -> Result<Value> {
-    if !body.state.collectible {
-        let size = body.cursor.i32_const(ctx, layout.size as i32);
-        return Ok(alloc(body, ctx, size));
+    pub(super) fn new_promise(&mut self, ctx: &mut Context, payload: TypeHandle) -> Result<Value> {
+        let payload = self.i32_const(ctx, repr(ctx, payload)?.elements() as i32);
+        Ok(self.runtime(ctx, Runtime::PromiseNew, vec![payload]))
     }
-    let shape = body.state.static_table(
-        ctx,
-        StaticTable::PointerShape(layout.record, body.state.retains_json),
-    )?;
-    Ok(managed_record(body, ctx, layout.size, shape))
-}
 
-fn managed_record(body: &mut Body<'_, '_>, ctx: &mut Context, size: u32, shape: u32) -> Value {
-    let size = body.cursor.i32_const(ctx, size as i32);
-    let shape = body.cursor.i32_const(ctx, shape as i32);
-    body.runtime(ctx, Runtime::GcAlloc, vec![size, shape])
-}
+    pub(super) fn rejected_promise(&mut self, ctx: &mut Context, status: Value) -> Value {
+        let scalar = self.i32_const(ctx, 0);
+        let promise = self.runtime(ctx, Runtime::PromiseNew, vec![scalar]);
+        self.runtime_void(ctx, Runtime::PromiseReject, vec![promise, status]);
+        promise
+    }
 
-pub(crate) fn new_array(
-    body: &mut Body<'_, '_>,
-    ctx: &mut Context,
-    capacity: Value,
-    element: TypeHandle,
-) -> Result<Value> {
-    let elements = repr(ctx, element)?.elements();
-    let allocator = if body.state.collectible {
-        Runtime::ArrayNewCollectible
-    } else if elements == array::Elements::Numeric {
-        Runtime::ArrayNewTyped
-    } else {
-        return Ok(body.runtime(ctx, Runtime::ArrayNew, vec![capacity]));
-    };
-    let kind = body.cursor.i32_const(ctx, elements as i32);
-    Ok(body.runtime(ctx, allocator, vec![capacity, kind]))
+    pub(super) fn allocate_record(
+        &mut self,
+        ctx: &mut Context,
+        op: Ptr<Operation>,
+        layout: &crate::aggregates::RecordLayout,
+    ) -> Result<Value> {
+        let (base, offset) = match self.record_slots.get(&op).copied() {
+            None => return self.record_storage(ctx, layout),
+            Some(RecordStorage::Combined { size, shape }) => {
+                return Ok(self.managed_record(ctx, size, shape));
+            }
+            Some(RecordStorage::Frame(offset)) => {
+                let Some(base) = self.local_frame else {
+                    bail_internal!("frame-resident record without frame storage")
+                };
+                (base, offset)
+            }
+            Some(RecordStorage::Interior { owner, offset }) => (self.mapped(ctx, owner)?, offset),
+        };
+        let offset = self.i32_const(ctx, offset as i32);
+        Ok(self.num(
+            ctx,
+            pliron_wasm::attrs::NumOpcode::I32Add,
+            vec![base, offset],
+        ))
+    }
+
+    pub(super) fn record_storage(
+        &mut self,
+        ctx: &mut Context,
+        layout: &crate::aggregates::RecordLayout,
+    ) -> Result<Value> {
+        if !self.state.collectible {
+            let size = self.i32_const(ctx, layout.size as i32);
+            return Ok(self.alloc(ctx, size));
+        }
+        let shape = self.state.static_table(
+            ctx,
+            StaticTable::PointerShape(layout.record, self.state.retains_json),
+        )?;
+        Ok(self.managed_record(ctx, layout.size, shape))
+    }
+
+    fn managed_record(&mut self, ctx: &mut Context, size: u32, shape: u32) -> Value {
+        let size = self.i32_const(ctx, size as i32);
+        let shape = self.i32_const(ctx, shape as i32);
+        self.runtime(ctx, Runtime::GcAlloc, vec![size, shape])
+    }
+
+    pub(super) fn new_array(
+        &mut self,
+        ctx: &mut Context,
+        capacity: Value,
+        element: TypeHandle,
+    ) -> Result<Value> {
+        if !self.state.collectible {
+            return Ok(self.runtime(ctx, Runtime::ArrayNew, vec![capacity]));
+        }
+        let kind = self.i32_const(ctx, repr(ctx, element)?.elements() as i32);
+        Ok(self.runtime(ctx, Runtime::ArrayNewCollectible, vec![capacity, kind]))
+    }
 }

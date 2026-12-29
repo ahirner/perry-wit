@@ -1,8 +1,5 @@
 use crate::world::Compiler::Standard;
-use perry_wit::{
-    api,
-    input::{Package, Wit},
-};
+use perry_wit::api::{self, Package, Wit};
 use std::{fs, path::PathBuf};
 
 use perry_wit::component::wit::{resolve_source, resolve_wit};

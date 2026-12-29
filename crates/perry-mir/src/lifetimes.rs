@@ -1,7 +1,7 @@
 //! Bounded frame storage for closed scalar records with no escaping aliases.
 use crate::{
+    aggregates::{block_operations, functions},
     attrs::Tier,
-    block_operations,
     heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp},
 };
 use pliron::{
@@ -13,7 +13,6 @@ use pliron::{
     r#type::{Typed, TypedHandle},
     utils::table::HSet,
 };
-use pliron_control::functions;
 
 /// A fixed small frame permits iteration reuse only when the allocation's SSA value never
 /// flows through a join, a store or a retaining callee. Reference fields remain collectible
@@ -36,20 +35,7 @@ fn frame_candidates(
                     .expect("verified record");
             let record = record.deref(ctx);
             let fields = record.fields().expect("verified fields");
-            let payload_bytes: usize = fields
-                .iter()
-                .map(|(_, ty)| {
-                    if crate::types::present_type(ctx, *ty)
-                        .deref(ctx)
-                        .is::<crate::types::NumericType>()
-                    {
-                        16
-                    } else {
-                        8
-                    }
-                })
-                .sum();
-            let size = 8 + payload_bytes;
+            let size = 8 + 8 * fields.len();
             if bytes + size > 448
                 || fields
                     .iter()

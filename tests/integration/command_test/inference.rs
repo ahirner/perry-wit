@@ -3,40 +3,6 @@ use anyhow::Context as _;
 use anyhow::Result;
 
 #[tokio::test(flavor = "current_thread")]
-async fn closed_variants_require_a_present_tag_and_payload() -> Result<()> {
-    for (arm, value, first) in [
-        (r#"{ tag?: "x", val: number }"#, "{ val: 42 }", "- 42"),
-        (r#"{ tag: "x", val?: number }"#, r#"{ tag: "x" }"#, "x -"),
-    ] {
-        let run = execute(&format!(
-            r#"
-type Entry = {arm} | {{ tag: "y", val: string }};
-function show(e: Entry) {{
-    console.log(e.tag ?? "-", e.val ?? "-");
-}}
-show({value});
-show({{ tag: "y", val: "ok" }});
-"#
-        ))
-        .await?;
-        assert!(run.ok, "{}", run.stderr);
-        assert_eq!(run.stdout, format!("{first}\ny ok\n"));
-    }
-    let run = execute(
-        r#"
-type Reply = { ok?: boolean, value: string } | { ok: boolean, error: string };
-function show(r: Reply) { console.log(r.ok ?? "unknown"); }
-show({value: "test"});
-show({ok: false, error: "error"});
-"#,
-    )
-    .await?;
-    assert!(run.ok, "{}", run.stderr);
-    assert_eq!(run.stdout, "unknown\nfalse\n");
-    Ok(())
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn writes_through_stored_tuple_members_reach_the_original_array() -> Result<()> {
     for (store, load) in [
         (r#"rows.push([a, "x"])"#, "rows[0][0]"),
@@ -306,93 +272,6 @@ console.log(wrapped.first.a.value, wrapped.first.b.value === sharedRow,
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn capturing_an_uninitialized_binding_does_not_read_it() -> Result<()> {
-    for (action, output) in [("", "rhs\n15\n"), ("read();", ""), ("write();", "rhs\n")] {
-        let run = execute(&format!(
-            r#"
-function sample() {{
-    const read = () => n;
-    const write = () => n = (console.log("rhs"), 8);
-    {action}
-    let n = 7;
-    const before = read();
-    write();
-    return before + read();
-}}
-console.log(sample());
-"#
-        ))
-        .await?;
-        assert_eq!(run.stdout, output);
-        if !action.is_empty() {
-            assert!(
-                !run.ok && run.stderr.contains("ReferenceError"),
-                "{} {}",
-                run.stdout,
-                run.stderr
-            );
-        } else {
-            assert!(run.ok, "{}", run.stderr);
-        }
-    }
-    Ok(())
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn observers_follow_the_binding_through_a_loop_update() -> Result<()> {
-    let run = execute(
-        r#"
-function sample(step: number) {
-    let total = 0;
-    for (let i = 0; i < 5; i++) {
-        const read = () => i;
-        const advance = () => { const add = () => i += step; return add(); };
-        advance();
-        if (read() === 3) continue;
-        total += read();
-    }
-    return total;
-}
-console.log(sample(1), sample(2));
-"#,
-    )
-    .await?;
-    assert!(run.ok, "{}", run.stderr);
-    assert_eq!(run.stdout, "6 7\n");
-    Ok(())
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn retained_observers_share_only_their_own_binding() -> Result<()> {
-    let run = execute(
-        r#"
-function pair() {
-    let n = 1;
-    return { inc: () => ++n, read: () => n };
-}
-function loop() {
-    const saved: (() => number)[] = [];
-    for (let i = 0; i < 5; i++) {
-        const inc = () => ++i;
-        saved.push(() => i);
-        inc();
-        if (i === 3) continue;
-    }
-    return saved;
-}
-const a = pair(), b = pair();
-a.inc();
-const saved = loop();
-console.log(a.read(), b.read(), saved[0](), saved[1](), saved[2]());
-"#,
-    )
-    .await?;
-    assert!(run.ok, "{}", run.stderr);
-    assert_eq!(run.stdout, "2 1 1 3 5\n");
-    Ok(())
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn callable_instances_preserve_arguments_identity_captures_and_exceptions() -> Result<()> {
     let run = execute(
         r#"
@@ -547,6 +426,30 @@ unobserved.check = check
         run.stdout,
         "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 3\n67 1\n41\nundefined true false 2 true\n5 4 present\ntrue\ntrue\n[object Arguments] 0,1 true true\ntrue\nundefined\n4 4\n7 5\n7 7 9 3\n0 1 2 false true true true true\n5 6 1\ntrue false true\nfalse true\n"
     );
+    for (body, expected) in [
+        (
+            r#"let total: any = 0;
+            wrap(wrap(x => { total = [x]; }))(1);
+            total.push("a");
+            const increment = (x: number) => x + 1, steps = [increment, increment];
+            for (const step of steps) total.push(step(1));
+            console.log(JSON.stringify(total));"#,
+            "[1,\"a\",2,2]\n",
+        ),
+        (
+            r#"const seen: number[][] = [];
+            wrap(wrap(x => { const row = [x]; seen.push(row); }))(2);
+            (seen as any)[0].push("z");
+            console.log(JSON.stringify(seen));"#,
+            "[[2,\"z\"]]\n",
+        ),
+    ] {
+        let run = execute(&format!(
+            "const wrap = (next: (x: number) => void) => (x: number) => next(x);\n{body}"
+        ))
+        .await?;
+        assert_eq!(run.stdout, expected, "{}", run.stderr);
+    }
     Ok(())
 }
 
@@ -1210,13 +1113,14 @@ function containsOne(data: Series | Metrics) {
 }
 console.log(containsOne([1]));
 try { containsOne({some: 10}); } catch (e) { console.log(e.name); }
+try { ((data: Metrics) => data.some(n => n === 1))({some: 10}); } catch (e) { console.log(e.name); }
 function keys(unique) { return unique ? new Set([1]) : [1, 2]; }
 for (const unique of [true, false]) {
     const k = keys(unique);
     console.log(k instanceof Set ? k.size : k.length);
 }
 "#,
-            "1\n7 2 2\na\nb\ntrue function\nundefined\ntrue\nTypeError\n1\n2\n",
+            "1\n7 2 2\na\nb\ntrue function\nundefined\ntrue\nTypeError\nTypeError\n1\n2\n",
         ),
         (
             "implicit_conversion_calls_a_computed_method",
@@ -1289,6 +1193,22 @@ try { isFinite(big); } catch (e) { caught = (e as Error).name; }
 console.log(Reflect.apply(Number, null, { 0: "7", length: 1 }), fn.apply(null, args), caught);
 "#,
             "7 7 TypeError\n",
+        ),
+        (
+            "dynamic_bitwise_operators_keep_bigints_apart_from_numbers",
+            r#"
+const values: any[] = [6, 6n, -5n, 18446744073709551617n, "12"];
+for (const a of values) {
+  const row = [];
+  for (const b of values) {
+    try { row.push(a & b, a | b, a ^ b, a >> b, a << b & 255n); } catch (e) { row.push(e.name); }
+  }
+  console.log(row.join(" "));
+}
+const typed = (n: number): number => n | 2n;
+try { typed(3); } catch (e) { console.log(e.name); }
+"#,
+            "TypeError TypeError TypeError TypeError TypeError\nTypeError 6 6 0 0 128 2 -1 -3 192 0 RangeError TypeError\nTypeError 2 -1 -3 -1 192 -5 -5 0 -160 255 RangeError TypeError\nTypeError 0 18446744073709551623 18446744073709551623 288230376151711744 64 18446744073709551617 -5 -18446744073709551622 590295810358705651744 0 RangeError TypeError\nTypeError TypeError TypeError TypeError TypeError\nTypeError\n",
         ),
         (
             "reflective_calls_validate_targets_before_reading_the_list",

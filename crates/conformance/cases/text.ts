@@ -174,6 +174,8 @@ console.log(clonedPattern.source, clonedPattern.flags, clonedPattern === globalP
     clonedPattern.test("Aa"), clonedPattern.lastIndex, globalPattern.lastIndex);
 console.log(clonedPattern.exec("Aa") === null, clonedPattern.lastIndex);
 console.log(RegExp(globalPattern) === globalPattern, new RegExp(globalPattern) === globalPattern);
+const optionalPatterns: (string | undefined)[] = ["b+", undefined];
+console.log(optionalPatterns.map((pattern) => new RegExp(pattern!).source).join());
 
 // A program whose errors become dynamic only through an `any` binding, a spread or `stack` reads
 // them through their dynamic views.

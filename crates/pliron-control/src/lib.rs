@@ -4,6 +4,7 @@
 
 pub mod graph;
 pub mod liveness;
+pub mod schema;
 
 use pliron::{
     basic_block::BasicBlock,

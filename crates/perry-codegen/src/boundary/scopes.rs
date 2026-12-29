@@ -12,7 +12,7 @@ impl Scope {
         if state.initializer.is_some_and(|init| {
             !matches!(
                 init,
-                crate::image::Initializer::Fixed {
+                crate::module::Initializer::Fixed {
                     allocate: false,
                     ..
                 }

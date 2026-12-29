@@ -26,6 +26,8 @@ jobs:
       with:
         persist-credentials: false
     - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+    - name: Check the trusted contracts
+      run: python3 scripts/check-trust.py
     - name: Run Verus
       run: >-
         nix shell .#verus -c rust_verify --no-cheating --rlimit 30

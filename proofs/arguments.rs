@@ -1,63 +1,50 @@
 verus! {
-use crate::{body::{Call,Inputs}, member::Member, Part};
-pub(super) open spec fn params(c:Option<Contract>,t:&TypeTable,body:&Summary)->Seq<Ty> {
-    match c {Some(w)=>t.members(w.params),None=>body.parameters@.map_values(|r:Register| {
-        let ty=body.requests@[r as int]; if ty==Ty::OPEN {Ty::DYNAMIC} else {ty}
-    })}
-}
-type Tree=(Seq<Ty>,Seq<Effect>);
-type Child=(Ty,Option<Property>,bool);
-spec fn children(t:&TypeTable,x:Ty)->Seq<Child> {
-    match t.form(x) {
-        TyKind::Union(s)=>t.members(s).map_values(|v:Ty|(v,None,false)),
-        TyKind::Fixed(Aggregate::Array(e))=>seq![(e,Some(Property::Element),false)],
-        TyKind::Fixed(Aggregate::Tuple(s))=>t.members(s).map(|j:int,v:Ty|(v,Some(Property::Item(j as u32)),false)),
-        TyKind::Fixed(Aggregate::Record(props))|TyKind::Indexed{props,..}=>t.data.props(props).map_values(|f:crate::ObjectProp|(f.ty,Some(Property::Field(f.name)),f.optional)),
-        _=>seq![],
+use crate::form::{holds_all, within};
+broadcast use { crate::form::laws::constants, crate::form::laws::alone, laws::filled, laws::kept };
+use laws::binds;
+mod laws {
+    use vstd::prelude::*;
+    use crate::{adapters::Ty, form::{Content, admits, holds_all}};
+    pub(crate) open spec fn known(inputs: Seq<Ty>, spread: Option<usize>) -> int { match spread { Some(at) => at as int, None => inputs.len() as int } }
+    pub(crate) open spec fn among(inputs: Seq<Ty>, from: int, v: Content) -> bool { exists |k: int| from <= k < inputs.len() && admits(#[trigger] inputs[k], v) }
+    /// Whether a call with these inputs can pass `args`.
+    pub(crate) open spec fn passes(inputs: Seq<Ty>, spread: Option<usize>, args: Seq<Content>) -> bool {
+        let known = known(inputs, spread);
+        &&& known <= args.len() && (spread is None ==> args.len() == known)
+        &&& forall |i: int| 0 <= i < known ==> admits(#[trigger] inputs[i], args[i])
+        &&& forall |i: int| known <= i < args.len() ==> among(inputs, known, #[trigger] args[i])
     }
-}
-spec fn descend(init:Tree,base:Register,s:Seq<Child>,n:nat)->Tree decreases n {
-    if n==0 {init} else {
-        let (xs,prev)=descend(init,base,s,(n-1) as nat);
-        let source=xs.len() as Register;
-        let (ty,key,opt)=s[n-1];
-        let es=if opt {prev.push(Effect::Literal(source,Value::scalar(Ty::VOID)))} else {prev};
-        (xs.push(ty), es.push(match key {
-            None=>Effect::Copy(source,Place::Local(base)),
-            Some(k)=>Effect::Access(Member{base,receiver:base,key:Key::Fixed(k),edit:crate::member::Edit::Data(Port::Write(source))})
-        }))
+    pub(crate) open spec fn argument(args: Seq<Content>, p: int) -> Content { if p < args.len() { args[p] } else { Content::Undefined } }
+    /// Each parameter admits every argument that can reach it, and the rest admits the others.
+    pub(crate) closed spec fn binds(inputs: Seq<Ty>, spread: Option<usize>, width: nat, out: Seq<Ty>) -> bool {
+        &&& out.len() >= width
+        &&& forall |args: Seq<Content>, p: int| #![trigger passes(inputs, spread, args), out[p]] passes(inputs, spread, args) && 0 <= p < width ==> admits(out[p], argument(args, p))
+        &&& forall |args: Seq<Content>, p: int| #![trigger passes(inputs, spread, args), args[p]] passes(inputs, spread, args) && width <= p < args.len() ==> among(out, width as int, args[p])
     }
-}
-spec fn expansion(t:&TypeTable,p:Seq<Ty>,n:nat)->Tree decreases n {
-    if n==0 {(p,seq![])} else {
-        let (xs,prev)=expansion(t,p,(n-1) as nat);
-        let id=(n-1) as Register;
-        let x=xs[n-1];
-        let k=t.form(x);
-        let kids=children(t,x);
-        let e=if k is Union {prev}
-            else if k is Fixed || k is Indexed || k is WitCarrier || k is Promise {prev.push(Effect::Allocate(id,x))}
-            else {prev.push(Effect::Literal(id,Value{ty:x,origin:if k is Dynamic || k is Open {Provenance::Open} else {Provenance::Scalar}}))};
-        descend((xs,e),id,kids,kids.len())
-    }
-}
-spec fn positions(count:nat,n:nat)->Seq<Register> {
-    Seq::new(if n<count {n} else {count},|i:int|i as Register)
-}
-impl Summary {
-    pub(super) closed spec fn adapter(self,t:&TypeTable,callee:TemplateId,p:Seq<Ty>,ok:bool)->bool {
-        if ok {
-            let r=(self.requests@.len()-1) as Register;
-            let (xs,es)=expansion(t,p,r as nat);
-            &&& r<LOCAL_LIMIT && xs.len()==r && p.len()<=r && self.requests@==xs.push(Ty::OPEN)
-            &&& self.calls@.len()==1 && self.calls@[0].inputs.arguments@==positions(p.len(),p.len())
-            &&& self.calls@[0]==(Call{callee:Some(callee),inputs:Inputs{spread:None,result:r,..self.calls@[0].inputs}})
-            &&& self.effects@==es.push(Effect::Invoke(0)).push(Effect::Copy(r,Place::Result))
-        } else {
-            exists |i:nat| i<=LOCAL_LIMIT && {
-                let xs=(#[trigger] expansion(t,p,i)).0;
-                xs.len()>=LOCAL_LIMIT || (i<xs.len() && xs.len()+children(t,xs[i as int]).len()>=LOCAL_LIMIT)
+    pub(crate) broadcast proof fn kept(s: Seq<Ty>, n: int, i: int) requires 0 <= i < n <= s.len(), ensures #[trigger] s[i] == (#[trigger] s.subrange(0, n))[i] {}
+    pub(crate) broadcast proof fn filled(inputs: Seq<Ty>, spread: Option<usize>, width: nat, out: Seq<Ty>)
+        requires ({
+            let at = known(inputs, spread);
+            0 <= at <= inputs.len() && if at >= width { out == inputs } else {
+                &&& out.len() == inputs.len() + width - at
+                &&& forall |i: int| 0 <= i < at ==> #[trigger] out[i] == inputs[i]
+                &&& forall |i: int| at <= i < width ==> #[trigger] out[i] == out[at]
+                &&& forall |i: int| at <= i < inputs.len() ==> out[width + i - at] == #[trigger] inputs[i]
+                &&& holds_all(inputs.skip(at), out[at]) && admits(out[at], Content::Undefined)
             }
+        }),
+        ensures #[trigger] binds(inputs, spread, width, out)
+    {
+        let at = known(inputs, spread);
+        assert forall |args: Seq<Content>, p: int| #![trigger passes(inputs, spread, args), args[p]] passes(inputs, spread, args) && 0 <= p < args.len() implies (p < width ==> admits(out[p], args[p])) && (p >= width ==> among(out, width as int, args[p])) by {
+            if p < at { assert(admits(inputs[p], args[p])); } else {
+                let k = choose |k: int| at <= k < inputs.len() && admits(#[trigger] inputs[k], args[p]);
+                assert(inputs.skip(at)[k - at] == inputs[k]);
+                if at < width { assert(out[width + k - at] == inputs[k]); }
+            }
+        }
+        assert forall |args: Seq<Content>, p: int| #![trigger passes(inputs, spread, args), out[p]] passes(inputs, spread, args) && 0 <= p < width implies admits(out[p], argument(args, p)) by {
+            if p < args.len() { let _ = args[p]; assert(admits(out[p], args[p])); }
         }
     }
 }

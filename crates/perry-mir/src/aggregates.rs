@@ -12,18 +12,22 @@ use crate::{
     exceptions::{CaughtOp, caught},
     heap::{AllocOp, FieldGetOp, FieldSetOp},
     locals::{LoadOp, LocalOp, StoreOp},
+    semantics::OperationKind,
     types::RecordType,
 };
 use pliron::{
     basic_block::BasicBlock,
     builtin::{
         attributes::TypeAttr,
-        op_interfaces::{BranchOpInterface, OneRegionInterface, OneResultInterface},
+        op_interfaces::{
+            BranchOpInterface, OneRegionInterface, OneResultInterface, SymbolOpInterface,
+        },
         ops::FuncOp,
         type_interfaces::FunctionTypeInterface,
         types::FunctionType,
     },
     context::{Context, Ptr},
+    identifier::Identifier,
     irbuild::{
         cloning::{IrMapping, clone_blocks_into},
         inserter::{Inserter, OpInsertionPoint},
@@ -32,7 +36,7 @@ use pliron::{
         rewriter::{IRRewriter, Rewriter},
     },
     linked_list::{ContainsLinkedList, LinkedList},
-    op::Op,
+    op::{Op, op_cast},
     operation::Operation,
     result::Result,
     r#type::{TypeHandle, Typed, TypedHandle},
@@ -44,7 +48,99 @@ use std::collections::BTreeMap;
 /// Callees with at most this many operations are inlined at every call site. Larger leaf
 /// functions are inlined only when they have a single caller and are private to the module.
 const SMALL: usize = 25;
-use pliron_control::functions;
+/// No callee above this size is inlined.
+const LIMIT: usize = 64;
+
+pub use pliron_control::functions;
+
+/// Functions reachable from the selected implementation names, in declaration order.
+pub fn reachable_functions(
+    ctx: &Context,
+    module: Ptr<Operation>,
+    entry: impl FnMut(&FuncOp) -> Option<Identifier>,
+) -> Vec<FuncOp> {
+    let mut functions = functions(module, ctx);
+    let roots = functions.iter().filter_map(entry).collect();
+    let active = pliron_control::reachable_symbols(ctx, &functions, roots);
+    functions.retain(|func| active.contains(&func.get_symbol_name(ctx)));
+    functions
+}
+
+pub fn block_operations<'c>(
+    ctx: &'c Context,
+    function: &FuncOp,
+) -> impl Iterator<Item = (Ptr<BasicBlock>, Ptr<Operation>)> + use<'c> {
+    function
+        .get_region(ctx)
+        .iter(ctx)
+        .flat_map(move |block| block.iter(ctx).map(move |op| (block, op)))
+}
+
+pub fn operations(ctx: &Context, function: &FuncOp) -> Vec<Ptr<Operation>> {
+    block_operations(ctx, function).map(|(_, op)| op).collect()
+}
+
+pub fn function_values<C: Default + Extend<Value>>(ctx: &Context, function: &FuncOp) -> C {
+    let mut values = C::default();
+    for block in function.get_region(ctx).deref(ctx).iter(ctx) {
+        let block = block.deref(ctx);
+        values.extend(block.arguments());
+        for op in block.iter(ctx) {
+            values.extend(op.deref(ctx).results());
+        }
+    }
+    values
+}
+
+pub(crate) struct InlineBody {
+    calls: Vec<(Identifier, Option<Ptr<Operation>>)>,
+    leaf: Option<(usize, bool)>,
+}
+
+impl InlineBody {
+    pub(crate) fn new(ctx: &Context, function: FuncOp) -> Self {
+        let mut calls = Vec::new();
+        let mut candidate = !is_async(ctx, &function);
+        let mut returns = false;
+        let mut throws = false;
+        let mut size = 0;
+        for (_, op) in block_operations(ctx, &function) {
+            if let Some(name) = crate::calls::callee(ctx, op) {
+                calls.push((name, Operation::is_op::<CallOp>(op, ctx).then_some(op)));
+                candidate = false;
+            }
+            if !candidate {
+                continue;
+            }
+            size += 1;
+            candidate = size <= LIMIT && op.deref(ctx).num_regions() == 0;
+            let dynamic = Operation::get_op_dyn(op, ctx);
+            if let Some(semantics) =
+                op_cast::<dyn crate::semantics::PrimitiveSemantics>(dynamic.as_ref())
+            {
+                let kind = semantics.kind(ctx);
+                match kind {
+                    OperationKind::Await
+                    | OperationKind::Timer
+                    | OperationKind::PromisePending
+                    | OperationKind::PromiseSettle(_)
+                    | OperationKind::Foreign(_) => candidate = false,
+                    OperationKind::Return => returns = true,
+                    _ => {}
+                }
+                throws |= match kind {
+                    OperationKind::Intrinsic(i) => i.throws_at(ctx, op),
+                    _ => semantics.exception(ctx).is_some(),
+                };
+            }
+        }
+        // Without a return the caller's continuation would become unreachable.
+        Self {
+            calls,
+            leaf: (candidate && returns).then_some((size, throws)),
+        }
+    }
+}
 
 #[derive(Clone, Default)]
 struct InlineTarget {
@@ -55,7 +151,7 @@ struct InlineTarget {
 
 /// Count synchronous and asynchronous users together. Only calls in the former
 /// group can be replaced. A callee can become a leaf during this same sweep.
-pub(crate) fn inline_leaves(root: Ptr<Operation>, ctx: &mut crate::edits::Edits) {
+pub(crate) fn inline_leaves(root: Ptr<Operation>, ctx: &mut crate::pipeline::Edits) {
     let functions = functions(root, ctx);
     let mut graph = crate::calls::CallGraph::new(ctx, &functions);
     let mut targets = vec![InlineTarget::default(); functions.len()];
@@ -118,7 +214,7 @@ fn private(ctx: &Context, function: &FuncOp) -> bool {
 /// Build the exceptional edge for an inlined call. Promoted caller locals travel with
 /// the status to the original handler, including when the handler discards the status.
 fn inline_handler(
-    ctx: &mut crate::edits::Edits,
+    ctx: &mut crate::pipeline::Edits,
     function: FuncOp,
     call: Ptr<Operation>,
     caught: CaughtOp,
@@ -226,7 +322,7 @@ fn inline_call(
             // A raise's status reaches the handler through the rethrow that follows it.
             let throwing: Vec<Ptr<Operation>> = (block.deref(ctx).iter(ctx))
                 .filter(|&op| {
-                    crate::may_throw(ctx, op)
+                    crate::intrinsics::may_throw(ctx, op)
                         && Operation::get_op::<crate::exceptions::RaiseOp>(op, ctx).is_none()
                         && caught(ctx, op).is_none()
                 })
@@ -273,7 +369,10 @@ struct FieldReads {
 /// parameter per field read, rewriting callers to pass those fields at the call site.
 /// Applies when the callee preserves all record fields and stays synchronous, enabling
 /// caller-side scalar replacement via [DecomposeRecords].
-pub(crate) fn promote_arguments(root: Ptr<Operation>, ctx: &mut crate::edits::Edits) -> Result<()> {
+pub(crate) fn promote_arguments(
+    root: Ptr<Operation>,
+    ctx: &mut crate::pipeline::Edits,
+) -> Result<()> {
     let functions = functions(root, ctx);
     // One asynchronous call rules out promotion for this callee.
     let mut sites: Vec<Option<Vec<(FuncOp, CallOp)>>> = vec![Some(Vec::new()); functions.len()];

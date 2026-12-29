@@ -1,0 +1,469 @@
+//! Built-in expression, method, property, and constructor typing over dense `Ty`.
+use super::types::{Callee, Collection, Layout, Read, Ty, TyKind, TypeTable};
+use crate::Absence;
+use perry_hir::ir::{BinaryOp, Expr, LogicalOp};
+use perry_mir::{
+    BinaryKind, BuiltinHome as Home, ValueIntrinsic as Intrinsic, ValueKind as Kind,
+    iteration::{IterableRecord, IteratorView},
+};
+use pliron::context::Context;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GeneratorKind {
+    Sync,
+    Async,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub(crate) enum GeneratorRequest {
+    Next = 0,
+    Return = 1,
+    Throw = 2,
+}
+
+impl GeneratorKind {
+    pub(crate) fn of_home(home: Home) -> Option<Self> {
+        match home {
+            Home::GeneratorPrototype => Some(Self::Sync),
+            Home::AsyncGeneratorPrototype => Some(Self::Async),
+            _ => None,
+        }
+    }
+}
+
+fn sequence_element(types: &mut TypeTable, ty: Ty, position: Option<usize>) -> Option<Ty> {
+    if let (TyKind::Layout(Layout::Tuple(items)), Some(i)) = (types.kind(ty), position) {
+        return Some(types.ty_slice(items).get(i).copied().unwrap_or(Ty::VOID));
+    }
+    types.listed(ty)
+}
+
+pub(crate) fn iterated_element(types: &mut TypeTable, ty: Ty) -> Option<Ty> {
+    let (ty, _) = types.strip_nullish(ty);
+    if let Some(element) = sequence_element(types, ty, None) {
+        return Some(element);
+    }
+    match types.kind(ty) {
+        TyKind::Dynamic => Some(Ty::DYNAMIC),
+        TyKind::String => Some(Ty::STRING),
+        TyKind::Union(span) => {
+            let mut elems = Vec::new();
+            for id in types.items(span) {
+                elems.push(iterated_element(types, types[id])?);
+            }
+            (!elems.is_empty()).then(|| types.union(&elems))
+        }
+        TyKind::Literal(_) => Some(Ty::STRING),
+        kind if let Some(ops) = kind.typed_array() => {
+            Some(if ops.bigint() { Ty::BIGINT } else { Ty::NUMBER })
+        }
+        kind if let Some((generator, slots)) = kind.dynamic_view() => {
+            let yielded = types.ty_slice(slots).first().copied();
+            let yielded = yielded.unwrap_or(Ty::DYNAMIC);
+            (generator == GeneratorKind::Sync).then(|| {
+                if types.may_reference(yielded) {
+                    Ty::DYNAMIC
+                } else {
+                    yielded
+                }
+            })
+        }
+        TyKind::Layout(Layout::Collection { class, slots }) => {
+            let arguments = types.ty_slice(slots);
+            let item = match class.record()?.view() {
+                IteratorView::Array(method) => {
+                    let &[element] = arguments else { return None };
+                    method.project([Ty::NUMBER, element])
+                }
+                IteratorView::Collection(view) => {
+                    view.project(view.source().entry(arguments)?.key_value())
+                }
+            };
+            Some(item.materialize(std::convert::identity, |fields| types.tuple(&fields)))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn iterator_view(types: &mut TypeTable, source: Ty, view: IteratorView) -> Option<Ty> {
+    let source = types.strip_nullish(source).0;
+    let iterator = Collection::Iterator(view);
+    match (view, types.kind(source)) {
+        (IteratorView::Array(_), TyKind::Layout(Layout::Array(elem))) => {
+            Some(types.collection(iterator, &[elem]))
+        }
+        (IteratorView::Collection(view), TyKind::Layout(Layout::Collection { class, slots }))
+            if class.record() == Some(IterableRecord::Collection(view.source())) =>
+        {
+            view.source().entry(types.ty_slice(slots))?;
+            Some(types.collection_of(iterator, slots))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn native_ty(types: &mut TypeTable, kind: Kind) -> Ty {
+    match kind {
+        Kind::String => Ty::STRING,
+        Kind::Number => Ty::NUMBER,
+        Kind::Boolean => Ty::BOOLEAN,
+        Kind::BigInt => Ty::BIGINT,
+        other => other.home().map_or(Ty::OPEN, |home| types.native(home)),
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Binary {
+    Arithmetic(BinaryKind, Intrinsic),
+    Power,
+    Bitwise(Intrinsic, Option<(BinaryKind, Intrinsic)>),
+}
+
+impl From<BinaryOp> for Binary {
+    fn from(op: BinaryOp) -> Self {
+        match op {
+            BinaryOp::Add => Self::Arithmetic(BinaryKind::Add, Intrinsic::JsonAdd),
+            BinaryOp::Sub => Self::Arithmetic(BinaryKind::Sub, Intrinsic::JsonSub),
+            BinaryOp::Mul => Self::Arithmetic(BinaryKind::Mul, Intrinsic::JsonMul),
+            BinaryOp::Div => Self::Arithmetic(BinaryKind::Div, Intrinsic::JsonDiv),
+            BinaryOp::Mod => Self::Arithmetic(BinaryKind::Rem, Intrinsic::JsonRem),
+            BinaryOp::Pow => Self::Power,
+            BinaryOp::BitAnd => Self::Bitwise(
+                Intrinsic::BitAnd,
+                Some((BinaryKind::And, Intrinsic::JsonAnd)),
+            ),
+            BinaryOp::BitOr => {
+                Self::Bitwise(Intrinsic::BitOr, Some((BinaryKind::Or, Intrinsic::JsonOr)))
+            }
+            BinaryOp::BitXor => Self::Bitwise(
+                Intrinsic::BitXor,
+                Some((BinaryKind::Xor, Intrinsic::JsonXor)),
+            ),
+            BinaryOp::Shl => Self::Bitwise(
+                Intrinsic::ShiftLeft,
+                Some((BinaryKind::Shl, Intrinsic::JsonShl)),
+            ),
+            BinaryOp::Shr => Self::Bitwise(
+                Intrinsic::ShiftRight,
+                Some((BinaryKind::Shr, Intrinsic::JsonShr)),
+            ),
+            BinaryOp::UShr => Self::Bitwise(Intrinsic::ShiftRightUnsigned, None),
+        }
+    }
+}
+
+impl Binary {
+    pub(crate) fn concatenates(self) -> bool {
+        matches!(self, Self::Arithmetic(BinaryKind::Add, _))
+    }
+
+    pub(crate) fn hint(self) -> &'static str {
+        if self.concatenates() {
+            "default"
+        } else {
+            "number"
+        }
+    }
+
+    pub(crate) fn result(self, ctx: &Context, types: &mut TypeTable, operands: [Ty; 2]) -> Ty {
+        if self.concatenates()
+            && operands
+                .iter()
+                .any(|&t| types.kind(t).scalar() == Some(Kind::String))
+        {
+            if let [TyKind::Literal(a), TyKind::Literal(b)] = operands.map(|ty| types.kind(ty)) {
+                let (a, b) = (a.get(ctx), b.get(ctx));
+                // Bound derived text before allocating it. A chain of x + x can double at every binding.
+                const MAX_INFERRED_BYTES: usize = 4096;
+                if a.len() + b.len() <= MAX_INFERRED_BYTES {
+                    return types.literal(ctx, format!("{a}{b}"));
+                }
+            }
+            return Ty::STRING;
+        }
+        if operands.contains(&Ty::BOTTOM) {
+            return Ty::BOTTOM;
+        }
+        if let Self::Bitwise(_, None) = self {
+            return Ty::NUMBER;
+        }
+        if operands.contains(&Ty::DYNAMIC)
+            || self.concatenates()
+                && operands.iter().any(|&ty| {
+                    matches!(
+                        types.layout(ty),
+                        Some(Layout::Record(_) | Layout::Dictionary(_))
+                    )
+                })
+        {
+            return if !self.concatenates()
+                && operands
+                    .iter()
+                    .any(|&ty| matches!(types.widened(ty), Ty::NUMBER | Ty::INT32))
+            {
+                Ty::NUMBER
+            } else {
+                Ty::DYNAMIC
+            };
+        }
+        let bigint = operands
+            .iter()
+            .all(|t| types.alternatives(*t).contains(&Ty::BIGINT));
+        let string = self.concatenates()
+            && operands.iter().any(|t| {
+                types.alternatives(*t).iter().any(|&item| {
+                    types.kind(item).scalar() == Some(Kind::String)
+                        || matches!(types.kind(*t), TyKind::Union(_))
+                            && types.kind(item).scalar().is_none()
+                            && item.absence().is_none()
+                            && !matches!(item, Ty::OPEN | Ty::BOTTOM)
+                })
+            });
+        if bigint {
+            // With two optional operands both may be absent, in which case the result is a number.
+            if string {
+                types.union(&[Ty::NUMBER, Ty::STRING, Ty::BIGINT])
+            } else if operands.contains(&Ty::BIGINT) {
+                Ty::BIGINT
+            } else {
+                types.union(&[Ty::NUMBER, Ty::BIGINT])
+            }
+        } else if string {
+            types.union(&[Ty::NUMBER, Ty::STRING])
+        } else {
+            Ty::NUMBER
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum IntrinsicInput<'h> {
+    Length(Option<&'h Expr>),
+    CoerceNumber(&'h Expr),
+    Dynamic(Option<&'h Expr>),
+    Display(&'h Expr),
+    Required(&'h Expr, Kind, &'static str),
+    Literal(&'h str),
+    /// An error's message: absent when missing or undefined, else its string.
+    ErrorMessage(Option<&'h Expr>),
+}
+
+/// The test on a number that `op`, a `Number` predicate that converts no other value, runs on a
+/// number operand.
+pub(crate) fn number_predicate(op: Intrinsic) -> Option<Intrinsic> {
+    Some(match op {
+        Intrinsic::JsonIsNaN => Intrinsic::NumberIsNaN,
+        Intrinsic::JsonIsFinite => Intrinsic::NumberIsFinite,
+        Intrinsic::JsonIsInteger => Intrinsic::NumberIsInteger,
+        Intrinsic::JsonIsSafeInteger => Intrinsic::NumberIsSafeInteger,
+        _ => return None,
+    })
+}
+
+pub(crate) fn hir_intrinsic<'h>(
+    expr: &'h Expr,
+    builtin: bool,
+) -> Option<(Intrinsic, impl Iterator<Item = IntrinsicInput<'h>>)> {
+    use IntrinsicInput::*;
+    macro_rules! recipes {
+        (@args) => { [None; 3] };
+        (@args $a:expr) => { [Some($a), None, None] };
+        (@args $a:expr, $b:expr) => { [Some($a), Some($b), None] };
+        (@args $a:expr, $b:expr, $c:expr) => { [Some($a), Some($b), Some($c)] };
+        ($( $pattern:pat $(if $guard:expr)? => $op:ident ( $($input:expr),* ); )*) => {
+            match expr {
+                $($pattern $(if $guard)? => (
+                    Intrinsic::$op,
+                    recipes!(@args $($input),*),
+                ),)*
+                _ => return None,
+            }
+        };
+    }
+    let json = |expr| Dynamic(Some(expr));
+    let string = |expr| Required(expr, Kind::String, "a string");
+    let optional_string = |value: Option<&'h Expr>| match value {
+        None | Some(Expr::Undefined) => Literal(""),
+        Some(expr) => string(expr),
+    };
+    let (op, inputs) = recipes! {
+        Expr::NativeMethodCall { module, method, args, .. }
+            if module == "util/types" && method == "isArrayBufferView" && args.len() == 1
+            => JsonIsView(Dynamic(args.first()));
+        Expr::NativeMethodCall { module, method, args, .. }
+            if module == "util/types" && method == "isUint8Array" && args.len() == 1
+            => JsonIsBytes(Dynamic(args.first()));
+        Expr::New { class_name, args, .. } if builtin && class_name == "ArrayBuffer"
+            => BufferNew(Length(args.first()));
+        Expr::New { class_name, args, .. } if builtin && class_name == "SuppressedError"
+            => SuppressedNew(Dynamic(args.first()), Dynamic(args.get(1)), ErrorMessage(args.get(2)));
+        Expr::ArrayIsArray(v) => JsonIsArray(json(v));
+        Expr::ObjectDefineProperty(o, k, d) => JsonDefineProperty(json(o), json(k), json(d));
+        Expr::SymbolNew(v) => SymbolNew(Dynamic(v.as_deref()));
+        Expr::SymbolDescription(v) => SymbolDescription(json(v));
+        Expr::SymbolKeyFor(v) => SymbolKeyFor(json(v));
+        Expr::ObjectCreate(v, None) => JsonCreate(json(v));
+        Expr::ObjectCreate(v, Some(d)) => JsonCreateWith(json(v), json(d));
+        Expr::ObjectDefineProperties(v, d) => JsonDefineProperties(json(v), json(d));
+        Expr::ObjectGetPrototypeOf(v) => JsonGetPrototype(json(v));
+        Expr::ObjectCoerce(v) => JsonToObject(json(v));
+        Expr::ObjectSetPrototypeOf(v, p) => JsonSetPrototype(json(v), json(p));
+        Expr::ObjectIsExtensible(v) => JsonIsExtensible(json(v));
+        Expr::ObjectIsSealed(v) => JsonIsSealed(json(v));
+        Expr::ObjectIsFrozen(v) => JsonIsFrozen(json(v));
+        Expr::ReflectDefineProperty { target, key, descriptor } => JsonReflectDefineProperty(json(target), json(key), json(descriptor));
+        Expr::ReflectDelete { target, key } => JsonReflectDelete(json(target), json(key));
+        Expr::ReflectSetPrototypeOf { target, proto } => JsonReflectSetPrototype(json(target), json(proto));
+        Expr::ObjectGetOwnPropertyDescriptors(v) => JsonDescriptors(json(v));
+        Expr::ReflectOwnKeys(v) => JsonOwnKeys(json(v));
+        Expr::ObjectGetOwnPropertyDescriptor(v, k) => JsonDescriptor(json(v), json(k));
+        Expr::ObjectGetOwnPropertyNames(v) => JsonNames(json(v));
+        Expr::ObjectGetOwnPropertySymbols(v) => JsonSymbols(json(v));
+        Expr::IsNaN(v) => NumberIsNaN(CoerceNumber(v));
+        Expr::IsFinite(v) => NumberIsFinite(CoerceNumber(v));
+        Expr::NumberIsNaN(v) => JsonIsNaN(json(v));
+        Expr::NumberIsFinite(v) => JsonIsFinite(json(v));
+        Expr::NumberIsInteger(v) => JsonIsInteger(json(v));
+        Expr::NumberIsSafeInteger(v) => JsonIsSafeInteger(json(v));
+        Expr::DateNow => DateNow();
+        Expr::DateParse(v) => DateParse(string(v));
+        Expr::Atob(v) => Atob(Display(v));
+        Expr::Btoa(v) => Btoa(Display(v));
+        Expr::EncodeURIComponent(v) => EncodeUriComponent(string(v));
+        Expr::EnvGet(name) => EnvGet(Literal(name));
+        Expr::UrlSearchParamsNew(v) => ParamsNew(optional_string(v.as_deref()));
+        Expr::CryptoRandomFillSync { buffer, offset, size }
+            if matches!((&**offset, &**size), (Expr::Undefined, Expr::Undefined)) =>
+                BytesFillRandom(Required(buffer, Kind::Bytes, "a Uint8Array"));
+        Expr::CryptoRandomUUID => RandomUuid();
+        Expr::TextEncoderNew => EncoderNew();
+    };
+    Some((op, inputs.into_iter().flatten()))
+}
+
+pub(super) fn signature_result(
+    ctx: &Context,
+    types: &mut TypeTable,
+    kinds: &[perry_mir::SignatureType],
+) -> Ty {
+    match kinds {
+        [] => Ty::VOID,
+        [kind] => signature_value(ctx, types, kind.canonical(ctx)),
+        _ => Ty::OPEN,
+    }
+}
+
+fn signature_value(ctx: &Context, types: &mut TypeTable, value: pliron::r#type::TypeHandle) -> Ty {
+    let present = perry_mir::present_type(ctx, value);
+    let ty = if let Some(array) = perry_mir::typed::<perry_mir::ArrayType>(ctx, present) {
+        let element = signature_value(ctx, types, array.deref(ctx).element());
+        types.array(element)
+    } else if let Some(promise) = perry_mir::typed::<perry_mir::PromiseType>(ctx, present) {
+        let settled = signature_value(ctx, types, promise.deref(ctx).value());
+        types.promise(settled)
+    } else {
+        match Kind::of(ctx, present) {
+            Some(Kind::Json) => Ty::DYNAMIC,
+            Some(kind) => native_ty(types, kind),
+            None if present.deref(ctx).is::<perry_mir::NeverType>() => Ty::NEVER,
+            None => Ty::OPEN,
+        }
+    };
+    types.with_absences(ty, perry_mir::absence(ctx, value))
+}
+
+pub(crate) fn leaf_expr_type(ctx: &Context, types: &mut TypeTable, expr: &Expr) -> Ty {
+    match expr {
+        Expr::SymbolNew(_) | Expr::SymbolFor(_) | Expr::WellKnownSymbol(_) => Ty::SYMBOL,
+        Expr::ObjectGetOwnPropertySymbols(_) => types.array(Ty::SYMBOL),
+        // Each evaluation of a class definition creates its class object, which a test for the
+        // class's shared first evaluation therefore never finds.
+        Expr::ClassIsFirstEvaluation { .. } => types.boolean_literal(false),
+        expr if let Some((op, _)) = hir_intrinsic(expr, false) => {
+            signature_result(ctx, types, op.kind().result_kinds())
+        }
+        _ => {
+            use perry_hir::types::Type;
+            let ty = perry_hir::analysis::infer_expr_type(expr, &());
+            match &ty {
+                Type::Named(name) => match Home::class(name) {
+                    Some(home) if Kind::of_home(home).is_some() => types.native(home),
+                    _ => Ty::OPEN,
+                },
+                Type::Array(element) if **element == Type::String => types.array(Ty::STRING),
+                ty => Ty::primitive(ty).unwrap_or(Ty::OPEN),
+            }
+        }
+    }
+}
+
+pub(crate) fn property_type(types: &mut TypeTable, source: Ty, property: &str) -> Option<Ty> {
+    let (stripped, _) = types.strip_nullish(source);
+    let name = types.intern_name(property);
+    match types.kind(stripped) {
+        TyKind::Dynamic | TyKind::Layout(Layout::Function(Callee::Body(_))) => Some(Ty::DYNAMIC),
+        TyKind::Symbol if property == "description" => {
+            Some(types.with_absences(Ty::STRING, Absence::Undefined))
+        }
+        kind if kind.typed_array().is_some() && property == "length" => Some(Ty::NUMBER),
+        TyKind::Regex(_) if property == "lastIndex" => Some(Ty::NUMBER),
+        TyKind::String | TyKind::Literal(_) if property == "length" => Some(Ty::NUMBER),
+        kind if property == "length"
+            && matches!(kind, TyKind::Layout(Layout::Array(_) | Layout::Tuple(_))) =>
+        {
+            Some(Ty::NUMBER)
+        }
+        TyKind::Layout(Layout::Instance { fields, .. }) => {
+            let (_, field) = types.named_field(fields, 0, property)?;
+            Some(
+                types
+                    .integer_domain(field.ty)
+                    .map_or(field.ty, Ty::integer_value),
+            )
+        }
+        TyKind::Layout(Layout::Record(_) | Layout::Dictionary(_)) | TyKind::Union(_)
+            if let Read::Field(ty) = types.read_field(stripped, name, false) =>
+        {
+            Some(ty)
+        }
+        TyKind::Union(span) => {
+            let arms: Vec<_> = types.items(span).map(|arm| types[arm]).collect();
+            let mut answer = Ty::BOTTOM;
+            for arm in arms {
+                let value = property_type(types, arm, property)?;
+                answer = types.join(answer, value);
+            }
+            (answer != Ty::BOTTOM && answer != Ty::VOID).then_some(answer)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn index_type(types: &mut TypeTable, object: Ty, position: Option<usize>) -> Option<Ty> {
+    let (stripped, _) = types.strip_nullish(object);
+    if let Some(element) = sequence_element(types, stripped, position) {
+        return Some(element);
+    }
+    match types.kind(stripped) {
+        TyKind::Dynamic | TyKind::Layout(Layout::Function(Callee::Body(_))) => Some(Ty::DYNAMIC),
+        TyKind::String => Some(Ty::STRING),
+        kind if let Some(ops) = kind.typed_array() => {
+            Some(if ops.bigint() { Ty::BIGINT } else { Ty::NUMBER })
+        }
+        TyKind::Layout(Layout::Dictionary(item)) => Some(item),
+        _ => None,
+    }
+}
+
+pub(crate) fn logical_result(types: &mut TypeTable, op: LogicalOp, left: Ty, right: Ty) -> Ty {
+    if op == LogicalOp::And {
+        return types.join(left, right);
+    }
+    let (present, absence) = types.strip_nullish(left);
+    if op == LogicalOp::Coalesce && absence.is_none() {
+        left
+    } else {
+        types.join(present, right)
+    }
+}

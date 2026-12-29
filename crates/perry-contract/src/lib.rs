@@ -4,7 +4,7 @@ pub mod export_names;
 pub mod names;
 pub mod types;
 
-use wit_parser::{Function, InterfaceId, Resolve, WorldItem, WorldKey};
+use wit_parser::{Function, InterfaceId, Resolve, World, WorldItem, WorldKey};
 
 /// A function keeps its world key and optional interface owner when flattened.
 #[derive(Clone, Copy)]
@@ -32,13 +32,22 @@ impl WorldFunction<'_> {
 
     pub fn core_name(&self) -> String {
         if self.interface.is_some() {
-            format!(
-                "{}#{}",
-                self.resolve.name_world_key(self.key),
-                self.function.name
-            )
+            export_names::core_export_name(self.resolve, self.key, self.function)
         } else {
             self.function.name.clone()
+        }
+    }
+
+    pub fn implementation_name(&self, world: &World) -> String {
+        if self.interface.is_some() {
+            export_names::interface_implementation_name(
+                self.resolve,
+                world,
+                self.key,
+                self.function,
+            )
+        } else {
+            crate::names::to_camel_case(&self.function.name)
         }
     }
 }

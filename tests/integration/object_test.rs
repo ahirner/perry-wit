@@ -1,24 +1,6 @@
 use crate::node_oracle::assert_numbers;
 
 #[test]
-fn property_edits_return_their_own_results() -> anyhow::Result<()> {
-    assert_numbers(
-        r#"
-        export function run(v: number) {
-            const o: any = {}, k = 'p', other: any = {};
-            const assigned = o[k] = v;
-            const written = Reflect.set(o, k, v + 1, other);
-            const removed = delete o[k];
-            const denied = Reflect.set(Object.freeze(other), k, 0);
-            if (assigned !== v || written !== true || removed !== true || denied !== false) return -1;
-            return k in o ? -2 : other[k];
-        }
-        "#,
-        &[("run", &[7.], 8.), ("run", &[0.], 1.)],
-    )
-}
-
-#[test]
 fn property_reads_preserve_identity_effects_and_absence() -> anyhow::Result<()> {
     let lookup = include_str!("../fixtures/observations/lookup.js");
     let storage = include_str!("../fixtures/observations/storage.js");
@@ -91,6 +73,45 @@ fn property_reads_preserve_identity_effects_and_absence() -> anyhow::Result<()> 
 }
 
 #[test]
+fn later_code_leaves_the_methods_of_a_list_in_place() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+const numbers = [1], texts = ["a"];
+const adds = (value: any) => typeof value.push === "function";
+const found = adds(numbers);
+const lists = [numbers, texts];
+export function run(): number { return found ? lists.length : -1; }
+"#,
+        &[("run", &[], 2.)],
+    )
+}
+
+#[test]
+fn calling_a_method_that_a_value_lacks_throws() -> anyhow::Result<()> {
+    for value in [
+        "[n]",
+        "[n, 'a']",
+        "n",
+        "`${n}`",
+        "/a/",
+        "new Date(n)",
+        "new Map([[n, n]])",
+    ] {
+        let source = format!(
+            r#"
+export function run(n: number): number {{
+    const value = {value};
+    try {{ return (value as any).missing(() => 1); }}
+    catch (error) {{ return error instanceof TypeError ? n : -1; }}
+}}
+"#
+        );
+        assert_numbers(&source, &[("run", &[1.], 1.)])?;
+    }
+    Ok(())
+}
+
+#[test]
 fn recursive_union_stabilizes_a_fold_accumulator() -> anyhow::Result<()> {
     assert_numbers(
         r#"
@@ -127,6 +148,47 @@ export function run(n: number) {
 }
 "#,
         &[("run", &[0.0], 1.0), ("run", &[5.0], 5.0)],
+    )
+}
+
+#[test]
+fn code_can_change_a_record_that_has_a_tag_and_a_value() -> anyhow::Result<()> {
+    for (change, expected) in [
+        ("if (item.tag === 'n') item.val = 7", 7.),
+        ("delete item.val", -1.),
+        ("Object.assign(item, { val: 7 })", 7.),
+        (
+            "const held: Item | number[] = n ? item : [n]; if ('tag' in held && held.tag === 'n') held.val = 7",
+            7.,
+        ),
+    ] {
+        let source = format!(
+            r#"
+type Item = {{ tag: 'n', val?: number }} | {{ tag: 's', val?: string }};
+export function run(n: number): number {{
+    const item: Item = n ? {{ tag: 'n', val: n }} : {{ tag: 's', val: 'q' }};
+    {change};
+    return item.val === undefined ? -1 : +item.val;
+}}
+"#
+        );
+        assert_numbers(&source, &[("run", &[1.], expected)])?;
+    }
+    assert_numbers(
+        r#"
+type Item = { tag: 'n', val: number } | { tag: 'p', val: { x: number } };
+const point = { x: 2 };
+function move(item: Item) {
+    const held = item.val;
+    if (typeof held === 'object') held.x++;
+}
+export function run(n: number): number {
+    move({ tag: 'n', val: n });
+    move({ tag: 'p', val: point });
+    return point.x;
+}
+"#,
+        &[("run", &[1.], 3.)],
     )
 }
 

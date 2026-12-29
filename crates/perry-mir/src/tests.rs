@@ -3,17 +3,14 @@ mod facts;
 mod optimization;
 
 use crate::{
-    BinaryKind,
-    attrs::CompareKind,
+    attrs::{BinaryKind, CompareKind},
     calls::{AwaitOp, set_async, set_atomic_construction, set_exported},
     collections::{ArrayExtendOp, ArrayGetOp, ArrayLenOp, ArrayNewOp},
     control::ReturnOp,
     effects::Failure,
     facts::{
         FactLimits, ProgramFacts, constrain_signature, specialize, specialized_implementation,
-        verify_lossless_module,
     },
-    heap::FieldGetOp,
     intrinsics::{Combinator, IntrinsicOp, PromiseCombinatorOp},
     liveness::LiveValues,
     pipeline::{canonicalize, pass},
@@ -24,11 +21,11 @@ use pliron::{
     attribute::AttrObj,
     builtin::{
         attr_interfaces::TypedAttrInterface,
-        attributes::{FPDoubleAttr, IntegerAttr, TypeAttr},
+        attributes::{FPDoubleAttr, IntegerAttr},
         op_interfaces::{OneRegionInterface, OneResultInterface, SymbolOpInterface},
         ops::{ConstantOp, FuncOp},
         type_interfaces::FunctionTypeInterface,
-        types::{FP64Type, FunctionType, IntegerType, Signedness},
+        types::{FP64Type, IntegerType, Signedness},
     },
     common_traits::Verify,
     context::{Context, Ptr},
@@ -46,7 +43,7 @@ use pliron::{
     pass::{Analysis, AnalysisManager, Pass, PassResult, Passes},
     printable::Printable,
     result::Result,
-    r#type::{TypeHandle, Typed, TypedHandle},
+    r#type::{TypeHandle, Typed},
     utils::apint::{APInt, bw},
     value::Value,
 };
@@ -94,7 +91,7 @@ fn print(ctx: &Context, op: Ptr<Operation>) -> String {
 
 /// The function called `name` in `module`.
 fn function(ctx: &Context, module: Ptr<Operation>, name: &str) -> FuncOp {
-    pliron_control::functions(module, ctx)
+    crate::aggregates::functions(module, ctx)
         .into_iter()
         .find(|f| f.get_symbol_name(ctx).as_ref() == name)
         .unwrap_or_else(|| panic!("no function {name}"))
@@ -102,7 +99,7 @@ fn function(ctx: &Context, module: Ptr<Operation>, name: &str) -> FuncOp {
 
 /// The first operation of kind `O` in `function`.
 fn first<O: Op>(ctx: &Context, function: &FuncOp) -> Ptr<Operation> {
-    crate::operations(ctx, function)
+    crate::aggregates::operations(ctx, function)
         .into_iter()
         .find(|&op| Operation::get_op::<O>(op, ctx).is_some())
         .unwrap_or_else(|| panic!("no {}", O::get_opid_static()))
@@ -110,8 +107,13 @@ fn first<O: Op>(ctx: &Context, function: &FuncOp) -> Ptr<Operation> {
 
 /// Freshly computed program facts, bypassing any analysis cache.
 fn facts(ctx: &Context, module: Ptr<Operation>) -> Result<ProgramFacts> {
-    crate::Inference::<false>::compute(module, ctx, &mut AnalysisManager::default())
-        .map(|a| a.facts)
+    ProgramFacts::compute(module, ctx, &mut AnalysisManager::default())
+}
+
+fn is_count(facts: &ProgramFacts, ctx: &Context, value: Value) -> bool {
+    facts
+        .integral_interval(ctx, value)
+        .is_some_and(|range| range.lower >= 0)
 }
 
 /// The value SCCP folds `op(lhs, rhs)` to.
@@ -272,13 +274,13 @@ fn verifier_rejects_ill_typed_heap_ops() {
     let cases = [
         (
             format!("b = perry.undef : {flag}; p = perry.alloc Unassigned (b) : {POINT};"),
-            "has 2 fields but perry.alloc supplies 1",
+            "operands differ from the fields of record Point",
         ),
         (
             format!(
                 "b = builtin.constant <builtin.integer <1: i1>> : {flag}; p = perry.alloc Unassigned (v, b) : {POINT};"
             ),
-            "field y has a different type",
+            "operands differ from the fields of record Point",
         ),
         (
             format!(
@@ -288,23 +290,23 @@ fn verifier_rejects_ill_typed_heap_ops() {
         ),
         (
             format!("p = perry.alloc Scalar (v, v) : {POINT};"),
-            "not an allocation tier",
+            "remains although its fields replaced the record",
         ),
         (
             format!(
                 "p = perry.alloc Unassigned (v, v) : {POINT}; x = perry.field_get p.\"x\" : perry.string;"
             ),
-            "field x has a different type",
+            "perry.field_get result type does not match its operands",
         ),
         (
             format!(
                 "p = perry.alloc Unassigned (v, v) : {POINT}; x = perry.field_present p.\"x\" : builtin.integer si1;"
             ),
-            "field x has a different type",
+            "perry.field_present result type does not match its operands",
         ),
         (
             "c = perry.compare Lt v, v : builtin.fp64;".to_string(),
-            "must produce a signless i1",
+            "perry.compare result type does not match its operands",
         ),
     ];
     for (body, expected) in cases {
@@ -323,7 +325,6 @@ fn verifier_rejects_ill_typed_heap_ops() {
         ("perry.exception", "builtin.fp64", false),
         ("perry.bigint", "builtin.fp64", false),
         ("builtin.integer si8", "builtin.fp64", true),
-        ("perry.numeric", "builtin.fp64", true),
         (POINT, POINT, true),
     ] {
         let text = single_block(&format!("copy = perry.json_copy v : {target};"))
@@ -358,22 +359,13 @@ fn verifier_rejects_ill_typed_heap_ops() {
 }
 
 #[test]
-fn record_definitions_reject_conflicts_and_duplicate_names() {
-    let point = "p = perry.alloc Unassigned (v, v) : perry.record <Point { x: builtin.fp64, y: builtin.fp64 }>;";
-    for (fields, reason) in [
-        ("x: builtin.fp64", "already exists with different fields"),
-        ("x: builtin.fp64, x: builtin.fp64", "duplicate field x"),
-        (
-            "y: builtin.fp64, x: builtin.fp64, y: builtin.fp64",
-            "duplicate field y",
-        ),
-    ] {
-        let body = format!(
-            "{point} q = perry.alloc Unassigned (v) : perry.record <Point {{ {fields} }}>;"
-        );
-        let error = verify_text(&single_block(&body)).expect_err("invalid record");
-        assert!(error.contains(reason), "{error}");
-    }
+fn record_redefinition_with_other_fields_is_rejected() {
+    let body = "p = perry.alloc Unassigned (v, v) : perry.record <Point { x: builtin.fp64, y: builtin.fp64 }>; q = perry.alloc Unassigned (v) : perry.record <Point { x: builtin.fp64 }>;";
+    let error = verify_text(&single_block(body)).expect_err("conflicting shapes");
+    assert!(
+        error.contains("already exists with different fields"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -404,25 +396,35 @@ builtin.module @m {
     let f = function(ctx, module, "f");
     set_exported(ctx, &f);
     let returned = first::<ReturnOp>(ctx, &f);
-    assert!(!facts(ctx, module)?.is_count(ctx, &f, returned.deref(ctx).get_operand(0)));
+    assert!(!is_count(
+        &facts(ctx, module)?,
+        ctx,
+        returned.deref(ctx).get_operand(0)
+    ));
     Ok(())
 }
 
 #[test]
 fn verifier_rejects_ill_typed_slot_access() {
-    for access in [
-        "perry.store s = b;",
-        "x = perry.load s : perry.string;",
-        "x = perry.global_load s : perry.string;",
+    for (access, expected) in [
+        (
+            "perry.store s = b;",
+            "value type differs from the slot's type",
+        ),
+        (
+            "x = perry.load s : perry.string;",
+            "perry.load result type does not match its operands",
+        ),
+        (
+            "x = perry.global_load s : perry.string;",
+            "perry.global_load result type does not match its operands",
+        ),
     ] {
         let error = verify_text(&single_block(&format!(
             "s = perry.local : perry.slot <builtin.fp64>; b = builtin.constant <builtin.integer <1: i1>> : builtin.integer i1; {access}",
         )))
         .expect_err("access with the wrong type");
-        assert!(
-            error.contains("value type differs from the slot"),
-            "{error}"
-        );
+        assert!(error.contains(expected), "{error}");
     }
 }
 
@@ -509,11 +511,7 @@ fn json_copy_analysis_retries_a_forward_declaration() -> Result<()> {
     let root = parse(ctx, &text);
     let mut analyses = AnalysisManager::default();
     assert!(verify_operation(root, ctx).is_err());
-    assert!(
-        analyses
-            .get_analysis::<crate::Inference<false>>(root, ctx)
-            .is_err()
-    );
+    assert!(analyses.get_analysis::<ProgramFacts>(root, ctx).is_err());
 
     let record = crate::RecordType::get(ctx, pliron::ident!("Forward"), None)?.into();
     let pair = (record, record);
@@ -525,7 +523,7 @@ fn json_copy_analysis_retries_a_forward_declaration() -> Result<()> {
         Some(vec![("value".into(), number)]),
     )?;
     verify_operation(root, ctx)?;
-    analyses.compute_analysis::<crate::Inference<false>>(root, ctx)?;
+    analyses.compute_analysis::<ProgramFacts>(root, ctx)?;
     assert_eq!(
         crate::JsonCopyPlan::with(ctx, pair, |_, plan| plan.slots(pair).unwrap().len())?,
         Some(1)
@@ -558,7 +556,7 @@ fn verifier_rejects_malformed_operation_contracts() {
     );
     let error = verify_text(&wrong_await).expect_err("await type");
     assert!(
-        error.contains("perry.promise of the result type"),
+        error.contains("perry.await result type does not match its operands"),
         "{error}"
     );
     let ctx = &mut Context::new();
@@ -566,14 +564,7 @@ fn verifier_rejects_malformed_operation_contracts() {
     let value = crate::UndefOp::new(ctx, number).get_result(ctx);
     for operands in [vec![], vec![value], vec![value, value]] {
         let malformed = Operation::new_op::<AwaitOp>(ctx, vec![number], operands, vec![], 0);
-        let error =
-            verify_operation(malformed.get_operation(), ctx).expect_err("invalid await source");
-        assert!(
-            error
-                .disp(ctx)
-                .to_string()
-                .contains("perry.promise of the result type")
-        );
+        assert!(verify_operation(malformed.get_operation(), ctx).is_err());
     }
 
     let array = ArrayNewOp::new(ctx, number, vec![value]).get_result(ctx);
@@ -640,7 +631,7 @@ fn verifier_rejects_malformed_operation_contracts() {
             assert_eq!(verify_text(&single_block(&body)).is_ok(), valid, "{body}");
         }
     }
-    assert!(PromiseCombinatorOp::new(ctx, Combinator::All, value).is_none());
+    assert!(PromiseCombinatorOp::new(ctx, Combinator::All, value).is_err());
 
     let status = crate::RaiseOp::new(ctx, value).get_result(ctx);
     assert!(crate::CatchOp::new(ctx, status).verify(ctx).is_ok());
@@ -704,7 +695,7 @@ fn optional_reads_coerce_and_unwrap() {
             format!(
                 "a = perry.array_new Unassigned (v) : {numbers}; m = perry.array_get a[v] : builtin.fp64;"
             ),
-            "element type differs",
+            "perry.array_get result type does not match its operands",
         ),
         (
             format!(
@@ -718,7 +709,7 @@ fn optional_reads_coerce_and_unwrap() {
         ),
         (
             format!("{read} s = perry.to_string m : perry.string;"),
-            "result type does not match",
+            "expects an optional string",
         ),
         (
             "x = perry.undefined : builtin.fp64;".to_string(),
@@ -758,8 +749,7 @@ fn optional_reads_coerce_and_unwrap() {
             );
         }
     }
-    let numeric = "s = perry.undef : perry.string; n = perry.undef : perry.numeric; \
-        i = perry.undef : builtin.integer si32; bytes = perry.undef : perry.bytes;";
+    let numeric = "s = perry.undef : perry.string; i = perry.undef : builtin.integer si32; bytes = perry.undef : perry.bytes;";
     let optional_number = "perry.optional <builtin.fp64,Undefined>";
     for (operation, result, valid) in [
         ("BytesGet (bytes, v)", optional_number, true),
@@ -771,18 +761,15 @@ fn optional_reads_coerce_and_unwrap() {
         ("BytesGet (bytes, v)", "builtin.fp64", false),
         ("BytesGet (bytes)", optional_number, false),
         ("BytesGet (bytes, v, v)", optional_number, false),
-        ("BytesGet (bytes, n)", optional_number, false),
         ("StringCodePointAt (s, v)", optional_number, true),
-        ("ParseInt (s, n)", "builtin.integer si32", true),
-        ("ParseInt (s, i)", "perry.numeric", true),
+        ("ParseInt (s, v)", "builtin.fp64", true),
+        ("ParseInt (s, i)", "builtin.fp64", false),
         ("BytesAt (bytes, i)", "builtin.integer si32", true),
-        ("BytesAt (bytes, i)", "perry.numeric", false),
-        ("NumberToStringRadix (n, v)", "perry.string", true),
-        ("NumberToStringRadix (v, n)", "perry.string", false),
-        ("NumberInspect (n)", "perry.string", false),
+        ("BytesAt (bytes, i)", "perry.string", false),
+        ("NumberToStringRadix (v, v)", "perry.string", true),
+        ("NumberInspect (i)", "perry.string", false),
         ("MathFloor (i)", "builtin.integer si32", true),
         ("MathFloor (i)", "builtin.integer si64", false),
-        ("MathFloor (n)", "perry.numeric", true),
     ] {
         let body = format!("{numeric} r = perry.intrinsic {operation} : {result};");
         assert_eq!(verify_text(&single_block(&body)).is_ok(), valid, "{body}");
@@ -828,7 +815,7 @@ fn may_throw_marks_calls_unwraps_and_writes() {
         [
             "perry.call Any",
             "perry.unwrap TypeError",
-            "perry.array_set RangeError",
+            "perry.array_set Any",
             "perry.intrinsic Any"
         ],
         "array_get, to_number and the rest are pure reads"

@@ -2,11 +2,10 @@
 //!
 //! Adapted from `pliron-llvm` (Apache-2.0, The pliron contributors).
 use pliron::{
-    builtin::op_interfaces::{IsTerminatorInterface, NResultsInterface},
-    context::Context,
-    derive::pliron_op,
-    operation::Operation,
+    builtin::op_interfaces::IsTerminatorInterface, common_traits::Verify, context::Context, op::Op,
+    operation::Operation, result::Result,
 };
+use pliron_control::op_schema;
 
 fn is_i32(ctx: &Context, value: pliron::value::Value) -> bool {
     use pliron::r#type::Typed;
@@ -26,17 +25,11 @@ mod branches {
 }
 pub use branches::{BrOp, BrTableOp, CondBrOp, ReturnOp};
 
-/// Trap unconditionally and mark control-flow paths that the emitter proves unreachable.
-#[pliron_op(
-    name = "wasm.unreachable",
-    format = "",
-    interfaces = [IsTerminatorInterface, NResultsInterface<0>, pliron::builtin::op_interfaces::NOpdsInterface<0>],
-    verifier = "succ"
-)]
-pub struct UnreachableOp;
-
-impl UnreachableOp {
-    pub fn new(ctx: &mut Context) -> Self {
-        Operation::new_op::<Self>(ctx, vec![], vec![], vec![], 0)
-    }
+op_schema! {
+    /// Trap unconditionally and mark control-flow paths that the emitter proves unreachable.
+    pub UnreachableOp() -> infallible;
+    name = "wasm.unreachable";
+    format = "";
+    interfaces = [IsTerminatorInterface];
+    result(ctx): () = ();
 }

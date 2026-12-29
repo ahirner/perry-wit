@@ -8,8 +8,8 @@ An integer `add` export compiles to 100 bytes, and a string `trim` export stays 
 
 - **Dual-mode authoring**: Write CLI commands with top-level `await`, export typed functions, resource classes, or HTTP handlers, or combine both in one module whose top-level code initializes state once before any export runs.
 - **Node-compatible**: Standard TypeScript modules run directly under Node.js, and property-based differential contracts (`perry-conformance`) compare their behavior in Node.js and Wasmtime.
-- **WIT-refined numbers**: Specialize `u8`–`s64` parameters and in-range arithmetic to native `i32` and `i64` instructions via forward range and backward bitwidth analysis while preserving IEEE 754 `f64` semantics for unconstrained `number` values.
-- **Tiered memory reclamation**: Persist module-level state across calls while reclaiming temporaries through SROA, bounded activation frames, and per-call task regions or precise safe-point collection.
+- **Refined numbers**: Range and bitwidth analysis lowers `number` arithmetic within ±2<sup>53</sup> and `bigint` arithmetic within 64 bits to native `i32` and `i64` instructions, starting from literals, comparisons and WIT `u8`–`s64` parameters. Every other `number` stays an IEEE 754 `f64`.
+- **Tiered memory reclamation**: Persist module-level state across calls while reclaiming temporaries through SROA, bounded activation frames, and per-call task regions or collection at safe points.
 - **[Async execution](docs/src/semantics.md#async)** uses WASI 0.3 callbacks for timers, streams and other host operations.
 - **Toolchain-free embedding**: Compile from in-memory buffers via `perry_wit::api` or the standalone WASI 0.2 compiler component (`perry-wit.wasm`), or from Node.js and browsers via the `perry-wit` npm package, without an external Rust or LLVM toolchain.
 

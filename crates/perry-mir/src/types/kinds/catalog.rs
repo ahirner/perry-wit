@@ -77,9 +77,6 @@ macro_rules! catalog {
     internal {
         /// The uninhabited payload of a call that cannot return or a promise that cannot fulfill.
         NeverType => "perry.never";
-        /// A numeric value retaining an exact signed/unsigned 64-bit integer or IEEE double.
-        /// Converting a narrower integer into this type explicitly widens its domain.
-        NumericType => "perry.numeric";
         /// Read-only outbound WIT byte storage, accepting either UTF-8 strings or mutable bytes.
         ByteInputType => "perry.byte_input";
         /// Canonical result area and argument owners of a suspended host call.
@@ -108,13 +105,15 @@ macro_rules! kinds {
     ) => {
         /// Language-level value family of a concrete MIR type.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub enum ValueKind { Number, Boolean, $($variant,)* $($family,)* }
+        pub enum ValueKind { Number, Boolean, Callable, $($variant,)* $($family,)* }
     }
 }
 
 catalog!(kinds);
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl ValueKind {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.class()))]
     pub fn class(self) -> Option<crate::ValueClass> {
         use crate::ValueClass as T;
         match self {
@@ -122,16 +121,24 @@ impl ValueKind {
             Self::Boolean => Some(T::Boolean),
             Self::BigInt => Some(T::BigInt),
             Self::String => Some(T::String),
+            Self::Callable => Some(T::Function),
             Self::Json | Self::Exception | Self::ValueUnion => None,
             _ => Some(T::Object),
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.scalar()))]
     pub fn scalar(self) -> Option<Self> {
         match self.class() {
             Some(class) if class.constant_truth().is_none() => Some(self),
             _ => None,
         }
+    }
+
+    /// Whether ToPrimitive of the value reads only built-in methods.
+    #[cfg_attr(verus_keep_ghost, verus_spec(native => ensures native ==> self.class() is Some && !(self is Record || self is Callable)))]
+    pub fn converts_natively(self) -> bool {
+        self.class().is_some() && !matches!(self, Self::Record | Self::Callable)
     }
 
     pub fn is_temporal(self) -> bool {

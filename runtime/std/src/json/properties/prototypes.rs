@@ -39,7 +39,7 @@ fn brand(value: Json) -> &'static [u8] {
             SYMBOL => return b"Symbol",
             BOOLEAN => return b"Boolean",
             BIGINT => return b"BigInt",
-            NUMBER | INT64 | UINT64 => return b"Number",
+            NUMBER => return b"Number",
             FUNCTION => return b"Function",
             ARRAY => return b"Array",
             EXCEPTION => return b"Error",
@@ -212,7 +212,7 @@ fn prototype_entry(registry: Json, name: &[u8]) -> (Json, bool) {
         return (stored, false);
     }
     let result = match name {
-        b"Function" => reflection::std_json_closure(function::PROTOTYPE, null_mut()),
+        b"Function" => reflection::std_json_closure(function::PROTOTYPE, null_mut(), 0, null_mut()),
         b"Number" => reflection::std_json_to_object(std_json_from_number(0.0)),
         b"Boolean" => reflection::std_json_to_object(object::boolean(false)),
         b"String" => reflection::std_json_to_object(string_node(b"")),
@@ -282,13 +282,16 @@ fn install_parent(value: Json, parent: Json) -> bool {
 /// A subclass shares its prototype with the result of slice and subarray.
 /// An intervening ordinary prototype need not be the constructor's prototype.
 pub(in crate::json) fn inherit_typed_array_prototype(source: Json, result: Json) {
-    let mut current = source;
-    while let Some(parent) = explicit_prototype(current) {
-        if tag(parent) == OBJECT && tag(object_member(parent, b"constructor")) == FUNCTION {
-            install_parent(result, parent);
-            break;
-        }
-        current = parent;
+    let shared = builtin_prototype(Home::TypedArrayPrototype.name().as_bytes());
+    let constructed = ancestors(source)
+        .take_while(|&parent| parent != shared)
+        .find(|&parent| {
+            tag(parent) == OBJECT && tag(object_member(parent, b"constructor")) == FUNCTION
+        });
+    if let Some(parent) = constructed
+        && ancestors(parent).any(|ancestor| ancestor == shared)
+    {
+        install_parent(result, parent);
     }
 }
 
