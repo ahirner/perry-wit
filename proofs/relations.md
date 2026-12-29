@@ -72,6 +72,14 @@ For a new fact a, processed partners V and initial queue Q, an upper bound Z con
 
 Only a fresh fact visits its earlier counterparts. A new copy replays old observations and receives future ones. Every possible new interaction is either admitted or queued. Each removal decreases the number of unoccupied entries or leaves that count fixed and shortens the queue. A registered reader becomes pending when its evidence changes. Absence decisions remain provisional until closure.
 
+For an old history F and fresh entries Δ, the new ordered pairs are F × Δ, Δ × F and Δ × Δ. The [arrival law](law.rs) charges the pair to its greater insertion index. A self-pair costs no lookup. Only a declaration produces its own projection. Reading a candidate and producing a consequence are separate events. The write and read ports determine the direction of a copy in either arrival order.
+
+## Permissions and conflict paths
+
+Write x R y when keeping x requires keeping y. The greatest permitted set is the complement of the least set containing the local conflicts and closed under reverse edges. A [finite path](law.rs) to a conflict excludes its starting point. Conversely, the nodes without such a path form a consistent choice. This also covers cycles. Rules with two premises still require the [interaction closure](fact.rs).
+
+A template requires every callee. Allocation excludes that template from reuse. A slot requires its published objects. Each object requires the source of every write to it. An incompatible write excludes the object. For example, a returned envelope requires its allocation, the slot that writes its inner field and that slot’s object. A conflicting write on this last object rules out the envelope’s fixed storage. An unrelated envelope survives. Witness paths exist in the proof and need no runtime storage.
+
 ## Precision and handoff
 
 For an exact binding the consumer must see exactly the direct answer, including through a wrapper, an alias and a recursive call. An incremental summary `Q` is sufficient for a consumer `C` only if `C = C′ ∘ Q` and `Q(x ∪ y) = Q(x) ⊔ Q(y)` for every subsequent contribution `y`.

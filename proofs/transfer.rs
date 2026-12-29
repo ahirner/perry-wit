@@ -8,13 +8,13 @@ pub(super) type Lay=spec_fn(Carrier<Storage>, TypeHandle)->bool;
 pub(super) open spec fn layouts<E,F:FnMut(Carrier<Storage>)->Result<TypeHandle,E>>(f:F)->Lay {
     |s:Carrier<Storage>,h:TypeHandle| f.ensures((s,),Ok(h))
 }
-spec fn pairs(t:&TypeTable,s:History)->History decreases s.len() {
-    if s.len()==0 {seq![]} else {
-        let v=s.drop_last();
-        pairs(t,v)+v.filter(|b:Fact|s.last().candidate(t,b))
+use crate::index::{partners,deliveries};
+spec fn work(t:&TypeTable,s:History,success:bool)->nat decreases s.len() {
+    if s.len()==0 {0} else {
+        let p=s.drop_last();
+        work(t,p,success)+if success {deliveries(p,s.last(),t)} else {partners(p,s.last(),t).len()}
     }
 }
-spec fn count(t:&TypeTable,s:History)->nat {pairs(t,s).len()+s.filter(|f:Fact|f is Declare).len()}
 impl Transfer {
     pub(super) closed spec fn facts(self)->Facts { facts(self.index@) }
     pub(super) closed spec fn valid(self,t:&TypeTable)->bool {
@@ -22,8 +22,9 @@ impl Transfer {
         &&& forall |k:(u32,u32)| self.readers@.contains_key(k) ==> (#[trigger] self.readers@[k])@.no_duplicates()
     }
     spec fn cost(self,z:Self,budget:nat,remaining:nat,t:&TypeTable)->bool {
-        &&& z.index.probes()+count(t,self.index@)+remaining<=self.index.probes()+count(t,z.index@)+budget
-        &&& self.index.reads().len()+pairs(t,z.index@).len()==z.index.reads().len()+pairs(t,self.index@).len()
+        &&& self.index@.is_prefix_of(z.index@)
+        &&& z.index.probes()+work(t,self.index@,true)+remaining==self.index.probes()+work(t,z.index@,true)+budget
+        &&& self.index.reads().len()+work(t,z.index@,false)==z.index.reads().len()+work(t,self.index@,false)
     }
     pub(super) closed spec fn can_take(self)->bool { self.ready.sound() }
     pub closed spec fn initial(self)->bool {(forall |t:&TypeTable| #[trigger] self.valid(t)) && self.observing==0 && self.facts() =~= ISet::empty() && self.ready@ =~= ISet::empty()}
@@ -45,6 +46,7 @@ impl Transfer {
     pub(super) closed spec fn start(self,t:&TypeTable)->bool { self.valid(t) && closed(t,self.facts()) }
     pub(super) closed spec fn saturated(self,z:Self,q:Agenda,t:&TypeTable)->bool {
         z.valid(t) && self.informs(z) && self.cost(z,q.size(),0,t) && incremental(t,self.facts(),q@,z.facts())
+            && crate::index::once(z.index@,t,self.index@.len() as int)
     }
     pub(super) closed spec fn scheduled(self,z:Self,out:Option<Reader>)->bool {
         &&& z.facts() =~= self.facts() && z.ready.sound() && self.ready.fifo(z.ready,out)

@@ -1,19 +1,74 @@
 use vstd::std_specs::hash::hash_map_inv;
 verus! {
 use crate::ordered;
-use crate::fact::{interaction,image,covers,transition,Facts,facts};
+use crate::fact::{fires,interaction,image,covers,transition,Facts,facts};
 broadcast use {crate::unions::flattening,vstd::seq_lib::lemma_seq_contains_after_push,Seq::<_>::lemma_index_contains,Seq::<_>::lemma_take_succ_push,Seq::<_>::lemma_filter_push,Seq::<_>::lemma_take_len};
 pub(super) open spec fn unary(a:Fact)->nat { if a is Declare {1} else {0} }
+pub(super) open spec fn matching(t:&TypeTable,emit:bool)->crate::law::Match<Fact> {
+    |a:Fact,b:Fact| if emit {fires(t,a,b)} else {a.candidate(t,b)}
+}
+#[verifier::opaque]
+pub(super) closed spec fn once(p:Row,t:&TypeTable,start:int)->bool {
+    forall |i:int,j:int,k:int,emit:bool| #![trigger crate::law::owner(p,start,k,matching(t,emit),p[j],p[i])] 0<=i<=j<p.len() ==> {
+        let x=p[j];
+        let y=p[i];
+        let m=matching(t,emit);
+        (crate::law::owner(p,start,k,m,x,y)) ==
+            (k==j && (if emit {fires(t,y,x)} else {y.candidate(t,x)}) && j>=start)
+    }
+}
+pub(super) proof fn owned(z:Index,t:&TypeTable,start:int)
+    requires z.valid(t),0<=start<=z@.len()
+    ensures once(z@,t,start)
+{
+    let p=z@;
+    reveal(once); reveal(Fact::candidate);
+    assert forall |i:int,j:int,k:int,emit:bool| #![trigger crate::law::owner(p,start,k,matching(t,emit),p[j],p[i])] 0<=i<=j<p.len() implies {
+        let m=matching(t,emit);
+        (crate::law::owner(p,start,k,m,p[j],p[i])) == (k==j && m(p[i],p[j]) && j>=start)
+    } by {
+        crate::law::arrival(p,start,k,matching(t,emit),i,j);
+        if p.take(start).contains(p[j]) { let n=p.take(start).index_of(p[j]); }
+        if j<start {assert(p.take(start)[j]==p[j]);assert(p.take(start)[i]==p[i]);}
+        assert forall |f:Fact| #![trigger interaction(t,p[i],p[j],f)] #![trigger interaction(t,p[j],p[i],f)] interaction(t,p[i],p[j],f)==interaction(t,p[j],p[i],f) by {}
+    }
+}
+pub(super) open spec fn partners(p:Row,a:Fact,t:&TypeTable)->Row {
+    crate::law::row(p,a,matching(t,false))
+}
+pub(super) open spec fn deliveries(p:Row,a:Fact,t:&TypeTable)->nat {
+    crate::law::row(p,a,matching(t,true)).len()+unary(a)
+}
+proof fn filtered(p:Row,t:&TypeTable,a:Fact)
+    requires !p.contains(a)
+    ensures ({
+        let out=partners(p,a,t);
+        &&& deliveries(p,a,t)==deliveries(out,a,t)<=out.len()+unary(a)
+        &&& forall |z:Facts| #[trigger] covers(t,a,facts(out),z) <==> covers(t,a,facts(p),z)
+    })
+    decreases p.len()
+{
+    if p.len()==0 { reveal(Seq::filter); } else {
+        let v=p.drop_last();
+        let b=p.last();
+        assert(v.push(b) =~= p);
+        filtered(v,t,a);
+        let x=partners(v,a,t);
+        if fires(t,a,b) {
+            let f=choose |f:Fact|interaction(t,a,b,f);
+            a.covers(b,t,f);
+        }
+        assert(partners(p,a,t)==if a.candidate(t,b){x.push(b)} else {x});
+        assert forall |z:Facts| #[trigger] covers(t,a,facts(partners(p,a,t)),z) <==> covers(t,a,facts(p),z)
+            by {assert(covers(t,a,facts(x),z)==covers(t,a,facts(v),z));}
+    }
+}
 spec fn adds(t:&TypeTable,a:Fact,b:Fact,q:Facts,r:Facts)->bool {
     crate::law::generated(q,r,|c:Facts|forall |f:Fact| #[trigger] interaction(t,a,b,f) ==> c.contains(f))
 }
 type Row=Seq<Fact>;
 type List=Seq<usize>;
 type Posts=Map<Bucket,Offsets>;
-impl View for Offsets {
-    type V=List;
-    closed spec fn view(&self)->List { match self {Offsets::Empty=>seq![], Offsets::Single(i)=>seq![*i],Offsets::Shared(v)=>v@ } }
-}
 impl View for Index {
     type V=Row;
     closed spec fn view(&self)->Row { self.entries@.items }
@@ -94,7 +149,7 @@ pub(super) open spec fn arm(f:Fact)->Ty {
         } else {Evidence::Mixed}
     }
 /// A slot can only keep native references to objects whose entire write graph is consistent.
-enum Node { Slot(Slot), Object(Object) }
+pub(super) enum Node { Slot(Slot), Object(Object) }
 type Policy=spec_fn(Node)->bool;
 spec fn intrinsic(t:&TypeTable,x:Ty)->Option<Aggregate> {
     use crate::TyKind::*;
@@ -121,10 +176,51 @@ spec fn coherent(p:Row,t:&TypeTable,keep:Policy)->bool {
 pub(super) closed spec fn reachable(p:Row,i:Slot,t:&TypeTable)->bool {
     exists |keep:Policy| #[trigger] coherent(p,t,keep) && keep(Node::Slot(i))
 }
+#[verifier::opaque]
+pub(super) closed spec fn reasons(p:Row,t:&TypeTable)->crate::law::Rule<Node> {
+    |x:Node,y:Option<Node>| exists |k:int| 0<=k<p.len() && match (#[trigger] p[k]) {
+        Fact::Publish(i,Datum::Value(v))=>crate::member::identity(v) matches Some(o) && (
+            (x==Node::Slot(i) && y==Some(Node::Object(o))) ||
+            (x==Node::Object(o) && y is None &&
+               (intrinsic(t,v.ty) matches Some(s) && !permits(p,o,t,s)))),
+        Fact::Site(w)=>w.port is Write && x==Node::Object(w.object) && y==Some(Node::Slot(w.at())),
+        _=>false,
+    }
+}
+proof fn trace(p:Row,t:&TypeTable,i:Slot)
+    ensures reachable(p,i,t) == !crate::law::blocked(reasons(p,t),Node::Slot(i))
+{
+    use crate::law::*;
+    reveal(reasons);
+    let r=reasons(p,t);
+    assert forall |m:Policy| #![trigger coherent(p,t,m)] #![trigger stable(r,m)] coherent(p,t,m) <==> stable(r,m) by {
+        if stable(r,m) {
+            assert forall |k:int| 0<=k<p.len() implies respects(p,t,#[trigger] p[k],m) by {
+                match p[k] {
+                    Fact::Publish(j,Datum::Value(v))=>if let Some(o)=crate::member::identity(v) {
+                        assert(r(Node::Slot(j),Some(Node::Object(o))));
+                        assert(!r(Node::Object(o),None) || !m(Node::Object(o)));
+                    },
+                    Fact::Site(w)=>if w.port is Write {
+                        assert(r(Node::Object(w.object),Some(Node::Slot(w.at()))));
+                    },
+                    _=>{},
+                }
+            }
+        }
+        if coherent(p,t,m) {
+            assert forall |x:Node,y:Option<Node>| #[trigger] r(x,y) && m(x)
+                implies (y matches Some(z) && m(z)) by {}
+        }
+    }
+    obstruction(r,Node::Slot(i));
+    assert(survives(r,Node::Slot(i))==reachable(p,i,t));
+}
 pub(super) open spec fn retains(p:Row,i:Slot,t:&TypeTable,s:Storage)->bool {
     safe(p,i,t,s) && (s is Fixed || s is Composite ==> reachable(p,i,t))
 }
 pub(super) open spec fn selection(log:Row,i:Slot,t:&TypeTable,n:Need,free:Seq<bool>,out:crate::types::Decision,kept:bool)->bool {
+    &&& reachable(log,i,t) == !crate::law::blocked(reasons(log,t),Node::Slot(i))
     &&& retains(log,i,t,out.storage.present)
     &&& exists |s:Seq<Ty>,d:crate::types::Decision|
         #[trigger] t.decided(s,n,free,d) && s.to_set()==alternatives(log,i,t) &&
@@ -265,11 +361,11 @@ impl Index {
     pub(super) closed spec fn probes(self)->nat {self.entries@.offers}
     pub(super) open spec fn recorded(self,z:Self,a:Fact,visited:Option<usize>,q:Agenda,r:Agenda,t:&TypeTable)->bool {
         let fresh=visited is Some;
-        let out=if fresh {self@.filter(|b:Fact| a.candidate(t,b))} else {Seq::empty()};
+        let out=if fresh {partners(self@,a,t)} else {Seq::empty()};
         &&& fresh == !self@.contains(a) && z.valid(t) && z@.len()<=usize::MAX
         &&& z@ == if fresh {self@.push(a)} else {self@}
         &&& transition(t,facts(self@),a,q@,r@)
-        &&& if fresh {visited->Some_0==out.len() && r.size()<=q.size()+out.len()+unary(a)} else {r==q}
+        &&& if fresh {visited->Some_0==out.len() && r.size()==q.size()+deliveries(self@,a,t) && r.size()<=q.size()+out.len()+unary(a)} else {r==q}
 
         &&& z.probes()==self.probes()+1 && z.reads()==self.reads()+out
     }

@@ -6,7 +6,7 @@ use super::{
 use crate::engine::relation::Register;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires code@.len()<=u32::MAX+1,ensures
-    out.is_some()==defined(code@), out matches Some((mask,limit)) ==> mask@.len()==code@.len() && greatest(code@,mask@) && limit==limited(quota(roots as nat,code@)),
+    out.is_some()==defined(code@), out matches Some((mask,limit)) ==> mask@.len()==code@.len() && justified(code@,mask@) && limit==limited(quota(roots as nat,code@)),
 ))]
 pub(super) fn reusable(code: &[Summary], roots: usize) -> Option<(Vec<bool>, usize)> {
     let n = code.len();
@@ -50,6 +50,8 @@ pub(super) fn reusable(code: &[Summary], roots: usize) -> Option<(Vec<bool>, usi
         assert forall |m:Seq<bool>| #[trigger] accepts(code@,m,code@.len() as int) implies crate::dependencies::subset(m,reuse@) by {
             assert(rules.admits(m));
         }
+        assert forall |i:int| 0<=i<code@.len() implies #[trigger] reuse@[i]==!crate::law::blocked(calls(code@),i)
+            by { trace(code@,reuse@,i); }
     }
     let limit = count.saturating_add(roots);
     proof_decl! {

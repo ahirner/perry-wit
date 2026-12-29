@@ -1,6 +1,7 @@
+use super::postings::Offsets;
 /// A choice survives when neither it nor anything it requires is ruled out.
 pub(super) struct Dependencies {
-    users: Vec<Vec<usize>>,
+    users: Vec<Offsets>,
     allowed: Vec<bool>,
     work: Vec<usize>,
 }
@@ -11,11 +12,11 @@ impl Dependencies {
         forall |m:Seq<bool>| #[trigger] out.admits(m) <==> m.len()==n))]
     pub(super) fn new(n: usize) -> Self {
         let mut users = Vec::with_capacity(n);
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant users@.len()==i,total(users@,|v:Vec<usize>|v@.len())==0,
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant users@.len()==i,total(users@,|v:Offsets|v@.len())==0,
             forall |k:int| 0<=k<i ==> (#[trigger] users@[k])@.len()==0))]
         for i in 0..n {
             proof_decl! { let ghost prev=users@; }
-            users.push(Vec::<usize>::new());
+            users.push(Offsets::empty());
             proof_decl! {assert(users@.drop_last() =~= prev);}
         }
         Self {
@@ -61,7 +62,7 @@ impl Dependencies {
         while cursor < self.work.len() {
             let at = self.work[cursor];
             proof_decl! { assert(self.work@.contains(at)); }
-            let readers = &self.users[at];
+            let readers = self.users[at].as_slice();
             #[cfg_attr(verus_keep_ghost,verus_spec(invariant
                 start.progress(self,cursor as int),cursor<self.work.len(),self.work@[cursor as int]==at,
                 forall |k:int| 0<=k<i ==> !self.allowed@[#[trigger] readers@[k] as int]

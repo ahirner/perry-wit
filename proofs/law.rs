@@ -76,4 +76,81 @@ pub broadcast proof fn dominated<T: Order>(a: T, b: T, j: T)
     a.ordered(b, j); b.ordered(a, j); j.ordered(a, b); j.ordered(b, a);
 }
 pub broadcast proof fn reflexive<T: Order>(x: T) ensures #[trigger] x.le(x) { x.ordered(x, x); }
+
+pub type Rule<T> = spec_fn(T, Option<T>) -> bool;
+pub type Keep<T> = spec_fn(T) -> bool;
+
+/// None denotes a local conflict. Some(y) requires y.
+pub open spec fn stable<T>(r: Rule<T>, keep: Keep<T>) -> bool {
+    forall |x: T, y: Option<T>| #[trigger] r(x, y) && keep(x) ==> (y matches Some(z) && keep(z))
+}
+pub open spec fn survives<T>(r: Rule<T>, x: T) -> bool {
+    exists |keep: Keep<T>| #[trigger] stable(r, keep) && keep(x)
+}
+pub open spec fn trail<T>(r: Rule<T>, p: Seq<T>) -> bool {
+    p.len() > 0 && r(p[0], None) &&
+    forall |i: int| 0 < i < p.len() ==> r(#[trigger] p[i], Some(p[i-1]))
+}
+#[verifier::opaque]
+pub open spec fn blocked<T>(r: Rule<T>, x: T) -> bool {
+    exists |p: Seq<T>| #[trigger] trail(r, p) && p.last() == x
+}
+
+pub proof fn obstruction<T>(r: Rule<T>, x: T)
+    ensures blocked(r, x) == !survives(r, x)
+{
+    reveal(blocked);
+    let keep = |a: T| !blocked(r, a);
+    assert forall |a: T, y: Option<T>| #[trigger] r(a, y) && keep(a)
+        implies (y matches Some(z) && keep(z)) by {
+        if let Some(b) = y {
+            if blocked(r, b) {
+                let p = choose |p: Seq<T>| trail(r, p) && p.last() == b;
+                assert(trail(r, p.push(a)));
+                assert(blocked(r, a));
+            }
+        } else {
+            assert(trail(r, seq![a]));
+            assert(blocked(r, a));
+        }
+    }
+    assert(stable(r, keep));
+    if survives(r, x) && blocked(r, x) {
+        let m = choose |m: Keep<T>| stable(r, m) && m(x);
+        let p = choose |p: Seq<T>| trail(r, p) && p.last() == x;
+        let v = p.map_values(m);
+        v.index_of_first_ensures(true);
+        assert(v[p.len()-1]);
+        let i = v.index_of_first(true).unwrap();
+        assert(r(p[0], None));
+        if i > 0 { assert(!v[i-1]); assert(r(p[i], Some(p[i-1]))); }
+    }
+}
+
+pub type Match<T> = spec_fn(T,T)->bool;
+pub open spec fn row<T>(p:Seq<T>, x:T, m:Match<T>)->Seq<T> {
+    p.filter(|a:T| m(x,a))
+}
+
+/// At equal indices the interaction is unary and makes no partner read.
+pub open spec fn owner<T>(p:Seq<T>,start:int,k:int,m:Match<T>,x:T,y:T)->bool {
+    start<=k && k<p.len() && p[k]==x &&
+        (row(p.take(k),x,m).contains(y) || (x==y && m(x,y)))
+}
+pub proof fn arrival<T>(p:Seq<T>,start:int,k:int,m:Match<T>,i:int,j:int)
+    requires p.no_duplicates(), 0<=start<=p.len(), 0<=i<=j<p.len()
+    ensures owner(p,start,k,m,p[j],p[i]) ==
+        (k==j && m(p[j],p[i]) && !(p.take(start).contains(p[i]) && p.take(start).contains(p[j])))
+{
+    if p.take(start).contains(p[j]) {
+        let n=p.take(start).index_of(p[j]);
+        assert(n==j);
+    }
+    if j<start { assert(p.take(start)[j]==p[j]); assert(p.take(start)[i]==p[i]); }
+    let matches=|a:T|m(p[j],a);
+    if i<j && m(p[j],p[i]) { p.take(j).lemma_filter_contains(matches,i); }
+    let v=p.take(j).filter(matches);
+    if v.contains(p[i]) { v.lemma_index_contains(v.index_of(p[i])); p.take(j).lemma_filter_pred(matches,v.index_of(p[i])); }
+}
+
 }

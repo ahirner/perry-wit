@@ -72,7 +72,7 @@ One insertion log stores all facts. Register and member indexes hold offsets int
 | [WIT field names](names.rs) | R3 | `wit_field` interns the guest spelling of each wire key. [Argument expansion](arguments.rs) writes each field on its own object at that key. The SDK and ABI use the same case conversion. | The interner preserves UTF-8 bytes. The WIT visitor supplies the declared names and types. |
 | [Argument admission](arguments.rs) | R3 | Every parameter enters one ordered call. Every union arm flows into its parent. Each list, tuple and record has a fresh identity and receives its own children. [WIT options](unions.rs) include null. [Omitted arguments](agenda.rs) receive undefined. | Starts with normalized parameter types and an empty adapter. The type table supplies complete fields in declaration order. |
 | [Batch closure](transfer.rs) | R3 | `Transfer::finish` computes the unique least fixed point of the [interaction rules](fact.rs). Extending a closed answer gives the same answer as starting with both batches. More inputs cannot remove facts. A region with no seeds or first incoming derivation stays unchanged. | Every set of identities containing the inputs contains the result. Requires a closed graph and stable interning. The driver must provide all input facts. |
-| [Transitive exclusions](dependencies.rs) | R3 | The remaining choices form the greatest subset of the initial permissions closed under all requirements. A cycle survives if all its reachable prerequisites survive. | Each client must supply all edges and initial exclusions. |
+| [Transitive exclusions](dependencies.rs) | R3 | The remaining choices form the greatest subset of the initial permissions closed under all requirements. Each rejection has a [finite path](law.rs) to an allocation or an incompatible write. A cycle with no such path survives. | Each client must supply all edges and initial exclusions. |
 | [Direct specialization](specialize.rs) | R3 | The [greatest allocation-free subgraph](sharing.rs) controls reuse. Each complete dispatch names the declared callee. A shared frame requires the same caller and binding or a recursive identity. Eligible adjacent calls agree. Only quota or ID exhaustion permits a guarded plan. | Takes resolved direct calls and explicit allocation sites. HIR coverage and the guarded MIR path are open. |
 | [Call bindings](relations.rs) | R3 | `Invocation::bind` installs the entire call relation, including the receiver, fixed prefix, omitted arguments, spread and rest rows, result, exception and escape. Each effect adds exactly one fact to the queue. `InstanceId::compose` agrees with direct evaluation through any pair of endpoint mappings. | The caller supplies a well-formed summary and initial export arguments. |
 | [Program closure](kernel.rs) | R3 | For resolved direct summaries, `Kernel::close` instantiates each planned body with fresh registers and object identities, adds all call effects under their chosen bindings and computes their least closure. Exhausting the context budget or ID space requires guarded execution. | The driver assigns a template to each root. Each WIT adapter owns its contract. HIR traversal and guarded execution remain open. |
@@ -92,7 +92,7 @@ Let B count initial queue entries, including duplicates. Let P sum the product o
 | --- | --- | --- | --- |
 | [Frame allocation](specialize.rs) | R3 | For R roots and C static calls, at most Q = (R + C)C target entries and R + Q frames, even on a partial expansion. The reverse index stores C caller entries and processes each template at most once. | Each dispatch compares at most two register vectors with the current arguments. Excludes later effect instantiation and propagation. |
 | [Member matching](index.rs) | R3 | New accesses read exactly ΔM entries in insertion order. A duplicate reads none. Each fresh access adds two postings and looks up at most two lists. | Text, symbol and index lists are disjoint. Canonical decimal text shares the matching index. Unresolved keys can visit the whole opposite list. The descriptor part can still rule out a flow. |
-| [Batch work](transfer.rs) | R3 | Each queue removal probes the insertion log once. Total probes are at most B + Δ(P + D + M). The number of value and consumer reads is exactly ΔP. | The [log adapter](adapters.rs) counts insertions and indexed reads. This excludes internal hashing, allocations, notification scans and reader execution. |
+| [Batch work](transfer.rs) | R3 | Each queue removal probes the insertion log once. Candidate reads total Δ(P + M). Probes total B + ΔD plus one per productive pair, at most B + Δ(P + D + M). The last arrival owns each pair, including two new facts. | The [log adapter](adapters.rs) counts insertions and indexed reads. This excludes internal hashing, allocations, notification scans and reader execution. |
 | [Operation revisits](requirements.rs) | R2 | An eligible operation enters the queue only if it precedes the first-pass cursor and is absent from the queue. | One dependency per call. MIR determines how often it presents that dependency. |
 
 ## Space complexity
@@ -143,12 +143,12 @@ These are checks on the named operations. The last column names the contract exp
 | `Index::partners` | Skip the later write, forget a wildcard or drop a consumer | Batch closure |
 | `Fact::interact` | Reverse a directed copy or publish an unprojected key | Descriptor closure |
 | `Index::record` | Probe a duplicate twice | Batch work |
-| `Index::record` | Read a consumer twice | Batch work |
+| `Offsets::push` | Reverse the first two positions or drop one when the list grows | Batch work |
 | `Index::record` | Queue each delivery twice | Batch work |
 | `notify` | Skip a waiting reader | Notifications |
 | `Transfer::observe` | Skip registration when the slot is empty | Subscriptions |
 | `Dispatch::submit` | Watch the wrong return row or omit its element read | Root decisions |
-| `Index::collect` | Retain alternatives from the previous result or collapse two identities into one | Root decisions |
+| `Log::gather` | Retain alternatives from the previous result or collapse two identities into one | Root decisions |
 | `Index::check` | Reverse an edge, skip a child or rule out an unrelated alias | Reachable writes |
 | `Index::supports` | Skip a write, accept an unrestricted key for a fixed array or reuse the verdict for a different object or layout | Mutable storage |
 | `Index::select` | Keep a conflicting layout or box a compatible one | Mutable storage |

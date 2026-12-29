@@ -6,7 +6,7 @@ pub(super) open spec fn subset(a:Seq<bool>,b:Seq<bool>)->bool {
 }
 impl Dependencies {
     pub(super) closed spec fn size(self)->nat { self.users@.len() }
-    pub(super) closed spec fn links(self)->nat {total(self.users@,|v:Vec<usize>|v@.len())}
+    pub(super) closed spec fn links(self)->nat {total(self.users@,|v:Offsets|v@.len())}
     pub(super) closed spec fn valid(self)->bool {
         let n=self.size();
         &&& n<=usize::MAX && self.allowed@.len()==n && self.work@.no_duplicates()

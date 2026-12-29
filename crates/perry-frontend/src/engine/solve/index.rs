@@ -1,5 +1,6 @@
 use super::dependencies::Dependencies;
 use super::fact::Datum;
+use super::postings::Offsets;
 use super::property::Part;
 use super::{
     HashMap, Idx, Slot,
@@ -36,12 +37,6 @@ pub(super) enum Evidence {
     Pending,
     One(Value),
     Mixed,
-}
-
-enum Offsets {
-    Empty,
-    Single(usize),
-    Shared(Vec<usize>),
 }
 
 /// Each fact has one stable offset, even when both exact and wildcard lookups need it.
@@ -105,9 +100,8 @@ impl Fact {
 #[cfg_attr(verus_keep_ghost, verus_spec(out => requires hash_map_inv(m),ensures out@ == offsets(m@,k)))]
 fn lookup(m: &Positions, k: Bucket) -> &[usize] {
     match m.get(&k) {
-        Some(Offsets::Single(i)) => std::slice::from_ref(i),
-        Some(Offsets::Shared(v)) => v.as_slice(),
-        None | Some(Offsets::Empty) => &[],
+        Some(list) => list.as_slice(),
+        None => &[],
     }
 }
 
@@ -128,19 +122,7 @@ fn publications(m: &Positions, slot: Slot) -> &[usize] {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(requires hash_map_inv(old(m)),ensures hash_map_inv(final(m)),appended(old(m)@,final(m)@,k,i)))]
 fn append(m: &mut Positions, k: Bucket, i: usize) {
-    let v = m.entry(k).or_insert(Offsets::Empty);
-    proof_decl! { let ghost prior=v@; }
-    match v {
-        Offsets::Empty => *v = Offsets::Single(i),
-        Offsets::Single(j) => {
-            let mut list = Vec::with_capacity(2);
-            list.push(*j);
-            list.push(i);
-            *v = Offsets::Shared(list);
-        }
-        Offsets::Shared(list) => list.push(i),
-    }
-    proof_decl! { assert(v@ =~= prior.push(i)); }
+    m.entry(k).or_insert(Offsets::empty()).push(i);
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -200,7 +182,7 @@ impl Index {
         #[cfg_attr(verus_keep_ghost,verus_spec(
             invariant 0<=pos<=p.len(),cursor(x@,i as int,pos),cursor(y@,j as int,pos),
                 out==p.take(pos).filter(accept),
-                out.len()==i+j,image(t,a,facts(out),old(q)@,q@),q.size()<=old(q).size()+out.len()+unary(a),
+                out.len()==i+j,image(t,a,facts(out),old(q)@,q@),q.size()==old(q).size()+deliveries(out,a,t),
                 self.entries@.items == p.push(a),self.entries@.offers==old(self).entries@.offers+1,
                 self.entries@.reads == old(self).entries@.reads + out,
             decreases x.len()-i + (y.len()-j),
@@ -233,11 +215,8 @@ impl Index {
         proof_decl! {
             gap(p,accept,x@,y@,i as int,j as int,pos,p.len() as int);
             p.lemma_filter_len(accept);
-            assert forall |b:Fact,f:Fact| #[trigger] interaction(t,a,b,f) && b!=a implies out.contains(b)==p.contains(b) by {
-                a.covers(b,t,f);
-                if p.contains(b) {p.lemma_filter_contains(accept,p.index_of(b));}
-                if out.contains(b) {p.lemma_filter_contains_rev(accept,b);}
-            }
+            assert(accept =~= (|b:Fact|matching(t,false)(a,b)));
+            filtered(p,t,a);
             assert forall |c:Facts| #[trigger] q@.subset_of(c) <==> (old(q)@<=c && covers(t,a,facts(p),c))
                 by { assert(covers(t,a,facts(p),c)==covers(t,a,facts(out),c)); }
 
@@ -365,7 +344,7 @@ impl Index {
             }
             _ => true,
         };
-        proof_decl! { assert(kept==retains(self@,slot,t,d.storage.present)); }
+        proof_decl! { trace(self@,t,slot); assert(kept==retains(self@,slot,t,d.storage.present)); }
         if !kept {
             d = t.generalize(need, d);
         }
@@ -452,6 +431,7 @@ impl Log<Fact> {
         let v = publications(m, slot);
         proof_decl! {
             let ghost xs=published(self@.items,slot);
+            assert(v@.map_values(|i:usize|old(self)@.items[i as int])==xs);
             let ghost ids=xs.map_values(|f:Fact|arm(f));
         }
         out.clear();
@@ -567,9 +547,14 @@ impl Log<Fact> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ensures
-    final(q).size()<=old(q).size()+1, a==b ==> final(q).size()<=old(q).size()+unary(a),
+    final(q).size()==old(q).size()+fires(t,a,b) as int, a==b ==> final(q).size()==old(q).size()+unary(a),
     adds(t,a,b,old(q)@,final(q)@)))]
 fn emit(q: &mut Agenda, a: Fact, b: Fact, t: &TypeTable) {
+    proof_decl! {
+        if let Fact::Declare(i,p,k)=a {
+            assert(interaction(t,a,a,crate::fact::projection(i,p,k)));
+        }
+    }
     if let Some(f) = a.interact(b, t) {
         proof_decl! { assert(interaction(t,a,b,f)); }
         q.push(f);

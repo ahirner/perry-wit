@@ -81,7 +81,8 @@ impl Transfer {
                         notify(&mut self.ready, readers);
                     }
                 }
-                proof_decl! { assert(self.index@.drop_last() =~= h.index@); }
+                proof_decl! { assert(self.index@.drop_last() =~= h.index@);
+                assert(old(self).index@.is_prefix_of(self.index@)); }
             }
             proof_decl! {
                 assert(self.facts() =~= h.facts().insert(a));
@@ -89,7 +90,10 @@ impl Transfer {
                 advance(types,start,h.facts(),a,tail@,q@);
             }
         }
-        proof_decl! {crate::fact::finish(types,old(self).facts(),old(q)@,self.facts());}
+        proof_decl! {
+            crate::fact::finish(types,old(self).facts(),old(q)@,self.facts());
+            crate::index::owned(self.index,types,old(self).index@.len() as int);
+        }
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).can_take(),ensures old(self).scheduled(*final(self),out)))]

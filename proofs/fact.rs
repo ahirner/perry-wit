@@ -52,6 +52,9 @@ pub(super) open spec fn interaction(t:&TypeTable,x:Fact,y:Fact,f:Fact) -> bool {
     }
 }
 
+pub(super) open spec fn fires(t:&TypeTable,x:Fact,y:Fact)->bool {
+    exists |f:Fact| #[trigger] interaction(t,x,y,f)
+}
 pub(super) open spec fn derives(t:&TypeTable,w:Facts,f:Fact) -> bool {
     exists |x:Fact,y:Fact| w.contains(x) && w.contains(y) && #[trigger] interaction(t,x,y,f)
 }

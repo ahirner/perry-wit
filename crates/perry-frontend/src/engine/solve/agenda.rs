@@ -63,7 +63,7 @@ impl Agenda {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures match out {
-        None => old(self)@ =~= ISet::empty() && final(self)@ == old(self)@ && final(self).size()==0,
+        None => old(self).size()==0 && old(self)@ =~= ISet::empty() && final(self)@ == old(self)@ && final(self).size()==0,
         Some(f) => old(self)@ =~= final(self)@.insert(f) && old(self).size()==1+final(self).size(),
     }))]
     pub(super) fn take(&mut self) -> Option<Fact> {

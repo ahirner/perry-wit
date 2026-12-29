@@ -49,7 +49,7 @@ impl Frames {
         &&& self.items@.len()<=r.items@.len()+self.targets@.len()
         &&& self.targets@.len()<=quota(r.items@.len(),c)
         &&& exists |m:Seq<bool>,b:Birth,i:int,j:nat| {
-            &&& sharing::greatest(c,m) && self.origins(r,b) && #[trigger] self.expanded(c,m,b,i,j)
+            &&& sharing::justified(c,m) && self.origins(r,b) && #[trigger] self.expanded(c,m,b,i,j)
             &&& self.offset(c,i)+j==self.targets@.len()
             &&& if guarded {
                 &&& self.targets@.len()==limited(quota(r.items@.len(),c)) || self.items@.len()>u32::MAX

@@ -11,6 +11,7 @@ mod input;
 mod kernel;
 mod log;
 mod member;
+mod postings;
 mod projection;
 mod property;
 mod root;

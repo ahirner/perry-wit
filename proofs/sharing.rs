@@ -25,4 +25,41 @@ spec fn accepts(c:Code,m:Seq<bool>,n:int)->bool {
 pub(super) closed spec fn greatest(c:Code,m:Seq<bool>)->bool {
     accepts(c,m,c.len() as int) && forall |s:Seq<bool>| #[trigger] accepts(c,s,c.len() as int) ==> crate::dependencies::subset(s,m)
 }
+
+#[verifier::opaque]
+spec fn calls(c:Code)->crate::law::Rule<int> {
+    |i:int,j:Option<int>| 0<=i<c.len() && match j {
+        None=>!sterile(c[i]),
+        Some(k)=>exists |a:int| 0<=a<c[i].calls@.len() && (#[trigger] c[i].calls@[a]).callee.index()==k,
+    }
+}
+proof fn trace(c:Code,m:Seq<bool>,i:int)
+    requires defined(c),greatest(c,m),0<=i<c.len()
+    ensures m[i]==!crate::law::blocked(calls(c),i)
+{
+    use crate::law::*;
+    reveal(calls);
+    let r=calls(c);
+    obstruction(r,i);
+    if m[i] {
+        let keep=|k:int|0<=k<m.len() && m[k];
+        assert(stable(r,keep));
+        assert(survives(r,i));
+    } else if survives(r,i) {
+        let keep=choose |keep:Keep<int>|stable(r,keep) && keep(i);
+        let b=Seq::new(c.len(),keep);
+        assert forall |j:int| 0<=j<c.len() && #[trigger] b[j] implies
+            sterile(c[j]) && follows(c[j],b,c[j].calls@.len() as int) by {
+            assert(!r(j,None));
+            assert forall |a:int| 0<=a<c[j].calls@.len() implies b[(#[trigger] c[j].calls@[a]).callee.index() as int] by {
+                assert(r(j,Some(c[j].calls@[a].callee.index() as int)));
+            }
+        }
+        assert(accepts(c,b,c.len() as int));
+        assert(b[i]);
+    }
+}
+pub(super) closed spec fn justified(c:Code,m:Seq<bool>)->bool {
+    greatest(c,m) && forall |i:int| 0<=i<c.len() ==> #[trigger] m[i]==!crate::law::blocked(calls(c),i)
+}
 }
