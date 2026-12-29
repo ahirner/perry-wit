@@ -179,12 +179,23 @@ fn widened_inputs_are_mutable_until_their_return_is_checked() -> Result<()> {
             record holder { items: list<entry> }
             export same: func(container: holder) -> bool;
             export share: func(items: list<entry>) -> list<entry>;
+            export visit: func(xs: list<f64>) -> list<f64>;
             export run: func(a: list<f64>, b: list<f64>) -> tuple<list<f64>, list<f64>>;
         }"
     );
     let mut guest = Instance::compile(
         WIT,
         r#"
+export function visit(xs:number[]) {
+    const seen:number[]=[];
+    for (const x of xs) {
+        if (x === 4) continue;
+        seen.push(x);
+        if (x === 2) xs.push(7);
+    }
+    seen.push(...seen);
+    return [...seen];
+}
 export function share(items: {n:number}[]) {
     items[0] = items[1];
     items[0].n = 7;
@@ -203,6 +214,12 @@ export function run(a: number[], b: number[]) {
 }
 "#,
     )?;
+    guest.check(
+        "visit",
+        (vec![2.0, 4.0, 8.0],),
+        &vec![2.0, 8.0, 7.0, 2.0, 8.0, 7.0],
+    )?;
+    guest.check("visit", (Vec::<f64>::new(),), &Vec::<f64>::new())?;
     guest.check(
         "share",
         (vec![Entry { n: 1.0 }, Entry { n: 2.0 }],),

@@ -49,6 +49,27 @@ spec fn append(item:&ArrayElement,x:Option<Register>,prefix:Seq<Option<int>>,
         ArrayElement::Spread(_)=>prefix+items(x.unwrap()).map_values(|v:Option<int>|Some(v.unwrap_or(undefined))),
     }
 }
+spec fn suffix(prefix:Seq<Option<int>>,source:Seq<Option<int>>,s:Seq<Option<int>>,u:int)->bool {
+    &&& s.take(prefix.len() as int)==prefix && s.len()==prefix.len()+source.len()
+    &&& forall |j:int| 0<=j<source.len() ==> #[trigger] s.take(prefix.len()+j+1)==s.take(prefix.len()+j).push(Some(source[j].unwrap_or(u)))
+}
+pub(super) closed spec fn all_prefixes(a:&ArrayElement,x:Option<Register>)->bool {
+    forall |p:Seq<Option<int>>,v:spec_fn(Register)->int,xs:spec_fn(Register)->Seq<Option<int>>,u:int|
+        suffix(p,xs(x.unwrap()),#[trigger] append(a,x,p,v,xs,u),u)
+}
+proof fn spread_steps(a:&ArrayElement,x:Option<Register>)
+    requires a is Spread, x is Some
+    ensures all_prefixes(a,x)
+{
+    assert forall |p:Seq<Option<int>>,v:spec_fn(Register)->int,xs:spec_fn(Register)->Seq<Option<int>>,u:int|
+        suffix(p,xs(x.unwrap()),#[trigger] append(a,x,p,v,xs,u),u) by {
+        let s=append(a,x,p,v,xs,u);
+        assert(s.take(p.len() as int)=~=p);
+        assert forall |j:int| 0<=j<xs(x.unwrap()).len() implies #[trigger] s.take(p.len()+j+1)==s.take(p.len()+j).push(Some(xs(x.unwrap())[j].unwrap_or(u))) by {
+            s.lemma_take_succ_push(p.len()+j);
+        }
+    }
+}
 impl Summary {
     /// An issued edit determines the entire suffix for any evaluated operands.
     pub(super) closed spec fn contribution(self,list:Register,item:&ArrayElement,input:Option<Register>)->bool {
@@ -76,17 +97,17 @@ impl Summary {
     pub(super) closed spec fn element_at(self,z:Self,list:Register,key:Property,item:&ArrayElement,input:Option<Register>)->bool {
         let n=self.requests@.len() as Register;
         let vacant=item is Hole;
-        z.effects@.last() matches Effect::Access(m) && {
+        !(item is Spread) && (z.effects@.last() matches Effect::Access(m) && {
             &&& m.base==list && m.receiver==list && m.key==Key::Fixed(key)
             &&& m.edit.port()==Port::Write(if vacant {n} else {input.unwrap()})
             &&& m.edit.sequence()==Some(match item {
-                ArrayElement::Hole=>Sequence::Hole, ArrayElement::Expr(_)=>Sequence::Append, ArrayElement::Spread(_)=>Sequence::Spread
+                ArrayElement::Hole=>Sequence::Hole, _=>Sequence::Append
             })
             &&& m.edit.status() is None && occupancy(m.edit.part(),!vacant)
             &&& if vacant {
                 z.effects@==self.effects@.push(Effect::Literal(n,Value{ty:Ty::VOID,origin:Provenance::Missing})).push(Effect::Access(m))
             } else {z.effects@==self.effects@.push(Effect::Access(m))}
-        }
+        })
     }
 
     pub(super) closed spec fn supplies(self,z:Self,a:Seq<Register>,b:Seq<Register>,old_tail:Option<Register>,tail:Option<Register>,x:Register,spread:bool)->bool {

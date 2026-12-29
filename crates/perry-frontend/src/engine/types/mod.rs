@@ -95,7 +95,7 @@ impl TypeTable {
         self.names.intern(name)
     }
 
-    fn intern_kind(&mut self, kind: TyKind) -> Ty {
+    pub(in crate::engine) fn intern_kind(&mut self, kind: TyKind) -> Ty {
         self.entries.insert(kind)
     }
 

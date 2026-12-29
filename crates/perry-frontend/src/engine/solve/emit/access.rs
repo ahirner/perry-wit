@@ -90,7 +90,7 @@ pub(super) fn execute(
                     .get_operation()
                     .insert_at_back(block, ctx);
             }
-            Sequence::Iterate | Sequence::Spread => unimplemented!("iterate array"),
+            Sequence::Iterate => unimplemented!("iterate array"),
         }
         return Ok(());
     }

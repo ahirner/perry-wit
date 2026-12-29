@@ -29,7 +29,6 @@ pub enum Action<V, K> {
 pub enum Sequence {
     Iterate,
     Append,
-    Spread,
     Hole,
 }
 

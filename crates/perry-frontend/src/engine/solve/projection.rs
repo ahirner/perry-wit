@@ -98,12 +98,15 @@ impl Summary {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(
-        requires old(self).requests@.len()<LOCAL_LIMIT,!(item is Hole) ==> input is Some,
-        ensures old(self).element_at(*final(self),list,key,item,input),
-            final(self).contribution(list,item,input)
+        requires old(self).requests@.len()<=LOCAL_LIMIT-7,!(item is Hole) ==> input is Some,
+        ensures match item {
+            ArrayElement::Spread(_)=>old(self).spreads(*final(self),input.unwrap(),list,final(types)) && all_prefixes(item,input),
+            _=>old(self).element_at(*final(self),list,key,item,input) && final(self).contribution(list,item,input),
+        }
     ))]
     pub(super) fn element(
         &mut self,
+        types: &mut TypeTable,
         list: Register,
         key: Property,
         item: &ArrayElement,
@@ -112,7 +115,11 @@ impl Summary {
         let (step, operand) = match item {
             ArrayElement::Hole => (Sequence::Hole, self.constant(Ty::VOID, Provenance::Missing)),
             ArrayElement::Expr(_) => (Sequence::Append, input.expect("array operand")),
-            ArrayElement::Spread(_) => (Sequence::Spread, input.expect("iteration result")),
+            ArrayElement::Spread(_) => {
+                self.spread(types, list, input.expect("iteration source"));
+                proof_decl! { spread_steps(item,input); }
+                return;
+            }
         };
         self.sequence(list, key, step, operand);
     }

@@ -360,11 +360,12 @@ impl<'a, 'h> Input<'a, 'h> {
     ) -> Result<()> {
         self.loops += 1;
         let head = header.map(|(slot, _)| slot);
-        self.body.begin_loop(
+        let index = self.body.begin_loop(
             self.index.source.declarations(),
             init,
             &mut self.locals,
             head,
+            self.types,
         );
         let mut counter = None;
         if !post && let Some(e) = condition {
@@ -384,7 +385,7 @@ impl<'a, 'h> Input<'a, 'h> {
             }
         }
         self.block(body)?;
-        self.body.boundary(Branch::Advance(head));
+        self.body.resume(head, index);
         if let Some(e) = update {
             self.expecting(e, Ty::OPEN, head)?;
         }
@@ -472,12 +473,12 @@ impl<'a, 'h> Input<'a, 'h> {
     fn append(&mut self, list: Register, args: &[(Register, bool)]) -> Register {
         use perry_mir::site::Sequence;
         for &(value, spread) in args {
-            let step = if spread {
-                Sequence::Spread
+            if spread {
+                self.body.spread(self.types, list, value);
             } else {
-                Sequence::Append
-            };
-            self.body.sequence(list, Property::Element, step, value);
+                self.body
+                    .sequence(list, Property::Element, Sequence::Append, value);
+            }
         }
         let length = self.types.intern_name("length");
         let out = self.body.register();
@@ -539,9 +540,17 @@ impl<'a, 'h> Input<'a, 'h> {
             }
             Some(Method::Push(e)) => {
                 let list = self.expr(e)?;
-                let values = args
-                    .map(|(x, s)| Ok((self.argument(x, s)?, s)))
-                    .collect::<Result<Vec<_>>>()?;
+                let multiple = args.len() > 1;
+                let mut values = Vec::with_capacity(args.len());
+                for (e, spread) in args {
+                    let mut r = self.expr(e)?;
+                    if multiple && spread {
+                        let snapshot = self.body.fresh(self.types.list_literal());
+                        self.body.spread(self.types, snapshot, r);
+                        r = snapshot;
+                    }
+                    values.push((r, spread));
+                }
                 return Ok(self.append(list, &values));
             }
             None => {}
@@ -685,7 +694,7 @@ impl<'a, 'h> Input<'a, 'h> {
                         ArrayElement::Hole => None,
                         ArrayElement::Spread(e) => {
                             fixed = false;
-                            Some(self.argument(e, true)?)
+                            Some(self.expr(e)?)
                         }
                     };
                     let key = if fixed {
@@ -693,7 +702,7 @@ impl<'a, 'h> Input<'a, 'h> {
                     } else {
                         Property::Element
                     };
-                    self.body.element(list, key, item, value);
+                    self.body.element(self.types, list, key, item, value);
                 }
                 return Ok(list);
             }
@@ -710,7 +719,7 @@ impl<'a, 'h> Input<'a, 'h> {
                     .access(&Expr::LocalGet(*array_id), None, None)
                     .expect("array binding");
                 let spread = matches!(e, Expr::ArrayPushSpread { .. });
-                let value = self.argument(value, spread)?;
+                let value = self.expr(value)?;
                 return Ok(self.append(object, &[(value, spread)]));
             }
             Expr::Conditional {
