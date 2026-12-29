@@ -393,6 +393,12 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
     function early() { const read=()=>x; let x=2; return read; }
     function child() { let n=0; return ()=>()=>n++; }
     function given() { let n=0; const f=()=>++n; throw {f}; }
+    function install(dst:any){
+        let n=0;
+        dst.inc=()=>++n;
+        dst.read=()=>n;
+    }
+    const box={};install(box);
     pair(true);local();later();ref();loop();early();child();given();
     "#;
     let files = Default::default();
@@ -434,4 +440,5 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
     assert_ne!(find("early").0.mode, Mode::Snapshot);
     assert_eq!(find("child").0.mode, Mode::Shared);
     assert!(matches!(find("given").0.mode, Mode::Owner(_)));
+    assert_eq!(find("install").0.mode, Mode::Shared);
 }

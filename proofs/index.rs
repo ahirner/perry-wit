@@ -141,6 +141,10 @@ spec fn exposed(n:Node)->bool {
         },
     }
 }
+/// A caller-owned object can retain the stored value after the writer exits.
+spec fn crosses(f:Fact)->bool {
+    f matches Fact::Site(w) && w.port is Write && (w.object matches Object::Local(a) && a.0.0!=w.at().0.0)
+}
 spec fn conflict(p:Row,t:&TypeTable,f:Fact,q:Query,k:int)->bool {
     f matches Fact::Publish(_,Datum::Value(v)) && (crate::member::identity(v) matches Some(o) && match q {
         Query::Changed(j)=>k>=j && written(p,o),
@@ -153,6 +157,7 @@ spec fn respects(p:Row,t:&TypeTable,k:int,q:Query,v:Policy)->bool {
     if q is Escape {
         owner(a) matches Some(x) ==> {
             &&& exposed(x) ==> !v(x)
+            &&& crosses(a) ==> !v(dependency(a).unwrap())
             &&& (dependency(a) matches Some(y) && v(y)) ==> v(x)
         }
     } else {
@@ -179,7 +184,7 @@ pub(super) closed spec fn reasons(p:Row,t:&TypeTable,q:Query)->crate::law::Rule<
         if q is Escape {
             match y {
                 Some(_)=>owner(f)==y && dependency(f)==Some(x),
-                None=>owner(f)==Some(x) && exposed(x),
+                None=>(owner(f)==Some(x) && exposed(x)) || (crosses(f) && dependency(f)==Some(x)),
             }
         } else {
             match y {
