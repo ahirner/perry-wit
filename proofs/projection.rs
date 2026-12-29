@@ -6,7 +6,35 @@ spec fn preserves(b:InstanceId,z:Facts,t:&TypeTable,dst:Register,out:Register)->
     &&& forall |d:Datum| #[trigger] z.contains(at(out,d)) && d is Value ==> z.contains(at(dst,d))
     &&& forall |v:Value| #[trigger] z.contains(at(dst,Datum::Value(v))) ==> z.contains(at(out,numeric(t.form(v.ty))))
 }
+use crate::{fact::delivery,member::{Access as Site,identity,property},property::Selector};
+/// Both address forms must publish the same edit when they resolve to the same key.
+spec fn at(t:&TypeTable,p:Part,x:Value,k:Value,w:crate::Slot,present:bool)->bool {
+    let n=property(k);
+    let a=Port::Write(w);
+    identity(x) matches Some(o) ==> {
+        let field=if present {Selector::Member(Part::Data,n)}else{Selector::Absent(n)};
+        let edit=Fact::Site(Site{object:o,property:field,port:a});
+        &&& delivery(t,Use::Select(Key::Fixed(n),p,a),Datum::Value(x),edit)
+        &&& delivery(t,Use::Name(o,p,a),Datum::Value(k),edit)
+    }
+}
+spec fn occupancy(p:Part,present:bool)->bool {
+    forall |t:&TypeTable,x:Value,k:Value,w:crate::Slot| #[trigger] at(t,p,x,k,w,present)
+}
 impl Summary {
+    pub(super) closed spec fn element_at(self,z:Self,list:Register,key:Property,item:&ArrayElement,input:Option<Register>)->bool {
+        let n=self.requests@.len() as Register;
+        let vacant=item is Hole;
+        z.effects@.last() matches Effect::Access(m) && {
+            &&& m.base==list && m.receiver==list && m.key==Key::Fixed(key)
+            &&& m.port==Port::Write(if vacant {n} else {input.unwrap()})
+            &&& occupancy(m.part,!vacant)
+            &&& if vacant {
+                z.effects@==self.effects@.push(Effect::Literal(n,Value{ty:Ty::VOID,origin:Provenance::Missing})).push(Effect::Access(m))
+            } else {z.effects@==self.effects@.push(Effect::Access(m))}
+        }
+    }
+
     /// An input arriving through a binding determines the numeric domain of
     /// both the expression and the write back, even after the initial visit.
     pub(super) closed spec fn updates(self,dst:Register,out:Register)->bool {
@@ -29,7 +57,8 @@ impl Summary {
                 MemberKey::Named(s,_)=>m.key matches Key::Fixed(Property::Field(id)) && t.spelling(id)==vstd::utf8::encode_utf8(s@),
                 MemberKey::Computed(k,_)=>m.key==Key::Computed(k)
             }
-            &&& m.base==r.object && m.part==Part::Data && m.receiver==recv.unwrap_or(m.base)
+            &&& m.base==r.object && m.receiver==recv.unwrap_or(m.base)
+            &&& if m.port is Write {occupancy(m.part,r.access !is Delete)} else {m.part==Part::Data}
             &&& m.port==match r.access {
                 Access::Read|Access::ReflectGet(_)=>Port::Read(n),
                 Access::Delete=>Port::Write(next),

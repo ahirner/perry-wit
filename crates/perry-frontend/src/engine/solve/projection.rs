@@ -12,7 +12,7 @@ use perry_input::{Access, MemberKey, Reference};
 impl Summary {
     #[cfg_attr(verus_keep_ghost,verus_spec(
         requires old(self).requests@.len()<LOCAL_LIMIT,!(item is Hole) ==> input is Some,
-        ensures final(self).effects@.len()>0
+        ensures old(self).element_at(*final(self),list,key,item,input)
     ))]
     pub(super) fn element(
         &mut self,

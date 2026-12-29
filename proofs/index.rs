@@ -263,7 +263,7 @@ spec fn writes_cell(a:Write,n:Option<crate::NameId>)->bool {
     }
 }
 spec fn all_data(xs:Row)->bool {
-    xs.all(|a:Fact| a matches Fact::Publish(_,Datum::Value(v)) && v.origin !is Missing)
+    xs.all(|a:Fact| a matches Fact::Publish(_,Datum::Value(_)))
 }
 spec fn data(p:Row,i:Slot)->bool {
     all_data(published(p,i))
