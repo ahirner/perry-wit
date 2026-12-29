@@ -324,8 +324,16 @@ proof fn unique(t:&TypeTable,k:TyKind,xs:Writes,s:Storage)
         }
     }
 }
+/// Null and undefined affect presence. They cannot supply a competing allocation.
+spec fn payload(t:&TypeTable,f:Fact)->bool {
+    !(f matches Fact::Publish(_,Datum::Value(v)) &&
+        matches!(t.form(v.ty),TyKind::Void|TyKind::Null|TyKind::Bottom|TyKind::Never))
+}
+spec fn resident(p:Row,i:Slot,t:&TypeTable)->Evidence {
+    evidence(published(p,i).filter(|f|payload(t,f)))
+}
 pub(super) closed spec fn precise(p:Row,i:Slot,t:&TypeTable,s:Storage)->bool {
-    evidence(published(p,i)) matches Evidence::One(v) ==> (crate::member::identity(v) matches Some(Object::Local(id)) ==> {
+    resident(p,i,t) matches Evidence::One(v) ==> (crate::member::identity(v) matches Some(Object::Local(id)) ==> {
         let k=t.form(v.ty);
         let xs=writes(p,Object::Local(id));
         reachable(p,i,t) && complete(t,k,xs)
@@ -336,7 +344,7 @@ pub(super) open spec fn retains(p:Row,i:Slot,t:&TypeTable,s:Storage)->bool {
     safe(p,i,t,s) && (s is Fixed || s is Composite ==> reachable(p,i,t))
 }
 pub(super) closed spec fn proposal(log:Row,i:Slot,t:&TypeTable,d:Decision,c:Decision)->bool {
-    let v=evidence(published(log,i));
+    let v=resident(log,i,t);
     match v {
         Evidence::One(x)=>match crate::member::identity(x) {
             Some(Object::Local(id))=>{
@@ -361,7 +369,7 @@ pub(super) open spec fn selection(log:Row,i:Slot,t:&TypeTable,n:Need,out:crate::
         kept==retains(log,i,t,c.storage.present) && out==if kept {c} else {t.general(n,c)}
 }
 pub(super) closed spec fn connected(p:Row,i:Slot,t:&TypeTable,s:Storage,kept:bool)->bool {
-    (evidence(published(p,i)) matches Evidence::One(Value{ty,origin:Provenance::Object(o)}) ==>
+    (resident(p,i,t) matches Evidence::One(Value{ty,origin:Provenance::Object(o)}) ==>
             (kept && complete(t,t.form(ty),writes(p,Object::Local(o))) ==> linked(p,t,s,Child{origin:o,ty})))
 }
 pub(super) open spec fn chooses<I:Interner>(p:Row,i:Slot,t:&TypeTable,n:Need,v:RegisterPlan,kept:bool)->bool {
