@@ -258,7 +258,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             _ if boxed || !self.admits(host, ty) => {
                 self.map_children(host, |solver, part| solver.outbound(Ty::DYNAMIC, part))
             }
-            _ => self.map_pairs(ty, host, Self::outbound),
+            _ => self.map_pairs(host, ty, |solver, host, ty| solver.outbound(ty, host)),
         }
     }
 
@@ -302,7 +302,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 types.object_slice(wanted).iter().all(|field| {
                     let own = types.object_slice(own).iter().find(|own| own.name == field.name);
-                    own.map_or(!absent(field), |own| !own.optional || absent(field))
+                    own.is_some_and(|own| !own.optional || absent(field))
                 })
             }
             (kind, target) => !kind.lists() || !target.lists() || kind.is_array() == target.is_array(),
