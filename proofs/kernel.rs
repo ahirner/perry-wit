@@ -420,6 +420,7 @@ impl Tables {
         let id=self.inputs@[s].0;
         m.contains(s) && v.subrange(c.lower(),c.limit as int)==self.incoming(s,id)
     }
+    #[verifier::opaque]
     spec fn selected(self,m:ISet<Site>,v:Seq<OriginId>)->bool {
         &&& v.len()==self.store.source@.len()
         &&& forall |s:Site| #[trigger] m.contains(s) ==> exists |w:Site|
@@ -435,6 +436,7 @@ impl Tables {
         ensures self.selected(m.insert(s),v)
     {
         reveal(Tables::ranges);
+        reveal(Tables::selected);
         let b=m.insert(s);
         let t=self.inputs@[s].0;
         assert(self.represents(v,b,s));

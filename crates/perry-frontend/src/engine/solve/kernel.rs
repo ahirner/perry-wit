@@ -607,9 +607,11 @@ impl Tables {
     fn activate(&mut self, f: &Frames, code: &[Summary], active: &[bool]) {
         proof_decl! {reveal(Tables::ranges);}
         if self.inputs.is_empty() {
+            proof_decl! {reveal(Tables::selected);}
             return;
         }
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+        proof_decl! {assert(self.selected(self.sites(*f,code@,active@,0,0),self.store.source@)) by {reveal(Tables::selected);}}
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.store.source@.len()==old(self).store.source@.len(),
             old(self).selected(old(self).sites(*f,code@,active@,i as int,0),self.store.source@)))]
         for i in 0..active.len() {
             if !active[i] {
@@ -617,7 +619,7 @@ impl Tables {
                 continue;
             }
             let n = code[f.items[i].index()].calls.len();
-            #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+            #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.store.source@.len()==old(self).store.source@.len(),
                 old(self).selected(old(self).sites(*f,code@,active@,i as int,j as int),self.store.source@)))]
             for j in 0..n {
                 let key = (i as u32, j);
