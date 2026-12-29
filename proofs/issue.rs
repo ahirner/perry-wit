@@ -173,6 +173,21 @@ impl<'a> Instructions<'a> {
             _=>out is None,
         }
     }
+    pub(super) closed spec fn factory(self,o:OriginId,t:crate::TemplateId)->bool {
+        let i=o.0.0 as int;
+        let pc=o.0.1 as int;
+        let body=self.dispatch.summary(i);
+        &&& self.opens(Some((o,t))) && self.source.environment@.len()>0
+        &&& i<self.dispatch.frames.items@.len() && pc<body.effects@.len()
+        &&& body.effects@[pc] matches Effect::Allocate(_,k) && self.dispatch.types.form(k)==TyKind::Func(FuncIdentity::Capturing(t))
+    }
+    pub(super) closed spec fn earlier(self,o:OriginId)->bool {
+        self.plans.positions@[o.0.0 as int]<self.plans.positions@[self.plan.owner.0 as int]
+    }
+    pub(super) closed spec fn provides(self,out:Option<(OriginId,crate::TemplateId)>)->bool {
+        &&& out matches Some(pair) ==> self.opens(Some(pair))
+        &&& forall |o:OriginId,t:crate::TemplateId| #[trigger] self.factory(o,t) ==> out==Some((o,t))
+    }
     pub(super) closed spec fn starts(self,d:&Dispatch,xs:&Bodies,owner:InstanceId)->bool {
         self.pc==0 && self.dispatch==*d && self.plans==xs && *self.plan==xs.chosen(owner) && *self.source==d.summary(owner.0 as int)
     }

@@ -129,7 +129,7 @@ pub(super) fn body(
         );
     }
     let mut steps = Instructions::new(dispatch, plans, plan.owner);
-    closures.open(block, ctx, &mut regs, plan, summary, steps.receiver())?;
+    closures.open(block, ctx, &mut regs, plan, summary, &steps)?;
     let mut executing = !adapter;
     while let Some((pc, instruction)) = steps.next(ctx) {
         regs.enter(

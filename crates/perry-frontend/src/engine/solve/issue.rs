@@ -269,6 +269,19 @@ impl<'a> Instructions<'a> {
         ))
     }
 
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),vstd::std_specs::hash::hash_map_inv(schemas),
+        forall |o:OriginId,t:super::TemplateId| #[trigger] self.factory(o,t)
+            && self.earlier(o) ==> schemas@.contains_key(o.0),
+        ensures self.provides(match out {Some((o,t,_))=>Some((o,t)),None=>None})))]
+    pub(super) fn environment<'b, T>(
+        &self,
+        schemas: &'b super::HashMap<(u32, u32), T>,
+    ) -> Option<(OriginId, super::TemplateId, &'b T)> {
+        let (origin, template) = self.receiver()?;
+        let schema = schemas.get(&origin.0)?;
+        Some((origin, template, schema))
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(),ensures
         final(self).valid(),old(self).advances(*final(self),*layouts,out)))]
     pub(super) fn next(&mut self, layouts: &impl Layouts) -> Option<(u32, Instruction<'a>)> {

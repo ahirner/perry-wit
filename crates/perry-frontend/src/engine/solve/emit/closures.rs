@@ -29,7 +29,7 @@ struct Environment {
 }
 
 #[derive(Default)]
-pub(super) struct Closures(HashMap<OriginId, Environment>);
+pub(super) struct Closures(HashMap<(u32, u32), Environment>);
 
 fn key(index: usize) -> String {
     format!("local_{index}")
@@ -101,7 +101,7 @@ impl Closures {
             };
             let origin = OriginId((plan.owner.0, pc));
             self.0.insert(
-                origin,
+                origin.0,
                 Environment {
                     record: env.get_type(ctx),
                     template,
@@ -122,13 +122,12 @@ impl Closures {
         regs: &mut Registers,
         plan: &FramePlan,
         summary: &Summary,
-        receiver: Option<(OriginId, TemplateId)>,
+        steps: &super::super::issue::Instructions<'_>,
     ) -> Result<()> {
         if summary.environment.is_empty() {
             return Ok(());
         }
-        let (origin, template) = receiver.ok_or_else(mismatch)?;
-        let schema = self.0.get(&origin).ok_or_else(mismatch)?;
+        let (_, template, schema) = steps.environment(&self.0).ok_or_else(mismatch)?;
         if schema.template != template
             || summary.parameters.first() != Some(&0)
             || schema.fields.len() != summary.environment.len()
