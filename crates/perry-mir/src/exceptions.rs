@@ -48,6 +48,8 @@ enum ExceptionErr {
     Exception(&'static str),
     #[error("{0} expects a signless i32 status")]
     Status(&'static str),
+    #[error("perry.unreachable expects a never operand")]
+    Inhabited,
     #[error("perry.caught must directly follow an op that may throw")]
     Caught,
     #[error("perry.error_new takes a perry.string message or an optional one")]
@@ -131,6 +133,18 @@ op_schema! {
     constructors { pub new(_code: Value) => infer(); }
     result(ctx): Ty = Ty::Status;
     error = ExceptionErr::Result("perry.exit");
+}
+
+op_schema! {
+    /// End the normal continuation of a call or forward with no success value.
+    pub UnreachableOp(value) -> infallible;
+    name = "perry.unreachable";
+    format = "$0";
+    interfaces = [IsTerminatorInterface];
+    constructors { pub new(value: Value) => empty(); }
+    result(ctx): () = ();
+    error = ExceptionErr::Inhabited;
+    check value.get_type(ctx).deref(ctx).is::<crate::NeverType>() => ExceptionErr::Inhabited;
 }
 
 op_schema! {

@@ -111,6 +111,10 @@ pub(crate) fn exception_op(
         body.define(ctx, op, status);
         return Ok(true);
     }
+    if Operation::is_op::<perry_mir::UnreachableOp>(op, ctx) {
+        body.cursor.trap(ctx);
+        return Ok(true);
+    }
     if Operation::get_op::<RethrowOp>(op, ctx).is_some() {
         let status = body.operand(ctx, op, 0)?;
         let throw = throw_block(body, ctx);

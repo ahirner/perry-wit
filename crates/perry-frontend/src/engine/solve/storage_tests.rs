@@ -872,7 +872,7 @@ fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
                     );
                     assert!(v.packing.is_some(), "unrepresentable input {i}");
                 }
-                let reply = inv.reply(&ctx);
+                let reply = inv.reply(&ctx).expect("helper returns a value");
                 assert_eq!(reply.place, Place::Local(inv.call.site.result));
                 assert_eq!(reply.movement.source, inv.callee.result.storage);
                 assert!(reply.packing.is_some());

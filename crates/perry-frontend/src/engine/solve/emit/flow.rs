@@ -205,6 +205,13 @@ impl Flow {
             types,
         })
     }
+    pub(super) fn unreachable(&mut self, ctx: &mut Context, value: Value) -> Result<()> {
+        let block = self.current.take().ok_or_else(invalid)?;
+        perry_mir::UnreachableOp::new(ctx, value)
+            .get_operation()
+            .insert_at_back(block, ctx);
+        Ok(())
+    }
     pub(super) fn raise(&mut self, ctx: &mut Context, value: Value) -> Result<()> {
         let block = self.current.take().ok_or_else(invalid)?;
         let status = super::value::put(block, perry_mir::RaiseOp::new(ctx, value), ctx);

@@ -50,6 +50,8 @@ async fn async_results_cross_the_wire_after_settlement() -> Result<()> {
         "package test:settlement; world boundary {
             record entry { value: f64 }
             export run: async func(n: f64) -> entry;
+            export inspect: func() -> bool;
+            export fail: async func() -> result<_, string>;
         }"
     );
     let engine = crate::engine::async_engine()?;
@@ -59,7 +61,14 @@ async fn async_results_cross_the_wire_after_settlement() -> Result<()> {
             WIT,
             "boundary",
             "boundary.ts",
-            "export async function run(n: number) { return {value: n + 1}; }",
+            r#"
+export async function run(n: number) { return {value: n + 1}; }
+export function inspect() {
+    const p = run(0);
+    return p === p && p !== run(0) && typeof p === "object";
+}
+export async function fail() { throw "bad"; }
+"#,
         )?,
     )?;
     let mut store = Store::new(&engine, ());
@@ -67,6 +76,14 @@ async fn async_results_cross_the_wire_after_settlement() -> Result<()> {
         .instantiate_async(&mut store, &component)
         .await?;
     let run = guest.get_typed_func::<(f64,), (Entry,)>(&mut store, "run")?;
+    let inspect = guest.get_typed_func::<(), (bool,)>(&mut store, "inspect")?;
+    assert!(inspect.call_async(&mut store, ()).await?.0);
+    let fail =
+        guest.get_typed_func::<(), (std::result::Result<(), String>,)>(&mut store, "fail")?;
+    assert_eq!(
+        fail.call_async(&mut store, ()).await?.0,
+        Err("bad".to_owned())
+    );
     for n in [0.0, -4.25] {
         assert_eq!(
             run.call_async(&mut store, (n,)).await?.0,

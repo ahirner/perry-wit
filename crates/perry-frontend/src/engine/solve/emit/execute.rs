@@ -53,6 +53,7 @@ fn invoke(
     block: Block,
     ctx: &mut Context,
     regs: &mut Registers,
+    flow: &mut super::flow::Flow,
     call: Applied<'_>,
     functions: &Symbols,
 ) -> Result<()> {
@@ -72,14 +73,22 @@ fn invoke(
         };
         args.push(x);
     }
-    let reply = call.reply(ctx);
     let result = call.receive(CallSite {
         block,
         ctx,
         functions,
         args,
     })?;
-    let v = pack(block, ctx, result, reply.movement.target, reply.packing)?;
+    let Some(reply) = call.reply(ctx) else {
+        return flow.unreachable(ctx, checked(ctx, result, call.types.registers().never)?);
+    };
+    let v = pack(
+        block,
+        ctx,
+        checked(ctx, result, reply.movement.source)?,
+        reply.movement.target,
+        reply.packing,
+    )?;
     let Place::Local(r) = reply.place else {
         return Err(Diagnostic::internal("nonlocal call result"));
     };
@@ -159,7 +168,7 @@ pub(super) fn body(
         match instruction {
             Effect::Invoke(call) => {
                 executing = true;
-                invoke(block, ctx, &mut regs, call, functions)?;
+                invoke(block, ctx, &mut regs, &mut flow, call, functions)?;
             }
             _ if !executing => boundary.prepare(code, ctx, &regs, instruction)?,
             Effect::Literal(r, val) => {

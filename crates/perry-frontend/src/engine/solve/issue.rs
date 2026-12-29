@@ -77,10 +77,10 @@ impl Applied<'_> {
         }
         let promise = writer.start(target, ty);
         proof_decl! {reveal_with_fuel(Term::observe,2);}
-        if self.call.adapter {
-            writer.forward(promise)
-        } else {
+        if self.call.returns_promise() {
             promise
+        } else {
+            writer.forward(promise)
         }
     }
 
@@ -104,18 +104,26 @@ impl Applied<'_> {
         }
     }
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),ensures
-        self.continuation(*layouts,Some(out))))]
-    pub(super) fn reply(&self, layouts: &impl Layouts) -> Assignment {
+        self.continuation(*layouts,out)))]
+    pub(super) fn reply(&self, layouts: &impl Layouts) -> Option<Assignment> {
         let r = self.call.site.result;
+        let ty = self.callee.result.storage;
+        let source = if self.call.returns_promise() {
+            layouts.promise(ty)
+        } else if ty == self.types.registers().never {
+            return None;
+        } else {
+            ty
+        };
         let movement = Movement {
-            source: self.callee.result.storage,
+            source,
             target: self.caller.registers[r as usize].site.storage,
         };
-        Assignment {
+        Some(Assignment {
             place: Place::Local(r),
             movement,
             packing: movement.packing(layouts, self.types.registers()),
-        }
+        })
     }
 }
 

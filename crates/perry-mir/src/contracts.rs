@@ -11,7 +11,7 @@ use crate::{
     control::ReturnOp,
     exceptions::{
         CatchOp, CaughtOp, ErrorNewOp, ExceptionReceiverOp, ExitOp, RaiseOp, RethrowOp,
-        TypedExceptionOp,
+        TypedExceptionOp, UnreachableOp,
     },
     foreign::{ForeignOp, Phase},
     globals::{GlobalInitializedOp, GlobalLoadOp, GlobalOp, RequireInitializedOp},
@@ -85,7 +85,7 @@ primitive_semantics! { _ctx, _this;
         ArrayStoreOp => OperationKind::Mutate(Mutation::InBoundsElement);
         StoreOp => OperationKind::Mutate(Mutation::Local);
         ReturnOp => OperationKind::Return;
-        CaughtOp, ExitOp => OperationKind::Unknown;
+        CaughtOp, ExitOp, UnreachableOp => OperationKind::Unknown;
     }
     (Allocation::Conservative, Some(ErrorKind::TypeError), true) {
         ForeignOp => OperationKind::Foreign(_this.phase(_ctx));

@@ -281,6 +281,11 @@ pub(super) enum Actual {
 }
 
 impl Invocation<'_> {
+    #[cfg_attr(verus_keep_ghost,verus_spec(returns self.pending()))]
+    pub(super) fn returns_promise(&self) -> bool {
+        self.body.asynchronous && !self.adapter
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==self.length()))]
     pub(super) fn arity(&self) -> usize {
         let n = self.body.parameters.len();
@@ -313,11 +318,24 @@ impl Invocation<'_> {
         let src = self.caller;
         let dst = self.target;
         let call = self.site;
-        q.copy(dst.compose(Result, src, Local(call.result)));
+        let pending = self.returns_promise();
+        if pending {
+            q.push(Fact::Publish(
+                src.local(call.result),
+                Datum::Value(Value::dynamic(Provenance::Open)),
+            ));
+        } else {
+            q.copy(dst.compose(Result, src, Local(call.result)));
+        }
         if repeated {
             return;
         }
-        q.copy(dst.compose(Exception, src, Exception));
+        if pending {
+            q.copy(dst.compose(Result, src, Outside));
+            q.copy(dst.compose(Exception, src, Outside));
+        } else {
+            q.copy(dst.compose(Exception, src, Exception));
+        }
         q.copy(dst.compose(Outside, src, Outside));
         let receiver = match call.receiver {
             Some(k) => Local(k),
