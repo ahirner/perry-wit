@@ -719,6 +719,12 @@ impl Log<Fact> {
                     }
                     proof_decl! {assert(writes_cell(entry,Some(key)));}
                 }
+                Selector::Absent(Property::Item(_) | Property::Element) => {
+                    if !matches!(initial, Initial::List(_)) {
+                        return None;
+                    }
+                    proof_decl! {append_write(t,prefix,entry,None,child);}
+                }
                 Selector::Member(Part::Data, Property::Item(_) | Property::Element) => {
                     let Initial::List(items) = &mut initial else {
                         return None;

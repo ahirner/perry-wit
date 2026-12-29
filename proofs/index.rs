@@ -271,7 +271,8 @@ spec fn data(p:Row,i:Slot)->bool {
     all_data(published(p,i))
 }
 spec fn plain(t:&TypeTable,k:crate::TyKind,a:Write)->bool {
-    &&& exists |n| #[trigger] writes_cell(a,n) && initializes(t,k,n)
+    &&& (exists |n| #[trigger] writes_cell(a,n) && initializes(t,k,n)) ||
+        (k is ListLiteral && (a.0 matches Selector::Absent(Property::Item(_) | Property::Element)))
     &&& all_data(a.1) && values(t,a.1).len()>0
 }
 spec fn terms(t:&TypeTable,xs:Writes,n:Option<crate::NameId>)->Profile {

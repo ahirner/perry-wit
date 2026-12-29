@@ -6,6 +6,7 @@ use crate::engine::types::{NameId, Ty, TypeTable};
 pub(super) enum Part {
     Data,
     Presence,
+    Gap,
     Absent,
     Getter,
     Setter,
@@ -60,6 +61,7 @@ impl Part {
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.selector(key)))]
     pub(super) fn selector(self, key: Property) -> Selector {
         match self {
+            Self::Gap => Selector::Absent(Property::Element),
             Self::Absent => Selector::Absent(key),
             Self::Presence => Selector::Has(key),
             _ => Selector::Member(self, key),

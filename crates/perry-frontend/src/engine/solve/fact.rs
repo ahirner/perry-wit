@@ -8,7 +8,7 @@ use super::{
     member::{Access, Key, Object, Port, Reference},
     property::{Part, Property, Provenance, Selector, Value},
 };
-use crate::engine::types::TypeTable;
+use crate::engine::types::{Aggregate, TyKind, TypeTable};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Datum {
@@ -101,7 +101,7 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
         }
         (Use::Builtin(key, dst), Datum::Value(v)) => {
             proof_decl! { reveal(builtin); }
-            use crate::engine::types::{Aggregate, Ty, TyKind};
+            use crate::engine::types::Ty;
             let k = t.kind(v.ty);
             let list = matches!(
                 k,
@@ -146,6 +146,14 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
     let (object, part, key, port) = match rule {
         Use::Select(key, part, port) => {
             let object = value.identity()?;
+            if part == Part::Gap
+                && !matches!(
+                    t.kind(value.ty),
+                    TyKind::ListLiteral | TyKind::Fixed(Aggregate::Array(_))
+                )
+            {
+                return None;
+            }
             match key {
                 Key::Fixed(k) => (object, part, k, port),
                 Key::Capture(id) => {
@@ -163,6 +171,17 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
                 Provenance::Key(k) => k,
                 _ => Property::Any,
             };
+            if part == Part::Gap
+                && !match k {
+                    Property::Field(n) => {
+                        matches!(perry_mir::array_index(t.bytes(n)),Some(i) if i>0)
+                    }
+                    Property::Symbol(_) | Property::AnySymbol | Property::Item(0) => false,
+                    _ => true,
+                }
+            {
+                return None;
+            }
             (object, part, k, port)
         }
         Use::Callable(_) | Use::Builtin(..) | Use::Copy(_) | Use::Unary(..) | Use::Binary(..) => {

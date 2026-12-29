@@ -50,13 +50,17 @@ pub(super) open spec fn delivery(t:&TypeTable,u:Use,d:Datum,f:Fact) -> bool {
         (Use::Binary(op,r,out),Datum::Value(v)) =>
             f==Fact::Consume(r,Use::Unary(Apply::Right(op,Operand::of(t.form(v.ty))),out)),
         (Use::Select(key,p,port),Datum::Value(v)) =>
-            identity(v) matches Some(o) && f==match key {
+            identity(v) matches Some(o) && (p==Part::Gap ==> t.form(v.ty) is ListLiteral || (t.form(v.ty) matches crate::TyKind::Fixed(crate::Aggregate::Array(_)))) &&
+            f==match key {
                 Key::Fixed(n) => Fact::Site(Access{object:o,property:p.selector(n),port}),
                 Key::Capture(id) => Fact::Site(Access{object:o,property:Selector::Capture(id),port}),
                 Key::Computed(i) => Fact::Consume(i,Use::Name(o,p,port)),
             },
         (Use::Name(o,p,port),Datum::Value(v)) =>
-            f==Fact::Site(Access{object:o,property:p.selector(property(v)),port}),
+            (p==Part::Gap ==> match property(v) {
+                Property::Field(n)=>crate::array_position(t.spelling(n)) matches Some(i) && i>0,
+                k=>k.positions() && k!=Property::Item(0),
+            }) && f==Fact::Site(Access{object:o,property:p.selector(property(v)),port}),
         _ => false,
     }
 }

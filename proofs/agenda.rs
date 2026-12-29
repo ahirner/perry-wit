@@ -143,7 +143,7 @@ impl Effect {
         }
     }
     pub(super) open spec fn produces(self,b:InstanceId,i:int,f:Fact)->bool {
-        self.primary(b,i,f) || match f {
+        self.primary(b,i,f) || self.growth(b)==Some(f) || match f {
             Fact::Publish(_,_)=> self matches Effect::Access(m) && (m.edit.status() matches Some(r)
                 && f==Fact::Publish(b.at(r),Datum::Value(Value::scalar(Ty::BOOLEAN)))),
             _=>self.response(b)==Some(f),
@@ -290,6 +290,29 @@ impl Summary {
         requires self.instantiated(b,self.effects@.len(),z),closed(t,z)
         ensures self.observes(b,self.effects@.len(),z,t)
     {
+        use crate::member::{Access,identity};
+        use crate::property::Selector;
+        let undef=Datum::Value(Value::scalar(Ty::VOID));
+        assert forall |i:int| 0<=i<self.effects@.len() implies
+            (#[trigger] self.effects@[i] matches Effect::Access(m) ==> gaps(m,b,z,t)) by {
+            if let Some(a)=self.effects@[i].growth(b) {
+                assert(self.effects@[i].produces(b,i,a));
+                if let Fact::Consume(owner,Use::Select(Key::Computed(key),_,p))=a {
+                    let step=|x:Fact,y:Fact,f:Fact| (z.contains(x) && z.contains(y) && interaction(t,x,y,f)) ==> z.contains(f);
+                    assert forall |v:Value,k:Value,r:Slot| #![trigger z.contains(Fact::Publish(owner,Datum::Value(v))),z.contains(Fact::Publish(key,Datum::Value(k))),z.contains(Fact::Publish(r,undef))] {
+                        let o=identity(v).unwrap();
+                        let g=Fact::Consume(key,Use::Name(o,Part::Gap,p));
+                        let w=Fact::Site(Access{object:o,property:Selector::Absent(Property::Element),port:p});
+                        let u=Fact::Site(Access{object:o,property:Selector::Member(Part::Data,Property::Element),port:Port::Read(r)});
+                        let edge=Fact::Consume(UNDEFINED,Use::Copy(r));
+                        &&& step(Fact::Publish(owner,Datum::Value(v)),a,g)
+                        &&& step(Fact::Publish(key,Datum::Value(k)),g,w)
+                        &&& step(w,u,edge)
+                        &&& step(Fact::Publish(UNDEFINED,undef),edge,Fact::Publish(r,undef))
+                    } by {}
+                }
+            }
+        }
         reveal(crate::fact::builtin);
         assert forall |i:int,m:Member,v:Value| 0<=i<self.effects@.len() && #[trigger] self.effects@[i]==Effect::Access(m) &&
             #[trigger] z.contains(Fact::Publish(b.at(m.base),Datum::Value(v))) implies
@@ -303,7 +326,8 @@ impl Summary {
 
     pub(super) closed spec fn seeds(self,n:nat)->nat {
         let xs=self.effects@.take(n as int);
-        xs.filter(|e:Effect| !(e is Control || e is Invoke || e is CheckBinding || e is Callback)).len()+xs.filter(|e:Effect|e.response(InstanceId(0)) is Some).len()
+        xs.filter(|e:Effect| !(e is Control || e is Invoke || e is CheckBinding || e is Callback)).len()+xs.filter(|e:Effect|e.response(InstanceId(0)) is Some).len()+
+            xs.filter(|e:Effect|e.growth(InstanceId(0)) is Some).len()
     }
     pub(super) open spec fn instantiated(self,owner:InstanceId,n:nat,z:Facts)->bool {
         forall |i:int,f:Fact| 0<=i<n && #[trigger] self.effects@[i].produces(owner,i,f) ==> z.contains(f)

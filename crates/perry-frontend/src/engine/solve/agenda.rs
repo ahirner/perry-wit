@@ -62,6 +62,28 @@ impl Fact {
 }
 
 impl Effect {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.growth(b)))]
+    pub(super) fn growth(self, b: InstanceId) -> Option<Fact> {
+        match self {
+            Self::Access(super::member::Member {
+                receiver,
+                key: Key::Computed(key),
+                edit,
+                ..
+            }) if matches!(edit.port(), Port::Write(_)) && edit.part() == Part::Data => {
+                Some(Fact::Consume(
+                    b.local(receiver),
+                    Use::Select(
+                        Key::Computed(b.local(key)),
+                        Part::Gap,
+                        Port::Write(UNDEFINED),
+                    ),
+                ))
+            }
+            _ => None,
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_verify(dual_spec,open),verus_spec(returns self.response(b)))]
     pub(super) fn response(self, b: InstanceId) -> Option<Fact> {
         use super::member::Edit;
@@ -215,6 +237,10 @@ impl Summary {
             if let Some(response) = self.effects[i].response(owner) {
                 proof_decl! { assert(self.effects@[i as int].produces(owner,i as int,response)); }
                 q.push(response);
+            }
+            if let Some(growth) = self.effects[i].growth(owner) {
+                proof_decl! {assert(self.effects@[i as int].produces(owner,i as int,growth));}
+                q.push(growth);
             }
         }
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
