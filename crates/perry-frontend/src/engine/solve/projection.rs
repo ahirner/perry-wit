@@ -110,6 +110,32 @@ impl Summary {
         result
     }
 
+    #[cfg_attr(verus_keep_ghost,verus_spec(requires old(self).requests@.len()<LOCAL_LIMIT,
+        ensures old(self).supplies(*final(self),old(args)@,final(args)@,*old(tail),*final(tail),r,spread)))]
+    pub(super) fn argument(
+        &mut self,
+        args: &mut Vec<Register>,
+        tail: &mut Option<Register>,
+        r: Register,
+        spread: bool,
+    ) {
+        use super::body::ArgumentPart::*;
+        let (part, dest) = match (*tail, spread) {
+            (None, false) => {
+                args.push(r);
+                return;
+            }
+            (None, true) => {
+                let dst = self.register();
+                *tail = Some(dst);
+                (Start, dst)
+            }
+            (Some(dst), true) => (Spread, dst),
+            (Some(dst), false) => (Item, dst),
+        };
+        self.effects.push(Effect::Gather(part, r, dest));
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).requests@.len()<LOCAL_LIMIT,ensures
         old(self).ordered() ==> final(self).ordered(),
         out==old(self).requests@.len(),final(self).requests@==old(self).requests@.push(Ty::OPEN),final(self).effects@==old(self).effects@.push(Effect::Invoke(old(self).calls@.len() as usize)),

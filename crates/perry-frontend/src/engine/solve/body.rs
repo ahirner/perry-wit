@@ -14,12 +14,20 @@ pub(super) enum Effect<M = Member, C = usize, D = Place> {
     Control(Branch),
     Invoke(C),
     Copy(Register, D),
+    Gather(ArgumentPart, Register, Register),
     Module(LocalId, super::member::Port<Register>),
     Compute(super::arithmetic::Expression, Register),
     Advance(perry_hir::ir::UpdateOp, Register, Register),
     Access(M),
     Literal(Register, Value),
     Allocate(Register, Ty),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ArgumentPart {
+    Start,
+    Spread,
+    Item,
 }
 
 #[derive(Clone, Copy)]

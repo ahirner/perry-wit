@@ -73,6 +73,7 @@ impl Effect {
             Self::Advance(_, prior, next) => {
                 Fact::Consume(b.local(prior), Use::Copy(b.local(next)))
             }
+            Self::Gather(_, input, tail) => Fact::Consume(b.local(input), Use::Copy(b.local(tail))),
             Self::Copy(source, target) => {
                 let edge = b.compose(Place::Local(source), b, target);
                 Fact::Consume(edge.source, Use::Copy(edge.target))
@@ -159,14 +160,45 @@ impl Summary {
     }
 }
 
-struct Invocation<'a> {
-    caller: InstanceId,
-    site: &'a Call,
-    target: InstanceId,
-    body: &'a Summary,
+pub(super) struct Invocation<'a> {
+    pub(super) caller: InstanceId,
+    pub(super) site: &'a Call,
+    pub(super) target: InstanceId,
+    pub(super) body: &'a Summary,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Actual {
+    Value(Register),
+    Omitted,
+    Spread(Register, usize),
 }
 
 impl Invocation<'_> {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==self.length()))]
+    pub(super) fn arity(&self) -> usize {
+        let n = self.body.parameters.len();
+        if self.body.rest.is_some() && self.site.arguments.len() > n {
+            self.site.arguments.len()
+        } else {
+            n
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(requires i<self.length(),returns self.position(i)))]
+    pub(super) fn argument(&self, i: usize) -> (Register, Actual) {
+        let param = match self.body.parameters.get(i) {
+            Some(r) => *r,
+            None => self.body.rest.expect("variable argument"),
+        };
+        let actual = match (self.site.arguments.get(i), self.site.spread) {
+            (Some(r), _) => Actual::Value(*r),
+            (None, Some(seq)) => Actual::Spread(seq, i - self.site.arguments.len()),
+            (None, None) => Actual::Omitted,
+        };
+        (param, actual)
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(ensures if repeated {
         generated(old(q)@,final(q)@,|z:Facts|self.returns_to(z)) && final(q).size()==old(q).size()+1
     } else {self.bound(*old(q),*final(q),self.length())}))]
@@ -175,8 +207,6 @@ impl Invocation<'_> {
         let src = self.caller;
         let dst = self.target;
         let call = self.site;
-        let args = &call.arguments;
-        let params = &self.body.parameters;
         q.copy(dst.compose(Result, src, Local(call.result)));
         if repeated {
             return;
@@ -191,37 +221,48 @@ impl Invocation<'_> {
         if let (Some(tail), Some(rest)) = (call.spread, self.body.rest) {
             q.copy(src.compose(Local(tail), dst, Local(rest)));
         }
-        let count = if self.body.rest.is_some() && args.len() > params.len() {
-            args.len()
-        } else {
-            params.len()
-        };
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.bound(*old(q),*q,i as nat)))]
-        for i in 0..count {
-            let input = match args.get(i) {
-                Some(r) => Local(*r),
-                None => Undefined,
+        for i in 0..self.arity() {
+            let (formal, actual) = self.argument(i);
+            let input = match actual {
+                Actual::Value(r) => Local(r),
+                _ => Undefined,
             };
-            let output = if i < params.len() {
-                params[i]
-            } else {
-                self.body.rest.unwrap()
-            };
-            q.copy(src.compose(input, dst, Local(output)));
-            if let (true, Some(tail)) = (i >= args.len(), call.spread) {
-                q.copy(src.compose(Local(tail), dst, Local(output)));
+            q.copy(src.compose(input, dst, Local(formal)));
+            if let Actual::Spread(seq, _) = actual {
+                q.copy(src.compose(Local(seq), dst, Local(formal)));
             }
         }
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Dispatch<'a> {
     pub(super) frames: &'a Frames,
     pub(super) types: &'a TypeTable,
     pub(super) code: &'a [Summary],
 }
 
-impl Dispatch<'_> {
+impl<'a> Dispatch<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires self.ready(),self.frames.valid_site(self.code@,owner.0 as int,j as int),
+        first==self.frames.offset(self.code@,owner.0 as int),*site==self.summary(owner.0 as int).calls@[j as int],
+        returns self.at(owner.0 as int,j as int)))]
+    pub(super) fn invoke(
+        &self,
+        owner: InstanceId,
+        first: usize,
+        j: usize,
+        site: &'a Call,
+    ) -> Invocation<'a> {
+        let target = self.frames.targets[first + j];
+        Invocation {
+            caller: owner,
+            site,
+            target,
+            body: &self.code[site.callee.index()],
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(requires self.ready(),ensures self.submitted(*old(q),*final(q))))]
     pub(super) fn submit(&self, q: &mut Agenda) {
         q.push(Fact::Publish(
@@ -250,15 +291,8 @@ impl Dispatch<'_> {
             }
             #[cfg_attr(verus_keep_ghost,verus_spec(invariant generated(prev,q@,|z:Facts|self.includes(i as int,j as nat,z))))]
             for j in 0..body.calls.len() {
-                let site = &body.calls[j];
-                let target = self.frames.targets[first + j];
-                let call = Invocation {
-                    caller: owner,
-                    site,
-                    target,
-                    body: &self.code[site.callee.index()],
-                };
-                proof_decl! { assert(call==self.at(i as int,j as int)); }
+                let call = self.invoke(owner, first, j, &body.calls[j]);
+                let target = call.target;
                 let repeated = j > 0 && self.frames.targets[first + j - 1] == target;
                 proof_decl! {
                     if repeated {

@@ -405,13 +405,14 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
         types: program.types,
         code: &program.code,
     };
-    let mut stream = dispatch.instructions(&results[declared]);
+    let mut stream = issue::Instructions::new(dispatch, &results, results[declared].owner);
     let mut calls = Vec::new();
     let mut reads = Vec::new();
     while let Some((_, op)) = stream.next(&ctx) {
         match op {
             body::Effect::Access(m) => reads.push(m),
-            body::Effect::Invoke((call, target)) => {
+            body::Effect::Invoke(invocation) => {
+                let (call, target) = (invocation.call.site, invocation.call.target);
                 assert_eq!(graph.frames.items[target.index()], call.callee);
                 calls.push((
                     program.index.view(call.callee).name,
@@ -612,7 +613,7 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
             .find(|f| program.index.view(graph.frames.items[f.owner.index()]).name == name)
             .unwrap()
     };
-    let mut steps = dispatch.instructions(frame("loop"));
+    let mut steps = issue::Instructions::new(dispatch, &frames, frame("loop").owner);
     let mut order = Vec::new();
     while let Some((_, instruction)) = steps.next(&ctx) {
         use body::{Branch, Effect};
@@ -621,7 +622,8 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
                 order.push("carry")
             }
             Effect::Control(Branch::Continue(_)) => order.push("continue"),
-            Effect::Invoke((call, target)) => {
+            Effect::Invoke(invocation) => {
+                let (call, target) = (invocation.call.site, invocation.call.target);
                 assert_eq!(graph.frames.items[target.index()], call.callee);
                 order.push("increment");
             }
@@ -630,7 +632,7 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
         }
     }
     assert_eq!(order, ["carry", "increment", "continue", "carry", "step"]);
-    let mut steps = dispatch.instructions(frame("two"));
+    let mut steps = issue::Instructions::new(dispatch, &frames, frame("two").owner);
     let mut carried = Vec::new();
     while let Some((_, op)) = steps.next(&ctx) {
         let body::Effect::Control(branch) = op else {
@@ -760,6 +762,11 @@ fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
         if (x) return 7;
         return 2.5;
     }
+    function take(a:number,b:number,c:number,d:number,e:number){return d;}
+    function supply(xs:number[]){
+        return take(1,...xs,4,...xs);
+    }
+    supply([2,3]);
     choose(true, false); numeric(false);
     "#;
     let options = Default::default();
@@ -778,6 +785,46 @@ fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
         types: program.types,
         code: &program.code,
     };
+    let source = frames
+        .iter()
+        .find(|f| program.index.view(graph.frames.items[f.owner.index()]).name == "supply")
+        .unwrap();
+    let mut args = issue::Instructions::new(dispatch, &frames, source.owner);
+    let mut group = vec![];
+    let mut calls = 0;
+    while let Some((_, op)) = args.next(&ctx) {
+        use body::{ArgumentPart as P, Effect};
+        match op {
+            Effect::Gather(part, _, tail) => group.push((part, tail)),
+            Effect::Invoke(inv) => {
+                let tail = inv.call.site.spread.unwrap();
+                assert_eq!(
+                    group,
+                    [(P::Start, tail), (P::Item, tail), (P::Spread, tail)]
+                );
+                assert_eq!(inv.call.arity(), 5);
+                let actual = |i| inv.argument(&ctx, i).actual;
+                assert_eq!(actual(0), agenda::Actual::Value(inv.call.site.arguments[0]));
+                assert_eq!(actual(3), agenda::Actual::Spread(tail, 2));
+                for i in 0..inv.call.arity() {
+                    let v = inv.argument(&ctx, i);
+                    assert_eq!(v.formal, inv.call.body.parameters[i]);
+                    assert_eq!(
+                        v.target,
+                        inv.callee.registers[v.formal as usize].site.storage
+                    );
+                    assert!(v.packing.is_some(), "unrepresentable input {i}");
+                }
+                let reply = inv.reply(&ctx);
+                assert_eq!(reply.place, Place::Local(inv.call.site.result));
+                assert_eq!(reply.movement.source, inv.callee.result.storage);
+                assert!(reply.packing.is_some());
+                calls += 1;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(calls, 1);
     let returned = |name: &str| {
         let i = graph
             .frames
@@ -786,7 +833,7 @@ fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
             .position(|&id| program.index.view(id).name == name)
             .unwrap();
         let frame = &frames[i];
-        let mut steps = dispatch.instructions(frame);
+        let mut steps = issue::Instructions::new(dispatch, &frames, frame.owner);
         let mut returned = Vec::new();
         while let Some((_, instruction)) = steps.next(&ctx) {
             if let body::Effect::Copy(r, assignment) = instruction

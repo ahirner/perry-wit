@@ -87,7 +87,7 @@ impl Effect {
                 Expression::Binary(_,x,y)|Expression::Imul(x,y)|Expression::Compare(_,x,y)=>x<n && y<n,
                 Expression::DateNow=>true,
             },
-            Effect::Advance(_,x,y)=>x<n && y<n,
+            Effect::Gather(_,x,y)|Effect::Advance(_,x,y)=>x<n && y<n,
             Effect::Module(id,p)=>id<u32::MAX && match p { Port::Read(r)|Port::Write(r)=>r<n },
             Effect::Copy(x,y)=>x<n && (y matches Place::Local(k) ==> k<n) && !(y is Undefined),
             Effect::Literal(r,v)=>r<n && !(v.origin is Object),
@@ -105,7 +105,7 @@ impl Effect {
         match self {
             Effect::Control(_)|Effect::Invoke(_)=>false,
             Effect::Compute(e,r)=>f==Fact::calculate(b,e,r),
-            Effect::Advance(_,x,y)=>f==Fact::Consume(b.at(x),Use::Copy(b.at(y))),
+            Effect::Gather(_,x,y)|Effect::Advance(_,x,y)=>f==Fact::Consume(b.at(x),Use::Copy(b.at(y))),
             Effect::Module(id,p)=>match p {
                 Port::Read(r)=>f==Fact::Consume(Slot((id,u32::MAX)),Use::Copy(b.at(r))),
                 Port::Write(w)=>f==Fact::Consume(b.at(w),Use::Copy(Slot((id,u32::MAX)))),
@@ -129,7 +129,15 @@ impl Call {
     }
 }
 impl Invocation<'_> {
-    spec fn length(self)->nat {
+    pub(super) open spec fn position(self,i:usize)->(Register,Actual) {
+        let p=self.body.parameters@;
+        let xs=self.site.arguments@;
+        (if i<p.len(){p[i as int]}else{self.body.rest.unwrap()},
+         if i<xs.len(){Actual::Value(xs[i as int])}
+         else if let Some(t)=self.site.spread {Actual::Spread(t,(i-xs.len()) as usize)}
+         else{Actual::Omitted})
+    }
+    pub(super) open spec fn length(self)->nat {
         let p=self.body.parameters@.len();
         let a=self.site.arguments@.len();
         if self.body.rest is Some && a>p {a} else {p}
@@ -191,7 +199,7 @@ impl<'a> Dispatch<'a> {
     pub(super) open spec fn summary(self,i:int)->Summary {
         self.code@[self.frames.items@[i].0 as int]
     }
-    spec fn at(self,i:int,j:int)->Invocation<'a> {
+    pub(super) open spec fn at(self,i:int,j:int)->Invocation<'a> {
         let k=self.frames.target(self.code@,i,j).0 as int;
         Invocation{caller:InstanceId(i as u32),site:&self.summary(i).calls@[j],target:InstanceId(k as u32),body:&self.summary(k)}
     }

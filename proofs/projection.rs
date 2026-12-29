@@ -73,6 +73,21 @@ impl Summary {
         }
     }
 
+    pub(super) closed spec fn supplies(self,z:Self,a:Seq<Register>,b:Seq<Register>,old_tail:Option<Register>,tail:Option<Register>,x:Register,spread:bool)->bool {
+        use crate::body::ArgumentPart::{Start,Spread};
+        &&& tail.is_some()==(old_tail.is_some() || spread)
+        &&& old_tail is Some ==> old_tail==tail
+        &&& b==if tail is None {a.push(x)} else {a}
+        &&& match tail {
+            None=>z==self,
+            Some(dst)=>z.effects@.last() matches Effect::Gather(part,y,k) && {
+                &&& z.effects@==self.effects@.push(Effect::Gather(part,x,dst))
+                &&& (part==Start)==old_tail.is_none() && spread==(part==Start || part==Spread)
+                &&& old_tail is None ==> dst==self.requests@.len() && z.requests@==self.requests@.push(Ty::OPEN)
+            },
+        }
+    }
+
     pub(super) open spec fn advances(self,z:Self,x:Register,op:UpdateOp,p:(Register,Register),commit:bool)->bool {
         &&& p.0==self.requests@.len() && p.1==p.0+1
         &&& z==(Summary{requests:z.requests,effects:z.effects,..self})

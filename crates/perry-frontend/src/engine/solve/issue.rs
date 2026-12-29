@@ -1,13 +1,14 @@
 use super::{
-    Idx, InstanceId,
-    agenda::Dispatch,
-    body::{Branch, Call, Effect, Summary},
+    Idx,
+    agenda::{Actual, Dispatch, Invocation},
+    body::{Branch, Effect, Summary},
     root::{FramePlan, MemberInstruction},
 };
 
-use crate::engine::relation::Place;
+use crate::engine::relation::{InstanceId, Place, Register};
 use perry_mir::capture::{self, Capture, Edge};
 use perry_mir::movement::{Layouts, Movement, Packing};
+use pliron::r#type::TypeHandle;
 
 pub(super) struct Assignment {
     pub(super) place: Place,
@@ -15,7 +16,60 @@ pub(super) struct Assignment {
     pub(super) packing: Option<Packing>,
 }
 
-pub(super) type Instruction<'a> = Effect<MemberInstruction, (&'a Call, InstanceId), Assignment>;
+pub(super) struct Applied<'a> {
+    pub(super) call: Invocation<'a>,
+    pub(super) caller: &'a FramePlan,
+    pub(super) callee: &'a FramePlan,
+    pub(super) types: &'a super::TypeTable,
+}
+
+pub(super) struct Argument {
+    pub(super) formal: Register,
+    pub(super) target: TypeHandle,
+    pub(super) actual: Actual,
+    pub(super) packing: Option<Packing>,
+}
+
+impl Applied<'_> {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),i<self.call.length(),ensures
+        self.supplied(*layouts,i,out)))]
+    pub(super) fn argument(&self, layouts: &impl Layouts, i: usize) -> Argument {
+        let (formal, actual) = self.call.argument(i);
+        let target = self.callee.registers[formal as usize].site.storage;
+        let packing = match actual {
+            Actual::Omitted => None,
+            Actual::Value(r) | Actual::Spread(r, _) => {
+                let source = self.caller.registers[r as usize].site.storage;
+                Movement { source, target }.packing(layouts, self.types.registers())
+            }
+        };
+        Argument {
+            formal,
+            target,
+            actual,
+            packing,
+        }
+    }
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),ensures
+        out.place==Place::Local(self.call.site.result),
+        out.movement.source==self.callee.result.storage,
+        out.movement.target==self.caller.registers@[self.call.site.result as int].site.storage,
+        out.movement.preserves(*layouts,self.types.registers,out.packing)))]
+    pub(super) fn reply(&self, layouts: &impl Layouts) -> Assignment {
+        let r = self.call.site.result;
+        let movement = Movement {
+            source: self.callee.result.storage,
+            target: self.caller.registers[r as usize].site.storage,
+        };
+        Assignment {
+            place: Place::Local(r),
+            movement,
+            packing: movement.packing(layouts, self.types.registers()),
+        }
+    }
+}
+
+pub(super) type Instruction<'a> = Effect<MemberInstruction, Applied<'a>, Assignment>;
 
 impl Branch {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures self.preserves(c,escaped,out)))]
@@ -34,31 +88,30 @@ impl Branch {
 }
 
 pub(super) struct Instructions<'a> {
-    types: &'a super::TypeTable,
+    dispatch: Dispatch<'a>,
+    plans: &'a [FramePlan],
     plan: &'a FramePlan,
     source: &'a Summary,
-    targets: &'a [InstanceId],
     pc: usize,
 }
 
-impl<'a> Dispatch<'a> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self.ready(), plan.aligned(self),
-        ensures out.starts(self,plan),out.valid()))]
-    pub(super) fn instructions(&self, plan: &'a FramePlan) -> Instructions<'a> {
-        let template = self.frames.items[plan.owner.index()];
-        let source = &self.code[template.index()];
-        let end = plan.first + source.calls.len();
-        Instructions {
-            types: self.types,
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<'a> Instructions<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires dispatch.ready(), dispatch.planned(plans@), owner.0<plans@.len(),
+        ensures out.starts(&dispatch,plans,owner),out.valid()))]
+    pub(super) fn new(dispatch: Dispatch<'a>, plans: &'a [FramePlan], owner: InstanceId) -> Self {
+        let plan = &plans[owner.index()];
+        let template = dispatch.frames.items[plan.owner.index()];
+        let source = &dispatch.code[template.index()];
+        Self {
+            dispatch,
+            plans,
             plan,
             source,
-            targets: &self.frames.targets[plan.first..end],
             pc: 0,
         }
     }
-}
 
-impl<'a> Instructions<'a> {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(),ensures
         final(self).valid(),old(self).advances(*final(self),*layouts,out)))]
     pub(super) fn next(&mut self, layouts: &impl Layouts) -> Option<(u32, Instruction<'a>)> {
@@ -66,19 +119,36 @@ impl<'a> Instructions<'a> {
         let e = *self.source.effects.get(pc)?;
         self.pc += 1;
         let op = match e {
-            Effect::Invoke(j) => Effect::Invoke((&self.source.calls[j], self.targets[j])),
+            Effect::Invoke(j) => {
+                let call = self.dispatch.invoke(
+                    self.plan.owner,
+                    self.plan.first,
+                    j,
+                    &self.source.calls[j],
+                );
+                let callee = &self.plans[call.target.index()];
+                Effect::Invoke(Applied {
+                    call,
+                    caller: self.plan,
+                    callee,
+                    types: self.dispatch.types,
+                })
+            }
             Effect::Access(m) => Effect::Access(self.plan.member(m)),
             Effect::Control(b) => Effect::Control(b),
+            Effect::Gather(part, src, dst) => Effect::Gather(part, src, dst),
             Effect::Copy(r, place) => {
                 let source = self.plan.registers[r as usize].site.storage;
                 let target = match place {
                     Place::Local(k) => self.plan.registers[k as usize].site.storage,
                     Place::Result => self.plan.result.storage,
-                    Place::Exception => self.types.registers().exception,
-                    Place::Receiver | Place::Outside | Place::Undefined => self.types.dynamic(),
+                    Place::Exception => self.dispatch.types.registers().exception,
+                    Place::Receiver | Place::Outside | Place::Undefined => {
+                        self.dispatch.types.dynamic()
+                    }
                 };
                 let movement = Movement { source, target };
-                let packing = movement.packing(layouts, self.types.registers());
+                let packing = movement.packing(layouts, self.dispatch.types.registers());
                 Effect::Copy(
                     r,
                     Assignment {

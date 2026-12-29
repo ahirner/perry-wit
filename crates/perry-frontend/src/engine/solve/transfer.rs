@@ -128,7 +128,7 @@ impl Transfer {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(d.types),d.ready(),
-        ensures out matches Ok(v) ==> old(self).handoff::<I>(*final(self),d,v@) && v@.len()==d.frames.items@.len()
+        ensures out matches Ok(v) ==> old(self).handoff::<I>(*final(self),d,v@) && d.planned(v@)
     ))]
     pub(super) fn plan<I: Interner>(
         &mut self,

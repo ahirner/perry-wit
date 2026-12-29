@@ -445,12 +445,7 @@ impl<'a, 'h> Input<'a, 'h> {
             } else {
                 self.expr(expr)?
             };
-            if expand || spread.is_some() {
-                let tail = *spread.get_or_insert_with(|| self.body.register());
-                self.body.effects.push(Effect::Copy(at, Place::Local(tail)));
-            } else {
-                arguments.push(at);
-            }
+            self.body.argument(&mut arguments, &mut spread, at, expand);
         }
         Ok(self.body.call(callee, arguments, spread))
     }
