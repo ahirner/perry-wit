@@ -357,13 +357,22 @@ fn verifier_rejects_ill_typed_heap_ops() {
 }
 
 #[test]
-fn record_redefinition_with_other_fields_is_rejected() {
-    let body = "p = perry.alloc Unassigned (v, v) : perry.record <Point { x: builtin.fp64, y: builtin.fp64 }>; q = perry.alloc Unassigned (v) : perry.record <Point { x: builtin.fp64 }>;";
-    let error = verify_text(&single_block(body)).expect_err("conflicting shapes");
-    assert!(
-        error.contains("already exists with different fields"),
-        "{error}"
-    );
+fn record_definitions_reject_conflicts_and_duplicate_names() {
+    let point = "p = perry.alloc Unassigned (v, v) : perry.record <Point { x: builtin.fp64, y: builtin.fp64 }>;";
+    for (fields, reason) in [
+        ("x: builtin.fp64", "already exists with different fields"),
+        ("x: builtin.fp64, x: builtin.fp64", "duplicate field x"),
+        (
+            "y: builtin.fp64, x: builtin.fp64, y: builtin.fp64",
+            "duplicate field y",
+        ),
+    ] {
+        let body = format!(
+            "{point} q = perry.alloc Unassigned (v) : perry.record <Point {{ {fields} }}>;"
+        );
+        let error = verify_text(&single_block(&body)).expect_err("invalid record");
+        assert!(error.contains(reason), "{error}");
+    }
 }
 
 #[test]

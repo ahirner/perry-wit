@@ -307,7 +307,7 @@ impl LayoutPlan {
                 for &(i, child) in children {
                     fields[i].1 = self.materialize(ctx, child, constructed)?;
                 }
-                Ok(RecordType::get_kind(ctx, name, Some(fields), kind)?.into())
+                Ok(RecordType::get_kind(ctx, name, Some(fields.into()), kind)?.into())
             }
         }
     }

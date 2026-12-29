@@ -128,6 +128,8 @@ pub(crate) fn is_reference(ctx: &Context, ty: TypeHandle) -> bool {
 pub const RESULT_TAG: &str = "ok";
 pub const RESULT_PAYLOADS: [&str; 2] = ["value", "error"];
 
+type Fields = std::sync::Arc<[(String, TypeHandle)]>;
+
 /// A closed-shape record, referenced by value of this type.
 ///
 /// Records are nominal and uniqued by name, so recursive shapes can declare an opaque record
@@ -137,7 +139,7 @@ pub const RESULT_PAYLOADS: [&str; 2] = ["value", "error"];
 #[derive(Debug)]
 pub struct RecordType {
     name: Identifier,
-    fields: Option<Vec<(String, TypeHandle)>>,
+    fields: Option<Fields>,
     kind: RecordKind,
 }
 
@@ -163,19 +165,22 @@ impl RecordType {
         name: Identifier,
         fields: Option<Vec<(String, TypeHandle)>>,
     ) -> Result<TypedHandle<Self>> {
-        Self::get_kind(ctx, name, fields, RecordKind::Object)
+        Self::get_kind(ctx, name, fields.map(Into::into), RecordKind::Object)
     }
 
     /// Define or reserve a record, retaining its logical role across layout transformations.
     pub fn get_kind(
         ctx: &Context,
         name: Identifier,
-        fields: Option<Vec<(String, TypeHandle)>>,
+        fields: Option<Fields>,
         kind: RecordKind,
     ) -> Result<TypedHandle<Self>> {
-        if let Some(fields) = &fields {
-            for (index, (field, _)) in fields.iter().enumerate() {
-                if fields[..index].iter().any(|(other, _)| other == field) {
+        if let Some(fields) = &fields
+            && !fields.is_sorted_by(|a, b| a.0 < b.0)
+        {
+            let mut names = pliron::utils::table::HSet::with_capacity(fields.len());
+            for (field, _) in fields.iter() {
+                if !names.insert(field.as_str()) {
                     input_err_noloc!(RecordErr::DuplicateField(
                         name.to_string(),
                         field.to_string()
@@ -372,12 +377,14 @@ impl Parsable for RecordType {
                 RecordKind::Object
             }),
         };
-        kind.and_then(|kind| RecordType::get_kind(state_stream.state.ctx, name, fields, kind))
-            .map_err(|mut error| {
-                error.set_loc(loc);
-                error
-            })
-            .into_parse_result()
+        kind.and_then(|kind| {
+            RecordType::get_kind(state_stream.state.ctx, name, fields.map(Into::into), kind)
+        })
+        .map_err(|mut error| {
+            error.set_loc(loc);
+            error
+        })
+        .into_parse_result()
     }
 }
 
