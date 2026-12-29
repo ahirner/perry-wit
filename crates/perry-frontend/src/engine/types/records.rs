@@ -62,41 +62,26 @@ impl Columns {
         out.is_some()==(forall |n| #[trigger] self.has(n) ==> self.values(n)!=ISet::<Ty>::empty())
     ))]
     pub(crate) fn finish(self) -> Option<Record> {
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            forall |j:int| 0<=j<i ==> (#[trigger] self.fields@[j]).alternatives@.len()>0
-        ))]
-        for i in 0..self.fields.len() {
-            if self.fields[i].alternatives.is_empty() {
-                proof_decl! {
-                    let ghost n=self.fields@[i as int].name;
-                    assert(self.has(n));
-                    assert(self.values(n) =~= ISet::<Ty>::empty());
-                }
-                return None;
+        if let Some(i) = self.fields.iter().position(
+            #[cfg_attr(verus_keep_ghost, verus_spec(missing=>ensures missing==(c.alternatives@.len()==0)))]
+            |c:&Column| ->bool {c.alternatives.is_empty()}
+        ) {
+            proof_decl! {
+                let ghost n=self.fields@[i as int].name;
+                assert(self.has(n)); assert(self.values(n) =~= ISet::<Ty>::empty());
             }
-        }
-        proof_decl! {
-            assert forall |n:NameId| #[trigger] self.has(n) implies self.values(n)!=ISet::<Ty>::empty() by {
-                let v=self.fields@[self.positions@[n.at()] as int].alternatives@;
-                assert(v.len()>0);
-                assert(v.contains(v[0]));
-                assert(self.values(n).contains(v[0]));
-            }
+            return None;
         }
         let row = Record {
             fields: self.fields,
             rows: 1,
         };
         proof_decl! {
-            assert forall |n| #[trigger] self.has(n)==row.fields@.any(|c:Column|c.name==n) by {
-                if self.has(n) {
-                     let j=self.positions@[n.at()] as int;
-                     assert(0<=j<row.fields@.len() && row.fields@[j].name==n);
-                     assert((|c:Column|c.name==n)(row.fields@[j]));
-                } else {
-                    assert forall |i:int| 0<=i<row.fields@.len() implies (#[trigger] row.fields@[i]).name!=n by {assert(self.has(row.fields@[i].name));}
-                }
+            assert forall |n:NameId| #[trigger] self.has(n) implies self.values(n)!=ISet::<Ty>::empty() by {
+                let v=self.fields@[self.positions@[n.at()] as int].alternatives@;
+                assert(v.len()>0); assert(v.contains(v[0])); assert(self.values(n).contains(v[0]));
             }
+            assert(indexed(row.fields@,self.positions@));
             assert(row.exact(|n|self.has(n),|n|self.values(n)));
         }
         Some(row)

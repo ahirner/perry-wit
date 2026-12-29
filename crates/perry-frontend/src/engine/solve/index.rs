@@ -406,7 +406,7 @@ impl Index {
             let Some((source, edge)) = f.relation() else {
                 continue;
             };
-            proof_decl! {assert(ids(m,source).len()>0);}
+            proof_decl! {assert(p.contains(f)); assert(active(p,source)); assert(ids(m,source).len()>0);}
             let at = lookup(&self.positions, source.bucket())[0];
             let fresh = match query {
                 Query::Changed(k) => i >= k,
@@ -420,10 +420,7 @@ impl Index {
                 continue;
             };
             proof_decl! {
-                assert(active(p,target) == (ids(m,target).len()>0)) by {
-                    if ids(m,target).len()>0 {let u=ids(m,target)[0] as int;assert(owner(p[u])==Some(target));}
-                }
-                if let Node::Object(o)=target { unwritten(p,t,m,o); }
+                assert(active(p,target)==(ids(m,target).len()>0));
             }
             let Some(&next) = lookup(&self.positions, target.bucket()).first() else {
                 continue;
@@ -465,7 +462,6 @@ impl Index {
     pub(super) fn confined(&self, o: Object, checks: &Checks, _t: &TypeTable) -> bool {
         proof_decl! {
             let ghost x=Node::Object(o);
-            unwritten(self@,_t,self.positions@,o);
             reflects(self@,_t,self.positions@,checks.kept@,Query::Escape,x);
             trace(self@,_t,Query::Escape,x);
         }
@@ -697,7 +693,7 @@ impl Log<Fact> {
             Initial::List(items) => Some(Body::List(items)),
             Initial::Record(fields) => {
                 proof_decl! {
-                    assert forall |n| #[trigger] initializes(t,k,Some(n)) implies xs.any(|a:Fact|writes_cell(a,Some(n)))==(fields.values(n)!=ISet::<Ty>::empty()) by {
+                    assert forall |n| #[trigger] initializes(t,k,Some(n)) implies assigned(xs,n)==(fields.values(n)!=ISet::<Ty>::empty()) by {
                         assert(fields.has(n));
                         inhabited(p,t,k,xs,n);
                     }
@@ -714,7 +710,7 @@ impl Log<Fact> {
                         }
                     }
                     if row.is_some() {
-                        assert forall |n| #[trigger] initializes(t,k,Some(n)) implies xs.any(|a:Fact|writes_cell(a,Some(n))) by {
+                        assert forall |n| #[trigger] initializes(t,k,Some(n)) implies assigned(xs,n) by {
                             assert(fields.has(n));
                         }
                     }

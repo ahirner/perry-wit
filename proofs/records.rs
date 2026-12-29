@@ -9,15 +9,17 @@ verus! {
 broadcast use {Seq::<_>::to_set_ensures,Seq::<_>::lemma_take_any_succ,Seq::<_>::lemma_take_len};
 type Fields=Seq<ObjectProp>;
 type Rows=Seq<PropertiesId>;
+spec fn indexed(v:Seq<Column>,m:Map<usize,usize>)->bool {
+    &&& forall |j:int| 0<=j<v.len() ==> {let k=(#[trigger] v[j]).name.at(); m.contains_key(k) && m[k]==j}
+    &&& forall |n:NameId| #[trigger] m.contains_key(n.at()) ==> m[n.at()]<v.len() && v[m[n.at()] as int].name==n
+}
 impl Columns {
     pub(crate) closed spec fn valid(self)->bool {
-        let m=self.positions@;
-        &&& hash_map_inv(&self.positions)
-        &&& forall |j:int| 0<=j<self.fields@.len() ==> {
+        hash_map_inv(&self.positions) && indexed(self.fields@,self.positions@) &&
+        forall |j:int| 0<=j<self.fields@.len() ==> {
             let c=#[trigger] self.fields@[j];
-            m.contains_key(c.name.at()) && m[c.name.at()]==j && c.required_through==1 && ordered(c.alternatives@)
+            c.required_through==1 && ordered(c.alternatives@)
         }
-        &&& forall |n:NameId| #[trigger] m.contains_key(n.at()) ==> m[n.at()]<self.fields@.len() && self.fields@[m[n.at()] as int].name==n
     }
     pub(crate) closed spec fn has(self,n:NameId)->bool { self.positions@.contains_key(n.at()) }
     pub(crate) closed spec fn values(self,n:NameId)->ISet<Ty> {
@@ -30,7 +32,8 @@ impl Columns {
 }
 impl Record {
     pub(crate) closed spec fn exact(self,keys:spec_fn(NameId)->bool,terms:spec_fn(NameId)->ISet<Ty>)->bool {
-        &&& forall |n| #[trigger] keys(n) == self.fields@.any(|c:Column|c.name==n)
+        &&& exists |m:Map<usize,usize>| #[trigger] indexed(self.fields@,m) &&
+                forall |n:NameId| #[trigger] keys(n)==m.contains_key(n.at())
         &&& forall |j:int| 0<=j<self.fields@.len() ==> {
             let c=#[trigger] self.fields@[j];
             !self.missing(j) && c.alternatives@.to_set().to_iset()==terms(c.name)
@@ -57,15 +60,11 @@ impl TypeTable {
             self.yields(s,k,t)||r.any(|p:PropertiesId|self.yields(self.data.props(p),k,t))
     }
     spec fn columns(&self,r:Rows,s:Fields,mode:Input,m:Map<usize,usize>,v:Seq<Column>)->bool {
-        &&& forall |i:int| 0<=i<v.len() ==> {
-            let k=(#[trigger] v[i]).name.at();
-            m.contains_key(k) && m[k]==i
-        }
+        &&& indexed(v,m)
         &&& forall |k:NameId| {
             let seen=#[trigger] m.contains_key(k.at());
             let j=m[k.at()] as int;
             &&& seen == (present(s,k)||r.any(|p:PropertiesId|present(self.data.props(p),k)))
-            &&& seen ==> j<v.len() && v[j].name==k
             &&& if seen {
                 let c=v[j];
                 match mode {

@@ -146,7 +146,7 @@ spec fn crosses(f:Fact)->bool {
     f matches Fact::Site(w) && w.port is Write && (w.object matches Object::Local(a) && a.0.0!=w.at().0.0)
 }
 spec fn active(p:Row,x:Node)->bool {
-    exists |j:int| 0<=j<p.len() && owner(#[trigger] p[j])==Some(x)
+    exists |f:Fact| #[trigger] p.contains(f) && owner(f)==Some(x)
 }
 spec fn conflict(p:Row,t:&TypeTable,f:Fact)->bool {
     f matches Fact::Publish(_,Datum::Value(v)) && (crate::member::identity(v) matches Some(o) &&
@@ -169,9 +169,6 @@ spec fn respects(p:Row,t:&TypeTable,k:int,q:Query,v:Policy)->bool {
             &&& dependency(a) matches Some(y) ==> (v(x) ==> v(y)) && (active(p,y) && v(y) ==> v(x))
         },
     }
-}
-spec fn written(p:Row,o:Object)->bool {
-    exists |w:Access| #[trigger] p.contains(Fact::Site(w)) && w.port is Write && w.object==o
 }
 spec fn coherent(p:Row,t:&TypeTable,q:Query,keep:Policy)->bool {
     forall |i:int| #![trigger p[i]] #![trigger respects(p,t,i,q,keep)] 0<=i<p.len() ==> respects(p,t,i,q,keep)
@@ -200,7 +197,7 @@ pub(super) closed spec fn reasons(p:Row,t:&TypeTable,q:Query)->crate::law::Rule<
     }
 }
 pub(super) closed spec fn local(p:Row,o:Object,t:&TypeTable)->bool {
-    written(p,o) && !crate::law::blocked(reasons(p,t,Query::Escape),Node::Object(o))
+    active(p,Node::Object(o)) && !crate::law::blocked(reasons(p,t,Query::Escape),Node::Object(o))
 }
 proof fn trace(p:Row,t:&TypeTable,q:Query,x:Node)
     requires !(q is Changed)
@@ -228,7 +225,7 @@ proof fn trace(p:Row,t:&TypeTable,q:Query,x:Node)
 spec fn complete(p:Row,t:&TypeTable,k:TyKind,xs:Row)->bool {
     &&& k is RecordLiteral || k is ListLiteral
     &&& xs.all(|a:Fact|plain(p,t,k,a))
-    &&& forall |n| #[trigger] initializes(t,k,Some(n)) ==> xs.any(|a:Fact|writes_cell(a,Some(n)))
+    &&& forall |n| #[trigger] initializes(t,k,Some(n)) ==> assigned(xs,n)
 }
 impl Initial {
     spec fn accumulated(self,p:Row,t:&TypeTable,k:TyKind,xs:Row)->bool {
@@ -239,43 +236,34 @@ impl Initial {
         }
     }
 }
+spec fn assigned(xs:Row,n:crate::NameId)->bool {
+    exists |w:Access| #[trigger] xs.contains(Fact::Site(w)) && writes_cell(Fact::Site(w),Some(n))
+}
 proof fn append_terms(p:Row,t:&TypeTable,xs:Row,w:Access,cell:Option<crate::NameId>)
     requires writes_cell(Fact::Site(w),cell)
     ensures forall |n| #[trigger] terms(p,t,xs.push(Fact::Site(w)),n) ==
         if cell==n {terms(p,t,xs,n).union(alternatives(p,w.at(),t).to_iset())} else {terms(p,t,xs,n)}
 {
-    let a=Fact::Site(w);
-    assert forall |n| #[trigger] terms(p,t,xs.push(a),n) ==
+    assert forall |n| #[trigger] terms(p,t,xs.push(Fact::Site(w)),n) =~=
         if cell==n {terms(p,t,xs,n).union(alternatives(p,w.at(),t).to_iset())} else {terms(p,t,xs,n)} by {
-        assert forall |v| #[trigger] terms(p,t,xs.push(a),n).contains(v) ==
-            (terms(p,t,xs,n).contains(v) || (cell==n && alternatives(p,w.at(),t).contains(v))) by {
-            crate::law::extend(xs,a,|f:Fact| f matches Fact::Site(u) && writes_cell(f,n) && alternatives(p,u.at(),t).contains(v));
-        }
+        let ys=xs.push(Fact::Site(w));
+        assert(ys.contains(Fact::Site(w)));
+        assert forall |u:Access| #[trigger] xs.contains(Fact::Site(u)) implies ys.contains(Fact::Site(u)) by {}
+        assert forall |v| #[trigger] terms(p,t,ys,n).contains(v) ==
+            (terms(p,t,xs,n).contains(v) || (cell==n && alternatives(p,w.at(),t).contains(v))) by {}
     }
 }
 proof fn inhabited(p:Row,t:&TypeTable,k:TyKind,xs:Row,n:crate::NameId)
     requires xs.all(|a:Fact|plain(p,t,k,a))
-    ensures xs.any(|a:Fact|writes_cell(a,Some(n)))==(terms(p,t,xs,Some(n))!=ISet::<Ty>::empty())
+    ensures assigned(xs,n)==(terms(p,t,xs,Some(n))!=ISet::<Ty>::empty())
 {
-    if xs.any(|a:Fact|writes_cell(a,Some(n))) {
-        let j=choose |j:int| 0<=j<xs.len() && writes_cell(xs[j],Some(n));
-        let ys=match xs[j] { Fact::Site(w)=>alternatives(p,w.at(),t),_=>Set::empty() };
+    if assigned(xs,n) {
+        let w=choose |w:Access| #[trigger] xs.contains(Fact::Site(w)) && writes_cell(Fact::Site(w),Some(n));
+        assert(plain(p,t,k,xs[xs.index_of(Fact::Site(w))]));
+        let ys=alternatives(p,w.at(),t);
         vstd::set_lib::lemma_set_empty_equivalency_len(ys);
-        let y=choose |y| ys.contains(y);
-        let f=|a:Fact| a matches Fact::Site(w) && writes_cell(a,Some(n)) && alternatives(p,w.at(),t).contains(y);
-        assert(f(xs[j]));
-        assert(xs.any(f));
-        assert(terms(p,t,xs,Some(n)).contains(y));
-    } else {
-        assert forall |y| !#[trigger] terms(p,t,xs,Some(n)).contains(y) by {
-            let f=|a:Fact| a matches Fact::Site(w) && writes_cell(a,Some(n)) && alternatives(p,w.at(),t).contains(y);
-            if xs.any(f) {
-                let j=choose |j:int| 0<=j<xs.len() && f(xs[j]);
-                assert((|a:Fact|writes_cell(a,Some(n)))(xs[j]));
-            }
-        }
-        assert(terms(p,t,xs,Some(n)) =~= ISet::<Ty>::empty());
-    }
+        assert(terms(p,t,xs,Some(n)).contains(choose |y| ys.contains(y)));
+    } else {assert(terms(p,t,xs,Some(n)) =~= ISet::<Ty>::empty());}
 }
 spec fn writers(p:Row,o:Object)->Row {
     p.filter(|f:Fact| f matches Fact::Site(w) && w.port is Write && w.object==o)
@@ -298,14 +286,15 @@ spec fn all_data(xs:Row)->bool {
     xs.all(|a:Fact| a matches Fact::Publish(_,Datum::Value(v)) && v.origin !is Missing)
 }
 spec fn data(p:Row,i:Slot)->bool {
-    published(p,i).all(|a:Fact| a matches Fact::Publish(_,Datum::Value(v)) && v.origin !is Missing)
+    all_data(published(p,i))
 }
 spec fn plain(p:Row,t:&TypeTable,k:crate::TyKind,a:Fact)->bool {
     &&& exists |n| #[trigger] writes_cell(a,n) && initializes(t,k,n)
     &&& a matches Fact::Site(w) && data(p,w.at()) && alternatives(p,w.at(),t).len()>0
 }
 spec fn terms(p:Row,t:&TypeTable,xs:Row,n:Option<crate::NameId>)->ISet<Ty> {
-    ISet::new(|v:Ty| xs.any(|a:Fact| a matches Fact::Site(w) && writes_cell(a,n) && alternatives(p,w.at(),t).contains(v)))
+    ISet::new(|v:Ty| exists |w:Access| #[trigger] xs.contains(Fact::Site(w)) &&
+        writes_cell(Fact::Site(w),n) && alternatives(p,w.at(),t).contains(v))
 }
 spec fn projected(p:Row,t:&TypeTable,k:crate::TyKind,xs:Row,s:Storage)->bool {
     s matches Storage::Composite(b) && match *b {
@@ -321,8 +310,7 @@ pub(super) closed spec fn precise(p:Row,i:Slot,t:&TypeTable,s:Storage)->bool {
     evidence(published(p,i)) matches Evidence::One(v) ==> (crate::member::identity(v) matches Some(Object::Local(id)) ==> {
         let k=t.form(v.ty);
         let xs=writers(p,Object::Local(id));
-        (k is RecordLiteral || k is ListLiteral) && reachable(p,i,t) && xs.all(|a:Fact|plain(p,t,k,a)) &&
-        (forall |n| #[trigger] initializes(t,k,Some(n)) ==> xs.any(|a:Fact|writes_cell(a,Some(n))))
+        reachable(p,i,t) && complete(p,t,k,xs)
         ==> projected(p,t,k,xs,s)
     })
 }
@@ -402,7 +390,7 @@ spec fn vertices(p:Row,m:Posts)->bool {
     forall |n:Node| {
         let v=#[trigger] ids(m,n);
         &&& v.len()>0 ==> v[0]<p.len() && owner(p[v[0] as int])==Some(n)
-        &&& forall |j:int| 0<=j<p.len() && owner(#[trigger] p[j])==Some(n) ==> v.len()>0
+        &&& active(p,n)==(v.len()>0)
     }
 }
 proof fn partition(p:Row,m:Posts,t:&TypeTable)
@@ -413,14 +401,18 @@ proof fn partition(p:Row,m:Posts,t:&TypeTable)
     assert forall |n:Node| {
         let v=#[trigger] ids(m,n);
         &&& v.len()>0 ==> v[0]<p.len() && owner(p[v[0] as int])==Some(n)
-        &&& forall |j:int| 0<=j<p.len() && owner(#[trigger] p[j])==Some(n) ==> v.len()>0
+        &&& active(p,n)==(v.len()>0)
     } by {
         let key=n.bucket();
         let v=ids(m,n);
         assert(index(t,p,key,v));
-        if v.len()>0 { assert(v.contains(v[0])); }
-        assert forall |j:int| 0<=j<p.len() && owner(#[trigger] p[j])==Some(n) implies v.len()>0 by {
-            assert(v.contains(j as usize));
+        if v.len()>0 {
+            assert(v.contains(v[0])); assert(p.contains(p[v[0] as int]));
+        }
+        if active(p,n) {
+            let f=choose |f:Fact| #[trigger] p.contains(f) && owner(f)==Some(n);
+            let j=p.index_of(f);
+            assert(v.contains(j as usize)); assert(v.len()>0);
         }
     }
 }
@@ -442,22 +434,21 @@ proof fn stable_locations(p:Row,t:&TypeTable,k:int,m:Policy)
     requires unchanged(p,t,k,m)
     ensures
         forall |i:Slot| m(Node::Slot(i)) ==> #[trigger] published(p,i)==published(p.take(k),i),
+        forall |x:Node| m(x) ==> #[trigger] active(p,x)==active(p.take(k),x),
         forall |o:Object,s:Aggregate| m(Node::Object(o)) ==> #[trigger] permits(p,o,t,s)==permits(p.take(k),o,t,s)
 {
     reveal(covers_write);
     let q=p.take(k);
     assert forall |i:Slot| m(Node::Slot(i)) implies #[trigger] published(p,i)==published(q,i)
         by { same_row(p,t,k,m,i,p.len() as int); }
-    assert forall |w:Access| #![trigger p.contains(Fact::Site(w))] #![trigger q.contains(Fact::Site(w))] w.port is Write && m(Node::Object(w.object)) implies {
-        &&& p.contains(Fact::Site(w))==q.contains(Fact::Site(w))
-        &&& p.contains(Fact::Site(w)) ==> m(Node::Slot(w.at()))
+    assert forall |f:Fact| #![trigger p.contains(f)] #![trigger q.contains(f)] owner(f) matches Some(x) && m(x) implies {
+        &&& p.contains(f)==q.contains(f)
+        &&& p.contains(f) ==> (dependency(f) matches Some(y) ==> m(y))
     } by {
-        if q.contains(Fact::Site(w)) {
-            let j=q.index_of(Fact::Site(w)); assert(p[j]==Fact::Site(w));
-        }
-        if p.contains(Fact::Site(w)) {
-            let j=p.index_of(Fact::Site(w)); assert(respects(p,t,j,Query::Changed(k as usize),m));
-            assert(q[j]==Fact::Site(w));
+        if q.contains(f) {assert(p[q.index_of(f)]==f);}
+        if p.contains(f) {
+            let j=p.index_of(f); assert(respects(p,t,j,Query::Changed(k as usize),m));
+            assert(q[j]==f);
         }
     }
     assert forall |o:Object,s:Aggregate| m(Node::Object(o))
@@ -482,32 +473,19 @@ proof fn steady(p:Row,t:&TypeTable,k:int,m:Policy,goal:Node,query:Query)
         assert forall |j:int| 0<=j<b.len() implies #[trigger] respects(b,t,j,query,c) by {
             assert(respects(p,t,j,Query::Changed(k as usize),m));
             if j<a.len(){assert(respects(a,t,j,query,v));}
-            if let Some(x)=owner(p[j]) {assert(active(p,x));}
+            assert(p.contains(p[j]));
             if let Fact::Publish(_,Datum::Value(x))=b[j] {
                 if let Some(o)=crate::member::identity(x) {
                     if let Some(s)=t.form(x.ty).aggregate() {
                         let y=Node::Object(o);
                         if m(y) {
-                            if active(p,y) { assert(permits(p,o,t,s)==permits(q,o,t,s)); }
-                            else { inactive(p,k,o,t,s); }
+                            assert(permits(p,o,t,s)==permits(q,o,t,s));
                         }
                     }
                 }
             }
         }
         assert(coherent(b,t,query,c));assert(feasible(b,t,query,goal));
-    }
-}
-proof fn inactive(p:Row,k:int,o:Object,t:&TypeTable,s:Aggregate)
-    requires 0<=k<=p.len(),!active(p,Node::Object(o))
-    ensures permits(p,o,t,s),permits(p.take(k),o,t,s)
-{
-    let q=p.take(k);
-    assert forall |w:Access| #![trigger p.contains(Fact::Site(w))] #![trigger q.contains(Fact::Site(w))]
-        w.port is Write && w.object==o && (p.contains(Fact::Site(w)) || q.contains(Fact::Site(w))) implies false by {
-        let j=if p.contains(Fact::Site(w)) {p.index_of(Fact::Site(w))} else {q.index_of(Fact::Site(w))};
-        assert(owner(p[j])==Some(Node::Object(o)));
-        assert(active(p,Node::Object(o)));
     }
 }
 proof fn unchanged_choice(p:Row,t:&TypeTable,k:int,m:Policy,i:Slot)
@@ -538,18 +516,8 @@ proof fn steady_lifetime(p:Row,t:&TypeTable,k:int,m:Policy,o:Object)
     let x=Node::Object(o);
     trace(p,t,Query::Escape,x);
     trace(q,t,Query::Escape,x);
-    assert forall |w:Access| #![trigger p.contains(Fact::Site(w))] #![trigger q.contains(Fact::Site(w))] w.port is Write && w.object==o
-        implies p.contains(Fact::Site(w))==q.contains(Fact::Site(w)) && (p.contains(Fact::Site(w)) ==> active(p,x)) by {
-        let a=Fact::Site(w);
-        if p.contains(a) {
-            let j=p.index_of(a);
-            assert(respects(p,t,j,Query::Changed(k as usize),m));
-            assert(owner(p[j])==Some(x));
-            assert(q[j]==a);
-        }
-        if q.contains(a) {assert(p[q.index_of(a)]==a);}
-    }
-    if written(p,o) { assert(active(p,x)); steady(p,t,k,m,x,Query::Escape); }
+    stable_locations(p,t,k,m);
+    if active(p,x) {steady(p,t,k,m,x,Query::Escape);}
 }
 spec fn allowed(p:Row,t:&TypeTable,m:Posts,b:Seq<bool>,n:int,q:Query)->bool {
     b.len()==p.len() && forall |i:int| #![trigger p[i]] #![trigger respects(p,t,i,q,policy(m,b,q))] 0<=i<n ==> respects(p,t,i,q,policy(m,b,q))
@@ -571,32 +539,12 @@ proof fn reflects(p:Row,t:&TypeTable,m:Posts,b:Seq<bool>,q:Query,x:Node)
         let c=p.map_values(|f:Fact| owner(f) matches Some(n) ==> keep(n));
         assert forall |j:int| 0<=j<p.len() implies #[trigger] respects(p,t,j,q,policy(m,c,q)) by {
             assert(respects(p,t,j,q,keep));
-            if let Fact::Publish(_,Datum::Value(v))=p[j] {
-                if let Some(o)=crate::member::identity(v) {
-                    if ids(m,Node::Object(o)).len()==0 {
-                        unwritten(p,t,m,o);
-                    }
-                }
-            }
+            assert(p.contains(p[j]));
+
         }
         assert(allowed(p,t,m,c,p.len() as int,q));
         assert(crate::dependencies::subset(c,b));
         if ids(m,x).len()>0 {assert(policy(m,c,q)(x));assert(policy(m,b,q)(x));}
-    }
-}
-proof fn unwritten(p:Row,t:&TypeTable,m:Posts,o:Object)
-    requires vertices(p,m)
-    ensures written(p,o)==(ids(m,Node::Object(o)).len()!=0), !written(p,o) ==> (forall |s:Aggregate| #[trigger] permits(p,o,t,s))
-{
-    if ids(m,Node::Object(o)).len()!=0 {
-        let j=ids(m,Node::Object(o))[0] as int;
-        assert(owner(p[j])==Some(Node::Object(o)));
-        assert(p.contains(p[j]));assert(written(p,o));
-        return;
-    }
-    assert forall |w:Access| #[trigger] p.contains(Fact::Site(w)) && w.port is Write && w.object==o implies false by {
-        let k=p.index_of(Fact::Site(w));
-        assert(owner(p[k])==Some(Node::Object(o)));
     }
 }
 impl Checks {
