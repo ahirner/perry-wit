@@ -132,6 +132,8 @@ The external contracts are the normalization of Perry HIR operations and call ta
 
 ## Array copies
 
+An array constructor extends a prefix of optional values. A hole appends an absent position. An ordinary item appends one present value. A spread appends every iterated value in order, reading an absent position as present `undefined`. Two edits with the same bound instruction must agree on the whole suffix for every prefix, element and input sequence. The iteration result has one abstract element register, independent of how many values it supplies when executed.
+
 The source read produces values in the register used by the destination write. Both accesses use the ordinary member rules. An object observation retains its identity when copied. Mutating a referenced object can therefore reach both aliases. A transfer between distinct arrays does not create a reverse edge.
 
 An empty element row is pending. A mixed row has no single-element witness. A direct list export needs the returned identity, one matching element type and the required layout. Each array contract installs an element read on its own result before saturation. The closed result and element rows decide adaptation. A WIT signature resolves declared types independently of guest observations. Let W be the handle for a declared port and G the handle for its guest value. Parameter i validates the original operand at i and converts W to G. The result validates the return slot and converts G to W. Both directions require validation when W = G. The port identifies the precise WIT contract, including distinctions such as u8 and u32 that can share a guest representation. Captured receivers, exposure and adapter execution remain open.

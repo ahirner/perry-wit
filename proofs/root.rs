@@ -65,7 +65,10 @@ impl FramePlan {
                 Port::Write(v)=>Action::Set(r.key,v)
             };
             let site=if reg.site.access is Validate {Site{storage:reg.site.storage,access:crate::site::Access::Direct}} else {reg.site};
-            site.simulates() && q.command==site.command(self.owner.at(a),action,direct)
+            site.simulates() && q.command==match m.edit.sequence() {
+                Some(step)=>site.issue(Operation::Sequence(self.owner.at(a),step,r.edit.port().slot()),reg.addressing is Array),
+                None=>site.command(self.owner.at(a),action,direct),
+            }
         }
     }
 }

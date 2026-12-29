@@ -8,6 +8,7 @@ use super::{arithmetic::Expression, body::Effect};
 use crate::engine::relation::{LOCAL_LIMIT, Place, Register};
 use perry_hir::ir::{ArrayElement, BinaryOp, UpdateOp};
 use perry_input::{Access, MemberKey, Reference};
+use perry_mir::site::Sequence;
 
 impl Summary {
     #[cfg_attr(verus_keep_ghost,verus_spec(ensures
@@ -22,6 +23,27 @@ impl Summary {
         proof_decl! {broadcast use Seq::<_>::lemma_filter_push;}
     }
 
+    #[cfg_attr(verus_keep_ghost,verus_spec(r=>requires old(self).requests@.len()<LOCAL_LIMIT,
+        ensures r==old(self).requests@.len(),final(self).requests@==old(self).requests@.push(Ty::OPEN),
+            final(self).effects@.len()==old(self).effects@.len()+1,
+            final(self).effects@.last() matches Effect::Access(m) && m.edit.sequence()==Some(Sequence::Iterate) &&
+                forall |b:crate::InstanceId| #[trigger] final(self).effects@.last().produces(b,old(self).effects@.len() as int,
+                    Fact::Consume(b.at(list),Use::Select(Key::Fixed(Property::Element),Part::Data,Port::Read(b.at(r)))))
+    ))]
+    pub(super) fn iterate(&mut self, list: Register) -> Register {
+        let r = self.register();
+        self.sequence(list, Property::Element, Sequence::Iterate, r);
+        proof_decl! {
+            let ghost m=Member{base:list,receiver:list,key:Key::Fixed(Property::Element),edit:Edit::Sequence(Sequence::Iterate,r)};
+            assert forall |b:crate::InstanceId| #[trigger] self.effects@.last().produces(b,old(self).effects@.len() as int,
+                Fact::Consume(b.at(list),Use::Select(Key::Fixed(Property::Element),Part::Data,Port::Read(b.at(r))))) by {
+                assert(m.resolves(b,crate::member::Reference{base:b.at(list),receiver:b.at(list),
+                    key:Key::Fixed(Property::Element),edit:Edit::Sequence(Sequence::Iterate,b.at(r))}));
+            }
+        }
+        r
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(
         requires old(self).requests@.len()<LOCAL_LIMIT,!(item is Hole) ==> input is Some,
         ensures old(self).element_at(*final(self),list,key,item,input),
@@ -34,19 +56,30 @@ impl Summary {
         item: &ArrayElement,
         input: Option<Register>,
     ) {
-        let key = Key::Fixed(key);
-        match item {
-            ArrayElement::Hole => {
-                let vacant = self.constant(Ty::VOID, Provenance::Missing);
-                self.effects.push(Effect::Access(Member {
-                    base: list,
-                    receiver: list,
-                    key,
-                    edit: Edit::Hole(vacant),
-                }));
-            }
-            _ => self.member(list, key, Port::Write(input.expect("array operand"))),
-        }
+        let (step, operand) = match item {
+            ArrayElement::Hole => (Sequence::Hole, self.constant(Ty::VOID, Provenance::Missing)),
+            ArrayElement::Expr(_) => (Sequence::Append, input.expect("array operand")),
+            ArrayElement::Spread(_) => (Sequence::Spread, input.expect("iteration result")),
+        };
+        self.sequence(list, key, step, operand);
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(ensures
+        *final(self)==(Summary{effects:final(self).effects,..*old(self)}),
+        final(self).effects@==old(self).effects@.push(Effect::Access(Member{base:list,receiver:list,key:Key::Fixed(key),edit:Edit::Sequence(step,operand)}))))]
+    pub(super) fn sequence(
+        &mut self,
+        list: Register,
+        key: Property,
+        step: Sequence,
+        operand: Register,
+    ) {
+        self.effects.push(Effect::Access(Member {
+            base: list,
+            receiver: list,
+            key: Key::Fixed(key),
+            edit: Edit::Sequence(step, operand),
+        }));
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(pair=>requires old(self).requests@.len()<=LOCAL_LIMIT-2,

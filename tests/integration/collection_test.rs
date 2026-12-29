@@ -1018,6 +1018,18 @@ export function recursive() {
 fn sparse_arrays_preserve_presence_and_iteration() -> anyhow::Result<()> {
     assert_numbers(
         r#"
+        export function suffix() {
+            const xs = [4, 5];
+            const a = [...xs, , 7];
+            const b = [...a];
+            if (a.length !== 4 || 2 in a || a[3] !== 7) return 1;
+            if (b.length !== 4 || !(2 in b) || b[2] !== undefined) return 2;
+            return b[0] + b[1] + b[3];
+        }"#,
+        &[("suffix", &[], 16.0)],
+    )?;
+    assert_numbers(
+        r#"
         function sparse() {
             const values: number[] = [3, 1, 2];
             delete values[1];

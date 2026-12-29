@@ -4,6 +4,7 @@ impl Member {
     pub(super) open spec fn resolves(self,b:InstanceId,r:Reference) -> bool {
         let x=match self.edit.port() { Port::Read(x)|Port::Write(x)=>x };
         &&& r.base==b.at(self.base) && r.receiver==b.at(self.receiver) && r.edit.part()==self.edit.part()
+        &&& r.edit.sequence()==self.edit.sequence()
         &&& (r.edit is ReflectGet)==(self.edit is ReflectGet)
         &&& r.edit.status()==match self.edit.status(){Some(k)=>Some(b.at(k)),None=>None}
         &&& r.key==match self.key { Key::Fixed(p)=>Key::Fixed(p), Key::Capture(x)=>Key::Capture(x), Key::Computed(i)=>Key::Computed(b.at(i)) }

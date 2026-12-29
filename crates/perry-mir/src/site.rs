@@ -25,8 +25,17 @@ pub enum Action<V, K> {
     Cast,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Sequence {
+    Iterate,
+    Append,
+    Spread,
+    Hole,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Operation<V, K> {
+    Sequence(V, Sequence, V),
     FieldGet(V, K),
     FieldSet(V, K, V),
     ReflectSet(V, V, K, V),
@@ -108,12 +117,6 @@ impl<T: Copy> Decision<T> {
         action: Action<V, K>,
         native: bool,
     ) -> Instruction<T, V, K> {
-        let route = match self.access {
-            Access::Validate(t) => Route::Validate(t),
-            Access::Direct if native => Route::Native,
-            Access::Guard(t) if native => Route::Guard(t),
-            _ => Route::General,
-        };
         let operation = match action {
             Action::Get(k) => Operation::FieldGet(base, k),
             Action::Set(k, v) => Operation::FieldSet(base, k, v),
@@ -123,6 +126,17 @@ impl<T: Copy> Decision<T> {
             Action::Delete(k) => Operation::FieldDelete(base, k),
             Action::Same(other) => Operation::Compare(base, other),
             Action::Cast => Operation::Alias(base),
+        };
+        self.issue(operation, native)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(out=>ensures out.operation==operation,out.storage==self.storage,returns self.issue(operation,native)))]
+    pub fn issue<V, K>(&self, operation: Operation<V, K>, native: bool) -> Instruction<T, V, K> {
+        let route = match self.access {
+            Access::Validate(t) => Route::Validate(t),
+            Access::Direct if native => Route::Native,
+            Access::Guard(t) if native => Route::Guard(t),
+            _ => Route::General,
         };
         Instruction {
             storage: self.storage,

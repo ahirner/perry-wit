@@ -400,15 +400,9 @@ impl<'a, 'h> Input<'a, 'h> {
         Ok(reg)
     }
 
-    fn read(&mut self, object: Register, key: Key<Register>) -> Register {
-        let out = self.body.register();
-        self.body.member(object, key, Port::Read(out));
-        out
-    }
-
     fn elements(&mut self, e: &'h Expr) -> Result<Register> {
         let list = self.expr(e)?;
-        Ok(self.read(list, Key::Fixed(Property::Element)))
+        Ok(self.body.iterate(list))
     }
 
     fn call(
@@ -556,8 +550,12 @@ impl<'a, 'h> Input<'a, 'h> {
                 let list = self.body.fresh(self.types.list_literal());
                 for (i, item) in items.iter().enumerate() {
                     let value = self.expr(item)?;
-                    self.body
-                        .member(list, Key::Fixed(Property::item(i)), Port::Write(value));
+                    self.body.sequence(
+                        list,
+                        Property::item(i),
+                        perry_mir::site::Sequence::Append,
+                        value,
+                    );
                 }
                 return Ok(list);
             }

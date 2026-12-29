@@ -6,7 +6,7 @@ use super::{
 use crate::engine::types::{Aggregate, Body, PropertiesId, Site, Storage, Ty, TypeListId};
 use perry_mir::{
     Carrier,
-    site::{Action, Crossing, Instruction, Wire},
+    site::{Action, Crossing, Instruction, Operation, Wire},
 };
 use std::rc::Rc;
 
@@ -154,20 +154,29 @@ impl FramePlan {
                 Edit::Data(_) | Edit::Has(_) | Edit::ReflectGet(_) | Edit::ReflectSet(..)
             )
             && matches!(m.key, Key::Fixed(k) if receiver.addressing.accepts(k));
-        let action = match r.edit {
-            Edit::Has(_) => Action::Has(r.key),
-            Edit::Data(Port::Read(_)) => Action::Get(r.key),
-            Edit::Data(Port::Write(v)) => Action::Set(r.key, v),
-            Edit::Hole(_) | Edit::Delete(..) => Action::Delete(r.key),
-            Edit::ReflectSet(v, _) => Action::ReflectSet(r.base, r.key, v),
-            Edit::ReflectGet(_) => Action::ReflectGet(r.receiver, r.key),
-        };
         // The boundary checks the record once. Its individual fields have their own types.
         let access = match receiver.site.access {
             perry_mir::site::Access::Validate(_) => perry_mir::site::Access::Direct,
             access => access,
         };
         let local = Site::at(receiver.site.storage, access);
+        let action = match r.edit {
+            Edit::Sequence(step, v) => {
+                return MemberInstruction {
+                    reference: r,
+                    command: local.issue(
+                        Operation::Sequence(at, step, v),
+                        matches!(receiver.addressing, Addressing::Array),
+                    ),
+                };
+            }
+            Edit::Has(_) => Action::Has(r.key),
+            Edit::Data(Port::Read(_)) => Action::Get(r.key),
+            Edit::Data(Port::Write(v)) => Action::Set(r.key, v),
+            Edit::Delete(..) => Action::Delete(r.key),
+            Edit::ReflectSet(v, _) => Action::ReflectSet(r.base, r.key, v),
+            Edit::ReflectGet(_) => Action::ReflectGet(r.receiver, r.key),
+        };
         MemberInstruction {
             reference: r,
             command: local.command(at, action, direct),

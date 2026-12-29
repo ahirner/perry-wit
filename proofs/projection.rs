@@ -63,6 +63,9 @@ impl Summary {
         z.effects@.last() matches Effect::Access(m) && {
             &&& m.base==list && m.receiver==list && m.key==Key::Fixed(key)
             &&& m.edit.port()==Port::Write(if vacant {n} else {input.unwrap()})
+            &&& m.edit.sequence()==Some(match item {
+                ArrayElement::Hole=>Sequence::Hole, ArrayElement::Expr(_)=>Sequence::Append, ArrayElement::Spread(_)=>Sequence::Spread
+            })
             &&& m.edit.status() is None && occupancy(m.edit.part(),!vacant)
             &&& if vacant {
                 z.effects@==self.effects@.push(Effect::Literal(n,Value{ty:Ty::VOID,origin:Provenance::Missing})).push(Effect::Access(m))

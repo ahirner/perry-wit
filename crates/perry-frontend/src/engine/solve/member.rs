@@ -7,6 +7,8 @@ use crate::engine::{
     types::TypeTable,
 };
 
+use perry_mir::site::Sequence;
+
 pub(super) type Reference = Member<Slot>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -29,15 +31,23 @@ pub(super) enum Edit<I> {
     ReflectSet(I, I),
     Has(I),
     Delete(I, I),
-    Hole(I),
+    Sequence(Sequence, I),
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<I: Copy> Edit<I> {
+    #[cfg_attr(verus_keep_ghost,verus_verify(dual_spec,open),verus_spec(returns self.sequence()))]
+    pub(super) fn sequence(self) -> Option<Sequence> {
+        match self {
+            Self::Sequence(step, _) => Some(step),
+            _ => None,
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.part()))]
     pub(super) fn part(self) -> Part {
         match self {
-            Self::Hole(_) | Self::Delete(..) => Part::Absent,
+            Self::Sequence(Sequence::Hole, _) | Self::Delete(..) => Part::Absent,
             Self::Has(_) => Part::Presence,
             _ => Part::Data,
         }
@@ -48,7 +58,8 @@ impl<I: Copy> Edit<I> {
         match self {
             Self::Data(p) => p,
             Self::ReflectGet(r) | Self::Has(r) => Port::Read(r),
-            Self::Hole(w) | Self::Delete(w, _) | Self::ReflectSet(w, _) => Port::Write(w),
+            Self::Sequence(Sequence::Iterate, r) => Port::Read(r),
+            Self::Sequence(_, w) | Self::Delete(w, _) | Self::ReflectSet(w, _) => Port::Write(w),
         }
     }
 
@@ -101,7 +112,7 @@ impl Member {
                 Edit::Has(r) => Edit::Has(frame.local(r)),
                 Edit::ReflectSet(w, r) => Edit::ReflectSet(frame.local(w), frame.local(r)),
                 Edit::Delete(w, r) => Edit::Delete(frame.local(w), frame.local(r)),
-                Edit::Hole(w) => Edit::Hole(frame.local(w)),
+                Edit::Sequence(step, w) => Edit::Sequence(step, frame.local(w)),
             },
         }
     }
