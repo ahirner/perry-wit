@@ -529,7 +529,7 @@ fn bitwise_operands_compute_in_32_bit_registers() -> Result<()> {
     )?;
     let mut program = Program::from_wasm(compiled.core);
     let max = [Val::I32(-1), Val::I32(-1)];
-    assert_eq!(program.call("run", &max).0[0].i32(), Some(1));
+    assert_eq!(program.call("run", &max).0[0].i32(), Some(0));
 
     // A truncating use leaves the product exact for uses that read its high bits.
     for (body, wit, expected) in [

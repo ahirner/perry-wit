@@ -38,7 +38,9 @@ impl Addressing {
         }
     }
     pub(super) open spec fn exact(self,t:&crate::TypeTable,s:Carrier<Storage>)->bool {
-        self.valid() && forall |k:Property| #[trigger] self.permits(k) == contains(t,s,k)
+        &&& self.valid()
+        &&& (self is Undefined)==(s.absent==Some(crate::Absence::Undefined) && s.present==Storage::Typed(t.registers.never))
+        &&& forall |k:Property| #[trigger] self.permits(k) == contains(t,s,k)
     }
 }
 impl FramePlan {
@@ -50,12 +52,20 @@ impl FramePlan {
             _=>None,
         }
     }
-    pub(super) closed spec fn addresses(self,m:Member,q:MemberInstruction)->bool {
+    pub(super) closed spec fn addresses(self,t:&TypeTable,m:Member,q:MemberInstruction)->bool {
         let a=if m.edit.port() is Write {m.receiver} else {m.base};
         let reg=self.registers@[a as int];
-        let direct=m.base==m.receiver && (m.edit.part() is Data || m.edit.part().selector(Property::Any) is Has && m.edit.port() is Read) && (m.key matches Key::Fixed(k) && reg.addressing.permits(k));
+        let offset=reg.addressing is Array && match m.key {
+            Key::Fixed(Property::Item(_))=>true,
+            Key::Computed(k)=>{let ty=self.registers@[k as int].site.storage;ty==t.registers.number || ty==t.registers.integer},
+            _=>false,
+        };
+        let size=(reg.addressing is Array || reg.site.storage==t.registers.string) &&
+            (m.key matches Key::Fixed(Property::Field(n)) && t.spelling(n)==b"length"@) &&
+            (m.edit is Data || m.edit is ReflectGet) && m.edit.port() is Read;
+        let direct=m.base==m.receiver && (m.edit.part() is Data || m.edit.part().selector(Property::Any) is Has && m.edit.port() is Read) && (size || offset || (m.key matches Key::Fixed(k) && reg.addressing.permits(k)));
         let r=q.reference;
-        m.resolves(self.owner,r) && {
+        (q.address is Length)==size && (q.address is Index)==offset && m.resolves(self.owner,r) && {
             let action=match r.edit.port() {
                 Port::Read(_) if r.edit.part().selector(Property::Any) is Has=>Action::Has(r.key),
                 Port::Read(_) if r.edit is ReflectGet=>Action::ReflectGet(r.receiver,r.key),

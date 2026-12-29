@@ -1,9 +1,10 @@
 use super::{
     Entry, FramePlan, Idx, Symbols,
-    value::{self, Block, checked, pack, put},
+    registers::Registers,
+    value::{self, Block, checked, pack},
 };
 use crate::engine::{
-    relation::{Place, Register},
+    relation::Place,
     solve::{
         agenda::{Actual, Dispatch},
         body::Effect,
@@ -11,69 +12,9 @@ use crate::engine::{
         property::Provenance,
     },
 };
-use perry_mir::{self as mir, PlironResultExt, site::Wire};
+use perry_mir::{self as mir, site::Wire};
 use perry_wit_diagnostics::{Diagnostic, Result};
-use pliron::{builtin::op_interfaces::SymbolOpInterface, context::Context, op::Op, value::Value};
-
-#[derive(Clone, Copy)]
-enum Cell {
-    Empty,
-    Single,
-    Direct(Value),
-    Slot(Value),
-}
-
-struct Registers(Vec<Cell>);
-
-impl Registers {
-    fn new(
-        ctx: &mut Context,
-        block: Block,
-        plan: &FramePlan,
-        summary: &crate::engine::solve::body::Summary,
-    ) -> Self {
-        let mut cells = vec![Cell::Empty; plan.registers.len()];
-        if summary.block != 0 {
-            for e in &summary.effects {
-                if let Effect::Copy(_, Place::Local(r)) = *e {
-                    let i = r as usize;
-                    cells[i] = match cells[i] {
-                        Cell::Empty => Cell::Single,
-                        Cell::Single => Cell::Slot(put(
-                            block,
-                            mir::LocalOp::new(ctx, plan.registers[i].site.storage),
-                            ctx,
-                        )),
-                        other => other,
-                    };
-                }
-            }
-        }
-        Self(cells)
-    }
-    fn read(&self, block: Block, ctx: &mut Context, r: Register) -> Result<Value> {
-        match self.0[r as usize] {
-            Cell::Direct(v) => Ok(v),
-            Cell::Slot(s) => Ok(put(block, mir::LoadOp::new(ctx, s).to_diag(ctx)?, ctx)),
-            _ => Err(Diagnostic::internal(format!(
-                "read before definition in register {r}"
-            ))),
-        }
-    }
-    fn store(&mut self, r: Register, v: Value) {
-        self.0[r as usize] = Cell::Direct(v);
-    }
-
-    fn assign(&mut self, block: Block, ctx: &mut Context, r: Register, v: Value) {
-        if let Cell::Slot(s) = self.0[r as usize] {
-            mir::StoreOp::new(ctx, s, v)
-                .get_operation()
-                .insert_at_back(block, ctx);
-        } else {
-            self.store(r, v);
-        }
-    }
-}
+use pliron::{builtin::op_interfaces::SymbolOpInterface, context::Context, op::Op};
 
 fn invoke(
     block: Block,
@@ -123,7 +64,7 @@ pub(super) fn body(
     let summary = &dispatch.code[dispatch.frames.items[plan.owner.index()].index()];
     let block = function.op.get_entry_block(ctx);
     let mut flow = super::flow::Flow::new(ctx, &function.op);
-    let mut regs = Registers::new(ctx, block, plan, summary);
+    let mut regs = Registers::new(ctx, block, plan, summary)?;
     let adapter = matches!(function.entry, Entry::Adapter);
     let arguments = if adapter {
         &summary.calls[0].arguments
@@ -204,7 +145,7 @@ pub(super) fn body(
                     _ => unimplemented!("nonlocal transfer"),
                 }
             }
-            Effect::Module(..) => unimplemented!("module environment"),
+            Effect::Module(..) => {}
             Effect::Control(..) => unreachable!(),
             Effect::Advance(op, r, dst) => {
                 let v = regs.read(block, ctx, r)?;
@@ -218,7 +159,12 @@ pub(super) fn body(
                 let v = code.compute(ctx, calc, |ctx, k| regs.read(block, ctx, k))?;
                 regs.store(r, v);
             }
-            Effect::Allocate(..) | Effect::Access(..) => unimplemented!("heap operation"),
+            Effect::Allocate(r, ty) => {
+                let t = plan.registers[r as usize].site.storage;
+                let v = super::access::allocate(code, ctx, dispatch.types.kind(ty), t)?;
+                regs.store(r, v);
+            }
+            Effect::Access(m) => super::access::execute(code, ctx, plan, &mut regs, m)?,
             Effect::Gather(..) => unimplemented!("variable arguments"),
         }
     }

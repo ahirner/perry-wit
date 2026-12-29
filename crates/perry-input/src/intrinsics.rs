@@ -365,9 +365,9 @@ use std::f64::consts;
 
 macro_rules! builtins {
     (
+        math { $( $method:literal => $op:ident $(($($arg:ident),+))?; )* }
         arrays { $( $array:ident, $proto:ident, $ctor:ident, $width:literal, $native:ident; )* }
         accessors { $( $element:ident, $code:ident, $type:ident, $convert:ident; )* }
-        math { $( $method:literal => $op:ident $(($($arg:ident),+))?; )* }
         variadic { $( $name:literal => $fold:ident $(, $spread:ident)?; )* }
         $($rows:tt)*
     ) => {
@@ -382,6 +382,24 @@ macro_rules! builtins {
               DataViewPrototype, Name(concat!("set", stringify!($element))), 2, Script(concat!("viewSet", stringify!($element)));)*
             $($rows)*
         };
+
+        impl crate::Math {
+            pub fn project(e: &perry_hir::ir::Expr) -> Option<(Self, [Option<&perry_hir::ir::Expr>; 2])> {
+                use perry_hir::ir::Expr;
+                match e {
+                    $(Expr::$op $(($($arg),+))? => Some((Self::$op, builtins!(@math $($($arg),+)?))),)*
+                    _ => None,
+                }
+            }
+
+            pub fn intrinsic(self) -> perry_mir::Intrinsic {
+                match self {
+                    $(Self::$op => perry_mir::Intrinsic::$op,)*
+                    Self::MathMin => perry_mir::Intrinsic::MathMin,
+                    Self::MathMax => perry_mir::Intrinsic::MathMax,
+                }
+            }
+        }
 
         pub(crate) fn typed_array_constructor(kind: u8) -> Option<&'static str> {
             $(if perry_hir::ir::typed_array_kind_for_name(stringify!($array)) == Some(kind) {
@@ -426,6 +444,9 @@ macro_rules! builtins {
         pub(crate) use binary_bindings;
 
     };
+    (@math) => { [None,None] };
+    (@math $a:ident) => { [Some($a),None] };
+    (@math $a:ident,$b:ident) => { [Some($a),Some($b)] };
     (@call) => { None };
     (@call $name:literal) => { Some($name) };
     (@bindings Global, Class($proto:ident)) => { builtins!(@bindings Global, Class($proto, $proto.name())) };
@@ -440,7 +461,7 @@ macro_rules! builtins {
         }),*]
     };
 }
-builtins! {
+crate::operation::math! { builtins
     arrays {
         Uint8ClampedArray, Uint8ClampedArrayPrototype, Uint8ClampedArrayConstructor, 1.0, uint8_clamped_array_new;
         Int8Array, Int8ArrayPrototype, Int8ArrayConstructor, 1.0, int8_array_new;
@@ -466,41 +487,6 @@ builtins! {
         Float64, f64, number, toNumber;
         BigInt64, i64, bigint, elementBigInt;
         BigUint64, u64, bigint, elementBigInt;
-    }
-    math {
-        "exp" => MathExp(x);
-        "expm1" => MathExpm1(x);
-        "log" => MathLog(x);
-        "log1p" => MathLog1p(x);
-        "log2" => MathLog2(x);
-        "log10" => MathLog10(x);
-        "cbrt" => MathCbrt(x);
-        "sin" => MathSin(x);
-        "cos" => MathCos(x);
-        "tan" => MathTan(x);
-        "asin" => MathAsin(x);
-        "acos" => MathAcos(x);
-        "atan" => MathAtan(x);
-        "sinh" => MathSinh(x);
-        "cosh" => MathCosh(x);
-        "tanh" => MathTanh(x);
-        "asinh" => MathAsinh(x);
-        "acosh" => MathAcosh(x);
-        "atanh" => MathAtanh(x);
-        "atan2" => MathAtan2(y, x);
-        "pow" => MathPow(base, exponent);
-        "sign" => MathSign(v);
-        "floor" => MathFloor(v);
-        "ceil" => MathCeil(v);
-        "trunc" => MathTrunc(v);
-        "abs" => MathAbs(v);
-        "round" => MathRound(v);
-        "sqrt" => MathSqrt(v);
-        "imul" => MathImul(a, b);
-        "clz32" => MathClz32(v);
-        "f16round" => MathF16round(v);
-        "fround" => MathFround(v);
-        "random" => MathRandom;
     }
     variadic {
         "min" => MathMin, MathMinSpread;
@@ -950,4 +936,25 @@ builtins! {
     ObjectPrototype, Name("isPrototypeOf"), 1, Script("objectIsPrototypeOf");
     ObjectPrototype, Name("hasOwnProperty"), 1, Script("objectHasOwnProperty");
     ObjectPrototype, Name("propertyIsEnumerable"), 1, Script("objectPropertyIsEnumerable");
+}
+
+pub enum Method<'h> {
+    Print(crate::Stream),
+    Push(&'h perry_hir::ir::Expr),
+}
+
+pub fn method(callee: &perry_hir::ir::Expr) -> Option<Method<'_>> {
+    use perry_hir::ir::Expr;
+    let Expr::PropertyGet {
+        object, property, ..
+    } = callee
+    else {
+        return None;
+    };
+    Some(match (object.as_ref(), property.as_str()) {
+        (Expr::GlobalGet(0), "log" | "info" | "debug") => Method::Print(crate::Stream::Stdout),
+        (Expr::GlobalGet(0), "error" | "warn") => Method::Print(crate::Stream::Stderr),
+        (obj, "push") => Method::Push(obj),
+        _ => return None,
+    })
 }

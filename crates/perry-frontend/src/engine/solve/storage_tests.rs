@@ -396,7 +396,7 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
                 _ => None,
             })
             .unwrap();
-        let write = results[i].member(field);
+        let write = results[i].member(program.types, field);
         assert!(
             matches!(write.command.operation,perry_mir::site::Operation::FieldSet(object,_,_) if object==InstanceId(i as u32).local(field.receiver))
         );

@@ -36,7 +36,9 @@ spec fn domain(e:Expression,x:TyKind,y:TyKind)->Datum {
     let number=Datum::Value(Value::scalar(Ty::NUMBER));
     let signed=Datum::Value(Value::scalar(Ty::INT32));
     match e {
-        DateNow|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)=>number,
+        DateNow|Math(..)|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)=>number,
+        Inspect(_)=>Datum::Value(Value::scalar(Ty::STRING)),
+        Print(..)=>Datum::Value(Value::scalar(Ty::VOID)),
         Compare(..)|Unary(UnaryOp::Not,_)=>Datum::Value(Value::scalar(Ty::BOOLEAN)),
         Magnitude(_)=>Datum::Value(Value::scalar(Ty::BIGINT)),
         Narrow(w,_) if w.height()==4=>Datum::Value(Value::scalar(Ty::BIGINT)),
@@ -52,8 +54,9 @@ spec fn domain(e:Expression,x:TyKind,y:TyKind)->Datum {
 spec fn inputs(e:Expression,b:InstanceId,z:Facts,x:Value,y:Value)->bool {
     let v=|r:Register,d:Value|z.contains(Fact::Publish(b.at(r),Datum::Value(d)));
     match e {
-        Expression::Unary(_,r)|Expression::Numeric(r)|Expression::Narrow(_,r)=>v(r,x),
+        Expression::Inspect(r)|Expression::Print(_,r)|Expression::Unary(_,r)|Expression::Numeric(r)|Expression::Narrow(_,r)=>v(r,x),
         Expression::Binary(_,r,s)|Expression::Imul(r,s)|Expression::Compare(_,r,s)=>v(r,x) && v(s,y),
+        Expression::Math(_,a,b)=>(a matches Some(r) ==> v(r,x)) && (b matches Some(s) ==> v(s,y)),
         Expression::DateNow|Expression::Magnitude(_)=>true,
     }
 }
@@ -86,8 +89,9 @@ impl Effect {
         match self {
             Effect::Control(_)|Effect::Invoke(_)=>true,
             Effect::Compute(e,r)=>r<n && match e {
-                Expression::Unary(_,x)|Expression::Numeric(x)|Expression::Narrow(_,x)=>x<n,
+                Expression::Inspect(x)|Expression::Print(_,x)|Expression::Unary(_,x)|Expression::Numeric(x)|Expression::Narrow(_,x)=>x<n,
                 Expression::Binary(_,x,y)|Expression::Imul(x,y)|Expression::Compare(_,x,y)=>x<n && y<n,
+                Expression::Math(_,a,b)=>(a matches Some(r) ==> r<n) && (b matches Some(s) ==> s<n),
                 Expression::DateNow|Expression::Magnitude(_)=>true,
             },
             Effect::Gather(_,x,y)|Effect::Advance(_,x,y)=>x<n && y<n,

@@ -263,6 +263,34 @@ impl Code<'_> {
                 self.cast(ctx, wrapped, calc.result)
             }
             DateNow => self.service(ctx, I::DateNow, vec![]),
+            Inspect(r) => {
+                let v = read(ctx, r)?;
+                let t = v.get_type(ctx);
+                if t == self.types.number {
+                    self.service(ctx, I::NumberInspect, vec![v])
+                } else {
+                    self.display(ctx, v)
+                }
+            }
+            Print(stream, r) => {
+                let x = read(ctx, r)?;
+                let service = match stream {
+                    perry_input::Stream::Stdout => I::PrintOut,
+                    perry_input::Stream::Stderr => I::PrintErr,
+                };
+                mir::IntrinsicOp::new(ctx, service, vec![x])
+                    .get_operation()
+                    .insert_at_back(self.block, ctx);
+                super::value::absent(self.block, ctx, mir::Absent::Undefined, calc.result)
+            }
+            Math(op, x, y) => {
+                let mut args = Vec::with_capacity(op.intrinsic().arity());
+                for r in [x, y].into_iter().flatten() {
+                    let v = read(ctx, r)?;
+                    args.push(self.operand(ctx, v, d));
+                }
+                self.service(ctx, op.intrinsic(), args)
+            }
             Unary(Not, r) => {
                 let x = read(ctx, r)?;
                 let yes = self.truth(ctx, x);

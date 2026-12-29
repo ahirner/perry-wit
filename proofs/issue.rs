@@ -13,10 +13,10 @@ impl Calculation {
                 _=>false,
             },
             Magnitude(_)=>self.domain is BigInt,
-            Narrow(..)=>self.domain is Direct,
+            Narrow(..)|Inspect(_)|Print(..)=>self.domain is Direct,
             Imul(..)=>self.domain is Int32,
             Unary(UnaryOp::Not,_)=>self.domain is Direct,
-            DateNow|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)=>self.domain is Number,
+            DateNow|Math(..)|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)=>self.domain is Number,
             _ if class(r)==t.bigint=>self.domain is BigInt,
             _ if class(r)==t.dynamic=>self.domain is Dynamic,
             Binary(BinaryOp::Add,..) if class(r)==t.string=>self.domain is String,
@@ -78,7 +78,7 @@ impl<'a> Instructions<'a> {
         &&& match out {
             None=>self.pc==self.source.effects@.len() && z.pc==self.pc,
             Some((i,op))=>i==self.pc && z.pc==i+1 && match op {
-                Effect::Access(q)=>self.source.effects@[i as int] matches Effect::Access(m) && self.plan.addresses(m,q),
+                Effect::Access(q)=>self.source.effects@[i as int] matches Effect::Access(m) && self.plan.addresses(self.dispatch.types,m,q),
                 Effect::Invoke(call)=>self.source.effects@[i as int] matches Effect::Invoke(j) &&
                     call.call==self.dispatch.at(self.plan.owner.0 as int,j as int) && call.valid() && call.caller==self.plan &&
                     call.types==self.dispatch.types && *call.callee==self.plans@[call.call.target.0 as int],

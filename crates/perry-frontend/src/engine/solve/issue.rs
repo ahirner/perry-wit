@@ -120,9 +120,9 @@ impl FramePlan {
                 }
             }
             Magnitude(_) => BigInt,
-            Narrow(..) => Direct,
+            Narrow(..) | Inspect(_) | Print(..) => Direct,
             Imul(..) => Int32,
-            DateNow | Binary(BinaryOp::UShr, ..) | Unary(UnaryOp::Pos, _) => Number,
+            DateNow | Math(..) | Binary(BinaryOp::UShr, ..) | Unary(UnaryOp::Pos, _) => Number,
             Unary(UnaryOp::Not, _) => Direct,
             _ if result == t.bigint => BigInt,
             _ if result == t.dynamic => Dynamic,
@@ -209,7 +209,7 @@ impl<'a> Instructions<'a> {
                     types: self.dispatch.types,
                 })
             }
-            Effect::Access(m) => Effect::Access(self.plan.member(m)),
+            Effect::Access(m) => Effect::Access(self.plan.member(self.dispatch.types, m)),
             Effect::Control(b) => Effect::Control(b),
             Effect::Gather(part, src, dst) => Effect::Gather(part, src, dst),
             Effect::Copy(r, place) => {

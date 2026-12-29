@@ -1,7 +1,10 @@
 //! Load TypeScript and bind entry-module exports to world declarations.
 mod binding;
+pub use intrinsics::{Method, method};
 mod hir_compat;
 mod intrinsics;
+mod operation;
+pub use operation::{Math, Stream};
 mod modules;
 pub mod sdk;
 mod source;

@@ -16,6 +16,7 @@ pub(super) enum Addressing {
     Fields(Rc<HashMap<u32, ()>>),
     Tuple(usize),
     Array,
+    Undefined,
     General,
 }
 
@@ -45,7 +46,12 @@ impl Addressing {
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires current(old(dirs),t),aligned(t,s.present),ensures current(final(dirs),t),out.exact(t,*s)))]
     pub(super) fn for_storage(t: &TypeTable, s: &Carrier<Storage>, dirs: &mut Directories) -> Self {
-        if s.absent.is_some() {
+        if let Some(state) = s.absent {
+            if matches!(state, perry_mir::Absence::Undefined)
+                && matches!(s.present,Storage::Typed(h) if h==t.registers().never)
+            {
+                return Self::Undefined;
+            }
             return Self::General;
         }
         let mut names = HashMap::default();
@@ -96,7 +102,15 @@ pub(super) struct RegisterPlan {
     pub(super) addressing: Addressing,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Address {
+    Key,
+    Index,
+    Length,
+}
+
 pub(super) struct MemberInstruction {
+    pub(super) address: Address,
     pub(super) reference: super::member::Reference,
     pub(super) command: Instruction<Ty, Slot, Key<Slot>>,
 }
@@ -157,18 +171,41 @@ impl FramePlan {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires m.base<self.registers@.len(),m.receiver<self.registers@.len(),
+        m.key matches Key::Computed(k) ==> k<self.registers@.len(),
         self.registers@[m.base as int].addressing.valid(),self.registers@[m.receiver as int].addressing.valid(),
-        ensures self.addresses(m,out)))]
-    pub(super) fn member(&self, m: Member) -> MemberInstruction {
+        ensures self.addresses(t,m,out)))]
+    pub(super) fn member(&self, t: &TypeTable, m: Member) -> MemberInstruction {
         let r = m.bind(self.owner);
         let at = r.storage();
         let receiver = &self.registers[at.0.1 as usize];
+        let list = matches!(receiver.addressing, Addressing::Array);
+        let types = t.registers();
+        let address = match m.key {
+            Key::Fixed(Property::Field(name))
+                if (list || receiver.site.storage == types.string)
+                    && t.is_length(name)
+                    && matches!(m.edit, Edit::Data(Port::Read(_)) | Edit::ReflectGet(_)) =>
+            {
+                Address::Length
+            }
+            Key::Fixed(Property::Item(_)) if list => Address::Index,
+            Key::Computed(key) if list => {
+                let key_type = self.registers[key as usize].site.storage;
+                if key_type == types.number || key_type == types.integer {
+                    Address::Index
+                } else {
+                    Address::Key
+                }
+            }
+            _ => Address::Key,
+        };
         let direct = m.base == m.receiver
             && matches!(
                 m.edit,
                 Edit::Data(_) | Edit::Has(_) | Edit::ReflectGet(_) | Edit::ReflectSet(..)
             )
-            && matches!(m.key, Key::Fixed(k) if receiver.addressing.accepts(k));
+            && (!matches!(address, Address::Key)
+                || matches!(m.key, Key::Fixed(k) if receiver.addressing.accepts(k)));
         // The boundary checks the record once. Its individual fields have their own types.
         let access = match receiver.site.access {
             perry_mir::site::Access::Validate(_) => perry_mir::site::Access::Direct,
@@ -178,6 +215,7 @@ impl FramePlan {
         let action = match r.edit {
             Edit::Sequence(step, v) => {
                 return MemberInstruction {
+                    address,
                     reference: r,
                     command: local.issue(
                         Operation::Sequence(at, step, v),
@@ -193,6 +231,7 @@ impl FramePlan {
             Edit::ReflectGet(_) => Action::ReflectGet(r.receiver, r.key),
         };
         MemberInstruction {
+            address,
             reference: r,
             command: local.command(at, action, direct),
         }

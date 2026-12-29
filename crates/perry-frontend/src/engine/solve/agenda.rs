@@ -28,9 +28,11 @@ impl Fact {
                 Self::Consume(b.local(r), Use::Unary(Apply::Numeric, out))
             }
             Unary(UnaryOp::BitNot, r) => Self::Consume(b.local(r), Use::Unary(Apply::Signed, out)),
-            DateNow | Binary(BinaryOp::UShr, ..) | Unary(UnaryOp::Pos, _) => {
+            DateNow | Math(..) | Binary(BinaryOp::UShr, ..) | Unary(UnaryOp::Pos, _) => {
                 Self::Publish(out, Datum::Value(Value::scalar(Ty::NUMBER)))
             }
+            Inspect(_) => Self::Publish(out, Datum::Value(Value::scalar(Ty::STRING))),
+            Print(..) => Self::Publish(out, Datum::Value(Value::scalar(Ty::VOID))),
             Compare(..) | Unary(UnaryOp::Not, _) => {
                 Self::Publish(out, Datum::Value(Value::scalar(Ty::BOOLEAN)))
             }

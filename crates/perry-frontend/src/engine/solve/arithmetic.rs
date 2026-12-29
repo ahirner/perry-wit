@@ -15,6 +15,9 @@ pub(super) enum Expression {
     Compare(CompareOp, Register, Register),
     Magnitude(crate::TypeName),
     DateNow,
+    Inspect(Register),
+    Print(perry_input::Stream, Register),
+    Math(perry_input::Math, Option<Register>, Option<Register>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]

@@ -434,11 +434,81 @@ impl<'a, 'h> Input<'a, 'h> {
         Ok(self.body.iterate(list))
     }
 
+    fn append(&mut self, list: Register, args: &[(Register, bool)]) -> Register {
+        use perry_mir::site::Sequence;
+        for &(value, spread) in args {
+            let step = if spread {
+                Sequence::Spread
+            } else {
+                Sequence::Append
+            };
+            self.body.sequence(list, Property::Element, step, value);
+        }
+        let length = self.types.intern_name("length");
+        let out = self.body.register();
+        self.body
+            .member(list, Key::Fixed(Property::Field(length)), Port::Read(out));
+        out
+    }
+
     fn call(
         &mut self,
         callee: &'h Expr,
         args: impl ExactSizeIterator<Item = (&'h Expr, bool)>,
     ) -> Result<Register> {
+        use perry_input::Method;
+        if let Some(method) = perry_input::method(callee) {
+            return match method {
+                Method::Print(stream) => {
+                    let mut inputs = Vec::with_capacity(args.len());
+                    for (e, spread) in args {
+                        if spread {
+                            unimplemented!("variadic console output")
+                        }
+                        inputs.push(self.expr(e)?);
+                    }
+                    let message = if let Some((&head, tail)) = inputs.split_first() {
+                        let mut text = self.body.compute(Expression::Inspect(head));
+                        if !tail.is_empty() {
+                            let space = self
+                                .body
+                                .constant(self.types.literal(self.ctx, " "), Provenance::Scalar);
+                            for &next in tail {
+                                text = self.body.compute(Expression::Binary(
+                                    perry_hir::ir::BinaryOp::Add,
+                                    text,
+                                    space,
+                                ));
+                                let part = self.body.compute(Expression::Inspect(next));
+                                text = self.body.compute(Expression::Binary(
+                                    perry_hir::ir::BinaryOp::Add,
+                                    text,
+                                    part,
+                                ));
+                            }
+                        }
+                        text
+                    } else {
+                        self.body
+                            .constant(self.types.literal(self.ctx, ""), Provenance::Scalar)
+                    };
+                    Ok(self.body.compute(Expression::Print(stream, message)))
+                }
+                Method::Push(object) => {
+                    let list = self.expr(object)?;
+                    let mut values = Vec::with_capacity(args.len());
+                    for (e, spread) in args {
+                        let x = if spread {
+                            self.elements(e)?
+                        } else {
+                            self.expr(e)?
+                        };
+                        values.push((x, spread));
+                    }
+                    Ok(self.append(list, &values))
+                }
+            };
+        }
         let mut arguments = Vec::with_capacity(args.len() + 1);
         let callee = match callee {
             Expr::FuncRef(id) => self
@@ -449,21 +519,6 @@ impl<'a, 'h> Input<'a, 'h> {
                 let dest = self.local(*id).target.unwrap();
                 arguments.push(self.expr(callee)?);
                 dest
-            }
-            Expr::PropertyGet {
-                object, property, ..
-            } if property == "push" => {
-                let list = self.expr(object)?;
-                let key = Key::Fixed(Property::Element);
-                for (e, spread) in args {
-                    let x = if spread {
-                        self.elements(e)?
-                    } else {
-                        self.expr(e)?
-                    };
-                    self.body.member(list, key, Port::Write(x));
-                }
-                return Ok(self.body.constant(Ty::NUMBER, Provenance::Scalar));
             }
             _ => unimplemented!("resolve indirect call targets"),
         };
@@ -624,14 +679,13 @@ impl<'a, 'h> Input<'a, 'h> {
                     None,
                 )
                 .expect("array binding");
-                let value = if matches!(e, Expr::ArrayPushSpread { .. }) {
+                let spread = matches!(e, Expr::ArrayPushSpread { .. });
+                let value = if spread {
                     self.elements(value)?
                 } else {
                     self.expr(value)?
                 };
-                self.body
-                    .member(object, Key::Fixed(Property::Element), Port::Write(value));
-                Ty::NUMBER
+                return Ok(self.append(object, &[(value, spread)]));
             }
             Expr::Conditional {
                 condition,
@@ -701,6 +755,33 @@ impl<'a, 'h> Input<'a, 'h> {
                 let y = self.expr(right)?;
                 return Ok(self.body.compute(Expression::Imul(x, y)));
             }
+            Expr::MathMin(args) | Expr::MathMax(args) => {
+                let min = matches!(e, Expr::MathMin(_));
+                let op = if min {
+                    perry_input::Math::MathMin
+                } else {
+                    perry_input::Math::MathMax
+                };
+                if args.is_empty() {
+                    self.types.number_literal(if min {
+                        f64::INFINITY
+                    } else {
+                        f64::NEG_INFINITY
+                    })
+                } else {
+                    let mut values = Vec::with_capacity(args.len());
+                    for arg in args {
+                        values.push(self.expr(arg)?);
+                    }
+                    let mut r = self
+                        .body
+                        .compute(Expression::Unary(perry_hir::ir::UnaryOp::Pos, values[0]));
+                    for &x in &values[1..] {
+                        r = self.body.compute(Expression::Math(op, Some(r), Some(x)));
+                    }
+                    return Ok(r);
+                }
+            }
             Expr::DateNow => return Ok(self.body.compute(Expression::DateNow)),
             Expr::Undefined => Ty::VOID,
             Expr::Null => Ty::NULL,
@@ -726,7 +807,14 @@ impl<'a, 'h> Input<'a, 'h> {
                 let key = crate::TypeName::new(self.ctx, digits.clone());
                 return Ok(self.body.compute(Expression::Magnitude(key)));
             }
-            _ => unimplemented!("project HIR operand into a summary"),
+            _ => {
+                if let Some((op, [x, y])) = perry_input::Math::project(e) {
+                    let a = x.map(|v| self.expr(v)).transpose()?;
+                    let b = y.map(|v| self.expr(v)).transpose()?;
+                    return Ok(self.body.compute(Expression::Math(op, a, b)));
+                }
+                unimplemented!("project HIR operand into a summary")
+            }
         };
         Ok(self.body.constant(ty, Provenance::Scalar))
     }
