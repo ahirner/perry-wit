@@ -369,6 +369,12 @@ struct ApplicationStep {
     key:Interface, names:Names, entered:Tables, q:Facts,
     reply:Interface, exits:[Slot;3], actual:Seq<OriginId>,
 }
+impl Tables {
+    spec fn incoming(self,site:Site,id:InstanceId)->Seq<OriginId> {
+        let c=self.cells@[id.0 as int];
+        c.names.objects@.take(c.formals-1).map_values(|v:OriginId| self.store.source@[v.0.1 as int])
+    }
+}
 impl ApplicationStep {
     spec fn sends(self,a:Tables,b:Tables,r:Reader,id:InstanceId,v:Invocation,t:&TypeTable,start:Facts,rows:Transfer,y:Facts,fields:Seq<(OriginId,Slot)>)->bool {
         let w=self.entered;
@@ -377,6 +383,7 @@ impl ApplicationStep {
         let c=b.cells@[k];
         &&& self.key.captures(rows,self.names,v.inputs(v.length()),0,r)
         &&& self.key.rooted(f.len())
+        &&& b.incoming((r.0.0,r.1),id)==f
         &&& w.uses(v.template,f.len(),self.key,id)
         &&& entered(Tables{args:w.args,..a},w,id,t,*v.body,self.key,f,start,self.q)
         &&& c.formals==f.len()+1 && w.cells@[k].names.objects@.is_prefix_of(c.names.objects@)
@@ -408,7 +415,9 @@ impl Kernel {
         exists |e:ApplicationStep| #[trigger] e.sends(a,b,r,id,v,t,q,rows,y,fields)
     }
     spec fn delivered(self,h:Self,a:Tables,b:Tables,c:Code,g:Seq<usize>,r:Reader,t:&TypeTable)->bool {
-        match self.frames.targets@.get((r.0.0,r.1)) {
+        &&& forall |s:Site,i:InstanceId| s!=(r.0.0,r.1) && h.frames.targets@.get(s)==Some(i)
+            && i.0<a.cells@.len() && a.cells@[i.0 as int].formals>0 ==> #[trigger] b.incoming(s,i)==a.incoming(s,i)
+        &&& match self.frames.targets@.get((r.0.0,r.1)) {
             None=>self.agenda@==h.agenda@,
             Some(id)=>{
                 let v=self.binding(c,r,id);

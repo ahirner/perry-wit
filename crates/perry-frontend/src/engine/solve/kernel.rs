@@ -441,6 +441,7 @@ impl Kernel {
                 assert(entered(Tables{args:opened.args,..*old(tables)},opened,id,types,*call.body,key,names.objects@,call.promise(old(self).agenda@),start));
                 let ghost e=ApplicationStep{key,names,entered:opened,q:start,reply:answer,exits,actual:objects@};
                 let ghost rel=self.frames.fields((owner.0,j));
+                assert(tables.incoming((owner.0,j),id)==names.objects@);
                 assert(rel==answer.links(tables.cells@[id.0 as int].names.objects@,objects@,tables.store));
                 assert(Self::exchange(self.rows,self.agenda@,*old(tables),*tables,job,id,call,types,call.promise(old(self).agenda@),rel)) by {
                     reveal(Kernel::exchange);
