@@ -624,6 +624,7 @@ impl Lifetimes {
     }
 }
 impl Checks {
+    pub(super) closed spec fn book(&self)->&Recipes { &*self.recipes }
     pub(super) closed spec fn solves(self,x:Index,t:&TypeTable,q:Query)->bool {
         vertices(x@,x.positions@) && maximal(x@,t,x.positions@,self.kept@,q)
     }

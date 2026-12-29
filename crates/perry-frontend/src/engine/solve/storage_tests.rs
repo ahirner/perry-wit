@@ -654,3 +654,58 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
         assert_eq!(updated[i].captures[0].mode, Mode::Shared);
     }
 }
+
+#[test]
+fn recursive_records_share_forward_handles_only_with_their_own_aliases() {
+    use crate::engine::{layout::Layouts, relation::Place};
+    use member::{Key, Port};
+    use perry_mir::{ArrayType, RecordType, typed};
+    use property::Property;
+    let ctx = Context::new();
+    let mut t = TypeTable::new(&ctx);
+    let next = t.property("next", Ty::OPEN, false);
+    let node = t.record_literal(&[next]);
+    let list = t.list_literal();
+    let mut code = body::Summary::default();
+    let a = code.fresh(node);
+    let b = code.fresh(node);
+    let c = code.fresh(node);
+    let links = code.fresh(list);
+    let looped = code.fresh(list);
+    for (x, y) in [(a, b), (b, a), (c, links)] {
+        code.member(x, Key::Fixed(Property::Field(next.name)), Port::Write(y));
+    }
+    for (x, y) in [(links, c), (looped, looped)] {
+        code.member(x, Key::Fixed(Property::Item(0)), Port::Write(y));
+    }
+    code.effects.push(body::Effect::Copy(b, Place::Result));
+    let mut k = Kernel::default();
+    k.frames.allocate(TemplateId::INIT);
+    let kernel::Closure::Specialized(frames) =
+        k.close(&[code], &t, Layouts::new(&ctx)).unwrap().unwrap()
+    else {
+        panic!()
+    };
+    let ty = |i: u32| frames[0].registers[i as usize].site.storage;
+    let field = |i| {
+        typed::<RecordType>(&ctx, ty(i))
+            .unwrap()
+            .deref(&ctx)
+            .field("next")
+            .unwrap()
+            .1
+    };
+    let element = |i| {
+        typed::<ArrayType>(&ctx, ty(i))
+            .unwrap()
+            .deref(&ctx)
+            .element()
+    };
+    assert_eq!(field(a), ty(b));
+    assert_eq!(field(b), ty(a));
+    assert_eq!(field(c), ty(links));
+    assert_eq!(element(links), ty(c));
+    assert_ne!(ty(c), ty(a));
+    assert_eq!(frames[0].result.storage, ty(b));
+    assert_eq!(element(looped), t.dynamic());
+}

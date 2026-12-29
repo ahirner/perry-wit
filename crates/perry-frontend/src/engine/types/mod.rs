@@ -527,14 +527,15 @@ fn closed_results_require_a_discriminant_and_total_payloads() {
     assert!(cases.contains(&(Label::Status(false), Some(Ty::STRING))));
     assert!(cases.contains(&(Label::Status(true), Some(Ty::NUMBER))));
 
-    let mut layout = crate::engine::layout::Layouts::new(&ctx);
-    use crate::engine::construction::{Shape, intern};
-    let result = intern(
-        &mut layout,
-        &t,
-        Shape::of(&t.decide(t.alternatives(&ty), Need::Store).storage),
-    )
-    .unwrap();
+    let mut layout =
+        crate::engine::construction::Pool::new(crate::engine::layout::Layouts::new(&ctx));
+    let result = layout
+        .intern(
+            &t,
+            &Recipes::default(),
+            &t.decide(t.alternatives(&ty), Need::Store).storage,
+        )
+        .unwrap();
     let branches = perry_mir::variant_layout(&ctx, result).unwrap();
     assert_eq!(
         branches.cases(),
@@ -578,18 +579,17 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
     let right = types.object(&[label, id], None);
     let more = types.object(&[label, extra], None);
     let joined = types.union(&[left, more, Ty::INT32, Ty::NUMBER]);
-    let mut layout = crate::engine::layout::Layouts::new(&ctx);
-    use crate::engine::construction::{Shape, intern};
-    let combined = intern(
-        &mut layout,
-        &types,
-        Shape::of(
+    let mut layout =
+        crate::engine::construction::Pool::new(crate::engine::layout::Layouts::new(&ctx));
+    let combined = layout
+        .intern(
+            &types,
+            &Recipes::default(),
             &types
                 .decide(types.alternatives(&joined), Need::Store)
                 .storage,
-        ),
-    )
-    .unwrap();
+        )
+        .unwrap();
     combined.deref(&ctx).verify(&ctx).unwrap();
     let sum = perry_mir::variant_layout(&ctx, combined).unwrap();
     let [(num, Some(number)), (obj, Some(record))] = sum.cases() else {

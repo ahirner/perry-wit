@@ -177,7 +177,9 @@ For a fresh record, the allocation supplies the ordered keys. For a list, all el
 
 Each nonempty column also records the intersection of its writers’ identity claims. A source contributes a singleton only if it publishes exactly one object with one type. Otherwise it contributes the empty set. A column with no writes supplies no child. This distinguishes repeated aliases from two calls that allocate objects with the same keys.
 
-One traversal of the writers either validates a fixed layout or collects the columns of a fresh one. The closed table records the result by object and type, including rejections. An alias requesting a different layout must check that layout against the writers. It reserves a record handle when a cycle refers back to that record. A back edge to a list under construction uses the general element representation. The traversal and the pliron constructors remain outside the verified lookup.
+One traversal of the writers either validates a fixed layout or collects the columns of a fresh one. The closed table records the result by object and type, including rejections. An alias requesting a different layout must check that layout against the writers.
+
+Each unfinished object has a completion on the stack. For every child it needs, either the handle is available or the stack will visit that child first. A back edge to a record reserves the handle that completion must fill. A back edge to a list uses the general element representation. Each new visit consumes one unseen object. Every other step shortens the stack. At completion no reservation can remain open. The proof assumes pliron honors the constructor operands and record reservations.
 
 A constructor preserves each operand position. A record field contributes its exact spelling, child and optional state. A column names its child by allocation and type when every writer agrees and the closed table supplies a projection. Otherwise it contributes the whole set of alternatives. For any assignment of handles to those children, the assembled constructor must use the assigned handle at every position. Each tuple position and variant payload has the same obligation.
 

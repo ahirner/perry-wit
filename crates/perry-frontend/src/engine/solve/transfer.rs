@@ -133,18 +133,19 @@ impl Transfer {
     pub(super) fn plan<I: Interner>(
         &mut self,
         d: &Dispatch<'_>,
-        mut render: I,
+        native: I,
     ) -> Result<Vec<FramePlan>, I::Error> {
         let t = d.types;
         if d.frames.items.len() > self.observing {
             self.observing = d.frames.items.len();
         }
         let mut checks = self.index.check(t, Query::Layout).0;
+        let mut render = crate::engine::construction::Pool::new(native);
         let mut lifetimes: Option<super::index::Lifetimes> = None;
         let mut plans = Vec::with_capacity(d.frames.items.len());
         let mut first = 0;
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            checks.current(self.index,t),lifetimes matches Some(l) ==> l.valid(self.index,t),old(self).handoff::<I>(*self,d,plans@),plans@.len()==i,first==d.frames.offset(d.code@,i as int)
+            checks.current(self.index,t),render.sealed(t,checks.book()),lifetimes matches Some(l) ==> l.valid(self.index,t),old(self).handoff::<I>(*self,d,plans@),plans@.len()==i,first==d.frames.offset(d.code@,i as int)
         ))]
         for i in 0..d.frames.items.len() {
             let owner = InstanceId(i as u32);
@@ -157,7 +158,7 @@ impl Transfer {
             };
             let mut registers = Vec::with_capacity(requests.len());
             #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-                checks.current(self.index,t),lifetimes matches Some(l) ==> l.valid(self.index,t),old(self).handoff::<I>(*self,d,plans@),
+                checks.current(self.index,t),render.sealed(t,checks.book()),lifetimes matches Some(l) ==> l.valid(self.index,t),old(self).handoff::<I>(*self,d,plans@),
                 old(self).planned::<I>(owner,params@,requests@.take(j as int),t,registers@),registers@.len()==j
             ))]
             for j in 0..requests.len() {

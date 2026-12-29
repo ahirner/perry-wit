@@ -10,7 +10,7 @@ use perry_mir::{
 };
 use std::rc::Rc;
 
-pub(super) type Directories = HashMap<PropertiesId, Rc<HashMap<u32, ()>>>;
+pub(super) type Directories = HashMap<u32, Rc<HashMap<u32, ()>>>;
 
 pub(super) enum Addressing {
     Fields(Rc<HashMap<u32, ()>>),
@@ -25,7 +25,8 @@ impl Addressing {
         out.exact(t,Carrier{present:Storage::Fixed(Aggregate::Record(id)),absent:None})))]
     fn declared(t: &TypeTable, id: PropertiesId, dirs: &mut Directories) -> Self {
         let mut names = HashMap::default();
-        if let Some(keys) = dirs.get(&id) {
+        let key = id.0;
+        if let Some(keys) = dirs.get(&key) {
             return Self::Fields(keys.clone());
         }
         let props = t.object_slice(id);
@@ -38,7 +39,7 @@ impl Addressing {
             names.insert(props[i].name.index() as u32, ());
         }
         let set = Rc::new(names);
-        dirs.insert(id, set.clone());
+        dirs.insert(key, set.clone());
         Self::Fields(set)
     }
 

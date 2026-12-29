@@ -398,7 +398,7 @@ impl Index {
            out.1@.len()<=old(self)@.len(),
            !(query is Layout) ==> final(self).reads().len()==old(self).reads().len()+old(self)@.len(),
            match query {
-              Query::Layout=>out.0.current(*final(self),t),
+              Query::Layout=>out.0.current(*final(self),t) && hash_map_inv(out.0.book()),
               Query::Changed(k)=>out.0.clean(*final(self),t,k,out.1@),
               Query::Escape(_)=>out.0.solves(*old(self),t,query)
            }
@@ -548,8 +548,9 @@ impl Index {
         self.entries.gather(&self.positions, slot, t, out).0
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).valid(t),old(checks).current(*old(self),t),
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).valid(t),old(checks).current(*old(self),t),old(render).sealed(t,old(checks).book()),
         ensures final(self).valid(t),old(self)@==final(self)@,final(checks).current(*final(self),t),
+            out is Ok ==> final(render).sealed(t,final(checks).book()),
             forall |c:Lifetimes| #[trigger] c.valid(*old(self),t) ==> c.valid(*final(self),t),
             out matches Ok((e,plan,kept)) ==> e==evidence(published(old(self)@,slot)) && chooses::<I>(old(self)@,slot,t,need,plan,kept)
     ))]
@@ -559,7 +560,7 @@ impl Index {
         t: &TypeTable,
         need: Need,
         checks: &mut Checks,
-        render: &mut I,
+        render: &mut crate::engine::construction::Pool<I>,
     ) -> Result<(Evidence, RegisterPlan, bool), I::Error> {
         let value = self
             .entries
@@ -627,8 +628,7 @@ impl Index {
             assert(selection(p,slot,t,need,d,kept));
         }
         let addressing = Addressing::for_storage(t, &d.storage, &mut checks.fields);
-        let shape = crate::engine::construction::Shape::of(&d.storage);
-        let handle = crate::engine::construction::intern(render, t, shape)?;
+        let handle = render.intern(t, &checks.recipes, &d.storage)?;
         let site = Site::at(handle, d.access);
         let plan = RegisterPlan { site, addressing };
         proof_decl! { assert(chooses::<I>(p,slot,t,need,plan,kept)); }
@@ -636,7 +636,7 @@ impl Index {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).valid(t),old(checks).current(*old(self),t),
-        ensures final(self).positions==old(self).positions,final(self).valid(t),final(checks).current(*final(self),t),old(self)@==final(self)@,out==safe(old(self)@,slot,t,Storage::Fixed(layout))))]
+        ensures final(checks).book()==old(checks).book(),final(self).positions==old(self).positions,final(self).valid(t),final(checks).current(*final(self),t),old(self)@==final(self)@,out==safe(old(self)@,slot,t,Storage::Fixed(layout))))]
     fn supports(
         &mut self,
         slot: Slot,

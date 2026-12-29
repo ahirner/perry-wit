@@ -1,7 +1,7 @@
 #![verus::trusted]
 pub(crate) type TypeName = u32;
 pub(crate) mod source { pub(crate) use crate::ClassId; }
-pub(crate) type PropertiesId = u32;
+
 pub(crate) type RegexShape = u32;
 #[vstd::prelude::verus_verify]
 mod primitive { use vstd::prelude::*; include!("../crates/perry-mir/src/primitive.rs"); }
@@ -25,7 +25,7 @@ macro_rules! ids {
         }
     )* } };
 }
-ids!(ClassId TypeListId InvocationId TemplateId Ty NameId LocalIdx);
+ids!(ClassId PropertiesId TypeListId InvocationId TemplateId Ty NameId LocalIdx);
 pub type LocalId = u32;
 
 pub type HashMap<K, V> = std::collections::HashMap<K, V>;

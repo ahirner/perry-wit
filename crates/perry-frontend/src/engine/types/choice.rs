@@ -52,6 +52,11 @@ pub(crate) enum Need {
 }
 
 impl TypeTable {
+    #[cfg_attr(verus_keep_ghost,verus_spec(returns self.registers.dynamic))]
+    pub(crate) fn dynamic(&self) -> pliron::r#type::TypeHandle {
+        self.registers.dynamic
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==self.general(need,d)))]
     pub(crate) fn generalize(&self, need: Need, mut d: Decision) -> Decision {
         d.storage.present = Storage::Typed(self.registers.dynamic);
