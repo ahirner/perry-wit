@@ -6,6 +6,7 @@ extern crate std;
 
 pub mod builtin;
 pub mod collections;
+pub mod conversion;
 pub mod ephemeron;
 pub mod join;
 pub mod json;

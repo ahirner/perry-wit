@@ -82,6 +82,8 @@ pub(super) struct Capture {
 
 #[derive(Default)]
 pub(super) struct Summary {
+    pub(super) asynchronous: bool,
+    pub(super) adapter: bool,
     pub(super) environment: Vec<Capture>,
     pub(super) links: Vec<Link>,
     pub(super) block: usize,

@@ -127,7 +127,6 @@ pub(super) fn module<'r>(
             }
         } else if let Some((_, order, decl)) = entries.next_if(|(id, _, _)| **id == plan.owner) {
             let call = &body.calls[0];
-            let guest = index.view(call.callee);
             let (name, params, result) = match decl {
                 ExportDeclaration::Function(f, _) => {
                     let (wire, _) = plan
@@ -158,7 +157,7 @@ pub(super) fn module<'r>(
                 Entry::Adapter,
                 params,
                 result,
-                guest.asynchronous,
+                body.asynchronous,
             )?
         } else {
             let params = body
@@ -174,7 +173,7 @@ pub(super) fn module<'r>(
                 Entry::Guest,
                 params,
                 Some(plan.result.storage),
-                index.view(d.frames.items[i]).asynchronous,
+                body.asynchronous,
             )?
         };
         functions.push(f);

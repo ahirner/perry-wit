@@ -130,6 +130,7 @@ impl<'a, 'h> Input<'a, 'h> {
     }
 
     fn project(&mut self, view: Definition<'h>) -> Result<()> {
+        self.body.asynchronous = view.asynchronous;
         self.returns = view.width;
         for p in view.params.iter().filter(|p| p.arguments_object.is_none()) {
             let at = self.body.register();

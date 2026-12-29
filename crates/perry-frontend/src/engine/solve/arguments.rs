@@ -13,7 +13,7 @@ use crate::engine::{
 
 impl Summary {
     #[cfg_attr(verus_keep_ghost, verus_spec(ok=>requires body.defined(),old(self).requests@.len()==0,old(self).calls@.len()==0,old(self).effects@.len()==0,
-        ensures ok ==> final(self).contract==contract,final(self).adapter(t,callee,params(contract,t,body),ok)))]
+        ensures ok ==> final(self).contract==contract && final(self).adapter && final(self).asynchronous==body.asynchronous,final(self).adapter(t,callee,params(contract,t,body),ok)))]
     pub(super) fn adapt(
         &mut self,
         t: &TypeTable,
@@ -127,6 +127,8 @@ impl Summary {
         self.requests = inputs;
         let result = self.call(callee, arguments, None);
         self.effects.push(Effect::Copy(result, Place::Result));
+        self.adapter = true;
+        self.asynchronous = body.asynchronous;
         self.contract = contract;
         true
     }

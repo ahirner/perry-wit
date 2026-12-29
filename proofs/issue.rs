@@ -49,7 +49,34 @@ impl Dispatch<'_> {
             (#[trigger] xs[i]).owner.0==i && xs[i].aligned(&self)
     }
 }
+pub(super) trait Observation: Sized { spec fn term(self)->Term; }
+pub(super) enum Term {
+    Call(InstanceId,TypeHandle),
+    Start(InstanceId,TypeHandle),
+    Forward(Box<Term>),
+}
+enum Arrival<T> { Ready(T), Promise(T), Invalid }
+impl Term {
+    spec fn observe<T>(self,f:InstanceId,t:TypeHandle,asynchronous:bool,x:T)->Arrival<T> decreases self {
+        match self {
+            Term::Call(g,u) if f==g && t==u && !asynchronous => Arrival::Ready(x),
+            Term::Start(g,u) if f==g && t==u && asynchronous => Arrival::Promise(x),
+            Term::Forward(p)=>match p.observe(f,t,asynchronous,x) {
+                Arrival::Promise(y)=>Arrival::Ready(y),
+                _=>Arrival::Invalid,
+            },
+            _=>Arrival::Invalid,
+        }
+    }
+}
 impl Applied<'_> {
+    pub(super) closed spec fn delivers(self,term:Term)->bool {
+        let a=self.call.body.asynchronous;
+        forall |outcome:Result<crate::conversion::Source,u64>|
+            #[trigger] term.observe(self.call.target,self.callee.result.storage,a,outcome)==
+            if a && !self.adapter {Arrival::Promise(outcome)} else {Arrival::Ready(outcome)}
+    }
+
     pub(super) closed spec fn valid(self)->bool {
         &&& self.caller.owner==self.call.caller && self.callee.owner==self.call.target
         &&& self.call.site.defined(self.caller.registers@.len()) && self.call.body.defined()
@@ -83,7 +110,7 @@ impl<'a> Instructions<'a> {
                     Effect::Invoke(j)=>call.call==self.dispatch.at(self.plan.owner.0 as int,j as int),
                     Effect::Callback(j)=>call.call==self.dispatch.via(self.plan.owner.0 as int,j as int,self.dispatch.frames.callbacks@[(self.plan.owner.0,j)]),
                     _=>false,
-                }) && call.valid() && call.caller==self.plan &&
+                }) && call.valid() && call.caller==self.plan && call.adapter==self.source.adapter &&
                     call.types==self.dispatch.types && *call.callee==self.plans@[call.call.target.0 as int],
                 Effect::Callable(x,y)=>self.source.effects@[i as int]==Effect::Callable(x,y),
                 Effect::Callback(_)=>false,

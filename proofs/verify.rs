@@ -55,6 +55,7 @@ pub open spec fn work() -> bool { !cfg!(ignore_work) }
 pub open spec fn space() -> bool { !cfg!(ignore_space) }
 }
 
+checked!(conversion,"../runtime/abi/src/conversion.rs","conversion.rs");
 checked!(join, "../runtime/abi/src/join.rs", "join.rs");
 checked!(domain, "../crates/perry-mir/src/domain.rs", "domain.rs");
 checked!(capture, "../crates/perry-mir/src/capture.rs", "capture.rs");

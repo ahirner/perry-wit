@@ -18,7 +18,17 @@ pub(super) struct Assignment {
     pub(super) packing: Option<Packing>,
 }
 
+#[cfg(not(verus_keep_ghost))]
+use std::marker::Sized as Observation;
+
+pub(super) trait CallWriter {
+    type Value: Observation;
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.term()==Term::Call(target,ty)))]
+    fn call(self, target: InstanceId, ty: TypeHandle) -> Self::Value;
+}
+
 pub(super) struct Applied<'a> {
+    pub(super) adapter: bool,
     pub(super) call: Invocation<'a>,
     pub(super) caller: &'a FramePlan,
     pub(super) callee: &'a FramePlan,
@@ -33,6 +43,11 @@ pub(super) struct Argument {
 }
 
 impl Applied<'_> {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.delivers(out.term())))]
+    pub(super) fn receive<W: CallWriter>(&self, writer: W) -> W::Value {
+        writer.call(self.call.target, self.callee.result.storage)
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),i<self.call.length(),ensures
         self.supplied(*layouts,i,out)))]
     pub(super) fn argument(&self, layouts: &impl Layouts, i: usize) -> Argument {
@@ -210,6 +225,7 @@ impl<'a> Instructions<'a> {
                 };
                 let callee = &self.plans[call.target.index()];
                 Effect::Invoke(Applied {
+                    adapter: self.source.adapter,
                     call,
                     caller: self.plan,
                     callee,

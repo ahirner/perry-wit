@@ -8,13 +8,31 @@ use crate::engine::{
     solve::{
         agenda::{Actual, Dispatch},
         body::{Branch, Effect},
-        issue::{Applied, Instructions},
+        issue::{Applied, CallWriter, Instructions},
         property::Provenance,
     },
 };
 use perry_mir::{self as mir, PlironResultExt, site::Wire};
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{builtin::op_interfaces::SymbolOpInterface, context::Context, op::Op};
+
+struct CallSite<'a> {
+    block: Block,
+    ctx: &'a mut Context,
+    functions: &'a Symbols,
+    args: Vec<pliron::value::Value>,
+}
+
+impl CallWriter for CallSite<'_> {
+    type Value = pliron::value::Value;
+
+    fn call(self, target: super::InstanceId, ty: pliron::r#type::TypeHandle) -> Self::Value {
+        let symbol = self.functions[target].op.get_symbol_name(self.ctx);
+        let op = mir::CallOp::new(self.ctx, symbol, self.args, vec![ty]).get_operation();
+        op.insert_at_back(self.block, self.ctx);
+        op.deref(self.ctx).get_result(0)
+    }
+}
 
 fn invoke(
     block: Block,
@@ -23,7 +41,6 @@ fn invoke(
     call: Applied<'_>,
     functions: &Symbols,
 ) -> Result<()> {
-    let target = &functions[call.call.target];
     if call.call.body.rest.is_some() {
         unimplemented!("collect remaining arguments")
     }
@@ -41,10 +58,12 @@ fn invoke(
         args.push(x);
     }
     let reply = call.reply(ctx);
-    let symbol = target.op.get_symbol_name(ctx);
-    let op = mir::CallOp::new(ctx, symbol, args, vec![reply.movement.source]).get_operation();
-    op.insert_at_back(block, ctx);
-    let result = op.deref(ctx).get_result(0);
+    let result = call.receive(CallSite {
+        block,
+        ctx,
+        functions,
+        args,
+    });
     let v = pack(block, ctx, result, reply.movement.target, reply.packing)?;
     let Place::Local(r) = reply.place else {
         return Err(Diagnostic::internal("nonlocal call result"));
