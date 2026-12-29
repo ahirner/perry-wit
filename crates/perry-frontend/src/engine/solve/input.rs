@@ -475,11 +475,7 @@ impl<'a, 'h> Input<'a, 'h> {
 
     fn update(&mut self, id: LocalId, head: Option<Register>) -> Register {
         let dst = self.access(id, Event::Update(head));
-        let number = self.body.constant(Ty::NUMBER, Provenance::Scalar);
-        self.body
-            .effects
-            .push(Effect::Copy(number, Place::Local(dst)));
-        number
+        self.body.update(dst)
     }
 
     fn operand(&mut self, e: &'h Expr, target: Ty) -> Result<Register> {

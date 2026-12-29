@@ -5,10 +5,18 @@ use super::{
     member::{Key, Member, Port},
     property::{Part, Property, Provenance, Value},
 };
-use crate::engine::relation::{LOCAL_LIMIT, Register};
+use crate::engine::relation::{LOCAL_LIMIT, Place, Register};
 use perry_input::{Access, MemberKey, Reference};
 
 impl Summary {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).requests@.len()<LOCAL_LIMIT,
+        ensures out==old(self).requests@.len()))]
+    pub(super) fn update(&mut self, dst: Register) -> Register {
+        let number = self.constant(Ty::NUMBER, Provenance::Scalar);
+        self.effects.push(Effect::Copy(number, Place::Local(dst)));
+        number
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).requests@.len()<LOCAL_LIMIT,ensures
         out==old(self).requests@.len(),final(self).requests@==old(self).requests@.push(Ty::OPEN),final(self).effects==old(self).effects,
         final(self).calls@==old(self).calls@.push(Call{callee,arguments,spread,receiver:None,result:out})))]
