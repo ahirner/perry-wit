@@ -359,17 +359,9 @@ impl Kernel {
             }
             id
         } else {
-            let mut actuals = Names::new();
             let external = groups[template.index()].1;
-            if external {
-                actuals.bind(world(group));
-            }
-            let key = Interface::observe(&mut self.rows, &tables.args, &mut actuals, 0, job, types);
+            let (key, mut actuals) = request(&mut self.rows, &tables.args, external, group, job, types);
             proof_decl! { assert(crate::packet::owned(old(self).rows,self.rows,job)); }
-            proof_decl! {
-                assert(key.rooted(actuals.objects@.len()));
-                key.widen(crate::packet::returns(tables.args@),actuals.objects@.len(),actuals.objects@.len());
-            }
             proof_decl! {let ghost captured=self.rows; let ghost names=actuals;}
             let id = self.enter(
                 code,
@@ -453,6 +445,30 @@ impl Kernel {
         }
         Some(())
     }
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(rows).valid(types),
+    ensures old(rows).steady(*final(rows)), old(rows).ready==final(rows).ready,
+        crate::packet::owned(*old(rows),*final(rows),job),
+        out.0.captures(*final(rows),out.1,args@,0,job),
+        out.0.fits(false,out.1.objects@.len()),
+        out.0.rooted(out.1.objects@.len())
+))]
+fn request(
+    rows: &mut Transfer,
+    args: &[(u32, Slot)],
+    external: bool,
+    group: usize,
+    job: Reader,
+    types: &TypeTable,
+) -> (Interface, Names) {
+    let mut actuals = Names::new();
+    if external {
+        actuals.bind(world(group));
+    }
+    let key = Interface::observe(rows, args, &mut actuals, 0, job, types);
+    proof_decl! {key.widen(crate::packet::returns(args@),actuals.objects@.len(),actuals.objects@.len());}
+    (key, actuals)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec),verus_spec(returns world(group)))]
