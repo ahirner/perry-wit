@@ -37,6 +37,8 @@ For a subset of HIR, direct calls and member effects reach a fixed point and sup
 
 | Scope | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
+| [Member addressing](root.rs) | R3 | Every register gets its addressing mode from the same closed storage decision as its typed handle. Possible absence, mixed tags and guarded storage exclude unconditional field offsets. | The layout builder supplies the handle. |
+| [Member instructions](root.rs) | R2 | A read uses its bound base. A write uses its bound receiver and value. Direct access requires a shared base and receiver, plain data and a matching kind of key. | The emitter has yet to consume these instructions. |
 | [Array capacity](native.rs) | R2 | A request succeeds exactly when it fits a signed 32-bit offset after an 8-byte header and rounding to 1,024 bytes. Capacity covers the request and at least doubles when possible. | Slots occupy 8 or 16 bytes. The allocator supplies the memory. |
 | [Dense arrays](../runtime/abi/src/layout/native.rs) | R2 | A known length or last index plus one qualifies exactly when 16-byte slots fit. Unknown extents fail. Overwrites keep the dense prefix, appends extend it by one, and gaps or `u32::MAX` require another path. | The frontend supplies bounds. The property store supplies the prefix and handles sparse writes. |
 | [String length](native.rs) | R2 | `prefix + count × width` succeeds exactly through 1,073,741,823 bytes or 536,870,888 UTF-16 units. | Callers supply the spans, repetition count and unit. |
@@ -141,6 +143,7 @@ These are checks on the named operations. The last column names the contract exp
 | `reusable` | Ignore a callee's allocation, double an incoming edge or refuse all sharing | Direct specialization and frame allocation |
 | `Summary::instantiate` | Route an output to its source or skip an effect | Call bindings |
 | `Decision::command` | Read instead of checking presence, exchange receiver and value or bypass a guard | Typed operations |
+| `FramePlan::member`, `Addressing::for_storage` | Swap base and receiver, change the assigned register, ignore absence or use fixed offsets for tagged data | Member instructions and addressing |
 | `Transfer::plan` | Substitute the list element slot for the result or omit WIT validation | Typed operations |
 | `Invocation::bind` | Skip an argument, bind both endpoints to the caller or exchange exception and escape | Call bindings |
 | `Dispatch::submit` | Cross two frames, suppress distinct inputs or drop a repeated result | Program closure |

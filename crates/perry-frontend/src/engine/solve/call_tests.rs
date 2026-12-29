@@ -47,7 +47,7 @@ fn recursive_set_includes_each_back_edge_once() {
             plans[0]
                 .registers
                 .iter()
-                .all(|d| d.access == crate::engine::types::Access::Pending)
+                .all(|d| d.site.access == crate::engine::types::Access::Pending)
         );
         assert!(graph.wave().is_empty());
         assert_eq!(graph.frames.targets, [id]);

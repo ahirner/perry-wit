@@ -281,7 +281,7 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
             changed.result.storage,
             perry_mir::SignatureType::Json.canonical(&ctx)
         );
-        assert_eq!(changed.registers[0].storage, changed.result.storage);
+        assert_eq!(changed.registers[0].site.storage, changed.result.storage);
         assert!(matches!(changed.result.route, Route::Validate(_)));
         assert!(matches!(changed.boundary, Some((_, Conversion::Adapt))));
     }
@@ -305,8 +305,39 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
         })
         .unwrap();
     let argument = &results[declared].registers[0];
-    assert_eq!(argument.access, Access::Guard(Ty::NUMBER));
-    assert_eq!(argument.storage, record.result.storage);
+    assert_eq!(argument.site.access, Access::Guard(Ty::NUMBER));
+    assert_eq!(argument.site.storage, record.result.storage);
+    for (i, expected) in [(1, Route::Native), (3, Route::General)] {
+        let adapter = &program.code[graph.frames.items[i].index()];
+        let field = adapter
+            .effects
+            .iter()
+            .find_map(|effect| match effect {
+                body::Effect::Access(m) => Some(*m),
+                _ => None,
+            })
+            .unwrap();
+        let write = results[i].member(field);
+        assert!(
+            matches!(write.command.operation,perry_mir::site::Operation::FieldSet(object,_,_) if object==InstanceId(i as u32).local(field.receiver))
+        );
+        assert_eq!(write.command.route, expected);
+    }
+    let body = &program.code[graph.frames.items[declared].index()];
+    let field = body
+        .effects
+        .iter()
+        .find_map(|effect| match effect {
+            body::Effect::Access(m) => Some(*m),
+            _ => None,
+        })
+        .unwrap();
+    let get = results[declared].member(field);
+    assert!(matches!(
+        get.command.operation,
+        perry_mir::site::Operation::FieldGet(_, member::Key::Fixed(property::Property::Field(_)))
+    ));
+    assert_eq!(get.command.route, Route::Native);
     let read = &results[2];
     let optional = types.union(&[Ty::NULL, Ty::STRING]);
     assert_eq!(read.result.route, Route::Validate(optional));

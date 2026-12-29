@@ -72,18 +72,19 @@ impl Transfer {
 }
 spec fn request(x:Ty)->Need {if x==Ty::OPEN {Need::Store} else {Need::Guest(x)}}
 spec fn requirement(x:Option<crate::root::Contract>)->Need {match x {Some(w)=>Need::Wit(w.result),None=>Need::Store}}
-spec fn chooses(log:History,i:Slot,t:&TypeTable,need:Need,free:Seq<bool>,lay:Lay,out:Site,kept:bool)->bool {
+spec fn chooses(log:History,i:Slot,t:&TypeTable,need:Need,free:Seq<bool>,lay:Lay,out:Site,a:Option<Addressing>,kept:bool)->bool {
     exists |d:crate::types::Decision| #[trigger] crate::index::selection(log,i,t,need,free,d,kept) &&
-        out.access==d.access && lay(d.storage,out.storage) && out.simulates()
+        out.access==d.access && lay(d.storage,out.storage) && out.simulates() &&
+        (a matches Some(view) ==> view==crate::root::addressing(d.storage))
 }
 impl Transfer {
     spec fn unique(self,i:Slot,y:Ty)->bool { crate::index::evidence(crate::index::published(self.index@,i)) matches Evidence::One(x) && x.ty==y }
-    spec fn planned(self,o:InstanceId,s:Seq<Ty>,t:&TypeTable,free:Seq<bool>,lay:Lay,v:Seq<Site>)->bool {
+    spec fn planned(self,o:InstanceId,s:Seq<Ty>,t:&TypeTable,free:Seq<bool>,lay:Lay,v:Seq<RegisterPlan>)->bool {
         s.len()==v.len() && forall |i:int| 0<=i<s.len() ==> {
             let candidate= #[trigger] v[i];
             let n=request(s[i]);
             let at=o.at(i as u32);
-            (exists |k:bool| #[trigger] chooses(self.index@,at,t,n,free,lay,candidate,k))
+            (exists |k:bool| #[trigger] chooses(self.index@,at,t,n,free,lay,candidate.site,Some(candidate.addressing),k))
         }
     }
     spec fn delivered(self,i:int,d:&Dispatch,free:Seq<bool>,lay:Lay,out:FramePlan)->bool {
@@ -92,8 +93,8 @@ impl Transfer {
         let at=Slot((i as u32,(u32::MAX-2) as u32));
         let el=Slot((i as u32,(u32::MAX-5) as u32));
         let n=requirement(c);
-        self.planned(InstanceId(i as u32),d.summary(i).requests@,t,free,lay,out.registers@) && (exists |k:bool,v:Site| {
-            &&& #[trigger] chooses(self.index@,at,t,n,free,lay,v,k)
+        out.owner==InstanceId(i as u32) && self.planned(out.owner,d.summary(i).requests@,t,free,lay,out.registers@) && (exists |k:bool,v:Site| {
+            &&& #[trigger] chooses(self.index@,at,t,n,free,lay,v,None,k)
             &&& out.result==v.command(at,Action::Cast,true)
             &&& out.result.operation==Operation::Alias(at)
             &&& match c {

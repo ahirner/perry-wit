@@ -58,7 +58,7 @@ use property::{Part, Property, Provenance};
 use events::Reader;
 checked!(worklist, "../crates/perry-mir/src/worklist.rs", "worklist.rs");
 use property::Value;
-checked!(root, "../crates/perry-frontend/src/engine/solve/root.rs");
+checked!(root, "../crates/perry-frontend/src/engine/solve/root.rs","root.rs");
 
 
 checked!(body, "../crates/perry-frontend/src/engine/solve/body.rs");

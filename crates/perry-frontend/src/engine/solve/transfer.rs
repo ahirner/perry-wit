@@ -4,7 +4,7 @@ use super::{
     fact::{Datum, Fact},
     index::{Evidence, Index},
     property::{Provenance, Value},
-    root::{Conversion, FramePlan},
+    root::{Addressing, Conversion, FramePlan, RegisterPlan},
 };
 
 use crate::engine::relation::Place;
@@ -168,9 +168,11 @@ impl Transfer {
                 proof_decl! {
                     assert(self.covers_writes(at,t,decision.storage.present));
                 }
+                let addressing = Addressing::for_storage(&decision.storage);
                 let site = Site::at(render(decision.storage)?, decision.access);
-                proof_decl! { assert(chooses(self.index@,at,t,need,free@,lay,site,_kept)); }
-                registers.push(site);
+                let plan = RegisterPlan { site, addressing };
+                proof_decl! { assert(chooses(self.index@,at,t,need,free@,lay,site,Some(addressing),_kept)); }
+                registers.push(plan);
             }
             let contract = summary.contract;
             let slot = owner.resolve(Place::Result);
@@ -184,7 +186,7 @@ impl Transfer {
                 assert(self.covers_writes(slot,t,result.storage.present));
             }
             let result = Site::at(render(result.storage)?, result.access);
-            proof_decl! { assert(chooses(self.index@,slot,t,need,free@,lay,result,kept)); }
+            proof_decl! { assert(chooses(self.index@,slot,t,need,free@,lay,result,None,kept)); }
             let boundary = match contract {
                 None => None,
                 Some(c) => {
@@ -209,6 +211,7 @@ impl Transfer {
                 }
             };
             plans.push(FramePlan {
+                owner,
                 registers,
                 result: result.command(slot, perry_mir::site::Action::Cast, true),
                 boundary,
