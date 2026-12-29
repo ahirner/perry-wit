@@ -123,6 +123,21 @@ pub(super) struct FramePlan {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl FramePlan {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.source==self.result.storage,
+        out.target==if self.result.storage==t.registers.integer {t.registers.number} else {self.result.storage}))]
+    pub(super) fn source_result(&self, t: &TypeTable) -> perry_mir::movement::Movement {
+        let source = self.result.storage;
+        let types = t.registers();
+        perry_mir::movement::Movement {
+            source,
+            target: if source == types.integer {
+                types.number
+            } else {
+                source
+            },
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(returns self.at_wire(port)))]
     pub(super) fn crossing(&self, port: Wire) -> Option<Crossing<Ty, Slot>> {
         match &self.boundary {

@@ -35,7 +35,9 @@ mod witnesses;
 
 pub use target::Target;
 
-pub use witnesses::{ExportDeclaration, ResourceClasses, SourceWitness, Witness, Witnesses};
+pub use witnesses::{
+    ExportDeclaration, ResourceClasses, SourceWitness, Witness, Witnesses, adapter_name,
+};
 
 fn call(name: &str, args: Vec<ast::ExprOrSpread>) -> ast::Expr {
     ast::Ident::new_no_ctxt(crate::source::module_binding_name(0, name).into(), DUMMY_SP)

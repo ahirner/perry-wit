@@ -27,7 +27,7 @@ pub(super) struct ModuleIndex<'h> {
 
 #[derive(Clone, Copy)]
 pub(super) struct Definition<'h> {
-    #[cfg(test)]
+    pub(super) asynchronous: bool,
     pub(super) name: &'h str,
     params: &'h [Param],
     pub(super) body: &'h [Stmt],
@@ -36,7 +36,7 @@ pub(super) struct Definition<'h> {
 impl<'h> ModuleIndex<'h> {
     pub(super) fn new(hir: &'h super::Bodies) -> Self {
         let init = Definition {
-            #[cfg(test)]
+            asynchronous: false,
             name: "<init>",
             params: &[],
             body: &hir.init,
@@ -55,7 +55,7 @@ impl<'h> ModuleIndex<'h> {
         Some(*slot.get_or_insert_with(|| {
             let id = TemplateId(u32::try_from(self.bodies.len()).expect("template limit"));
             self.bodies.push(Definition {
-                #[cfg(test)]
+                asynchronous: f.is_async,
                 name: &f.name,
                 params: &f.params,
                 body: &f.body,
@@ -86,7 +86,6 @@ impl<'h> ModuleIndex<'h> {
         self.bodies.get(i).copied()
     }
 
-    #[cfg(test)]
     pub(super) fn view(&self, id: TemplateId) -> &Definition<'h> {
         &self.bodies[id.index()]
     }
@@ -500,11 +499,12 @@ impl<'a, 'h> Input<'a, 'h> {
                 captures,
                 captures_this: false,
                 captures_new_target: false,
+                is_async,
                 ..
             } => {
                 return self.closure(
                     Definition {
-                        #[cfg(test)]
+                        asynchronous: *is_async,
                         name: "<closure>",
                         params,
                         body,

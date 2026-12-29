@@ -1,0 +1,196 @@
+//! The module owns all function symbols before any call is issued.
+mod execute;
+mod value;
+
+use super::{FramePlan, Idx, InstanceId, agenda::Dispatch, input::ModuleIndex};
+use crate::{ExportTarget, LoweredProgram, MAIN};
+use perry_input::{ExportDeclaration, Target, Witness, Witnesses};
+use perry_wit_diagnostics::{Diagnostic, Result};
+use pliron::{
+    builtin::{
+        op_interfaces::SingleBlockRegionInterface,
+        ops::{FuncOp, ModuleOp},
+        types::FunctionType,
+    },
+    context::Context,
+    identifier::Identifier,
+    op::Op,
+    r#type::TypeHandle,
+};
+
+fn symbol(name: String) -> Result<Identifier> {
+    Identifier::try_from(name)
+        .map_err(|e| Diagnostic::internal(format!("invalid MIR symbol {e:?}")))
+}
+
+#[derive(Clone, Copy)]
+enum Entry {
+    Initializer,
+    Command,
+    Adapter,
+    Guest,
+}
+
+struct Function {
+    op: FuncOp,
+    entry: Entry,
+    result: Option<TypeHandle>,
+}
+
+fn declare(
+    ctx: &mut Context,
+    module: &ModuleOp,
+    name: String,
+    entry: Entry,
+    params: Vec<TypeHandle>,
+    result: Option<TypeHandle>,
+    asynchronous: bool,
+) -> Result<Function> {
+    let signature = FunctionType::get(ctx, params, result.into_iter().collect());
+    let op = FuncOp::new(ctx, symbol(name)?, signature);
+    if asynchronous {
+        perry_mir::set_async(ctx, &op);
+    }
+    if matches!(entry, Entry::Adapter) {
+        perry_mir::set_exported(ctx, &op);
+    }
+    module.append_operation(ctx, op.get_operation(), 0);
+    Ok(Function { op, entry, result })
+}
+
+pub(super) fn module<'r>(
+    ctx: &mut Context,
+    d: Dispatch<'_>,
+    plans: &[FramePlan],
+    index: &ModuleIndex<'_>,
+    roots: Witnesses<'r, Target<InstanceId>>,
+) -> Result<LoweredProgram<'r>> {
+    let module = ModuleOp::new(ctx, symbol("perry".into())?);
+    let mut entries = roots
+        .iter()
+        .enumerate()
+        .filter_map(|(i, w)| match w {
+            Witness::Export(decl, Target::Function(id)) => Some((id, i, decl)),
+            _ => None,
+        })
+        .peekable();
+    let exported = entries.peek().is_some();
+    let mut functions = Vec::with_capacity(plans.len());
+    for plan in plans {
+        let i = plan.owner.index();
+        let k = d.frames.items[i].index();
+        let body = &d.code[k];
+        let f = if i == 0 {
+            if exported {
+                declare(
+                    ctx,
+                    &module,
+                    perry_mir::INITIALIZER.into(),
+                    Entry::Initializer,
+                    vec![],
+                    None,
+                    false,
+                )?
+            } else {
+                declare(
+                    ctx,
+                    &module,
+                    MAIN.into(),
+                    Entry::Command,
+                    vec![],
+                    Some(perry_mir::void_type(ctx)),
+                    true,
+                )?
+            }
+        } else if let Some((_, order, decl)) = entries.next_if(|(id, _, _)| **id == plan.owner) {
+            let call = &body.calls[0];
+            let guest = index.view(call.callee);
+            let (name, params, result) = match decl {
+                ExportDeclaration::Function(f, _) => {
+                    let (wire, _) = plan
+                        .boundary
+                        .as_ref()
+                        .ok_or_else(|| Diagnostic::internal("missing WIT signature"))?;
+                    (
+                        perry_input::adapter_name(order),
+                        wire.params.to_vec(),
+                        f.function.result.map(|_| wire.result),
+                    )
+                }
+                ExportDeclaration::Source(name) => (
+                    name.clone(),
+                    call.arguments
+                        .iter()
+                        .map(|&r| plan.registers[r as usize].site.storage)
+                        .collect(),
+                    Some(plan.source_result(d.types).target),
+                ),
+                ExportDeclaration::Destructor(_) => unimplemented!("resource destructor"),
+            };
+            declare(
+                ctx,
+                &module,
+                name,
+                Entry::Adapter,
+                params,
+                result,
+                guest.asynchronous,
+            )?
+        } else {
+            let params = body
+                .parameters
+                .iter()
+                .map(|&r| plan.registers[r as usize].site.storage)
+                .collect();
+            let name = format!("guest_{i}");
+            declare(
+                ctx,
+                &module,
+                name,
+                Entry::Guest,
+                params,
+                Some(plan.result.storage),
+                index.view(d.frames.items[i]).asynchronous,
+            )?
+        };
+        functions.push(f);
+    }
+    drop(entries);
+    for plan in plans {
+        execute::body(ctx, d, plans, plan, &functions)?;
+    }
+    let mut exports = Vec::with_capacity(roots.len());
+    for root in roots {
+        exports.push(match root {
+            Witness::Command(w) => {
+                let op = if exported {
+                    let f = declare(
+                        ctx,
+                        &module,
+                        MAIN.into(),
+                        Entry::Command,
+                        vec![],
+                        Some(perry_mir::void_type(ctx)),
+                        true,
+                    )?;
+                    value::empty_command(ctx, &f.op);
+                    f.op
+                } else {
+                    functions[0].op.clone()
+                };
+                ExportTarget::Command(op, w)
+            }
+            Witness::Export(decl, Target::Function(id)) => {
+                let op = functions[id.index()].op.clone();
+                let (wit, annotations, source) = match decl {
+                    ExportDeclaration::Function(w, spans) => (Some(w), spans, None),
+                    ExportDeclaration::Source(s) => (None, Vec::new(), Some(s)),
+                    ExportDeclaration::Destructor(_) => unimplemented!("resource destructor"),
+                };
+                ExportTarget::Function(op, wit, annotations, source)
+            }
+            _ => unimplemented!("resource method"),
+        });
+    }
+    Ok(LoweredProgram { module, exports })
+}

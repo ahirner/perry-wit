@@ -27,7 +27,17 @@ impl Summary {
                 v.extend_from_slice(t.ty_slice(c.params));
                 v
             }
-            None => vec![Ty::DYNAMIC; body.parameters.len()],
+            None => {
+                let mut v = Vec::with_capacity(body.parameters.len());
+                #[cfg_attr(verus_keep_ghost, verus_spec(invariant v@==params(None,t,body).take(i as int)))]
+                for i in 0..body.parameters.len() {
+                    let k = body.parameters[i] as usize;
+                    let ty = body.requests[k];
+                    v.push(if ty == Ty::OPEN { Ty::DYNAMIC } else { ty });
+                    proof_decl! { assert(v@ =~= params(None,t,body).take(i+1)); }
+                }
+                v
+            }
         };
         let arity = inputs.len();
         proof_decl! { assert(inputs@ =~= params(contract,t,body)); let ghost params=inputs@; }

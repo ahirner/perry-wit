@@ -12,7 +12,10 @@ use wit_parser::{Resolve, WorldId, WorldKey};
 
 pub enum ExportDeclaration<'r> {
     Source(String),
-    Function(WorldFunction<'r>, Vec<Option<Span>>),
+    Function(
+        WorldFunction<'r>,
+        Vec<Option<perry_wit_diagnostics::SourceSpan>>,
+    ),
     Destructor(String),
 }
 
@@ -74,7 +77,7 @@ pub(crate) struct Exports<'r> {
     pub(crate) resources: ResourceClasses<crate::source::ClassId>,
 }
 
-pub(crate) fn adapter_name(export: usize) -> String {
+pub fn adapter_name(export: usize) -> String {
     format!("export_adapter_{export}")
 }
 
@@ -412,7 +415,11 @@ pub(super) fn resolve<'a, 'r>(
         }
         roots.witnesses.push(match target {
             Some(target) => {
-                Witness::Export(ExportDeclaration::Function(entry, annotations), target)
+                let spans = annotations
+                    .into_iter()
+                    .map(|span| span.and_then(|s| locations.span(s)))
+                    .collect();
+                Witness::Export(ExportDeclaration::Function(entry, spans), target)
             }
             None => Witness::Command(entry),
         });

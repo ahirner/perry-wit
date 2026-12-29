@@ -11,7 +11,7 @@ pub mod wit;
 pub use binding::Binding;
 pub use hir_compat::{
     Access, ExportDeclaration, MemberKey, Reference, ResourceClasses, SourceWitness, Target,
-    Witness, Witnesses,
+    Witness, Witnesses, adapter_name,
 };
 pub use source::{
     Bodies, ClassHome, ClassId, LiteralShapes, LocalDeclaration, SourceModule, normalize,

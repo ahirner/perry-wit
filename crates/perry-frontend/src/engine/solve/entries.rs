@@ -69,15 +69,3 @@ impl Program<'_, '_> {
         Ok(graph.frames.allocate(id))
     }
 }
-
-impl Kernel {
-    pub(super) fn guarded_roots<'r>(
-        self,
-        roots: Witnesses<'r, Target<InstanceId>>,
-    ) -> Result<Witnesses<'r, Target<TemplateId>>> {
-        roots
-            .into_iter()
-            .map(|w| w.try_map(|_, target| target.try_map(|id| Ok(self.frames.items[id.index()]))))
-            .collect()
-    }
-}

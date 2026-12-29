@@ -5,6 +5,7 @@ mod arithmetic;
 mod bindings;
 mod body;
 mod dependencies;
+mod emit;
 mod entries;
 mod events;
 mod fact;
@@ -38,20 +39,11 @@ use events::Reader;
 use input::ModuleIndex;
 use kernel::Kernel;
 use perry_hir::types::LocalId;
-use perry_input::{Bodies, ClassId, SourceModule, SourceWitness, Witnesses};
+use perry_input::{Bodies, ClassId, SourceModule, SourceWitness};
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::context::Context;
 use property::{Provenance, Value};
 use root::{Contract, FramePlan};
-
-enum Closed<'a, 'r> {
-    Specialized(
-        &'a Kernel,
-        Witnesses<'r, perry_input::Target<InstanceId>>,
-        Vec<FramePlan>,
-    ),
-    Guarded(Witnesses<'r, perry_input::Target<TemplateId>>),
-}
 
 struct Program<'h, 'a> {
     ctx: &'a Context,
@@ -82,11 +74,20 @@ pub(crate) fn analyze<'r>(
     let mut program = Program::new(ctx, &source.bodies, &mut types);
     let mut graph = Kernel::default();
     let roots = program.seed(&mut graph, witnesses, resources)?;
-    let closed = match program.close(&mut graph)? {
-        kernel::Closure::Guarded => Closed::Guarded(graph.guarded_roots(roots)?),
-        kernel::Closure::Specialized(results) => Closed::Specialized(&graph, roots, results),
+    let plans = match program.close(&mut graph)? {
+        kernel::Closure::Guarded => unimplemented!("emit widened recursive components"),
+        kernel::Closure::Specialized(plans) => plans,
     };
-    program.emit(closed)
+    let Program { index, code, .. } = program;
+    let frames = graph.frames;
+    drop(graph.rows);
+    drop(graph.agenda);
+    let dispatch = agenda::Dispatch {
+        frames: &frames,
+        code: &code,
+        types: &types,
+    };
+    emit::module(ctx, dispatch, &plans, &index, roots)
 }
 
 impl<'h> Program<'h, '_> {
@@ -102,9 +103,5 @@ impl<'h> Program<'h, '_> {
             self.code.push(body);
         }
         Ok(graph.frames.allocate(template))
-    }
-
-    fn emit<'r>(self, _closed: Closed<'_, 'r>) -> Result<crate::LoweredProgram<'r>> {
-        unimplemented!("select typed MIR sites from closed facts")
     }
 }
