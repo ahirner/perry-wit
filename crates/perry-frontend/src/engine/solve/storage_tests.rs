@@ -414,7 +414,14 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
         dst.inc=()=>++n;
         dst.read=()=>n;
     }
-    const box={};install(box);
+    function publish(dst:any, flag:boolean) {
+        let n=1;
+        dst.inc=()=>++n;
+        dst.read=()=>n;
+        if(flag) return dst;
+        return n;
+    }
+    const box={};install(box);publish({},false);
     values();outer();repeated();hoisted();pair(true);local();later();ref();loop();early();child();given();
     "#;
     let files = Default::default();
@@ -469,26 +476,44 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
     assert_eq!(find("child").0.mode, Mode::Shared);
     assert!(matches!(find("given").0.mode, Mode::Owner(_)));
     assert_eq!(find("install").0.mode, Mode::Shared);
+    assert_eq!(find("publish").0.mode, Mode::Shared);
 
-    let local = graph
-        .frames
-        .items
-        .iter()
-        .position(|&id| program.index.view(id).name == "local")
-        .unwrap();
-    let owner = frames[local].owner;
-    let summary = &program.code[graph.frames.items[local].index()];
-    let observer = summary.bindings[0].observers[1];
-    let body::Effect::Allocate(read, _) = summary.effects[observer.allocation as usize] else {
-        panic!()
-    };
-    let retained = member::Port::Write(owner.local(read));
     let property = property::Selector::Member(property::Part::Data, property::Property::Any);
-    assert!(graph.wave().is_empty());
-    graph.access(program.types, member::Object::Exposed, property, retained);
-    let wave = graph.wave();
-    assert!(wave.contains(&Reader::Body(owner)));
-    assert!(!wave.contains(&Reader::Body(frames[0].owner)));
-    graph.access(program.types, member::Object::Exposed, property, retained);
-    assert!(graph.wave().is_empty());
+    let mut changed = Vec::new();
+    for name in ["local", "pair"] {
+        let i = graph
+            .frames
+            .items
+            .iter()
+            .position(|&id| program.index.view(id).name == name)
+            .unwrap();
+        let owner = frames[i].owner;
+        let summary = &program.code[graph.frames.items[i].index()];
+        let observer = summary.bindings[0].observers[1];
+        let body::Effect::Allocate(read, _) = summary.effects[observer.allocation as usize] else {
+            panic!()
+        };
+        let retained = member::Port::Write(owner.local(read));
+        assert!(graph.wave().is_empty());
+        graph.access(program.types, member::Object::Exposed, property, retained);
+        let wave = graph.wave();
+        assert!(wave.contains(&Reader::Body(owner)));
+        assert_eq!(
+            wave.contains(&Reader::Body(frames[0].owner)),
+            name == "pair"
+        );
+        graph.access(program.types, member::Object::Exposed, property, retained);
+        assert!(graph.wave().is_empty());
+        changed.push(i);
+    }
+    let dispatch = agenda::Dispatch {
+        frames: &graph.frames,
+        types: program.types,
+        code: &program.code,
+    };
+    let mut layouts = crate::engine::layout::Layouts::new(&ctx, program.types);
+    let updated = graph.rows.plan(&dispatch, |s| layouts.resolve(s)).unwrap();
+    for i in changed {
+        assert_eq!(updated[i].captures[0].mode, Mode::Shared);
+    }
 }

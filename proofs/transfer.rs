@@ -44,10 +44,10 @@ impl Transfer {
     /// A frame may keep a plan only while every candidate retains the same permissions.
     spec fn invalidates(self,z:Self,t:&TypeTable)->bool {
         use crate::member::Object::Local;
-        use crate::index::local;
+        use crate::index::lifetime;
         &&& forall |o:crate::relation::OriginId| o.0.0<self.observing ==>
             #[trigger] z.ready@.contains(Reader::Body(InstanceId(o.0.0))) ||
-            local(self.index@,Local(o),t)==local(z.index@,Local(o),t)
+            lifetime(self.index@,Local(o),t)==lifetime(z.index@,Local(o),t)
         &&& forall |i:Slot| i.0.0<self.observing && i.0.1!=u32::MAX ==>
             #[trigger] z.ready@.contains(Reader::Body(InstanceId(i.0.0))) ||
             (forall |s:Storage| #[trigger] crate::index::retains(self.index@,i,t,s)==crate::index::retains(z.index@,i,t,s))
@@ -87,7 +87,7 @@ impl Transfer {
         let el=Slot((i as u32,(u32::MAX-5) as u32));
         let n=requirement(c);
         &&& out.captures@.len()==d.summary(i).bindings@.len()
-        &&& forall |j:int| 0<=j<out.captures@.len() ==> d.summary(i).bindings@[j].selects(self.index@,t,out.owner,d.summary(i).exposure,#[trigger] out.captures@[j])
+        &&& forall |j:int| 0<=j<out.captures@.len() ==> d.summary(i).bindings@[j].selects(self.index@,t,out.owner,#[trigger] out.captures@[j])
         &&& out.owner==InstanceId(i as u32) && self.planned(out.owner,d.summary(i).requests@,t,lay,out.registers@) && (exists |k:bool,v:RegisterPlan| {
             &&& #[trigger] chooses(self.index@,at,t,n,lay,v,k)
             &&& out.result==v.site.command(at,Action::Cast,true)

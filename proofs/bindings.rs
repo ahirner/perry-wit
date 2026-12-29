@@ -18,12 +18,11 @@ impl Binding {
         &&& self.observers@ =~= observers(h)
         &&& self.repeated == h.any(|e:Event|e matches Event::Observe(_,true))
     }
-    spec fn confined(self,p:Seq<crate::fact::Fact>,t:&TypeTable,f:InstanceId,n:int)->bool {
-        forall |i:int| 0<=i<n ==> crate::index::local(p,Object::Local(OriginId((f.0,#[trigger] self.observers@[i].allocation))),t)
+    spec fn confined(self,p:Seq<crate::fact::Fact>,t:&TypeTable,f:InstanceId,n:int,returns:bool)->bool {
+        forall |i:int| 0<=i<n ==> crate::index::local(p,Object::Local(OriginId((f.0,#[trigger] self.observers@[i].allocation))),t,returns)
     }
     spec fn delay(self,p:Seq<crate::fact::Fact>,t:&TypeTable,f:InstanceId,n:int)->bool {
-        self.owns(n) && forall |i:int| 0<=i<n ==>
-            crate::index::until_return(p,Object::Local(OriginId((f.0,#[trigger] self.observers@[i].allocation))),t)
+        self.owns(n) && self.confined(p,t,f,n,false)
     }
     spec fn constant(self,n:int)->bool {
         self.initialized && !self.uses.writes && forall |i:int| 0<=i<n ==> !(#[trigger] self.observers@[i]).uses.writes
@@ -31,10 +30,10 @@ impl Binding {
     spec fn owns(self,n:int)->bool {
         !self.repeated && forall |i:int| 0<=i<n ==> !(#[trigger] self.observers@[i]).uses.passes
     }
-    pub(super) closed spec fn selects(self,p:Seq<crate::fact::Fact>,t:&TypeTable,f:InstanceId,x:Exposure,c:Capture)->bool {
+    pub(super) closed spec fn selects(self,p:Seq<crate::fact::Fact>,t:&TypeTable,f:InstanceId,c:Capture)->bool {
         let n=self.observers@.len() as int;
         let stable=self.constant(n);
-        let local=self.confined(p,t,f,n);
+        let local=self.confined(p,t,f,n,true);
         let unique=self.owns(n) && n==1;
         &&& c.slot==self.slot && c.scope==self.scope && c.simulates()
         &&& (c.mode is Snapshot)==(n>0 && stable)

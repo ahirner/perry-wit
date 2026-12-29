@@ -1,6 +1,6 @@
 use super::{
     InstanceId, TypeTable,
-    index::{Checks, Index},
+    index::{Index, Lifetimes},
     member::Object,
 };
 use crate::engine::relation::{OriginId, Register};
@@ -26,14 +26,6 @@ pub(super) struct Binding {
     pub(super) uses: Uses,
     pub(super) repeated: bool,
     pub(super) observers: Vec<Observer>,
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub(super) enum Exposure {
-    #[default]
-    Internal,
-    Return(Register),
-    Unrestricted,
 }
 
 #[derive(Clone, Copy)]
@@ -106,27 +98,30 @@ impl Binding {
         self.slot
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires index.valid(t),checks.lifetimes(*index,t),
-        ensures self.selects(index@,t,frame,exposure,out)))]
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires index.valid(t),checks.valid(*index,t),
+        ensures self.selects(index@,t,frame,out)))]
     pub(super) fn select(
         &self,
         frame: InstanceId,
-        exposure: Exposure,
         index: &Index,
-        checks: &Checks,
+        checks: &Lifetimes,
         t: &TypeTable,
     ) -> Capture {
         let mut local = true;
+        let mut deferred = true;
         let mut stable = self.initialized && !self.uses.writes;
         let mut inline = !self.repeated;
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            local==self.confined(index@,t,frame,i as int),
+            local==self.confined(index@,t,frame,i as int,true),
+            deferred==self.confined(index@,t,frame,i as int,false),
             stable==self.constant(i as int),inline==self.owns(i as int)
         ))]
         for i in 0..self.observers.len() {
             let observer = self.observers[i];
             let object = Object::Local(OriginId((frame.0, observer.allocation)));
-            local &= index.confined(object, checks, t);
+            let (confined, until_return) = index.lifetime(object, checks, t);
+            local &= confined;
+            deferred &= until_return;
             stable &= !observer.uses.writes;
             inline &= !observer.uses.passes;
         }
@@ -138,7 +133,7 @@ impl Binding {
             Mode::Frame
         } else if inline && self.observers.len() == 1 {
             Mode::Owner(self.observers[0].allocation)
-        } else if matches!(exposure, Exposure::Return(_)) {
+        } else if inline && deferred {
             Mode::OnEscape
         } else {
             Mode::Shared

@@ -1,7 +1,7 @@
 use super::body::Effect;
 use super::{
     HashMap, Idx, LocalId, TemplateId, Ty, TypeTable,
-    bindings::{Binding, Event, Exposure, Observer},
+    bindings::{Binding, Event, Observer},
     body::Summary,
     member::{Key, Port},
     property::{Property, Provenance},
@@ -106,8 +106,6 @@ struct Input<'a, 'h> {
     locals: HashMap<LocalId, Local>,
     closures: HashMap<Register, TemplateId>,
     loops: usize,
-    returning: bool,
-    branches: usize,
 }
 
 impl Local {
@@ -130,8 +128,6 @@ impl<'a, 'h> Input<'a, 'h> {
             locals: HashMap::default(),
             closures: HashMap::default(),
             loops: 0,
-            returning: false,
-            branches: 0,
         }
     }
 
@@ -180,15 +176,7 @@ impl<'a, 'h> Input<'a, 'h> {
     }
 
     fn access(&mut self, id: LocalId, event: Event) -> Register {
-        let local = self.local(id);
-        let at = local.binding.record(event);
-        if matches!(event, Event::Read | Event::Update(_))
-            && local.target.is_some()
-            && !self.returning
-        {
-            self.body.exposure = Exposure::Unrestricted;
-        }
-        at
+        self.local(id).binding.record(event)
     }
 
     fn closure(&mut self, view: Definition<'h>, captures: &[LocalId]) -> Result<Register> {
@@ -294,32 +282,7 @@ impl<'a, 'h> Input<'a, 'h> {
                     self.expr(e)?;
                 }
                 Stmt::Return(value, _) => {
-                    self.returning = self.branches > 0
-                        && self.loops == 0
-                        && match value {
-                            Some(Expr::LocalGet(_)) => true,
-                            Some(Expr::Object(fields)) => {
-                                fields.iter().all(|(_, v)| matches!(v, Expr::LocalGet(_)))
-                            }
-                            Some(Expr::New {
-                                class_name,
-                                args,
-                                cap_args_appended: 0,
-                                ..
-                            }) => {
-                                self.index.literals.fields(class_name, args.len()).is_some()
-                                    && args.iter().all(|v| matches!(v, Expr::LocalGet(_)))
-                            }
-                            _ => false,
-                        };
                     let source = self.optional(value.as_ref())?;
-                    if self.returning {
-                        self.body.exposure = match self.body.exposure {
-                            Exposure::Internal => Exposure::Return(source),
-                            _ => Exposure::Unrestricted,
-                        };
-                    }
-                    self.returning = false;
                     self.body.effects.push(Effect::Copy(source, Place::Result));
                     return Ok(true);
                 }
@@ -336,10 +299,8 @@ impl<'a, 'h> Input<'a, 'h> {
                     else_branch,
                 } => {
                     self.expr(condition)?;
-                    self.branches += 1;
                     let a = self.block(then_branch)?;
                     let b = self.block(else_branch.as_deref().unwrap_or_default())?;
-                    self.branches -= 1;
                     if a && b {
                         return Ok(true);
                     }

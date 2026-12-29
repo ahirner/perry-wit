@@ -28,6 +28,11 @@ pub(super) struct Resolved {
 pub(super) type Handles = HashMap<(u32, u32), Resolved>;
 
 type Bucket = ((u32, u32), u64);
+pub(super) struct Lifetimes {
+    confined: Vec<bool>,
+    deferred: Vec<bool>,
+}
+
 pub(super) struct Checks {
     arms: Vec<Ty>,
     kept: Vec<bool>,
@@ -55,7 +60,7 @@ pub(super) enum Node {
 pub(super) enum Query {
     Layout,
     Changed(usize),
-    Escape,
+    Escape(bool),
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -69,11 +74,13 @@ impl Node {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(returns exposed(self)))]
-    fn exposed(self) -> bool {
+    #[cfg_attr(verus_keep_ghost,verus_spec(returns visible(self,returns)))]
+    fn exposed(self, returns: bool) -> bool {
         match self {
             Self::Object(o) => matches!(o, Object::Exposed),
-            Self::Slot(i) => u32::MAX - 4 <= i.0.1 && i.0.1 <= u32::MAX - 2,
+            Self::Slot(i) => {
+                u32::MAX - 4 <= i.0.1 && i.0.1 <= u32::MAX - if returns { 2 } else { 3 }
+            }
         }
     }
 
@@ -320,7 +327,7 @@ impl Index {
           rescan(start as nat,final(self)@.len(),frames,final(self).reads().len()-old(self).reads().len()),
           forall |o:crate::relation::OriginId| o.0.0<frames ==>
             #[trigger] final(ready)@.contains(Reader::Body(InstanceId(o.0.0))) ||
-            local(old(self)@.take(start as int),Object::Local(o),t)==local(old(self)@,Object::Local(o),t),
+            lifetime(old(self)@.take(start as int),Object::Local(o),t)==lifetime(old(self)@,Object::Local(o),t),
           forall |i:Slot| i.0.0<frames && i.0.1!=u32::MAX ==>
              #[trigger] final(ready)@.contains(Reader::Body(InstanceId(i.0.0))) ||
              (forall |s:Storage| #[trigger] retains(old(self)@.take(start as int),i,t,s)==retains(old(self)@,i,t,s))
@@ -376,21 +383,23 @@ impl Index {
             }
             assert forall |o:crate::relation::OriginId| o.0.0<frames &&
                 !(#[trigger] ready@.contains(Reader::Body(InstanceId(o.0.0))))
-                implies local(p.take(start as int),Object::Local(o),t)==local(p,Object::Local(o),t) by {
-                steady_lifetime(p,t,start as int,clean,Object::Local(o));
+                implies lifetime(p.take(start as int),Object::Local(o),t)==lifetime(p,Object::Local(o),t) by {
+                steady_lifetime(p,t,start as int,clean,Object::Local(o),true);
+                steady_lifetime(p,t,start as int,clean,Object::Local(o),false);
             }
         }
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),
         ensures final(self).valid(t),old(self)@==final(self)@,forall |c:Checks| #[trigger] c.current(*old(self),t) ==> c.current(*final(self),t),
+            old(self).same(*final(self)),
             !(query is Layout) ==> old(self).probes()==final(self).probes(),
            out.1@.len()<=old(self)@.len(),
            !(query is Layout) ==> final(self).reads().len()==old(self).reads().len()+old(self)@.len(),
            match query {
               Query::Layout=>out.0.current(*final(self),t),
               Query::Changed(k)=>out.0.clean(*final(self),t,k,out.1@),
-              Query::Escape=>out.0.lifetimes(*final(self),t)
+              Query::Escape(_)=>out.0.solves(*old(self),t,query)
            }
     ))]
     pub(super) fn check(&mut self, t: &TypeTable, query: Query) -> (Checks, Vec<usize>) {
@@ -422,7 +431,7 @@ impl Index {
             let fresh = match query {
                 Query::Changed(k) => i >= k,
                 Query::Layout => false,
-                Query::Escape => source.exposed(),
+                Query::Escape(returns) => source.exposed(returns),
             };
             if fresh {
                 graph.constrain(at, false);
@@ -439,7 +448,7 @@ impl Index {
             if !matches!(query, Query::Layout) {
                 graph.require(next, at);
             }
-            if matches!(query, Query::Escape) {
+            if matches!(query, Query::Escape(_)) {
                 if let (Node::Object(Object::Local(receiver)), Node::Slot(value)) = (source, target)
                 {
                     graph.constrain(next, receiver.0.0 == value.0.0);
@@ -468,21 +477,37 @@ impl Index {
         (checks, changed)
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(_t),checks.lifetimes(*self,_t),
-        ensures out==local(self@,o,_t)))]
-    pub(super) fn confined(&self, o: Object, checks: &Checks, _t: &TypeTable) -> bool {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),ensures
+        final(self).valid(t),old(self)@==final(self)@,out.valid(*final(self),t),
+        forall |c:Checks| #[trigger] c.current(*old(self),t) ==> c.current(*final(self),t),
+        final(self).reads().len()==old(self).reads().len()+2*old(self)@.len()))]
+    pub(super) fn lifetimes(&mut self, t: &TypeTable) -> Lifetimes {
+        Lifetimes {
+            confined: self.check(t, Query::Escape(true)).0.kept,
+            deferred: self.check(t, Query::Escape(false)).0.kept,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(_t),checks.valid(*self,_t),
+        ensures out==lifetime(self@,o,_t)))]
+    pub(super) fn lifetime(&self, o: Object, checks: &Lifetimes, _t: &TypeTable) -> (bool, bool) {
         proof_decl! {
             let ghost x=Node::Object(o);
-            reflects(self@,_t,self.positions@,checks.kept@,Query::Escape,x);
-            trace(self@,_t,Query::Escape,x);
+            reflects(self@,_t,self.positions@,checks.confined@,Query::Escape(true),x);
+            trace(self@,_t,Query::Escape(true),x);
+            reflects(self@,_t,self.positions@,checks.deferred@,Query::Escape(false),x);
+            trace(self@,_t,Query::Escape(false),x);
         }
         let xs = lookup(&self.positions, o.writers());
-        !xs.is_empty() && checks.kept[xs[0]]
+        match xs.first() {
+            Some(&i) => (checks.confined[i], checks.deferred[i]),
+            None => (false, false),
+        }
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),old(checks).current(*old(self),t),
         ensures final(self).valid(t),old(self)@==final(self)@,final(checks).current(*final(self),t),
-            forall |c:Checks| #[trigger] c.lifetimes(*old(self),t) ==> c.lifetimes(*final(self),t),out==evidence(published(old(self)@,slot))))]
+            forall |c:Lifetimes| #[trigger] c.valid(*old(self),t) ==> c.valid(*final(self),t),out==evidence(published(old(self)@,slot))))]
     pub(super) fn elements(&mut self, slot: Slot, t: &TypeTable, checks: &mut Checks) -> Evidence {
         self.entries
             .gather(&self.positions, slot, t, &mut checks.arms)
@@ -501,7 +526,7 @@ impl Index {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).valid(t),old(checks).current(*old(self),t),
         shared(old(handles),old(self)@,t,layouts(*old(render))),forall |s|(*old(render)).requires((s,)),
         ensures final(self).valid(t),old(self)@==final(self)@,final(checks).current(*final(self),t),
-            forall |c:Checks| #[trigger] c.lifetimes(*old(self),t) ==> c.lifetimes(*final(self),t),
+            forall |c:Lifetimes| #[trigger] c.valid(*old(self),t) ==> c.valid(*final(self),t),
             *final(render)==*old(render),shared(&*final(handles),old(self)@,t,layouts(*old(render))),
             match out {
                 Ok((e,plan,kept))=>e==evidence(published(old(self)@,slot)) && chooses(old(self)@,slot,t,need,layouts(*old(render)),plan,kept),

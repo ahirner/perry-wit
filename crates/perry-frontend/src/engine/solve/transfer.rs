@@ -142,11 +142,11 @@ impl Transfer {
             self.observing = d.frames.items.len();
         }
         let mut checks = self.index.check(t, Query::Layout).0;
-        let mut lifetimes: Option<super::index::Checks> = None;
+        let mut lifetimes: Option<super::index::Lifetimes> = None;
         let mut handles = super::index::Handles::default();
         let mut plans = Vec::with_capacity(d.frames.items.len());
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            shared(&handles,self.index@,t,lay),checks.current(self.index,t),lifetimes matches Some(l) ==> l.lifetimes(self.index,t),render==f,old(self).handoff(*self,d,lay,plans@),plans@.len()==i
+            shared(&handles,self.index@,t,lay),checks.current(self.index,t),lifetimes matches Some(l) ==> l.valid(self.index,t),render==f,old(self).handoff(*self,d,lay,plans@),plans@.len()==i
         ))]
         for i in 0..d.frames.items.len() {
             let owner = InstanceId(i as u32);
@@ -154,7 +154,7 @@ impl Transfer {
             let requests = &summary.requests;
             let mut registers = Vec::with_capacity(requests.len());
             #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-                shared(&handles,self.index@,t,lay),checks.current(self.index,t),lifetimes matches Some(l) ==> l.lifetimes(self.index,t),render==f,old(self).handoff(*self,d,lay,plans@),
+                shared(&handles,self.index@,t,lay),checks.current(self.index,t),lifetimes matches Some(l) ==> l.valid(self.index,t),render==f,old(self).handoff(*self,d,lay,plans@),
                 old(self).planned(owner,requests@.take(j as int),t,lay,registers@),registers@.len()==j
             ))]
             for j in 0..requests.len() {
@@ -206,20 +206,15 @@ impl Transfer {
             };
             let mut captures = Vec::with_capacity(summary.bindings.len());
             if !summary.bindings.is_empty() && lifetimes.is_none() {
-                lifetimes = Some(self.index.check(t, Query::Escape).0);
+                lifetimes = Some(self.index.lifetimes(t));
             }
             #[cfg_attr(verus_keep_ghost,verus_spec(invariant
                 captures@.len()==j,
-                forall |k:int| 0<=k<j ==> summary.bindings@[k].selects(self.index@,t,owner,summary.exposure,#[trigger] captures@[k])
+                forall |k:int| 0<=k<j ==> summary.bindings@[k].selects(self.index@,t,owner,#[trigger] captures@[k])
             ))]
             for j in 0..summary.bindings.len() {
-                let plan = summary.bindings[j].select(
-                    owner,
-                    summary.exposure,
-                    &self.index,
-                    lifetimes.as_ref().unwrap(),
-                    t,
-                );
+                let plan =
+                    summary.bindings[j].select(owner, &self.index, lifetimes.as_ref().unwrap(), t);
                 captures.push(plan);
             }
             plans.push(FramePlan {

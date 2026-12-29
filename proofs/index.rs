@@ -131,7 +131,6 @@ spec fn dependency(f:Fact)->Option<Node> {
         _=>None,
     }
 }
-spec fn exposed(n:Node)->bool { visible(n,true) }
 spec fn visible(n:Node,returns:bool)->bool {
     use crate::relation::Place;
     match n {
@@ -156,8 +155,8 @@ spec fn conflict(p:Row,t:&TypeTable,f:Fact)->bool {
 spec fn respects(p:Row,t:&TypeTable,k:int,q:Query,v:Policy)->bool {
     let a=p[k];
     owner(a) matches Some(x) ==> match q {
-        Query::Escape=>{
-            &&& exposed(x) ==> !v(x)
+        Query::Escape(returns)=>{
+            &&& visible(x,returns) ==> !v(x)
             &&& crosses(a) ==> !v(dependency(a).unwrap())
             &&& (dependency(a) matches Some(y) && v(y)) ==> v(x)
         },
@@ -181,11 +180,10 @@ pub(super) closed spec fn reachable(p:Row,i:Slot,t:&TypeTable)->bool {
     feasible(p,t,Query::Layout,Node::Slot(i))
 }
 #[verifier::opaque]
-pub(super) closed spec fn reasons(p:Row,t:&TypeTable,q:Query)->crate::law::Rule<Node> { causes(p,t,q,true) }
-spec fn causes(p:Row,t:&TypeTable,q:Query,returns:bool)->crate::law::Rule<Node> {
+pub(super) closed spec fn reasons(p:Row,t:&TypeTable,q:Query)->crate::law::Rule<Node> {
     |x:Node,y:Option<Node>| exists |k:int| 0<=k<p.len() && {
         let f=#[trigger] p[k];
-        if q is Escape {
+        if let Query::Escape(returns)=q {
             match y {
                 Some(_)=>owner(f)==y && dependency(f)==Some(x),
                 None=>(owner(f)==Some(x) && visible(x,returns)) || (crosses(f) && dependency(f)==Some(x)),
@@ -198,11 +196,11 @@ spec fn causes(p:Row,t:&TypeTable,q:Query,returns:bool)->crate::law::Rule<Node> 
         }
     }
 }
-pub(super) closed spec fn until_return(p:Row,o:Object,t:&TypeTable)->bool {
-    active(p,Node::Object(o)) && !crate::law::blocked(causes(p,t,Query::Escape,false),Node::Object(o))
+pub(super) closed spec fn local(p:Row,o:Object,t:&TypeTable,returns:bool)->bool {
+    active(p,Node::Object(o)) && !crate::law::blocked(reasons(p,t,Query::Escape(returns)),Node::Object(o))
 }
-pub(super) closed spec fn local(p:Row,o:Object,t:&TypeTable)->bool {
-    active(p,Node::Object(o)) && !crate::law::blocked(reasons(p,t,Query::Escape),Node::Object(o))
+pub(super) open spec fn lifetime(p:Row,o:Object,t:&TypeTable)->(bool,bool) {
+    (local(p,o,t,true),local(p,o,t,false))
 }
 proof fn trace(p:Row,t:&TypeTable,q:Query,x:Node)
     requires !(q is Changed)
@@ -217,7 +215,7 @@ proof fn trace(p:Row,t:&TypeTable,q:Query,x:Node)
                 if let Some(a)=crate::index::owner(p[k]) {
                     assert(r(a,None) ==> !m(a));
                     if let Some(b)=dependency(p[k]) {
-                        assert(if q is Escape { r(b,Some(a)) } else {r(a,Some(b))});
+                        assert(if let Query::Escape(returns)=q { r(b,Some(a)) } else {r(a,Some(b))});
                         assert(r(b,None) ==> !m(b));
                     }
                 }
@@ -537,16 +535,16 @@ proof fn unchanged_choice(p:Row,t:&TypeTable,k:int,m:Policy,i:Slot)
         }
     }
 }
-proof fn steady_lifetime(p:Row,t:&TypeTable,k:int,m:Policy,o:Object)
+proof fn steady_lifetime(p:Row,t:&TypeTable,k:int,m:Policy,o:Object,returns:bool)
     requires unchanged(p,t,k,m),m(Node::Object(o))
-    ensures local(p,o,t)==local(p.take(k),o,t)
+    ensures local(p,o,t,returns)==local(p.take(k),o,t,returns)
 {
     let q=p.take(k);
     let x=Node::Object(o);
-    trace(p,t,Query::Escape,x);
-    trace(q,t,Query::Escape,x);
+    trace(p,t,Query::Escape(returns),x);
+    trace(q,t,Query::Escape(returns),x);
     stable_locations(p,t,k,m);
-    if active(p,x) {steady(p,t,k,m,x,Query::Escape);}
+    if active(p,x) {steady(p,t,k,m,x,Query::Escape(returns));}
 }
 spec fn allowed(p:Row,t:&TypeTable,m:Posts,b:Seq<bool>,n:int,q:Query)->bool {
     b.len()==p.len() && forall |i:int| #![trigger p[i]] #![trigger respects(p,t,i,q,policy(m,b,q))] 0<=i<n ==> respects(p,t,i,q,policy(m,b,q))
@@ -576,16 +574,22 @@ proof fn reflects(p:Row,t:&TypeTable,m:Posts,b:Seq<bool>,q:Query,x:Node)
         if ids(m,x).len()>0 {assert(policy(m,c,q)(x));assert(policy(m,b,q)(x));}
     }
 }
+impl Lifetimes {
+    pub(super) closed spec fn valid(self,x:Index,t:&TypeTable)->bool {
+        vertices(x@,x.positions@) && maximal(x@,t,x.positions@,self.confined@,Query::Escape(true))
+            && maximal(x@,t,x.positions@,self.deferred@,Query::Escape(false))
+    }
+}
 impl Checks {
-    pub(super) closed spec fn lifetimes(self,x:Index,t:&TypeTable)->bool {
-        vertices(x@,x.positions@) && maximal(x@,t,x.positions@,self.kept@,Query::Escape)
+    pub(super) closed spec fn solves(self,x:Index,t:&TypeTable,q:Query)->bool {
+        vertices(x@,x.positions@) && maximal(x@,t,x.positions@,self.kept@,q)
     }
     pub(super) closed spec fn clean(self,x:Index,t:&TypeTable,k:usize,changed:List)->bool {
         crate::dependencies::complement(self.kept@,changed) &&
-        vertices(x@,x.positions@) && maximal(x@,t,x.positions@,self.kept@,Query::Changed(k))
+        self.solves(x,t,Query::Changed(k))
     }
     pub(super) closed spec fn current(self,x:Index,t:&TypeTable)->bool {
-        self.exact(x@,t) && vertices(x@,x.positions@) && maximal(x@,t,x.positions@,self.kept@,Query::Layout)
+        self.exact(x@,t) && self.solves(x,t,Query::Layout)
     }
     pub(super) closed spec fn exact(self,log:Row,t:&TypeTable)->bool {
         hash_map_inv(&self.known) && forall |o:Object| self.known@.contains_key(#[trigger] o.writers()) ==> {
@@ -598,6 +602,7 @@ pub(super) open spec fn alternatives(log:Row,i:Slot,t:&TypeTable)->Set<Ty> {
     t.data.flatten(published(log,i).map_values(|f:Fact|arm(f)))
 }
 impl Index {
+    pub(super) closed spec fn same(self,y:Index)->bool { self@==y@ && self.positions@==y.positions@ }
     pub(super) closed spec fn valid(self,t:&TypeTable)->bool {
         self@.no_duplicates() && hash_map_inv(&self.positions) && indexed(self@,self.positions@,t)
     }
