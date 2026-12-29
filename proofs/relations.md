@@ -59,6 +59,8 @@ The [direct model](fact.rs) has four kinds of facts. A register publishes a valu
 
 For a scalar operation, project each possible input onto the domains that affect its result. For example, a string operand makes addition concatenate. Numeric updates preserve the distinction between `bigint` and `number`. A binary operation subscribes to the right register once per distinct left domain. Arrival order cannot change the image of the operand pairs. An unproved domain or an incompatible numeric pair requires dynamic handling. The operation must still perform observable conversions or throw.
 
+A counter initialized at `n` and advanced only by unit increments reads `n + j` after `j` updates. When `0 ≤ n` and `n + j < limit ≤ 2³² − 1`, the body reads an array index and the next increment is still exact. Subscribe the guarded read to the upper bound. Each eligible bound contributes an indexed key. Every incompatible bound adds a general key, even if it arrives after the indexed access. The numeric register still reads the counter.
+
 A declaration projects its key. A publication and consumer at the same register produce their delivery. Matching accesses on one object produce a directed copy. Write `R(x,y,f)` when such an interaction derives `f`. A projection uses `x = y`. For initial facts `S`,
 
 ```text

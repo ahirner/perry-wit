@@ -9,11 +9,17 @@ pub(super) closed spec fn generation(src:Seq<Option<LocalDeclaration>>,id:LocalI
     &&& (scope is Block)==(kind==Some(Kind::Element) || kind is None && nested && lexical)
     &&& if let Scope::Iteration(i)=scope {next==Some(i) && i==prior.unwrap_or(slot)} else {next==prior}
 }
+/// After j unit updates, a successful comparison admits an array index
+/// and leaves the next counter exactly representable even at the last index.
+spec fn ordinal(n:i64,j:nat,limit:u32)->bool {
+    let i=n+j;
+    i<limit ==> 0<=i<u32::MAX && i+1<=4294967295
+}
 impl Local {
     pub(super) closed spec fn induction(self,h:Register,decl:&crate::ir::Stmt,test:&Expr,step:&Expr)->bool {
         &&& self.binding.slot==h && self.binding.scope==Scope::Iteration(h) && self.width is None
         &&& decl matches crate::ir::Stmt::Let{id,init:Some(Expr::Integer(n)),lexical:true,..}
-            && 0<=*n<u32::MAX
+            && 0<=*n<u32::MAX && (forall |j:nat,end:u32| #[trigger] ordinal(*n,j,end))
             && (test matches Expr::Compare{op:crate::ir::CompareOp::Lt,left,..} && **left==Expr::LocalGet(*id))
             && (step matches Expr::Update{id:i,op:crate::ir::UpdateOp::Increment,..} && i==id)
     }

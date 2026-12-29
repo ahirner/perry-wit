@@ -1,3 +1,8 @@
+use super::{
+    body::Bound,
+    property::{Property, Provenance, Value},
+};
+use crate::engine::types::Aggregate;
 use crate::engine::{
     relation::Register,
     types::{Ty, TyKind},
@@ -40,6 +45,7 @@ pub(super) enum Apply {
     Numeric,
     Signed,
     Right(Binary, Operand),
+    Counter(Bound),
 }
 
 impl Operand {
@@ -59,25 +65,49 @@ impl Operand {
 }
 
 impl Apply {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.result(k)))]
-    pub(super) fn result(self, k: TyKind) -> Ty {
-        use Operand::*;
-        let rhs = Operand::of(k);
-        let signed = match self {
-            Self::Signed | Self::Right(Binary::Signed, _) => true,
-            _ => false,
-        };
-        let number = if signed { Ty::INT32 } else { Ty::NUMBER };
-        match self {
-            Self::Right(Binary::Add, _) if matches!(rhs, Text) => Ty::STRING,
-            Self::Right(Binary::Add, Text) => Ty::STRING,
-            Self::Right(_, Unknown) => Ty::DYNAMIC,
-            Self::Right(_, lhs) if matches!(lhs, Big) != matches!(rhs, Big) => Ty::DYNAMIC,
-            _ => match rhs {
-                Unknown => Ty::DYNAMIC,
-                Big => Ty::BIGINT,
-                Number | Text => number,
-            },
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.result(k,origin)))]
+    pub(super) fn result(self, k: TyKind, origin: Provenance) -> Value {
+        if let Self::Counter(limit) = self {
+            let index = match limit {
+                Bound::Value => matches!(
+                    origin,
+                    Provenance::Key(Property::Item(_) | Property::Element)
+                ),
+                Bound::Length => matches!(
+                    k,
+                    TyKind::ListLiteral
+                        | TyKind::Fixed(Aggregate::Array(_) | Aggregate::Tuple(_))
+                        | TyKind::Literal(_)
+                        | TyKind::Scalar(Primitive::String)
+                ),
+            };
+            Value {
+                ty: Ty::NUMBER,
+                origin: if index {
+                    Provenance::Key(Property::Element)
+                } else {
+                    Provenance::Scalar
+                },
+            }
+        } else {
+            use Operand::*;
+            let rhs = Operand::of(k);
+            let signed = match self {
+                Self::Signed | Self::Right(Binary::Signed, _) => true,
+                _ => false,
+            };
+            let number = if signed { Ty::INT32 } else { Ty::NUMBER };
+            Value::scalar(match self {
+                Self::Right(Binary::Add, _) if matches!(rhs, Text) => Ty::STRING,
+                Self::Right(Binary::Add, Text) => Ty::STRING,
+                Self::Right(_, Unknown) => Ty::DYNAMIC,
+                Self::Right(_, lhs) if matches!(lhs, Big) != matches!(rhs, Big) => Ty::DYNAMIC,
+                _ => match rhs {
+                    Unknown => Ty::DYNAMIC,
+                    Big => Ty::BIGINT,
+                    Number | Text => number,
+                },
+            })
         }
     }
 }

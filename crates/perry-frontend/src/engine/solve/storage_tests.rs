@@ -201,6 +201,10 @@ fn literal_storage_follows_the_writes_on_each_returned_object() {
             export numbers: func() -> list<f64>;
             export nested: func() -> box;
             export copied: func() -> row;
+            export counted: func() -> list<f64>;
+            export reassigned: func() -> list<f64>;
+            export observed: func() -> list<f64>;
+            export open: func(n: f64) -> list<f64>;
         }
     "#,
         )
@@ -223,6 +227,27 @@ fn literal_storage_follows_the_writes_on_each_returned_object() {
         export function copied() { return { name: gone().name }; }
         export function set() { const r: any = make(); r.name = undefined; return r; }
         export function numbers() { const a = [1.5, 2.5]; const b = a; b[1] = 3.5; return a; }
+        export function counted() {
+            const a: number[] = [];
+            for (let i=0; i<4; i++) a[i]=i;
+            for (let i=0; i<a.length; ++i) a[i]=a[i]+1;
+            return a;
+        }
+        export function reassigned() {
+            const a: number[] = [];
+            for (let i=0; i<4; i++) { i=-1; a[i]=1; break; }
+            return a;
+        }
+        export function observed() {
+            const a: number[] = [];
+            for (let i=0; i<4; i++) { const set=()=>i=-1; set(); a[i]=1; break; }
+            return a;
+        }
+        export function open(n: number) {
+            const a: number[] = [];
+            for (let i=0; i<n; i++) a[i]=i;
+            return a;
+        }
     "#;
     let options = Default::default();
     let input =
@@ -237,7 +262,7 @@ fn literal_storage_follows_the_writes_on_each_returned_object() {
     let kernel::Closure::Specialized(frames) = program.close(&mut graph).unwrap() else {
         panic!()
     };
-    assert_eq!(roots.len(), 8);
+    assert_eq!(roots.len(), 12);
     let direct = frames[1].result.storage;
     let row = perry_mir::typed::<RecordType>(&ctx, direct).expect("a single required field");
     assert_eq!(
@@ -267,6 +292,10 @@ fn literal_storage_follows_the_writes_on_each_returned_object() {
     assert_eq!(item("repeated"), direct);
     assert_eq!(item("mixed"), general);
     assert_eq!(frames[8].result.storage, frames[5].result.storage);
+    assert_eq!(frames[9].result.storage, frames[6].result.storage);
+    for f in &frames[10..=12] {
+        assert_eq!(f.result.storage, general);
+    }
     for (i, p) in frames.iter().enumerate().take(roots.len() + 1).skip(1) {
         assert!(matches!(p.result.route, Route::Validate(_)));
         assert!(

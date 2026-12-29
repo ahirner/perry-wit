@@ -109,7 +109,7 @@ fn receive(rule: Use, d: Datum, t: &TypeTable) -> Option<Fact> {
         (Use::Unary(op, out), Datum::Value(v)) => {
             return Some(Publish(
                 out,
-                Datum::Value(Value::scalar(op.result(t.kind(v.ty)))),
+                Datum::Value(op.result(t.kind(v.ty), v.origin)),
             ));
         }
         (_, Datum::Value(v)) => v,

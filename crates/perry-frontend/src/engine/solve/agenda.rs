@@ -107,7 +107,10 @@ impl Effect {
                 Fact::Consume(b.local(prior), Use::Copy(b.local(next)))
             }
             Self::Gather(_, input, tail) => Fact::Consume(b.local(input), Use::Copy(b.local(tail))),
-            Self::Counter(x, _, r) => Fact::Consume(b.local(x), Use::Copy(b.local(r))),
+            Self::Counter(_, k, r) => {
+                proof_decl! {propagate_index(b,k,r);}
+                Fact::Consume(b.local(k.1), Use::Unary(Apply::Counter(k.0), b.local(r)))
+            }
             Self::Copy(source, target) => {
                 let edge = b.compose(Place::Local(source), b, target);
                 Fact::Consume(edge.source, Use::Copy(edge.target))

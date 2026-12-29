@@ -80,6 +80,24 @@ spec fn bounded(f:Fact,b:InstanceId,k:crate::body::Limit,r:Register)->bool {
             z.contains(Fact::Site(Access{object:o,property:p.selector(key),port}))
     }
 }
+proof fn propagate_index(b:InstanceId,k:crate::body::Limit,r:Register)
+    ensures bounded(Fact::Consume(b.at(k.1),Use::Unary(Apply::Counter(k.0),b.at(r))),b,k,r)
+{
+    use crate::member::{Access,Object,property};
+    let op=Apply::Counter(k.0);
+    let at=|value|Fact::Publish(b.at(r),Datum::Value(value));
+    let f=Fact::Consume(b.at(k.1),Use::Unary(op,b.at(r)));
+    assert forall |z:Facts,t:&TypeTable,v:Value,o:Object,p:Part,port:Port<Slot>|
+        z.contains(f) && #[trigger] closed(t,z) &&
+        #[trigger] z.contains(Fact::Publish(b.at(k.1),Datum::Value(v))) &&
+        #[trigger] z.contains(Fact::Consume(b.at(r),Use::Name(o,p,port))) implies
+        z.contains(Fact::Site(Access{object:o,property:p.selector(property(op.result(t.form(v.ty),v.origin))),port})) by {
+        let x=op.result(t.form(v.ty),v.origin);
+        assert(interaction(t,f,Fact::Publish(b.at(k.1),Datum::Value(v)),at(x)));
+        assert(interaction(t,at(x),Fact::Consume(b.at(r),Use::Name(o,p,port)),
+            Fact::Site(Access{object:o,property:p.selector(property(x)),port})));
+    }
+}
 spec fn evaluates(f:Fact,b:InstanceId,e:Expression,r:Register)->bool {
     forall |z:Facts,t:&TypeTable,x:Value,y:Value| z.contains(f) && #[trigger] closed(t,z) &&
         #[trigger] inputs(e,b,z,x,y) ==> z.contains(outcome(b,t,e,r,x,y))
@@ -137,7 +155,7 @@ impl Effect {
                 Port::Read(r)=>f==Fact::Consume(Slot((id,u32::MAX)),Use::Copy(b.at(r))),
                 Port::Write(w)=>f==Fact::Consume(b.at(w),Use::Copy(Slot((id,u32::MAX)))),
             },
-            Effect::Counter(x,_,r)=>f==Fact::Consume(b.at(x),Use::Copy(b.at(r))),
+            Effect::Counter(_,k,r)=>f==Fact::Consume(b.at(k.1),Use::Unary(Apply::Counter(k.0),b.at(r))),
             Effect::Copy(x,y)=>f==Fact::Consume(b.at(x),Use::Copy((b.env())(y))),
             Effect::Access(m)=>scheduled(f,b,m),
             Effect::Literal(r,x)=>f==Fact::Publish(b.at(r),Datum::Value(x)),

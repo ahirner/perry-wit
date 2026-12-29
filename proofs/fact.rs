@@ -42,7 +42,7 @@ pub(super) open spec fn delivery(t:&TypeTable,u:Use,d:Datum,f:Fact) -> bool {
         (Use::Builtin(key,out),Datum::Value(v)) =>
             f matches Fact::Publish(i,d) && i==out && builtin(t,v,key,d),
         (Use::Unary(op,out),Datum::Value(v)) =>
-            f==Fact::Publish(out,Datum::Value(Value::scalar(op.result(t.form(v.ty))))),
+            f==Fact::Publish(out,Datum::Value(op.result(t.form(v.ty),v.origin))),
         (Use::Binary(op,r,out),Datum::Value(v)) =>
             f==Fact::Consume(r,Use::Unary(Apply::Right(op,Operand::of(t.form(v.ty))),out)),
         (Use::Select(key,p,port),Datum::Value(v)) =>
