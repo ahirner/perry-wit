@@ -21,17 +21,28 @@ pub(super) enum Addressing {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Addressing {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==*self))]
-    pub(super) fn share(&self) -> Self {
-        match self {
-            Self::Fields(names) => Self::Fields(names.clone()),
-            Self::Tuple(length) => Self::Tuple(*length),
-            Self::Array => Self::Array,
-            Self::General => Self::General,
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires current(old(dirs),t),ensures current(final(dirs),t),
+        out.exact(t,Carrier{present:Storage::Fixed(Aggregate::Record(id)),absent:None})))]
+    fn declared(t: &TypeTable, id: PropertiesId, dirs: &mut Directories) -> Self {
+        let mut names = HashMap::default();
+        if let Some(keys) = dirs.get(&id) {
+            return Self::Fields(keys.clone());
         }
+        let props = t.object_slice(id);
+        names.reserve(props.len());
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+            hash_map_inv(&names),forall |n:crate::NameId| #[trigger] names@.contains_key(n.at() as u32)==
+                props@.take(i as int).any(|p:crate::ObjectProp|p.name==n)
+        ))]
+        for i in 0..props.len() {
+            names.insert(props[i].name.index() as u32, ());
+        }
+        let set = Rc::new(names);
+        dirs.insert(id, set.clone());
+        Self::Fields(set)
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires current(old(dirs),t),ensures current(final(dirs),t),out.exact(t,*s)))]
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires current(old(dirs),t),aligned(t,s.present),ensures current(final(dirs),t),out.exact(t,*s)))]
     pub(super) fn for_storage(t: &TypeTable, s: &Carrier<Storage>, dirs: &mut Directories) -> Self {
         if s.absent.is_some() {
             return Self::General;
@@ -39,27 +50,18 @@ impl Addressing {
         let mut names = HashMap::default();
         match &s.present {
             Storage::Fixed(Aggregate::Record(id)) => {
-                if let Some(keys) = dirs.get(id) {
-                    return Self::Fields(keys.clone());
-                }
-                let props = t.object_slice(*id);
-                names.reserve(props.len());
-                #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-                    hash_map_inv(&names),forall |n:crate::NameId| #[trigger] names@.contains_key(n.at() as u32)==
-                        props@.take(i as int).any(|p:crate::ObjectProp|p.name==n)
-                ))]
-                for i in 0..props.len() {
-                    names.insert(props[i].name.index() as u32, ());
-                }
-                let set = Rc::new(names);
-                dirs.insert(*id, set.clone());
-                return Self::Fields(set);
+                return Self::declared(t, *id, dirs);
             }
             Storage::Fixed(Aggregate::Tuple(id)) => return Self::Tuple(t.ty_slice(*id).len()),
             Storage::Fixed(Aggregate::Array(_)) => return Self::Array,
-            Storage::Composite(b, _) => match &**b {
+            Storage::Composite(b, links) => match &**b {
                 Body::List(_) => return Self::Array,
                 Body::Values(tags, row) if tags.is_empty() => {
+                    if let Some(g) = links {
+                        if let crate::engine::types::TyKind::RecordLiteral(p) = t.kind(g.root.ty) {
+                            return Self::declared(t, p, dirs);
+                        }
+                    }
                     let cols = &row.fields;
                     names.reserve(cols.len());
                     #[cfg_attr(verus_keep_ghost,verus_spec(invariant

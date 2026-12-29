@@ -132,6 +132,9 @@ impl Columns {
                 assert(v.len()>0); assert(v.contains(v[0])); assert(self.values(n).0.contains(v[0]));
             }
             assert(indexed(row.fields@,self.positions@));
+            assert forall |n:NameId| #[trigger] row.has(n)==self.has(n) by {
+                if self.has(n) {assert((|c:Column| c.key()==n)(row.fields@[self.positions@[n.at()] as int]));}
+            }
             assert(row.exact(|n|self.has(n),|n|self.values(n)));
         }
         Some(row)

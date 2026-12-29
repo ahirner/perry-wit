@@ -171,7 +171,7 @@ Each nonempty column also records the intersection of its writers’ identity cl
 
 The builder follows these identities in one closed table. It reserves a record handle when a cycle refers back to that record. A back edge to a list under construction uses the general element representation. The traversal and the pliron constructors remain outside the verified lookup.
 
-The layout builder can reuse a finished handle for a present value from the same allocation with the same type. Each register still checks its own permission and keeps its own access policy. In particular a returned alias can require WIT validation even if a local access was direct. Reuse ends with the closed batch.
+Every alias goes through selection. The layout builder interns the present part by allocation and type, then applies the requested absence. Each register still checks its own permission and keeps its own access policy. In particular a returned alias can require WIT validation even if a local access was direct. Reuse ends with the closed batch.
 
 The key domain belongs to the selected carrier. A record exposes exactly its field names, a tuple the positions below its arity and a list the element operation. The list operation still needs runtime bounds and presence checks. A key outside this domain requires ordinary lookup. An absent field can be inherited or missing.
 

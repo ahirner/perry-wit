@@ -11,11 +11,15 @@ spec fn contains(t:&crate::TypeTable,s:Carrier<Storage>,k:Property)->bool {
         (Storage::Fixed(Aggregate::Array(_)),Property::Item(_))=>true,
         (Storage::Composite(b,_),_)=>match (*b,k) {
             (Body::List(_),Property::Item(_))=>true,
-            (Body::Values(tags,r),Property::Field(n))=>tags@.len()==0 && r.fields@.any(|f:crate::records::Column|f.key()==n),
+            (Body::Values(tags,r),Property::Field(n))=>tags@.len()==0 && r.has(n),
             _=>false,
         },
         _=>false,
     }
+}
+pub(super) open spec fn aligned(t:&TypeTable,s:Storage)->bool {
+    s matches Storage::Composite(b,Some(a)) ==> (*b matches Body::Values(_,r) ==>
+         (t.form(a.root.ty) matches crate::TyKind::RecordLiteral(p) ==> (forall |n| #[trigger] r.has(n)==t.data.props(p).any(|x:crate::ObjectProp|x.name==n))))
 }
 pub(super) open spec fn current(m:&Directories,t:&TypeTable)->bool {
     hash_map_inv(m) && forall |p| #[trigger] m@.contains_key(p) ==>

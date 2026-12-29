@@ -144,10 +144,9 @@ impl Transfer {
         }
         let mut checks = self.index.check(t, Query::Layout).0;
         let mut lifetimes: Option<super::index::Lifetimes> = None;
-        let mut handles = super::index::Handles::default();
         let mut plans = Vec::with_capacity(d.frames.items.len());
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            shared(&handles,self.index@,t,lay),checks.current(self.index,t),lifetimes matches Some(l) ==> l.valid(self.index,t),render==f,old(self).handoff(*self,d,lay,plans@),plans@.len()==i
+            checks.current(self.index,t),lifetimes matches Some(l) ==> l.valid(self.index,t),render==f,old(self).handoff(*self,d,lay,plans@),plans@.len()==i
         ))]
         for i in 0..d.frames.items.len() {
             let owner = InstanceId(i as u32);
@@ -155,7 +154,7 @@ impl Transfer {
             let requests = &summary.requests;
             let mut registers = Vec::with_capacity(requests.len());
             #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-                shared(&handles,self.index@,t,lay),checks.current(self.index,t),lifetimes matches Some(l) ==> l.valid(self.index,t),render==f,old(self).handoff(*self,d,lay,plans@),
+                checks.current(self.index,t),lifetimes matches Some(l) ==> l.valid(self.index,t),render==f,old(self).handoff(*self,d,lay,plans@),
                 old(self).planned(owner,requests@.take(j as int),t,lay,registers@),registers@.len()==j
             ))]
             for j in 0..requests.len() {
@@ -166,9 +165,7 @@ impl Transfer {
                 } else {
                     Need::Guest(req)
                 };
-                let (_, plan, _kept) =
-                    self.index
-                        .select(at, t, need, &mut checks, &mut handles, &mut render)?;
+                let (_, plan, _kept) = self.index.select(at, t, need, &mut checks, &mut render)?;
                 registers.push(plan);
             }
             let contract = summary.contract;
@@ -178,9 +175,7 @@ impl Transfer {
                 None => Need::Store,
             };
 
-            let (value, plan, kept) =
-                self.index
-                    .select(slot, t, need, &mut checks, &mut handles, &mut render)?;
+            let (value, plan, kept) = self.index.select(slot, t, need, &mut checks, &mut render)?;
             let result = plan.site;
             let boundary = match contract {
                 None => None,

@@ -334,7 +334,7 @@ proof fn unique(t:&TypeTable,k:TyKind,xs:Writes,s:Storage)
         (unanimous(xs,n,v)==#[trigger] unanimous(ys,n,v)) by {
         if let Storage::Composite(b,_)=s {
             if let crate::choice::Body::Values(_,r)=*b {
-                r.field(|i|initializes(t,k,Some(i)),|i|terms(t,xs,Some(i)),|i|terms(t,ys,Some(i)),n.unwrap());
+                assert(r.has(n.unwrap()));
             }
         }
         assert(terms(t,xs,n)==terms(t,ys,n));
@@ -413,20 +413,6 @@ spec fn catalog(p:Row,t:&TypeTable,m:&Recipes,len:int)->bool {
 spec fn linked(p:Row,t:&TypeTable,s:Storage,c:Child)->bool {
     s matches Storage::Composite(b,Some(a)) && a.root==c && catalog(p,t,&a.recipes,p.len() as int) &&
         a.recipes@.contains_key(c.address()) && a.recipes@[c.address()]==Some(b)
-}
-impl Resolved {
-    spec fn represents(self,p:Row,t:&TypeTable,lay:Lay,id:crate::OriginId,s:Storage)->bool {
-        let c=Carrier{present:s,absent:None};
-        projected(t,t.form(self.ty),writes(p,Object::Local(id)),s) && linked(p,t,s,Child{origin:id,ty:self.ty}) &&
-        lay(c,self.handle) && self.addressing.exact(t,c)
-    }
-    pub(super) closed spec fn approved(self,p:Row,t:&TypeTable,lay:Lay,id:crate::OriginId)->bool {
-        complete(t,t.form(self.ty),writes(p,Object::Local(id))) &&
-        exists |s:Storage| #[trigger] self.represents(p,t,lay,id,s)
-    }
-}
-pub(super) open spec fn shared(m:&Handles,p:Row,t:&TypeTable,lay:Lay)->bool {
-    hash_map_inv(m) && forall |id:crate::OriginId| #[trigger] m@.contains_key(id.0) ==> m@[id.0].approved(p,t,lay,id)
 }
 pub(super) open spec fn safe(log:Row,i:Slot,t:&TypeTable,storage:Storage)->bool {
     storage matches Storage::Fixed(s) ==> published(log,i).all(|a:Fact| valid_origin(log,a,t,s))

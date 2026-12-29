@@ -20,13 +20,6 @@ use perry_mir::{Carrier, worklist::Worklist};
 use pliron::r#type::TypeHandle;
 use std::rc::Rc;
 
-pub(super) struct Resolved {
-    ty: Ty,
-    handle: TypeHandle,
-    addressing: Addressing,
-}
-pub(super) type Handles = HashMap<(u32, u32), Resolved>;
-
 type Bucket = ((u32, u32), u64);
 pub(super) struct Lifetimes {
     confined: Vec<bool>,
@@ -568,10 +561,10 @@ impl Index {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).valid(t),old(checks).current(*old(self),t),
-        shared(old(handles),old(self)@,t,layouts(*old(render))),forall |s|(*old(render)).requires((s,)),
+        forall |s|(*old(render)).requires((s,)),
         ensures final(self).valid(t),old(self)@==final(self)@,final(checks).current(*final(self),t),
             forall |c:Lifetimes| #[trigger] c.valid(*old(self),t) ==> c.valid(*final(self),t),
-            *final(render)==*old(render),shared(&*final(handles),old(self)@,t,layouts(*old(render))),
+            *final(render)==*old(render),
             match out {
                 Ok((e,plan,kept))=>e==evidence(published(old(self)@,slot)) && chooses(old(self)@,slot,t,need,layouts(*old(render)),plan,kept),
                 Err(e)=>exists |x| (*old(render)).ensures((x,),Err(e)),
@@ -583,7 +576,6 @@ impl Index {
         t: &TypeTable,
         need: Need,
         checks: &mut Checks,
-        handles: &mut Handles,
         render: &mut F,
     ) -> Result<(Evidence, RegisterPlan, bool), E> {
         let value = self
@@ -599,7 +591,6 @@ impl Index {
             let ghost lay=layouts(*render);
             reflects(p,t,self.positions@,checks.kept@,Query::Layout,Node::Slot(slot));
         }
-        let mut memo = None;
         let object = match value {
             Evidence::One(v) => match v.identity() {
                 Some(Object::Local(id)) => Some((id, v.ty)),
@@ -618,27 +609,6 @@ impl Index {
             true
         };
         if let Some((id, ty)) = object {
-            match handles.get(&id.0) {
-                Some(v) if reachable && d.storage.absent.is_none() && v.ty == ty => {
-                    let site = Site::at(v.handle, d.access);
-                    let plan = RegisterPlan {
-                        site,
-                        addressing: v.addressing.share(),
-                    };
-                    proof_decl! {
-                        assert(v.approved(p,t,lay,id));
-                        let ghost s=choose |s:Storage| #[trigger] v.represents(p,t,lay,id,s);
-                        unique(t,t.form(v.ty),writes(p,Object::Local(id)),s);
-                        let ghost c=Decision{access:d.access,storage:Carrier{present:s,absent:None}};
-                        assert(proposal(p,slot,t,d,c));
-                        assert(safe(p,slot,t,c.storage.present));
-                        assert(selection(p,slot,t,need,c,true));
-                        assert(chooses(p,slot,t,need,lay,plan,true));
-                    }
-                    return Ok((value, plan, true));
-                }
-                _ => {}
-            }
             let root = Child { origin: id, ty };
             proof_decl! {
                 let ghost xs=published(p,slot);
@@ -656,9 +626,6 @@ impl Index {
                 proof_decl! {
                     unique(t,t.form(ty),writes(p,Object::Local(id)),d.storage.present);
                     assert(linked(p,t,d.storage.present,root));
-                }
-                if d.storage.absent.is_none() {
-                    memo = object;
                 }
             }
         }
@@ -679,15 +646,6 @@ impl Index {
         }
         let addressing = Addressing::for_storage(t, &d.storage, &mut checks.fields);
         let handle = render(d.storage)?;
-        if let (true, Some((id, ty))) = (kept, memo) {
-            let v = Resolved {
-                ty,
-                handle,
-                addressing: addressing.share(),
-            };
-            proof_decl! {assert(v.represents(p,t,lay,id,d.storage.present));assert(v.approved(p,t,lay,id));}
-            handles.insert(id.0, v);
-        }
         let site = Site::at(handle, d.access);
         let plan = RegisterPlan { site, addressing };
         proof_decl! { assert(chooses(p,slot,t,need,lay,plan,kept)); }

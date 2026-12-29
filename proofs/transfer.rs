@@ -5,7 +5,7 @@ use crate::root::RegisterPlan;
 use crate::fact::{Facts,advance,closed,frontier,incremental,facts};
 broadcast use {crate::law::charge,crate::law::after,vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_filter_push,Seq::<_>::lemma_filter_len_push,Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_take_len};
 type History=Seq<Fact>;
-use crate::index::{Lay,layouts,shared,chooses};
+use crate::index::{Lay,layouts,chooses};
 use crate::index::{partners,deliveries};
 spec fn work(t:&TypeTable,s:History,success:bool)->nat {
     crate::law::total(crate::law::arrivals(s),|a:(History,Fact)|

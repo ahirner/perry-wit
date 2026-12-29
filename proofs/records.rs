@@ -20,11 +20,12 @@ impl View for Cell {
 }
 type Fields=Seq<ObjectProp>;
 type Rows=Seq<PropertiesId>;
-spec fn indexed(v:Seq<Column>,m:Map<usize,usize>)->bool {
+pub(crate) closed spec fn indexed(v:Seq<Column>,m:Map<usize,usize>)->bool {
     &&& forall |j:int| 0<=j<v.len() ==> {let k=(#[trigger] v[j]).name.at(); m.contains_key(k) && m[k]==j}
     &&& forall |n:NameId| #[trigger] m.contains_key(n.at()) ==> m[n.at()]<v.len() && v[m[n.at()] as int].name==n
 }
 impl Column {
+    pub(crate) closed spec fn profile(self)->Profile { self.data@ }
     pub(crate) closed spec fn key(self)->NameId { self.name }
 }
 impl Columns {
@@ -45,21 +46,16 @@ impl Columns {
     }
 }
 impl Record {
-    pub(crate) closed spec fn exact(self,keys:spec_fn(NameId)->bool,terms:spec_fn(NameId)->Profile)->bool {
-        &&& exists |m:Map<usize,usize>| #[trigger] indexed(self.fields@,m) &&
-                forall |n:NameId| #[trigger] keys(n)==m.contains_key(n.at())
+    pub(crate) open spec fn has(self,n:NameId)->bool {
+        self.fields@.any(|c:Column| c.key()==n)
+    }
+    pub(crate) open spec fn exact(self,keys:spec_fn(NameId)->bool,terms:spec_fn(NameId)->Profile)->bool {
+        &&& exists |m:Map<usize,usize>| #[trigger] indexed(self.fields@,m)
+        &&& forall |n:NameId| #[trigger] self.has(n)==keys(n)
         &&& forall |j:int| 0<=j<self.fields@.len() ==> {
             let c=#[trigger] self.fields@[j];
-            !self.missing(j) && c.data@==terms(c.name)
+            !self.missing(j) && c.profile()==terms(c.key())
         }
-    }
-    pub(crate) proof fn field(self,keys:spec_fn(NameId)->bool,a:spec_fn(NameId)->Profile,b:spec_fn(NameId)->Profile,n:NameId)
-        requires self.exact(keys,a),self.exact(keys,b),keys(n)
-        ensures a(n)==b(n)
-    {
-        let m=choose |m:Map<usize,usize>| indexed(self.fields@,m) &&
-                forall |k:NameId| #[trigger] keys(k)==m.contains_key(k.at());
-        assert(self.fields@[m[n.at()] as int].name==n);
     }
     pub(crate) closed spec fn width(self)->nat {self.fields@.len()}
     pub(crate) closed spec fn missing(self,i:int)->bool { self.fields@[i].required_through<self.rows }

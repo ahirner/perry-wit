@@ -61,7 +61,9 @@ impl TypeTable {
             }
     }
     pub(crate) open spec fn decided(self,s:Seq<Ty>,need:Need,out:Decision)->bool {
-        (exists |v:Values| #[trigger] self.picks(s,need,v,out)) && (need matches Need::Wit(t) ==> out.access==Access::Validate(t))
+        &&& exists |v:Values| #[trigger] self.picks(s,need,v,out)
+        &&& need matches Need::Wit(t) ==> out.access==Access::Validate(t)
+        &&& !(out.storage.present matches Storage::Composite(_,Some(_)))
     }
     pub(crate) closed spec fn picks(self,s:Seq<Ty>,need:Need,v:Values,out:Decision)->bool {
         let b=v.present.unwrap();
