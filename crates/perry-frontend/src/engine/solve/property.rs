@@ -155,6 +155,10 @@ impl Property {
         }
     }
 
+    pub(super) fn names_element(self) -> bool {
+        matches!(self, Self::Item(_) | Self::Element | Self::Index)
+    }
+
     pub(super) fn item(i: usize) -> Self {
         if i < u32::MAX as usize {
             Self::Item(i as u32)

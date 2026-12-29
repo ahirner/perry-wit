@@ -352,14 +352,7 @@ impl<'h> Solver<'h, '_> {
                     .is_none_or(|ty| self.operand_may_call(caller, value, ty, converts))
             });
         }
-        if self.is_plain(caller, ty) {
-            return converts
-                && (self.conversion_changed(caller) || {
-                    let key = Property::Field(self.types.intern_name("toJSON"));
-                    self.protocol_write(caller, key)
-                });
-        }
-        self.reflective_sources(caller, converts)
+        !self.is_plain(caller, ty) && self.reflective_sources(caller, converts)
     }
 
     /// The intrinsic `op` that `runtime.ts` calls as an ambient function with `args`, analyzed

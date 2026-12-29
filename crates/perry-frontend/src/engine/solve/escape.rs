@@ -542,7 +542,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// `expr` of type `ty`, read as a dynamic value that is not kept, as a serializer or
     /// ToPrimitive reads it. Only guest code that the read calls can hold the value.
     pub(super) fn read_dynamic(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) {
-        if self.is_plain(inst, ty) && !self.operand_may_call(inst, expr, ty, true) {
+        if self.is_plain(inst, ty) {
             self.view_dynamic(ty);
         } else {
             self.pass_dynamic(inst, expr, ty);
@@ -551,23 +551,19 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     /// Whether neither the value nor anything that it holds is or can have code of its own.
     pub(super) fn is_plain(&mut self, reader: InstanceId, ty: Ty) -> bool {
-        let mut records = Vec::new();
-        let runs = self.types.holds(ty, &mut |types, ty| {
-            let kind = types.kind(ty);
-            match kind {
-                TyKind::Layout(Layout::Record(_)) => {
-                    records.push(ty);
-                    false
-                }
-                TyKind::Layout(layout) => !matches!(
-                    layout,
-                    Layout::Array(_) | Layout::Tuple(_) | Layout::Dictionary(_)
-                ),
-                TyKind::Union(_) => false,
-                _ => ty == Ty::DYNAMIC || kind.refers(),
+        let mut objects = Vec::new();
+        let runs = self.types.holds(ty, &mut |types, ty| match types.kind(ty) {
+            TyKind::Layout(
+                Layout::Record(_) | Layout::Array(_) | Layout::Tuple(_) | Layout::Dictionary(_),
+            ) => {
+                objects.push(ty);
+                false
             }
+            TyKind::Layout(_) => true,
+            TyKind::Union(_) => false,
+            kind => ty == Ty::DYNAMIC || kind.refers(),
         });
-        !runs && (records.into_iter()).all(|record| self.shows_code(reader, record))
+        !runs && objects.into_iter().all(|object| self.shows_code(reader, object))
     }
 
     /// `expr` of type `ty` handed to dynamic code: its functions become function objects, and an

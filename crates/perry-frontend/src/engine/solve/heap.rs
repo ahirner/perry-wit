@@ -498,9 +498,19 @@ impl<'h> Solver<'h, '_> {
         self.shape(reader, ty, Change::Integrity)
     }
 
-    /// Whether the layout of a record shows every property that can have code.
+    /// Whether the layout of an object shows every property that can have code.
     pub(super) fn shows_code(&mut self, reader: InstanceId, ty: Ty) -> bool {
-        self.shape(reader, ty, Change::Undeclared).is_some()
+        let layout = self.types.layout(ty);
+        if let Some(Layout::Record(_)) = layout {
+            return self.shape(reader, ty, Change::Undeclared).is_some();
+        }
+        let holds_values = matches!(layout, Some(Layout::Dictionary(_)));
+        let object = self.types.canonical(ty);
+        self.every_edit(reader, object, |(change, key)| match change {
+            Change::Value => holds_values || key.names_element(),
+            Change::Descriptor | Change::Prototype => false,
+            Change::Absent | Change::Integrity | Change::Undeclared => true,
+        })
     }
 
     /// The fields of a record that only edits of its declared fields and `ignored` can change.
