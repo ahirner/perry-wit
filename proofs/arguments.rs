@@ -1,5 +1,5 @@
 verus! {
-use crate::body::Call;
+use crate::{body::Call, member::Member, Part};
 pub(super) open spec fn params(c:Option<Contract>,t:&TypeTable,n:usize)->Seq<Ty> {
     match c {Some(w)=>t.members(w.params),None=>Seq::new(n as nat,|_:int| Ty::DYNAMIC)}
 }

@@ -17,6 +17,7 @@ mod counted_loops;
 mod diagnostics;
 pub mod domain;
 mod primitive;
+pub mod site;
 pub use primitive::{Primitive, RegisterTypes};
 mod edits;
 mod effects;

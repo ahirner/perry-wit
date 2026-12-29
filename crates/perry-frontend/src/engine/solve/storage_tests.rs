@@ -1,4 +1,5 @@
 use super::{index::Evidence, tests::owner, *};
+use perry_mir::site::Route;
 
 #[test]
 fn incompatible_array_alternatives_leave_storage_unchanged() {
@@ -84,7 +85,6 @@ fn nested_array_joins_reach_a_fixed_point_in_one_pass() {
 #[test]
 fn list_validation_uses_the_returned_alias_after_wrapper_writes() {
     use super::root::Conversion;
-    use crate::engine::types::Access;
     let mut resolve = wit_parser::Resolve::default();
     let pkg = resolve
         .push_str(
@@ -133,7 +133,7 @@ fn list_validation_uses_the_returned_alias_after_wrapper_writes() {
         assert_eq!(roots.len(), 1);
         assert_eq!(results.len(), graph.frames.items.len());
         let out = &results[1];
-        assert_eq!(out.result.access, Access::Validate(list));
+        assert_eq!(out.result.route, Route::Validate(list));
         assert_eq!(
             out.result.storage,
             if direct {
@@ -210,7 +210,7 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
             perry_mir::SignatureType::Json.canonical(&ctx)
         );
         assert_eq!(changed.registers[0].storage, changed.result.storage);
-        assert!(matches!(changed.result.access, Access::Validate(_)));
+        assert!(matches!(changed.result.route, Route::Validate(_)));
         assert!(matches!(changed.boundary, Some((_, Conversion::Adapt))));
     }
     let record = &results[1];
@@ -218,8 +218,8 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
         panic!()
     };
     assert_eq!(
-        record.result.access,
-        Access::Validate(program.types.ty_slice(*params)[0])
+        record.result.route,
+        Route::Validate(program.types.ty_slice(*params)[0])
     );
     let declared = graph
         .frames
@@ -237,7 +237,7 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
     assert_eq!(argument.storage, record.result.storage);
     let read = &results[2];
     let optional = types.union(&[Ty::NULL, Ty::STRING]);
-    assert_eq!(read.result.access, Access::Validate(optional));
+    assert_eq!(read.result.route, Route::Validate(optional));
     let text = perry_mir::SignatureType::NullString.canonical(&ctx);
     assert_eq!(read.result.storage, text);
     let row = perry_mir::typed::<perry_mir::RecordType>(&ctx, record.result.storage).unwrap();

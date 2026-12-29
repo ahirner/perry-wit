@@ -1,5 +1,6 @@
 use vstd::std_specs::hash::hash_map_inv;
 verus! {
+use crate::site::{Action,Operation,Route};
 use crate::fact::{Facts,advance,closed,frontier,incremental,facts};
 broadcast use {vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_filter_push,Seq::<_>::lemma_filter_len_push,Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_take_len};
 type History=Seq<Fact>;
@@ -73,7 +74,7 @@ spec fn request(x:Ty)->Need {if x==Ty::OPEN {Need::Store} else {Need::Guest(x)}}
 spec fn requirement(x:Option<crate::root::Contract>)->Need {match x {Some(w)=>Need::Wit(w.result),None=>Need::Store}}
 spec fn chooses(log:History,i:Slot,t:&TypeTable,need:Need,free:Seq<bool>,lay:Lay,out:Site,kept:bool)->bool {
     exists |d:crate::types::Decision| #[trigger] crate::index::selection(log,i,t,need,free,d,kept) &&
-        out.access==d.access && lay(d.storage,out.storage)
+        out.access==d.access && lay(d.storage,out.storage) && out.simulates()
 }
 impl Transfer {
     spec fn unique(self,i:Slot,y:Ty)->bool { crate::index::evidence(crate::index::published(self.index@,i)) matches Evidence::One(x) && x.ty==y }
@@ -91,11 +92,14 @@ impl Transfer {
         let at=Slot((i as u32,(u32::MAX-2) as u32));
         let el=Slot((i as u32,(u32::MAX-5) as u32));
         let n=requirement(c);
-        self.planned(InstanceId(i as u32),d.summary(i).requests@,t,free,lay,out.registers@) && (exists |k:bool| {
-            #[trigger] chooses(self.index@,at,t,n,free,lay,out.result,k) && match c {
+        self.planned(InstanceId(i as u32),d.summary(i).requests@,t,free,lay,out.registers@) && (exists |k:bool,v:Site| {
+            &&& #[trigger] chooses(self.index@,at,t,n,free,lay,v,k)
+            &&& out.result==v.command(at,Action::Cast,true)
+            &&& out.result.operation==Operation::Alias(at)
+            &&& match c {
             None=>out.boundary is None,
             Some(w)=>out.boundary matches Some((p,mode)) && {
-                &&& p==w.params
+                &&& p==w.params && out.result.route==Route::Validate(w.result)
                 &&& (mode is Identity)==(k && self.unique(at,w.result) && (t.form(w.result) matches TyKind::Array(y) ==>
                     self.unique(el,y) && (crate::index::evidence(crate::index::published(self.index@,at)) matches Evidence::One(x) && x.origin is Object)))
             },

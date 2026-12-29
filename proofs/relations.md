@@ -90,6 +90,14 @@ A template requires every callee. Allocation excludes that template from reuse. 
 
 For an extension of a planned history, use the same dependencies with changed slots, new writes and newly constrained objects as seeds. Outside the reverse closure, the publications and writers agree before and after the batch. Intersecting a valid layout policy with this unchanged region carries it into the other history in either direction. A change to any candidate’s permissions must therefore reach its reader.
 
+## Representation independence
+
+A source heap H maps an object and property name to a value when the property exists. MIR memory M stores a presence marker and a value at a pointer and field offset. Distinct live identities need distinct pointers. Within each layout, distinct fields need distinct offsets. Omitted and present-undefined fields read alike and have different membership.
+
+For a supported operation on related states H ∼ M, the [selected instruction](../crates/perry-mir/src/site.rs) must produce related states H′ ∼ M′ and corresponding results or exceptions. The [simulation](site.rs) quantifies over every address after a write. Aliases see that write and unrelated fields remain unchanged. A cast returns its operand. A guard chooses the native path or the ordinary operation on the same operands. The result instruction must name the actual return slot and carry the declared WIT check, including for identity conversions.
+
+This law covers own data fields on plain records, nullish access errors, reference equality and casts. It assumes the active native layout matches the handle, field offsets are injective, and the WIT validator implements its contract. It specifies neither accessor execution nor pliron internals.
+
 ## Precision and handoff
 
 For an exact binding the consumer must see exactly the direct answer, including through a wrapper, an alias and a recursive call. An incremental summary `Q` is sufficient for a consumer `C` only if `C = C′ ∘ Q` and `Q(x ∪ y) = Q(x) ⊔ Q(y)` for every subsequent contribution `y`.

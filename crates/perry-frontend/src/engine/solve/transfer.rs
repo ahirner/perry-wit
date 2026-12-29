@@ -168,10 +168,7 @@ impl Transfer {
                 proof_decl! {
                     assert(self.covers_writes(at,t,decision.storage.present));
                 }
-                let site = Site {
-                    storage: render(decision.storage)?,
-                    access: decision.access,
-                };
+                let site = Site::at(render(decision.storage)?, decision.access);
                 proof_decl! { assert(chooses(self.index@,at,t,need,free@,lay,site,_kept)); }
                 registers.push(site);
             }
@@ -186,10 +183,7 @@ impl Transfer {
             proof_decl! {
                 assert(self.covers_writes(slot,t,result.storage.present));
             }
-            let result = Site {
-                storage: render(result.storage)?,
-                access: result.access,
-            };
+            let result = Site::at(render(result.storage)?, result.access);
             proof_decl! { assert(chooses(self.index@,slot,t,need,free@,lay,result,kept)); }
             let boundary = match contract {
                 None => None,
@@ -216,7 +210,7 @@ impl Transfer {
             };
             plans.push(FramePlan {
                 registers,
-                result,
+                result: result.command(slot, perry_mir::site::Action::Cast, true),
                 boundary,
             });
             proof_decl! {assert(old(self).delivered(i as int,d,free@,lay,plans@[i as int]));}

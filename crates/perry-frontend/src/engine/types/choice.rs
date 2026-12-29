@@ -1,13 +1,10 @@
 use super::{
     FuncIdentity, PropertiesId, Record, Ty, TyKind, TypeListId, TypeTable, representation::Branch,
 };
-use perry_mir::{
-    Primitive,
-    domain::{self, Class},
-};
-pub(crate) type Decision = domain::Decision<Ty, perry_mir::Carrier<Storage>>;
-pub(crate) type Site = domain::Decision<Ty>;
-pub(crate) type Access = domain::Access<Ty>;
+use perry_mir::{Primitive, domain::Class, site};
+pub(crate) type Decision = site::Decision<Ty, perry_mir::Carrier<Storage>>;
+pub(crate) type Site = site::Decision<Ty>;
+pub(crate) type Access = site::Access<Ty>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(crate) enum Aggregate {

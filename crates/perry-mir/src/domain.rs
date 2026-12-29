@@ -17,19 +17,6 @@ pub enum Class {
     Open,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Access<T> {
-    Pending,
-    Direct,
-    Guard(T),
-    Validate(T),
-}
-
-pub struct Decision<T, H = pliron::r#type::TypeHandle> {
-    pub storage: H,
-    pub access: Access<T>,
-}
-
 impl Class {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.le(Self::Tagged)))]
     fn taggable(self) -> bool {

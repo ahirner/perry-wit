@@ -56,10 +56,10 @@ impl TypeTable {
                     a@.len()==r.len() && self.distinct_arms(r,a@,free),
             }
     }
-    pub(crate) closed spec fn decided(self,s:Seq<Ty>,need:Need,free:Seq<bool>,out:Decision)->bool {
-        exists |v:Values| #[trigger] self.picks(s,need,free,v,out)
+    pub(crate) open spec fn decided(self,s:Seq<Ty>,need:Need,free:Seq<bool>,out:Decision)->bool {
+        (exists |v:Values| #[trigger] self.picks(s,need,free,v,out)) && (need matches Need::Wit(t) ==> out.access==Access::Validate(t))
     }
-    spec fn picks(self,s:Seq<Ty>,need:Need,free:Seq<bool>,v:Values,out:Decision)->bool {
+    pub(crate) closed spec fn picks(self,s:Seq<Ty>,need:Need,free:Seq<bool>,v:Values,out:Decision)->bool {
         let b=v.present.unwrap();
         let c=b.class;
         let r=b.refinement;

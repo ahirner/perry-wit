@@ -1,8 +1,8 @@
 use super::{
     TemplateId, Ty, TypeTable,
     body::{Effect, Summary},
-    member::{Key, Member, Port},
-    property::{Part, Property, Provenance, Value},
+    member::{Key, Port},
+    property::{Property, Provenance, Value},
     root::Contract,
 };
 use crate::engine::{
