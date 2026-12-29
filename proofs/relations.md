@@ -88,7 +88,7 @@ Write x R y when keeping x requires keeping y. The greatest permitted set is the
 
 A template requires every callee. Allocation excludes that template from reuse. A slot requires its published objects. Each object requires the source of every write to it. An incompatible write excludes the object. For example, a returned envelope requires its allocation, the slot that writes its inner field and that slot’s object. A conflicting write on this last object rules out the envelope’s fixed storage. An unrelated envelope survives. Witness paths exist in the proof and need no runtime storage.
 
-For an extension of a planned history, use the same dependencies with changed slots, new writes and newly constrained objects as seeds. Outside the reverse closure, the publications and writers agree before and after the batch. Intersecting a valid layout policy with this unchanged region carries it into the other history in either direction. A change to any candidate’s permissions must therefore reach its reader.
+For an extension of a planned history, use the same dependencies with changed slots, new writes and newly constrained objects as seeds. Outside the reverse closure, the publications and writers agree before and after the batch. Intersecting a valid layout policy with this unchanged region carries it into the other history in either direction. A change to any candidate’s permissions must therefore reach its reader. A change in the lifetime of a closure must also reach its defining frame. A new write of an existing function to an exposed object can outlive that frame without publishing any new value in the function’s slot.
 
 ## Captures and lifetime
 
