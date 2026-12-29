@@ -91,6 +91,7 @@ impl Transfer {
             }
         }
         proof_decl! {
+            assert(old(self).invalidates(*self,types));
             crate::fact::finish(types,old(self).facts(),old(q)@,self.facts());
             crate::index::owned(self.index,types,old(self).index@.len() as int);
         }
