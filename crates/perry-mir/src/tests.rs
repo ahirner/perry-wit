@@ -3,7 +3,8 @@ mod facts;
 mod optimization;
 
 use crate::{
-    attrs::{BinaryKind, CompareKind},
+    BinaryKind,
+    attrs::CompareKind,
     calls::{AwaitOp, set_async, set_atomic_construction, set_exported},
     collections::{ArrayExtendOp, ArrayGetOp, ArrayLenOp, ArrayNewOp},
     control::ReturnOp,

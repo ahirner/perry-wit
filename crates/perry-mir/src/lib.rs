@@ -8,6 +8,7 @@ mod absence;
 mod aggregates;
 mod append;
 mod attrs;
+mod binary;
 mod calls;
 pub mod capture;
 mod characters;
@@ -98,9 +99,9 @@ pub use absence::{Absence, AbsenceStorage};
 mod walk;
 pub use attrs::Allocation;
 pub use attrs::{
-    BinaryKind, CallableInfo, CallableMeta, CompareKind, ErrorKind, FieldOrder, NumericConstant,
-    Tier,
+    CallableInfo, CallableMeta, CompareKind, ErrorKind, FieldOrder, NumericConstant, Tier,
 };
+pub use binary::BinaryKind;
 pub use calls::{
     AsyncCallOp, AwaitOp, CallOp, ForwardOp, TimerOp, is_async, is_exported, set_async,
     set_exported,

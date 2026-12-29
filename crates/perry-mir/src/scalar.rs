@@ -1,7 +1,7 @@
 //! Scalar arithmetic and comparison.
-use crate::attrs::{BinaryKind, CompareKind};
 use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract, ResultType, Ty};
+use crate::{BinaryKind, attrs::CompareKind};
 use pliron::{
     builtin::{
         attributes::UnitAttr,

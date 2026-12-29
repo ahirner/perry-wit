@@ -28,6 +28,7 @@ use std::collections::BTreeSet;
 
 mod carriers;
 mod domains;
+mod precision;
 mod state;
 use perry_abi::layout::{
     descriptor::Repr,

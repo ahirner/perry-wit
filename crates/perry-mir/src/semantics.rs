@@ -1,7 +1,7 @@
 //! Queries shared by operation definitions and MIR analyses.
 use crate::{
-    Allocation,
-    attrs::{BinaryKind, ErrorKind},
+    Allocation, BinaryKind,
+    attrs::ErrorKind,
     foreign::Phase,
     intrinsics::{Combinator, Intrinsic},
     types::RecordType,

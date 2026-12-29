@@ -5,7 +5,7 @@ use super::{
     WIT_SIGNATURE, comparison_domain, literal,
 };
 use crate::{
-    attrs::BinaryKind,
+    BinaryKind,
     calls::{AsyncCallOp, CallOp},
     heap::FieldGetOp,
     optional::UnwrapOp,

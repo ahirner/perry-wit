@@ -846,3 +846,21 @@ fn caught_scalars_link_their_reachable_formatters() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn multiplication_rounds_before_truncation() -> Result<()> {
+    crate::node_oracle::assert_numbers(
+        r#"
+export function rounded(a: number, b: number) { return ((a | 0) * (b | 0)) | 0; }
+export function wrapped(a: number, b: number) { return Math.imul(a, b); }
+export function signed(a: number) { return 1 / (-a * 3); }
+export function mixed(a: number) { return a * 2 + 0.125; }
+"#,
+        &[
+            ("rounded", &[2147483647., 2147483647.], 0.),
+            ("wrapped", &[2147483647., 2147483647.], 1.),
+            ("signed", &[0.], f64::NEG_INFINITY),
+            ("mixed", &[0.75], 1.625),
+        ],
+    )
+}

@@ -4,7 +4,8 @@ use super::{
     comparison_domain, declared, guards::orders, integral,
 };
 use crate::{
-    attrs::{BinaryKind, Integral},
+    BinaryKind,
+    attrs::Integral,
     control::CondBrOp,
     intrinsics::{BuiltinContract, Intrinsic},
     join::Monotone,
@@ -273,23 +274,17 @@ impl Solver {
         let exact = arithmetic_range(kind, lhs, rhs, None);
         if !result.get_type(ctx).deref(ctx).is::<IntegerType>()
             && let Some(integer) = fact.integer()
-            && matches!(self.analysis.states[id].usage(result), Demand::Observed(_))
         {
-            let may_produce_negative_zero = kind == BinaryKind::Mul
-                && matches!((lhs, rhs), (Range::Bounds(a), Range::Bounds(b))
-                    if (a.lower < 0 && b.lower <= 0 && b.upper >= 0)
-                        || (b.lower < 0 && a.lower <= 0 && a.upper >= 0));
             let state = &self.analysis.states[id];
-            let settled = |domain| {
-                domain == integer
-                    || state.fact(result) == Fact::Integer(domain)
-                    || !inputs.iter().any(|&input| state.value(input).expanded)
-            };
-            let register = exact
-                .interval()
-                .filter(|_| !may_produce_negative_zero)
-                .and_then(|range| range.include(integer))
-                .filter(|&domain| settled(domain));
+            let register = super::precision::specialize(
+                kind,
+                state.usage(result),
+                ranges,
+                exact,
+                integer,
+                state.fact(result),
+                inputs.iter().any(|&v| state.value(v).expanded),
+            );
             fact = register.map_or(Fact::Original, Fact::Integer);
             if register.is_none() {
                 self.require(id, result, Demand::Original);

@@ -1,6 +1,7 @@
 //! Scalar semantics for pliron's sparse conditional constant propagation.
 use crate::{
-    attrs::{BinaryKind, NumericConstant},
+    BinaryKind,
+    attrs::NumericConstant,
     control::{BrOp, CondBrOp},
     scalar::{BinaryOp, CompareOp, NumericCastOp},
 };

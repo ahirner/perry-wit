@@ -32,23 +32,6 @@ pub struct OptimizationStatistics {
     pub parse_stringify_missed: u64,
 }
 
-/// Arithmetic on IEEE-754 doubles with ECMAScript semantics (`%` is `fmod`).
-#[pliron_attr(name = "perry.binary_kind", format, verifier = "succ")]
-#[derive(PartialEq, Eq, Clone, Copy, Debug, Hash)]
-pub enum BinaryKind {
-    Add,
-    Sub,
-    Mul,
-    Div,
-    Rem,
-}
-
-impl BinaryKind {
-    pub(crate) fn is_ring_operation(self) -> bool {
-        matches!(self, Self::Add | Self::Sub | Self::Mul)
-    }
-}
-
 /// Ordered comparison with ECMAScript semantics (`NaN` compares false except for `Ne`).
 #[pliron_attr(name = "perry.compare_kind", format, verifier = "succ")]
 #[derive(PartialEq, Eq, Clone, Copy, Debug, Hash)]

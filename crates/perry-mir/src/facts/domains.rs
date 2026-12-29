@@ -1,6 +1,6 @@
 //! Numeric domains and range operations used by the compositional solver.
 use super::{Integer, Interval, Presence, Range, State};
-use crate::attrs::{BinaryKind, Integral};
+use crate::{BinaryKind, attrs::Integral};
 use pliron::{
     builtin::{
         attributes::IntegerAttr,
