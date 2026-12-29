@@ -21,9 +21,13 @@ pub(super) open spec fn aligned(t:&TypeTable,s:Storage)->bool {
     s matches Storage::Composite(b,Some(a)) ==> (*b matches Body::Values(_,r) ==>
          (t.form(a.root.ty) matches crate::TyKind::RecordLiteral(p) ==> (forall |n| #[trigger] r.has(n)==t.data.props(p).any(|x:crate::ObjectProp|x.name==n))))
 }
-pub(super) open spec fn current(m:&Directories,t:&TypeTable)->bool {
+pub(super) open spec fn table(m:&HashMap<u32,bool>,xs:Seq<crate::ObjectProp>)->bool {
+    hash_map_inv(m) && forall |n:crate::NameId| #[trigger] m@.contains_key(n.at() as u32)==xs.any(|f:crate::ObjectProp|f.name==n) &&
+        ((m@.contains_key(n.at() as u32) && m@[n.at() as u32])==xs.any(|f:crate::ObjectProp|f.name==n && !f.optional))
+}
+pub(super) closed spec fn current(m:&Directories,t:&TypeTable)->bool {
     hash_map_inv(m) && forall |p:PropertiesId| #[trigger] m@.contains_key(p.0) ==>
-        Addressing::Fields(m@[p.0]).exact(t,Carrier{present:Storage::Fixed(Aggregate::Record(p)),absent:None})
+        table(&*m@[p.0],t.data.props(p))
 }
 impl Addressing {
     pub(super) closed spec fn valid(self)->bool {

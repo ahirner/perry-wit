@@ -10,10 +10,15 @@ use perry_mir::{
 };
 use std::rc::Rc;
 
-pub(super) type Directories = HashMap<u32, Rc<HashMap<u32, ()>>>;
+pub(super) type Directories = HashMap<u32, Rc<HashMap<u32, bool>>>;
+
+#[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures forall |t:&TypeTable| #[trigger] current(&out,t)))]
+pub(super) fn directories() -> Directories {
+    HashMap::default()
+}
 
 pub(super) enum Addressing {
-    Fields(Rc<HashMap<u32, ()>>),
+    Fields(Rc<HashMap<u32, bool>>),
     Tuple(usize),
     Array,
     Text,
@@ -24,25 +29,31 @@ pub(super) enum Addressing {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Addressing {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires current(old(dirs),t),ensures current(final(dirs),t),
-        out.exact(t,Carrier{present:Storage::Fixed(Aggregate::Record(id)),absent:None})))]
-    fn declared(t: &TypeTable, id: PropertiesId, dirs: &mut Directories) -> Self {
+        table(&*out,t.data.props(id))))]
+    pub(super) fn declared(
+        t: &TypeTable,
+        id: PropertiesId,
+        dirs: &mut Directories,
+    ) -> Rc<HashMap<u32, bool>> {
         let mut names = HashMap::default();
         let key = id.0;
         if let Some(keys) = dirs.get(&key) {
-            return Self::Fields(keys.clone());
+            return keys.clone();
         }
         let props = t.object_slice(id);
         names.reserve(props.len());
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            hash_map_inv(&names),forall |n:crate::NameId| #[trigger] names@.contains_key(n.at() as u32)==
-                props@.take(i as int).any(|p:crate::ObjectProp|p.name==n)
+            table(&names,props@.take(i as int))
         ))]
         for i in 0..props.len() {
-            names.insert(props[i].name.index() as u32, ());
+            let k = props[i].name.index() as u32;
+            if !props[i].optional || !names.contains_key(&k) {
+                names.insert(k, !props[i].optional);
+            }
         }
         let set = Rc::new(names);
         dirs.insert(key, set.clone());
-        Self::Fields(set)
+        set
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires current(old(dirs),t),aligned(t,s.present),ensures current(final(dirs),t),out.exact(t,*s)))]
@@ -57,7 +68,7 @@ impl Addressing {
             }
             Storage::Typed(h) if *h == t.registers().string => return Self::Text,
             Storage::Fixed(Aggregate::Record(id)) => {
-                return Self::declared(t, *id, dirs);
+                return Self::Fields(Self::declared(t, *id, dirs));
             }
             Storage::Fixed(Aggregate::Tuple(id)) => return Self::Tuple(t.ty_slice(*id).len()),
             Storage::Fixed(Aggregate::Array(_)) => return Self::Array,
@@ -66,7 +77,7 @@ impl Addressing {
                 Body::Values(tags, row) if tags.is_empty() => {
                     if let Some(g) = links {
                         if let crate::engine::types::TyKind::RecordLiteral(p) = t.kind(g.root.ty) {
-                            return Self::declared(t, p, dirs);
+                            return Self::Fields(Self::declared(t, p, dirs));
                         }
                     }
                     let cols = &row.fields;
@@ -76,7 +87,7 @@ impl Addressing {
                             cols@.take(i as int).any(|f:crate::records::Column|f.key()==n)
                     ))]
                     for i in 0..cols.len() {
-                        names.insert(cols[i].name().index() as u32, ());
+                        names.insert(cols[i].name().index() as u32, true);
                     }
                 }
                 _ => return Self::General,

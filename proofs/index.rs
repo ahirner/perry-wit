@@ -626,7 +626,7 @@ impl Index {
         &&& forall |c:Lifetimes,t:&TypeTable| #[trigger] c.valid(self,t) ==> c.valid(y,t)
     }
     pub(super) closed spec fn valid(self,t:&TypeTable)->bool {
-        self@.no_duplicates() && hash_map_inv(&self.positions) && indexed(self@,self.positions@,t)
+        crate::root::current(&self.fields,t) && self@.no_duplicates() && hash_map_inv(&self.positions) && indexed(self@,self.positions@,t)
     }
     pub(super) closed spec fn reads(self)->Row {self.entries@.reads}
     pub(super) closed spec fn probes(self)->nat {self.entries@.offers}
@@ -641,7 +641,7 @@ impl Index {
         &&& z.probes()==self.probes()+1 && z.reads()==self.reads()+out
     }
     proof fn update(self,z:Self,a:Fact,mid:Posts,t:&TypeTable)
-        requires self.valid(t),z@==self@.push(a),hash_map_inv(&z.positions),!self@.contains(a),
+        requires self.valid(t),crate::root::current(&z.fields,t),z@==self@.push(a),hash_map_inv(&z.positions),!self@.contains(a),
             appended(self.positions@,mid,a.lane(),self@.len() as usize),
             if a.key(t)==0 {mid==z.positions@} else {
                 appended(mid,z.positions@,(a.lane().0,(a.lane().1+a.key(t)) as u64),self@.len() as usize)

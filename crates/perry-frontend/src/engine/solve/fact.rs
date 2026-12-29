@@ -1,4 +1,8 @@
 use super::{
+    Idx,
+    root::{Addressing, Directories},
+};
+use super::{
     Slot,
     arithmetic::{Apply, Binary, Operand},
     member::{Access, Key, Object, Port, Reference},
@@ -48,13 +52,18 @@ impl Fact {
 }
 
 impl Fact {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures forall |f:Fact| out==Some(f) <==> #[trigger] interaction(t,self,other,f)))]
-    pub(super) fn interact(self, other: Self, t: &TypeTable) -> Option<Self> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires crate::root::current(old(dirs),t),ensures crate::root::current(final(dirs),t), forall |f:Fact| out==Some(f) <==> #[trigger] interaction(t,self,other,f)))]
+    pub(super) fn interact(
+        self,
+        other: Self,
+        t: &TypeTable,
+        dirs: &mut Directories,
+    ) -> Option<Self> {
         use Fact::*;
         match (self, other) {
             (Publish(i, d), Consume(j, u)) | (Consume(j, u), Publish(i, d)) => {
                 if i == j {
-                    receive(u, d, t)
+                    receive(u, d, t, dirs)
                 } else {
                     None
                 }
@@ -71,8 +80,8 @@ impl Fact {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |f:Fact| out==Some(f) <==> #[trigger] delivery(t,rule,d,f)))]
-fn receive(rule: Use, d: Datum, t: &TypeTable) -> Option<Fact> {
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires crate::root::current(old(dirs),t),ensures crate::root::current(final(dirs),t), forall |f:Fact| out==Some(f) <==> #[trigger] delivery(t,rule,d,f)))]
+fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option<Fact> {
     use Fact::*;
     let value = match (rule, d) {
         (Use::Copy(t), Datum::Descriptor(part, key)) => return Some(Declare(t, part, key)),
@@ -90,6 +99,18 @@ fn receive(rule: Use, d: Datum, t: &TypeTable) -> Option<Fact> {
                 k,
                 TyKind::ListLiteral | TyKind::Fixed(Aggregate::Array(_) | Aggregate::Tuple(_))
             );
+            if let (
+                Property::Field(n),
+                TyKind::RecordLiteral(id) | TyKind::Fixed(Aggregate::Record(id)),
+            ) = (key, k)
+            {
+                let fields = Addressing::declared(t, id, dirs);
+                return if fields.get(&(n.index() as u32)) == Some(&true) {
+                    None
+                } else {
+                    Some(Publish(dst, Datum::Value(Value::scalar(Ty::VOID))))
+                };
+            }
             let ty = match key {
                 Property::Field(n)
                     if (list

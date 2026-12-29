@@ -123,6 +123,7 @@ pub(super) enum Evidence {
 pub(super) struct Index {
     entries: Log<Fact>,
     positions: Positions,
+    fields: super::root::Directories,
 }
 
 const MEMBERS: u64 = 4;
@@ -238,6 +239,7 @@ impl Index {
         Self {
             entries: Log::default(),
             positions: HashMap::default(),
+            fields: super::root::directories(),
         }
     }
 
@@ -281,10 +283,10 @@ impl Index {
             reveal(Seq::filter);
             let ghost mut pos=0int;
         }
-        emit(q, a, a, t);
+        emit(q, a, a, t, &mut self.fields);
         let (mut i, mut j) = (0, 0);
         #[cfg_attr(verus_keep_ghost,verus_spec(
-            invariant 0<=pos<=p.len(),cursor(x@,i as int,pos),cursor(y@,j as int,pos),
+            invariant crate::root::current(&self.fields,t),0<=pos<=p.len(),cursor(x@,i as int,pos),cursor(y@,j as int,pos),
                 partners(p.take(pos),a,t).len()==i+j,image(t,a,facts(p.take(pos)),old(q)@,q@),
                 q.size()==old(q).size()+deliveries(p.take(pos),a,t)<=old(q).size()+unary(a)+i+j,
                 self.entries@.items == p.push(a),self.entries@.offers==old(self).entries@.offers+1,
@@ -308,7 +310,7 @@ impl Index {
                 let ghost prev=q@;
             }
             let b = self.entries.read(at);
-            emit(q, a, b, t);
+            emit(q, a, b, t, &mut self.fields);
             proof_decl! {
                 p.lemma_take_succ_push(at as int);
                 assert forall |c:Facts| #[trigger] q@.subset_of(c) <==> (old(q)@<=c && crate::fact::covers(t,a,facts(p.take(at+1)),c))
@@ -483,10 +485,14 @@ impl Index {
         }
         proof_decl! { let ghost rules=graph; }
         let (kept, changed) = graph.greatest();
+        let mut fields = super::root::directories();
+        if matches!(query, Query::Layout) {
+            std::mem::swap(&mut self.fields, &mut fields);
+        }
         let checks = Checks {
             arms,
             kept,
-            fields: HashMap::default(),
+            fields,
             recipes: Rc::new(recipes),
         };
         proof_decl! {
@@ -640,7 +646,7 @@ impl Index {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).valid(t),old(checks).current(*old(self),t),
-        ensures final(checks).book()==old(checks).book(),old(self).same(*final(self)),final(checks).current(*final(self),t),out==safe(old(self)@,slot,t,Storage::Fixed(layout))))]
+        ensures old(self).fields==final(self).fields,final(checks).book()==old(checks).book(),old(self).same(*final(self)),final(checks).current(*final(self),t),out==safe(old(self)@,slot,t,Storage::Fixed(layout))))]
     fn supports(
         &mut self,
         slot: Slot,
@@ -926,16 +932,16 @@ impl Log<Fact> {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(ensures
+#[cfg_attr(verus_keep_ghost, verus_spec(requires crate::root::current(old(dirs),t),ensures crate::root::current(final(dirs),t),
     final(q).size()==old(q).size()+fires(t,a,b) as int, a==b ==> final(q).size()==old(q).size()+unary(a),
     adds(t,a,b,old(q)@,final(q)@)))]
-fn emit(q: &mut Agenda, a: Fact, b: Fact, t: &TypeTable) {
+fn emit(q: &mut Agenda, a: Fact, b: Fact, t: &TypeTable, dirs: &mut super::root::Directories) {
     proof_decl! {
         if let Fact::Declare(i,p,k)=a {
             assert(interaction(t,a,a,crate::fact::projection(i,p,k)));
         }
     }
-    if let Some(f) = a.interact(b, t) {
+    if let Some(f) = a.interact(b, t, dirs) {
         proof_decl! { assert(interaction(t,a,b,f)); }
         q.push(f);
     }
