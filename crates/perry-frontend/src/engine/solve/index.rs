@@ -10,7 +10,9 @@ use super::{
     member::{Access, Object, Port},
     property::{Property, Selector, Value},
 };
+use super::{InstanceId, Reader};
 use crate::engine::types::{Aggregate, Decision, Need, Storage, Ty, TypeTable, extend_types};
+use perry_mir::worklist::Worklist;
 
 type Bucket = ((u32, u32), u64);
 pub(super) struct Checks {
@@ -230,9 +232,72 @@ impl Index {
         Some(i + j)
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==self@.len()))]
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(requires old(self).valid(t),start<=old(self)@.len(),old(ready).sound(),
+        ensures old(self)@==final(self)@,final(self).valid(t),old(self).probes()==final(self).probes(),
+          old(ready)@<=final(ready)@,final(ready).sound(),
+          rescan(start as nat,final(self)@.len(),frames,final(self).reads().len()-old(self).reads().len()),
+          forall |i:Slot| i.0.0<frames && i.0.1!=u32::MAX ==>
+             #[trigger] final(ready)@.contains(Reader::Body(InstanceId(i.0.0))) ||
+             (forall |s:Storage| #[trigger] retains(old(self)@.take(start as int),i,t,s)==retains(old(self)@,i,t,s))
+    ))]
+    pub(super) fn invalidate(
+        &mut self,
+        start: usize,
+        frames: usize,
+        ready: &mut Worklist<Reader>,
+        t: &TypeTable,
+    ) {
+        let n = self.entries.len();
+        if frames == 0 || start == n {
+            return;
+        }
+        let (_checks, changed) = self.check(t, Some(start));
+        proof_decl! {
+            let ghost p=self@;
+            let ghost m=self.positions@;
+            let ghost clean=policy(m,_checks.kept@);
+            assert(unchanged(p,t,start as int,clean));
+        }
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+            self@==p,self.valid(t),self.probes()==old(self).probes(),self.reads().len()==old(self).reads().len()+n+j,
+            ready.sound(),old(ready)@<=ready@,
+            forall |h:int| 0<=h<j ==> (owner(p[#[trigger] changed@[h] as int]) matches Some(Node::Slot(i)) ==>
+                i.0.0<frames && i.0.1!=u32::MAX ==> ready@.contains(Reader::Body(InstanceId(i.0.0))))
+        ))]
+        for j in 0..changed.len() {
+            if let Fact::Publish(i, _) = self.entries.read(changed[j]) {
+                if (i.0.0 as usize) < frames && i.0.1 != u32::MAX {
+                    ready.insert(Reader::Body(InstanceId(i.0.0)));
+                }
+            }
+        }
+        proof_decl! {
+            assert forall |i:Slot| i.0.0<frames && i.0.1!=u32::MAX &&
+                !(#[trigger] ready@.contains(Reader::Body(InstanceId(i.0.0))))
+                implies (forall |s:Storage| #[trigger] retains(p.take(start as int),i,t,s)==retains(p,i,t,s)) by {
+                if !clean(Node::Slot(i)) {
+                    let j=ids(m,Node::Slot(i))[0] as int;
+                    assert(owner(p[j])==Some(Node::Slot(i)));
+                    assert(changed@.contains(j as usize));
+                    let h=changed@.index_of(j as usize);
+                }
+                unchanged_choice(p,t,start as int,clean,i);
+            }
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),
-        ensures final(self).valid(t),old(self)@==final(self)@,out.current(*final(self),t)))]
-    pub(super) fn check(&mut self, t: &TypeTable) -> Checks {
+        ensures final(self).valid(t),old(self)@==final(self)@,since is Some ==> old(self).probes()==final(self).probes(),
+           out.1@.len()<=old(self)@.len(),
+           match since {None=>out.0.current(*final(self),t),
+            Some(k)=>out.0.clean(*final(self),t,k,out.1@) && final(self).reads().len()==old(self).reads().len()+old(self)@.len()}
+    ))]
+    pub(super) fn check(&mut self, t: &TypeTable, since: Option<usize>) -> (Checks, Vec<usize>) {
         let n = self.entries.len();
         let mut graph = Dependencies::new(n);
         let mut checks = Checks {
@@ -247,29 +312,40 @@ impl Index {
         }
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             self@==p,self.positions@==m,self.valid(t),checks.exact(p,t),
+            since is Some ==> self.probes()==old(self).probes(),since is Some ==> self.reads().len()==old(self).reads().len()+i,
             graph.valid(),graph.size()==n,graph.links()<=i,
-            forall |b:Seq<bool>| #[trigger] graph.admits(b) <==> allowed(p,t,m,b,i as int)
+            forall |b:Seq<bool>| #[trigger] graph.admits(b) <==> allowed(p,t,m,b,i as int,since)
         ))]
         for i in 0..n {
             let f = self.entries.read(i);
+            let fresh = match since {
+                Some(k) => i >= k,
+                None => false,
+            };
             match f {
-                Fact::Publish(slot, Datum::Value(v)) => {
+                Fact::Publish(slot, d) => {
+                    if fresh {
+                        proof_decl! { assert(ids(m,Node::Slot(slot)).len()>0); }
+                        graph.constrain(lookup(&self.positions, (slot.0, 0))[0], false);
+                    }
+                    let Datum::Value(v) = d else { continue };
                     if let Some(o) = v.identity() {
-                        let receivers = lookup(&self.positions, o.writers());
-                        if let Some(&j) = receivers.first() {
-                            proof_decl! { assert(ids(m,Node::Slot(slot)).len()>0);assert(ids(m,Node::Object(o))[0]==j); }
-                            let s = lookup(&self.positions, (slot.0, 0))[0];
-                            let permit = match t.kind(v.ty).aggregate() {
-                                Some(layout) => self.entries.compatible(
-                                    &self.positions,
-                                    o,
-                                    t,
-                                    layout,
-                                    &mut checks,
-                                ),
-                                None => true,
+                        if let Some(&j) = lookup(&self.positions, o.writers()).first() {
+                            proof_decl! {assert(ids(m,Node::Object(o))[0]==j);assert(ids(m,Node::Slot(slot)).len()>0);}
+                            graph.require(lookup(&self.positions, (slot.0, 0))[0], j);
+                            let permit = match since {
+                                Some(_) => !fresh,
+                                None => match t.kind(v.ty).aggregate() {
+                                    Some(layout) => self.entries.compatible(
+                                        &self.positions,
+                                        o,
+                                        t,
+                                        layout,
+                                        &mut checks,
+                                    ),
+                                    None => true,
+                                },
                             };
-                            graph.require(s, j);
                             graph.constrain(j, permit);
                         } else {
                             proof_decl! { unwritten(p,t,m,o); }
@@ -278,9 +354,13 @@ impl Index {
                 }
                 Fact::Site(w) => {
                     if let Port::Write(source) = w.port {
+                        proof_decl! { assert(ids(m,Node::Object(w.object)).len()>0); }
+                        let object = lookup(&self.positions, w.object.writers())[0];
+                        if fresh {
+                            graph.constrain(object, false);
+                        }
                         if let Some(&j) = lookup(&self.positions, (source.0, 0)).first() {
-                            proof_decl! { assert(ids(m,Node::Object(w.object)).len()>0);assert(ids(m,Node::Slot(source))[0]==j); }
-                            let object = lookup(&self.positions, w.object.writers())[0];
+                            proof_decl! {assert(ids(m,Node::Slot(source))[0]==j);}
                             graph.require(object, j);
                         }
                     }
@@ -288,14 +368,14 @@ impl Index {
                 _ => {}
             }
         }
-        proof_decl! {let ghost rules=graph;}
-        checks.kept = graph.greatest();
+        proof_decl! { let ghost rules=graph; }
+        let (kept, changed) = graph.greatest();
+        checks.kept = kept;
         proof_decl! {
-            assert forall |b:Seq<bool>| #[trigger] allowed(p,t,m,b,p.len() as int) implies crate::dependencies::subset(b,checks.kept@) by {
-                assert(rules.admits(b));
-            }
+            assert forall |b:Seq<bool>| #[trigger] allowed(p,t,m,b,p.len() as int,since)
+                implies crate::dependencies::subset(b,checks.kept@) by { assert(rules.admits(b)); }
         }
-        checks
+        (checks, changed)
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),old(checks).current(*old(self),t),

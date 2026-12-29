@@ -245,4 +245,23 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
         row.deref(&ctx).fields().unwrap(),
         [("firstName".to_owned(), text)]
     );
+
+    // The second envelope's nested write arrives after its identity plan.
+    let envelope = InstanceId(6);
+    let nested = graph.values(envelope.local(1));
+    let Provenance::Object(inner) = nested[0].origin else {
+        panic!()
+    };
+    let key = property::Property::Field(types.intern_name("firstName"));
+    let number = graph.slot();
+    graph.agenda.push(fact::Fact::Publish(
+        number,
+        fact::Datum::Value(Value::scalar(Ty::NUMBER)),
+    ));
+    graph.data(&types, inner, key, member::Port::Write(number));
+    let pending = graph.wave();
+    assert!(pending.contains(&Reader::Body(envelope)));
+    assert!(!pending.contains(&Reader::Body(InstanceId(1))));
+    graph.data(&types, inner, key, member::Port::Write(number));
+    assert!(graph.wave().is_empty());
 }

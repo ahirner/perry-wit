@@ -21,10 +21,11 @@ impl Transfer {
         &&& self.ready.sound() && self.index.valid(t) && hash_map_inv(&self.readers)
         &&& forall |k:(u32,u32)| self.readers@.contains_key(k) ==> (#[trigger] self.readers@[k])@.no_duplicates()
     }
-    spec fn cost(self,z:Self,budget:nat,remaining:nat,t:&TypeTable)->bool {
+    spec fn cost(self,z:Self,budget:nat,remaining:nat,t:&TypeTable,done:bool)->bool {
+        let extra=z.index.reads().len()+work(t,self.index@,false)-self.index.reads().len()-work(t,z.index@,false);
         &&& self.index@.is_prefix_of(z.index@)
         &&& z.index.probes()+work(t,self.index@,true)+remaining==self.index.probes()+work(t,z.index@,true)+budget
-        &&& self.index.reads().len()+work(t,z.index@,false)==z.index.reads().len()+work(t,self.index@,false)
+        &&& if done { crate::index::rescan(self.index@.len(),z.index@.len(),self.observing,extra) } else {extra==0}
     }
     pub(super) closed spec fn can_take(self)->bool { self.ready.sound() }
     pub closed spec fn initial(self)->bool {(forall |t:&TypeTable| #[trigger] self.valid(t)) && self.observing==0 && self.facts() =~= ISet::empty() && self.ready@ =~= ISet::empty()}
@@ -51,7 +52,7 @@ impl Transfer {
             (forall |s:Storage| #[trigger] crate::index::retains(self.index@,i,t,s)==crate::index::retains(z.index@,i,t,s))
     }
     pub(super) closed spec fn saturated(self,z:Self,q:Agenda,t:&TypeTable)->bool {
-        z.valid(t) && self.informs(z) && self.invalidates(z,t) && self.cost(z,q.size(),0,t) && incremental(t,self.facts(),q@,z.facts())
+        z.valid(t) && self.informs(z) && self.invalidates(z,t) && self.cost(z,q.size(),0,t,true) && incremental(t,self.facts(),q@,z.facts())
             && crate::index::once(z.index@,t,self.index@.len() as int)
     }
     pub(super) closed spec fn scheduled(self,z:Self,out:Option<Reader>)->bool {

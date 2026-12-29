@@ -45,7 +45,7 @@ pub(super) fn reusable(code: &[Summary], roots: usize) -> Option<(Vec<bool>, usi
         }
     }
     proof_decl! {let ghost rules=graph;}
-    let reuse = graph.greatest();
+    let (reuse, _) = graph.greatest();
     proof_decl! {
         assert forall |m:Seq<bool>| #[trigger] accepts(code@,m,code@.len() as int) implies crate::dependencies::subset(m,reuse@) by {
             assert(rules.admits(m));

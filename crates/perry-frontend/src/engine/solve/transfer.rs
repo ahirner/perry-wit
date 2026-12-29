@@ -52,11 +52,12 @@ impl Transfer {
         ensures old(self).saturated(*final(self),*old(q),types),final(self).valid(types),final(q).size()==0
     ))]
     pub(super) fn finish(&mut self, q: &mut Agenda, types: &TypeTable) {
+        let prefix = self.index.len();
         proof_decl! {
             let ghost start=old(self).facts().union(old(q)@);
         }
         #[cfg_attr(verus_keep_ghost,verus_spec(
-            invariant self.valid(types),frontier(types,start,self.facts(),q@),old(self).informs(*self),old(self).cost(*self,old(q).size(),q.size(),types),
+            invariant self.valid(types),frontier(types,start,self.facts(),q@),old(self).informs(*self),old(self).cost(*self,old(q).size(),q.size(),types,false),
             decreases usize::MAX-self.index@.len(),q.size()
         ))]
         while let Some(a) = q.take() {
@@ -90,6 +91,11 @@ impl Transfer {
                 advance(types,start,h.facts(),a,tail@,q@);
             }
         }
+        proof_decl! {
+            assert(self.index@.take(prefix as int) =~= old(self).index@);
+        }
+        self.index
+            .invalidate(prefix, self.observing, &mut self.ready, types);
         proof_decl! {
             assert(old(self).invalidates(*self,types));
             crate::fact::finish(types,old(self).facts(),old(q)@,self.facts());
@@ -136,7 +142,7 @@ impl Transfer {
         if d.frames.items.len() > self.observing {
             self.observing = d.frames.items.len();
         }
-        let mut checks = self.index.check(t);
+        let mut checks = self.index.check(t, None).0;
         let mut plans = Vec::with_capacity(d.frames.items.len());
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             checks.current(self.index,t),render==f,old(self).handoff(*self,d,free@,lay,plans@),plans@.len()==i

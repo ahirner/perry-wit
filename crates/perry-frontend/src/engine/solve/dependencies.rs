@@ -12,9 +12,9 @@ impl Dependencies {
         forall |m:Seq<bool>| #[trigger] out.admits(m) <==> m.len()==n))]
     pub(super) fn new(n: usize) -> Self {
         let mut users = Vec::with_capacity(n);
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant users@.len()==i,total(users@,|v:Offsets|v@.len())==0,
-            forall |k:int| 0<=k<i ==> (#[trigger] users@[k])@.len()==0))]
-        for i in 0..n {
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant users@.len()==_i,total(users@,|v:Offsets|v@.len())==0,
+            forall |k:int| 0<=k<_i ==> (#[trigger] users@[k])@.len()==0))]
+        for _i in 0..n {
             proof_decl! { let ghost prev=users@; }
             users.push(Offsets::empty());
             proof_decl! {assert(users@.drop_last() =~= prev);}
@@ -51,8 +51,9 @@ impl Dependencies {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),
-        ensures self.admits(out@), forall |m:Seq<bool>| #[trigger] self.admits(m) ==> subset(m,out@)))]
-    pub(super) fn greatest(mut self) -> Vec<bool> {
+        ensures complement(out.0@,out.1@),out.1@.len()<=self.size(),self.admits(out.0@),
+            forall |m:Seq<bool>| #[trigger] self.admits(m) ==> subset(m,out.0@)))]
+    pub(super) fn greatest(mut self) -> (Vec<bool>, Vec<usize>) {
         proof_decl! { let ghost start=self; }
         let mut cursor = 0;
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
@@ -80,6 +81,17 @@ impl Dependencies {
             proof_decl! { assert(self.work@.take(cursor+1) =~= self.work@.take(cursor as int).push(at)); }
             cursor += 1;
         }
-        self.allowed
+        proof_decl! {
+            broadcast use Seq::<_>::to_set_ensures;
+            let ghost domain=Seq::new(self.size(),|i:int| i as usize);
+            self.work@.unique_seq_to_set();
+            domain.lemma_cardinality_of_set();
+            assert(self.work@.to_set()<=domain.to_set()) by {
+                assert forall |i:usize| #[trigger] self.work@.to_set().contains(i) implies domain.to_set().contains(i)
+                    by { let j=self.work@.index_of(i); assert(domain[i as int]==i); }
+            }
+            vstd::set_lib::lemma_len_subset(self.work@.to_set(),domain.to_set());
+        }
+        (self.allowed, self.work)
     }
 }
