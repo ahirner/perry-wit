@@ -119,6 +119,23 @@ impl Transfer {
             (exists |k:bool| #[trigger] chooses::<I>(self.index@,at,t,n,candidate,k))
         }
     }
+    spec fn unique_heap(self,t:&TypeTable,x:Slot)->bool {
+        self.at(x) matches Evidence::One(v) && v.origin is Object &&
+            (t.form(v.ty) is RecordLiteral || t.form(v.ty) is ListLiteral)
+    }
+    pub(super) closed spec fn congruent(self,d:&Dispatch,b:Bodies)->bool {
+        forall |i:u32,j:usize| #[trigger] d.frames.valid_site(d.code@,i as int,j as int) ==> {
+            let from=InstanceId(i);
+            let to=d.frames.targets@[(i,j)];
+            let c=d.at(i as int,j as int);
+            let r=c.site.result;
+            let source=(to.env())(crate::relation::Place::Result);
+            let target=from.at(r);
+            !c.body.asynchronous && self.unique_heap(d.types,source) && self.unique_heap(d.types,target) ==>
+                b.has(from) && b.has(to) && r<b.chosen(from).registers@.len() &&
+                b.chosen(to).result.storage==b.chosen(from).registers@[r as int].site.storage
+        }
+    }
     pub(super) open spec fn certified(self,d:&Dispatch)->bool {
         forall |i:u32,j:usize| d.frames.valid_site(d.code@,i as int,j as int) &&
             #[trigger] d.frames.targets@.contains_key((i,j)) ==> self.linked(d,i,j)

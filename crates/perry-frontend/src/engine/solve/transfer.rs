@@ -145,7 +145,8 @@ impl Transfer {
         ensures out is Ok ==> old(self).history()==final(self).history() && old(self).ready==final(self).ready && old(self).readers==final(self).readers,
         out matches Ok(None) ==> !d.resolved(),
             out matches Ok(Some(v)) ==> old(self).handoff::<I>(*final(self),d,v) && d.planned(v) && d.resolved(),
-            out matches Ok(Some(v)) ==> d.compact(v)
+            out matches Ok(Some(v)) ==> d.compact(v),
+            out matches Ok(Some(v)) ==> old(self).congruent(d,v)
     ))]
     pub(super) fn plan<I: Interner>(
         &mut self,
