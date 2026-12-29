@@ -9,7 +9,9 @@ use super::{
 
 use crate::engine::relation::Place;
 use crate::engine::types::{InstanceId, Need, Ty, TyKind, TypeTable};
-use perry_mir::worklist::Worklist;
+use crate::engine::types::{Site, Storage};
+use perry_mir::{Carrier, worklist::Worklist};
+use pliron::r#type::TypeHandle;
 
 #[cfg(test)]
 use super::{
@@ -113,10 +115,19 @@ impl Transfer {
         self.index.collect(slot, t, arms)
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(d.types),d.ready(),
-        ensures old(self).handoff(*final(self),d,free@,out@),out@.len()==d.frames.items@.len()
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(d.types),d.ready(),forall |s| render.requires((s,)),
+        ensures match out {
+            Ok(v)=>old(self).handoff(*final(self),d,free@,layouts(render),v@) && v@.len()==d.frames.items@.len(),
+            Err(e)=>exists |x| render.ensures((x,),Err(e)),
+        }
     ))]
-    pub(super) fn plan(&mut self, d: &Dispatch<'_>, free: &[bool]) -> Vec<FramePlan> {
+    pub(super) fn plan<E, F: FnMut(Carrier<Storage>) -> Result<TypeHandle, E>>(
+        &mut self,
+        d: &Dispatch<'_>,
+        free: &[bool],
+        mut render: F,
+    ) -> Result<Vec<FramePlan>, E> {
+        proof_decl! { let ghost lay=layouts(render); let ghost f=render; }
         let t = d.types;
         if d.frames.items.len() > self.observing {
             self.observing = d.frames.items.len();
@@ -124,7 +135,7 @@ impl Transfer {
         let mut arms = Vec::new();
         let mut plans = Vec::with_capacity(d.frames.items.len());
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            old(self).handoff(*self,d,free@,plans@),plans@.len()==i
+            render==f,old(self).handoff(*self,d,free@,lay,plans@),plans@.len()==i
         ))]
         for i in 0..d.frames.items.len() {
             let owner = InstanceId(i as u32);
@@ -132,8 +143,8 @@ impl Transfer {
             let requests = &summary.requests;
             let mut registers = Vec::with_capacity(requests.len());
             #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-                old(self).handoff(*self,d,free@,plans@),
-                self.planned(owner,requests@.take(j as int),t,free@,registers@),registers@.len()==j
+                render==f,old(self).handoff(*self,d,free@,lay,plans@),
+                self.planned(owner,requests@.take(j as int),t,free@,lay,registers@),registers@.len()==j
             ))]
             for j in 0..requests.len() {
                 let at = owner.local(j as u32);
@@ -146,7 +157,10 @@ impl Transfer {
                 };
                 let decision = t.decide(&arms, need, free);
                 proof_decl! { assert(t.decided(arms@,need,free@,decision)); }
-                registers.push(decision);
+                registers.push(Site {
+                    storage: render(decision.storage)?,
+                    access: decision.access,
+                });
             }
             let contract = summary.contract;
             let slot = owner.resolve(Place::Result);
@@ -158,6 +172,10 @@ impl Transfer {
             let value = self.index.collect(slot, t, &mut arms);
             let result = t.decide(&arms, need, free);
             proof_decl! { assert(t.decided(arms@,need,free@,result)); }
+            let result = Site {
+                storage: render(result.storage)?,
+                access: result.access,
+            };
             let boundary = match contract {
                 None => None,
                 Some(c) => {
@@ -186,9 +204,9 @@ impl Transfer {
                 result,
                 boundary,
             });
-            proof_decl! {assert(self.delivered(i as int,d,free@,plans@[i as int]));}
+            proof_decl! {assert(self.delivered(i as int,d,free@,lay,plans@[i as int]));}
         }
-        plans
+        Ok(plans)
     }
 
     #[cfg(test)]

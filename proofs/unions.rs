@@ -8,7 +8,7 @@ pub(crate) broadcast group flattening {
 broadcast use {flattening,crate::law::inserts,Seq::<_>::lemma_take_succ_push,Seq::<_>::lemma_take_len};
 impl TypeTable {
     pub(crate) open spec fn bound(&self,a:Ty) -> Values {
-        choose |v:Values| self.form(a).describes(a,v)
+        self.form(a).denotes(a)
     }
     spec fn admits_type(&self,a:Ty,b:Ty) -> bool {
         self.bound(a).le(self.bound(b))

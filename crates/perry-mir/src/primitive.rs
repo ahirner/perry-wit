@@ -16,5 +16,7 @@ pub struct RegisterTypes {
     pub string: pliron::r#type::TypeHandle,
     pub bigint: pliron::r#type::TypeHandle,
     pub dynamic: pliron::r#type::TypeHandle,
+    pub regex: pliron::r#type::TypeHandle,
+    pub exception: pliron::r#type::TypeHandle,
     pub never: pliron::r#type::TypeHandle,
 }

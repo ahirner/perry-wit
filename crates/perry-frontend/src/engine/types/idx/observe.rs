@@ -6,7 +6,7 @@ use perry_mir::{
 };
 
 impl TyKind {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.describes(id,out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.denotes(id)))]
     pub(crate) fn observation(self, id: Ty) -> Values {
         use TyKind::*;
         proof_decl! { crate::domain::bounds(); }

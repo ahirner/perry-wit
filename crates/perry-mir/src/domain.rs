@@ -17,12 +17,6 @@ pub enum Class {
     Open,
 }
 
-pub enum Storage<T, Group> {
-    Typed(pliron::r#type::TypeHandle),
-    One(T),
-    Composite(Box<Group>),
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Access<T> {
     Pending,
@@ -31,8 +25,8 @@ pub enum Access<T> {
     Validate(T),
 }
 
-pub struct Decision<T, Group> {
-    pub storage: crate::Carrier<Storage<T, Group>>,
+pub struct Decision<T, H = pliron::r#type::TypeHandle> {
+    pub storage: H,
     pub access: Access<T>,
 }
 

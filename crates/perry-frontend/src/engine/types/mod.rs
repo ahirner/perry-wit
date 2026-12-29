@@ -6,7 +6,8 @@ mod literals;
 mod records;
 pub(crate) use records::Record;
 mod representation;
-pub(crate) use choice::{Access, Body, Decision, Need, Storage};
+pub(crate) use choice::{Access, Body, Decision, Need, Site, Storage};
+pub(crate) use representation::Label;
 mod unions;
 mod values;
 use perry_mir::join::Monotone;
@@ -546,6 +547,24 @@ fn closed_results_require_a_discriminant_and_total_payloads() {
     assert!(cases.contains(&(Label::Status(false), Some(Ty::STRING))));
     assert!(cases.contains(&(Label::Status(true), Some(Ty::NUMBER))));
 
+    let mut layout = crate::engine::layout::Layouts::new(&ctx, &t, free);
+    let result = layout
+        .resolve(t.decide(t.alternatives(&ty), Need::Store, free).storage)
+        .unwrap();
+    let branches = perry_mir::variant_layout(&ctx, result).unwrap();
+    assert_eq!(
+        branches.cases(),
+        [
+            (
+                "err".to_owned(),
+                Some(perry_mir::SignatureType::String.canonical(&ctx))
+            ),
+            (
+                "ok".to_owned(),
+                Some(perry_mir::SignatureType::Number.canonical(&ctx))
+            ),
+        ]
+    );
     let yes = t.boolean_literal(true);
     let no = t.boolean_literal(false);
     let ok = t.property("ok", yes, false);
@@ -566,7 +585,8 @@ fn closed_results_require_a_discriminant_and_total_payloads() {
 
 #[test]
 fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
-    let mut types = TypeTable::fixture();
+    let ctx = Context::new();
+    let mut types = TypeTable::new(&ctx);
     let id = types.property("id", Ty::NUMBER, false);
     let label = types.property("label", Ty::STRING, true);
     let extra = types.property("extra", Ty::BOOLEAN, false);
@@ -574,20 +594,36 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
     let right = types.object(&[label, id], None);
     let more = types.object(&[label, extra], None);
     let joined = types.union(&[left, more, Ty::INT32, Ty::NUMBER]);
-    let Storage::Composite(body) = types
-        .decide(types.alternatives(&joined), Need::Store, &[])
-        .storage
-        .present
-    else {
+    let mut layout = crate::engine::layout::Layouts::new(&ctx, &types, &[]);
+    let combined = layout
+        .resolve(
+            types
+                .decide(types.alternatives(&joined), Need::Store, &[])
+                .storage,
+        )
+        .unwrap();
+    combined.deref(&ctx).verify(&ctx).unwrap();
+    let sum = perry_mir::variant_layout(&ctx, combined).unwrap();
+    let [(num, Some(number)), (obj, Some(record))] = sum.cases() else {
         panic!()
     };
-    let Body::Values(tags, row) = *body else {
-        panic!()
-    };
-    assert_eq!(tags, [perry_mir::Primitive::Number]);
-    assert_eq!(row.rows, 2);
-    assert_eq!(row.fields.len(), 3);
-    assert!((0..3).all(|i| row.optional(i)));
+    assert_eq!((num.as_str(), obj.as_str()), ("number", "object"));
+    assert_eq!(*number, perry_mir::SignatureType::Number.canonical(&ctx));
+    let row = perry_mir::typed::<perry_mir::RecordType>(&ctx, *record).unwrap();
+    let record = row.deref(&ctx);
+    let fields = record.fields().unwrap();
+    assert_eq!(
+        fields
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["extra", "id", "label"]
+    );
+    assert!(
+        fields
+            .iter()
+            .all(|(_, h)| perry_mir::absence(&ctx, *h) == Some(Absence::Undefined))
+    );
     let merged = |types: &mut TypeTable, a, b| {
         let joined = types.union(&[a, b]);
         let perry_mir::Carrier {

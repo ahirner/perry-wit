@@ -1,11 +1,21 @@
-use super::{FuncIdentity, PropertiesId, Record, Ty, TyKind, TypeTable, representation::Branch};
+use super::{
+    FuncIdentity, PropertiesId, Record, Ty, TyKind, TypeListId, TypeTable, representation::Branch,
+};
 use perry_mir::{
     Primitive,
     domain::{self, Class},
 };
-pub(crate) type Decision = domain::Decision<Ty, Body>;
+pub(crate) type Decision = domain::Decision<Ty, perry_mir::Carrier<Storage>>;
+pub(crate) type Site = domain::Decision<Ty>;
 pub(crate) type Access = domain::Access<Ty>;
-pub(crate) type Storage = domain::Storage<Ty, Body>;
+pub(crate) enum Storage {
+    Typed(pliron::r#type::TypeHandle),
+    Record(PropertiesId),
+    Tuple(TypeListId),
+    Array(Ty),
+    Promise(Ty, Ty),
+    Composite(Box<Body>),
+}
 
 pub(crate) enum Body {
     Values(Vec<Primitive>, Record),
@@ -21,6 +31,17 @@ pub(crate) enum Need {
 }
 
 impl TypeTable {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.scalar(p)))]
+    pub(crate) fn primitive(&self, p: Primitive) -> pliron::r#type::TypeHandle {
+        match p {
+            Primitive::Boolean => self.registers.boolean,
+            Primitive::String => self.registers.string,
+            Primitive::BigInt => self.registers.bigint,
+            Primitive::Int32 => self.registers.integer,
+            Primitive::Number => self.registers.number,
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.decided(arms@,need,free@,out)))]
     pub(crate) fn decide(&self, arms: &[Ty], need: Need, free: &[bool]) -> Decision {
         let seen = self.enclose(arms);
@@ -29,13 +50,7 @@ impl TypeTable {
         let present = match read.present {
             None => Storage::Typed(types.never),
             Some(b) => match (b.class, b.refinement) {
-                (Class::Scalar(p), _) => Storage::Typed(match p {
-                    Primitive::Boolean => types.boolean,
-                    Primitive::String => types.string,
-                    Primitive::BigInt => types.bigint,
-                    Primitive::Int32 => types.integer,
-                    Primitive::Number => types.number,
-                }),
+                (Class::Scalar(p), _) => Storage::Typed(self.primitive(p)),
                 (Class::Open | Class::Dynamic, _) => Storage::Typed(types.dynamic),
                 (Class::Callable | Class::Tagged, _) | (Class::Record, None) => {
                     match self.combined(b.class, arms, free) {
@@ -43,7 +58,16 @@ impl TypeTable {
                         None => Storage::Typed(types.dynamic),
                     }
                 }
-                (_, Some(i)) => Storage::One(Ty::from_refinement(i)),
+                (_, Some(i)) => match self.kind(Ty::from_refinement(i)) {
+                    TyKind::Object { props, index: None } => Storage::Record(props),
+                    TyKind::Tuple(items) => Storage::Tuple(items),
+                    TyKind::Array(item) => Storage::Array(item),
+                    TyKind::Promise(value, reason) => Storage::Promise(value, reason),
+                    TyKind::WitCarrier(h) => Storage::Typed(h),
+                    TyKind::Regex(_) => Storage::Typed(types.regex),
+                    TyKind::BoxedReason => Storage::Typed(types.exception),
+                    _ => Storage::Typed(types.dynamic),
+                },
                 _ => Storage::Typed(types.dynamic),
             },
         };

@@ -1,4 +1,4 @@
-use crate::engine::types::{Decision, Ty, TypeListId};
+use crate::engine::types::{Site, Ty, TypeListId};
 
 #[derive(Clone, Copy)]
 pub(super) struct Contract {
@@ -12,7 +12,7 @@ pub(super) enum Conversion {
 }
 
 pub(super) struct FramePlan {
-    pub(super) registers: Vec<Decision>,
-    pub(super) result: Decision,
+    pub(super) registers: Vec<Site>,
+    pub(super) result: Site,
     pub(super) boundary: Option<(TypeListId, Conversion)>,
 }

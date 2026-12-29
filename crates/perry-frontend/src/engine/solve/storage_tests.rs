@@ -84,7 +84,7 @@ fn nested_array_joins_reach_a_fixed_point_in_one_pass() {
 #[test]
 fn list_validation_uses_the_returned_alias_after_wrapper_writes() {
     use super::root::Conversion;
-    use crate::engine::types::{Access, Storage};
+    use crate::engine::types::Access;
     let mut resolve = wit_parser::Resolve::default();
     let pkg = resolve
         .push_str(
@@ -127,18 +127,16 @@ fn list_validation_uses_the_returned_alias_after_wrapper_writes() {
         let roots = program
             .seed(&mut graph, input.exports, input.source.resources)
             .unwrap();
-        let kernel::Closure::Specialized(results) = graph
-            .close(&program.code, program.types, &program.index.capture_free)
-            .unwrap()
-        else {
+        let kernel::Closure::Specialized(results) = program.close(&mut graph).unwrap() else {
             panic!()
         };
         assert_eq!(roots.len(), 1);
         assert_eq!(results.len(), graph.frames.items.len());
         let out = &results[1];
         assert_eq!(out.result.access, Access::Validate(list));
-        assert!(
-            matches!(out.result.storage,perry_mir::Carrier{present:Storage::One(t),absent:None} if t==list)
+        assert_eq!(
+            out.result.storage,
+            perry_mir::SignatureType::NumberArray.canonical(&ctx)
         );
         assert_eq!(
             matches!(out.boundary, Some((_, Conversion::Identity))),
@@ -151,7 +149,7 @@ fn list_validation_uses_the_returned_alias_after_wrapper_writes() {
 #[test]
 fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
     use super::root::Conversion;
-    use crate::engine::types::{Access, Storage};
+    use crate::engine::types::Access;
     let mut resolve = wit_parser::Resolve::default();
     let pkg = resolve
         .push_str(
@@ -184,10 +182,7 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
     let roots = program
         .seed(&mut graph, input.exports, input.source.resources)
         .unwrap();
-    let kernel::Closure::Specialized(results) = graph
-        .close(&program.code, program.types, &program.index.capture_free)
-        .unwrap()
-    else {
+    let kernel::Closure::Specialized(results) = program.close(&mut graph).unwrap() else {
         panic!()
     };
     assert_eq!(roots.len(), 2);
@@ -212,17 +207,15 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
         .unwrap();
     let argument = &results[declared].registers[0];
     assert_eq!(argument.access, Access::Guard(Ty::NUMBER));
-    assert!(
-        matches!(argument.storage,perry_mir::Carrier{present:Storage::One(t),absent:None} if t==types.ty_slice(*params)[0])
-    );
+    assert_eq!(argument.storage, record.result.storage);
     let read = &results[2];
     let optional = types.union(&[Ty::NULL, Ty::STRING]);
     assert_eq!(read.result.access, Access::Validate(optional));
-    assert!(matches!(
-        read.result.storage,
-        perry_mir::Carrier {
-            present: Storage::Typed(h),
-            absent: Some(crate::Absence::Null)
-        } if h==perry_mir::SignatureType::String.canonical(&ctx)
-    ));
+    let text = perry_mir::SignatureType::NullString.canonical(&ctx);
+    assert_eq!(read.result.storage, text);
+    let row = perry_mir::typed::<perry_mir::RecordType>(&ctx, record.result.storage).unwrap();
+    assert_eq!(
+        row.deref(&ctx).fields().unwrap(),
+        [("firstName".to_owned(), text)]
+    );
 }

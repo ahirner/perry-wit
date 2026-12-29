@@ -77,10 +77,7 @@ pub(crate) fn analyze<'r>(
     let mut program = Program::new(ctx, &source.bodies, &mut types);
     let mut graph = Kernel::default();
     let roots = program.seed(&mut graph, witnesses, resources)?;
-    let closed = match graph
-        .close(&program.code, program.types, &program.index.capture_free)
-        .ok_or_else(|| Diagnostic::internal("invalid direct call graph"))?
-    {
+    let closed = match program.close(&mut graph)? {
         kernel::Closure::Guarded => Closed::Guarded(graph.guarded_roots(roots)?),
         kernel::Closure::Specialized(results) => Closed::Specialized(&graph, roots, results),
     };
@@ -88,6 +85,16 @@ pub(crate) fn analyze<'r>(
 }
 
 impl<'h> Program<'h, '_> {
+    fn close(&self, graph: &mut Kernel) -> Result<kernel::Closure> {
+        let free = &self.index.capture_free;
+        let mut layouts = super::layout::Layouts::new(self.ctx, self.types, free);
+        graph
+            .close(&self.code, self.types, free, |layout| {
+                layouts.resolve(layout)
+            })?
+            .ok_or_else(|| Diagnostic::internal("invalid direct call graph"))
+    }
+
     fn enter(&mut self, graph: &mut Kernel, template: TemplateId) -> Result<InstanceId> {
         while let Some(view) = self.index.pending(self.code.len()) {
             self.code.push(input::summarize(

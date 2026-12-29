@@ -2,6 +2,14 @@ use crate::domain::Values;
 verus! {
 broadcast use {vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_push_map_commute, Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_take_len};
 impl TypeTable {
+    pub(crate) closed spec fn scalar(&self,p:Primitive)->pliron::r#type::TypeHandle {
+        let m=self.registers;
+        match p {
+                        Primitive::Boolean=>m.boolean,Primitive::String=>m.string,Primitive::BigInt=>m.bigint,
+                        Primitive::Int32=>m.integer,Primitive::Number=>m.number,
+                    }
+    }
+
     spec fn tag(&self,t:Ty)->Option<Primitive> {
         match self.bound(t).present {
             Some(crate::domain::Bound{class:Class::Scalar(p),..}) => Some(if p is Int32 {Primitive::Number} else {p}),
@@ -43,9 +51,6 @@ impl TypeTable {
                     a@.len()==r.len() && self.distinct_arms(r,a@,free),
             }
     }
-    pub(crate) open spec fn matches_set(self,a:Set<Ty>,need:Need,free:Seq<bool>,out:Decision)->bool {
-        exists |s:Seq<Ty>| s.to_set()==a && #[trigger] self.decided(s,need,free,out)
-    }
     pub(crate) closed spec fn decided(self,s:Seq<Ty>,need:Need,free:Seq<bool>,out:Decision)->bool {
         exists |v:Values| #[trigger] self.picks(s,need,free,v,out)
     }
@@ -60,18 +65,28 @@ impl TypeTable {
         &&& (out.access is Guard)==(need matches Need::Guest(t) && v!=Values::EMPTY && !self.accepts(t,s))
         &&& (out.access matches Access::Guard(t) ==> need==Need::Guest(t))
         &&& v.reads(Values{present:v.present,absent:out.storage.absent,missing:false})
-        &&& match out.storage.present {
-            Storage::Typed(h)=>{
-                let m=self.registers;
+        &&& if v.present is Some && single {
+            let m=self.registers;
+            let stored=out.storage.present;
+            match self.form(Ty(r.unwrap())) {
+                TyKind::Object{props,index:None}=>stored==Storage::Record(props),
+                TyKind::Tuple(items)=>stored==Storage::Tuple(items),
+                TyKind::Array(item)=>stored==Storage::Array(item),
+                TyKind::Promise(t,e)=>stored==Storage::Promise(t,e),
+                TyKind::WitCarrier(h)=>stored==Storage::Typed(h),
+                TyKind::Regex(_)=>stored==Storage::Typed(m.regex),
+                TyKind::BoxedReason=>stored==Storage::Typed(m.exception),
+                _=>stored==Storage::Typed(m.dynamic),
+            }
+        } else if let Storage::Composite(body)=out.storage.present {
+            v.present.is_some() && self.combination(c,s,free,*body)
+        } else {
+            let m=self.registers;
+            out.storage.present matches Storage::Typed(h) && (
                 if v.present is None {h==m.never} else if let Class::Scalar(p)=c {
-                    h==match p {
-                        Primitive::Boolean=>m.boolean,Primitive::String=>m.string,Primitive::BigInt=>m.bigint,
-                        Primitive::Int32=>m.integer,Primitive::Number=>m.number,
-                    }
-                } else {!single && !self.supported(c,s) && h==m.dynamic}
-            },
-            Storage::One(t)=>v.present.is_some() && single && r==Some(t.0),
-            Storage::Composite(body)=>v.present.is_some() && !single && self.combination(c,s,free,*body)
+                    h==self.scalar(p)
+                } else {!self.supported(c,s) && h==m.dynamic}
+            )
         }
     }
 }

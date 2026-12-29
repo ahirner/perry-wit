@@ -20,6 +20,8 @@ impl crate::RegisterTypes {
             string: Ty::String.canonical(ctx),
             bigint: Ty::BigInt.canonical(ctx),
             dynamic: Ty::Json.canonical(ctx),
+            regex: Ty::Regex.canonical(ctx),
+            exception: Ty::Exception.canonical(ctx),
             never: crate::NeverType::get(ctx).into(),
         }
     }
