@@ -223,7 +223,7 @@ impl Invocation<'_> {
     }
 }
 impl Summary {
-    /// Array bounds and built-in lengths are observable without any matching store.
+    /// Initial absence and built-in lengths are observable without any matching store.
     /// The receiver may arrive through any alias, including after the read.
     pub(super) closed spec fn observes(self,b:InstanceId,n:nat,z:Facts,t:&TypeTable)->bool {
         forall |i:int,m:Member,v:Value| 0<=i<n && #[trigger] self.effects@[i]==Effect::Access(m) &&
@@ -232,6 +232,12 @@ impl Summary {
             let k=t.form(v.ty);
             let indexed=k is ListLiteral || k matches TyKind::Fixed(Aggregate::Array(_)|Aggregate::Tuple(_));
             let out=|ty|z.contains(Fact::Publish(b.at(r),Datum::Value(Value::scalar(ty))));
+            let row=match k {
+                TyKind::RecordLiteral(p)|TyKind::Fixed(Aggregate::Record(p))=>Some(p),
+                _=>None,
+            };
+            &&& (row matches Some(p) && (m.key matches Key::Fixed(Property::Field(a))
+                && !t.data.props(p).any(|f:crate::ObjectProp|f.name==a && !f.optional))) ==> out(Ty::VOID)
             &&& indexed && (m.key is Computed || m.key matches Key::Fixed(Property::Item(_))) ==> out(Ty::VOID)
             &&& (indexed || text(k)) && (m.key matches Key::Fixed(Property::Field(a)) && t.spelling(a)==b"length"@) ==> out(Ty::NUMBER)
         })
