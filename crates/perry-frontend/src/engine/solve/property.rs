@@ -156,7 +156,12 @@ impl Property {
     }
 
     pub(super) fn names_element(self) -> bool {
-        matches!(self, Self::Item(_) | Self::Element | Self::Index)
+        matches!(self, Self::Item(_) | Self::Element)
+    }
+
+    /// Whether every list has the property, where `length` is the key of its length.
+    pub(super) fn is_of_list(self, length: Self) -> bool {
+        self.names_element() || self == length
     }
 
     pub(super) fn item(i: usize) -> Self {

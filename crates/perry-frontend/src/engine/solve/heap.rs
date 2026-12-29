@@ -352,7 +352,7 @@ impl<'h> Solver<'h, '_> {
             self.facts.mark(Fact::Edits(object));
             self.facts.publish(Reach::Named, edit);
             self.types.keep_records(object);
-            if !matches!(key, Property::Element | Property::Item(_)) {
+            if !key.names_element() {
                 self.facts.reach(self.direct_homes(self.types.kind(object)));
             }
         }
@@ -505,9 +505,10 @@ impl<'h> Solver<'h, '_> {
             return self.shape(reader, ty, Change::Undeclared).is_some();
         }
         let holds_values = matches!(layout, Some(Layout::Dictionary(_)));
+        let length = Property::Field(self.types.intern_name("length"));
         let object = self.types.canonical(ty);
         self.every_edit(reader, object, |(change, key)| match change {
-            Change::Value => holds_values || key.names_element(),
+            Change::Value => holds_values || key == Property::Index || key.is_of_list(length),
             Change::Descriptor | Change::Prototype => false,
             Change::Absent | Change::Integrity | Change::Undeclared => true,
         })
@@ -551,13 +552,13 @@ impl<'h> Solver<'h, '_> {
 
     /// Whether a value of type `ty` holds no object but itself.
     pub(super) fn holds_itself_only(&mut self, reader: InstanceId, ty: Ty) -> bool {
+        let length = Property::Field(self.types.intern_name("length"));
         for arm in self.types.alternatives(ty).to_vec() {
             let parts = match self.types.layout(arm) {
                 Some(Layout::Array(item)) => {
                     let object = self.types.canonical(arm);
-                    let listed = |(change, key): Edit| {
-                        change == Change::Absent || matches!(key, Property::Element | Property::Item(_))
-                    };
+                    let listed =
+                        |(change, key): Edit| change == Change::Absent || key.is_of_list(length);
                     self.every_edit(reader, object, listed).then(|| vec![item])
                 }
                 Some(Layout::Record(_)) => self
@@ -831,6 +832,23 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
+    /// The value of a property that a definition creates as an assignment does.
+    fn defined_value<'e>(&self, descriptor: &'e Expr) -> Option<&'e Expr>
+    where
+        'h: 'e,
+    {
+        let mut granted = 0;
+        let mut stored = None;
+        for (name, value) in self.index.expressions.object_fields(descriptor)? {
+            match (name, value) {
+                ("value", value) => stored = Some(value),
+                ("writable" | "enumerable" | "configurable", Expr::Bool(true)) => granted += 1,
+                _ => return None,
+            }
+        }
+        stored.filter(|_| granted == 3)
+    }
+
     /// `target` takes the own properties of `source`, or the ones that its descriptors define.
     fn copy_properties(
         &mut self,
@@ -903,7 +921,10 @@ impl<'h> Solver<'h, '_> {
             }
             JsonDefineProperty | JsonReflectDefineProperty => {
                 if let Some(key) = args.next() {
-                    self.edit_member(owner, site, object, key, Change::Descriptor, None);
+                    let stored = (args.next().filter(|_| self.runs_natively(owner)))
+                        .and_then(|fields| self.defined_value(fields));
+                    let change = stored.map_or(Change::Descriptor, |_| Change::Value);
+                    self.edit_member(owner, site, object, key, change, stored);
                 }
             }
             JsonDefineProperties => {
