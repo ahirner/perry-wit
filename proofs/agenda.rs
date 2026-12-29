@@ -177,6 +177,20 @@ impl Invocation<'_> {
     }
 }
 impl Summary {
+    /// Array bounds and built-in lengths are observable without any matching store.
+    /// The receiver may arrive through any alias, including after the read.
+    pub(super) closed spec fn observes(self,b:InstanceId,n:nat,z:Facts,t:&TypeTable)->bool {
+        forall |i:int,m:Member,v:Value| 0<=i<n && #[trigger] self.effects@[i]==Effect::Access(m) &&
+            (m.edit is Data || m.edit is ReflectGet) &&
+            #[trigger] z.contains(Fact::Publish(b.at(m.base),Datum::Value(v))) ==> (m.edit.port() matches Port::Read(r) ==> {
+            let k=t.form(v.ty);
+            let indexed=k is ListLiteral || k matches TyKind::Fixed(Aggregate::Array(_)|Aggregate::Tuple(_));
+            let out=|ty|z.contains(Fact::Publish(b.at(r),Datum::Value(Value::scalar(ty))));
+            &&& indexed && (m.key is Computed || m.key matches Key::Fixed(Property::Item(_))) ==> out(Ty::VOID)
+            &&& (indexed || text(k)) && (m.key matches Key::Fixed(Property::Field(a)) && t.spelling(a)==b"length"@) ==> out(Ty::NUMBER)
+        })
+    }
+
     pub(super) closed spec fn seeds(self,n:nat)->nat {
         let xs=self.effects@.take(n as int);
         xs.filter(|e:Effect| !(e is Control || e is Invoke)).len()+xs.filter(|e:Effect|e.reports()).len()

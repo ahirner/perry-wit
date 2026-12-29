@@ -138,7 +138,8 @@ impl Agenda {
 impl Summary {
     #[cfg_attr(verus_keep_ghost, verus_spec(requires self.defined(), ensures
         final(q).size()==old(q).size()+self.seeds(self.effects@.len()),
-        generated(old(q)@,final(q)@,|z:Facts|self.instantiated(owner,self.effects@.len(),z))
+        generated(old(q)@,final(q)@,|z:Facts|self.instantiated(owner,self.effects@.len(),z)),
+        forall |t:&TypeTable,z:Facts| final(q)@<=z && #[trigger] closed(t,z) ==> self.observes(owner,self.effects@.len(),z,t)
     ))]
     pub(super) fn instantiate(&self, owner: InstanceId, q: &mut Agenda) {
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
