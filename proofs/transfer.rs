@@ -57,6 +57,19 @@ impl Transfer {
     }
 
 }
+impl FramePlan {
+    /// Every declared crossing checks its own operand, even for an identity function.
+    spec fn validates(self,c:Option<crate::root::Contract>,t:&TypeTable)->bool {
+        let inputs=match c {Some(w)=>t.members(w.params),None=>seq![]};
+        &&& c matches Some(w) ==> self.result.route==Route::Validate(w.result)
+        &&& forall |j:int| 0<=j<self.registers@.len() ==> {
+            let at=self.owner.at(j as u32);
+            let cast=(#[trigger] self.registers@[j]).site.command(at,Action::<Slot,()>::Cast,true);
+            &&& cast.operation==Operation::Alias(at)
+            &&& if j<inputs.len() {cast.route==Route::Validate(inputs[j])} else {!(cast.route is Validate)}
+        }
+    }
+}
 spec fn request(x:Ty)->Need {if x==Ty::OPEN {Need::Store} else {Need::Guest(x)}}
 spec fn requirement(x:Option<crate::root::Contract>)->Need {match x {Some(w)=>Need::Wit(w.result),None=>Need::Store}}
 impl Transfer {
@@ -75,6 +88,7 @@ impl Transfer {
         let at=Slot((i as u32,(u32::MAX-2) as u32));
         let el=Slot((i as u32,(u32::MAX-5) as u32));
         let n=requirement(c);
+        &&& out.validates(c,t)
         &&& out.captures@.len()==d.summary(i).bindings@.len()
         &&& forall |j:int| 0<=j<out.captures@.len() ==> d.summary(i).bindings@[j].selects(self.index@,t,out.owner,#[trigger] out.captures@[j])
         &&& out.aligned(d) && out.owner==InstanceId(i as u32) && self.planned(out.owner,d.summary(i).requests@,t,lay,out.registers@) && (exists |k:bool,v:RegisterPlan| {

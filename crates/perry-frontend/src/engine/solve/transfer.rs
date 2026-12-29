@@ -226,6 +226,7 @@ impl Transfer {
                 boundary,
             });
             proof_decl! {
+                assert(plans@[i as int].validates(contract,t));
                 assert(old(self).delivered(i as int,d,lay,plans@[i as int]));
                 d.frames.next(d.code@,i as int);
             }
