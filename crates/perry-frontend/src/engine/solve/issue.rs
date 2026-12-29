@@ -5,7 +5,9 @@ use super::{
     root::{FramePlan, MemberInstruction},
 };
 
+use super::arithmetic::Expression;
 use crate::engine::relation::{InstanceId, Place, Register};
+use perry_hir::ir::{BinaryOp, CompareOp, UnaryOp};
 use perry_mir::capture::{self, Capture, Edge};
 use perry_mir::movement::{Layouts, Movement, Packing};
 use pliron::r#type::TypeHandle;
@@ -69,7 +71,78 @@ impl Applied<'_> {
     }
 }
 
-pub(super) type Instruction<'a> = Effect<MemberInstruction, Applied<'a>, Assignment>;
+pub(super) type Instruction<'a> = Effect<MemberInstruction, Applied<'a>, Assignment, Calculation>;
+
+#[derive(Clone, Copy)]
+pub(super) enum Domain {
+    Number,
+    Int32,
+    BigInt,
+    String,
+    Direct,
+    Dynamic,
+}
+
+pub(super) struct Calculation {
+    pub(super) expression: Expression,
+    pub(super) domain: Domain,
+    pub(super) result: TypeHandle,
+}
+
+impl FramePlan {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires Effect::Compute(e,r).defined(self.registers@.len()),
+        ensures out.agrees(*self,*t,e,r)))]
+    fn calculation(&self, t: &perry_mir::RegisterTypes, e: Expression, r: Register) -> Calculation {
+        use Domain::*;
+        use Expression::*;
+        let result = self.registers[r as usize].site.storage;
+        let domain = match e {
+            Compare(op, x, y) => {
+                let a = self.registers[x as usize].site.storage;
+                let b = self.registers[y as usize].site.storage;
+                let equality = matches!(
+                    op,
+                    CompareOp::Eq | CompareOp::Ne | CompareOp::LooseEq | CompareOp::LooseNe
+                );
+                if a == b
+                    && a != t.dynamic
+                    && (equality
+                        || a == t.string
+                        || a == t.integer
+                        || a == t.number
+                        || a == t.bigint)
+                {
+                    Direct
+                } else if (a == t.integer || a == t.number) && (b == t.integer || b == t.number) {
+                    Number
+                } else {
+                    Dynamic
+                }
+            }
+            Imul(..) => Int32,
+            DateNow | Binary(BinaryOp::UShr, ..) | Unary(UnaryOp::Pos, _) => Number,
+            Unary(UnaryOp::Not, _) => Direct,
+            _ if result == t.bigint => BigInt,
+            _ if result == t.dynamic => Dynamic,
+            Binary(BinaryOp::Add, ..) if result == t.string => String,
+            Unary(UnaryOp::BitNot, _)
+            | Binary(
+                BinaryOp::BitAnd
+                | BinaryOp::BitOr
+                | BinaryOp::BitXor
+                | BinaryOp::Shl
+                | BinaryOp::Shr,
+                ..,
+            ) => Int32,
+            _ => Number,
+        };
+        Calculation {
+            expression: e,
+            domain,
+            result,
+        }
+    }
+}
 
 impl Branch {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures self.preserves(c,escaped,out)))]
@@ -159,7 +232,10 @@ impl<'a> Instructions<'a> {
                 )
             }
             Effect::Module(id, p) => Effect::Module(id, p),
-            Effect::Compute(e, r) => Effect::Compute(e, r),
+            Effect::Compute(e, r) => Effect::Compute(
+                self.plan.calculation(self.dispatch.types.registers(), e, r),
+                r,
+            ),
             Effect::Advance(op, x, y) => Effect::Advance(op, x, y),
             Effect::Literal(r, v) => Effect::Literal(r, v),
             Effect::Allocate(r, t) => Effect::Allocate(r, t),

@@ -74,6 +74,10 @@ pub(super) fn body(
     let function = &functions[plan.owner.index()];
     let summary = &dispatch.code[dispatch.frames.items[plan.owner.index()].index()];
     let block = function.op.get_entry_block(ctx);
+    let code = super::scalar::Code {
+        block,
+        types: dispatch.types.registers(),
+    };
     let mut regs = Registers(vec![None; plan.registers.len()]);
     let adapter = matches!(function.entry, Entry::Adapter);
     let arguments = if adapter {
@@ -147,7 +151,17 @@ pub(super) fn body(
             }
             Effect::Module(..) => unimplemented!("module environment"),
             Effect::Control(..) => unimplemented!("control transfer"),
-            Effect::Advance(..) | Effect::Compute(..) => unimplemented!("arithmetic"),
+            Effect::Advance(op, r, dst) => {
+                let v = code.advance(ctx, op, regs.read(r)?);
+                regs.store(
+                    dst,
+                    checked(ctx, v, plan.registers[dst as usize].site.storage)?,
+                );
+            }
+            Effect::Compute(calc, r) => {
+                let v = code.compute(ctx, calc, |_, k| regs.read(k))?;
+                regs.store(r, v);
+            }
             Effect::Allocate(..) | Effect::Access(..) => unimplemented!("heap operation"),
             Effect::Gather(..) => unimplemented!("variable arguments"),
         }

@@ -10,13 +10,13 @@ pub(super) struct Call {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Effect<M = Member, C = usize, D = Place> {
+pub(super) enum Effect<M = Member, C = usize, D = Place, E = super::arithmetic::Expression> {
     Control(Branch),
     Invoke(C),
     Copy(Register, D),
     Gather(ArgumentPart, Register, Register),
     Module(LocalId, super::member::Port<Register>),
-    Compute(super::arithmetic::Expression, Register),
+    Compute(E, Register),
     Advance(perry_hir::ir::UpdateOp, Register, Register),
     Access(M),
     Literal(Register, Value),

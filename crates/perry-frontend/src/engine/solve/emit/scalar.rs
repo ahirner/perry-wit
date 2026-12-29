@@ -1,0 +1,260 @@
+use super::value::{Block, checked, pack, put};
+use crate::engine::{
+    relation::Register,
+    solve::{
+        arithmetic::Expression,
+        issue::{Calculation, Domain},
+    },
+};
+use perry_hir::ir::{BinaryOp, CompareOp, UnaryOp, UpdateOp};
+use perry_mir::{
+    self as mir, BinaryKind as B, CompareKind as C, Intrinsic as I, RegisterTypes,
+    movement::Movement,
+};
+use perry_wit_diagnostics::Result;
+use pliron::{
+    builtin::{attributes::FPDoubleAttr, ops::ConstantOp},
+    context::Context,
+    op::Op,
+    r#type::{TypeHandle, Typed},
+    value::Value,
+};
+
+#[derive(Clone, Copy)]
+pub(super) struct Code<'t> {
+    pub(super) block: Block,
+    pub(super) types: &'t RegisterTypes,
+}
+
+impl Code<'_> {
+    pub(super) fn service(self, ctx: &mut Context, kind: I, values: Vec<Value>) -> Value {
+        let op = mir::IntrinsicOp::new(ctx, kind, values).get_operation();
+        op.insert_at_back(self.block, ctx);
+        op.deref(ctx).get_result(0)
+    }
+    pub(super) fn literal(self, ctx: &mut Context, n: f64) -> Value {
+        put(
+            self.block,
+            ConstantOp::new(ctx, Box::new(FPDoubleAttr::from(n))),
+            ctx,
+        )
+    }
+    pub(super) fn flag(self, ctx: &mut Context, b: bool) -> Value {
+        put(self.block, mir::integer_constant(ctx, 1, u64::from(b)), ctx)
+    }
+    pub(super) fn text(self, ctx: &mut Context, s: &str) -> Value {
+        put(self.block, mir::StringConstOp::new(ctx, s), ctx)
+    }
+    pub(super) fn cast(self, ctx: &mut Context, v: Value, t: TypeHandle) -> Value {
+        if v.get_type(ctx) == t {
+            v
+        } else {
+            put(self.block, mir::NumericCastOp::new(ctx, v, t), ctx)
+        }
+    }
+    pub(super) fn json(self, ctx: &mut Context, v: Value) -> Value {
+        if v.get_type(ctx) == self.types.dynamic {
+            v
+        } else {
+            put(self.block, mir::JsonBoxOp::new(ctx, v), ctx)
+        }
+    }
+    pub(super) fn number(self, ctx: &mut Context, v: Value) -> Value {
+        let t = v.get_type(ctx);
+        if t == self.types.number {
+            return v;
+        }
+        if mir::integer_domain(ctx, t).is_some() {
+            return self.cast(ctx, v, self.types.number);
+        }
+        if t == self.types.string {
+            return self.service(ctx, I::StringToNumber, vec![v]);
+        }
+        if mir::present_type(ctx, t) == self.types.number
+            && mir::absence(ctx, t) == Some(mir::Absence::Undefined)
+        {
+            return put(self.block, mir::ToNumberOp::new(ctx, v), ctx);
+        }
+        let v = self.json(ctx, v);
+        self.service(ctx, I::JsonToNumber, vec![v])
+    }
+    pub(super) fn display(self, ctx: &mut Context, v: Value) -> Value {
+        let t = v.get_type(ctx);
+        if t == self.types.string {
+            return v;
+        }
+        if t == self.types.number || t == self.types.integer {
+            let n = self.number(ctx, v);
+            return self.service(ctx, I::NumberToString, vec![n]);
+        }
+        let v = self.json(ctx, v);
+        self.service(ctx, I::JsonDisplay, vec![v])
+    }
+    pub(super) fn truth(self, ctx: &mut Context, v: Value) -> Value {
+        let t = v.get_type(ctx);
+        if t == self.types.boolean {
+            return v;
+        }
+        if t == self.types.number {
+            let n = self.service(ctx, I::MathAbs, vec![v]);
+            let zero = self.literal(ctx, 0.);
+            return put(self.block, mir::CompareOp::new(ctx, C::Gt, n, zero), ctx);
+        }
+        if t == self.types.integer {
+            let zero = self.literal(ctx, 0.);
+            let zero = self.cast(ctx, zero, t);
+            return put(self.block, mir::CompareOp::new(ctx, C::Ne, v, zero), ctx);
+        }
+        if t == self.types.string {
+            let empty = self.text(ctx, "");
+            return put(self.block, mir::CompareOp::new(ctx, C::Ne, v, empty), ctx);
+        }
+        let v = self.json(ctx, v);
+        self.service(ctx, I::JsonTruthy, vec![v])
+    }
+    pub(super) fn invert(self, ctx: &mut Context, v: Value) -> Value {
+        let no = self.flag(ctx, false);
+        put(self.block, mir::CompareOp::new(ctx, C::Eq, v, no), ctx)
+    }
+    pub(super) fn adapt(self, ctx: &mut Context, v: Value, result: TypeHandle) -> Result<Value> {
+        let edge = Movement {
+            source: v.get_type(ctx),
+            target: result,
+        };
+        pack(self.block, ctx, v, result, edge.packing(ctx, self.types))
+    }
+    fn operand(self, ctx: &mut Context, x: Value, d: Domain) -> Value {
+        match d {
+            Domain::Direct | Domain::BigInt => x,
+            Domain::Number => self.number(ctx, x),
+            Domain::String => self.display(ctx, x),
+            Domain::Int32 => {
+                let n = self.number(ctx, x);
+                self.cast(ctx, n, self.types.integer)
+            }
+            Domain::Dynamic => self.json(ctx, x),
+        }
+    }
+    fn compare(
+        self,
+        ctx: &mut Context,
+        op: CompareOp,
+        domain: Domain,
+        x: Value,
+        y: Value,
+    ) -> Value {
+        use CompareOp::*;
+        let kind = match op {
+            Eq | LooseEq => C::Eq,
+            Ne | LooseNe => C::Ne,
+            Lt => C::Lt,
+            Le => C::Le,
+            Gt => C::Gt,
+            Ge => C::Ge,
+        };
+        if matches!(domain, Domain::Dynamic) {
+            if matches!(op, Eq | Ne) {
+                let result = self.service(ctx, I::JsonStrictEqual, vec![x, y]);
+                return if op == Ne {
+                    self.invert(ctx, result)
+                } else {
+                    result
+                };
+            }
+            let x = self.number(ctx, x);
+            let y = self.number(ctx, y);
+            return put(self.block, mir::CompareOp::new(ctx, kind, x, y), ctx);
+        }
+        put(self.block, mir::CompareOp::new(ctx, kind, x, y), ctx)
+    }
+    fn binary(self, ctx: &mut Context, op: BinaryOp, d: Domain, x: Value, y: Value) -> Value {
+        use BinaryOp::*;
+        let kind = match op {
+            Add if matches!(d, Domain::String) => {
+                return put(self.block, mir::ConcatOp::new(ctx, x, y), ctx);
+            }
+            Add if matches!(d, Domain::Dynamic) => {
+                return self.service(ctx, I::JsonAdd, vec![x, y]);
+            }
+            Add => B::Add,
+            Sub => B::Sub,
+            Mul => B::Mul,
+            Div => B::Div,
+            Mod => B::Rem,
+            _ => {
+                let f = match op {
+                    Pow if matches!(d, Domain::BigInt) => I::BigIntPow,
+                    Pow => I::MathPow,
+                    BitAnd => I::BitAnd,
+                    BitOr => I::BitOr,
+                    BitXor => I::BitXor,
+                    Shl => I::ShiftLeft,
+                    Shr => I::ShiftRight,
+                    UShr => I::ShiftRightUnsigned,
+                    _ => unreachable!(),
+                };
+                return self.service(ctx, f, vec![x, y]);
+            }
+        };
+        put(self.block, mir::BinaryOp::new(ctx, kind, x, y), ctx)
+    }
+    pub(super) fn compute(
+        self,
+        ctx: &mut Context,
+        calc: Calculation,
+        mut read: impl FnMut(&mut Context, Register) -> Result<Value>,
+    ) -> Result<Value> {
+        use Expression::*;
+        use UnaryOp::*;
+        let d = calc.domain;
+        let v = match calc.expression {
+            DateNow => self.service(ctx, I::DateNow, vec![]),
+            Unary(Not, r) => {
+                let x = read(ctx, r)?;
+                let yes = self.truth(ctx, x);
+                self.invert(ctx, yes)
+            }
+            Numeric(r) | Unary(_, r) => {
+                let x = read(ctx, r)?;
+                let x = self.operand(ctx, x, d);
+                match calc.expression {
+                    Unary(Neg, _) if matches!(d, Domain::BigInt) => {
+                        self.service(ctx, I::BigIntNegate, vec![x])
+                    }
+                    Unary(Neg, _) => {
+                        let zero = self.literal(ctx, -0.);
+                        put(self.block, mir::BinaryOp::new(ctx, B::Sub, zero, x), ctx)
+                    }
+                    Unary(BitNot, _) => self.service(ctx, I::BitNot, vec![x]),
+                    _ => x,
+                }
+            }
+            Binary(_, a, b) | Imul(a, b) | Compare(_, a, b) => {
+                let x = read(ctx, a)?;
+                let y = read(ctx, b)?;
+                let x = self.operand(ctx, x, d);
+                let y = self.operand(ctx, y, d);
+                match calc.expression {
+                    Compare(op, ..) => self.compare(ctx, op, d, x, y),
+                    Imul(..) => put(self.block, mir::BinaryOp::new(ctx, B::Mul, x, y), ctx),
+                    Binary(op, ..) => self.binary(ctx, op, d, x, y),
+                    _ => unreachable!(),
+                }
+            }
+        };
+        let v = if matches!(d, Domain::Int32) {
+            self.cast(ctx, v, self.types.integer)
+        } else {
+            v
+        };
+        checked(ctx, v, calc.result)
+    }
+    pub(super) fn advance(self, ctx: &mut Context, op: UpdateOp, x: Value) -> Value {
+        let one = self.literal(ctx, 1.);
+        let kind = match op {
+            UpdateOp::Increment => B::Add,
+            UpdateOp::Decrement => B::Sub,
+        };
+        put(self.block, mir::BinaryOp::new(ctx, kind, x, one), ctx)
+    }
+}

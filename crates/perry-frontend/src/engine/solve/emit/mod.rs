@@ -1,5 +1,6 @@
 //! The module owns all function symbols before any call is issued.
 mod execute;
+mod scalar;
 mod value;
 
 use super::{FramePlan, Idx, InstanceId, agenda::Dispatch, input::ModuleIndex};

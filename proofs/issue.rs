@@ -1,4 +1,29 @@
 verus! {
+impl Calculation {
+    spec fn agrees(self,p:FramePlan,t:perry_mir::RegisterTypes,e:Expression,r:Register)->bool {
+        use Expression::*;
+        let class=|k:Register| p.registers@[k as int].site.storage;
+        let number=|x:TypeHandle| x==t.number || x==t.integer;
+        &&& self.expression==e && self.result==class(r)
+        &&& match e {
+            Compare(_,a,b)=>match self.domain {
+                Domain::Direct=>class(a)==class(b) && class(a)!=t.dynamic,
+                Domain::Number=>number(class(a)) && number(class(b)),
+                Domain::Dynamic=>true,
+                _=>false,
+            },
+            Imul(..)=>self.domain is Int32,
+            Unary(UnaryOp::Not,_)=>self.domain is Direct,
+            DateNow|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)=>self.domain is Number,
+            _ if class(r)==t.bigint=>self.domain is BigInt,
+            _ if class(r)==t.dynamic=>self.domain is Dynamic,
+            Binary(BinaryOp::Add,..) if class(r)==t.string=>self.domain is String,
+            Binary(BinaryOp::Mul|BinaryOp::Add|BinaryOp::Sub|BinaryOp::Div|BinaryOp::Mod|BinaryOp::Pow,..)
+                |Unary(UnaryOp::Neg,_)|Numeric(_)=>self.domain is Number,
+            _=>self.domain is Int32,
+        }
+    }
+}
 impl Branch {
     pub(super) closed spec fn preserves(self,c:Capture,escaped:bool,q:Option<capture::Instruction<()>>)->bool {
         let head=match self {Branch::Loop(k)|Branch::Advance(k)=>k,_=>None};
@@ -72,7 +97,7 @@ impl<'a> Instructions<'a> {
                     }
                 },
                 Effect::Module(k,p)=>self.source.effects@[i as int]==Effect::Module(k,p),
-                Effect::Compute(e,r)=>self.source.effects@[i as int]==Effect::Compute(e,r),
+                Effect::Compute(c,r)=>self.source.effects@[i as int] matches Effect::Compute(e,k) && r==k && c.agrees(*self.plan,self.dispatch.types.registers,e,k),
                 Effect::Advance(op,x,y)=>self.source.effects@[i as int]==Effect::Advance(op,x,y),
                 Effect::Literal(r,v)=>self.source.effects@[i as int]==Effect::Literal(r,v),
                 Effect::Allocate(r,t)=>self.source.effects@[i as int]==Effect::Allocate(r,t),
