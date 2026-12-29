@@ -106,7 +106,7 @@ fn receive(rule: Use, d: Datum, t: &TypeTable) -> Option<Fact> {
     };
     Some(Site(Access {
         object,
-        property: Selector::Member(part, key),
+        property: part.selector(key),
         port,
     }))
 }

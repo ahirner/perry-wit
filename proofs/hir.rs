@@ -8,6 +8,7 @@ pub enum UnaryOp { Neg, Not, BitNot, Pos }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum UpdateOp { Increment, Decrement }
 pub type CompareOp=u32;
+pub enum ArrayElement { Expr(Expr), Hole, Spread(Expr) }
 pub struct LocalDeclaration {pub iteration:Option<crate::Binding>}
 #[allow(inconsistent_fields)]
 pub enum Expr {

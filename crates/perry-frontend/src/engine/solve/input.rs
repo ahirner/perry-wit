@@ -496,11 +496,11 @@ impl<'a, 'h> Input<'a, 'h> {
                 let mut fixed = true;
                 for (i, item) in items.iter().enumerate() {
                     let value = match item {
-                        ArrayElement::Expr(e) => self.expr(e)?,
-                        ArrayElement::Hole => self.body.constant(Ty::VOID, Provenance::Scalar),
+                        ArrayElement::Expr(e) => Some(self.expr(e)?),
+                        ArrayElement::Hole => None,
                         ArrayElement::Spread(e) => {
                             fixed = false;
-                            self.elements(e)?
+                            Some(self.elements(e)?)
                         }
                     };
                     let key = if fixed {
@@ -508,7 +508,7 @@ impl<'a, 'h> Input<'a, 'h> {
                     } else {
                         Property::Element
                     };
-                    self.body.member(list, Key::Fixed(key), Port::Write(value));
+                    self.body.element(list, key, item, value);
                 }
                 return Ok(list);
             }

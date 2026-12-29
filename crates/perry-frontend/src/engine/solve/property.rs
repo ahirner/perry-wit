@@ -53,6 +53,14 @@ pub(super) enum Selector {
     Prefix,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Part {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.selector(key)))]
+    pub(super) fn selector(self, key: Property) -> Selector {
+        Selector::Member(self, key)
+    }
+}
+
 impl Property {
     pub(super) fn item(i: usize) -> Self {
         if i < u32::MAX as usize {

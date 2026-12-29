@@ -6,10 +6,28 @@ use super::{
 };
 use super::{arithmetic::Expression, body::Effect};
 use crate::engine::relation::{LOCAL_LIMIT, Place, Register};
-use perry_hir::ir::{BinaryOp, UpdateOp};
+use perry_hir::ir::{ArrayElement, BinaryOp, UpdateOp};
 use perry_input::{Access, MemberKey, Reference};
 
 impl Summary {
+    #[cfg_attr(verus_keep_ghost,verus_spec(
+        requires old(self).requests@.len()<LOCAL_LIMIT,!(item is Hole) ==> input is Some,
+        ensures final(self).effects@.len()>0
+    ))]
+    pub(super) fn element(
+        &mut self,
+        list: Register,
+        key: Property,
+        item: &ArrayElement,
+        input: Option<Register>,
+    ) {
+        let value = match item {
+            ArrayElement::Hole => self.constant(Ty::VOID, Provenance::Scalar),
+            _ => input.expect("array operand"),
+        };
+        self.member(list, Key::Fixed(key), Port::Write(value));
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).requests@.len()<LOCAL_LIMIT,
         ensures out==old(self).requests@.len(),final(self).updates(dst,out),
             final(self).effects@==old(self).effects@.push(Effect::Compute(Expression::Update(op,prefix,dst),out)).push(Effect::Copy(out,Place::Local(dst)))))]

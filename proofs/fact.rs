@@ -31,12 +31,12 @@ pub(super) open spec fn delivery(t:&TypeTable,u:Use,d:Datum,f:Fact) -> bool {
             f==Fact::Consume(r,Use::Unary(Apply::Right(op,Operand::of(t.form(v.ty))),out)),
         (Use::Select(key,p,port),Datum::Value(v)) =>
             identity(v) matches Some(o) && f==match key {
-                Key::Fixed(n) => Fact::Site(Access{object:o,property:Selector::Member(p,n),port}),
+                Key::Fixed(n) => Fact::Site(Access{object:o,property:p.selector(n),port}),
                 Key::Capture(id) => Fact::Site(Access{object:o,property:Selector::Capture(id),port}),
                 Key::Computed(i) => Fact::Consume(i,Use::Name(o,p,port)),
             },
         (Use::Name(o,p,port),Datum::Value(v)) =>
-            f==Fact::Site(Access{object:o,property:Selector::Member(p,property(v)),port}),
+            f==Fact::Site(Access{object:o,property:p.selector(property(v)),port}),
         _ => false,
     }
 }
