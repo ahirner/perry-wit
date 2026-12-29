@@ -394,7 +394,7 @@ impl<I: Interner> Pool<I> {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures final(self).local==old(self).local,final(self).known==old(self).known,
-        out matches Ok(y) ==> (match absence { Some(a)=>I::contains(t,Constructor::Optional(h,a),y),None=>y==h })))]
+        out matches Ok(y) ==> (match absence { Some(a)=>I::contains(t,Constructor::Optional(readable(t,h),a),y),None=>y==h })))]
     fn finish(
         &mut self,
         t: &TypeTable,

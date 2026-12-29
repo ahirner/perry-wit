@@ -56,6 +56,12 @@ pub(super) closed spec fn describes(s:Storage,a:Shape)->bool {
 impl Shape<'_> {
     pub(super) open spec fn usable(self)->bool {(self matches Shape::Object(p) ==> p.ready()) && (self matches Shape::Values(_,Some(p)) ==> p.ready())}
 }
+/// Every i32 bit pattern denotes a value. A slot that also needs an
+/// absence marker can hold every one of those integers exactly in f64.
+pub(super) open spec fn readable(t:&TypeTable,x:TypeHandle)->TypeHandle {
+    if x==t.registers.integer {t.registers.number} else {x}
+}
+
 pub(super) trait Dictionary: Sized {
     spec fn contains(t:&TypeTable,c:Constructor,h:TypeHandle)->bool;
     spec fn reserved(t:&TypeTable,id:Child,h:TypeHandle)->bool;
@@ -64,7 +70,7 @@ pub(super) trait Dictionary: Sized {
 impl Product<'_> {
     spec fn emitted<I:Dictionary>(self,t:&TypeTable,i:int,f:(String,TypeHandle))->bool {
             exists |p:(NameId,Edge,bool),x| #[trigger] self.field_at(t,i,p) && #[trigger] I::assigned(t,p.1,x) && t.spelling(p.0)==vstd::utf8::encode_utf8(f.0@) &&
-                (if p.2 {I::contains(t,Constructor::Optional(x,crate::Absence::Undefined),f.1)} else {x==f.1})
+                (if p.2 {I::contains(t,Constructor::Optional(readable(t,x),crate::Absence::Undefined),f.1)} else {x==f.1})
     }
     spec fn prefix<I:Dictionary>(self,t:&TypeTable,fs:Seq<(String,TypeHandle)>)->bool {
         forall |i:int| 0<=i<fs.len() ==> self.emitted::<I>(t,i,#[trigger] fs[i])
@@ -93,7 +99,7 @@ pub(super) closed spec fn built<I:Dictionary>(t:&TypeTable,s:Shape,id:Option<Chi
     match s {
         Shape::Known(x)=>x==h,
         Shape::Object(p)=>p.built::<I>(t,id,h),
-        Shape::List(e)=>exists |x| #[trigger] I::contains(t,Constructor::List(x),h) && I::assigned(t,e,x),
+        Shape::List(e)=>exists |x| #[trigger] I::contains(t,Constructor::List(readable(t,x)),h) && I::assigned(t,e,x),
         Shape::Promise(y)=>exists |x| #[trigger] I::contains(t,Constructor::Promise(x),h) && I::assigned(t,Edge::Type(y),x),
         Shape::Tuple(k)=>exists |fs:Vec<TypeHandle>| #[trigger] I::contains(t,Constructor::Tuple(fs),h) &&
             fs@.len()==t.members(k).len() && tuple::<I>(t,t.members(k),fs@),
@@ -113,7 +119,7 @@ pub(super) closed spec fn formed<I:Dictionary>(t:&TypeTable,s:Storage,h:TypeHand
 }
 pub(super) open spec fn installed<I:Dictionary>(t:&TypeTable,s:Carrier<Storage>,h:TypeHandle)->bool {
     match s.absent {
-        Some(a)=>exists |x| #[trigger] I::contains(t,Constructor::Optional(x,a),h) && formed::<I>(t,s.present,x),
+        Some(a)=>exists |x| #[trigger] I::contains(t,Constructor::Optional(readable(t,x),a),h) && formed::<I>(t,s.present,x),
         None=>formed::<I>(t,s.present,h),
     }
 }
