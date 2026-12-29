@@ -1,5 +1,32 @@
 use crate::movement::Operand;
 verus! {
+impl Allocation {
+    spec fn erased(self,native:bool)->(TyKind, Option<u32>, bool) {
+        use crate::json::kind::*;
+        match self {
+            Allocation::Record(fields)=>(match fields {
+                Fields::Properties(p)=>TyKind::RecordLiteral(p),
+                Fields::Closure(f)=>TyKind::Func(f),
+            },Some(if native {VIEW} else {OBJECT}),false),
+            Allocation::Array=>(TyKind::ListLiteral,Some(if native {VIEW} else {ARRAY}),true),
+            Allocation::Witness(k)=>(k,None,false),
+        }
+    }
+    spec fn preserves(self,source:TyKind)->bool {
+        use crate::json::{ValueClass,TypeOf};
+        forall |native:bool| {
+            let (payload,tag,array)=#[trigger] self.erased(native);
+            &&& payload==source
+            &&& array==(source is ListLiteral)
+            &&& match source {
+                TyKind::Func(_) | TyKind::ListLiteral | TyKind::RecordLiteral(_)=>
+                    tag matches Some(k) && ValueClass::from_tag(k) matches Some(c) &&
+                        c.type_of()==if source is Func {TypeOf::Function} else {TypeOf::Object},
+                _=>tag.is_none(),
+            }
+        }
+    }
+}
 impl Assignment {
     pub(super) closed spec fn lands<V:Operand>(self,x:V,out:Option<Landing<V>>)->bool {
         let transfer=|y:V| self.packing matches Some(p) && p.recovers(x.image(),self.movement.target,y.image());
@@ -166,7 +193,14 @@ impl<'a> Instructions<'a> {
                 Effect::Compute(c,r)=>self.source.effects@[i as int] matches Effect::Compute(e,k) && r==k && c.agrees(*self.plan,self.dispatch.types.registers,e,k),
                 Effect::Advance(op,x,y)=>self.source.effects@[i as int]==Effect::Advance(op,x,y),
                 Effect::Literal(r,v)=>self.source.effects@[i as int]==Effect::Literal(r,v),
-                Effect::Allocate(r,t)=>self.source.effects@[i as int]==Effect::Allocate(r,t),
+                Effect::Allocate(r,init)=>{
+                    use crate::fact::{Fact,Datum};
+                    let e=self.source.effects@[i as int];
+                    let b=self.plan.owner;
+                    e matches Effect::Allocate(k,t) && k==r && init.preserves(self.dispatch.types.form(t)) &&
+                        e.produces(b,i as int,Fact::Publish(b.at(r),Datum::Value(crate::Value{ty:t,origin:
+                            crate::Provenance::Object(crate::OriginId((b.0,i)))})))
+                },
             }
         }
     }

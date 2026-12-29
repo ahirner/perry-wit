@@ -7,6 +7,7 @@ use super::{
 
 use super::arithmetic::Expression;
 use crate::engine::relation::{InstanceId, Place, Register};
+use crate::engine::types::{FuncIdentity, PropertiesId, TyKind};
 use perry_hir::ir::{BinaryOp, CompareOp, UnaryOp};
 use perry_mir::capture::{self, Capture, Edge};
 use perry_mir::movement::{Layouts, Movement, Packing, Write};
@@ -127,7 +128,19 @@ impl Applied<'_> {
     }
 }
 
-pub(super) type Instruction<'a> = Effect<MemberInstruction, Applied<'a>, Assignment, Calculation>;
+pub(super) enum Fields {
+    Properties(PropertiesId),
+    Closure(FuncIdentity),
+}
+
+pub(super) enum Allocation {
+    Record(Fields),
+    Array,
+    Witness(TyKind),
+}
+
+pub(super) type Instruction<'a> =
+    Effect<MemberInstruction, Applied<'a>, Assignment, Calculation, Allocation>;
 
 #[derive(Clone, Copy)]
 pub(super) enum Domain {
@@ -316,7 +329,15 @@ impl<'a> Instructions<'a> {
             ),
             Effect::Advance(op, x, y) => Effect::Advance(op, x, y),
             Effect::Literal(r, v) => Effect::Literal(r, v),
-            Effect::Allocate(r, t) => Effect::Allocate(r, t),
+            Effect::Allocate(r, t) => Effect::Allocate(
+                r,
+                match self.dispatch.types.kind(t) {
+                    TyKind::Func(f) => Allocation::Record(Fields::Closure(f)),
+                    TyKind::RecordLiteral(p) => Allocation::Record(Fields::Properties(p)),
+                    TyKind::ListLiteral => Allocation::Array,
+                    other => Allocation::Witness(other),
+                },
+            ),
         };
         Some((pc as u32, op))
     }

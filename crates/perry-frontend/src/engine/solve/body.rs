@@ -14,7 +14,8 @@ pub(super) struct Inputs {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Effect<M = Member, C = usize, D = Place, E = super::arithmetic::Expression> {
+pub(super) enum Effect<M = Member, C = usize, D = Place, E = super::arithmetic::Expression, A = Ty>
+{
     Control(Branch),
     CheckBinding(Register),
     Invoke(C),
@@ -27,7 +28,7 @@ pub(super) enum Effect<M = Member, C = usize, D = Place, E = super::arithmetic::
     Advance(perry_hir::ir::UpdateOp, Register, Register),
     Access(M),
     Literal(Register, Value),
-    Allocate(Register, Ty),
+    Allocate(Register, A),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

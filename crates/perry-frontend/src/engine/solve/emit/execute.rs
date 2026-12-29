@@ -8,7 +8,7 @@ use crate::engine::{
     solve::{
         agenda::{Actual, Dispatch},
         body::{Branch, Effect},
-        issue::{Applied, CallWriter, Instructions, Landing},
+        issue::{Allocation, Applied, CallWriter, Fields, Instructions, Landing},
         property::Provenance,
     },
 };
@@ -260,17 +260,17 @@ pub(super) fn body(
                 let v = code.compute(ctx, calc, |ctx, k| regs.read(block, ctx, k))?;
                 regs.store(r, v);
             }
-            Effect::Allocate(r, ty) => {
+            Effect::Allocate(r, init) => {
                 let t = plan.registers[r as usize].site.storage;
-                let v = match dispatch.types.kind(ty) {
-                    crate::engine::types::TyKind::RecordLiteral(p) => super::record::Literal {
+                let v = match init {
+                    Allocation::Record(Fields::Properties(p)) => super::record::Literal {
                         object: plan.owner.local(r),
                         storage: t,
                         keys: dispatch.types.object_slice(p),
                         types: dispatch.types,
                     }
                     .allocate(code, ctx, &regs, &mut steps)?,
-                    crate::engine::types::TyKind::Func(function) => closures.allocate(
+                    Allocation::Record(Fields::Closure(function)) => closures.allocate(
                         block,
                         ctx,
                         &regs,
@@ -282,7 +282,8 @@ pub(super) fn body(
                             function,
                         },
                     )?,
-                    kind => super::access::allocate(code, ctx, kind, t)?,
+                    Allocation::Array => super::access::allocate(code, ctx, t)?,
+                    Allocation::Witness(kind) => unimplemented!("allocate {kind:?}"),
                 };
                 regs.store(r, v);
             }

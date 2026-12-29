@@ -101,11 +101,13 @@ macro_rules! type_names {
         pub enum ValueClass { Null, $($name),+ }
 
         impl ValueClass {
+            #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns Self::from_tag(tag)))]
             pub fn from_tag(tag: u32) -> Option<Self> {
                 use kind::*;
                 match tag { NULL => Some(Self::Null), $($raw => Some(Self::$name),)+ _ => None }
             }
 
+            #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.type_of()))]
             pub fn type_of(self) -> TypeOf {
                 match self { Self::Null => TypeOf::Object, $(Self::$name => TypeOf::$name),+ }
             }

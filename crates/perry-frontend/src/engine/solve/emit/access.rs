@@ -11,7 +11,6 @@ use crate::engine::{
         property::Property,
         root::{Address, Addressing, MemberInstruction},
     },
-    types::TyKind,
 };
 use perry_mir::{
     self as mir, PlironResultExt,
@@ -25,22 +24,13 @@ use pliron::{
     value::Value,
 };
 
-pub(super) fn allocate(
-    code: Code<'_>,
-    ctx: &mut Context,
-    kind: TyKind,
-    t: TypeHandle,
-) -> Result<Value> {
-    let out = match kind {
-        TyKind::ListLiteral if t == code.types.dynamic => {
-            let empty = put(code.block, mir::ArrayNewOp::new(ctx, t, vec![]), ctx);
-            code.service(ctx, mir::Intrinsic::JsonArrayConstruct, vec![empty])
-        }
-        TyKind::ListLiteral => {
-            let ty = element(ctx, t)?;
-            put(code.block, mir::ArrayNewOp::new(ctx, ty, vec![]), ctx)
-        }
-        _ => unimplemented!("allocate {kind:?}"),
+pub(super) fn allocate(code: Code<'_>, ctx: &mut Context, t: TypeHandle) -> Result<Value> {
+    let out = if t == code.types.dynamic {
+        let empty = put(code.block, mir::ArrayNewOp::new(ctx, t, vec![]), ctx);
+        code.service(ctx, mir::Intrinsic::JsonArrayConstruct, vec![empty])
+    } else {
+        let ty = element(ctx, t)?;
+        put(code.block, mir::ArrayNewOp::new(ctx, ty, vec![]), ctx)
     };
     checked(ctx, out, t)
 }
