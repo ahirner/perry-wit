@@ -114,11 +114,13 @@ A physical store represents a logical store when every live binding has a live l
 
 ## Representation independence
 
+An array hole or a deletion clears presence. A read of an absent own property on a plain object with no inherited value yields `undefined`. Assigning that result to another property sets its presence. The write determines presence even if its value came from an absent entry.
+
 A source heap H maps an object and property name to a value when the property exists. MIR memory M stores a presence marker and a value at a pointer and field offset. Distinct live identities need distinct pointers. Within each layout, distinct fields need distinct offsets. Omitted and present-undefined fields read alike and have different membership.
 
 For a supported operation on related states H ∼ M, the [selected instruction](../crates/perry-mir/src/site.rs) must produce related states H′ ∼ M′ and corresponding results or exceptions. The [simulation](site.rs) quantifies over every address after a write. Aliases see that write and unrelated fields remain unchanged. A cast returns its operand. A guard chooses the native path or the ordinary operation on the same operands. The result instruction must name the actual return slot and carry the declared WIT check, including for identity conversions.
 
-This law covers own data fields on plain records, nullish access errors, reference equality and casts. It assumes the active native layout matches the handle, field offsets are injective, and the WIT validator implements its contract. It specifies neither accessor execution nor pliron internals.
+This law covers configurable own data fields on plain records, nullish access errors, reference equality and casts. It assumes the active native layout matches the handle, field offsets are injective, and the WIT validator implements its contract. It specifies neither accessor execution nor pliron internals.
 
 ## Precision and handoff
 

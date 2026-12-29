@@ -44,6 +44,7 @@ spec fn source(h:Heap,x:Value,a:Query)->(Heap,Answer) {
         Action::Same(y)=>(h,Ok(Value::Bool(x==y))),
         _=>match x {
             Value::Object(o)=>match a {
+                Action::Delete(k)=>(h.remove((o,k)),Ok(Value::Bool(true))),
                 Action::Set(k,v)=>(h.insert((o,k),v),Ok(v)),
                 Action::Get(k)=>(h,Ok(if h.dom().contains((o,k)) {h[(o,k)]} else {Value::Undefined})),
                 Action::Has(k)=>(h,Ok(Value::Bool(h.dom().contains((o,k))))),
@@ -62,6 +63,7 @@ impl<T:Copy> Instruction<T,Value,u64> {
         },k));
         let (after,r)=match self.operation {
             FieldGet(Value::Object(p),k)=>(m,Ok(m(addr(p,k)).unwrap_or(Value::Undefined))),
+            FieldDelete(Value::Object(p),k)=>(|a:Address|if a==addr(p,k) {None} else {m(a)},Ok(Value::Bool(true))),
             FieldPresent(Value::Object(p),k)=>(m,Ok(Value::Bool(m(addr(p,k)) is Some))),
             FieldSet(Value::Object(p),k,v)=>(|a:Address|if a==addr(p,k) {Some(v)} else {m(a)},Ok(v)),
             Compare(a,b)=>(m,Ok(Value::Bool(a==b))),
@@ -109,7 +111,7 @@ impl<T:Copy> Decision<T> {
             #[trigger] self.agrees(l,h,m,x,a,n,b,f) by {
             if l.injective() && l.represents(h,m) {
                 match (x,a) {
-                    (Value::Object(o),Action::Get(k)|Action::Set(k,_)|Action::Has(k))=>{
+                    (Value::Object(o),Action::Get(k)|Action::Set(k,_)|Action::Has(k)|Action::Delete(k))=>{
                         let p=(l.pointer)(o);
                         let j=l.address(o,k);
                         assert(m(j) is Some <==> h.dom().contains((o,k)));

@@ -48,7 +48,7 @@ impl FramePlan {
         let direct=m.base==m.receiver && m.part is Data && (m.key matches Key::Fixed(k) && reg.addressing.permits(k));
         let r=q.reference;
         m.resolves(self.owner,r) && {
-            let action=match r.port {Port::Read(_)=>Action::Get(r.key),Port::Write(v)=>Action::Set(r.key,v)};
+            let action=match r.port {Port::Read(_)=>Action::Get(r.key),Port::Write(_) if r.part.selector(Property::Any) is Absent=>Action::Delete(r.key),Port::Write(v)=>Action::Set(r.key,v)};
             q.command==reg.site.command(self.owner.at(a),action,direct)
         }
     }

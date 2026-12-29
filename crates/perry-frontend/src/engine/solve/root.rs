@@ -132,6 +132,7 @@ impl FramePlan {
             && matches!(m.key, Key::Fixed(k) if receiver.addressing.accepts(k));
         let action = match r.port {
             Port::Read(_) => Action::Get(r.key),
+            Port::Write(_) if matches!(r.part, Part::Absent) => Action::Delete(r.key),
             Port::Write(v) => Action::Set(r.key, v),
         };
         MemberInstruction {

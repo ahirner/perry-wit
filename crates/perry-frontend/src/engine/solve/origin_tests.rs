@@ -1257,7 +1257,7 @@ fn repeated_calls_preserve_each_binding_without_expanding_the_call_tree() {
 
 #[test]
 fn computed_stores_keep_their_receiver_and_report_absence_through_aliases() {
-    let g = inspect(
+    let mut g = inspect(
         r#"
 function write(target:any, key:string, value:any, receiver:any) {
     return Reflect.set(target, key, value, receiver)
@@ -1270,8 +1270,15 @@ const before = source.x;
 const removed = delete receiver.x;
 const after = alias.x;
 const untouched = other.x;
+const sparse = [,], explicit = [undefined], copy = [...sparse];
+const fromHole = sparse[0], fromCopy = copy[0];
 "#,
     );
+    assert!(!g.read("sparse", Selector::Holes).is_empty());
+    assert!(g.read("explicit", Selector::Holes).is_empty());
+    assert!(g.read("copy", Selector::Holes).is_empty());
+    assert_eq!(g.ty("fromHole"), Ty::VOID);
+    assert_eq!(g.ty("fromCopy"), Ty::VOID);
     g.expect(&["prior", "after"], &["value"]);
     g.expect(&["before"], &[]);
     g.expect(&["assigned", "untouched"], &["source"]);

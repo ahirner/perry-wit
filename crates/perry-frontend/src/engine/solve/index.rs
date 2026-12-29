@@ -879,7 +879,6 @@ impl Log<Fact> {
             let item = self.read(v[j]);
             one = match item {
                 Fact::Publish(_, Datum::Value(x)) => {
-                    present &= !matches!(x.origin, Provenance::Missing);
                     extend_types(out, t.alternatives(&x.ty));
                     if j == 0 {
                         Evidence::One(x)
@@ -895,7 +894,7 @@ impl Log<Fact> {
             proof_decl! {
                 assert(item==xs[j as int]);
                 assert(xs.take(j+1) =~= xs.take(j as int).push(item));
-                crate::law::extend(xs.take(j as int),item,|a:Fact| a matches Fact::Publish(_,Datum::Value(v)) && v.origin !is Missing);
+                crate::law::extend(xs.take(j as int),item,|a:Fact| a matches Fact::Publish(_,Datum::Value(_)));
             }
         }
         (one, present)

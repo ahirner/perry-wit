@@ -21,11 +21,36 @@ impl Summary {
         item: &ArrayElement,
         input: Option<Register>,
     ) {
-        let value = match item {
-            ArrayElement::Hole => self.constant(Ty::VOID, Provenance::Scalar),
-            _ => input.expect("array operand"),
-        };
-        self.member(list, Key::Fixed(key), Port::Write(value));
+        let key = Key::Fixed(key);
+        match item {
+            ArrayElement::Hole => self.erase(list, key),
+            _ => self.member(list, key, Port::Write(input.expect("array operand"))),
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(requires old(self).requests@.len()<LOCAL_LIMIT,ensures ({
+        let n=old(self).requests@.len() as Register;
+        &&& final(self).requests@==old(self).requests@.push(Ty::OPEN)
+        &&& *final(self)==(Summary{requests:final(self).requests,effects:final(self).effects,..*old(self)})
+        &&& final(self).effects@==old(self).effects@.push(Effect::Literal(n,Value{ty:Ty::VOID,origin:Provenance::Missing}))
+            .push(Effect::Access(Member{base,receiver:base,key,part:Part::Absent,port:Port::Write(n)}))
+    })))]
+    fn erase(&mut self, base: Register, key: Key<Register>) {
+        let n = self.register();
+        self.effects.push(Effect::Literal(
+            n,
+            Value {
+                ty: Ty::VOID,
+                origin: Provenance::Missing,
+            },
+        ));
+        self.effects.push(Effect::Access(Member {
+            base,
+            receiver: base,
+            key,
+            part: Part::Absent,
+            port: Port::Write(n),
+        }));
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).requests@.len()<LOCAL_LIMIT,
@@ -158,15 +183,8 @@ impl Summary {
             Access::Delete => {
                 self.effects
                     .push(Effect::Literal(result, Value::scalar(Ty::BOOLEAN)));
-                let missing = self.register();
-                self.effects.push(Effect::Literal(
-                    missing,
-                    Value {
-                        ty: Ty::VOID,
-                        origin: Provenance::Missing,
-                    },
-                ));
-                Port::Write(missing)
+                self.erase(base, key);
+                return result;
             }
             Access::Update { op, prefix, .. } => {
                 let old = self.register();

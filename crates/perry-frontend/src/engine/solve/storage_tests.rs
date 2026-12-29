@@ -169,6 +169,7 @@ fn literal_storage_follows_the_writes_on_each_returned_object() {
             export set: func() -> row;
             export numbers: func() -> list<f64>;
             export nested: func() -> box;
+            export copied: func() -> row;
         }
     "#,
         )
@@ -188,6 +189,7 @@ fn literal_storage_follows_the_writes_on_each_returned_object() {
         export function changed() { const r = make(); change(r); return r; }
         export function untouched() { const r = make(); change(make()); return r; }
         export function gone() { const r: any = make(); delete r.name; return r; }
+        export function copied() { return { name: gone().name }; }
         export function set() { const r: any = make(); r.name = undefined; return r; }
         export function numbers() { const a = [1.5, 2.5]; const b = a; b[1] = 3.5; return a; }
     "#;
@@ -204,7 +206,7 @@ fn literal_storage_follows_the_writes_on_each_returned_object() {
     let kernel::Closure::Specialized(frames) = program.close(&mut graph).unwrap() else {
         panic!()
     };
-    assert_eq!(roots.len(), 7);
+    assert_eq!(roots.len(), 8);
     let direct = frames[1].result.storage;
     let row = perry_mir::typed::<RecordType>(&ctx, direct).expect("a single required field");
     assert_eq!(
@@ -233,6 +235,7 @@ fn literal_storage_follows_the_writes_on_each_returned_object() {
     assert_eq!(field("other"), frames[2].result.storage);
     assert_eq!(item("repeated"), direct);
     assert_eq!(item("mixed"), general);
+    assert_eq!(frames[8].result.storage, frames[5].result.storage);
     for (i, p) in frames.iter().enumerate().take(roots.len() + 1).skip(1) {
         assert!(matches!(p.result.route, Route::Validate(_)));
         assert!(

@@ -18,6 +18,7 @@ pub enum Action<V, K> {
     Get(K),
     Set(K, V),
     Has(K),
+    Delete(K),
     Same(V),
     Cast,
 }
@@ -27,6 +28,7 @@ pub enum Operation<V, K> {
     FieldGet(V, K),
     FieldSet(V, K, V),
     FieldPresent(V, K),
+    FieldDelete(V, K),
     Compare(V, V),
     Alias(V),
 }
@@ -73,6 +75,7 @@ impl<T: Copy> Decision<T> {
             Action::Get(k) => Operation::FieldGet(base, k),
             Action::Set(k, v) => Operation::FieldSet(base, k, v),
             Action::Has(k) => Operation::FieldPresent(base, k),
+            Action::Delete(k) => Operation::FieldDelete(base, k),
             Action::Same(other) => Operation::Compare(base, other),
             Action::Cast => Operation::Alias(base),
         };

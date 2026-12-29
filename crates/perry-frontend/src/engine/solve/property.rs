@@ -5,6 +5,7 @@ use crate::engine::types::{NameId, Ty, TypeTable};
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Part {
     Data,
+    Absent,
     Getter,
     Setter,
 }
@@ -57,7 +58,10 @@ pub(super) enum Selector {
 impl Part {
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.selector(key)))]
     pub(super) fn selector(self, key: Property) -> Selector {
-        Selector::Member(self, key)
+        match self {
+            Self::Absent => Selector::Absent(key),
+            _ => Selector::Member(self, key),
+        }
     }
 }
 
@@ -108,12 +112,12 @@ impl Selector {
                 true
             }
             (Has(_), Prototype) => true,
-            (Has(a), Member(_, b)) => a.overlaps(b, types),
+            (Has(a), Member(_, b) | Absent(b)) => a.overlaps(b, types),
             (Holes, Absent(k)) => k.overlaps(Property::Element, types),
             (Has(_) | Holes, _) => false,
             (Member(x, a) | Own(x, a), Member(y, b)) => x == y && a.overlaps(b, types),
-            (Absent(key), Member(Data, Property::Field(name)))
-            | (Member(Data, Property::Field(name)), Absent(key)) => {
+            (Member(Data, a) | Own(Data, a), Absent(b)) => a.overlaps(b, types),
+            (Absent(key), Member(Data, Property::Field(name))) => {
                 key.overlaps(Property::Field(name), types)
             }
             _ => self == other,
