@@ -157,8 +157,12 @@ impl Module {
         &&& forall |k:(usize,u32,u32)| self.images@.contains_key(k) ==>
             self.source@.get((#[trigger] self.images@[k]).0)==Some(OriginId((k.1,k.2)))
     }
-    spec fn names(self,g:usize,root:OriginId,v:OriginId)->bool {
-        if g==0 {v==root} else {self.images@.get((g,root.0.0,root.0.1))==Some(v)}
+    spec fn names(self,s:Store,c:Seq<Application>,g:usize,root:OriginId,v:OriginId)->bool {
+        if g==0 {v==root} else {
+            let home=s.home(root);
+            s.knows(root) && if home.0.0<c.len() && c[home.0.0 as int].group==g { v==home }
+            else { self.images@.get((g,root.0.0,root.0.1))==Some(v) }
+        }
     }
     spec fn extends(self,z:Self)->bool {
         self.images@.submap_of(z.images@) && self.source@.submap_of(z.source@)
@@ -175,7 +179,7 @@ impl Read {
             (self.data.captures(t,self.from,seq![(link.local,Slot::module_input(id))],0,r) &&
              Interface::dependencies(h,t,self.from,seq![(link.local,Slot::module_input(id))],0,r))
         &&& self.data.rooted(x.len()) && self.to.len()==x.len()
-        &&& forall |j:int| 0<=j<x.len() ==> b.module.names(a.cells@[i].group,x[j],#[trigger] self.to[j])
+        &&& forall |j:int| 0<=j<x.len() ==> b.module.names(b.store,b.cells@,a.cells@[i].group,x[j],#[trigger] self.to[j])
         &&& self.data.sent(r.0,None,self.to,b.store,q,self.posted)
         &&& z==if x.len()==0 {self.posted} else {
             self.posted.insert(Fact::Consume(r.0.at(link.local),Use::Copy((r.0.env())(Place::Outside))))
@@ -327,13 +331,13 @@ spec fn connects(id:InstanceId,a:Roots,out:Seq<Slot>,n:int,k:int,z:Facts)->bool 
     &&& forall |j:int| 0<=j<k ==> z.contains(Fact::Consume(id.ports()[j].1,Use::Copy(#[trigger] out[j])))
 }
 type Fresh=Map<(u32,usize,usize),OriginId>;
-spec fn binds(x:Seq<OriginId>,m:Fresh,g:usize,r:Reader,from:Seq<OriginId>,a:Module,b:Module,y:Seq<OriginId>)->bool {
+spec fn binds(x:Seq<OriginId>,m:Fresh,g:usize,r:Reader,from:Seq<OriginId>,a:Module,b:Module,s:Store,c:Seq<Application>,y:Seq<OriginId>)->bool {
     let args=x.push(OriginId::module(g));
     &&& args.is_prefix_of(y) && a.extends(b)
     &&& forall |j:int| args.len()<=j<y.len() ==> {
         let v=#[trigger] y[j];
         match a.source@.get(from[j].0) {
-            Some(root)=>b.names(g,root,v),
+            Some(root)=>b.names(s,c,g,root,v),
             None=>m.get((r.0.0,r.1,(j-args.len()) as usize))==Some(v),
         }
     }
@@ -354,7 +358,7 @@ impl ApplicationStep {
         &&& entered(Tables{args:w.args,..a},w,id,t,*v.body,self.key,f,start,self.q)
         &&& c.formals==f.len()+1 && w.cells@[k].names.objects@.is_prefix_of(c.names.objects@)
         &&& self.reply.captures(rows,c.names,id.ports(),c.formals,r)
-        &&& binds(f,b.created@,a.cells@[r.0.0 as int].group,r,c.names.objects@,w.module,b.module,self.actual) && self.actual.len()==c.names.objects@.len()
+        &&& binds(f,b.created@,a.cells@[r.0.0 as int].group,r,c.names.objects@,w.module,b.module,b.store,b.cells@,self.actual) && self.actual.len()==c.names.objects@.len()
         &&& self.exits@==v.exits() && self.reply.sent(r.0,Some(self.exits),self.actual,b.store,self.q,y)
     }
 }

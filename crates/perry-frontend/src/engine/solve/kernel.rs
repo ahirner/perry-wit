@@ -455,7 +455,7 @@ impl Tables {
             &&& z.store.valid() && z.module.valid(z.store.source@.len()) && hash_map_inv(&z.created)
             &&& z.cells==old(self).cells && z.memo==old(self).memo && z.members==old(self).members && z.args==old(self).args
             &&& y@.len()==c.names.objects@.len()
-            &&& binds(objects@,z.created@,z.cells@[job.0.0 as int].group,job,c.names.objects@,old(self).module,z.module,y@)
+            &&& binds(objects@,z.created@,z.cells@[job.0.0 as int].group,job,c.names.objects@,old(self).module,z.module,z.store,z.cells@,y@)
         }
     ))]
     fn restore(
@@ -473,14 +473,15 @@ impl Tables {
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             actuals@.len()==i,self.store.valid(),hash_map_inv(&self.created),self.module.valid(self.store.source@.len()),
             scope<=self.store.source@.len(), forall |k:(u32,u32)| old(self).store.knows(OriginId(k)) ==> #[trigger] self.module.source@.get(k)==old(self).module.source@.get(k),
-            binds(objects@,self.created@,group,job,callee.names.objects@,old(self).module,self.module,actuals@)))]
+            binds(objects@,self.created@,group,job,callee.names.objects@,old(self).module,self.module,self.store,self.cells@,actuals@)))]
         for i in callee.formals..callee.names.objects.len() {
             let o = callee.names.objects[i];
             if o.0.0 == u32::MAX && o.0.1 as usize >= scope {
                 return None;
             }
             let new = if let Some(&root) = self.module.source.get(&o.0) {
-                self.module.resolve(&mut self.store, group, root)?
+                self.module
+                    .resolve(&mut self.store, &self.cells, group, root)?
             } else {
                 let key = (job.0.0, job.1, i - callee.formals);
                 if let Some(&z) = self.created.get(&key) {
@@ -495,7 +496,7 @@ impl Tables {
                 assert(self.module.source@.get(o.0)==old(self).module.source@.get(o.0));
                 assert(old(self).module.extends(self.module));
                 assert(match old(self).module.source@.get(o.0) {
-                    Some(root)=>self.module.names(group,root,new),
+                    Some(root)=>self.module.names(self.store,self.cells@,group,root,new),
                     None=>self.created@.get((job.0.0,job.1,(i-callee.formals) as usize))==Some(new)
                 });
             }
@@ -516,12 +517,18 @@ impl Module {
         requires old(self).valid(old(store).source@.len()),old(store).valid(),
         ensures out matches Some(o) ==> {
             &&& final(self).valid(final(store).source@.len()) && final(store).valid()
-            &&& old(self).extends(*final(self)) && final(self).names(group,root,o)
+            &&& old(self).extends(*final(self)) && final(self).names(*final(store),cells@,group,root,o)
             &&& old(store).source@.is_prefix_of(final(store).source@)
             &&& forall |v:(u32,u32)| old(store).knows(OriginId(v)) ==> #[trigger] final(self).source@.get(v)==old(self).source@.get(v)
         }
     ))]
-    fn resolve(&mut self, store: &mut Store, group: usize, root: OriginId) -> Option<OriginId> {
+    fn resolve(
+        &mut self,
+        store: &mut Store,
+        cells: &[Application],
+        group: usize,
+        root: OriginId,
+    ) -> Option<OriginId> {
         if group == 0 {
             return Some(root);
         }
@@ -579,12 +586,13 @@ impl Kernel {
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             tables.store.valid(),tables.module.valid(tables.store.source@.len()),old(tables).module.extends(tables.module),
             objects@.len()==x.len(),
-            forall |j:int| 0<=j<x.len() ==> if j<i {tables.module.names(group,x[j],#[trigger] objects@[j])} else {objects@[j]==x[j]}
+            forall |j:int| 0<=j<x.len() ==> if j<i {tables.module.names(tables.store,tables.cells@,group,x[j],#[trigger] objects@[j])} else {objects@[j]==x[j]}
         ))]
         for i in 0..objects.len() {
-            objects[i] = tables
-                .module
-                .resolve(&mut tables.store, group, objects[i])?;
+            objects[i] =
+                tables
+                    .module
+                    .resolve(&mut tables.store, &tables.cells, group, objects[i])?;
         }
         data.send(owner, None, &objects, &mut tables.store, &mut self.agenda)?;
         proof_decl! {let ghost posted=self.agenda@;}
@@ -597,7 +605,7 @@ impl Kernel {
         proof_decl! {
             assert(data.captures(self.rows,names,seq![(link.local,Slot::module_input(id))],0,job));
             assert(data.sent(owner,None,objects@,tables.store,old(self).agenda@,posted));
-            assert forall |j:int| 0<=j<x.len() implies tables.module.names(group,x[j],#[trigger] objects@[j]) by {}
+            assert forall |j:int| 0<=j<x.len() implies tables.module.names(tables.store,tables.cells@,group,x[j],#[trigger] objects@[j]) by {}
             let ghost e=Read{data,from:names,to:objects@,posted};
             assert(e.transfers(*old(tables),*tables,job,link,old(self).rows,self.rows,old(self).agenda@,self.agenda@));
         }
