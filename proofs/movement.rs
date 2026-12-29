@@ -175,6 +175,16 @@ impl Movement {
         self.source==r.dynamic && self.target!=r.dynamic && (self.target==r.integer || t==r.number || t==r.boolean || t==r.string)
     }
 
+    /// A read may know more than the slot shared by all writers.
+    pub open spec fn reads<L:Description,T>(self,l:L,r:RegisterTypes,a:crate::site::Access<T>,p:Option<Packing>)->bool {
+        if a is Direct && self.source==r.number && self.target==r.integer && self.source!=self.target {
+            p matches Some(k) && (forall |x:Image| #[trigger] k.admits(x,self.target) <==>
+                x.ty==self.source && x.bits is Float)
+        } else {
+            self.preserves(l,r,p)
+        }
+    }
+
     pub open spec fn preserves<L:Description>(self,l:L,r:RegisterTypes,p:Option<Packing>)->bool {
         &&& (p matches Some(Packing::Alias))==(self.source==self.target)
         &&& self.target==r.dynamic ==> p.is_some()

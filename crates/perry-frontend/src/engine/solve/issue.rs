@@ -401,7 +401,15 @@ impl<'a> Instructions<'a> {
                     Place::Outside => self.dispatch.types.dynamic(),
                 };
                 let movement = Movement { source, target };
-                let packing = movement.packing(layouts, self.dispatch.types.registers());
+                let types = self.dispatch.types.registers();
+                let packing = match place {
+                    Place::Local(k) => movement.reading(
+                        layouts,
+                        types,
+                        &self.plan.registers[k as usize].site.access,
+                    ),
+                    _ => movement.packing(layouts, types),
+                };
                 Effect::Copy(
                     r,
                     Assignment {

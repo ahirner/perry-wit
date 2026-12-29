@@ -195,7 +195,12 @@ pub(super) fn execute(
     let value = if matches!(result.addressing, Addressing::Undefined) {
         super::value::absent(block, ctx, mir::Absent::Undefined, planned)
     } else {
-        code.adapt(ctx, out, planned)?
+        let movement = mir::movement::Movement {
+            source: out.get_type(ctx),
+            target: planned,
+        };
+        let packing = movement.reading(ctx, code.types, &result.site.access);
+        super::value::pack(block, ctx, out, planned, packing)?
     };
     regs.store(r, value);
     Ok(())

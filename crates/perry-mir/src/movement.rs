@@ -73,6 +73,17 @@ impl Movement {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures self.reads(*layouts,*types,*access,out)))]
+    pub fn reading<T>(
+        self,
+        layouts: &impl Layouts,
+        types: &RegisterTypes,
+        access: &crate::site::Access<T>,
+    ) -> Option<Packing> {
+        let _ = access;
+        self.packing(layouts, types)
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.preserves(*layouts,*types,out)))]
     pub fn packing(self, layouts: &impl Layouts, types: &RegisterTypes) -> Option<Packing> {
         if self.source == self.target {

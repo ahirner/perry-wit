@@ -261,7 +261,10 @@ impl<'a> Instructions<'a> {
                     let b=self.plan.owner;
                     &&& e==Effect::Copy(r,p.place)
                     &&& e.produces(b,i as int,crate::fact::Fact::Consume(b.at(r),crate::fact::Use::Copy((b.env())(p.place))))
-                    &&& p.movement.preserves(l,self.dispatch.types.registers,p.packing)
+                    &&& match p.place {
+                        Place::Local(k)=>p.movement.reads(l,self.dispatch.types.registers,self.plan.registers@[k as int].site.access,p.packing),
+                        _=>p.movement.preserves(l,self.dispatch.types.registers,p.packing),
+                    }
                     &&& p.movement.source==self.plan.registers@[r as int].site.storage
                     &&& match p.place {
                         Place::Local(k)=>p.movement.target==self.plan.registers@[k as int].site.storage,
