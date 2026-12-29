@@ -323,7 +323,6 @@ builtin.module @atomic {
     let ctx = &mut Context::new();
     let module = parse(ctx, ASYNC_STEP);
     let step = function(ctx, module, "step");
-    set_async(ctx, &step);
     set_atomic_construction(ctx, &step);
     let Err(error) =
         AnalysisManager::default().get_analysis::<crate::Inference<false>>(module, ctx)

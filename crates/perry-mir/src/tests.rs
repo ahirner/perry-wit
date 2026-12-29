@@ -463,7 +463,9 @@ builtin.module @scaling {
 const ASYNC_STEP: &str = r#"
 builtin.module @tasks {
   ^module():
-    builtin.func @step: builtin.function <(builtin.fp64) -> (builtin.fp64)> {
+    builtin.func @step: builtin.function <(builtin.fp64) -> (builtin.fp64)>
+      [perry_function_meta: perry.function_meta {exported=false,asynchronous=true,specialized_entry=false,atomic_construction=false}]
+    {
       ^entry(i: builtin.fp64):
         perry.return i
     };
@@ -549,6 +551,13 @@ fn verifier_rejects_malformed_operation_contracts() {
     let error = verify_text(&unknown).expect_err("unknown callee");
     assert!(
         error.contains("not a function of the enclosing module"),
+        "{error}"
+    );
+
+    let sync_step = ASYNC_STEP.replace("asynchronous=true", "asynchronous=false");
+    let error = verify_text(&sync_step).expect_err("async call to sync function");
+    assert!(
+        error.contains("call to step does not match the callee's signature"),
         "{error}"
     );
 
