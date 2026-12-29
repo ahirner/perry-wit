@@ -192,6 +192,13 @@ impl Transfer {
         &&& !c.body.asynchronous && self.observed().unique_heap(d.types,source) && self.observed().unique_heap(d.types,target) ==>
                 b.has(from) && b.has(to) && r<b.chosen(from).registers@.len() &&
                 b.chosen(to).result.storage==b.chosen(from).registers@[r as int].site.storage
+        &&& forall |k:int| 0<=k<c.site.arguments@.len() && k<c.body.parameters@.len() ==> {
+            let a=#[trigger] c.site.arguments@[k];
+            let f=c.body.parameters@[k];
+            self.observed().unique_heap(d.types,caller.at(a)) && self.observed().unique_heap(d.types,callee.at(f)) ==>
+                b.has(from) && b.has(to) && a<b.chosen(from).registers@.len() && f<b.chosen(to).registers@.len() &&
+                b.chosen(from).registers@[a as int].site.storage==b.chosen(to).registers@[f as int].site.storage
+        }
     }
     spec fn congruent(self,d:&Dispatch,e:&Emission,w:Seq<Context>,b:Bodies)->bool {
         forall |i:u32,j:usize| #[trigger] e.site(i as int,j as int) ==> self.crosses(d,e,w,b,i,j)
