@@ -282,20 +282,24 @@ impl Interface {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(store).valid(),self.fits(exits.is_some(),objects@.len()),
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(store).valid(),self.fits(exits.is_some(),objects@.len()),exits is Some ==> names@.len()==objects@.len(),
         ensures old(store).extends(*final(store)),out is None ==> final(store).full(),
-            out is Some ==> self.sent(dst,exits,objects@,*final(store),old(q)@,final(q)@)))]
+            out is Some ==> self.sent(dst,exits,objects@,*final(store),old(q)@,final(q)@),
+            out matches Some(v) ==> v@==if exits is Some {self.links(names@,objects@,*final(store))}else{seq![]}))]
     pub(super) fn send(
         &self,
         dst: InstanceId,
         exits: Option<[Slot; 3]>,
         objects: &[OriginId],
+        names: &[OriginId],
         store: &mut Store,
         q: &mut Agenda,
-    ) -> Option<()> {
+    ) -> Option<Vec<(OriginId, Slot)>> {
+        let mut fields = Vec::new();
         let input = exits.is_none();
         proof_decl! {let ghost t=Target{frame:dst,exits,x:objects@};let ghost b=self.0@;}
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant old(store).extends(*store),
+            fields@==if input {seq![]}else{field_links(b.take(j as int),names@,objects@,store.atoms@)},
             generated(old(q)@,q@,|z:Facts|t.delivered(b.take(j as int),store.atoms@,z))
         ))]
         for j in 0..self.0.len() {
@@ -317,6 +321,9 @@ impl Interface {
                     let n = u32::try_from(store.atoms.len()).ok()?;
                     let id = *store.atoms.entry(value.atom()).or_insert(n);
                     let slot = Slot((u32::MAX - if input { 1 } else { 2 }, id));
+                    if let (false, Payload::Reference(_, k)) = (input, x) {
+                        fields.push((names[k], slot));
+                    }
                     q.push(Fact::Site(Access {
                         object: Object::Local(objects[i]),
                         property,
@@ -336,6 +343,7 @@ impl Interface {
                 assert(old(store).extends(*store));
                 assert(a.subset_of(ISet::full()));
                 assert(t.delivered(b.take(j as int),m,ISet::full()));
+                if !input {t.linked(b,j as int,m,store.atoms@,names@);}
                 assert forall |z:Facts| #[trigger] q@.subset_of(z) <==>
                     old(q)@<=z && t.delivered(b.take(j+1),store.atoms@,z) by {
                     t.append(b,j as int,m,store.atoms@,z);
@@ -343,7 +351,7 @@ impl Interface {
                 }
             }
         }
-        Some(())
+        Some(fields)
     }
 }
 

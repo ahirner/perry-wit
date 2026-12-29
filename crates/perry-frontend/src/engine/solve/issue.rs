@@ -260,7 +260,8 @@ impl<'a> Instructions<'a> {
     pub(super) fn receiver(&self) -> Option<(OriginId, super::TemplateId)> {
         let f = self.dispatch.frames;
         let (owner, pc) = self.plan.receiver?.original(&f.origins)?.0;
-        let i = *self.plans.positions.get(owner as usize)?;
+        let actor = f.first.get(&owner)?;
+        let i = *self.plans.positions.get(actor.index())?;
         let body = self.plans.plans.get(i)?;
         Some((
             OriginId((body.owner.0, pc)),

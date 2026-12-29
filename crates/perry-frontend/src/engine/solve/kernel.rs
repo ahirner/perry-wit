@@ -13,6 +13,7 @@ pub(super) struct Kernel {
     #[cfg(test)]
     pub(super) fixture: u32,
     pub(super) frames: Frames,
+    pub(super) issued: Frames,
     pub(super) agenda: Agenda,
     pub(super) rows: Transfer,
 }
@@ -21,7 +22,7 @@ pub(super) struct Kernel {
 impl Kernel {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires old(self).ready(code@,types),groups@.len()==code@.len(),
-        ensures out matches Ok(c) ==> final(self).independent(code,types,c)
+        ensures out matches Ok(c) ==> final(self).independent::<I>(code,types,old(self).frames.items@.len() as usize,c)
     ))]
     pub(super) fn close<I: Interner>(
         &mut self,
@@ -90,14 +91,15 @@ impl Kernel {
         }
         let n = self.frames.items.len();
         let active = self.frames.live(code, roots);
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.frames.wired(code@),self.rows.valid(types),self.rows.ready@==ISet::empty(),self.current(code@,types),hash_map_inv(&self.frames.homes)))]
+        proof_decl! {let ghost raw=self.frames;}
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.frames.wired(code@),self.frames.items==raw.items,self.frames.targets==raw.targets,self.rows.valid(types),self.rows.ready@==ISet::empty(),self.current(code@,types),hash_map_inv(&self.frames.homes)))]
         for i in 0..n {
             if !active[i] {
                 continue;
             }
             let owner = InstanceId(i as u32);
             let b = &code[self.frames.items[i].index()];
-            #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.rows.valid(types),self.rows.ready@==ISet::empty(),self.current(code@,types),hash_map_inv(&self.frames.homes)))]
+            #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.frames.items==raw.items,self.frames.targets==raw.targets,self.rows.valid(types),self.rows.ready@==ISet::empty(),self.current(code@,types),hash_map_inv(&self.frames.homes)))]
             for ji in 0..b.links.len() {
                 let link = b.links[ji];
                 let home = match link.address {
@@ -132,7 +134,14 @@ impl Kernel {
                         home,
                         match x.object() {
                             Some(o) => {
-                                x.on(o.original(&tables.store.source).ok_or_else(I::invalid)?)
+                                if matches!(link.address, super::body::Address::Module(_)) {
+                                    x.on(match tables.module.source.get(&o.0) {
+                                        Some(v) => *v,
+                                        None => o,
+                                    })
+                                } else {
+                                    x.on(o.original(&tables.store.source).ok_or_else(I::invalid)?)
+                                }
                             }
                             None => x,
                         },
@@ -142,7 +151,17 @@ impl Kernel {
             }
         }
         self.frames.active = active;
-        self.frames.origins = tables.store.source;
+        proof_decl! {
+            let ghost mask=self.frames.active@.map_values(|v:bool|!v);
+            assert forall |z:Seq<bool>| #[trigger] self.frames.free(code@,roots,n as int,0,z)
+                implies crate::dependencies::subset(z,mask) by {
+                assert(self.frames.free(code@,roots,n as int,0,z));
+                assert(self.frames.items@==raw.items@ && self.frames.targets@==raw.targets@);
+                assert(raw.free(code@,roots,n as int,0,z));
+            }
+            assert(self.frames.reachable(code@,roots,self.frames.active@));
+        }
+
         let d = Dispatch {
             frames: &self.frames,
             code,
@@ -155,9 +174,17 @@ impl Kernel {
                 assert(self.frames.active@[t]);
             }
         }
-        proof_decl! {self.admission(d);}
-        let image = self.rows.plan(&d, render)?;
-        proof_decl! {self.admission(d); assert(image.is_some()==d.resolved());}
+        proof_decl! {self.admission(d);let ghost solved=self.rows;}
+        self.issued.origins = tables.store.source;
+        let image = self.rows.plan(&d, render, roots, &mut self.issued)?;
+        proof_decl! {
+            self.admission(d);
+            assert(image.is_some()==d.resolved());
+            if image is Some {let ghost b=image.unwrap();
+                let e=Dispatch{frames:&self.issued,code,types};
+                assert(solved.handoff::<I>(&d,&e,b,roots));
+            }
+        }
         Ok(image)
     }
 }
@@ -252,7 +279,7 @@ impl Kernel {
         ensures out matches Some(id) ==> {
             let z=*final(self); let b=*final(tables);
             &&& z.run(code@,types,b) && b.cells@.len()==z.frames.items@.len()
-            &&& old(self).grows(z,code@) && z.frames.targets==old(self).frames.targets && z.rows.readers==old(self).rows.readers
+            &&& old(self).grows(z,code@) && z.frames.targets==old(self).frames.targets && z.frames.links==old(self).frames.links && z.rows.readers==old(self).rows.readers
             &&& id.0<b.cells@.len() && z.frames.items@[id.0 as int]==template && b.cells@[id.0 as int].formals==x@.len()+1
             &&& b.module==old(tables).module && old(tables).cells@.is_prefix_of(b.cells@)
             &&& b.args==old(tables).args && b.uses(template,x@.len(),key,id)
@@ -289,6 +316,7 @@ impl Kernel {
             id,
             None,
             &names.objects,
+            &[],
             &mut tables.store,
             &mut self.agenda,
         )?;
@@ -395,20 +423,28 @@ impl Kernel {
             );
             proof_decl! { assert(crate::packet::owned(old(self).rows,self.rows,job));assert(crate::packet::returns(id.ports()));}
             let objects = tables.restore(job, id, actuals.objects)?;
-            answer.send(
+            let fields = answer.send(
                 owner,
                 Some(exits),
                 &objects,
+                &tables.cells[id.index()].names.objects,
                 &mut tables.store,
                 &mut self.agenda,
             )?;
+            if fields.is_empty() {
+                self.frames.links.remove(&(owner.0, j));
+            } else {
+                self.frames.links.insert((owner.0, j), fields);
+            }
             proof_decl! {
                 key.still(captured,self.rows,names,call.inputs(call.length()),0,job);
                 assert(entered(Tables{args:opened.args,..*old(tables)},opened,id,types,*call.body,key,names.objects@,call.promise(old(self).agenda@),start));
                 let ghost e=ApplicationStep{key,names,entered:opened,q:start,reply:answer,exits,actual:objects@};
-                assert(Self::exchange(self.rows,self.agenda@,*old(tables),*tables,job,id,call,types,call.promise(old(self).agenda@))) by {
+                let ghost rel=self.frames.fields((owner.0,j));
+                assert(rel==answer.links(tables.cells@[id.0 as int].names.objects@,objects@,tables.store));
+                assert(Self::exchange(self.rows,self.agenda@,*old(tables),*tables,job,id,call,types,call.promise(old(self).agenda@),rel)) by {
                     reveal(Kernel::exchange);
-                    assert(e.sends(*old(tables),*tables,job,id,call,types,call.promise(old(self).agenda@),self.rows,self.agenda@));
+                    assert(e.sends(*old(tables),*tables,job,id,call,types,call.promise(old(self).agenda@),self.rows,self.agenda@,rel));
                 }
             }
             id
@@ -435,6 +471,9 @@ impl Kernel {
             assert(self.rows.start(types));
             assert(tables.cells@.len()==ids.len());
             assert(old(self).grows(*self,code@));
+            assert forall |s:Site| s!=(owner.0,j) implies #[trigger] self.frames.fields(s)==old(self).frames.fields(s) by {
+                assert(self.frames.links@.get(s)==old(self).frames.links@.get(s));
+            }
             assert forall |r:Reader,n:crate::index::Node| #[trigger] crate::transfer::listeners(self.rows.readers@).contains((n,r)) implies task(r,code@,ids) by {
                 if r!=job {assert(crate::transfer::listeners(old(self).rows.readers@).contains((n,r)));}
             }
@@ -599,7 +638,14 @@ impl Kernel {
                     .module
                     .resolve(&mut tables.store, &tables.cells, group, objects[i])?;
         }
-        data.send(owner, None, &objects, &mut tables.store, &mut self.agenda)?;
+        data.send(
+            owner,
+            None,
+            &objects,
+            &[],
+            &mut tables.store,
+            &mut self.agenda,
+        )?;
         proof_decl! {let ghost posted=self.agenda@;}
         if !objects.is_empty() {
             self.agenda.push(Fact::Consume(

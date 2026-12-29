@@ -215,6 +215,27 @@ export function run(a: number[], b: number[]) {
 }
 
 #[test]
+fn fresh_results_share_fields_only_within_their_call() -> Result<()> {
+    let mut guest = Instance::compile(
+        "package test:allocation; world boundary { export run: func() -> f64; }",
+        r#"
+function make() { return { n: 1 }; }
+function pair() {
+    const cell = make();
+    return { left: cell, right: cell };
+}
+export function run() {
+    const a = pair(), b = pair();
+    a.left.n = 1.5;
+    b.right.n = 2;
+    return a.right.n * 10 + b.left.n;
+}
+"#,
+    )?;
+    guest.check("run", (), &17.0)
+}
+
+#[test]
 fn nested_copies_preserve_direction_and_object_identity() -> Result<()> {
     boundary!(
         r#"

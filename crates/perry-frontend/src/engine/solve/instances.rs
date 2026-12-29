@@ -5,6 +5,9 @@ pub(super) struct Frames {
     pub(super) active: Vec<bool>,
     pub(super) origins: Vec<crate::engine::relation::OriginId>,
     pub(super) homes: super::HashMap<(u32, u32), super::Slot>,
+    pub(super) links:
+        super::HashMap<(u32, usize), Vec<(crate::engine::relation::OriginId, super::Slot)>>,
+    pub(super) first: super::HashMap<u32, InstanceId>,
     pub(super) targets: super::HashMap<(u32, usize), InstanceId>,
 }
 

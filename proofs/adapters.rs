@@ -143,8 +143,8 @@ impl<T> HSet<T> {
 }
 pub mod utils { pub mod table { pub use super::super::HSet; } }
 verus! {
-#[derive(Clone, Copy, PartialEq, Eq, StructuralEq, Hash, Debug)]
-pub struct TypeHandle(u32);
+// pliron::TypeHandle is one usize with derived equality and hashing.
+pub type TypeHandle = usize;
 #[derive(Clone, Copy)]
 pub struct RecordType;
 #[derive(Clone, Copy)]

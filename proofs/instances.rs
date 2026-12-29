@@ -14,7 +14,7 @@ impl Frames {
 
 
     pub(super) open spec fn wired(self,c:Code)->bool {
-        &&& self.items@.len()<=u32::MAX && self.known(c) && hash_map_inv(&self.targets)
+        &&& self.items@.len()<=u32::MAX && self.known(c) && hash_map_inv(&self.targets) && hash_map_inv(&self.links) && hash_map_inv(&self.first)
         &&& forall |s:(u32,usize)| self.targets@.contains_key(s) ==> (#[trigger] self.targets@[s]).0<self.items@.len()
     }
     pub(super) open spec fn free(self,c:Code,r:usize,i:int,j:int,x:Seq<bool>)->bool {
@@ -39,7 +39,7 @@ impl Frames {
     }
 }
 
-impl View for crate::TypeHandle { type V=Self; open spec fn view(&self)->Self{*self} }
+
 type Shapes=Seq<Option<Layout>>;
 type Rank=Seq<usize>;
 type Ports=Seq<crate::TypeHandle>;

@@ -168,8 +168,8 @@ impl<'a> Instructions<'a> {
         let x=self.plan.receiver;
         let home=match x {Some(o) if o.0.0==u32::MAX=>if o.0.1<f.origins@.len(){Some(f.origins@[o.0.1 as int])}else{None},_=>x};
         match home {
-            Some(OriginId((i,pc))) if self.plans.has(InstanceId(i))=>
-                out==Some((OriginId((self.plans.chosen(InstanceId(i)).owner.0,pc)), f.items@[self.plan.owner.0 as int])),
+            Some(OriginId((i,pc))) if f.first@.contains_key(i) && self.plans.has(f.first@[i])=>
+                out==Some((OriginId((self.plans.chosen(f.first@[i]).owner.0,pc)), f.items@[self.plan.owner.0 as int])),
             _=>out is None,
         }
     }

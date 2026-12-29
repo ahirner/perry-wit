@@ -62,7 +62,7 @@ checked!(domain, "../crates/perry-mir/src/domain.rs", "domain.rs");
 checked!(capture, "../crates/perry-mir/src/capture.rs", "capture.rs");
 checked!(movement, "../crates/perry-mir/src/movement.rs", "movement.rs");
 checked!(site, "../crates/perry-mir/src/site.rs", "site.rs");
-modules!("../crates/perry-frontend/src/engine/solve/", bindings, property, member, index, fact, dependencies, arguments, projection, issue, lexical, instances, agenda, packet, transfer, kernel);
+modules!("../crates/perry-frontend/src/engine/solve/", contexts, bindings, property, member, index, fact, dependencies, arguments, projection, issue, lexical, instances, agenda, packet, transfer, kernel);
 use property::{Part, Property, Provenance};
 use transfer::Reader;
 checked!(worklist, "../crates/perry-mir/src/worklist.rs", "worklist.rs");

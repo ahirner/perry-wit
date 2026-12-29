@@ -68,7 +68,9 @@ The frontend groups mutually recursive templates. Within one application of the 
 
 A request includes only arguments and objects reachable from them. The initializer owns module state. Each module read in a function subscribes to one declaration and its reachable objects. An update reaches that reader without adding state to the lookup key. The answer names a module write by declaration and a write through a module alias by object identity. The caller maps both back to its own context.
 
-After propagation, the solver keeps the current targets reachable from the roots. Two applications of one template share a body when their parameter, binding and result layouts agree and corresponding callees can also share bodies. Partition refinement finds these classes even for recursive groups. MIR uses one representative per class. Every call retains its own operands and its original exit destinations.
+After propagation, each live call names an analysis and a result layout. A synchronous call returning a single record or list uses the caller’s storage for that object. The reply maps nested references to the caller’s fields. Calls can share an analysis even when their writes require different storage.
+
+Partition refinement groups applications of the same template by the layouts of parameters, bindings, results and receiving registers. Corresponding callees must also agree, including on recursive paths. MIR emits one body per class. Every call retains its operands and exit destinations.
 
 One insertion log holds distinct facts. The index matches a publication to the consumers of its register in either arrival order. Only matching positions enter propagation. Indirect calls subscribe even when a row is empty. A changed row schedules each affected reader at most once until it runs. The queue releases a reader before evaluation so an update can schedule it again. The kernel selects layouts and capture modes after the last update, then consumes the graph and returns the plans with their dispatch.
 

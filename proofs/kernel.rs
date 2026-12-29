@@ -76,9 +76,13 @@ impl Kernel {
         assert(batch.exact());
     }
 
-    pub(super) closed spec fn independent(self,code:&[Summary],types:&TypeTable,out:Option<Bodies>) -> bool {
+    pub(super) closed spec fn independent<I:Interner>(self,code:&[Summary],types:&TypeTable,roots:usize,out:Option<Bodies>) -> bool {
         let d=Dispatch { frames:&self.frames,code,types };
-        d.ready() && self.observations(d,out is Some).exact() && (out matches Some(v) ==> d.planned(v) && d.compact(v))
+        let e=Dispatch { frames:&self.issued,code,types };
+        d.ready() && self.observations(d,out is Some).exact() && (out matches Some(v) ==> {
+            &&& e.ready() && e.resolved() && e.planned(v) && e.compact(v)
+            &&& exists |r:Transfer| r.history()==self.rows.history() && #[trigger] r.handoff::<I>(&d,&e,v,roots)
+        })
     }
     spec fn observations(self,d:Dispatch,accepted:bool)->crate::requests::Calls<Site,EntryView> {
         crate::requests::Calls {
@@ -298,7 +302,8 @@ impl Kernel {
     }
     spec fn progress(self,z:Self,r:Reader,c:Code)->bool {
         &&& self.grows(z,c)
-        &&& forall |s:Site| (r.2==Topic::Binding || s!=(r.0.0,r.1)) ==> #[trigger] z.frames.targets@.get(s)==self.frames.targets@.get(s)
+        &&& forall |s:Site| (r.2==Topic::Binding || s!=(r.0.0,r.1)) ==>
+            #[trigger] z.frames.targets@.get(s)==self.frames.targets@.get(s) && z.frames.fields(s)==self.frames.fields(s)
         &&& self.rows.watchers()<=z.rows.watchers()
     }
     spec fn run(self,c:Code,t:&TypeTable,b:Tables)->bool {
@@ -347,7 +352,7 @@ struct ApplicationStep {
     reply:Interface, exits:[Slot;3], actual:Seq<OriginId>,
 }
 impl ApplicationStep {
-    spec fn sends(self,a:Tables,b:Tables,r:Reader,id:InstanceId,v:Invocation,t:&TypeTable,start:Facts,rows:Transfer,y:Facts)->bool {
+    spec fn sends(self,a:Tables,b:Tables,r:Reader,id:InstanceId,v:Invocation,t:&TypeTable,start:Facts,rows:Transfer,y:Facts,fields:Seq<(OriginId,Slot)>)->bool {
         let w=self.entered;
         let f=self.names.objects@;
         let k=id.0 as int;
@@ -359,6 +364,7 @@ impl ApplicationStep {
         &&& c.formals==f.len()+1 && w.cells@[k].names.objects@.is_prefix_of(c.names.objects@)
         &&& self.reply.captures(rows,c.names,id.ports(),c.formals,r)
         &&& binds(f,b.created@,a.cells@[r.0.0 as int].group,r,c.names.objects@,w.module,b.module,b.store,b.cells@,self.actual) && self.actual.len()==c.names.objects@.len()
+        &&& fields==self.reply.links(c.names.objects@,self.actual,b.store)
         &&& self.exits@==v.exits() && self.reply.sent(r.0,Some(self.exits),self.actual,b.store,self.q,y)
     }
 }
@@ -380,8 +386,8 @@ impl Kernel {
         Invocation{caller:r.0,site:&b.calls@[r.1 as int].inputs,adapter:b.adapter,template:k,body:&c[k.0 as int]}
     }
     #[verifier::opaque]
-    spec fn exchange(rows:Transfer,y:Facts,a:Tables,b:Tables,r:Reader,id:InstanceId,v:Invocation,t:&TypeTable,q:Facts)->bool {
-        exists |e:ApplicationStep| #[trigger] e.sends(a,b,r,id,v,t,q,rows,y)
+    spec fn exchange(rows:Transfer,y:Facts,a:Tables,b:Tables,r:Reader,id:InstanceId,v:Invocation,t:&TypeTable,q:Facts,fields:Seq<(OriginId,Slot)>)->bool {
+        exists |e:ApplicationStep| #[trigger] e.sends(a,b,r,id,v,t,q,rows,y,fields)
     }
     spec fn delivered(self,h:Self,a:Tables,b:Tables,c:Code,g:Seq<usize>,r:Reader,t:&TypeTable)->bool {
         match self.frames.targets@.get((r.0.0,r.1)) {
@@ -392,7 +398,7 @@ impl Kernel {
                 if self.recursive(r,g,id) {
                     self.recurrence(a,r,id,v,t,q) && b.members@.get((a.cells@[r.0.0 as int].group,v.template.0))==Some(id)
                 } else {
-                    Self::exchange(self.rows,self.agenda@,a,b,r,id,v,t,q)
+                    Self::exchange(self.rows,self.agenda@,a,b,r,id,v,t,q,self.frames.fields((r.0.0,r.1)))
                 }
             }
         }

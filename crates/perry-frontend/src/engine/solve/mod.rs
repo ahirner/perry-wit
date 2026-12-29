@@ -4,6 +4,7 @@ mod arguments;
 mod arithmetic;
 mod bindings;
 mod body;
+mod contexts;
 mod dependencies;
 mod emit;
 mod entries;
@@ -82,7 +83,8 @@ pub(crate) fn analyze<'r>(
     let plans = kernel
         .close(&program.code, program.types, &order(&program.code), layouts)?
         .ok_or_else(|| Diagnostic::internal("call requires a unique callable target"))?;
-    let frames = kernel.frames;
+    let frames = kernel.issued;
+    drop(kernel.frames);
     drop(kernel.rows);
     let Program { index, code, .. } = program;
     let dispatch = agenda::Dispatch {

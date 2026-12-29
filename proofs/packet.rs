@@ -189,7 +189,42 @@ impl Datum {
 }
 type Return=Option<[Slot;3]>;
 struct Target { frame:InstanceId,exits:Return,x:Objects }
+type Link=(OriginId,Slot);
+type Item=(PortId,Payload);
+spec fn binding(e:Item,names:Objects,x:Objects,m:Atoms)->Option<Link>{
+    match e {
+        (PortId::Field(..),Payload::Reference(_,k))=>Some((names[k as int],Slot(((u32::MAX-2) as u32,m[e.1.read(x).atom()])))),
+        _=>None,
+    }
+}
+spec fn field_links(b:Batch,names:Objects,x:Objects,m:Atoms)->Seq<Link>{
+    b.map_values(|e:Item|binding(e,names,x,m)).filter(|v:Option<Link>|v.is_some()).map_values(|v:Option<Link>|v.unwrap())
+}
+impl Interface {
+    pub(super) closed spec fn links(self,names:Objects,x:Objects,s:Store)->Seq<Link>{
+        field_links(self.0@,names,x,s.atoms@)
+    }
+}
 impl Target {
+    proof fn linked(self,b:Batch,i:int,m:Atoms,n:Atoms,names:Objects)
+        requires 0<=i<b.len(),m.submap_of(n),self.delivered(b.take(i),m,ISet::full())
+        ensures field_links(b.take(i+1),names,self.x,n)==match binding(b[i],names,self.x,n) {
+            Some(x)=>field_links(b.take(i),names,self.x,m).push(x),None=>field_links(b.take(i),names,self.x,m),
+        }
+    {
+        broadcast use Seq::<_>::lemma_push_map_commute,Seq::<_>::lemma_filter_push;
+        let f=|e:Item|binding(e,names,self.x,n);
+        let g=|e:Item|binding(e,names,self.x,m);
+        let u=b.take(i);
+        assert(u.map_values(f) =~= u.map_values(g)) by {
+            assert forall |j:int| 0<=j<i implies f(#[trigger] u[j])==g(u[j]) by {
+                let d=u[j].1.read(self.x);
+                assert(self.sends(u[j].0,d,m,ISet::full()));
+                if u[j].0 is Field {assert(m.contains_key(d.atom()));assert(n.dom().contains(d.atom()));assert(n[d.atom()]==m[d.atom()]);}
+            }
+        }
+        assert(b.take(i+1)==u.push(b[i]));
+    }
     spec fn legal(self,p:PortId)->bool {
         match p {
             PortId::Register(r)=>self.exits is None || r<3,
