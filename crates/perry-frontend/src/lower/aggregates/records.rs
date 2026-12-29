@@ -395,6 +395,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             };
             values.push(value);
         }
-        Ok(self.emit_value(AllocOp::ordered(ctx, record, values, Vec::new()), ctx))
+        let ordered = source_shape.is_some_and(|source| {
+            source.deref(ctx).lists_keys_of(&record.deref(ctx))
+        });
+        let copy = self.emit_value(AllocOp::ordered(ctx, record, values, Vec::new()), ctx);
+        if ordered {
+            self.emit(perry_mir::CopyKeyOrderOp::new(ctx, copy, source), ctx);
+        }
+        Ok(copy)
     }
 }

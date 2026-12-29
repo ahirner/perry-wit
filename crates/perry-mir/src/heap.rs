@@ -132,6 +132,17 @@ op_schema! {
     check field_type(ctx, reference, field)? == value.get_type(ctx) => "value type differs from the field's type";
 }
 
+op_schema! {
+    /// Give a copy of a record the key order of its source.
+    pub CopyKeyOrderOp(copy, source) -> infallible;
+    name = "perry.copy_key_order";
+    format = "$0 `, ` $1";
+    constructors { pub new(copy: Value, source: Value) => empty(); }
+    prepare(_this) {}
+    result(ctx): () = ();
+    check record(ctx, copy)?.lists_keys_of(&*record(ctx, source)?) => "the records have different keys";
+}
+
 impl FieldSetOp {
     pub fn private(ctx: &mut Context, record: Value, field: String, value: Value) -> Self {
         let op = Self::new(ctx, record, field, value);

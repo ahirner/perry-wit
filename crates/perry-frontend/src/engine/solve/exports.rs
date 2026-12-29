@@ -175,6 +175,20 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
+    pub(super) fn dump_locals(&mut self) {
+        if std::env::var("DUMP").is_err() { return; }
+        for owner in self.instances.ids().collect::<Vec<_>>() {
+            if std::env::var("DUMP").as_deref() != Ok("all") && self.runs_natively(owner) { continue; }
+            for local in self.index.locals.rows.ids().collect::<Vec<_>>() {
+                if self.index.locals.rows[local].owner != self.instances[owner].template { continue; }
+                if let Some(slot) = self.local_location(owner, local) {
+                    let ty = self.facts.values[slot];
+                    eprintln!("{owner:?} {}: {}", local.index(), self.dump(ty, 0));
+                }
+            }
+        }
+    }
+
     pub(super) fn dump(&self, ty: Ty, depth: usize) -> String {
         if depth > 5 { return "..".into(); }
         let id = self.types.canonical(ty).raw();

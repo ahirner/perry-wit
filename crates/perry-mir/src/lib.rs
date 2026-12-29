@@ -113,7 +113,7 @@ pub use facts::{
 };
 pub use foreign::{ForeignOp, Phase, ResourceAction, ResourceOp};
 pub use globals::{GlobalInitializedOp, GlobalLoadOp, GlobalOp, INITIALIZER};
-pub use heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp};
+pub use heap::{AllocOp, CopyKeyOrderOp, FieldGetOp, FieldPresentOp, FieldSetOp};
 pub use integers::{BigIntConstOp, integer_domain, integer_type};
 pub use intrinsics::{
     AsyncResultOp, Combinator, Intrinsic, IntrinsicCall, IntrinsicOp, JsonCopyOp, JsonDecodeOp,

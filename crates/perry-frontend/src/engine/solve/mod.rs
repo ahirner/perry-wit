@@ -440,6 +440,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.run_worklist()?;
         }
         self.verify_fixed_point()?;
+        self.dump_locals();
         self.bind_results(&mut exports);
         Ok((init_inst, exports))
     }

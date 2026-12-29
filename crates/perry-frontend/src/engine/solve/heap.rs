@@ -60,8 +60,11 @@ impl<'h> Solver<'h, '_> {
         self.heap.initializers.insert(local, value);
     }
 
-    /// The object that `expr` of unknown type evaluates to.
+    /// The object that a value of unknown type is, where `expr` evaluates to that value.
     fn place_of(&self, owner: InstanceId, expr: &Expr) -> Place {
+        if self.types.receivers(self.operand(expr)).is_some() {
+            return Place::Dynamic;
+        }
         match expr {
             Expr::This => Place::Receiver,
             Expr::LocalGet(id) => self.place_of_local(owner, *id),
