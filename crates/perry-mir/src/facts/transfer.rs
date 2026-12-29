@@ -50,7 +50,7 @@ fn constant_bigint_domain(ctx: &Context, kind: BinaryKind, inputs: [Value; 2]) -
             };
             Interval::point(value)
         }
-        _ => match arithmetic_range(kind, Range::Bounds(a), Range::Bounds(b), None) {
+        _ => match arithmetic_range(kind, Range::Bounds(a), Range::Bounds(b)) {
             Range::Bounds(range) => range,
             _ => return None,
         },
@@ -271,16 +271,14 @@ impl Solver {
     ) -> ValueFacts {
         let mut fact = self.arithmetic(ctx, id, inputs.iter().copied(), result);
         let [lhs, rhs] = ranges;
-        let exact = arithmetic_range(kind, lhs, rhs, None);
-        if !result.get_type(ctx).deref(ctx).is::<IntegerType>()
+        let exact = if !result.get_type(ctx).deref(ctx).is::<IntegerType>()
             && let Some(integer) = fact.integer()
         {
             let state = &self.analysis.states[id];
-            let register = super::precision::specialize(
+            let (span, register) = super::precision::decide(
                 kind,
                 state.usage(result),
                 ranges,
-                exact,
                 integer,
                 state.fact(result),
                 inputs.iter().any(|&v| state.value(v).expanded),
@@ -289,8 +287,15 @@ impl Solver {
             if register.is_none() {
                 self.require(id, result, Demand::Original);
             }
-        }
-        let range = arithmetic_range(kind, lhs, rhs, fact.integer());
+            span
+        } else {
+            arithmetic_range(kind, lhs, rhs)
+        };
+        let range = if matches!(fact, Fact::Original) && !exact.fits_exact_number() {
+            Range::Unknown
+        } else {
+            exact.clamp(fact.integer())
+        };
         ValueFacts::numeric(fact, range)
     }
 
@@ -708,7 +713,6 @@ impl Solver {
                 BinaryKind::Rem,
                 self.analysis.states[id].range(lhs),
                 self.analysis.states[id].range(rhs),
-                None,
             );
             return ValueFacts::numeric(fact, range);
         }

@@ -52,7 +52,8 @@ use binding::{Binding, Family, Key, Signature};
 mod transfer;
 use crate::literals::integral;
 use crate::literals::literal;
-use domains::{MirInteger, arithmetic_range, comparison_domain};
+use domains::{MirInteger, comparison_domain};
+use precision::arithmetic_range;
 #[cfg(test)]
 pub(crate) use rewrite::verify_lossless_module;
 pub(crate) use rewrite::{specialize, verify_lossless_operations};

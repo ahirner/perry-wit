@@ -4,7 +4,7 @@
 
 ## Open connections
 
-The closed graph supplies typed instructions. The pliron writer handles direct calls, literals and assignments in straight-line code.
+The closed graph supplies typed instructions. The pliron writer handles direct calls, scalar arithmetic, literals and assignments in straight-line code.
 
 | Path | Open work |
 | --- | --- |
@@ -13,7 +13,7 @@ The closed graph supplies typed instructions. The pliron writer handles direct c
 | Dynamic inputs | Supply explicit conservative observations when the HIR leaves an operand open. A missing register is an internal error. |
 | Layout selection | Cover classes and captured environments, and implement runtime guards. |
 | WIT exports | Prove type projection and the correspondence between declarations and root contracts. The driver enforces the canonical ABI. |
-| [Emission](../crates/perry-frontend/src/engine/solve/emit/mod.rs) | Complete control flow, scalar and heap operations, closures, variable arguments and guarded recursion. Pliron operation construction lies outside Verus. |
+| [Emission](../crates/perry-frontend/src/engine/solve/emit/mod.rs) | Complete control flow, dynamic conversions, heap operations, closures, variable arguments and guarded recursion. Pliron operation construction lies outside Verus. |
 
 ## Correctness
 
@@ -85,7 +85,7 @@ One insertion log stores all facts. Register and member indexes hold offsets int
 | [Transitive exclusions](dependencies.rs) | R3 | The remaining choices form the greatest subset of the initial permissions closed under all requirements. Each rejection has a [finite path](law.rs) to an allocation or an incompatible write. A cycle with no such path survives. | Each client must supply all edges and initial exclusions. |
 | [Direct specialization](specialize.rs) | R3 | The [greatest allocation-free subgraph](sharing.rs) controls reuse. Each complete dispatch names the declared callee. A shared frame requires the same caller and binding or a recursive identity. Eligible adjacent calls agree. Only quota or ID exhaustion permits a guarded plan. | Takes resolved direct calls and explicit allocation sites. HIR coverage and the guarded MIR path are open. |
 | [Context quotients](quotient.rs) | R3 | Renaming commutes with the least closure exactly when the image is closed. Equal incoming producers at every destination imply equal publications for each original slot. Dispatch proves the full relation when coalescing repeated inputs. | Renaming fixes object identities. The per-slot result requires the incoming-producer condition on the original seed graph. |
-| [Scalar results](agenda.rs) | R3 | For every bound expression, the closed set contains the result domain for each combination of operand observations. Local and member updates share one numeric conversion. The old and new registers share its domain. Only the new value flows to the write. | Starts at the projected expression. This covers the types of successful results. Operator values, effects of primitive conversion, exceptions and instruction selection remain open. |
+| [Scalar results](agenda.rs) | R3 | For every bound expression, the closed set contains the result domain for each combination of operand observations. Local and member updates share one numeric conversion. The old and new registers share its domain. Only the new value flows to the write. | Starts at the projected expression. This covers the types of successful results. Primitive conversion effects, exceptions and operation construction remain open. |
 | [Call bindings](relations.rs) | R3 | `Invocation::bind` installs the entire call relation, including the receiver, fixed prefix, omitted arguments, spread and rest rows, result, exception and escape. Each data effect adds exactly one fact to the queue. Calls contribute their bindings separately. `InstanceId::compose` agrees with direct evaluation through any pair of endpoint mappings. | The caller supplies a well-formed summary and initial export arguments. |
 | [Program closure](kernel.rs) | R3 | For resolved direct summaries, `Kernel::close` instantiates each planned body with fresh registers and object identities, adds all call effects under their chosen bindings and computes their least closure. Exhausting the context budget or ID space requires guarded execution. | The driver assigns a template to each root. Each WIT adapter owns its contract. HIR traversal and guarded execution remain open. |
 | [Reachable writes](index.rs) | R3 | A fixed or composite layout requires a consistent set of permissions containing the slot. The set includes every referenced object and every value written into it, transitively. The greatest such set retains unrelated objects and consistent cycles. | Assumes all writes appear in the closed graph. A general or unknown layout adds no fixed field requirements of its own. |
@@ -98,6 +98,7 @@ One insertion log stores all facts. Register and member indexes hold offsets int
 | [Named fields](context.rs) | R3 | Both contextual arms and alias writes require a matching declaration. The index contains exactly the positions of that name, each once. | One shape per lookup batch. The visitor supplies known literals. |
 | [Literal context](context.rs) | R2 | For a union, only one compatible record can supply field requests. An extra field or contradictory literal excludes an arm. Unknown discriminants leave every otherwise compatible arm eligible. | The HIR visitor supplies field names and known literals. Only closed records participate. |
 | [Descriptor closure](fact.rs) | R3 | Each declaration publishes its projected key. Consumers copy projections in both arrival orders, including cycles. | HIR coverage of descriptor producers is open. |
+| [Number products](precision.rs) | R3 | For every pair in the supplied intervals, an ordinary product selected for integer arithmetic fits the consecutive binary64 integers. An observed product also fits the selected register and cannot be negative zero. A truncating addition or subtraction retains its candidate width. | [Issue](issue.rs) preserves the operator and its inputs. Ordinary multiplication starts in Number. `Math.imul` starts in an explicit wrapping register. The MIR analysis supplies operand intervals, demand and declared types. Pliron construction, downstream rewriting and IEEE rounding are outside the proof. |
 | [Return demand](requirements.rs) | R3 | A declared integer width keeps the demand and queue unchanged. Otherwise a request takes the least join. Only strict growth adds a result job, and an existing job stays in place. | MIR supplies the signature and current demand. Delivery to return sites lies beyond the queue. |
 | [Dependency routing](requirements.rs) | R3 | [Value state](../crates/perry-mir/src/facts/state.rs) determines the visible changes for each port. A change to range, presence, promise outcome or regex facts schedules the input argument. Demand can mask a carrier change. An operand observes widening while a parameter ignores it. | MIR supplies the states, dependency, specialization flag and cursor. The model compares regex shapes by identity. Propagation to the next value remains open. |
 
@@ -213,6 +214,7 @@ These are checks on the named operations. The last column names the contract exp
 | `Queue::wait` | Lose a waiting call | MIR queue |
 | `ephemeron::buckets` | Leave no room beyond the live entries | Weak tables |
 | `Width::join` | Keep the left width when no integer holds both | Monotone updates |
+| `FramePlan::calculation`, `precision::decide`, `product` | Wrap every multiplication, use floating point for `Math.imul`, lose a mixed corner, ignore negative zero or truncate before rounding | Number products |
 | `Interval::coverage` | Prefer signed integers | Integer coverage |
 | `Interval::coverage` | Return the input as its envelope | Integer coverage |
 | `Interval::coverage` | Use the unsigned range as the envelope where a signed integer also fits | Integer coverage |

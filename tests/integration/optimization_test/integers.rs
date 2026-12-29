@@ -608,41 +608,60 @@ fn bitwise_operands_compute_in_32_bit_registers() -> Result<()> {
 }
 
 #[test]
-fn integer_multiplication_preserves_wrapping_before_bitwise_conversion() -> Result<()> {
-    for (body, a, b, expected) in [
-        (
-            "return ((a >>> 0) * (b >>> 0)) | 0;",
-            4294967295.0,
-            4294967295.0,
-            1.0,
-        ),
-        (
-            "const p = (a >>> 0) + (b | 0); return (p * p) | 0;",
-            4294967295.0,
-            0.0,
-            1.0,
-        ),
-        (
-            "const values = [(a >>> 0) * (b >>> 0), -1.5, NaN, Infinity]; \
-             const alias = values; alias[1] -= 1; const bytes = new Uint8Array(values); \
-             return bytes[0] + bytes[1] + bytes[2] + bytes[3];",
-            4294967295.0,
-            4294967295.0,
-            255.0,
-        ),
+fn typed_array_conversion_observes_the_rounded_product() -> Result<()> {
+    crate::node_oracle::assert_numbers(
+        r#"
+export function run(a: number, b: number) {
+    const values = [(a >>> 0) * (b >>> 0), -1.5, NaN, Infinity];
+    const alias = values;
+    alias[1] -= 1;
+    const bytes = new Uint8Array(values);
+    return bytes[0] + bytes[1] + bytes[2] + bytes[3];
+}
+"#,
+        &[("run", &[4294967295., 4294967295.], 254.)],
+    )
+}
+
+#[test]
+fn multiplication_rounds_before_truncation() -> Result<()> {
+    crate::node_oracle::assert_numbers(
+        r#"
+export function rounded(a: number, b: number) { return ((a | 0) * (b | 0)) | 0; }
+export function unsigned(a: number, b: number) { return ((a >>> 0) * (b >>> 0)) | 0; }
+export function squared(a: number, b: number) { const p = (a >>> 0) + (b | 0); return (p * p) | 0; }
+export function wrapped(a: number, b: number) { return Math.imul(a, b); }
+export function signed(a: number) { return 1 / (-a * 3); }
+export function mixed(a: number) { return a * 2 + 0.125; }
+"#,
+        &[
+            ("rounded", &[2147483647., 2147483647.], 0.),
+            ("wrapped", &[2147483647., 2147483647.], 1.),
+            ("unsigned", &[4294967295., 4294967295.], 0.),
+            ("squared", &[4294967295., 0.], 0.),
+            ("wrapped", &[4294967295., 4294967295.], 1.),
+            ("signed", &[0.], f64::NEG_INFINITY),
+            ("mixed", &[0.75], 1.625),
+        ],
+    )?;
+    for (expression, wrapping) in [
+        ("((a | 0) * (b | 0)) | 0", false),
+        ("Math.imul(a, b)", true),
     ] {
-        let core = perry_wit::compile_core(
-            &format!("export function run(a:number,b:number) {{ {body} }}"),
-            "wrapping-bitwise-product.ts",
-        )?;
-        let mut program = Program::from_wasm(core);
-        let result = program
-            .call(
-                "run",
-                &[Val::F64(f64::to_bits(a)), Val::F64(f64::to_bits(b))],
-            )
-            .0[0];
-        assert_eq!(result.f64(), Some(expected), "{body}");
+        let source =
+            format!("export function run(a: number, b: number) {{ return {expression}; }}");
+        let core = compile(&source, "func(a:s32,b:s32)->s32")?.core;
+        let ops = inspect_wasm(&core)?;
+        assert_eq!(
+            ops.instructions().any(|op| matches!(op, Operator::F64Mul)),
+            !wrapping,
+            "{expression}"
+        );
+        assert_eq!(
+            ops.instructions().any(|op| matches!(op, Operator::I32Mul)),
+            wrapping,
+            "{expression}"
+        );
     }
     Ok(())
 }
@@ -845,22 +864,4 @@ fn caught_scalars_link_their_reachable_formatters() -> Result<()> {
         }
     }
     Ok(())
-}
-
-#[test]
-fn multiplication_rounds_before_truncation() -> Result<()> {
-    crate::node_oracle::assert_numbers(
-        r#"
-export function rounded(a: number, b: number) { return ((a | 0) * (b | 0)) | 0; }
-export function wrapped(a: number, b: number) { return Math.imul(a, b); }
-export function signed(a: number) { return 1 / (-a * 3); }
-export function mixed(a: number) { return a * 2 + 0.125; }
-"#,
-        &[
-            ("rounded", &[2147483647., 2147483647.], 0.),
-            ("wrapped", &[2147483647., 2147483647.], 1.),
-            ("signed", &[0.], f64::NEG_INFINITY),
-            ("mixed", &[0.75], 1.625),
-        ],
-    )
 }

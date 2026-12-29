@@ -1321,13 +1321,13 @@ fn mixed_integer_storage_preserves_wide_values() -> Result<()> {
     let module = parse(
         ctx,
         r#"builtin.module @mixed { ^module():
-            builtin.func @run: builtin.function <(builtin.fp64, builtin.fp64) -> (perry.record <Cell { early: builtin.fp64, late: builtin.fp64, narrow: builtin.fp64 }>)> {
-              ^entry(x: builtin.fp64, value: builtin.fp64):
+            builtin.func @run: builtin.function <(builtin.fp64, builtin.fp64, builtin.fp64) -> (perry.record <Cell { early: builtin.fp64, late: builtin.fp64, narrow: builtin.fp64, product: builtin.fp64 }>)> {
+              ^entry(x: builtin.fp64, value: builtin.fp64, wide: builtin.fp64):
                 factor = builtin.constant <builtin.double 1000000001.0> : builtin.fp64;
                 full = perry.binary Mul x, factor : builtin.fp64;
-                cell = perry.alloc Unassigned (full, value, value) : perry.record <Cell>;
+                cell = perry.alloc Unassigned (wide, value, value, full) : perry.record <Cell>;
                 perry.field_set cell."early" = value;
-                perry.field_set cell."late" = full;
+                perry.field_set cell."late" = wide;
                 perry.field_set cell."narrow" = x;
                 perry.return cell
             }
@@ -1337,8 +1337,9 @@ fn mixed_integer_storage_preserves_wide_values() -> Result<()> {
     set_exported(ctx, &run);
     let signed = IntegerType::get(ctx, 32, Signedness::Signed).into();
     let float = FP64Type::get(ctx).into();
+    let wide = integer_type(ctx, I::I64).into();
     let results = run.get_type(ctx).deref(ctx).res_types();
-    constrain_signature(ctx, &run, vec![signed, float], results);
+    constrain_signature(ctx, &run, vec![signed, float, wide], results);
     verify_operation(module, ctx)?;
     specialize(module, ctx, &mut AnalysisManager::default())?;
     verify_operation(module, ctx)?;
@@ -1348,8 +1349,13 @@ fn mixed_integer_storage_preserves_wide_values() -> Result<()> {
     let cell = TypedHandle::<RecordType>::from_handle(layout, ctx)?;
     let field = |key| cell.deref(ctx).field(key).unwrap().1;
     assert_eq!(
-        [field("early"), field("late"), field("narrow")],
-        [numeric, numeric, float],
+        [
+            field("early"),
+            field("late"),
+            field("narrow"),
+            field("product")
+        ],
+        [numeric, numeric, float, float],
         "lost signed integer precision"
     );
     Ok(())

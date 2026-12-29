@@ -19,6 +19,9 @@ impl Integer {
     }
 }
 impl Interval {
+    pub(super) proof fn consecutive()
+        ensures Self::CONSECUTIVE_DOUBLES.lower == -9007199254740992, Self::CONSECUTIVE_DOUBLES.upper == 9007199254740992
+    {}
     pub open spec fn enveloped(self, out: Self) -> bool {
         forall |w: Self| #[trigger] w.le(out) <==> forall |c: Integer| self.le(#[trigger] c.range()) ==> w.le(c.range())
     }
