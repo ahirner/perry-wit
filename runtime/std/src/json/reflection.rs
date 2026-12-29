@@ -859,15 +859,14 @@ pub(crate) extern "C" fn std_json_to_exception(value: Json) -> *mut u8 {
     if value.is_null() {
         return perry_rt_sys::exception_value(TAG_UNDEFINED, 0);
     }
+    if let Some(number) = json_number(value) {
+        return perry_rt_sys::exception_value(TAG_NUMBER, number.as_f64().to_bits());
+    }
     let (tag, bits) = unsafe {
         match word(value, 0) {
             EXCEPTION => return pointer(value, 8),
             NULL => (TAG_NULL, 0),
             BOOLEAN => (TAG_BOOLEAN, word(value, 8) as u64),
-            NUMBER => {
-                // SAFETY: this node holds a numeric payload.
-                (TAG_NUMBER, *value.add(8).cast::<u64>())
-            }
             STRING => (TAG_STRING, std_json_to_string(value) as usize as u64),
             BIGINT => (TAG_BIGINT, u64::from(word(value, 8))),
             _ => (TAG_JSON, value as usize as u64),

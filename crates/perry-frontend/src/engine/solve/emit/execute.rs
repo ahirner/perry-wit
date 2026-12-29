@@ -218,7 +218,9 @@ pub(super) fn body(
                         };
                         flow.reply(ctx, function.result.map(|_| reply))?;
                     }
-                    Landing::Throw(_) => unimplemented!("nonlocal transfer"),
+                    Landing::Throw(v) => {
+                        flow.raise(ctx, checked(ctx, v?, dest.movement.target)?)?
+                    }
                 }
             }
             Effect::Callable(x, r) => {

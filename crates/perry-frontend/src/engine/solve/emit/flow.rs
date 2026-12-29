@@ -205,6 +205,14 @@ impl Flow {
             types,
         })
     }
+    pub(super) fn raise(&mut self, ctx: &mut Context, value: Value) -> Result<()> {
+        let block = self.current.take().ok_or_else(invalid)?;
+        let status = super::value::put(block, perry_mir::RaiseOp::new(ctx, value), ctx);
+        perry_mir::RethrowOp::new(ctx, status)
+            .get_operation()
+            .insert_at_back(block, ctx);
+        Ok(())
+    }
     pub(super) fn reply(&mut self, ctx: &mut Context, value: Option<Value>) -> Result<()> {
         super::value::finish(self.current.take().ok_or_else(invalid)?, ctx, value);
         Ok(())

@@ -85,6 +85,7 @@ fn wire_projection_checks_the_entire_return() -> Result<()> {
             export choose: func(first: bool, filled: bool) -> string;
             type answer = result<f64, string>;
             export twice: func(x: f64) -> answer;
+            export numeric: func(ok: bool) -> result<f64, f64>;
             export answers: func() -> list<answer>;
             export status: func(done: bool) -> result;
             export entries: func(ok: bool) -> list<option<f64>>;
@@ -98,7 +99,14 @@ export function choose(first: boolean, filled: boolean) {
     const value = first ? part(filled) : "x";
     return typeof value;
 }
-export function twice(x: number) { return x * 2; }
+export function twice(x: number) {
+    if (x < 0) throw "negative";
+    return x * 2;
+}
+export function numeric(ok: boolean) {
+    if (!ok) throw 7;
+    return 3;
+}
 export function answers() {
     return [{ ok: true, value: 3 }, { ok: false, error: "bad" }];
 }
@@ -113,6 +121,8 @@ export function pair() { return [7, 8, 9]; }
     };
     let mut guest = compile()?;
     guest.check("twice", (1.25,), &Ok::<_, String>(2.5))?;
+    guest.check("twice", (-1.0,), &Err::<f64, _>("negative".to_owned()))?;
+    guest.check("numeric", (false,), &Err::<f64, _>(7.0))?;
     guest.check("answers", (), &vec![Ok(3.0), Err("bad".to_owned())])?;
     guest.check("status", (true,), &Ok::<(), ()>(()))?;
     guest.check("status", (false,), &Err::<(), ()>(()))?;

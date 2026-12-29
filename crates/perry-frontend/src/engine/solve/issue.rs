@@ -34,6 +34,7 @@ impl Assignment {
         match self.place {
             Place::Local(k) => Some(Landing::Local(k, v)),
             Place::Result => Some(Landing::Return(v)),
+            Place::Exception => Some(Landing::Throw(v)),
             _ => None,
         }
     }
@@ -278,7 +279,19 @@ impl<'a> Instructions<'a> {
                 let target = match place {
                     Place::Local(k) => self.plan.registers[k as usize].site.storage,
                     Place::Result => self.plan.result.storage,
-                    Place::Exception => self.dispatch.types.registers().exception,
+                    Place::Exception => {
+                        let t = self.dispatch.types.registers();
+                        if source == t.exception
+                            || source == t.string
+                            || source == t.boolean
+                            || source == t.number
+                            || source == t.bigint
+                        {
+                            source
+                        } else {
+                            t.dynamic
+                        }
+                    }
                     Place::Receiver | Place::Outside | Place::Undefined => {
                         self.dispatch.types.dynamic()
                     }
