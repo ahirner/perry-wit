@@ -27,14 +27,31 @@ spec fn snapshots(e:&Expr,m:Vars,b:Summary,out:Option<Register>)->bool {
 }
 spec fn access(e:&Expr,rhs:Option<Register>,head:Option<Register>,l:Vars,m:Vars,a:Summary,b:Summary,out:Option<Register>)->bool {
     match e {
-        Expr::LocalGet(i)=>recorded(l,m,a,*i,Event::Read) && out==Some(m[*i].binding.slot) && a.effects==b.effects,
-        Expr::LocalSet(i,_)=>recorded(l,m,a,*i,Event::Assign) && out==rhs &&
-            b.effects@==a.effects@.push(Effect::Copy(rhs.unwrap(),Place::Local(m[*i].binding.slot))),
+        Expr::LocalGet(i)=>{
+            let src=l[*i];
+            let slot=m[*i].binding.slot;
+            &&& recorded(l,m,a,*i,Event::Read)
+            &&& if l.contains_key(*i) && !src.imported && src.binding.observers@.len()==0 &&
+                    (src.version matches Some((block,x)) && block==a.blocks@.len() && x!=slot) {
+                out==Some(src.version.unwrap().1) && a.effects==b.effects
+            } else {
+                out matches Some(r) && r==a.requests@.len()+(!l.contains_key(*i)) as int &&
+                    b.effects@==a.effects@.push(Effect::Copy(slot,Place::Local(r)))
+            }
+        },
+        Expr::LocalSet(i,_)=>{
+            &&& recorded(l,m,a,*i,Event::Assign) && out==rhs
+            &&& b.effects@==a.effects@.push(Effect::Copy(rhs.unwrap(),Place::Local(m[*i].binding.slot)))
+            &&& m[*i].version matches Some((block,x)) && x==rhs.unwrap() && block==b.blocks@.len()
+        },
         Expr::Update{id,op,prefix}=>{
             let slot=m[*id].binding.slot;
-            out matches Some(r) && recorded(l,m,a,*id,Event::Update(head)) &&
-            r==a.requests@.len()+(!l.contains_key(*id)) as int && b.updates(slot,r) &&
-                b.effects@==a.effects@.push(Effect::Compute(Expression::Update(*op,*prefix,slot),r)).push(Effect::Copy(r,Place::Local(slot)))
+            let x=(a.requests@.len()+(!l.contains_key(*id)) as int) as Register;
+            let y=(x+1) as Register;
+            &&& recorded(l,m,a,*id,Event::Update(head)) && out==Some(if *prefix {y} else {x})
+            &&& b.updates(slot,y) && x<y && m[*id].version==Some((b.blocks@.len() as usize,y))
+            &&& b.effects@==a.effects@.push(Effect::Compute(Expression::Numeric(slot),x))
+                .push(Effect::Advance(*op,x,y)).push(Effect::Copy(y,Place::Local(slot)))
         }
         _=>out is None && l==m && a==b,
     }

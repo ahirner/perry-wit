@@ -35,6 +35,46 @@ impl Summary {
         }
     }
 
+    pub(super) open spec fn advances(self,z:Self,x:Register,op:UpdateOp,p:(Register,Register),commit:bool)->bool {
+        &&& p.0==self.requests@.len() && p.1==p.0+1
+        &&& z==(Summary{requests:z.requests,effects:z.effects,..self})
+        &&& z.requests@==self.requests@.push(Ty::OPEN).push(Ty::OPEN)
+        &&& {let es=self.effects@.push(Effect::Compute(Expression::Numeric(x),p.0)).push(Effect::Advance(op,p.0,p.1));
+            z.effects@==if commit {es.push(Effect::Copy(p.1,Place::Local(x)))} else {es}}
+    }
+    pub(super) open spec fn increments(self,z:Self,x:Register,op:UpdateOp,p:(Register,Register))->bool {
+        &&& self.advances(z,x,op,p,true)
+        &&& z.effects@.len()>0 && z.effects@.last()==Effect::Copy(p.1,Place::Local(x))
+        &&& z.updates(x,p.1)
+    }
+    proof fn numeric_readback(self,i:int,dst:Register,step:UpdateOp,old:Register,new:Register)
+        requires 0<=i,i+3==self.effects@.len(),
+            self.effects@[i]==Effect::Compute(Expression::Numeric(dst),old),
+            self.effects@[i+1]==Effect::Advance(step,old,new),
+            self.effects@[i+2]==Effect::Copy(new,Place::Local(dst)),
+        ensures self.updates(dst,new)
+    {
+        assert forall |b:InstanceId,z:Facts,t:&TypeTable| #[trigger] self.instantiated(b,self.effects@.len(),z) && #[trigger] closed(t,z)
+            implies preserves(b,z,t,dst,new) by {
+            let read=b.at(dst);
+            let out=b.at(new);
+            let send=Fact::Consume(out,Use::Copy(read));
+            let op=Fact::Consume(read,Use::Unary(crate::arithmetic::Apply::Numeric,b.at(old)));
+            let next=Fact::Consume(b.at(old),Use::Copy(out));
+            assert(self.effects@[i].produces(b,i,op));
+            assert(self.effects@[i+1].produces(b,i+1,next));
+            assert(self.effects@[i+2].produces(b,i+2,send));
+            assert forall |d:Datum| #[trigger] z.contains(Fact::Publish(out,d)) && d is Value implies z.contains(Fact::Publish(read,d))
+                by {assert(interaction(t,Fact::Publish(out,d),send,Fact::Publish(read,d)));}
+            assert forall |v:Value| #[trigger] z.contains(Fact::Publish(read,Datum::Value(v))) implies
+                z.contains(Fact::Publish(out,numeric(t.form(v.ty)))) by {
+                let d=numeric(t.form(v.ty));
+                let w=Fact::Publish(b.at(old),d);
+                assert(interaction(t,Fact::Publish(read,Datum::Value(v)),op,w));
+                assert(interaction(t,w,next,Fact::Publish(out,d)));
+            }
+        }
+    }
     /// An input arriving through a binding determines the numeric domain of
     /// both the expression and the write back, even after the initial visit.
     pub(super) closed spec fn updates(self,dst:Register,out:Register)->bool {
@@ -44,14 +84,17 @@ impl Summary {
     pub(super) closed spec fn projects(self,z:Self,r:Reference<Register>,t:&TypeTable,out:Register)->bool {
         let n=self.requests@.len() as Register;
         let next=(n+1) as Register;
+        let written=(n+2) as Register;
         let a=match r.access {Access::Assign(v)|Access::ReflectSet(v,_)=>v,_=>n};
         let recv=match r.access {Access::ReflectGet(x)|Access::ReflectSet(_,x)=>x,_=>None};
         let xs=self.effects@;
         let flag=Effect::Literal(n,Value::scalar(Ty::BOOLEAN));
         z.effects@.last() matches Effect::Access(m) && {
             &&& r.access matches Access::Update{prefix,..} ==> (m.port matches Port::Write(written) && (prefix==(out==written)))
-            &&& out==if r.access is Assign {a} else {n}
-            &&& z.requests@.len()==n+(r.access !is Assign) as int+(r.access is Delete || r.access is Update) as int
+            &&& out==match r.access {
+                Access::Assign(_)=>a,Access::Update{prefix,..}=>if prefix {written} else {next},_=>n,
+            }
+            &&& z.requests@.len()==n+(r.access !is Assign) as int+(r.access is Delete) as int+2*(r.access is Update) as int
             &&& z.requests@.take(n as int)=~=self.requests@
             &&& z==(Summary{requests:z.requests,effects:z.effects,..self})
             &&& match r.key {
@@ -63,14 +106,15 @@ impl Summary {
             &&& m.port==match r.access {
                 Access::Read|Access::ReflectGet(_)=>Port::Read(n),
                 Access::Delete=>Port::Write(next),
-                Access::Update{..}=>Port::Write(n),
+                Access::Update{..}=>Port::Write(written),
                 _=>Port::Write(a),
             }
             &&& z.effects@==(match r.access {
                 Access::Delete=>xs.push(flag).push(Effect::Literal(next,Value{ty:Ty::VOID,origin:Provenance::Missing})),
                 Access::ReflectSet(..)=>xs.push(flag),
-                Access::Update{op,prefix,..}=>xs.push(Effect::Access(Member{port:Port::Read(next),..m}))
-                    .push(Effect::Compute(Expression::Update(if *op is Add {UpdateOp::Increment} else {UpdateOp::Decrement},prefix,next),n)),
+                Access::Update{op,..}=>xs.push(Effect::Access(Member{port:Port::Read(n),..m}))
+                    .push(Effect::Compute(Expression::Numeric(n),next))
+                    .push(Effect::Advance(if *op is Add {UpdateOp::Increment} else {UpdateOp::Decrement},next,written)),
                 _=>xs,
             }).push(Effect::Access(m))
         }

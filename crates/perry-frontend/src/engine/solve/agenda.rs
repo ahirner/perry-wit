@@ -22,7 +22,7 @@ impl Fact {
         use perry_hir::ir::{BinaryOp, UnaryOp};
         let out = b.local(dst);
         match e {
-            Update(_, _, r) | Unary(UnaryOp::Neg, r) => {
+            Numeric(r) | Unary(UnaryOp::Neg, r) => {
                 Self::Consume(b.local(r), Use::Unary(Apply::Numeric, out))
             }
             Unary(UnaryOp::BitNot, r) => Self::Consume(b.local(r), Use::Unary(Apply::Signed, out)),
@@ -59,6 +59,9 @@ impl Effect {
             Self::Compute(e, out) => {
                 proof_decl! {evaluate(b,e,out);}
                 Fact::calculate(b, e, out)
+            }
+            Self::Advance(_, prior, next) => {
+                Fact::Consume(b.local(prior), Use::Copy(b.local(next)))
             }
             Self::Copy(source, target) => {
                 let edge = b.compose(Place::Local(source), b, target);

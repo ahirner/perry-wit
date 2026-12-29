@@ -42,14 +42,14 @@ spec fn domain(e:Expression,x:TyKind,y:TyKind)->Datum {
         Binary(BinaryOp::Add,..) if text(x) || text(y)=>Datum::Value(Value::scalar(Ty::STRING)),
         Binary(_,_,_) if converted(x)!=converted(y)=>Datum::Value(Value::scalar(Ty::DYNAMIC)),
         Binary(BinaryOp::Add|BinaryOp::Mul|BinaryOp::Div|BinaryOp::Mod|BinaryOp::Sub|BinaryOp::Pow,..)|
-        Update(..)|Unary(UnaryOp::Neg,_)=>a,
+        Numeric(..)|Unary(UnaryOp::Neg,_)=>a,
         _=>if converted(x)==Some(Primitive::Number) {signed} else {a},
     }
 }
 spec fn inputs(e:Expression,b:InstanceId,z:Facts,x:Value,y:Value)->bool {
     let v=|r:Register,d:Value|z.contains(Fact::Publish(b.at(r),Datum::Value(d)));
     match e {
-        Expression::Unary(_,r)|Expression::Update(_,_,r)=>v(r,x),
+        Expression::Unary(_,r)|Expression::Numeric(r)=>v(r,x),
         Expression::Binary(_,r,s)|Expression::Imul(r,s)|Expression::Compare(_,r,s)=>v(r,x) && v(s,y),
         Expression::DateNow=>true,
     }
@@ -82,10 +82,11 @@ impl Effect {
     spec fn defined(self,n:nat)->bool {
         match self {
             Effect::Compute(e,r)=>r<n && match e {
-                Expression::Unary(_,x)|Expression::Update(_,_,x)=>x<n,
+                Expression::Unary(_,x)|Expression::Numeric(x)=>x<n,
                 Expression::Binary(_,x,y)|Expression::Imul(x,y)|Expression::Compare(_,x,y)=>x<n && y<n,
                 Expression::DateNow=>true,
             },
+            Effect::Advance(_,x,y)=>x<n && y<n,
             Effect::Copy(x,y)=>x<n && (y matches Place::Local(k) ==> k<n) && !(y is Undefined),
             Effect::Literal(r,v)=>r<n && !(v.origin is Object),
             Effect::Allocate(r,_)=>r<n,
@@ -96,6 +97,7 @@ impl Effect {
     pub(super) open spec fn produces(self,b:InstanceId,i:int,f:Fact)->bool {
         match self {
             Effect::Compute(e,r)=>f==Fact::calculate(b,e,r),
+            Effect::Advance(_,x,y)=>f==Fact::Consume(b.at(x),Use::Copy(b.at(y))),
             Effect::Copy(x,y)=>f==Fact::Consume(b.at(x),Use::Copy((b.env())(y))),
             Effect::Access(m)=>scheduled(f,b,m),
             Effect::Literal(r,x)=>f==Fact::Publish(b.at(r),Datum::Value(x)),

@@ -1248,6 +1248,33 @@ fn repeated_calls_preserve_each_binding_without_expanding_the_call_tree() {
     s.expect(&["p", "r"], &["x"]);
     s.expect(&["q"], &["y"]);
 
+    let s = inspect(
+        r#"
+        function identity(x: number[]) { return x; }
+        const a = [1], b = [2];
+        let x = a;
+        const left = identity(x);
+        x = b;
+        const right = identity(x);
+        let y = a;
+        const before = [y, y = b];
+        const initial = before[0], last = before[1];
+        let joined = a;
+        if (b.length) joined = b;
+        const either = identity(joined);
+        function update(x: number[], y: number[]) {
+            let shared = x;
+            const reset = () => { shared = y; };
+            reset();
+            return identity(shared);
+        }
+        const observed = update(a, b);
+    "#,
+    );
+    s.expect(&["left", "initial"], &["a"]);
+    s.expect(&["right", "last"], &["b"]);
+    s.expect(&["either", "observed"], &["a", "b"]);
+
     let s = inspect("function rec(x: number[]): number[] { return rec([1]); } rec([2]);");
     assert!(matches!(s.status, kernel::Closure::Guarded));
     assert!(s.graph.agenda.pending.is_empty());

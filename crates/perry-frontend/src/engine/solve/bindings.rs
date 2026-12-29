@@ -59,6 +59,7 @@ impl Binding {
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures
         out==old(self).slot,final(self).slot==out,final(self).scope==old(self).scope,
+        !(event is Observe) ==> final(self).observers==old(self).observers,
         forall |h:Seq<Event>| #[trigger] old(self).records(h) ==> final(self).records(h.push(event))
     ))]
     pub(super) fn record(&mut self, event: Event) -> Register {

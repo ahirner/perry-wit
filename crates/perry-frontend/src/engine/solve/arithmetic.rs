@@ -2,13 +2,13 @@ use crate::engine::{
     relation::Register,
     types::{Ty, TyKind},
 };
-use perry_hir::ir::{BinaryOp, CompareOp, UnaryOp, UpdateOp};
+use perry_hir::ir::{BinaryOp, CompareOp, UnaryOp};
 use perry_mir::Primitive;
 
 #[derive(Clone, Copy)]
 pub(super) enum Expression {
     Unary(UnaryOp, Register),
-    Update(UpdateOp, bool, Register),
+    Numeric(Register),
     Binary(BinaryOp, Register, Register),
     Imul(Register, Register),
     Compare(CompareOp, Register, Register),

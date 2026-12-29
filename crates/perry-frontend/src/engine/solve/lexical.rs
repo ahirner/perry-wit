@@ -16,6 +16,7 @@ pub(super) struct Local {
     pub(super) binding: Binding,
     pub(super) target: Option<TemplateId>,
     pub(super) imported: bool,
+    pub(super) version: Option<(usize, Register)>,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -24,7 +25,7 @@ impl Local {
         ensures hash_map_inv(final(vars)),final(vars)@==old(vars)@.insert(id,*final(out)),
         *final(body)==(Summary{requests:final(body).requests,..*old(body)}),
         if old(vars)@.contains_key(id) {*out==old(vars)@[id] && final(body).requests==old(body).requests}
-        else {out.binding.slot==old(body).requests@.len() && out.binding.records(seq![]) && !out.imported && out.target is None &&
+        else {out.binding.slot==old(body).requests@.len() && out.binding.records(seq![]) && !out.imported && out.target is None && out.version is None &&
             final(body).requests@==old(body).requests@.push(Ty::OPEN)}
     ))]
     pub(super) fn resolve<'a>(
@@ -38,8 +39,20 @@ impl Local {
                 binding: Binding::new(body.register()),
                 target: None,
                 imported: false,
+                version: None,
             }),
         }
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(ensures
+        *final(self)==(Local{version:Some((old(body).blocks@.len() as usize,value)),..*old(self)}),old(body).blocks@.len()<=usize::MAX,
+        final(body).effects@==old(body).effects@.push(Effect::Copy(value,Place::Local(old(self).binding.slot))),
+        *final(body)==(Summary{effects:final(body).effects,..*old(body)})
+    ))]
+    pub(super) fn store(&mut self, body: &mut Summary, value: Register) {
+        body.effects
+            .push(Effect::Copy(value, Place::Local(self.binding.slot)));
+        self.version = Some((body.blocks.len(), value));
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(slot=>ensures slot==old(self).binding.slot,
@@ -69,7 +82,8 @@ impl Local {
 }
 
 #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-    requires hash_map_inv(old(vars)),old(body).requests@.len()<=LOCAL_LIMIT-2,e is LocalSet ==> rhs is Some,
+    requires hash_map_inv(old(vars)),old(body).requests@.len()<=LOCAL_LIMIT-3,e is LocalSet ==> rhs is Some,
+        e matches Expr::LocalGet(i) ==> (old(vars)@.contains_key(*i) ==> old(vars)@[*i].binding.slot < old(body).requests@.len()),
     ensures hash_map_inv(final(vars)),accessed(e,rhs,head,old(vars)@,final(vars)@,*old(body),*final(body),out)
 ))]
 pub(super) fn project_local(
@@ -85,16 +99,37 @@ pub(super) fn project_local(
         Expr::Update { id, .. } => (*id, Event::Update(head)),
         _ => return None,
     };
-    let at = Local::resolve(vars, body, id).binding.record(access);
+    let local = Local::resolve(vars, body, id);
+    let at = local.binding.record(access);
     proof_decl! { assert(seq![access] =~= Seq::<Event>::empty().push(access)); }
     match e {
         Expr::LocalSet(..) => {
             let value = rhs.expect("assignment operand");
-            body.effects.push(Effect::Copy(value, Place::Local(at)));
+            local.store(body, value);
             Some(value)
         }
-        Expr::Update { op, prefix, .. } => Some(body.update(at, *op, *prefix)),
-        _ => Some(at),
+        Expr::Update { op, prefix, .. } => {
+            let (before, after) = body.update(at, *op);
+            local.version = Some((body.blocks.len(), after));
+            Some(if *prefix { after } else { before })
+        }
+        _ => {
+            match local.version {
+                Some((block, value))
+                    if !local.imported
+                        && local.binding.observers.is_empty()
+                        && block == body.blocks.len()
+                        && value != at =>
+                {
+                    return Some(value);
+                }
+                _ => {}
+            }
+            let copy = body.register();
+            body.effects.push(Effect::Copy(at, Place::Local(copy)));
+            local.version = Some((body.blocks.len(), copy));
+            Some(copy)
+        }
     }
 }
 
