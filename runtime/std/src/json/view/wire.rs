@@ -3,6 +3,7 @@ use super::*;
 use perry_rt_sys::conversion::{self, Cell, Cursor, Data, Key, Node, Scalar, Shape};
 
 struct Member {
+    root: bool,
     desc: u32,
     value: Json,
 }
@@ -69,7 +70,26 @@ impl Cursor for Member {
             (Shape::List, Data::Array(n)) => n,
             _ => detail,
         };
+        let reply = if kind == d::JSON_VARIANT && detail == 2 && is_result(s, detail) {
+            let status = if matches!(data, Data::Object) {
+                let flag = unsafe { std_json_field(self.value, keys::OK.node()) };
+                (tag(flag) == BOOLEAN).then(|| std_json_truthy(flag) != 0)
+            } else {
+                None
+            };
+            // SAFETY: status cases are ordered by name, err before ok.
+            let has = |i| unsafe { word(field_descriptor(s, i), 4) != 0 };
+            Some(conversion::Reply {
+                returned: self.root,
+                status,
+                value: has(1),
+                error: has(0),
+            })
+        } else {
+            None
+        };
         Node {
+            reply,
             shape,
             optional: self.desc & d::ABSENCE_MASK != 0,
             data,
@@ -111,12 +131,25 @@ impl Cursor for Member {
                     };
                     (word(f, 4), own_element(self.value, i).unwrap_or(null_mut()))
                 }
+                Key::Returned => (word(field_descriptor(s, 1), 4), self.value),
+                Key::Success => (
+                    word(field_descriptor(s, 1), 4),
+                    std_json_field(self.value, keys::VALUE.node()),
+                ),
+                Key::Failure => (
+                    word(field_descriptor(s, 0), 4),
+                    std_json_field(self.value, keys::ERROR.node()),
+                ),
                 Key::Payload(i) => (
                     word(field_descriptor(s, i), 4),
                     std_json_field(self.value, keys::VAL.node()),
                 ),
             };
-            Self { desc, value }
+            Self {
+                root: false,
+                desc,
+                value,
+            }
         }
     }
 
@@ -200,7 +233,11 @@ impl Cursor for Member {
 
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_wit_result(desc: u32, value: Json, out: *mut d::NativeValue) {
-    match conversion::convert(&Member { desc, value }) {
+    match conversion::convert(&Member {
+        root: true,
+        desc,
+        value,
+    }) {
         Ok(slot) => unsafe { out.write_unaligned(slot.raw) },
         Err(_) => perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid WIT result"),
     }

@@ -69,6 +69,8 @@ pub mod keys {
     pub static NAME: StaticKey = StaticKey::new("name");
     pub static PROTOTYPE: StaticKey = StaticKey::new("prototype");
     pub static SET: StaticKey = StaticKey::new("set");
+    pub static OK: StaticKey = StaticKey::new("ok");
+    pub static ERROR: StaticKey = StaticKey::new("error");
     pub static TAG: StaticKey = StaticKey::new("tag");
     pub static VAL: StaticKey = StaticKey::new("val");
     pub static VALUE: StaticKey = StaticKey::new("value");

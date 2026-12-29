@@ -289,7 +289,8 @@ impl LayoutPlan {
                     for &(i, child) in children {
                         cases[i].1 = Some(self.materialize(ctx, child, constructed)?);
                     }
-                    let variant = VariantType::get(ctx, cases).into();
+                    let labels = crate::variant_layout(ctx, *ty)?.labels();
+                    let variant = VariantType::get(ctx, labels, cases).into();
                     return Ok(if ty.deref(ctx).is::<ValueUnionType>() {
                         ValueUnionType::get(ctx, variant).into()
                     } else {

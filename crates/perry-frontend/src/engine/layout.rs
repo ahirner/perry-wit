@@ -76,6 +76,10 @@ impl Interner for Layouts<'_> {
                 self.record(RecordKind::Tuple, fields, None)?
             }
             Constructor::Cases(cases) => {
+                let labels = match cases.first() {
+                    Some((Label::Status(_), _)) => perry_mir::Labels::Status,
+                    _ => perry_mir::Labels::Named,
+                };
                 let variants = cases
                     .into_iter()
                     .map(|(tag, payload)| {
@@ -87,7 +91,7 @@ impl Interner for Layouts<'_> {
                         (name, payload)
                     })
                     .collect();
-                VariantType::get(ctx, variants).into()
+                VariantType::get(ctx, labels, variants).into()
             }
             Constructor::Values(ts) => {
                 let variants = ts
@@ -99,7 +103,7 @@ impl Interner for Layouts<'_> {
                         Ok((name.to_owned(), Some(ty)))
                     })
                     .collect::<Result<Vec<_>>>()?;
-                let sum = VariantType::get(ctx, variants);
+                let sum = VariantType::get(ctx, perry_mir::Labels::Named, variants);
                 ValueUnionType::get(ctx, sum.into()).into()
             }
             Constructor::Callable(environment) => {

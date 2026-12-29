@@ -898,6 +898,11 @@ pub(super) fn variant_case(origin: *mut u8, schema: *mut u8) -> Option<*mut u8> 
     }
 }
 
+fn is_result(schema: Json, count: u32) -> bool {
+    // SAFETY: every variant descriptor ends with its storage and label metadata.
+    unsafe { word(field_descriptor(schema, count), 12) != 0 }
+}
+
 fn variant_graph(origin: *mut u8, schema: *mut u8) -> *mut u8 {
     unsafe {
         let metadata = field_descriptor(schema, word(schema, 4));

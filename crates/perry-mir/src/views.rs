@@ -138,6 +138,9 @@ impl Relation {
             a.downcast_ref::<VariantType>(),
             b.downcast_ref::<VariantType>(),
         ) {
+            if a.labels() != b.labels() {
+                return false;
+            }
             let mut payloads = |from: Option<TypeHandle>, to: Option<TypeHandle>| match (from, to) {
                 (None, None) => true,
                 (Some(from), Some(to)) => self.accepts(ctx, from, to, seen),

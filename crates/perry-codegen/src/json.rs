@@ -71,7 +71,7 @@ pub(crate) fn layout_descriptor(
     let bytes = if layout.is_some() {
         24 + 12 * count
     } else if let Some(variant) = variant_schema {
-        20 + 12 * variant.deref(ctx).cases().len()
+        24 + 12 * variant.deref(ctx).cases().len()
     } else if definition.is::<ArrayType>() {
         12
     } else {
@@ -129,7 +129,12 @@ pub(crate) fn layout_descriptor(
             perry_abi::layout::variant::JSON,
         ]);
         let table = state.data.field_names(["tag", "val"].into_iter());
-        words.extend([shape, table, u32::from(state.retains_json)]);
+        words.extend([
+            shape,
+            table,
+            u32::from(state.retains_json),
+            u32::from(variant.labels() == perry_mir::Labels::Status),
+        ]);
         words
     } else if let Some(promise) = perry_mir::typed::<perry_mir::PromiseType>(ctx, ty) {
         vec![

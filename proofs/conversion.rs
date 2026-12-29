@@ -8,12 +8,23 @@ impl Tree {
 }
 impl Node {
     pub open spec fn absent(self)->bool { self.data==Data::Missing || self.data==Data::Null || self.data==Data::Undefined }
+    pub open spec fn selected(self,arm:Option<Arm>)->Option<Arm> {
+        if self.optional && self.absent() {None} else {match self.reply {
+            Some(r)=>match r.status {
+                Some(false)=>Some(Arm{index:0,payload:r.error}),
+                Some(true)=>Some(Arm{index:1,payload:r.value}),
+                None if r.returned=>Some(Arm{index:1,payload:r.value}),
+                None=>None,
+            },
+            None=>if self.data is Object {arm} else {None},
+        }}
+    }
     pub open spec fn accepts(self,arm:Option<Arm>)->bool {
-        if self.absent() {self.optional} else {match self.shape {
+        if self.optional && self.absent() {true} else {match self.shape {
             Shape::Atom(k)=>match self.data {Data::Atom(t,_) => k==t,_=>false},
             Shape::Record=>self.data==Data::Object,
             Shape::List|Shape::Tuple=>self.data==Data::Array(self.width),
-            Shape::Variant=>self.data==Data::Object && arm.is_some(),
+            Shape::Variant=>self.selected(arm).is_some(),
             Shape::Unsupported=>false,
         }}
     }
@@ -24,28 +35,33 @@ impl Node {
             Cell::Record=>self.data==Data::Object && self.shape is Record,
             Cell::Tuple=>self.shape is Tuple && self.data==Data::Array(self.width),
             Cell::List=>self.shape is List && self.data==Data::Array(self.width),
-            Cell::Case(a)=>self.data==Data::Object && self.shape is Variant && arm==Some(a),
+            Cell::Case(a)=>self.shape is Variant && self.selected(arm)==Some(a),
         }
     }
 }
 impl Key {
     pub open spec fn position(self)->u32 {
-        match self { Key::Field(i) | Key::Item(i)=>i, Key::Payload(_)=>0 }
+        match self { Key::Field(i) | Key::Item(i)=>i, _=>0 }
     }
 }
 impl Source {
     pub open spec fn shaped(self)->bool decreases self {
         let n=self.node;
         &&& self.arm matches Some(a) ==> n.shape is Variant && n.data is Object && a.index<n.width
-        &&& n.accepts(self.arm) ==> self.children.len()==if n.absent() || n.shape is Atom {0}
-            else if n.shape is Variant {if self.arm.unwrap().payload {1} else {0}} else {n.width as int}
+        &&& n.reply.is_some() ==> n.shape is Variant && n.width==2
+        &&& n.accepts(self.arm) ==> self.children.len()==if n.shape is Variant {
+            if n.selected(self.arm) matches Some(a) && a.payload {1} else {0}
+        } else if n.absent() || n.shape is Atom {0} else {n.width as int}
         &&& forall |i:int| 0<=i<self.children.len() ==> (#[trigger] self.children[i]).shaped()
     }
     pub open spec fn key(self,i:u32,k:Key)->bool {
         i<self.children.len() && match self.node.shape {
             Shape::Record=>k==Key::Field(i),
             Shape::Tuple|Shape::List=>k==Key::Item(i),
-            Shape::Variant=>match self.arm {Some(a)=>k==Key::Payload(a.index),_=>false},
+            Shape::Variant=>match self.node.reply {
+                Some(r)=>match r.status { Some(true)=>k is Success,Some(false)=>k is Failure,None=>k is Returned },
+                None=>self.arm matches Some(a) && k==Key::Payload(a.index),
+            },
             _=>false,
         }
     }

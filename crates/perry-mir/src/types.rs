@@ -554,13 +554,28 @@ pub(crate) fn references(ctx: &Context, ty: TypeHandle) -> References {
 #[pliron_type(name = "perry.variant")]
 #[derive(Hash, PartialEq, Eq, Debug)]
 pub struct VariantType {
+    labels: Labels,
     cases: Vec<(String, Option<TypeHandle>)>,
 }
 
+#[derive(Clone, Copy, Hash, PartialEq, Eq, Debug)]
+pub enum Labels {
+    Named,
+    Status,
+}
+
 impl VariantType {
-    pub fn get(ctx: &Context, mut cases: Vec<(String, Option<TypeHandle>)>) -> TypedHandle<Self> {
+    pub fn get(
+        ctx: &Context,
+        labels: Labels,
+        mut cases: Vec<(String, Option<TypeHandle>)>,
+    ) -> TypedHandle<Self> {
         cases.sort_by(|a, b| a.0.cmp(&b.0));
-        Type::instantiate(Self { cases }, ctx)
+        Type::instantiate(Self { labels, cases }, ctx)
+    }
+
+    pub fn labels(&self) -> Labels {
+        self.labels
     }
 
     pub fn cases(&self) -> &[(String, Option<TypeHandle>)] {
@@ -570,7 +585,14 @@ impl VariantType {
 
 impl Verify for VariantType {
     fn verify(&self, _: &Context) -> Result<()> {
-        if self.cases.is_empty() || self.cases.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        if self.cases.is_empty()
+            || self.cases.windows(2).any(|pair| pair[0].0 == pair[1].0)
+            || self.labels == Labels::Status
+                && self
+                    .cases
+                    .iter()
+                    .any(|(s, _)| !matches!(s.as_str(), "ok" | "err"))
+        {
             input_err_noloc!(RecordErr::InvalidVariant)?;
         }
         Ok(())
@@ -585,6 +607,9 @@ impl Printable for VariantType {
         f: &mut core::fmt::Formatter<'_>,
     ) -> core::fmt::Result {
         use pliron::builtin::attributes::StringAttr;
+        if self.labels == Labels::Status {
+            write!(f, "?")?;
+        }
         write!(f, "<")?;
         for (index, (name, payload)) in self.cases.iter().enumerate() {
             if index > 0 {
@@ -604,6 +629,10 @@ impl Parsable for VariantType {
     type Parsed = TypedHandle<Self>;
     fn parse<'a>(stream: &mut StateStream<'a>, _: ()) -> ParseResult<'a, Self::Parsed> {
         use pliron::builtin::attributes::StringAttr;
+        let status = optional(spaced(token('?')))
+            .parse_stream(stream)
+            .into_result()?
+            .0;
         let case = spaced(StringAttr::parser(()))
             .and(optional(spaced(token(':')).with(spaced(type_parser()))));
         let cases = delimited_list_parser('<', '>', ',', case)
@@ -612,6 +641,11 @@ impl Parsable for VariantType {
             .0;
         Ok(Self::get(
             stream.state.ctx,
+            if status.is_some() {
+                Labels::Status
+            } else {
+                Labels::Named
+            },
             cases
                 .into_iter()
                 .map(|(name, ty)| (name.as_str().to_owned(), ty))

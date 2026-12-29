@@ -53,8 +53,17 @@ pub enum Cell {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Reply {
+    pub returned: bool,
+    pub status: Option<bool>,
+    pub value: bool,
+    pub error: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Node {
     pub shape: Shape,
+    pub reply: Option<Reply>,
     pub optional: bool,
     pub data: Data,
     pub width: u32,
@@ -65,6 +74,9 @@ pub enum Key {
     Field(u32),
     Item(u32),
     Payload(u32),
+    Returned,
+    Success,
+    Failure,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
