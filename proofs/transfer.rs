@@ -24,6 +24,22 @@ proof fn more(d:&Dispatch,i:int,n:int)
     decreases n-i
 { if i<n {step(d,n-1);more(d,i,n-1);} }
 impl Transfer {
+    spec fn uniform(self,c:crate::agenda::Invocation,t:&TypeTable,n:int)->bool {
+        &&& c.body.rest is None && c.site.receiver is None && c.site.spread is None
+        &&& self.at((c.target.env())(Place::Result)).primitive(t)
+        &&& n<=c.site.arguments@.len() && forall |k:int| 0<=k<n ==> {
+            let actual=c.caller.at(#[trigger] c.site.arguments@[k]);
+            self.at(actual).primitive(t) &&
+                self.at(actual)==self.at(c.target.at(c.body.parameters@[k]))
+        }
+    }
+    spec fn agrees(self,d:Dispatch,i:int,j:int)->bool {
+        let c=d.at(i,j);
+        d.frames.shared(c.target) ==> self.uniform(c,d.types,c.body.parameters@.len() as int)
+    }
+    pub(super) closed spec fn approved(self,d:Dispatch)->bool {
+        forall |i:int,j:int| d.frames.valid_site(d.code@,i,j) ==> #[trigger] self.agrees(d,i,j)
+    }
     pub(super) closed spec fn history(self)->History { self.index@ }
     pub(super) open spec fn facts(self)->Facts { facts(self.history()) }
     pub(super) open spec fn steady(self,z:Self)->bool {
@@ -60,7 +76,8 @@ impl Transfer {
         forall |k:u32,h:usize| lo<=k<=i && h<(if k==i {j}else{d.summary(k as int).callbacks@.len()}) ==> #[trigger] self.armed(d,k,h)
     }
     pub(super) closed spec fn can_take(self)->bool { self.ready.sound() }
-    pub closed spec fn initial(self)->bool {(forall |t:&TypeTable| #[trigger] self.valid(t)) && self.facts() =~= ISet::empty() && self.ready@ =~= ISet::empty()}
+    pub closed spec fn initial(self)->bool { self.history()==Seq::empty() && (forall |t:&TypeTable| #[trigger] self.start(t)) && self.ready@ =~= ISet::empty() }
+    pub(super) proof fn begin(self,t:&TypeTable) requires self.initial() ensures self.history()==Seq::empty(),self.start(t) {}
     pub(super) closed spec fn listens(self,i:Slot,r:Reader)->bool {
         (self.readers@.contains_key(i.0) && self.readers@[i.0]@.contains(r))
     }
@@ -85,6 +102,10 @@ impl Transfer {
         z.valid(t) && self.informs(z) && self.cost(z,q.size(),0,t) && incremental(t,self.facts(),q@,z.facts())
             && crate::index::once(z.index@,t,self.index@.len() as int)
     }
+    pub(super) proof fn solved(self,z:Self,d:Dispatch,i:int,base:Agenda,q:Agenda)
+        requires self.saturated(z,q,d.types), d.submitted(base,q,i)
+        ensures d.fixed(i,self.facts(),base,z.facts()),crate::fact::sourced(d.types,self.facts().union(q@),z.facts())
+    { d.solve(i,self.facts(),base,q,z.facts()); }
     pub(super) closed spec fn scheduled(self,z:Self,out:Option<Reader>)->bool {
         &&& self.index==z.index && self.readers==z.readers
         &&& forall |t:&TypeTable| #[trigger] self.valid(t) ==> z.valid(t)

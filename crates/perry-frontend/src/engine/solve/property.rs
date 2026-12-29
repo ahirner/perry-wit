@@ -130,6 +130,7 @@ impl Selector {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) struct Value {
     pub(super) ty: Ty,
     pub(super) origin: Provenance,
@@ -154,6 +155,7 @@ impl Value {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Provenance {
     #[default]
     Scalar,

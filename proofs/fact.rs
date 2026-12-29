@@ -98,8 +98,59 @@ pub(super) open spec fn solution(t:&TypeTable,s:Facts,w:Facts) -> bool {
 pub(super) open spec fn scoped(s:Facts,n:ISet<Slot>,m:ISet<crate::OriginId>)->bool {
     forall |x:Fact| #[trigger] s.contains(x) ==> x.fits(n,m)
 }
+/// Copy cycles transport observations. Every one has a finite path from a seed or a computation.
+use crate::law::{reachable,follow,Rule,stable,obstruction};
+spec fn copy(f:Fact)->bool {f matches Fact::Consume(_,Use::Copy(_))}
+#[verifier::opaque]
+spec fn flow(t:&TypeTable,s:Facts,w:Facts,v:Value)->Rule<Slot> {
+    |i:Slot,p:Option<Slot>| match p {
+        None=>{
+            let f=Fact::Publish(i,Datum::Value(v));
+            s.contains(f) || exists |a:Fact,b:Fact| w.contains(a) && w.contains(b) && !copy(a) && !copy(b) && #[trigger] interaction(t,a,b,f)
+        },
+        Some(j)=>w.contains(Fact::Consume(j,Use::Copy(i))),
+    }
+}
+pub(super) closed spec fn sourced(t:&TypeTable,s:Facts,w:Facts)->bool {
+    forall |i:Slot,v:Value| #[trigger] w.contains(Fact::Publish(i,Datum::Value(v))) <==> reachable(flow(t,s,w,v),i)
+}
+proof fn paths(t:&TypeTable,s:Facts,w:Facts)
+    requires solution(t,s,w)
+    ensures sourced(t,s,w)
+{
+    reveal(flow);
+    let justified=ISet::new(|f:Fact| w.contains(f) &&
+        (f matches Fact::Publish(i,Datum::Value(v)) ==> reachable(flow(t,s,w,v),i)));
+    assert forall |f:Fact| s.contains(f) implies #[trigger] justified.contains(f) by {
+        if let Fact::Publish(i,Datum::Value(v))=f {follow(flow(t,s,w,v),None,i);}
+    }
+    assert forall |a:Fact,b:Fact,f:Fact| justified.contains(a) && justified.contains(b) && #[trigger] interaction(t,a,b,f)
+        implies justified.contains(f) by {
+        if let Fact::Publish(i,Datum::Value(v))=f {
+            let r=flow(t,s,w,v);
+            if let Fact::Consume(j,Use::Copy(_))=a { follow(r,Some(j),i); }
+            else if let Fact::Consume(j,Use::Copy(_))=b { follow(r,Some(j),i); }
+            else { follow(r,None,i); }
+        }
+    }
+    assert(s<=justified);assert(closed(t,justified));assert(w<=justified);
+    assert forall |i:Slot,v:Value| #[trigger] w.contains(Fact::Publish(i,Datum::Value(v))) <==> reachable(flow(t,s,w,v),i) by {
+        let r=flow(t,s,w,v);
+        let absent=|k:Slot| !w.contains(Fact::Publish(k,Datum::Value(v)));
+        assert forall |k:Slot,p:Option<Slot>| #[trigger] r(k,p) && absent(k) implies p matches Some(j) && absent(j) by {
+            let f=Fact::Publish(k,Datum::Value(v));
+            if let Some(j)=p {
+                assert(interaction(t,Fact::Publish(j,Datum::Value(v)),Fact::Consume(j,Use::Copy(k)),f));
+            } else {
+                let (a,b)=choose |a:Fact,b:Fact| w.contains(a) && w.contains(b) && !copy(a) && !copy(b) && #[trigger] interaction(t,a,b,f);
+            }
+        }
+        assert(stable(r,absent));
+        obstruction(r,i);
+    }
+}
 pub(super) open spec fn exact(t:&TypeTable,s:Facts,w:Facts) -> bool {
-    &&& solution(t,s,w) && crate::quotient::sound(t,s,w)
+    &&& solution(t,s,w) && sourced(t,s,w) && crate::quotient::sound(t,s,w)
     &&& forall |n:ISet<Slot>,m:ISet<crate::OriginId>| #[trigger] scoped(s,n,m) ==> scoped(w,n,m)
     &&& forall |f:Fact| #[trigger] w.contains(f) <==> s.contains(f) || derives(t,w,f)
     &&& forall |a:Facts,z:Facts| s<=a && #[trigger] solution(t,a,z) ==> w<=z && (s==a ==> w==z)
@@ -174,6 +225,7 @@ proof fn least(t:&TypeTable,s:Facts,w:Facts)
     ensures exact(t,s,w)
 {
     crate::quotient::preserve(t,s,w);
+    paths(t,s,w);
     reveal(builtin);
     assert forall |n:ISet<Slot>,m:ISet<crate::OriginId>| #[trigger] scoped(s,n,m) implies scoped(w,n,m) by {
         let cap=ISet::new(|f:Fact|f.fits(n,m));

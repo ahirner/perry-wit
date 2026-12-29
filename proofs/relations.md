@@ -39,13 +39,15 @@ A breadth-first walk appends children to the end of one type vector. The process
 
 ## Specialization
 
-For the reachable direct-call graph, take the greatest set of bodies that allocate no objects and call only members of that set. Start with allocations and indirect calls and propagate exclusion to callers. An allocation inside a wrapper excludes every caller of the wrapper. A cycle that reaches neither stays eligible.
+The input index queues each reachable template once. Each frame borrows that template’s summary. The direct targets for a frame start after the call sites of all preceding frames. Expansion, binding and MIR use the same order.
 
-The input index assigns a template ID on first use and queues the definition once. Only reachable templates occupy the summary table. A frame binds one body to one caller and call site. Each callee has one index hint. It can select only an earlier call in the current body. Reuse requires the same eligible callee, receiver, ordered argument registers and spread. Each site keeps its own result edge. Targets appear once in call order. The offset of a frame is the sum of call counts in all preceding frames. Both expansion and effect installation use that offset. A recursive call may target its own frame when the body is eligible, passes the formals unchanged and uses no receiver, spread or rest parameter.
+Two sites in one frame can reuse their input edges if their receivers, arguments and spreads agree and neither the callee nor its descendants allocate or call indirectly. Each site keeps its own result edge. A recursive call can target an ancestor of the required template even when the arguments change. It installs the entire binding. A recursive body that can allocate gets a separate recurrent frame before folding the back edge.
+
+Across callers, a candidate for sharing excludes reachable callbacks, lexical links and explicit throws or escapes. The closed answer must supply one primitive observation for the result and the same single primitive at each actual and formal. A receiver, rest parameter or spread rejects the candidate. A conflict discards all tentative facts. One retry excludes conflicting templates. A further conflict disables speculative sharing.
 
 An indirect call watches its function register, even when it is empty. Each pair of caller and site owns a separate frame. When an observation names one function, the solver binds the entire call and processes the new frames together. This can wake older readers. After the last round, every specialized call must still have a single matching observation. A missing or ambiguous target prevents specialization.
 
-Let R count roots and C count all direct and indirect sites in the input summaries. Each of the direct target vector and the callback table has at most Q = (R + C)C entries. Each entry creates at most one frame. A callback registration consumes budget even when its target is pending. The reverse dependency index stores one edge per direct site. All rounds share one vector of index hints. On exhaustion the compiler discards the partial plan. Guarded execution remains open.
+Let R count roots and C count direct and indirect sites in the input summaries. Each template gets at most C new direct frames. At capacity, subsequent sites bind to its first direct frame and can widen its observations. If template t has c(t) direct sites, at most (R + C)c(t) targets are needed for t before callbacks. Summing gives Q = (R + C)C. The first direct expansion completes whenever R + Q fits the frame ID space. Each attempt also limits callback registrations to Q. An unresolved callback or exhaustion after callback expansion still needs a guarded consumer.
 
 ## Instantiation
 
@@ -86,9 +88,9 @@ For an old history F and fresh entries Δ, the new ordered pairs are F × Δ, Δ
 
 Let q rename registers and leave heap identities fixed. Every interaction survives renaming. For the least closure C, this gives q(C(S)) ⊆ C(q(S)). Equality holds exactly when q(C(S)) is closed. New matches at a merged register can violate that condition.
 
-A [sufficient condition](quotient.rs) for exact reuse is that each original destination has every incoming producer of its representative after renaming. Take the producer for the requested destination first. The other premise can then be recovered at its input. This lifts each interaction, so every publication at a representative holds at **each** original slot. An output that is only possible for one caller cannot become possible for another.
+The [per-slot guarantee](quotient.rs) holds if each destination has a matching producer for each incoming fact. A tail call can have a different predecessor from the first activation. For a missing copy at an original destination, it suffices to find a source in the corresponding input class whose observations already arrive there. A value arrives unchanged. A descriptor arrives as a declaration. Each lifted interaction then holds at every original destination. Merging `id(a)` and `id(b)` fails this test when the inputs have distinct identities.
 
-[Dispatch](specialize.rs) checks binding equality within the caller and rules out reachable allocations. A recursive edge can reuse the current frame only with its parameters unchanged. Adjacent calls to the same frame install the common inputs, exception and escape edges once. The result still goes to each call’s own destination. Thus `left = id(a)` and `right = id(b)` keep distinct inputs. The general renaming theorem also applies to graphs beyond this policy when their seed condition holds.
+Each dispatch round solves the simultaneous equations of its bodies and calls. In the least solution, a value reaches a slot exactly when a finite path of directed copies leads there from a seed or a computation producing that value. This accounts for mutual recursion, changed arguments and return paths of arbitrary length. A cycle of copies alone contributes nothing. The guarantee applies to the chosen abstract graph. Exactness against a separate unfolding requires the per-slot condition above.
 
 ## Permissions and conflict paths
 

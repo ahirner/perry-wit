@@ -393,6 +393,25 @@ impl<'a> Dispatch<'a> {
         &&& exists |m:Seq<bool>,b| #[trigger] self.frames.expanded(self.code@,m,b,self.frames.items@.len() as int,0) && crate::sharing::justified(self.code@,m)
         &&& forall |i:int| 0<=i<self.code@.len() ==> (#[trigger] self.code@[i]).defined()
     }
+    /// One system of equations for every activated body, including every recursive edge.
+    pub(super) closed spec fn fixed(self,i:int,prior:Facts,inputs:Agenda,w:Facts)->bool {
+        &&& closed(self.types,w)
+        &&& forall |z:Facts| #[trigger] closed(self.types,z) ==> (w<=z <==> (
+            prior<=z && inputs@<=z && z.contains(Fact::Publish(UNDEFINED,Datum::Value(Value{ty:Ty::VOID,origin:Provenance::Scalar})))
+            && forall |k:int| i<=k<self.frames.items@.len() ==> #[trigger] self.includes(k,self.summary(k).calls@.len(),z)))
+    }
+    pub(super) proof fn solve(self,i:int,prior:Facts,inputs:Agenda,q:Agenda,w:Facts)
+        requires self.submitted(inputs,q,i),crate::fact::solution(self.types,prior.union(q@),w)
+        ensures self.fixed(i,prior,inputs,w)
+    {
+        let s=inputs@.insert(Fact::Publish(UNDEFINED,Datum::Value(Value{ty:Ty::VOID,origin:Provenance::Scalar})));
+        assert forall |z:Facts| #[trigger] closed(self.types,z) implies (w<=z <==> (
+            prior<=z && inputs@<=z && z.contains(Fact::Publish(UNDEFINED,Datum::Value(Value{ty:Ty::VOID,origin:Provenance::Scalar})))
+            && forall |k:int| i<=k<self.frames.items@.len() ==> #[trigger] self.includes(k,self.summary(k).calls@.len(),z))) by {
+                assert((s<=z) == (inputs@<=z && z.contains(Fact::Publish(UNDEFINED,Datum::Value(Value{ty:Ty::VOID,origin:Provenance::Scalar})))));
+                assert((prior.union(q@)<=z)==(prior<=z && q@<=z));
+        }
+    }
     pub(super) closed spec fn submitted(self,q:Agenda,z:Agenda,start:int)->bool {
         self.frames.isolated(self.code@) && self.batch(q@.insert(Fact::Publish(UNDEFINED,Datum::Value(Value{ty:Ty::VOID,origin:Provenance::Scalar}))),z@,start,self.frames.items@.len())
     }

@@ -46,7 +46,7 @@ fn inspect(source: &str) -> Inspection {
     let mut types = TypeTable::new(&ctx);
     let mut program = Program::new(&ctx, &source.bodies, &mut types);
     let mut graph = Kernel::default();
-    let owner = program.enter(&mut graph, TemplateId::INIT).unwrap();
+    let owner = program.enter(&mut graph.frames, TemplateId::INIT).unwrap();
     let status = program.inspect(&mut graph).unwrap();
     let mut locals = HashMap::default();
     let body = &program.code[TemplateId::INIT.index()];
@@ -1287,11 +1287,28 @@ fn repeated_calls_preserve_each_binding_without_expanding_the_call_tree() {
         &["a", "b"],
     );
 
-    let s = inspect("function rec(x: number[]): number[] { return rec([1]); } rec([2]);");
-    assert!(matches!(s.status, kernel::Closure::Guarded));
+    let s = inspect("function rec(x: number[]): number[] { return rec([1]); } const y=rec([2]);");
+    assert!(matches!(s.status, kernel::Closure::Specialized(_)));
     assert!(s.graph.agenda.pending.is_empty());
-    assert_eq!(s.graph.rows.offers, 0);
-    assert_eq!(s.graph.frames.items.len(), 1 + (1 + 2) * 2);
+    assert!(s.graph.rows.offers > 0);
+    assert!(
+        s.locals["y"].is_empty(),
+        "a cycle cannot invent a return value"
+    );
+    assert_eq!(s.graph.frames.items.len(), 3);
+    for depth in [1, 8, 32, 128] {
+        let mut source = String::from("function f0(x:number){return x+1;}\n");
+        for i in 1..=depth {
+            let prev = i - 1;
+            source.push_str(&format!("function f{i}(x:number):number{{const a={{x}};return f{prev}(a.x+1)+f{prev}(x+2);}}\n"));
+        }
+        source.push_str(&format!("const result=f{depth}(1);"));
+        let s = inspect(&source);
+        assert!(matches!(s.status, kernel::Closure::Specialized(_)));
+        assert_eq!(s.graph.frames.items.len(), depth + 2);
+        assert_eq!(s.graph.frames.targets.len(), 2 * depth + 1);
+        assert_eq!(s.locals["result"], [Value::scalar(Ty::NUMBER)]);
+    }
 }
 
 #[test]

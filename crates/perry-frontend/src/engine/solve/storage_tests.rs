@@ -125,7 +125,7 @@ fn list_validation_uses_the_returned_alias_after_wrapper_writes() {
         let mut program = Program::new(&ctx, &input.source.bodies, &mut types);
         let mut graph = Kernel::default();
         let roots = program
-            .seed(&mut graph, input.exports, input.source.resources)
+            .seed(&mut graph.frames, input.exports, input.source.resources)
             .unwrap();
         let kernel::Closure::Specialized(results) = program.inspect(&mut graph).unwrap() else {
             panic!()
@@ -257,7 +257,7 @@ fn literal_storage_follows_the_writes_on_each_returned_object() {
     let mut program = Program::new(&ctx, &input.source.bodies, &mut types);
     let mut graph = Kernel::default();
     let roots = program
-        .seed(&mut graph, input.exports, input.source.resources)
+        .seed(&mut graph.frames, input.exports, input.source.resources)
         .unwrap();
     let kernel::Closure::Specialized(frames) = program.inspect(&mut graph).unwrap() else {
         panic!()
@@ -358,7 +358,7 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
     let mut program = Program::new(&ctx, &input.source.bodies, &mut types);
     let mut graph = Kernel::default();
     let roots = program
-        .seed(&mut graph, input.exports, input.source.resources)
+        .seed(&mut graph.frames, input.exports, input.source.resources)
         .unwrap();
     let kernel::Closure::Specialized(results) = program.inspect(&mut graph).unwrap() else {
         panic!()
@@ -606,7 +606,7 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
     let mut types = TypeTable::new(&ctx);
     let mut program = Program::new(&ctx, &input.source.bodies, &mut types);
     let mut graph = Kernel::default();
-    program.enter(&mut graph, TemplateId::INIT).unwrap();
+    program.enter(&mut graph.frames, TemplateId::INIT).unwrap();
     let kernel::Closure::Specialized(frames) = program.inspect(&mut graph).unwrap() else {
         panic!()
     };
@@ -833,7 +833,7 @@ fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
     let mut types = TypeTable::new(&ctx);
     let mut program = Program::new(&ctx, &input.source.bodies, &mut types);
     let mut graph = Kernel::default();
-    program.enter(&mut graph, TemplateId::INIT).unwrap();
+    program.enter(&mut graph.frames, TemplateId::INIT).unwrap();
     let kernel::Closure::Specialized(frames) = program.inspect(&mut graph).unwrap() else {
         panic!()
     };

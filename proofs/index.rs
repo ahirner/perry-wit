@@ -114,7 +114,11 @@ spec fn selected(p:Row,accept:spec_fn(Fact)->bool,x:List,y:List) -> bool {
 pub(super) open spec fn arm(f:Fact)->Ty {
     match f { Fact::Publish(_,Datum::Value(v))=>v.ty, _=>Ty::NEVER }
 }
-    impl Evidence {
+impl Evidence {
+    pub(super) open spec fn primitive(self,t:&TypeTable)->bool {
+        self matches Evidence::One(Value{ty,origin:Provenance::Scalar|Provenance::Key(_)}) &&
+            matches!(t.form(ty),TyKind::BooleanLiteral(_)|TyKind::NumberLiteral(_)|TyKind::Literal(_)|TyKind::Scalar(_)|TyKind::Void|TyKind::Null)
+    }
     pub(super) open spec fn names(self,t:&TypeTable,k:crate::TemplateId)->bool {
         use crate::FuncIdentity::*;
         self matches Evidence::One(v) && (t.form(v.ty)==TyKind::Func(Capturing(k)) || t.form(v.ty)==TyKind::Func(Fresh(k)))

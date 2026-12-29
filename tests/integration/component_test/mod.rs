@@ -18,6 +18,33 @@ macro_rules! boundary {
 mod flags;
 
 #[test]
+fn recursive_calls_preserve_caller_identity_and_continuations() -> Result<()> {
+    let mut guest = Instance::compile(
+        "package test:calls; world boundary { export run: func(n: f64) -> f64; }",
+        r#"
+function fib(n: number): number {
+    if (n <= 1) return n;
+    return fib(n - 1) + fib(n - 2);
+}
+function first(n: number, x: any): any {
+    if (n <= 0) return x;
+    return second(n - 1, x);
+}
+function second(n: number, x: any): any { return first(n, x); }
+
+export function run(n: number) {
+    const a = {x: 0}, b = {y: 0};
+    first(n, a).x = fib(n);
+    second(n, b).y = 7;
+    return a.x * 10 + b.y;
+}
+"#,
+    )?;
+    guest.check("run", (0.0,), &7.0)?;
+    guest.check("run", (18.0,), &25847.0)
+}
+
+#[test]
 fn nested_copies_preserve_direction_and_object_identity() -> Result<()> {
     boundary!(
         r#"

@@ -51,7 +51,8 @@ fn recursive_set_includes_each_back_edge_once() {
                 .all(|d| d.site.access == crate::engine::types::Access::Pending)
         );
         assert!(graph.wave().is_empty());
-        assert_eq!(graph.frames.targets, [id]);
+        assert_eq!(graph.frames.targets.as_slice().len(), 1);
+        assert_eq!(graph.frames.targets[0].id, id);
         let code = &program[template.index()];
         let source = id.local(code.parameters[0]);
         let result = id.resolve(Place::Result);

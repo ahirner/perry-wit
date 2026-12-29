@@ -369,9 +369,9 @@ impl<'a> Dispatch<'a> {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires self.ready(),self.frames.valid_site(self.code@,owner.0 as int,j as int),
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self.ready(),self.frames.valid_site(self.code@,owner.0 as int,j as int),
         first==self.frames.offset(self.code@,owner.0 as int),*site==self.summary(owner.0 as int).calls@[j as int],
-        returns self.at(owner.0 as int,j as int)))]
+        ensures out==self.at(owner.0 as int,j as int),out.target.0<self.frames.items@.len()))]
     pub(super) fn invoke(
         &self,
         owner: InstanceId,
@@ -379,7 +379,11 @@ impl<'a> Dispatch<'a> {
         j: usize,
         site: &'a Call,
     ) -> Invocation<'a> {
-        let target = self.frames.targets[first + j];
+        proof_decl! {
+            let ghost (m,b)=choose |m:Seq<bool>,b| #[trigger] self.frames.expanded(self.code@,m,b,self.frames.items@.len() as int,0) && crate::sharing::justified(self.code@,m);
+            assert(self.frames.routes(self.code@,m,b,owner.0 as int,j as int));
+        }
+        let target = self.frames.targets[first + j].id;
         Invocation {
             caller: owner,
             site: &site.inputs,
@@ -417,17 +421,17 @@ impl<'a> Dispatch<'a> {
             #[cfg_attr(verus_keep_ghost,verus_spec(invariant generated(prev,q@,|z:Facts|self.includes(i as int,j as nat,z))))]
             for j in 0..body.calls.len() {
                 let call = self.invoke(owner, first, j, &body.calls[j]);
-                let target = call.target;
-                let repeated = j > 0 && self.frames.targets[first + j - 1] == target;
+                let route = self.frames.targets[first + j].route;
                 proof_decl! {
-                    if repeated {
-                        assert(self.frames.agrees(self.code@,i as int,j as int,i as int,j-1));
-                        let ghost previous=self.at(i as int,j-1);
+                    if let super::specialize::Route::Repeat(at) = route {
+                        let ghost (m,b)=choose |m:Seq<bool>,b| #[trigger] self.frames.expanded(self.code@,m,b,self.frames.items@.len() as int,0) && crate::sharing::justified(self.code@,m);
+                        assert(self.frames.routes(self.code@,m,b,i as int,j as int));
+                        let ghost previous=self.at(i as int,at as int);
                         assert forall |z:Facts| #[trigger] self.includes(i as int,j as nat,z)
                             implies call.bundle(call.length(),z) by {assert(previous.connects(previous.length(),z));}
                     }
                 }
-                call.bind(q, repeated);
+                call.bind(q, matches!(route, super::specialize::Route::Repeat(_)));
             }
             proof_decl! { self.frames.next(self.code@,i as int); }
             first += body.calls.len();

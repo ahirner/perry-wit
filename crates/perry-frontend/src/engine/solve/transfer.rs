@@ -38,9 +38,11 @@ pub(super) struct Transfer {
 impl Default for Transfer {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.initial()))]
     fn default() -> Self {
+        let index = Index::empty();
+        proof_decl! {assert(index@ =~= Seq::<Fact>::empty());}
         Self {
             readers: HashMap::default(),
-            index: Index::empty(),
+            index,
             ready: Worklist::default(),
             #[cfg(test)]
             offers: 0,
@@ -258,6 +260,81 @@ impl Transfer {
             assert(old(self).handoff::<I>(*self,d,plans@));
         }
         Ok(Some(plans))
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(changed=>
+        requires old(self).valid(d.types),d.ready(),table.size()==d.frames.items@.len(),
+            table.marks(*d.frames,old(pooled)@),exists |n:nat| #[trigger] d.frames.total(d.code@,n),
+            super::specialize::Applications::candidate(d.code@,old(pooled)@),
+        ensures old(self).steady(*final(self)),super::specialize::Applications::candidate(d.code@,final(pooled)@),
+            final(self).pending()==old(self).pending(),changed ==> table.any(), !changed ==> final(self).approved(*d)
+    ))]
+    pub(super) fn refine(
+        &mut self,
+        d: &Dispatch<'_>,
+        table: &super::specialize::Applications,
+        pooled: &mut [bool],
+    ) -> bool {
+        if !table.shared_calls() {
+            return false;
+        }
+        let mut changed = false;
+        let mut start = 0;
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant start==d.frames.offset(d.code@,i as int),
+            self.valid(d.types),old(self).steady(*self),self.pending()==old(self).pending(),super::specialize::Applications::candidate(d.code@,pooled@),
+            !changed ==> forall |k:int,h:int| 0<=k<i && d.frames.valid_site(d.code@,k,h) ==> #[trigger] old(self).agrees(*d,k,h)
+        ))]
+        for i in 0..d.frames.items.len() {
+            let body = &d.code[d.frames.items[i].index()];
+            proof_decl! {d.frames.next(d.code@,i as int);}
+            #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+                self.valid(d.types),old(self).steady(*self),self.pending()==old(self).pending(),super::specialize::Applications::candidate(d.code@,pooled@),
+                !changed ==> forall |k:int,h:int| 0<=k<i && d.frames.valid_site(d.code@,k,h) ==> #[trigger] old(self).agrees(*d,k,h),
+                !changed ==> forall |h:int| 0<=h<j ==> #[trigger] old(self).agrees(*d,i as int,h)
+            ))]
+            for j in 0..body.calls.len() {
+                let call = d.invoke(InstanceId(i as u32), start, j, &body.calls[j]);
+                if table.shared(call.target) && !self.scalar_call(call, d.types) {
+                    pooled[body.calls[j].callee.index()] = false;
+                    changed = true;
+                }
+                proof_decl! {assert(!changed ==> old(self).agrees(*d,i as int,j as int));}
+            }
+            start += body.calls.len();
+        }
+        proof_decl! {
+            assert forall |i:int,j:int| !changed && d.frames.valid_site(d.code@,i,j) implies #[trigger] self.agrees(*d,i,j)
+                by {assert(old(self).agrees(*d,i,j));}
+        }
+        changed
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),ensures
+        final(self).pending()==old(self).pending(),old(self).steady(*final(self)),out==old(self).uniform(call,t,call.body.parameters@.len() as int)
+    ))]
+    fn scalar_call(&mut self, call: super::agenda::Invocation<'_>, t: &TypeTable) -> bool {
+        let n = call.body.parameters.len();
+        if n > call.site.arguments.len()
+            || call.body.rest.is_some()
+            || call.site.receiver.is_some()
+            || call.site.spread.is_some()
+            || !self
+                .index
+                .elements(call.target.resolve(Place::Result), t)
+                .scalar(t)
+        {
+            return false;
+        }
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant k<=call.length(), old(self).steady(*self),self.pending()==old(self).pending(),self.valid(t),old(self).uniform(call,t,k as int)))]
+        for k in 0..n {
+            let r = call.site.arguments[k];
+            let formal = call.body.parameters[k];
+            let v = self.index.elements(call.caller.local(r), t);
+            if !v.scalar(t) || v != self.index.elements(call.target.local(formal), t) {
+                return false;
+            }
+        }
+        true
     }
 
     #[cfg(test)]

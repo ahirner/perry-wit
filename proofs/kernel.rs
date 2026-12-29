@@ -24,7 +24,8 @@ impl<'a> Policy<'a> {
         let d=self.dispatch(b.frames);
         &&& b.begin==b.frames.items@.len() && b.agenda.size()==0 && d.ready() && b.frames.total(self.code@,self.roots)
         &&& b.frames.placed(a.frames,self.code@,self.mask,self.roots,self.budget,false)
-        &&& d.submitted(a.agenda,q,a.begin)
+        &&& d.submitted(a.agenda,q,a.begin) && d.fixed(a.begin,s.facts(),a.agenda,w.facts())
+        &&& crate::fact::sourced(self.types,s.facts().union(q@),w.facts())
         &&& s.history()==a.log && s.start(self.types) && s.saturated(w,q,self.types)
         &&& w.steady(r) && r.history()==b.log && r.registered(&d,a.begin,b.begin,0)
         &&& b.left+count(&d,b.begin)==a.left+count(&d,a.begin)
@@ -54,7 +55,8 @@ impl<'a> Policy<'a> {
     #[verifier::opaque]
     spec fn rules(self,start:Kernel)->Rule<Cut> {
         |b:Cut,p:Option<Cut>| match p {
-            None=>b==start.cut(0,self.budget),
+            None=>b.begin==0 && b.left==self.budget && b.frames.roots() && b.frames.items@==start.frames.items@
+                && b.agenda@==start.agenda@ && b.log==start.rows.history(),
             Some(a)=>self.next(a,b),
         }
     }
@@ -75,22 +77,26 @@ impl<'a> Policy<'a> {
         &&& forall |k:u32,h:usize| k<i && h<self.dispatch(f).summary(k as int).callbacks@.len() ==> #[trigger] self.covered(x,k,h)
     }
 }
+impl Frames {
+    pub(super) closed spec fn prepared(self,c:Code)->bool {
+        &&& self.roots() && 0<self.items@.len()<=u32::MAX && hash_map_inv(&self.callbacks)
+        &&& self.known(c) && sharing::defined(c) && c.len()<=u32::MAX+1
+        &&& forall |i:int| 0<=i<c.len() ==> (#[trigger] c[i]).defined()
+    }
+}
 impl Kernel {
     spec fn cut(self,i:int,left:nat)->Cut {
         Cut{frames:self.frames,agenda:self.agenda,log:self.rows.history(),begin:i,left}
     }
     pub(super) closed spec fn ready(self,c:Code,t:&TypeTable)->bool {
-        &&& self.frames.roots() && 0<self.frames.items@.len()<=u32::MAX && self.rows.start(t)
-        &&& hash_map_inv(&self.frames.callbacks)
-        &&& self.frames.known(c) && sharing::defined(c) && c.len()<=u32::MAX+1
-        &&& forall |i:int| 0<=i<c.len() ==> (#[trigger] c[i]).defined()
+        self.frames.prepared(c) && self.rows.start(t) && self.agenda@==ISet::empty() && self.rows.history()==Seq::empty()
     }
     #[verifier::opaque]
     spec fn issued<I:Interner>(self,z:Self,p:Policy,w:Transfer,xs:Seq<FramePlan>,left:nat)->bool {
         let d=p.dispatch(z.frames);
         &&& p.live(self,Kernel{frames:z.frames,rows:w,agenda:z.agenda},z.frames.items@.len() as int,left)
         &&& d.ready() && d.resolved() && z.agenda.size()==0 && w.pending()==ISet::empty()
-        &&& w.handoff::<I>(z.rows,&d,xs) && d.planned(xs)
+        &&& w.approved(d) && w.handoff::<I>(z.rows,&d,xs) && d.planned(xs)
     }
     spec fn obstruction(self,z:Self,p:Policy)->bool {
         let f=z.frames;

@@ -1,11 +1,11 @@
-use super::{ClassId, Contract, Idx, InstanceId, Kernel, Program, TemplateId, Ty, body::Summary};
+use super::{ClassId, Contract, Frames, Idx, InstanceId, Program, TemplateId, Ty, body::Summary};
 use perry_input::{ExportDeclaration, ResourceClasses, Target, Witnesses, wit::WitValue};
 use perry_wit_diagnostics::{Diagnostic, Result};
 
 impl Program<'_, '_> {
     pub(super) fn seed<'r>(
         &mut self,
-        graph: &mut Kernel,
+        graph: &mut Frames,
         roots: Vec<perry_input::SourceWitness<'r>>,
         resources: ResourceClasses<ClassId>,
     ) -> Result<Witnesses<'r, Target<InstanceId>>> {
@@ -33,7 +33,7 @@ impl Program<'_, '_> {
 
     fn entry(
         &mut self,
-        graph: &mut Kernel,
+        graph: &mut Frames,
         decl: &ExportDeclaration<'_>,
         callee: TemplateId,
     ) -> Result<InstanceId> {
@@ -66,6 +66,6 @@ impl Program<'_, '_> {
             u32::try_from(self.code.len()).map_err(|_| Diagnostic::internal("template limit"))?,
         );
         self.code.push(adapter);
-        Ok(graph.frames.allocate(id))
+        Ok(graph.allocate(id))
     }
 }

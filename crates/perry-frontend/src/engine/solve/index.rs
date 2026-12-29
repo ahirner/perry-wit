@@ -103,6 +103,7 @@ enum Initial {
 type Positions = HashMap<Bucket, Offsets>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Evidence {
     Pending,
     One(Value),
@@ -110,6 +111,25 @@ pub(super) enum Evidence {
 }
 
 impl Evidence {
+    #[cfg_attr(verus_keep_ghost,verus_spec(returns self.primitive(t)))]
+    pub(super) fn scalar(self, t: &TypeTable) -> bool {
+        match self {
+            Self::One(Value {
+                ty,
+                origin: Provenance::Scalar | Provenance::Key(_),
+            }) => matches!(
+                t.kind(ty),
+                TyKind::BooleanLiteral(_)
+                    | TyKind::NumberLiteral(_)
+                    | TyKind::Literal(_)
+                    | TyKind::Scalar(_)
+                    | TyKind::Void
+                    | TyKind::Null
+            ),
+            _ => false,
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures forall |k| out==Some(k) <==> #[trigger] self.names(t,k)))]
     pub(super) fn template(self, t: &TypeTable) -> Option<super::TemplateId> {
         use crate::engine::types::FuncIdentity;

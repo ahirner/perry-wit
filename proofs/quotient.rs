@@ -49,12 +49,40 @@ spec fn represented(w:Facts,q:Rename,x:Fact,i:Slot)->bool {
 pub(super) closed spec fn copyable(w:Facts,q:Rename)->Facts {
     ISet::new(|x:Fact|q(x.sink())==x.sink() && forall |i:Slot| #[trigger] q(i)==x.sink() ==> represented(w,q,x,i))
 }
+/// A recursive entry may have a different caller from its back edge.
+/// The incoming copy need only transport observations already valid at that visit.
+spec fn admits(w:Facts,q:Rename,x:Fact)->bool {
+    copyable(w,q).contains(x) || (x matches Fact::Consume(k,Use::Copy(h)) && q(h)==h &&
+        forall |i:Slot| #[trigger] q(i)==h ==> exists |j:Slot| #[trigger] q(j)==k &&
+            forall |d:crate::fact::Datum| #[trigger] w.contains(Fact::Publish(j,d)) ==> w.contains(arrive(i,d)))
+}
+spec fn arrive(i:Slot,d:crate::fact::Datum)->Fact {
+    match d {
+        crate::fact::Datum::Value(_)=>Fact::Publish(i,d),
+        crate::fact::Datum::Descriptor(p,k)=>Fact::Declare(i,p,k),
+    }
+}
+spec fn compatible(s:Facts,w:Facts,q:Rename)->bool {
+    forall |x:Fact| #[trigger] project(s,q).contains(x) ==> admits(w,q,x)
+}
 proof fn recover(t:&TypeTable,q:Rename,w:Facts,x:Fact,y:Fact,z:Fact,i:Slot)
-    requires closed(t,w),interaction(t,x,y,z),copyable(w,q).contains(x),copyable(w,q).contains(y),q(i)==z.sink()
+    requires closed(t,w),interaction(t,x,y,z),admits(w,q,x),admits(w,q,y),q(i)==z.sink()
     ensures represented(w,q,z,i)
 {
     let (a,b)=if x is Publish || (x matches Fact::Site(s) && s.port is Write) {(x,y)} else {(y,x)};
     assert(z.sink()==b.sink());
+    if !copyable(w,q).contains(b) {
+        let k=match b {Fact::Consume(k,_)=>k,_=>i};
+        let j=choose |j:Slot| #[trigger] q(j)==k && forall |d:crate::fact::Datum|
+            #[trigger] w.contains(Fact::Publish(j,d)) ==> w.contains(arrive(i,d));
+        assert(represented(w,q,a,j));
+        let f=choose |f:Fact| w.contains(f) && f.rename(q)==a && f.sink()==j;
+        if let Fact::Publish(_,d)=f {
+            assert(w.contains(arrive(i,d)));
+            assert(arrive(i,d).rename(q)==z && arrive(i,d).sink()==i);
+        }
+        return;
+    }
     assert(represented(w,q,b,i));
     let g=choose |g:Fact| w.contains(g) && g.rename(q)==b && g.sink()==i;
     let j=match g {Fact::Consume(k,_)|Fact::Declare(k,..)=>k,_=>a.sink()};
@@ -85,8 +113,9 @@ proof fn recover(t:&TypeTable,q:Rename,w:Facts,x:Fact,y:Fact,z:Fact,i:Slot)
 spec fn reflects(t:&TypeTable,q:Rename,s:Facts,w:Facts,z:Facts)->bool {
     &&& project(w,q)<=z
     &&& project(w,q)==z <==> closed(t,project(w,q))
-    &&& project(s,q)<=copyable(s,q) ==> {
-        &&& project(w,q)==z && z<=copyable(w,q)
+    &&& project(s,q)<=copyable(s,q) ==> compatible(s,w,q) && z<=copyable(w,q)
+    &&& compatible(s,w,q) ==> {
+        &&& project(w,q)==z
         &&& forall |i:Slot,d:crate::fact::Datum| #[trigger] w.contains(Fact::Publish(i,d)) <==> z.contains(Fact::Publish(q(i),d))
     }
 }
@@ -106,8 +135,12 @@ proof fn quotient(t:&TypeTable,q:Rename,s:Facts,w:Facts,z:Facts)
         assert(project(s,q)<=project(w,q));
         assert(z<=project(w,q));assert(z =~= project(w,q));
     }
-    if !(project(s,q)<=copyable(s,q)) {return;}
-    let b=copyable(w,q);
+    if project(s,q)<=copyable(s,q) {
+        assert(project(s,q)<=copyable(w,q));
+        assert(compatible(s,w,q));
+    }
+    if !compatible(s,w,q) {return;}
+    let b=copyable(w,q).union(project(s,q));
     assert(project(s,q)<=b);
     assert forall |x:Fact,y:Fact,f:Fact| b.contains(x) && b.contains(y) &&
         #[trigger] interaction(t,x,y,f) implies b.contains(f) by {
@@ -118,7 +151,7 @@ proof fn quotient(t:&TypeTable,q:Rename,s:Facts,w:Facts,z:Facts)
     }
     assert(closed(t,b));assert(z<=b);
     assert forall |f:Fact| #[trigger] b.contains(f) implies project(w,q).contains(f) by {
-        assert(represented(w,q,f,f.sink()));
+        if copyable(w,q).contains(f) {assert(represented(w,q,f,f.sink()));}
     }
     assert(z =~= project(w,q));
     assert forall |i:Slot,d:crate::fact::Datum| #[trigger] w.contains(Fact::Publish(i,d)) <==> z.contains(Fact::Publish(q(i),d)) by {

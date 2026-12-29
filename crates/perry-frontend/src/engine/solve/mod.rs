@@ -35,6 +35,7 @@ use super::HashMap;
 use super::relation::{InstanceId, Slot};
 use super::types::{Idx, LocalIdx, TemplateId, Ty, TypeTable};
 use input::ModuleIndex;
+#[cfg(test)]
 use kernel::Kernel;
 use perry_hir::types::LocalId;
 use perry_input::{Bodies, ClassId, SourceModule, SourceWitness};
@@ -42,6 +43,7 @@ use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::context::Context;
 use property::{Provenance, Value};
 use root::{Contract, FramePlan};
+use specialize::Frames;
 use transfer::Reader;
 
 struct Program<'h, 'a> {
@@ -71,11 +73,10 @@ pub(crate) fn analyze<'r>(
     let resources = source.resources;
     let mut types = TypeTable::new(ctx);
     let mut program = Program::new(ctx, &source.bodies, &mut types);
-    let mut graph = Kernel::default();
+    let mut graph = Frames::default();
     let roots = program.seed(&mut graph, witnesses, resources)?;
     let layouts = super::layout::Layouts::new(program.ctx);
-    let (frames, outcome) = graph
-        .seal(&program.code, program.types, layouts)?
+    let (frames, outcome) = kernel::seal(graph, &program.code, program.types, layouts)?
         .ok_or_else(|| Diagnostic::internal("invalid direct call graph"))?;
     let plans = match outcome {
         kernel::Closure::Guarded => unimplemented!("emit widened recursive components"),
@@ -99,10 +100,10 @@ impl<'h> Program<'h, '_> {
             .ok_or_else(|| Diagnostic::internal("invalid direct call graph"))
     }
 
-    fn enter(&mut self, graph: &mut Kernel, template: TemplateId) -> Result<InstanceId> {
+    fn enter(&mut self, graph: &mut Frames, template: TemplateId) -> Result<InstanceId> {
         while let Some(body) = self.index.next(self.ctx, self.types, self.code.len())? {
             self.code.push(body);
         }
-        Ok(graph.frames.allocate(template))
+        Ok(graph.allocate(template))
     }
 }
