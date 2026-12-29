@@ -173,14 +173,18 @@ impl Movement {
         }
     }
 
-    pub closed spec fn scalar_read<L:Description>(self,l:L,r:RegisterTypes)->bool {
-        let t=l.shape(self.target).present;
-        self.source==r.dynamic && self.target!=r.dynamic && (self.target==r.integer || t==r.number || t==r.boolean || t==r.string)
+    /// A property can carry a native reference inside its dynamic representation.
+    pub open spec fn opens(self,r:RegisterTypes)->bool {
+        self.source==r.dynamic && self.target!=r.dynamic && self.target!=r.never
     }
 
     /// A read may know more than the slot shared by all writers.
     pub open spec fn reads<L:Description,T>(self,l:L,r:RegisterTypes,a:crate::site::Access<T>,p:Option<Packing>)->bool {
-        if a is Direct && self.source==r.number && self.target==r.integer && self.source!=self.target {
+        if self.opens(r) {
+            p matches Some(k) && (forall |x:Image| #[trigger] k.admits(x,self.target) <==>
+                x.ty==self.source && (x.bits matches Bits::Graph(v) &&
+                    (if self.target==r.integer {(*v) is Small || (*v) is Float} else {(*v) !is Fault && (*v) !is Bypass})))
+        } else if a is Direct && self.source==r.number && self.target==r.integer && self.source!=self.target {
             p matches Some(k) && (forall |x:Image| #[trigger] k.admits(x,self.target) <==>
                 x.ty==self.source && x.bits is Float)
         } else {

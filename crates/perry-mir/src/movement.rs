@@ -54,7 +54,7 @@ pub trait Layouts: Description {
 impl Movement {
     /// A dynamic property read can recover a proved scalar without
     /// reconstructing an object that might still have live aliases.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.is_some()==self.scalar_read(*layouts,*types),
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.is_some()==self.opens(*types),
         out matches Some(h) ==> h==if self.target==types.integer{types.number}else{self.target}))]
     pub fn scalar_transport(
         self,
