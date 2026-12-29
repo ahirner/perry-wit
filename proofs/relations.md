@@ -120,7 +120,7 @@ A source heap H maps an object and property name to a value when the property ex
 
 For a supported operation on related states H ∼ M, the [selected instruction](../crates/perry-mir/src/site.rs) must produce related states H′ ∼ M′ and corresponding results or exceptions. The [simulation](site.rs) quantifies over every address after a write. Aliases see that write and unrelated fields remain unchanged. A cast returns its operand. A guard chooses the native path or the ordinary operation on the same operands. The result instruction must name the actual return slot and carry the declared WIT check, including for identity conversions.
 
-This law covers configurable own data fields on plain records, nullish access errors, reference equality and casts. It assumes the active native layout matches the handle, field offsets are injective, and the WIT validator implements its contract. It specifies neither accessor execution nor pliron internals.
+This law covers configurable own data fields on plain records, nullish access errors, reference equality and casts. A permitted reflective write changes the receiver. A denied write returns false and leaves memory unchanged. The law assumes the supplied write permission, the active native layout, injective field offsets and the WIT validator contract. It specifies neither accessor execution nor pliron internals.
 
 ## Precision and handoff
 
@@ -146,7 +146,7 @@ A binding has one logical write location per generation. A read observes a value
 
 A module declaration has one identity across activations. Each body sends initializations and rebindings to that location and receives its observations on reads. A call invalidates the block’s cached value of a module binding. Its slot cannot overlap a register or an exit. A value stored there may outlive its writer.
 
-A membership test evaluates the key operand before the base. Its successful result is boolean even if the lookup would return a different type. Project each ordinary reference into the base, optional computed key, optional assigned value and optional explicit receiver in evaluation order. Each requested expression supplies one register. Assignment returns the assigned value. A reflective write has a separate boolean result. A deletion contributes absence to the selected property and a boolean result. The collecting semantics retains earlier writes and cannot conclude that a key is definitely present.
+A membership test evaluates the key operand before the base. Its successful result is boolean even if the lookup would return a different type. Project each ordinary reference into the base, optional computed key, optional assigned value and optional explicit receiver in evaluation order. Each requested expression supplies one register. Assignment returns the assigned value. A reflective write and a deletion each bind their own status register. Two projections of the same bound instruction must agree on the operation and its status destination. A deletion also contributes absence to the selected property. The collecting semantics retains earlier writes and cannot conclude that a key is definitely present.
 
 A data read looks up an object at the base. An ordinary data write stores on the receiver. A setter is looked up on the base and called with the receiver. The distinction matters for inherited properties. A fixed key is its own observation. A computed key comes from the bound key register. Both the object and key are dependencies, even when one has no observations yet.
 

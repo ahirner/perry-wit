@@ -23,12 +23,50 @@ pub(super) enum Port<I> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub(super) enum Edit<I> {
+    Data(Port<I>),
+    ReflectGet(I),
+    ReflectSet(I, I),
+    Has(I),
+    Delete(I, I),
+    Hole(I),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<I: Copy> Edit<I> {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.part()))]
+    pub(super) fn part(self) -> Part {
+        match self {
+            Self::Hole(_) | Self::Delete(..) => Part::Absent,
+            Self::Has(_) => Part::Presence,
+            _ => Part::Data,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.port()))]
+    pub(super) fn port(self) -> Port<I> {
+        match self {
+            Self::Data(p) => p,
+            Self::ReflectGet(r) | Self::Has(r) => Port::Read(r),
+            Self::Hole(w) | Self::Delete(w, _) | Self::ReflectSet(w, _) => Port::Write(w),
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.status()))]
+    pub(super) fn status(self) -> Option<I> {
+        match self {
+            Self::Delete(_, r) | Self::ReflectSet(_, r) => Some(r),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(super) struct Member<I = Register> {
     pub(super) base: I,
     pub(super) receiver: I,
     pub(super) key: Key<I>,
-    pub(super) part: Part,
-    pub(super) port: Port<I>,
+    pub(super) edit: Edit<I>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -56,10 +94,14 @@ impl Member {
                 Key::Capture(id) => Key::Capture(id),
                 Key::Computed(i) => Key::Computed(frame.local(i)),
             },
-            part: self.part,
-            port: match self.port {
-                Port::Read(r) => Port::Read(frame.local(r)),
-                Port::Write(w) => Port::Write(frame.local(w)),
+            edit: match self.edit {
+                Edit::Data(Port::Read(r)) => Edit::Data(Port::Read(frame.local(r))),
+                Edit::Data(Port::Write(w)) => Edit::Data(Port::Write(frame.local(w))),
+                Edit::ReflectGet(r) => Edit::ReflectGet(frame.local(r)),
+                Edit::Has(r) => Edit::Has(frame.local(r)),
+                Edit::ReflectSet(w, r) => Edit::ReflectSet(frame.local(w), frame.local(r)),
+                Edit::Delete(w, r) => Edit::Delete(frame.local(w), frame.local(r)),
+                Edit::Hole(w) => Edit::Hole(frame.local(w)),
             },
         }
     }
@@ -68,7 +110,7 @@ impl Member {
 impl Reference {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.owner()))]
     pub(super) fn storage(self) -> Slot {
-        match self.port {
+        match self.edit.port() {
             Port::Read(_) => self.base,
             Port::Write(_) => self.receiver,
         }

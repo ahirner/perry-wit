@@ -93,10 +93,15 @@ impl Effect {
             Effect::Literal(r,v)=>r<n && !(v.origin is Object),
             Effect::Allocate(r,_)=>r<n,
             Effect::Access(m)=>m.base<n && m.receiver<n && (m.key matches Key::Computed(k) ==> k<n) &&
-                match m.port {Port::Read(r)|Port::Write(r)=>r<n}
+                (m.edit.status() matches Some(j) ==> j<n) && match m.edit.port() {Port::Read(r)|Port::Write(r)=>r<n}
         }
     }
+    spec fn reports(self)->bool { self matches Effect::Access(m) && m.edit.status() is Some }
     pub(super) open spec fn produces(self,b:InstanceId,i:int,f:Fact)->bool {
+        self.primary(b,i,f) || (self matches Effect::Access(m) && (m.edit.status() matches Some(r)
+            && f==Fact::Publish(b.at(r),Datum::Value(Value::scalar(Ty::BOOLEAN)))))
+    }
+    pub(super) open spec fn primary(self,b:InstanceId,i:int,f:Fact)->bool {
         match self {
             Effect::Control(_)|Effect::Invoke(_)=>false,
             Effect::Compute(e,r)=>f==Fact::calculate(b,e,r),
@@ -162,7 +167,8 @@ impl Invocation<'_> {
 }
 impl Summary {
     pub(super) closed spec fn seeds(self,n:nat)->nat {
-        self.effects@.take(n as int).filter(|e:Effect| !(e is Control || e is Invoke)).len()
+        let xs=self.effects@.take(n as int);
+        xs.filter(|e:Effect| !(e is Control || e is Invoke)).len()+xs.filter(|e:Effect|e.reports()).len()
     }
     pub(super) open spec fn instantiated(self,owner:InstanceId,n:nat,z:Facts)->bool {
         forall |i:int,f:Fact| 0<=i<n && #[trigger] self.effects@[i].produces(owner,i,f) ==> z.contains(f)

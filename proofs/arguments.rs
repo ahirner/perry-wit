@@ -22,7 +22,7 @@ spec fn descend(init:Tree,base:Register,s:Seq<Child>,n:nat)->Tree decreases n {
         let es=if opt {prev.push(Effect::Literal(source,Value::scalar(Ty::VOID)))} else {prev};
         (xs.push(ty), es.push(match key {
             None=>Effect::Copy(source,Place::Local(base)),
-            Some(k)=>Effect::Access(Member{base,receiver:base,key:Key::Fixed(k),part:Part::Data,port:Port::Write(source)})
+            Some(k)=>Effect::Access(Member{base,receiver:base,key:Key::Fixed(k),edit:crate::member::Edit::Data(Port::Write(source))})
         }))
     }
 }

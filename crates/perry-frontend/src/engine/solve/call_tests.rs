@@ -3,7 +3,7 @@ use super::{
     body::{Call, Summary},
     index::Evidence,
     member::{Member, Port},
-    property::{Part, Property},
+    property::Property,
     tests::owner,
     *,
 };
@@ -105,9 +105,8 @@ fn allocation_transfers_follow_new_slots_actuals_and_subscriptions() {
         code.effects.push(Effect::Access(Member {
             base: 0,
             receiver: 0,
-            part: Part::Data,
             key: member::Key::Fixed(key),
-            port: Port::Write(1),
+            edit: member::Edit::Data(Port::Write(1)),
         }));
         graph.members(id, &code, &types);
         assert_eq!(graph.wave(), [Reader::Body(id)]);

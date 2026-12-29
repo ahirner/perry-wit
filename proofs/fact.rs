@@ -18,9 +18,9 @@ impl Fact {
 }
 
 pub(super) open spec fn select(r:Reference) -> Fact {
-    if r.part.selector(Property::Any) is Has && r.port is Read {
-        Fact::Publish(r.port.slot(),Datum::Value(Value::scalar(crate::Ty::BOOLEAN)))
-    } else { Fact::Consume(r.owner(),Use::Select(r.key,r.part,r.port)) }
+    if r.edit.part().selector(Property::Any) is Has && r.edit.port() is Read {
+        Fact::Publish(r.edit.port().slot(),Datum::Value(Value::scalar(crate::Ty::BOOLEAN)))
+    } else { Fact::Consume(r.owner(),Use::Select(r.key,r.edit.part(),r.edit.port())) }
 }
 
 pub(super) open spec fn delivery(t:&TypeTable,u:Use,d:Datum,f:Fact) -> bool {

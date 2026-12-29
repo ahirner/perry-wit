@@ -1,5 +1,5 @@
 verus! {
-use crate::{InstanceId,Primitive,TyKind,fact::{Fact,Datum,Facts,Use,closed,interaction}};
+use crate::{Part,InstanceId,Primitive,TyKind,fact::{Fact,Datum,Facts,Use,closed,interaction}};
 use crate::agenda::numeric;
 spec fn preserves(b:InstanceId,z:Facts,t:&TypeTable,dst:Register,out:Register)->bool {
     let at=|r:Register,d:Datum| Fact::Publish(b.at(r),d);
@@ -45,8 +45,8 @@ impl Summary {
         let vacant=item is Hole;
         z.effects@.last() matches Effect::Access(m) && {
             &&& m.base==list && m.receiver==list && m.key==Key::Fixed(key)
-            &&& m.port==Port::Write(if vacant {n} else {input.unwrap()})
-            &&& occupancy(m.part,!vacant)
+            &&& m.edit.port()==Port::Write(if vacant {n} else {input.unwrap()})
+            &&& m.edit.status() is None && occupancy(m.edit.part(),!vacant)
             &&& if vacant {
                 z.effects@==self.effects@.push(Effect::Literal(n,Value{ty:Ty::VOID,origin:Provenance::Missing})).push(Effect::Access(m))
             } else {z.effects@==self.effects@.push(Effect::Access(m))}
@@ -106,9 +106,8 @@ impl Summary {
         let a=match r.access {Access::Assign(v)|Access::ReflectSet(v,_)=>v,_=>n};
         let recv=match r.access {Access::ReflectGet(x)|Access::ReflectSet(_,x)=>x,_=>None};
         let xs=self.effects@;
-        let flag=Effect::Literal(n,Value::scalar(Ty::BOOLEAN));
         z.effects@.last() matches Effect::Access(m) && {
-            &&& r.access matches Access::Update{prefix,..} ==> (m.port matches Port::Write(written) && (prefix==(out==written)))
+            &&& r.access matches Access::Update{prefix,..} ==> (m.edit.port() matches Port::Write(written) && (prefix==(out==written)))
             &&& out==match r.access {
                 Access::Assign(_)=>a,Access::Update{prefix,..}=>if prefix {written} else {next},_=>n,
             }
@@ -120,17 +119,18 @@ impl Summary {
                 MemberKey::Computed(k,_)=>m.key==Key::Computed(k)
             }
             &&& m.base==r.object && m.receiver==recv.unwrap_or(m.base)
-            &&& if m.port is Write {occupancy(m.part,r.access !is Delete)} else if r.access is Has {m.part.selector(Property::Any)==Selector::Has(Property::Any)} else {m.part==Part::Data}
-            &&& m.port==match r.access {
+            &&& if m.edit.port() is Write {occupancy(m.edit.part(),r.access !is Delete)} else if r.access is Has {m.edit.part().selector(Property::Any)==Selector::Has(Property::Any)} else {m.edit.part()==Part::Data}
+            &&& m.edit.status()==if reports(r){Some(n)}else{None}
+            &&& (m.edit is ReflectGet)==(r.access is ReflectGet) && (m.edit is Delete)==(r.access is Delete)
+            &&& m.edit.port()==match r.access {
                 Access::Has|Access::Read|Access::ReflectGet(_)=>Port::Read(n),
                 Access::Delete=>Port::Write(next),
                 Access::Update{..}=>Port::Write(written),
                 _=>Port::Write(a),
             }
             &&& z.effects@==(match r.access {
-                Access::Delete=>xs.push(flag).push(Effect::Literal(next,Value{ty:Ty::VOID,origin:Provenance::Missing})),
-                Access::ReflectSet(..)=>xs.push(flag),
-                Access::Update{op,..}=>xs.push(Effect::Access(Member{port:Port::Read(n),..m}))
+                Access::Delete=>xs.push(Effect::Literal(next,Value{ty:Ty::VOID,origin:Provenance::Missing})),
+                Access::Update{op,..}=>xs.push(Effect::Access(Member{edit:Edit::Data(Port::Read(n)),..m}))
                     .push(Effect::Compute(Expression::Numeric(n),next))
                     .push(Effect::Advance(if *op is Add {UpdateOp::Increment} else {UpdateOp::Decrement},next,written)),
                 _=>xs,

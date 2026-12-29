@@ -1,8 +1,8 @@
 use super::{
     TemplateId, Ty, TypeTable,
     body::{Branch, Call, Summary},
-    member::{Key, Member, Port},
-    property::{Part, Property, Provenance, Value},
+    member::{Edit, Key, Member, Port},
+    property::{Property, Provenance, Value},
 };
 use super::{arithmetic::Expression, body::Effect};
 use crate::engine::relation::{LOCAL_LIMIT, Place, Register};
@@ -35,34 +35,17 @@ impl Summary {
     ) {
         let key = Key::Fixed(key);
         match item {
-            ArrayElement::Hole => self.erase(list, key),
+            ArrayElement::Hole => {
+                let vacant = self.constant(Ty::VOID, Provenance::Missing);
+                self.effects.push(Effect::Access(Member {
+                    base: list,
+                    receiver: list,
+                    key,
+                    edit: Edit::Hole(vacant),
+                }));
+            }
             _ => self.member(list, key, Port::Write(input.expect("array operand"))),
         }
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(requires old(self).requests@.len()<LOCAL_LIMIT,ensures ({
-        let n=old(self).requests@.len() as Register;
-        &&& final(self).requests@==old(self).requests@.push(Ty::OPEN)
-        &&& *final(self)==(Summary{requests:final(self).requests,effects:final(self).effects,..*old(self)})
-        &&& final(self).effects@==old(self).effects@.push(Effect::Literal(n,Value{ty:Ty::VOID,origin:Provenance::Missing}))
-            .push(Effect::Access(Member{base,receiver:base,key,part:Part::Absent,port:Port::Write(n)}))
-    })))]
-    fn erase(&mut self, base: Register, key: Key<Register>) {
-        let n = self.register();
-        self.effects.push(Effect::Literal(
-            n,
-            Value {
-                ty: Ty::VOID,
-                origin: Provenance::Missing,
-            },
-        ));
-        self.effects.push(Effect::Access(Member {
-            base,
-            receiver: base,
-            key,
-            part: Part::Absent,
-            port: Port::Write(n),
-        }));
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(pair=>requires old(self).requests@.len()<=LOCAL_LIMIT-2,
@@ -125,19 +108,18 @@ impl Summary {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(ensures
-        *final(self)==(Summary{effects:final(self).effects,..*old(self)}),final(self).effects@==old(self).effects@.push(Effect::Access(Member{base:object,receiver:object,part:Part::Data,key,port}))))]
+        *final(self)==(Summary{effects:final(self).effects,..*old(self)}),final(self).effects@==old(self).effects@.push(Effect::Access(Member{base:object,receiver:object,key,edit:Edit::Data(port)}))))]
     pub(super) fn member(&mut self, object: Register, key: Key<Register>, port: Port<Register>) {
         self.effects.push(Effect::Access(Member {
             base: object,
             receiver: object,
-            part: Part::Data,
             key,
-            port,
+            edit: Edit::Data(port),
         }));
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).requests@.len()<LOCAL_LIMIT,ensures
-        out==old(self).requests@.len(),final(self).requests@==old(self).requests@.push(Ty::OPEN),final(self).effects@==old(self).effects@.push(Effect::Literal(out,Value{ty,origin}))))]
+        out==old(self).requests@.len(),final(self).requests@==old(self).requests@.push(Ty::OPEN),final(self).effects@==old(self).effects@.push(Effect::Literal(out,Value{ty,origin})),*final(self)==(Summary{requests:final(self).requests,effects:final(self).effects,..*old(self)})))]
     pub(super) fn constant(&mut self, ty: Ty, origin: Provenance) -> Register {
         let id = self.register();
         self.effects.push(Effect::Literal(id, Value { ty, origin }));
@@ -175,40 +157,21 @@ impl Summary {
             Access::Assign(v) => v,
             _ => self.register(),
         };
-        let port = match r.access {
-            Access::Has | Access::Read | Access::ReflectGet(_) => Port::Read(result),
-            Access::Assign(_) => Port::Write(result),
-            Access::ReflectSet(v, _) => {
-                self.effects
-                    .push(Effect::Literal(result, Value::scalar(Ty::BOOLEAN)));
-                Port::Write(v)
-            }
-            Access::Delete => {
-                self.effects
-                    .push(Effect::Literal(result, Value::scalar(Ty::BOOLEAN)));
-                self.erase(base, key);
-                return result;
-            }
+        let edit = match r.access {
+            Access::Read => Edit::Data(Port::Read(result)),
+            Access::ReflectGet(_) => Edit::ReflectGet(result),
+            Access::Has => Edit::Has(result),
+            Access::Assign(v) => Edit::Data(Port::Write(v)),
+            Access::ReflectSet(v, _) => Edit::ReflectSet(v, result),
+            Access::Delete => Edit::Delete(self.constant(Ty::VOID, Provenance::Missing), result),
             Access::Update { op, prefix, .. } => {
-                self.effects.push(Effect::Access(Member {
-                    base,
-                    receiver,
-                    key,
-                    part: Part::Data,
-                    port: Port::Read(result),
-                }));
+                self.member(base, key, Port::Read(result));
                 let step = match op {
                     BinaryOp::Add => UpdateOp::Increment,
                     _ => UpdateOp::Decrement,
                 };
                 let (before, after) = self.advance(result, step);
-                self.effects.push(Effect::Access(Member {
-                    base,
-                    receiver,
-                    key,
-                    part: Part::Data,
-                    port: Port::Write(after),
-                }));
+                self.member(base, key, Port::Write(after));
                 return if prefix { after } else { before };
             }
         };
@@ -216,12 +179,7 @@ impl Summary {
             base,
             receiver,
             key,
-            part: if matches!(r.access, Access::Has) {
-                Part::Presence
-            } else {
-                Part::Data
-            },
-            port,
+            edit,
         }));
         result
     }

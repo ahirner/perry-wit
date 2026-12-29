@@ -1,7 +1,7 @@
 use super::{
     HashMap, Idx, InstanceId, Slot, TypeTable,
-    member::{Key, Member, Port},
-    property::{Part, Property},
+    member::{Edit, Key, Member, Port},
+    property::Property,
 };
 use crate::engine::types::{Aggregate, Body, PropertiesId, Site, Storage, Ty, TypeListId};
 use perry_mir::{
@@ -131,15 +131,17 @@ impl FramePlan {
         let receiver = &self.registers[at.0.1 as usize];
         let direct = m.base == m.receiver
             && matches!(
-                (m.part, m.port),
-                (Part::Data, _) | (Part::Presence, Port::Read(_))
+                m.edit,
+                Edit::Data(_) | Edit::Has(_) | Edit::ReflectGet(_) | Edit::ReflectSet(..)
             )
             && matches!(m.key, Key::Fixed(k) if receiver.addressing.accepts(k));
-        let action = match r.port {
-            Port::Read(_) if matches!(r.part, Part::Presence) => Action::Has(r.key),
-            Port::Read(_) => Action::Get(r.key),
-            Port::Write(_) if matches!(r.part, Part::Absent) => Action::Delete(r.key),
-            Port::Write(v) => Action::Set(r.key, v),
+        let action = match r.edit {
+            Edit::Has(_) => Action::Has(r.key),
+            Edit::Data(Port::Read(_)) => Action::Get(r.key),
+            Edit::Data(Port::Write(v)) => Action::Set(r.key, v),
+            Edit::Hole(_) | Edit::Delete(..) => Action::Delete(r.key),
+            Edit::ReflectSet(v, _) => Action::ReflectSet(r.base, r.key, v),
+            Edit::ReflectGet(_) => Action::ReflectGet(r.receiver, r.key),
         };
         // The boundary checks the record once. Its individual fields have their own types.
         let access = match receiver.site.access {

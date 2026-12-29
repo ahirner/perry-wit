@@ -33,12 +33,15 @@ pub(super) enum Fact {
 impl Fact {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==select(r)))]
     pub(super) fn member(r: Reference) -> Self {
-        match (r.part, r.port) {
+        match (r.edit.part(), r.edit.port()) {
             (Part::Presence, Port::Read(at)) => Self::Publish(
                 at,
                 Datum::Value(Value::scalar(crate::engine::types::Ty::BOOLEAN)),
             ),
-            _ => Self::Consume(r.storage(), Use::Select(r.key, r.part, r.port)),
+            _ => Self::Consume(
+                r.storage(),
+                Use::Select(r.key, r.edit.part(), r.edit.port()),
+            ),
         }
     }
 }

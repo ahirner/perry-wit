@@ -108,7 +108,7 @@ spec fn channels(l:Vars,n:Vars,base:Register,inside:bool)->spec_fn(LocalId)->Seq
     |k:LocalId| {
         let b=n[k].binding;
         let slot=if inside {b.slot} else {l[k].binding.slot};
-        let access=|port|Effect::Access(Member{base,receiver:base,part:Part::Data,key:Key::Capture(LocalIdx(k)),port});
+        let access=|port|Effect::Access(Member{base,receiver:base,key:Key::Capture(LocalIdx(k)),edit:crate::member::Edit::Data(port)});
         let send=access(Port::Write(slot));
         let receive=access(Port::Read(slot));
         if inside {

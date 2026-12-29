@@ -1,6 +1,24 @@
 use crate::node_oracle::assert_numbers;
 
 #[test]
+fn property_edits_return_their_own_results() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+        export function run(v: number) {
+            const o: any = {}, k = 'p', other: any = {};
+            const assigned = o[k] = v;
+            const written = Reflect.set(o, k, v + 1, other);
+            const removed = delete o[k];
+            const denied = Reflect.set(Object.freeze(other), k, 0);
+            if (assigned !== v || written !== true || removed !== true || denied !== false) return -1;
+            return k in o ? -2 : other[k];
+        }
+        "#,
+        &[("run", &[7.], 8.), ("run", &[0.], 1.)],
+    )
+}
+
+#[test]
 fn property_reads_preserve_identity_effects_and_absence() -> anyhow::Result<()> {
     let lookup = include_str!("../fixtures/observations/lookup.js");
     let storage = include_str!("../fixtures/observations/storage.js");

@@ -43,12 +43,19 @@ impl Addressing {
 }
 impl FramePlan {
     pub(super) closed spec fn addresses(self,m:Member,q:MemberInstruction)->bool {
-        let a=if m.port is Write {m.receiver} else {m.base};
+        let a=if m.edit.port() is Write {m.receiver} else {m.base};
         let reg=self.registers@[a as int];
-        let direct=m.base==m.receiver && (m.part is Data || m.part.selector(Property::Any) is Has && m.port is Read) && (m.key matches Key::Fixed(k) && reg.addressing.permits(k));
+        let direct=m.base==m.receiver && (m.edit.part() is Data || m.edit.part().selector(Property::Any) is Has && m.edit.port() is Read) && (m.key matches Key::Fixed(k) && reg.addressing.permits(k));
         let r=q.reference;
         m.resolves(self.owner,r) && {
-            let action=match r.port {Port::Read(_) if r.part.selector(Property::Any) is Has=>Action::Has(r.key),Port::Read(_)=>Action::Get(r.key),Port::Write(_) if r.part.selector(Property::Any) is Absent=>Action::Delete(r.key),Port::Write(v)=>Action::Set(r.key,v)};
+            let action=match r.edit.port() {
+                Port::Read(_) if r.edit.part().selector(Property::Any) is Has=>Action::Has(r.key),
+                Port::Read(_) if r.edit is ReflectGet=>Action::ReflectGet(r.receiver,r.key),
+                Port::Read(_)=>Action::Get(r.key),
+                Port::Write(_) if r.edit.part().selector(Property::Any) is Absent=>Action::Delete(r.key),
+                Port::Write(v) if r.edit.status() is Some=>Action::ReflectSet(r.base,r.key,v),
+                Port::Write(v)=>Action::Set(r.key,v)
+            };
             let site=if reg.site.access is Validate {Site{storage:reg.site.storage,access:crate::site::Access::Direct}} else {reg.site};
             site.simulates() && q.command==site.command(self.owner.at(a),action,direct)
         }

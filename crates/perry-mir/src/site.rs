@@ -17,6 +17,8 @@ pub struct Decision<T, H = TypeHandle> {
 pub enum Action<V, K> {
     Get(K),
     Set(K, V),
+    ReflectSet(V, K, V),
+    ReflectGet(V, K),
     Has(K),
     Delete(K),
     Same(V),
@@ -27,6 +29,8 @@ pub enum Action<V, K> {
 pub enum Operation<V, K> {
     FieldGet(V, K),
     FieldSet(V, K, V),
+    ReflectSet(V, V, K, V),
+    ReflectGet(V, V, K),
     FieldPresent(V, K),
     FieldDelete(V, K),
     Compare(V, V),
@@ -74,6 +78,8 @@ impl<T: Copy> Decision<T> {
         let operation = match action {
             Action::Get(k) => Operation::FieldGet(base, k),
             Action::Set(k, v) => Operation::FieldSet(base, k, v),
+            Action::ReflectSet(target, k, v) => Operation::ReflectSet(target, base, k, v),
+            Action::ReflectGet(receiver, k) => Operation::ReflectGet(base, receiver, k),
             Action::Has(k) => Operation::FieldPresent(base, k),
             Action::Delete(k) => Operation::FieldDelete(base, k),
             Action::Same(other) => Operation::Compare(base, other),

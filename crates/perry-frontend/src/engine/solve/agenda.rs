@@ -52,7 +52,7 @@ impl Fact {
 
 impl Effect {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires i<u32::MAX,ensures
-        forall |f:Fact| #[trigger] self.produces(b,i as int,f) <==> out==Some(f),
+        forall |f:Fact| #[trigger] self.primary(b,i as int,f) <==> out==Some(f),
         out is None <==> self is Control || self is Invoke,
         self matches Effect::Compute(e,r) ==> evaluates(out.unwrap(),b,e,r)
     ))]
@@ -144,6 +144,16 @@ impl Summary {
             if let Some(fact) = seed {
                 proof_decl! { assert(self.effects@[i as int].produces(owner,i as int,fact)); }
                 q.push(fact);
+            }
+            if let Effect::Access(m) = self.effects[i] {
+                if let Some(result) = m.edit.status() {
+                    let response = Fact::Publish(
+                        owner.local(result),
+                        Datum::Value(Value::scalar(Ty::BOOLEAN)),
+                    );
+                    proof_decl! { assert(self.effects@[i as int].produces(owner,i as int,response)); }
+                    q.push(response);
+                }
             }
         }
     }
