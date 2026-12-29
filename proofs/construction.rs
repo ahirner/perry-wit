@@ -74,8 +74,13 @@ impl Product<'_> {
             fs@.len()==self.width(t) && self.prefix::<I>(t,fs@)
     }
 }
-spec fn tuple<I:Dictionary>(t:&TypeTable,ts:Seq<Ty>,fs:Seq<TypeHandle>)->bool {
+pub(super) closed spec fn tuple<I:Dictionary>(t:&TypeTable,ts:Seq<Ty>,fs:Seq<TypeHandle>)->bool {
     forall |i:int| 0<=i<fs.len() ==> I::assigned(t,Edge::Type(ts[i]),#[trigger] fs[i])
+}
+impl Signature {
+    pub(super) open spec fn declared<I:Dictionary>(self,t:&TypeTable,p:Seq<Ty>,result:Ty)->bool {
+        self.params@.len()==p.len() && tuple::<I>(t,p,self.params@) && I::assigned(t,Edge::Type(result),self.result)
+    }
 }
 spec fn branches<I:Dictionary>(t:&TypeTable,ts:Seq<(Label,Option<Ty>)>,fs:Seq<(Label,Option<TypeHandle>)>)->bool {
     forall |i:int| 0<=i<fs.len() ==> {let f=#[trigger] fs[i]; f.0==ts[i].0 &&

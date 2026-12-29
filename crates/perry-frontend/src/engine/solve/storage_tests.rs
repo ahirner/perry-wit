@@ -1,5 +1,5 @@
 use super::{index::Evidence, tests::owner, *};
-use perry_mir::site::Route;
+use perry_mir::site::{Route, Wire};
 
 #[test]
 fn incompatible_array_alternatives_leave_storage_unchanged() {
@@ -134,18 +134,35 @@ fn list_validation_uses_the_returned_alias_after_wrapper_writes() {
         assert_eq!(results.len(), graph.frames.items.len());
         let out = &results[1];
         assert_eq!(out.result.route, Route::Validate(list));
+        let (wire, _) = out.boundary.as_ref().unwrap();
+        assert_eq!(wire.params.len(), 2);
+        assert_eq!(
+            wire.result,
+            perry_mir::SignatureType::NumberArray.canonical(&ctx)
+        );
+        assert_eq!(wire.params[0], wire.result);
+        assert_ne!(wire.params[1], wire.result);
         for (i, input) in [list, program.types.array(Ty::STRING)]
             .into_iter()
             .enumerate()
         {
             let at = out.owner.local(i as u32);
-            let cast =
-                out.registers[i]
-                    .site
-                    .command::<_, ()>(at, perry_mir::site::Action::Cast, true);
-            assert_eq!(cast.route, Route::Validate(input));
-            assert_eq!(cast.operation, perry_mir::site::Operation::Alias(at));
+            let cast = out.crossing(Wire::Parameter(i)).unwrap();
+            assert_eq!(cast.value, at);
+            assert_eq!(cast.port, Wire::Parameter(i));
+            assert_eq!(cast.contract, input);
+            assert_eq!(cast.source, wire.params[i]);
+            assert_eq!(cast.target, out.registers[i].site.storage);
         }
+        assert!(out.crossing(Wire::Parameter(wire.params.len())).is_none());
+        let reply = out.crossing(Wire::Result).unwrap();
+        assert_eq!(
+            reply.value,
+            out.owner.resolve(crate::engine::relation::Place::Result)
+        );
+        assert_eq!(reply.contract, list);
+        assert_eq!(reply.source, out.result.storage);
+        assert_eq!(reply.target, wire.result);
         assert_eq!(
             out.result.storage,
             if direct {
@@ -327,13 +344,32 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
         assert!(matches!(changed.boundary, Some((_, Conversion::Adapt))));
     }
     let record = &results[1];
-    let (params, Conversion::Identity) = record.boundary.as_ref().unwrap() else {
+    let (signature, Conversion::Identity) = record.boundary.as_ref().unwrap() else {
         panic!()
     };
+    assert_eq!(signature.params, [signature.result]);
+    assert_eq!(signature.result, record.result.storage);
     assert_eq!(
-        record.result.route,
-        Route::Validate(program.types.ty_slice(*params)[0])
+        results[3].boundary.as_ref().unwrap().0.params,
+        signature.params
     );
+    assert_eq!(
+        results[3].boundary.as_ref().unwrap().0.result,
+        signature.result
+    );
+    for plan in [record, &results[3]] {
+        let input = plan.crossing(Wire::Parameter(0)).unwrap();
+        let reply = plan.crossing(Wire::Result).unwrap();
+        assert_eq!(input.source, signature.result);
+        assert_eq!(input.target, plan.registers[0].site.storage);
+        assert_eq!(reply.source, plan.result.storage);
+        assert_eq!(reply.target, signature.result);
+    }
+    assert_ne!(results[3].result.storage, signature.result);
+    let Access::Validate(ty) = record.registers[0].site.access else {
+        panic!()
+    };
+    assert_eq!(record.result.route, Route::Validate(ty));
     let declared = graph
         .frames
         .items

@@ -211,15 +211,7 @@ impl Shape<'_> {
             Self::Promise(ty) => Constructor::Promise(b.resolve(t, m, Edge::Type(ty), depth)?),
             Self::Object(row) => return row.build(t, m, id, b, depth),
             Self::Callable(env) => Constructor::Callable(env),
-            Self::Tuple(id) => {
-                let ts = t.ty_slice(id);
-                let mut fields = Vec::with_capacity(ts.len());
-                #[cfg_attr(verus_keep_ghost,verus_spec(invariant old(b).stable(*b,t,m),fields@.len()==i,tuple::<I>(t,ts@,fields@)))]
-                for i in 0..ts.len() {
-                    fields.push(b.resolve(t, m, Edge::Type(ts[i]), depth)?);
-                }
-                Constructor::Tuple(fields)
-            }
+            Self::Tuple(id) => Constructor::Tuple(b.handles(t, m, t.ty_slice(id), depth)?),
             Self::Cases(cases) => {
                 let mut variants = Vec::with_capacity(cases.len());
                 #[cfg_attr(verus_keep_ghost,verus_spec(invariant old(b).stable(*b,t,m),variants@.len()==i,branches::<I>(t,cases@,variants@)))]
@@ -258,6 +250,11 @@ enum Visit {
     Done(TypeHandle),
 }
 
+pub(super) struct Signature {
+    pub(super) params: Vec<TypeHandle>,
+    pub(super) result: TypeHandle,
+}
+
 pub(super) struct Pool<I> {
     raw: I,
     known: HashMap<(u8, u32), TypeHandle>,
@@ -285,6 +282,42 @@ impl<I: Interner> Pool<I> {
             known: HashMap::default(),
             local: HashMap::default(),
         }
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t,m),
+        ensures out is Ok ==> old(self).stable(*final(self),t,m),out matches Ok(fs) ==> fs@.len()==ts@.len() && tuple::<I>(t,ts@,fs@),
+        decreases depth,4int))]
+    fn handles(
+        &mut self,
+        t: &TypeTable,
+        m: &Recipes,
+        ts: &[Ty],
+        depth: u64,
+    ) -> Result<Vec<TypeHandle>, I::Error> {
+        let mut fields = Vec::with_capacity(ts.len());
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant old(self).stable(*self,t,m),fields@.len()==i,tuple::<I>(t,ts@,fields@)))]
+        for i in 0..ts.len() {
+            fields.push(self.resolve(t, m, Edge::Type(ts[i]), depth)?);
+        }
+        Ok(fields)
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).sealed(t,m),
+        ensures out matches Ok(s) ==> final(self).sealed(t,m) && params@.len()<=slots && s.declared::<I>(t,params@,result)))]
+    pub(super) fn signature(
+        &mut self,
+        t: &TypeTable,
+        m: &Recipes,
+        params: &[Ty],
+        result: Ty,
+        slots: usize,
+    ) -> Result<Signature, I::Error> {
+        if params.len() > slots {
+            return Err(self.raw.invalid());
+        }
+        let params = self.handles(t, m, params, u32::MAX as u64 + 1)?;
+        let result = self.resolve(t, m, Edge::Type(result), u32::MAX as u64 + 1)?;
+        Ok(Signature { params, result })
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t,m),e matches Edge::Allocation(k) ==> available(old(self).local@,m,k),

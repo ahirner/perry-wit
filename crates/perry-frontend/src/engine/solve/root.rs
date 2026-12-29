@@ -6,7 +6,7 @@ use super::{
 use crate::engine::types::{Aggregate, Body, PropertiesId, Site, Storage, Ty, TypeListId};
 use perry_mir::{
     Carrier,
-    site::{Action, Instruction},
+    site::{Action, Crossing, Instruction, Wire},
 };
 use std::rc::Rc;
 
@@ -118,10 +118,29 @@ pub(super) struct FramePlan {
     pub(super) registers: Vec<RegisterPlan>,
     pub(super) captures: Vec<perry_mir::capture::Capture>,
     pub(super) result: Instruction<Ty, Slot, ()>,
-    pub(super) boundary: Option<(TypeListId, Conversion)>,
+    pub(super) boundary: Option<(crate::engine::construction::Signature, Conversion)>,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl FramePlan {
+    #[cfg_attr(verus_keep_ghost,verus_spec(returns self.at_wire(port)))]
+    pub(super) fn crossing(&self, port: Wire) -> Option<Crossing<Ty, Slot>> {
+        match &self.boundary {
+            Some((s, _)) => match port {
+                Wire::Parameter(i) if i < s.params.len() && i < self.registers.len() => {
+                    let slot = self.owner.local(i as u32);
+                    self.registers[i]
+                        .site
+                        .command(slot, Action::Cast, true)
+                        .cross(port, s.params[i])
+                }
+                Wire::Result => self.result.cross(port, s.result),
+                _ => None,
+            },
+            None => None,
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires m.base<self.registers@.len(),m.receiver<self.registers@.len(),
         self.registers@[m.base as int].addressing.valid(),self.registers@[m.receiver as int].addressing.valid(),
         ensures self.addresses(m,out)))]

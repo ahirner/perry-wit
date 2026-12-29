@@ -1,6 +1,6 @@
 use vstd::std_specs::hash::hash_map_inv;
 verus! {
-use crate::site::{Action,Operation,Route};
+use crate::site::{Action,Operation,Route,Wire,Crossing};
 use crate::root::RegisterPlan;
 use crate::fact::{Facts,advance,closed,frontier,incremental,facts};
 broadcast use {crate::law::charge,crate::law::after,vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_filter_push,Seq::<_>::lemma_filter_len_push,Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_take_len};
@@ -60,13 +60,18 @@ impl Transfer {
 impl FramePlan {
     /// Every declared crossing checks its own operand, even for an identity function.
     spec fn validates(self,c:Option<crate::root::Contract>,t:&TypeTable)->bool {
-        let inputs=match c {Some(w)=>t.members(w.params),None=>seq![]};
-        &&& c matches Some(w) ==> self.result.route==Route::Validate(w.result)
-        &&& forall |j:int| 0<=j<self.registers@.len() ==> {
-            let at=self.owner.at(j as u32);
-            let cast=(#[trigger] self.registers@[j]).site.command(at,Action::<Slot,()>::Cast,true);
-            &&& cast.operation==Operation::Alias(at)
-            &&& if j<inputs.len() {cast.route==Route::Validate(inputs[j])} else {!(cast.route is Validate)}
+        match (c,self.boundary) {
+            (Some(w),Some((s,_)))=>{
+                let inputs=t.members(w.params);
+                &&& self.at_wire(Wire::Result)==Some(Crossing{port:Wire::Result,value:(self.owner.env())(Place::Result),
+                    contract:w.result,source:self.result.storage,target:s.result})
+                &&& forall |i:usize| #[trigger] self.at_wire(Wire::Parameter(i))==
+                    if i<inputs.len() {Some(Crossing{port:Wire::Parameter(i),value:self.owner.at(i as u32),
+                        contract:inputs[i as int],source:s.params@[i as int],target:self.registers@[i as int].site.storage})}
+                    else {None}
+            },
+            (None,None)=>true,
+            _=>false,
         }
     }
 }
@@ -103,7 +108,7 @@ impl Transfer {
             &&& match c {
             None=>out.boundary is None,
             Some(w)=>out.boundary matches Some((p,mode)) && {
-                &&& p==w.params && out.result.route==Route::Validate(w.result)
+                &&& t.members(w.params).len()<=out.registers@.len() && p.declared::<I>(t,t.members(w.params),w.result) && out.result.route==Route::Validate(w.result)
                 &&& (mode is Identity)==(k && self.unique(at,w.result) && (t.form(w.result) matches TyKind::Fixed(Aggregate::Array(y)) ==>
                     self.unique(el,y) && (crate::index::evidence(crate::index::published(self.index@,at)) matches Evidence::One(x) && x.origin is Object)))
             },

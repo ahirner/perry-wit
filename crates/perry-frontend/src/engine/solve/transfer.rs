@@ -198,7 +198,7 @@ impl Transfer {
                         _ => false,
                     };
                     Some((
-                        c.params,
+                        render.signature(t, checks.recipes(), params, c.result, registers.len())?,
                         if kept && same {
                             Conversion::Identity
                         } else {

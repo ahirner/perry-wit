@@ -45,6 +45,45 @@ pub enum Route<T> {
     Validate(T),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Wire {
+    Parameter(usize),
+    Result,
+}
+
+/// Validation uses the declared WIT port even when the handles coincide.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Crossing<T, V> {
+    pub port: Wire,
+    pub value: V,
+    pub contract: T,
+    pub source: TypeHandle,
+    pub target: TypeHandle,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<T: Copy, V: Copy> Instruction<T, V, ()> {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.cross(port,wire)))]
+    pub fn cross(&self, port: Wire, wire: TypeHandle) -> Option<Crossing<T, V>> {
+        match (self.operation, self.route) {
+            (Operation::Alias(value), Route::Validate(contract)) => {
+                let (source, target) = match port {
+                    Wire::Parameter(_) => (wire, self.storage),
+                    Wire::Result => (self.storage, wire),
+                };
+                Some(Crossing {
+                    port,
+                    value,
+                    contract,
+                    source,
+                    target,
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Both arms of a guard use the same evaluated operands.
 pub struct Instruction<T, V, K> {
     pub storage: TypeHandle,

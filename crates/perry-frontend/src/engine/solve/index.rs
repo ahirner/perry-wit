@@ -35,6 +35,13 @@ pub(super) struct Checks {
     recipes: Rc<Recipes>,
 }
 
+impl Checks {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.book()))]
+    pub(super) fn recipes(&self) -> &Recipes {
+        &self.recipes
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Object {
     #[cfg_attr(verus_keep_ghost,verus_verify(dual_spec),verus_spec(returns self.writers()))]
@@ -621,7 +628,7 @@ impl Index {
             assert(selection(p,slot,t,need,d,kept));
         }
         let addressing = Addressing::for_storage(t, &d.storage, &mut checks.fields);
-        let handle = render.intern(t, &checks.recipes, &d.storage)?;
+        let handle = render.intern(t, checks.recipes(), &d.storage)?;
         let site = Site::at(handle, d.access);
         let plan = RegisterPlan { site, addressing };
         proof_decl! { assert(chooses::<I>(p,slot,t,need,plan,kept)); }

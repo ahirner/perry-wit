@@ -42,6 +42,14 @@ impl Addressing {
     }
 }
 impl FramePlan {
+    pub(super) open spec fn at_wire(self, port:Wire)->Option<Crossing<Ty,Slot>> {
+        match (self.boundary,port) {
+            (Some((s,_)),Wire::Parameter(i)) if i<s.params@.len() && i<self.registers@.len() =>
+                self.registers@[i as int].site.command(self.owner.at(i as u32),Action::Cast,true).cross(port,s.params@[i as int]),
+            (Some((s,_)),Wire::Result)=>self.result.cross(port,s.result),
+            _=>None,
+        }
+    }
     pub(super) closed spec fn addresses(self,m:Member,q:MemberInstruction)->bool {
         let a=if m.edit.port() is Write {m.receiver} else {m.base};
         let reg=self.registers@[a as int];
