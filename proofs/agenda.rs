@@ -231,6 +231,27 @@ impl Link {
         }
     }
 }
+/// An indexed assignment can extend a list past its previous end. Every
+/// iterator on that identity must then admit undefined at a skipped position.
+spec fn gaps(m:Member,b:InstanceId,z:Facts,t:&TypeTable)->bool {
+    use crate::{member::{Access,identity,property},property::Selector};
+    let undef=Datum::Value(Value::scalar(Ty::VOID));
+    if let Key::Computed(key)=m.key {
+        (m.edit.port() is Write && m.edit.part()==Part::Data &&
+            z.contains(Fact::Publish(UNDEFINED,undef))) ==> forall |v:Value,k:Value,r:Slot| {
+            let o=identity(v);
+            &&& (t.form(v.ty) is ListLiteral || (t.form(v.ty) matches TyKind::Fixed(Aggregate::Array(_))))
+            &&& o is Some
+            &&& #[trigger] z.contains(Fact::Publish(b.at(m.receiver),Datum::Value(v)))
+            &&& #[trigger] z.contains(Fact::Publish(b.at(key),Datum::Value(k)))
+            &&& #[trigger] z.contains(Fact::Site(Access{object:identity(v).unwrap(),property:Selector::Member(Part::Data,Property::Element),port:Port::Read(r)}))
+            &&& match property(k) {
+                Property::Field(n)=>crate::array_position(t.spelling(n)) matches Some(i) && i>0,
+                p=>p.positions() && p!=Property::Item(0),
+            }
+        } ==> z.contains(Fact::Publish(r,undef))
+    } else {true}
+}
 impl Summary {
     pub(super) closed spec fn linked(self,b:InstanceId,n:nat,z:Facts)->bool {
         forall |i:int| 0<=i<n ==> {
@@ -247,7 +268,8 @@ impl Summary {
     /// Initial absence and built-in lengths are observable without any matching store.
     /// The receiver may arrive through any alias, including after the read.
     pub(super) closed spec fn observes(self,b:InstanceId,n:nat,z:Facts,t:&TypeTable)->bool {
-        forall |i:int,m:Member,v:Value| 0<=i<n && #[trigger] self.effects@[i]==Effect::Access(m) &&
+        &&& forall |i:int| 0<=i<n ==> (#[trigger] self.effects@[i] matches Effect::Access(m) ==> gaps(m,b,z,t))
+        &&& forall |i:int,m:Member,v:Value| 0<=i<n && #[trigger] self.effects@[i]==Effect::Access(m) &&
             (m.edit is Data || m.edit is ReflectGet) &&
             #[trigger] z.contains(Fact::Publish(b.at(m.base),Datum::Value(v))) ==> (m.edit.port() matches Port::Read(r) ==> {
             let k=t.form(v.ty);
