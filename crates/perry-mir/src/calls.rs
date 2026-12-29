@@ -46,6 +46,10 @@ fn callee_signature(
         .lookup_symbol_in_nearest_table(ctx, op, callee)
         .and_then(|symbol| Operation::get_op::<FuncOp>(symbol.get_operation(), ctx))
     {
+        if is_async(ctx, &function) != Operation::get_op::<AsyncCallOp>(op, ctx).is_some() {
+            let loc = Operation::get_op_dyn(op, ctx).loc(ctx);
+            return verify_err!(loc, CallErr::Signature(callee.to_string()));
+        }
         let ty = function.get_type(ctx).deref(ctx);
         return Ok((ty.arg_types(), ty.res_types()));
     }

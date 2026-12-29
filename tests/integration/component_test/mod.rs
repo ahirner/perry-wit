@@ -44,6 +44,38 @@ export function run(n: number) {
     guest.check("run", (18.0,), &25847.0)
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn async_results_cross_the_wire_after_settlement() -> Result<()> {
+    boundary!(
+        "package test:settlement; world boundary {
+            record entry { value: f64 }
+            export run: async func(n: f64) -> entry;
+        }"
+    );
+    let engine = crate::engine::async_engine()?;
+    let component = Component::new(
+        &engine,
+        Standard.component(
+            WIT,
+            "boundary",
+            "boundary.ts",
+            "export async function run(n: number) { return {value: n + 1}; }",
+        )?,
+    )?;
+    let mut store = Store::new(&engine, ());
+    let guest = Linker::new(&engine)
+        .instantiate_async(&mut store, &component)
+        .await?;
+    let run = guest.get_typed_func::<(f64,), (Entry,)>(&mut store, "run")?;
+    for n in [0.0, -4.25] {
+        assert_eq!(
+            run.call_async(&mut store, (n,)).await?.0,
+            Entry { value: n + 1.0 }
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn widened_inputs_are_mutable_until_their_return_is_checked() -> Result<()> {
     boundary!(

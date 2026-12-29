@@ -25,6 +25,10 @@ pub(super) trait CallWriter {
     type Value: Observation;
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.term()==Term::Call(target,ty)))]
     fn call(self, target: InstanceId, ty: TypeHandle) -> Self::Value;
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.term()==Term::Start(target,ty)))]
+    fn start(&mut self, target: InstanceId, ty: TypeHandle) -> Self::Value;
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.term()==Term::Forward(Box::new(promise.term()))))]
+    fn forward(self, promise: Self::Value) -> Self::Value;
 }
 
 pub(super) struct Applied<'a> {
@@ -44,8 +48,19 @@ pub(super) struct Argument {
 
 impl Applied<'_> {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.delivers(out.term())))]
-    pub(super) fn receive<W: CallWriter>(&self, writer: W) -> W::Value {
-        writer.call(self.call.target, self.callee.result.storage)
+    pub(super) fn receive<W: CallWriter>(&self, mut writer: W) -> W::Value {
+        let target = self.call.target;
+        let ty = self.callee.result.storage;
+        if !self.call.body.asynchronous {
+            return writer.call(target, ty);
+        }
+        let promise = writer.start(target, ty);
+        proof_decl! {reveal_with_fuel(Term::observe,2);}
+        if self.adapter {
+            writer.forward(promise)
+        } else {
+            promise
+        }
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),i<self.call.length(),ensures

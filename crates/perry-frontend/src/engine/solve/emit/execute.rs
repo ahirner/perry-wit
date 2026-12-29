@@ -24,13 +24,28 @@ struct CallSite<'a> {
 }
 
 impl CallWriter for CallSite<'_> {
-    type Value = pliron::value::Value;
+    type Value = Result<pliron::value::Value>;
 
     fn call(self, target: super::InstanceId, ty: pliron::r#type::TypeHandle) -> Self::Value {
         let symbol = self.functions[target].op.get_symbol_name(self.ctx);
         let op = mir::CallOp::new(self.ctx, symbol, self.args, vec![ty]).get_operation();
         op.insert_at_back(self.block, self.ctx);
-        op.deref(self.ctx).get_result(0)
+        Ok(op.deref(self.ctx).get_result(0))
+    }
+
+    fn start(&mut self, target: super::InstanceId, ty: pliron::r#type::TypeHandle) -> Self::Value {
+        let symbol = self.functions[target].op.get_symbol_name(self.ctx);
+        let args = std::mem::take(&mut self.args);
+        Ok(value::put(
+            self.block,
+            mir::AsyncCallOp::new(self.ctx, symbol, args, ty),
+            self.ctx,
+        ))
+    }
+
+    fn forward(self, promise: Self::Value) -> Self::Value {
+        let op = mir::ForwardOp::new(self.ctx, promise?).to_diag(self.ctx)?;
+        Ok(value::put(self.block, op, self.ctx))
     }
 }
 
@@ -63,7 +78,7 @@ fn invoke(
         ctx,
         functions,
         args,
-    });
+    })?;
     let v = pack(block, ctx, result, reply.movement.target, reply.packing)?;
     let Place::Local(r) = reply.place else {
         return Err(Diagnostic::internal("nonlocal call result"));
