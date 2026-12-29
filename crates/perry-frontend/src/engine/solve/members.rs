@@ -678,7 +678,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .find(|&&home| crate::engine::boundary::lacks(home, property));
         match missing {
             Some(home)
-                if !self.may_be_object(receiver) || !self.protocol_write(reader, property) =>
+                if !self.may_be_object(receiver) || !self.gains_member(reader, receiver, property) =>
             {
                 Err(Diagnostic::unsupported(format!(
                     "{}.prototype.{property} is not supported yet",
@@ -803,13 +803,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             })
     }
 
-    fn regexp_modified(&mut self, inst: InstanceId, property: &str) -> bool {
-        self.protocol_write(inst, property)
-            || self.protocol_write(inst, "__proto__")
+    fn regexp_modified(&mut self, inst: InstanceId, regexp: Ty, property: &str) -> bool {
+        self.gains_member(inst, regexp, property)
             || property == "flags"
                 && self.index.builtin_members.iter().any(|member| {
                     member.home == Home::RegExpPrototype
-                        && matches!(member.key, BuiltinKey::Getter(key) if self.protocol_write(inst, key))
+                        && matches!(member.key, BuiltinKey::Getter(key) if self.gains_member(inst, regexp, key))
                 })
     }
 
@@ -838,7 +837,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         });
         let dynamic_receiver = constructor
             || self.regex_annotation(stripped)
-                && self.regexp_modified(inst, property)
+                && self.regexp_modified(inst, stripped, property)
                 && self
                     .member_function(stripped, BuiltinKey::Getter(property))?
                     .is_some()
@@ -996,7 +995,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.is_boxed(obj_ty) {
             self.record_key(s.inst, obj_ty, (key, ty), MemberRead::Integrity);
         }
-        self.note_protocol_write(s.inst, key.expression(), ty);
         // A delete from an error removes an own property of its dynamic view.
         if self.types.alternatives(obj_ty).iter().any(|&a| {
             matches!(

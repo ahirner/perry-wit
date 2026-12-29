@@ -19,7 +19,6 @@ pub(super) struct Facts {
     /// The edits of the program that other functions can observe.
     published: Edits,
     /// The keys under which source code gives an object a property of its own.
-    shadowed: Edits,
     pub(super) reads_constructor: bool,
 }
 
@@ -132,17 +131,6 @@ impl Facts {
         test: impl Fn(Edit) -> bool,
     ) -> bool {
         self.published.all(&mut self.subscriptions, reader, test)
-    }
-
-    /// Records that source code gives some object a property that can hide a built-in one.
-    pub(super) fn shadow(&mut self, key: Property) {
-        let edit = (Change::Value, key);
-        (self.shadowed).record(Reach::Named, edit, &mut self.subscriptions, &mut self.pending);
-    }
-
-    pub(super) fn shadows(&mut self, types: &TypeTable, reader: InstanceId, key: Property) -> bool {
-        let probe = Probe::Member(key);
-        (self.shadowed).answer(types, Reach::Named, probe, &mut self.subscriptions, reader)
     }
 
     pub(super) fn add_source(&mut self, source: DynamicSource) {

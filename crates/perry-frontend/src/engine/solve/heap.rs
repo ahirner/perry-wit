@@ -228,8 +228,9 @@ impl<'h> Solver<'h, '_> {
         inputs: &Inputs<'_>,
     ) {
         let view = self.index.view(self.instances[target].template);
-        if let Some(call) = view.property_call {
-            self.note_property_call(owner, call, inputs);
+        if matches!(view.property_call, Some(PropertyCall::Get)) {
+            let key = property::supplied(&inputs.args, inputs.spread).0.get(1).map(|&(_, ty)| ty);
+            self.record_typed_key(owner, Homes::ALL, key.unwrap_or(Ty::DYNAMIC), MemberRead::Exact);
         }
         let receivers = match inputs.receiver {
             Some((expr, ty)) => self.places(owner, Some(expr), ty),
@@ -286,40 +287,6 @@ impl<'h> Solver<'h, '_> {
             |_, (), ()| (),
             |solver| solver.record_write(owner, site, Write::Reentry),
         );
-    }
-
-    fn note_property_call(&mut self, owner: InstanceId, call: PropertyCall, inputs: &Inputs<'_>) {
-        let (fixed, count) = property::supplied(&inputs.args, inputs.spread);
-        let key = fixed.get(1).map_or(Ty::DYNAMIC, |&(_, ty)| ty);
-        match call {
-            PropertyCall::Get => self.record_typed_key(owner, Homes::ALL, key, MemberRead::Exact),
-            PropertyCall::Set => self.note_protocol_write(owner, None, key),
-            PropertyCall::Assign if count.is_none() => {
-                self.note_protocol_write(owner, None, Ty::DYNAMIC);
-            }
-            PropertyCall::Assign => {
-                for &(_, source) in fixed.iter().skip(1) {
-                    self.note_assignment(owner, source);
-                }
-            }
-            PropertyCall::MapGet | PropertyCall::MapSet | PropertyCall::SetAdd => {}
-        }
-    }
-
-    /// Properties of the source can take the place of built-in ones in the target.
-    pub(super) fn note_assignment(&mut self, reader: InstanceId, source: Ty) {
-        if self.runs_natively(reader) || !self.may_be_object(source) {
-            return;
-        }
-        let present = self.types.strip_nullish(source).0;
-        match self.copy_shape(reader, present) {
-            Some(fields) => {
-                for field in fields {
-                    self.facts.shadow(Property::Field(field.name));
-                }
-            }
-            None => self.facts.shadow(Property::Any),
-        }
     }
 
     pub(super) fn publish_writes(&mut self, added: Added) {
@@ -516,6 +483,11 @@ impl<'h> Solver<'h, '_> {
             }
         }
         false
+    }
+
+    pub(super) fn gains_member(&mut self, reader: InstanceId, ty: Ty, name: &str) -> bool {
+        let key = Property::Field(self.types.intern_name(name));
+        self.changed(reader, ty, Probe::Member(key))
     }
 
     /// The fields of a record, if its layout shows every property that it can have.
@@ -776,8 +748,6 @@ impl<'h> Solver<'h, '_> {
         match expr {
             Expr::ObjectAssign { target, sources } => {
                 for source in sources {
-                    let from = self.operand(source);
-                    self.note_assignment(owner, from);
                     self.copy_properties(owner, site, target, source, Change::Value);
                 }
             }

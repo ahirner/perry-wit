@@ -301,7 +301,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.is_index(key) {
             return Ok(());
         }
-        self.note_protocol_write(reader, field.expression(), key);
         if matches!(
             self.types.layout(receiver),
             Some(Layout::Record(_) | Layout::Dictionary(_))

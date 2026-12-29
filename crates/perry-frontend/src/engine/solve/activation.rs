@@ -374,30 +374,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             .intersects(Homes::of(&[Home::ErrorPrototype]))
     }
 
-    pub(super) fn note_protocol_write(
-        &mut self,
-        reader: InstanceId,
-        index: Option<&Expr>,
-        key: Ty,
-    ) {
-        if self.runs_natively(reader) {
-            return;
-        }
-        if let Some(expr @ (Expr::WellKnownSymbol(_) | Expr::SymbolFor(_))) = index {
-            let key = Property::symbol(self.types, expr);
-            self.facts.shadow(key);
-            return;
-        }
-        for ty in self.types.alternatives(key).to_vec() {
-            if let Some(key) = Property::computed(self.types, self.ctx, ty) {
-                self.facts.shadow(key);
-            }
-        }
-    }
-
-    pub(super) fn protocol_write(&mut self, reader: InstanceId, name: &str) -> bool {
-        let key = Property::Field(self.types.intern_name(name));
-        self.facts.shadows(self.types, reader, key)
+    /// Whether an edit can give any object a property that hides the built-in one.
+    pub(super) fn protocol_write(&mut self, reader: InstanceId, key: Property) -> bool {
+        self.facts.published(self.types, reader, Reach::Named, Probe::Member(key))
     }
 
     /// Records that `reader` mutates a dynamic object, unless it is a `runtime.ts` function.
@@ -542,16 +521,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if op == JsonGetPrototype {
             self.facts.flags.reads_prototype = true;
-        }
-        match op {
-            JsonSetPrototype | JsonDefineProperties => {
-                self.note_protocol_write(reader, None, Ty::DYNAMIC)
-            }
-            JsonDefineProperty | JsonReflectDelete => {
-                let (index, key) = second.flatten().unzip();
-                self.note_protocol_write(reader, index, key.unwrap_or(Ty::DYNAMIC));
-            }
-            _ => {}
         }
         // A deletion can leave a hole in an array, and a definition holes before an element or
         // a longer length.

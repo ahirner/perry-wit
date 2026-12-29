@@ -287,9 +287,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return Ok(true);
         }
-        let probe = Probe::Member(Property::Field(self.types.intern_name("then")));
-        let written = self.changed(reader, ty, probe)
-            || self.facts.published(self.types, reader, Reach::Dynamic, probe);
+        let written = self.gains_member(reader, ty, "then");
         let field = if let Some(class) = self.types.class_of(ty) {
             let cid = self.class_insts[class].class;
             if [MemberKind::Getter, MemberKind::Method]

@@ -286,7 +286,7 @@ impl<'h> Solver<'h, '_> {
                     || self
                         .facts
                         .has_source(caller, DynamicSource::DynamicIterable)
-                    || self.facts.shadows(self.types, caller, self.iterator_key))
+                    || self.protocol_write(caller, self.iterator_key))
         {
             self.plan_iteration(caller)?;
         }
@@ -354,7 +354,10 @@ impl<'h> Solver<'h, '_> {
         }
         if self.is_plain(caller, ty) {
             return converts
-                && (self.conversion_changed(caller) || self.protocol_write(caller, "toJSON"));
+                && (self.conversion_changed(caller) || {
+                    let key = Property::Field(self.types.intern_name("toJSON"));
+                    self.protocol_write(caller, key)
+                });
         }
         self.reflective_sources(caller, converts)
     }
@@ -455,15 +458,19 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn conversion_may_change(&mut self, reader: InstanceId, ty: Ty) -> bool {
-        !self.lacks_dynamic_form(ty) && self.conversion_changed(reader)
+        !self.lacks_dynamic_form(ty)
+            && (self.conversion_members().into_iter())
+                .any(|key| self.changed(reader, ty, Probe::Member(key)))
     }
 
     fn conversion_changed(&mut self, reader: InstanceId) -> bool {
+        self.conversion_members().into_iter().any(|key| self.protocol_write(reader, key))
+    }
+
+    fn conversion_members(&mut self) -> Vec<Property> {
         let primitive = Property::symbol(self.types, &Expr::WellKnownSymbol("toPrimitive"));
-        self.facts.shadows(self.types, reader, primitive)
-            || events::CONVERSION_KEYS
-                .into_iter()
-                .any(|key| self.protocol_write(reader, key))
+        let named = events::CONVERSION_KEYS.map(|key| Property::Field(self.types.intern_name(key)));
+        named.into_iter().chain([primitive]).collect()
     }
 
     /// The instance that converts a built-in object of type `ty` with ToPrimitive and `hint`:
