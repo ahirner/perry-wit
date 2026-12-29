@@ -38,4 +38,21 @@ impl Movement {
         }
     }
 }
+
+impl<T,V> Crossing<T,V> {
+    /// Every port has a transfer. A guest allowed to mutate an open input
+    /// must not inherit the wire's fixed storage. An uncertain return must
+    /// reach a check against the declared output.
+    pub closed spec fn delivers<L:Description>(self,l:L,r:RegisterTypes,x:Option<Transport>)->bool {
+        let edge=Movement{source:self.source,target:self.target};
+        let writable=self.port is Parameter && self.source!=self.target &&
+            (self.target==r.dynamic || l.shape(self.target).present==r.dynamic);
+        match x {
+            None=>false,
+            Some(Transport::Direct(p))=>!writable && edge.preserves(l,r,Some(p)),
+            Some(Transport::Import)=>self.port is Parameter && (writable || edge.preserves(l,r,None)),
+            Some(Transport::Export)=>self.port is Result && edge.preserves(l,r,None),
+        }
+    }
+}
 }

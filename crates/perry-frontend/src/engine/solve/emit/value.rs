@@ -1,7 +1,7 @@
 use crate::engine::types::TyKind;
 use perry_mir::{
     self as mir, Absent,
-    movement::{Movement, Packing, Payload},
+    movement::{Packing, Payload, Transport},
 };
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{
@@ -184,10 +184,9 @@ pub(super) fn boundary(
     types: &mir::RegisterTypes,
 ) -> Result<Value> {
     checked(ctx, v, c.source)?;
-    let edge = Movement {
-        source: c.source,
-        target: c.target,
+    let route = match c.transport(ctx, types) {
+        Some(Transport::Direct(p)) => Some(p),
+        _ => None,
     };
-    let route = edge.packing(ctx, types);
     pack(block, ctx, v, c.target, route)
 }

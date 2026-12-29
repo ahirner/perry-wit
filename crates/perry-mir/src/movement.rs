@@ -1,4 +1,8 @@
-use crate::{Carrier, RegisterTypes, join::Monotone};
+use crate::{
+    Carrier, RegisterTypes,
+    join::Monotone,
+    site::{Crossing, Wire},
+};
 use pliron::r#type::TypeHandle;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -99,5 +103,22 @@ impl Movement {
             into,
             payload,
         })
+    }
+}
+
+pub enum Transport {
+    Direct(Packing),
+    Import,
+    Export,
+}
+
+impl<T, V> Crossing<T, V> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures self.delivers(*layouts,*types,out)))]
+    pub fn transport(&self, layouts: &impl Layouts, types: &RegisterTypes) -> Option<Transport> {
+        let edge = Movement {
+            source: self.source,
+            target: self.target,
+        };
+        Some(Transport::Direct(edge.packing(layouts, types)?))
     }
 }
