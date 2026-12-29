@@ -404,6 +404,10 @@ impl Index {
             };
             if matches!(query, Query::Escape) {
                 graph.require(next, at);
+                if let (Node::Object(Object::Local(receiver)), Node::Slot(value)) = (source, target)
+                {
+                    graph.constrain(next, receiver.0.0 == value.0.0);
+                }
                 continue;
             }
             graph.require(at, next);

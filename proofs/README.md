@@ -37,7 +37,7 @@ For a subset of HIR, direct calls and member effects reach a fixed point and sup
 
 | Scope | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
-| [Capture lifetimes](bindings.rs) | R3 | [Closed containment](index.rs) propagates exposure from returns, exceptions and outside values through objects and their fields. Each binding in the supplied summaries gets a mode for its defining frame. Frame storage requires every observer to be local. | HIR traversal supplies observers, initialization, repetition, uses and exposure sites. Cross-frame writes, opaque code, suspension and later invalidation still need coverage. |
+| [Capture lifetimes](bindings.rs) | R3 | [Closed containment](index.rs) propagates exposure from returns, exceptions and outside values through objects and their fields. Each binding in the supplied summaries gets a mode for its defining frame. Frame storage requires every observer to be local. | HIR traversal supplies observers, initialization, repetition, uses and exposure sites. Values written across frame boundaries may outlive their writers. Opaque code, suspension and later invalidation still need coverage. |
 | [Binding operations](capture.rs) | R3 | Each planned mode preserves reads, assignment, initialization and promotion across all live bindings. A premature read or assignment raises an exception. All aliases switch together and other bindings retain their locations and values. | Requires distinct locations for different dynamic bindings, a common directory for aliases, initialized immutable snapshots and complete exposure sites. The emitter must instantiate these instructions. |
 | [Member addressing](root.rs) | R3 | Every register gets its addressing mode from the same closed storage decision as its typed handle. Possible absence, mixed tags and guarded storage exclude unconditional field offsets. | The layout builder supplies the handle. |
 | [Member instructions](root.rs) | R2 | A read uses its bound base. A write uses its bound receiver and value. Direct access requires a shared base and receiver, plain data and a matching kind of key. | The emitter has yet to consume these instructions. |
@@ -145,6 +145,8 @@ These are checks on the named operations. The last column names the contract exp
 | `reusable` | Ignore a callee's allocation, double an incoming edge or refuse all sharing | Direct specialization and frame allocation |
 | `Summary::instantiate` | Route an output to its source or skip an effect | Call bindings |
 | `Decision::command` | Read instead of checking presence, exchange receiver and value or bypass a guard | Typed operations |
+| `Binding::select`, `Transfer::plan` | Ignore a sibling, assign the wrong owner, copy before initialization or drop a capture | Capture lifetimes |
+| `Capture::command` | Read a different slot, lose a loop generation, replace a write by initialization or keep using the old frame after promotion | Binding operations |
 | `FramePlan::member`, `Addressing::for_storage` | Swap base and receiver, change the assigned register, ignore absence or use fixed offsets for tagged data | Member instructions and addressing |
 | `Transfer::plan` | Substitute the list element slot for the result or omit WIT validation | Typed operations |
 | `Invocation::bind` | Skip an argument, bind both endpoints to the caller or exchange exception and escape | Call bindings |
