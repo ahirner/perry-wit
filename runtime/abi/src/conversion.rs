@@ -86,14 +86,28 @@ impl Node {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires c.input().shaped(), c.input().node==self,
         ensures out.is_ok()==self.accepts(c.input().arm),out matches Ok(h) ==> self.reads(c.input().arm,h)))]
     fn checked(self, c: &impl Cursor) -> Result<Cell, Invalid> {
-        Ok(match (self.shape, self.data) {
-            (_, Data::Null | Data::Undefined | Data::Missing) => {
-                if self.optional {
-                    Cell::None
-                } else {
-                    return Err(Invalid);
+        if self.optional && matches!(self.data, Data::Null | Data::Undefined | Data::Missing) {
+            return Ok(Cell::None);
+        }
+        if let Some(reply) = self.reply {
+            let success = match reply.status {
+                Some(ok) => ok,
+                None if reply.returned => true,
+                None => return Err(Invalid),
+            };
+            return Ok(Cell::Case(if success {
+                Arm {
+                    index: 1,
+                    payload: reply.value,
                 }
-            }
+            } else {
+                Arm {
+                    index: 0,
+                    payload: reply.error,
+                }
+            }));
+        }
+        Ok(match (self.shape, self.data) {
             (Shape::Atom(t), Data::Atom(k, bits)) if t == k => Cell::Bits(bits),
             (Shape::Record, Data::Object) => Cell::Record,
             (Shape::Tuple, Data::Array(n)) if self.width == n => Cell::Tuple,
@@ -155,7 +169,14 @@ pub fn convert<C: Cursor>(c: &C) -> Result<C::Built, Invalid> {
     for i in 0..len {
         let key = match h {
             Cell::Record => Key::Field(i),
-            Cell::Case(a) => Key::Payload(a.index),
+            Cell::Case(a) => match n.reply {
+                Some(reply) => match reply.status {
+                    None => Key::Returned,
+                    Some(true) => Key::Success,
+                    Some(false) => Key::Failure,
+                },
+                None => Key::Payload(a.index),
+            },
             Cell::List | Cell::Tuple => Key::Item(i),
             _ => return Err(Invalid),
         };

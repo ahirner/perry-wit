@@ -83,6 +83,10 @@ fn wire_projection_checks_the_entire_return() -> Result<()> {
             "package test:projection; world boundary {
             export empty: func() -> option<string>;
             export choose: func(first: bool, filled: bool) -> string;
+            type answer = result<f64, string>;
+            export twice: func(x: f64) -> answer;
+            export answers: func() -> list<answer>;
+            export status: func(done: bool) -> result;
             export entries: func(ok: bool) -> list<option<f64>>;
             export pair: func() -> tuple<f64, f64>;
         }",
@@ -94,6 +98,11 @@ export function choose(first: boolean, filled: boolean) {
     const value = first ? part(filled) : "x";
     return typeof value;
 }
+export function twice(x: number) { return x * 2; }
+export function answers() {
+    return [{ ok: true, value: 3 }, { ok: false, error: "bad" }];
+}
+export function status(done: boolean) { return { ok: done }; }
 export function entries(ok: boolean) {
     const value: any = ok ? 7 : "invalid";
     return [undefined, value, null];
@@ -103,6 +112,10 @@ export function pair() { return [7, 8, 9]; }
         )
     };
     let mut guest = compile()?;
+    guest.check("twice", (1.25,), &Ok::<_, String>(2.5))?;
+    guest.check("answers", (), &vec![Ok(3.0), Err("bad".to_owned())])?;
+    guest.check("status", (true,), &Ok::<(), ()>(()))?;
+    guest.check("status", (false,), &Err::<(), ()>(()))?;
     guest.check("empty", (), &None::<String>)?;
     guest.check("choose", (true, false), &"undefined".to_owned())?;
     guest.check("choose", (true, true), &"number".to_owned())?;

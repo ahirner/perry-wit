@@ -903,6 +903,24 @@ fn is_result(schema: Json, count: u32) -> bool {
     unsafe { word(field_descriptor(schema, count), 12) != 0 }
 }
 
+unsafe fn variant_keys(schema: Json, case: Json) -> (Json, Json) {
+    unsafe {
+        if is_result(schema, word(schema, 4)) {
+            let success = bytes(pointer(case, 0)) == b"ok";
+            (
+                keys::OK.node(),
+                if success {
+                    keys::VALUE.node()
+                } else {
+                    keys::ERROR.node()
+                },
+            )
+        } else {
+            (keys::TAG.node(), keys::VAL.node())
+        }
+    }
+}
+
 fn variant_graph(origin: *mut u8, schema: *mut u8) -> *mut u8 {
     unsafe {
         let metadata = field_descriptor(schema, word(schema, 4));
@@ -972,9 +990,13 @@ pub(super) fn property(value: Json, name: &[u8]) -> Option<*mut u8> {
             }
             d::JSON_VARIANT => {
                 let case = variant_case(origin, schema)?;
+                let (key, payload) = variant_keys(schema, case);
                 match name {
-                    b"tag" => Some(pointer(case, 0)),
-                    b"val" if word(case, 4) != 0 => {
+                    b"ok" if key == keys::OK.node() => Some(perry_rt_sys::json::object::boolean(
+                        payload == keys::VALUE.node(),
+                    )),
+                    b"tag" if key == keys::TAG.node() => Some(pointer(case, 0)),
+                    k if k == bytes(payload) && word(case, 4) != 0 => {
                         Some(read_slot(origin, variant::VALUE, pointer(case, 4)))
                     }
                     // The decoder retains the input graph, including superseded payloads.
@@ -1019,9 +1041,10 @@ pub(super) unsafe fn key_graph(value: Json) -> *mut u8 {
                     return null_mut();
                 };
                 let graph = new_node(OBJECT);
-                append(graph, null_mut(), keys::TAG.node());
+                let (key, payload) = variant_keys(schema, case);
+                append(graph, null_mut(), key);
                 if word(case, 4) != 0 {
-                    append(graph, null_mut(), keys::VAL.node());
+                    append(graph, null_mut(), payload);
                 }
                 let extra = variant_graph(origin, schema);
                 for (member, entry) in members(extra) {

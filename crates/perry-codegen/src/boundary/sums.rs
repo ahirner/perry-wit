@@ -9,18 +9,7 @@ type CompletionPayload = Option<(TypeHandle, Carriers<Value>)>;
 #[derive(Clone, Copy)]
 pub(super) enum BoundaryValue<T = TypeHandle> {
     Native(T, Carriers<Value>),
-    Returned(CompletionPayload),
     Thrown(CompletionPayload),
-}
-
-impl BoundaryValue {
-    pub(super) fn returned(completion: bool, payload: CompletionPayload) -> Option<Self> {
-        if completion {
-            Some(Self::Returned(payload))
-        } else {
-            payload.map(|(mir, value)| Self::Native(mir, value))
-        }
-    }
 }
 
 pub(super) struct NativePayload {

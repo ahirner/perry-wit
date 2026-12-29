@@ -257,7 +257,6 @@ fn lower_sum(
         BoundaryValue::Native(mir, value) => {
             BoundaryValue::Native(native_sum(body, ctx, wit, mir)?, value)
         }
-        BoundaryValue::Returned(payload) => BoundaryValue::Returned(payload),
         BoundaryValue::Thrown(payload) => BoundaryValue::Thrown(payload),
     };
     let write_case = |b: &mut Body<'_, '_>,
@@ -273,13 +272,12 @@ fn lower_sum(
         destination.write(&mut b.cursor, ctx, wit.discriminant()?, 0, tag);
         if let Some(payload_abi) = payload_abi {
             let (mir, value) = match source {
-                BoundaryValue::Returned(payload) | BoundaryValue::Thrown(payload) => payload
-                    .ok_or_else(|| {
-                        diag!(
-                            codes::CONTRACT_MISMATCH,
-                            "WIT result payload requires a return value"
-                        )
-                    })?,
+                BoundaryValue::Thrown(payload) => payload.ok_or_else(|| {
+                    diag!(
+                        codes::CONTRACT_MISMATCH,
+                        "WIT result payload requires a return value"
+                    )
+                })?,
                 BoundaryValue::Native(ref sum, value) => {
                     let payload = sum.payload(ctx, case, name, &payload_abi.ty)?;
                     read_native_payload(&mut b.cursor, ctx, payload, value)?
@@ -305,13 +303,10 @@ fn lower_sum(
         Ok(out)
     };
     let out = match (&source, wit) {
-        (BoundaryValue::Returned(_), SumLayout::Result([ok, _])) => {
-            write_case(body, ctx, 0, ("ok", ok.as_ref()))?
-        }
         (BoundaryValue::Thrown(_), SumLayout::Result([_, err])) => {
             write_case(body, ctx, 1, ("err", err.as_ref()))?
         }
-        (BoundaryValue::Returned(_) | BoundaryValue::Thrown(_), _) => {
+        (BoundaryValue::Thrown(_), _) => {
             bail_internal!("completion requires a WIT result")
         }
         (BoundaryValue::Native(sum, value), _) => {

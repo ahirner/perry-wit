@@ -30,26 +30,6 @@ pub(crate) fn export(
         mir_params.len(),
         export.params.len()
     );
-    let completion =
-        if let Some(payloads) = export.result.as_deref().and_then(AbiType::result_payloads) {
-            let layout = mir_results
-                .first()
-                .and_then(|&ty| perry_mir::typed::<RecordType>(ctx, ty))
-                .map(|record| state.record_layouts.get(ctx, record))
-                .transpose()?;
-            !layout
-                .and_then(|layout| sums::TaggedResult::of(ctx, layout))
-                .is_some_and(|result| {
-                    perry_mir::RESULT_PAYLOADS
-                        .into_iter()
-                        .zip(payloads)
-                        .all(|(name, payload)| {
-                            payload.is_none() || result.layout.fields.contains_key(name)
-                        })
-                })
-        } else {
-            false
-        };
     if let ExportKind::Async {
         task_return,
         completion: mode,
@@ -62,10 +42,9 @@ pub(crate) fn export(
             export,
             (task_return, *mode),
             (&mir_params, &mir_results),
-            completion,
         );
     }
-    if !completion && mir_results.len() != usize::from(export.result.is_some()) {
+    if mir_results.len() != usize::from(export.result.is_some()) {
         return Err(diag!(
             codes::CONTRACT_MISMATCH,
             "{} returns {} values but the WIT export returns {}",
@@ -166,7 +145,7 @@ pub(crate) fn export(
         .map(AbiType::lowering_effects)
         .unwrap_or_default();
     crate::boundary::resources::begin_boundary(&mut b, ctx, effects.tracked, None)?;
-    let source = BoundaryValue::returned(completion, payload);
+    let source = payload.map(|(ty, v)| BoundaryValue::Native(ty, v));
     let returned = match (&export.result, source) {
         (Some(ty), Some(source)) => {
             lower_return(&mut b, ctx, ty, source, indirect).map_err(|e| {
@@ -213,7 +192,6 @@ fn async_export(
     export: &Export,
     ((module, wit_name), mode): (&(String, String), AsyncCompletion),
     (mir_params, mir_results): (&[TypeHandle], &[TypeHandle]),
-    completion: bool,
 ) -> Result<()> {
     // `task.return` takes the result flat, or through memory beyond MAX_FLAT_PARAMS.
     let command = matches!(mode, AsyncCompletion::Command);
@@ -232,7 +210,6 @@ fn async_export(
         result.unwrap_or(&[WasmType::I32]).to_vec(),
     );
     let bare_future_direct = !command
-        && !completion
         && export
             .result
             .as_deref()
@@ -418,13 +395,7 @@ fn async_export(
             if let Some(outcome) = outcome {
                 flat.push(outcome);
             } else if let Some(ty) = &export.result {
-                let bare_future = if completion {
-                    ty.result_payloads()
-                        .and_then(|[ok, _]| ok)
-                        .is_some_and(|ok| matches!(ok.kind, AbiKind::Future { .. }))
-                } else {
-                    matches!(ty.kind, AbiKind::Future { .. })
-                };
+                let bare_future = matches!(ty.kind, AbiKind::Future { .. });
                 let mir_ty = mir_results.first().copied();
                 let payload = if bare_future
                     && !mir_ty.is_some_and(|ty| {
@@ -446,7 +417,7 @@ fn async_export(
                 } else {
                     None
                 };
-                if let Some(source) = BoundaryValue::returned(completion, payload) {
+                if let Some(source) = payload.map(|(ty, v)| BoundaryValue::Native(ty, v)) {
                     flat = lower_return(&mut b, ctx, ty, source, indirect).map_err(|error| {
                         error.with_fallback_span(
                             export
