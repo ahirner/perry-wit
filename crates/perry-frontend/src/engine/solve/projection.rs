@@ -156,7 +156,7 @@ impl Summary {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).requests@.len()<=LOCAL_LIMIT-3,
-        ensures old(self).projects(*final(self),r,final(types),out)))]
+        ensures old(self).projects(*final(self),r,final(types),out),old(self).responds(*final(self),r,out)))]
     pub(super) fn project(
         &mut self,
         r: Reference<'_, Register>,

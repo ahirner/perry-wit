@@ -21,7 +21,25 @@ spec fn at(t:&TypeTable,p:Part,x:Value,k:Value,w:crate::Slot,present:bool)->bool
 spec fn occupancy(p:Part,present:bool)->bool {
     forall |t:&TypeTable,x:Value,k:Value,w:crate::Slot| #[trigger] at(t,p,x,k,w,present)
 }
+spec fn reports(r:Reference<Register>)->bool {
+    r.access is ReflectSet || r.access is Delete
+}
 impl Summary {
+    spec fn issues(self,b:InstanceId,instruction:crate::root::MemberInstruction)->bool {
+        self.effects@.last() matches Effect::Access(m) && m.resolves(b,instruction.reference)
+    }
+    /// The bound instruction identifies the response and its destination. A
+    /// status cannot be supplied by a literal independently of the write.
+    pub(super) closed spec fn responds(self,z:Self,r:Reference<Register>,out:Register)->bool {
+        reports(r) ==> {
+            &&& forall |i:int| self.effects@.len()<=i<z.effects@.len() ==>
+                (#[trigger] z.effects@[i] matches Effect::Literal(dst,_) ==> dst!=out)
+            &&& forall |p:Summary,q:Summary,a:Reference<Register>,t:&TypeTable,y:Register,b:InstanceId,c:crate::root::MemberInstruction|
+                #[trigger] p.projects(q,a,t,y) && #[trigger] z.issues(b,c) && #[trigger] q.issues(b,c)
+                ==> reports(a) && (r.access is Delete)==(a.access is Delete) && out==y
+        }
+    }
+
     pub(super) closed spec fn element_at(self,z:Self,list:Register,key:Property,item:&ArrayElement,input:Option<Register>)->bool {
         let n=self.requests@.len() as Register;
         let vacant=item is Hole;
