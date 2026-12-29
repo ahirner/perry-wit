@@ -131,13 +131,14 @@ spec fn dependency(f:Fact)->Option<Node> {
         _=>None,
     }
 }
-spec fn exposed(n:Node)->bool {
+spec fn exposed(n:Node)->bool { visible(n,true) }
+spec fn visible(n:Node,returns:bool)->bool {
     use crate::relation::Place;
     match n {
         Node::Object(o)=>o is Exposed,
         Node::Slot(i)=>{
             let env=InstanceId(i.0.0).env();
-            i==env(Place::Result) || i==env(Place::Exception) || i==env(Place::Outside)
+            returns && i==env(Place::Result) || i==env(Place::Exception) || i==env(Place::Outside)
         },
     }
 }
@@ -180,13 +181,14 @@ pub(super) closed spec fn reachable(p:Row,i:Slot,t:&TypeTable)->bool {
     feasible(p,t,Query::Layout,Node::Slot(i))
 }
 #[verifier::opaque]
-pub(super) closed spec fn reasons(p:Row,t:&TypeTable,q:Query)->crate::law::Rule<Node> {
+pub(super) closed spec fn reasons(p:Row,t:&TypeTable,q:Query)->crate::law::Rule<Node> { causes(p,t,q,true) }
+spec fn causes(p:Row,t:&TypeTable,q:Query,returns:bool)->crate::law::Rule<Node> {
     |x:Node,y:Option<Node>| exists |k:int| 0<=k<p.len() && {
         let f=#[trigger] p[k];
         if q is Escape {
             match y {
                 Some(_)=>owner(f)==y && dependency(f)==Some(x),
-                None=>(owner(f)==Some(x) && exposed(x)) || (crosses(f) && dependency(f)==Some(x)),
+                None=>(owner(f)==Some(x) && visible(x,returns)) || (crosses(f) && dependency(f)==Some(x)),
             }
         } else {
             match y {
@@ -195,6 +197,9 @@ pub(super) closed spec fn reasons(p:Row,t:&TypeTable,q:Query)->crate::law::Rule<
             }
         }
     }
+}
+pub(super) closed spec fn until_return(p:Row,o:Object,t:&TypeTable)->bool {
+    active(p,Node::Object(o)) && !crate::law::blocked(causes(p,t,Query::Escape,false),Node::Object(o))
 }
 pub(super) closed spec fn local(p:Row,o:Object,t:&TypeTable)->bool {
     active(p,Node::Object(o)) && !crate::law::blocked(reasons(p,t,Query::Escape),Node::Object(o))

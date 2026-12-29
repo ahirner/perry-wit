@@ -148,7 +148,10 @@ impl Binding {
             scope: self.scope,
             mode,
         };
-        proof_decl! { capture.simulation(); }
+        proof_decl! {
+            capture.simulation();
+            assert(capture.mode is OnEscape ==> self.delay(index@,t,frame,self.observers@.len() as int));
+        }
         capture
     }
 }

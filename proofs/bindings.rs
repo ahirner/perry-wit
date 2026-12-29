@@ -21,6 +21,10 @@ impl Binding {
     spec fn confined(self,p:Seq<crate::fact::Fact>,t:&TypeTable,f:InstanceId,n:int)->bool {
         forall |i:int| 0<=i<n ==> crate::index::local(p,Object::Local(OriginId((f.0,#[trigger] self.observers@[i].allocation))),t)
     }
+    spec fn delay(self,p:Seq<crate::fact::Fact>,t:&TypeTable,f:InstanceId,n:int)->bool {
+        self.owns(n) && forall |i:int| 0<=i<n ==>
+            crate::index::until_return(p,Object::Local(OriginId((f.0,#[trigger] self.observers@[i].allocation))),t)
+    }
     spec fn constant(self,n:int)->bool {
         self.initialized && !self.uses.writes && forall |i:int| 0<=i<n ==> !(#[trigger] self.observers@[i]).uses.writes
     }
@@ -37,7 +41,7 @@ impl Binding {
         &&& (c.mode is Frame)==(n>0 && !stable && local)
         &&& (c.mode is Owner)==(!stable && !local && unique)
         &&& c.mode matches Mode::Owner(o) ==> self.observers@[0].allocation==o
-        &&& (c.mode is OnEscape)==(n>0 && !stable && !local && !unique && x is Return)
+        &&& (c.mode is OnEscape)==(n>0 && !stable && !local && !unique && self.delay(p,t,f,n))
     }
 }
 }
