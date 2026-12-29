@@ -63,6 +63,23 @@ spec fn inputs(e:Expression,b:InstanceId,z:Facts,x:Value,y:Value)->bool {
 spec fn outcome(b:InstanceId,t:&TypeTable,e:Expression,r:Register,x:Value,y:Value)->Fact {
     Fact::Publish(b.at(r),domain(e,t.form(x.ty),t.form(y.ty)))
 }
+/// Every computed reader and writer of a guarded counter must see an array
+/// index. An incompatible bound arriving later must also expose a general key.
+spec fn bounded(f:Fact,b:InstanceId,k:crate::body::Limit,r:Register)->bool {
+    use crate::{body::Bound,member::{Object,Access}};
+    forall |z:Facts,t:&TypeTable,v:Value| z.contains(f) && #[trigger] closed(t,z) &&
+        #[trigger] z.contains(Fact::Publish(b.at(k.1),Datum::Value(v))) ==> {
+        let form=t.form(v.ty);
+        let valid=match k.0 {
+            Bound::Value=>v.origin matches Provenance::Key(Property::Item(_)|Property::Element),
+            Bound::Length=>form is ListLiteral || form matches TyKind::Fixed(Aggregate::Array(_)|Aggregate::Tuple(_)) || text(form),
+        };
+        let key=if valid {Property::Element} else {Property::Any};
+        forall |o:Object,p:Part,port:Port<Slot>|
+            #[trigger] z.contains(Fact::Consume(b.at(r),Use::Name(o,p,port))) ==>
+            z.contains(Fact::Site(Access{object:o,property:p.selector(key),port}))
+    }
+}
 spec fn evaluates(f:Fact,b:InstanceId,e:Expression,r:Register)->bool {
     forall |z:Facts,t:&TypeTable,x:Value,y:Value| z.contains(f) && #[trigger] closed(t,z) &&
         #[trigger] inputs(e,b,z,x,y) ==> z.contains(outcome(b,t,e,r,x,y))

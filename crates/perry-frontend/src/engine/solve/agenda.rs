@@ -86,7 +86,8 @@ impl Effect {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires i<u32::MAX,ensures
         forall |f:Fact| #[trigger] self.primary(b,i as int,f) <==> out==Some(f),
         out is None <==> self is Control || self is Invoke,
-        self matches Effect::Compute(e,r) ==> evaluates(out.unwrap(),b,e,r)
+        self matches Effect::Compute(e,r) ==> evaluates(out.unwrap(),b,e,r),
+        self matches Effect::Counter(_,limit,r) ==> bounded(out.unwrap(),b,limit,r)
     ))]
     fn instantiate(self, b: InstanceId, i: usize) -> Option<Fact> {
         Some(match self {
