@@ -2,7 +2,7 @@ use vstd::std_specs::hash::hash_map_inv;
 verus! {
 use crate::ordered;
 use crate::fact::{fires,interaction,image,transition,Facts,facts};
-broadcast use {crate::unions::flattening,vstd::seq_lib::lemma_seq_contains_after_push,Seq::<_>::lemma_index_contains,Seq::<_>::lemma_take_succ_push,Seq::<_>::lemma_filter_push,Seq::<_>::lemma_take_len};
+broadcast use {Seq::<_>::to_set_ensures,crate::unions::flattening,vstd::seq_lib::lemma_seq_contains_after_push,Seq::<_>::lemma_index_contains,Seq::<_>::lemma_take_succ_push,Seq::<_>::lemma_filter_push,Seq::<_>::lemma_take_len};
 pub(super) open spec fn rescan(start:nat,n:nat,frames:usize,reads:int)->bool {
     if frames>0 && start<n { n<=reads<=2*n } else {reads==0}
 }
@@ -189,6 +189,58 @@ proof fn trace(p:Row,t:&TypeTable,i:Slot)
     obstruction(r,Node::Slot(i));
     assert(survives(r,Node::Slot(i))==reachable(p,i,t));
 }
+spec fn complete(p:Row,t:&TypeTable,k:TyKind,xs:Row)->bool {
+    &&& k is RecordLiteral || k is ListLiteral
+    &&& xs.all(|a:Fact|plain(p,t,k,a))
+    &&& forall |n| #[trigger] initializes(t,k,Some(n)) ==> xs.any(|a:Fact|writes_cell(a,Some(n)))
+}
+impl Initial {
+    spec fn accumulated(self,p:Row,t:&TypeTable,k:TyKind,xs:Row)->bool {
+        &&& xs.all(|a:Fact|plain(p,t,k,a))
+        &&& match self {
+            Initial::List(v)=>k is ListLiteral && ordered(v@) && v@.to_set().to_iset()==terms(p,t,xs,None),
+            Initial::Record(r)=>k is RecordLiteral && r.valid() && forall |n| #[trigger] r.has(n)==initializes(t,k,Some(n)) && r.values(n)==terms(p,t,xs,Some(n)),
+        }
+    }
+}
+proof fn append_terms(p:Row,t:&TypeTable,xs:Row,w:Access,cell:Option<crate::NameId>)
+    requires writes_cell(Fact::Site(w),cell)
+    ensures forall |n| #[trigger] terms(p,t,xs.push(Fact::Site(w)),n) ==
+        if cell==n {terms(p,t,xs,n).union(alternatives(p,w.at(),t).to_iset())} else {terms(p,t,xs,n)}
+{
+    let a=Fact::Site(w);
+    assert forall |n| #[trigger] terms(p,t,xs.push(a),n) ==
+        if cell==n {terms(p,t,xs,n).union(alternatives(p,w.at(),t).to_iset())} else {terms(p,t,xs,n)} by {
+        assert forall |v| #[trigger] terms(p,t,xs.push(a),n).contains(v) ==
+            (terms(p,t,xs,n).contains(v) || (cell==n && alternatives(p,w.at(),t).contains(v))) by {
+            crate::law::extend(xs,a,|f:Fact| f matches Fact::Site(u) && writes_cell(f,n) && alternatives(p,u.at(),t).contains(v));
+        }
+    }
+}
+proof fn inhabited(p:Row,t:&TypeTable,k:TyKind,xs:Row,n:crate::NameId)
+    requires xs.all(|a:Fact|plain(p,t,k,a))
+    ensures xs.any(|a:Fact|writes_cell(a,Some(n)))==(terms(p,t,xs,Some(n))!=ISet::<Ty>::empty())
+{
+    if xs.any(|a:Fact|writes_cell(a,Some(n))) {
+        let j=choose |j:int| 0<=j<xs.len() && writes_cell(xs[j],Some(n));
+        let ys=match xs[j] { Fact::Site(w)=>alternatives(p,w.at(),t),_=>Set::empty() };
+        vstd::set_lib::lemma_set_empty_equivalency_len(ys);
+        let y=choose |y| ys.contains(y);
+        let f=|a:Fact| a matches Fact::Site(w) && writes_cell(a,Some(n)) && alternatives(p,w.at(),t).contains(y);
+        assert(f(xs[j]));
+        assert(xs.any(f));
+        assert(terms(p,t,xs,Some(n)).contains(y));
+    } else {
+        assert forall |y| !#[trigger] terms(p,t,xs,Some(n)).contains(y) by {
+            let f=|a:Fact| a matches Fact::Site(w) && writes_cell(a,Some(n)) && alternatives(p,w.at(),t).contains(y);
+            if xs.any(f) {
+                let j=choose |j:int| 0<=j<xs.len() && f(xs[j]);
+                assert((|a:Fact|writes_cell(a,Some(n)))(xs[j]));
+            }
+        }
+        assert(terms(p,t,xs,Some(n)) =~= ISet::<Ty>::empty());
+    }
+}
 spec fn writers(p:Row,o:Object)->Row {
     p.filter(|f:Fact| f matches Fact::Site(w) && w.port is Write && w.object==o)
 }
@@ -205,6 +257,9 @@ spec fn writes_cell(a:Fact,n:Option<crate::NameId>)->bool {
         Selector::Member(Part::Data,Property::Item(_) | Property::Element)=>n is None,
         _=>false,
     }
+}
+spec fn all_data(xs:Row)->bool {
+    xs.all(|a:Fact| a matches Fact::Publish(_,Datum::Value(v)) && v.origin !is Missing)
 }
 spec fn data(p:Row,i:Slot)->bool {
     published(p,i).all(|a:Fact| a matches Fact::Publish(_,Datum::Value(v)) && v.origin !is Missing)
@@ -238,12 +293,30 @@ pub(super) closed spec fn precise(p:Row,i:Slot,t:&TypeTable,s:Storage)->bool {
 pub(super) open spec fn retains(p:Row,i:Slot,t:&TypeTable,s:Storage)->bool {
     safe(p,i,t,s) && (s is Fixed || s is Composite ==> reachable(p,i,t))
 }
+pub(super) closed spec fn proposal(log:Row,i:Slot,t:&TypeTable,d:Decision,c:Decision)->bool {
+    let v=evidence(published(log,i));
+    match v {
+        Evidence::One(x)=>match crate::member::identity(x) {
+            Some(Object::Local(id))=>{
+                let k=t.form(x.ty);
+                let xs=writers(log,Object::Local(id));
+                if complete(log,t,k,xs) {
+                    c.access==d.access && c.storage.absent==d.storage.absent && projected(log,t,k,xs,c.storage.present)
+                } else {d==c}
+            },
+            _=>d==c,
+        },
+        _=>d==c,
+    }
+}
 pub(super) open spec fn selection(log:Row,i:Slot,t:&TypeTable,n:Need,free:Seq<bool>,out:crate::types::Decision,kept:bool)->bool {
     &&& reachable(log,i,t) == !crate::law::blocked(reasons(log,t),Node::Slot(i))
     &&& retains(log,i,t,out.storage.present)
-    &&& exists |s:Seq<Ty>,d:crate::types::Decision|
-        #[trigger] t.decided(s,n,free,d) && s.to_set()==alternatives(log,i,t) &&
-        kept==retains(log,i,t,d.storage.present) && out==if kept {d} else {t.general(n,d)}
+    &&& precise(log,i,t,out.storage.present)
+    &&& n matches Need::Wit(w) ==> out.access==crate::types::Access::Validate(w)
+    &&& exists |s:Seq<Ty>,d:Decision,c:Decision|
+        #[trigger] t.decided(s,n,free,d) && s.to_set()==alternatives(log,i,t) && #[trigger] proposal(log,i,t,d,c) &&
+        kept==retains(log,i,t,c.storage.present) && out==if kept {c} else {t.general(n,c)}
 }
 pub(super) open spec fn safe(log:Row,i:Slot,t:&TypeTable,storage:Storage)->bool {
     storage matches Storage::Fixed(shape) ==> (

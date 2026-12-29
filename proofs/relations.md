@@ -143,6 +143,10 @@ The union of consistent sets is consistent. Starting with every choice available
 
 A fixed layout survives exactly when it passes the direct check and its slot belongs to that greatest set. A composite layout also requires membership. Otherwise storage becomes general and a requested guest use requires a guard. WIT validation is mandatory in either case. Losing a layout preserves identity and introduces no conversion at a type assertion.
 
+For a fresh record, the allocation supplies the ordered keys. For a list, all element writes share one column. Let `W(o,k)` be the set of sources of writes to key `k` on identity `o`. The column contains the union of the closed alternatives at those sources. A reference copied through a call retains its identity and sees the same writes. Two calls that allocate distinct objects have separate writer sets.
+
+Projection requires one local identity and permission to keep the layout. Every record key needs a writer. Each write must have a known destination and a nonempty source of present values. An explicit `undefined` contributes a value. A deletion rules out a required field. A type request supplies no values and cannot fill an empty column.
+
 ### Disjunction and storage
 
 A row denotes a finite set of alternatives. Each alternative retains its origin and an immutable type ID. A type join takes set union and removes duplicate IDs. It never needs to unfold a recursive type. The common bound used for storage can be less precise than that set. It keeps a class, a refinement that agrees across all present values, null and undefined flags, and a separate missing-property flag. Changing the object reached by a reference does not change this order.

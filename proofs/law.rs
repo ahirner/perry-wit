@@ -153,4 +153,23 @@ pub proof fn arrival<T>(p:Seq<T>,start:int,k:int,m:Match<T>,i:int,j:int)
     if v.contains(p[i]) { v.lemma_index_contains(v.index_of(p[i])); p.take(j).lemma_filter_pred(matches,v.index_of(p[i])); }
 }
 
+pub proof fn extend<T>(s:Seq<T>, x:T, p:spec_fn(T)->bool)
+    ensures s.push(x).all(p)==(s.all(p) && p(x)),
+            s.push(x).any(p)==(s.any(p) || p(x))
+{
+    if s.all(p) && p(x) { s.lemma_all_push(p,x); }
+    let t=s.push(x);
+    assert(t[s.len() as int]==x);
+    if t.all(p) {
+        assert forall |i:int| 0<=i<s.len() implies p(#[trigger] s[i]) by { assert(t[i]==s[i]); }
+    }
+    if s.any(p) {
+        let i=choose |i:int| 0<=i<s.len() && p(s[i]);
+        assert(p(t[i]));
+    }
+    if t.any(p) {
+        let i=choose |i:int| 0<=i<t.len() && p(t[i]);
+        if i<s.len() {assert(p(s[i]));}
+    }
+}
 }

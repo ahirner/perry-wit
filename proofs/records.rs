@@ -9,6 +9,25 @@ verus! {
 broadcast use {Seq::<_>::to_set_ensures,Seq::<_>::lemma_take_any_succ,Seq::<_>::lemma_take_len};
 type Fields=Seq<ObjectProp>;
 type Rows=Seq<PropertiesId>;
+impl Columns {
+    pub(crate) closed spec fn valid(self)->bool {
+        let m=self.positions@;
+        &&& hash_map_inv(&self.positions)
+        &&& forall |j:int| 0<=j<self.fields@.len() ==> {
+            let c=#[trigger] self.fields@[j];
+            m.contains_key(c.name.at()) && m[c.name.at()]==j && c.required_through==1 && ordered(c.alternatives@)
+        }
+        &&& forall |n:NameId| #[trigger] m.contains_key(n.at()) ==> m[n.at()]<self.fields@.len() && self.fields@[m[n.at()] as int].name==n
+    }
+    pub(crate) closed spec fn has(self,n:NameId)->bool { self.positions@.contains_key(n.at()) }
+    pub(crate) closed spec fn values(self,n:NameId)->ISet<Ty> {
+        if self.has(n) {self.fields@[self.positions@[n.at()] as int].alternatives@.to_set().to_iset()} else {ISet::empty()}
+    }
+    pub(crate) open spec fn initial(self,s:Fields)->bool {
+        &&& self.valid()
+        &&& forall |n| #[trigger] self.has(n)==s.any(|x:ObjectProp|x.name==n) && self.values(n)==ISet::<Ty>::empty()
+    }
+}
 impl Record {
     pub(crate) closed spec fn exact(self,keys:spec_fn(NameId)->bool,terms:spec_fn(NameId)->ISet<Ty>)->bool {
         &&& forall |n| #[trigger] keys(n) == self.fields@.any(|c:Column|c.name==n)

@@ -164,6 +164,9 @@ fn literal_storage_follows_the_writes_on_each_returned_object() {
             export direct: func() -> row;
             export changed: func() -> row;
             export untouched: func() -> row;
+            export gone: func() -> row;
+            export set: func() -> row;
+            export numbers: func() -> list<f64>;
         }
     "#,
         )
@@ -177,6 +180,9 @@ fn literal_storage_follows_the_writes_on_each_returned_object() {
         export function direct() { return make(); }
         export function changed() { const r = make(); change(r); return r; }
         export function untouched() { const r = make(); change(make()); return r; }
+        export function gone() { const r: any = make(); delete r.name; return r; }
+        export function set() { const r: any = make(); r.name = undefined; return r; }
+        export function numbers() { const a = [1.5, 2.5]; const b = a; b[1] = 3.5; return a; }
     "#;
     let options = Default::default();
     let input =
@@ -191,7 +197,7 @@ fn literal_storage_follows_the_writes_on_each_returned_object() {
     let kernel::Closure::Specialized(frames) = program.close(&mut graph).unwrap() else {
         panic!()
     };
-    assert_eq!(roots.len(), 3);
+    assert_eq!(roots.len(), 6);
     let direct = frames[1].result.storage;
     let row = perry_mir::typed::<RecordType>(&ctx, direct).expect("a single required field");
     assert_eq!(
@@ -200,7 +206,15 @@ fn literal_storage_follows_the_writes_on_each_returned_object() {
     );
     assert_ne!(frames[2].result.storage, direct);
     assert_eq!(frames[3].result.storage, direct);
-    for (i, p) in frames.iter().enumerate().take(4).skip(1) {
+    let general = SignatureType::Json.canonical(&ctx);
+    assert_eq!(frames[4].result.storage, general);
+    assert!(perry_mir::typed::<RecordType>(&ctx, frames[5].result.storage).is_some());
+    assert_ne!(frames[5].result.storage, direct);
+    assert_eq!(
+        frames[6].result.storage,
+        SignatureType::NumberArray.canonical(&ctx)
+    );
+    for (i, p) in frames.iter().enumerate().take(roots.len() + 1).skip(1) {
         assert!(matches!(p.result.route, Route::Validate(_)));
         assert!(
             matches!(p.result.operation,Operation::Alias(slot) if slot==InstanceId(i as u32).resolve(crate::engine::relation::Place::Result))

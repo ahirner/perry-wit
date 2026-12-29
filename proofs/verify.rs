@@ -42,7 +42,7 @@ use adapters::*;
 use relation::{Slot,OriginId};
 use records::Record;
 use carrier::Carrier;
-mod types { pub(crate) use crate::{adapters::*,carrier::Carrier,TyKind,choice::{Aggregate,Need,Decision,Storage,Access,Site},unions::extend as extend_types}; }
+mod types { pub(crate) use crate::{adapters::*,carrier::Carrier,TyKind,records::Columns,choice::{Body,Aggregate,Need,Decision,Storage,Access,Site},unions::extend as extend_types}; }
 use vstd::prelude::verus;
 verus! {
 pub open spec fn work() -> bool { !cfg!(ignore_work) }

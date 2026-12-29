@@ -4,7 +4,7 @@ mod context;
 mod idx;
 mod literals;
 mod records;
-pub(crate) use records::Record;
+pub(crate) use records::{Columns, Record};
 mod representation;
 pub(crate) use choice::{Access, Aggregate, Body, Decision, Need, Site, Storage};
 pub(crate) use representation::Label;
