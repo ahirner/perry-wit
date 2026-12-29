@@ -300,7 +300,7 @@ impl<'h> Solver<'h, '_> {
             match place {
                 Place::Object(object) => self.edit_object(object, edit, stored),
                 Place::Fresh => self.facts.publish(Reach::Named, edit),
-                Place::Dynamic if !self.runs_natively(function) => self.edit_any(edit, stored),
+                Place::Dynamic => self.edit_any(edit, stored),
                 Place::Parameter(_) | Place::Receiver if self.runs_detached(function) => {
                     self.edit_any(edit, stored);
                 }
