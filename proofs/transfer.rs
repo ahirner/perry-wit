@@ -53,8 +53,8 @@ impl Transfer {
         &&& self.index@==z.index@ && z.listens(i,r) && self.ready==z.ready
         &&& forall |u:&TypeTable| #[trigger] self.valid(u) ==> z.valid(u)
         &&& forall |j:Slot,s:Reader| #[trigger] z.listens(j,s) <==> (j==i && s==r) || self.listens(j,s)
-        &&& out==crate::index::evidence(self.index.published(i)) && a.to_set()==self.index.alternatives(i,t)
-        &&& z.index.reads()==self.index.reads()+self.index.published(i)
+        &&& out==crate::index::evidence(crate::index::published(self.index@,i)) && a.to_set()==crate::index::alternatives(self.index@,i,t)
+        &&& z.index.reads()==self.index.reads()+crate::index::published(self.index@,i)
     }
     spec fn covers_writes(self,i:Slot,t:&TypeTable,shape:Storage)->bool {
         crate::index::safe(self.index@,i,t,shape)
@@ -62,18 +62,12 @@ impl Transfer {
 }
 spec fn request(x:Ty)->Need {if x==Ty::OPEN {Need::Store} else {Need::Guest(x)}}
 spec fn requirement(x:Option<crate::root::Contract>)->Need {match x {Some(w)=>Need::Wit(w.result),None=>Need::Store}}
-spec fn selected(log:History,i:Slot,t:&TypeTable,n:Need,free:Seq<bool>,out:crate::types::Decision,kept:bool)->bool {
-    &&& crate::index::safe(log,i,t,out.storage.present)
-    &&& exists |s:Seq<Ty>,d:crate::types::Decision|
-        #[trigger] t.decided(s,n,free,d) && s.to_set()==crate::index::alternatives(log,i,t) &&
-        kept==crate::index::safe(log,i,t,d.storage.present) && out==if kept {d} else {t.general(n,d)}
-}
 spec fn chooses(log:History,i:Slot,t:&TypeTable,need:Need,free:Seq<bool>,lay:Lay,out:Site,kept:bool)->bool {
-    exists |d:crate::types::Decision| #[trigger] selected(log,i,t,need,free,d,kept) &&
+    exists |d:crate::types::Decision| #[trigger] crate::index::selection(log,i,t,need,free,d,kept) &&
         out.access==d.access && lay(d.storage,out.storage)
 }
 impl Transfer {
-    spec fn unique(self,i:Slot,y:Ty)->bool { crate::index::evidence(self.index.published(i)) matches Evidence::One(x) && x.ty==y }
+    spec fn unique(self,i:Slot,y:Ty)->bool { crate::index::evidence(crate::index::published(self.index@,i)) matches Evidence::One(x) && x.ty==y }
     spec fn planned(self,o:InstanceId,s:Seq<Ty>,t:&TypeTable,free:Seq<bool>,lay:Lay,v:Seq<Site>)->bool {
         s.len()==v.len() && forall |i:int| 0<=i<s.len() ==> {
             let candidate= #[trigger] v[i];
@@ -94,7 +88,7 @@ impl Transfer {
             Some(w)=>out.boundary matches Some((p,mode)) && {
                 &&& p==w.params
                 &&& (mode is Identity)==(k && self.unique(at,w.result) && (t.form(w.result) matches TyKind::Array(y) ==>
-                    self.unique(el,y) && (crate::index::evidence(self.index.published(at)) matches Evidence::One(x) && x.origin is Object)))
+                    self.unique(el,y) && (crate::index::evidence(crate::index::published(self.index@,at)) matches Evidence::One(x) && x.origin is Object)))
             },
         }})
     }

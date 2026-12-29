@@ -8,7 +8,7 @@ use super::{
 };
 
 use crate::engine::relation::Place;
-use crate::engine::types::{Decision, InstanceId, Need, Site, Storage, Ty, TyKind, TypeTable};
+use crate::engine::types::{InstanceId, Need, Site, Storage, Ty, TyKind, TypeTable};
 use perry_mir::{Carrier, worklist::Worklist};
 use pliron::r#type::TypeHandle;
 
@@ -114,31 +114,6 @@ impl Transfer {
         self.index.collect(slot, t, arms)
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t), old(checks).exact(old(self).index@,t),
-        ensures final(self).valid(t), final(checks).exact(final(self).index@,t),
-            out.0==crate::index::evidence(old(self).index.published(slot)),
-            selected(final(self).index@,slot,t,need,free@,out.1,out.2),
-            old(self).index@==final(self).index@,old(self).readers==final(self).readers,
-            old(self).observing==final(self).observing,old(self).ready==final(self).ready
-    ))]
-    fn select(
-        &mut self,
-        slot: Slot,
-        t: &TypeTable,
-        need: Need,
-        free: &[bool],
-        checks: &mut Checks,
-    ) -> (Evidence, Decision, bool) {
-        let value = self.index.collect(slot, t, &mut checks.arms);
-        let mut d = t.decide(&checks.arms, need, free);
-        proof_decl! { assert(t.decided(checks.arms@,need,free@,d)); }
-        let kept = self.index.supports(slot, t, &d.storage.present, checks);
-        if !kept {
-            d = t.generalize(need, d);
-        }
-        (value, d, kept)
-    }
-
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(d.types),d.ready(),forall |s| render.requires((s,)),
         ensures match out {
             Ok(v)=>old(self).handoff(*final(self),d,free@,layouts(render),v@) && v@.len()==d.frames.items@.len(),
@@ -178,7 +153,7 @@ impl Transfer {
                 } else {
                     Need::Guest(req)
                 };
-                let (_, decision, _kept) = self.select(at, t, need, free, &mut checks);
+                let (_, decision, _kept) = self.index.select(at, t, need, free, &mut checks);
                 proof_decl! {
                     assert(self.covers_writes(at,t,decision.storage.present));
                 }
@@ -196,7 +171,7 @@ impl Transfer {
                 None => Need::Store,
             };
 
-            let (value, result, kept) = self.select(slot, t, need, free, &mut checks);
+            let (value, result, kept) = self.index.select(slot, t, need, free, &mut checks);
             proof_decl! {
                 assert(self.covers_writes(slot,t,result.storage.present));
             }
@@ -210,8 +185,7 @@ impl Transfer {
                 Some(c) => {
                     let same = match (t.kind(c.result), value) {
                         (TyKind::Array(element), Evidence::One(v)) if v.ty == c.result => {
-                            let elements =
-                                self.index.collect(owner.elements(), t, &mut checks.arms);
+                            let elements = self.index.elements(owner.elements(), t, &mut checks);
                             matches!(v.origin, Provenance::Object(_))
                                 && matches!(elements,Evidence::One(e) if e.ty==element)
                         }

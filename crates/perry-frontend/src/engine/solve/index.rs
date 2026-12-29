@@ -8,12 +8,12 @@ use super::{
     member::{Access, Object, Port},
     property::{Property, Selector, Value},
 };
-use crate::engine::types::{Aggregate, Storage, Ty, TypeTable, extend_types};
+use crate::engine::types::{Aggregate, Decision, Need, Storage, Ty, TypeTable, extend_types};
 
 type Bucket = ((u32, u32), u64);
 pub(super) struct Checks {
-    pub(super) arms: Vec<Ty>,
-    pub(super) known: HashMap<Bucket, (Aggregate, bool)>,
+    arms: Vec<Ty>,
+    known: HashMap<Bucket, (Aggregate, bool)>,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -29,7 +29,7 @@ impl Checks {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Object {
     #[cfg_attr(verus_keep_ghost,verus_verify(dual_spec),verus_spec(returns self.writers()))]
-    pub(super) fn writers(self) -> Bucket {
+    fn writers(self) -> Bucket {
         match self {
             Object::Local(id) => (id.0, MEMBERS + 1),
             Object::Exposed => ((0, 0), EXPOSED + 1),
@@ -117,6 +117,20 @@ fn lookup(m: &Positions, k: Bucket) -> &[usize] {
         Some(Offsets::Shared(v)) => v.as_slice(),
         None | Some(Offsets::Empty) => &[],
     }
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(v=>requires hash_map_inv(m),ensures
+    forall |p:Row,t:&TypeTable| #[trigger] indexed(p,m@,t) ==> sorted(p,v@) && v@.map_values(|i:usize|p[i as int])==published(p,slot)))]
+fn publications(m: &Positions, slot: Slot) -> &[usize] {
+    proof_decl! {
+        assert forall |p:Row,t:&TypeTable| #[trigger] indexed(p,m@,t) implies {
+            let v=offsets(m@,(slot.0,0));
+            sorted(p,v) && v.map_values(|i:usize|p[i as int])==published(p,slot)
+        } by {
+            assert((|a:Fact|a.posts(t,(slot.0,0))) =~= (|a:Fact|a matches Fact::Publish(r,_) && r==slot));
+        }
+    }
+    lookup(m, (slot.0, 0))
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(requires hash_map_inv(old(m)),ensures hash_map_inv(final(m)),appended(old(m)@,final(m)@,k,i)))]
@@ -244,28 +258,132 @@ impl Index {
         Some(i + j)
     }
 
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),old(checks).exact(old(self)@,t),
+        ensures final(self).valid(t),old(self)@==final(self)@,final(checks).exact(final(self)@,t),out==evidence(published(old(self)@,slot))))]
+    pub(super) fn elements(&mut self, slot: Slot, t: &TypeTable, checks: &mut Checks) -> Evidence {
+        self.entries
+            .gather(&self.positions, slot, t, &mut checks.arms)
+    }
     #[cfg_attr(verus_keep_ghost,verus_spec(one=>requires old(self).valid(t),
-        ensures final(self).valid(t),old(self)@==final(self)@,one==evidence(old(self).published(slot)),
+        ensures final(self).valid(t),old(self)@==final(self)@,one==evidence(published(old(self)@,slot)),
             forall |u:&TypeTable| #[trigger] old(self).valid(u) ==> final(self).valid(u),
-            final(out)@.to_set()==old(self).alternatives(slot,t),
-            final(self).reads()==old(self).reads()+old(self).published(slot)
+            final(out)@.to_set()==alternatives(old(self)@,slot,t),
+            final(self).reads()==old(self).reads()+published(old(self)@,slot)
     ))]
     pub(super) fn collect(&mut self, slot: Slot, t: &TypeTable, out: &mut Vec<Ty>) -> Evidence {
-        let v = lookup(&self.positions, (slot.0, 0));
+        self.entries.gather(&self.positions, slot, t, out)
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),old(checks).exact(old(self)@,t),
+        ensures final(self).valid(t),old(self)@==final(self)@,final(checks).exact(final(self)@,t),
+            out.0==evidence(published(old(self)@,slot)),selection(old(self)@,slot,t,need,free@,out.1,out.2),
+    ))]
+    pub(super) fn select(
+        &mut self,
+        slot: Slot,
+        t: &TypeTable,
+        need: Need,
+        free: &[bool],
+        checks: &mut Checks,
+    ) -> (Evidence, Decision, bool) {
+        let value = self
+            .entries
+            .gather(&self.positions, slot, t, &mut checks.arms);
+        let mut d = t.decide(&checks.arms, need, free);
+        proof_decl! { assert(t.decided(checks.arms@,need,free@,d)); }
+        let kept = match &d.storage.present {
+            Storage::Fixed(shape) => self.supports(slot, t, *shape, checks),
+            _ => true,
+        };
+        if !kept {
+            d = t.generalize(need, d);
+        }
+        (value, d, kept)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).valid(t),old(checks).exact(old(self)@,t),
+        ensures final(self).valid(t),final(checks).exact(final(self)@,t),old(self)@==final(self)@,out==safe(old(self)@,slot,t,Storage::Fixed(layout))))]
+    fn supports(
+        &mut self,
+        slot: Slot,
+        t: &TypeTable,
+        layout: Aggregate,
+        checks: &mut Checks,
+    ) -> bool {
+        let v = publications(&self.positions, slot);
         proof_decl! {
-            old(self).column_order(t,slot,v@);
-            let ghost xs=old(self).published(slot);
+            let ghost row=published(self@,slot);
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+            self@==old(self)@,checks.exact(self@,t),
+            forall |i:int| 0<=i<j ==> valid_origin(old(self)@,#[trigger] row[i],t,layout)
+        ))]
+        for j in 0..v.len() {
+            proof_decl! {assert(row[j as int]==self@[v@[j as int] as int]);}
+            let at = v[j];
+            if let Fact::Publish(_, Datum::Value(v)) = self.entries.read(at) {
+                let o = match v.origin {
+                    Provenance::Object(id) => Object::Local(id),
+                    Provenance::Open => Object::Exposed,
+                    _ => continue,
+                };
+                let lane = o.writers();
+                if let Some((saved, ok)) = checks.known.get(&lane) {
+                    if *saved == layout {
+                        if !*ok {
+                            return false;
+                        }
+                        continue;
+                    }
+                }
+                let ok =
+                    self.entries
+                        .permits_layout(&self.positions, o, t, layout, &mut checks.arms);
+                checks.known.insert(lane, (layout, ok));
+                if !ok {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+    #[cfg(test)]
+    pub(super) fn column(&self, i: Slot, side: u64) -> impl Iterator<Item = Fact> + '_ {
+        lookup(&self.positions, (i.0, side))
+            .iter()
+            .map(|&j| self.entries.at(j))
+    }
+    #[cfg(test)]
+    pub(super) fn accesses(&self) -> impl Iterator<Item = Access> + '_ {
+        self.entries.iter().filter_map(|f| match f {
+            Fact::Site(a) => Some(a),
+            _ => None,
+        })
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Log<Fact> {
+    #[cfg_attr(verus_keep_ghost,verus_spec(one=>requires hash_map_inv(m),indexed(old(self)@.items,m@,t),
+        ensures old(self)@.items==final(self)@.items,one==evidence(published(old(self)@.items,slot)),
+            final(out)@.to_set()==alternatives(old(self)@.items,slot,t),
+            final(self)@.reads==old(self)@.reads+published(old(self)@.items,slot)
+    ))]
+    fn gather(&mut self, m: &Positions, slot: Slot, t: &TypeTable, out: &mut Vec<Ty>) -> Evidence {
+        let v = publications(m, slot);
+        proof_decl! {
+            let ghost xs=published(self@.items,slot);
             let ghost ids=xs.map_values(|f:Fact|arm(f));
         }
         out.clear();
         let mut one = Evidence::Pending;
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             one==evidence(xs.take(j as int)),
-            self@==old(self)@,ordered(out@),out@.to_set()==t.data.flatten(ids.take(j as int)),
-            self.reads()==old(self).reads()+xs.take(j as int)
+            self@.items==old(self)@.items,ordered(out@),out@.to_set()==t.data.flatten(ids.take(j as int)),
+            self@.reads==old(self)@.reads+xs.take(j as int)
         ))]
         for j in 0..v.len() {
-            let item = self.entries.read(v[j]);
+            let item = self.read(v[j]);
             one = match item {
                 Fact::Publish(_, Datum::Value(x)) => {
                     extend_types(out, t.alternatives(&x.ty));
@@ -285,21 +403,15 @@ impl Index {
         one
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).valid(t),w.port is Write,
-        ensures final(self).valid(t),old(self)@==final(self)@,out==covers_write(old(self)@,t,shape,w)))]
-    fn fits(
-        &mut self,
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==fits(t,shape,selector,values@.to_set())))]
+    fn admits(
         pos: usize,
-        w: Access,
+        selector: Selector,
         t: &TypeTable,
         shape: Aggregate,
-        values: &mut Vec<Ty>,
+        values: &[Ty],
     ) -> bool {
-        let Port::Write(source) = w.port else {
-            unreachable!()
-        };
-        self.collect(source, t, values);
-        match (shape, w.property) {
+        match (shape, selector) {
             (
                 Aggregate::Array(e),
                 Selector::Member(Part::Data, Property::Item(_) | Property::Element),
@@ -330,112 +442,47 @@ impl Index {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),
-        ensures final(self).valid(t),old(self)@==final(self)@,out==permits(old(self)@,o,t,shape)))]
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires hash_map_inv(m),indexed(old(self)@.items,m@,t),
+        ensures old(self)@.items==final(self)@.items,out==permits(old(self)@.items,o,t,shape)))]
     fn permits_layout(
         &mut self,
+        m: &Positions,
         o: Object,
         t: &TypeTable,
         shape: Aggregate,
         values: &mut Vec<Ty>,
     ) -> bool {
-        let key = o.writers();
-        let n = lookup(&self.positions, key).len();
+        let v = lookup(m, o.writers());
         proof_decl! {
-            let ghost row=writes(old(self)@,o);
-            let ghost ix=offsets(self.positions@,key);
-            assert(index(t,self@,key,ix));
-            assert((|a:Fact|a.posts(t,key)) =~= (|a:Fact|a matches Fact::Site(w) && w.port is Write && w.object==o));
+            let ghost p=self@.items;
+            assert(index(t,p,o.writers(),v@));
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
-            self.valid(t),self@==old(self)@,n==row.len(),
-            forall |i:int| 0<=i<j ==> ((#[trigger] row[i]) matches Fact::Site(w) ==> covers_write(old(self)@,t,shape,w))
+            self@.items==p,
+            forall |i:int| 0<=i<j ==> (p[#[trigger] v@[i] as int] matches Fact::Site(w) && covers_write(p,t,shape,w))
         ))]
-        for j in 0..n {
-            proof_decl! {
-                let ghost indices=offsets(self.positions@,key);
-                assert(index(t,self@,key,indices));
-                self@.lemma_filter_contains_rev(|a:Fact|a.posts(t,key),row[j as int]);
-            }
-            let at = lookup(&self.positions, key)[j];
-            let Fact::Site(w) = self.entries.read(at) else {
+        for j in 0..v.len() {
+            proof_decl! { assert(v@.contains(v@[j as int])); }
+            let Fact::Site(w) = self.read(v[j]) else {
                 unreachable!()
             };
-            if !self.fits(j, w, t, shape, values) {
+            let Port::Write(source) = w.port else {
+                unreachable!()
+            };
+            self.gather(m, source, t, values);
+            if !Self::admits(j, w.property, t, shape, values) {
                 return false;
             }
         }
         proof_decl! {
-            assert forall |w:Access| #[trigger] self@.contains(Fact::Site(w)) && w.port is Write && w.object==o
-                implies covers_write(self@,t,shape,w) by {
-                self@.lemma_filter_contains(|a:Fact|a.posts(t,key),self@.index_of(Fact::Site(w)));
-                let k=row.index_of(Fact::Site(w));
+            assert forall |w:Access| #[trigger] p.contains(Fact::Site(w)) && w.port is Write && w.object==o
+                implies covers_write(p,t,shape,w) by {
+                let i=p.index_of(Fact::Site(w)) as usize;
+                assert(v@.contains(i));
+                let k=v@.index_of(i);
             }
         }
         true
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).valid(t),old(checks).exact(old(self)@,t),
-        ensures final(self).valid(t),final(checks).exact(final(self)@,t),old(self)@==final(self)@,out==safe(old(self)@,slot,t,*shape)))]
-    pub(super) fn supports(
-        &mut self,
-        slot: Slot,
-        t: &TypeTable,
-        shape: &Storage,
-        checks: &mut Checks,
-    ) -> bool {
-        let Storage::Fixed(layout) = shape else {
-            return true;
-        };
-        let key = (slot.0, 0);
-        let n = lookup(&self.positions, key).len();
-        proof_decl! { let ghost row=self.published(slot); self.column_order(t,slot,offsets(self.positions@,key)); }
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant
-            self.valid(t),self@==old(self)@,n==row.len(),checks.exact(self@,t),
-            forall |i:int| 0<=i<j ==> valid_origin(old(self)@,#[trigger] row[i],t,*layout)
-        ))]
-        for j in 0..n {
-            proof_decl! {
-                self.column_order(t,slot,offsets(self.positions@,key));
-                self@.lemma_filter_contains_rev(|f:Fact|f matches Fact::Publish(r,_) && r==slot,row[j as int]);
-            }
-            let at = lookup(&self.positions, key)[j];
-            if let Fact::Publish(_, Datum::Value(v)) = self.entries.read(at) {
-                let o = match v.origin {
-                    Provenance::Object(id) => Object::Local(id),
-                    Provenance::Open => Object::Exposed,
-                    _ => continue,
-                };
-                let lane = o.writers();
-                if let Some((saved, ok)) = checks.known.get(&lane) {
-                    if saved == layout {
-                        if !*ok {
-                            return false;
-                        }
-                        continue;
-                    }
-                }
-                let ok = self.permits_layout(o, t, *layout, &mut checks.arms);
-                checks.known.insert(lane, (*layout, ok));
-                if !ok {
-                    return false;
-                }
-            }
-        }
-        true
-    }
-    #[cfg(test)]
-    pub(super) fn column(&self, i: Slot, side: u64) -> impl Iterator<Item = Fact> + '_ {
-        lookup(&self.positions, (i.0, side))
-            .iter()
-            .map(|&j| self.entries.at(j))
-    }
-    #[cfg(test)]
-    pub(super) fn accesses(&self) -> impl Iterator<Item = Access> + '_ {
-        self.entries.iter().filter_map(|f| match f {
-            Fact::Site(a) => Some(a),
-            _ => None,
-        })
     }
 }
 

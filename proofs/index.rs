@@ -92,6 +92,12 @@ pub(super) open spec fn arm(f:Fact)->Ty {
             match v[0] {Fact::Publish(_,Datum::Value(x))=>Evidence::One(x),_=>Evidence::Mixed}
         } else {Evidence::Mixed}
     }
+pub(super) open spec fn selection(log:Row,i:Slot,t:&TypeTable,n:Need,free:Seq<bool>,out:crate::types::Decision,kept:bool)->bool {
+    &&& safe(log,i,t,out.storage.present)
+    &&& exists |s:Seq<Ty>,d:crate::types::Decision|
+        #[trigger] t.decided(s,n,free,d) && s.to_set()==alternatives(log,i,t) &&
+        kept==safe(log,i,t,d.storage.present) && out==if kept {d} else {t.general(n,d)}
+}
 pub(super) open spec fn safe(log:Row,i:Slot,t:&TypeTable,storage:Storage)->bool {
     storage matches Storage::Fixed(shape) ==> (
     forall |v:Value,w:Access| #[trigger] published(log,i).contains(Fact::Publish(i,Datum::Value(v)))
@@ -107,23 +113,23 @@ spec fn valid_origin(log:Row,a:Fact,t:&TypeTable,shape:Aggregate)->bool {
 }
 pub(super) open spec fn covers_write(log:Row,t:&TypeTable,shape:Aggregate,w:Access)->bool {
     use crate::property::{Selector,Part,Property};
-    let fits=|ty:Ty| exists |s:Seq<Ty>| s.to_set()==alternatives(log,w.at(),t) && #[trigger] t.accepts(ty,s);
+    fits(t,shape,w.property,alternatives(log,w.at(),t))
+}
+pub(super) open spec fn fits(t:&TypeTable,shape:Aggregate,selector:Selector,values:Set<Ty>)->bool {
+    let fits=|ty:Ty| t.admits_set(ty,values);
     match shape {
-        Aggregate::Array(e)=>w.property matches Selector::Member(Part::Data,Property::Item(_) | Property::Element) && fits(e),
-        Aggregate::Tuple(r)=>w.property matches Selector::Member(Part::Data,Property::Item(j)) &&
+        Aggregate::Array(e)=>selector matches Selector::Member(Part::Data,Property::Item(_) | Property::Element) && fits(e),
+        Aggregate::Tuple(r)=>selector matches Selector::Member(Part::Data,Property::Item(j)) &&
             j<t.members(r).len() && fits(t.members(r)[j as int]),
         Aggregate::Record(p)=>exists |f:crate::ObjectProp| #[trigger] t.data.props(p).contains(f) &&
-            w.property==Selector::Member(Part::Data,Property::Field(f.name)) && fits(f.ty),
+            selector==Selector::Member(Part::Data,Property::Field(f.name)) && fits(f.ty),
     }
-}
-spec fn writes(log:Row,o:Object)->Row {
-    log.filter(|f:Fact| f matches Fact::Site(w) && w.port is Write && w.object==o)
 }
 pub(super) closed spec fn permits(log:Row,o:Object,t:&TypeTable,shape:Aggregate)->bool {
     forall |w:Access| #[trigger] log.contains(Fact::Site(w)) && w.port is Write && w.object==o ==> covers_write(log,t,shape,w)
 }
 impl Checks {
-    pub(super) open spec fn exact(self,log:Row,t:&TypeTable)->bool {
+    pub(super) closed spec fn exact(self,log:Row,t:&TypeTable)->bool {
         hash_map_inv(&self.known) && forall |o:Object| self.known@.contains_key(#[trigger] o.writers()) ==> {
             let (shape,ok)=self.known@[o.writers()];
             ok == permits(log,o,t,shape)
@@ -134,13 +140,6 @@ pub(super) open spec fn alternatives(log:Row,i:Slot,t:&TypeTable)->Set<Ty> {
     t.data.flatten(published(log,i).map_values(|f:Fact|arm(f)))
 }
 impl Index {
-    pub(super) open spec fn published(self,i:Slot)->Row {
-        published(self@,i)
-    }
-    pub(super) open spec fn alternatives(self,i:Slot,t:&TypeTable)->Set<Ty> {
-        alternatives(self@,i,t)
-    }
-
     pub(super) closed spec fn valid(self,t:&TypeTable)->bool {
         self@.no_duplicates() && hash_map_inv(&self.positions) && indexed(self@,self.positions@,t)
     }
@@ -155,13 +154,6 @@ impl Index {
         &&& if fresh {visited->Some_0==out.len() && r.size()<=q.size()+out.len()+unary(a)} else {r==q}
 
         &&& z.probes()==self.probes()+1 && z.reads()==self.reads()+out
-    }
-    proof fn column_order(self,t:&TypeTable,i:Slot,x:List)
-        requires self.valid(t),x==offsets(self.positions@,(i.0,0))
-        ensures sorted(self@,x), x.map_values(|k:usize|self@[k as int])==self@.filter(|f:Fact|f matches Fact::Publish(r,_) && r==i)
-    {
-        assert(index(t,self@,(i.0,0),x));
-        assert((|f:Fact|f.posts(t,(i.0,0))) =~= (|f:Fact|f matches Fact::Publish(r,_) && r==i));
     }
     proof fn update(self,z:Self,a:Fact,mid:Posts,t:&TypeTable)
         requires self.valid(t),z@==self@.push(a),hash_map_inv(&z.positions),!self@.contains(a),

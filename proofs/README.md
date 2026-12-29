@@ -72,6 +72,7 @@ One insertion log stores all facts. Register and member indexes hold offsets int
 | [WIT field names](names.rs) | R3 | `wit_field` interns the guest spelling of each wire key. [Argument expansion](arguments.rs) writes each field on its own object at that key. The SDK and ABI use the same case conversion. | The interner preserves UTF-8 bytes. The WIT visitor supplies the declared names and types. |
 | [Argument admission](arguments.rs) | R3 | Every parameter enters one ordered call. Every union arm flows into its parent. Each list, tuple and record has a fresh identity and receives its own children. [WIT options](unions.rs) include null. [Omitted arguments](agenda.rs) receive undefined. | Starts with normalized parameter types and an empty adapter. The type table supplies complete fields in declaration order. |
 | [Batch closure](transfer.rs) | R3 | `Transfer::finish` computes the unique least fixed point of the [interaction rules](fact.rs). Extending a closed answer gives the same answer as starting with both batches. More inputs cannot remove facts. A region with no seeds or first incoming derivation stays unchanged. | Every set of identities containing the inputs contains the result. Requires a closed graph and stable interning. The driver must provide all input facts. |
+| [Transitive exclusions](dependencies.rs) | R3 | The remaining choices form the greatest subset of the initial permissions closed under all requirements. A cycle survives if all its reachable prerequisites survive. | Each client must supply all edges and initial exclusions. |
 | [Direct specialization](specialize.rs) | R3 | The [greatest allocation-free subgraph](sharing.rs) controls reuse. Each complete dispatch names the declared callee. A shared frame requires the same caller and binding or a recursive identity. Eligible adjacent calls agree. Only quota or ID exhaustion permits a guarded plan. | Takes resolved direct calls and explicit allocation sites. HIR coverage and the guarded MIR path are open. |
 | [Call bindings](relations.rs) | R3 | `Invocation::bind` installs the entire call relation, including the receiver, fixed prefix, omitted arguments, spread and rest rows, result, exception and escape. Each effect adds exactly one fact to the queue. `InstanceId::compose` agrees with direct evaluation through any pair of endpoint mappings. | The caller supplies a well-formed summary and initial export arguments. |
 | [Program closure](kernel.rs) | R3 | For resolved direct summaries, `Kernel::close` instantiates each planned body with fresh registers and object identities, adds all call effects under their chosen bindings and computes their least closure. Exhausting the context budget or ID space requires guarded execution. | The driver assigns a template to each root. Each WIT adapter owns its contract. HIR traversal and guarded execution remain open. |
@@ -130,6 +131,7 @@ These are checks on the named operations. The last column names the contract exp
 | `Summary::adapt` | Cross arguments, reverse a union copy, omit an arm, write on the child or return the wrong result | Argument admission |
 | `TypeTable::wit_option`, `Dispatch::submit` | Exchange null and undefined | Argument admission |
 | `Frames::expand` | Reuse another caller's target, drop a call, guard after the last call or skip the dispatch charge | Direct specialization and frame allocation |
+| `Dependencies::greatest` | Skip a parent, requeue a child or rule out an entire cycle without a conflict | Transitive exclusions |
 | `reusable` | Ignore a callee's allocation, double an incoming edge or refuse all sharing | Direct specialization and frame allocation |
 | `Summary::instantiate` | Route an output to its source or skip an effect | Call bindings |
 | `Invocation::bind` | Skip an argument, bind both endpoints to the caller or exchange exception and escape | Call bindings |
@@ -147,7 +149,7 @@ These are checks on the named operations. The last column names the contract exp
 | `Dispatch::submit` | Watch the wrong return row or omit its element read | Root decisions |
 | `Index::collect` | Retain alternatives from the previous result or collapse two identities into one | Root decisions |
 | `Index::supports` | Skip a write, accept an unrestricted key for a fixed array or reuse the verdict for a different object or layout | Mutable storage |
-| `Transfer::select` | Keep a conflicting layout or box a compatible one | Mutable storage |
+| `Index::select` | Keep a conflicting layout or box a compatible one | Mutable storage |
 | `Transfer::plan` | Bypass the layout builder, lose absence or validation, substitute the first register or accept a different element type | Root decisions |
 | `TypeTable::literal_context` | Discard the unique match in a union | Literal context |
 | `Worklist::take` | Leave the head marked after removing it | Reader queue |

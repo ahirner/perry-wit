@@ -2,6 +2,7 @@
 mod agenda;
 mod arguments;
 mod body;
+mod dependencies;
 mod entries;
 mod events;
 mod fact;
