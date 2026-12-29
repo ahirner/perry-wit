@@ -343,7 +343,8 @@ spec fn binds(x:Seq<OriginId>,m:Fresh,g:usize,r:Reader,from:Seq<OriginId>,a:Modu
         let v=#[trigger] y[j];
         match a.source@.get(from[j].0) {
             Some(root)=>b.names(s,c,g,root,v),
-            None=>m.get((r.0.0,r.1,(j-args.len()) as usize))==Some(v),
+            None=>m.get((r.0.0,r.1,(j-args.len()) as usize))==Some(v)
+                && s.same_producer(v,from[j]),
         }
     }
 }

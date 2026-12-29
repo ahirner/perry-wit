@@ -524,6 +524,11 @@ impl Tables {
             } else {
                 let key = (job.0.0, job.1, i - callee.formals);
                 if let Some(&z) = self.created.get(&key) {
+                    proof_decl! {
+                        if self.store.knows(z) && z.0.0==u32::MAX && o.0.0!=u32::MAX {
+                            assert(self.store.same_producer(z,o));
+                        }
+                    }
                     z
                 } else {
                     let z = self.store.fresh(o)?;

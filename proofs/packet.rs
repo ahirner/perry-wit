@@ -172,6 +172,9 @@ spec fn indexed(m:Atoms)->bool {
 impl Store {
     pub(super) open spec fn knows(self,o:OriginId)->bool {o.0.0!=u32::MAX || o.0.1<self.source@.len()}
     pub(super) open spec fn home(self,o:OriginId)->OriginId {if o.0.0==u32::MAX { self.source@[o.0.1 as int] } else {o}}
+    pub(super) open spec fn same_producer(self,left:OriginId,right:OriginId)->bool {
+        self.knows(left) && self.knows(right) && self.home(left)==self.home(right)
+    }
     pub(super) closed spec fn valid(self)->bool {hash_map_inv(&self.atoms) && indexed(self.atoms@)}
     pub(super) open spec fn extends(self,z:Self)->bool {
         self.source==z.source && self.atoms@.submap_of(z.atoms@) && z.valid()
