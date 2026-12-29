@@ -127,6 +127,7 @@ impl<'a> Layouts<'a> {
     fn group(&mut self, body: Body) -> Result<TypeHandle> {
         let ctx = self.ctx;
         match body {
+            Body::List(items) => Ok(ArrayType::get(ctx, self.alternatives(&items)?).into()),
             Body::Cases(cases) => {
                 let mut variants = Vec::with_capacity(cases.len());
                 for (tag, payload) in cases {

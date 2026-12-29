@@ -49,6 +49,7 @@ impl TypeTable {
     spec fn combination(&self,k:Class,s:Seq<Ty>,free:Seq<bool>,body:Body)->bool {
         exists |r:Seq<PropertiesId>,c:Seq<Primitive>,f:Seq<FuncIdentity>|
             #[trigger] self.collected(k,s,r,c,f) && match body {
+                Body::List(_)=>false,
                 Body::Functions(v)=>k is Callable && f==v@,
                 Body::Values(a,v)=>c==a@ && self.product(r,v) &&
                     (k is Tagged || (k is Record && !self.distinct_tags(r,free))),

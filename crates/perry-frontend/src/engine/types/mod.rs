@@ -129,6 +129,14 @@ impl TypeTable {
     pub(crate) fn array(&mut self, element: Ty) -> Ty {
         self.intern_kind(TyKind::Array(element))
     }
+    pub(crate) fn list_literal(&mut self) -> Ty {
+        self.intern_kind(TyKind::ListLiteral)
+    }
+    pub(crate) fn record_literal(&mut self, fields: &[ObjectProp]) -> Ty {
+        let keys = self.intern_properties(fields);
+        self.intern_kind(TyKind::RecordLiteral(keys))
+    }
+
     pub(crate) fn promise(&mut self, inner: Ty) -> Ty {
         self.promise_rejecting(inner, Ty::BOXED_REASON)
     }

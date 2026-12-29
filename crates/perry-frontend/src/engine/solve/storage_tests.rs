@@ -151,6 +151,64 @@ fn list_validation_uses_the_returned_alias_after_wrapper_writes() {
 }
 
 #[test]
+fn literal_storage_follows_the_writes_on_each_returned_object() {
+    use perry_mir::{RecordType, SignatureType, site::Operation};
+    let mut resolve = wit_parser::Resolve::default();
+    let pkg = resolve
+        .push_str(
+            "rows.wit",
+            r#"
+        package test:rows;
+        world rows {
+            record row { name: string }
+            export direct: func() -> row;
+            export changed: func() -> row;
+            export untouched: func() -> row;
+        }
+    "#,
+        )
+        .unwrap();
+    let world = resolve.packages[pkg].worlds["rows"];
+    let mut wit = perry_input::wit::WorldTypes::default();
+    wit.merge_types_from(&resolve, world);
+    let src = r#"
+        function make() { return { name: 'one' }; }
+        function change(p: any) { p.name = 1; }
+        export function direct() { return make(); }
+        export function changed() { const r = make(); change(r); return r; }
+        export function untouched() { const r = make(); change(make()); return r; }
+    "#;
+    let options = Default::default();
+    let input =
+        perry_input::prepare(src, "rows.ts", &options, &wit, Some((&resolve, world))).unwrap();
+    let ctx = Context::new();
+    let mut types = TypeTable::new(&ctx);
+    let mut program = Program::new(&ctx, &input.source.bodies, &mut types);
+    let mut graph = Kernel::default();
+    let roots = program
+        .seed(&mut graph, input.exports, input.source.resources)
+        .unwrap();
+    let kernel::Closure::Specialized(frames) = program.close(&mut graph).unwrap() else {
+        panic!()
+    };
+    assert_eq!(roots.len(), 3);
+    let direct = frames[1].result.storage;
+    let row = perry_mir::typed::<RecordType>(&ctx, direct).expect("a single required field");
+    assert_eq!(
+        row.deref(&ctx).fields().unwrap(),
+        [("name".to_string(), SignatureType::String.canonical(&ctx))]
+    );
+    assert_ne!(frames[2].result.storage, direct);
+    assert_eq!(frames[3].result.storage, direct);
+    for (i, p) in frames.iter().enumerate().take(4).skip(1) {
+        assert!(matches!(p.result.route, Route::Validate(_)));
+        assert!(
+            matches!(p.result.operation,Operation::Alias(slot) if slot==InstanceId(i as u32).resolve(crate::engine::relation::Place::Result))
+        );
+    }
+}
+
+#[test]
 fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
     use super::root::Conversion;
     use crate::engine::types::Access;

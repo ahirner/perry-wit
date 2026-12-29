@@ -34,6 +34,7 @@ pub(crate) enum Storage {
 }
 
 pub(crate) enum Body {
+    List(Vec<Ty>),
     Values(Vec<Primitive>, Record),
     Cases(Vec<Branch>),
     Functions(Vec<FuncIdentity>),

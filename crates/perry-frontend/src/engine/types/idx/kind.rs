@@ -40,6 +40,8 @@ pub(crate) enum TyKind {
     },
     TypeVar(TypeName),
     Array(Ty),
+    ListLiteral,
+    RecordLiteral(PropertiesId),
     /// An unknown thrown value whose exception owner already holds its boxed representation.
     BoxedReason,
     /// Fulfillment value and rejection reason.

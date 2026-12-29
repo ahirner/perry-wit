@@ -92,7 +92,7 @@ pub(super) fn summarize(
             let items = body.register();
             body.rest = Some(items);
             body.effects
-                .push(Effect::Allocate(at, types.array(Ty::BOTTOM)));
+                .push(Effect::Allocate(at, types.list_literal()));
             body.member(at, Key::Fixed(Property::Element), Port::Write(items));
         } else {
             body.parameters.push(at);
@@ -268,9 +268,13 @@ impl Input<'_, '_> {
             }
             _ => self.types.literal_context(target, &[]),
         };
-        let obj = self.body.fresh(self.types.object(&[], None));
-        for (i, (name, value)) in fields.enumerate() {
-            let key = self.types.intern_name(name);
+        let keys = fields
+            .clone()
+            .map(|(name, _)| self.types.property(name, Ty::BOTTOM, false))
+            .collect::<Vec<_>>();
+        let obj = self.body.fresh(self.types.record_literal(&keys));
+        for (i, (field, (_, value))) in keys.iter().zip(fields).enumerate() {
+            let key = field.name;
             let request = context
                 .and_then(|p| self.types.matching_field(p, i, key))
                 .map_or(Ty::OPEN, |(_, field)| field.ty);
@@ -320,7 +324,7 @@ impl Input<'_, '_> {
                 unimplemented!("project a constructor call")
             }
             Expr::Array(items, _) => {
-                let list = self.body.fresh(self.types.array(Ty::BOTTOM));
+                let list = self.body.fresh(self.types.list_literal());
                 for (i, item) in items.iter().enumerate() {
                     let value = self.expr(item)?;
                     self.body
@@ -329,7 +333,7 @@ impl Input<'_, '_> {
                 return Ok(list);
             }
             Expr::ArraySpread(items) => {
-                let list = self.body.fresh(self.types.array(Ty::BOTTOM));
+                let list = self.body.fresh(self.types.list_literal());
                 let mut fixed = true;
                 for (i, item) in items.iter().enumerate() {
                     let value = match item {
