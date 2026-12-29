@@ -29,6 +29,7 @@ pub enum Payload {
 pub enum Packing {
     Alias,
     RecoverInteger(Movement),
+    Open(Movement, Option<TypeHandle>),
     Dynamic,
     Change {
         from: Carrier<TypeHandle>,
@@ -52,28 +53,6 @@ pub trait Layouts: Description {
 }
 
 impl Movement {
-    /// A dynamic property read can recover a proved scalar without
-    /// reconstructing an object that might still have live aliases.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.is_some()==self.opens(*types),
-        out matches Some(h) ==> h==if self.target==types.integer{types.number}else{self.target}))]
-    pub fn scalar_transport(
-        self,
-        layouts: &impl Layouts,
-        types: &RegisterTypes,
-    ) -> Option<TypeHandle> {
-        if self.source != types.dynamic || self.target == types.dynamic {
-            return None;
-        }
-        let h = layouts.carrier(self.target).present;
-        if self.target == types.integer {
-            Some(types.number)
-        } else if h == types.number || h == types.string || h == types.boolean {
-            Some(self.target)
-        } else {
-            None
-        }
-    }
-
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures self.reads(*layouts,*types,*access,out)))]
     pub fn reading<T>(
         self,
@@ -81,7 +60,17 @@ impl Movement {
         types: &RegisterTypes,
         access: &crate::site::Access<T>,
     ) -> Option<Packing> {
-        if matches!(access, crate::site::Access::Direct)
+        if self.source == types.dynamic
+            && self.target != types.dynamic
+            && self.target != types.never
+        {
+            let number = if self.target == types.integer {
+                Some(types.number)
+            } else {
+                None
+            };
+            Some(Packing::Open(self, number))
+        } else if matches!(access, crate::site::Access::Direct)
             && self.source == types.number
             && self.target == types.integer
             && self.source != self.target
@@ -141,6 +130,7 @@ use std::marker::Sized as Operand;
 
 pub enum Step {
     Graph(TypeHandle),
+    Open(TypeHandle, Option<TypeHandle>),
     Float(TypeHandle),
     Integer(TypeHandle),
     View(TypeHandle),
@@ -235,6 +225,9 @@ impl Packing {
     pub fn write<W: Write>(self, mut w: W, v: W::Value, target: TypeHandle) -> Option<W::Value> {
         #[cfg(verus_keep_ghost)]
         proof! { reveal_with_fuel(Bits::read,3); }
+        if let Self::Open(_, number) = self {
+            return Some(w.apply(Step::Open(target, number), v));
+        }
         if let Self::RecoverInteger(_) = self {
             return Some(w.apply(Step::Integer(target), v));
         }

@@ -135,6 +135,18 @@ impl Write for Builder<'_> {
         let block = self.block;
         let v = v?;
         Ok(match op {
+            Step::Open(t, number) => {
+                let value = put(
+                    block,
+                    mir::JsonDecodeOp::new(ctx, v, number.unwrap_or(t)),
+                    ctx,
+                );
+                if number.is_some() {
+                    cast(block, ctx, value, t)
+                } else {
+                    value
+                }
+            }
             Step::Graph(_) => put(block, mir::JsonBoxOp::new(ctx, v), ctx),
             Step::Extend(t) => put(block, mir::OptionalCastOp::new(ctx, v, t), ctx),
             Step::Map {

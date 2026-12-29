@@ -6,31 +6,12 @@ use crate::engine::{
 };
 use perry_mir::{
     self as mir, Intrinsic as I,
-    movement::Movement,
     site::{Operation, Sequence},
 };
 use perry_wit_diagnostics::Result;
-use pliron::{
-    context::Context,
-    op::Op,
-    r#type::{TypeHandle, Typed},
-    value::Value,
-};
+use pliron::{context::Context, op::Op, value::Value};
 
 impl Code<'_> {
-    pub(super) fn project(self, ctx: &mut Context, v: Value, t: TypeHandle) -> Result<Value> {
-        let edge = Movement {
-            source: v.get_type(ctx),
-            target: t,
-        };
-        if let Some(h) = edge.scalar_transport(ctx, self.types) {
-            let x = put(self.block, mir::JsonDecodeOp::new(ctx, v, h), ctx);
-            Ok(self.cast(ctx, x, t))
-        } else {
-            self.adapt(ctx, v, t)
-        }
-    }
-
     pub(super) fn effect(self, ctx: &mut Context, kind: I, args: Vec<Value>) {
         mir::IntrinsicOp::new(ctx, kind, args)
             .get_operation()

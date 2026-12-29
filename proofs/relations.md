@@ -162,6 +162,8 @@ An empty element row is pending. A mixed row has no single-element witness. A di
 
 For a copy from S to T, every sentinel in S must survive in T. A dynamic box can also carry them. A present payload may keep its handle, widen an i32 to an exact number, retain its pointer under a compatible view, enter the corresponding case with its original payload or keep its identity in a dynamic box. The empty payload imposes no obligation. A plain copy has no license to test a type assertion and throw. If none of these movements exists, emission needs a more general plan.
 
+Reading a property can expose a value stored behind a dynamic handle. If the read establishes a concrete representation, opening the handle must preserve the observable payload, including any allocation identity. This relies on a matching native descriptor for a shared reference. It does not authorize reconstruction of a mutable object from unrelated data.
+
 ## From HIR to edges
 
 A summary orders assignments, observations, calls and control transfers. Data effects and binding links supply the seeds for the local dataflow graph. Reading the original sequence with a frame plan preserves each position. The call at ordinal j uses target j of this frame and borrows its original arguments.

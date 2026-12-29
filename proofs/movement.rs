@@ -86,6 +86,10 @@ impl Step {
     pub open spec fn perform(self,x:Image)->Image {
         if x.bits is Bypass {x} else { match self {
             Step::Graph(ty)=>Image{ty,bits:Bits::Graph(Box::new(x.bits))},
+            Step::Open(ty,n)=>Image{ty,bits:match x.bits {
+                Bits::Graph(v)=>match (*v,n) { (Bits::Float(i),Some(_))=>Bits::Small(i),_=>*v },
+                _=>Bits::Fault,
+            }},
             Step::Float(ty)=>Image{ty,bits:x.bits.promote()},
             Step::Integer(ty)=>Image{ty,bits:match x.bits {Bits::Float(n)=>Bits::Small(n), _=>Bits::Fault}},
             Step::View(ty)|Step::Wrap(ty)|Step::Extend(ty)=>Image{ty,..x},
@@ -101,9 +105,11 @@ impl Step {
 }
 impl Packing {
     pub closed spec fn admits(self,x:Image,target:TypeHandle)->bool {
-        &&& x.bits is Small || x.bits is Token || x.bits is Missing || self is RecoverInteger
+        &&& x.bits is Small || x.bits is Token || x.bits is Missing || self is RecoverInteger || self is Open
         &&& match self {
             Packing::Alias=>x.ty==target,
+            Packing::Open(m,n)=>x.ty==m.source && target==m.target && (x.bits matches Bits::Graph(v) &&
+                (if n is Some {(*v) is Small || (*v) is Float} else {(*v) !is Fault && (*v) !is Bypass})),
             Packing::RecoverInteger(m)=>x.ty==m.source && target==m.target && x.bits is Float,
             Packing::Dynamic=>true,
             Packing::Change{from,into,payload}=>{
@@ -128,6 +134,7 @@ impl Packing {
         &&& match self {
             Packing::Alias=>x==z,
             Packing::RecoverInteger(_)=>z.bits is Small,
+            Packing::Open(_,n)=>x.bits matches Bits::Graph(v) && if n is Some {z.bits is Small} else {z.bits==*v},
             Packing::Dynamic=>z.bits is Graph,
             Packing::Change{from,into,payload}=>if x.bits is Missing {z.bits==x.bits} else {match payload {
                 Payload::Inject{case,payload:b}=>z.bits matches Bits::Case(i,t,_) && i==case && t==b,
@@ -181,7 +188,8 @@ impl Movement {
     /// A read may know more than the slot shared by all writers.
     pub open spec fn reads<L:Description,T>(self,l:L,r:RegisterTypes,a:crate::site::Access<T>,p:Option<Packing>)->bool {
         if self.opens(r) {
-            p matches Some(k) && (forall |x:Image| #[trigger] k.admits(x,self.target) <==>
+            &&& p==Some(Packing::Open(self,if self.target==r.integer{Some(r.number)}else{None}))
+            &&& p matches Some(k) && (forall |x:Image| #[trigger] k.admits(x,self.target) <==>
                 x.ty==self.source && (x.bits matches Bits::Graph(v) &&
                     (if self.target==r.integer {(*v) is Small || (*v) is Float} else {(*v) !is Fault && (*v) !is Bypass})))
         } else if a is Direct && self.source==r.number && self.target==r.integer && self.source!=self.target {
@@ -206,7 +214,7 @@ impl Movement {
         let b=t.present;
         match x {
             None=>f.absent.le(t.absent) ==> forall |p:Payload| !#[trigger] p.carries(l,r,a,b),
-            Some(Packing::RecoverInteger(_))=>false,
+            Some(Packing::RecoverInteger(_)|Packing::Open(..))=>false,
             Some(Packing::Dynamic)=>self.target==r.dynamic,
             Some(Packing::Change{from,into,payload})=>from==f && into==t && f.absent.le(t.absent) && payload.carries(l,r,a,b),
             _=>true,

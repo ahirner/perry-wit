@@ -217,7 +217,9 @@ impl Write for Mapping<'_, '_, '_> {
                     Some((ty, v.scalar()?)),
                 )?))
             }
-            Step::Map { .. } => Err(Diagnostic::internal("nested optional movement")),
+            Step::Open(..) | Step::Map { .. } => {
+                Err(Diagnostic::internal("invalid optional payload movement"))
+            }
         }
     }
 }
