@@ -1,4 +1,4 @@
-use crate::domain::Values;
+use crate::{domain::Values,law::Order};
 verus! {
 broadcast use {vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_push_map_commute, Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_take_len};
 impl Need {
@@ -57,6 +57,31 @@ impl TypeTable {
                     a@.len()==r.len() && self.distinct_arms(r,a@),
             }
     }
+    pub(crate) open spec fn permits_access(self,s:Seq<Ty>,need:Need,v:Values,a:Access)->bool {
+        &&& (a is Pending)==(v==Values::EMPTY && need !is Wit)
+        &&& need.boundary(a)
+        &&& (a is Guard)==(need matches Need::Guest(t) && v!=Values::EMPTY && !self.accepts(t,s))
+        &&& (a matches Access::Guard(t) ==> need==Need::Guest(t))
+    }
+    pub(crate) open spec fn authorizes(self,s:Seq<Ty>,need:Need,a:Access)->bool {
+        exists |v:Values| #[trigger] self.permits_access(s,need,v,a) && self.envelope(s,v)
+    }
+    pub(crate) proof fn recheck(self,s:Seq<Ty>,r:Seq<Ty>,old:Need,d:Decision,n:Need,a:Access)
+        requires self.decided(s,old,d),s.to_set()==r.to_set(),self.authorizes(r,n,a)
+        ensures self.decided(s,n,Decision{access:a,..d})
+    {
+        broadcast use Seq::<_>::to_set_ensures;
+        let x=choose |v:Values| #[trigger] self.picks(s,old,v,d);
+        let y=choose |v:Values| #[trigger] self.permits_access(r,n,v,a) && self.envelope(r,v);
+        x.ordered(y,x);
+        y.ordered(x,y);
+        s.to_set_ensures();r.to_set_ensures();
+        assert forall |t:Ty| #[trigger] s.contains(t) implies r.contains(t) by {assert(s.to_set().contains(t));}
+        assert forall |t:Ty| #[trigger] r.contains(t) implies s.contains(t) by {assert(r.to_set().contains(t));}
+        assert(x.le(y));assert(y.le(x));
+        assert(x==y);
+        assert(self.picks(s,n,x,Decision{access:a,..d}));
+    }
     pub(crate) open spec fn decided(self,s:Seq<Ty>,need:Need,out:Decision)->bool {
         &&& exists |v:Values| #[trigger] self.picks(s,need,v,out)
         &&& need.boundary(out.access)
@@ -68,10 +93,7 @@ impl TypeTable {
         let r=b.refinement;
         let single=c !is Scalar && c !is Dynamic && c !is Open && c !is Callable && c !is Tagged && r.is_some();
         &&& self.envelope(s,v)
-        &&& (out.access is Pending)==(v==Values::EMPTY && need !is Wit)
-        &&& need.boundary(out.access)
-        &&& (out.access is Guard)==(need matches Need::Guest(t) && v!=Values::EMPTY && !self.accepts(t,s))
-        &&& (out.access matches Access::Guard(t) ==> need==Need::Guest(t))
+        &&& self.permits_access(s,need,v,out.access)
         &&& v.reads(Values{present:v.present,absent:out.storage.absent,missing:false})
         &&& if v.present is Some && single {
             let m=self.registers;

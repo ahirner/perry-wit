@@ -111,12 +111,17 @@ pub(super) fn body(
     let mut regs = Registers::new(ctx, block, plan, summary)?;
     let mut boundary = super::boundary::Boundary::new(plan, dispatch.types);
     let adapter = matches!(function.entry, Entry::Adapter);
-    let arguments = if adapter {
-        &summary.calls[0].inputs.arguments
+    let count = if adapter {
+        summary.calls[0].inputs.arguments.len()
     } else {
-        &summary.parameters
+        summary.arity as usize
     };
-    for (i, &r) in arguments.iter().enumerate() {
+    for i in 0..count {
+        let r = if adapter {
+            summary.calls[0].inputs.arguments[i]
+        } else {
+            i as u32
+        };
         let v = block.deref(ctx).get_argument(i);
         let param = if plan.boundary.is_some() {
             boundary.cross(block, ctx, v, Wire::Parameter(i))?

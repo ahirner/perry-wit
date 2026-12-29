@@ -23,7 +23,7 @@ impl Kernel {
         let a=b.calls@[j as int].inputs;
         match self.rows.target(d.types,InstanceId(i),b.calls@[j as int]) {
             None=>None,
-            Some(k)=>Some((k,Seq::new(d.code@[k.0 as int].parameters@.len(),|r:int|
+            Some(k)=>Some((k,Seq::new(d.code@[k.0 as int].arity as nat,|r:int|
                 if r<a.arguments@.len() { self.formal(i,a.arguments@[r]) }
                 else if a.spread.is_some() { None } else { Some(crate::Ty::VOID) })))
         }
@@ -33,7 +33,7 @@ impl Kernel {
         let (i,j)=s;
         if !d.assigned(i,j) {None} else {
             let call=d.at(i as int,j as int);
-            Some((call.template,Seq::new(call.body.parameters@.len(),|r:int|
+            Some((call.template,Seq::new(call.body.arity as nat,|r:int|
                 match call.position(r as usize).1 {
                     crate::agenda::Actual::Value(k)=>self.formal(call.caller.0,k),
                     crate::agenda::Actual::Omitted=>Some(crate::Ty::VOID),

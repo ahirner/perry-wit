@@ -490,21 +490,39 @@ impl Index {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).valid(t),old(checks).current(*old(self),t),old(render).sealed(t,old(checks).book()),
+        prior matches Some(a) ==> a.source==slot && a.authorized::<I>(old(self)@,t),
         ensures old(self).same(*final(self)),final(checks).current(*final(self),t),
             out is Ok ==> final(render).sealed(t,final(checks).book()),
-            out matches Ok((e,plan,kept)) ==> e==evidence(published(old(self)@,slot)) && chooses::<I>(old(self)@,slot,t,need,plan,kept)
+            out matches Ok((_,v)) ==> (prior matches Some(a) ==> v.site.storage==a.site.storage),
+            out matches Ok((e,plan)) ==> e==evidence(published(old(self)@,slot)) && chooses::<I>(old(self)@,slot,t,need,plan,plan.kept)
     ))]
     pub(super) fn select<I: Interner>(
         &mut self,
         slot: Slot,
         t: &TypeTable,
         need: Need,
+        prior: Option<&RegisterPlan>,
         checks: &mut Checks,
         render: &mut crate::engine::construction::Pool<I>,
-    ) -> Result<(Evidence, RegisterPlan, bool), I::Error> {
+    ) -> Result<(Evidence, RegisterPlan), I::Error> {
         let (value, _, content) = self
             .entries
             .gather(&self.positions, slot, t, &mut checks.arms);
+        if let Some(input) = prior {
+            let requested = t.authorization(&checks.arms, need);
+            let access = match need {
+                Need::Guest(ty) if !input.kept => perry_mir::site::Access::Guard(ty),
+                _ => requested,
+            };
+            let plan = RegisterPlan {
+                source: slot,
+                site: Site::at(input.site.storage, access),
+                addressing: input.addressing.share(),
+                ..*input
+            };
+            proof_decl! {input.pass::<I>(self@,t,need,checks.arms@,requested,plan);}
+            return Ok((value, plan));
+        }
         let mut d = t.decide(&checks.arms, need);
         proof_decl! {
             let ghost base=d;
@@ -572,12 +590,14 @@ impl Index {
         let handle = render.intern(t, checks.recipes(), &d.storage)?;
         let site = Site::at(handle, d.access);
         let plan = RegisterPlan {
+            source: slot,
+            kept,
             site,
             addressing,
             optional: d.storage.absent.is_some(),
         };
         proof_decl! { assert(chooses::<I>(p,slot,t,need,plan,kept)); }
-        Ok((value, plan, kept))
+        Ok((value, plan))
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).valid(t),old(checks).current(*old(self),t),

@@ -122,7 +122,7 @@ pub(super) closed spec fn connected(a:Summary,b:Summary,l:Vars,c:Summary,d:Summa
     &&& c.links@==a.links@+keys.map_values(|k:LocalId|Link{address:Address::Enclose(at,LocalIdx(k),l[k].imported),local:l[k].binding.slot,read:n[k].binding.uses.writes,write:true})
     &&& d.links@==b.links@+keys.map_values(|k:LocalId|{
         let v=n[k].binding;
-        Link{address:Address::Captured(b.parameters@[0],LocalIdx(k)),local:v.slot,read:v.uses.reads || v.uses.passes,write:v.uses.writes}
+        Link{address:Address::Captured(0,LocalIdx(k)),local:v.slot,read:v.uses.reads || v.uses.passes,write:v.uses.writes}
     })
     &&& l.dom()==m.dom()
     &&& forall |k| #[trigger] l.contains_key(k) ==> registered(l[k],m[k],n,keys,k,a.effects@.len() as u32,repeat)

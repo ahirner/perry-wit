@@ -213,7 +213,7 @@ pub(super) fn project_local(
 }
 
 #[cfg_attr(verus_keep_ghost,verus_spec(at=>
-    requires old(owner).requests@.len()<LOCAL_LIMIT,old(owner).effects@.len()<u32::MAX,old(child).parameters@.len()>0,
+    requires old(owner).requests@.len()<LOCAL_LIMIT,old(owner).effects@.len()<u32::MAX,old(child).arity>0,
         hash_map_inv(old(locals)),hash_map_inv(nested),available(captures@,old(locals)@,nested@),
     ensures at==old(owner).requests@.len(),final(owner).requests@==old(owner).requests@.push(Ty::OPEN),
         connected(*old(owner),*old(child),old(locals)@,*final(owner),*final(child),final(locals)@,nested@,captures@,ty,at,repeated),
@@ -230,7 +230,7 @@ pub(super) fn enclose(
 ) -> Register {
     let allocation = u32::try_from(owner.effects.len()).expect("effect limit");
     let at = owner.fresh(ty);
-    let env = child.parameters[0];
+    let env = 0;
     #[cfg_attr(verus_keep_ghost,verus_spec(invariant
         hash_map_inv(locals),
         connected(*old(owner),*old(child),old(locals)@,*owner,*child,locals@,nested@,captures@.take(i as int),ty,at,repeated)

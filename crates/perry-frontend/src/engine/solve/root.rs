@@ -29,6 +29,18 @@ pub(super) enum Addressing {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Addressing {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns *self))]
+    pub(super) fn share(&self) -> Self {
+        match self {
+            Self::Fields(names) => Self::Fields(names.clone()),
+            Self::Tuple(n) => Self::Tuple(*n),
+            Self::Array => Self::Array,
+            Self::Text => Self::Text,
+            Self::Undefined => Self::Undefined,
+            Self::General => Self::General,
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires current(old(dirs),t),ensures current(final(dirs),t),
         table(&*out,t.data.props(id))))]
     pub(super) fn declared(
@@ -108,6 +120,8 @@ impl Addressing {
 }
 
 pub(super) struct RegisterPlan {
+    pub(super) source: Slot,
+    pub(super) kept: bool,
     pub(super) site: Site,
     pub(super) optional: bool,
     pub(super) addressing: Addressing,
@@ -141,7 +155,7 @@ pub(super) enum Conversion {
 pub(super) struct FramePlan {
     pub(super) receiver: Option<crate::engine::relation::OriginId>,
     pub(super) owner: InstanceId,
-    pub(super) registers: Vec<RegisterPlan>,
+    pub(super) registers: Rc<Vec<RegisterPlan>>,
     pub(super) captures: Vec<perry_mir::capture::Capture>,
     pub(super) result: Instruction<Ty, Slot, ()>,
     pub(super) boundary: Option<(crate::engine::construction::Signature, Conversion)>,

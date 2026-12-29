@@ -76,6 +76,21 @@ impl TypeTable {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.permits_access(arms@,need,seen,out)))]
+    fn permission(&self, arms: &[Ty], seen: perry_mir::domain::Values, need: Need) -> Access {
+        match need {
+            Need::Wit(t) => Access::Validate(t),
+            _ if seen == perry_mir::domain::Values::EMPTY => Access::Pending,
+            Need::Guest(t) if !self.covers(t, arms) => Access::Guard(t),
+            _ => Access::Direct,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.authorizes(arms@,need,out)))]
+    pub(crate) fn authorization(&self, arms: &[Ty], need: Need) -> Access {
+        self.permission(arms, self.enclose(arms), need)
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.decided(arms@,need,out)))]
     pub(crate) fn decide(&self, arms: &[Ty], need: Need) -> Decision {
         let seen = self.enclose(arms);
@@ -107,12 +122,7 @@ impl TypeTable {
             present,
             absent: read.absent,
         };
-        let access = match need {
-            Need::Wit(t) => Access::Validate(t),
-            _ if seen == perry_mir::domain::Values::EMPTY => Access::Pending,
-            Need::Guest(t) if !self.covers(t, arms) => Access::Guard(t),
-            _ => Access::Direct,
-        };
+        let access = self.permission(arms, seen, need);
         proof_decl! { assert(self.picks(arms@,need,seen,Decision{storage,access})); }
         Decision { storage, access }
     }

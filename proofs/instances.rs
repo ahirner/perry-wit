@@ -40,9 +40,14 @@ impl Frames {
 }
 
 
-pub(super) type Shapes=Seq<Candidate>;
+pub(super) type Shapes=Seq<FramePlan>;
 type Rank=Seq<usize>;
-type Ports=Seq<crate::TypeHandle>;
+type Ports=(crate::TypeHandle,Seq<crate::TypeHandle>);
+impl FramePlan {
+    pub(super) open spec fn layout(self)->Ports {
+        (self.result.storage,self.registers@.map_values(|v:crate::root::RegisterPlan|v.site.storage))
+    }
+}
 type Partition=(u32,usize);
 pub(super) type Label=(u32,Ports,nat);
 pub(super) type Viewpoint=spec_fn(Seq<int>)->Option<Label>;
@@ -70,7 +75,7 @@ impl Image {
     }
     pub(super) open spec fn group(self,c:Rank,i:int)->Partition { (self.items@[i].template.0,c[i]) }
     pub(super) open spec fn key(self,a:Shapes,c:Rank,i:int)->(Partition,(Ports,Rank)){
-        (self.group(c,i),(a[i].ports@,self.items@[i].observation(c)))
+        (self.group(c,i),(a[i].layout(),self.items@[i].observation(c)))
     }
     pub(super) open spec fn canonical(self,a:Shapes,c:Rank)->bool {
         forall |i:int| 0<=i<c.len() ==> {
@@ -93,7 +98,7 @@ impl Image {
     pub(super) open spec fn trace(self,a:Shapes,i:int,w:Seq<int>)->Option<Label> decreases w.len() {
         if !live(a,i){None} else {
         let x=self.items@[i];
-        if w.len()==0 {Some((self.items@[i].template.0,a[i].ports@,x.calls@.len()))}
+        if w.len()==0 {Some((self.items@[i].template.0,a[i].layout(),x.calls@.len()))}
         else if 0<=w[0]<x.calls@.len() {self.trace(a,x.calls@[w[0]] as int,w.drop_first())}
         else {None}}
     }

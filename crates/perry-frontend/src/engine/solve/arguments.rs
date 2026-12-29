@@ -28,11 +28,10 @@ impl Summary {
                 v
             }
             None => {
-                let mut v = Vec::with_capacity(body.parameters.len());
+                let mut v = Vec::with_capacity(body.arity as usize);
                 #[cfg_attr(verus_keep_ghost, verus_spec(invariant v@==params(None,t,body).take(i as int)))]
-                for i in 0..body.parameters.len() {
-                    let k = body.parameters[i] as usize;
-                    let ty = body.requests[k];
+                for i in 0..body.arity as usize {
+                    let ty = body.requests[i];
                     v.push(if ty == Ty::OPEN { Ty::DYNAMIC } else { ty });
                     proof_decl! { assert(v@ =~= params(None,t,body).take(i+1)); }
                 }

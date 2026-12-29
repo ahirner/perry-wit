@@ -1,7 +1,12 @@
 use vstd::std_specs::hash::hash_map_inv;
 verus! {
+use pliron::r#type::TypeHandle;
 use crate::index::{published,evidence};
-pub(super) open spec fn heap(p:Seq<crate::fact::Fact>,s:Slot,t:&TypeTable)->Option<OriginId> {
+pub(super) type Key=(u32,Seq<Option<TypeHandle>>);
+type History=Seq<crate::fact::Fact>;
+type Aliases=Map<(u32,u32),Slot>;
+type Groups=Map<u32,Vec<InstanceId>>;
+pub(super) open spec fn heap(p:History,s:Slot,t:&TypeTable)->Option<OriginId> {
     match evidence(published(p,s)) {
         Evidence::One(Value {ty,origin:Provenance::Object(id)}) if t.form(ty) is RecordLiteral || t.form(ty) is ListLiteral=>Some(id),
         _=>None,
@@ -12,68 +17,112 @@ impl crate::instances::Frames {
         match self.links@.get(k) {Some(xs)=>xs@,None=>seq![]}
     }
 }
-impl Dispatch<'_> {
-    pub(super) open spec fn home(self,i:Slot)->Slot {
-        if self.frames.homes@.contains_key(i.0) {self.frames.homes@[i.0]} else {i}
-    }
-}
-pub(super) open spec fn projected(p:Seq<crate::fact::Fact>,d:&Dispatch,local:Slot,name:Option<OriginId>,result:Option<Demand>)->Slot {
-    let base=d.home(local);
-    match (result,heap(p,base,d.types)) {
-        (Some(x),Some(o))=>if Some(o)==name {x.slot} else {x.fields@.get(o.0).unwrap_or(base)},
-        _=>base,
-    }
-}
-pub(super) open spec fn children(p:Seq<crate::fact::Fact>,d:&Dispatch,name:Option<OriginId>,r:Option<Demand>,links:Seq<(OriginId,Slot)>)->Map<(u32,u32),Slot> {
-    links.fold_left(Map::empty(),|m:Map<(u32,u32),Slot>,e:(OriginId,Slot)| m.insert(e.0.0,projected(p,d,e.1,name,r)))
-}
 impl Context {
-    pub(super) open spec fn receives(self,p:Seq<crate::fact::Fact>,d:&Dispatch,next:Context,j:usize)->bool {
-        let i=self.actor.0;
-        let name=heap(p,(self.actor.env())(crate::relation::Place::Result),d.types);
-        let c=d.at(i as int,j as int);
-        &&& d.frames.valid_site(d.code@,i as int,j as int)
-        &&& d.frames.targets@[(i,j)]==next.actor
-        &&& next.result matches Some(r) ==> r.slot==self.at(p,d,c.site.result) &&
-            r.fields@==children(p,d,name,self.result,d.frames.fields((i,j)))
+    pub(super) open spec fn projected(self,p:History,d:&Dispatch,local:Slot)->Slot {
+        let base=d.frames.homes@.get(local.0).unwrap_or(local);
+        match heap(p,base,d.types) {
+            Some(o)=>self.aliases@.get(o.0).unwrap_or(base),
+            _=>base,
+        }
     }
-    pub(super) open spec fn at(self,p:Seq<crate::fact::Fact>,d:&Dispatch,r:u32)->Slot {
-        let o=heap(p,(self.actor.env())(crate::relation::Place::Result),d.types);
-        projected(p,d,self.actor.at(r),o,self.result)
+    pub(super) open spec fn at(self,p:History,d:&Dispatch,r:u32)->Slot {
+        match self.offer(p,d,r as int) {
+            Some(a) if r<d.summary(self.actor.0 as int).arity=>a.source,
+            _=>self.projected(p,d,self.actor.at(r))
+        }
     }
     pub(super) open spec fn basis(self,d:&Dispatch)->bool {
         let i=self.actor.0 as int;
-        &&& i<d.frames.items@.len() && d.frames.active@[i]
-        &&& self.result matches Some(x) ==> hash_map_inv(&x.fields)
+        &&& i<d.frames.items@.len() && d.frames.active@[i] && hash_map_inv(&self.aliases)
+        &&& self.via matches Some((x,j,v)) ==> {
+            &&& d.frames.valid_site(d.code@,x.0 as int,j as int) && d.frames.targets@[(x.0,j)]==self.actor
+            &&& v@.len()==d.summary(x.0 as int).requests@.len()
+        }
+    }
+    pub(super) open spec fn initial(self)->bool {
+        self.via is None && self.aliases@==Map::empty() && hash_map_inv(&self.aliases)
+    }
+}
+impl Dispatch<'_> {
+    pub(super) open spec fn width(self,x:InstanceId)->nat {self.summary(x.0 as int).arity as nat+1}
+    pub(super) open spec fn pair(self,p:History,x:InstanceId,j:usize,k:int)->Option<(OriginId,u32)> {
+        let c=self.at(x.0 as int,j as int);
+        let y=self.frames.targets@[(x.0,j)];
+        let output=k==c.body.arity;
+        let local=if output {(y.env())(Place::Result)}else{y.at(k as u32)};
+        let r=if output {c.site.result}else{c.site.arguments@[k]};
+        if (if output {!c.body.asynchronous}else{k<c.site.arguments@.len()}) && heap(p,x.at(r),self.types) is Some
+        {match heap(p,local,self.types){Some(o)=>Some((o,r)),None=>None}}else{None}
+    }
+    pub(super) open spec fn request(self,p:History,x:InstanceId,j:usize,v:Seq<RegisterPlan>)->Key {
+        let y=self.frames.targets@[(x.0,j)];
+        (y.0,Seq::new(self.width(y),|k:int|match self.pair(p,x,j,k){Some((_,r))=>Some(v[r as int].site.storage),None=>None}))
+    }
+}
+impl Context {
+    pub(super) open spec fn key(self,p:History,d:&Dispatch)->Key {
+        match self.via {
+            Some((x,j,v))=>d.request(p,x,j,v@),
+            None=>(self.actor.0,Seq::new(d.width(self.actor),|_:int| None)),
+        }
+    }
+    pub(super) open spec fn offer(self,p:History,d:&Dispatch,k:int)->Option<RegisterPlan>{
+        match self.via {
+            Some((x,j,v))=> match d.pair(p,x,j,k) {Some((_,r))=>Some(v@[r as int]),None=>None},
+            None=>None,
+        }
+    }
+    pub(super) open spec fn output(self,p:History,d:&Dispatch)->Slot{
+        match self.offer(p,d,d.summary(self.actor.0 as int).arity as int) {
+            Some(a)=>a.source,
+            None=>self.projected(p,d,(self.actor.env())(Place::Result)),
+        }
+    }
+    pub(super) open spec fn children(self,p:History,d:&Dispatch,x:Seq<(OriginId,Slot)>)->Aliases {
+        x.fold_left(Map::empty(),|m:Aliases,e:(OriginId,Slot)| m.insert(e.0.0,self.projected(p,d,e.1)))
+    }
+    pub(super) open spec fn bound(self,p:History,d:&Dispatch,j:usize,v:Seq<RegisterPlan>,base:Aliases,n:nat)->Aliases decreases n {
+        if n==0 {base} else {
+            let prev=self.bound(p,d,j,v,base,(n-1) as nat);
+            match d.pair(p,self.actor,j,n-1) {Some((o,r))=>prev.insert(o.0,v[r as int].source),None=>prev}
+        }
+    }
+    #[verifier::opaque]
+    pub(super) open spec fn applies(self,p:History,d:&Dispatch,next:Context,j:usize,v:Seq<RegisterPlan>)->bool {
+        let n=d.summary(next.actor.0 as int).arity;
+        let links=d.frames.fields((self.actor.0,j));
+        let base=if d.pair(p,self.actor,j,n as int) is Some {self.children(p,d,links)} else {Map::empty()};
+        next.aliases@==self.bound(p,d,j,v,base,n as nat+1)
     }
 }
 pub(super) open spec fn starts(w:Seq<Context>,roots:usize)->bool {
-    roots<=w.len() && forall |i:int| 0<=i<roots ==> #[trigger] w[i]==(Context{actor:InstanceId(i as u32),result:None})
+    roots<=w.len() && forall |i:int| 0<=i<roots ==> (#[trigger] w[i]).actor==InstanceId(i as u32) && w[i].initial()
 }
 #[verifier::opaque]
-pub(super) open spec fn located(w:Seq<Context>,m:Map<u32,InstanceId>)->bool {
-    &&& forall |i:u32| m.contains_key(i) ==> (#[trigger] m[i]).0<w.len() && w[m[i].0 as int].actor.0==i
+pub(super) open spec fn located(w:Seq<Context>,m:Groups)->bool {
+    &&& forall |i:u32| m.contains_key(i) ==> (#[trigger] m[i])@.len()>0
+    &&& forall |i:u32,j:int| m.contains_key(i) && 0<=j<m[i]@.len() ==> {
+        let k=(#[trigger] m[i]@[j]).0 as int;
+        k<w.len() && w[k].actor.0==i
+    }
     &&& forall |u:int| 0<=u<w.len() ==> {
         let k=(#[trigger] w[u]).actor.0;
-        m.contains_key(k) && m[k].0<=u
+        m.contains_key(k) && m[k]@[0].0<=u
     }
 }
-pub(super) open spec fn derived(p:Seq<crate::fact::Fact>,d:&Dispatch,w:Seq<Context>)->bool {
-    forall |i:int| 0<=i<w.len() && (#[trigger] w[i]).result is Some ==>
-        exists |k:int,j:usize| 0<=k<i && #[trigger] w[k].receives(p,d,w[i],j)
+pub(super) open spec fn derived(p:History,d:&Dispatch,w:Seq<Context>)->bool {
+    forall |i:int| 0<=i<w.len() ==> {
+        let x=#[trigger] w[i];
+        &&& x.basis(d)
+        &&& match x.via {
+            None=>x.initial(),
+            Some((o,j,v))=>exists |h:int| 0<=h<i && w[h].actor==o && #[trigger] w[h].applies(p,d,x,j,v@)
+        }
+    }
 }
 impl Contexts {
-    pub(super) open spec fn bound(self,d:&Dispatch)->bool {
-        self.valid() && forall |i:int| 0<=i<self.nodes@.len() ==> (#[trigger] self.nodes@[i]).basis(d)
-    }
     pub(super) open spec fn valid(self)->bool {
-        &&& hash_map_inv(&self.ids) && hash_map_inv(&self.first) && located(self.nodes@,self.first@)
-        &&& self.nodes@.len()<=u32::MAX
-        &&& forall |i:int| 0<=i<self.nodes@.len() ==> self.ids@.get((#[trigger] self.nodes@[i]).key())==Some(InstanceId(i as u32))
-        &&& forall |k:Key| self.ids@.contains_key(k) ==> {
-            let i=(#[trigger] self.ids@[k]).0 as int;
-            i<self.nodes@.len() && self.nodes@[i].key()==k
-        }
+        hash_map_inv(&self.groups) && located(self.nodes@,self.groups@) && self.nodes@.len()<=u32::MAX
     }
 }
 }

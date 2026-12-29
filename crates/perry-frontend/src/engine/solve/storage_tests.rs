@@ -757,9 +757,9 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
         let owner = InstanceId(
             *graph
                 .issued
-                .first
+                .groups
                 .iter()
-                .find(|(_, id)| **id == owner)
+                .find(|(_, ids)| ids.contains(&owner))
                 .unwrap()
                 .0,
         );
@@ -911,7 +911,7 @@ fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
                 assert_eq!(actual(3), agenda::Actual::Spread(tail, 2));
                 for i in 0..inv.call.arity() {
                     let v = inv.argument(&ctx, i);
-                    assert_eq!(v.formal, inv.call.body.parameters[i]);
+                    assert_eq!(v.formal, i as u32);
                     assert_eq!(
                         v.target,
                         inv.callee.registers[v.formal as usize].site.storage

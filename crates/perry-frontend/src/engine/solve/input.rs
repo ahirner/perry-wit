@@ -81,7 +81,7 @@ impl<'h> ModuleIndex<'h> {
             return Ok(Some(summary));
         }
         let mut input = Input::new(ctx, types, self);
-        input.project(view)?;
+        input.project(view, None)?;
         Ok(Some(input.finish()))
     }
 
@@ -127,11 +127,30 @@ impl<'a, 'h> Input<'a, 'h> {
         self.body
     }
 
-    fn project(&mut self, view: Definition<'h>) -> Result<()> {
+    fn project(&mut self, view: Definition<'h>, captures: Option<&[LocalId]>) -> Result<()> {
         self.body.asynchronous = view.asynchronous;
         self.returns = view.width;
-        for p in view.params.iter().filter(|p| p.arguments_object.is_none()) {
-            let at = self.body.register();
+        let params = view.params.iter().filter(|p| p.arguments_object.is_none());
+        let mut next = u32::from(captures.is_some());
+        let count = params.clone().filter(|p| !p.is_rest).count() + next as usize;
+        self.body.arity = u32::try_from(count).expect("too many formal arguments");
+        self.body.requests.resize(count, Ty::OPEN);
+        for &id in captures.unwrap_or_default() {
+            let var = self.local(id);
+            var.binding.record(Event::Declare {
+                value: true,
+                repeated: false,
+            });
+            var.imported = true;
+        }
+        for p in params {
+            let at = if p.is_rest {
+                self.body.register()
+            } else {
+                let r = next;
+                next += 1;
+                r
+            };
             let local = Local::resolve(&mut self.locals, &mut self.body, p.id);
             local.binding.record(Event::Declare {
                 value: true,
@@ -146,8 +165,6 @@ impl<'a, 'h> Input<'a, 'h> {
                     .push(Effect::Allocate(at, self.types.list_literal()));
                 self.body
                     .member(at, Key::Fixed(Property::Element), Port::Write(items));
-            } else {
-                self.body.parameters.push(at);
             }
             local.width = self.index.source.integer(&p.ty);
             let v = narrow(&mut self.body, local.width, at);
@@ -168,18 +185,10 @@ impl<'a, 'h> Input<'a, 'h> {
         let template = TemplateId(u32::try_from(self.index.bodies.len()).expect("template limit"));
         self.index.bodies.push(view);
         let mut child = Input::new(self.ctx, self.types, self.index);
-        let env = child.body.register();
-        child.body.parameters.push(env);
         for &id in captures {
-            let var = child.local(id);
-            var.binding.record(Event::Declare {
-                value: true,
-                repeated: false,
-            });
-            var.imported = true;
             Local::resolve(&mut self.locals, &mut self.body, id);
         }
-        child.project(view)?;
+        child.project(view, Some(captures))?;
         use crate::engine::types::FuncIdentity;
         let ty = child.types.func(if captures.is_empty() {
             FuncIdentity::Fresh(template)

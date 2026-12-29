@@ -1,14 +1,26 @@
 use super::{
-    HashMap, InstanceId, Slot,
+    HashMap, Idx, InstanceId, Slot,
     agenda::Dispatch,
     index::{Evidence, Index},
     property::{Provenance, Value},
+    root::{FramePlan, RegisterPlan},
 };
 use crate::engine::{
-    relation::OriginId,
+    relation::{OriginId, Place},
     types::{TyKind, TypeTable},
 };
-use pliron::r#type::TypeHandle;
+use std::rc::Rc;
+
+pub(super) struct Context {
+    pub(super) actor: InstanceId,
+    pub(super) via: Option<(InstanceId, usize, Rc<Vec<RegisterPlan>>)>,
+    pub(super) aliases: HashMap<(u32, u32), Slot>,
+}
+
+pub(super) struct Contexts {
+    pub(super) nodes: Vec<Context>,
+    pub(super) groups: HashMap<u32, Vec<InstanceId>>,
+}
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Index {
@@ -24,108 +36,204 @@ impl Index {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).valid(d.types),d.ready(),
-        *demand matches Some(x) ==> hash_map_inv(&x.fields),
-        ensures old(self).same(*final(self)),out==projected(old(self)@,d,local,name,*demand)))]
-    pub(super) fn projected(
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).valid(d.types),d.ready(),d.resolved(),
+        x.basis(d),k<d.width(x.actor),
+        ensures old(self).same(*final(self)),out==match x.via{
+            Some((o,j,_))=>d.pair(old(self)@,o,j,k as int),None=>None
+        }))]
+    fn crossing(&mut self, d: &Dispatch<'_>, x: &Context, k: u32) -> Option<(OriginId, u32)> {
+        let (caller, site, _) = x.via.as_ref()?;
+        let (_, c) = d.invoke(*caller, *site);
+        let (local, actual) = if k == c.body.arity {
+            if c.body.asynchronous {
+                return None;
+            }
+            (x.actor.resolve(Place::Result), c.site.result)
+        } else {
+            (x.actor.local(k), *c.site.arguments.get(k as usize)?)
+        };
+        let o = self.heap(local, d.types)?;
+        self.heap(caller.local(actual), d.types)?;
+        Some((o, actual))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).valid(d.types),d.ready(),d.resolved(),
+        x.basis(d),k<d.width(x.actor),
+        ensures old(self).same(*final(self)),(match out{Some(a)=>Some(*a),None=>None})==x.offer(old(self)@,d,k as int),
+        out matches Some(a) ==> (x.via matches Some((_,_,v)) && v@.contains(*a)),
+        (match out {Some(a)=>Some(a.site.storage),None=>None})==x.key(old(self)@,d).1[k as int]))]
+    pub(super) fn demand<'a>(
         &mut self,
         d: &Dispatch<'_>,
-        local: Slot,
-        name: Option<OriginId>,
-        demand: &Option<Demand>,
-    ) -> Slot {
+        x: &'a Context,
+        k: u32,
+    ) -> Option<&'a RegisterPlan> {
+        let (_, r) = self.crossing(d, x, k)?;
+        let (_, _, v) = x.via.as_ref()?;
+        proof_decl! {assert(v@.contains(v@[r as int]));}
+        Some(&v[r as usize])
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).valid(d.types),d.ready(),d.resolved(),
+        x.basis(d),y.basis(d),x.actor==y.actor,
+        ensures old(self).same(*final(self)),out==(x.key(old(self)@,d)==y.key(old(self)@,d))))]
+    fn matches(&mut self, d: &Dispatch<'_>, x: &Context, y: &Context) -> bool {
+        let arity = d.code[d.frames.items[x.actor.index()].index()].arity;
+        proof_decl! {let ghost a=x.key(self@,d);let ghost b=y.key(self@,d);}
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+            old(self).same(*self),forall |i:int| 0<=i<k ==> #[trigger] a.1[i]==b.1[i]))]
+        for k in 0..arity as u64 + 1 {
+            let k = k as u32;
+            let from = match self.demand(d, x, k) {
+                Some(p) => Some(p.site.storage),
+                None => None,
+            };
+            let to = match self.demand(d, y, k) {
+                Some(p) => Some(p.site.storage),
+                None => None,
+            };
+            proof_decl! {assert(from==a.1[k as int]);assert(to==b.1[k as int]);}
+            if from != to {
+                return false;
+            }
+        }
+        proof_decl! {assert(a.1 =~= b.1);}
+        true
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(d.types),d.ready(),node.basis(d),
+        ensures old(self).same(*final(self)),out==node.projected(old(self)@,d,local)))]
+    pub(super) fn projected(&mut self, d: &Dispatch<'_>, node: &Context, local: Slot) -> Slot {
         let base = match d.frames.homes.get(&local.0) {
             Some(x) => *x,
             None => local,
         };
-        if let Some(x) = demand {
-            if let Some(o) = self.heap(base, d.types) {
-                if Some(o) == name {
-                    return x.slot;
-                }
-                if let Some(s) = x.fields.get(&o.0) {
-                    return *s;
-                }
+        if let Some(o) = self.heap(base, d.types) {
+            if let Some(s) = node.aliases.get(&o.0) {
+                return *s;
             }
         }
         base
     }
 }
 
-pub(super) struct Demand {
-    pub(super) slot: Slot,
-    pub(super) layout: TypeHandle,
-    pub(super) fields: HashMap<(u32, u32), Slot>,
-}
-
-pub(super) struct Context {
-    pub(super) actor: InstanceId,
-    pub(super) result: Option<Demand>,
-}
-
-pub(super) type Key = (u32, Option<TypeHandle>);
-pub(super) struct Contexts {
-    pub(super) first: HashMap<u32, InstanceId>,
-    pub(super) ids: HashMap<Key, InstanceId>,
-    pub(super) nodes: Vec<Context>,
-}
-
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Context {
-    #[cfg_attr(verus_keep_ghost,verus_verify(dual_spec,open),verus_spec(returns self.key()))]
-    pub(super) fn key(&self) -> Key {
-        let layout = match &self.result {
-            Some(d) => Some(d.layout),
-            None => None,
-        };
-        (self.actor.0, layout)
-    }
-}
-
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Contexts {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires roots<=u32::MAX,
-        ensures out.valid(),out.nodes@.len()==roots,starts(out.nodes@,roots)))]
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires roots<=u32::MAX,ensures
+        out.valid(),out.nodes@.len()==roots,starts(out.nodes@,roots)))]
     pub(super) fn new(roots: usize) -> Self {
         proof_decl! {reveal(located);}
         let mut work = Self {
-            ids: HashMap::default(),
-            first: HashMap::default(),
             nodes: Vec::with_capacity(roots),
+            groups: HashMap::default(),
         };
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant work.valid(),work.nodes@.len()==i,starts(work.nodes@,i)))]
         for i in 0..roots {
             let actor = InstanceId(i as u32);
             work.nodes.push(Context {
                 actor,
-                result: None,
+                via: None,
+                aliases: HashMap::default(),
             });
-            work.ids.insert((actor.0, None), actor);
-            work.first.insert(actor.0, actor);
+            work.groups.insert(actor.0, vec![actor]);
         }
         work
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(),ensures
-        final(self).valid(),
-        out matches Some(id) ==> {
-            &&& id.0<final(self).nodes@.len() && final(self).nodes@[id.0 as int].key()==request.key()
-            &&& final(self).nodes@==if id.0<old(self).nodes@.len(){old(self).nodes@}else{old(self).nodes@.push(request)}
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(),old(index).valid(d.types),d.ready(),d.resolved(),
+        derived(old(index)@,d,old(self).nodes@),i<old(self).nodes@.len(),
+        plan.registers@.len()==d.summary(old(self).nodes@[i as int].actor.0 as int).requests@.len(),
+        d.frames.valid_site(d.code@,old(self).nodes@[i as int].actor.0 as int,j as int),
+        ensures out matches Some(id) ==> {
+            let w=final(self).nodes@;
+            let x=w[i as int].actor;
+            &&& old(index).same(*final(index)) && final(self).valid() && old(self).nodes@.is_prefix_of(w)
+            &&& derived(old(index)@,d,w)
+            &&& id.0<w.len() && w[id.0 as int].key(old(index)@,d)==d.request(old(index)@,x,j,plan.registers@)
+            &&& forall |h:int| old(self).nodes@.len()<=h<w.len() ==> (#[trigger] w[h]).via==Some((x,j,plan.registers))
+        }))]
+    pub(super) fn require(
+        &mut self,
+        d: &Dispatch<'_>,
+        index: &mut Index,
+        plan: &FramePlan,
+        i: usize,
+        j: usize,
+    ) -> Option<InstanceId> {
+        let (actor, c) = d.invoke(self.nodes[i].actor, j);
+        let mut request = Context {
+            actor,
+            via: Some((self.nodes[i].actor, j, plan.registers.clone())),
+            aliases: HashMap::default(),
+        };
+        proof_decl! {
+            reveal(located);
+            let ghost w=self.nodes@;
+            let ghost p=index@;
+            let ghost g=self.groups@;
+            let ghost owner=w[i as int].actor;
+            assert(request.basis(d));
         }
-    ))]
-    pub(super) fn require(&mut self, request: Context) -> Option<InstanceId> {
-        proof_decl! {reveal(located);}
-        let key = request.key();
-        if let Some(&id) = self.ids.get(&key) {
-            return Some(id);
+        let group = self.groups.entry(actor.0).or_insert(Vec::new());
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant old(index).same(*index)))]
+        for h in 0..group.len() {
+            let id = group[h];
+            let seen = &self.nodes[id.index()];
+            proof_decl! {assert(g.contains_key(actor.0));assert(g[actor.0]@[h as int]==id);}
+            if index.matches(d, &request, seen) {
+                return Some(id);
+            }
         }
         if self.nodes.len() >= u32::MAX as usize {
             return None;
         }
         let id = InstanceId(self.nodes.len() as u32);
-        self.ids.insert(key, id);
-        self.first.entry(request.actor.0).or_insert(id);
+        group.push(id);
+        let owner = self.nodes[i].actor;
+        let result = index.crossing(d, &request, c.body.arity);
+        if let (Some(_), Some(links)) = (result, d.frames.links.get(&(owner.0, j))) {
+            #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+                hash_map_inv(&request.aliases),old(index).same(*index),
+                request.aliases@==w[i as int].children(p,d,links@.take(k as int))
+            ))]
+            for k in 0..links.len() {
+                let (o, x) = links[k];
+                let s = index.projected(d, &self.nodes[i], x);
+                request.aliases.insert(o.0, s);
+                proof_decl! {
+                    assert(links@.take(k+1).drop_last() =~= links@.take(k as int));
+                    assert(links@.take(k+1).last()==(o,x));
+                }
+            }
+        }
+        proof_decl! {let ghost base=request.aliases@;}
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant hash_map_inv(&request.aliases),old(index).same(*index),
+                request.aliases@==w[i as int].bound(p,d,j,plan.registers@,base,k as nat)))]
+        for k in 0..c.body.arity as u64 + 1 {
+            let k = k as u32;
+            if let Some((o, r)) = index.crossing(d, &request, k) {
+                let s = plan.registers[r as usize].source;
+                request.aliases.insert(o.0, s);
+            }
+        }
         self.nodes.push(request);
+        proof_decl! {
+            let ghost z=self.nodes@;
+            reveal(Context::applies);
+            assert(w[i as int].applies(p,d,request,j,plan.registers@));
+            assert forall |k:int| 0<=k<z.len() implies {
+                let x=#[trigger] z[k];
+                &&& x.basis(d)
+                &&& match x.via {None=>x.initial(),Some((o,l,v))=>exists |h:int| 0<=h<k && z[h].actor==o && #[trigger] z[h].applies(p,d,x,l,v@)}
+            } by {
+                if k<w.len() {
+                    if let Some((o,l,v))=w[k].via {
+                        let h=choose |h:int| 0<=h<k && w[h].actor==o && #[trigger] w[h].applies(p,d,w[k],l,v@);
+                        assert(z[h]==w[h]);
+                    }
+                } else {assert(z[i as int]==w[i as int]);}
+            }
+        }
         Some(id)
     }
 }

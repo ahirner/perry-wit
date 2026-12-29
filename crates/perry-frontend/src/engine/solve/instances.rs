@@ -54,12 +54,35 @@ impl Frames {
 pub(super) struct Image {
     pub(super) items: Vec<Layout>,
     pub(super) origins: Vec<crate::engine::relation::OriginId>,
-    pub(super) first: super::HashMap<u32, InstanceId>,
+    pub(super) groups: super::HashMap<u32, Vec<InstanceId>>,
 }
 
-pub(super) struct Candidate {
-    pub(super) plan: super::root::FramePlan,
-    pub(super) ports: Vec<pliron::r#type::TypeHandle>,
+use super::root::FramePlan;
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl FramePlan {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==(self.layout()==other.layout())))]
+    fn same_layout(&self, other: &Self) -> bool {
+        proof_decl! {
+            assert(self.layout().1.len()==self.registers@.len());
+            assert(other.layout().1.len()==other.registers@.len());
+        }
+        if self.result.storage != other.result.storage
+            || self.registers.len() != other.registers.len()
+        {
+            return false;
+        }
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+            forall |k:int| 0<=k<i ==> #[trigger] self.registers@[k].site.storage==other.registers@[k].site.storage))]
+        for i in 0..self.registers.len() {
+            if self.registers[i].site.storage != other.registers[i].site.storage {
+                proof_decl! {assert(self.layout().1[i as int]!=other.layout().1[i as int]);}
+                return false;
+            }
+        }
+        proof_decl! {assert(self.layout().1 =~= other.layout().1);}
+        true
+    }
 }
 
 pub(super) struct Layout {
@@ -96,7 +119,7 @@ impl Layout {
 impl Image {
     #[cfg_attr(verus_keep_ghost,verus_spec(next=>requires self.graph() && candidates@.len()==self.items@.len(),prev@.len()==candidates@.len(),
         ensures self.refines(candidates@,prev@,next@,candidates@.len())))]
-    fn refine(&self, candidates: &[Candidate], prev: &[usize]) -> Vec<usize> {
+    fn refine(&self, candidates: &[FramePlan], prev: &[usize]) -> Vec<usize> {
         let mut next = Vec::with_capacity(self.items.len());
         let mut buckets: super::HashMap<(u32, usize), Vec<usize>> = super::HashMap::default();
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
@@ -124,11 +147,7 @@ impl Image {
             for j in 0..group.len() {
                 let k = group[j];
                 proof_decl! {assert(group@.contains(k));assert(live(candidates@,k as int));}
-                proof_decl! {
-                    assert(vstd::laws_eq::obeys_view_eq::<Vec<crate::TypeHandle>>());
-                    reveal(vstd::laws_eq::obeys_view_eq);
-                }
-                if candidates[i].ports == candidates[k].ports && layout.same(&self.items[k], prev) {
+                if candidates[i].same_layout(&candidates[k]) && layout.same(&self.items[k], prev) {
                     r = k;
                     break;
                 }
@@ -173,7 +192,7 @@ impl Image {
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.graph() && candidates@.len()==self.items@.len(),
         ensures self.quotient(candidates@,out@)))]
-    pub(super) fn partition(&self, candidates: &[Candidate]) -> Vec<usize> {
+    pub(super) fn partition(&self, candidates: &[FramePlan]) -> Vec<usize> {
         let mut classes = vec![0; self.items.len()];
         proof_decl! {assert(classes@ =~= Seq::new(candidates@.len(),|_:int|0usize));leader_bound(classes@);}
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.coarse(candidates@,classes@),leaders(classes@).len()<=classes@.len(),

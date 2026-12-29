@@ -15,7 +15,7 @@ fn recursive_set_includes_each_back_edge_once() {
         let mut graph = Kernel::default();
         let mut code = Summary {
             requests: vec![Ty::OPEN; 2],
-            parameters: vec![0],
+            arity: 1,
             effects: vec![
                 Effect::Copy(0, Place::Result),
                 Effect::Copy(1, Place::Result),
@@ -53,7 +53,7 @@ fn recursive_set_includes_each_back_edge_once() {
         assert_eq!(graph.frames.targets.len(), 1);
         assert_eq!(graph.frames.targets[&(id.0, 0)], id);
         let code = &program[template.index()];
-        let source = id.local(code.parameters[0]);
+        let source = id.local(0);
         let result = id.resolve(Place::Result);
         let mut values = Vec::new();
         for _ in 0..n {
@@ -87,14 +87,14 @@ fn allocation_transfers_follow_new_slots_actuals_and_subscriptions() {
     let mut graph = Kernel::default();
     let mut code = Summary {
         requests: vec![Ty::OPEN; 2],
-        parameters: vec![0, 1],
+        arity: 2,
         ..Default::default()
     };
     let types = TypeTable::fixture();
     let id = graph.frames.allocate(TemplateId::INIT);
     let object = graph.object();
-    let base = id.local(code.parameters[0]);
-    let arg = id.local(code.parameters[1]);
+    let base = id.local(0);
+    let arg = id.local(1);
     let [first, second] = [(); 2].map(|_| Value::dynamic(Provenance::Object(graph.object())));
     graph.add(base, Value::dynamic(Provenance::Object(object)));
     graph.add(arg, first);

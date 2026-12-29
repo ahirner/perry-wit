@@ -161,10 +161,9 @@ pub(super) fn module<'r>(
                 body.asynchronous,
             )?
         } else {
-            let params = body
-                .parameters
+            let params = plan.registers[..body.arity as usize]
                 .iter()
-                .map(|&r| plan.registers[r as usize].site.storage)
+                .map(|p| p.site.storage)
                 .collect();
             let name = format!("guest_{i}");
             declare(

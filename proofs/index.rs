@@ -379,10 +379,38 @@ pub(super) closed spec fn connected(p:Row,i:Slot,t:&TypeTable,s:Storage,kept:boo
             (kept && complete(t,t.form(ty),writes(p,Object::Local(o))) ==> linked(p,t,s,Child{origin:o,ty})))
 }
 pub(super) open spec fn chooses<I:Interner>(p:Row,i:Slot,t:&TypeTable,n:Need,v:RegisterPlan,kept:bool)->bool {
-    exists |d:Decision| #[trigger] selection(p,i,t,n,d,kept) &&
+    v.source==i && v.kept==kept && exists |d:Decision| #[trigger] selection(p,i,t,n,d,kept) &&
         v.site.access==d.access && crate::construction::installed::<I>(t,d.storage,v.site.storage) && v.site.simulates() &&
         connected(p,i,t,d.storage.present,kept) &&
         v.optional==(d.storage.absent is Some) && v.addressing.exact(t,d.storage)
+}
+impl RegisterPlan {
+    pub(super) open spec fn authorized<I:Interner>(self,p:Row,t:&TypeTable)->bool {
+        exists |n:Need| #[trigger] chooses::<I>(p,self.source,t,n,self,self.kept)
+    }
+    proof fn pass<I:Interner>(self,p:Row,t:&TypeTable,n:Need,s:Seq<Ty>,a:crate::types::Access,v:Self)
+        requires self.authorized::<I>(p,t),s.to_set()==alternatives(p,self.source,t),t.authorizes(s,n,a),
+            v.source==self.source,v.kept==self.kept,v.optional==self.optional,v.addressing==self.addressing,
+            v.site.simulates(),v.site.storage==self.site.storage,
+            v.site.access==match n {Need::Guest(ty) if !v.kept=>crate::types::Access::Guard(ty),_=>a}
+        ensures chooses::<I>(p,self.source,t,n,v,self.kept)
+    {
+        let i=self.source;
+        let k=self.kept;
+        let prior=choose |z:Need| #[trigger] chooses::<I>(p,i,t,z,self,k);
+        let d=choose |d:Decision| #[trigger] selection(p,i,t,prior,d,k) &&
+            self.site.access==d.access && crate::construction::installed::<I>(t,d.storage,self.site.storage) && self.site.simulates() &&
+            connected(p,i,t,d.storage.present,k) && self.optional==(d.storage.absent is Some) && self.addressing.exact(t,d.storage);
+        let (r,b,c)=choose |r:Seq<Ty>,b:Decision,c:Decision|
+            #[trigger] t.decided(r,prior,b) && r.to_set()==alternatives(p,i,t) && #[trigger] proposal(p,i,t,b,c) &&
+            k==retains(p,i,t,c.storage.present) && d==if k {c} else {t.general(prior,c)};
+        t.recheck(r,s,prior,b,n,a);
+        let base=Decision{access:a,..b};
+        let shape=Decision{access:a,..c};
+        assert(proposal(p,i,t,base,shape));
+        let next=Decision{access:v.site.access,..d};
+        assert(selection(p,i,t,n,next,k));
+    }
 }
 spec fn listed(p:Row,t:&TypeTable,m:&Recipes,o:Object,ty:Ty)->bool {
     let k=t.form(ty);

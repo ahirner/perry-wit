@@ -220,9 +220,10 @@ fn fresh_results_share_fields_only_within_their_call() -> Result<()> {
         "package test:allocation; world boundary { export run: func() -> f64; }",
         r#"
 function make() { return { n: 1 }; }
+function seed(cell: { n: number }) { return cell.n; }
 function pair() {
     const cell = make();
-    return { left: cell, right: cell, seed: cell.n };
+    return { left: cell, right: cell, seed: seed(cell) };
 }
 export function run() {
     const a = pair(), b = pair();

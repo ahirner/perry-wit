@@ -310,7 +310,7 @@ impl Invocation<'_> {
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==self.length()))]
     pub(super) fn arity(&self) -> usize {
-        let n = self.body.parameters.len();
+        let n = self.body.arity as usize;
         if self.body.rest.is_some() && self.site.arguments.len() > n {
             self.site.arguments.len()
         } else {
@@ -320,9 +320,10 @@ impl Invocation<'_> {
 
     #[cfg_attr(verus_keep_ghost,verus_spec(requires i<self.length(),returns self.position(i)))]
     pub(super) fn argument(&self, i: usize) -> (Register, Actual) {
-        let param = match self.body.parameters.get(i) {
-            Some(r) => *r,
-            None => self.body.rest.expect("variable argument"),
+        let param = if i < self.body.arity as usize {
+            i as u32
+        } else {
+            self.body.rest.expect("variable argument")
         };
         let actual = match (self.site.arguments.get(i), self.site.spread) {
             (Some(r), _) => Actual::Value(*r),

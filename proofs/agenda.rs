@@ -175,15 +175,15 @@ impl Inputs {
 }
 impl Invocation<'_> {
     pub(super) open spec fn position(self,i:usize)->(Register,Actual) {
-        let p=self.body.parameters@;
+        let p=self.body.arity;
         let xs=self.site.arguments@;
-        (if i<p.len(){p[i as int]}else{self.body.rest.unwrap()},
+        (if i<p{i as u32}else{self.body.rest.unwrap()},
          if i<xs.len(){Actual::Value(xs[i as int])}
          else if let Some(t)=self.site.spread {Actual::Spread(t,(i-xs.len()) as usize)}
          else{Actual::Omitted})
     }
     pub(super) open spec fn length(self)->nat {
-        let p=self.body.parameters@.len();
+        let p=self.body.arity as nat;
         let a=self.site.arguments@.len();
         if self.body.rest is Some && a>p {a} else {p}
     }
@@ -364,8 +364,7 @@ impl Summary {
         }
         &&& self.ordered() && self.requests@.len()<=LOCAL_LIMIT && valid(self.effects@,self.requests@.len())
         &&& forall |i:int| 0<=i<self.effects@.len() ==> (#[trigger] self.effects@[i] matches Effect::Invoke(j) ==> j<self.calls@.len())
-        &&& self.parameters@.len()<=usize::MAX/4
-        &&& forall |i:int| 0<=i<self.parameters@.len() ==> #[trigger] self.parameters@[i]<self.requests@.len()
+        &&& self.arity<=self.requests@.len()
         &&& self.rest matches Some(r) ==> r<self.requests@.len()
         &&& forall |j:int| 0<=j<self.calls@.len() ==> (#[trigger] self.calls@[j]).inputs.defined(self.requests@.len()) && (self.calls@[j].callee is None ==> self.calls@[j].inputs.arguments@.len()>0)
     }

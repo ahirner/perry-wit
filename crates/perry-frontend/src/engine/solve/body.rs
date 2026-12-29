@@ -90,7 +90,7 @@ pub(super) struct Summary {
     pub(super) bindings: Vec<super::bindings::Binding>,
     pub(super) contract: Option<super::root::Contract>,
     pub(super) requests: Vec<Ty>,
-    pub(super) parameters: Vec<Register>,
+    pub(super) arity: u32,
     pub(super) rest: Option<Register>,
     #[cfg(test)]
     pub(super) locals: HashMap<LocalId, Register>,

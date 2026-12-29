@@ -116,7 +116,7 @@ pub(super) fn open(
     if summary.environment.is_empty() {
         return Ok(());
     }
-    if summary.parameters.first() != Some(&0) {
+    if summary.arity == 0 {
         return Err(mismatch());
     }
     let (origin, _, producer) = steps.environment().ok_or_else(mismatch)?;

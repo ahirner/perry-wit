@@ -110,7 +110,7 @@ impl<'a> Emission<'a> {
     pub(super) open spec fn ready(self)->bool {
         let v=self.frames.items@;
         &&& v.len()<=u32::MAX && self.frames.graph()
-        &&& vstd::std_specs::hash::hash_map_inv(&self.frames.first)
+        &&& vstd::std_specs::hash::hash_map_inv(&self.frames.groups)
         &&& forall |i:int| 0<=i<v.len() ==> {
             let b=#[trigger] v[i];
             b.template.index()<self.code@.len() && b.calls@.len()==self.summary(i).calls@.len() && self.summary(i).defined()
@@ -188,8 +188,8 @@ impl<'a> Instructions<'a> {
         let x=self.plan.receiver;
         let home=match x {Some(o)=>crate::packet::owner(f.origins@,o),None=>None};
         match home {
-            Some(OriginId((i,pc))) if f.first@.contains_key(i) && self.plans.has(f.first@[i])=>
-                out==Some((OriginId((self.plans.chosen(f.first@[i]).owner.0,pc)), f.items@[self.plan.owner.0 as int].template)),
+            Some(OriginId((i,pc))) if f.groups@.contains_key(i) && f.groups@[i]@.len()>0 && self.plans.has(f.groups@[i]@[0])=>
+                out==Some((OriginId((self.plans.chosen(f.groups@[i]@[0]).owner.0,pc)), f.items@[self.plan.owner.0 as int].template)),
             _=>out is None,
         }
     }
