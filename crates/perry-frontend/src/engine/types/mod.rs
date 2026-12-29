@@ -622,7 +622,7 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
             .iter()
             .enumerate()
             .map(|(i, f)| ObjectProp {
-                name: f.name,
+                name: f.name(),
                 optional: plan.optional(i),
                 readonly: f.readonly,
                 ty: types.intern_alternatives(&f.alternatives),

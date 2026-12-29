@@ -115,7 +115,7 @@ impl<'a> Layouts<'a> {
         for (i, col) in row.fields.iter().enumerate() {
             let ty = self.alternatives(&col.alternatives)?;
             fields.push((
-                self.types.name_str(col.name).to_owned(),
+                self.types.name_str(col.name()).to_owned(),
                 self.optional(ty, row.optional(i)),
             ));
         }

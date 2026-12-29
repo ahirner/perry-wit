@@ -30,6 +30,7 @@ mod storage_tests;
 #[cfg(test)]
 mod tests;
 
+use super::HashMap;
 use super::relation::Slot;
 use super::types::{Idx, InstanceId, InvocationId, LocalIdx, TemplateId, Ty, TypeTable};
 use events::Reader;
@@ -41,7 +42,6 @@ use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::context::Context;
 use property::{Provenance, Value};
 use root::{Contract, FramePlan};
-use rustc_hash::FxHashMap as HashMap;
 
 enum Closed<'a, 'r> {
     Specialized(

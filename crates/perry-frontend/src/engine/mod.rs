@@ -1,4 +1,5 @@
 //! Facts from normalized HIR and WIT declarations.
+use rustc_hash::FxHashMap as HashMap;
 mod layout;
 mod postings;
 pub(crate) mod relation;

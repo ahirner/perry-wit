@@ -1,12 +1,19 @@
-use super::HashMap;
 use super::Idx;
 use super::{NameId, ObjectProp, PropertiesId, Ty, TypeTable, unions};
+use crate::engine::HashMap;
 
 pub(crate) struct Column {
-    pub(crate) name: NameId,
+    name: NameId,
     pub(crate) alternatives: Vec<Ty>,
     pub(crate) readonly: bool,
     required_through: usize,
+}
+
+impl Column {
+    #[cfg_attr(verus_keep_ghost,verus_spec(returns self.key()))]
+    pub(crate) fn name(&self) -> NameId {
+        self.name
+    }
 }
 
 pub(crate) struct Record {
@@ -131,6 +138,7 @@ impl TypeTable {
             None => 0,
         };
         let mut fields = Vec::<Column>::with_capacity(initial);
+        positions.reserve(initial);
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant hash_map_inv(&positions),
             self.columns(shapes@.take(i as int),seq![],mode,positions@,fields@)))]
         for i in 0..shapes.len() {

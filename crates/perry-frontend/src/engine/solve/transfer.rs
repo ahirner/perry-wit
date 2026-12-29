@@ -186,7 +186,7 @@ impl Transfer {
                 Some(c) => {
                     let same = match (t.kind(c.result), value) {
                         (TyKind::Array(element), Evidence::One(v)) if v.ty == c.result => {
-                            let elements = self.index.elements(owner.elements(), t, &mut checks);
+                            let elements = self.index.elements(owner.elements(), t);
                             matches!(v.origin, Provenance::Object(_))
                                 && matches!(elements,Evidence::One(e) if e.ty==element)
                         }

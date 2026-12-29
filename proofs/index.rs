@@ -328,13 +328,13 @@ pub(super) open spec fn layouts<E,F:FnMut(Carrier<Storage>)->Result<TypeHandle,E
 pub(super) open spec fn chooses(p:Row,i:Slot,t:&TypeTable,n:Need,lay:Lay,v:RegisterPlan,kept:bool)->bool {
     exists |d:Decision| #[trigger] selection(p,i,t,n,d,kept) &&
         v.site.access==d.access && lay(d.storage,v.site.storage) && v.site.simulates() &&
-        v.addressing==crate::root::addressing(d.storage) && v.addressing.exact(t,d.storage)
+        v.addressing.exact(t,d.storage)
 }
 impl Resolved {
     spec fn represents(self,p:Row,t:&TypeTable,lay:Lay,id:crate::OriginId,s:Storage)->bool {
         let c=Carrier{present:s,absent:None};
         projected(t,t.form(self.ty),writes(p,Object::Local(id)),s) &&
-        lay(c,self.handle) && crate::root::addressing(c)==self.addressing
+        lay(c,self.handle) && self.addressing.exact(t,c)
     }
     pub(super) closed spec fn approved(self,p:Row,t:&TypeTable,lay:Lay,id:crate::OriginId)->bool {
         complete(t,t.form(self.ty),writes(p,Object::Local(id))) &&
@@ -577,7 +577,7 @@ impl Checks {
         self.exact(x@,t) && self.solves(x,t,Query::Layout)
     }
     pub(super) closed spec fn exact(self,log:Row,t:&TypeTable)->bool {
-        hash_map_inv(&self.known) && forall |o:Object| self.known@.contains_key(#[trigger] o.writers()) ==> {
+        crate::root::current(&self.fields,t) && hash_map_inv(&self.known) && forall |o:Object| self.known@.contains_key(#[trigger] o.writers()) ==> {
             let (shape,ok)=self.known@[o.writers()];
             ok == permits(log,o,t,shape)
         }

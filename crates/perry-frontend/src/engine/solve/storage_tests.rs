@@ -250,7 +250,7 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
     wit.merge_types_from(&resolve, world);
     let src = r#"
         export function same(x: any) { return x; }
-        function declared(x: number) { return same(x).firstName; }
+        function declared(x: number) { const r = same(x); r.unknown; return r.firstName; }
         export function read(x: any) { return declared(x); }
         function change(p: any) { p.firstName = 1; }
         export function mutate(x: any) { change(same(x)); return x; }
@@ -324,15 +324,14 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
         assert_eq!(write.command.route, expected);
     }
     let body = &program.code[graph.frames.items[declared].index()];
-    let field = body
-        .effects
-        .iter()
-        .find_map(|effect| match effect {
-            body::Effect::Access(m) => Some(*m),
-            _ => None,
-        })
-        .unwrap();
-    let get = results[declared].member(field);
+    let mut reads = body.effects.iter().filter_map(|effect| match effect {
+        body::Effect::Access(m) => Some(results[declared].member(*m)),
+        _ => None,
+    });
+    let missing = reads.next().unwrap();
+    let get = reads.next().unwrap();
+    assert_eq!(missing.command.storage, get.command.storage);
+    assert_eq!(missing.command.route, Route::General);
     assert!(matches!(
         get.command.operation,
         perry_mir::site::Operation::FieldGet(_, member::Key::Fixed(property::Property::Field(_)))

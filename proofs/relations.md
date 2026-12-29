@@ -169,6 +169,8 @@ For a fresh record, the allocation supplies the ordered keys. For a list, all el
 
 The layout builder can reuse a finished handle for a present value from the same allocation with the same type. Each register still checks its own permission and keeps its own access policy. In particular a returned alias can require WIT validation even if a local access was direct. Reuse ends with the closed batch.
 
+The key domain belongs to the selected carrier. A record exposes exactly its field names, a tuple the positions below its arity and a list the element operation. The list operation still needs runtime bounds and presence checks. A key outside this domain requires ordinary lookup. An absent field can be inherited or missing.
+
 Projection requires one local identity and permission to keep the layout. Every record key needs a writer. Each write must have a known destination and a nonempty source of present values. An explicit `undefined` contributes a value. A deletion rules out a required field. A type request supplies no values and cannot fill an empty column.
 
 ### Disjunction and storage

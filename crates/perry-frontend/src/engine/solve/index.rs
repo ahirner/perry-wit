@@ -19,7 +19,6 @@ use crate::engine::types::{
 use perry_mir::{Carrier, worklist::Worklist};
 use pliron::r#type::TypeHandle;
 
-#[derive(Clone, Copy)]
 pub(super) struct Resolved {
     ty: Ty,
     handle: TypeHandle,
@@ -37,6 +36,7 @@ pub(super) struct Checks {
     arms: Vec<Ty>,
     kept: Vec<bool>,
     known: HashMap<Bucket, (Aggregate, bool)>,
+    fields: super::root::Directories,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -403,6 +403,7 @@ impl Index {
         let mut checks = Checks {
             arms: Vec::new(),
             known: HashMap::default(),
+            fields: HashMap::default(),
             kept: Vec::new(),
         };
         proof_decl! {
@@ -498,14 +499,27 @@ impl Index {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),old(checks).current(*old(self),t),
-        ensures final(self).valid(t),old(self)@==final(self)@,final(checks).current(*final(self),t),
-            forall |c:Lifetimes| #[trigger] c.valid(*old(self),t) ==> c.valid(*final(self),t),out==evidence(published(old(self)@,slot))))]
-    pub(super) fn elements(&mut self, slot: Slot, t: &TypeTable, checks: &mut Checks) -> Evidence {
-        self.entries
-            .gather(&self.positions, slot, t, &mut checks.arms)
-            .0
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(_types),
+        ensures final(self).valid(_types),old(self)@==final(self)@,
+            forall |c:Checks| #[trigger] c.current(*old(self),_types) ==> c.current(*final(self),_types),
+            forall |c:Lifetimes| #[trigger] c.valid(*old(self),_types) ==> c.valid(*final(self),_types),
+            out==evidence(published(old(self)@,slot)),
+            final(self).reads().len()==old(self).reads().len()+if published(old(self)@,slot).len()==1 {1int} else {0int}))]
+    pub(super) fn elements(&mut self, slot: Slot, _types: &TypeTable) -> Evidence {
+        let v = postings(&self.positions, Node::Slot(slot));
+        proof_decl! {
+            assert(v@.map_values(|i:usize|old(self)@[i as int])==published(self@,slot));
+        }
+        match v.len() {
+            0 => Evidence::Pending,
+            1 => match self.entries.read(v[0]) {
+                Fact::Publish(_, Datum::Value(x)) => Evidence::One(x),
+                _ => Evidence::Mixed,
+            },
+            _ => Evidence::Mixed,
+        }
     }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(one=>requires old(self).valid(t),
         ensures final(self).valid(t),old(self)@==final(self)@,one==evidence(published(old(self)@,slot)),
             forall |u:&TypeTable| #[trigger] old(self).valid(u) ==> final(self).valid(u),
@@ -566,11 +580,11 @@ impl Index {
         };
         if let Some((id, ty)) = object {
             match handles.get(&id.0) {
-                Some(&v) if reachable && d.storage.absent.is_none() && v.ty == ty => {
+                Some(v) if reachable && d.storage.absent.is_none() && v.ty == ty => {
                     let site = Site::at(v.handle, d.access);
                     let plan = RegisterPlan {
                         site,
-                        addressing: v.addressing,
+                        addressing: v.addressing.share(),
                     };
                     proof_decl! {
                         assert(v.approved(p,t,lay,id));
@@ -613,13 +627,13 @@ impl Index {
             assert(safe(p,slot,t,d.storage.present));
             assert(selection(p,slot,t,need,d,kept));
         }
-        let addressing = Addressing::for_storage(&d.storage);
+        let addressing = Addressing::for_storage(t, &d.storage, &mut checks.fields);
         let handle = render(d.storage)?;
         if let (true, Some((id, ty))) = (kept, memo) {
             let v = Resolved {
                 ty,
                 handle,
-                addressing,
+                addressing: addressing.share(),
             };
             proof_decl! {assert(v.represents(p,t,lay,id,d.storage.present));assert(v.approved(p,t,lay,id));}
             handles.insert(id.0, v);

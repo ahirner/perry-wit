@@ -1,38 +1,91 @@
 use super::{
-    Slot,
+    HashMap, Idx, Slot, TypeTable,
     member::{Key, Member, Port},
     property::{Part, Property},
 };
-use crate::engine::types::{Aggregate, Body, InstanceId, Site, Storage, Ty, TypeListId};
+use crate::engine::types::{
+    Aggregate, Body, InstanceId, PropertiesId, Site, Storage, Ty, TypeListId,
+};
 use perry_mir::{
     Carrier,
     site::{Action, Instruction},
 };
+use std::rc::Rc;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub(super) type Directories = HashMap<PropertiesId, Rc<HashMap<u32, ()>>>;
+
 pub(super) enum Addressing {
-    Fields,
-    Elements,
+    Fields(Rc<HashMap<u32, ()>>),
+    Tuple(usize),
+    Array,
     General,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Addressing {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==addressing(*s)))]
-    pub(super) fn for_storage(s: &Carrier<Storage>) -> Self {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==*self))]
+    pub(super) fn share(&self) -> Self {
+        match self {
+            Self::Fields(names) => Self::Fields(names.clone()),
+            Self::Tuple(length) => Self::Tuple(*length),
+            Self::Array => Self::Array,
+            Self::General => Self::General,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires current(old(dirs),t),ensures current(final(dirs),t),out.exact(t,*s)))]
+    pub(super) fn for_storage(t: &TypeTable, s: &Carrier<Storage>, dirs: &mut Directories) -> Self {
         if s.absent.is_some() {
             return Self::General;
         }
+        let mut names = HashMap::default();
         match &s.present {
-            Storage::Fixed(Aggregate::Record(_)) => Self::Fields,
-            Storage::Fixed(Aggregate::Tuple(_) | Aggregate::Array(_)) => Self::Elements,
+            Storage::Fixed(Aggregate::Record(id)) => {
+                if let Some(keys) = dirs.get(id) {
+                    return Self::Fields(keys.clone());
+                }
+                let props = t.object_slice(*id);
+                names.reserve(props.len());
+                #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+                    hash_map_inv(&names),forall |n:crate::NameId| #[trigger] names@.contains_key(n.at() as u32)==
+                        props@.take(i as int).any(|p:crate::ObjectProp|p.name==n)
+                ))]
+                for i in 0..props.len() {
+                    names.insert(props[i].name.index() as u32, ());
+                }
+                let set = Rc::new(names);
+                dirs.insert(*id, set.clone());
+                return Self::Fields(set);
+            }
+            Storage::Fixed(Aggregate::Tuple(id)) => return Self::Tuple(t.ty_slice(*id).len()),
+            Storage::Fixed(Aggregate::Array(_)) => return Self::Array,
             Storage::Composite(b) => match &**b {
-                Body::List(_) => Self::Elements,
-                Body::Values(tags, _) if tags.is_empty() => Self::Fields,
-                _ => Self::General,
+                Body::List(_) => return Self::Array,
+                Body::Values(tags, row) if tags.is_empty() => {
+                    let cols = &row.fields;
+                    names.reserve(cols.len());
+                    #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+                        hash_map_inv(&names),forall |n:crate::NameId| #[trigger] names@.contains_key(n.at() as u32)==
+                            cols@.take(i as int).any(|f:crate::records::Column|f.key()==n)
+                    ))]
+                    for i in 0..cols.len() {
+                        names.insert(cols[i].name().index() as u32, ());
+                    }
+                }
+                _ => return Self::General,
             },
-            _ => Self::General,
+            _ => return Self::General,
+        }
+        Self::Fields(Rc::new(names))
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(requires self.valid(),returns self.permits(key)))]
+    fn accepts(&self, key: Property) -> bool {
+        match (self, key) {
+            (Self::Fields(names), Property::Field(n)) => names.contains_key(&(n.index() as u32)),
+            (Self::Tuple(length), Property::Item(i)) => (i as usize) < *length,
+            (Self::Array, Property::Item(_)) => true,
+            _ => false,
         }
     }
 }
@@ -68,6 +121,7 @@ pub(super) struct FramePlan {
 
 impl FramePlan {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires m.base<self.registers@.len(),m.receiver<self.registers@.len(),
+        self.registers@[m.base as int].addressing.valid(),self.registers@[m.receiver as int].addressing.valid(),
         ensures self.addresses(m,out)))]
     pub(super) fn member(&self, m: Member) -> MemberInstruction {
         let r = m.bind(self.owner);
@@ -75,11 +129,7 @@ impl FramePlan {
         let receiver = &self.registers[at.0.1 as usize];
         let direct = m.base == m.receiver
             && matches!(m.part, Part::Data)
-            && match (receiver.addressing, m.key) {
-                (Addressing::Fields, Key::Fixed(Property::Field(_))) => true,
-                (Addressing::Elements, Key::Fixed(Property::Item(_))) => true,
-                _ => false,
-            };
+            && matches!(m.key, Key::Fixed(k) if receiver.addressing.accepts(k));
         let action = match r.port {
             Port::Read(_) => Action::Get(r.key),
             Port::Write(v) => Action::Set(r.key, v),

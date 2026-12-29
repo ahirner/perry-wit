@@ -1,17 +1,6 @@
+use vstd::std_specs::hash::hash_map_inv;
 verus! {
-pub(super) closed spec fn addressing(s:Carrier<Storage>)->Addressing {
-    match (s.absent,s.present) {
-        (Some(_),_)=>Addressing::General,
-        (_,Storage::Fixed(Aggregate::Record(_)))=>Addressing::Fields,
-        (_,Storage::Fixed(_))=>Addressing::Elements,
-        (_,Storage::Composite(b))=>match *b {
-            Body::List(_)=>Addressing::Elements,
-            Body::Values(a,_) if a@.len()==0=>Addressing::Fields,
-            _=>Addressing::General,
-        },
-        _=>Addressing::General,
-    }
-}
+broadcast use {Seq::<_>::lemma_take_any_succ,Seq::<_>::lemma_take_len};
 /// A named operation needs a field of this carrier. Array operations also check
 /// length and presence at execution. A tuple has only its declared positions.
 spec fn contains(t:&crate::TypeTable,s:Carrier<Storage>,k:Property)->bool {
@@ -28,15 +17,24 @@ spec fn contains(t:&crate::TypeTable,s:Carrier<Storage>,k:Property)->bool {
         _=>false,
     }
 }
+pub(super) open spec fn current(m:&Directories,t:&TypeTable)->bool {
+    hash_map_inv(m) && forall |p| #[trigger] m@.contains_key(p) ==>
+        Addressing::Fields(m@[p]).exact(t,Carrier{present:Storage::Fixed(Aggregate::Record(p)),absent:None})
+}
 impl Addressing {
+    pub(super) closed spec fn valid(self)->bool {
+        self matches Addressing::Fields(m) ==> hash_map_inv(&*m)
+    }
     spec fn permits(self,k:Property)->bool {
         match (self,k) {
-            (Addressing::Fields,Property::Field(_))|(Addressing::Elements,Property::Item(_))=>true,
+            (Addressing::Fields(m),Property::Field(n))=>(*m)@.contains_key(n.at() as u32),
+            (Addressing::Tuple(len),Property::Item(i))=>i<len,
+            (Addressing::Array,Property::Item(_))=>true,
             _=>false,
         }
     }
     pub(super) closed spec fn exact(self,t:&crate::TypeTable,s:Carrier<Storage>)->bool {
-        forall |k:Property| #[trigger] self.permits(k) == contains(t,s,k)
+        self.valid() && forall |k:Property| #[trigger] self.permits(k) == contains(t,s,k)
     }
 }
 impl FramePlan {
