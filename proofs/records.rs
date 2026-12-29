@@ -8,6 +8,9 @@ spec fn indexed(v:Seq<Column>,m:Map<usize,usize>)->bool {
     &&& forall |j:int| 0<=j<v.len() ==> {let k=(#[trigger] v[j]).name.at(); m.contains_key(k) && m[k]==j}
     &&& forall |n:NameId| #[trigger] m.contains_key(n.at()) ==> m[n.at()]<v.len() && v[m[n.at()] as int].name==n
 }
+impl Column {
+    pub(crate) closed spec fn key(self)->NameId { self.name }
+}
 impl Columns {
     pub(crate) closed spec fn valid(self)->bool {
         hash_map_inv(&self.positions) && indexed(self.fields@,self.positions@) &&

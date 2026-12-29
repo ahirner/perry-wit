@@ -328,7 +328,7 @@ pub(super) open spec fn layouts<E,F:FnMut(Carrier<Storage>)->Result<TypeHandle,E
 pub(super) open spec fn chooses(p:Row,i:Slot,t:&TypeTable,n:Need,lay:Lay,v:RegisterPlan,kept:bool)->bool {
     exists |d:Decision| #[trigger] selection(p,i,t,n,d,kept) &&
         v.site.access==d.access && lay(d.storage,v.site.storage) && v.site.simulates() &&
-        v.addressing==crate::root::addressing(d.storage)
+        v.addressing==crate::root::addressing(d.storage) && v.addressing.exact(t,d.storage)
 }
 impl Resolved {
     spec fn represents(self,p:Row,t:&TypeTable,lay:Lay,id:crate::OriginId,s:Storage)->bool {
