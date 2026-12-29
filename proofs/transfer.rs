@@ -41,19 +41,8 @@ impl Transfer {
             #[trigger] z.ready@.contains(r) || #[trigger] self.evidence(i)==z.evidence(i)
     }
     pub(super) closed spec fn start(self,t:&TypeTable)->bool { self.valid(t) && closed(t,self.facts()) }
-    /// A frame may keep a plan only while every candidate retains the same permissions.
-    spec fn invalidates(self,z:Self,t:&TypeTable)->bool {
-        use crate::member::Object::Local;
-        use crate::index::lifetime;
-        &&& forall |o:crate::relation::OriginId| o.0.0<self.observing ==>
-            #[trigger] z.ready@.contains(Reader::Body(InstanceId(o.0.0))) ||
-            lifetime(self.index@,Local(o),t)==lifetime(z.index@,Local(o),t)
-        &&& forall |i:Slot| i.0.0<self.observing && i.0.1!=u32::MAX ==>
-            #[trigger] z.ready@.contains(Reader::Body(InstanceId(i.0.0))) ||
-            (forall |s:Storage| #[trigger] crate::index::retains(self.index@,i,t,s)==crate::index::retains(z.index@,i,t,s))
-    }
     pub(super) closed spec fn saturated(self,z:Self,q:Agenda,t:&TypeTable)->bool {
-        z.valid(t) && self.informs(z) && self.invalidates(z,t) && self.cost(z,q.size(),0,t,true) && incremental(t,self.facts(),q@,z.facts())
+        z.valid(t) && self.informs(z) && crate::index::invalidates(self.index@,z.index@,t,self.observing,z.ready@) && self.cost(z,q.size(),0,t,true) && incremental(t,self.facts(),q@,z.facts())
             && crate::index::once(z.index@,t,self.index@.len() as int)
     }
     pub(super) closed spec fn scheduled(self,z:Self,out:Option<Reader>)->bool {

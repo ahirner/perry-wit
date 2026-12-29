@@ -92,6 +92,8 @@ A template requires every callee. Allocation excludes that template from reuse. 
 
 After a batch, start from changed slots and new writes. Layouts depend on their contents. Lifetimes depend on their containers. Follow both directions through active slots and objects. Outside this closure, the publications and writers agree before and after the batch. Intersecting a valid policy with the unchanged region carries it into the other history in either direction. A change to a layout permission or an observer’s lifetime must therefore reach its defining frame. A new write of an existing function to an exposed object can outlive that frame without publishing any new value in the function’s slot.
 
+The history of a slot contains its publications. The history of an object contains its writes. Pair each write with the publications of its source. Outside the affected region both histories agree with their prefixes. Every layout request therefore has the same set of admissible decisions, including the field types of fresh records. This is stronger than preserving the permission to specialize.
+
 ## Captures and lifetime
 
 A binding is identified by its declaring activation, its lexical slot and the generation of its scope. Each entry into a loop body and each per-iteration `let` creates a new generation. A captured reference preserves the identity of its object. Assigning a field changes the heap. Assigning the binding changes the value all its observers read. A binding can be uninitialized, distinct from an initialized `undefined`.

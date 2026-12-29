@@ -199,18 +199,18 @@ fn lookup(m: &Positions, k: Bucket) -> &[usize] {
 }
 
 #[cfg_attr(verus_keep_ghost,verus_spec(v=>requires hash_map_inv(m),ensures
-    forall |p:Row,t:&TypeTable| #[trigger] indexed(p,m@,t) ==> sorted(p,v@) && v@.map_values(|i:usize|p[i as int])==published(p,slot)))]
-fn publications(m: &Positions, slot: Slot) -> &[usize] {
+    forall |p:Row,t:&TypeTable| #[trigger] indexed(p,m@,t) ==> sorted(p,v@) && v@.map_values(|i:usize|p[i as int])==history(p,n)))]
+fn postings(m: &Positions, n: Node) -> &[usize] {
     proof_decl! {
         reveal(indexed);
         assert forall |p:Row,t:&TypeTable| #[trigger] indexed(p,m@,t) implies {
-            let v=offsets(m@,(slot.0,0));
-            sorted(p,v) && v.map_values(|i:usize|p[i as int])==published(p,slot)
+            let v=offsets(m@,n.bucket());
+            sorted(p,v) && v.map_values(|i:usize|p[i as int])==history(p,n)
         } by {
-            assert((|a:Fact|a.posts(t,(slot.0,0))) =~= (|a:Fact|a matches Fact::Publish(r,_) && r==slot));
+            assert((|a:Fact|a.posts(t,n.bucket())) =~= (|a:Fact|owner(a)==Some(n)));
         }
     }
-    lookup(m, (slot.0, 0))
+    lookup(m, n.bucket())
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(requires hash_map_inv(old(m)),ensures hash_map_inv(final(m)),appended(old(m)@,final(m)@,k,i)))]
@@ -325,12 +325,7 @@ impl Index {
         ensures old(self)@==final(self)@,final(self).valid(t),old(self).probes()==final(self).probes(),
           old(ready)@<=final(ready)@,final(ready).sound(),
           rescan(start as nat,final(self)@.len(),frames,final(self).reads().len()-old(self).reads().len()),
-          forall |o:crate::relation::OriginId| o.0.0<frames ==>
-            #[trigger] final(ready)@.contains(Reader::Body(InstanceId(o.0.0))) ||
-            lifetime(old(self)@.take(start as int),Object::Local(o),t)==lifetime(old(self)@,Object::Local(o),t),
-          forall |i:Slot| i.0.0<frames && i.0.1!=u32::MAX ==>
-             #[trigger] final(ready)@.contains(Reader::Body(InstanceId(i.0.0))) ||
-             (forall |s:Storage| #[trigger] retains(old(self)@.take(start as int),i,t,s)==retains(old(self)@,i,t,s))
+          invalidates(old(self)@.take(start as int),old(self)@,t,frames,final(ready)@)
     ))]
     pub(super) fn invalidate(
         &mut self,
@@ -378,7 +373,7 @@ impl Index {
             }
             assert forall |i:Slot| i.0.0<frames && i.0.1!=u32::MAX &&
                 !(#[trigger] ready@.contains(Reader::Body(InstanceId(i.0.0))))
-                implies (forall |s:Storage| #[trigger] retains(p.take(start as int),i,t,s)==retains(p,i,t,s)) by {
+                implies unchanged_slot(p.take(start as int),p,i,t) by {
                 unchanged_choice(p,t,start as int,clean,i);
             }
             assert forall |o:crate::relation::OriginId| o.0.0<frames &&
@@ -426,7 +421,7 @@ impl Index {
             let Some((source, edge)) = f.relation() else {
                 continue;
             };
-            proof_decl! {assert(p.contains(f)); assert(active(p,source)); assert(ids(m,source).len()>0);}
+            proof_decl! {has_source(p,i as int); assert(active(p,source)); assert(ids(m,source).len()>0);}
             let at = lookup(&self.positions, source.bucket())[0];
             let fresh = match query {
                 Query::Changed(k) => i >= k,
@@ -494,9 +489,7 @@ impl Index {
         proof_decl! {
             let ghost x=Node::Object(o);
             reflects(self@,_t,self.positions@,checks.confined@,Query::Escape(true),x);
-            trace(self@,_t,Query::Escape(true),x);
             reflects(self@,_t,self.positions@,checks.deferred@,Query::Escape(false),x);
-            trace(self@,_t,Query::Escape(false),x);
         }
         let xs = lookup(&self.positions, o.writers());
         match xs.first() {
@@ -553,7 +546,7 @@ impl Index {
             assert(t.decided(arms,need,d));
             let ghost p=self@;
             let ghost lay=layouts(*render);
-            trace(p,t,Query::Layout,Node::Slot(slot));
+            reflects(p,t,self.positions@,checks.kept@,Query::Layout,Node::Slot(slot));
         }
         let mut memo = None;
         let object = match value {
@@ -566,7 +559,6 @@ impl Index {
         let reachable = if object.is_some()
             || matches!(d.storage.present, Storage::Fixed(_) | Storage::Composite(_))
         {
-            proof_decl! {reflects(p,t,self.positions@,checks.kept@,Query::Layout,Node::Slot(slot));}
             let xs = lookup(&self.positions, (slot.0, 0));
             xs.is_empty() || checks.kept[xs[0]]
         } else {
@@ -647,7 +639,7 @@ impl Index {
         layout: Aggregate,
         checks: &mut Checks,
     ) -> bool {
-        let v = publications(&self.positions, slot);
+        let v = postings(&self.positions, Node::Slot(slot));
         proof_decl! {
             let ghost row=published(self@,slot);
         }
@@ -689,8 +681,8 @@ impl Index {
 impl Log<Fact> {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires hash_map_inv(m),indexed(old(self)@.items,m@,t),
         ensures old(self)@.items==final(self)@.items,
-            out.is_some()==complete(old(self)@.items,t,k,writers(old(self)@.items,o)),
-            out matches Some(b) ==> projected(old(self)@.items,t,k,writers(old(self)@.items,o),Storage::Composite(Box::new(b)))
+            out.is_some()==complete(t,k,writes(old(self)@.items,o)),
+            out matches Some(b) ==> projected(t,k,writes(old(self)@.items,o),Storage::Composite(Box::new(b)))
     ))]
     fn project(
         &mut self,
@@ -705,32 +697,30 @@ impl Log<Fact> {
             TyKind::ListLiteral => Initial::List(Vec::new()),
             _ => return None,
         };
-        let v = lookup(m, o.writers());
+        let v = postings(m, Node::Object(o));
         proof_decl! {
-            reveal(indexed);
             let ghost p=self@.items;
-            let ghost xs=writers(p,o);
-            assert(index(t,p,o.writers(),v@));
-            assert((|a:Fact|a.posts(t,o.writers())) =~= (|a:Fact| a matches Fact::Site(w) && w.port is Write && w.object==o));
-            assert(v@.map_values(|i:usize|p[i as int])==xs);
-            assert forall |n| #[trigger] terms(p,t,xs.take(0),n)==Set::empty() by {
-                assert(terms(p,t,xs.take(0),n) =~= Set::empty());
+            let ghost xs=writes(p,o);
+            assert(v@.map_values(|i:usize|p[i as int])==writers(p,o));
+            assert forall |n| #[trigger] terms(t,xs.take(0),n)==Set::empty() by {
+                assert(terms(t,xs.take(0),n) =~= Set::empty());
             }
             let ghost init=initial; if let Initial::List(items)=init {
                 assert(items@.to_set() =~= Set::empty());
             } else if let Initial::Record(r)=init {
                 assert(k matches TyKind::RecordLiteral(id) && r.initial(t.data.props(id)));
-                assert forall |n| #[trigger] r.has(n)==initializes(t,k,Some(n)) && r.values(n)==terms(p,t,xs.take(0),Some(n)) by {}
+                assert forall |n| #[trigger] r.has(n)==initializes(t,k,Some(n)) && r.values(n)==terms(t,xs.take(0),Some(n)) by {}
             }
-            assert(initial.accumulated(p,t,k,xs.take(0)));
+            assert(initial.accumulated(t,k,xs.take(0)));
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
-            self@.items==p,initial.accumulated(p,t,k,xs.take(j as int))
+            self@.items==p,initial.accumulated(t,k,xs.take(j as int))
         ))]
         for j in 0..v.len() {
             proof_decl! {
-                assert(v@.contains(v@[j as int]));
-                assert(p[v@[j as int] as int]==xs[j as int]);
+                assert(writers(p,o)[j as int]==p[v@[j as int] as int]);
+                p.lemma_filter_pred(|f:Fact|owner(f)==Some(Node::Object(o)),j as int);
+                let ghost entry=xs[j as int];
                 let ghost prefix=xs.take(j as int);
                 let ghost prior=initial;
             }
@@ -742,6 +732,7 @@ impl Log<Fact> {
             };
             let (_, present) = self.gather(m, source, t, values);
             proof_decl! {
+                assert(entry==(w.property,published(p,source)));
                 values@.lemma_cardinality_of_empty_set_is_0();
             }
             if !present || values.is_empty() {
@@ -755,7 +746,7 @@ impl Log<Fact> {
                     if !fields.write(key, values) {
                         return None;
                     }
-                    proof_decl! {assert(writes_cell(Fact::Site(w),Some(key)));}
+                    proof_decl! {assert(writes_cell(entry,Some(key)));}
                 }
                 Selector::Member(Part::Data, Property::Item(_) | Property::Element) => {
                     let Initial::List(items) = &mut initial else {
@@ -764,35 +755,35 @@ impl Log<Fact> {
                     extend_types(items, values);
                     proof_decl! {
                         broadcast use Seq::<_>::lemma_push_map_commute;
-                        assert(writes_cell(Fact::Site(w),None));
-                        assert(items@.to_set() =~= terms(p,t,prefix.push(Fact::Site(w)),None));
+                        assert(writes_cell(entry,None));
+                        assert(items@.to_set() =~= terms(t,prefix.push(entry),None));
                     }
                 }
                 _ => return None,
             }
             proof_decl! {
                 broadcast use Seq::<_>::lemma_push_map_commute;
-                assert(plain(p,t,k,Fact::Site(w)));
-                crate::law::extend(prefix,Fact::Site(w),|a:Fact|plain(p,t,k,a));
-                assert(xs.take(j+1) =~= prefix.push(Fact::Site(w)));
+                assert(plain(t,k,entry));
+                crate::law::extend(prefix,entry,|a:Write|plain(t,k,a));
+                assert(xs.take(j+1) =~= prefix.push(entry));
                 let ghost init=initial;
                 if let Initial::Record(r)=init {
-                    assert forall |n| #[trigger] r.has(n)==initializes(t,k,Some(n)) && r.values(n)==terms(p,t,xs.take(j+1),Some(n)) by {
+                    assert forall |n| #[trigger] r.has(n)==initializes(t,k,Some(n)) && r.values(n)==terms(t,xs.take(j+1),Some(n)) by {
                         if let Initial::Record(old_r)=prior {assert(r.has(n)==old_r.has(n));}
                     }
                 }
-                assert(initial.accumulated(p,t,k,xs.take(j+1)));
+                assert(initial.accumulated(t,k,xs.take(j+1)));
             }
         }
-        proof_decl! { assert(initial.accumulated(p,t,k,xs)); }
+        proof_decl! { assert(initial.accumulated(t,k,xs)); }
         match initial {
             Initial::List(items) => Some(Body::List(items)),
             Initial::Record(fields) => {
                 proof_decl! {
                     assert((|n|fields.has(n)) =~= (|n|initializes(t,k,Some(n))));
-                    assert forall |n| #[trigger] initializes(t,k,Some(n))==fields.has(n) && fields.values(n)==terms(p,t,xs,Some(n)) by {}
-                    assert((|n|fields.values(n)) =~= (|n|terms(p,t,xs,Some(n)))) by {
-                        assert forall |n| #[trigger] fields.values(n)==terms(p,t,xs,Some(n)) by { assert(fields.has(n)==initializes(t,k,Some(n))); }
+                    assert forall |n| #[trigger] initializes(t,k,Some(n))==fields.has(n) && fields.values(n)==terms(t,xs,Some(n)) by {}
+                    assert((|n|fields.values(n)) =~= (|n|terms(t,xs,Some(n)))) by {
+                        assert forall |n| #[trigger] fields.values(n)==terms(t,xs,Some(n)) by { assert(fields.has(n)==initializes(t,k,Some(n))); }
                     }
                 }
                 Some(Body::Values(Vec::new(), fields.finish()?))
@@ -834,7 +825,7 @@ impl Log<Fact> {
         t: &TypeTable,
         out: &mut Vec<Ty>,
     ) -> (Evidence, bool) {
-        let v = publications(m, slot);
+        let v = postings(m, Node::Slot(slot));
         proof_decl! {
             let ghost xs=published(self@.items,slot);
             assert(v@.map_values(|i:usize|old(self)@.items[i as int])==xs);
@@ -912,20 +903,23 @@ impl Log<Fact> {
         shape: Aggregate,
         values: &mut Vec<Ty>,
     ) -> bool {
-        let v = lookup(m, o.writers());
+        let v = postings(m, Node::Object(o));
         let mut names = Fields::new();
         proof_decl! {
-            reveal(indexed); reveal(covers_write);
             let ghost p=self@.items;
-            assert(index(t,p,o.writers(),v@));
+            let ghost xs=writes(p,o);
+            assert(v@.map_values(|i:usize|p[i as int])==writers(p,o));
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
             self@.items==p,
             shape matches Aggregate::Record(id) ==> names.ready(t.data.props(id)),
-            forall |i:int| 0<=i<j ==> (p[#[trigger] v@[i] as int] matches Fact::Site(w) && covers_write(p,t,shape,w))
+            forall |i:int| 0<=i<j ==> fits(t,shape,(#[trigger] xs[i]).0,crate::index::values(t,xs[i].1))
         ))]
         for j in 0..v.len() {
-            proof_decl! { assert(v@.contains(v@[j as int])); }
+            proof_decl! {
+                assert(writers(p,o)[j as int]==p[v@[j as int] as int]);
+                p.lemma_filter_pred(|f:Fact|owner(f)==Some(Node::Object(o)),j as int);
+            }
             let Fact::Site(w) = self.read(v[j]) else {
                 unreachable!()
             };
@@ -933,16 +927,9 @@ impl Log<Fact> {
                 unreachable!()
             };
             self.gather(m, source, t, values);
+            proof_decl! { assert(xs[j as int]==(w.property,published(p,source))); }
             if !Self::admits(&mut names, j, w.property, t, shape, values) {
                 return false;
-            }
-        }
-        proof_decl! {
-            assert forall |w:Access| #[trigger] p.contains(Fact::Site(w)) && w.port is Write && w.object==o
-                implies covers_write(p,t,shape,w) by {
-                let i=p.index_of(Fact::Site(w)) as usize;
-                assert(v@.contains(i));
-                let k=v@.index_of(i);
             }
         }
         true

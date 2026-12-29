@@ -97,7 +97,7 @@ impl Transfer {
         self.index
             .invalidate(prefix, self.observing, &mut self.ready, types);
         proof_decl! {
-            assert(old(self).invalidates(*self,types));
+            assert(crate::index::invalidates(old(self).index@,self.index@,types,self.observing,self.ready@));
             crate::fact::finish(types,old(self).facts(),old(q)@,self.facts());
             crate::index::owned(self.index,types,old(self).index@.len() as int);
         }
