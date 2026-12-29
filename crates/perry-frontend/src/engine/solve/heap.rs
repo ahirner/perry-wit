@@ -437,7 +437,7 @@ impl<'h> Solver<'h, '_> {
         };
         for place in self.places(owner, Some(expr), receiver) {
             let stored = match place {
-                Place::Object(_) if !boxed => Stored::Placed,
+                Place::Object(_) if !boxed && edit.0 == Change::Value => Stored::Placed,
                 _ => stored,
             };
             self.record_write(owner, site, Write::Edit(place, edit, stored));
@@ -816,6 +816,9 @@ impl<'h> Solver<'h, '_> {
                     (value, self.types.listed(ty).unwrap_or(Ty::DYNAMIC))
                 });
                 self.edit(owner, site, target, (Change::Value, Property::Element), value);
+                let length = Property::Field(self.types.intern_name("length"));
+                let count = Some((object, Ty::NUMBER));
+                self.edit(owner, site, target, (Change::Value, length), count);
             }
             JsonSetPrototype | JsonReflectSetPrototype => {
                 self.edit(owner, site, target, (Change::Prototype, Property::Any), None);
