@@ -195,7 +195,9 @@ impl Invocation<'_> {
         let p=self.body.parameters@;
         let input=|r:Option<Register>| match r {Some(k)=>self.caller.at(k),None=>UNDEFINED};
         let sends=|i:Slot,j:Slot|z.contains(Fact::Consume(i,Use::Copy(j)));
-        &&& sends(d(Place::Exception),c(Place::Exception))
+        &&& if self.pending() {
+            sends(d(Place::Result),c(Place::Outside)) && sends(d(Place::Exception),c(Place::Outside))
+        } else { sends(d(Place::Exception),c(Place::Exception)) }
         &&& sends(d(Place::Outside),c(Place::Outside))
         &&& sends(input(self.site.receiver),d(Place::Receiver))
         &&& self.body.rest matches Some(k) ==> self.site.spread is Some ==> sends(input(self.site.spread),self.target.at(k))
@@ -207,8 +209,14 @@ impl Invocation<'_> {
         }
         &&& forall |i:int| p.len()<=i<n ==> sends(self.caller.at(#[trigger] a[i]),self.target.at(self.body.rest.unwrap()))
     }
+    pub(super) open spec fn pending(self)->bool { self.body.asynchronous && !self.adapter }
     pub(super) open spec fn returns_to(self,z:Facts)->bool {
-        z.contains(Fact::Consume((self.target.env())(Place::Result),Use::Copy(self.caller.at(self.site.result))))
+        let local=self.caller.at(self.site.result);
+        if self.pending() {
+            z.contains(Fact::Publish(local,Datum::Value(Value::dynamic(Provenance::Open))))
+        } else {
+            z.contains(Fact::Consume((self.target.env())(Place::Result),Use::Copy(local)))
+        }
     }
     pub(super) open spec fn connects(self,n:nat,z:Facts)->bool {self.returns_to(z) && self.bundle(n,z)}
     pub(super) open spec fn bound(self,q:Agenda,r:Agenda,n:nat)->bool {
@@ -216,7 +224,7 @@ impl Invocation<'_> {
         let extra=if self.site.spread is Some {
             (if n>a {n-a} else {0})+(self.body.rest is Some) as int
         } else {0};
-        r.size()==q.size()+4+n+extra && generated(q@,r@,|z:Facts|self.connects(n,z))
+        r.size()==q.size()+4+n+extra+self.pending() as int && generated(q@,r@,|z:Facts|self.connects(n,z))
     }
 }
 impl Link {
@@ -357,7 +365,7 @@ impl<'a> Dispatch<'a> {
         self.code@[self.frames.items@[i].0 as int]
     }
     pub(super) open spec fn via(self,i:int,j:int,k:InstanceId)->Invocation<'a> {
-        Invocation{caller:InstanceId(i as u32),site:&self.summary(i).callbacks@[j],template:self.frames.items@[k.0 as int],target:k,body:&self.summary(k.0 as int)}
+        Invocation{adapter:self.summary(i).adapter,caller:InstanceId(i as u32),site:&self.summary(i).callbacks@[j],template:self.frames.items@[k.0 as int],target:k,body:&self.summary(k.0 as int)}
     }
     pub(super) open spec fn assigned(self,i:u32,j:usize)->bool {
         let map=self.frames.callbacks@;
@@ -370,7 +378,7 @@ impl<'a> Dispatch<'a> {
     }
     pub(super) open spec fn at(self,i:int,j:int)->Invocation<'a> {
         let k=self.frames.target(self.code@,i,j).0 as int;
-        Invocation{caller:InstanceId(i as u32),site:&self.summary(i).calls@[j].inputs,template:self.summary(i).calls@[j].callee,target:InstanceId(k as u32),body:&self.summary(k)}
+        Invocation{adapter:self.summary(i).adapter,caller:InstanceId(i as u32),site:&self.summary(i).calls@[j].inputs,template:self.summary(i).calls@[j].callee,target:InstanceId(k as u32),body:&self.summary(k)}
     }
     spec fn calls(self,i:int,n:nat,z:Facts)->bool {
         forall |j:int| 0<=j<n ==> (#[trigger] self.at(i,j)).connects(self.at(i,j).length(),z)

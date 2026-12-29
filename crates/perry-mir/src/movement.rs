@@ -40,6 +40,8 @@ pub enum Packing {
 use std::marker::Sized as Description;
 
 pub trait Layouts: Description {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.promise_type(h)))]
+    fn promise(&self, h: TypeHandle) -> TypeHandle;
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.shape(h)))]
     fn carrier(&self, h: TypeHandle) -> Carrier<TypeHandle>;
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.shared(a,b)))]

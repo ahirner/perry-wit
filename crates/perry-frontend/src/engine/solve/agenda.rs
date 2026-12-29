@@ -265,6 +265,7 @@ impl Summary {
 }
 
 pub(super) struct Invocation<'a> {
+    pub(super) adapter: bool,
     pub(super) caller: InstanceId,
     pub(super) site: &'a Inputs,
     pub(super) template: super::TemplateId,
@@ -361,6 +362,7 @@ impl<'a> Dispatch<'a> {
         let owner = self.frames.items[caller.index()];
         let template = self.frames.items[target.index()];
         Invocation {
+            adapter: self.code[owner.index()].adapter,
             caller,
             site: &self.code[owner.index()].callbacks[j],
             template,
@@ -385,6 +387,7 @@ impl<'a> Dispatch<'a> {
         }
         let target = self.frames.targets[first + j].id;
         Invocation {
+            adapter: self.code[self.frames.items[owner.index()].index()].adapter,
             caller: owner,
             site: &site.inputs,
             template: site.callee,

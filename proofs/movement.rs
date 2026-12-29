@@ -137,6 +137,7 @@ impl Packing {
 }
 
 pub trait Description: Sized {
+    spec fn promise_type(self,h:TypeHandle)->TypeHandle;
     spec fn shape(self,h:TypeHandle)->Carrier<TypeHandle>;
     spec fn shared(self,a:TypeHandle,b:TypeHandle)->bool;
     spec fn variant(self,a:TypeHandle,b:TypeHandle)->Option<usize>;

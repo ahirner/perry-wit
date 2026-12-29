@@ -54,7 +54,6 @@ pub(super) trait CallWriter {
 }
 
 pub(super) struct Applied<'a> {
-    pub(super) adapter: bool,
     pub(super) call: Invocation<'a>,
     pub(super) caller: &'a FramePlan,
     pub(super) callee: &'a FramePlan,
@@ -78,7 +77,7 @@ impl Applied<'_> {
         }
         let promise = writer.start(target, ty);
         proof_decl! {reveal_with_fuel(Term::observe,2);}
-        if self.adapter {
+        if self.call.adapter {
             writer.forward(promise)
         } else {
             promise
@@ -105,10 +104,7 @@ impl Applied<'_> {
         }
     }
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),ensures
-        out.place==Place::Local(self.call.site.result),
-        out.movement.source==self.callee.result.storage,
-        out.movement.target==self.caller.registers@[self.call.site.result as int].site.storage,
-        out.movement.preserves(*layouts,self.types.registers,out.packing)))]
+        self.continuation(*layouts,Some(out))))]
     pub(super) fn reply(&self, layouts: &impl Layouts) -> Assignment {
         let r = self.call.site.result;
         let movement = Movement {
@@ -262,7 +258,6 @@ impl<'a> Instructions<'a> {
                 };
                 let callee = &self.plans[call.target.index()];
                 Effect::Invoke(Applied {
-                    adapter: self.source.adapter,
                     call,
                     caller: self.plan,
                     callee,

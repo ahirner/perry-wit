@@ -92,7 +92,20 @@ impl Applied<'_> {
         let a=self.call.body.asynchronous;
         forall |outcome:Result<crate::conversion::Source,u64>|
             #[trigger] term.observe(self.call.target,self.callee.result.storage,a,outcome)==
-            if a && !self.adapter {Arrival::Promise(outcome)} else {Arrival::Ready(outcome)}
+            if self.call.pending() {Arrival::Promise(outcome)} else {Arrival::Ready(outcome)}
+    }
+
+    pub(super) closed spec fn continuation<L:Layouts>(self,l:L,out:Option<Assignment>)->bool {
+        let t=self.callee.result.storage;
+        let pending=self.call.pending();
+        let r=self.call.site.result;
+        &&& out.is_some()==(pending || t!=self.types.registers.never)
+        &&& out matches Some(a) ==> {
+            &&& a.place==Place::Local(r)
+            &&& a.movement.source==if pending {l.promise_type(t)} else {t}
+            &&& a.movement.target==self.caller.registers@[r as int].site.storage
+            &&& a.movement.preserves(l,self.types.registers,a.packing)
+        }
     }
 
     pub(super) closed spec fn valid(self)->bool {
@@ -128,7 +141,7 @@ impl<'a> Instructions<'a> {
                     Effect::Invoke(j)=>call.call==self.dispatch.at(self.plan.owner.0 as int,j as int),
                     Effect::Callback(j)=>call.call==self.dispatch.via(self.plan.owner.0 as int,j as int,self.dispatch.frames.callbacks@[(self.plan.owner.0,j)]),
                     _=>false,
-                }) && call.valid() && call.caller==self.plan && call.adapter==self.source.adapter &&
+                }) && call.valid() && call.caller==self.plan && call.call.adapter==self.source.adapter &&
                     call.types==self.dispatch.types && *call.callee==self.plans@[call.call.target.0 as int],
                 Effect::Callable(x,y)=>self.source.effects@[i as int]==Effect::Callable(x,y),
                 Effect::Callback(_)=>false,

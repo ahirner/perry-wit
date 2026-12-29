@@ -15,6 +15,10 @@ use pliron::{
 };
 
 impl crate::movement::Layouts for Context {
+    fn promise(&self, h: TypeHandle) -> TypeHandle {
+        crate::PromiseType::get(self, h).into()
+    }
+
     fn carrier(&self, h: TypeHandle) -> crate::Carrier<TypeHandle> {
         crate::Carrier::of(self, h)
     }
