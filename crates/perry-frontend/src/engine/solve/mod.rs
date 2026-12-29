@@ -1,6 +1,7 @@
 //! Solve directed HIR effects before materializing typed MIR sites and WIT roots.
 mod agenda;
 mod arguments;
+mod arithmetic;
 mod bindings;
 mod body;
 mod dependencies;

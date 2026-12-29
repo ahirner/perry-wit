@@ -1,5 +1,6 @@
 use super::{
     Idx, InstanceId, Slot,
+    arithmetic::{Apply, Binary as Pair, Expression},
     body::{Call, Effect, Summary},
     fact::{Datum, Fact, Use},
     member::{Key, Port},
@@ -8,17 +9,57 @@ use super::{
 };
 use crate::engine::{
     relation::OriginId,
-    relation::{Flow, Place, UNDEFINED},
+    relation::{Flow, Place, Register, UNDEFINED},
     types::{Ty, TyKind, TypeTable},
 };
 use std::collections::VecDeque;
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Fact {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open), verus_spec(returns Self::calculate(b,e,dst)))]
+    pub(super) fn calculate(b: InstanceId, e: Expression, dst: Register) -> Self {
+        use Expression::*;
+        use perry_hir::ir::{BinaryOp, UnaryOp};
+        let out = b.local(dst);
+        match e {
+            Update(_, _, r) | Unary(UnaryOp::Neg, r) => {
+                Self::Consume(b.local(r), Use::Unary(Apply::Numeric, out))
+            }
+            Unary(UnaryOp::BitNot, r) => Self::Consume(b.local(r), Use::Unary(Apply::Signed, out)),
+            DateNow | Binary(BinaryOp::UShr, ..) | Unary(UnaryOp::Pos, _) => {
+                Self::Publish(out, Datum::Value(Value::scalar(Ty::NUMBER)))
+            }
+            Compare(..) | Unary(UnaryOp::Not, _) => {
+                Self::Publish(out, Datum::Value(Value::scalar(Ty::BOOLEAN)))
+            }
+            Imul(..) => Self::Publish(out, Datum::Value(Value::scalar(Ty::INT32))),
+            Binary(op, x, y) => {
+                let rule = match op {
+                    BinaryOp::Add => Pair::Add,
+                    BinaryOp::BitAnd
+                    | BinaryOp::BitOr
+                    | BinaryOp::BitXor
+                    | BinaryOp::Shl
+                    | BinaryOp::Shr => Pair::Signed,
+                    _ => Pair::Numeric,
+                };
+                Self::Consume(b.local(x), Use::Binary(rule, b.local(y), out))
+            }
+        }
+    }
+}
+
 impl Effect {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires i<u32::MAX,ensures
-        forall |f:Fact| #[trigger] self.produces(b,i as int,f) <==> out==f
+        forall |f:Fact| #[trigger] self.produces(b,i as int,f) <==> out==f,
+        self matches Effect::Compute(e,r) ==> evaluates(out,b,e,r)
     ))]
     fn instantiate(self, b: InstanceId, i: usize) -> Fact {
         match self {
+            Self::Compute(e, out) => {
+                proof_decl! {evaluate(b,e,out);}
+                Fact::calculate(b, e, out)
+            }
             Self::Copy(source, target) => {
                 let edge = b.compose(Place::Local(source), b, target);
                 Fact::Consume(edge.source, Use::Copy(edge.target))

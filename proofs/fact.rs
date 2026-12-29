@@ -8,7 +8,8 @@ impl Fact {
             Fact::Declare(i,..)=>n.contains(i),
             Fact::Site(a)=>(a.object matches Object::Local(id) ==> m.contains(id)) && n.contains(a.at()),
             Fact::Consume(i,u)=>n.contains(i) && match u {
-                Use::Copy(j)=>n.contains(j),
+                Use::Copy(j)|Use::Unary(_,j)=>n.contains(j),
+                Use::Binary(_,r,j)=>n.contains(r) && n.contains(j),
                 Use::Select(k,_,p)=>n.contains(p.slot()) && (k matches Key::Computed(j) ==> n.contains(j)),
                 Use::Name(o,_,p)=>n.contains(p.slot()) && (o matches Object::Local(a) ==> m.contains(a)),
             },
@@ -20,10 +21,14 @@ pub(super) open spec fn select(r:Reference) -> Fact {
     Fact::Consume(r.owner(),Use::Select(r.key,r.part,r.port))
 }
 
-pub(super) open spec fn delivery(u:Use,d:Datum,f:Fact) -> bool {
+pub(super) open spec fn delivery(t:&TypeTable,u:Use,d:Datum,f:Fact) -> bool {
     match (u,d) {
         (Use::Copy(t),Datum::Descriptor(p,n)) => f==Fact::Declare(t,p,n),
         (Use::Copy(t),Datum::Value(_)) => f==Fact::Publish(t,d),
+        (Use::Unary(op,out),Datum::Value(v)) =>
+            f==Fact::Publish(out,Datum::Value(Value::scalar(op.result(t.form(v.ty))))),
+        (Use::Binary(op,r,out),Datum::Value(v)) =>
+            f==Fact::Consume(r,Use::Unary(Apply::Right(op,Operand::of(t.form(v.ty))),out)),
         (Use::Select(key,p,port),Datum::Value(v)) =>
             identity(v) matches Some(o) && f==match key {
                 Key::Fixed(n) => Fact::Site(Access{object:o,property:Selector::Member(p,n),port}),
@@ -45,7 +50,7 @@ pub(super) open spec fn projection(i:Slot,p:Part,k:Property) -> Fact {
 pub(super) open spec fn interaction(t:&TypeTable,x:Fact,y:Fact,f:Fact) -> bool {
     match (x,y) {
         (Fact::Publish(i,d),Fact::Consume(j,u)) | (Fact::Consume(j,u),Fact::Publish(i,d)) =>
-            i==j && delivery(u,d,f),
+            i==j && delivery(t,u,d,f),
         (Fact::Site(a),Fact::Site(b)) =>
             f matches Fact::Consume(s,Use::Copy(r)) && a.pair(b,t,s,r),
         (Fact::Declare(i,p,k),_) => x==y && f==projection(i,p,k),

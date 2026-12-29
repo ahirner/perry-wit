@@ -1,4 +1,3 @@
-use super::body::Effect;
 use super::{
     HashMap, Idx, LocalId, TemplateId, Ty, TypeTable,
     bindings::{Binding, Event, Observer},
@@ -6,11 +5,12 @@ use super::{
     member::{Key, Port},
     property::{Property, Provenance},
 };
+use super::{arithmetic::Expression, body::Effect};
 use crate::engine::{
     relation::{Place, Register},
     types::TyKind,
 };
-use perry_hir::ir::{ArrayElement, BinaryOp, CallArg, Expr, Stmt};
+use perry_hir::ir::{ArrayElement, CallArg, Expr, Stmt, UpdateOp};
 use perry_mir::capture::Scope;
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::context::Context;
@@ -321,8 +321,8 @@ impl<'a, 'h> Input<'a, 'h> {
                     self.block(body)?;
                     let current = head.take();
                     match update {
-                        Some(Expr::Update { id, .. }) => {
-                            self.update(*id, current);
+                        Some(Expr::Update { id, op, prefix }) => {
+                            self.update(*id, *op, *prefix, current);
                         }
                         Some(e) => {
                             self.expr(e)?;
@@ -473,9 +473,15 @@ impl<'a, 'h> Input<'a, 'h> {
         Ok(obj)
     }
 
-    fn update(&mut self, id: LocalId, head: Option<Register>) -> Register {
+    fn update(
+        &mut self,
+        id: LocalId,
+        op: UpdateOp,
+        prefix: bool,
+        head: Option<Register>,
+    ) -> Register {
         let dst = self.access(id, Event::Update(head));
-        self.body.update(dst)
+        self.body.update(dst, op, prefix)
     }
 
     fn operand(&mut self, e: &'h Expr, target: Ty) -> Result<Register> {
@@ -498,7 +504,7 @@ impl<'a, 'h> Input<'a, 'h> {
                     captures,
                 );
             }
-            Expr::Update { id, .. } => return Ok(self.update(*id, None)),
+            Expr::Update { id, op, prefix } => return Ok(self.update(*id, *op, *prefix, None)),
             Expr::LocalGet(id) => return Ok(self.access(*id, Event::Read)),
             Expr::LocalSet(id, value) => {
                 let dst = self.access(*id, Event::Assign);
@@ -600,21 +606,30 @@ impl<'a, 'h> Input<'a, 'h> {
                 ]);
                 return Ok(slot);
             }
-            Expr::Compare { left, right, .. } => {
-                self.expr(left)?;
-                self.expr(right)?;
-                Ty::BOOLEAN
+            Expr::Compare {
+                op, left, right, ..
+            } => {
+                let x = self.expr(left)?;
+                let y = self.expr(right)?;
+                return Ok(self.body.compute(Expression::Compare(*op, x, y)));
             }
             Expr::Binary {
-                op: BinaryOp::Sub,
-                left,
-                right,
-                ..
-            } if matches!(**right, Expr::Integer(_) | Expr::Number(_)) => {
-                self.expr(left)?;
-                self.expr(right)?;
-                Ty::NUMBER
+                op, left, right, ..
+            } => {
+                let x = self.expr(left)?;
+                let y = self.expr(right)?;
+                return Ok(self.body.compute(Expression::Binary(*op, x, y)));
             }
+            Expr::Unary { op, operand } => {
+                let x = self.expr(operand)?;
+                return Ok(self.body.compute(Expression::Unary(*op, x)));
+            }
+            Expr::MathImul(left, right) => {
+                let x = self.expr(left)?;
+                let y = self.expr(right)?;
+                return Ok(self.body.compute(Expression::Imul(x, y)));
+            }
+            Expr::DateNow => return Ok(self.body.compute(Expression::DateNow)),
             Expr::Undefined => Ty::VOID,
             Expr::Null => Ty::NULL,
             Expr::String(name) => {

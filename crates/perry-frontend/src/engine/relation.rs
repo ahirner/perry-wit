@@ -36,7 +36,7 @@ impl InstanceId {
         Slot((self.0, u32::MAX - 5))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.at(i)))]
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.at(i)))]
     pub(crate) fn local(self, i: Register) -> Slot {
         Slot((self.0, i))
     }

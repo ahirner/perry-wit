@@ -1,14 +1,6 @@
 verus! {
 use crate::{InstanceId,Primitive,TyKind,fact::{Fact,Datum,Facts,Use,closed,interaction}};
-spec fn numeric(k:TyKind)->Datum {
-    let ty=match k {
-        TyKind::Scalar(Primitive::BigInt)=>Ty::BIGINT,
-        TyKind::NumberLiteral(_)|TyKind::BooleanLiteral(_)|TyKind::Literal(_)|
-        TyKind::Scalar(_)|TyKind::Null|TyKind::Void=>Ty::NUMBER,
-        _=>Ty::DYNAMIC,
-    };
-    Datum::Value(Value::scalar(ty))
-}
+use crate::agenda::numeric;
 spec fn preserves(b:InstanceId,z:Facts,t:&TypeTable,dst:Register,out:Register)->bool {
     let at=|r:Register,d:Datum| Fact::Publish(b.at(r),d);
     &&& forall |d:Datum| #[trigger] z.contains(at(out,d)) && d is Value ==> z.contains(at(dst,d))
@@ -47,8 +39,8 @@ impl Summary {
             &&& z.effects@==(match r.access {
                 Access::Delete=>xs.push(flag).push(Effect::Literal(next,Value{ty:Ty::VOID,origin:Provenance::Missing})),
                 Access::ReflectSet(..)=>xs.push(flag),
-                Access::Update{..}=>xs.push(Effect::Access(Member{port:Port::Read(next),..m}))
-                    .push(Effect::Literal(n,Value::scalar(Ty::NUMBER))).push(Effect::Literal(n,Value::scalar(Ty::BIGINT))),
+                Access::Update{op,prefix,..}=>xs.push(Effect::Access(Member{port:Port::Read(next),..m}))
+                    .push(Effect::Compute(Expression::Update(if *op is Add {UpdateOp::Increment} else {UpdateOp::Decrement},prefix,next),n)),
                 _=>xs,
             }).push(Effect::Access(m))
         }

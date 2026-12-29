@@ -1,5 +1,6 @@
 use super::{
     Slot,
+    arithmetic::{Apply, Binary, Operand},
     member::{Access, Key, Object, Port, Reference},
     property::{Part, Property, Provenance, Selector, Value},
 };
@@ -14,6 +15,8 @@ pub(super) enum Datum {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Use {
     Copy(Slot),
+    Unary(Apply, Slot),
+    Binary(Binary, Slot, Slot),
     Select(Key, Part, Port<Slot>),
     Name(Object, Part, Port<Slot>),
 }
@@ -41,7 +44,7 @@ impl Fact {
         match (self, other) {
             (Publish(i, d), Consume(j, u)) | (Consume(j, u), Publish(i, d)) => {
                 if i == j {
-                    u.receive(d)
+                    u.receive(d, t)
                 } else {
                     None
                 }
@@ -59,13 +62,23 @@ impl Fact {
 }
 
 impl Use {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |f:Fact| out==Some(f) <==> #[trigger] delivery(self,d,f)))]
-    fn receive(self, d: Datum) -> Option<Fact> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |f:Fact| out==Some(f) <==> #[trigger] delivery(t,self,d,f)))]
+    fn receive(self, d: Datum, t: &TypeTable) -> Option<Fact> {
         use Fact::*;
         let value = match (self, d) {
             (Self::Copy(t), Datum::Descriptor(part, key)) => return Some(Declare(t, part, key)),
             (Self::Copy(t), _) => return Some(Publish(t, d)),
             (_, Datum::Descriptor(..)) => return None,
+            (Self::Binary(op, r, out), Datum::Value(v)) => {
+                let lhs = Operand::of(t.kind(v.ty));
+                return Some(Consume(r, Use::Unary(Apply::Right(op, lhs), out)));
+            }
+            (Self::Unary(op, out), Datum::Value(v)) => {
+                return Some(Publish(
+                    out,
+                    Datum::Value(Value::scalar(op.result(t.kind(v.ty)))),
+                ));
+            }
             (_, Datum::Value(v)) => v,
         };
         let (object, part, key, port) = match self {
@@ -90,7 +103,7 @@ impl Use {
                 };
                 (object, part, k, port)
             }
-            Self::Copy(_) => return None,
+            Self::Copy(_) | Self::Unary(..) | Self::Binary(..) => return None,
         };
         Some(Site(Access {
             object,

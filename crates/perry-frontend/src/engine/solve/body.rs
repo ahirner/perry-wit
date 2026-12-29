@@ -12,6 +12,7 @@ pub(super) struct Call {
 #[derive(Clone, Copy)]
 pub(super) enum Effect {
     Copy(Register, Place),
+    Compute(super::arithmetic::Expression, Register),
     Access(Member),
     Literal(Register, Value),
     Allocate(Register, Ty),

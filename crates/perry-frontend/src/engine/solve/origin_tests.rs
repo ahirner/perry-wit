@@ -134,6 +134,26 @@ impl Inspection {
         ]
     }
 }
+#[test]
+fn arithmetic_follows_each_call_binding_through_a_shared_capture() {
+    let mut facts = inspect(
+        r#"
+        function step(n:any) { const inc=()=>++n; return inc(); }
+        function add(x:any,y:any) { return x+y; }
+        const big=step(1n), count=step(1);
+        const exact=add(big,1n), label=add("v",big), total=add(count,1);
+        const pair={x:big}, alias=pair;
+        const next=++alias.x;
+        const stored=pair.x;
+    "#,
+    );
+    for name in ["big", "exact", "next", "stored"] {
+        assert_eq!(facts.ty(name), Ty::BIGINT, "{name}");
+    }
+    assert_eq!(facts.ty("label"), Ty::STRING);
+    assert_eq!(facts.ty("total"), Ty::NUMBER);
+}
+
 fn check_growth(mut compile: impl FnMut(usize) -> [usize; 3]) {
     let counts = [4, 8, 16].map(&mut compile);
     for (index, metric) in ["offers", "property accesses", "call frames"]

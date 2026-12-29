@@ -1,5 +1,5 @@
 verus! {
-use crate::{fact::{Facts,select}, relation::{Register,LOCAL_LIMIT},law::generated,member::Member};
+use crate::{fact::{Facts,select}, relation::LOCAL_LIMIT,law::generated,member::Member};
 broadcast use {vstd::seq_lib::lemma_seq_concat_contains_all_elements, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_len};
 impl View for Agenda {
     type V=Facts;
@@ -12,9 +12,80 @@ impl Agenda {
     pub(super) open spec fn size(self)->nat { self.pending@.len() }
 }
 
+use crate::{Primitive,arithmetic::Operand,fact::{interaction,closed},ir::{BinaryOp,UnaryOp}};
+pub(super) open spec fn converted(k:TyKind)->Option<Primitive> {
+    match k {
+        TyKind::Scalar(Primitive::BigInt)=>Some(Primitive::BigInt),
+        TyKind::NumberLiteral(_)|TyKind::BooleanLiteral(_)|TyKind::Literal(_)|
+        TyKind::Scalar(_)|TyKind::Null|TyKind::Void=>Some(Primitive::Number),
+        _=>None,
+    }
+}
+pub(super) open spec fn numeric(k:TyKind)->Datum {
+    Datum::Value(Value::scalar(match converted(k) {
+        Some(Primitive::BigInt)=>Ty::BIGINT,Some(_)=>Ty::NUMBER,None=>Ty::DYNAMIC,
+    }))
+}
+spec fn text(k:TyKind)->bool {
+    k is Literal || k==TyKind::Scalar(Primitive::String)
+}
+spec fn domain(e:Expression,x:TyKind,y:TyKind)->Datum {
+    use Expression::*;
+    let a=numeric(x);
+
+    let number=Datum::Value(Value::scalar(Ty::NUMBER));
+    let signed=Datum::Value(Value::scalar(Ty::INT32));
+    match e {
+        DateNow|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)=>number,
+        Compare(..)|Unary(UnaryOp::Not,_)=>Datum::Value(Value::scalar(Ty::BOOLEAN)),
+        Imul(..)=>signed,
+        Binary(BinaryOp::Add,..) if text(x) || text(y)=>Datum::Value(Value::scalar(Ty::STRING)),
+        Binary(_,_,_) if converted(x)!=converted(y)=>Datum::Value(Value::scalar(Ty::DYNAMIC)),
+        Binary(BinaryOp::Add|BinaryOp::Mul|BinaryOp::Div|BinaryOp::Mod|BinaryOp::Sub|BinaryOp::Pow,..)|
+        Update(..)|Unary(UnaryOp::Neg,_)=>a,
+        _=>if converted(x)==Some(Primitive::Number) {signed} else {a},
+    }
+}
+spec fn inputs(e:Expression,b:InstanceId,z:Facts,x:Value,y:Value)->bool {
+    let v=|r:Register,d:Value|z.contains(Fact::Publish(b.at(r),Datum::Value(d)));
+    match e {
+        Expression::Unary(_,r)|Expression::Update(_,_,r)=>v(r,x),
+        Expression::Binary(_,r,s)|Expression::Imul(r,s)|Expression::Compare(_,r,s)=>v(r,x) && v(s,y),
+        Expression::DateNow=>true,
+    }
+}
+spec fn outcome(b:InstanceId,t:&TypeTable,e:Expression,r:Register,x:Value,y:Value)->Fact {
+    Fact::Publish(b.at(r),domain(e,t.form(x.ty),t.form(y.ty)))
+}
+spec fn evaluates(f:Fact,b:InstanceId,e:Expression,r:Register)->bool {
+    forall |z:Facts,t:&TypeTable,x:Value,y:Value| z.contains(f) && #[trigger] closed(t,z) &&
+        #[trigger] inputs(e,b,z,x,y) ==> z.contains(outcome(b,t,e,r,x,y))
+}
+proof fn evaluate(b:InstanceId,e:Expression,r:Register)
+    ensures evaluates(Fact::calculate(b,e,r),b,e,r)
+{
+    let f=Fact::calculate(b,e,r);
+    assert forall |z:Facts,t:&TypeTable,x:Value,y:Value| z.contains(f) && #[trigger] closed(t,z) &&
+        #[trigger] inputs(e,b,z,x,y) implies z.contains(outcome(b,t,e,r,x,y)) by {
+        let v=outcome(b,t,e,r,x,y);
+        if let Fact::Consume(i,u)=f {
+            let left=Fact::Publish(i,Datum::Value(x));
+            if let Use::Binary(a,j,k)=u {
+                let g=Fact::Consume(j,Use::Unary(Apply::Right(a,Operand::of(t.form(x.ty))),k));
+                assert(interaction(t,f,left,g));
+                assert(interaction(t,g,Fact::Publish(j,Datum::Value(y)),v));
+            } else {assert(interaction(t,f,left,v));}
+        }
+    }
+}
 impl Effect {
     spec fn defined(self,n:nat)->bool {
         match self {
+            Effect::Compute(e,r)=>r<n && match e {
+                Expression::Unary(_,x)|Expression::Update(_,_,x)=>x<n,
+                Expression::Binary(_,x,y)|Expression::Imul(x,y)|Expression::Compare(_,x,y)=>x<n && y<n,
+                Expression::DateNow=>true,
+            },
             Effect::Copy(x,y)=>x<n && (y matches Place::Local(k) ==> k<n) && !(y is Undefined),
             Effect::Literal(r,v)=>r<n && !(v.origin is Object),
             Effect::Allocate(r,_)=>r<n,
@@ -24,6 +95,7 @@ impl Effect {
     }
     pub(super) open spec fn produces(self,b:InstanceId,i:int,f:Fact)->bool {
         match self {
+            Effect::Compute(e,r)=>f==Fact::calculate(b,e,r),
             Effect::Copy(x,y)=>f==Fact::Consume(b.at(x),Use::Copy((b.env())(y))),
             Effect::Access(m)=>scheduled(f,b,m),
             Effect::Literal(r,x)=>f==Fact::Publish(b.at(r),Datum::Value(x)),

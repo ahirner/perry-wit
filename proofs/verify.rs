@@ -62,6 +62,7 @@ use property::Value;
 checked!(root, "../crates/perry-frontend/src/engine/solve/root.rs","root.rs");
 
 
+checked!(arithmetic, "../crates/perry-frontend/src/engine/solve/arithmetic.rs");
 checked!(body, "../crates/perry-frontend/src/engine/solve/body.rs");
 
 checked!(numeric, "../runtime/abi/src/layout/numeric.rs", "numeric.rs");

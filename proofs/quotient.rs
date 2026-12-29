@@ -10,7 +10,7 @@ impl Fact {
         match self {
             Self::Publish(i,_)|Self::Declare(i,..)=>i,
             Self::Site(a)=>a.at(),
-            Self::Consume(_,Use::Copy(j))=>j,
+            Self::Consume(_,Use::Copy(j)|Use::Unary(_,j)|Use::Binary(_,_,j))=>j,
             Self::Consume(_,Use::Select(_,_,p)|Use::Name(_,_,p))=>p.slot(),
         }
     }
@@ -24,6 +24,8 @@ impl Fact {
             Self::Site(a)=>Self::Site(crate::member::Access{port:port(a.port),..a}),
             Self::Consume(i,u)=>Self::Consume(q(i),match u {
                 Use::Copy(j)=>Use::Copy(q(j)),
+                Use::Binary(op,r,j)=>Use::Binary(op,q(r),q(j)),
+                Use::Unary(op,j)=>Use::Unary(op,q(j)),
                 Use::Select(k,p,d)=>Use::Select(match k {Key::Computed(j)=>Key::Computed(q(j)),_=>k},p,port(d)),
                 Use::Name(o,p,d)=>Use::Name(o,p,port(d)),
             })
@@ -63,6 +65,10 @@ proof fn recover(t:&TypeTable,q:Rename,w:Facts,x:Fact,y:Fact,z:Fact,i:Slot)
         Fact::Declare(_,p,k)=>Fact::Declare(i,p,k),
         Fact::Site(s)=>Fact::Site(crate::member::Access{port:orient(s.port),..s}),
         Fact::Consume(_,Use::Copy(_))=>Fact::Consume(j,Use::Copy(i)),
+        Fact::Consume(_,Use::Unary(op,_))=>match g {
+            Fact::Consume(_,Use::Binary(_,k,_))=>Fact::Consume(k,Use::Unary(op,i)),
+            _=>z,
+        },
         Fact::Consume(_,Use::Name(o,p,d))=>match g {
             Fact::Consume(_,Use::Select(Key::Computed(k),..))=>Fact::Consume(k,Use::Name(o,p,orient(d))),
             _=>z,

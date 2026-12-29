@@ -1,7 +1,13 @@
 // Syntax mirror. Unmatched variants remain opaque to each projection.
 use vstd::prelude::*;
 verus! {
-pub type BinaryOp = u32;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BinaryOp { Add, Sub, Mul, Div, Mod, Pow, BitAnd, BitOr, BitXor, Shl, Shr, UShr }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp { Neg, Not, BitNot, Pos }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum UpdateOp { Increment, Decrement }
+pub type CompareOp=u32;
 #[allow(inconsistent_fields)]
 pub enum Expr {
     Other(usize), String(String),

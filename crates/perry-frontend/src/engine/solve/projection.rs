@@ -1,18 +1,19 @@
-use super::body::Effect;
 use super::{
     TemplateId, Ty, TypeTable,
     body::{Call, Summary},
     member::{Key, Member, Port},
     property::{Part, Property, Provenance, Value},
 };
+use super::{arithmetic::Expression, body::Effect};
 use crate::engine::relation::{LOCAL_LIMIT, Place, Register};
+use perry_hir::ir::{BinaryOp, UpdateOp};
 use perry_input::{Access, MemberKey, Reference};
 
 impl Summary {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).requests@.len()<LOCAL_LIMIT,
         ensures out==old(self).requests@.len(),final(self).updates(dst,out)))]
-    pub(super) fn update(&mut self, dst: Register) -> Register {
-        let number = self.constant(Ty::NUMBER, Provenance::Scalar);
+    pub(super) fn update(&mut self, dst: Register, op: UpdateOp, prefix: bool) -> Register {
+        let number = self.compute(Expression::Update(op, prefix, dst));
         self.effects.push(Effect::Copy(number, Place::Local(dst)));
         proof_decl! {
             let ghost i=old(self).effects@.len() as int;
@@ -21,7 +22,7 @@ impl Summary {
                 let read=b.at(dst);
                 let out=b.at(number);
                 let send=Fact::Consume(out,Use::Copy(read));
-                let op=Fact::Publish(out,Datum::Value(Value::scalar(Ty::NUMBER)));
+                let op=Fact::Consume(read,Use::Unary(crate::arithmetic::Apply::Numeric,out));
                 assert(self.effects@[i+1].produces(b,i+1,send));
                 assert(self.effects@[i].produces(b,i,op));
                 assert(z.contains(send) && z.contains(op));
@@ -29,6 +30,7 @@ impl Summary {
                     by {assert(interaction(t,Fact::Publish(out,d),send,Fact::Publish(read,d)));}
                 assert forall |v:Value| #[trigger] z.contains(Fact::Publish(read,Datum::Value(v))) implies
                     z.contains(Fact::Publish(out,numeric(t.form(v.ty)))) by {
+                    assert(interaction(t,Fact::Publish(read,Datum::Value(v)),op,Fact::Publish(out,numeric(t.form(v.ty)))));
                     if t.form(v.ty) == TyKind::Scalar(Primitive::BigInt) {
                         assert(z.contains(Fact::Publish(out,Datum::Value(Value::scalar(Ty::BIGINT)))));
                     }
@@ -36,6 +38,15 @@ impl Summary {
             }
         }
         number
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).requests@.len()<LOCAL_LIMIT,ensures
+        out==old(self).requests@.len(),final(self).requests@==old(self).requests@.push(Ty::OPEN),
+        final(self).effects@==old(self).effects@.push(Effect::Compute(e,out))))]
+    pub(super) fn compute(&mut self, e: Expression) -> Register {
+        let result = self.register();
+        self.effects.push(Effect::Compute(e, result));
+        result
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).requests@.len()<LOCAL_LIMIT,ensures
@@ -138,7 +149,7 @@ impl Summary {
                 ));
                 Port::Write(missing)
             }
-            Access::Update { .. } => {
+            Access::Update { op, prefix, .. } => {
                 let old = self.register();
                 self.effects.push(Effect::Access(Member {
                     base,
@@ -147,10 +158,14 @@ impl Summary {
                     part: Part::Data,
                     port: Port::Read(old),
                 }));
-                self.effects
-                    .push(Effect::Literal(result, Value::scalar(Ty::NUMBER)));
-                self.effects
-                    .push(Effect::Literal(result, Value::scalar(Ty::BIGINT)));
+                let step = match op {
+                    BinaryOp::Add => UpdateOp::Increment,
+                    _ => UpdateOp::Decrement,
+                };
+                self.effects.push(Effect::Compute(
+                    Expression::Update(step, prefix, old),
+                    result,
+                ));
                 Port::Write(result)
             }
         };

@@ -49,13 +49,15 @@ With R root frames and C static call sites, the plan admits at most (R + C)C dis
 
 A local place is the pair of its frame and register. Four distinct positions name the receiver and exits. Boundary inputs occupy a separate column. An allocation takes the frame and the ordinal of its effect. Reusing the frame preserves identity. Distinct frames cannot share a local or allocation by accident.
 
-A body contributes one effect per constant, allocation, assignment or member operation. A call contributes the edges of its binding. For a closed store H, pending inputs Q, body effects B and call edges E, [dispatch](agenda.rs) and [closure](transfer.rs) give the least closed extension of H ∪ Q ∪ B ∪ E. This assumes valid root inputs and resolved summaries. Guarded execution contributes no partial batch.
+A body contributes effects for constants, allocations, assignments, arithmetic and member operations. A call contributes the edges of its binding. For a closed store H, pending inputs Q, body effects B and call edges E, [dispatch](agenda.rs) and [closure](transfer.rs) give the least closed extension of H ∪ Q ∪ B ∪ E. This assumes valid root inputs and resolved summaries. Guarded execution contributes no partial batch.
 
 The same [law](law.rs) characterizes a batch, a row of interactions and a record projection. An upper bound contains the output exactly when it contains the initial set and every result required by the relation. This accounts for both missing and spurious effects. Closure preserves any sets of place and object identities covering the inputs.
 
 ## Closure
 
-The [direct model](fact.rs) has four kinds of facts. A register publishes a value or descriptor. A consumer copies a register, selects a member or waits for a key. A declaration gives the original descriptor. An access records a read or write at one object and key.
+The [direct model](fact.rs) has four kinds of facts. A register publishes a value or descriptor. A consumer copies a register, selects a member, waits for a key or applies an operation. A declaration gives the original descriptor. An access records a read or write at one object and key.
+
+For a scalar operation, project each possible input onto the domains that affect its result. For example, a string operand makes addition concatenate. Numeric updates preserve the distinction between `bigint` and `number`. A binary operation subscribes to the right register once per distinct left domain. Arrival order cannot change the image of the operand pairs. An unproved domain or an incompatible numeric pair requires dynamic handling. The operation must still perform observable conversions or throw.
 
 A declaration projects its key. A publication and consumer at the same register produce their delivery. Matching accesses on one object produce a directed copy. Write `R(x,y,f)` when such an interaction derives `f`. A projection uses `x = y`. For initial facts `S`,
 
