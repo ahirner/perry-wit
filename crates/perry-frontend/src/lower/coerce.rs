@@ -546,6 +546,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             let record = self.copy_record(ctx, value, record, Self::boundary_fit)?;
             return self.fit(ctx, record, target);
         }
+        if let Some(converted) = self.boundary_alternative(ctx, value, wanted)? {
+            return self.fit(ctx, converted, target);
+        }
         if ty != wanted
             && [ty, wanted]
                 .iter()
@@ -557,6 +560,41 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.fit(ctx, converted, target);
         }
         self.fit(ctx, value, target)
+    }
+
+    /// Moves a value into or out of a finite union. The boundary copies objects, so the one in
+    /// the union can have another layout.
+    fn boundary_alternative(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        wanted: TypeHandle,
+    ) -> Result<Option<Value>> {
+        use crate::lower::value_unions::is_value_union;
+        let ty = value.get_type(ctx);
+        let (union, other) = match (is_value_union(ctx, ty), is_value_union(ctx, wanted)) {
+            (true, false) => (ty, wanted),
+            (false, true) => (wanted, ty),
+            _ => return Ok(None),
+        };
+        let Some(tag) = perry_mir::value_tag(ctx, other) else {
+            return Ok(None);
+        };
+        let payload = perry_mir::VariantType::of(ctx, union)
+            .to_diag(ctx)?
+            .case(tag)
+            .flatten();
+        let Some(payload) = payload else {
+            return Ok(None);
+        };
+        if union == ty {
+            let payload =
+                self.emit_value(perry_mir::VariantPayloadOp::new(ctx, value, payload), ctx);
+            return self.boundary_fit(ctx, payload, wanted).map(Some);
+        }
+        let payload = self.boundary_fit(ctx, value, payload)?;
+        let case = perry_mir::VariantNewOp::new(ctx, wanted, tag, Some(payload));
+        Ok(Some(self.emit_value(case, ctx)))
     }
 
     fn boundary_variant(

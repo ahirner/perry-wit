@@ -378,11 +378,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         expr: &'h Expr,
         expected: Option<Ty>,
     ) -> Result<Ty> {
+        // A global binding reaches its homes. The global object as a receiver reaches none, and
+        // in the runtime module it takes names that the callers reach.
         if let Some(name) = hir_compat::global_name(expr)
-            && !self.index.in_runtime(self.instances[s.inst].template)
+            && (name != "globalThis" || !self.index.in_runtime(self.instances[s.inst].template))
         {
-            // A global binding reaches its homes; the global object as a receiver reaches none,
-            // and the runtime module's uses of a binding reach what its values do.
             if name == "globalThis"
                 && let Some(site) = self.index.expressions.index(expr)
                 && let Some(names) = self.index.global_keys.get(&site)
