@@ -23,7 +23,7 @@ pub(super) struct Binding {
     pub(super) slot: Register,
     pub(super) scope: Scope,
     pub(super) initialized: bool,
-    pub(super) rebound: bool,
+    pub(super) uses: Uses,
     pub(super) repeated: bool,
     pub(super) observers: Vec<Observer>,
 }
@@ -36,7 +36,57 @@ pub(super) enum Exposure {
     Unrestricted,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Event {
+    Declare { value: bool, repeated: bool },
+    Read,
+    Assign,
+    Update,
+    Observe(Observer, bool),
+    Forward(Uses),
+}
+
 impl Binding {
+    pub(super) fn new(slot: Register) -> Self {
+        Self {
+            slot,
+            scope: Scope::Activation,
+            initialized: false,
+            uses: Uses {
+                reads: false,
+                writes: false,
+                passes: false,
+            },
+            repeated: false,
+            observers: Vec::new(),
+        }
+    }
+
+    pub(super) fn record(&mut self, event: Event) -> Register {
+        match event {
+            Event::Declare { .. } => {
+                if self.observers.is_empty() {
+                    self.initialized = true;
+                }
+            }
+            Event::Read => self.uses.reads = true,
+            Event::Assign => self.uses.writes = true,
+            Event::Update => {
+                self.uses.reads = true;
+                self.uses.writes = true;
+            }
+            Event::Observe(o, repeated) => {
+                self.repeated |= repeated;
+                self.observers.push(o);
+            }
+            Event::Forward(uses) => {
+                self.uses.passes = true;
+                self.uses.writes |= uses.writes;
+            }
+        }
+        self.slot
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires index.valid(t),checks.lifetimes(*index,t),
         ensures self.selects(index@,t,frame,exposure,out)))]
     pub(super) fn select(
@@ -48,7 +98,7 @@ impl Binding {
         t: &TypeTable,
     ) -> Capture {
         let mut local = true;
-        let mut stable = self.initialized && !self.rebound;
+        let mut stable = self.initialized && !self.uses.writes;
         let mut inline = !self.repeated;
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             local==self.confined(index@,t,frame,i as int),

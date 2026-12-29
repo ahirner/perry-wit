@@ -4,7 +4,7 @@ impl Binding {
         forall |i:int| 0<=i<n ==> crate::index::local(p,Object::Local(OriginId((f.0,#[trigger] self.observers@[i].allocation))),t)
     }
     spec fn constant(self,n:int)->bool {
-        self.initialized && !self.rebound && forall |i:int| 0<=i<n ==> !(#[trigger] self.observers@[i]).uses.writes
+        self.initialized && !self.uses.writes && forall |i:int| 0<=i<n ==> !(#[trigger] self.observers@[i]).uses.writes
     }
     spec fn owns(self,n:int)->bool {
         !self.repeated && forall |i:int| 0<=i<n ==> !(#[trigger] self.observers@[i]).uses.passes

@@ -1,7 +1,7 @@
 use super::body::Effect;
 use super::{
     HashMap, Idx, LocalId, TemplateId, Ty, TypeTable,
-    bindings::{Binding, Exposure, Observer, Uses},
+    bindings::{Binding, Event, Exposure, Observer},
     body::Summary,
     member::{Key, Port},
     property::{Property, Provenance},
@@ -93,11 +93,7 @@ impl<'h> ModuleIndex<'h> {
 }
 
 struct Local {
-    at: Register,
-    scope: Scope,
-    initialized: bool,
-    uses: Uses,
-    binding: Option<usize>,
+    binding: Binding,
     target: Option<TemplateId>,
     imported: bool,
 }
@@ -117,11 +113,7 @@ struct Input<'a, 'h> {
 impl Local {
     fn new(body: &mut Summary) -> Self {
         Self {
-            at: body.register(),
-            scope: Scope::Activation,
-            initialized: false,
-            uses: Uses::default(),
-            binding: None,
+            binding: Binding::new(body.register()),
             target: None,
             imported: false,
         }
@@ -144,22 +136,24 @@ impl<'a, 'h> Input<'a, 'h> {
     }
 
     fn finish(mut self) -> Summary {
-        #[cfg(test)]
-        {
-            self.body.locals = self
-                .locals
-                .into_iter()
-                .map(|(id, local)| (id, local.at))
-                .collect();
+        for (_id, local) in self.locals {
+            #[cfg(test)]
+            self.body.locals.insert(_id, local.binding.slot);
+            if !local.binding.observers.is_empty() {
+                self.body.bindings.push(local.binding);
+            }
         }
+        self.body.bindings.sort_unstable_by_key(|b| b.slot);
         self.body
     }
 
     fn project(&mut self, view: Definition<'h>) -> Result<()> {
         for p in view.params.iter().filter(|p| p.arguments_object.is_none()) {
-            let at = self.local(p.id).at;
+            let at = self.local(p.id).binding.record(Event::Declare {
+                value: true,
+                repeated: false,
+            });
             self.body.requests[at as usize] = self.types.intern_hir(self.ctx, &p.ty, true);
-            self.local(p.id).initialized = true;
             if p.is_rest {
                 let items = self.body.register();
                 self.body.rest = Some(items);
@@ -185,15 +179,11 @@ impl<'a, 'h> Input<'a, 'h> {
             .or_insert_with(|| Local::new(&mut self.body))
     }
 
-    fn access(&mut self, id: LocalId, read: bool, write: bool) -> Register {
-        let x = self.local(id);
-        x.uses.reads |= read;
-        x.uses.writes |= write;
-        let (at, binding, target) = (x.at, x.binding, x.target);
-        if write && let Some(i) = binding {
-            self.body.bindings[i].rebound = true;
-        }
-        if read && target.is_some() && !self.returning {
+    fn access(&mut self, id: LocalId, event: Event) -> Register {
+        let local = self.local(id);
+        let at = local.binding.record(event);
+        if matches!(event, Event::Read | Event::Update) && local.target.is_some() && !self.returning
+        {
             self.body.exposure = Exposure::Unrestricted;
         }
         at
@@ -207,7 +197,10 @@ impl<'a, 'h> Input<'a, 'h> {
         child.body.parameters.push(env);
         for &id in captures {
             let var = child.local(id);
-            var.initialized = true;
+            var.binding.record(Event::Declare {
+                value: true,
+                repeated: false,
+            });
             var.imported = true;
         }
         child.project(view)?;
@@ -222,42 +215,27 @@ impl<'a, 'h> Input<'a, 'h> {
         self.closures.insert(at, template);
         for &id in captures {
             let var = &child.locals[&id];
-            let uses = var.uses;
+            let uses = var.binding.uses;
             let key = Key::Capture(super::LocalIdx(id));
             if uses.reads || uses.passes {
-                child.body.member(env, key, Port::Read(var.at));
+                child.body.member(env, key, Port::Read(var.binding.slot));
             }
             if uses.writes {
-                child.body.member(env, key, Port::Write(var.at));
+                child.body.member(env, key, Port::Write(var.binding.slot));
             }
             let local = self
                 .locals
                 .entry(id)
                 .or_insert_with(|| Local::new(&mut self.body));
-            self.body.member(at, key, Port::Write(local.at));
+            self.body.member(at, key, Port::Write(local.binding.slot));
             if uses.writes {
-                self.body.member(at, key, Port::Read(local.at));
+                self.body.member(at, key, Port::Read(local.binding.slot));
             }
-            if local.imported {
-                local.uses.passes = true;
-                local.uses.writes |= uses.writes;
+            local.binding.record(if local.imported {
+                Event::Forward(uses)
             } else {
-                let i = *local.binding.get_or_insert_with(|| {
-                    let n = self.body.bindings.len();
-                    self.body.bindings.push(Binding {
-                        slot: local.at,
-                        scope: local.scope,
-                        initialized: local.initialized,
-                        rebound: local.uses.writes,
-                        repeated: self.loops > 0,
-                        observers: Vec::new(),
-                    });
-                    n
-                });
-                let binding = &mut self.body.bindings[i];
-                binding.repeated |= self.loops > 0;
-                binding.observers.push(Observer { allocation, uses });
-            }
+                Event::Observe(Observer { allocation, uses }, self.loops > 0)
+            });
         }
         let summary = child.finish();
         self.index.closures.insert(template, summary);
@@ -275,14 +253,14 @@ impl<'a, 'h> Input<'a, 'h> {
                     lexical,
                     ..
                 } => {
-                    let slot = self.local(*id).at;
+                    let slot = self.local(*id).binding.slot;
                     let scope = match self.index.source.iteration(*id) {
                         Some(perry_input::Binding::PerIteration) => Scope::Iteration,
                         Some(perry_input::Binding::Element) => Scope::Block,
                         None if self.loops > 0 && *lexical => Scope::Block,
                         None => Scope::Activation,
                     };
-                    self.local(*id).scope = scope;
+                    self.local(*id).binding.scope = scope;
                     let target = self.types.intern_hir(self.ctx, ty, true);
                     self.body.requests[slot as usize] = target;
                     let value = match init {
@@ -290,8 +268,12 @@ impl<'a, 'h> Input<'a, 'h> {
                         None => self.body.constant(Ty::VOID, Provenance::Scalar),
                     };
                     let known = self.closures.get(&value).copied();
+                    let repeated = self.loops > 0 && !*lexical;
                     let local = self.local(*id);
-                    local.initialized = true;
+                    local.binding.record(Event::Declare {
+                        value: init.is_some(),
+                        repeated,
+                    });
                     if !mutable {
                         local.target = known;
                     }
@@ -434,8 +416,7 @@ impl<'a, 'h> Input<'a, 'h> {
                 .ok_or_else(|| Diagnostic::internal("missing call template"))?,
             Expr::LocalGet(id) if self.local(*id).target.is_some() => {
                 let x = self.local(*id);
-                x.uses.reads = true;
-                arguments.push(x.at);
+                arguments.push(x.binding.record(Event::Read));
                 x.target.unwrap()
             }
             Expr::PropertyGet {
@@ -534,16 +515,16 @@ impl<'a, 'h> Input<'a, 'h> {
                 );
             }
             Expr::Update { id, .. } => {
-                let dst = self.access(*id, true, true);
+                let dst = self.access(*id, Event::Update);
                 let number = self.body.constant(Ty::NUMBER, Provenance::Scalar);
                 self.body
                     .effects
                     .push(Effect::Copy(number, Place::Local(dst)));
                 return Ok(number);
             }
-            Expr::LocalGet(id) => return Ok(self.access(*id, true, false)),
+            Expr::LocalGet(id) => return Ok(self.access(*id, Event::Read)),
             Expr::LocalSet(id, value) => {
-                let dst = self.access(*id, false, true);
+                let dst = self.access(*id, Event::Assign);
                 let src = self.expr(value)?;
                 self.body.effects.push(Effect::Copy(src, Place::Local(dst)));
                 return Ok(src);
@@ -616,7 +597,7 @@ impl<'a, 'h> Input<'a, 'h> {
                 array_id,
                 source: value,
             } => {
-                let object = self.access(*array_id, true, false);
+                let object = self.access(*array_id, Event::Read);
                 let value = if matches!(e, Expr::ArrayPushSpread { .. }) {
                     self.elements(value)?
                 } else {
