@@ -193,6 +193,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         let args = widened.as_slice();
         let inputs = self.types.tuple(args);
         let args_key = self.argument_key(inputs);
+        if let Some((index, value)) =
+            self.recursive_argument(template, (args_key, req.args), caller)
+        {
+            let mut args = req.args.to_vec();
+            args[index] = value;
+            return self.request_instance(InstanceReq { args: &args, ..req });
+        }
         let receiver_key = receiver.map(|receiver| match receiver {
             Receiver::Object(ty) => Receiver::Object(self.argument_key(ty)),
             Receiver::Class(class) => Receiver::Class(class),
@@ -260,13 +267,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(id);
         }
 
-        if let Some((index, value)) =
-            self.recursive_argument(template, (args_key, req.args), caller)
-        {
-            let mut args = req.args.to_vec();
-            args[index] = value;
-            return self.request_instance(InstanceReq { args: &args, ..req });
-        }
         if self.template_counts[template] >= INSTANCE_BUDGET {
             self.refresh_reachability();
             if self.template_counts[template] >= INSTANCE_BUDGET {

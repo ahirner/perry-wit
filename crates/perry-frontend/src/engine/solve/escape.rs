@@ -199,7 +199,6 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     /// Dynamic code can hold a value of type `ty`, and everything that the value holds.
-    #[track_caller]
     pub(super) fn make_dynamic(&mut self, ty: Ty) {
         self.box_parts(ty, true);
     }
@@ -210,7 +209,6 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     /// Records the runtime protocols and boxing requirements of a type.
-    #[track_caller]
     fn box_parts(&mut self, ty: Ty, held: bool) {
         match self.types.kind(ty) {
             TyKind::Bottom
@@ -535,7 +533,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    #[track_caller]
     pub(super) fn box_function(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) {
         if self.types.has_func(ty) {
             self.pass_dynamic(inst, expr, ty);
@@ -544,7 +541,6 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     /// `expr` of type `ty`, read as a dynamic value that is not kept, as a serializer or
     /// ToPrimitive reads it. Only guest code that the read calls can hold the value.
-    #[track_caller]
     pub(super) fn read_dynamic(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) {
         if self.is_plain(inst, ty) && !self.operand_may_call(inst, expr, ty, true) {
             self.view_dynamic(ty);
@@ -576,7 +572,6 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     /// `expr` of type `ty` handed to dynamic code: its functions become function objects, and an
     /// array keeps its element type.
-    #[track_caller]
     pub(super) fn pass_dynamic(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) {
         if ty != Ty::BOTTOM {
             self.track_function_escapes(ty, inst);

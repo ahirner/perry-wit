@@ -540,7 +540,13 @@ impl<'h> Solver<'h, '_> {
         let dictionary = destination.is_some_and(|(_, object)| {
             matches!(self.types.layout(object), Some(Layout::Dictionary(_)))
         });
-        if !dictionary && self.reflects_fields(reader, expr, &props) {
+        if !dictionary && !props.is_empty() && {
+            let object = match destination {
+                Some((_, object)) => object,
+                None => self.site_object(reader, expr)?,
+            };
+            self.reflects_fields(reader, object, &props)
+        } {
             for field in props {
                 self.make_dynamic(field.ty);
             }
@@ -586,14 +592,7 @@ impl<'h> Solver<'h, '_> {
     }
 
     /// Whether a descriptor of the new object can reach one of its fields.
-    fn reflects_fields(&mut self, reader: InstanceId, expr: &Expr, props: &[ObjectProp]) -> bool {
-        let Some(site) = self.index.expressions.index(expr) else {
-            return false;
-        };
-        let Some(object) = (self.inst_sites[reader].get(site)).and_then(|entry| entry.object)
-        else {
-            return false;
-        };
+    fn reflects_fields(&mut self, reader: InstanceId, object: Ty, props: &[ObjectProp]) -> bool {
         let object = self.types.canonical(object);
         (props.iter()).any(|field| {
             self.changed(reader, object, Probe::Descriptor(Property::Field(field.name)))

@@ -171,36 +171,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 _ => *result,
             };
             *result = self.outbound(returned, host);
-            if std::env::var("DUMP").is_ok() { eprintln!("returned {}\nhost {}\nresult {}", self.dump(returned, 0), self.dump(host, 0), self.dump(*result, 0)); }
         }
-    }
-
-    pub(super) fn dump_locals(&mut self) {
-        if std::env::var("DUMP").is_err() { return; }
-        for owner in self.instances.ids().collect::<Vec<_>>() {
-            if std::env::var("DUMP").as_deref() != Ok("all") && self.runs_natively(owner) { continue; }
-            for local in self.index.locals.rows.ids().collect::<Vec<_>>() {
-                if self.index.locals.rows[local].owner != self.instances[owner].template { continue; }
-                if let Some(slot) = self.local_location(owner, local) {
-                    let ty = self.facts.values[slot];
-                    eprintln!("{owner:?} {}: {}", local.index(), self.dump(ty, 0));
-                }
-            }
-        }
-    }
-
-    pub(super) fn dump(&self, ty: Ty, depth: usize) -> String {
-        if depth > 5 { return "..".into(); }
-        let id = self.types.canonical(ty).raw();
-        let object = if self.types.object_of(ty).is_some() { format!("@{id}{}", if self.is_boxed(ty) {"!"} else {""}) } else { String::new() };
-        let body = match self.types.kind(ty) {
-            TyKind::Union(_) => self.types.alternatives(ty).iter().map(|&t| self.dump(t, depth + 1)).collect::<Vec<_>>().join(" | "),
-            TyKind::Layout(Layout::Record(props)) => format!("{{{}}}", self.types.object_slice(props).iter().map(|p| format!("{}{}: {}", self.types.name_str(p.name), if p.optional {"?"} else {""}, self.dump(p.ty, depth + 1))).collect::<Vec<_>>().join(", ")),
-            TyKind::Layout(Layout::Array(item)) => format!("[{}]", self.dump(item, depth + 1)),
-            TyKind::Layout(Layout::Tuple(items)) => format!("({})", self.types.ty_slice(items).iter().map(|&t| self.dump(t, depth + 1)).collect::<Vec<_>>().join(", ")),
-            kind => format!("{kind:?}").chars().take(60).collect(),
-        };
-        format!("{object}{}{body}", if matches!(self.types.kind(ty), TyKind::Union(_)) && self.is_boxed(ty) {"BOXED "} else {""})
     }
 
     /// Whether a function returns the cases of a WIT result, rather than the success payload.
