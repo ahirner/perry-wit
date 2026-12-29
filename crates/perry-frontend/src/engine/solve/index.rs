@@ -49,6 +49,15 @@ pub(super) enum Query {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Node {
+    #[cfg_attr(verus_keep_ghost,verus_verify(dual_spec),verus_spec(returns self.frame()))]
+    fn frame(self) -> Option<u32> {
+        match self {
+            Self::Slot(i) if i.0.1 != u32::MAX => Some(i.0.0),
+            Self::Object(Object::Local(o)) => Some(o.0.0),
+            _ => None,
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(returns exposed(self)))]
     fn exposed(self) -> bool {
         match self {
@@ -298,6 +307,9 @@ impl Index {
         ensures old(self)@==final(self)@,final(self).valid(t),old(self).probes()==final(self).probes(),
           old(ready)@<=final(ready)@,final(ready).sound(),
           rescan(start as nat,final(self)@.len(),frames,final(self).reads().len()-old(self).reads().len()),
+          forall |o:crate::relation::OriginId| o.0.0<frames ==>
+            #[trigger] final(ready)@.contains(Reader::Body(InstanceId(o.0.0))) ||
+            local(old(self)@.take(start as int),Object::Local(o),t)==local(old(self)@,Object::Local(o),t),
           forall |i:Slot| i.0.0<frames && i.0.1!=u32::MAX ==>
              #[trigger] final(ready)@.contains(Reader::Body(InstanceId(i.0.0))) ||
              (forall |s:Storage| #[trigger] retains(old(self)@.take(start as int),i,t,s)==retains(old(self)@,i,t,s))
@@ -323,27 +335,38 @@ impl Index {
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             self@==p,self.valid(t),self.probes()==old(self).probes(),self.reads().len()==old(self).reads().len()+n+j,
             ready.sound(),old(ready)@<=ready@,
-            forall |h:int| 0<=h<j ==> (owner(p[#[trigger] changed@[h] as int]) matches Some(Node::Slot(i)) ==>
-                i.0.0<frames && i.0.1!=u32::MAX ==> ready@.contains(Reader::Body(InstanceId(i.0.0))))
+            forall |h:int| 0<=h<j ==> (owner(p[#[trigger] changed@[h] as int]) matches Some(x) ==> x.frame() matches Some(i) ==> i<frames ==>
+                ready@.contains(Reader::Body(InstanceId(i))))
         ))]
         for j in 0..changed.len() {
-            if let Fact::Publish(i, _) = self.entries.read(changed[j]) {
-                if (i.0.0 as usize) < frames && i.0.1 != u32::MAX {
-                    ready.insert(Reader::Body(InstanceId(i.0.0)));
+            if let Some((source, _)) = self.entries.read(changed[j]).relation() {
+                if let Some(frame) = source.frame() {
+                    if (frame as usize) < frames {
+                        ready.insert(Reader::Body(InstanceId(frame)));
+                    }
                 }
             }
         }
         proof_decl! {
+            assert forall |x:Node| (x.frame() matches Some(i) && i<frames && !ready@.contains(Reader::Body(InstanceId(i))))
+                implies #[trigger] clean(x) by {
+                if !clean(x) {
+                    let j=ids(m,x)[0] as int;
+                    assert(owner(p[j])==Some(x));
+                    assert(changed@.contains(j as usize));
+                    let h=changed@.index_of(j as usize);
+                    assert(changed@[h]==j);
+                }
+            }
             assert forall |i:Slot| i.0.0<frames && i.0.1!=u32::MAX &&
                 !(#[trigger] ready@.contains(Reader::Body(InstanceId(i.0.0))))
                 implies (forall |s:Storage| #[trigger] retains(p.take(start as int),i,t,s)==retains(p,i,t,s)) by {
-                if !clean(Node::Slot(i)) {
-                    let j=ids(m,Node::Slot(i))[0] as int;
-                    assert(owner(p[j])==Some(Node::Slot(i)));
-                    assert(changed@.contains(j as usize));
-                    let h=changed@.index_of(j as usize);
-                }
                 unchanged_choice(p,t,start as int,clean,i);
+            }
+            assert forall |o:crate::relation::OriginId| o.0.0<frames &&
+                !(#[trigger] ready@.contains(Reader::Body(InstanceId(o.0.0))))
+                implies local(p.take(start as int),Object::Local(o),t)==local(p,Object::Local(o),t) by {
+                steady_lifetime(p,t,start as int,clean,Object::Local(o));
             }
         }
     }
@@ -375,7 +398,7 @@ impl Index {
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             self@==p,self.positions@==m,self.valid(t),checks.exact(p,t),
             !(query is Layout) ==> self.probes()==old(self).probes(),!(query is Layout) ==> self.reads().len()==old(self).reads().len()+i,
-            graph.valid(),graph.size()==n,graph.links()<=i,
+            graph.valid(),graph.size()==n,graph.links()<=if query is Changed {2*i} else {i as int},
             forall |b:Seq<bool>| #[trigger] graph.admits(b) <==> allowed(p,t,m,b,i as int,query)
         ))]
         for i in 0..n {
@@ -397,13 +420,18 @@ impl Index {
                 continue;
             };
             proof_decl! {
+                assert(active(p,target) == (ids(m,target).len()>0)) by {
+                    if ids(m,target).len()>0 {let u=ids(m,target)[0] as int;assert(owner(p[u])==Some(target));}
+                }
                 if let Node::Object(o)=target { unwritten(p,t,m,o); }
             }
             let Some(&next) = lookup(&self.positions, target.bucket()).first() else {
                 continue;
             };
-            if matches!(query, Query::Escape) {
+            if !matches!(query, Query::Layout) {
                 graph.require(next, at);
+            }
+            if matches!(query, Query::Escape) {
                 if let (Node::Object(Object::Local(receiver)), Node::Slot(value)) = (source, target)
                 {
                     graph.constrain(next, receiver.0.0 == value.0.0);
@@ -411,18 +439,15 @@ impl Index {
                 continue;
             }
             graph.require(at, next);
-            if let (Node::Object(o), Fact::Publish(_, Datum::Value(v))) = (target, f) {
-                let permit = match query {
-                    Query::Changed(_) | Query::Escape => !fresh,
-                    Query::Layout => match t.kind(v.ty).aggregate() {
-                        Some(layout) => {
-                            self.entries
-                                .compatible(&self.positions, o, t, layout, &mut checks)
-                        }
-                        None => true,
-                    },
-                };
-                graph.constrain(next, permit);
+            if let (Query::Layout, Node::Object(o), Fact::Publish(_, Datum::Value(v))) =
+                (query, target, f)
+            {
+                if let Some(layout) = t.kind(v.ty).aggregate() {
+                    let permit =
+                        self.entries
+                            .compatible(&self.positions, o, t, layout, &mut checks);
+                    graph.constrain(next, permit);
+                }
             }
         }
         proof_decl! { let ghost rules=graph; }
