@@ -74,7 +74,8 @@ impl Node {
         match self {
             Self::Object(o) => matches!(o, Object::Exposed),
             Self::Slot(i) => {
-                u32::MAX - 4 <= i.0.1 && i.0.1 <= u32::MAX - if returns { 2 } else { 3 }
+                i.0.1 == u32::MAX && i.0.0 != u32::MAX
+                    || (u32::MAX - 4 <= i.0.1 && i.0.1 <= u32::MAX - if returns { 2 } else { 3 })
             }
         }
     }

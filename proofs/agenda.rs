@@ -87,6 +87,7 @@ impl Effect {
                 Expression::DateNow=>true,
             },
             Effect::Advance(_,x,y)=>x<n && y<n,
+            Effect::Module(id,p)=>id<u32::MAX && match p { Port::Read(r)|Port::Write(r)=>r<n },
             Effect::Copy(x,y)=>x<n && (y matches Place::Local(k) ==> k<n) && !(y is Undefined),
             Effect::Literal(r,v)=>r<n && !(v.origin is Object),
             Effect::Allocate(r,_)=>r<n,
@@ -98,6 +99,10 @@ impl Effect {
         match self {
             Effect::Compute(e,r)=>f==Fact::calculate(b,e,r),
             Effect::Advance(_,x,y)=>f==Fact::Consume(b.at(x),Use::Copy(b.at(y))),
+            Effect::Module(id,p)=>match p {
+                Port::Read(r)=>f==Fact::Consume(Slot((id,u32::MAX)),Use::Copy(b.at(r))),
+                Port::Write(w)=>f==Fact::Consume(b.at(w),Use::Copy(Slot((id,u32::MAX)))),
+            },
             Effect::Copy(x,y)=>f==Fact::Consume(b.at(x),Use::Copy((b.env())(y))),
             Effect::Access(m)=>scheduled(f,b,m),
             Effect::Literal(r,x)=>f==Fact::Publish(b.at(r),Datum::Value(x)),

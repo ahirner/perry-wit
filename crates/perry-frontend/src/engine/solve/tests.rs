@@ -14,7 +14,7 @@ pub(super) fn owner() -> InstanceId {
 impl Kernel {
     pub(super) fn slot(&mut self) -> Slot {
         self.fixture += 1;
-        Slot((self.fixture, u32::MAX))
+        Slot((u32::MAX, self.fixture))
     }
     pub(super) fn object(&mut self) -> OriginId {
         OriginId(self.slot().0)

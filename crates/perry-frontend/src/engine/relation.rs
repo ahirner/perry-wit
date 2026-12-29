@@ -28,7 +28,14 @@ pub(crate) struct Slot(pub(crate) (u32, u32));
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(crate) struct OriginId(pub(crate) (u32, u32));
 
-// Shared undefined, receiver, three exits and a list element observation.
+impl Slot {
+    /// The last column belongs to module declarations. Its last entry holds undefined.
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns Self::module(id)))]
+    pub(crate) fn module(id: u32) -> Self {
+        Self((id, u32::MAX))
+    }
+}
+
 pub(crate) const UNDEFINED: Slot = Slot((u32::MAX, u32::MAX));
 pub(crate) const LOCAL_LIMIT: Register = u32::MAX - 5;
 

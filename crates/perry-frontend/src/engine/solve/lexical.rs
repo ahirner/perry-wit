@@ -19,22 +19,42 @@ pub(super) struct Local {
     pub(super) version: Option<(usize, usize, Register)>,
 }
 
+#[cfg_attr(verus_keep_ghost,verus_spec(r=>ensures r==module(src@,id)))]
+fn shared(src: &[Option<LocalDeclaration>], id: LocalId) -> bool {
+    match src.get(id as usize) {
+        Some(Some(d)) => matches!(d.kind, Some(Kind::Module)),
+        _ => false,
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Local {
     #[cfg_attr(verus_keep_ghost,verus_spec(ensures
-        linked(_src@,_id,self,*old(body),*final(body)),
+        linked(src@,id,self,*old(body),*final(body)),
         final(body).bindings@==if self.binding.observers@.len()==0 {old(body).bindings@} else {old(body).bindings@.push(self.binding)}
     ))]
-    pub(super) fn finish(
-        self,
-        body: &mut Summary,
-        _src: &[Option<LocalDeclaration>],
-        _id: LocalId,
-    ) {
+    pub(super) fn finish(self, body: &mut Summary, src: &[Option<LocalDeclaration>], id: LocalId) {
         #[cfg(test)]
-        body.locals.insert(_id, self.binding.slot);
+        body.locals.insert(id, self.binding.slot);
+        proof_decl! {let ghost start=body.effects@.len();}
+        if shared(src, id) {
+            let uses = self.binding.uses;
+            let at = self.binding.slot;
+            if uses.reads || uses.passes {
+                body.effects.push(Effect::Module(id, Port::Read(at)));
+            }
+            if uses.writes || (self.binding.initialized && !self.imported) {
+                body.effects.push(Effect::Module(id, Port::Write(at)));
+            }
+        }
         if !self.binding.observers.is_empty() {
             body.bindings.push(self.binding);
+        }
+        proof_decl! {
+            assert(body.effects@.take(start as int) =~= old(body).effects@);
+            assert forall |b:crate::InstanceId,f:crate::fact::Fact| #[trigger] appended(*body,start,b,f)
+                <==> (start<body.effects@.len() && body.effects@[start as int].produces(b,start as int,f) ||
+                    start+1<body.effects@.len() && body.effects@[start as int+1].produces(b,start as int+1,f)) by {}
         }
     }
 
@@ -101,13 +121,13 @@ impl Local {
 #[cfg_attr(verus_keep_ghost,verus_spec(out=>
     requires hash_map_inv(old(vars)),old(body).requests@.len()<=LOCAL_LIMIT-3,e is LocalSet ==> rhs is Some,
         e matches Expr::LocalGet(i) ==> (old(vars)@.contains_key(*i) ==> old(vars)@[*i].binding.slot < old(body).requests@.len()),
-    ensures refresh(_src@,e,old(vars)@,*old(body),*final(body),out),
-        hash_map_inv(final(vars)),accessed(e,rhs,head,old(vars)@,final(vars)@,*old(body),*final(body),out)
+    ensures refresh(src@,e,old(vars)@,*old(body),*final(body),out),
+        hash_map_inv(final(vars)),accessed(src@,e,rhs,head,old(vars)@,final(vars)@,*old(body),*final(body),out)
 ))]
 pub(super) fn project_local(
     vars: &mut HashMap<LocalId, Local>,
     body: &mut Summary,
-    _src: &[Option<LocalDeclaration>],
+    src: &[Option<LocalDeclaration>],
     e: &Expr,
     rhs: Option<Register>,
     head: Option<Register>,
@@ -134,9 +154,10 @@ pub(super) fn project_local(
         }
         _ => {
             match local.version {
-                Some((block, _call, value))
+                Some((block, call, value))
                     if !local.imported
                         && local.binding.observers.is_empty()
+                        && (!shared(src, id) || call == body.calls.len())
                         && block == body.blocks.len()
                         && value != at =>
                 {

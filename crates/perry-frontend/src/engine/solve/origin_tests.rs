@@ -1269,11 +1269,22 @@ fn repeated_calls_preserve_each_binding_without_expanding_the_call_tree() {
             return identity(shared);
         }
         const observed = update(a, b);
+        let shared = a;
+        const reset = () => { shared = b; };
+        const beforeCall = shared;
+        reset();
+        const afterCall = identity(shared);
+        function read() { return shared; }
+        const fromFunction = read();
     "#,
     );
     s.expect(&["left", "initial"], &["a"]);
     s.expect(&["right", "last"], &["b"]);
-    s.expect(&["either", "observed"], &["a", "b"]);
+    s.expect(&["beforeCall"], &["a"]);
+    s.expect(
+        &["either", "observed", "afterCall", "fromFunction"],
+        &["a", "b"],
+    );
 
     let s = inspect("function rec(x: number[]): number[] { return rec([1]); } rec([2]);");
     assert!(matches!(s.status, kernel::Closure::Guarded));

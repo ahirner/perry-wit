@@ -137,7 +137,7 @@ spec fn visible(n:Node,returns:bool)->bool {
         Node::Object(o)=>o is Exposed,
         Node::Slot(i)=>{
             let env=InstanceId(i.0.0).env();
-            returns && i==env(Place::Result) || i==env(Place::Exception) || i==env(Place::Outside)
+            (i.0.0<u32::MAX && i==Slot::module(i.0.0)) || returns && i==env(Place::Result) || i==env(Place::Exception) || i==env(Place::Outside)
         },
     }
 }

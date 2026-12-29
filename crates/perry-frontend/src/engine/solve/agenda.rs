@@ -56,6 +56,13 @@ impl Effect {
     ))]
     fn instantiate(self, b: InstanceId, i: usize) -> Fact {
         match self {
+            Self::Module(id, port) => {
+                let home = Slot::module(id);
+                match port {
+                    Port::Read(r) => Fact::Consume(home, Use::Copy(b.local(r))),
+                    Port::Write(w) => Fact::Consume(b.local(w), Use::Copy(home)),
+                }
+            }
             Self::Compute(e, out) => {
                 proof_decl! {evaluate(b,e,out);}
                 Fact::calculate(b, e, out)

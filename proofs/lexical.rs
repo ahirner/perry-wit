@@ -44,9 +44,9 @@ pub(super) closed spec fn refresh(src:Declarations,e:&Expr,l:Vars,a:Summary,b:Su
 pub(super) closed spec fn available(keys:Keys,l:Vars,n:Vars)->bool {
     forall |k| #[trigger] keys.contains(k) ==> l.contains_key(k) && n.contains_key(k)
 }
-pub(super) closed spec fn accessed(e:&Expr,rhs:Option<Register>,head:Option<Register>,l:Vars,m:Vars,a:Summary,b:Summary,out:Option<Register>)->bool {
+pub(super) closed spec fn accessed(d:Declarations,e:&Expr,rhs:Option<Register>,head:Option<Register>,l:Vars,m:Vars,a:Summary,b:Summary,out:Option<Register>)->bool {
     &&& snapshots(e,m,b,out)
-    &&& access(e,rhs,head,l,m,a,b,out)
+    &&& access(d,e,rhs,head,l,m,a,b,out)
 }
 spec fn snapshots(e:&Expr,m:Vars,b:Summary,out:Option<Register>)->bool {
     match e {
@@ -55,14 +55,14 @@ spec fn snapshots(e:&Expr,m:Vars,b:Summary,out:Option<Register>)->bool {
         _=>true,
     }
 }
-spec fn access(e:&Expr,rhs:Option<Register>,head:Option<Register>,l:Vars,m:Vars,a:Summary,b:Summary,out:Option<Register>)->bool {
+spec fn access(d:Declarations,e:&Expr,rhs:Option<Register>,head:Option<Register>,l:Vars,m:Vars,a:Summary,b:Summary,out:Option<Register>)->bool {
     match e {
         Expr::LocalGet(i)=>{
             let src=l[*i];
             let slot=m[*i].binding.slot;
             &&& recorded(l,m,a,*i,Event::Read)
             &&& if l.contains_key(*i) && !src.imported && src.binding.observers@.len()==0 &&
-                    (src.version matches Some((block,_,x)) && block==a.blocks@.len() && x!=slot) {
+                    (src.version matches Some((block,calls,x)) && block==a.blocks@.len() && x!=slot && (!module(d,*i) || calls==a.calls@.len())) {
                 out==Some(src.version.unwrap().2) && a.effects==b.effects
             } else {
                 out matches Some(r) && r==a.requests@.len()+(!l.contains_key(*i)) as int &&
@@ -88,10 +88,10 @@ spec fn access(e:&Expr,rhs:Option<Register>,head:Option<Register>,l:Vars,m:Vars,
 }
 /// Between a store and a load with no intervening writer, all call
 /// bindings must observe the stored operand, even after the next rebind.
-proof fn read_after_write(e:&Expr,i:LocalId,v:Register,r:Option<Register>,l:Vars,m:Vars,n:Vars,a:Summary,b:Summary,c:Summary)
+proof fn read_after_write(d:Declarations,e:&Expr,i:LocalId,v:Register,r:Option<Register>,l:Vars,m:Vars,n:Vars,a:Summary,b:Summary,c:Summary)
     requires e matches Expr::LocalSet(k,_) && *k==i,
-        access(e,Some(v),None,l,m,a,b,Some(v)),
-        access(&Expr::LocalGet(i),None,None,m,n,b,c,r),
+        access(d,e,Some(v),None,l,m,a,b,Some(v)),
+        access(d,&Expr::LocalGet(i),None,None,m,n,b,c,r),
         m.contains_key(i),!m[i].imported,m[i].binding.observers@.len()==0,
         v<a.requests@.len(),v!=m[i].binding.slot,
     ensures r==Some(v)

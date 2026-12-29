@@ -13,6 +13,7 @@ pub(super) struct Call {
 #[derive(Clone, Copy)]
 pub(super) enum Effect {
     Copy(Register, Place),
+    Module(LocalId, super::member::Port<Register>),
     Compute(super::arithmetic::Expression, Register),
     Advance(perry_hir::ir::UpdateOp, Register, Register),
     Access(Member),
