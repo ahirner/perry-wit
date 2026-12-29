@@ -9,7 +9,7 @@ pub enum UnaryOp { Neg, Not, BitNot, Pos }
 pub enum UpdateOp { Increment, Decrement }
 pub type CompareOp=u32;
 pub enum ArrayElement { Expr(Expr), Hole, Spread(Expr) }
-pub struct LocalDeclaration {pub iteration:Option<crate::Binding>}
+pub struct LocalDeclaration {pub kind:Option<crate::Binding>}
 #[allow(inconsistent_fields)]
 pub enum Expr {
     LocalGet(u32), LocalSet(u32,Box<Expr>), Update{id:u32,op:UpdateOp,prefix:bool},

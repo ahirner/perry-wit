@@ -8,7 +8,7 @@ use super::{
 use crate::engine::relation::Place;
 use crate::engine::relation::{LOCAL_LIMIT, Register};
 use perry_hir::ir::Expr;
-use perry_input::{Binding as Iteration, LocalDeclaration};
+use perry_input::{Binding as Kind, LocalDeclaration};
 use perry_mir::capture::Scope;
 use std::collections::hash_map::Entry;
 
@@ -16,11 +16,27 @@ pub(super) struct Local {
     pub(super) binding: Binding,
     pub(super) target: Option<TemplateId>,
     pub(super) imported: bool,
-    pub(super) version: Option<(usize, Register)>,
+    pub(super) version: Option<(usize, usize, Register)>,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Local {
+    #[cfg_attr(verus_keep_ghost,verus_spec(ensures
+        final(body).bindings@==if self.binding.observers@.len()==0 {old(body).bindings@} else {old(body).bindings@.push(self.binding)}
+    ))]
+    pub(super) fn finish(
+        self,
+        body: &mut Summary,
+        _src: &[Option<LocalDeclaration>],
+        _id: LocalId,
+    ) {
+        #[cfg(test)]
+        body.locals.insert(_id, self.binding.slot);
+        if !self.binding.observers.is_empty() {
+            body.bindings.push(self.binding);
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires hash_map_inv(old(vars)),old(body).requests@.len()<LOCAL_LIMIT,
         ensures hash_map_inv(final(vars)),final(vars)@==old(vars)@.insert(id,*final(out)),
         *final(body)==(Summary{requests:final(body).requests,..*old(body)}),
@@ -45,14 +61,14 @@ impl Local {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(ensures
-        *final(self)==(Local{version:Some((old(body).blocks@.len() as usize,value)),..*old(self)}),old(body).blocks@.len()<=usize::MAX,
+        *final(self)==(Local{version:Some((old(body).blocks@.len() as usize,old(body).calls@.len() as usize,value)),..*old(self)}),old(body).blocks@.len()<=usize::MAX,old(body).calls@.len()<=usize::MAX,
         final(body).effects@==old(body).effects@.push(Effect::Copy(value,Place::Local(old(self).binding.slot))),
         *final(body)==(Summary{effects:final(body).effects,..*old(body)})
     ))]
     pub(super) fn store(&mut self, body: &mut Summary, value: Register) {
         body.effects
             .push(Effect::Copy(value, Place::Local(self.binding.slot)));
-        self.version = Some((body.blocks.len(), value));
+        self.version = Some((body.blocks.len(), body.calls.len(), value));
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(slot=>ensures slot==old(self).binding.slot,
@@ -67,15 +83,15 @@ impl Local {
         nested: bool,
     ) -> Register {
         let slot = self.binding.slot;
-        let iteration = match src.get(id as usize) {
-            Some(Some(info)) => info.iteration,
+        let kind = match src.get(id as usize) {
+            Some(Some(info)) => info.kind,
             _ => None,
         };
-        self.binding.scope = match iteration {
-            Some(Iteration::PerIteration) => Scope::Iteration(*head.get_or_insert(slot)),
-            Some(Iteration::Element) => Scope::Block,
+        self.binding.scope = match kind {
+            Some(Kind::PerIteration) => Scope::Iteration(*head.get_or_insert(slot)),
+            Some(Kind::Element) => Scope::Block,
             None if nested && lexical => Scope::Block,
-            None => Scope::Activation,
+            Some(Kind::Module) | None => Scope::Activation,
         };
         slot
     }
@@ -89,6 +105,7 @@ impl Local {
 pub(super) fn project_local(
     vars: &mut HashMap<LocalId, Local>,
     body: &mut Summary,
+    _src: &[Option<LocalDeclaration>],
     e: &Expr,
     rhs: Option<Register>,
     head: Option<Register>,
@@ -110,12 +127,12 @@ pub(super) fn project_local(
         }
         Expr::Update { op, prefix, .. } => {
             let (before, after) = body.update(at, *op);
-            local.version = Some((body.blocks.len(), after));
+            local.version = Some((body.blocks.len(), body.calls.len(), after));
             Some(if *prefix { after } else { before })
         }
         _ => {
             match local.version {
-                Some((block, value))
+                Some((block, _call, value))
                     if !local.imported
                         && local.binding.observers.is_empty()
                         && block == body.blocks.len()
@@ -127,7 +144,7 @@ pub(super) fn project_local(
             }
             let copy = body.register();
             body.effects.push(Effect::Copy(at, Place::Local(copy)));
-            local.version = Some((body.blocks.len(), copy));
+            local.version = Some((body.blocks.len(), body.calls.len(), copy));
             Some(copy)
         }
     }

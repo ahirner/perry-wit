@@ -4,9 +4,9 @@ use crate::{member::Member,property::Part,arithmetic::Expression};
 broadcast use {vstd::seq_lib::lemma_seq_contains_after_push,Seq::<_>::lemma_flat_map_take_append,Seq::<_>::lemma_take_succ_push,Seq::<_>::lemma_take_len,Seq::<_>::lemma_index_contains,
     Seq::<_>::lemma_filter_push,Seq::<_>::lemma_push_map_commute,Seq::<_>::push_distributes_over_add};
 pub(super) closed spec fn generation(src:Seq<Option<LocalDeclaration>>,id:LocalId,slot:Register,prior:Option<Register>,next:Option<Register>,lexical:bool,nested:bool,scope:Scope)->bool {
-    let kind=if id<src.len() && src[id as int] is Some {src[id as int].unwrap().iteration} else {None};
+    let kind=if id<src.len() && src[id as int] is Some {src[id as int].unwrap().kind} else {None};
     &&& kind is Some && kind.unwrap() is PerIteration <==> scope is Iteration
-    &&& (scope is Block)==(kind==Some(Iteration::Element) || kind is None && nested && lexical)
+    &&& (scope is Block)==(kind==Some(Kind::Element) || kind is None && nested && lexical)
     &&& if let Scope::Iteration(i)=scope {next==Some(i) && i==prior.unwrap_or(slot)} else {next==prior}
 }
 type Vars=Map<LocalId,Local>;
@@ -32,8 +32,8 @@ spec fn access(e:&Expr,rhs:Option<Register>,head:Option<Register>,l:Vars,m:Vars,
             let slot=m[*i].binding.slot;
             &&& recorded(l,m,a,*i,Event::Read)
             &&& if l.contains_key(*i) && !src.imported && src.binding.observers@.len()==0 &&
-                    (src.version matches Some((block,x)) && block==a.blocks@.len() && x!=slot) {
-                out==Some(src.version.unwrap().1) && a.effects==b.effects
+                    (src.version matches Some((block,_,x)) && block==a.blocks@.len() && x!=slot) {
+                out==Some(src.version.unwrap().2) && a.effects==b.effects
             } else {
                 out matches Some(r) && r==a.requests@.len()+(!l.contains_key(*i)) as int &&
                     b.effects@==a.effects@.push(Effect::Copy(slot,Place::Local(r)))
@@ -42,14 +42,14 @@ spec fn access(e:&Expr,rhs:Option<Register>,head:Option<Register>,l:Vars,m:Vars,
         Expr::LocalSet(i,_)=>{
             &&& recorded(l,m,a,*i,Event::Assign) && out==rhs
             &&& b.effects@==a.effects@.push(Effect::Copy(rhs.unwrap(),Place::Local(m[*i].binding.slot)))
-            &&& m[*i].version matches Some((block,x)) && x==rhs.unwrap() && block==b.blocks@.len()
+            &&& m[*i].version matches Some((block,call,x)) && x==rhs.unwrap() && block==b.blocks@.len() && call==b.calls@.len()
         },
         Expr::Update{id,op,prefix}=>{
             let slot=m[*id].binding.slot;
             let x=(a.requests@.len()+(!l.contains_key(*id)) as int) as Register;
             let y=(x+1) as Register;
             &&& recorded(l,m,a,*id,Event::Update(head)) && out==Some(if *prefix {y} else {x})
-            &&& b.updates(slot,y) && x<y && m[*id].version==Some((b.blocks@.len() as usize,y))
+            &&& b.updates(slot,y) && x<y && m[*id].version==Some((b.blocks@.len() as usize,b.calls@.len() as usize,y))
             &&& b.effects@==a.effects@.push(Effect::Compute(Expression::Numeric(slot),x))
                 .push(Effect::Advance(*op,x,y)).push(Effect::Copy(y,Place::Local(slot)))
         }

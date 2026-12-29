@@ -116,12 +116,9 @@ impl<'a, 'h> Input<'a, 'h> {
     }
 
     fn finish(mut self) -> Summary {
-        for (_id, local) in self.locals {
-            #[cfg(test)]
-            self.body.locals.insert(_id, local.binding.slot);
-            if !local.binding.observers.is_empty() {
-                self.body.bindings.push(local.binding);
-            }
+        let src = self.index.source.declarations();
+        for (id, local) in self.locals {
+            local.finish(&mut self.body, src, id);
         }
         self.body.bindings.sort_unstable_by_key(|b| b.slot);
         self.body
@@ -388,7 +385,14 @@ impl<'a, 'h> Input<'a, 'h> {
             Expr::LocalSet(_, value) => Some(self.expr(value)?),
             _ => None,
         };
-        let reg = if let Some(reg) = project_local(&mut self.locals, &mut self.body, e, rhs, head) {
+        let reg = if let Some(reg) = project_local(
+            &mut self.locals,
+            &mut self.body,
+            self.index.source.declarations(),
+            e,
+            rhs,
+            head,
+        ) {
             reg
         } else if let Some(reference) = perry_input::Reference::bind(e, |child| self.expr(child))? {
             self.body.project(reference, self.types)
@@ -598,6 +602,7 @@ impl<'a, 'h> Input<'a, 'h> {
                 let object = project_local(
                     &mut self.locals,
                     &mut self.body,
+                    self.index.source.declarations(),
                     &Expr::LocalGet(*array_id),
                     None,
                     None,

@@ -60,7 +60,6 @@ impl LocalFlags {
     const ASSERTED: Self = Self(2);
     const NON_NULL_ASSERTION: Self = Self(4);
     const PARAM_ANNOTATED: Self = Self(8);
-    const MODULE: Self = Self(16);
 
     fn insert(&mut self, other: Self) {
         self.0 |= other.0
@@ -79,7 +78,7 @@ impl ClassId {
 #[derive(Clone, Copy, Default)]
 struct SourceBinding {
     initial: InitialValue,
-    iteration: Option<Binding>,
+    kind: Option<Binding>,
     inferred_end: Option<u32>,
     flags: LocalFlags,
 }
@@ -160,7 +159,7 @@ impl Analysis {
     }
 
     pub(crate) fn record_iteration(&mut self, span: Span, binding: Binding) {
-        self.binding(span).iteration = Some(binding);
+        self.binding(span).kind = Some(binding);
     }
 
     /// A binding at `span` that the compiler declares without a type annotation.
@@ -342,7 +341,7 @@ pub(crate) fn analyze(
                         binding.inferred_end = Some(span.hi.0);
                     }
                     if name.ctxt == self.top_level {
-                        binding.flags.insert(LocalFlags::MODULE);
+                        binding.kind.get_or_insert(Binding::Module);
                     }
                 }
             });

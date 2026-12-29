@@ -55,7 +55,7 @@ fn dense<T>(entries: impl IntoIterator<Item = (u32, T)>) -> Vec<Option<T>> {
 
 pub struct LocalDeclaration {
     pub(crate) initial: super::InitialValue,
-    pub iteration: Option<Binding>,
+    pub kind: Option<Binding>,
     pub(crate) span: swc_common::Span,
     pub(crate) flags: LocalFlags,
 }
@@ -118,7 +118,7 @@ impl<'s> SourceModule<'s> {
                     span,
                     flags: binding.flags,
                     initial: binding.initial,
-                    iteration: binding.iteration,
+                    kind: binding.kind,
                 },
             )
         }));
