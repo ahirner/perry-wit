@@ -7,8 +7,9 @@ use super::{
     root::{Conversion, FramePlan},
 };
 
+use super::InstanceId;
 use crate::engine::relation::Place;
-use crate::engine::types::{InstanceId, Need, Storage, Ty, TyKind, TypeTable};
+use crate::engine::types::{Need, Storage, Ty, TyKind, TypeTable};
 use perry_mir::{Carrier, worklist::Worklist};
 use pliron::r#type::TypeHandle;
 

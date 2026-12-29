@@ -25,7 +25,7 @@ macro_rules! ids {
         }
     )* } };
 }
-ids!(ClassId TypeListId InstanceId InvocationId TemplateId Ty NameId LocalIdx);
+ids!(ClassId TypeListId InvocationId TemplateId Ty NameId LocalIdx);
 pub type LocalId = u32;
 
 pub type HashMap<K, V> = std::collections::HashMap<K, V>;

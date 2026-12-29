@@ -161,12 +161,14 @@ fn literal_storage_follows_the_writes_on_each_returned_object() {
         package test:rows;
         world rows {
             record row { name: string }
+            record box { inner: row, other: row, repeated: list<row>, mixed: list<row> }
             export direct: func() -> row;
             export changed: func() -> row;
             export untouched: func() -> row;
             export gone: func() -> row;
             export set: func() -> row;
             export numbers: func() -> list<f64>;
+            export nested: func() -> box;
         }
     "#,
         )
@@ -176,6 +178,11 @@ fn literal_storage_follows_the_writes_on_each_returned_object() {
     wit.merge_types_from(&resolve, world);
     let src = r#"
         function make() { return { name: 'one' }; }
+        export function nested() {
+            const inner = make(), other = make();
+            change(other);
+            return { inner, other, repeated: [inner, inner], mixed: [inner, other] };
+        }
         function change(p: any) { p.name = 1; }
         export function direct() { return make(); }
         export function changed() { const r = make(); change(r); return r; }
@@ -197,7 +204,7 @@ fn literal_storage_follows_the_writes_on_each_returned_object() {
     let kernel::Closure::Specialized(frames) = program.close(&mut graph).unwrap() else {
         panic!()
     };
-    assert_eq!(roots.len(), 6);
+    assert_eq!(roots.len(), 7);
     let direct = frames[1].result.storage;
     let row = perry_mir::typed::<RecordType>(&ctx, direct).expect("a single required field");
     assert_eq!(
@@ -214,6 +221,18 @@ fn literal_storage_follows_the_writes_on_each_returned_object() {
         frames[6].result.storage,
         SignatureType::NumberArray.canonical(&ctx)
     );
+    let wrap = perry_mir::typed::<RecordType>(&ctx, frames[7].result.storage).expect("record");
+    let field = |key| wrap.deref(&ctx).field(key).unwrap().1;
+    let item = |key| {
+        perry_mir::typed::<perry_mir::ArrayType>(&ctx, field(key))
+            .unwrap()
+            .deref(&ctx)
+            .element()
+    };
+    assert_eq!(field("inner"), direct);
+    assert_eq!(field("other"), frames[2].result.storage);
+    assert_eq!(item("repeated"), direct);
+    assert_eq!(item("mixed"), general);
     for (i, p) in frames.iter().enumerate().take(roots.len() + 1).skip(1) {
         assert!(matches!(p.result.route, Route::Validate(_)));
         assert!(

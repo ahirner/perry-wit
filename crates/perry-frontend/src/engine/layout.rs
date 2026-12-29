@@ -1,10 +1,11 @@
 //! Intern MIR handles for the storage selected by the graph.
 use super::types::{
-    Aggregate, Body, Label, Need, PropertiesId, Record, Storage, Ty, TypeListId, TypeTable,
+    Aggregate, Body, Cell, Child, Label, Need, Projection, PropertiesId, Record, Storage, Ty,
+    TypeListId, TypeTable,
 };
 use perry_mir::{
-    ArrayType, Carrier, OptionalType, PromiseType, RecordKind, RecordLayouts, SignatureType,
-    ValueUnionType, VariantType,
+    ArrayType, Carrier, OptionalType, PromiseType, RecordKind, RecordLayouts, RecordType,
+    SignatureType, ValueUnionType, VariantType,
 };
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{context::Context, r#type::TypeHandle};
@@ -17,10 +18,18 @@ enum Key {
     Tuple(TypeListId),
 }
 
+#[derive(Clone, Copy)]
+enum Visit {
+    Active,
+    Forward(TypeHandle),
+    Done(TypeHandle),
+}
+
 pub(super) struct Layouts<'a> {
     ctx: &'a Context,
     types: &'a TypeTable,
     known: FxHashMap<Key, TypeHandle>,
+    projected: FxHashMap<Child, Visit>,
     records: RecordLayouts,
 }
 
@@ -30,6 +39,7 @@ impl<'a> Layouts<'a> {
             ctx,
             types,
             known: FxHashMap::default(),
+            projected: FxHashMap::default(),
             records: RecordLayouts::default(),
         }
     }
@@ -44,7 +54,8 @@ impl<'a> Layouts<'a> {
             Storage::Promise(value, _) => PromiseType::get(ctx, self.nested(value)?).into(),
             Storage::Fixed(Aggregate::Tuple(items)) => self.named(Key::Tuple(items))?,
             Storage::Fixed(Aggregate::Record(fields)) => self.named(Key::Object(fields))?,
-            Storage::Composite(body) => self.group(*body)?,
+            Storage::Composite(body, None) => self.group(&body, None)?,
+            Storage::Composite(body, Some(graph)) => self.project(&graph, &body)?,
         };
         Ok(match choice.absent {
             Some(absence) => OptionalType::get_with(ctx, present, absence).into(),
@@ -110,25 +121,103 @@ impl<'a> Layouts<'a> {
             .map_err(|e| Diagnostic::internal_from("invalid record layout", &e))
     }
 
-    fn merged(&mut self, row: &Record) -> Result<TypeHandle> {
+    fn project(&mut self, graph: &Projection, body: &Body) -> Result<TypeHandle> {
+        if let Some(Visit::Done(h)) = self.projected.get(&graph.root) {
+            return Ok(*h);
+        }
+        let mut work = vec![(graph.root, body, false)];
+        while let Some((id, node, finish)) = work.pop() {
+            if finish {
+                let h = self.group(node, Some((graph, id)))?;
+                self.projected.insert(id, Visit::Done(h));
+                continue;
+            }
+            if let Some(status) = self.projected.get_mut(&id) {
+                if matches!(status, Visit::Active) && matches!(node, Body::Values(..)) {
+                    let forward = self
+                        .records
+                        .fresh(self.ctx, RecordKind::Object, None)
+                        .map_err(|e| {
+                            Diagnostic::internal_from("cannot reserve recursive record", &e)
+                        })?;
+                    *status = Visit::Forward(forward.into());
+                }
+                continue;
+            }
+            self.projected.insert(id, Visit::Active);
+            work.push((id, node, true));
+            let mut visit = |cell: &Cell| {
+                if let Some((child, body)) = graph.child(cell) {
+                    work.push((child, body, false));
+                }
+            };
+            match node {
+                Body::List(items) => visit(items),
+                Body::Values(_, row) => {
+                    for column in &row.fields {
+                        visit(&column.data);
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+        let Visit::Done(h) = self.projected[&graph.root] else {
+            unreachable!()
+        };
+        Ok(h)
+    }
+
+    fn cell(
+        &mut self,
+        cell: &Cell,
+        projection: Option<(&Projection, Child)>,
+    ) -> Result<TypeHandle> {
+        if let Some((graph, _)) = projection
+            && let Some((key, _)) = graph.child(cell)
+            && let Visit::Done(h) | Visit::Forward(h) = self.projected[&key]
+        {
+            return Ok(h);
+        }
+        self.alternatives(cell.alternatives())
+    }
+
+    fn merged(
+        &mut self,
+        row: &Record,
+        projection: Option<(&Projection, Child)>,
+    ) -> Result<TypeHandle> {
         let mut fields = Vec::with_capacity(row.fields.len());
         for (i, col) in row.fields.iter().enumerate() {
-            let ty = self.alternatives(&col.alternatives)?;
+            let ty = self.cell(&col.data, projection)?;
             fields.push((
                 self.types.name_str(col.name()).to_owned(),
                 self.optional(ty, row.optional(i)),
             ));
         }
+        if let Some((_, key)) = projection
+            && let Visit::Forward(handle) = self.projected[&key]
+        {
+            let record = perry_mir::typed::<RecordType>(self.ctx, handle).expect("reserved record");
+            let name = record.deref(self.ctx).name().clone();
+            fields.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            return RecordType::get(self.ctx, name, Some(fields))
+                .map(Into::into)
+                .map_err(|e| Diagnostic::internal_from("invalid recursive record", &e));
+        }
         self.record(RecordKind::Object, fields)
     }
 
-    fn group(&mut self, body: Body) -> Result<TypeHandle> {
+    fn group(
+        &mut self,
+        body: &Body,
+        projection: Option<(&Projection, Child)>,
+    ) -> Result<TypeHandle> {
         let ctx = self.ctx;
         match body {
-            Body::List(items) => Ok(ArrayType::get(ctx, self.alternatives(&items)?).into()),
+            Body::List(items) => Ok(ArrayType::get(ctx, self.cell(items, projection)?).into()),
             Body::Cases(cases) => {
                 let mut variants = Vec::with_capacity(cases.len());
-                for (tag, payload) in cases {
+                for &(tag, payload) in cases {
                     let name = match tag {
                         Label::Named(s) => s.get(ctx).clone(),
                         Label::Status(true) => "ok".into(),
@@ -140,7 +229,7 @@ impl<'a> Layouts<'a> {
             }
             Body::Values(tags, row) => {
                 if tags.is_empty() {
-                    return self.merged(&row);
+                    return self.merged(row, projection);
                 }
                 let mut variants = Vec::with_capacity(tags.len() + usize::from(row.rows > 0));
                 let mut push = |ty| -> Result<()> {
@@ -150,18 +239,18 @@ impl<'a> Layouts<'a> {
                     variants.push((name.to_owned(), Some(ty)));
                     Ok(())
                 };
-                for p in tags {
+                for &p in tags {
                     push(self.types.primitive(p))?;
                 }
                 if row.rows > 0 {
-                    push(self.merged(&row)?)?;
+                    push(self.merged(row, projection)?)?;
                 }
                 let sum = VariantType::get(ctx, variants);
                 Ok(ValueUnionType::get(ctx, sum.into()).into())
             }
             Body::Functions { environment, .. } => {
                 let mut fields = vec![("id".into(), SignatureType::Index.canonical(ctx))];
-                if environment {
+                if *environment {
                     fields.push(("env".into(), perry_mir::EnvironmentType::get(ctx).into()));
                 }
                 self.record(RecordKind::Callable, fields)

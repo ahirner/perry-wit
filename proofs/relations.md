@@ -167,6 +167,10 @@ A fixed layout survives exactly when it passes the direct check and its slot bel
 
 For a fresh record, the allocation supplies the ordered keys. For a list, all element writes share one column. Let `W(o,k)` be the set of sources of writes to key `k` on identity `o`. The column contains the union of the closed alternatives at those sources. A reference copied through a call retains its identity and sees the same writes. Two calls that allocate distinct objects have separate writer sets.
 
+Each nonempty column also records the intersection of its writers’ identity claims. A source contributes a singleton only if it publishes exactly one object with one type. Otherwise it contributes the empty set. A column with no writes supplies no child. This distinguishes repeated aliases from two calls that allocate objects with the same keys.
+
+The builder follows these identities in one closed table. It reserves a record handle when a cycle refers back to that record. A back edge to a list under construction uses the general element representation. The traversal and the pliron constructors remain outside the verified lookup.
+
 The layout builder can reuse a finished handle for a present value from the same allocation with the same type. Each register still checks its own permission and keeps its own access policy. In particular a returned alias can require WIT validation even if a local access was direct. Reuse ends with the closed batch.
 
 The key domain belongs to the selected carrier. A record exposes exactly its field names, a tuple the positions below its arity and a list the element operation. The list operation still needs runtime bounds and presence checks. A key outside this domain requires ordinary lookup. An absent field can be inherited or missing.

@@ -56,7 +56,7 @@ mod tests {
                 table
                     .decide(table.alternatives(&ty), Need::Store)
                     .storage.present,
-                Storage::Composite(body) if matches!(*body, Body::Functions{..})
+                Storage::Composite(body,_) if matches!(*body, Body::Functions{..})
             )
         };
         assert!(function_set(nullable_fn));

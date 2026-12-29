@@ -3,9 +3,7 @@ use super::{
     property::{Part, Property, Provenance, Selector, Value},
 };
 use crate::engine::{
-    relation::OriginId,
-    relation::{Flow, Register},
-    types::InstanceId,
+    relation::{Flow, InstanceId, OriginId, Register},
     types::TypeTable,
 };
 

@@ -5,9 +5,11 @@ pub(crate) use context::{Fields, Filter};
 mod idx;
 mod literals;
 mod records;
-pub(crate) use records::{Columns, Record};
+pub(crate) use records::{Cell, Child, Columns, Record};
 mod representation;
-pub(crate) use choice::{Access, Aggregate, Body, Decision, Need, Site, Storage};
+pub(crate) use choice::{
+    Access, Aggregate, Body, Decision, Need, Projection, Recipes, Site, Storage,
+};
 pub(crate) use representation::Label;
 mod unions;
 mod values;
@@ -515,13 +517,13 @@ fn closed_results_require_a_discriminant_and_total_payloads() {
         },
     );
     let perry_mir::Carrier {
-        present: Storage::Composite(body),
+        present: Storage::Composite(body, _),
         absent: None,
     } = t.decide(t.alternatives(&ty), Need::Store).storage
     else {
         panic!()
     };
-    let Body::Cases(cases) = *body else { panic!() };
+    let Body::Cases(cases) = &*body else { panic!() };
     assert!(cases.contains(&(Label::Status(false), Some(Ty::STRING))));
     assert!(cases.contains(&(Label::Status(true), Some(Ty::NUMBER))));
 
@@ -556,7 +558,7 @@ fn closed_results_require_a_discriminant_and_total_payloads() {
         let row = t.object(&fields, None);
         assert!(matches!(
             t.decide(&[row, failure], Need::Store).storage,
-            perry_mir::Carrier{present:Storage::Composite(body),absent:None} if matches!(&*body, Body::Values(c,_) if c.is_empty())
+            perry_mir::Carrier{present:Storage::Composite(body,_),absent:None} if matches!(&*body, Body::Values(c,_) if c.is_empty())
         ));
     }
 }
@@ -605,7 +607,7 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
     let merged = |types: &mut TypeTable, a, b| {
         let joined = types.union(&[a, b]);
         let perry_mir::Carrier {
-            present: Storage::Composite(body),
+            present: Storage::Composite(body, _),
             absent: None,
         } = types
             .decide(types.alternatives(&joined), Need::Store)
@@ -613,7 +615,7 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
         else {
             panic!("expected closed record storage")
         };
-        let Body::Values(cases, plan) = *body else {
+        let Body::Values(cases, plan) = &*body else {
             panic!()
         };
         assert!(cases.is_empty());
@@ -625,7 +627,7 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
                 name: f.name(),
                 optional: plan.optional(i),
                 readonly: f.readonly,
-                ty: types.intern_alternatives(&f.alternatives),
+                ty: types.intern_alternatives(f.data.alternatives()),
             })
             .collect::<Vec<_>>();
         types.intern_properties(&fields)

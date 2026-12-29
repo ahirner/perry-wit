@@ -1,4 +1,6 @@
-use super::types::InstanceId;
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub(crate) struct InstanceId(pub(crate) u32);
 
 pub(crate) type Register = u32;
 
@@ -31,6 +33,11 @@ pub(crate) const UNDEFINED: Slot = Slot((u32::MAX, u32::MAX));
 pub(crate) const LOCAL_LIMIT: Register = u32::MAX - 5;
 
 impl InstanceId {
+    #[cfg_attr(verus_keep_ghost,verus_verify(dual_spec,open),verus_spec(returns self.index()))]
+    pub(crate) fn index(self) -> usize {
+        self.0 as usize
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.at((u32::MAX-5) as u32)))]
     pub(crate) fn elements(self) -> Slot {
         Slot((self.0, u32::MAX - 5))

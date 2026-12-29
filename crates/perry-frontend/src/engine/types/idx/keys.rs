@@ -43,7 +43,6 @@ macro_rules! id_type {
 id_type!(
     Ty,
     TemplateId,
-    InstanceId,
     InvocationId,
     NameId,
     PropertiesId,

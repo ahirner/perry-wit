@@ -31,8 +31,8 @@ mod storage_tests;
 mod tests;
 
 use super::HashMap;
-use super::relation::Slot;
-use super::types::{Idx, InstanceId, InvocationId, LocalIdx, TemplateId, Ty, TypeTable};
+use super::relation::{InstanceId, Slot};
+use super::types::{Idx, InvocationId, LocalIdx, TemplateId, Ty, TypeTable};
 use events::Reader;
 use input::ModuleIndex;
 use kernel::Kernel;

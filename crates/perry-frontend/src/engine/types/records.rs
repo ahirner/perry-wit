@@ -1,10 +1,64 @@
 use super::Idx;
 use super::{NameId, ObjectProp, PropertiesId, Ty, TypeTable, unions};
-use crate::engine::HashMap;
+use crate::engine::{HashMap, relation::OriginId};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub(crate) struct Child {
+    pub(crate) origin: OriginId,
+    pub(crate) ty: Ty,
+}
+
+pub(crate) struct Cell {
+    alternatives: Vec<Ty>,
+    child: Option<Child>,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Cell {
+    pub(crate) fn alternatives(&self) -> &[Ty] {
+        &self.alternatives
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures forall |c:Child| Some(c)==out <==>
+        (!self@.1.contains(None) && #[trigger] self@.1.contains(Some(c)))))]
+    pub(crate) fn child(&self) -> Option<Child> {
+        if self.alternatives.is_empty() {
+            None
+        } else {
+            self.child
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.valid(),out@==empty()))]
+    pub(crate) fn new() -> Self {
+        Self {
+            alternatives: Vec::new(),
+            child: None,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(requires old(self).valid(),terms@.len()>0,
+        ensures final(self).valid(),final(self)@==join(old(self)@,terms@.to_set(),child)))]
+    pub(crate) fn include(&mut self, terms: &[Ty], child: Option<Child>) {
+        if self.alternatives.is_empty() {
+            self.child = child;
+        } else if self.child != child {
+            self.child = None;
+        }
+        unions::extend(&mut self.alternatives, terms);
+        proof_decl! {
+            assert(terms@.to_set().contains(terms@[0]));
+            assert(self.alternatives@.to_set().contains(terms@[0]));
+            assert(self.alternatives@.len()>0);
+            assert(self@.1 =~= join(old(self)@,terms@.to_set(),child).1);
+        }
+    }
+}
 
 pub(crate) struct Column {
     name: NameId,
-    pub(crate) alternatives: Vec<Ty>,
+    pub(crate) data: Cell,
     pub(crate) readonly: bool,
     required_through: usize,
 }
@@ -33,21 +87,21 @@ enum Input {
 }
 
 impl Columns {
-    #[cfg_attr(verus_keep_ghost, verus_spec(ok=>requires old(self).valid(),
+    #[cfg_attr(verus_keep_ghost, verus_spec(ok=>requires old(self).valid(),terms@.len()>0,
         ensures ok==old(self).has(key),final(self).valid(),
           forall |n| #[trigger] final(self).has(n)==old(self).has(n) &&
-              final(self).values(n)==if n==key && ok {old(self).values(n).union(terms@.to_set())} else {old(self).values(n)}
+              final(self).values(n)==if n==key && ok {join(old(self).values(n),terms@.to_set(),child)} else {old(self).values(n)}
     ))]
-    pub(crate) fn write(&mut self, key: NameId, terms: &[Ty]) -> bool {
+    pub(crate) fn write(&mut self, key: NameId, terms: &[Ty], child: Option<Child>) -> bool {
         let Some(&j) = self.positions.get(&key.index()) else {
             return false;
         };
         let col = &mut self.fields[j];
-        unions::extend(&mut col.alternatives, terms);
+        col.data.include(terms, child);
         proof_decl! {
             assert forall |n:NameId| #[trigger] self.has(n) implies self.values(n)==
-                if n==key {old(self).values(n).union(terms@.to_set())} else {old(self).values(n)} by {
-                if n==key {assert(self.values(n) =~= old(self).values(n).union(terms@.to_set()));}
+                if n==key {join(old(self).values(n),terms@.to_set(),child)} else {old(self).values(n)} by {
+                if n==key {assert(self.values(n) =~= join(old(self).values(n),terms@.to_set(),child));}
             }
         }
         true
@@ -55,16 +109,16 @@ impl Columns {
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),ensures
         out matches Some(row) ==> row.exact(|n|self.has(n),|n|self.values(n)),
-        out.is_some()==(forall |n| #[trigger] self.has(n) ==> self.values(n)!=Set::<Ty>::empty())
+        out.is_some()==(forall |n| #[trigger] self.has(n) ==> self.values(n).0!=Set::<Ty>::empty())
     ))]
     pub(crate) fn finish(self) -> Option<Record> {
         if let Some(_i) = self.fields.iter().position(
-            #[cfg_attr(verus_keep_ghost, verus_spec(missing=>ensures missing==(c.alternatives@.len()==0)))]
-            |c:&Column| ->bool {c.alternatives.is_empty()}
+            #[cfg_attr(verus_keep_ghost, verus_spec(missing=>ensures missing==(c.data.alternatives@.len()==0)))]
+            |c:&Column| ->bool {c.data.alternatives.is_empty()}
         ) {
             proof_decl! {
                 let ghost n=self.fields@[_i as int].name;
-                assert(self.has(n)); assert(self.values(n) =~= Set::<Ty>::empty());
+                assert(self.has(n)); assert(self.values(n)==empty());
             }
             return None;
         }
@@ -73,9 +127,9 @@ impl Columns {
             rows: 1,
         };
         proof_decl! {
-            assert forall |n:NameId| #[trigger] self.has(n) implies self.values(n)!=Set::<Ty>::empty() by {
-                let v=self.fields@[self.positions@[n.at()] as int].alternatives@;
-                assert(v.len()>0); assert(v.contains(v[0])); assert(self.values(n).contains(v[0]));
+            assert forall |n:NameId| #[trigger] self.has(n) implies self.values(n).0!=Set::<Ty>::empty() by {
+                let v=self.fields@[self.positions@[n.at()] as int].data.alternatives@;
+                assert(v.len()>0); assert(v.contains(v[0])); assert(self.values(n).0.contains(v[0]));
             }
             assert(indexed(row.fields@,self.positions@));
             assert(row.exact(|n|self.has(n),|n|self.values(n)));
@@ -120,10 +174,10 @@ impl TypeTable {
         let c = self.collect_columns(std::slice::from_ref(&shape), Input::Keys);
         proof_decl! {
             assert(c.valid());
-            assert forall |n| #[trigger] c.has(n)==present(self.data.props(shape),n) && c.values(n)==Set::<Ty>::empty() by {
+            assert forall |n| #[trigger] c.has(n)==present(self.data.props(shape),n) && c.values(n)==empty() by {
                 let f=|p:PropertiesId|present(self.data.props(p),n);
                 assert(f(seq![shape][0])==f(shape));
-                assert(c.values(n) =~= Set::<Ty>::empty());
+                assert(c.values(n)==empty());
             }
         }
         c
@@ -153,7 +207,10 @@ impl TypeTable {
                 if id == fields.len() {
                     fields.push(Column {
                         name: key,
-                        alternatives: Vec::new(),
+                        data: Cell {
+                            alternatives: Vec::new(),
+                            child: None,
+                        },
                         readonly: false,
                         required_through: 0,
                     });
@@ -162,7 +219,7 @@ impl TypeTable {
                 match mode {
                     Input::Keys => col.required_through = 1,
                     Input::Types => {
-                        unions::extend(&mut col.alternatives, self.alternatives(&item.ty));
+                        unions::extend(&mut col.data.alternatives, self.alternatives(&item.ty));
                         col.readonly |= item.readonly;
                         if !item.optional && col.required_through == i {
                             col.required_through = i + 1;

@@ -87,7 +87,7 @@ impl TypeTable {
                 TyKind::BoxedReason=>stored==Storage::Typed(m.exception),
                 _=>stored==Storage::Typed(m.dynamic),
             }
-        } else if let Storage::Composite(body)=out.storage.present {
+        } else if let Storage::Composite(body,None)=out.storage.present {
             v.present.is_some() && self.combination(c,s,*body)
         } else {
             let m=self.registers;

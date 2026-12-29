@@ -9,7 +9,7 @@ spec fn contains(t:&crate::TypeTable,s:Carrier<Storage>,k:Property)->bool {
             t.data.props(p).any(|f:crate::ObjectProp|f.name==n),
         (Storage::Fixed(Aggregate::Tuple(p)),Property::Item(i))=>i<t.members(p).len(),
         (Storage::Fixed(Aggregate::Array(_)),Property::Item(_))=>true,
-        (Storage::Composite(b),_)=>match (*b,k) {
+        (Storage::Composite(b,_),_)=>match (*b,k) {
             (Body::List(_),Property::Item(_))=>true,
             (Body::Values(tags,r),Property::Field(n))=>tags@.len()==0 && r.fields@.any(|f:crate::records::Column|f.key()==n),
             _=>false,

@@ -1,7 +1,9 @@
 use super::{
     FuncIdentity, PropertiesId, Record, Ty, TyKind, TypeListId, TypeTable, representation::Branch,
 };
+use crate::engine::{HashMap, types::Child};
 use perry_mir::{Primitive, domain::Class, site};
+use std::rc::Rc;
 pub(crate) type Decision = site::Decision<Ty, perry_mir::Carrier<Storage>>;
 pub(crate) type Site = site::Decision<Ty>;
 pub(crate) type Access = site::Access<Ty>;
@@ -30,11 +32,43 @@ pub(crate) enum Storage {
     Typed(pliron::r#type::TypeHandle),
     Fixed(Aggregate),
     Promise(Ty, Ty),
-    Composite(Box<Body>),
+    Composite(Rc<Body>, Option<Projection>),
+}
+
+pub(crate) type Recipes = HashMap<((u32, u32), u32), Option<Rc<Body>>>;
+
+pub(crate) struct Projection {
+    pub(crate) root: Child,
+    pub(crate) recipes: Rc<Recipes>,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Child {
+    #[cfg_attr(verus_keep_ghost,verus_verify(dual_spec,open),verus_spec(returns self.address()))]
+    pub(crate) fn address(self) -> ((u32, u32), u32) {
+        (self.origin.0, self.ty.0)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Projection {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires vstd::std_specs::hash::hash_map_inv(&*self.recipes),
+        ensures forall |c:Child| (out matches Some((id,_)) && id==c) <==>
+            (!cell@.1.contains(None) && #[trigger] cell@.1.contains(Some(c)) && self.recipes@.contains_key(c.address()) &&
+             self.recipes@[c.address()] is Some),
+            out matches Some((id,b)) ==> (self.recipes@[id.address()] matches Some(r) && *r==*b)))]
+    pub(crate) fn child(&self, cell: &super::Cell) -> Option<(Child, &Body)> {
+        let c = cell.child()?;
+        proof_decl! { assert(cell@.1.contains(Some(c))); assert(!cell@.1.contains(None)); }
+        let Some(body) = self.recipes.get(&c.address())? else {
+            return None;
+        };
+        Some((c, body))
+    }
 }
 
 pub(crate) enum Body {
-    List(Vec<Ty>),
+    List(super::Cell),
     Values(Vec<Primitive>, Record),
     Cases(Vec<Branch>),
     Functions {
@@ -83,7 +117,7 @@ impl TypeTable {
                 (Class::Open | Class::Dynamic, _) => Storage::Typed(types.dynamic),
                 (Class::Callable | Class::Tagged, _) | (Class::Record, None) => {
                     match self.combined(b.class, arms) {
-                        Some(body) => Storage::Composite(Box::new(body)),
+                        Some(body) => Storage::Composite(Rc::new(body), None),
                         None => Storage::Typed(types.dynamic),
                     }
                 }

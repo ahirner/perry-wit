@@ -1,11 +1,9 @@
 use super::{
-    HashMap, Idx, Slot, TypeTable,
+    HashMap, Idx, InstanceId, Slot, TypeTable,
     member::{Key, Member, Port},
     property::{Part, Property},
 };
-use crate::engine::types::{
-    Aggregate, Body, InstanceId, PropertiesId, Site, Storage, Ty, TypeListId,
-};
+use crate::engine::types::{Aggregate, Body, PropertiesId, Site, Storage, Ty, TypeListId};
 use perry_mir::{
     Carrier,
     site::{Action, Instruction},
@@ -59,7 +57,7 @@ impl Addressing {
             }
             Storage::Fixed(Aggregate::Tuple(id)) => return Self::Tuple(t.ty_slice(*id).len()),
             Storage::Fixed(Aggregate::Array(_)) => return Self::Array,
-            Storage::Composite(b) => match &**b {
+            Storage::Composite(b, _) => match &**b {
                 Body::List(_) => return Self::Array,
                 Body::Values(tags, row) if tags.is_empty() => {
                     let cols = &row.fields;

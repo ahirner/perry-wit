@@ -216,6 +216,7 @@ proof fn trace(p:Row,t:&TypeTable,q:Query,x:Node)
     obstruction(r,x);
     assert(survives(r,x)==feasible(p,t,q,x));
 }
+use crate::records::{Profile,empty,join};
 type Write=(Selector,Row);
 type Writes=Seq<Write>;
 spec fn writes(p:Row,o:Object)->Writes {
@@ -230,13 +231,13 @@ pub(super) closed spec fn values(t:&TypeTable,xs:Row)->Set<Ty> {
 spec fn complete(t:&TypeTable,k:TyKind,xs:Writes)->bool {
     &&& k is RecordLiteral || k is ListLiteral
     &&& xs.all(|a:Write|plain(t,k,a))
-    &&& forall |n| #[trigger] initializes(t,k,Some(n)) ==> terms(t,xs,Some(n))!=Set::empty()
+    &&& forall |n| #[trigger] initializes(t,k,Some(n)) ==> terms(t,xs,Some(n)).0!=Set::empty()
 }
 impl Initial {
     spec fn accumulated(self,t:&TypeTable,k:TyKind,xs:Writes)->bool {
         &&& xs.all(|a:Write|plain(t,k,a))
         &&& match self {
-            Initial::List(v)=>k is ListLiteral && ordered(v@) && v@.to_set()==terms(t,xs,None),
+            Initial::List(v)=>k is ListLiteral && v.valid() && v@==terms(t,xs,None),
             Initial::Record(r)=>k is RecordLiteral && r.valid() && forall |n| #[trigger] r.has(n)==initializes(t,k,Some(n)) && r.values(n)==terms(t,xs,Some(n)),
         }
     }
@@ -271,12 +272,30 @@ spec fn plain(t:&TypeTable,k:crate::TyKind,a:Write)->bool {
     &&& exists |n| #[trigger] writes_cell(a,n) && initializes(t,k,n)
     &&& all_data(a.1) && values(t,a.1).len()>0
 }
-spec fn terms(t:&TypeTable,xs:Writes,n:Option<crate::NameId>)->Set<Ty> {
-    xs.map_values(|w:Write| if writes_cell(w,n) {values(t,w.1)} else {Set::empty()}).to_set().flatten()
+spec fn agrees(w:Write,n:Option<crate::NameId>,c:Option<Child>)->bool {
+    writes_cell(w,n) ==> (c matches Some(i) && evidence(w.1)==Evidence::One(Value{ty:i.ty,origin:Provenance::Object(i.origin)}))
+}
+spec fn terms(t:&TypeTable,xs:Writes,n:Option<crate::NameId>)->Profile {
+    (xs.map_values(|w:Write| if writes_cell(w,n) {values(t,w.1)} else {Set::empty()}).to_set().flatten(),
+     ISet::new(|c:Option<Child>|xs.all(|w:Write|agrees(w,n,c))))
+}
+proof fn append_write(t:&TypeTable,xs:Writes,x:Write,n:Option<crate::NameId>,child:Option<Child>)
+    requires child==match evidence(x.1) {
+        Evidence::One(Value{ty,origin:Provenance::Object(origin)})=>Some(Child{ty,origin}),_=>None,
+    }
+    ensures terms(t,xs.push(x),n)==if writes_cell(x,n){join(terms(t,xs,n),values(t,x.1),child)}else{terms(t,xs,n)}
+{
+    broadcast use Seq::<_>::lemma_push_map_commute;
+    let q=if writes_cell(x,n){join(terms(t,xs,n),values(t,x.1),child)}else{terms(t,xs,n)};
+    assert(terms(t,xs.push(x),n).0 =~= q.0);
+    assert forall |c| #[trigger] terms(t,xs.push(x),n).1.contains(c) <==> q.1.contains(c) by {
+        crate::law::extend(xs,x,|w:Write|agrees(w,n,c));
+    }
+    assert(terms(t,xs.push(x),n).1 =~= q.1);
 }
 spec fn projected(t:&TypeTable,k:crate::TyKind,xs:Writes,s:Storage)->bool {
-    s matches Storage::Composite(b) && match *b {
-        crate::choice::Body::List(v)=>k is ListLiteral && v@.to_set()==terms(t,xs,None),
+    s matches Storage::Composite(b,_) && match *b {
+        crate::choice::Body::List(v)=>k is ListLiteral && v@==terms(t,xs,None),
         crate::choice::Body::Values(tags,r)=> {
             &&& k is RecordLiteral && tags@.len()==0
             &&& r.exact(|n|initializes(t,k,Some(n)),|n|terms(t,xs,Some(n)))
@@ -295,6 +314,36 @@ spec fn recoverable(t:&TypeTable,k:TyKind,xs:Writes,s:Storage)->bool {
     forall |ys:Writes,n:Option<crate::NameId>,v:Value|
         #[trigger] projected(t,k,ys,s) && complete(t,k,ys) && initializes(t,k,n) ==>
         (unanimous(xs,n,v)==#[trigger] unanimous(ys,n,v))
+}
+proof fn candidate(t:&TypeTable,xs:Writes,n:Option<crate::NameId>,c:Child)
+    ensures unanimous(xs,n,Value{ty:c.ty,origin:Provenance::Object(c.origin)})==
+        (terms(t,xs,n).1.contains(Some(c)) && !terms(t,xs,n).1.contains(None))
+{
+    let v=Value{ty:c.ty,origin:Provenance::Object(c.origin)};
+    assert((|w:Write|agrees(w,n,Some(c))) =~= (|w:Write|writes_cell(w,n) ==> evidence(w.1)==Evidence::One(v)));
+    if !xs.any(|w:Write|writes_cell(w,n)) {
+        assert forall |i:int| 0<=i<xs.len() implies agrees(#[trigger] xs[i],n,None) by {assert(!(|w:Write|writes_cell(w,n))(xs[i]));}
+    }
+}
+proof fn unique(t:&TypeTable,k:TyKind,xs:Writes,s:Storage)
+    requires projected(t,k,xs,s)
+    ensures recoverable(t,k,xs,s)
+{
+    assert forall |ys:Writes,n:Option<crate::NameId>,v:Value|
+        #[trigger] projected(t,k,ys,s) && complete(t,k,ys) && initializes(t,k,n) implies
+        (unanimous(xs,n,v)==#[trigger] unanimous(ys,n,v)) by {
+        if let Storage::Composite(b,_)=s {
+            if let crate::choice::Body::Values(_,r)=*b {
+                r.field(|i|initializes(t,k,Some(i)),|i|terms(t,xs,Some(i)),|i|terms(t,ys,Some(i)),n.unwrap());
+            }
+        }
+        assert(terms(t,xs,n)==terms(t,ys,n));
+        if let Provenance::Object(origin)=v.origin {
+            let c=Child{origin,ty:v.ty};
+            candidate(t,xs,n,c);
+            candidate(t,ys,n,c);
+        }
+    }
 }
 pub(super) closed spec fn precise(p:Row,i:Slot,t:&TypeTable,s:Storage)->bool {
     evidence(published(p,i)) matches Evidence::One(v) ==> (crate::member::identity(v) matches Some(Object::Local(id)) ==> {
@@ -337,15 +386,38 @@ pub(super) type Lay=spec_fn(Carrier<Storage>, TypeHandle)->bool;
 pub(super) open spec fn layouts<E,F:FnMut(Carrier<Storage>)->Result<TypeHandle,E>>(f:F)->Lay {
     |s:Carrier<Storage>,h:TypeHandle| f.ensures((s,),Ok(h))
 }
+pub(super) closed spec fn connected(p:Row,i:Slot,t:&TypeTable,s:Storage,kept:bool)->bool {
+    (evidence(published(p,i)) matches Evidence::One(Value{ty,origin:Provenance::Object(o)}) ==>
+            (kept && complete(t,t.form(ty),writes(p,Object::Local(o))) ==> linked(p,t,s,Child{origin:o,ty})))
+}
 pub(super) open spec fn chooses(p:Row,i:Slot,t:&TypeTable,n:Need,lay:Lay,v:RegisterPlan,kept:bool)->bool {
     exists |d:Decision| #[trigger] selection(p,i,t,n,d,kept) &&
         v.site.access==d.access && lay(d.storage,v.site.storage) && v.site.simulates() &&
+        connected(p,i,t,d.storage.present,kept) &&
         v.addressing.exact(t,d.storage)
+}
+spec fn listed(p:Row,t:&TypeTable,m:&Recipes,c:Child)->bool {
+    let k=t.form(c.ty);
+    let xs=writes(p,Object::Local(c.origin));
+    let i=c.address();
+    &&& (m@.contains_key(i) && m@[i] is Some)==complete(t,k,xs)
+    &&& m@.contains_key(i) ==> (m@[i] matches Some(b) ==>
+        projected(t,k,xs,Storage::Composite(b,None)) && recoverable(t,k,xs,Storage::Composite(b,None)))
+}
+spec fn catalog(p:Row,t:&TypeTable,m:&Recipes,len:int)->bool {
+    &&& hash_map_inv(m)
+    &&& forall |j:int| 0<=j<len ==> (#[trigger] p[j] matches Fact::Publish(_,Datum::Value(Value{ty,origin:Provenance::Object(origin)}))
+        ==> listed(p,t,m,Child{ty,origin}))
+    &&& forall |c:Child| #[trigger] m@.contains_key(c.address()) ==> listed(p,t,m,c)
+}
+spec fn linked(p:Row,t:&TypeTable,s:Storage,c:Child)->bool {
+    s matches Storage::Composite(b,Some(a)) && a.root==c && catalog(p,t,&a.recipes,p.len() as int) &&
+        a.recipes@.contains_key(c.address()) && a.recipes@[c.address()]==Some(b)
 }
 impl Resolved {
     spec fn represents(self,p:Row,t:&TypeTable,lay:Lay,id:crate::OriginId,s:Storage)->bool {
         let c=Carrier{present:s,absent:None};
-        projected(t,t.form(self.ty),writes(p,Object::Local(id)),s) &&
+        projected(t,t.form(self.ty),writes(p,Object::Local(id)),s) && linked(p,t,s,Child{origin:id,ty:self.ty}) &&
         lay(c,self.handle) && self.addressing.exact(t,c)
     }
     pub(super) closed spec fn approved(self,p:Row,t:&TypeTable,lay:Lay,id:crate::OriginId)->bool {
@@ -586,7 +658,7 @@ impl Checks {
         self.solves(x,t,Query::Changed(k))
     }
     pub(super) closed spec fn current(self,x:Index,t:&TypeTable)->bool {
-        self.exact(x@,t) && self.solves(x,t,Query::Layout)
+        self.exact(x@,t) && self.solves(x,t,Query::Layout) && catalog(x@,t,&self.recipes,x@.len() as int)
     }
     pub(super) closed spec fn exact(self,log:Row,t:&TypeTable)->bool {
         crate::root::current(&self.fields,t) && hash_map_inv(&self.known) && forall |o:Object| self.known@.contains_key(#[trigger] o.writers()) ==> {

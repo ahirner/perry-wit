@@ -12,12 +12,13 @@ use super::{
 };
 use super::{InstanceId, Reader};
 use crate::engine::postings::Offsets;
-use crate::engine::types::Site;
 use crate::engine::types::{
-    Aggregate, Body, Columns, Fields, Filter, Need, Storage, Ty, TyKind, TypeTable, extend_types,
+    Aggregate, Body, Cell, Child, Columns, Fields, Filter, Need, Projection, Recipes, Site,
+    Storage, Ty, TyKind, TypeTable, extend_types,
 };
 use perry_mir::{Carrier, worklist::Worklist};
 use pliron::r#type::TypeHandle;
+use std::rc::Rc;
 
 pub(super) struct Resolved {
     ty: Ty,
@@ -37,6 +38,7 @@ pub(super) struct Checks {
     kept: Vec<bool>,
     known: HashMap<Bucket, (Aggregate, bool)>,
     fields: super::root::Directories,
+    recipes: Rc<Recipes>,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -94,7 +96,7 @@ impl Node {
 }
 
 enum Initial {
-    List(Vec<Ty>),
+    List(Cell),
     Record(Columns),
 }
 
@@ -400,7 +402,9 @@ impl Index {
     pub(super) fn check(&mut self, t: &TypeTable, query: Query) -> (Checks, Vec<usize>) {
         let n = self.entries.len();
         let mut graph = Dependencies::new(n);
+        let mut recipes = Recipes::default();
         let mut checks = Checks {
+            recipes: Rc::new(Recipes::default()),
             arms: Vec::new(),
             known: HashMap::default(),
             fields: HashMap::default(),
@@ -413,12 +417,44 @@ impl Index {
         }
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             self@==p,self.positions@==m,self.valid(t),checks.exact(p,t),
+            query is Layout ==> catalog(p,t,&recipes,i as int),
             !(query is Layout) ==> self.probes()==old(self).probes(),!(query is Layout) ==> self.reads().len()==old(self).reads().len()+i,
             graph.valid(),graph.size()==n,graph.links()<=if query is Changed {2*i} else {i as int},
             forall |b:Seq<bool>| #[trigger] graph.admits(b) <==> allowed(p,t,m,b,i as int,query)
         ))]
         for i in 0..n {
             let f = self.entries.read(i);
+            if let (
+                Query::Layout,
+                Fact::Publish(
+                    _,
+                    Datum::Value(Value {
+                        ty,
+                        origin: Provenance::Object(origin),
+                    }),
+                ),
+            ) = (query, f)
+            {
+                let k = t.kind(ty);
+                if matches!(k, TyKind::ListLiteral | TyKind::RecordLiteral(_)) {
+                    let child = Child { origin, ty };
+                    if !recipes.contains_key(&child.address()) {
+                        let found = self.entries.project(
+                            &self.positions,
+                            Object::Local(origin),
+                            t,
+                            k,
+                            &mut checks.arms,
+                        );
+                        let body = match found {
+                            Some(b) => Some(Rc::new(b)),
+                            None => None,
+                        };
+                        recipes.insert(child.address(), body);
+                    }
+                }
+            }
+            proof_decl! { if query is Layout {assert(catalog(p,t,&recipes,i+1));} }
             let Some((source, edge)) = f.relation() else {
                 continue;
             };
@@ -463,6 +499,7 @@ impl Index {
                 }
             }
         }
+        checks.recipes = Rc::new(recipes);
         proof_decl! { let ghost rules=graph; }
         let (kept, changed) = graph.greatest();
         checks.kept = kept;
@@ -571,8 +608,10 @@ impl Index {
             _ => None,
         };
         let reachable = if object.is_some()
-            || matches!(d.storage.present, Storage::Fixed(_) | Storage::Composite(_))
-        {
+            || matches!(
+                d.storage.present,
+                Storage::Fixed(_) | Storage::Composite(_, _)
+            ) {
             let xs = lookup(&self.positions, (slot.0, 0));
             xs.is_empty() || checks.kept[xs[0]]
         } else {
@@ -589,6 +628,7 @@ impl Index {
                     proof_decl! {
                         assert(v.approved(p,t,lay,id));
                         let ghost s=choose |s:Storage| #[trigger] v.represents(p,t,lay,id,s);
+                        unique(t,t.form(v.ty),writes(p,Object::Local(id)),s);
                         let ghost c=Decision{access:d.access,storage:Carrier{present:s,absent:None}};
                         assert(proposal(p,slot,t,d,c));
                         assert(safe(p,slot,t,c.storage.present));
@@ -599,14 +639,24 @@ impl Index {
                 }
                 _ => {}
             }
-            if let Some(body) = self.entries.project(
-                &self.positions,
-                Object::Local(id),
-                t,
-                t.kind(ty),
-                &mut checks.arms,
-            ) {
-                d.storage.present = Storage::Composite(Box::new(body));
+            let root = Child { origin: id, ty };
+            proof_decl! {
+                let ghost xs=published(p,slot);
+                assert(xs.len()==1);
+                p.lemma_filter_contains_rev(|a:Fact|owner(a)==Some(Node::Slot(slot)),xs[0]);
+                assert(p.contains(xs[0]));
+                assert(listed(p,t,&checks.recipes,root)) by {assert(p[p.index_of(xs[0])]==xs[0]);}
+            }
+            if let Some(Some(body)) = checks.recipes.get(&root.address()) {
+                let links = Projection {
+                    root,
+                    recipes: checks.recipes.clone(),
+                };
+                d.storage.present = Storage::Composite(body.clone(), Some(links));
+                proof_decl! {
+                    unique(t,t.form(ty),writes(p,Object::Local(id)),d.storage.present);
+                    assert(linked(p,t,d.storage.present,root));
+                }
                 if d.storage.absent.is_none() {
                     memo = object;
                 }
@@ -615,7 +665,7 @@ impl Index {
         proof_decl! {assert(proposal(p,slot,t,base,d)); }
         let kept = match d.storage.present {
             Storage::Fixed(shape) => reachable && self.supports(slot, t, shape, checks),
-            Storage::Composite(_) => reachable,
+            Storage::Composite(_, _) => reachable,
             _ => true,
         };
         proof_decl! { assert(kept==retains(p,slot,t,d.storage.present)); }
@@ -696,8 +746,8 @@ impl Log<Fact> {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires hash_map_inv(m),indexed(old(self)@.items,m@,t),
         ensures old(self)@.items==final(self)@.items,
             out.is_some()==complete(t,k,writes(old(self)@.items,o)),
-            out matches Some(b) ==> projected(t,k,writes(old(self)@.items,o),Storage::Composite(Box::new(b))) &&
-                recoverable(t,k,writes(old(self)@.items,o),Storage::Composite(Box::new(b)))
+            out matches Some(b) ==> projected(t,k,writes(old(self)@.items,o),Storage::Composite(Rc::new(b),None)) &&
+                recoverable(t,k,writes(old(self)@.items,o),Storage::Composite(Rc::new(b),None))
     ))]
     fn project(
         &mut self,
@@ -709,7 +759,7 @@ impl Log<Fact> {
     ) -> Option<Body> {
         let mut initial = match k {
             TyKind::RecordLiteral(r) => Initial::Record(t.initial_columns(r)),
-            TyKind::ListLiteral => Initial::List(Vec::new()),
+            TyKind::ListLiteral => Initial::List(Cell::new()),
             _ => return None,
         };
         let v = postings(m, Node::Object(o));
@@ -717,11 +767,11 @@ impl Log<Fact> {
             let ghost p=self@.items;
             let ghost xs=writes(p,o);
             assert(v@.map_values(|i:usize|p[i as int])==writers(p,o));
-            assert forall |n| #[trigger] terms(t,xs.take(0),n)==Set::empty() by {
-                assert(terms(t,xs.take(0),n) =~= Set::empty());
+            assert forall |n| #[trigger] terms(t,xs.take(0),n)==empty() by {
+                assert(terms(t,xs.take(0),n).0 =~= Set::empty()); assert(terms(t,xs.take(0),n).1 =~= empty().1);
             }
             let ghost init=initial; if let Initial::List(items)=init {
-                assert(items@.to_set() =~= Set::empty());
+                assert(items@ == empty());
             } else if let Initial::Record(r)=init {
                 assert(k matches TyKind::RecordLiteral(id) && r.initial(t.data.props(id)));
                 assert forall |n| #[trigger] r.has(n)==initializes(t,k,Some(n)) && r.values(n)==terms(t,xs.take(0),Some(n)) by {}
@@ -745,7 +795,14 @@ impl Log<Fact> {
             let Port::Write(source) = w.port else {
                 unreachable!()
             };
-            let (_, present) = self.gather(m, source, t, values);
+            let (evidence, present) = self.gather(m, source, t, values);
+            let child = match evidence {
+                Evidence::One(Value {
+                    ty,
+                    origin: Provenance::Object(origin),
+                }) => Some(Child { ty, origin }),
+                _ => None,
+            };
             proof_decl! {
                 assert(entry==(w.property,published(p,source)));
                 values@.lemma_cardinality_of_empty_set_is_0();
@@ -758,7 +815,7 @@ impl Log<Fact> {
                     let Initial::Record(fields) = &mut initial else {
                         return None;
                     };
-                    if !fields.write(key, values) {
+                    if !fields.write(key, values, child) {
                         return None;
                     }
                     proof_decl! {assert(writes_cell(entry,Some(key)));}
@@ -767,11 +824,11 @@ impl Log<Fact> {
                     let Initial::List(items) = &mut initial else {
                         return None;
                     };
-                    extend_types(items, values);
+                    items.include(values, child);
                     proof_decl! {
                         broadcast use Seq::<_>::lemma_push_map_commute;
                         assert(writes_cell(entry,None));
-                        assert(items@.to_set() =~= terms(t,prefix.push(entry),None));
+                        append_write(t,prefix,entry,None,child);
                     }
                 }
                 _ => return None,
@@ -784,6 +841,7 @@ impl Log<Fact> {
                 let ghost init=initial;
                 if let Initial::Record(r)=init {
                     assert forall |n| #[trigger] r.has(n)==initializes(t,k,Some(n)) && r.values(n)==terms(t,xs.take(j+1),Some(n)) by {
+                        append_write(t,prefix,entry,Some(n),child);
                         if let Initial::Record(old_r)=prior {assert(r.has(n)==old_r.has(n));}
                     }
                 }
@@ -791,7 +849,7 @@ impl Log<Fact> {
             }
         }
         proof_decl! { assert(initial.accumulated(t,k,xs)); }
-        match initial {
+        let body = match initial {
             Initial::List(items) => Some(Body::List(items)),
             Initial::Record(fields) => {
                 proof_decl! {
@@ -803,12 +861,16 @@ impl Log<Fact> {
                 }
                 Some(Body::Values(Vec::new(), fields.finish()?))
             }
+        };
+        proof_decl! {
+            let ghost result=body; if let Some(b)=result {unique(t,k,xs,Storage::Composite(Rc::new(b),None));}
         }
+        body
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(ok=>requires hash_map_inv(m),indexed(old(self)@.items,m@,t),old(checks).exact(old(self)@.items,t),
         ensures old(self)@.items==final(self)@.items,
-            final(checks).exact(final(self)@.items,t),old(checks).kept==final(checks).kept,ok==permits(old(self)@.items,o,t,layout)))]
+            final(checks).exact(final(self)@.items,t),old(checks).kept==final(checks).kept,old(checks).recipes==final(checks).recipes,ok==permits(old(self)@.items,o,t,layout)))]
     fn compatible(
         &mut self,
         m: &Positions,

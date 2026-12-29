@@ -72,7 +72,7 @@ Member accesses combine a receiver, key and source or destination. A read and wr
 
 ### Current boundary
 
-The graph accepts a subset of HIR and WIT inputs. Each WIT root supplies a contract. Array results add a read of the returned object before closure. Each frame sends storage decisions to the MIR type builder as the solver visits its closed rows. The builder interns nested layouts once per compilation. Aliases can reuse a finished MIR type handle within a closed batch. Guards and WIT checks belong to individual uses. Both direct and adapted results require WIT validation. Unsupported projections and MIR emission still stop explicitly.
+The graph accepts a subset of HIR and WIT inputs. Each WIT root supplies a contract. Array results add a read of the returned object before closure. Each frame sends storage decisions to the MIR type builder as the solver visits its closed rows. A field or list keeps a child identity when every write names that same object and type. The builder follows these identities in a shared table of layouts for the closed batch. Aliases can reuse a finished MIR type handle within a closed batch. Guards and WIT checks belong to individual uses. Both direct and adapted results require WIT validation. Unsupported projections and MIR emission still stop explicitly.
 
 ## Optimization
 
