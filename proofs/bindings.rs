@@ -37,6 +37,10 @@ impl Binding {
         let unique=self.owns(n) && n==1;
         &&& c.slot==self.slot && c.scope==self.scope && c.simulates()
         &&& (c.mode is Snapshot)==(n>0 && stable)
+        &&& (c.installation() is Snapshot)==(n>0 && stable)
+        &&& forall |h:Seq<Event>| #[trigger] self.records(h) && n>0 &&
+            (c.installation() is AtDeclaration || c.installation() is Snapshot) ==>
+                arrivals(h).any(|a:Arrival| a.1 is Declare && observers(a.0).len()==0)
         &&& (c.mode is Frame)==(n>0 && !stable && local)
         &&& (c.mode is Owner)==(!stable && !local && unique)
         &&& c.mode matches Mode::Owner(o) ==> self.observers@[0].allocation==o
