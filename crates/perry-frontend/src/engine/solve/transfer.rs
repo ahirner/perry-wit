@@ -4,11 +4,11 @@ use super::{
     fact::{Datum, Fact},
     index::{Evidence, Index, Query},
     property::{Provenance, Value},
-    root::{Addressing, Conversion, FramePlan, RegisterPlan},
+    root::{Conversion, FramePlan},
 };
 
 use crate::engine::relation::Place;
-use crate::engine::types::{InstanceId, Need, Site, Storage, Ty, TyKind, TypeTable};
+use crate::engine::types::{InstanceId, Need, Storage, Ty, TyKind, TypeTable};
 use perry_mir::{Carrier, worklist::Worklist};
 use pliron::r#type::TypeHandle;
 
@@ -143,9 +143,10 @@ impl Transfer {
         }
         let mut checks = self.index.check(t, Query::Layout).0;
         let mut lifetimes: Option<super::index::Checks> = None;
+        let mut handles = super::index::Handles::default();
         let mut plans = Vec::with_capacity(d.frames.items.len());
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            checks.current(self.index,t),lifetimes matches Some(l) ==> l.lifetimes(self.index,t),render==f,old(self).handoff(*self,d,lay,plans@),plans@.len()==i
+            shared(&handles,self.index@,t,lay),checks.current(self.index,t),lifetimes matches Some(l) ==> l.lifetimes(self.index,t),render==f,old(self).handoff(*self,d,lay,plans@),plans@.len()==i
         ))]
         for i in 0..d.frames.items.len() {
             let owner = InstanceId(i as u32);
@@ -153,7 +154,7 @@ impl Transfer {
             let requests = &summary.requests;
             let mut registers = Vec::with_capacity(requests.len());
             #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-                checks.current(self.index,t),lifetimes matches Some(l) ==> l.lifetimes(self.index,t),render==f,old(self).handoff(*self,d,lay,plans@),
+                shared(&handles,self.index@,t,lay),checks.current(self.index,t),lifetimes matches Some(l) ==> l.lifetimes(self.index,t),render==f,old(self).handoff(*self,d,lay,plans@),
                 old(self).planned(owner,requests@.take(j as int),t,lay,registers@),registers@.len()==j
             ))]
             for j in 0..requests.len() {
@@ -164,14 +165,9 @@ impl Transfer {
                 } else {
                     Need::Guest(req)
                 };
-                let (_, decision, _kept) = self.index.select(at, t, need, &mut checks);
-                proof_decl! {
-                    assert(self.covers_writes(at,t,decision.storage.present));
-                }
-                let addressing = Addressing::for_storage(&decision.storage);
-                let site = Site::at(render(decision.storage)?, decision.access);
-                let plan = RegisterPlan { site, addressing };
-                proof_decl! { assert(chooses(self.index@,at,t,need,lay,site,Some(addressing),_kept)); }
+                let (_, plan, _kept) =
+                    self.index
+                        .select(at, t, need, &mut checks, &mut handles, &mut render)?;
                 registers.push(plan);
             }
             let contract = summary.contract;
@@ -181,12 +177,10 @@ impl Transfer {
                 None => Need::Store,
             };
 
-            let (value, result, kept) = self.index.select(slot, t, need, &mut checks);
-            proof_decl! {
-                assert(self.covers_writes(slot,t,result.storage.present));
-            }
-            let result = Site::at(render(result.storage)?, result.access);
-            proof_decl! { assert(chooses(self.index@,slot,t,need,lay,result,None,kept)); }
+            let (value, plan, kept) =
+                self.index
+                    .select(slot, t, need, &mut checks, &mut handles, &mut render)?;
+            let result = plan.site;
             let boundary = match contract {
                 None => None,
                 Some(c) => {

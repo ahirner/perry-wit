@@ -1,6 +1,6 @@
 use vstd::std_specs::hash::hash_map_inv;
 verus! {
-use crate::ordered;
+use crate::{ordered,types::Decision};
 use crate::fact::{fires,interaction,image,transition,Facts,facts};
 broadcast use {Seq::<_>::to_set_ensures,crate::unions::flattening,vstd::seq_lib::lemma_seq_contains_after_push,Seq::<_>::lemma_index_contains,Seq::<_>::lemma_take_succ_push,Seq::<_>::lemma_filter_push,Seq::<_>::lemma_take_len};
 pub(super) open spec fn rescan(start:nat,n:nat,frames:usize,reads:int)->bool {
@@ -341,6 +341,30 @@ pub(super) open spec fn selection(log:Row,i:Slot,t:&TypeTable,n:Need,out:crate::
     &&& exists |s:Seq<Ty>,d:Decision,c:Decision|
         #[trigger] t.decided(s,n,d) && s.to_set()==alternatives(log,i,t) && #[trigger] proposal(log,i,t,d,c) &&
         kept==retains(log,i,t,c.storage.present) && out==if kept {c} else {t.general(n,c)}
+}
+pub(super) type Lay=spec_fn(Carrier<Storage>, TypeHandle)->bool;
+#[verifier::prophetic]
+pub(super) open spec fn layouts<E,F:FnMut(Carrier<Storage>)->Result<TypeHandle,E>>(f:F)->Lay {
+    |s:Carrier<Storage>,h:TypeHandle| f.ensures((s,),Ok(h))
+}
+pub(super) open spec fn chooses(p:Row,i:Slot,t:&TypeTable,n:Need,lay:Lay,v:RegisterPlan,kept:bool)->bool {
+    exists |d:Decision| #[trigger] selection(p,i,t,n,d,kept) &&
+        v.site.access==d.access && lay(d.storage,v.site.storage) && v.site.simulates() &&
+        v.addressing==crate::root::addressing(d.storage)
+}
+impl Resolved {
+    spec fn represents(self,p:Row,t:&TypeTable,lay:Lay,id:crate::OriginId,s:Storage)->bool {
+        let c=Carrier{present:s,absent:None};
+        projected(p,t,t.form(self.ty),writers(p,Object::Local(id)),s) &&
+        lay(c,self.handle) && crate::root::addressing(c)==self.addressing
+    }
+    pub(super) closed spec fn approved(self,p:Row,t:&TypeTable,lay:Lay,id:crate::OriginId)->bool {
+        complete(p,t,t.form(self.ty),writers(p,Object::Local(id))) &&
+        exists |s:Storage| #[trigger] self.represents(p,t,lay,id,s)
+    }
+}
+pub(super) open spec fn shared(m:&Handles,p:Row,t:&TypeTable,lay:Lay)->bool {
+    hash_map_inv(m) && forall |id:crate::OriginId| #[trigger] m@.contains_key(id.0) ==> m@[id.0].approved(p,t,lay,id)
 }
 pub(super) open spec fn safe(log:Row,i:Slot,t:&TypeTable,storage:Storage)->bool {
     storage matches Storage::Fixed(shape) ==> (

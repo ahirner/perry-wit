@@ -2,6 +2,7 @@ use super::dependencies::Dependencies;
 use super::fact::Datum;
 use super::postings::Offsets;
 use super::property::Part;
+use super::root::{Addressing, RegisterPlan};
 use super::{
     HashMap, Idx, Slot,
     agenda::Agenda,
@@ -11,10 +12,20 @@ use super::{
     property::{Property, Provenance, Selector, Value},
 };
 use super::{InstanceId, Reader};
+use crate::engine::types::Site;
 use crate::engine::types::{
-    Aggregate, Body, Columns, Decision, Need, Storage, Ty, TyKind, TypeTable, extend_types,
+    Aggregate, Body, Columns, Need, Storage, Ty, TyKind, TypeTable, extend_types,
 };
-use perry_mir::worklist::Worklist;
+use perry_mir::{Carrier, worklist::Worklist};
+use pliron::r#type::TypeHandle;
+
+#[derive(Clone, Copy)]
+pub(super) struct Resolved {
+    ty: Ty,
+    handle: TypeHandle,
+    addressing: Addressing,
+}
+pub(super) type Handles = HashMap<(u32, u32), Resolved>;
 
 type Bucket = ((u32, u32), u64);
 pub(super) struct Checks {
@@ -487,57 +498,119 @@ impl Index {
         self.entries.gather(&self.positions, slot, t, out).0
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),old(checks).current(*old(self),t),
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).valid(t),old(checks).current(*old(self),t),
+        shared(old(handles),old(self)@,t,layouts(*old(render))),forall |s|(*old(render)).requires((s,)),
         ensures final(self).valid(t),old(self)@==final(self)@,final(checks).current(*final(self),t),
             forall |c:Checks| #[trigger] c.lifetimes(*old(self),t) ==> c.lifetimes(*final(self),t),
-            out.0==evidence(published(old(self)@,slot)),selection(old(self)@,slot,t,need,out.1,out.2),
+            *final(render)==*old(render),shared(&*final(handles),old(self)@,t,layouts(*old(render))),
+            match out {
+                Ok((e,plan,kept))=>e==evidence(published(old(self)@,slot)) && chooses(old(self)@,slot,t,need,layouts(*old(render)),plan,kept),
+                Err(e)=>exists |x| (*old(render)).ensures((x,),Err(e)),
+            }
     ))]
-    pub(super) fn select(
+    pub(super) fn select<E, F: FnMut(Carrier<Storage>) -> Result<TypeHandle, E>>(
         &mut self,
         slot: Slot,
         t: &TypeTable,
         need: Need,
         checks: &mut Checks,
-    ) -> (Evidence, Decision, bool) {
+        handles: &mut Handles,
+        render: &mut F,
+    ) -> Result<(Evidence, RegisterPlan, bool), E> {
         let value = self
             .entries
             .gather(&self.positions, slot, t, &mut checks.arms)
             .0;
         let mut d = t.decide(&checks.arms, need);
-        proof_decl! { let ghost base=d;let ghost arms=checks.arms@;assert(t.decided(arms,need,d)); }
-        if let Evidence::One(v) = value {
-            if let Some(Object::Local(id)) = v.identity() {
-                if let Some(body) = self.entries.project(
-                    &self.positions,
-                    Object::Local(id),
-                    t,
-                    t.kind(v.ty),
-                    &mut checks.arms,
-                ) {
-                    d.storage.present = Storage::Composite(Box::new(body));
+        proof_decl! {
+            let ghost base=d;
+            let ghost arms=checks.arms@;
+            assert(t.decided(arms,need,d));
+            let ghost p=self@;
+            let ghost lay=layouts(*render);
+            trace(p,t,Query::Layout,Node::Slot(slot));
+        }
+        let mut memo = None;
+        let object = match value {
+            Evidence::One(v) => match v.identity() {
+                Some(Object::Local(id)) => Some((id, v.ty)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let reachable = if object.is_some()
+            || matches!(d.storage.present, Storage::Fixed(_) | Storage::Composite(_))
+        {
+            proof_decl! {reflects(p,t,self.positions@,checks.kept@,Query::Layout,Node::Slot(slot));}
+            let xs = lookup(&self.positions, (slot.0, 0));
+            xs.is_empty() || checks.kept[xs[0]]
+        } else {
+            true
+        };
+        if let Some((id, ty)) = object {
+            match handles.get(&id.0) {
+                Some(&v) if reachable && d.storage.absent.is_none() && v.ty == ty => {
+                    let site = Site::at(v.handle, d.access);
+                    let plan = RegisterPlan {
+                        site,
+                        addressing: v.addressing,
+                    };
+                    proof_decl! {
+                        assert(v.approved(p,t,lay,id));
+                        let ghost s=choose |s:Storage| #[trigger] v.represents(p,t,lay,id,s);
+                        let ghost c=Decision{access:d.access,storage:Carrier{present:s,absent:None}};
+                        assert(proposal(p,slot,t,d,c));
+                        assert(safe(p,slot,t,c.storage.present));
+                        assert(selection(p,slot,t,need,c,true));
+                        assert(chooses(p,slot,t,need,lay,plan,true));
+                    }
+                    return Ok((value, plan, true));
+                }
+                _ => {}
+            }
+            if let Some(body) = self.entries.project(
+                &self.positions,
+                Object::Local(id),
+                t,
+                t.kind(ty),
+                &mut checks.arms,
+            ) {
+                d.storage.present = Storage::Composite(Box::new(body));
+                if d.storage.absent.is_none() {
+                    memo = object;
                 }
             }
         }
-        proof_decl! {assert(proposal(self@,slot,t,base,d));}
-        let kept = match &d.storage.present {
-            Storage::Fixed(_) | Storage::Composite(_) => {
-                proof_decl! { reflects(self@,t,self.positions@,checks.kept@,Query::Layout,Node::Slot(slot)); }
-                let xs = lookup(&self.positions, (slot.0, 0));
-                let reachable = xs.is_empty() || checks.kept[xs[0]];
-                reachable
-                    && match d.storage.present {
-                        Storage::Fixed(shape) => self.supports(slot, t, shape, checks),
-                        _ => true,
-                    }
-            }
+        proof_decl! {assert(proposal(p,slot,t,base,d)); }
+        let kept = match d.storage.present {
+            Storage::Fixed(shape) => reachable && self.supports(slot, t, shape, checks),
+            Storage::Composite(_) => reachable,
             _ => true,
         };
-        proof_decl! { trace(self@,t,Query::Layout,Node::Slot(slot)); assert(kept==retains(self@,slot,t,d.storage.present)); }
+        proof_decl! { assert(kept==retains(p,slot,t,d.storage.present)); }
         if !kept {
             d = t.generalize(need, d);
         }
-        proof_decl! { assert(precise(self@,slot,t,d.storage.present)); }
-        (value, d, kept)
+        proof_decl! {
+            assert(precise(p,slot,t,d.storage.present));
+            assert(safe(p,slot,t,d.storage.present));
+            assert(selection(p,slot,t,need,d,kept));
+        }
+        let addressing = Addressing::for_storage(&d.storage);
+        let handle = render(d.storage)?;
+        if let (true, Some((id, ty))) = (kept, memo) {
+            let v = Resolved {
+                ty,
+                handle,
+                addressing,
+            };
+            proof_decl! {assert(v.represents(p,t,lay,id,d.storage.present));assert(v.approved(p,t,lay,id));}
+            handles.insert(id.0, v);
+        }
+        let site = Site::at(handle, d.access);
+        let plan = RegisterPlan { site, addressing };
+        proof_decl! { assert(chooses(p,slot,t,need,lay,plan,kept)); }
+        Ok((value, plan, kept))
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).valid(t),old(checks).current(*old(self),t),

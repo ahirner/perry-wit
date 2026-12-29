@@ -62,12 +62,12 @@ impl Columns {
         out.is_some()==(forall |n| #[trigger] self.has(n) ==> self.values(n)!=ISet::<Ty>::empty())
     ))]
     pub(crate) fn finish(self) -> Option<Record> {
-        if let Some(i) = self.fields.iter().position(
+        if let Some(_i) = self.fields.iter().position(
             #[cfg_attr(verus_keep_ghost, verus_spec(missing=>ensures missing==(c.alternatives@.len()==0)))]
             |c:&Column| ->bool {c.alternatives.is_empty()}
         ) {
             proof_decl! {
-                let ghost n=self.fields@[i as int].name;
+                let ghost n=self.fields@[_i as int].name;
                 assert(self.has(n)); assert(self.values(n) =~= ISet::<Ty>::empty());
             }
             return None;

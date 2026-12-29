@@ -1,14 +1,11 @@
 use vstd::std_specs::hash::hash_map_inv;
 verus! {
 use crate::site::{Action,Operation,Route};
+use crate::root::RegisterPlan;
 use crate::fact::{Facts,advance,closed,frontier,incremental,facts};
 broadcast use {crate::law::charge,crate::law::after,vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_filter_push,Seq::<_>::lemma_filter_len_push,Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_take_len};
 type History=Seq<Fact>;
-pub(super) type Lay=spec_fn(Carrier<Storage>, TypeHandle)->bool;
-#[verifier::prophetic]
-pub(super) open spec fn layouts<E,F:FnMut(Carrier<Storage>)->Result<TypeHandle,E>>(f:F)->Lay {
-    |s:Carrier<Storage>,h:TypeHandle| f.ensures((s,),Ok(h))
-}
+use crate::index::{Lay,layouts,shared,chooses};
 use crate::index::{partners,deliveries};
 spec fn work(t:&TypeTable,s:History,success:bool)->nat {
     crate::law::total(crate::law::arrivals(s),|a:(History,Fact)|
@@ -69,17 +66,10 @@ impl Transfer {
         &&& out==crate::index::evidence(crate::index::published(self.index@,i)) && a.to_set()==crate::index::alternatives(self.index@,i,t)
         &&& z.index.reads()==self.index.reads()+crate::index::published(self.index@,i)
     }
-    spec fn covers_writes(self,i:Slot,t:&TypeTable,shape:Storage)->bool {
-        crate::index::safe(self.index@,i,t,shape)
-    }
+
 }
 spec fn request(x:Ty)->Need {if x==Ty::OPEN {Need::Store} else {Need::Guest(x)}}
 spec fn requirement(x:Option<crate::root::Contract>)->Need {match x {Some(w)=>Need::Wit(w.result),None=>Need::Store}}
-spec fn chooses(log:History,i:Slot,t:&TypeTable,need:Need,lay:Lay,out:Site,a:Option<Addressing>,kept:bool)->bool {
-    exists |d:crate::types::Decision| #[trigger] crate::index::selection(log,i,t,need,d,kept) &&
-        out.access==d.access && lay(d.storage,out.storage) && out.simulates() &&
-        (a matches Some(view) ==> view==crate::root::addressing(d.storage))
-}
 impl Transfer {
     spec fn unique(self,i:Slot,y:Ty)->bool { crate::index::evidence(crate::index::published(self.index@,i)) matches Evidence::One(x) && x.ty==y }
     spec fn planned(self,o:InstanceId,s:Seq<Ty>,t:&TypeTable,lay:Lay,v:Seq<RegisterPlan>)->bool {
@@ -87,7 +77,7 @@ impl Transfer {
             let candidate= #[trigger] v[i];
             let n=request(s[i]);
             let at=o.at(i as u32);
-            (exists |k:bool| #[trigger] chooses(self.index@,at,t,n,lay,candidate.site,Some(candidate.addressing),k))
+            (exists |k:bool| #[trigger] chooses(self.index@,at,t,n,lay,candidate,k))
         }
     }
     spec fn delivered(self,i:int,d:&Dispatch,lay:Lay,out:FramePlan)->bool {
@@ -98,9 +88,9 @@ impl Transfer {
         let n=requirement(c);
         &&& out.captures@.len()==d.summary(i).bindings@.len()
         &&& forall |j:int| 0<=j<out.captures@.len() ==> d.summary(i).bindings@[j].selects(self.index@,t,out.owner,d.summary(i).exposure,#[trigger] out.captures@[j])
-        &&& out.owner==InstanceId(i as u32) && self.planned(out.owner,d.summary(i).requests@,t,lay,out.registers@) && (exists |k:bool,v:Site| {
-            &&& #[trigger] chooses(self.index@,at,t,n,lay,v,None,k)
-            &&& out.result==v.command(at,Action::Cast,true)
+        &&& out.owner==InstanceId(i as u32) && self.planned(out.owner,d.summary(i).requests@,t,lay,out.registers@) && (exists |k:bool,v:RegisterPlan| {
+            &&& #[trigger] chooses(self.index@,at,t,n,lay,v,k)
+            &&& out.result==v.site.command(at,Action::Cast,true)
             &&& out.result.operation==Operation::Alias(at)
             &&& match c {
             None=>out.boundary is None,

@@ -159,6 +159,8 @@ A fixed layout survives exactly when it passes the direct check and its slot bel
 
 For a fresh record, the allocation supplies the ordered keys. For a list, all element writes share one column. Let `W(o,k)` be the set of sources of writes to key `k` on identity `o`. The column contains the union of the closed alternatives at those sources. A reference copied through a call retains its identity and sees the same writes. Two calls that allocate distinct objects have separate writer sets.
 
+The layout builder can reuse a finished handle for a present value from the same allocation with the same type. Each register still checks its own permission and keeps its own access policy. In particular a returned alias can require WIT validation even if a local access was direct. Reuse ends with the closed batch.
+
 Projection requires one local identity and permission to keep the layout. Every record key needs a writer. Each write must have a known destination and a nonempty source of present values. An explicit `undefined` contributes a value. A deletion rules out a required field. A type request supplies no values and cannot fill an empty column.
 
 ### Disjunction and storage
