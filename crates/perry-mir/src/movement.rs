@@ -106,6 +106,23 @@ impl Movement {
     }
 }
 
+#[cfg(not(verus_keep_ghost))]
+use std::marker::Sized as Expression;
+#[cfg(not(verus_keep_ghost))]
+use std::marker::Sized as Machine;
+
+pub enum Decoder {
+    Json,
+}
+
+pub trait Projection: Machine {
+    type Value: Expression;
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.origin()==v.origin()))]
+    fn graph(&mut self, v: Self::Value) -> Self::Value;
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.instruction()==(v.origin(),ty,decoder)))]
+    fn decode(self, v: Self::Value, ty: TypeHandle, decoder: Decoder) -> Self::Value;
+}
+
 pub enum Transport {
     Direct(Packing),
     Import,
@@ -113,6 +130,13 @@ pub enum Transport {
 }
 
 impl<T, V> Crossing<T, V> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures
+        readback::<W::Reader>(out.instruction(), v.origin(), self.target)))]
+    pub fn project<W: Projection>(&self, mut writer: W, v: W::Value) -> W::Value {
+        let graph = writer.graph(v);
+        writer.decode(graph, self.target, Decoder::Json)
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures self.delivers(*layouts,*types,Some(out))))]
     pub fn transport(&self, layouts: &impl Layouts, types: &RegisterTypes) -> Transport {
         let edge = Movement {

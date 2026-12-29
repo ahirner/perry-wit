@@ -1,5 +1,34 @@
 use crate::law::Order;
 verus! {
+use crate::conversion::{Cursor,Input,Source,Invalid,convert};
+pub trait Machine: Sized { type Reader: Cursor; }
+pub trait Expression: Sized {
+    spec fn origin(self)->int;
+    spec fn instruction(self)->(int,TypeHandle,Decoder);
+}
+// decode.wat reads tuple positions up to the descriptor width and tests
+// UNDEFINED_ALLOWED for missing fields. WIT option slots use NULL_ALLOWED.
+impl Source {
+    spec fn graph_valid(self)->bool decreases self {
+        let n=self.node;
+        &&& match n.data {
+            crate::conversion::Data::Missing | crate::conversion::Data::Undefined=>false,
+            crate::conversion::Data::Array(m) if n.shape is Tuple=>m>=n.width && self.children.len()==n.width,
+            _=>n.accepts(),
+        }
+        &&& forall |i:int| 0<=i<self.children.len() ==> #[trigger] self.children[i].graph_valid()
+    }
+}
+
+#[verifier::prophetic]
+pub closed spec fn readback<C: Cursor>(op:(int,TypeHandle,Decoder),operand:int,ty:TypeHandle)->bool {
+    &&& op.0==operand && op.1==ty
+    &&& op.2 is Json ==> forall |s:Source| s.shaped() ==> #[trigger] s.graph_valid()==s.valid()
+    &&& forall |c:&C| #[trigger] c.input().shaped() ==> call_requires(convert::<C>,(c,))
+    &&& forall |c:&C,r:Result<C::Built,Invalid>| c.input().shaped() &&
+        #[trigger] call_ensures(convert::<C>,(c,),r) ==>
+        c.input().preserved(r)
+}
 pub trait Description: Sized {
     spec fn shape(self,h:TypeHandle)->Carrier<TypeHandle>;
     spec fn shared(self,a:TypeHandle,b:TypeHandle)->bool;

@@ -9,11 +9,32 @@ use crate::engine::{
 };
 use perry_mir::{
     self as mir, Intrinsic as I,
-    movement::Transport,
+    movement::{Decoder, Projection, Transport},
     site::{Operation, Wire},
 };
 use perry_wit_diagnostics::{Diagnostic, Result};
-use pliron::{context::Context, value::Value};
+use pliron::{context::Context, r#type::TypeHandle, value::Value};
+
+struct Port<'a> {
+    ctx: &'a mut Context,
+    code: Code<'a>,
+}
+
+impl Projection for Port<'_> {
+    type Value = Value;
+    fn graph(&mut self, v: Value) -> Value {
+        self.code.json(self.ctx, v)
+    }
+    fn decode(self, v: Value, ty: TypeHandle, decoder: Decoder) -> Value {
+        match decoder {
+            Decoder::Json => put(
+                self.code.block,
+                mir::JsonDecodeOp::new(self.ctx, v, ty),
+                self.ctx,
+            ),
+        }
+    }
+}
 
 pub(super) struct Boundary<'a> {
     plan: &'a super::FramePlan,
@@ -51,12 +72,15 @@ impl<'a> Boundary<'a> {
                 let graph = code.json(ctx, v);
                 code.service(ctx, I::JsonSnapshot, vec![graph])
             }
-            Transport::Export => code.json(ctx, v),
+            Transport::Export => {
+                let value = c.project(Port { ctx, code }, v);
+                return checked(ctx, value, c.target);
+            }
         };
         let value = if c.target == types.dynamic {
             graph
         } else {
-            put(block, mir::JsonDecodeOp::new(ctx, graph, c.target), ctx)
+            Port { ctx, code }.decode(graph, c.target, Decoder::Json)
         };
         checked(ctx, value, c.target)
     }
