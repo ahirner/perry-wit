@@ -177,6 +177,20 @@ impl Number {
         }
     }
 
+    /// A native slot observes a double or an exact integer. Negative zero must keep its sign.
+    pub fn projections(self) -> (u64, Option<i128>) {
+        let bits = self.as_f64().to_bits();
+        let whole = match self {
+            Self::Signed(n) => Some(i128::from(n)),
+            Self::Unsigned(n) => Some(i128::from(n)),
+            Self::Float(n) => {
+                let x = n as i128;
+                ((x as f64).to_bits() == bits).then_some(x)
+            }
+        };
+        (bits, whole)
+    }
+
     /// ECMAScript ToInt32 over a represented number.
     pub fn to_int32(self) -> i32 {
         match self {

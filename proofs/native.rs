@@ -21,6 +21,18 @@ impl ArrayExtent {
         }
     }
 }
+impl Repr {
+    pub closed spec fn stores(self,x:(u64,Option<i128>),out:Option<u64>)->bool {
+        match self {
+            Self::F64=>out==Some(x.0),
+            Self::Integer(t)=>match x.1 {
+                Some(n) if t.range().lower<=n<=t.range().upper=>out matches Some(bits) && t.read(bits)==n,
+                _=>out is None,
+            },
+            _=>out is None,
+        }
+    }
+}
 impl Absent {
     pub open spec fn stored(self, repr: Repr, bits: u64, tag: i32) -> bool {
         match self.bits(repr) { Some(Sentinel::Tag(t)) => tag == t, Some(word) => bits == word.payload(), None => false }

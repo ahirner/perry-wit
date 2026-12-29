@@ -101,7 +101,13 @@ fn word_bits(schema: *mut u8, value: Json) -> Option<u64> {
     let tag = tag(value);
     // SAFETY: the compiler supplies a live schema descriptor.
     match unsafe { word(schema, 0) } {
-        d::NUMBER => json_number(value).map(|number| number.as_f64().to_bits()),
+        d::NUMBER | d::SIGNED_INT | d::UNSIGNED_INT => {
+            let number = json_number(value)?;
+            // SAFETY: this is a numeric descriptor from the compiler.
+            unsafe { d::header(address(schema)) }
+                .1
+                .number_word(number.projections())
+        }
         d::BOOLEAN => (tag == BOOLEAN).then(|| u64::from(std_json_truthy(value))),
         d::STRING => (tag == STRING).then(|| u64::from(address(value))),
         d::JSON_VALUE => Some(u64::from(address(value))),

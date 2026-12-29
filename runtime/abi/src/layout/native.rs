@@ -145,6 +145,14 @@ pub fn json_float(bits: u64) -> Option<u64> {
 }
 
 impl Repr {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.stores(value, out)))]
+    pub fn number_word(self, value: (u64, Option<i128>)) -> Option<u64> {
+        match self {
+            Self::F64 => Some(value.0),
+            _ => None,
+        }
+    }
+
     /// Whether this storage can represent every integer in the source domain exactly.
     pub fn holds(self, domain: Integer) -> bool {
         match self {

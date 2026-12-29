@@ -6,6 +6,9 @@ impl vstd::std_specs::convert::TryFromSpecImpl<i32> for Tag {
     open spec fn try_from_spec(n: i32) -> Result<Self, i32> { arbitrary() }
 }
 impl Integer {
+    pub open spec fn read(self,x:u64)->int {
+        if self.range().lower<0 && x>i64::MAX { x-18446744073709551616 } else { x as int }
+    }
     pub open spec fn height(self) -> nat {
         match self { Self::U8 | Self::I8 => 1, Self::U16 | Self::I16 => 2, Self::U32 | Self::I32 => 3, Self::U64 | Self::I64 => 4 }
     }
