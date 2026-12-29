@@ -111,6 +111,78 @@ use std::marker::Sized as Expression;
 #[cfg(not(verus_keep_ghost))]
 use std::marker::Sized as Machine;
 
+#[cfg(not(verus_keep_ghost))]
+use std::marker::Sized as Operand;
+
+pub enum Step {
+    Graph(TypeHandle),
+    Float(TypeHandle),
+    View(TypeHandle),
+    Inject(usize, TypeHandle),
+    Wrap(TypeHandle),
+    Extend(TypeHandle),
+    Literal(crate::Absent, TypeHandle),
+}
+
+pub trait Write {
+    type Value: Operand;
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.image()==op.perform(v.image())))]
+    fn apply(&mut self, op: Step, v: Self::Value) -> Self::Value;
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out matches Some(a) ==> v.image().bits==Bits::Missing(a)))]
+    fn literal(&self, v: &Self::Value) -> Option<crate::Absent>;
+}
+
+impl Packing {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.admits(v.image(),target),
+        ensures out matches Some(x) && self.recovers(v.image(),target,x.image())))]
+    pub fn write<W: Write>(self, mut w: W, v: W::Value, target: TypeHandle) -> Option<W::Value> {
+        #[cfg(verus_keep_ghost)]
+        proof! { reveal_with_fuel(Bits::read,3); }
+        let Self::Change {
+            from,
+            into,
+            payload,
+        } = self
+        else {
+            return Some(if matches!(self, Self::Alias) {
+                v
+            } else {
+                w.apply(Step::Graph(target), v)
+            });
+        };
+        if from.absent.is_some() {
+            return Some(match payload {
+                Payload::Keep => w.apply(Step::Extend(target), v),
+                Payload::Empty => {
+                    let a = w.literal(&v)?;
+                    w.apply(Step::Literal(a, target), v)
+                }
+                _ => return None,
+            });
+        }
+        let p = match payload {
+            Payload::Keep => v,
+            Payload::Empty => return None,
+            Payload::Number => w.apply(Step::Float(into.present), v),
+            Payload::View => w.apply(Step::View(into.present), v),
+            Payload::Boxed => w.apply(Step::Graph(into.present), v),
+            Payload::Inject { case, payload } => {
+                let x = if from.present == payload {
+                    v
+                } else {
+                    w.apply(Step::Float(payload), v)
+                };
+                w.apply(Step::Inject(case, into.present), x)
+            }
+        };
+        Some(if into.absent.is_some() {
+            w.apply(Step::Wrap(target), p)
+        } else {
+            p
+        })
+    }
+}
+
 pub enum Decoder {
     Json,
     Wire,

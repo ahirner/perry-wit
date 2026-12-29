@@ -29,6 +29,78 @@ pub closed spec fn readback<C: Cursor>(op:(int,TypeHandle,Decoder),operand:int,t
         #[trigger] call_ensures(convert::<C>,(c,),r) ==>
         c.input().preserved(r)
 }
+pub trait Operand: Sized { spec fn image(self)->Image; }
+
+// A token names a primitive payload or the identity of a guest allocation.
+// A signed i32 embeds exactly in the integral part of binary64.
+pub enum Bits {
+    Token(int),
+    Small(i32),
+    Float(i32),
+    Missing(crate::Absent),
+    Graph(Box<Bits>),
+    Case(usize,TypeHandle,Box<Bits>),
+    Fault,
+}
+pub struct Image { pub ty:TypeHandle,pub bits:Bits }
+impl Bits {
+    spec fn read(self)->Bits decreases self {
+        match self {
+            Bits::Graph(x)|Bits::Case(_,_,x)=>x.read(),
+            Bits::Float(n)=>Bits::Small(n),
+            _=>self,
+        }
+    }
+}
+impl Step {
+    pub open spec fn perform(self,x:Image)->Image {
+        match self {
+            Step::Graph(ty)=>Image{ty,bits:Bits::Graph(Box::new(x.bits))},
+            Step::Float(ty)=>Image{ty,bits:match x.bits {Bits::Small(n)=>Bits::Float(n),_=>Bits::Fault}},
+            Step::View(ty)|Step::Wrap(ty)|Step::Extend(ty)=>Image{ty,..x},
+            Step::Inject(i,ty)=>Image{ty,bits:Bits::Case(i,x.ty,Box::new(x.bits))},
+            Step::Literal(a,ty)=>Image{ty,bits:Bits::Missing(a)},
+        }
+    }
+}
+impl Packing {
+    pub closed spec fn admits(self,x:Image,target:TypeHandle)->bool {
+        &&& x.bits is Small || x.bits is Token || x.bits is Missing
+        &&& match self {
+            Packing::Alias=>x.ty==target,
+            Packing::Dynamic=>true,
+            Packing::Change{from,into,payload}=>{
+                &&& from.absent.le(into.absent)
+                &&& from.absent.is_none() ==> x.ty==from.present
+                &&& into.absent.is_none() ==> into.present==target
+                &&& match x.bits {
+                    Bits::Missing(a)=>crate::absence::holds(from.absent,a),
+                    _=>match payload {
+                        Payload::Empty=>false,
+                        Payload::Keep=>from.present==into.present,
+                        Payload::Number=>x.bits is Small,
+                        Payload::Inject{case,payload:b}=>from.present==b || x.bits is Small,
+                        _=>true,
+                    }
+                }
+            }
+        }
+    }
+    pub closed spec fn recovers(self,x:Image,target:TypeHandle,z:Image)->bool {
+        &&& z.ty==target && z.bits.read()==x.bits
+        &&& match self {
+            Packing::Alias=>x==z,
+            Packing::Dynamic=>z.bits is Graph,
+            Packing::Change{from,into,payload}=>if x.bits is Missing {z.bits==x.bits} else {match payload {
+                Payload::Inject{case,payload:b}=>z.bits matches Bits::Case(i,t,_) && i==case && t==b,
+                Payload::Boxed=>z.bits is Graph,
+                Payload::Number=>z.bits is Float,
+                _=>z.bits==x.bits,
+            }},
+        }
+    }
+}
+
 pub trait Description: Sized {
     spec fn shape(self,h:TypeHandle)->Carrier<TypeHandle>;
     spec fn shared(self,a:TypeHandle,b:TypeHandle)->bool;

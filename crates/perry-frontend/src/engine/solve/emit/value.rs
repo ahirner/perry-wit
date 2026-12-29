@@ -1,7 +1,7 @@
 use crate::engine::types::TyKind;
 use perry_mir::{
     self as mir, Absent,
-    movement::{Packing, Payload},
+    movement::{Packing, Step, Write},
 };
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{
@@ -115,63 +115,44 @@ pub(super) fn pack(
             target.deref(ctx)
         )));
     };
-    let out = match packing {
-        Packing::Alias => v,
-        Packing::Dynamic => put(block, mir::JsonBoxOp::new(ctx, v), ctx),
-        Packing::Change {
-            from,
-            into,
-            payload,
-        } => {
-            if from.absent.is_some() {
-                match payload {
-                    Payload::Keep => put(block, mir::OptionalCastOp::new(ctx, v, target), ctx),
-                    Payload::Empty => {
-                        let a = mir::stored_absence(
-                            ctx,
-                            v.defining_op().ok_or_else(|| {
-                                Diagnostic::internal("absence needs a runtime marker")
-                            })?,
-                        )
-                        .ok_or_else(|| Diagnostic::internal("missing absence marker"))?;
-                        absent(block, ctx, a, target)
-                    }
-                    _ => unimplemented!("convert a present optional payload"),
-                }
-            } else {
-                let p = match payload {
-                    Payload::Keep => v,
-                    Payload::Empty => return Err(Diagnostic::internal("unreachable payload")),
-                    Payload::Number => cast(block, ctx, v, into.present),
-                    Payload::View => {
-                        put(block, mir::AggregateViewOp::new(ctx, v, into.present), ctx)
-                    }
-                    Payload::Boxed => put(block, mir::JsonBoxOp::new(ctx, v), ctx),
-                    Payload::Inject { case, payload } => {
-                        let tag = mir::variant_layout(ctx, into.present)
-                            .map_err(|e| Diagnostic::internal_from("value union", &e))?
-                            .cases()[case]
-                            .0
-                            .clone();
-                        let x = if v.get_type(ctx) == payload {
-                            v
-                        } else {
-                            cast(block, ctx, v, payload)
-                        };
-                        put(
-                            block,
-                            mir::VariantNewOp::new(ctx, into.present, &tag, Some(x)),
-                            ctx,
-                        )
-                    }
-                };
-                if into.absent.is_some() {
-                    put(block, mir::WrapOp::with_type(ctx, p, target), ctx)
-                } else {
-                    p
-                }
-            }
-        }
-    };
+    let writer = Builder { ctx, block };
+    let out = packing
+        .write(writer, Ok(v), target)
+        .ok_or_else(|| Diagnostic::internal("optional value needs a runtime marker"))??;
     checked(ctx, out, target)
+}
+
+struct Builder<'a> {
+    ctx: &'a mut Context,
+    block: Block,
+}
+
+impl Write for Builder<'_> {
+    type Value = Result<Value>;
+
+    fn literal(&self, v: &Self::Value) -> Option<Absent> {
+        mir::stored_absence(self.ctx, v.as_ref().ok()?.defining_op()?)
+    }
+
+    fn apply(&mut self, op: Step, v: Self::Value) -> Self::Value {
+        let ctx = &mut *self.ctx;
+        let block = self.block;
+        let v = v?;
+        Ok(match op {
+            Step::Graph(_) => put(block, mir::JsonBoxOp::new(ctx, v), ctx),
+            Step::Extend(t) => put(block, mir::OptionalCastOp::new(ctx, v, t), ctx),
+            Step::Literal(a, t) => absent(block, ctx, a, t),
+            Step::Float(t) => cast(block, ctx, v, t),
+            Step::View(t) => put(block, mir::AggregateViewOp::new(ctx, v, t), ctx),
+            Step::Wrap(t) => put(block, mir::WrapOp::with_type(ctx, v, t), ctx),
+            Step::Inject(i, t) => {
+                let tag = mir::variant_layout(ctx, t)
+                    .map_err(|e| Diagnostic::internal_from("value union", &e))?
+                    .cases()[i]
+                    .0
+                    .clone();
+                put(block, mir::VariantNewOp::new(ctx, t, &tag, Some(v)), ctx)
+            }
+        })
+    }
 }
