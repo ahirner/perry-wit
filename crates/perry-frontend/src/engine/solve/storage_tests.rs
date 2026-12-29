@@ -373,6 +373,16 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
 fn captured_bindings_follow_observers_across_calls_and_iterations() {
     use perry_mir::capture::{Mode, Scope};
     let text = r#"
+    function values() {
+        const a:(()=>number)[]=[];
+        for (let i=0;i<3;i++) { a.push(()=>i); if(i===1)continue; }
+        return a;
+    }
+    function outer() {
+        const a:(()=>number)[]=[];
+        for (let i=0;i<3;i++) { a.push(()=>i); for(;i<2;i++){} }
+        return a;
+    }
     function hoisted() { const read=()=>n; var n=2; return read(); }
     function repeated() {
         const a:(()=>number)[]=[];
@@ -405,7 +415,7 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
         dst.read=()=>n;
     }
     const box={};install(box);
-    repeated();hoisted();pair(true);local();later();ref();loop();early();child();given();
+    values();outer();repeated();hoisted();pair(true);local();later();ref();loop();early();child();given();
     "#;
     let files = Default::default();
     let input =
@@ -446,7 +456,13 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
     assert!(matches!(find("later").0.mode, Mode::Owner(_)));
     assert_eq!(find("ref").0.mode, Mode::Snapshot);
     let (counter, _) = find("loop");
-    assert_eq!(counter.scope, Scope::Iteration);
+    assert_eq!(counter.scope, Scope::Iteration(counter.slot));
+    let (values, _) = find("values");
+    assert_eq!(
+        (values.scope, values.mode),
+        (Scope::Iteration(values.slot), Mode::Snapshot)
+    );
+    assert_eq!(find("outer").0.mode, Mode::Shared);
     assert_eq!(counter.mode, Mode::Shared);
     assert!(!find("early").1.initialized);
     assert_ne!(find("early").0.mode, Mode::Snapshot);

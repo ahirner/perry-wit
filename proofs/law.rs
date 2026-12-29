@@ -30,6 +30,11 @@ pub broadcast proof fn stored_once<T>(s: Set<T>, t: Set<T>, p: spec_fn(T) -> T)
 pub open spec fn total<T>(s: Seq<T>, f: spec_fn(T) -> nat) -> nat decreases s.len() {
     if s.len() == 0 { 0 } else { total(s.drop_last(), f) + f(s.last()) }
 }
+pub broadcast proof fn charge<T>(s:Seq<T>, x:T, f:spec_fn(T)->nat)
+    ensures #[trigger] total(s.push(x),f) == total(s,f) + f(x),
+{
+    assert(s.push(x).drop_last() =~= s);
+}
 pub broadcast proof fn total_update<T>(s: Seq<T>, i: int, x: T, f: spec_fn(T) -> nat)
     requires 0 <= i < s.len(),
     ensures #[trigger] total(s.update(i, x), f) + f(s[i]) == total(s, f) + f(x),
@@ -153,9 +158,19 @@ pub proof fn arrival<T>(p:Seq<T>,start:int,k:int,m:Match<T>,i:int,j:int)
     if v.contains(p[i]) { v.lemma_index_contains(v.index_of(p[i])); p.take(j).lemma_filter_pred(matches,v.index_of(p[i])); }
 }
 
-pub proof fn extend<T>(s:Seq<T>, x:T, p:spec_fn(T)->bool)
+pub open spec fn arrivals<T>(p:Seq<T>)->Seq<(Seq<T>,T)> {
+    p.map(|i:int,a:T| (p.take(i),a))
+}
+pub broadcast proof fn after<T>(p:Seq<T>,a:T)
+    ensures #[trigger] arrivals(p.push(a)) =~= arrivals(p).push((p,a))
+{
+    assert forall |i:int| 0<=i<=p.len() implies #[trigger] p.push(a).take(i) =~= p.take(i) by {}
+    assert(p.take(p.len() as int) =~= p);
+}
+
+pub broadcast proof fn extend<T>(s:Seq<T>, x:T, p:spec_fn(T)->bool)
     ensures s.push(x).all(p)==(s.all(p) && p(x)),
-            s.push(x).any(p)==(s.any(p) || p(x))
+            #[trigger] s.push(x).any(p)==(s.any(p) || p(x))
 {
     if s.all(p) && p(x) { s.lemma_all_push(p,x); }
     let t=s.push(x);

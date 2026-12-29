@@ -2,8 +2,25 @@
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Scope {
     Activation,
-    Iteration,
+    Iteration(u32),
     Block,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Edge {
+    First(u32),
+    Back(u32),
+    Exit,
+}
+
+impl Scope {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.advances(edge)))]
+    pub fn advances(self, edge: Edge) -> bool {
+        match (self, edge) {
+            (Self::Iteration(id), Edge::First(k) | Edge::Back(k)) => id == k,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -36,6 +53,7 @@ pub enum Access<T> {
     Initialize(T),
     Assign(T),
     Expose,
+    Cross(Edge),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -45,6 +63,8 @@ pub enum Operation<T> {
     Store(T),
     Retain,
     Promote,
+    Carry(Home),
+    Stay,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -71,6 +91,8 @@ impl Capture {
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.command(a,exposed)))]
     pub fn command<T>(self, a: Access<T>, exposed: bool) -> Instruction<T> {
         let op = match a {
+            Access::Cross(e) if self.scope.advances(e) => Operation::Carry(self.home(false)),
+            Access::Cross(_) => Operation::Stay,
             Access::Read => Operation::Load,
             Access::Initialize(v) => Operation::Init(v),
             Access::Assign(v) => Operation::Store(v),

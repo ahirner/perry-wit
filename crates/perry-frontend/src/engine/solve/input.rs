@@ -182,7 +182,9 @@ impl<'a, 'h> Input<'a, 'h> {
     fn access(&mut self, id: LocalId, event: Event) -> Register {
         let local = self.local(id);
         let at = local.binding.record(event);
-        if matches!(event, Event::Read | Event::Update) && local.target.is_some() && !self.returning
+        if matches!(event, Event::Read | Event::Update(_))
+            && local.target.is_some()
+            && !self.returning
         {
             self.body.exposure = Exposure::Unrestricted;
         }
@@ -243,8 +245,13 @@ impl<'a, 'h> Input<'a, 'h> {
     }
 
     fn block(&mut self, stmts: &'h [Stmt]) -> Result<bool> {
+        let mut head = None;
         for stmt in stmts {
-            match stmt {
+            let mut statement = stmt;
+            while let Stmt::Labeled { body, .. } = statement {
+                statement = body;
+            }
+            match statement {
                 Stmt::Let {
                     id,
                     ty,
@@ -255,7 +262,9 @@ impl<'a, 'h> Input<'a, 'h> {
                 } => {
                     let slot = self.local(*id).binding.slot;
                     let scope = match self.index.source.iteration(*id) {
-                        Some(perry_input::Binding::PerIteration) => Scope::Iteration,
+                        Some(perry_input::Binding::PerIteration) => {
+                            Scope::Iteration(*head.get_or_insert(slot))
+                        }
                         Some(perry_input::Binding::Element) => Scope::Block,
                         None if self.loops > 0 && *lexical => Scope::Block,
                         None => Scope::Activation,
@@ -349,12 +358,21 @@ impl<'a, 'h> Input<'a, 'h> {
                         self.expr(e)?;
                     }
                     self.block(body)?;
-                    if let Some(e) = update {
-                        self.expr(e)?;
+                    let current = head.take();
+                    match update {
+                        Some(Expr::Update { id, .. }) => {
+                            self.update(*id, current);
+                        }
+                        Some(e) => {
+                            self.expr(e)?;
+                        }
+                        None => {}
                     }
                     self.loops -= 1;
                 }
-                Stmt::Continue | Stmt::Break => return Ok(true),
+                Stmt::Continue | Stmt::Break | Stmt::LabeledBreak(_) | Stmt::LabeledContinue(_) => {
+                    return Ok(true);
+                }
                 Stmt::PreallocateBoxes(_)
                 | Stmt::PreallocateTdzBoxes(_)
                 | Stmt::ReleaseBoxes(_) => {}
@@ -494,6 +512,15 @@ impl<'a, 'h> Input<'a, 'h> {
         Ok(obj)
     }
 
+    fn update(&mut self, id: LocalId, head: Option<Register>) -> Register {
+        let dst = self.access(id, Event::Update(head));
+        let number = self.body.constant(Ty::NUMBER, Provenance::Scalar);
+        self.body
+            .effects
+            .push(Effect::Copy(number, Place::Local(dst)));
+        number
+    }
+
     fn operand(&mut self, e: &'h Expr, target: Ty) -> Result<Register> {
         let ty = match e {
             Expr::Closure {
@@ -514,14 +541,7 @@ impl<'a, 'h> Input<'a, 'h> {
                     captures,
                 );
             }
-            Expr::Update { id, .. } => {
-                let dst = self.access(*id, Event::Update);
-                let number = self.body.constant(Ty::NUMBER, Provenance::Scalar);
-                self.body
-                    .effects
-                    .push(Effect::Copy(number, Place::Local(dst)));
-                return Ok(number);
-            }
+            Expr::Update { id, .. } => return Ok(self.update(*id, None)),
             Expr::LocalGet(id) => return Ok(self.access(*id, Event::Read)),
             Expr::LocalSet(id, value) => {
                 let dst = self.access(*id, Event::Assign);

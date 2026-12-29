@@ -2,7 +2,7 @@ use vstd::std_specs::hash::hash_map_inv;
 verus! {
 use crate::site::{Action,Operation,Route};
 use crate::fact::{Facts,advance,closed,frontier,incremental,facts};
-broadcast use {vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_filter_push,Seq::<_>::lemma_filter_len_push,Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_take_len};
+broadcast use {crate::law::charge,crate::law::after,vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_filter_push,Seq::<_>::lemma_filter_len_push,Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_take_len};
 type History=Seq<Fact>;
 pub(super) type Lay=spec_fn(Carrier<Storage>, TypeHandle)->bool;
 #[verifier::prophetic]
@@ -10,11 +10,9 @@ pub(super) open spec fn layouts<E,F:FnMut(Carrier<Storage>)->Result<TypeHandle,E
     |s:Carrier<Storage>,h:TypeHandle| f.ensures((s,),Ok(h))
 }
 use crate::index::{partners,deliveries};
-spec fn work(t:&TypeTable,s:History,success:bool)->nat decreases s.len() {
-    if s.len()==0 {0} else {
-        let p=s.drop_last();
-        work(t,p,success)+if success {deliveries(p,s.last(),t)} else {partners(p,s.last(),t).len()}
-    }
+spec fn work(t:&TypeTable,s:History,success:bool)->nat {
+    crate::law::total(crate::law::arrivals(s),|a:(History,Fact)|
+        if success {deliveries(a.0,a.1,t)} else {partners(a.0,a.1,t).len()})
 }
 impl Transfer {
     pub(super) closed spec fn facts(self)->Facts { facts(self.index@) }
