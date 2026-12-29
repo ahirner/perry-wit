@@ -91,7 +91,12 @@ impl Kernel {
                 self.frames
                     .expand(code, begin, roots, &mask, limit, &mut recent)
             {
+                proof_decl! { assert(begin!=0 || roots+limit>u32::MAX); }
                 return Ok(Some(Closure::Guarded));
+            }
+            proof_decl! {
+                reveal(sharing::limited);
+                self.frames.coverage(code@,roots as nat,mask@);
             }
             let d = Dispatch {
                 frames: &self.frames,

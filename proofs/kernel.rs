@@ -22,7 +22,7 @@ impl<'a> Policy<'a> {
     }
     spec fn wave(self,a:Cut,b:Cut,s:Transfer,q:Agenda,w:Transfer,r:Transfer)->bool {
         let d=self.dispatch(b.frames);
-        &&& b.begin==b.frames.items@.len() && b.agenda.size()==0 && d.ready()
+        &&& b.begin==b.frames.items@.len() && b.agenda.size()==0 && d.ready() && b.frames.total(self.code@,self.roots)
         &&& b.frames.placed(a.frames,self.code@,self.mask,self.roots,self.budget,false)
         &&& d.submitted(a.agenda,q,a.begin)
         &&& s.history()==a.log && s.start(self.types) && s.saturated(w,q,self.types)

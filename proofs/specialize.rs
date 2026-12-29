@@ -100,6 +100,28 @@ impl Frames {
             }
         }
     }
+    /// A finite program must cover every finite direct call path, including cycles.
+    /// The number of targets depends on input sites, never on an unfolding depth.
+    pub(super) closed spec fn total(self,c:Code,roots:nat)->bool {
+        &&& self.targets@.len()<=sharing::quota(roots,c)
+        &&& forall |i:int,j:int| self.valid_site(c,i,j) ==> {
+            let k=(#[trigger] self.target(c,i,j)).0 as int;
+            &&& k<self.items@.len() && self.items@[k]==self.call(c,i,j).callee
+            &&& self.offset(c,i)+j<self.targets@.len()
+        }
+    }
+    pub(super) proof fn coverage(self,c:Code,roots:nat,m:Seq<bool>)
+        requires self.known(c),self.targets@.len()<=sharing::quota(roots,c),
+            self.active(c,m,roots,self.items@.len() as int)
+        ensures self.total(c,roots)
+    {
+        let b=choose |b| self.fresh(b,roots) && #[trigger] self.expanded(c,m,b,self.items@.len() as int,0);
+        assert forall |i:int,j:int| self.valid_site(c,i,j) implies {
+            let k=(#[trigger] self.target(c,i,j)).0 as int;
+            &&& k<self.items@.len() && self.items@[k]==self.call(c,i,j).callee
+            &&& self.offset(c,i)+j<self.targets@.len()
+        } by {assert(self.routes(c,m,b,i,j));}
+    }
     pub(super) open spec fn placed(self,r:Self,c:Code,m:Seq<bool>,n:nat,budget:nat,guarded:bool)->bool {
         &&& self.prefix(r) && self.known(c)
         &&& self.items@.len()<=u32::MAX+1
