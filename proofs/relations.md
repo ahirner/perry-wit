@@ -136,6 +136,10 @@ The source read produces values in the register used by the destination write. B
 
 An empty element row is pending. A mixed row has no single-element witness. A direct list export needs the returned identity, one matching element type and the required layout. Each array contract installs an element read on its own result before saturation. The closed result and element rows decide adaptation. A WIT signature resolves declared types independently of guest observations. Let W be the handle for a declared port and G the handle for its guest value. Parameter i validates the original operand at i and converts W to G. The result validates the return slot and converts G to W. Both directions require validation when W = G. The port identifies the precise WIT contract, including distinctions such as u8 and u32 that can share a guest representation. Captured receivers, exposure and adapter execution remain open.
 
+## Guest copies
+
+For a copy from S to T, every sentinel in S must survive in T. A dynamic box can also carry them. A present payload may keep its handle, widen an i32 to an exact number, retain its pointer under a compatible view, enter the corresponding case with its original payload or keep its identity in a dynamic box. The empty payload imposes no obligation. A plain copy has no license to test a type assertion and throw. If none of these movements exists, emission needs a more general plan.
+
 ## From HIR to edges
 
 A summary orders assignments, observations, calls and control transfers. Removing the control transfers and call markers leaves exactly the seeds for the local dataflow graph. Reading the original sequence with a frame plan preserves each position. The call at ordinal j uses target j of this frame and borrows its original arguments.

@@ -19,7 +19,7 @@ impl FramePlan {
 impl<'a> Instructions<'a> {
     pub(super) closed spec fn starts(self,d:&Dispatch,p:&FramePlan)->bool {
         let i=p.owner.0 as int;
-        &&& self.pc==0 && self.plan==p && *self.source==d.summary(i)
+        &&& self.pc==0 && self.types==d.types && self.plan==p && *self.source==d.summary(i)
         &&& forall |j:int| 0<=j<self.source.calls@.len() ==> #[trigger] self.targets@[j]==d.frames.target(d.code@,i,j)
     }
     pub(super) closed spec fn valid(self)->bool {
@@ -28,7 +28,7 @@ impl<'a> Instructions<'a> {
         &&& self.plan.registers@.len()==self.source.requests@.len()
         &&& forall |j:int| 0<=j<self.plan.registers@.len() ==> (#[trigger] self.plan.registers@[j]).addressing.valid()
     }
-    pub(super) closed spec fn advances(self,z:Self,out:Option<(u32,Instruction<'a>)>)->bool {
+    pub(super) closed spec fn advances<L:Layouts>(self,z:Self,l:L,out:Option<(u32,Instruction<'a>)>)->bool {
         &&& z==(Instructions{pc:z.pc,..self})
         &&& match out {
             None=>self.pc==self.source.effects@.len() && z.pc==self.pc,
@@ -37,7 +37,20 @@ impl<'a> Instructions<'a> {
                 Effect::Invoke((call,target))=>self.source.effects@[i as int] matches Effect::Invoke(j) &&
                     *call==self.source.calls@[j as int] && target==self.targets@[j as int],
                 Effect::Control(b)=>self.source.effects@[i as int]==Effect::Control(b),
-                Effect::Copy(r,p)=>self.source.effects@[i as int]==Effect::Copy(r,p),
+                Effect::Copy(r,p)=>{
+                    let e=self.source.effects@[i as int];
+                    let b=self.plan.owner;
+                    &&& e==Effect::Copy(r,p.place)
+                    &&& e.produces(b,i as int,crate::fact::Fact::Consume(b.at(r),crate::fact::Use::Copy((b.env())(p.place))))
+                    &&& p.movement.preserves(l,self.types.registers,p.packing)
+                    &&& p.movement.source==self.plan.registers@[r as int].site.storage
+                    &&& p.movement.target==match p.place {
+                        Place::Local(k)=>self.plan.registers@[k as int].site.storage,
+                        Place::Result=>self.plan.result.storage,
+                        Place::Exception=>self.types.registers.exception,
+                        _=>self.types.registers.dynamic,
+                    }
+                },
                 Effect::Module(k,p)=>self.source.effects@[i as int]==Effect::Module(k,p),
                 Effect::Compute(e,r)=>self.source.effects@[i as int]==Effect::Compute(e,r),
                 Effect::Advance(op,x,y)=>self.source.effects@[i as int]==Effect::Advance(op,x,y),

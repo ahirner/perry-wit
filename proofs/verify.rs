@@ -56,6 +56,7 @@ pub open spec fn space() -> bool { !cfg!(ignore_space) }
 checked!(join, "../runtime/abi/src/join.rs", "join.rs");
 checked!(domain, "../crates/perry-mir/src/domain.rs", "domain.rs");
 checked!(capture, "../crates/perry-mir/src/capture.rs", "capture.rs");
+checked!(movement, "../crates/perry-mir/src/movement.rs", "movement.rs");
 checked!(site, "../crates/perry-mir/src/site.rs", "site.rs");
 checked!(events, "../crates/perry-frontend/src/engine/solve/events.rs");
 modules!("../crates/perry-frontend/src/engine/solve/", bindings, property, member, index, fact, dependencies, arguments, projection, issue, lexical, sharing, specialize, agenda, transfer, kernel);

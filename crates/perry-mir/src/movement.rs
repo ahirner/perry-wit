@@ -1,0 +1,81 @@
+use crate::{Carrier, RegisterTypes, join::Monotone};
+use pliron::r#type::TypeHandle;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Movement {
+    pub source: TypeHandle,
+    pub target: TypeHandle,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Payload {
+    Empty,
+    Keep,
+    Number,
+    View,
+    Boxed,
+    Inject { case: usize, payload: TypeHandle },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Packing {
+    Alias,
+    Dynamic,
+    Change {
+        from: Carrier<TypeHandle>,
+        into: Carrier<TypeHandle>,
+        payload: Payload,
+    },
+}
+
+#[cfg(not(verus_keep_ghost))]
+use std::marker::Sized as Description;
+
+pub trait Layouts: Description {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.shape(h)))]
+    fn carrier(&self, h: TypeHandle) -> Carrier<TypeHandle>;
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.shared(a,b)))]
+    fn compatible(&self, a: TypeHandle, b: TypeHandle) -> bool;
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.variant(a,b)))]
+    fn member(&self, a: TypeHandle, b: TypeHandle) -> Option<usize>;
+}
+
+impl Movement {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.preserves(*layouts,*types,out)))]
+    pub fn packing(self, layouts: &impl Layouts, types: &RegisterTypes) -> Option<Packing> {
+        if self.source == self.target {
+            return Some(Packing::Alias);
+        }
+        if self.target == types.dynamic {
+            return Some(Packing::Dynamic);
+        }
+        let from = layouts.carrier(self.source);
+        let into = layouts.carrier(self.target);
+        if !from.absent.is_subset_of(into.absent) {
+            return None;
+        }
+        let (a, b) = (from.present, into.present);
+        let payload = if a == b {
+            Payload::Keep
+        } else if a == types.never {
+            Payload::Empty
+        } else if a == types.integer && b == types.number {
+            Payload::Number
+        } else if b == types.dynamic {
+            Payload::Boxed
+        } else if layouts.compatible(a, b) {
+            Payload::View
+        } else {
+            let payload = if a == types.integer { types.number } else { a };
+            Payload::Inject {
+                case: layouts.member(payload, b)?,
+                payload,
+            }
+        };
+        Some(Packing::Change {
+            from,
+            into,
+            payload,
+        })
+    }
+}

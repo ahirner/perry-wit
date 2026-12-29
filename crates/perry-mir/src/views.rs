@@ -14,6 +14,29 @@ use pliron::{
     value::Value,
 };
 
+impl crate::movement::Layouts for Context {
+    fn carrier(&self, h: TypeHandle) -> crate::Carrier<TypeHandle> {
+        crate::Carrier::of(self, h)
+    }
+
+    fn compatible(&self, a: TypeHandle, b: TypeHandle) -> bool {
+        can_widen(self, a, b)
+    }
+
+    fn member(&self, value: TypeHandle, union: TypeHandle) -> Option<usize> {
+        if !union.deref(self).is::<crate::ValueUnionType>() {
+            return None;
+        }
+        let name = crate::value_tag(self, value)?;
+        let variants = crate::variant_layout(self, union).ok()?;
+        let cases = variants.cases();
+        let i = cases
+            .binary_search_by(|(tag, _)| tag.as_str().cmp(name))
+            .ok()?;
+        (cases[i].1 == Some(value)).then_some(i)
+    }
+}
+
 /// Only matching record fields, array elements, and variant cases may widen their admitted states.
 /// No field is added, removed, reordered or converted to another representation.
 pub fn can_widen(ctx: &Context, source: TypeHandle, target: TypeHandle) -> bool {

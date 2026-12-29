@@ -17,6 +17,7 @@ mod control;
 mod counted_loops;
 mod diagnostics;
 pub mod domain;
+pub mod movement;
 mod primitive;
 pub mod site;
 pub use primitive::{Primitive, RegisterTypes};

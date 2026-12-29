@@ -408,7 +408,7 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
     let mut stream = dispatch.instructions(&results[declared]);
     let mut calls = Vec::new();
     let mut reads = Vec::new();
-    while let Some((_, op)) = stream.next() {
+    while let Some((_, op)) = stream.next(&ctx) {
         match op {
             body::Effect::Access(m) => reads.push(m),
             body::Effect::Invoke((call, target)) => {
@@ -614,7 +614,7 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
     };
     let mut steps = dispatch.instructions(frame("loop"));
     let mut order = Vec::new();
-    while let Some((_, instruction)) = steps.next() {
+    while let Some((_, instruction)) = steps.next(&ctx) {
         use body::{Branch, Effect};
         match instruction {
             Effect::Control(branch) if branch.carry(counter, false).is_some() => {
@@ -632,7 +632,7 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
     assert_eq!(order, ["carry", "increment", "continue", "carry", "step"]);
     let mut steps = dispatch.instructions(frame("two"));
     let mut carried = Vec::new();
-    while let Some((_, op)) = steps.next() {
+    while let Some((_, op)) = steps.next(&ctx) {
         let body::Effect::Control(branch) = op else {
             continue;
         };
@@ -744,4 +744,97 @@ fn recursive_records_share_forward_handles_only_with_their_own_aliases() {
     assert_ne!(ty(c), ty(a));
     assert_eq!(frames[0].result.storage, ty(b));
     assert_eq!(element(looped), t.dynamic());
+}
+
+#[test]
+fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
+    use crate::engine::relation::Place;
+    use perry_mir::movement::{Packing, Payload};
+    let text = r#"
+    function choose(x: boolean, y: boolean) {
+        if (x) return 7;
+        if (y) return "a";
+        return undefined;
+    }
+    function numeric(x: boolean) {
+        if (x) return 7;
+        return 2.5;
+    }
+    choose(true, false); numeric(false);
+    "#;
+    let options = Default::default();
+    let input =
+        perry_input::prepare(text, "moves.ts", &options, &Default::default(), None).unwrap();
+    let ctx = Context::new();
+    let mut types = TypeTable::new(&ctx);
+    let mut program = Program::new(&ctx, &input.source.bodies, &mut types);
+    let mut graph = Kernel::default();
+    program.enter(&mut graph, TemplateId::INIT).unwrap();
+    let kernel::Closure::Specialized(frames) = program.close(&mut graph).unwrap() else {
+        panic!()
+    };
+    let dispatch = agenda::Dispatch {
+        frames: &graph.frames,
+        types: program.types,
+        code: &program.code,
+    };
+    let returned = |name: &str| {
+        let i = graph
+            .frames
+            .items
+            .iter()
+            .position(|&id| program.index.view(id).name == name)
+            .unwrap();
+        let frame = &frames[i];
+        let mut steps = dispatch.instructions(frame);
+        let mut returned = Vec::new();
+        while let Some((_, instruction)) = steps.next(&ctx) {
+            if let body::Effect::Copy(r, assignment) = instruction
+                && assignment.place == Place::Result
+            {
+                assert_eq!(
+                    assignment.movement.source,
+                    frame.registers[r as usize].site.storage
+                );
+                assert_eq!(assignment.movement.target, frame.result.storage);
+                returned.push(assignment.packing.unwrap());
+            }
+        }
+        returned
+    };
+    let choice = returned("choose");
+    let [
+        Packing::Change {
+            payload: Payload::Inject { case: a, .. },
+            into,
+            ..
+        },
+        Packing::Change {
+            payload: Payload::Inject { case: b, .. },
+            ..
+        },
+        Packing::Change {
+            payload: Payload::Empty,
+            ..
+        },
+    ] = choice.as_slice()
+    else {
+        panic!("{choice:?}")
+    };
+    assert_ne!(a, b);
+    assert_eq!(into.absent, Some(perry_mir::Absence::Undefined));
+    let numeric = returned("numeric");
+    assert!(
+        matches!(
+            numeric.as_slice(),
+            [
+                Packing::Change {
+                    payload: Payload::Number,
+                    ..
+                },
+                Packing::Alias
+            ]
+        ),
+        "{numeric:?}"
+    );
 }
