@@ -203,6 +203,7 @@ fn literal_storage_follows_the_writes_on_each_returned_object() {
             export reassigned: func() -> list<f64>;
             export observed: func() -> list<f64>;
             export open: func(n: f64) -> list<f64>;
+            export lookup: func(n: f64) -> option<row>;
         }
     "#,
         )
@@ -219,6 +220,7 @@ fn literal_storage_follows_the_writes_on_each_returned_object() {
         }
         function change(p: any) { p.name = 1; }
         export function direct() { return make(); }
+        export function lookup(n: number) { return [make()][n]; }
         export function changed() { const r = make(); change(r); return r; }
         export function untouched() { const r = make(); change(make()); return r; }
         export function gone() { const r: any = make(); delete r.name; return r; }
@@ -260,8 +262,11 @@ fn literal_storage_follows_the_writes_on_each_returned_object() {
     let kernel::Closure::Specialized(frames) = program.inspect(&mut graph).unwrap() else {
         panic!()
     };
-    assert_eq!(roots.len(), 12);
+    assert_eq!(roots.len(), 13);
     let direct = frames[1].result.storage;
+    let maybe = frames[13].result.storage;
+    assert!(perry_mir::admits_undefined(&ctx, maybe));
+    assert_eq!(perry_mir::present_type(&ctx, maybe), direct);
     let row = perry_mir::typed::<RecordType>(&ctx, direct).expect("a single required field");
     assert_eq!(
         row.deref(&ctx).fields().unwrap(),

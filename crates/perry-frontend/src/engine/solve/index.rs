@@ -484,10 +484,9 @@ impl Index {
         checks: &mut Checks,
         render: &mut crate::engine::construction::Pool<I>,
     ) -> Result<(Evidence, RegisterPlan, bool), I::Error> {
-        let value = self
+        let (value, _, content) = self
             .entries
-            .gather(&self.positions, slot, t, &mut checks.arms)
-            .0;
+            .gather(&self.positions, slot, t, &mut checks.arms);
         let mut d = t.decide(&checks.arms, need);
         proof_decl! {
             let ghost base=d;
@@ -496,7 +495,7 @@ impl Index {
             let ghost p=self@;
             reflects(p,t,self.positions@,checks.kept@,Query::Layout,Node::Slot(slot));
         }
-        let object = match value {
+        let object = match content {
             Evidence::One(v) => match v.identity() {
                 Some(Object::Local(id)) => Some((id, v.ty)),
                 _ => None,
@@ -516,8 +515,10 @@ impl Index {
         if let Some((id, ty)) = object {
             let root = Child { origin: id, ty };
             proof_decl! {
-                let ghost xs=published(p,slot);
+                let ghost all=published(p,slot);
+                let ghost xs=all.filter(|f|payload(t,f));
                 assert(xs.len()==1);
+                all.lemma_filter_contains_rev(|f|payload(t,f),xs[0]);
                 p.lemma_filter_contains_rev(|a:Fact|owner(a)==Some(Node::Slot(slot)),xs[0]);
                 assert(p.contains(xs[0]));
                 assert(listed(p,t,&checks.recipes,Object::Local(id),ty)) by {assert(p[p.index_of(xs[0])]==xs[0]);}
@@ -684,7 +685,7 @@ impl Log<Fact> {
             let Port::Write(source) = w.port else {
                 unreachable!()
             };
-            let (evidence, present) = self.gather(m, source, t, values);
+            let (evidence, present, _) = self.gather(m, source, t, values);
             proof_decl! { assert(entry==(w.property,published(p,source))); }
             if let Initial::Fixed(layout, names) = &mut initial {
                 if !Self::admits(names, j, w.property, t, *layout, values) {
@@ -776,6 +777,7 @@ impl Log<Fact> {
 
     #[cfg_attr(verus_keep_ghost,verus_spec(one=>requires hash_map_inv(m),indexed(old(self)@.items,m@,t),
         ensures old(self)@.items==final(self)@.items,old(self)@.offers==final(self)@.offers,one.0==evidence(published(old(self)@.items,slot)),one.1==data(old(self)@.items,slot),
+            one.2==resident(old(self)@.items,slot,t),
             final(out)@.to_set()==alternatives(old(self)@.items,slot,t),
             final(self)@.reads==old(self)@.reads+published(old(self)@.items,slot)
     ))]
@@ -785,7 +787,7 @@ impl Log<Fact> {
         slot: Slot,
         t: &TypeTable,
         out: &mut Vec<Ty>,
-    ) -> (Evidence, bool) {
+    ) -> (Evidence, bool, Evidence) {
         let v = postings(m, Node::Slot(slot));
         proof_decl! {
             let ghost xs=published(self@.items,slot);
@@ -794,36 +796,45 @@ impl Log<Fact> {
         }
         out.clear();
         let mut one = Evidence::Pending;
+        let mut content = Evidence::Pending;
         let mut present = true;
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             one==evidence(xs.take(j as int)),
+            content==evidence(xs.take(j as int).filter(|f|payload(t,f))),
             present==all_data(xs.take(j as int)),
             self@.items==old(self)@.items,self@.offers==old(self)@.offers,ordered(out@),out@.to_set()==t.data.flatten(ids.take(j as int)),
             self@.reads==old(self)@.reads+xs.take(j as int)
         ))]
         for j in 0..v.len() {
             let item = self.read(v[j]);
-            one = match item {
+            let sample = match item {
                 Fact::Publish(_, Datum::Value(x)) => {
                     extend_types(out, t.alternatives(&x.ty));
-                    if j == 0 {
-                        Evidence::One(x)
-                    } else {
-                        Evidence::Mixed
-                    }
+                    Evidence::One(x)
                 }
                 _ => {
                     present = false;
                     Evidence::Mixed
                 }
             };
+            one = if j == 0 { sample } else { Evidence::Mixed };
+            if !matches!(sample, Evidence::One(x) if matches!(t.kind(x.ty),
+                TyKind::Void | TyKind::Null | TyKind::Bottom | TyKind::Never))
+            {
+                content = if matches!(content, Evidence::Pending) {
+                    sample
+                } else {
+                    Evidence::Mixed
+                };
+            }
             proof_decl! {
                 assert(item==xs[j as int]);
                 assert(xs.take(j+1) =~= xs.take(j as int).push(item));
+                xs.take(j as int).lemma_filter_push(item,|f|payload(t,f));
                 crate::law::extend(xs.take(j as int),item,|a:Fact| a matches Fact::Publish(_,Datum::Value(_)));
             }
         }
-        (one, present)
+        (one, present, content)
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires shape matches Aggregate::Record(p) ==> old(names).ready(t.data.props(p)),
