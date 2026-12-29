@@ -3,7 +3,7 @@
 //! A type names the objects that it describes, so a write through it changes those objects. A
 //! write through a value of unknown type changes what the caller supplied, or any object that
 //! dynamic code can hold.
-use super::effects::{Actual, Call, Place, Stored};
+use super::effects::{Actual, Added, Call, Place, Stored};
 use super::property::{Change, Edit, Needs, Probe, Reach};
 use super::*;
 use crate::engine::types::ExprIdx;
@@ -18,6 +18,8 @@ struct History {
 #[derive(Default)]
 pub(super) struct Heap<'h> {
     objects: HashMap<Ty, History>,
+    /// What code stores in objects of unknown type.
+    stores: Vec<(Edit, Ty)>,
     initializers: HashMap<LocalIdx, &'h Expr>,
 }
 
@@ -251,7 +253,7 @@ impl<'h> Solver<'h, '_> {
                     .filter_map(|arms| arms.get(arm).or(arms.last()).copied())
                     .collect(),
             };
-            let mut added = Vec::new();
+            let mut added = Added::default();
             let row = self.writes.entry((owner, site)).or_default();
             if self.effects.link(call, &mut row.calls, &mut added) {
                 self.facts.mark(Fact::Writes(owner));
@@ -310,18 +312,20 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    pub(super) fn publish_writes(&mut self, added: Vec<(InstanceId, Write)>) {
-        for (function, write) in added {
+    pub(super) fn publish_writes(&mut self, added: Added) {
+        for function in added.grown {
             self.facts.mark(Fact::Effects(function));
+        }
+        for (function, write) in added.writes {
             let Write::Edit(place, edit, stored) = write else {
                 continue;
             };
             match place {
                 Place::Object(object) => self.edit_object(object, edit, stored),
                 Place::Fresh => self.facts.publish(Reach::Named, edit),
-                Place::Dynamic if !self.runs_natively(function) => self.edit_any(edit),
+                Place::Dynamic if !self.runs_natively(function) => self.edit_any(edit, stored),
                 Place::Parameter(_) | Place::Receiver if self.runs_detached(function) => {
-                    self.edit_any(edit);
+                    self.edit_any(edit, stored);
                 }
                 _ => {}
             }
@@ -334,9 +338,31 @@ impl<'h> Solver<'h, '_> {
         !self.runs_natively(function) && (instance.invocation.boxed() || instance.hosted)
     }
 
-    fn edit_any(&mut self, edit: Edit) {
+    fn edit_any(&mut self, (change, key): Edit, stored: Stored) {
+        let edit = (change, key.unresolved());
         self.facts.publish(Reach::Dynamic, edit);
         self.reshape_dynamic(Needs::of_dynamic(edit, self.types));
+        let store = (edit, stored.ty());
+        if store.1 == Ty::DYNAMIC || self.heap.stores.contains(&store) {
+            return;
+        }
+        self.heap.stores.push(store);
+        let exposed: Vec<_> = (self.heap.objects.iter())
+            .filter(|(_, history)| history.exposed)
+            .map(|(&object, _)| object)
+            .collect();
+        for object in exposed {
+            self.constrain_layout(object, edit, store.1);
+        }
+    }
+
+    /// Dynamic code stores in the object what it stores in any.
+    fn receive_stores(&mut self, object: Ty) {
+        if !self.private_rows.contains(object.index()) {
+            for (edit, value) in self.heap.stores.clone() {
+                self.constrain_layout(object, edit, value);
+            }
+        }
     }
 
     fn edit_object(&mut self, object: Ty, edit: Edit, stored: Stored) {
@@ -353,13 +379,10 @@ impl<'h> Solver<'h, '_> {
                 self.facts.reach(self.direct_homes(self.types.kind(object)));
             }
         }
-        let value = match stored {
-            Stored::Placed => return,
-            Stored::Type(ty) => ty,
-            Stored::Parameter(_) => Ty::DYNAMIC,
-        };
-        self.reshape(object, Needs::of_dynamic(edit, self.types));
-        self.constrain_layout(object, edit, value);
+        if stored != Stored::Placed {
+            self.reshape(object, Needs::of_dynamic(edit, self.types));
+            self.constrain_layout(object, edit, stored.ty());
+        }
     }
 
     /// A write through any reference to an object changes the layout of the object.
@@ -428,6 +451,7 @@ impl<'h> Solver<'h, '_> {
         if !std::mem::replace(&mut history.exposed, true) {
             self.facts.mark(Fact::Edits(object));
             self.settle_dynamic(object);
+            self.receive_stores(object);
         }
     }
 
@@ -447,7 +471,11 @@ impl<'h> Solver<'h, '_> {
             self.facts.mark(Fact::Edits(object));
             self.facts.mark(Fact::Edits(current));
         }
-        (self.heap.objects.get(&current)).is_some_and(|history| history.exposed)
+        let exposed = (self.heap.objects.get(&current)).is_some_and(|history| history.exposed);
+        if exposed {
+            self.receive_stores(current);
+        }
+        exposed
     }
 
     pub(super) fn is_exposed(&mut self, reader: InstanceId, object: Ty) -> bool {

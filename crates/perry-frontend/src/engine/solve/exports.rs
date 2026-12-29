@@ -171,7 +171,22 @@ impl<'h, 'a> Solver<'h, 'a> {
                 _ => *result,
             };
             *result = self.outbound(returned, host);
+            if std::env::var("DUMP").is_ok() { eprintln!("returned {}\nhost {}\nresult {}", self.dump(returned, 0), self.dump(host, 0), self.dump(*result, 0)); }
         }
+    }
+
+    pub(super) fn dump(&self, ty: Ty, depth: usize) -> String {
+        if depth > 5 { return "..".into(); }
+        let id = self.types.canonical(ty).raw();
+        let object = if self.types.object_of(ty).is_some() { format!("@{id}{}", if self.is_boxed(ty) {"!"} else {""}) } else { String::new() };
+        let body = match self.types.kind(ty) {
+            TyKind::Union(_) => self.types.alternatives(ty).iter().map(|&t| self.dump(t, depth + 1)).collect::<Vec<_>>().join(" | "),
+            TyKind::Layout(Layout::Record(props)) => format!("{{{}}}", self.types.object_slice(props).iter().map(|p| format!("{}{}: {}", self.types.name_str(p.name), if p.optional {"?"} else {""}, self.dump(p.ty, depth + 1))).collect::<Vec<_>>().join(", ")),
+            TyKind::Layout(Layout::Array(item)) => format!("[{}]", self.dump(item, depth + 1)),
+            TyKind::Layout(Layout::Tuple(items)) => format!("({})", self.types.ty_slice(items).iter().map(|&t| self.dump(t, depth + 1)).collect::<Vec<_>>().join(", ")),
+            kind => format!("{kind:?}").chars().take(60).collect(),
+        };
+        format!("{object}{}{body}", if matches!(self.types.kind(ty), TyKind::Union(_)) && self.is_boxed(ty) {"BOXED "} else {""})
     }
 
     /// Whether a function returns the cases of a WIT result, rather than the success payload.
@@ -199,51 +214,59 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// A native part keeps its representation, and a dynamic part takes that of the host.
+    /// The form of a result at the boundary. A part that the host admits keeps its own. Any other
+    /// takes that of the host, and the adapter checks its value.
     fn outbound(&mut self, ty: Ty, host: Ty) -> Ty {
         let (present, absence) = self.types.strip_nullish(ty);
         let (wanted, admitted) = self.types.strip_nullish(host);
-        match (absence, admitted) {
-            _ if host == Ty::VOID => return ty,
-            _ if ty == Ty::NEVER || matches!(self.types.kind(wanted), TyKind::WitCarrier(_)) => {
-                return host;
-            }
-            (Some(_), Some(_)) if present == Ty::NEVER => return host,
-            (Some(Absence::Undefined), None) if present != Ty::NEVER => {
-                return self.outbound(present, host);
-            }
-            (None, Some(_)) => {
-                let present = self.outbound(present, wanted);
-                return self.types.with_absences(present, admitted);
-            }
-            _ => {}
+        if host == Ty::VOID {
+            return ty;
         }
-        let boxed = self.is_boxed(present);
-        match (self.types.kind(present), self.types.kind(wanted)) {
+        if present == Ty::NEVER || matches!(self.types.kind(wanted), TyKind::WitCarrier(_)) {
+            return host;
+        }
+        let form = self.outbound_present(present, wanted);
+        self.types.with_absences(form, admitted.map(|state| absence.unwrap_or(state)))
+    }
+
+    fn outbound_present(&mut self, ty: Ty, host: Ty) -> Ty {
+        let boxed = self.is_boxed(ty);
+        match (self.types.kind(ty), self.types.kind(host)) {
             (_, TyKind::Native(Home::Uint8ArrayPrototype))
-                if boxed || self.types.is_text_or_bytes(present) =>
+                if boxed || self.types.is_text_or_bytes(ty) =>
             {
-                let bytes = self.types.host_bytes(self.ctx);
-                self.types.with_absences(bytes, admitted)
-            }
-            (kind, target)
-                if boxed
-                    || kind.lists() && target.lists() && kind.is_array() != target.is_array() =>
-            {
-                self.map_children(host, |solver, part| solver.outbound(Ty::DYNAMIC, part))
-            }
-            // A mutable slot can hold several scalar kinds. The boundary checks its value.
-            (TyKind::Union(members), kind)
-                if kind.scalar().is_some() && self.types.ty_slice(members).contains(&wanted) =>
-            {
-                host
+                self.types.host_bytes(self.ctx)
             }
             (TyKind::Layout(Layout::Array(item)), TyKind::Native(Home::Uint8ArrayPrototype)) => {
                 let item = self.outbound(item, Ty::NUMBER);
-                let list = self.types.array(item);
-                self.types.with_absences(list, absence)
+                self.types.array(item)
+            }
+            _ if boxed || !self.admits(host, ty) => {
+                self.map_children(host, |solver, part| solver.outbound(Ty::DYNAMIC, part))
             }
             _ => self.map_pairs(ty, host, Self::outbound),
+        }
+    }
+
+    /// Whether every value of `ty` has the outer form that `host` describes.
+    fn admits(&self, host: Ty, ty: Ty) -> bool {
+        let types = &self.types;
+        match (types.kind(ty), types.kind(host)) {
+            (TyKind::Union(_), TyKind::Union(_)) => types.alternatives(ty).iter().all(|&arm| {
+                (types.alternatives(host).iter())
+                    .any(|&choice| types.pairs(arm, choice) || types.widened(arm) == choice)
+            }),
+            (TyKind::Union(_), _) => false,
+            (TyKind::Layout(Layout::Record(own)), TyKind::Layout(Layout::Record(wanted))) => {
+                let absent = |field: &ObjectProp| {
+                    field.optional || types.may_be_absent(field.ty, Absence::Both)
+                };
+                types.object_slice(wanted).iter().all(|field| {
+                    let own = types.object_slice(own).iter().find(|own| own.name == field.name);
+                    own.map_or(!absent(field), |own| !own.optional || absent(field))
+                })
+            }
+            (kind, target) => !kind.lists() || !target.lists() || kind.is_array() == target.is_array(),
         }
     }
 

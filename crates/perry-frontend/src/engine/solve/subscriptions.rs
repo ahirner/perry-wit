@@ -50,6 +50,7 @@ impl Subscriptions {
             self.changed = true;
         }
         let (kind, id) = fact.key();
+        if std::env::var("TRACE").is_ok() { eprintln!("announce kind={kind} id={id} readers={:?}", self.rows[kind].get(id).map(|r| r.readers.iter().map(|r| crate::engine::types::Idx::raw(*r)).collect::<Vec<_>>())); }
         let Some(row) = self.rows[kind].get_mut(id) else {
             return;
         };

@@ -1,5 +1,5 @@
 //! What a function can write, for itself and for its callers.
-use super::property::{Change, Edit, Property};
+use super::property::{Edit, Property};
 use super::{IdxVec, InstanceId, LocalId, Ty};
 use crate::engine::types::ExprIdx;
 
@@ -24,6 +24,15 @@ pub(super) enum Stored {
     Placed,
     Type(Ty),
     Parameter(u32),
+}
+
+impl Stored {
+    pub(super) fn ty(self) -> Ty {
+        match self {
+            Self::Type(ty) => ty,
+            Self::Placed | Self::Parameter(_) => Ty::DYNAMIC,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -120,6 +129,15 @@ impl Summary {
     }
 }
 
+/// What an addition to the effects tells the solver.
+#[derive(Default)]
+pub(super) struct Added {
+    /// Writes to record on the objects that they change. The solver can know them already.
+    pub(super) writes: Vec<(InstanceId, Write)>,
+    /// The functions whose summary changed.
+    pub(super) grown: Vec<InstanceId>,
+}
+
 /// The writes of every function, which cover those of the functions that it calls.
 #[derive(Default)]
 pub(super) struct Effects {
@@ -149,7 +167,7 @@ impl Effects {
         &mut self,
         function: InstanceId,
         write: Write,
-        added: &mut Vec<(InstanceId, Write)>,
+        added: &mut Added,
     ) {
         let mut pending = vec![(function, write)];
         while let Some((function, write)) = pending.pop() {
@@ -157,7 +175,7 @@ impl Effects {
             if summary.writes.contains(&write) {
                 continue;
             }
-            added.push((function, write));
+            added.writes.push((function, write));
             if summary.stands_for(write) {
                 continue;
             }
@@ -167,6 +185,7 @@ impl Effects {
                 write
             };
             summary.insert(write);
+            added.grown.push(function);
             for &id in &summary.callers {
                 let call = &self.calls[id];
                 if let Some(write) = call.import(write) {
@@ -181,7 +200,7 @@ impl Effects {
         &mut self,
         call: Call,
         site: &mut Vec<usize>,
-        added: &mut Vec<(InstanceId, Write)>,
+        added: &mut Added,
     ) -> bool {
         if site.iter().any(|&id| self.calls[id] == call) {
             return false;

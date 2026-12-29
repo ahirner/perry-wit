@@ -25,7 +25,7 @@ impl<'h> Solver<'h, '_> {
         {
             return;
         }
-        let mut added = Vec::new();
+        let mut added = effects::Added::default();
         self.effects.include(inst, write, &mut added);
         self.publish_writes(added);
     }

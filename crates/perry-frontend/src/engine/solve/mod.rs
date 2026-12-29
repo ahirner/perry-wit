@@ -697,6 +697,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ));
             }
             waves += 1;
+            if std::env::var("TRACE").is_ok() { eprintln!("wave {waves}: {:?}", wave.iter().map(|r| (r.raw(), self.index.view(self.instances[*r].template).display_name(&self.hir.locations).to_string())).collect::<Vec<_>>()); }
             for &reader in &wave {
                 self.evaluate_reader(reader)?;
             }
