@@ -30,7 +30,7 @@ use crate::{
     scalar::{BinaryOp, CompareOp, NumericCastOp},
     types::{BigIntType, RecordType},
     variants::{VariantNewOp, VariantPayloadOp, VariantTagOp},
-    views::AggregateViewOp,
+    views::{AggregateViewOp, EnvironmentViewOp},
 };
 use pliron::{
     builtin::attributes::StringAttr, context::Context, derive::op_interface_impl, op::Op,
@@ -104,7 +104,7 @@ primitive_semantics! { _ctx, _this;
     (Allocation::None, None, false) {
         AsyncResultOp => OperationKind::Unknown;
         PromiseValueOp => OperationKind::PromiseValue;
-        AggregateViewOp => OperationKind::Alias;
+        AggregateViewOp, EnvironmentViewOp => OperationKind::Alias;
         WrapOp => OperationKind::Project(Projection::Wrap);
         ToNumberOp => OperationKind::Project(Projection::ToNumber);
         FieldGetOp => field_slot(_ctx, _this.get_operation().deref(_ctx).get_operand(0), _this.get_attr_perry_get_field(_ctx).as_deref())

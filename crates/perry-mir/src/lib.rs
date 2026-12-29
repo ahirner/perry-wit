@@ -169,4 +169,4 @@ pub use variants::{
     VariantNewOp, VariantPayloadOp, VariantTagOp, admits_payload, common_carrier, projected_cases,
     variant_cases,
 };
-pub use views::{AggregateViewOp, accepts_import_input, can_widen};
+pub use views::{AggregateViewOp, EnvironmentViewOp, accepts_import_input, can_widen};

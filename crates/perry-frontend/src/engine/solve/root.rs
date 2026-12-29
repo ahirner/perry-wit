@@ -140,6 +140,7 @@ pub(super) enum Conversion {
 }
 
 pub(super) struct FramePlan {
+    pub(super) receiver: Option<crate::engine::relation::OriginId>,
     pub(super) owner: InstanceId,
     pub(super) first: usize,
     pub(super) registers: Vec<RegisterPlan>,

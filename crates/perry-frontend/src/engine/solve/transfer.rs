@@ -157,8 +157,10 @@ impl Transfer {
                 None => &[],
             };
             let mut registers = Vec::with_capacity(requests.len());
+            let mut receiver = None;
             #[cfg_attr(verus_keep_ghost,verus_spec(invariant
                 checks.current(self.index,t),render.sealed(t,checks.book()),lifetimes matches Some(l) ==> l.valid(self.index,t),old(self).handoff::<I>(*self,d,plans@),
+                receiver == old(self).receiver(owner,j as int),
                 old(self).planned::<I>(owner,params@,requests@.take(j as int),t,registers@),registers@.len()==j
             ))]
             for j in 0..requests.len() {
@@ -171,7 +173,17 @@ impl Transfer {
                 } else {
                     Need::Guest(req)
                 };
-                let (_, plan, _kept) = self.index.select(at, t, need, &mut checks, &mut render)?;
+                let (observed, plan, _) =
+                    self.index.select(at, t, need, &mut checks, &mut render)?;
+                if j == 0 {
+                    if let Evidence::One(Value {
+                        origin: Provenance::Object(id),
+                        ..
+                    }) = observed
+                    {
+                        receiver = Some(id);
+                    }
+                }
                 registers.push(plan);
             }
             let slot = owner.resolve(Place::Result);
@@ -221,6 +233,7 @@ impl Transfer {
                 captures.push(plan);
             }
             plans.push(FramePlan {
+                receiver,
                 owner,
                 first,
                 captures,

@@ -75,7 +75,21 @@ pub struct Instruction<T> {
     pub op: Operation<T>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Installation {
+    Snapshot,
+    AtDeclaration,
+}
+
 impl Capture {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.installation()))]
+    pub fn installation(self) -> Installation {
+        match self.home(false) {
+            Home::Value => Installation::Snapshot,
+            _ => Installation::AtDeclaration,
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.home(exposed)))]
     pub fn home(self, exposed: bool) -> Home {
         match self.mode {

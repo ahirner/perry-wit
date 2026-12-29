@@ -306,6 +306,30 @@ console.log(wrapped.first.a.value, wrapped.first.b.value === sharedRow,
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn observers_follow_the_binding_through_a_loop_update() -> Result<()> {
+    let run = execute(
+        r#"
+function sample(step: number) {
+    let total = 0;
+    for (let i = 0; i < 5; i++) {
+        const read = () => i;
+        const advance = () => { const add = () => i += step; return add(); };
+        advance();
+        if (read() === 3) continue;
+        total += read();
+    }
+    return total;
+}
+console.log(sample(1), sample(2));
+"#,
+    )
+    .await?;
+    assert!(run.ok, "{}", run.stderr);
+    assert_eq!(run.stdout, "6 7\n");
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn callable_instances_preserve_arguments_identity_captures_and_exceptions() -> Result<()> {
     let run = execute(
         r#"

@@ -83,6 +83,12 @@ spec fn inputs(c:Option<crate::root::Contract>,t:&TypeTable)->Seq<Ty> {
 }
 spec fn requirement(x:Option<crate::root::Contract>)->Need {match x {Some(w)=>Need::Wit(w.result),None=>Need::Store}}
 impl Transfer {
+    spec fn receiver(self,o:InstanceId,n:int)->Option<crate::engine::relation::OriginId> {
+        match crate::index::evidence(crate::index::published(self.index@,o.at(0))) {
+            Evidence::One(Value {origin:Provenance::Object(id),..}) if n>0=>Some(id),
+            _=>None,
+        }
+    }
     spec fn unique(self,i:Slot,y:Ty)->bool { crate::index::evidence(crate::index::published(self.index@,i)) matches Evidence::One(x) && x.ty==y }
     spec fn planned<I:Interner>(self,o:InstanceId,p:Seq<Ty>,s:Seq<Ty>,t:&TypeTable,v:Seq<RegisterPlan>)->bool {
         s.len()==v.len() && forall |i:int| 0<=i<s.len() ==> {
@@ -99,6 +105,7 @@ impl Transfer {
         let el=Slot((i as u32,(u32::MAX-5) as u32));
         let n=requirement(c);
         &&& out.validates(c,t)
+        &&& out.receiver==self.receiver(out.owner,out.registers@.len() as int)
         &&& out.captures@.len()==d.summary(i).bindings@.len()
         &&& forall |j:int| 0<=j<out.captures@.len() ==> d.summary(i).bindings@[j].selects(self.index@,t,out.owner,#[trigger] out.captures@[j])
         &&& out.aligned(d) && out.owner==InstanceId(i as u32) && self.planned::<I>(out.owner,inputs(c,t),d.summary(i).requests@,t,out.registers@) && (exists |k:bool,v:RegisterPlan| {

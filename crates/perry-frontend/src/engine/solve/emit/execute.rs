@@ -7,8 +7,9 @@ use crate::engine::{
     relation::Place,
     solve::{
         agenda::{Actual, Dispatch},
-        body::Effect,
+        body::{Branch, Effect},
         issue::{Applied, Instructions},
+        member::Key,
         property::Provenance,
     },
 };
@@ -59,6 +60,7 @@ pub(super) fn body(
     plans: &[FramePlan],
     plan: &FramePlan,
     functions: &Symbols,
+    closures: &mut super::closures::Closures,
 ) -> Result<()> {
     let function = &functions[plan.owner];
     let summary = &dispatch.code[dispatch.frames.items[plan.owner.index()].index()];
@@ -86,13 +88,31 @@ pub(super) fn body(
             checked(ctx, param, plan.registers[r as usize].site.storage)?,
         );
     }
+    closures.open(
+        block,
+        ctx,
+        &mut regs,
+        plan,
+        summary,
+        dispatch.frames.items[plan.owner.index()],
+    )?;
     let mut steps = Instructions::new(dispatch, plans, plan.owner);
     let mut executing = !adapter;
-    while let Some((_, instruction)) = steps.next(ctx) {
+    while let Some((pc, instruction)) = steps.next(ctx) {
         if let Effect::Control(branch) = instruction {
+            if matches!(branch, Branch::Loop(Some(_)))
+                && let Some(code) = flow.code(dispatch.types.registers())
+            {
+                regs.carry(code.block, ctx, plan, branch)?;
+            }
             flow.transfer(ctx, branch, dispatch.types.registers(), |b, c, r| {
                 regs.read(b, c, r)
             })?;
+            if matches!(branch, Branch::Advance(Some(_)))
+                && let Some(code) = flow.code(dispatch.types.registers())
+            {
+                regs.carry(code.block, ctx, plan, branch)?;
+            }
             continue;
         }
         let Some(code) = flow.code(dispatch.types.registers()) else {
@@ -128,7 +148,7 @@ pub(super) fn body(
                 let v = checked(ctx, v, dest.movement.source)?;
                 let v = pack(block, ctx, v, dest.movement.target, dest.packing)?;
                 match dest.place {
-                    Place::Local(k) => regs.assign(block, ctx, k, v),
+                    Place::Local(k) => regs.assign(block, ctx, k, v)?,
                     Place::Result => {
                         let reply = if plan.boundary.is_some() {
                             let c = plan
@@ -176,10 +196,23 @@ pub(super) fn body(
                         types: dispatch.types,
                     }
                     .allocate(code, ctx, &regs, &mut steps)?,
+                    crate::engine::types::TyKind::Func(function) => closures.allocate(
+                        block,
+                        ctx,
+                        &regs,
+                        super::closures::Creation {
+                            plan,
+                            summary,
+                            pc,
+                            slot: r,
+                            function,
+                        },
+                    )?,
                     kind => super::access::allocate(code, ctx, kind, t)?,
                 };
                 regs.store(r, v);
             }
+            Effect::Access(m) if matches!(m.reference.key, Key::Capture(_)) => {}
             Effect::Access(m) => {
                 super::access::execute(code, ctx, dispatch.types, plan, &mut regs, m)?
             }

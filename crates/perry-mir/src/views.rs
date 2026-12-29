@@ -181,6 +181,22 @@ fn is_tagged_result_record(ctx: &Context, fields: &[(String, TypeHandle)]) -> bo
 }
 
 op_schema! {
+    /// Seal or reopen the private record owned by a callable allocation.
+    pub EnvironmentViewOp(value) -> infallible;
+    name = "perry.environment_view";
+    format = "$0 ` : ` type($0)";
+    constructors { pub new(value: Value, target: TypeHandle) => explicit(target); }
+    result(ctx, value: Value): impl OutputContract = Accepts(move |ctx: &Context, target:TypeHandle| {
+        let source = value.get_type(ctx);
+        let source = source.deref(ctx);
+        let target = target.deref(ctx);
+        (source.is::<RecordType>() && target.is::<crate::EnvironmentType>()) ||
+            (source.is::<crate::EnvironmentType>() && target.is::<RecordType>())
+    });
+    error = IncompatibleLayout;
+}
+
+op_schema! {
     pub AggregateViewOp(value) -> infallible;
     name = "perry.aggregate_view";
     format = "$0 ` : ` type($0)";

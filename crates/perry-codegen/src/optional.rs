@@ -27,7 +27,14 @@ pub(crate) fn optional_op(
         body.define_value(ctx, op, value);
         return Ok(true);
     }
-    if perry_mir::is_any::<(WrapOp, AggregateViewOp, OptionalCastOp, UnwrapOp)>(ctx, op) {
+    if perry_mir::is_any::<(
+        WrapOp,
+        AggregateViewOp,
+        perry_mir::EnvironmentViewOp,
+        OptionalCastOp,
+        UnwrapOp,
+    )>(ctx, op)
+    {
         let mir = op.deref(ctx).get_operand(0);
         let value = body.mapped_value(ctx, mir)?;
         if Operation::is_op::<OptionalCastOp>(op, ctx) {

@@ -331,6 +331,7 @@ fn collect_record_field_uses(
                     perry_mir::NativeJsonOp,
                     perry_mir::JsonStringifyOp,
                     perry_mir::AggregateViewOp,
+                    perry_mir::EnvironmentViewOp,
                     perry_mir::IntrinsicOp,
                     perry_mir::ResourceOp,
                     perry_mir::RaiseOp,

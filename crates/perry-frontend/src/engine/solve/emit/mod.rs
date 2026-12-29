@@ -1,5 +1,6 @@
 //! The module owns all function symbols before any call is issued.
 mod access;
+mod closures;
 mod dynamic;
 mod execute;
 mod flow;
@@ -180,8 +181,9 @@ pub(super) fn module<'r>(
         first,
         entries: functions,
     };
+    let mut closures = closures::Closures::default();
     for plan in emitted {
-        execute::body(ctx, d, plans, plan, &functions)?;
+        execute::body(ctx, d, plans, plan, &functions, &mut closures)?;
     }
     let mut exports = Vec::with_capacity(roots.len());
     for root in roots {
