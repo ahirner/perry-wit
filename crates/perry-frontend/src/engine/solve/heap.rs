@@ -427,7 +427,7 @@ impl<'h> Solver<'h, '_> {
         let object = self.types.canonical(object);
         let history = self.heap.objects.entry(object).or_default();
         if !std::mem::replace(&mut history.exposed, true) {
-            if std::env::var("EXPOSE").is_ok_and(|want| want == object.raw().to_string()) { eprintln!("EXPOSED {}\n{}", self.dump(object, 0), std::panic::Location::caller()); }
+            if std::env::var("EXPOSE").is_ok_and(|want| want == "all" || want == object.raw().to_string()) { eprintln!("EXPOSED {}\n{}", self.dump(object, 0), std::panic::Location::caller()); }
             self.facts.mark(Fact::Edits(object));
             self.settle_dynamic(object);
             self.receive_stores(object);

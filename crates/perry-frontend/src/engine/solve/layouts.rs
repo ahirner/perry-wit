@@ -257,7 +257,6 @@ impl<'h> Solver<'h, '_> {
                 }
             });
         }
-        self.types.link_equal();
         self.share_records();
         self.sync();
         !self.facts.pending.is_empty()

@@ -21,34 +21,10 @@ struct Object {
     annotation: Ty,
     /// Every value of one declared record type is this object.
     shared: bool,
-    /// Origins list every value that is this object, unknown code holds none of them, and the
-    /// layout of a record shows every property.
-    listed: bool,
     /// Code changes the record in place or takes it out of a box. A variant can do neither.
     keeps_record: bool,
     /// The machine record, with the fields of every object that meets this one in a slot.
     carrier: Option<PropertiesId>,
-}
-
-#[derive(PartialEq, Eq, Hash)]
-enum Shape {
-    List,
-    Tuple,
-    Promise,
-    Collection(Collection),
-    Record(Vec<(NameId, bool)>),
-    Dictionary,
-    Instance(ClassInstId),
-    Unknown,
-}
-
-#[derive(PartialEq, Eq, Hash)]
-struct Signature {
-    class: usize,
-    shared: bool,
-    annotation: Ty,
-    shape: Shape,
-    slots: Vec<Result<usize, Ty>>,
 }
 
 #[derive(Default)]
@@ -102,7 +78,6 @@ impl TypeTable {
             ty: Ty::BOTTOM,
             annotation,
             shared: false,
-            listed: false,
             keeps_record: false,
             carrier: None,
         });
@@ -311,24 +286,6 @@ impl TypeTable {
         }
     }
 
-    pub(in crate::engine) fn is_listed(&self, ty: Ty) -> bool {
-        (self.object_of(ty)).is_some_and(|object| self.objects.rows[object].listed)
-    }
-
-    pub(in crate::engine) fn list(&mut self, ty: Ty) {
-        if let Some(object) = self.object_of(ty) {
-            self.objects.rows[object].listed = true;
-        }
-    }
-
-    pub(in crate::engine) fn unlist(&mut self, ty: Ty) {
-        if let Some(object) = self.object_of(ty)
-            && std::mem::take(&mut self.objects.rows[object].listed)
-        {
-            self.objects.change(self.objects.rows[object].ty);
-        }
-    }
-
     pub(in crate::engine) fn keep_records(&mut self, ty: Ty) {
         for arm in self.alternatives(ty).to_vec() {
             if let Some(object) = self.object_of(arm) {
@@ -420,69 +377,6 @@ impl TypeTable {
         merged
     }
 
-    /// Make objects with equal layouts one, so that equal types have one machine layout.
-    pub(in crate::engine) fn link_equal(&mut self) {
-        let objects = self.objects();
-        let mut classes: HashMap<Ty, usize> = objects.iter().map(|&ty| (ty, 0)).collect();
-        let mut count = 1;
-        loop {
-            let mut signatures = HashMap::default();
-            let mut next = HashMap::default();
-            for &ty in &objects {
-                let signature = self.signature(ty, &classes);
-                let fresh = signatures.len();
-                next.insert(ty, *signatures.entry(signature).or_insert(fresh));
-            }
-            classes = next;
-            if signatures.len() == count {
-                break;
-            }
-            count = signatures.len();
-        }
-        let mut first = vec![None; count];
-        for ty in objects {
-            let peer = *first[classes[&ty]].get_or_insert(ty);
-            self.link(peer, ty);
-        }
-        self.settle();
-    }
-
-    /// The layout of an object, with the class of each object that its slots name.
-    fn signature(&self, ty: Ty, classes: &HashMap<Ty, usize>) -> Signature {
-        let layout = self.layout(ty);
-        let shape = match layout {
-            Some(Layout::Array(_)) => Shape::List,
-            Some(Layout::Tuple(_)) => Shape::Tuple,
-            Some(Layout::Promise(..)) => Shape::Promise,
-            Some(Layout::Collection { class, .. }) => Shape::Collection(class),
-            Some(Layout::Record(props)) => Shape::Record(
-                (self.object_slice(props).iter())
-                    .map(|field| (field.name, field.optional))
-                    .collect(),
-            ),
-            Some(Layout::Dictionary(_)) => Shape::Dictionary,
-            Some(Layout::Instance { class, .. }) => Shape::Instance(class),
-            Some(Layout::Function(_)) | None => Shape::Unknown,
-        };
-        let mut slots = Vec::new();
-        for slot in layout.into_iter().flat_map(|layout| self.children(layout)) {
-            let mut arms: Vec<_> = (self.alternatives(slot).iter())
-                .map(|&arm| classes.get(&arm).copied().ok_or(arm))
-                .collect();
-            arms.sort_unstable();
-            arms.dedup();
-            slots.push(Err(Ty::BOTTOM));
-            slots.extend(arms);
-        }
-        Signature {
-            class: classes[&ty],
-            shared: self.is_shared(ty),
-            annotation: self.annotation(ty),
-            shape,
-            slots,
-        }
-    }
-
     /// Whether two objects that meet in one slot are one object. Other objects stay choices.
     pub(super) fn describe_one_object(&self, left: Layout, right: Layout) -> bool {
         match (left, right) {
@@ -550,13 +444,10 @@ impl TypeTable {
         let kept = self.objects.rows[root].ty;
         let retired = &mut self.objects.rows[alias];
         let (layout, ty) = (retired.layout, retired.ty);
-        let (annotation, shared, listed) = (retired.annotation, retired.shared, retired.listed);
+        let (annotation, shared) = (retired.annotation, retired.shared);
         let keeps_record = retired.keeps_record;
         self.objects.rows[root].shared |= shared;
         self.objects.rows[root].keeps_record |= keeps_record;
-        if !listed {
-            self.unlist(kept);
-        }
         self.objects
             .incoming
             .extend(layout.map(|layout| (kept, layout)));
