@@ -492,15 +492,36 @@ impl<'h> Solver<'h, '_> {
 
     /// The fields of a record, if its layout shows every property that it can have.
     pub(super) fn copy_shape(&mut self, reader: InstanceId, ty: Ty) -> Option<Vec<ObjectProp>> {
+        self.shape(reader, ty, Change::Integrity)
+    }
+
+    /// Whether the layout of a record shows every property that can have code.
+    pub(super) fn shows_code(&mut self, reader: InstanceId, ty: Ty) -> bool {
+        self.shape(reader, ty, Change::Undeclared).is_some()
+    }
+
+    /// The fields of a record that only edits of its declared fields and `ignored` can change.
+    fn shape(&mut self, reader: InstanceId, ty: Ty, ignored: Change) -> Option<Vec<ObjectProp>> {
         let fields = self.object_props_of(ty)?;
         let object = self.types.canonical(ty);
         let shown = |(change, key): Edit| match (change, key) {
             (Change::Value, Property::Field(name)) => fields.iter().any(|field| field.name == name),
-            (Change::Absent, _) => true,
-            (Change::Integrity, _) => true,
-            _ => false,
+            (Change::Absent | Change::Integrity, _) => true,
+            _ => change == ignored,
         };
         self.every_edit(reader, object, shown).then_some(fields)
+    }
+
+    /// Records that a value of type `ty` was made from data.
+    pub(super) fn note_parsed(&mut self, ty: Ty) {
+        let mut parts = Vec::new();
+        self.types.holds(ty, &mut |types, ty| {
+            parts.extend(matches!(types.kind(ty), TyKind::Layout(Layout::Record(_))).then_some(ty));
+            false
+        });
+        for part in parts {
+            self.edit_object(part, (Change::Undeclared, Property::Any), Stored::Placed);
+        }
     }
 
     fn every_edit(
@@ -746,6 +767,9 @@ impl<'h> Solver<'h, '_> {
             self.record_intrinsic(owner, site, op.kind(), args);
         }
         match expr {
+            Expr::JsonParse(_) | Expr::JsonParseTyped { .. } | Expr::JsonParseWithReviver(..) => {
+                self.note_parsed(ty);
+            }
             Expr::ObjectAssign { target, sources } => {
                 for source in sources {
                     self.copy_properties(owner, site, target, source, Change::Value);

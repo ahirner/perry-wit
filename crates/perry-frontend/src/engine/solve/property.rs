@@ -26,6 +26,8 @@ pub(super) enum Change {
     Descriptor,
     Prototype,
     Integrity,
+    /// Parsed data can hold members that its type does not declare.
+    Undeclared,
 }
 
 pub(super) type Edit = (Change, Property);
@@ -53,7 +55,8 @@ impl Probe {
 
     pub(super) fn answered_by(self, (change, key): Edit, types: &TypeTable) -> bool {
         match (self, change) {
-            (Self::Member(_) | Self::Overwritten(_) | Self::Prototype, Change::Prototype) => true,
+            (Self::Member(_) | Self::Overwritten(_) | Self::Prototype, Change::Prototype)
+            | (Self::Member(_), Change::Undeclared) => true,
             (Self::Member(asked), Change::Value | Change::Descriptor)
             | (Self::Overwritten(asked), Change::Value | Change::Descriptor | Change::Absent)
             | (Self::Descriptor(asked), Change::Descriptor) => key.overlaps(asked, types),
@@ -235,11 +238,11 @@ impl Needs {
             Change::Value => key.extent(types),
             Change::Absent if !key.names_item(types) => 0,
             Change::Absent | Change::Descriptor | Change::Prototype => u32::MAX,
-            Change::Integrity => 0,
+            Change::Integrity | Change::Undeclared => 0,
         };
         let properties = match change {
             Change::Value => key.overlaps(Property::AnySymbol, types),
-            Change::Absent => false,
+            Change::Absent | Change::Undeclared => false,
             Change::Descriptor | Change::Prototype | Change::Integrity => true,
         };
         Self { length, properties }

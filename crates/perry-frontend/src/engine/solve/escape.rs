@@ -571,7 +571,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 _ => ty == Ty::DYNAMIC || kind.refers(),
             }
         });
-        !runs && (records.into_iter()).all(|record| self.copy_shape(reader, record).is_some())
+        !runs && (records.into_iter()).all(|record| self.shows_code(reader, record))
     }
 
     /// `expr` of type `ty` handed to dynamic code: its functions become function objects, and an
