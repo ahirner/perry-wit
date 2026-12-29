@@ -87,6 +87,7 @@ impl Step {
         if x.bits is Bypass {x} else { match self {
             Step::Graph(ty)=>Image{ty,bits:Bits::Graph(Box::new(x.bits))},
             Step::Float(ty)=>Image{ty,bits:x.bits.promote()},
+            Step::Integer(ty)=>Image{ty,bits:match x.bits {Bits::Float(n)=>Bits::Small(n), _=>Bits::Fault}},
             Step::View(ty)|Step::Wrap(ty)|Step::Extend(ty)=>Image{ty,..x},
             Step::Inject(i,ty)=>Image{ty,bits:Bits::Case(i,x.ty,Box::new(x.bits))},
             Step::Map{states,source,target,payload}=>Image{ty:target,bits:
@@ -100,9 +101,10 @@ impl Step {
 }
 impl Packing {
     pub closed spec fn admits(self,x:Image,target:TypeHandle)->bool {
-        &&& x.bits is Small || x.bits is Token || x.bits is Missing
+        &&& x.bits is Small || x.bits is Token || x.bits is Missing || self is RecoverInteger
         &&& match self {
             Packing::Alias=>x.ty==target,
+            Packing::RecoverInteger(m)=>x.ty==m.source && target==m.target && x.bits is Float,
             Packing::Dynamic=>true,
             Packing::Change{from,into,payload}=>{
                 &&& from.absent.le(into.absent)
@@ -122,9 +124,10 @@ impl Packing {
         }
     }
     pub closed spec fn recovers(self,x:Image,target:TypeHandle,z:Image)->bool {
-        &&& z.ty==target && z.bits.read()==x.bits
+        &&& z.ty==target && z.bits.read()==x.bits.read()
         &&& match self {
             Packing::Alias=>x==z,
+            Packing::RecoverInteger(_)=>z.bits is Small,
             Packing::Dynamic=>z.bits is Graph,
             Packing::Change{from,into,payload}=>if x.bits is Missing {z.bits==x.bits} else {match payload {
                 Payload::Inject{case,payload:b}=>z.bits matches Bits::Case(i,t,_) && i==case && t==b,
@@ -199,6 +202,7 @@ impl Movement {
         let b=t.present;
         match x {
             None=>f.absent.le(t.absent) ==> forall |p:Payload| !#[trigger] p.carries(l,r,a,b),
+            Some(Packing::RecoverInteger(_))=>false,
             Some(Packing::Dynamic)=>self.target==r.dynamic,
             Some(Packing::Change{from,into,payload})=>from==f && into==t && f.absent.le(t.absent) && payload.carries(l,r,a,b),
             _=>true,

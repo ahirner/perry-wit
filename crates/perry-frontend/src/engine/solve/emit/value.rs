@@ -140,7 +140,7 @@ impl Write for Builder<'_> {
             Step::Map {
                 target, payload, ..
             } => put(block, mir::OptionalMapOp::new(ctx, v, target, payload), ctx),
-            Step::Float(t) => cast(block, ctx, v, t),
+            Step::Float(t) | Step::Integer(t) => cast(block, ctx, v, t),
             Step::View(t) => put(block, mir::AggregateViewOp::new(ctx, v, t), ctx),
             Step::Wrap(t) => put(block, mir::WrapOp::with_type(ctx, v, t), ctx),
             Step::Inject(i, t) => {

@@ -201,7 +201,7 @@ impl Write for Mapping<'_, '_, '_> {
         let from = perry_mir::present_type(ctx, self.source);
         match op {
             Step::View(_) | Step::Extend(_) | Step::Wrap(_) => Ok(v),
-            Step::Float(t) => crate::numeric::cast_value(body, ctx, v, from, t),
+            Step::Float(t) | Step::Integer(t) => crate::numeric::cast_value(body, ctx, v, from, t),
             Step::Graph(_) => {
                 crate::json::encode(body, ctx, from, v, crate::runtime::Runtime::StdJsonBox)
                     .map(Carriers::Scalar)

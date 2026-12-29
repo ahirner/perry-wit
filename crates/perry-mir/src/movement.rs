@@ -28,6 +28,7 @@ pub enum Payload {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Packing {
     Alias,
+    RecoverInteger(Movement),
     Dynamic,
     Change {
         from: Carrier<TypeHandle>,
@@ -80,8 +81,15 @@ impl Movement {
         types: &RegisterTypes,
         access: &crate::site::Access<T>,
     ) -> Option<Packing> {
-        let _ = access;
-        self.packing(layouts, types)
+        if matches!(access, crate::site::Access::Direct)
+            && self.source == types.number
+            && self.target == types.integer
+            && self.source != self.target
+        {
+            Some(Packing::RecoverInteger(self))
+        } else {
+            self.packing(layouts, types)
+        }
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.preserves(*layouts,*types,out)))]
@@ -134,6 +142,7 @@ use std::marker::Sized as Operand;
 pub enum Step {
     Graph(TypeHandle),
     Float(TypeHandle),
+    Integer(TypeHandle),
     View(TypeHandle),
     Inject(usize, TypeHandle),
     Wrap(TypeHandle),
@@ -226,6 +235,9 @@ impl Packing {
     pub fn write<W: Write>(self, mut w: W, v: W::Value, target: TypeHandle) -> Option<W::Value> {
         #[cfg(verus_keep_ghost)]
         proof! { reveal_with_fuel(Bits::read,3); }
+        if let Self::RecoverInteger(_) = self {
+            return Some(w.apply(Step::Integer(target), v));
+        }
         let Self::Change {
             from,
             into,
