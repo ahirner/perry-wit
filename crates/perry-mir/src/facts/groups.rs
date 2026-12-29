@@ -76,8 +76,10 @@ impl Layouts {
     pub(super) fn require(&mut self, i: usize, peer: Position) -> Option<(usize, usize)> {
         let j = match peer {
             Position::Cell(k) => k,
-            Position::Environment(_) => return None,
+            Position::Environment(ty) => *self.environments.entry(ty).or_insert(i),
         };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! { old(self).rewrite(*self,|x:usize|x); }
         let a = self.compress(i);
         let b = self.compress(j);
         if a == b {

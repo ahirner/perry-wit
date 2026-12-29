@@ -254,6 +254,25 @@ export function run(seed: number) {
 }
 
 #[test]
+fn erased_environments_keep_their_numeric_layout() -> Result<()> {
+    let mut guest = Instance::compile(
+        "package test:environments; world boundary { export run: func() -> f64; }",
+        r#"
+function pair() {
+    let n = 1;
+    return {set: (x: number) => n = x, read: () => n};
+}
+export function run() {
+    let a = pair(), b = pair();
+    a.set(2147483650);
+    return a.read() + b.read();
+}
+"#,
+    )?;
+    guest.check("run", (), &2147483651.0)
+}
+
+#[test]
 fn nested_copies_preserve_direction_and_object_identity() -> Result<()> {
     boundary!(
         r#"
