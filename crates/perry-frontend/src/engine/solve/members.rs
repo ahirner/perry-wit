@@ -621,12 +621,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.make_dynamic(stripped);
         }
         if let Some(ty) = self.member_type(s.inst, site, stripped, property, class)? {
-            if ty != Ty::DYNAMIC
-                && matches!(
-                    self.read_record(s.inst, object, stripped, property),
-                    Read::Supplied
-                )
-            {
+            if matches!(
+                self.read_record(s.inst, object, stripped, property),
+                Read::Supplied
+            ) {
                 self.box_receiver(s.inst, stripped, property);
                 self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
                 return Ok(Ty::DYNAMIC);

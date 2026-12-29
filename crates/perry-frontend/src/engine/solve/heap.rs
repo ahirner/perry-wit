@@ -320,7 +320,7 @@ impl<'h> Solver<'h, '_> {
         self.facts.publish(Reach::Dynamic, edit);
         self.reshape_dynamic(Needs::of_dynamic(edit, self.types));
         let store = (edit, stored.ty());
-        if store.1 == Ty::DYNAMIC || self.heap.stores.contains(&store) {
+        if self.heap.stores.contains(&store) {
             return;
         }
         self.heap.stores.push(store);
@@ -369,7 +369,7 @@ impl<'h> Solver<'h, '_> {
             Change::Absent => Ty::VOID,
             _ => return,
         };
-        if change == Change::Value && (key, value) != (Property::Any, Ty::DYNAMIC) {
+        if change == Change::Value {
             if key.overlaps(Property::Element, self.types) {
                 self.push_element(object, value);
             }
