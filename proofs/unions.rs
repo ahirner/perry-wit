@@ -16,8 +16,11 @@ impl TypeTable {
     spec fn accepts_atom(&self,s:Seq<Ty>,a:Ty) -> bool {
         exists |j:int| 0<=j<s.len() && self.admits_type(a,#[trigger] s[j])
     }
-    pub(crate) closed spec fn accepts(&self,wide:Ty,s:Seq<Ty>)->bool {
-        forall |i:int| 0<=i<s.len() ==> self.accepts_atom(self.atoms(wide),#[trigger] s[i])
+    pub(crate) open spec fn accepts(&self,wide:Ty,s:Seq<Ty>)->bool {
+        self.admits_set(wide,s.to_set())
+    }
+    pub(crate) closed spec fn admits_set(&self,wide:Ty,s:Set<Ty>)->bool {
+        forall |a| #[trigger] s.contains(a) ==> self.accepts_atom(self.atoms(wide),a)
     }
 }
 impl crate::adapters::TypeData {

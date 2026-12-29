@@ -103,6 +103,12 @@ A type denotes a set of possible values. Inclusion orders these sets. Joining ob
 A machine representation covers a set when every member has a valid encoding in that representation. An unguarded operation requires the same interpretation for all covered inputs. Widening may enlarge a set, and must preserve every previous observation. A representation decision on the enlarged set must cover the enlargement. If there is no such common specialized operation, use the general representation or guard the operation. A source declaration describes a requested view. It supplies no observation of a guest computation.
 
 
+### Writes through aliases
+
+For each register or result, consider every receiver identity in the row. For each write to that identity, the selected position must exist and its declared type must cover every alternative of the source register. Arrays admit element writes, tuples admit their declared indices and records admit their declared fields. This condition quantifies over the closed graph, so it includes writes in callees and through aliases that arrived after a read.
+
+A fixed layout survives exactly when it passes this check. On failure, storage becomes general, a requested guest access requires a guard and the WIT adapter must validate the result. Losing the layout does not change object identity or insert a conversion at an assertion.
+
 ### Disjunction and storage
 
 A row denotes a finite set of alternatives. Each alternative retains its origin and an immutable type ID. A type join takes set union and removes duplicate IDs. It never needs to unfold a recursive type. The common bound used for storage can be less precise than that set. It keeps a class, a refinement that agrees across all present values, null and undefined flags, and a separate missing-property flag. Changing the object reached by a reference does not change this order.

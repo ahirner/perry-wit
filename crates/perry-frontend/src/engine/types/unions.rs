@@ -63,10 +63,11 @@ impl TypeTable {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.accepts(wide,inputs@)))]
-    pub(super) fn covers(&self, wide: Ty, inputs: &[Ty]) -> bool {
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant forall |j:int| 0<=j<i ==> self.accepts_atom(self.atoms(wide),#[trigger] inputs@[j])))]
+    pub(crate) fn covers(&self, wide: Ty, inputs: &[Ty]) -> bool {
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.accepts(wide,inputs@.take(i as int))))]
         for i in 0..inputs.len() {
             if !self.admits(wide, inputs[i]) {
+                proof_decl! { assert(inputs@.to_set().contains(inputs@[i as int])); }
                 return false;
             }
         }

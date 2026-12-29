@@ -2,6 +2,11 @@ use crate::domain::Values;
 verus! {
 broadcast use {vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_push_map_commute, Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_take_len};
 impl TypeTable {
+    pub(crate) open spec fn general(self,n:Need,d:Decision)->Decision {
+        Decision{ storage:crate::Carrier{present:Storage::Typed(self.registers.dynamic),absent:d.storage.absent},
+            access:match n { Need::Guest(t)=>Access::Guard(t),_=>d.access } }
+    }
+
     pub(crate) closed spec fn scalar(&self,p:Primitive)->pliron::r#type::TypeHandle {
         let m=self.registers;
         match p {

@@ -92,12 +92,45 @@ pub(super) open spec fn arm(f:Fact)->Ty {
             match v[0] {Fact::Publish(_,Datum::Value(x))=>Evidence::One(x),_=>Evidence::Mixed}
         } else {Evidence::Mixed}
     }
+pub(super) open spec fn safe(log:Row,i:Slot,t:&TypeTable,shape:Storage)->bool {
+    forall |v:Value,w:Access| #[trigger] published(log,i).contains(Fact::Publish(i,Datum::Value(v)))
+        && #[trigger] log.contains(Fact::Site(w)) && w.port is Write && crate::member::identity(v)==Some(w.object)
+        ==> covers_write(log,t,shape,w)
+}
+pub(super) open spec fn published(log:Row,i:Slot)->Row {
+    log.filter(|f:Fact|f matches Fact::Publish(j,_) && j==i)
+}
+spec fn valid_origin(log:Row,a:Fact,t:&TypeTable,shape:Storage)->bool {
+    a matches Fact::Publish(_,Datum::Value(v)) ==> (crate::member::identity(v) matches Some(o) ==>
+        permits(log,o,t,shape))
+}
+pub(super) open spec fn covers_write(log:Row,t:&TypeTable,shape:Storage,w:Access)->bool {
+    use crate::property::{Selector,Part,Property};
+    let fits=|ty:Ty| exists |s:Seq<Ty>| s.to_set()==alternatives(log,w.at(),t) && #[trigger] t.accepts(ty,s);
+    match shape {
+        Storage::Array(e)=>w.property matches Selector::Member(Part::Data,Property::Item(_) | Property::Element) && fits(e),
+        Storage::Tuple(r)=>w.property matches Selector::Member(Part::Data,Property::Item(j)) &&
+            j<t.members(r).len() && fits(t.members(r)[j as int]),
+        Storage::Record(p)=>exists |f:crate::ObjectProp| #[trigger] t.data.props(p).contains(f) &&
+            w.property==Selector::Member(Part::Data,Property::Field(f.name)) && fits(f.ty),
+        _=>true,
+    }
+}
+spec fn writes(log:Row,o:Object)->Row {
+    log.filter(|f:Fact| f matches Fact::Site(w) && w.port is Write && w.object==o)
+}
+spec fn permits(log:Row,o:Object,t:&TypeTable,shape:Storage)->bool {
+    forall |w:Access| #[trigger] log.contains(Fact::Site(w)) && w.port is Write && w.object==o ==> covers_write(log,t,shape,w)
+}
+pub(super) open spec fn alternatives(log:Row,i:Slot,t:&TypeTable)->Set<Ty> {
+    t.data.flatten(published(log,i).map_values(|f:Fact|arm(f)))
+}
 impl Index {
     pub(super) open spec fn published(self,i:Slot)->Row {
-        self@.filter(|f:Fact|f matches Fact::Publish(j,_) && j==i)
+        published(self@,i)
     }
     pub(super) open spec fn alternatives(self,i:Slot,t:&TypeTable)->Set<Ty> {
-        t.data.flatten(self.published(i).map_values(|f:Fact|arm(f)))
+        alternatives(self@,i,t)
     }
 
     pub(super) closed spec fn valid(self,t:&TypeTable)->bool {

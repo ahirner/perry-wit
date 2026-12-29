@@ -8,8 +8,7 @@ use super::{
 };
 
 use crate::engine::relation::Place;
-use crate::engine::types::{InstanceId, Need, Ty, TyKind, TypeTable};
-use crate::engine::types::{Site, Storage};
+use crate::engine::types::{Decision, InstanceId, Need, Site, Storage, Ty, TyKind, TypeTable};
 use perry_mir::{Carrier, worklist::Worklist};
 use pliron::r#type::TypeHandle;
 
@@ -115,6 +114,31 @@ impl Transfer {
         self.index.collect(slot, t, arms)
     }
 
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),
+        ensures final(self).valid(t),
+            out.0==crate::index::evidence(old(self).index.published(slot)),
+            selected(final(self).index@,slot,t,need,free@,out.1,out.2),
+            old(self).index@==final(self).index@,old(self).readers==final(self).readers,
+            old(self).observing==final(self).observing,old(self).ready==final(self).ready
+    ))]
+    fn select(
+        &mut self,
+        slot: Slot,
+        t: &TypeTable,
+        need: Need,
+        free: &[bool],
+        arms: &mut Vec<Ty>,
+    ) -> (Evidence, Decision, bool) {
+        let value = self.index.collect(slot, t, arms);
+        let mut d = t.decide(arms, need, free);
+        proof_decl! { assert(t.decided(arms@,need,free@,d)); }
+        let kept = self.index.supports(slot, t, &d.storage.present, arms);
+        if !kept {
+            d = t.generalize(need, d);
+        }
+        (value, d, kept)
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(d.types),d.ready(),forall |s| render.requires((s,)),
         ensures match out {
             Ok(v)=>old(self).handoff(*final(self),d,free@,layouts(render),v@) && v@.len()==d.frames.items@.len(),
@@ -144,24 +168,26 @@ impl Transfer {
             let mut registers = Vec::with_capacity(requests.len());
             #[cfg_attr(verus_keep_ghost,verus_spec(invariant
                 render==f,old(self).handoff(*self,d,free@,lay,plans@),
-                self.planned(owner,requests@.take(j as int),t,free@,lay,registers@),registers@.len()==j
+                old(self).planned(owner,requests@.take(j as int),t,free@,lay,registers@),registers@.len()==j
             ))]
             for j in 0..requests.len() {
                 let at = owner.local(j as u32);
-                self.index.collect(at, t, &mut arms);
                 let req = requests[j];
                 let need = if req == Ty::OPEN {
                     Need::Store
                 } else {
                     Need::Guest(req)
                 };
-                let decision = t.decide(&arms, need, free);
-                proof_decl! { assert(t.decided(arms@,need,free@,decision));
-                    assert(self.covers_writes(at,t,decision.storage.present)); }
-                registers.push(Site {
+                let (_, decision, _kept) = self.select(at, t, need, free, &mut arms);
+                proof_decl! {
+                    assert(self.covers_writes(at,t,decision.storage.present));
+                }
+                let site = Site {
                     storage: render(decision.storage)?,
                     access: decision.access,
-                });
+                };
+                proof_decl! { assert(chooses(self.index@,at,t,need,free@,lay,site,_kept)); }
+                registers.push(site);
             }
             let contract = summary.contract;
             let slot = owner.resolve(Place::Result);
@@ -170,14 +196,15 @@ impl Transfer {
                 None => Need::Store,
             };
 
-            let value = self.index.collect(slot, t, &mut arms);
-            let result = t.decide(&arms, need, free);
-            proof_decl! { assert(t.decided(arms@,need,free@,result));
-                assert(self.covers_writes(slot,t,result.storage.present)); }
+            let (value, result, kept) = self.select(slot, t, need, free, &mut arms);
+            proof_decl! {
+                assert(self.covers_writes(slot,t,result.storage.present));
+            }
             let result = Site {
                 storage: render(result.storage)?,
                 access: result.access,
             };
+            proof_decl! { assert(chooses(self.index@,slot,t,need,free@,lay,result,kept)); }
             let boundary = match contract {
                 None => None,
                 Some(c) => {
@@ -193,7 +220,7 @@ impl Transfer {
                     };
                     Some((
                         c.params,
-                        if same {
+                        if kept && same {
                             Conversion::Identity
                         } else {
                             Conversion::Adapt
@@ -206,7 +233,7 @@ impl Transfer {
                 result,
                 boundary,
             });
-            proof_decl! {assert(self.delivered(i as int,d,free@,lay,plans@[i as int]));}
+            proof_decl! {assert(old(self).delivered(i as int,d,free@,lay,plans@[i as int]));}
         }
         Ok(plans)
     }

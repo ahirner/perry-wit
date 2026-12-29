@@ -136,7 +136,11 @@ fn list_validation_uses_the_returned_alias_after_wrapper_writes() {
         assert_eq!(out.result.access, Access::Validate(list));
         assert_eq!(
             out.result.storage,
-            perry_mir::SignatureType::NumberArray.canonical(&ctx)
+            if direct {
+                perry_mir::SignatureType::NumberArray.canonical(&ctx)
+            } else {
+                perry_mir::SignatureType::Json.canonical(&ctx)
+            }
         );
         assert_eq!(
             matches!(out.boundary, Some((_, Conversion::Identity))),
@@ -160,6 +164,8 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
             record person { first-name: option<string> }
             export same: func(x: person) -> person;
             export read: func(x: person) -> option<string>;
+            export mutate: func(x: person) -> person;
+            export position: func(x: tuple<f64,string>) -> tuple<f64,string>;
         }
     "#,
         )
@@ -171,6 +177,9 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
         export function same(x: any) { return x; }
         function declared(x: number) { return same(x).firstName; }
         export function read(x: any) { return declared(x); }
+        function change(p: any) { p.firstName = 1; }
+        export function mutate(x: any) { change(same(x)); return x; }
+        export function position(x: any) { x[0] = x[1]; return x; }
     "#;
     let files = Default::default();
     let input =
@@ -185,7 +194,16 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
     let kernel::Closure::Specialized(results) = program.close(&mut graph).unwrap() else {
         panic!()
     };
-    assert_eq!(roots.len(), 2);
+    assert_eq!(roots.len(), 4);
+    for changed in &results[3..=4] {
+        assert_eq!(
+            changed.result.storage,
+            perry_mir::SignatureType::Json.canonical(&ctx)
+        );
+        assert_eq!(changed.registers[0].storage, changed.result.storage);
+        assert!(matches!(changed.result.access, Access::Validate(_)));
+        assert!(matches!(changed.boundary, Some((_, Conversion::Adapt))));
+    }
     let record = &results[1];
     let (params, Conversion::Identity) = record.boundary.as_ref().unwrap() else {
         panic!()

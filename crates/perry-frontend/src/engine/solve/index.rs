@@ -1,4 +1,5 @@
 use super::fact::Datum;
+use super::property::{Part, Provenance};
 use super::{
     HashMap, Idx, Slot,
     agenda::Agenda,
@@ -7,7 +8,7 @@ use super::{
     member::{Access, Object, Port},
     property::{Property, Selector, Value},
 };
-use crate::engine::types::{Ty, TypeTable, extend_types};
+use crate::engine::types::{Storage, Ty, TypeTable, extend_types};
 
 type Bucket = ((u32, u32), u64);
 type Positions = HashMap<Bucket, Offsets>;
@@ -258,6 +259,129 @@ impl Index {
         one
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).valid(t),w.port is Write,
+        ensures final(self).valid(t),old(self)@==final(self)@,out==covers_write(old(self)@,t,*shape,w)))]
+    fn fits(&mut self, w: Access, t: &TypeTable, shape: &Storage, values: &mut Vec<Ty>) -> bool {
+        let Port::Write(source) = w.port else {
+            unreachable!()
+        };
+        self.collect(source, t, values);
+        match (shape, w.property) {
+            (
+                Storage::Array(e),
+                Selector::Member(Part::Data, Property::Item(_) | Property::Element),
+            ) => t.covers(*e, values),
+            (Storage::Tuple(r), Selector::Member(Part::Data, Property::Item(j))) => {
+                let fields = t.ty_slice(*r);
+                (j as usize) < fields.len() && t.covers(fields[j as usize], values)
+            }
+            (Storage::Record(p), Selector::Member(Part::Data, Property::Field(key))) => {
+                let fields = t.object_slice(*p);
+                #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+                    forall |j:int| 0<=j<k && (#[trigger] fields@[j]).name==key ==> !t.accepts(fields@[j].ty,values@)
+                ))]
+                for k in 0..fields.len() {
+                    let f = fields[k];
+                    if f.name == key && t.covers(f.ty, values) {
+                        return true;
+                    }
+                }
+                false
+            }
+            (Storage::Record(_) | Storage::Tuple(_) | Storage::Array(_), _) => false,
+            _ => true,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),
+        ensures final(self).valid(t),old(self)@==final(self)@,out==permits(old(self)@,o,t,*shape)))]
+    fn permits_layout(
+        &mut self,
+        o: Object,
+        t: &TypeTable,
+        shape: &Storage,
+        values: &mut Vec<Ty>,
+    ) -> bool {
+        let key = match o {
+            Object::Local(id) => (id.0, MEMBERS + 1),
+            Object::Exposed => ((0, 0), EXPOSED + 1),
+        };
+        let n = lookup(&self.positions, key).len();
+        proof_decl! {
+            let ghost row=writes(old(self)@,o);
+            let ghost ix=offsets(self.positions@,key);
+            assert(index(t,self@,key,ix));
+            assert((|a:Fact|a.posts(t,key)) =~= (|a:Fact|a matches Fact::Site(w) && w.port is Write && w.object==o));
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+            self.valid(t),self@==old(self)@,n==row.len(),
+            forall |i:int| 0<=i<j ==> ((#[trigger] row[i]) matches Fact::Site(w) ==> covers_write(old(self)@,t,*shape,w))
+        ))]
+        for j in 0..n {
+            proof_decl! {
+                let ghost indices=offsets(self.positions@,key);
+                assert(index(t,self@,key,indices));
+                self@.lemma_filter_contains_rev(|a:Fact|a.posts(t,key),row[j as int]);
+            }
+            let at = lookup(&self.positions, key)[j];
+            let Fact::Site(w) = self.entries.read(at) else {
+                unreachable!()
+            };
+            if !self.fits(w, t, shape, values) {
+                return false;
+            }
+        }
+        proof_decl! {
+            assert forall |w:Access| #[trigger] self@.contains(Fact::Site(w)) && w.port is Write && w.object==o
+                implies covers_write(self@,t,*shape,w) by {
+                self@.lemma_filter_contains(|a:Fact|a.posts(t,key),self@.index_of(Fact::Site(w)));
+                let k=row.index_of(Fact::Site(w));
+            }
+        }
+        true
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).valid(t),
+        ensures final(self).valid(t), old(self)@==final(self)@, out==safe(old(self)@,slot,t,*shape)))]
+    pub(super) fn supports(
+        &mut self,
+        slot: Slot,
+        t: &TypeTable,
+        shape: &Storage,
+        values: &mut Vec<Ty>,
+    ) -> bool {
+        if !matches!(
+            shape,
+            Storage::Array(_) | Storage::Record(_) | Storage::Tuple(_)
+        ) {
+            return true;
+        }
+        let key = (slot.0, 0);
+        let n = lookup(&self.positions, key).len();
+        proof_decl! { let ghost row=self.published(slot); self.column_order(t,slot,offsets(self.positions@,key)); }
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+            self.valid(t),self@==old(self)@,n==row.len(),
+            forall |i:int| 0<=i<j ==> valid_origin(old(self)@,#[trigger] row[i],t,*shape)
+        ))]
+        for j in 0..n {
+            proof_decl! {
+                self.column_order(t,slot,offsets(self.positions@,key));
+                self@.lemma_filter_contains_rev(|f:Fact|f matches Fact::Publish(r,_) && r==slot,row[j as int]);
+            }
+            let at = lookup(&self.positions, key)[j];
+            if let Fact::Publish(_, Datum::Value(v)) = self.entries.read(at) {
+                let o = match v.origin {
+                    Provenance::Object(id) => Object::Local(id),
+                    Provenance::Open => Object::Exposed,
+                    _ => continue,
+                };
+                if !self.permits_layout(o, t, shape, values) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
     #[cfg(test)]
     pub(super) fn column(&self, i: Slot, side: u64) -> impl Iterator<Item = Fact> + '_ {
         lookup(&self.positions, (i.0, side))

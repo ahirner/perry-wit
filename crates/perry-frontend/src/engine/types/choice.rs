@@ -31,6 +31,15 @@ pub(crate) enum Need {
 }
 
 impl TypeTable {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==self.general(need,d)))]
+    pub(crate) fn generalize(&self, need: Need, mut d: Decision) -> Decision {
+        d.storage.present = Storage::Typed(self.registers.dynamic);
+        if let Need::Guest(request) = need {
+            d.access = Access::Guard(request);
+        }
+        d
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.scalar(p)))]
     pub(crate) fn primitive(&self, p: Primitive) -> pliron::r#type::TypeHandle {
         match p {
