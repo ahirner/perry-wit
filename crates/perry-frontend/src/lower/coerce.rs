@@ -53,6 +53,13 @@ pub(super) fn kind(ctx: &Context, value: Value) -> Result<Kind> {
         .ok_or_else(|| Diagnostic::unsupported("unsupported value type in expression"))
 }
 
+/// Which side of a WIT boundary receives a value. Only the guest can observe the order of keys.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Side {
+    Host,
+    Guest,
+}
+
 impl<'s> FunctionBuilder<'s, '_> {
     /// Exact integer fields and assignments expose their values as source BigInts.
     pub(super) fn bigint_view(&mut self, ctx: &mut Context, value: Value) -> Value {
@@ -394,7 +401,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         value: Value,
         target: TypeHandle,
-        convert: fn(&mut Self, &mut Context, Value, TypeHandle) -> Result<Value>,
+        convert: impl Fn(&mut Self, &mut Context, Value, TypeHandle) -> Result<Value>,
     ) -> Result<Value> {
         let Some(states) = absence(ctx, target) else {
             let value = self.defined(ctx, value)?;
@@ -436,6 +443,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         value: Value,
         target: TypeHandle,
+        side: Side,
     ) -> Result<Value> {
         let ty = value.get_type(ctx);
         if perry_mir::can_widen(ctx, ty, target) {
@@ -451,7 +459,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let converted = self.collect_items(
                 ctx,
                 Input::Array(value, Holes::Dense),
-                |b, ctx, item, _, _| b.boundary_fit(ctx, item, to).map(ArrayOutput::Item),
+                |b, ctx, item, _, _| b.boundary_fit(ctx, item, to, side).map(ArrayOutput::Item),
             )?;
             return self.fit(ctx, converted, target);
         }
@@ -466,7 +474,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let mut items = Vec::with_capacity(slots.len());
             for (slot, _) in &slots {
                 let item = self.record_field(ctx, value, slot)?;
-                items.push(self.boundary_fit(ctx, item, element)?);
+                items.push(self.boundary_fit(ctx, item, element, side)?);
             }
             let converted = self.emit_value(ArrayNewOp::new(ctx, element, items), ctx);
             return self.fit(ctx, converted, target);
@@ -484,7 +492,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             for (index, (_, slot)) in slots.into_iter().enumerate() {
                 let index = self.number(ctx, index as f64);
                 let item = self.array_value(ctx, value, index)?;
-                items.push(self.boundary_fit(ctx, item, slot)?);
+                items.push(self.boundary_fit(ctx, item, slot, side)?);
             }
             let converted = self.emit_value(AllocOp::new(ctx, record, items), ctx);
             return self.fit(ctx, converted, target);
@@ -492,10 +500,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         // An absent dynamic value is the dynamic value `undefined`, which converts as one.
         if optional_value(ctx, ty).is_some_and(|payload| payload.deref(ctx).is::<JsonType>()) {
             let boxed = self.box_json(ctx, value)?;
-            return self.boundary_fit(ctx, boxed, target);
+            return self.boundary_fit(ctx, boxed, target, side);
         }
         if optional_value(ctx, ty).is_some() && present_type(ctx, ty) != wanted {
-            return self.fit_present(ctx, value, target, Self::boundary_fit);
+            return self.fit_present(ctx, value, target, |b, ctx, value, target| {
+                b.boundary_fit(ctx, value, target, side)
+            });
         }
         if ty.deref(ctx).is::<JsonType>() && ty != target {
             if target.deref(ctx).is::<BytesType>()
@@ -518,14 +528,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                     nullish,
                     |b, ctx| b.absent_literal(ctx, states.prefer_null(), Some(target)),
                     |b, ctx| {
-                        let present = b.boundary_fit(ctx, value, payload)?;
+                        let present = b.boundary_fit(ctx, value, payload, side)?;
                         b.fit(ctx, present, target)
                     },
                 );
             }
             if let Some(parts) = self.dynamic_parts(ctx, target)? {
                 let decoded = self.decode_json(ctx, value, parts)?;
-                return self.boundary_fit(ctx, decoded, target);
+                return self.boundary_fit(ctx, decoded, target, side);
             }
             if matches!(Kind::of(ctx, target), Some(Kind::Array | Kind::Record)) {
                 return self.decode_json(ctx, value, target);
@@ -543,10 +553,16 @@ impl<'s> FunctionBuilder<'s, '_> {
         if ty != target
             && let Some(record) = record_projection(ctx, ty, wanted)
         {
-            let record = self.copy_record(ctx, value, record, Self::boundary_fit)?;
-            return self.fit(ctx, record, target);
+            let kind = record.deref(ctx).kind();
+            let copy = self.copy_record(ctx, value, record, |b, ctx, value, target| {
+                b.boundary_fit(ctx, value, target, side)
+            })?;
+            if side == Side::Guest && kind == RecordKind::Object {
+                self.intrinsic_void(ctx, VoidIntrinsic::JsonSpread, vec![copy, value]);
+            }
+            return self.fit(ctx, copy, target);
         }
-        if let Some(converted) = self.boundary_alternative(ctx, value, wanted)? {
+        if let Some(converted) = self.boundary_alternative(ctx, value, wanted, side)? {
             return self.fit(ctx, converted, target);
         }
         if ty != wanted
@@ -556,7 +572,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         {
             let cases = perry_mir::variant_cases(ctx, ty).to_diag(ctx)?;
             let tag = self.emit_value(perry_mir::VariantTagOp::new(ctx, value), ctx);
-            let converted = self.boundary_variant(ctx, value, tag, &cases, wanted)?;
+            let converted = self.boundary_variant(ctx, value, tag, &cases, wanted, side)?;
             return self.fit(ctx, converted, target);
         }
         self.fit(ctx, value, target)
@@ -569,6 +585,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         value: Value,
         wanted: TypeHandle,
+        side: Side,
     ) -> Result<Option<Value>> {
         use crate::lower::value_unions::is_value_union;
         let ty = value.get_type(ctx);
@@ -590,9 +607,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         if union == ty {
             let payload =
                 self.emit_value(perry_mir::VariantPayloadOp::new(ctx, value, payload), ctx);
-            return self.boundary_fit(ctx, payload, wanted).map(Some);
+            return self.boundary_fit(ctx, payload, wanted, side).map(Some);
         }
-        let payload = self.boundary_fit(ctx, value, payload)?;
+        let payload = self.boundary_fit(ctx, value, payload, side)?;
         let case = perry_mir::VariantNewOp::new(ctx, wanted, tag, Some(payload));
         Ok(Some(self.emit_value(case, ctx)))
     }
@@ -604,6 +621,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         tag: Value,
         cases: &[(String, Option<TypeHandle>)],
         target: TypeHandle,
+        side: Side,
     ) -> Result<Value> {
         let Some(((name, payload), rest)) = cases.split_first() else {
             return self.fit(ctx, value, target);
@@ -617,7 +635,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 (Some(payload), Some(wanted)) => {
                     let payload =
                         b.emit_value(perry_mir::VariantPayloadOp::new(ctx, value, payload), ctx);
-                    Some(b.boundary_fit(ctx, payload, wanted)?)
+                    Some(b.boundary_fit(ctx, payload, wanted, side)?)
                 }
                 _ => None,
             };
@@ -630,7 +648,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let name = self.string(ctx, name);
         let matches = self.compare(ctx, CompareKind::Eq, tag, name);
         self.choose(ctx, target, matches, convert, |b, ctx| {
-            b.boundary_variant(ctx, value, tag, rest, target)
+            b.boundary_variant(ctx, value, tag, rest, target, side)
         })
     }
 

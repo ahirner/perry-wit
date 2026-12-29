@@ -88,7 +88,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let target = target.try_map(|id| self.signatures.solved.instance(id))?;
         if let Target::Function(signature) = target {
             for (arg, param) in args.iter_mut().zip(&signature.params) {
-                *arg = self.boundary_fit(ctx, *arg, param.binding.carrier)?;
+                *arg = self.boundary_fit(ctx, *arg, param.binding.carrier, Side::Guest)?;
             }
         }
         let result = match target {
@@ -139,7 +139,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     } else {
                         value
                     };
-                    self.boundary_fit(ctx, value, binding.carrier)?
+                    self.boundary_fit(ctx, value, binding.carrier, Side::Host)?
                 },
             ),
             _ => bail_diag!(

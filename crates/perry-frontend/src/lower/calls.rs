@@ -711,7 +711,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(self.emit_value(ConcatOp::from_sources(ctx, vec![value]), ctx));
         }
         if let Some(record) = perry_mir::typed::<RecordType>(ctx, ty) {
-            return self.copy_record(ctx, value, record, Self::fit);
+            let copy = self.copy_record(ctx, value, record, Self::fit)?;
+            if record.deref(ctx).kind() == RecordKind::Object {
+                self.intrinsic_void(ctx, VoidIntrinsic::JsonSpread, vec![copy, value]);
+            }
+            return Ok(copy);
         }
         let kind = kind(ctx, value)?;
         if let Some(ops) = kind.typed_array() {

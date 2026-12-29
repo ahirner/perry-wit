@@ -172,7 +172,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let wrapped = perry_mir::OptionalType::get_with(ctx, actual, states).into();
                 self.emit_value(WrapOp::with_type(ctx, value, wrapped), ctx)
             } else {
-                self.boundary_fit(ctx, value, host)?
+                self.boundary_fit(ctx, value, host, Side::Host)?
             };
             values.push(value);
         }
@@ -233,7 +233,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let (Some(raw), Some(guest)) = (raw, guest) else {
             return Ok(raw);
         };
-        self.boundary_fit(ctx, raw, guest).map(Some)
+        self.boundary_fit(ctx, raw, guest, Side::Guest).map(Some)
     }
 
     fn resource_result(

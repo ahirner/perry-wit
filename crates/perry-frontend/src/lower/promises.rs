@@ -223,7 +223,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 let awaited = b.emit_value(AwaitOp::new(ctx, arg).to_diag(ctx)?, ctx);
                 let fitted = match action {
-                    Adoption::Import => b.boundary_fit(ctx, awaited, target)?,
+                    Adoption::Import => b.boundary_fit(ctx, awaited, target, Side::Guest)?,
                     _ => b.fit(ctx, awaited, target)?,
                 };
                 b.emit(ReturnOp::new(ctx, vec![fitted]), ctx);
