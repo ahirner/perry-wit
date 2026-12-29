@@ -228,45 +228,16 @@ proof fn trace(p:Row,t:&TypeTable,q:Query,x:Node)
 spec fn complete(p:Row,t:&TypeTable,k:TyKind,xs:Row)->bool {
     &&& k is RecordLiteral || k is ListLiteral
     &&& xs.all(|a:Fact|plain(p,t,k,a))
-    &&& forall |n| #[trigger] initializes(t,k,Some(n)) ==> assigned(xs,n)
+    &&& forall |n| #[trigger] initializes(t,k,Some(n)) ==> terms(p,t,xs,Some(n))!=Set::empty()
 }
 impl Initial {
     spec fn accumulated(self,p:Row,t:&TypeTable,k:TyKind,xs:Row)->bool {
         &&& xs.all(|a:Fact|plain(p,t,k,a))
         &&& match self {
-            Initial::List(v)=>k is ListLiteral && ordered(v@) && v@.to_set().to_iset()==terms(p,t,xs,None),
+            Initial::List(v)=>k is ListLiteral && ordered(v@) && v@.to_set()==terms(p,t,xs,None),
             Initial::Record(r)=>k is RecordLiteral && r.valid() && forall |n| #[trigger] r.has(n)==initializes(t,k,Some(n)) && r.values(n)==terms(p,t,xs,Some(n)),
         }
     }
-}
-spec fn assigned(xs:Row,n:crate::NameId)->bool {
-    exists |w:Access| #[trigger] xs.contains(Fact::Site(w)) && writes_cell(Fact::Site(w),Some(n))
-}
-proof fn append_terms(p:Row,t:&TypeTable,xs:Row,w:Access,cell:Option<crate::NameId>)
-    requires writes_cell(Fact::Site(w),cell)
-    ensures forall |n| #[trigger] terms(p,t,xs.push(Fact::Site(w)),n) ==
-        if cell==n {terms(p,t,xs,n).union(alternatives(p,w.at(),t).to_iset())} else {terms(p,t,xs,n)}
-{
-    assert forall |n| #[trigger] terms(p,t,xs.push(Fact::Site(w)),n) =~=
-        if cell==n {terms(p,t,xs,n).union(alternatives(p,w.at(),t).to_iset())} else {terms(p,t,xs,n)} by {
-        let ys=xs.push(Fact::Site(w));
-        assert(ys.contains(Fact::Site(w)));
-        assert forall |u:Access| #[trigger] xs.contains(Fact::Site(u)) implies ys.contains(Fact::Site(u)) by {}
-        assert forall |v| #[trigger] terms(p,t,ys,n).contains(v) ==
-            (terms(p,t,xs,n).contains(v) || (cell==n && alternatives(p,w.at(),t).contains(v))) by {}
-    }
-}
-proof fn inhabited(p:Row,t:&TypeTable,k:TyKind,xs:Row,n:crate::NameId)
-    requires xs.all(|a:Fact|plain(p,t,k,a))
-    ensures assigned(xs,n)==(terms(p,t,xs,Some(n))!=ISet::<Ty>::empty())
-{
-    if assigned(xs,n) {
-        let w=choose |w:Access| #[trigger] xs.contains(Fact::Site(w)) && writes_cell(Fact::Site(w),Some(n));
-        assert(plain(p,t,k,xs[xs.index_of(Fact::Site(w))]));
-        let ys=alternatives(p,w.at(),t);
-        vstd::set_lib::lemma_set_empty_equivalency_len(ys);
-        assert(terms(p,t,xs,Some(n)).contains(choose |y| ys.contains(y)));
-    } else {assert(terms(p,t,xs,Some(n)) =~= ISet::<Ty>::empty());}
 }
 spec fn writers(p:Row,o:Object)->Row {
     p.filter(|f:Fact| f matches Fact::Site(w) && w.port is Write && w.object==o)
@@ -295,13 +266,15 @@ spec fn plain(p:Row,t:&TypeTable,k:crate::TyKind,a:Fact)->bool {
     &&& exists |n| #[trigger] writes_cell(a,n) && initializes(t,k,n)
     &&& a matches Fact::Site(w) && data(p,w.at()) && alternatives(p,w.at(),t).len()>0
 }
-spec fn terms(p:Row,t:&TypeTable,xs:Row,n:Option<crate::NameId>)->ISet<Ty> {
-    ISet::new(|v:Ty| exists |w:Access| #[trigger] xs.contains(Fact::Site(w)) &&
-        writes_cell(Fact::Site(w),n) && alternatives(p,w.at(),t).contains(v))
+spec fn terms(p:Row,t:&TypeTable,xs:Row,n:Option<crate::NameId>)->Set<Ty> {
+    xs.map_values(|f:Fact| match f {
+        Fact::Site(w) if writes_cell(f,n)=>alternatives(p,w.at(),t),
+        _=>Set::empty(),
+    }).to_set().flatten()
 }
 spec fn projected(p:Row,t:&TypeTable,k:crate::TyKind,xs:Row,s:Storage)->bool {
     s matches Storage::Composite(b) && match *b {
-        crate::choice::Body::List(v)=>k is ListLiteral && v@.to_set().to_iset()==terms(p,t,xs,None),
+        crate::choice::Body::List(v)=>k is ListLiteral && v@.to_set()==terms(p,t,xs,None),
         crate::choice::Body::Values(tags,r)=> {
             &&& k is RecordLiteral && tags@.len()==0
             &&& r.exact(|n|initializes(t,k,Some(n)),|n|terms(p,t,xs,Some(n)))

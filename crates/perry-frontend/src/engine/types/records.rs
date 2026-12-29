@@ -40,7 +40,7 @@ impl Columns {
     #[cfg_attr(verus_keep_ghost, verus_spec(ok=>requires old(self).valid(),
         ensures ok==old(self).has(key),final(self).valid(),
           forall |n| #[trigger] final(self).has(n)==old(self).has(n) &&
-              final(self).values(n)==if n==key && ok {old(self).values(n).union(terms@.to_set().to_iset())} else {old(self).values(n)}
+              final(self).values(n)==if n==key && ok {old(self).values(n).union(terms@.to_set())} else {old(self).values(n)}
     ))]
     pub(crate) fn write(&mut self, key: NameId, terms: &[Ty]) -> bool {
         let Some(&j) = self.positions.get(&key.index()) else {
@@ -50,8 +50,8 @@ impl Columns {
         unions::extend(&mut col.alternatives, terms);
         proof_decl! {
             assert forall |n:NameId| #[trigger] self.has(n) implies self.values(n)==
-                if n==key {old(self).values(n).union(terms@.to_set().to_iset())} else {old(self).values(n)} by {
-                if n==key {assert(self.values(n) =~= old(self).values(n).union(terms@.to_set().to_iset()));}
+                if n==key {old(self).values(n).union(terms@.to_set())} else {old(self).values(n)} by {
+                if n==key {assert(self.values(n) =~= old(self).values(n).union(terms@.to_set()));}
             }
         }
         true
@@ -59,7 +59,7 @@ impl Columns {
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),ensures
         out matches Some(row) ==> row.exact(|n|self.has(n),|n|self.values(n)),
-        out.is_some()==(forall |n| #[trigger] self.has(n) ==> self.values(n)!=ISet::<Ty>::empty())
+        out.is_some()==(forall |n| #[trigger] self.has(n) ==> self.values(n)!=Set::<Ty>::empty())
     ))]
     pub(crate) fn finish(self) -> Option<Record> {
         if let Some(_i) = self.fields.iter().position(
@@ -68,7 +68,7 @@ impl Columns {
         ) {
             proof_decl! {
                 let ghost n=self.fields@[_i as int].name;
-                assert(self.has(n)); assert(self.values(n) =~= ISet::<Ty>::empty());
+                assert(self.has(n)); assert(self.values(n) =~= Set::<Ty>::empty());
             }
             return None;
         }
@@ -77,7 +77,7 @@ impl Columns {
             rows: 1,
         };
         proof_decl! {
-            assert forall |n:NameId| #[trigger] self.has(n) implies self.values(n)!=ISet::<Ty>::empty() by {
+            assert forall |n:NameId| #[trigger] self.has(n) implies self.values(n)!=Set::<Ty>::empty() by {
                 let v=self.fields@[self.positions@[n.at()] as int].alternatives@;
                 assert(v.len()>0); assert(v.contains(v[0])); assert(self.values(n).contains(v[0]));
             }
@@ -124,10 +124,10 @@ impl TypeTable {
         let c = self.collect_columns(std::slice::from_ref(&shape), Input::Keys);
         proof_decl! {
             assert(c.valid());
-            assert forall |n| #[trigger] c.has(n)==present(self.data.props(shape),n) && c.values(n)==ISet::<Ty>::empty() by {
+            assert forall |n| #[trigger] c.has(n)==present(self.data.props(shape),n) && c.values(n)==Set::<Ty>::empty() by {
                 let f=|p:PropertiesId|present(self.data.props(p),n);
                 assert(f(seq![shape][0])==f(shape));
-                assert(c.values(n) =~= ISet::<Ty>::empty());
+                assert(c.values(n) =~= Set::<Ty>::empty());
             }
         }
         c

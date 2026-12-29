@@ -713,11 +713,11 @@ impl Log<Fact> {
             assert(index(t,p,o.writers(),v@));
             assert((|a:Fact|a.posts(t,o.writers())) =~= (|a:Fact| a matches Fact::Site(w) && w.port is Write && w.object==o));
             assert(v@.map_values(|i:usize|p[i as int])==xs);
-            assert forall |n| #[trigger] terms(p,t,xs.take(0),n)==ISet::empty() by {
-                assert(terms(p,t,xs.take(0),n) =~= ISet::empty());
+            assert forall |n| #[trigger] terms(p,t,xs.take(0),n)==Set::empty() by {
+                assert(terms(p,t,xs.take(0),n) =~= Set::empty());
             }
             let ghost init=initial; if let Initial::List(items)=init {
-                assert(items@.to_set().to_iset() =~= ISet::empty());
+                assert(items@.to_set() =~= Set::empty());
             } else if let Initial::Record(r)=init {
                 assert(k matches TyKind::RecordLiteral(id) && r.initial(t.data.props(id)));
                 assert forall |n| #[trigger] r.has(n)==initializes(t,k,Some(n)) && r.values(n)==terms(p,t,xs.take(0),Some(n)) by {}
@@ -755,10 +755,7 @@ impl Log<Fact> {
                     if !fields.write(key, values) {
                         return None;
                     }
-                    proof_decl! {
-                        assert(writes_cell(Fact::Site(w),Some(key)));
-                        append_terms(p,t,prefix,w,Some(key));
-                    }
+                    proof_decl! {assert(writes_cell(Fact::Site(w),Some(key)));}
                 }
                 Selector::Member(Part::Data, Property::Item(_) | Property::Element) => {
                     let Initial::List(items) = &mut initial else {
@@ -766,14 +763,15 @@ impl Log<Fact> {
                     };
                     extend_types(items, values);
                     proof_decl! {
+                        broadcast use Seq::<_>::lemma_push_map_commute;
                         assert(writes_cell(Fact::Site(w),None));
-                        append_terms(p,t,prefix,w,None);
-                        assert(items@.to_set().to_iset() =~= terms(p,t,prefix.push(Fact::Site(w)),None));
+                        assert(items@.to_set() =~= terms(p,t,prefix.push(Fact::Site(w)),None));
                     }
                 }
                 _ => return None,
             }
             proof_decl! {
+                broadcast use Seq::<_>::lemma_push_map_commute;
                 assert(plain(p,t,k,Fact::Site(w)));
                 crate::law::extend(prefix,Fact::Site(w),|a:Fact|plain(p,t,k,a));
                 assert(xs.take(j+1) =~= prefix.push(Fact::Site(w)));
@@ -791,30 +789,13 @@ impl Log<Fact> {
             Initial::List(items) => Some(Body::List(items)),
             Initial::Record(fields) => {
                 proof_decl! {
-                    assert forall |n| #[trigger] initializes(t,k,Some(n)) implies assigned(xs,n)==(fields.values(n)!=ISet::<Ty>::empty()) by {
-                        assert(fields.has(n));
-                        inhabited(p,t,k,xs,n);
-                    }
                     assert((|n|fields.has(n)) =~= (|n|initializes(t,k,Some(n))));
+                    assert forall |n| #[trigger] initializes(t,k,Some(n))==fields.has(n) && fields.values(n)==terms(p,t,xs,Some(n)) by {}
                     assert((|n|fields.values(n)) =~= (|n|terms(p,t,xs,Some(n)))) by {
                         assert forall |n| #[trigger] fields.values(n)==terms(p,t,xs,Some(n)) by { assert(fields.has(n)==initializes(t,k,Some(n))); }
                     }
                 }
-                let row = fields.finish();
-                proof_decl! {
-                    if complete(p,t,k,xs) {
-                        assert forall |n| #[trigger] fields.has(n) implies fields.values(n)!=ISet::<Ty>::empty() by {
-                            assert(initializes(t,k,Some(n)));
-                        }
-                    }
-                    if row.is_some() {
-                        assert forall |n| #[trigger] initializes(t,k,Some(n)) implies assigned(xs,n) by {
-                            assert(fields.has(n));
-                        }
-                    }
-                    assert(row.is_some()==complete(p,t,k,xs));
-                }
-                Some(Body::Values(Vec::new(), row?))
+                Some(Body::Values(Vec::new(), fields.finish()?))
             }
         }
     }

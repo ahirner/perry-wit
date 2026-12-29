@@ -22,21 +22,21 @@ impl Columns {
         }
     }
     pub(crate) closed spec fn has(self,n:NameId)->bool { self.positions@.contains_key(n.at()) }
-    pub(crate) closed spec fn values(self,n:NameId)->ISet<Ty> {
-        if self.has(n) {self.fields@[self.positions@[n.at()] as int].alternatives@.to_set().to_iset()} else {ISet::empty()}
+    pub(crate) closed spec fn values(self,n:NameId)->Set<Ty> {
+        if self.has(n) {self.fields@[self.positions@[n.at()] as int].alternatives@.to_set()} else {Set::empty()}
     }
     pub(crate) open spec fn initial(self,s:Fields)->bool {
         &&& self.valid()
-        &&& forall |n| #![trigger self.has(n)] #![trigger self.values(n)] self.has(n)==s.any(|x:ObjectProp|x.name==n) && self.values(n)==ISet::<Ty>::empty()
+        &&& forall |n| #![trigger self.has(n)] #![trigger self.values(n)] self.has(n)==s.any(|x:ObjectProp|x.name==n) && self.values(n)==Set::<Ty>::empty()
     }
 }
 impl Record {
-    pub(crate) closed spec fn exact(self,keys:spec_fn(NameId)->bool,terms:spec_fn(NameId)->ISet<Ty>)->bool {
+    pub(crate) closed spec fn exact(self,keys:spec_fn(NameId)->bool,terms:spec_fn(NameId)->Set<Ty>)->bool {
         &&& exists |m:Map<usize,usize>| #[trigger] indexed(self.fields@,m) &&
                 forall |n:NameId| #[trigger] keys(n)==m.contains_key(n.at())
         &&& forall |j:int| 0<=j<self.fields@.len() ==> {
             let c=#[trigger] self.fields@[j];
-            !self.missing(j) && c.alternatives@.to_set().to_iset()==terms(c.name)
+            !self.missing(j) && c.alternatives@.to_set()==terms(c.name)
         }
     }
     pub(crate) closed spec fn width(self)->nat {self.fields@.len()}
