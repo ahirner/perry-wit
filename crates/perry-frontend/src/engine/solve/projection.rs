@@ -24,7 +24,8 @@ impl Summary {
 
     #[cfg_attr(verus_keep_ghost,verus_spec(
         requires old(self).requests@.len()<LOCAL_LIMIT,!(item is Hole) ==> input is Some,
-        ensures old(self).element_at(*final(self),list,key,item,input)
+        ensures old(self).element_at(*final(self),list,key,item,input),
+            final(self).contribution(list,item,input)
     ))]
     pub(super) fn element(
         &mut self,

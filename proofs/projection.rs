@@ -24,7 +24,24 @@ spec fn occupancy(p:Part,present:bool)->bool {
 spec fn reports(r:Reference<Register>)->bool {
     r.access is ReflectSet || r.access is Delete
 }
+/// Iteration visits holes as present undefined values. An elision just advances the length.
+spec fn append(item:&ArrayElement,x:Option<Register>,prefix:Seq<Option<int>>,
+    value:spec_fn(Register)->int,items:spec_fn(Register)->Seq<Option<int>>,undefined:int)->Seq<Option<int>> {
+    match item {
+        ArrayElement::Hole=>prefix.push(None),
+        ArrayElement::Expr(_)=>prefix.push(Some(value(x.unwrap()))),
+        ArrayElement::Spread(_)=>prefix+items(x.unwrap()).map_values(|v:Option<int>|Some(v.unwrap_or(undefined))),
+    }
+}
 impl Summary {
+    /// An issued edit determines the entire suffix for any evaluated operands.
+    pub(super) closed spec fn contribution(self,list:Register,item:&ArrayElement,input:Option<Register>)->bool {
+        forall |p:Summary,q:Summary,other:Register,k:Property,a:&ArrayElement,y:Option<Register>,b:InstanceId,c:crate::root::MemberInstruction|
+            #[trigger] p.element_at(q,other,k,a,y) && #[trigger] self.issues(b,c) && #[trigger] q.issues(b,c)
+            ==> list==other && forall |prefix:Seq<Option<int>>,v:spec_fn(Register)->int,xs:spec_fn(Register)->Seq<Option<int>>,u:int|
+                #[trigger] append(item,input,prefix,v,xs,u)==append(a,y,prefix,v,xs,u)
+    }
+
     spec fn issues(self,b:InstanceId,instruction:crate::root::MemberInstruction)->bool {
         self.effects@.last() matches Effect::Access(m) && m.resolves(b,instruction.reference)
     }
