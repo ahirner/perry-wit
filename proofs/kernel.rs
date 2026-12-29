@@ -163,9 +163,8 @@ impl Module {
     }
     spec fn names(self,s:Store,c:Seq<Application>,g:usize,root:OriginId,v:OriginId)->bool {
         if g==0 {v==root} else {
-            let home=s.home(root);
-            s.knows(root) && if home.0.0<c.len() && c[home.0.0 as int].group==g { v==home }
-            else { self.images@.get((g,root.0.0,root.0.1))==Some(v) }
+            s.knows(root) && (s.home(root) matches Some(home) && if home.0.0<c.len() && c[home.0.0 as int].group==g { v==home }
+            else { self.images@.get((g,root.0.0,root.0.1))==Some(v) })
         }
     }
     spec fn extends(self,z:Self)->bool {
@@ -203,7 +202,7 @@ impl Tables {
     spec fn valid(self,c:Code,ids:Templates)->bool {
         let n=self.cells@.len();
         &&& n<=ids.len() && self.store.valid() && self.module.valid(self.store.source@.len())
-        &&& hash_map_inv(&self.created) && hash_map_inv(&self.memo) && hash_map_inv(&self.members)
+        &&& self.separate() && hash_map_inv(&self.memo) && hash_map_inv(&self.members)
         &&& forall |i:int| 0<=i<n ==> (#[trigger] self.cells@[i]).legal(c,ids)
         &&& forall |k:(usize,u32)| self.members@.contains_key(k) ==> {
             let i=(#[trigger] self.members@[k]).0 as int;
@@ -322,7 +321,7 @@ spec fn renamed(a:Store,b:Store,x:Seq<OriginId>,y:Seq<OriginId>,id:InstanceId)->
     forall |i:int| 0<=i<y.len() ==> {
         let o=#[trigger] y[i];
         if i==x.len() {o==OriginId::module(id.0 as usize)}
-        else { !a.knows(o) && b.knows(o) && b.knows(x[i]) && b.home(o)==b.home(x[i]) }
+        else { !a.knows(o) && b.knows(o) && b.knows(x[i]) && b.source@[o.0.1 as int]==x[i] && b.home(o)==b.home(x[i]) }
     }
 }
 }
@@ -335,7 +334,25 @@ spec fn connects(id:InstanceId,a:Roots,out:Seq<Slot>,n:int,k:int,z:Facts)->bool 
     }
     &&& forall |j:int| 0<=j<k ==> z.contains(Fact::Consume(id.ports()[j].1,Use::Copy(#[trigger] out[j])))
 }
-type Fresh=Map<(u32,usize,usize),OriginId>;
+type Allocation=(u32,usize,usize);
+type Fresh=Map<Allocation,OriginId>;
+impl Tables {
+    spec fn separate(self)->bool {
+        let m=self.created@;
+        &&& hash_map_inv(&self.created) && m.is_injective()
+        &&& forall |k:Allocation| m.contains_key(k) ==> (#[trigger] m[k]).0.0==u32::MAX && self.store.knows(m[k])
+    }
+}
+spec fn points(s:Store,v:OriginId,o:OriginId)->bool {
+    v.0.0==u32::MAX && s.knows(v) && s.source@[v.0.1 as int]==o
+}
+spec fn relayed(s:Store,m:Fresh,r:Reader,c:Application,a:Module,start:int,end:int)->bool {
+    forall |i:int| start<=i<end ==> {
+        let k=(r.0.0,r.1,(i-c.formals) as usize);
+        let o=#[trigger] c.names.objects@[i];
+        !a.source@.contains_key(o.0) && m.contains_key(k) ==> points(s,m[k],o)
+    }
+}
 spec fn binds(x:Seq<OriginId>,m:Fresh,g:usize,r:Reader,from:Seq<OriginId>,a:Module,b:Module,s:Store,c:Seq<Application>,y:Seq<OriginId>)->bool {
     let args=x.push(OriginId::module(g));
     &&& args.is_prefix_of(y) && a.extends(b)
@@ -344,7 +361,7 @@ spec fn binds(x:Seq<OriginId>,m:Fresh,g:usize,r:Reader,from:Seq<OriginId>,a:Modu
         match a.source@.get(from[j].0) {
             Some(root)=>b.names(s,c,g,root,v),
             None=>m.get((r.0.0,r.1,(j-args.len()) as usize))==Some(v)
-                && s.same_producer(v,from[j]),
+                && points(s,v,from[j]) && s.same_producer(v,from[j]),
         }
     }
 }

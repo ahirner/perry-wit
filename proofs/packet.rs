@@ -169,13 +169,76 @@ spec fn indexed(m:Atoms)->bool {
     &&& forall |i:Atom| m.contains_key(i) ==> #[trigger] m[i]<m.len()
     &&& forall |i:Atom,j:Atom| m.contains_key(i) && m.contains_key(j) && #[trigger] m[i]==#[trigger] m[j] ==> i==j
 }
+pub(super) open spec fn step(p:Objects,x:OriginId,n:nat)->Option<OriginId>
+    decreases n
+{
+    if x.0.0!=u32::MAX {Some(x)}
+    else if n==0 || x.0.1>=p.len() {None}
+    else {step(p,p[x.0.1 as int],(n-1) as nat)}
+}
+spec fn resolved(p:Objects,n:nat)->Set<int>{
+    vstd::set_lib::set_int_range(0,p.len() as int).filter(|i:int|n>0 && step(p,p[i],(n-1) as nat).is_some())
+}
+proof fn stable(p:Objects,n:nat,x:OriginId)
+    ensures step(p,x,n) is Some ==> step(p,x,n+1)==step(p,x,n)
+    decreases n
+{
+    if n>0 && x.0.0==u32::MAX && x.0.1<p.len(){stable(p,(n-1) as nat,p[x.0.1 as int]);}
+}
+proof fn gain(p:Objects,n:nat,x:OriginId)
+    requires step(p,x,n)!=step(p,x,n+1)
+    ensures resolved(p,n+1).len()>n
+    decreases n
+{
+    stable(p,n,x);
+    let i=x.0.1 as int;
+    let a=resolved(p,n);
+    let b=resolved(p,n+1);
+    assert(x.0.0==u32::MAX && i<p.len());
+    if n>0 {gain(p,(n-1) as nat,p[i]);}
+    assert(!a.contains(i));
+    assert(a.insert(i)<=b) by {
+        assert forall |j:int| a.insert(i).contains(j) implies b.contains(j) by {
+            if j!=i {stable(p,(n-1) as nat,p[j]);}
+        }
+    }
+    vstd::set_lib::lemma_len_subset(a.insert(i),b);
+}
+pub(super) open spec fn owner(p:Objects,x:OriginId)->Option<OriginId> {step(p,x,p.len())}
+pub(super) proof fn relay(p:Objects,x:OriginId)
+    requires x.0.0==u32::MAX,x.0.1<p.len()
+    ensures owner(p,x)==owner(p,p[x.0.1 as int])
+{
+    let n=p.len();
+    let all=vstd::set_lib::set_int_range(0,n as int);
+    if step(p,x,n)!=step(p,x,n+1) {
+        gain(p,n,x);
+        vstd::set_lib::lemma_int_range(0,n as int);
+        assert(resolved(p,n+1)<=all);
+        vstd::set_lib::lemma_len_subset(resolved(p,n+1),all);
+    }
+}
+pub(super) open spec fn closed(p:Objects)->bool {
+    forall |i:int| 0<=i<p.len() ==> (#[trigger] p[i]).0.0!=u32::MAX || p[i].0.1<p.len()
+}
+proof fn more_names(p:Objects,q:Objects,x:OriginId,k:nat)
+    requires closed(p),p.is_prefix_of(q),x.0.0!=u32::MAX || x.0.1<p.len()
+    ensures step(p,x,k)==step(q,x,k)
+    decreases k
+{
+    if k>0 && x.0.0==u32::MAX {
+        let i=x.0.1 as int;
+        assert(q[i]==p[i]);
+        more_names(p,q,p[i],(k-1) as nat);
+    }
+}
 impl Store {
     pub(super) open spec fn knows(self,o:OriginId)->bool {o.0.0!=u32::MAX || o.0.1<self.source@.len()}
-    pub(super) open spec fn home(self,o:OriginId)->OriginId {if o.0.0==u32::MAX { self.source@[o.0.1 as int] } else {o}}
+    pub(super) open spec fn home(self,o:OriginId)->Option<OriginId> {owner(self.source@,o)}
     pub(super) open spec fn same_producer(self,left:OriginId,right:OriginId)->bool {
         self.knows(left) && self.knows(right) && self.home(left)==self.home(right)
     }
-    pub(super) closed spec fn valid(self)->bool {hash_map_inv(&self.atoms) && indexed(self.atoms@)}
+    pub(super) closed spec fn valid(self)->bool {hash_map_inv(&self.atoms) && indexed(self.atoms@) && closed(self.source@)}
     pub(super) open spec fn extends(self,z:Self)->bool {
         self.source==z.source && self.atoms@.submap_of(z.atoms@) && z.valid()
     }

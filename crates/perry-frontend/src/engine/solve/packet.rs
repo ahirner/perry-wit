@@ -369,30 +369,59 @@ impl Store {
             source: Vec::new(),
         }
     }
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures
-        final(self).atoms==old(self).atoms,old(self).valid()==final(self).valid(),old(self).source@.is_prefix_of(final(self).source@),
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(),ensures
+        final(self).atoms==old(self).atoms,final(self).valid(),old(self).source@.is_prefix_of(final(self).source@),
         out.is_none()==(!old(self).knows(origin)||old(self).source@.len()>u32::MAX),
-        out matches Some(o) ==> o==OriginId((u32::MAX,old(self).source@.len() as u32)) && !old(self).knows(o) && final(self).knows(o) && final(self).home(o)==old(self).home(origin),
+        out matches Some(o) ==> final(self).source@==old(self).source@.push(origin)
+            && o==OriginId((u32::MAX,old(self).source@.len() as u32)) && !old(self).knows(o) && final(self).knows(o) && final(self).home(o)==old(self).home(origin),
         forall |p:OriginId| #[trigger] old(self).knows(p) ==> final(self).knows(p) && final(self).home(p)==old(self).home(p)
     ))]
     pub(super) fn fresh(&mut self, origin: OriginId) -> Option<OriginId> {
         let id = u32::try_from(self.source.len()).ok()?;
-        let home = origin.original(&self.source)?;
-        self.source.push(home);
-        Some(OriginId((u32::MAX, id)))
+        if origin.0.0 == u32::MAX && origin.0.1 >= id {
+            return None;
+        }
+        self.source.push(origin);
+        let y = OriginId((u32::MAX, id));
+        proof_decl! {
+            let ghost p=old(self).source@;
+            let ghost q=self.source@;
+            assert(closed(q));
+            assert forall |o:OriginId| #[trigger] old(self).knows(o) implies
+                self.knows(o) && self.home(o)==old(self).home(o) by {
+                more_names(p,q,o,p.len());
+                if o.0.0==u32::MAX && step(p,o,p.len())!=step(p,o,p.len()+1) {
+                    relay(p,o);
+                }
+                more_names(p,q,o,q.len());
+            }
+            relay(q,y);
+        }
+        Some(y)
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).valid(),alias.0.0==u32::MAX,old(self).knows(alias),old(self).knows(parent),
+        ensures final(self).valid(),final(self).atoms==old(self).atoms,
+            final(self).source@==old(self).source@.update(alias.0.1 as int,parent),
+            final(self).same_producer(alias,parent)
+    ))]
+    pub(super) fn rebind(&mut self, alias: OriginId, parent: OriginId) {
+        self.source[alias.0.1 as usize] = parent;
+        proof_decl! { relay(self.source@,alias); }
     }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl OriginId {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==if self.0.0==u32::MAX {
-        if self.0.1<refs@.len(){Some(refs@[self.0.1 as int])}else{None}
-    }else{Some(self)}))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==owner(refs@,self)))]
     pub(super) fn original(self, refs: &[Self]) -> Option<Self> {
-        if self.0.0 == u32::MAX {
-            refs.get(self.0.1 as usize).copied()
-        } else {
-            Some(self)
+        let mut x = self;
+        let mut left = refs.len();
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant step(refs@,x,left as nat)==owner(refs@,self),decreases left))]
+        while x.0.0 == u32::MAX {
+            left = left.checked_sub(1)?;
+            x = *refs.get(x.0.1 as usize)?;
         }
+        Some(x)
     }
 }

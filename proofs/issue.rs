@@ -166,7 +166,7 @@ impl<'a> Instructions<'a> {
     pub(super) closed spec fn opens(self,out:Option<(OriginId,crate::TemplateId)>)->bool {
         let f=*self.dispatch.frames;
         let x=self.plan.receiver;
-        let home=match x {Some(o) if o.0.0==u32::MAX=>if o.0.1<f.origins@.len(){Some(f.origins@[o.0.1 as int])}else{None},_=>x};
+        let home=match x {Some(o)=>crate::packet::owner(f.origins@,o),None=>None};
         match home {
             Some(OriginId((i,pc))) if f.first@.contains_key(i) && self.plans.has(f.first@[i])=>
                 out==Some((OriginId((self.plans.chosen(f.first@[i]).owner.0,pc)), f.items@[self.plan.owner.0 as int])),

@@ -486,12 +486,12 @@ impl Kernel {
 impl Tables {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires id.0<old(self).cells@.len(), job.0.0<old(self).cells@.len(),
-            old(self).store.valid(),old(self).module.valid(old(self).store.source@.len()),hash_map_inv(&old(self).created),
+            old(self).store.valid(),old(self).module.valid(old(self).store.source@.len()),old(self).separate(),
             old(self).cells@[id.0 as int].formals==objects@.len()+1,
             old(self).cells@[id.0 as int].formals<=old(self).cells@[id.0 as int].names.objects@.len(),
         ensures out matches Some(y) ==> {
             let z=*final(self); let c=z.cells@[id.0 as int];
-            &&& z.store.valid() && z.module.valid(z.store.source@.len()) && hash_map_inv(&z.created)
+            &&& z.store.valid() && z.module.valid(z.store.source@.len()) && z.separate()
             &&& z.cells==old(self).cells && z.memo==old(self).memo && z.members==old(self).members && z.args==old(self).args
             &&& y@.len()==c.names.objects@.len()
             &&& binds(objects@,z.created@,z.cells@[job.0.0 as int].group,job,c.names.objects@,old(self).module,z.module,z.store,z.cells@,y@)
@@ -507,11 +507,27 @@ impl Tables {
         let callee = &self.cells[id.index()];
         let scope = self.store.source.len();
         let mut actuals = objects;
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+            self.store.valid(), self.store.source@.len()==scope, self.separate(),
+            relayed(self.store,self.created@,job,*callee,self.module,callee.formals as int,i as int)))]
+        for i in callee.formals..callee.names.objects.len() {
+            let o = callee.names.objects[i];
+            if o.0.0 == u32::MAX && o.0.1 as usize >= scope {
+                return None;
+            }
+            let key = (job.0.0, job.1, i - callee.formals);
+            if let Some(&v) = self.created.get(&key) {
+                if !self.module.source.contains_key(&o.0) {
+                    self.store.rebind(v, o);
+                }
+            }
+        }
         actuals.push(OriginId::module(group));
         proof_decl! {broadcast use vstd::map_lib::lemma_submap_of_trans;}
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            actuals@.len()==i,self.store.valid(),hash_map_inv(&self.created),self.module.valid(self.store.source@.len()),
+            actuals@.len()==i,self.store.valid(),self.separate(),self.module.valid(self.store.source@.len()),
             scope<=self.store.source@.len(), forall |k:(u32,u32)| old(self).store.knows(OriginId(k)) ==> #[trigger] self.module.source@.get(k)==old(self).module.source@.get(k),
+            relayed(self.store,self.created@,job,*callee,old(self).module,i as int,callee.names.objects@.len() as int),
             binds(objects@,self.created@,group,job,callee.names.objects@,old(self).module,self.module,self.store,self.cells@,actuals@)))]
         for i in callee.formals..callee.names.objects.len() {
             let o = callee.names.objects[i];
@@ -525,9 +541,9 @@ impl Tables {
                 let key = (job.0.0, job.1, i - callee.formals);
                 if let Some(&z) = self.created.get(&key) {
                     proof_decl! {
-                        if self.store.knows(z) && z.0.0==u32::MAX && o.0.0!=u32::MAX {
-                            assert(self.store.same_producer(z,o));
-                        }
+                        assert(points(self.store,z,o));
+                        crate::packet::relay(self.store.source@,z);
+                        assert(self.store.same_producer(z,o));
                     }
                     z
                 } else {
@@ -542,6 +558,7 @@ impl Tables {
                 assert(match old(self).module.source@.get(o.0) {
                     Some(root)=>self.module.names(self.store,self.cells@,group,root,new),
                     None=>self.created@.get((job.0.0,job.1,(i-callee.formals) as usize))==Some(new)
+                        && points(self.store,new,o) && self.store.same_producer(new,o)
                 });
             }
             actuals.push(new);
@@ -563,6 +580,7 @@ impl Module {
             &&& final(self).valid(final(store).source@.len()) && final(store).valid()
             &&& old(self).extends(*final(self)) && final(self).names(*final(store),cells@,group,root,o)
             &&& old(store).source@.is_prefix_of(final(store).source@)
+            &&& forall |x:OriginId| #[trigger] old(store).knows(x) ==> final(store).home(x)==old(store).home(x)
             &&& forall |v:(u32,u32)| old(store).knows(OriginId(v)) ==> #[trigger] final(self).source@.get(v)==old(self).source@.get(v)
         }
     ))]
@@ -634,7 +652,7 @@ impl Kernel {
         let mut objects = names.objects;
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             tables.store.valid(),tables.module.valid(tables.store.source@.len()),old(tables).module.extends(tables.module),
-            objects@.len()==x.len(),
+            objects@.len()==x.len(), tables.separate(),
             forall |j:int| 0<=j<x.len() ==> if j<i {tables.module.names(tables.store,tables.cells@,group,x[j],#[trigger] objects@[j])} else {objects@[j]==x[j]}
         ))]
         for i in 0..objects.len() {
