@@ -8,7 +8,7 @@ use crate::engine::{
     solve::{
         agenda::{Actual, Dispatch},
         body::{Branch, Effect},
-        issue::{Applied, CallWriter, Instructions},
+        issue::{Applied, CallWriter, Instructions, Landing},
         property::Provenance,
     },
 };
@@ -183,10 +183,25 @@ pub(super) fn body(
             Effect::Copy(r, dest) => {
                 let v = regs.read(block, ctx, r)?;
                 let v = checked(ctx, v, dest.movement.source)?;
-                let v = pack(block, ctx, v, dest.movement.target, dest.packing)?;
-                match dest.place {
-                    Place::Local(k) => regs.assign(block, ctx, k, v, pc as usize)?,
-                    Place::Result => {
+                let landing = dest
+                    .deliver(value::Builder { ctx, block }, Ok(v))
+                    .ok_or_else(|| {
+                        Diagnostic::internal(format!(
+                            "no lossless movement from {:?} to {:?}",
+                            dest.movement.source.deref(ctx),
+                            dest.movement.target.deref(ctx)
+                        ))
+                    })?;
+                match landing {
+                    Landing::Local(k, v) => regs.assign(
+                        block,
+                        ctx,
+                        k,
+                        checked(ctx, v?, dest.movement.target)?,
+                        pc as usize,
+                    )?,
+                    Landing::Return(v) => {
+                        let v = checked(ctx, v?, dest.movement.target)?;
                         let reply = if plan.boundary.is_some() {
                             boundary.cross(block, ctx, v, Wire::Result)?
                         } else if adapter {
@@ -203,7 +218,7 @@ pub(super) fn body(
                         };
                         flow.reply(ctx, function.result.map(|_| reply))?;
                     }
-                    _ => unimplemented!("nonlocal transfer"),
+                    Landing::Throw(_) => unimplemented!("nonlocal transfer"),
                 }
             }
             Effect::Callable(x, r) => {

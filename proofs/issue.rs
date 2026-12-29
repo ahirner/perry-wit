@@ -1,4 +1,22 @@
+use crate::movement::Operand;
 verus! {
+impl Assignment {
+    pub(super) closed spec fn lands<V:Operand>(self,x:V,out:Option<Landing<V>>)->bool {
+        let transfer=|y:V| self.packing matches Some(p) && p.recovers(x.image(),self.movement.target,y.image());
+        match out {
+            Some(Landing::Local(k,y))=>self.place==Place::Local(k) && transfer(y),
+            Some(Landing::Return(y))=>self.place is Result && transfer(y),
+            Some(Landing::Throw(y))=>self.place is Exception && transfer(y),
+            None=>!(self.place is Exception) && (self.packing.is_none() ||
+                !(self.place is Local || self.place is Result)),
+        }
+    }
+    spec fn terminal(self,t:perry_mir::RegisterTypes)->bool {
+        let y=self.movement.target;
+        self.packing.is_some() && (y==t.dynamic || y==t.exception || y==t.number ||
+            y==t.string || y==t.boolean || y==t.bigint)
+    }
+}
 impl Calculation {
     spec fn agrees(self,p:FramePlan,t:perry_mir::RegisterTypes,e:Expression,r:Register)->bool {
         use Expression::*;
@@ -124,11 +142,11 @@ impl<'a> Instructions<'a> {
                     &&& e.produces(b,i as int,crate::fact::Fact::Consume(b.at(r),crate::fact::Use::Copy((b.env())(p.place))))
                     &&& p.movement.preserves(l,self.dispatch.types.registers,p.packing)
                     &&& p.movement.source==self.plan.registers@[r as int].site.storage
-                    &&& p.movement.target==match p.place {
-                        Place::Local(k)=>self.plan.registers@[k as int].site.storage,
-                        Place::Result=>self.plan.result.storage,
-                        Place::Exception=>self.dispatch.types.registers.exception,
-                        _=>self.dispatch.types.registers.dynamic,
+                    &&& match p.place {
+                        Place::Local(k)=>p.movement.target==self.plan.registers@[k as int].site.storage,
+                        Place::Result=>p.movement.target==self.plan.result.storage,
+                        Place::Exception=>p.terminal(self.dispatch.types.registers),
+                        _=>p.movement.target==self.dispatch.types.registers.dynamic,
                     }
                 },
                 Effect::Counter(x,k,r)=>self.source.effects@[i as int]==Effect::Counter(x,k,r),

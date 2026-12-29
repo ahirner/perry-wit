@@ -155,27 +155,6 @@ impl Payload {
     }
 }
 impl Movement {
-    pub closed spec fn scalar_read<L:Description>(self,l:L,r:RegisterTypes)->bool {
-        let t=l.shape(self.target).present;
-        self.source==r.dynamic && self.target!=r.dynamic && (self.target==r.integer || t==r.number || t==r.boolean || t==r.string)
-    }
-
-    pub closed spec fn preserves<L:Description>(self,l:L,r:RegisterTypes,x:Option<Packing>)->bool {
-        let f=l.shape(self.source);
-        let t=l.shape(self.target);
-        let a=f.present;
-        let b=t.present;
-        &&& (x matches Some(Packing::Alias))==(self.source==self.target)
-        &&& match x {
-            None=>self.target!=r.dynamic && (f.absent.le(t.absent) ==> forall |p:Payload| !#[trigger] p.carries(l,r,a,b)),
-            Some(Packing::Dynamic)=>self.target==r.dynamic,
-            Some(Packing::Change{from,into,payload})=>from==f && into==t && f.absent.le(t.absent) && payload.carries(l,r,a,b),
-            _=>true,
-        }
-    }
-}
-
-impl<T,V> Crossing<T,V> {
     pub closed spec fn inhabits<L:Description>(self,l:L,r:RegisterTypes,x:Image)->bool {
         let f=l.shape(self.source);
         let t=l.shape(self.target);
@@ -190,6 +169,36 @@ impl<T,V> Crossing<T,V> {
         }
     }
 
+    pub closed spec fn scalar_read<L:Description>(self,l:L,r:RegisterTypes)->bool {
+        let t=l.shape(self.target).present;
+        self.source==r.dynamic && self.target!=r.dynamic && (self.target==r.integer || t==r.number || t==r.boolean || t==r.string)
+    }
+
+    pub open spec fn preserves<L:Description>(self,l:L,r:RegisterTypes,p:Option<Packing>)->bool {
+        &&& (p matches Some(Packing::Alias))==(self.source==self.target)
+        &&& self.target==r.dynamic ==> p.is_some()
+        &&& self.matches_layout(l,r,p)
+        &&& p matches Some(k) ==> (forall |x:Image| #[trigger] self.inhabits(l,r,x) ==> k.admits(x,self.target))
+    }
+
+    pub closed spec fn matches_layout<L:Description>(self,l:L,r:RegisterTypes,x:Option<Packing>)->bool {
+        let f=l.shape(self.source);
+        let t=l.shape(self.target);
+        let a=f.present;
+        let b=t.present;
+        match x {
+            None=>f.absent.le(t.absent) ==> forall |p:Payload| !#[trigger] p.carries(l,r,a,b),
+            Some(Packing::Dynamic)=>self.target==r.dynamic,
+            Some(Packing::Change{from,into,payload})=>from==f && into==t && f.absent.le(t.absent) && payload.carries(l,r,a,b),
+            _=>true,
+        }
+    }
+}
+
+impl<T,V> Crossing<T,V> {
+    pub closed spec fn inhabits<L:Description>(self,l:L,r:RegisterTypes,x:Image)->bool {
+        (Movement{source:self.source,target:self.target}).inhabits(l,r,x)
+    }
     #[verifier::prophetic]
     pub closed spec fn observed<W:Projection>(self,w:W,r:RegisterTypes,x:W::Value,y:W::Value)->bool {
         let l=w.table();

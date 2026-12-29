@@ -9,13 +9,34 @@ use super::arithmetic::Expression;
 use crate::engine::relation::{InstanceId, Place, Register};
 use perry_hir::ir::{BinaryOp, CompareOp, UnaryOp};
 use perry_mir::capture::{self, Capture, Edge};
-use perry_mir::movement::{Layouts, Movement, Packing};
+use perry_mir::movement::{Layouts, Movement, Packing, Write};
 use pliron::r#type::TypeHandle;
 
 pub(super) struct Assignment {
     pub(super) place: Place,
     pub(super) movement: Movement,
     pub(super) packing: Option<Packing>,
+}
+
+pub(super) enum Landing<V> {
+    Local(Register, V),
+    Return(V),
+    Throw(V),
+}
+
+impl Assignment {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires
+        self.place is Exception ==> self.packing.is_some(),
+        self.packing matches Some(p) ==> p.admits(v.image(),self.movement.target),
+        ensures self.lands(v,out)))]
+    pub(super) fn deliver<W: Write>(&self, w: W, v: W::Value) -> Option<Landing<W::Value>> {
+        let v = self.packing?.write(w, v, self.movement.target)?;
+        match self.place {
+            Place::Local(k) => Some(Landing::Local(k, v)),
+            Place::Result => Some(Landing::Return(v)),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(not(verus_keep_ghost))]
