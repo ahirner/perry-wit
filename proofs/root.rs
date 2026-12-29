@@ -1,4 +1,5 @@
 use vstd::std_specs::hash::hash_map_inv;
+use crate::movement::{Machine,Operand};
 verus! {
 broadcast use {Seq::<_>::lemma_take_any_succ,Seq::<_>::lemma_take_len};
 /// A named operation needs a field of this carrier. Array operations also check

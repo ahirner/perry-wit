@@ -295,3 +295,18 @@ pub(crate) fn record_header(body: &mut Body<'_, '_>, ctx: &mut Context, object: 
     body.cursor
         .store(ctx, MemKind::I32, object, record::ORDER, order);
 }
+
+pub(crate) fn read_slot(
+    cursor: &mut Cursor,
+    ctx: &mut Context,
+    ty: TypeHandle,
+    value: Carriers<Value>,
+) -> Result<Carriers<Value>> {
+    use perry_abi::layout::descriptor::Absent;
+    if !perry_mir::admits_undefined(ctx, ty) {
+        return Ok(value);
+    }
+    let omitted = crate::sentinel::is_sentinel(cursor, ctx, value, ty, Absent::Omitted)?;
+    let undefined = crate::sentinel::absent_value(cursor, ctx, ty, Absent::Undefined)?;
+    select_carriers(cursor, ctx, omitted, undefined, value)
+}

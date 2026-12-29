@@ -81,10 +81,19 @@ fn wire_projection_checks_the_entire_return() -> Result<()> {
     let compile = || {
         Instance::compile(
             "package test:projection; world boundary {
+            export empty: func() -> option<string>;
+            export choose: func(first: bool, filled: bool) -> string;
             export entries: func(ok: bool) -> list<option<f64>>;
             export pair: func() -> tuple<f64, f64>;
         }",
             r#"
+function absent() { return null; }
+export function empty() { return absent(); }
+function part(filled: boolean) { return filled ? 1 : undefined; }
+export function choose(first: boolean, filled: boolean) {
+    const value = first ? part(filled) : "x";
+    return typeof value;
+}
 export function entries(ok: boolean) {
     const value: any = ok ? 7 : "invalid";
     return [undefined, value, null];
@@ -94,6 +103,10 @@ export function pair() { return [7, 8, 9]; }
         )
     };
     let mut guest = compile()?;
+    guest.check("empty", (), &None::<String>)?;
+    guest.check("choose", (true, false), &"undefined".to_owned())?;
+    guest.check("choose", (true, true), &"number".to_owned())?;
+    guest.check("choose", (false, true), &"string".to_owned())?;
     guest.check("entries", (true,), &vec![None, Some(7.0), None])?;
     assert!(
         guest

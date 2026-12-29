@@ -24,8 +24,8 @@ use crate::{
     },
     locals::{LoadOp, StoreOp, UndefOp},
     optional::{
-        IsAbsentOp, NullOp, OmittedOp, OptionalCastOp, ToNumberOp, ToStringOp, UndefinedOp,
-        UnwrapOp, WrapOp,
+        IsAbsentOp, NullOp, OmittedOp, OptionalCastOp, OptionalMapOp, ToNumberOp, ToStringOp,
+        UndefinedOp, UnwrapOp, WrapOp,
     },
     regex::RegexConstOp,
     scalar::{BinaryOp, CompareOp, NumericCastOp},
@@ -159,6 +159,9 @@ primitive_semantics! { _ctx, _this;
         ArrayPushOp => OperationKind::Mutate(Mutation::Element { index: None });
         ArrayExtendOp => OperationKind::Mutate(Mutation::Extend);
         ConcatReuseOp => OperationKind::Concat { depth: 1 };
+    }
+    (Allocation::Atomic, None, false) {
+        OptionalMapOp => OperationKind::Unknown;
     }
     (Allocation::Atomic, Some(ErrorKind::Any), true) {
         JsonCopyOp, JsonDecodeOp, WitResultOp => OperationKind::JsonDecode;

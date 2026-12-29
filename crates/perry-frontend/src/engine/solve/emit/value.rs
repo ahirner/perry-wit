@@ -118,21 +118,17 @@ pub(super) fn pack(
     let writer = Builder { ctx, block };
     let out = packing
         .write(writer, Ok(v), target)
-        .ok_or_else(|| Diagnostic::internal("optional value needs a runtime marker"))??;
+        .ok_or_else(|| Diagnostic::internal("uninhabited source of a movement"))??;
     checked(ctx, out, target)
 }
 
-struct Builder<'a> {
-    ctx: &'a mut Context,
-    block: Block,
+pub(super) struct Builder<'a> {
+    pub(super) ctx: &'a mut Context,
+    pub(super) block: Block,
 }
 
 impl Write for Builder<'_> {
     type Value = Result<Value>;
-
-    fn literal(&self, v: &Self::Value) -> Option<Absent> {
-        mir::stored_absence(self.ctx, v.as_ref().ok()?.defining_op()?)
-    }
 
     fn apply(&mut self, op: Step, v: Self::Value) -> Self::Value {
         let ctx = &mut *self.ctx;
@@ -141,7 +137,9 @@ impl Write for Builder<'_> {
         Ok(match op {
             Step::Graph(_) => put(block, mir::JsonBoxOp::new(ctx, v), ctx),
             Step::Extend(t) => put(block, mir::OptionalCastOp::new(ctx, v, t), ctx),
-            Step::Literal(a, t) => absent(block, ctx, a, t),
+            Step::Map {
+                target, payload, ..
+            } => put(block, mir::OptionalMapOp::new(ctx, v, target, payload), ctx),
             Step::Float(t) => cast(block, ctx, v, t),
             Step::View(t) => put(block, mir::AggregateViewOp::new(ctx, v, t), ctx),
             Step::Wrap(t) => put(block, mir::WrapOp::with_type(ctx, v, t), ctx),

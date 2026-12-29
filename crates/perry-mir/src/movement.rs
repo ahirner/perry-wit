@@ -11,7 +11,11 @@ pub struct Movement {
     pub target: TypeHandle,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    pliron::derive::pliron_attr(name = "perry.payload", format, verifier = "succ")
+)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Payload {
     Empty,
     Keep,
@@ -107,9 +111,9 @@ impl Movement {
 }
 
 #[cfg(not(verus_keep_ghost))]
-use std::marker::Sized as Expression;
-#[cfg(not(verus_keep_ghost))]
-use std::marker::Sized as Machine;
+pub trait Machine {
+    type Table: Layouts;
+}
 
 #[cfg(not(verus_keep_ghost))]
 use std::marker::Sized as Operand;
@@ -121,15 +125,86 @@ pub enum Step {
     Inject(usize, TypeHandle),
     Wrap(TypeHandle),
     Extend(TypeHandle),
-    Literal(crate::Absent, TypeHandle),
+    Map {
+        states: crate::Absence,
+        source: TypeHandle,
+        target: TypeHandle,
+        payload: Payload,
+    },
 }
 
 pub trait Write {
     type Value: Operand;
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.image()==op.perform(v.image())))]
     fn apply(&mut self, op: Step, v: Self::Value) -> Self::Value;
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out matches Some(a) ==> v.image().bits==Bits::Missing(a)))]
-    fn literal(&self, v: &Self::Value) -> Option<crate::Absent>;
+}
+
+pub trait Control: Write {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.image()==v.image().branch(test,translated,target)))]
+    fn guard(
+        &mut self,
+        v: Self::Value,
+        test: crate::Absent,
+        translated: crate::Absent,
+        target: TypeHandle,
+    ) -> Self::Value;
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.image()==v.image().join(target,present)))]
+    fn close(self, v: Self::Value, target: TypeHandle, present: bool) -> Self::Value;
+}
+
+impl Payload {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires v.image().ty==from || v.image().bits is Bypass,
+        ensures out.1==!(self is Empty),
+            out.0.image()==if v.image().bits is Bypass || self is Empty { v.image() }
+                else { Image{ty:if self is Keep {from} else {into},bits:self.converted(from,v.image().bits)} }))]
+    fn present<W: Write>(
+        self,
+        w: &mut W,
+        v: W::Value,
+        from: TypeHandle,
+        into: TypeHandle,
+    ) -> (W::Value, bool) {
+        let p = match self {
+            Payload::Keep => v,
+            Payload::Empty => return (v, false),
+            Payload::Number => w.apply(Step::Float(into), v),
+            Payload::View => w.apply(Step::View(into), v),
+            Payload::Boxed => w.apply(Step::Graph(into), v),
+            Payload::Inject { case, payload } => {
+                let x = if from == payload {
+                    v
+                } else {
+                    w.apply(Step::Float(payload), v)
+                };
+                w.apply(Step::Inject(case, into), x)
+            }
+        };
+        (p, true)
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires v.image().ty==source,
+        v.image().bits is Small || v.image().bits is Token || v.image().bits is Missing,
+        ensures out.image()==(Step::Map{states,source,target,payload:self}).perform(v.image())))]
+    pub fn emit_optional<W: Control>(
+        self,
+        mut w: W,
+        mut v: W::Value,
+        states: crate::Absence,
+        source: TypeHandle,
+        into: TypeHandle,
+        target: TypeHandle,
+    ) -> W::Value {
+        use crate::Absent::*;
+        if states.admits(Undefined) {
+            v = w.guard(v, Undefined, Undefined, target);
+            v = w.guard(v, Omitted, Omitted, target);
+        }
+        if states.admits(Null) {
+            v = w.guard(v, Null, Null, target);
+        }
+        let (p, present) = self.present(&mut w, v, source, into);
+        w.close(p, target, present)
+    }
 }
 
 impl Packing {
@@ -150,31 +225,24 @@ impl Packing {
                 w.apply(Step::Graph(target), v)
             });
         };
-        if from.absent.is_some() {
+        if let Some(states) = from.absent {
             return Some(match payload {
                 Payload::Keep => w.apply(Step::Extend(target), v),
-                Payload::Empty => {
-                    let a = w.literal(&v)?;
-                    w.apply(Step::Literal(a, target), v)
-                }
-                _ => return None,
+                _ => w.apply(
+                    Step::Map {
+                        states,
+                        source: from.present,
+                        target,
+                        payload,
+                    },
+                    v,
+                ),
             });
         }
-        let p = match payload {
-            Payload::Keep => v,
-            Payload::Empty => return None,
-            Payload::Number => w.apply(Step::Float(into.present), v),
-            Payload::View => w.apply(Step::View(into.present), v),
-            Payload::Boxed => w.apply(Step::Graph(into.present), v),
-            Payload::Inject { case, payload } => {
-                let x = if from.present == payload {
-                    v
-                } else {
-                    w.apply(Step::Float(payload), v)
-                };
-                w.apply(Step::Inject(case, into.present), x)
-            }
-        };
+        let (p, valid) = payload.present(&mut w, v, from.present, into.present);
+        if !valid {
+            return None;
+        }
         Some(if into.absent.is_some() {
             w.apply(Step::Wrap(target), p)
         } else {
@@ -189,7 +257,13 @@ pub enum Decoder {
 }
 
 pub trait Projection: Machine {
-    type Value: Expression;
+    type Value: Operand;
+    type Writer: Write<Value = Self::Value>;
+    fn direct(self) -> Self::Writer;
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures *out==self.table()))]
+    fn layouts(&self) -> &Self::Table;
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.snapshot(v.origin(),ty)))]
+    fn import(self, v: Self::Value, ty: TypeHandle) -> Self::Value;
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.origin()==v.origin()))]
     fn graph(&mut self, v: Self::Value) -> Self::Value;
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.instruction()==(v.origin(),ty,decoder)))]
@@ -203,6 +277,21 @@ pub enum Transport {
 }
 
 impl<T, V> Crossing<T, V> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self.inhabits(writer.table(),*types,v.image()),
+        ensures out matches Some(y) && self.observed::<W>(writer,*types,v,y)))]
+    pub fn send<W: Projection>(
+        &self,
+        writer: W,
+        v: W::Value,
+        types: &RegisterTypes,
+    ) -> Option<W::Value> {
+        match self.transport(writer.layouts(), types) {
+            Transport::Direct(p) => p.write(writer.direct(), v, self.target),
+            Transport::Import => Some(writer.import(v, self.target)),
+            Transport::Export => Some(self.project(writer, v)),
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures
         readback::<W::Reader>(out.instruction(), v.origin(), self.target)))]
     pub fn project<W: Projection>(&self, mut writer: W, v: W::Value) -> W::Value {

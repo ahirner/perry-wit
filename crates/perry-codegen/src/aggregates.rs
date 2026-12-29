@@ -144,7 +144,7 @@ pub(crate) fn aggregate_op(
             crate::slots::field_slot(body.state, ctx, record, &get.field(ctx))?;
         let object = body.mapped(ctx, record)?;
         let value = crate::slots::load_slot_value(&mut body.cursor, ctx, object, offset, ty)?;
-        let value = crate::optional::read_slot(&mut body.cursor, ctx, ty, value)?;
+        let value = crate::slots::read_slot(&mut body.cursor, ctx, ty, value)?;
         body.define_value(ctx, op, value);
         return Ok(true);
     }

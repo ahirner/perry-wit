@@ -6,6 +6,7 @@ use super::{
 use crate::engine::types::{Aggregate, Body, PropertiesId, Site, Storage, Ty, TypeListId};
 use perry_mir::{
     Carrier,
+    movement::Projection,
     site::{Action, Crossing, Instruction, Operation, Wire},
 };
 use std::rc::Rc;
@@ -164,6 +165,28 @@ impl FramePlan {
                 source
             },
         }
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires
+        actual==v.image().ty,
+        self.at_wire(port) matches Some(c) ==> (actual==c.source ==> c.inhabits(w.table(),*types,v.image())),
+        ensures match self.at_wire(port) {
+            Some(c) if c.source==actual=>out matches Some((t,y)) && t==c.target && c.observed::<W>(w,*types,v,y),
+            _=>out.is_none(),
+        }))]
+    pub(super) fn transmit<W: Projection>(
+        &self,
+        port: Wire,
+        actual: pliron::r#type::TypeHandle,
+        w: W,
+        v: W::Value,
+        types: &perry_mir::RegisterTypes,
+    ) -> Option<(pliron::r#type::TypeHandle, W::Value)> {
+        let c = self.crossing(port)?;
+        if c.source != actual {
+            return None;
+        }
+        Some((c.target, c.send(w, v, types)?))
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(returns self.at_wire(port)))]

@@ -1,6 +1,6 @@
 use super::{
     scalar::Code,
-    value::{Block, checked, pack, put},
+    value::{Block, Builder, checked, put},
 };
 use crate::engine::{
     relation::{Place, Register},
@@ -9,24 +9,57 @@ use crate::engine::{
 };
 use perry_mir::{
     self as mir, Intrinsic as I,
-    movement::{Decoder, Projection, Transport},
+    movement::{Decoder, Machine, Projection},
     site::{Operation, Wire},
 };
 use perry_wit_diagnostics::{Diagnostic, Result};
-use pliron::{context::Context, r#type::TypeHandle, value::Value};
+use pliron::{
+    context::Context,
+    r#type::{TypeHandle, Typed},
+    value::Value,
+};
 
 struct Port<'a> {
     ctx: &'a mut Context,
     code: Code<'a>,
+    parents: &'a mut Vec<Option<(Register, Property)>>,
+    count: usize,
 }
 
-impl Projection for Port<'_> {
-    type Value = Value;
-    fn graph(&mut self, v: Value) -> Value {
-        self.code.json(self.ctx, v)
+impl Machine for Port<'_> {
+    type Table = Context;
+}
+
+impl<'a> Projection for Port<'a> {
+    type Value = Result<Value>;
+    type Writer = Builder<'a>;
+    fn direct(self) -> Self::Writer {
+        Builder {
+            ctx: self.ctx,
+            block: self.code.block,
+        }
     }
-    fn decode(self, v: Value, ty: TypeHandle, decoder: Decoder) -> Value {
-        match decoder {
+    fn layouts(&self) -> &Context {
+        self.ctx
+    }
+
+    fn import(mut self, v: Self::Value, ty: TypeHandle) -> Self::Value {
+        self.parents.resize(self.count, None);
+        let code = self.code;
+        let graph = self.graph(v)?;
+        let copy = code.service(self.ctx, I::JsonSnapshot, vec![graph]);
+        if ty == code.types.dynamic {
+            Ok(copy)
+        } else {
+            self.decode(Ok(copy), ty, Decoder::Json)
+        }
+    }
+    fn graph(&mut self, v: Self::Value) -> Self::Value {
+        Ok(self.code.json(self.ctx, v?))
+    }
+    fn decode(self, v: Self::Value, ty: TypeHandle, decoder: Decoder) -> Self::Value {
+        let v = v?;
+        Ok(match decoder {
             Decoder::Wire => put(
                 self.code.block,
                 mir::WitResultOp::new(self.ctx, v, ty),
@@ -37,7 +70,7 @@ impl Projection for Port<'_> {
                 mir::JsonDecodeOp::new(self.ctx, v, ty),
                 self.ctx,
             ),
-        }
+        })
     }
 }
 
@@ -63,31 +96,19 @@ impl<'a> Boundary<'a> {
         v: Value,
         port: Wire,
     ) -> Result<Value> {
-        let c = self
-            .plan
-            .crossing(port)
-            .ok_or_else(|| Diagnostic::internal("missing WIT port"))?;
-        checked(ctx, v, c.source)?;
+        let actual = v.get_type(ctx);
         let types = self.types.registers();
-        let code = Code { block, types };
-        let graph = match c.transport(ctx, types) {
-            Transport::Direct(p) => return pack(block, ctx, v, c.target, Some(p)),
-            Transport::Import => {
-                self.parents.resize(self.plan.registers.len(), None);
-                let graph = code.json(ctx, v);
-                code.service(ctx, I::JsonSnapshot, vec![graph])
-            }
-            Transport::Export => {
-                let value = c.project(Port { ctx, code }, v);
-                return checked(ctx, value, c.target);
-            }
+        let writer = Port {
+            ctx,
+            code: Code { block, types },
+            parents: &mut self.parents,
+            count: self.plan.registers.len(),
         };
-        let value = if c.target == types.dynamic {
-            graph
-        } else {
-            Port { ctx, code }.decode(graph, c.target, Decoder::Json)
-        };
-        checked(ctx, value, c.target)
+        let (target, value) = self
+            .plan
+            .transmit(port, actual, writer, Ok(v), types)
+            .ok_or_else(|| Diagnostic::internal("invalid WIT port or operand"))?;
+        checked(ctx, value?, target)
     }
 
     /// WIT witnesses visit each parent before its children, before any guest aliases exist.

@@ -5,6 +5,7 @@
 //! concatenation as `"undefined"`, strict equality compares definedness first. A boundary that
 //! is typed `T` (parameter, return, field, element) unwraps and throws a catchable `TypeError`
 //! on `undefined`, as does property access on `undefined`.
+use crate::movement::{Movement, Packing, Payload};
 use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OptionalPayload, OutputContract, ResultType, Ty};
 use crate::{Absence, types::OptionalType};
@@ -132,6 +133,23 @@ op_schema! {
     error = OptionalErr::Result("perry.to_string");
     check_before inner(ctx, value, "perry.to_string")? == Ty::String.get(ctx)
         => OptionalErr::Result("perry.to_string");
+}
+
+op_schema! {
+    /// Translate the original absence marker or convert the present payload, never both.
+    pub OptionalMapOp(value) -> infallible;
+    name = "perry.optional_map";
+    format = "attr($perry_mapping, $Payload) ` ` $0 ` : ` type($0)";
+    attributes = (perry_mapping: Payload);
+    constructors { pub new(value: Value, target: TypeHandle, payload: Payload) => explicit(target); }
+    attribute(payload: Payload, get_attr_perry_mapping, set_attr_perry_mapping) = payload => OptionalErr::Result("perry.optional_map");
+    prepare(_this) { let source=value.get_type(ctx); let payload=*payload; }
+    result(ctx, source:TypeHandle, payload:Payload): impl OutputContract =
+        Accepts(move |ctx: &Context,target| matches!(
+            (Movement{source,target}).packing(ctx,&crate::RegisterTypes::new(ctx)),
+            Some(Packing::Change{from,into,payload:p}) if from.absent.is_some() && into.absent.is_some() && p==payload
+        ));
+    error = OptionalErr::Result("perry.optional_map");
 }
 
 op_schema! {

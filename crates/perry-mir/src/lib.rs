@@ -141,8 +141,8 @@ pub use json_schema::JsonSchema;
 
 pub use locals::{LoadOp, LocalOp, StoreOp, UndefOp};
 pub use optional::{
-    IsAbsentOp, NullOp, OmittedOp, OptionalCastOp, ToNumberOp, ToStringOp, UndefinedOp, UnwrapOp,
-    WrapOp, new_absent, stored_absence,
+    IsAbsentOp, NullOp, OmittedOp, OptionalCastOp, OptionalMapOp, ToNumberOp, ToStringOp,
+    UndefinedOp, UnwrapOp, WrapOp, new_absent, stored_absence,
 };
 pub use perry_abi::builtin::Home as BuiltinHome;
 pub use perry_abi::collections as iteration;

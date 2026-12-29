@@ -1,11 +1,12 @@
 //! Optional values: the `undefined` and `null` sentinels of each representation, absence
 //! tests and the optional ops.
-use crate::builder::Cursor;
 use crate::{body::Body, repr::Carriers};
 use perry_abi::layout::{descriptor::Absent, numeric};
 use perry_mir::{
-    Absence, AggregateViewOp, ErrorKind, IsAbsentOp, OptionalCastOp, ToNumberOp, ToStringOp,
-    UnwrapOp, WrapOp, absence, stored_absence,
+    Absence, AggregateViewOp, ErrorKind, IsAbsentOp, OptionalCastOp, PlironResultExt, ToNumberOp,
+    ToStringOp, UnwrapOp, WrapOp, absence,
+    movement::{Control, Payload, Step, Write},
+    stored_absence,
 };
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{
@@ -21,6 +22,13 @@ pub(crate) fn optional_op(
     ctx: &mut Context,
     op: Ptr<Operation>,
 ) -> Result<bool> {
+    if let Some(map) = Operation::get_op::<perry_mir::OptionalMapOp>(op, ctx) {
+        let v = op.deref(ctx).get_operand(0);
+        let ty = op.deref(ctx).get_result(0).get_type(ctx);
+        let result = map_value(body, ctx, v, ty, map.payload(ctx))?;
+        body.define_value(ctx, op, result);
+        return Ok(true);
+    }
     if let Some(kind) = stored_absence(ctx, op) {
         let ty = op.deref(ctx).get_result(0).get_type(ctx);
         let value = crate::sentinel::absent_value(&mut body.cursor, ctx, ty, kind)?;
@@ -104,20 +112,6 @@ pub(crate) fn optional_op(
     Ok(false)
 }
 
-pub(crate) fn read_slot(
-    cursor: &mut Cursor,
-    ctx: &mut Context,
-    ty: TypeHandle,
-    value: Carriers<Value>,
-) -> Result<Carriers<Value>> {
-    if !perry_mir::admits_undefined(ctx, ty) {
-        return Ok(value);
-    }
-    let omitted = crate::sentinel::is_sentinel(cursor, ctx, value, ty, Absent::Omitted)?;
-    let undefined = crate::sentinel::absent_value(cursor, ctx, ty, Absent::Undefined)?;
-    crate::slots::select_carriers(cursor, ctx, omitted, undefined, value)
-}
-
 /// Throw a `TypeError` when `value` holds an absence `source` admits but `target` does
 /// not. Both types share a representation, so the value itself is reused unchanged.
 pub(crate) fn check_optional_cast(
@@ -136,4 +130,101 @@ pub(crate) fn check_optional_cast(
         crate::exceptions::throw_if(body, ctx, test, ErrorKind::TypeError);
     }
     Ok(())
+}
+
+fn map_value(
+    body: &mut Body<'_, '_>,
+    ctx: &mut Context,
+    v: Value,
+    target: TypeHandle,
+    payload: Payload,
+) -> Result<Carriers<Value>> {
+    let source = v.get_type(ctx);
+    let value = body.mapped_value(ctx, v)?;
+    let states =
+        absence(ctx, source).ok_or_else(|| Diagnostic::internal("mapping a required value"))?;
+    let outputs = crate::values::carriers(ctx, target)?;
+    let join = body.cursor.new_block(ctx, outputs.iter().collect());
+    let from = perry_mir::present_type(ctx, source);
+    let into = perry_mir::present_type(ctx, target);
+    let writer = Mapping {
+        body,
+        ctx,
+        source,
+        join,
+        outputs,
+    };
+    payload.emit_optional(writer, Ok(value), states, from, into, target)
+}
+
+struct Mapping<'a, 's, 'e> {
+    body: &'a mut Body<'s, 'e>,
+    ctx: &'a mut Context,
+    source: TypeHandle,
+    join: Ptr<pliron::basic_block::BasicBlock>,
+    outputs: Carriers<TypeHandle>,
+}
+
+impl Control for Mapping<'_, '_, '_> {
+    fn guard(
+        &mut self,
+        v: Self::Value,
+        test: Absent,
+        translated: Absent,
+        target: TypeHandle,
+    ) -> Self::Value {
+        let v = v?;
+        let cursor = &mut self.body.cursor;
+        let test = crate::sentinel::is_sentinel(cursor, self.ctx, v, self.source, test)?;
+        let marker = crate::sentinel::absent_value(cursor, self.ctx, target, translated)?;
+        cursor.br_if(self.ctx, test, (self.join, marker.iter().collect()));
+        Ok(v)
+    }
+
+    fn close(self, v: Self::Value, _target: TypeHandle, present: bool) -> Self::Value {
+        let v = v?;
+        let cursor = &mut self.body.cursor;
+        if present {
+            cursor.br(self.ctx, self.join, v.iter().collect());
+        } else {
+            cursor.trap(self.ctx);
+        }
+        cursor.block = self.join;
+        let mut i = 0;
+        Ok(self.outputs.map(|_| {
+            let v = self.join.deref(self.ctx).get_argument(i);
+            i += 1;
+            v
+        }))
+    }
+}
+
+impl Write for Mapping<'_, '_, '_> {
+    type Value = Result<Carriers<Value>>;
+    fn apply(&mut self, op: Step, v: Self::Value) -> Self::Value {
+        let v = v?;
+        let body = &mut *self.body;
+        let ctx = &mut *self.ctx;
+        let from = perry_mir::present_type(ctx, self.source);
+        match op {
+            Step::View(_) | Step::Extend(_) | Step::Wrap(_) => Ok(v),
+            Step::Float(t) => crate::numeric::cast_value(body, ctx, v, from, t),
+            Step::Graph(_) => {
+                crate::json::encode(body, ctx, from, v, crate::runtime::Runtime::StdJsonBox)
+                    .map(Carriers::Scalar)
+            }
+            Step::Inject(i, t) => {
+                let (tag, payload) =
+                    perry_mir::variant_layout(ctx, t).to_diag(ctx)?.cases()[i].clone();
+                let ty = payload.ok_or_else(|| Diagnostic::internal("empty union arm"))?;
+                Ok(Carriers::Scalar(crate::variants::variant_new(
+                    body,
+                    ctx,
+                    &tag,
+                    Some((ty, v.scalar()?)),
+                )?))
+            }
+            Step::Map { .. } => Err(Diagnostic::internal("nested optional movement")),
+        }
+    }
 }

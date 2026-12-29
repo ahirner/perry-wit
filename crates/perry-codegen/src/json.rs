@@ -206,24 +206,34 @@ pub(crate) fn json_stringify(
     if let Some(boxing) = Operation::get_op::<perry_mir::JsonBoxOp>(op, ctx)
         && boxing.boxing(ctx) == perry_mir::JsonBoxing::Reference
     {
-        let value = crate::optional::read_slot(&mut body.cursor, ctx, ty, value)?;
+        let value = crate::slots::read_slot(&mut body.cursor, ctx, ty, value)?;
         body.define_value(ctx, op, value);
         return Ok(());
     }
-    let schema = layout_descriptor(body.state, ctx, ty)?;
-    let schema = body.cursor.i32_const(ctx, schema as i32);
-    let (bits, tag) = json_carrier_bits(&mut body.cursor, ctx, ty, value);
     let stringify = Operation::is_op::<perry_mir::JsonStringifyOp>(op, ctx);
     let runtime = if stringify {
         Runtime::StdJsonStringify
     } else {
         Runtime::StdJsonBox
     };
-    let result = body.runtime(ctx, runtime, vec![bits, tag, schema]);
+    let result = encode(body, ctx, ty, value, runtime)?;
     if stringify {
         let status = body.runtime(ctx, Runtime::Status, vec![]);
         crate::exceptions::throw_status_if(body, ctx, status, status);
     }
     body.define(ctx, op, result);
     Ok(())
+}
+
+pub(crate) fn encode(
+    body: &mut Body<'_, '_>,
+    ctx: &mut Context,
+    ty: TypeHandle,
+    value: Carriers<pliron::value::Value>,
+    runtime: Runtime,
+) -> Result<pliron::value::Value> {
+    let schema = layout_descriptor(body.state, ctx, ty)?;
+    let schema = body.cursor.i32_const(ctx, schema as i32);
+    let (bits, tag) = json_carrier_bits(&mut body.cursor, ctx, ty, value);
+    Ok(body.runtime(ctx, runtime, vec![bits, tag, schema]))
 }
