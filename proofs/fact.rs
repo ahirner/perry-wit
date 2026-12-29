@@ -8,7 +8,7 @@ impl Fact {
             Fact::Declare(i,..)=>n.contains(i),
             Fact::Site(a)=>(a.object matches Object::Local(id) ==> m.contains(id)) && n.contains(a.at()),
             Fact::Consume(i,u)=>n.contains(i) && match u {
-                Use::Copy(j)|Use::Unary(_,j)=>n.contains(j),
+                Use::Copy(j)|Use::Builtin(_,j)|Use::Unary(_,j)=>n.contains(j),
                 Use::Binary(_,r,j)=>n.contains(r) && n.contains(j),
                 Use::Select(k,_,p)=>n.contains(p.slot()) && (k matches Key::Computed(j) ==> n.contains(j)),
                 Use::Name(o,_,p)=>n.contains(p.slot()) && (o matches Object::Local(a) ==> m.contains(a)),
@@ -23,10 +23,24 @@ pub(super) open spec fn select(r:Reference) -> Fact {
     } else { Fact::Consume(r.owner(),Use::Select(r.key,r.edit.part(),r.edit.port())) }
 }
 
+#[verifier::opaque]
+pub(super) open spec fn builtin(t:&TypeTable,v:Value,key:Property,d:Datum)->bool {
+    use crate::{Aggregate,Ty,TyKind,Primitive};
+    let k=t.form(v.ty);
+    let list=k is ListLiteral || k matches TyKind::Fixed(Aggregate::Array(_)|Aggregate::Tuple(_));
+    match key {
+        Property::Field(n)=>(list || k is Literal || k==TyKind::Scalar(Primitive::String)) && t.spelling(n)==b"length"@ && d==Datum::Value(Value::scalar(Ty::NUMBER)),
+        Property::Item(_)|Property::Index=>list && d==Datum::Value(Value::scalar(Ty::VOID)),
+        _=>false,
+    }
+}
+
 pub(super) open spec fn delivery(t:&TypeTable,u:Use,d:Datum,f:Fact) -> bool {
     match (u,d) {
         (Use::Copy(t),Datum::Descriptor(p,n)) => f==Fact::Declare(t,p,n),
         (Use::Copy(t),Datum::Value(_)) => f==Fact::Publish(t,d),
+        (Use::Builtin(key,out),Datum::Value(v)) =>
+            f matches Fact::Publish(i,d) && i==out && builtin(t,v,key,d),
         (Use::Unary(op,out),Datum::Value(v)) =>
             f==Fact::Publish(out,Datum::Value(Value::scalar(op.result(t.form(v.ty))))),
         (Use::Binary(op,r,out),Datum::Value(v)) =>
@@ -152,6 +166,7 @@ proof fn least(t:&TypeTable,s:Facts,w:Facts)
     ensures exact(t,s,w)
 {
     crate::quotient::preserve(t,s,w);
+    reveal(builtin);
     assert forall |n:ISet<Slot>,m:ISet<crate::OriginId>| #[trigger] scoped(s,n,m) implies scoped(w,n,m) by {
         let cap=ISet::new(|f:Fact|f.fits(n,m));
         assert(s<=cap); assert(closed(t,cap)); assert(w<=cap);

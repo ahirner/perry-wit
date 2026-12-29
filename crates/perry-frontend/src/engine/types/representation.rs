@@ -17,6 +17,11 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 }
 
 impl TypeTable {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==(self.spelling(name)==b"length"@)))]
+    pub(crate) fn is_length(&self, name: NameId) -> bool {
+        same(self.bytes(name), b"length")
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out@==self.spelling(name)))]
     pub(crate) fn bytes(&self, name: NameId) -> &[u8] {
         self.name_str(name).as_bytes()

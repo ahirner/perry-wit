@@ -100,14 +100,16 @@ fn list_validation_uses_the_returned_alias_after_wrapper_writes() {
     let world = resolve.packages[pkg].worlds["lists"];
     let mut wit = perry_input::wit::WorldTypes::default();
     wit.merge_types_from(&resolve, world);
-    for (from, to, direct) in [
-        ("a", "alias", true),
-        ("b", "alias", false),
-        ("alias", "b", true),
+    for (from, to, rhs, direct) in [
+        ("a", "alias", "+src[0]", true),
+        // Copying slot zero of an empty array back to itself inserts undefined.
+        ("a", "alias", "src[0]", false),
+        ("b", "alias", "src[0]", false),
+        ("alias", "b", "src[0]", true),
     ] {
         let src = format!(
             r#"
-            function copy(dst: any[], src: any[]) {{ dst[0] = src[0]; }}
+            function copy(dst: any[], src: any[]) {{ dst[0] = {rhs}; }}
             function via(src: any[], dst: any[]) {{ copy(dst, src); }}
             export function run(a: number[], b: string[]) {{
                 const alias = a;
@@ -174,7 +176,7 @@ fn list_validation_uses_the_returned_alias_after_wrapper_writes() {
         assert_eq!(
             matches!(out.boundary, Some((_, Conversion::Identity))),
             direct,
-            "{from} -> {to}"
+            "{from} -> {to} via {rhs}"
         );
     }
 }

@@ -56,6 +56,31 @@ impl Fact {
 }
 
 impl Effect {
+    #[cfg_attr(verus_keep_ghost,verus_verify(dual_spec,open),verus_spec(returns self.response(b)))]
+    pub(super) fn response(self, b: InstanceId) -> Option<Fact> {
+        use super::member::Edit;
+        match self {
+            Self::Access(m) => match m.edit {
+                Edit::Delete(_, r) | Edit::ReflectSet(_, r) => Some(Fact::Publish(
+                    b.local(r),
+                    Datum::Value(Value::scalar(Ty::BOOLEAN)),
+                )),
+                Edit::Data(Port::Read(r)) | Edit::ReflectGet(r) => match m.key {
+                    Key::Fixed(k) if matches!(k, Property::Field(_) | Property::Item(_)) => {
+                        Some(Fact::Consume(b.local(m.base), Use::Builtin(k, b.local(r))))
+                    }
+                    Key::Computed(_) => Some(Fact::Consume(
+                        b.local(m.base),
+                        Use::Builtin(Property::Index, b.local(r)),
+                    )),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires i<u32::MAX,ensures
         forall |f:Fact| #[trigger] self.primary(b,i as int,f) <==> out==Some(f),
         out is None <==> self is Control || self is Invoke,
@@ -152,16 +177,14 @@ impl Summary {
                 proof_decl! { assert(self.effects@[i as int].produces(owner,i as int,fact)); }
                 q.push(fact);
             }
-            if let Effect::Access(m) = self.effects[i] {
-                if let Some(result) = m.edit.status() {
-                    let response = Fact::Publish(
-                        owner.local(result),
-                        Datum::Value(Value::scalar(Ty::BOOLEAN)),
-                    );
-                    proof_decl! { assert(self.effects@[i as int].produces(owner,i as int,response)); }
-                    q.push(response);
-                }
+            if let Some(response) = self.effects[i].response(owner) {
+                proof_decl! { assert(self.effects@[i as int].produces(owner,i as int,response)); }
+                q.push(response);
             }
+        }
+        proof_decl! {
+            assert forall |t:&TypeTable,z:Facts| q@<=z && #[trigger] closed(t,z) implies self.observes(owner,self.effects@.len(),z,t)
+                by { self.readings(owner,z,t); }
         }
     }
 }

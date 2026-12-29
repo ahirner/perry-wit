@@ -99,10 +99,12 @@ impl Effect {
                 (m.edit.status() matches Some(j) ==> j<n) && match m.edit.port() {Port::Read(r)|Port::Write(r)=>r<n}
         }
     }
-    spec fn reports(self)->bool { self matches Effect::Access(m) && m.edit.status() is Some }
     pub(super) open spec fn produces(self,b:InstanceId,i:int,f:Fact)->bool {
-        self.primary(b,i,f) || (self matches Effect::Access(m) && (m.edit.status() matches Some(r)
-            && f==Fact::Publish(b.at(r),Datum::Value(Value::scalar(Ty::BOOLEAN)))))
+        self.primary(b,i,f) || match f {
+            Fact::Publish(_,_)=> self matches Effect::Access(m) && (m.edit.status() matches Some(r)
+                && f==Fact::Publish(b.at(r),Datum::Value(Value::scalar(Ty::BOOLEAN)))),
+            _=>self.response(b)==Some(f),
+        }
     }
     pub(super) open spec fn primary(self,b:InstanceId,i:int,f:Fact)->bool {
         match self {
@@ -191,9 +193,24 @@ impl Summary {
         })
     }
 
+    proof fn readings(self,b:InstanceId,z:Facts,t:&TypeTable)
+        requires self.instantiated(b,self.effects@.len(),z),closed(t,z)
+        ensures self.observes(b,self.effects@.len(),z,t)
+    {
+        reveal(crate::fact::builtin);
+        assert forall |i:int,m:Member,v:Value| 0<=i<self.effects@.len() && #[trigger] self.effects@[i]==Effect::Access(m) &&
+            #[trigger] z.contains(Fact::Publish(b.at(m.base),Datum::Value(v))) implies
+            (self.effects@[i].response(b) matches Some(f) ==> forall |h:Fact|
+                interaction(t,Fact::Publish(b.at(m.base),Datum::Value(v)),f,h) ==> #[trigger] z.contains(h)) by {
+            if let Some(f)=self.effects@[i].response(b) {
+                assert(self.effects@[i].produces(b,i,f));
+            }
+        }
+    }
+
     pub(super) closed spec fn seeds(self,n:nat)->nat {
         let xs=self.effects@.take(n as int);
-        xs.filter(|e:Effect| !(e is Control || e is Invoke)).len()+xs.filter(|e:Effect|e.reports()).len()
+        xs.filter(|e:Effect| !(e is Control || e is Invoke)).len()+xs.filter(|e:Effect|e.response(InstanceId(0)) is Some).len()
     }
     pub(super) open spec fn instantiated(self,owner:InstanceId,n:nat,z:Facts)->bool {
         forall |i:int,f:Fact| 0<=i<n && #[trigger] self.effects@[i].produces(owner,i,f) ==> z.contains(f)

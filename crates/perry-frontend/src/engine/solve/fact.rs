@@ -15,6 +15,7 @@ pub(super) enum Datum {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Use {
     Copy(Slot),
+    Builtin(Property, Slot),
     Unary(Apply, Slot),
     Binary(Binary, Slot, Slot),
     Select(Key, Part, Port<Slot>),
@@ -81,6 +82,30 @@ fn receive(rule: Use, d: Datum, t: &TypeTable) -> Option<Fact> {
             let lhs = Operand::of(t.kind(v.ty));
             return Some(Consume(r, Use::Unary(Apply::Right(op, lhs), out)));
         }
+        (Use::Builtin(key, dst), Datum::Value(v)) => {
+            proof_decl! { reveal(builtin); }
+            use crate::engine::types::{Aggregate, Ty, TyKind};
+            let k = t.kind(v.ty);
+            let list = matches!(
+                k,
+                TyKind::ListLiteral | TyKind::Fixed(Aggregate::Array(_) | Aggregate::Tuple(_))
+            );
+            let ty = match key {
+                Property::Field(n)
+                    if (list
+                        || matches!(
+                            k,
+                            TyKind::Literal(_) | TyKind::Scalar(perry_mir::Primitive::String)
+                        ))
+                        && t.is_length(n) =>
+                {
+                    Ty::NUMBER
+                }
+                _ if list && matches!(key, Property::Item(_) | Property::Index) => Ty::VOID,
+                _ => return None,
+            };
+            return Some(Publish(dst, Datum::Value(Value::scalar(ty))));
+        }
         (Use::Unary(op, out), Datum::Value(v)) => {
             return Some(Publish(
                 out,
@@ -111,7 +136,7 @@ fn receive(rule: Use, d: Datum, t: &TypeTable) -> Option<Fact> {
             };
             (object, part, k, port)
         }
-        Use::Copy(_) | Use::Unary(..) | Use::Binary(..) => return None,
+        Use::Builtin(..) | Use::Copy(_) | Use::Unary(..) | Use::Binary(..) => return None,
     };
     Some(Site(Access {
         object,
