@@ -122,26 +122,26 @@ pub(super) open spec fn arm(f:Fact)->Ty {
         } else {Evidence::Mixed}
     }
 /// A slot can only keep native references to objects whose entire write graph is consistent.
-pub(super) enum Node { Slot(Slot), Object(Object) }
 type Policy=spec_fn(Node)->bool;
-/// Each posting owns at most one edge. Freshness excludes its owner and
-/// a newly constrained object. Layout checks exclude only incompatible objects.
+/// Publication and mutation create the two directions of the same ownership graph.
+spec fn dependency(f:Fact)->Option<Node> {
+    match f {
+        Fact::Publish(_,Datum::Value(v))=>match crate::member::identity(v) {Some(o)=>Some(Node::Object(o)),None=>None},
+        Fact::Site(w) if w.port is Write=>Some(Node::Slot(w.at())),
+        _=>None,
+    }
+}
+spec fn conflict(p:Row,t:&TypeTable,f:Fact,since:Option<usize>,fresh:bool)->bool {
+    f matches Fact::Publish(_,Datum::Value(v)) && (crate::member::identity(v) matches Some(o) && match since {
+        Some(_)=>fresh && written(p,o),
+        None=>t.form(v.ty).aggregate() matches Some(s) && !permits(p,o,t,s),
+    })
+}
 spec fn respects(p:Row,t:&TypeTable,k:int,since:Option<usize>,v:Policy)->bool {
     let fresh=since matches Some(j) && k>=j;
-    match p[k] {
-        Fact::Publish(i,d)=>{
-            &&& fresh ==> !v(Node::Slot(i))
-            &&& d matches Datum::Value(x) ==> (crate::member::identity(x) matches Some(o) ==> {
-                &&& v(Node::Slot(i)) ==> v(Node::Object(o))
-                &&& v(Node::Object(o)) ==> match since {
-                    Some(_)=>fresh ==> !written(p,o),
-                    None=>t.form(x.ty).aggregate() matches Some(s) ==> permits(p,o,t,s),
-                }
-            })
-        },
-        Fact::Site(w)=>w.port is Write && v(Node::Object(w.object)) ==> !fresh && v(Node::Slot(w.at())),
-        _=>true,
-    }
+    let a=p[k];
+    &&& (owner(a) matches Some(x) && v(x)) ==> !fresh && (dependency(a) matches Some(y) ==> v(y))
+    &&& conflict(p,t,a,since,fresh) ==> !v(dependency(a).unwrap())
 }
 spec fn written(p:Row,o:Object)->bool {
     exists |w:Access| #[trigger] p.contains(Fact::Site(w)) && w.port is Write && w.object==o
@@ -154,13 +154,12 @@ pub(super) closed spec fn reachable(p:Row,i:Slot,t:&TypeTable)->bool {
 }
 #[verifier::opaque]
 pub(super) closed spec fn reasons(p:Row,t:&TypeTable)->crate::law::Rule<Node> {
-    |x:Node,y:Option<Node>| exists |k:int| 0<=k<p.len() && match (#[trigger] p[k]) {
-        Fact::Publish(i,Datum::Value(v))=>crate::member::identity(v) matches Some(o) && (
-            (x==Node::Slot(i) && y==Some(Node::Object(o))) ||
-            (x==Node::Object(o) && y is None &&
-               (t.form(v.ty).aggregate() matches Some(s) && !permits(p,o,t,s)))),
-        Fact::Site(w)=>w.port is Write && x==Node::Object(w.object) && y==Some(Node::Slot(w.at())),
-        _=>false,
+    |x:Node,y:Option<Node>| exists |k:int| 0<=k<p.len() && {
+        let f=#[trigger] p[k];
+        match y {
+            Some(_)=>owner(f)==Some(x) && dependency(f)==y,
+            None=>dependency(f)==Some(x) && conflict(p,t,f,None,false),
+        }
     }
 }
 proof fn trace(p:Row,t:&TypeTable,i:Slot)
@@ -172,19 +171,12 @@ proof fn trace(p:Row,t:&TypeTable,i:Slot)
     assert forall |m:Policy| #![trigger coherent(p,t,m)] #![trigger stable(r,m)] coherent(p,t,m) <==> stable(r,m) by {
         if stable(r,m) {
             assert forall |k:int| 0<=k<p.len() implies #[trigger] respects(p,t,k,None,m) by {
-                match p[k] {
-                    Fact::Publish(j,Datum::Value(v))=>if let Some(o)=crate::member::identity(v) {
-                        assert(r(Node::Slot(j),Some(Node::Object(o))));
-                        assert(!r(Node::Object(o),None) || !m(Node::Object(o)));
-                    },
-                    Fact::Site(w)=>if w.port is Write {
-                        assert(r(Node::Object(w.object),Some(Node::Slot(w.at()))));
-                    },
-                    _=>{},
+                if let Some(y)=dependency(p[k]) {
+                    assert(r(crate::index::owner(p[k]).unwrap(),Some(y)));
+                    assert(r(y,None) ==> !m(y));
                 }
             }
         }
-
     }
     obstruction(r,Node::Slot(i));
     assert(survives(r,Node::Slot(i))==reachable(p,i,t));
@@ -357,7 +349,7 @@ spec fn owner(f:Fact)->Option<Node> {
     }
 }
 spec fn ids(m:Posts,n:Node)->List {
-    offsets(m,match n {Node::Slot(i)=>(i.0,0),Node::Object(o)=>o.writers()})
+    offsets(m,n.bucket())
 }
 spec fn policy(m:Posts,b:Seq<bool>)->Policy {
     |n:Node| ids(m,n).len()==0 || b[ids(m,n)[0] as int]
@@ -379,7 +371,7 @@ proof fn partition(p:Row,m:Posts,t:&TypeTable)
         &&& v.len()>0 ==> v[0]<p.len() && owner(p[v[0] as int])==Some(n)
         &&& forall |j:int| 0<=j<p.len() && owner(#[trigger] p[j])==Some(n) ==> v.len()>0
     } by {
-        let key=match n {Node::Slot(i)=>(i.0,0u64),Node::Object(o)=>o.writers()};
+        let key=n.bucket();
         let v=ids(m,n);
         assert(index(t,p,key,v));
         if v.len()>0 { assert(v.contains(v[0])); }

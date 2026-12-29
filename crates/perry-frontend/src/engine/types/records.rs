@@ -30,49 +30,13 @@ pub(crate) struct Columns {
     positions: HashMap<usize, usize>,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Columns {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.initial(props@)))]
-    pub(crate) fn new(props: &[ObjectProp]) -> Self {
-        let mut c = Self {
-            positions: HashMap::default(),
-            fields: Vec::with_capacity(props.len()),
-        };
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant
-            c.initial(props@.take(j as int))
-        ))]
-        for j in 0..props.len() {
-            let name = props[j].name;
-            proof_decl! { let ghost prev=c;assert(c.has(name)==c.positions@.contains_key(name.at())); }
-            let at = *c.positions.entry(name.index()).or_insert(c.fields.len());
-            if at == c.fields.len() {
-                c.fields.push(Column {
-                    name,
-                    alternatives: Vec::new(),
-                    readonly: false,
-                    required_through: 1,
-                });
-            }
-            proof_decl! {
-                assert forall |i:int| 0<=i<c.fields@.len() implies {
-                    let f=#[trigger] c.fields@[i];
-                    c.has(f.name) && c.positions@[f.name.at()]==i && f.required_through==1 && ordered(f.alternatives@)
-                } by { if i<prev.fields@.len() { assert(prev.fields@[i]==c.fields@[i]); } }
-                assert forall |n:NameId| #[trigger] c.has(n) implies
-                    c.positions@[n.at()]<c.fields@.len() && c.fields@[c.positions@[n.at()] as int].name==n by {
-                    if n!=name {assert(prev.has(n));}
-                }
-                assert(c.valid());
-                assert forall |n| #[trigger] c.has(n)==props@.take(j+1).any(|x:ObjectProp|x.name==n) &&
-                    c.values(n)==ISet::<Ty>::empty() by {
-                    assert(prev.has(n)==props@.take(j as int).any(|x:ObjectProp|x.name==n));
-                    assert(c.values(n) =~= ISet::<Ty>::empty());
-                }
-            }
-        }
-        c
-    }
+#[derive(Clone, Copy)]
+enum Input {
+    Keys,
+    Types,
+}
 
+impl Columns {
     #[cfg_attr(verus_keep_ghost, verus_spec(ok=>requires old(self).valid(),
         ensures ok==old(self).has(key),final(self).valid(),
           forall |n| #[trigger] final(self).has(n)==old(self).has(n) &&
@@ -161,15 +125,45 @@ impl TypeTable {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures self.product(shapes@,out)))]
     pub(crate) fn merge_records(&self, shapes: &[PropertiesId]) -> Record {
+        let columns = self.collect_columns(shapes, Input::Types);
+        let row = Record {
+            fields: columns.fields,
+            rows: shapes.len(),
+        };
+        proof_decl! { assert(self.columns(shapes@,seq![],Input::Types,columns.positions@,row.fields@)); assert(self.product(shapes@,row)); }
+        row
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.initial(self.data.props(shape))))]
+    pub(crate) fn initial_columns(&self, shape: PropertiesId) -> Columns {
+        let c = self.collect_columns(std::slice::from_ref(&shape), Input::Keys);
+        proof_decl! {
+            assert(c.valid());
+            assert forall |n| #[trigger] c.has(n)==present(self.data.props(shape),n) && c.values(n)==ISet::<Ty>::empty() by {
+                let f=|p:PropertiesId|present(self.data.props(p),n);
+                assert(f(seq![shape][0])==f(shape));
+                assert(c.values(n) =~= ISet::<Ty>::empty());
+            }
+        }
+        c
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures hash_map_inv(&out.positions),
+        self.columns(shapes@,seq![],mode,out.positions@,out.fields@)))]
+    fn collect_columns(&self, shapes: &[PropertiesId], mode: Input) -> Columns {
         let mut positions = HashMap::<usize, usize>::default();
-        let mut fields = Vec::<Column>::new();
+        let initial = match shapes.first() {
+            Some(&p) => self.object_slice(p).len(),
+            None => 0,
+        };
+        let mut fields = Vec::<Column>::with_capacity(initial);
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant hash_map_inv(&positions),
-            self.columns(shapes@.take(i as int),seq![],positions@,fields@)))]
+            self.columns(shapes@.take(i as int),seq![],mode,positions@,fields@)))]
         for i in 0..shapes.len() {
             let input = self.object_slice(shapes[i]);
             proof_decl! { assert(input@.take(0) =~= seq![]); }
             #[cfg_attr(verus_keep_ghost, verus_spec(invariant hash_map_inv(&positions),
-                self.columns(shapes@.take(i as int),input@.take(j as int),positions@,fields@)))]
+                self.columns(shapes@.take(i as int),input@.take(j as int),mode,positions@,fields@)))]
             for j in 0..input.len() {
                 let item = input[j];
                 let key = item.name;
@@ -183,18 +177,18 @@ impl TypeTable {
                     });
                 }
                 let col = &mut fields[id];
-                unions::extend(&mut col.alternatives, self.alternatives(&item.ty));
-                col.readonly |= item.readonly;
-                if !item.optional && col.required_through == i {
-                    col.required_through = i + 1;
+                match mode {
+                    Input::Keys => col.required_through = 1,
+                    Input::Types => {
+                        unions::extend(&mut col.alternatives, self.alternatives(&item.ty));
+                        col.readonly |= item.readonly;
+                        if !item.optional && col.required_through == i {
+                            col.required_through = i + 1;
+                        }
+                    }
                 }
             }
         }
-        let out = Record {
-            fields,
-            rows: shapes.len(),
-        };
-        proof_decl! { assert(self.columns(shapes@,seq![],positions@,out.fields@)); assert(self.product(shapes@,out)); }
-        out
+        Columns { fields, positions }
     }
 }

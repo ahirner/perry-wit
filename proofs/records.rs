@@ -56,7 +56,7 @@ impl TypeTable {
         &&& forall |t:Ty| #[trigger] terms.to_set().contains(t) <==>
             self.yields(s,k,t)||r.any(|p:PropertiesId|self.yields(self.data.props(p),k,t))
     }
-    spec fn columns(&self,r:Rows,s:Fields,m:Map<usize,usize>,v:Seq<Column>)->bool {
+    spec fn columns(&self,r:Rows,s:Fields,mode:Input,m:Map<usize,usize>,v:Seq<Column>)->bool {
         &&& forall |i:int| 0<=i<v.len() ==> {
             let k=(#[trigger] v[i]).name.at();
             m.contains_key(k) && m[k]==i
@@ -68,12 +68,15 @@ impl TypeTable {
             &&& seen ==> j<v.len() && v[j].name==k
             &&& if seen {
                 let c=v[j];
-                self.column(r,s,k,c.alternatives@,c.readonly,c.required_through)
-            } else {self.column(r,s,k,seq![],false,0)}
+                match mode {
+                    Input::Keys=> c.required_through==1 && ordered(c.alternatives@) && c.alternatives@.len()==0 && !c.readonly,
+                    Input::Types=>self.column(r,s,k,c.alternatives@,c.readonly,c.required_through),
+                }
+            } else {mode is Types ==> self.column(r,s,k,seq![],false,0)}
         }
     }
     pub(crate) closed spec fn product(&self,r:Rows,out:Record)->bool {
-        out.rows==r.len() && exists |m:Map<usize,usize>| #[trigger] self.columns(r,seq![],m,out.fields@)
+        out.rows==r.len() && exists |m:Map<usize,usize>| #[trigger] self.columns(r,seq![],Input::Types,m,out.fields@)
     }
 
     /// The continuation can observe any remaining path through recursive field types.
@@ -86,7 +89,7 @@ impl TypeTable {
             &&& next(c.alternatives@.to_set().to_iset())==next(original)
         })
     {
-        let m=choose |m:Map<usize,usize>|self.columns(r,seq![],m,out.fields@);
+        let m=choose |m:Map<usize,usize>|self.columns(r,seq![],Input::Types,m,out.fields@);
         let c=out.fields@[i];
         assert(m.contains_key(c.name.at()));
         assert(c.alternatives@.to_set().to_iset() =~=

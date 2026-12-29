@@ -34,6 +34,23 @@ impl Object {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Node {
+    Slot(Slot),
+    Object(Object),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Node {
+    #[cfg_attr(verus_keep_ghost,verus_verify(dual_spec),verus_spec(returns self.bucket()))]
+    fn bucket(self) -> Bucket {
+        match self {
+            Self::Slot(i) => (i.0, 0),
+            Self::Object(o) => o.writers(),
+        }
+    }
+}
+
 enum Initial {
     List(Vec<Ty>),
     Record(Columns),
@@ -65,6 +82,31 @@ const SYMBOL: u64 = TEXT + RANGE;
 const ITEM: u64 = SYMBOL + RANGE;
 
 impl Fact {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures match out {
+        None=>owner(self).is_none(),
+        Some((x,y))=>owner(self)==Some(x) && dependency(self)==y,
+    }))]
+    fn relation(self) -> Option<(Node, Option<Node>)> {
+        match self {
+            Self::Publish(slot, d) => {
+                let target = match d {
+                    Datum::Value(v) => match v.identity() {
+                        Some(o) => Some(Node::Object(o)),
+                        None => None,
+                    },
+                    Datum::Descriptor(..) => None,
+                };
+                Some((Node::Slot(slot), target))
+            }
+            Self::Site(Access {
+                object,
+                port: Port::Write(source),
+                ..
+            }) => Some((Node::Object(object), Some(Node::Slot(source)))),
+            _ => None,
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec), verus_spec(returns self.lane()))]
     fn lane(self) -> Bucket {
         match self {
@@ -322,50 +364,36 @@ impl Index {
                 Some(k) => i >= k,
                 None => false,
             };
-            match f {
-                Fact::Publish(slot, d) => {
-                    if fresh {
-                        proof_decl! { assert(ids(m,Node::Slot(slot)).len()>0); }
-                        graph.constrain(lookup(&self.positions, (slot.0, 0))[0], false);
-                    }
-                    let Datum::Value(v) = d else { continue };
-                    if let Some(o) = v.identity() {
-                        if let Some(&j) = lookup(&self.positions, o.writers()).first() {
-                            proof_decl! {unwritten(p,t,m,o);assert(ids(m,Node::Object(o))[0]==j);assert(ids(m,Node::Slot(slot)).len()>0);}
-                            graph.require(lookup(&self.positions, (slot.0, 0))[0], j);
-                            let permit = match since {
-                                Some(_) => !fresh,
-                                None => match t.kind(v.ty).aggregate() {
-                                    Some(layout) => self.entries.compatible(
-                                        &self.positions,
-                                        o,
-                                        t,
-                                        layout,
-                                        &mut checks,
-                                    ),
-                                    None => true,
-                                },
-                            };
-                            graph.constrain(j, permit);
-                        } else {
-                            proof_decl! { unwritten(p,t,m,o); }
+            let Some((source, edge)) = f.relation() else {
+                continue;
+            };
+            proof_decl! {assert(ids(m,source).len()>0);}
+            let at = lookup(&self.positions, source.bucket())[0];
+            if fresh {
+                graph.constrain(at, false);
+            }
+            let Some(target) = edge else {
+                continue;
+            };
+            proof_decl! {
+                if let Node::Object(o)=target { unwritten(p,t,m,o); }
+            }
+            let Some(&next) = lookup(&self.positions, target.bucket()).first() else {
+                continue;
+            };
+            graph.require(at, next);
+            if let (Node::Object(o), Fact::Publish(_, Datum::Value(v))) = (target, f) {
+                let permit = match since {
+                    Some(_) => !fresh,
+                    None => match t.kind(v.ty).aggregate() {
+                        Some(layout) => {
+                            self.entries
+                                .compatible(&self.positions, o, t, layout, &mut checks)
                         }
-                    }
-                }
-                Fact::Site(w) => {
-                    if let Port::Write(source) = w.port {
-                        proof_decl! { assert(ids(m,Node::Object(w.object)).len()>0); }
-                        let object = lookup(&self.positions, w.object.writers())[0];
-                        if fresh {
-                            graph.constrain(object, false);
-                        }
-                        if let Some(&j) = lookup(&self.positions, (source.0, 0)).first() {
-                            proof_decl! {assert(ids(m,Node::Slot(source))[0]==j);}
-                            graph.require(object, j);
-                        }
-                    }
-                }
-                _ => {}
+                        None => true,
+                    },
+                };
+                graph.constrain(next, permit);
             }
         }
         proof_decl! { let ghost rules=graph; }
@@ -511,7 +539,7 @@ impl Log<Fact> {
         values: &mut Vec<Ty>,
     ) -> Option<Body> {
         let mut initial = match k {
-            TyKind::RecordLiteral(r) => Initial::Record(Columns::new(t.object_slice(r))),
+            TyKind::RecordLiteral(r) => Initial::Record(t.initial_columns(r)),
             TyKind::ListLiteral => Initial::List(Vec::new()),
             _ => return None,
         };
