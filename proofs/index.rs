@@ -189,6 +189,52 @@ proof fn trace(p:Row,t:&TypeTable,i:Slot)
     obstruction(r,Node::Slot(i));
     assert(survives(r,Node::Slot(i))==reachable(p,i,t));
 }
+spec fn writers(p:Row,o:Object)->Row {
+    p.filter(|f:Fact| f matches Fact::Site(w) && w.port is Write && w.object==o)
+}
+spec fn initializes(t:&TypeTable,k:crate::TyKind,n:Option<crate::NameId>)->bool {
+    match k {
+        crate::TyKind::ListLiteral=>n is None,
+        crate::TyKind::RecordLiteral(r)=>n matches Some(name) && t.data.props(r).any(|f:crate::ObjectProp|f.name==name),
+        _=>false,
+    }
+}
+spec fn writes_cell(a:Fact,n:Option<crate::NameId>)->bool {
+    a matches Fact::Site(w) && match w.property {
+        Selector::Member(Part::Data,Property::Field(name))=>n==Some(name),
+        Selector::Member(Part::Data,Property::Item(_) | Property::Element)=>n is None,
+        _=>false,
+    }
+}
+spec fn data(p:Row,i:Slot)->bool {
+    published(p,i).all(|a:Fact| a matches Fact::Publish(_,Datum::Value(v)) && v.origin !is Missing)
+}
+spec fn plain(p:Row,t:&TypeTable,k:crate::TyKind,a:Fact)->bool {
+    &&& exists |n| #[trigger] writes_cell(a,n) && initializes(t,k,n)
+    &&& a matches Fact::Site(w) && data(p,w.at()) && alternatives(p,w.at(),t).len()>0
+}
+spec fn terms(p:Row,t:&TypeTable,xs:Row,n:Option<crate::NameId>)->ISet<Ty> {
+    ISet::new(|v:Ty| xs.any(|a:Fact| a matches Fact::Site(w) && writes_cell(a,n) && alternatives(p,w.at(),t).contains(v)))
+}
+spec fn projected(p:Row,t:&TypeTable,k:crate::TyKind,xs:Row,s:Storage)->bool {
+    s matches Storage::Composite(b) && match *b {
+        crate::choice::Body::List(v)=>k is ListLiteral && v@.to_set().to_iset()==terms(p,t,xs,None),
+        crate::choice::Body::Values(tags,r)=> {
+            &&& k is RecordLiteral && tags@.len()==0
+            &&& r.exact(|n|initializes(t,k,Some(n)),|n|terms(p,t,xs,Some(n)))
+        },
+        _=>false,
+    }
+}
+pub(super) closed spec fn precise(p:Row,i:Slot,t:&TypeTable,s:Storage)->bool {
+    evidence(published(p,i)) matches Evidence::One(v) ==> (crate::member::identity(v) matches Some(Object::Local(id)) ==> {
+        let k=t.form(v.ty);
+        let xs=writers(p,Object::Local(id));
+        (k is RecordLiteral || k is ListLiteral) && reachable(p,i,t) && xs.all(|a:Fact|plain(p,t,k,a)) &&
+        (forall |n| #[trigger] initializes(t,k,Some(n)) ==> xs.any(|a:Fact|writes_cell(a,Some(n))))
+        ==> projected(p,t,k,xs,s)
+    })
+}
 pub(super) open spec fn retains(p:Row,i:Slot,t:&TypeTable,s:Storage)->bool {
     safe(p,i,t,s) && (s is Fixed || s is Composite ==> reachable(p,i,t))
 }

@@ -421,6 +421,7 @@ impl Index {
         if !kept {
             d = t.generalize(need, d);
         }
+        proof_decl! { assert(precise(self@,slot,t,d.storage.present)); }
         (value, d, kept)
     }
 

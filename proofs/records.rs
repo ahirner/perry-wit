@@ -10,6 +10,13 @@ broadcast use {Seq::<_>::to_set_ensures,Seq::<_>::lemma_take_any_succ,Seq::<_>::
 type Fields=Seq<ObjectProp>;
 type Rows=Seq<PropertiesId>;
 impl Record {
+    pub(crate) closed spec fn exact(self,keys:spec_fn(NameId)->bool,terms:spec_fn(NameId)->ISet<Ty>)->bool {
+        &&& forall |n| #[trigger] keys(n) == self.fields@.any(|c:Column|c.name==n)
+        &&& forall |j:int| 0<=j<self.fields@.len() ==> {
+            let c=#[trigger] self.fields@[j];
+            !self.missing(j) && c.alternatives@.to_set().to_iset()==terms(c.name)
+        }
+    }
     pub(crate) closed spec fn width(self)->nat {self.fields@.len()}
     pub(crate) closed spec fn missing(self,i:int)->bool { self.fields@[i].required_through<self.rows }
 }
