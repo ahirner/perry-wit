@@ -74,6 +74,7 @@ spec fn index(t:&TypeTable,p:Row,k:Bucket,x:List) -> bool {
     &&& x.map_values(|i:usize|p[i as int]) =~= p.filter(|a:Fact|a.posts(t,k))
     &&& forall |i:usize| i < p.len() ==> (#[trigger] x.contains(i) <==> p[i as int].posts(t,k))
 }
+#[verifier::opaque]
 spec fn indexed(p:Row,m:Posts,t:&TypeTable)->bool {
     p.len()<=usize::MAX && forall |k:Bucket| index(t,p,k,#[trigger] offsets(m,k))
 }
@@ -142,6 +143,7 @@ spec fn valid_origin(log:Row,a:Fact,t:&TypeTable,shape:Aggregate)->bool {
     a matches Fact::Publish(_,Datum::Value(v)) ==> (crate::member::identity(v) matches Some(o) ==>
         permits(log,o,t,shape))
 }
+#[verifier::opaque]
 pub(super) open spec fn covers_write(log:Row,t:&TypeTable,shape:Aggregate,w:Access)->bool {
     use crate::property::{Selector,Part,Property};
     fits(t,shape,w.property,alternatives(log,w.at(),t))
@@ -159,7 +161,92 @@ pub(super) open spec fn fits(t:&TypeTable,shape:Aggregate,selector:Selector,valu
 pub(super) closed spec fn permits(log:Row,o:Object,t:&TypeTable,shape:Aggregate)->bool {
     forall |w:Access| #[trigger] log.contains(Fact::Site(w)) && w.port is Write && w.object==o ==> covers_write(log,t,shape,w)
 }
+spec fn owner(f:Fact)->Option<Node> {
+    match f {
+        Fact::Publish(i,_)=>Some(Node::Slot(i)),
+        Fact::Site(w) if w.port is Write=>Some(Node::Object(w.object)),
+        _=>None,
+    }
+}
+spec fn ids(m:Posts,n:Node)->List {
+    offsets(m,match n {Node::Slot(i)=>(i.0,0),Node::Object(o)=>o.writers()})
+}
+spec fn policy(m:Posts,b:Seq<bool>)->Policy {
+    |n:Node| ids(m,n).len()==0 || b[ids(m,n)[0] as int]
+}
+spec fn vertices(p:Row,m:Posts)->bool {
+    forall |n:Node| {
+        let v=#[trigger] ids(m,n);
+        &&& v.len()>0 ==> v[0]<p.len() && owner(p[v[0] as int])==Some(n)
+        &&& forall |j:int| 0<=j<p.len() && owner(#[trigger] p[j])==Some(n) ==> v.len()>0
+    }
+}
+proof fn partition(p:Row,m:Posts,t:&TypeTable)
+    requires indexed(p,m,t)
+    ensures vertices(p,m)
+{
+    reveal(indexed);
+    assert forall |n:Node| {
+        let v=#[trigger] ids(m,n);
+        &&& v.len()>0 ==> v[0]<p.len() && owner(p[v[0] as int])==Some(n)
+        &&& forall |j:int| 0<=j<p.len() && owner(#[trigger] p[j])==Some(n) ==> v.len()>0
+    } by {
+        let key=match n {Node::Slot(i)=>(i.0,0u64),Node::Object(o)=>o.writers()};
+        let v=ids(m,n);
+        assert(index(t,p,key,v));
+        if v.len()>0 { assert(v.contains(v[0])); }
+        assert forall |j:int| 0<=j<p.len() && owner(#[trigger] p[j])==Some(n) implies v.len()>0 by {
+            assert(v.contains(j as usize));
+        }
+    }
+}
+spec fn allowed(p:Row,t:&TypeTable,m:Posts,b:Seq<bool>,n:int)->bool {
+    b.len()==p.len() && forall |i:int| 0<=i<n ==> respects(p,t,#[trigger] p[i],policy(m,b))
+}
+spec fn maximal(p:Row,t:&TypeTable,m:Posts,b:Seq<bool>)->bool {
+    allowed(p,t,m,b,p.len() as int) && forall |c:Seq<bool>| #[trigger] allowed(p,t,m,c,p.len() as int) ==> crate::dependencies::subset(c,b)
+}
+proof fn reflects(p:Row,t:&TypeTable,m:Posts,b:Seq<bool>,i:Slot)
+    requires vertices(p,m),maximal(p,t,m,b)
+    ensures policy(m,b)(Node::Slot(i))==reachable(p,i,t)
+{
+    let candidate=policy(m,b);
+    assert(coherent(p,t,candidate));
+    if candidate(Node::Slot(i)) {
+        assert(exists |keep:Policy| #[trigger] coherent(p,t,keep) && keep(Node::Slot(i)));
+    }
+    if reachable(p,i,t) {
+        let keep=choose |keep:Policy| coherent(p,t,keep) && keep(Node::Slot(i));
+        let c=p.map_values(|f:Fact| owner(f) matches Some(n) ==> keep(n));
+        assert forall |j:int| 0<=j<p.len() implies respects(p,t,#[trigger] p[j],policy(m,c)) by {
+            assert(respects(p,t,p[j],keep));
+            if let Fact::Publish(_,Datum::Value(v))=p[j] {
+                if let Some(o)=crate::member::identity(v) {
+                    if ids(m,Node::Object(o)).len()==0 {
+                        unwritten(p,t,m,o);
+                    }
+                }
+            }
+        }
+        assert(allowed(p,t,m,c,p.len() as int));
+        assert(crate::dependencies::subset(c,b));
+        assert(policy(m,c)(Node::Slot(i)));
+        assert(policy(m,b)(Node::Slot(i)));
+    }
+}
+proof fn unwritten(p:Row,t:&TypeTable,m:Posts,o:Object)
+    requires vertices(p,m),ids(m,Node::Object(o)).len()==0
+    ensures forall |s:Aggregate| #[trigger] permits(p,o,t,s)
+{
+    assert forall |w:Access| #[trigger] p.contains(Fact::Site(w)) && w.port is Write && w.object==o implies false by {
+        let k=p.index_of(Fact::Site(w));
+        assert(owner(p[k])==Some(Node::Object(o)));
+    }
+}
 impl Checks {
+    pub(super) closed spec fn current(self,x:Index,t:&TypeTable)->bool {
+        self.exact(x@,t) && vertices(x@,x.positions@) && maximal(x@,t,x.positions@,self.kept@)
+    }
     pub(super) closed spec fn exact(self,log:Row,t:&TypeTable)->bool {
         hash_map_inv(&self.known) && forall |o:Object| self.known@.contains_key(#[trigger] o.writers()) ==> {
             let (shape,ok)=self.known@[o.writers()];
@@ -195,6 +282,7 @@ impl Index {
         ensures z.valid(t)
     {
         broadcast use Seq::<_>::lemma_filter_push;
+        reveal(indexed);
         assert forall |k:Bucket| index(t,z@,k,#[trigger] offsets(z.positions@,k)) by {
             let prev=offsets(self.positions@,k);
             let next=offsets(z.positions@,k);

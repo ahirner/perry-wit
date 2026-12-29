@@ -1,6 +1,6 @@
 use super::{
     Slot,
-    property::{Part, Property, Selector},
+    property::{Part, Property, Provenance, Selector, Value},
 };
 use crate::engine::{
     relation::OriginId,
@@ -89,6 +89,17 @@ impl Access {
             Some(Flow { source, target })
         } else {
             None
+        }
+    }
+}
+
+impl Value {
+    #[cfg_attr(verus_keep_ghost,verus_spec(returns identity(self)))]
+    pub(super) fn identity(self) -> Option<Object> {
+        match self.origin {
+            Provenance::Object(id) => Some(Object::Local(id)),
+            Provenance::Open => Some(Object::Exposed),
+            _ => None,
         }
     }
 }

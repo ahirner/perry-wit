@@ -162,10 +162,13 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
         package test:entries;
         world entries {
             record person { first-name: option<string> }
+            record envelope { inner: person }
             export same: func(x: person) -> person;
             export read: func(x: person) -> option<string>;
             export mutate: func(x: person) -> person;
             export position: func(x: tuple<f64,string>) -> tuple<f64,string>;
+            export nested: func(x: envelope) -> envelope;
+            export unchanged: func(x: envelope) -> envelope;
         }
     "#,
         )
@@ -180,6 +183,8 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
         function change(p: any) { p.firstName = 1; }
         export function mutate(x: any) { change(same(x)); return x; }
         export function position(x: any) { x[0] = x[1]; return x; }
+        export function nested(x: any) { change(x.inner); return x; }
+        export function unchanged(x: any) { return x; }
     "#;
     let files = Default::default();
     let input =
@@ -194,8 +199,12 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
     let kernel::Closure::Specialized(results) = program.close(&mut graph).unwrap() else {
         panic!()
     };
-    assert_eq!(roots.len(), 4);
-    for changed in &results[3..=4] {
+    assert_eq!(roots.len(), 6);
+    assert!(matches!(
+        results[6].boundary,
+        Some((_, Conversion::Identity))
+    ));
+    for changed in &results[3..=5] {
         assert_eq!(
             changed.result.storage,
             perry_mir::SignatureType::Json.canonical(&ctx)

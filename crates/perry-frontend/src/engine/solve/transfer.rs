@@ -2,7 +2,7 @@ use super::{
     HashMap, Idx, Reader, Slot,
     agenda::{Agenda, Dispatch},
     fact::{Datum, Fact},
-    index::{Checks, Evidence, Index},
+    index::{Evidence, Index},
     property::{Provenance, Value},
     root::{Conversion, FramePlan},
 };
@@ -131,10 +131,10 @@ impl Transfer {
         if d.frames.items.len() > self.observing {
             self.observing = d.frames.items.len();
         }
-        let mut checks = Checks::new();
+        let mut checks = self.index.check(t);
         let mut plans = Vec::with_capacity(d.frames.items.len());
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            checks.exact(self.index@,t),render==f,old(self).handoff(*self,d,free@,lay,plans@),plans@.len()==i
+            checks.current(self.index,t),render==f,old(self).handoff(*self,d,free@,lay,plans@),plans@.len()==i
         ))]
         for i in 0..d.frames.items.len() {
             let owner = InstanceId(i as u32);
@@ -142,7 +142,7 @@ impl Transfer {
             let requests = &summary.requests;
             let mut registers = Vec::with_capacity(requests.len());
             #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-                checks.exact(self.index@,t),render==f,old(self).handoff(*self,d,free@,lay,plans@),
+                checks.current(self.index,t),render==f,old(self).handoff(*self,d,free@,lay,plans@),
                 old(self).planned(owner,requests@.take(j as int),t,free@,lay,registers@),registers@.len()==j
             ))]
             for j in 0..requests.len() {

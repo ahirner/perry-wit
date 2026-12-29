@@ -70,12 +70,7 @@ impl Use {
         };
         let (object, part, key, port) = match self {
             Self::Select(key, part, port) => {
-                let object = match value.origin {
-                    Provenance::Object(id) => Object::Local(id),
-                    Provenance::Open => Object::Exposed,
-                    _ => return None,
-                };
-
+                let object = value.identity()?;
                 match key {
                     Key::Fixed(k) => (object, part, k, port),
                     Key::Computed(i) => return Some(Consume(i, Self::Name(object, part, port))),

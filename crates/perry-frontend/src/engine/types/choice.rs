@@ -16,6 +16,19 @@ pub(crate) enum Aggregate {
     Array(Ty),
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl TyKind {
+    #[cfg_attr(verus_keep_ghost,verus_verify(dual_spec,open),verus_spec(returns self.aggregate()))]
+    pub(crate) fn aggregate(self) -> Option<Aggregate> {
+        match self {
+            Self::Object { props, index: None } => Some(Aggregate::Record(props)),
+            Self::Tuple(items) => Some(Aggregate::Tuple(items)),
+            Self::Array(item) => Some(Aggregate::Array(item)),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) enum Storage {
     Typed(pliron::r#type::TypeHandle),
     Fixed(Aggregate),
@@ -74,16 +87,14 @@ impl TypeTable {
                     }
                 }
                 (_, Some(i)) => match self.kind(Ty::from_refinement(i)) {
-                    TyKind::Object { props, index: None } => {
-                        Storage::Fixed(Aggregate::Record(props))
-                    }
-                    TyKind::Tuple(items) => Storage::Fixed(Aggregate::Tuple(items)),
-                    TyKind::Array(item) => Storage::Fixed(Aggregate::Array(item)),
                     TyKind::Promise(value, reason) => Storage::Promise(value, reason),
                     TyKind::WitCarrier(h) => Storage::Typed(h),
                     TyKind::Regex(_) => Storage::Typed(types.regex),
                     TyKind::BoxedReason => Storage::Typed(types.exception),
-                    _ => Storage::Typed(types.dynamic),
+                    kind => match kind.aggregate() {
+                        Some(shape) => Storage::Fixed(shape),
+                        None => Storage::Typed(types.dynamic),
+                    },
                 },
                 _ => Storage::Typed(types.dynamic),
             },

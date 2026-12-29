@@ -1,4 +1,4 @@
-use crate::property::{Value,Provenance};
+
 verus! {
 impl Member {
     pub(super) open spec fn resolves(self,b:InstanceId,r:Reference) -> bool {

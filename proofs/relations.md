@@ -107,7 +107,15 @@ A machine representation covers a set when every member has a valid encoding in 
 
 For each register or result, consider every receiver identity in the row. For each write to that identity, the selected position must exist and its declared type must cover every alternative of the source register. Arrays admit element writes, tuples admit their declared indices and records admit their declared fields. This condition quantifies over the closed graph, so it includes writes in callees and through aliases that arrived after a read.
 
-A fixed layout survives exactly when it passes this check. On failure, storage becomes general, a requested guest access requires a guard and the WIT adapter must validate the result. Losing the layout does not change object identity or insert a conversion at an assertion.
+A layout also depends on the objects reachable through its fields. A set of permissions is consistent when all three rules hold.
+
+- A permitted slot requires every object it may reference.
+- A permitted object requires every source slot written into it.
+- Every write must fit each permitted object's fixed layout.
+
+The union of consistent sets is consistent. Starting with every choice available, remove incompatible objects and propagate each exclusion to its dependents. What remains is the greatest consistent set. A cycle needs no depth limit. An unrelated object stays eligible even if it has the same declared type as an excluded object.
+
+A fixed layout survives exactly when it passes the direct check and its slot belongs to that greatest set. A composite layout also requires membership. Otherwise storage becomes general and a requested guest use requires a guard. WIT validation is mandatory in either case. Losing a layout preserves identity and introduces no conversion at a type assertion.
 
 ### Disjunction and storage
 
