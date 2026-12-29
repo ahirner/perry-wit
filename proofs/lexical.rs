@@ -3,6 +3,30 @@ verus! {
 use crate::{arithmetic::Expression};
 broadcast use {vstd::seq_lib::lemma_seq_contains_after_push,Seq::<_>::lemma_take_succ_push,Seq::<_>::lemma_take_len,Seq::<_>::lemma_index_contains,
     Seq::<_>::lemma_filter_push,Seq::<_>::lemma_push_map_commute,Seq::<_>::push_distributes_over_add};
+use crate::{member::{Member,Key,Edit,Port},property::Property};
+impl Summary {
+    /// An element initializer denotes an iteration source. The projection must
+    /// test before binding and read from that source at the tested position.
+    pub(super) closed spec fn enters(self,z:Self,src:Seq<Option<LocalDeclaration>>,init:Option<&Stmt>,v:Map<LocalId,Local>,w:Map<LocalId,Local>,head:Option<Register>)->bool {
+        let start=self.effects@.len() as int;
+        let s=z.effects@;
+        &&& self.effects@.is_prefix_of(s)
+        &&& match init {
+            Some(Stmt::Let{id,init:Some(_),..}) if *id<src.len() && src[*id as int] is Some &&
+                src[*id as int].unwrap().kind==Some(Kind::Element) && v.contains_key(*id)=>{
+                let a=v[*id].binding.slot;
+                &&& w.contains_key(*id)
+                &&& forall |j:LocalId| j!=*id && v.contains_key(j) ==> w.contains_key(j) && #[trigger] w[j]==v[j]
+                &&& exists |test:int,read:int| start<=test<read<s.len() &&
+                    (#[trigger] s[test] matches Effect::Control(Branch::Test(r)) &&
+                    (#[trigger] s[read] matches Effect::Access(Member{base,receiver,key:Key::Computed(i),edit:Edit::Data(Port::Read(item))}) &&
+                    base==a && receiver==a && item==w[*id].binding.slot && item!=a &&
+                    exists |k:int| start<=k<test && (#[trigger] s[k] matches Effect::Compute(Expression::Compare(crate::ir::CompareOp::Lt,x,_),y) && x==i && y==r)))
+            },
+            _=>s==self.effects@.push(Effect::Control(Branch::Loop(head))) && v==w,
+        }
+    }
+}
 pub(super) closed spec fn generation(src:Seq<Option<LocalDeclaration>>,id:LocalId,slot:Register,prior:Option<Register>,next:Option<Register>,lexical:bool,nested:bool,scope:Scope)->bool {
     let kind=if id<src.len() && src[id as int] is Some {src[id as int].unwrap().kind} else {None};
     &&& kind is Some && kind.unwrap() is PerIteration <==> scope is Iteration

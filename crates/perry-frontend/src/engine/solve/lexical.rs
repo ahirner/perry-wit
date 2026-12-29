@@ -1,4 +1,4 @@
-use super::body::Effect;
+use super::body::{Branch, Effect};
 use super::{
     HashMap, LocalId, LocalIdx, Ty,
     bindings::{Binding, Event, Observer},
@@ -6,10 +6,24 @@ use super::{
 };
 use crate::engine::relation::Place;
 use crate::engine::relation::{LOCAL_LIMIT, Register};
-use perry_hir::ir::Expr;
+use perry_hir::ir::{Expr, Stmt};
 use perry_input::{Binding as Kind, LocalDeclaration};
 use perry_mir::capture::Scope;
 use std::collections::hash_map::Entry;
+
+impl Summary {
+    #[cfg_attr(verus_keep_ghost,verus_spec(requires hash_map_inv(old(vars)),
+        ensures old(self).enters(*final(self),src@,init,old(vars)@,final(vars)@,head)))]
+    pub(super) fn begin_loop(
+        &mut self,
+        src: &[Option<LocalDeclaration>],
+        init: Option<&Stmt>,
+        vars: &mut HashMap<LocalId, Local>,
+        head: Option<Register>,
+    ) {
+        self.boundary(Branch::Loop(head));
+    }
+}
 
 pub(super) struct Local {
     pub(super) binding: Binding,

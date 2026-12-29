@@ -304,6 +304,7 @@ impl<'a, 'h> Input<'a, 'h> {
                         self.block(core::slice::from_ref(s))?;
                     }
                     self.counted(
+                        init.as_deref(),
                         head.take().zip(prior),
                         condition.as_ref(),
                         body,
@@ -313,6 +314,7 @@ impl<'a, 'h> Input<'a, 'h> {
                 }
                 Stmt::While { condition, body } | Stmt::DoWhile { condition, body } => {
                     self.counted(
+                        None,
                         None,
                         Some(condition),
                         body,
@@ -349,6 +351,7 @@ impl<'a, 'h> Input<'a, 'h> {
 
     fn counted(
         &mut self,
+        init: Option<&'h Stmt>,
         header: Option<(Register, &'h Stmt)>,
         condition: Option<&'h Expr>,
         body: &'h [Stmt],
@@ -357,7 +360,12 @@ impl<'a, 'h> Input<'a, 'h> {
     ) -> Result<()> {
         self.loops += 1;
         let head = header.map(|(slot, _)| slot);
-        self.body.boundary(Branch::Loop(head));
+        self.body.begin_loop(
+            self.index.source.declarations(),
+            init,
+            &mut self.locals,
+            head,
+        );
         let mut counter = None;
         if !post && let Some(e) = condition {
             let at = self.expr(e)?;
