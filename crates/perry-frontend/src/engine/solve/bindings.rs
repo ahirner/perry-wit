@@ -46,8 +46,11 @@ pub(super) enum Event {
     Forward(Uses),
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Binding {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.slot==slot,out.records(Seq::empty())))]
     pub(super) fn new(slot: Register) -> Self {
+        proof_decl! {reveal(Seq::filter);}
         Self {
             slot,
             scope: Scope::Activation,
@@ -62,6 +65,10 @@ impl Binding {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures
+        out==old(self).slot,final(self).slot==out,final(self).scope==old(self).scope,
+        forall |h:Seq<Event>| #[trigger] old(self).records(h) ==> final(self).records(h.push(event))
+    ))]
     pub(super) fn record(&mut self, event: Event) -> Register {
         match event {
             Event::Declare { .. } => {
@@ -82,6 +89,25 @@ impl Binding {
             Event::Forward(uses) => {
                 self.uses.passes = true;
                 self.uses.writes |= uses.writes;
+            }
+        }
+        proof_decl! {
+            broadcast use Seq::<_>::lemma_filter_push;
+            assert forall |h:Seq<Event>| #[trigger] old(self).records(h) implies self.records(h.push(event)) by {
+                old(self).append(event,h);
+                broadcast use {Seq::<_>::lemma_filter_contains_rev,Seq::<_>::lemma_filter_pred,Seq::<_>::lemma_index_contains};
+                let start=h.filter(|v:Event| v is Declare || v is Observe);
+                if start.len()>0 && start[0] is Observe {
+                    assert(h.contains(start[0]));
+                    h.lemma_filter_contains(|v:Event|v is Observe,h.index_of(start[0]));
+                }
+                crate::law::extend(h,event,|e:Event|e is Read || e is Update);
+                crate::law::extend(h,event,|e:Event|e is Forward);
+                crate::law::extend(h,event,|e:Event|e is Assign || e is Update ||
+                    (e matches Event::Forward(u) && u.writes) || e matches Event::Declare {value:true,repeated:true});
+                crate::law::extend(h,event,|e:Event|e matches Event::Observe(_,true));
+                assert(later(h.push(event)) ==> self.uses.writes);
+                assert(self.observers@ =~= observers(h.push(event)).map_values(|e:Event|match e {Event::Observe(o,_)=>o,_=>arbitrary()}));
             }
         }
         self.slot
