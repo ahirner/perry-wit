@@ -12,7 +12,8 @@ pub(in crate::engine) enum Property {
     AnySymbol,
     Item(u32),
     Element,
-    Index,
+    /// Any property but those under a symbol.
+    Text,
     Any,
     /// The keys or the values of a collection, which no property names.
     Entry(u32),
@@ -184,8 +185,8 @@ impl Property {
             | (Symbol(_), AnySymbol)
             | (Item(_), Element)
             | (Element, Item(_))
-            | (Field(_) | Item(_) | Element, Index)
-            | (Index, Field(_) | Item(_) | Element) => true,
+            | (Field(_) | Item(_) | Element, Text)
+            | (Text, Field(_) | Item(_) | Element) => true,
             (Field(name), Item(position)) | (Item(position), Field(name)) => {
                 matches!(perry_mir::array_index(types.bytes(name)), Some(i) if i == position)
             }
@@ -239,7 +240,7 @@ impl Property {
             TyKind::Literal(name) => Some(Self::Field(types.intern_symbol(ctx, name))),
             TyKind::Symbol => Some(Self::AnySymbol),
             TyKind::Number | TyKind::Int32 | TyKind::NumberLiteral(_) => Some(Self::Element),
-            _ if types.converts_to_text(ty) => Some(Self::Index),
+            _ if types.converts_to_text(ty) => Some(Self::Text),
             _ => Some(Self::Any),
         }
     }

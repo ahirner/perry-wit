@@ -268,7 +268,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let methods = match key {
             _ if listed => named.get(PROTO).filter(|_| proto),
             Property::Field(name) => named.get(self.types.name_str(name)),
-            Property::Index | Property::Any => Some(&self.index.all_public_class_methods),
+            Property::Text | Property::Any => Some(&self.index.all_public_class_methods),
             _ => None,
         };
         for &template in methods.into_iter().flatten() {
@@ -335,7 +335,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let fields = names.into_iter().map(|name| self.types.intern_name(name));
                 (MemberRead::Exact, fields.map(Property::Field).collect())
             }
-            None => (MemberRead::Wildcard, vec![Property::Index]),
+            None => (MemberRead::Wildcard, vec![Property::Text]),
         };
         for key in keys {
             self.record_builtin_reads(reader, observed, Homes::ALL, KeySource::Listed, key);
@@ -488,7 +488,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Some(Some((_, properties))) => self.read_fields(reader, properties),
                 None => self.read_any_key(reader, MemberRead::Exact, Homes::ALL),
             },
-            JsonNames if lists => self.list_members(reader, Property::Index),
+            JsonNames if lists => self.list_members(reader, Property::Text),
             JsonSymbols if lists => self.list_members(reader, Property::AnySymbol),
             JsonOwnKeys | JsonDescriptors if lists => self.list_members(reader, Property::Any),
             _ => {}

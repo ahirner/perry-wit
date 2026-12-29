@@ -409,6 +409,9 @@ impl<'h> Solver<'h, '_> {
                 };
                 self.reshape(named, needs);
             }
+            if !boxed && let Some((_, ty)) = value {
+                self.constrain_layout(arm, edit, ty);
+            }
         }
         let stored = match value {
             Some((value, ty)) => match self.supplied_parameter(owner, Some(value)) {
@@ -508,7 +511,7 @@ impl<'h> Solver<'h, '_> {
         let length = Property::Field(self.types.intern_name("length"));
         let object = self.types.canonical(ty);
         self.every_edit(reader, object, |(change, key)| match change {
-            Change::Value => holds_values || key == Property::Index || key.is_of_list(length),
+            Change::Value => holds_values || key.is_of_list(length),
             Change::Descriptor | Change::Prototype => false,
             Change::Absent | Change::Integrity | Change::Undeclared => true,
         })

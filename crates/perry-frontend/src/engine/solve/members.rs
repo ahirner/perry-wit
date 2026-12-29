@@ -533,7 +533,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             Delete => self.as_list(receiver),
             Assign(_) | Update { .. } => {
                 let position = key.expression().and_then(hir_compat::tuple_position);
-                let key = position.map_or(Property::Index, Property::item);
+                let key = position.map_or(Property::Text, Property::item);
                 let needs = property::Needs::of((Change::Value, key), self.types);
                 self.reshape(receiver, needs)
             }
