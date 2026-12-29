@@ -134,7 +134,7 @@ pub use integers::BigIntConstOp;
 pub use intrinsics::{
     AsyncResultOp, Combinator, Intrinsic, IntrinsicOp, JsonCopyOp, JsonDecodeOp, JsonStringifyOp,
     MONOTONIC_CLOCK, PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp,
-    PromiseSettleOp, PromiseValueOp, SYSTEM_CLOCK, SettleKind, intrinsic_of,
+    PromiseSettleOp, PromiseValueOp, SYSTEM_CLOCK, SettleKind, WitResultOp, intrinsic_of,
 };
 pub use json_copy::{CopySlot, JsonCopyPlan};
 pub use json_schema::JsonSchema;

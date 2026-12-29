@@ -22,6 +22,7 @@ pub enum Shape {
     Tuple,
     List,
     Variant,
+    Unsupported,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -56,7 +57,6 @@ pub struct Node {
     pub shape: Shape,
     pub optional: bool,
     pub data: Data,
-    pub arm: Option<Arm>,
     pub width: u32,
 }
 
@@ -71,8 +71,9 @@ pub enum Key {
 pub struct Invalid;
 
 impl Node {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.is_ok()==self.accepts(),out matches Ok(h) ==> self.reads(h)))]
-    fn checked(self) -> Result<Cell, Invalid> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires c.input().shaped(), c.input().node==self,
+        ensures out.is_ok()==self.accepts(c.input().arm),out matches Ok(h) ==> self.reads(c.input().arm,h)))]
+    fn checked(self, c: &impl Cursor) -> Result<Cell, Invalid> {
         Ok(match (self.shape, self.data) {
             (_, Data::Null | Data::Undefined | Data::Missing) => {
                 if self.optional {
@@ -85,10 +86,16 @@ impl Node {
             (Shape::Record, Data::Object) => Cell::Record,
             (Shape::Tuple, Data::Array(n)) if self.width == n => Cell::Tuple,
             (Shape::List, Data::Array(n)) if self.width == n => Cell::List,
-            (Shape::Variant, Data::Object) => Cell::Case(match self.arm {
-                Some(a) => a,
-                None => return Err(Invalid),
-            }),
+            (Shape::Variant, Data::Object) => {
+                let name = c.label();
+                #[cfg_attr(verus_keep_ghost, verus_spec(invariant c.input().arm matches Some(a) ==> index<=a.index))]
+                for index in 0..self.width {
+                    if let Some(payload) = c.case(name, index) {
+                        return Ok(Cell::Case(Arm { index, payload }));
+                    }
+                }
+                return Err(Invalid);
+            }
             _ => return Err(Invalid),
         })
     }
@@ -99,8 +106,14 @@ pub trait Cursor: Input + Sized {
     type Built: Output;
     #[cfg_attr(verus_keep_ghost,verus_spec(returns self.input().node))]
     fn inspect(&self) -> Node;
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.input().key(i,key), ensures out.input()==self.input().children[i as int]))]
-    fn child(&self, i: u32, key: Key) -> Self;
+    #[cfg_attr(verus_keep_ghost,verus_spec(requires self.input().node.shape is Variant,
+        self.input().node.data is Object,returns self.input().label))]
+    fn label(&self) -> u32;
+    #[cfg_attr(verus_keep_ghost,verus_spec(requires name==self.input().label,self.input().node.shape is Variant,
+        i<self.input().node.width,returns match self.input().arm {Some(a) if i==a.index=>Some(a.payload),_=>None}))]
+    fn case(&self, name: u32, i: u32) -> Option<bool>;
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.input().key(key.position(),key), ensures out.input()==self.input().children[key.position() as int]))]
+    fn child(&self, key: Key) -> Self;
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.output()==(Tree{head:h,children:Seq::empty()})))]
     fn start(&self, h: Cell) -> Self::Built;
     #[cfg_attr(verus_keep_ghost,verus_spec(requires old(dst).output().children.len()==i,
@@ -112,7 +125,7 @@ pub trait Cursor: Input + Sized {
     ensures c.input().preserved(out),decreases c.input()))]
 pub fn convert<C: Cursor>(c: &C) -> Result<C::Built, Invalid> {
     let n = c.inspect();
-    let h = n.checked()?;
+    let h = n.checked(c)?;
     let mut dst = c.start(h);
     let len = match h {
         Cell::None | Cell::Bits(_) => 0,
@@ -134,7 +147,7 @@ pub fn convert<C: Cursor>(c: &C) -> Result<C::Built, Invalid> {
             Cell::List | Cell::Tuple => Key::Item(i),
             _ => return Err(Invalid),
         };
-        let source = c.child(i, key);
+        let source = c.child(key);
         let value = convert(&source)?;
         c.store(&mut dst, i, value);
     }

@@ -21,51 +21,60 @@ pub(crate) fn json_decode(
     let source = body.mapped_value(ctx, operand)?;
     let schema = crate::json::layout_descriptor(body.state, ctx, ty)?;
     let schema = body.cursor.i32_const(ctx, schema as i32);
-    let copy = Operation::is_op::<perry_mir::JsonCopyOp>(op, ctx);
-    let (decoder, inputs, address, cursor) = if copy {
-        let pair = (from, ty);
-        let (plan, address) = JsonCopyPlan::with(ctx, pair, |ctx, layout| {
-            let out = json_result(body.state, layout.graph_numbers);
-            json_copy_plan(body.state, ctx, layout, pair, out).map(|p| (p, out))
-        })
-        .to_diag(ctx)?
-        .ok_or_else(|| internal!("incompatible JSON copy types"))??;
-        let plan = body.cursor.i32_const(ctx, plan as i32);
-        let (bits, tag) = crate::json::json_carrier_bits(&mut body.cursor, ctx, from, source);
-        let position = body.cursor.i32_const(ctx, descriptor::COPY_ROOT);
-        let inputs = [bits, plan, tag, position];
-        (Runtime::JsonDescriptorCopy, inputs, address, None)
+    let (out, status) = if Operation::is_op::<perry_mir::WitResultOp>(op, ctx) {
+        let address = json_result(body.state, false);
+        let out = body.cursor.i32_const(ctx, address as i32);
+        body.runtime_void(ctx, Runtime::WitResult, vec![schema, source.scalar()?, out]);
+        let status = body.runtime(ctx, Runtime::Status, vec![]);
+        (out, status)
     } else {
-        let scalar = source.scalar()?;
-        let text = from.deref(ctx).is::<perry_mir::StringType>();
-        let cursor = text.then(|| body.runtime(ctx, Runtime::JsonCursorBegin, vec![scalar]));
-        let bits = body.cursor.slot_bits(ctx, cursor.unwrap_or(scalar));
-        let mode = body.cursor.i32_const(ctx, i32::from(text));
-        let zero = body.cursor.i32_const(ctx, 0);
-        let decoder = if text {
-            Runtime::JsonDescriptorCursor
+        let copy = Operation::is_op::<perry_mir::JsonCopyOp>(op, ctx);
+        let (decoder, inputs, address, cursor) = if copy {
+            let pair = (from, ty);
+            let (plan, address) = JsonCopyPlan::with(ctx, pair, |ctx, layout| {
+                let out = json_result(body.state, layout.graph_numbers);
+                json_copy_plan(body.state, ctx, layout, pair, out).map(|p| (p, out))
+            })
+            .to_diag(ctx)?
+            .ok_or_else(|| internal!("incompatible JSON copy types"))??;
+            let plan = body.cursor.i32_const(ctx, plan as i32);
+            let (bits, tag) = crate::json::json_carrier_bits(&mut body.cursor, ctx, from, source);
+            let position = body.cursor.i32_const(ctx, descriptor::COPY_ROOT);
+            let inputs = [bits, plan, tag, position];
+            (Runtime::JsonDescriptorCopy, inputs, address, None)
         } else {
-            Runtime::JsonDescriptorGraph
+            let scalar = source.scalar()?;
+            let text = from.deref(ctx).is::<perry_mir::StringType>();
+            let cursor = text.then(|| body.runtime(ctx, Runtime::JsonCursorBegin, vec![scalar]));
+            let bits = body.cursor.slot_bits(ctx, cursor.unwrap_or(scalar));
+            let mode = body.cursor.i32_const(ctx, i32::from(text));
+            let zero = body.cursor.i32_const(ctx, 0);
+            let decoder = if text {
+                Runtime::JsonDescriptorCursor
+            } else {
+                Runtime::JsonDescriptorGraph
+            };
+            let inputs = [bits, mode, zero, zero];
+            (decoder, inputs, json_result(body.state, false), cursor)
         };
-        let inputs = [bits, mode, zero, zero];
-        (decoder, inputs, json_result(body.state, false), cursor)
+        let out = body.cursor.i32_const(ctx, address as i32);
+        let [bits, mode, tag, position] = inputs;
+        let failed = body.runtime(ctx, decoder, vec![schema, bits, mode, tag, position, out]);
+        let status = if let Some(input) = cursor {
+            body.runtime_void(ctx, Runtime::JsonCursorFinish, vec![input, failed]);
+            body.runtime(ctx, Runtime::Status, vec![])
+        } else {
+            failed
+        };
+        (out, status)
     };
-    let out = body.cursor.i32_const(ctx, address as i32);
-    let [bits, mode, tag, position] = inputs;
-    let failed = body.runtime(ctx, decoder, vec![schema, bits, mode, tag, position, out]);
+    crate::exceptions::throw_status_if(body, ctx, status, status);
     let bits = body
         .cursor
         .load(ctx, MemKind::I64, out, descriptor::VALUE_BITS);
     let tag = body
         .cursor
         .load(ctx, MemKind::I32, out, descriptor::VALUE_TAG);
-    let status = if let Some(input) = cursor {
-        body.runtime_void(ctx, Runtime::JsonCursorFinish, vec![input, failed]);
-        body.runtime(ctx, Runtime::Status, vec![])
-    } else {
-        failed
-    };
-    crate::exceptions::throw_status_if(body, ctx, status, status);
     if crate::values::is_numeric_type(ctx, ty) {
         body.define_value(
             ctx,

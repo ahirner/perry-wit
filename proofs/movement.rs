@@ -14,7 +14,7 @@ impl Source {
         &&& match n.data {
             crate::conversion::Data::Missing | crate::conversion::Data::Undefined=>false,
             crate::conversion::Data::Array(m) if n.shape is Tuple=>m>=n.width && self.children.len()==n.width,
-            _=>n.accepts(),
+            _=>n.accepts(self.arm),
         }
         &&& forall |i:int| 0<=i<self.children.len() ==> #[trigger] self.children[i].graph_valid()
     }

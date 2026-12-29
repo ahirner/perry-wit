@@ -342,6 +342,17 @@ op_schema! {
 }
 
 op_schema! {
+    /// Check a guest graph against the declared native result, including WIT options.
+    pub WitResultOp(source) -> infallible;
+    name = "perry.wit_result";
+    format = "$0 ` : ` type($0)";
+    constructors { pub new(source: Value, target: TypeHandle) => explicit(target); }
+    result(ctx): impl OutputContract = Accepts(|ctx: &Context, ty| crate::JsonSchema::supports_descriptor(ctx, ty));
+    error = IntrinsicErr::Signature("wit_result".into());
+    check_before Ty::Json.matches(ctx, source.get_type(ctx)) => IntrinsicErr::Signature("wit_result".into());
+}
+
+op_schema! {
     /// JSON round-trip normalization after schema compatibility has been proved.
     pub JsonCopyOp(source) -> infallible;
     name = "perry.json_copy";

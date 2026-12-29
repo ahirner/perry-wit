@@ -27,6 +27,11 @@ impl Projection for Port<'_> {
     }
     fn decode(self, v: Value, ty: TypeHandle, decoder: Decoder) -> Value {
         match decoder {
+            Decoder::Wire => put(
+                self.code.block,
+                mir::WitResultOp::new(self.ctx, v, ty),
+                self.ctx,
+            ),
             Decoder::Json => put(
                 self.code.block,
                 mir::JsonDecodeOp::new(self.ctx, v, ty),

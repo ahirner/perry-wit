@@ -8,6 +8,7 @@ use perry_rt_sys::json::{ARRAY_PROTOTYPE, METADATA, NODE_FLAGS, keys};
 use perry_rt_sys::layout::{ElementKind, array, descriptor as d, record, variant};
 
 pub(super) mod collections;
+mod wire;
 
 fn read_slot(origin: *mut u8, offset: u32, schema: *mut u8) -> *mut u8 {
     let d::NativeValue { bits, tag } = unsafe {

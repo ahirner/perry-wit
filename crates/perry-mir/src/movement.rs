@@ -113,6 +113,7 @@ use std::marker::Sized as Machine;
 
 pub enum Decoder {
     Json,
+    Wire,
 }
 
 pub trait Projection: Machine {
@@ -134,7 +135,7 @@ impl<T, V> Crossing<T, V> {
         readback::<W::Reader>(out.instruction(), v.origin(), self.target)))]
     pub fn project<W: Projection>(&self, mut writer: W, v: W::Value) -> W::Value {
         let graph = writer.graph(v);
-        writer.decode(graph, self.target, Decoder::Json)
+        writer.decode(graph, self.target, Decoder::Wire)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures self.delivers(*layouts,*types,Some(out))))]

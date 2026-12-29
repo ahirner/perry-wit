@@ -377,7 +377,8 @@ pub(crate) fn op(body: &mut Body<'_, '_>, ctx: &mut Context, op: Ptr<Operation>)
         body.define(ctx, op, promise);
         return Ok(());
     }
-    if Operation::get_op::<perry_mir::JsonDecodeOp>(op, ctx).is_some()
+    if Operation::is_op::<perry_mir::WitResultOp>(op, ctx)
+        || Operation::get_op::<perry_mir::JsonDecodeOp>(op, ctx).is_some()
         || Operation::get_op::<perry_mir::JsonCopyOp>(op, ctx).is_some()
     {
         return crate::json::decode::json_decode(body, ctx, op);

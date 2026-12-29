@@ -20,6 +20,7 @@ use crate::{
     intrinsics::{
         AsyncResultOp, IntrinsicOp, JsonCopyOp, JsonDecodeOp, JsonStringifyOp, PromiseCombinatorOp,
         PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp, PromiseSettleOp, PromiseValueOp,
+        WitResultOp,
     },
     locals::{LoadOp, StoreOp, UndefOp},
     optional::{
@@ -160,7 +161,7 @@ primitive_semantics! { _ctx, _this;
         ConcatReuseOp => OperationKind::Concat { depth: 1 };
     }
     (Allocation::Atomic, Some(ErrorKind::Any), true) {
-        JsonCopyOp, JsonDecodeOp => OperationKind::JsonDecode;
+        JsonCopyOp, JsonDecodeOp, WitResultOp => OperationKind::JsonDecode;
     }
     (if bigint_result(_ctx, _this) { Allocation::Atomic } else { Allocation::None }, None, false) {
         NumericCastOp => OperationKind::NumericCast;

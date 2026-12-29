@@ -458,13 +458,19 @@ pub unsafe fn array_hole(array: *mut u8, index: u32, references: u32) {
     unsafe { imports::perry_array_hole(array, index, references) }
 }
 
+#[allow(unused_unsafe)]
+pub fn empty_array(capacity: u32, kind: layout::array::Elements) -> *mut u8 {
+    // SAFETY: the allocator returns a fresh header with length zero.
+    unsafe { imports::perry_array_new_typed(capacity, kind as u32) }
+}
+
 /// An exclusively owned dense array of guest references, traced through its live storage.
 pub struct ReferenceArray(&'static mut ArrayHeader);
 
 impl ReferenceArray {
     pub fn with_capacity(capacity: u32) -> Self {
         // SAFETY: the runtime returns a fresh header with aligned storage and length zero.
-        unsafe { Self(&mut *imports::perry_array_new_typed(capacity, References as u32).cast()) }
+        unsafe { Self(&mut *empty_array(capacity, References).cast()) }
     }
 
     pub fn push(&mut self, value: *mut u8) {

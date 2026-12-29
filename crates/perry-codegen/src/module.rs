@@ -134,6 +134,7 @@ pub(crate) fn lower(
                 }
                 perry_mir::is_any::<(
                     perry_mir::JsonDecodeOp,
+                    perry_mir::WitResultOp,
                     perry_mir::JsonCopyOp,
                     perry_mir::NativeJsonOp,
                     perry_mir::JsonBoxOp,

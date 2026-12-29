@@ -77,6 +77,38 @@ async fn async_results_cross_the_wire_after_settlement() -> Result<()> {
 }
 
 #[test]
+fn wire_projection_checks_the_entire_return() -> Result<()> {
+    let compile = || {
+        Instance::compile(
+            "package test:projection; world boundary {
+            export entries: func(ok: bool) -> list<option<f64>>;
+            export pair: func() -> tuple<f64, f64>;
+        }",
+            r#"
+export function entries(ok: boolean) {
+    const value: any = ok ? 7 : "invalid";
+    return [undefined, value, null];
+}
+export function pair() { return [7, 8, 9]; }
+"#,
+        )
+    };
+    let mut guest = compile()?;
+    guest.check("entries", (true,), &vec![None, Some(7.0), None])?;
+    assert!(
+        guest
+            .call::<_, Vec<Option<f64>>>("entries", (false,))
+            .is_err()
+    );
+    let mut guest = compile()?;
+    let pair = guest
+        .instance
+        .get_typed_func::<(), ((f64, f64),)>(&mut guest.store, "pair")?;
+    assert!(pair.call(&mut guest.store, ()).is_err());
+    Ok(())
+}
+
+#[test]
 fn widened_inputs_are_mutable_until_their_return_is_checked() -> Result<()> {
     boundary!(
         "package test:updates; world boundary {
