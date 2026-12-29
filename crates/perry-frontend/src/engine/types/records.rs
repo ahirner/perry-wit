@@ -2,17 +2,6 @@ use super::HashMap;
 use super::Idx;
 use super::{NameId, ObjectProp, PropertiesId, Ty, TypeTable, unions};
 
-#[cfg_attr(verus_keep_ghost, verus_spec(found => ensures located(fields@, name, found)))]
-pub(super) fn field_index(fields: &[ObjectProp], position: usize, name: NameId) -> Option<usize> {
-    if position != 0 && position < fields.len() && fields[position].name == name {
-        return Some(position);
-    }
-    fields.iter().position(
-        #[cfg_attr(verus_keep_ghost, verus_spec(same => ensures same == (field.name == name)))]
-        |field: &ObjectProp| -> bool { field.name == name },
-    )
-}
-
 pub(crate) struct Column {
     pub(crate) name: NameId,
     pub(crate) alternatives: Vec<Ty>,

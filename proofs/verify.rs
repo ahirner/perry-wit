@@ -34,6 +34,7 @@ modules!("../crates/perry-frontend/src/engine/types/", values, unions, represent
 
 
 
+modules!("../crates/perry-frontend/src/engine/", postings);
 checked!(literal, "../crates/perry-frontend/src/engine/types/context.rs", "context.rs");
 mod law;
 #[vstd::prelude::verus_verify] mod quotient;
@@ -42,7 +43,7 @@ use adapters::*;
 use relation::{Slot,OriginId};
 use records::Record;
 use carrier::Carrier;
-mod types { pub(crate) use crate::{adapters::*,carrier::Carrier,TyKind,records::Columns,choice::{Body,Aggregate,Need,Decision,Storage,Access,Site},unions::extend as extend_types}; }
+mod types { pub(crate) use crate::{adapters::*,carrier::Carrier,TyKind,records::Columns,literal::{Fields,Filter},choice::{Body,Aggregate,Need,Decision,Storage,Access,Site},unions::extend as extend_types}; }
 use vstd::prelude::verus;
 verus! {
 pub open spec fn work() -> bool { !cfg!(ignore_work) }
@@ -54,7 +55,7 @@ checked!(domain, "../crates/perry-mir/src/domain.rs", "domain.rs");
 checked!(capture, "../crates/perry-mir/src/capture.rs", "capture.rs");
 checked!(site, "../crates/perry-mir/src/site.rs", "site.rs");
 checked!(events, "../crates/perry-frontend/src/engine/solve/events.rs");
-modules!("../crates/perry-frontend/src/engine/solve/", bindings, property, member, postings, index, fact, dependencies, arguments, projection, sharing, specialize, agenda, transfer, kernel);
+modules!("../crates/perry-frontend/src/engine/solve/", bindings, property, member, index, fact, dependencies, arguments, projection, sharing, specialize, agenda, transfer, kernel);
 use property::{Part, Property, Provenance};
 use events::Reader;
 checked!(worklist, "../crates/perry-mir/src/worklist.rs", "worklist.rs");

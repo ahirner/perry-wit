@@ -8,7 +8,7 @@ use super::{
 use super::{arithmetic::Expression, body::Effect};
 use crate::engine::{
     relation::{Place, Register},
-    types::TyKind,
+    types::{Fields, Filter, TyKind},
 };
 use perry_hir::ir::{ArrayElement, CallArg, Expr, Stmt, UpdateOp};
 use perry_mir::capture::Scope;
@@ -461,11 +461,12 @@ impl<'a, 'h> Input<'a, 'h> {
             .map(|(name, _)| self.types.property(name, Ty::BOTTOM, false))
             .collect::<Vec<_>>();
         let obj = self.body.fresh(self.types.record_literal(&keys));
+        let mut lookup = Fields::new();
         for (i, (field, (_, value))) in keys.iter().zip(fields).enumerate() {
             let key = field.name;
             let request = context
-                .and_then(|p| self.types.matching_field(p, i, key))
-                .map_or(Ty::OPEN, |(_, field)| field.ty);
+                .and_then(|p| self.types.find_field(&mut lookup, p, i, key, Filter::Any))
+                .map_or(Ty::OPEN, |field| field.ty);
             let src = self.expecting(value, request)?;
             self.body
                 .member(obj, Key::Fixed(Property::Field(key)), Port::Write(src));

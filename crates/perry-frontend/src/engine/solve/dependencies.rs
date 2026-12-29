@@ -1,4 +1,4 @@
-use super::postings::Offsets;
+use crate::engine::postings::Offsets;
 /// A choice survives when neither it nor anything it requires is ruled out.
 pub(super) struct Dependencies {
     users: Vec<Offsets>,

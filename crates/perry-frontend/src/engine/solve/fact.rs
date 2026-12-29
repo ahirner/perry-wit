@@ -44,7 +44,7 @@ impl Fact {
         match (self, other) {
             (Publish(i, d), Consume(j, u)) | (Consume(j, u), Publish(i, d)) => {
                 if i == j {
-                    u.receive(d, t)
+                    receive(u, d, t)
                 } else {
                     None
                 }
@@ -61,54 +61,52 @@ impl Fact {
     }
 }
 
-impl Use {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |f:Fact| out==Some(f) <==> #[trigger] delivery(t,self,d,f)))]
-    fn receive(self, d: Datum, t: &TypeTable) -> Option<Fact> {
-        use Fact::*;
-        let value = match (self, d) {
-            (Self::Copy(t), Datum::Descriptor(part, key)) => return Some(Declare(t, part, key)),
-            (Self::Copy(t), _) => return Some(Publish(t, d)),
-            (_, Datum::Descriptor(..)) => return None,
-            (Self::Binary(op, r, out), Datum::Value(v)) => {
-                let lhs = Operand::of(t.kind(v.ty));
-                return Some(Consume(r, Use::Unary(Apply::Right(op, lhs), out)));
-            }
-            (Self::Unary(op, out), Datum::Value(v)) => {
-                return Some(Publish(
-                    out,
-                    Datum::Value(Value::scalar(op.result(t.kind(v.ty)))),
-                ));
-            }
-            (_, Datum::Value(v)) => v,
-        };
-        let (object, part, key, port) = match self {
-            Self::Select(key, part, port) => {
-                let object = value.identity()?;
-                match key {
-                    Key::Fixed(k) => (object, part, k, port),
-                    Key::Capture(id) => {
-                        return Some(Site(Access {
-                            object,
-                            property: Selector::Capture(id),
-                            port,
-                        }));
-                    }
-                    Key::Computed(i) => return Some(Consume(i, Self::Name(object, part, port))),
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |f:Fact| out==Some(f) <==> #[trigger] delivery(t,rule,d,f)))]
+fn receive(rule: Use, d: Datum, t: &TypeTable) -> Option<Fact> {
+    use Fact::*;
+    let value = match (rule, d) {
+        (Use::Copy(t), Datum::Descriptor(part, key)) => return Some(Declare(t, part, key)),
+        (Use::Copy(t), _) => return Some(Publish(t, d)),
+        (_, Datum::Descriptor(..)) => return None,
+        (Use::Binary(op, r, out), Datum::Value(v)) => {
+            let lhs = Operand::of(t.kind(v.ty));
+            return Some(Consume(r, Use::Unary(Apply::Right(op, lhs), out)));
+        }
+        (Use::Unary(op, out), Datum::Value(v)) => {
+            return Some(Publish(
+                out,
+                Datum::Value(Value::scalar(op.result(t.kind(v.ty)))),
+            ));
+        }
+        (_, Datum::Value(v)) => v,
+    };
+    let (object, part, key, port) = match rule {
+        Use::Select(key, part, port) => {
+            let object = value.identity()?;
+            match key {
+                Key::Fixed(k) => (object, part, k, port),
+                Key::Capture(id) => {
+                    return Some(Site(Access {
+                        object,
+                        property: Selector::Capture(id),
+                        port,
+                    }));
                 }
+                Key::Computed(i) => return Some(Consume(i, Use::Name(object, part, port))),
             }
-            Self::Name(object, part, port) => {
-                let k = match value.origin {
-                    Provenance::Key(k) => k,
-                    _ => Property::Any,
-                };
-                (object, part, k, port)
-            }
-            Self::Copy(_) | Self::Unary(..) | Self::Binary(..) => return None,
-        };
-        Some(Site(Access {
-            object,
-            property: Selector::Member(part, key),
-            port,
-        }))
-    }
+        }
+        Use::Name(object, part, port) => {
+            let k = match value.origin {
+                Provenance::Key(k) => k,
+                _ => Property::Any,
+            };
+            (object, part, k, port)
+        }
+        Use::Copy(_) | Use::Unary(..) | Use::Binary(..) => return None,
+    };
+    Some(Site(Access {
+        object,
+        property: Selector::Member(part, key),
+        port,
+    }))
 }

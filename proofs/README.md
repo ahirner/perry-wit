@@ -89,6 +89,7 @@ One insertion log stores all facts. Register and member indexes hold offsets int
 | [Fresh storage](index.rs) | R3 | For a single local allocation with complete data writes, eligible registers and results use the exact union per initialized key. Reusing the MIR handle requires the same allocation and type, a complete projection, a present value and permission on the receiving row. A list uses one element union. Deletion, unknown keys and pending writers rule out this projection. | The HIR visitor supplies the initial key set. Multiple identities can still need general storage. |
 | [Mutable storage](index.rs) | R3 | For each fixed array, tuple or record candidate, every write on every possible receiver must target an admitted key and store only values covered by that position. Aliases reuse a verdict only for the same object and layout within one closed graph. A conflict forces general storage, guards a requested guest use and rules out direct WIT return. | The candidate supplies the direct positions. Allocation types supply nested positions. Runtime storage transitions remain open. |
 | [Root decisions](transfer.rs) | R3 | Each register and result pairs the handle for the selected carrier with its own access policy. A parameter or local annotation requests an access without adding a value. WIT exports retain their declared parameters and require result validation. A list skips adaptation only if its one returned object retains the required layout and has a single matching element observation. Return and consulted element rows retain the reader. | The builder supplies a handle or an error. Capture flags follow template order. Runtime validation and adaptation remain open. |
+| [Named fields](context.rs) | R3 | Both contextual arms and alias writes require a matching declaration. The index contains exactly the positions of that name, each once. | One shape per lookup batch. The visitor supplies known literals. |
 | [Literal context](context.rs) | R2 | For a union, only one compatible record can supply field requests. An extra field or contradictory literal excludes an arm. Unknown discriminants leave every otherwise compatible arm eligible. | The HIR visitor supplies field names and known literals. Only closed records participate. |
 | [Descriptor closure](fact.rs) | R3 | Each declaration publishes its projected key. Consumers copy projections in both arrival orders, including cycles. | HIR coverage of descriptor producers is open. |
 | [Return demand](requirements.rs) | R3 | A declared integer width keeps the demand and queue unchanged. Otherwise a request takes the least join. Only strict growth adds a result job, and an existing job stays in place. | MIR supplies the signature and current demand. Delivery to return sites lies beyond the queue. |
@@ -136,7 +137,7 @@ These are checks on the named operations. The last column names the contract exp
 | `Member::bind` | Use the base register as the computed key | Bound members |
 | `Reference::storage` | Write on the lookup base instead of the receiver | Bound members |
 | `Effect::instantiate` | Skip a member instruction | Bound members |
-| `Use::receive` | Replace a known key with a wildcard | Bound members |
+| `fact::receive` | Replace a known key with a wildcard | Bound members |
 | `Index::partners` | Match a different receiver or read the same port on both sides | Member matching |
 | `Access::connect` | Connect distinct objects or skip a reader that arrives last | Access history |
 | `TypeTable::wit_field` | Intern a hyphenated wire spelling unchanged | WIT field names |
@@ -152,7 +153,7 @@ These are checks on the named operations. The last column names the contract exp
 | `Capture::command` | Read a different slot, rotate the wrong loop, carry on exit, replace a write by initialization or keep using the old frame after promotion | Binding operations |
 | `FramePlan::member`, `Addressing::for_storage` | Swap base and receiver, change the assigned register, ignore absence or use fixed offsets for tagged data | Member instructions and addressing |
 | `Transfer::plan` | Substitute the list element slot for the result or omit WIT validation | Typed operations |
-| `Fact::calculate`, `Use::receive`, `Summary::update` | Read the wrong operand, lose string concatenation, truncate a product, force a numeric update to `number` or skip the writeback | Scalar results |
+| `Fact::calculate`, `fact::receive`, `Summary::update` | Read the wrong operand, lose string concatenation, truncate a product, force a numeric update to `number` or skip the writeback | Scalar results |
 | `Invocation::bind` | Skip an argument, bind both endpoints to the caller or exchange exception and escape | Call bindings |
 | `Dispatch::submit` | Cross two frames, suppress distinct inputs or drop a repeated result | Program closure |
 | `Effect::instantiate` | Merge allocations across frames or drop a member | Program closure |
@@ -174,6 +175,7 @@ These are checks on the named operations. The last column names the contract exp
 | `Index::select` | Reuse a handle across objects or types, skip the receiving guard or discard a fresh projection | Fresh storage |
 | `Index::select` | Keep a conflicting layout or box a compatible one | Mutable storage |
 | `Transfer::plan` | Bypass the layout builder, lose absence or validation, substitute the first register or accept a different element type | Root decisions |
+| `TypeTable::find_field` | Index a different name, repeat an offset or skip the write filter | Named fields |
 | `TypeTable::literal_context` | Discard the unique match in a union | Literal context |
 | `Worklist::take` | Leave the head marked after removing it | Reader queue |
 | `Queue::request` | Raise the demand without queuing its job | Return demand |

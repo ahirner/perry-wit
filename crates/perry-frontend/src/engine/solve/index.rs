@@ -1,6 +1,5 @@
 use super::dependencies::Dependencies;
 use super::fact::Datum;
-use super::postings::Offsets;
 use super::property::Part;
 use super::root::{Addressing, RegisterPlan};
 use super::{
@@ -12,9 +11,10 @@ use super::{
     property::{Property, Provenance, Selector, Value},
 };
 use super::{InstanceId, Reader};
+use crate::engine::postings::Offsets;
 use crate::engine::types::Site;
 use crate::engine::types::{
-    Aggregate, Body, Columns, Need, Storage, Ty, TyKind, TypeTable, extend_types,
+    Aggregate, Body, Columns, Fields, Filter, Need, Storage, Ty, TyKind, TypeTable, extend_types,
 };
 use perry_mir::{Carrier, worklist::Worklist};
 use pliron::r#type::TypeHandle;
@@ -875,8 +875,11 @@ impl Log<Fact> {
         (one, present)
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==fits(t,shape,selector,values@.to_set())))]
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires shape matches Aggregate::Record(p) ==> old(names).ready(t.data.props(p)),
+         ensures shape matches Aggregate::Record(p) ==> final(names).ready(t.data.props(p)),
+            out==fits(t,shape,selector,values@.to_set())))]
     fn admits(
+        names: &mut Fields,
         pos: usize,
         selector: Selector,
         t: &TypeTable,
@@ -892,24 +895,9 @@ impl Log<Fact> {
                 let fields = t.ty_slice(r);
                 (j as usize) < fields.len() && t.covers(fields[j as usize], values)
             }
-            (Aggregate::Record(p), Selector::Member(Part::Data, Property::Field(key))) => {
-                let fields = t.object_slice(p);
-                if let Some(f) = fields.get(pos) {
-                    if f.name == key && t.covers(f.ty, values) {
-                        return true;
-                    }
-                }
-                #[cfg_attr(verus_keep_ghost, verus_spec(invariant
-                    forall |j:int| 0<=j<k && (#[trigger] fields@[j]).name==key ==> !t.accepts(fields@[j].ty,values@)
-                ))]
-                for k in 0..fields.len() {
-                    let f = fields[k];
-                    if f.name == key && t.covers(f.ty, values) {
-                        return true;
-                    }
-                }
-                false
-            }
+            (Aggregate::Record(p), Selector::Member(Part::Data, Property::Field(key))) => t
+                .find_field(names, p, pos, key, Filter::Writes(values))
+                .is_some(),
             _ => false,
         }
     }
@@ -925,6 +913,7 @@ impl Log<Fact> {
         values: &mut Vec<Ty>,
     ) -> bool {
         let v = lookup(m, o.writers());
+        let mut names = Fields::new();
         proof_decl! {
             reveal(indexed); reveal(covers_write);
             let ghost p=self@.items;
@@ -932,6 +921,7 @@ impl Log<Fact> {
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
             self@.items==p,
+            shape matches Aggregate::Record(id) ==> names.ready(t.data.props(id)),
             forall |i:int| 0<=i<j ==> (p[#[trigger] v@[i] as int] matches Fact::Site(w) && covers_write(p,t,shape,w))
         ))]
         for j in 0..v.len() {
@@ -943,7 +933,7 @@ impl Log<Fact> {
                 unreachable!()
             };
             self.gather(m, source, t, values);
-            if !Self::admits(j, w.property, t, shape, values) {
+            if !Self::admits(&mut names, j, w.property, t, shape, values) {
                 return false;
             }
         }

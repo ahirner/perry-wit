@@ -1,8 +1,3 @@
-verus! {
-pub(super) open spec fn located(f: Seq<ObjectProp>, name: NameId, found: Option<usize>) -> bool {
-    match found { Some(i) => i < f.len() && f[i as int].name == name, None => forall |j: int| 0 <= j < f.len() ==> #[trigger] f[j].name != name }
-}
-}
 use crate::adapters::ordered;
 use vstd::std_specs::hash::hash_map_inv;
 verus! {

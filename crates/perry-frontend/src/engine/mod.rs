@@ -1,5 +1,6 @@
 //! Facts from normalized HIR and WIT declarations.
 mod layout;
+mod postings;
 pub(crate) mod relation;
 pub(crate) mod solve;
 pub(crate) mod types;

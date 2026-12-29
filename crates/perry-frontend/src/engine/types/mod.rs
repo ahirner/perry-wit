@@ -1,6 +1,7 @@
 //! Immutable type IDs, alternative sets and projections.
 mod choice;
 mod context;
+pub(crate) use context::{Fields, Filter};
 mod idx;
 mod literals;
 mod records;
@@ -82,30 +83,6 @@ impl TypeTable {
     }
     pub(crate) fn object_slice(&self, id: PropertiesId) -> &[ObjectProp] {
         &self.properties[id]
-    }
-
-    pub(crate) fn named_field(
-        &self,
-        props: PropertiesId,
-        position: usize,
-        name: &str,
-    ) -> Option<(usize, &ObjectProp)> {
-        let id = match self.object_slice(props).get(position) {
-            Some(field) if self.name_str(field.name) == name => field.name,
-            _ => self.names.id(name)?,
-        };
-        self.matching_field(props, position, id)
-    }
-
-    pub(crate) fn matching_field(
-        &self,
-        props: PropertiesId,
-        position: usize,
-        name: NameId,
-    ) -> Option<(usize, &ObjectProp)> {
-        let fields = self.object_slice(props);
-        let at = records::field_index(fields, position, name)?;
-        Some((at, &fields[at]))
     }
 
     pub(crate) fn name_str(&self, id: NameId) -> &str {
@@ -680,9 +657,8 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
     let combined = merged(&mut types, left, more);
     assert!(
         types
-            .matching_field(combined, 0, extra.name)
+            .find_field(&mut Fields::new(), combined, 0, extra.name, Filter::Any)
             .unwrap()
-            .1
             .optional
     );
     assert_ne!(combined, types.closed_record(left).unwrap());
@@ -691,7 +667,9 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
     required.readonly = true;
     let required = types.object(&[required, id], None);
     let combined = merged(&mut types, left, required);
-    let common = types.matching_field(combined, 0, label.name).unwrap().1;
+    let common = types
+        .find_field(&mut Fields::new(), combined, 0, label.name, Filter::Any)
+        .unwrap();
     assert!(common.optional && common.readonly);
     assert_ne!(types.closed_record(left), types.closed_record(required));
 
@@ -714,7 +692,8 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
     let mut projected = types.object_slice(left).to_vec();
     let mut pairs = Vec::new();
     for (i, prop) in projected.iter_mut().enumerate() {
-        if let Some((_, target)) = types.matching_field(right, i, prop.name) {
+        if let Some(target) = types.find_field(&mut Fields::new(), right, i, prop.name, Filter::Any)
+        {
             pairs.push((prop.ty, target.ty));
             prop.ty = target.ty;
         }
