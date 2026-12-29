@@ -102,12 +102,12 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Option<Value>> {
         use SiteResolution::*;
         if let Some([source]) = hir_compat::clone_arguments(expr) {
-            let value = if matches!(site, Some(ResultType(Ty::DYNAMIC))) {
-                self.dynamic_operand(ctx, source)?
-            } else {
-                self.expression_with(ctx, source, expected)?
-            };
-            return self.clone_structured_value(ctx, value).map(Some);
+            if matches!(site, Some(ResultType(Ty::DYNAMIC))) {
+                let value = self.dynamic_operand(ctx, source)?;
+                return self.runtime_call(ctx, Runtime::CloneData, &[value]);
+            }
+            let value = self.expression_with(ctx, source, expected)?;
+            return self.clone_layout(ctx, value).map(Some);
         }
         if let Expr::ObjectHasOwn(left, right)
         | Expr::In {
@@ -473,7 +473,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
             }
             (Environment(value), _) => self.closure_value(ctx, value, expected)?,
-            (DynamicData(_), Expr::JsonParse(text)) => self.parse_json_text(ctx, text, expected)?,
+            (DynamicData, Expr::JsonParse(text)) => self.parse_json_text(ctx, text, expected)?,
             (Boxed { arm, env }, _) => self.boxed_function(ctx, arm, env)?,
             (ResultType(ty) | TypedArray(ty), _) => {
                 let spread = matches!(expr, Expr::ObjectSpread { .. });

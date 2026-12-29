@@ -548,15 +548,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ));
             };
             let input = self.eval_expr(s, source)?;
-            let native = self.types.kind(input).is_array();
+            if self.holds_itself_only(s.inst, input) {
+                return Ok(input);
+            }
             self.plan_runtime_call(s.inst, Runtime::CloneData, &[(source, input)])?;
             self.box_function(s.inst, source, input);
-            if native {
-                self.record_site(s.inst, expr, SiteResolution::TypedArray(input));
-            } else if input == Ty::DYNAMIC {
-                self.record_site(s.inst, expr, SiteResolution::DynamicData(DataSource::Clone));
-            }
-            return Ok(input);
+            self.make_dynamic(input);
+            self.record_site(s.inst, expr, SiteResolution::ResultType(Ty::DYNAMIC));
+            return Ok(Ty::DYNAMIC);
         }
         if let Some(call) = SourceCall::of(expr)
             && !(matches!(expr, Expr::New { .. }) && self.referenced_class(expr).is_some())
@@ -943,11 +942,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     let context = expected.and_then(|ty| self.types.literal_context(ty));
                     let ty = context.unwrap_or(Ty::DYNAMIC);
                     if ty == Ty::DYNAMIC && matches!(expr, Expr::JsonParse(_)) {
-                        self.record_site(
-                            s.inst,
-                            expr,
-                            SiteResolution::DynamicData(DataSource::Text),
-                        );
+                        self.record_site(s.inst, expr, SiteResolution::DynamicData);
                     }
                     Ok(ty)
                 }

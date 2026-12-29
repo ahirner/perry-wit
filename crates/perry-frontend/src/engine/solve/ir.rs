@@ -306,12 +306,6 @@ impl MemberCall {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum DataSource {
-    Text,
-    Clone,
-}
-
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SiteResolution {
     Selected(usize),
@@ -355,7 +349,7 @@ pub(crate) enum SiteResolution {
     },
     ResultType(Ty),
     /// New dynamic objects with unknown keys. All of them share the origin of this site.
-    DynamicData(DataSource),
+    DynamicData,
     VariantTags(TypeListId),
     /// A property lookup may fall through to a known built-in.
     DynamicMember(Option<super::BoxedId>),

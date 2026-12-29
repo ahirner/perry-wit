@@ -519,11 +519,44 @@ impl<'h> Solver<'h, '_> {
             (Change::Integrity, _) => true,
             _ => false,
         };
+        self.every_edit(reader, object, shown).then_some(fields)
+    }
+
+    fn every_edit(
+        &mut self,
+        reader: InstanceId,
+        object: Ty,
+        test: impl Fn(Edit) -> bool,
+    ) -> bool {
         let exposed = self.is_exposed(reader, object);
         let edits = self.heap.objects.get(&object).map(|history| &history.edits[..]);
-        let closed = edits.unwrap_or_default().iter().all(|&edit| shown(edit))
-            && (!exposed || self.facts.all_published(reader, shown));
-        closed.then_some(fields)
+        edits.unwrap_or_default().iter().all(|&edit| test(edit))
+            && (!exposed || self.facts.all_published(reader, test))
+    }
+
+    /// Whether a value of type `ty` holds no object but itself.
+    pub(super) fn holds_itself_only(&mut self, reader: InstanceId, ty: Ty) -> bool {
+        for arm in self.types.alternatives(ty).to_vec() {
+            let parts = match self.types.layout(arm) {
+                Some(Layout::Array(item)) => {
+                    let object = self.types.canonical(arm);
+                    let listed = |(change, key): Edit| {
+                        change == Change::Absent || matches!(key, Property::Element | Property::Item(_))
+                    };
+                    self.every_edit(reader, object, listed).then(|| vec![item])
+                }
+                Some(Layout::Record(_)) => self
+                    .copy_shape(reader, arm)
+                    .map(|fields| fields.into_iter().map(|field| field.ty).collect()),
+                Some(_) => None,
+                None if self.is_boxed(arm) => None,
+                None => Some(Vec::new()),
+            };
+            if parts.is_none_or(|parts| parts.into_iter().any(|part| self.may_be_object(part))) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Whether a write in the given place can replace the property `name` of `object`.
