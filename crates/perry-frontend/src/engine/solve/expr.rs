@@ -555,8 +555,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(input);
             }
             self.plan_runtime_call(s.inst, Runtime::CloneData, &[(source, input)])?;
-            self.box_function(s.inst, source, input);
-            self.make_dynamic(input);
+            self.read_dynamic(s.inst, source, input);
             self.record_site(s.inst, expr, SiteResolution::ResultType(Ty::DYNAMIC));
             return Ok(Ty::DYNAMIC);
         }

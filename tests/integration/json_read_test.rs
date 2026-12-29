@@ -255,7 +255,7 @@ export function members() {
 }
 export function tuples() {
  const tuple:[number,string|undefined]=JSON.parse('[1]');
- if(JSON.stringify(tuple)!=='[1,null]')return 1;
+ if(JSON.stringify(tuple)!=='[1]')return 1;
  tuple[1]='added';
  if(JSON.stringify(tuple)!=='[1,"added"]')return 2;
  const extra:[number]=JSON.parse('[1,{"2":2,"1":1},-0]');
