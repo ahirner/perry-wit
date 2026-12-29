@@ -20,17 +20,15 @@ enum Key {
 pub(super) struct Layouts<'a> {
     ctx: &'a Context,
     types: &'a TypeTable,
-    free: &'a [bool],
     known: FxHashMap<Key, TypeHandle>,
     records: RecordLayouts,
 }
 
 impl<'a> Layouts<'a> {
-    pub(super) fn new(ctx: &'a Context, types: &'a TypeTable, free: &'a [bool]) -> Self {
+    pub(super) fn new(ctx: &'a Context, types: &'a TypeTable) -> Self {
         Self {
             ctx,
             types,
-            free,
             known: FxHashMap::default(),
             records: RecordLayouts::default(),
         }
@@ -90,7 +88,7 @@ impl<'a> Layouts<'a> {
     }
 
     fn alternatives(&mut self, types: &[Ty]) -> Result<TypeHandle> {
-        self.resolve(self.types.decide(types, Need::Store, self.free).storage)
+        self.resolve(self.types.decide(types, Need::Store).storage)
     }
 
     fn optional(&self, ty: TypeHandle, optional: bool) -> TypeHandle {
@@ -161,14 +159,12 @@ impl<'a> Layouts<'a> {
                 let sum = VariantType::get(ctx, variants);
                 Ok(ValueUnionType::get(ctx, sum.into()).into())
             }
-            Body::Functions(functions) => {
-                if !functions.iter().all(|f| f.zero_sized(self.free)) {
-                    unimplemented!("closure environments need closed capture rows")
+            Body::Functions { environment, .. } => {
+                let mut fields = vec![("id".into(), SignatureType::Index.canonical(ctx))];
+                if environment {
+                    fields.push(("env".into(), perry_mir::EnvironmentType::get(ctx).into()));
                 }
-                self.record(
-                    RecordKind::Callable,
-                    vec![("id".into(), SignatureType::Index.canonical(ctx))],
-                )
+                self.record(RecordKind::Callable, fields)
             }
         }
     }

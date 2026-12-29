@@ -61,6 +61,7 @@ pub(super) enum Conversion {
 pub(super) struct FramePlan {
     pub(super) owner: InstanceId,
     pub(super) registers: Vec<RegisterPlan>,
+    pub(super) captures: Vec<perry_mir::capture::Capture>,
     pub(super) result: Instruction<Ty, Slot, ()>,
     pub(super) boundary: Option<(TypeListId, Conversion)>,
 }

@@ -75,6 +75,8 @@ macro_rules! catalog {
         Regex => RegexType("perry.regex", [RegExpPrototype]);
     }
     internal {
+        /// The environment reference of a callable. Its template determines the field layout.
+        EnvironmentType => "perry.environment";
         /// The uninhabited payload of a call that cannot return or a promise that cannot fulfill.
         NeverType => "perry.never";
         /// A numeric value retaining an exact signed/unsigned 64-bit integer or IEEE double.

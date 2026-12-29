@@ -37,7 +37,10 @@ pub(crate) enum Body {
     List(Vec<Ty>),
     Values(Vec<Primitive>, Record),
     Cases(Vec<Branch>),
-    Functions(Vec<FuncIdentity>),
+    Functions {
+        targets: Vec<FuncIdentity>,
+        environment: bool,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -68,8 +71,8 @@ impl TypeTable {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.decided(arms@,need,free@,out)))]
-    pub(crate) fn decide(&self, arms: &[Ty], need: Need, free: &[bool]) -> Decision {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.decided(arms@,need,out)))]
+    pub(crate) fn decide(&self, arms: &[Ty], need: Need) -> Decision {
         let seen = self.enclose(arms);
         let read = seen.read();
         let types = self.registers;
@@ -79,7 +82,7 @@ impl TypeTable {
                 (Class::Scalar(p), _) => Storage::Typed(self.primitive(p)),
                 (Class::Open | Class::Dynamic, _) => Storage::Typed(types.dynamic),
                 (Class::Callable | Class::Tagged, _) | (Class::Record, None) => {
-                    match self.combined(b.class, arms, free) {
+                    match self.combined(b.class, arms) {
                         Some(body) => Storage::Composite(Box::new(body)),
                         None => Storage::Typed(types.dynamic),
                     }
@@ -107,15 +110,15 @@ impl TypeTable {
             Need::Guest(t) if !self.covers(t, arms) => Access::Guard(t),
             _ => Access::Direct,
         };
-        proof_decl! { assert(self.picks(arms@,need,free@,seen,Decision{storage,access})); }
+        proof_decl! { assert(self.picks(arms@,need,seen,Decision{storage,access})); }
         Decision { storage, access }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
-        out matches Some(body) ==> self.combination(payload,arms@,free@,body),
+        out matches Some(body) ==> self.combination(payload,arms@,body),
         self.supported(payload,arms@) ==> out.is_some()
     ))]
-    fn combined(&self, payload: Class, arms: &[Ty], free: &[bool]) -> Option<Body> {
+    fn combined(&self, payload: Class, arms: &[Ty]) -> Option<Body> {
         let mut records: Vec<PropertiesId> = Vec::new();
         let mut cases: Vec<Primitive> = Vec::new();
         let mut functions: Vec<FuncIdentity> = Vec::new();
@@ -140,7 +143,9 @@ impl TypeTable {
                         records.push(props);
                     }
                 }
-                (Class::Callable, TyKind::Func(f)) => functions.push(f),
+                (Class::Callable, TyKind::Func(f)) => {
+                    functions.push(f);
+                }
                 (Class::Tagged, _) => {
                     let Class::Scalar(p) = kind.observation(item).present?.class else {
                         return None;
@@ -158,10 +163,16 @@ impl TypeTable {
         }
         proof_decl! { assert(self.collected(payload,arms@,records@,cases@,functions@)); }
         match payload {
-            Class::Callable => Some(Body::Functions(functions)),
+            Class::Callable => Some(Body::Functions {
+                environment: functions.iter().position(
+                    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==(*x is Capturing)))]
+                    |x:&FuncIdentity| -> bool { matches!(x,FuncIdentity::Capturing(_)) }
+                ).is_some(),
+                targets: functions,
+            }),
             Class::Tagged | Class::Record => {
                 if payload == Class::Record {
-                    if let Some(tags) = self.disjoint_cases(&records, free) {
+                    if let Some(tags) = self.disjoint_cases(&records) {
                         return Some(Body::Cases(tags));
                     }
                 }

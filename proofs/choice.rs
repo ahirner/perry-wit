@@ -1,6 +1,9 @@
 use crate::domain::Values;
 verus! {
 broadcast use {vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_push_map_commute, Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_take_len};
+spec fn bound(f:Seq<FuncIdentity>)->bool {
+    exists |i:int| 0<=i<f.len() && #[trigger] f[i] is Capturing
+}
 impl TypeTable {
     pub(crate) open spec fn general(self,n:Need,d:Decision)->Decision {
         Decision{ storage:crate::Carrier{present:Storage::Typed(self.registers.dynamic),absent:d.storage.absent},
@@ -46,21 +49,21 @@ impl TypeTable {
             _=>false,
         }
     }
-    spec fn combination(&self,k:Class,s:Seq<Ty>,free:Seq<bool>,body:Body)->bool {
+    spec fn combination(&self,k:Class,s:Seq<Ty>,body:Body)->bool {
         exists |r:Seq<PropertiesId>,c:Seq<Primitive>,f:Seq<FuncIdentity>|
             #[trigger] self.collected(k,s,r,c,f) && match body {
                 Body::List(_)=>false,
-                Body::Functions(v)=>k is Callable && f==v@,
+                Body::Functions{targets:v,environment:e}=>k is Callable && f==v@ && e==bound(f),
                 Body::Values(a,v)=>c==a@ && self.product(r,v) &&
-                    (k is Tagged || (k is Record && !self.distinct_tags(r,free))),
+                    (k is Tagged || (k is Record && !self.distinct_tags(r))),
                 Body::Cases(a)=> k is Record &&
-                    a@.len()==r.len() && self.distinct_arms(r,a@,free),
+                    a@.len()==r.len() && self.distinct_arms(r,a@),
             }
     }
-    pub(crate) open spec fn decided(self,s:Seq<Ty>,need:Need,free:Seq<bool>,out:Decision)->bool {
-        (exists |v:Values| #[trigger] self.picks(s,need,free,v,out)) && (need matches Need::Wit(t) ==> out.access==Access::Validate(t))
+    pub(crate) open spec fn decided(self,s:Seq<Ty>,need:Need,out:Decision)->bool {
+        (exists |v:Values| #[trigger] self.picks(s,need,v,out)) && (need matches Need::Wit(t) ==> out.access==Access::Validate(t))
     }
-    pub(crate) closed spec fn picks(self,s:Seq<Ty>,need:Need,free:Seq<bool>,v:Values,out:Decision)->bool {
+    pub(crate) closed spec fn picks(self,s:Seq<Ty>,need:Need,v:Values,out:Decision)->bool {
         let b=v.present.unwrap();
         let c=b.class;
         let r=b.refinement;
@@ -85,7 +88,7 @@ impl TypeTable {
                 _=>stored==Storage::Typed(m.dynamic),
             }
         } else if let Storage::Composite(body)=out.storage.present {
-            v.present.is_some() && self.combination(c,s,free,*body)
+            v.present.is_some() && self.combination(c,s,*body)
         } else {
             let m=self.registers;
             out.storage.present matches Storage::Typed(h) && (

@@ -131,55 +131,89 @@ spec fn dependency(f:Fact)->Option<Node> {
         _=>None,
     }
 }
-spec fn conflict(p:Row,t:&TypeTable,f:Fact,since:Option<usize>,fresh:bool)->bool {
-    f matches Fact::Publish(_,Datum::Value(v)) && (crate::member::identity(v) matches Some(o) && match since {
-        Some(_)=>fresh && written(p,o),
-        None=>t.form(v.ty).aggregate() matches Some(s) && !permits(p,o,t,s),
+spec fn exposed(n:Node)->bool {
+    use crate::relation::Place;
+    match n {
+        Node::Object(o)=>o is Exposed,
+        Node::Slot(i)=>{
+            let env=InstanceId(i.0.0).env();
+            i==env(Place::Result) || i==env(Place::Exception) || i==env(Place::Outside)
+        },
+    }
+}
+spec fn conflict(p:Row,t:&TypeTable,f:Fact,q:Query,k:int)->bool {
+    f matches Fact::Publish(_,Datum::Value(v)) && (crate::member::identity(v) matches Some(o) && match q {
+        Query::Changed(j)=>k>=j && written(p,o),
+        Query::Layout=>t.form(v.ty).aggregate() matches Some(s) && !permits(p,o,t,s),
+        Query::Escape=>false,
     })
 }
-spec fn respects(p:Row,t:&TypeTable,k:int,since:Option<usize>,v:Policy)->bool {
-    let fresh=since matches Some(j) && k>=j;
+spec fn respects(p:Row,t:&TypeTable,k:int,q:Query,v:Policy)->bool {
     let a=p[k];
-    &&& (owner(a) matches Some(x) && v(x)) ==> !fresh && (dependency(a) matches Some(y) ==> v(y))
-    &&& conflict(p,t,a,since,fresh) ==> !v(dependency(a).unwrap())
+    if q is Escape {
+        owner(a) matches Some(x) ==> {
+            &&& exposed(x) ==> !v(x)
+            &&& (dependency(a) matches Some(y) && v(y)) ==> v(x)
+        }
+    } else {
+        &&& (owner(a) matches Some(x) && v(x)) ==> !(q matches Query::Changed(j) && k>=j) && (dependency(a) matches Some(y) ==> v(y))
+        &&& conflict(p,t,a,q,k) ==> !v(dependency(a).unwrap())
+    }
 }
 spec fn written(p:Row,o:Object)->bool {
     exists |w:Access| #[trigger] p.contains(Fact::Site(w)) && w.port is Write && w.object==o
 }
-spec fn coherent(p:Row,t:&TypeTable,keep:Policy)->bool {
-    forall |i:int| #![trigger p[i]] #![trigger respects(p,t,i,None,keep)] 0<=i<p.len() ==> respects(p,t,i,None,keep)
+spec fn coherent(p:Row,t:&TypeTable,q:Query,keep:Policy)->bool {
+    forall |i:int| #![trigger p[i]] #![trigger respects(p,t,i,q,keep)] 0<=i<p.len() ==> respects(p,t,i,q,keep)
+}
+spec fn feasible(p:Row,t:&TypeTable,q:Query,x:Node)->bool {
+    exists |keep:Policy| #[trigger] coherent(p,t,q,keep) && keep(x)
 }
 pub(super) closed spec fn reachable(p:Row,i:Slot,t:&TypeTable)->bool {
-    exists |keep:Policy| #[trigger] coherent(p,t,keep) && keep(Node::Slot(i))
+    feasible(p,t,Query::Layout,Node::Slot(i))
 }
 #[verifier::opaque]
-pub(super) closed spec fn reasons(p:Row,t:&TypeTable)->crate::law::Rule<Node> {
+pub(super) closed spec fn reasons(p:Row,t:&TypeTable,q:Query)->crate::law::Rule<Node> {
     |x:Node,y:Option<Node>| exists |k:int| 0<=k<p.len() && {
         let f=#[trigger] p[k];
-        match y {
-            Some(_)=>owner(f)==Some(x) && dependency(f)==y,
-            None=>dependency(f)==Some(x) && conflict(p,t,f,None,false),
+        if q is Escape {
+            match y {
+                Some(_)=>owner(f)==y && dependency(f)==Some(x),
+                None=>owner(f)==Some(x) && exposed(x),
+            }
+        } else {
+            match y {
+                Some(_)=>owner(f)==Some(x) && dependency(f)==y,
+                None=>dependency(f)==Some(x) && conflict(p,t,f,q,k),
+            }
         }
     }
 }
-proof fn trace(p:Row,t:&TypeTable,i:Slot)
-    ensures reachable(p,i,t) == !crate::law::blocked(reasons(p,t),Node::Slot(i))
+pub(super) closed spec fn local(p:Row,o:Object,t:&TypeTable)->bool {
+    written(p,o) && !crate::law::blocked(reasons(p,t,Query::Escape),Node::Object(o))
+}
+proof fn trace(p:Row,t:&TypeTable,q:Query,x:Node)
+    requires !(q is Changed)
+    ensures feasible(p,t,q,x) == !crate::law::blocked(reasons(p,t,q),x)
 {
     use crate::law::*;
     reveal(reasons);
-    let r=reasons(p,t);
-    assert forall |m:Policy| #![trigger coherent(p,t,m)] #![trigger stable(r,m)] coherent(p,t,m) <==> stable(r,m) by {
+    let r=reasons(p,t,q);
+    assert forall |m:Policy| #![trigger coherent(p,t,q,m)] #![trigger stable(r,m)] coherent(p,t,q,m) <==> stable(r,m) by {
         if stable(r,m) {
-            assert forall |k:int| 0<=k<p.len() implies #[trigger] respects(p,t,k,None,m) by {
-                if let Some(y)=dependency(p[k]) {
-                    assert(r(crate::index::owner(p[k]).unwrap(),Some(y)));
-                    assert(r(y,None) ==> !m(y));
+            assert forall |k:int| 0<=k<p.len() implies #[trigger] respects(p,t,k,q,m) by {
+                if let Some(a)=crate::index::owner(p[k]) {
+                    assert(r(a,None) ==> !m(a));
+                    if let Some(b)=dependency(p[k]) {
+                        assert(if q is Escape { r(b,Some(a)) } else {r(a,Some(b))});
+                        assert(r(b,None) ==> !m(b));
+                    }
                 }
             }
         }
     }
-    obstruction(r,Node::Slot(i));
-    assert(survives(r,Node::Slot(i))==reachable(p,i,t));
+    obstruction(r,x);
+    assert(survives(r,x)==feasible(p,t,q,x));
 }
 spec fn complete(p:Row,t:&TypeTable,k:TyKind,xs:Row)->bool {
     &&& k is RecordLiteral || k is ListLiteral
@@ -301,13 +335,13 @@ pub(super) closed spec fn proposal(log:Row,i:Slot,t:&TypeTable,d:Decision,c:Deci
         _=>d==c,
     }
 }
-pub(super) open spec fn selection(log:Row,i:Slot,t:&TypeTable,n:Need,free:Seq<bool>,out:crate::types::Decision,kept:bool)->bool {
-    &&& reachable(log,i,t) == !crate::law::blocked(reasons(log,t),Node::Slot(i))
+pub(super) open spec fn selection(log:Row,i:Slot,t:&TypeTable,n:Need,out:crate::types::Decision,kept:bool)->bool {
+    &&& reachable(log,i,t) == !crate::law::blocked(reasons(log,t,Query::Layout),Node::Slot(i))
     &&& retains(log,i,t,out.storage.present)
     &&& precise(log,i,t,out.storage.present)
     &&& n matches Need::Wit(w) ==> out.access==crate::types::Access::Validate(w)
     &&& exists |s:Seq<Ty>,d:Decision,c:Decision|
-        #[trigger] t.decided(s,n,free,d) && s.to_set()==alternatives(log,i,t) && #[trigger] proposal(log,i,t,d,c) &&
+        #[trigger] t.decided(s,n,d) && s.to_set()==alternatives(log,i,t) && #[trigger] proposal(log,i,t,d,c) &&
         kept==retains(log,i,t,c.storage.present) && out==if kept {c} else {t.general(n,c)}
 }
 pub(super) open spec fn safe(log:Row,i:Slot,t:&TypeTable,storage:Storage)->bool {
@@ -351,8 +385,8 @@ spec fn owner(f:Fact)->Option<Node> {
 spec fn ids(m:Posts,n:Node)->List {
     offsets(m,n.bucket())
 }
-spec fn policy(m:Posts,b:Seq<bool>)->Policy {
-    |n:Node| ids(m,n).len()==0 || b[ids(m,n)[0] as int]
+spec fn policy(m:Posts,b:Seq<bool>,q:Query)->Policy {
+    |n:Node| if ids(m,n).len()==0 { !(q is Escape) } else { b[ids(m,n)[0] as int] }
 }
 spec fn vertices(p:Row,m:Posts)->bool {
     forall |n:Node| {
@@ -381,7 +415,7 @@ proof fn partition(p:Row,m:Posts,t:&TypeTable)
     }
 }
 spec fn unchanged(p:Row,t:&TypeTable,k:int,m:Policy)->bool {
-    0<=k<=p.len()<=usize::MAX && forall |j:int| #![trigger p[j]] #![trigger respects(p,t,j,Some(k as usize),m)] 0<=j<p.len() ==> respects(p,t,j,Some(k as usize),m)
+    0<=k<=p.len()<=usize::MAX && forall |j:int| #![trigger p[j]] #![trigger respects(p,t,j,Query::Changed(k as usize),m)] 0<=j<p.len() ==> respects(p,t,j,Query::Changed(k as usize),m)
 }
 proof fn same_row(p:Row,t:&TypeTable,k:int,m:Policy,i:Slot,j:int)
     requires unchanged(p,t,k,m),m(Node::Slot(i)), k<=j<=p.len()
@@ -389,7 +423,7 @@ proof fn same_row(p:Row,t:&TypeTable,k:int,m:Policy,i:Slot,j:int)
     decreases j
 {
     if k<j {
-        assert(respects(p,t,j-1,Some(k as usize),m));
+        assert(respects(p,t,j-1,Query::Changed(k as usize),m));
         p.lemma_take_succ_push(j-1);
         same_row(p,t,k,m,i,j-1);
     }
@@ -412,7 +446,7 @@ proof fn stable_locations(p:Row,t:&TypeTable,k:int,m:Policy)
             let j=q.index_of(Fact::Site(w)); assert(p[j]==Fact::Site(w));
         }
         if p.contains(Fact::Site(w)) {
-            let j=p.index_of(Fact::Site(w)); assert(respects(p,t,j,Some(k as usize),m));
+            let j=p.index_of(Fact::Site(w)); assert(respects(p,t,j,Query::Changed(k as usize),m));
             assert(q[j]==Fact::Site(w));
         }
     }
@@ -434,11 +468,11 @@ proof fn unchanged_choice(p:Row,t:&TypeTable,k:int,m:Policy,i:Slot)
     let a=if forward {q} else {p};
     let b=if forward {p} else {q};
     if reachable(a,i,t) {
-        let v=choose |v:Policy| coherent(a,t,v) && v(Node::Slot(i));
+        let v=choose |v:Policy| coherent(a,t,Query::Layout,v) && v(Node::Slot(i));
         let c=|x:Node| m(x) && v(x);
-        assert forall |j:int| 0<=j<b.len() implies #[trigger] respects(b,t,j,None,c) by {
-            assert(respects(p,t,j,Some(k as usize),m));
-            if j<a.len(){assert(respects(a,t,j,None,v));}
+        assert forall |j:int| 0<=j<b.len() implies #[trigger] respects(b,t,j,Query::Layout,c) by {
+            assert(respects(p,t,j,Query::Changed(k as usize),m));
+            if j<a.len(){assert(respects(a,t,j,Query::Layout,v));}
             if let Fact::Publish(_,Datum::Value(x))=b[j] {
                 if let Some(o)=crate::member::identity(x) {
                     if let Some(s)=t.form(x.ty).aggregate() {
@@ -447,7 +481,7 @@ proof fn unchanged_choice(p:Row,t:&TypeTable,k:int,m:Policy,i:Slot)
                 }
             }
         }
-        assert(coherent(b,t,c));assert(reachable(b,i,t));
+        assert(coherent(b,t,Query::Layout,c));assert(reachable(b,i,t));
     }
     assert(reachable(p,i,t)==reachable(q,i,t));
     assert forall |s:Storage| #[trigger] retains(q,i,t,s)==retains(p,i,t,s) by {
@@ -457,31 +491,31 @@ proof fn unchanged_choice(p:Row,t:&TypeTable,k:int,m:Policy,i:Slot)
                 let f=Fact::Publish(i,Datum::Value(v));
                 p.lemma_filter_contains_rev(|x:Fact| x matches Fact::Publish(j,_) && j==i,f);
                 let j=p.index_of(f);
-                assert(respects(p,t,j,Some(k as usize),m));
+                assert(respects(p,t,j,Query::Changed(k as usize),m));
             }
         }
     }
 }
-spec fn allowed(p:Row,t:&TypeTable,m:Posts,b:Seq<bool>,n:int,since:Option<usize>)->bool {
-    b.len()==p.len() && forall |i:int| #![trigger p[i]] #![trigger respects(p,t,i,since,policy(m,b))] 0<=i<n ==> respects(p,t,i,since,policy(m,b))
+spec fn allowed(p:Row,t:&TypeTable,m:Posts,b:Seq<bool>,n:int,q:Query)->bool {
+    b.len()==p.len() && forall |i:int| #![trigger p[i]] #![trigger respects(p,t,i,q,policy(m,b,q))] 0<=i<n ==> respects(p,t,i,q,policy(m,b,q))
 }
-spec fn maximal(p:Row,t:&TypeTable,m:Posts,b:Seq<bool>,since:Option<usize>)->bool {
-    allowed(p,t,m,b,p.len() as int,since) && forall |c:Seq<bool>| #[trigger] allowed(p,t,m,c,p.len() as int,since) ==> crate::dependencies::subset(c,b)
+spec fn maximal(p:Row,t:&TypeTable,m:Posts,b:Seq<bool>,q:Query)->bool {
+    allowed(p,t,m,b,p.len() as int,q) && forall |c:Seq<bool>| #[trigger] allowed(p,t,m,c,p.len() as int,q) ==> crate::dependencies::subset(c,b)
 }
-proof fn reflects(p:Row,t:&TypeTable,m:Posts,b:Seq<bool>,i:Slot)
-    requires vertices(p,m),maximal(p,t,m,b,None)
-    ensures policy(m,b)(Node::Slot(i))==reachable(p,i,t)
+proof fn reflects(p:Row,t:&TypeTable,m:Posts,b:Seq<bool>,q:Query,x:Node)
+    requires vertices(p,m),maximal(p,t,m,b,q)
+    ensures (!(q is Escape) || ids(m,x).len()!=0) ==> policy(m,b,q)(x)==feasible(p,t,q,x)
 {
-    let candidate=policy(m,b);
-    assert(coherent(p,t,candidate));
-    if candidate(Node::Slot(i)) {
-        assert(exists |keep:Policy| #[trigger] coherent(p,t,keep) && keep(Node::Slot(i)));
+    let candidate=policy(m,b,q);
+    assert(coherent(p,t,q,candidate));
+    if candidate(x) {
+        assert(exists |keep:Policy| #[trigger] coherent(p,t,q,keep) && keep(x));
     }
-    if reachable(p,i,t) {
-        let keep=choose |keep:Policy| coherent(p,t,keep) && keep(Node::Slot(i));
+    if feasible(p,t,q,x) {
+        let keep=choose |keep:Policy| coherent(p,t,q,keep) && keep(x);
         let c=p.map_values(|f:Fact| owner(f) matches Some(n) ==> keep(n));
-        assert forall |j:int| 0<=j<p.len() implies #[trigger] respects(p,t,j,None,policy(m,c)) by {
-            assert(respects(p,t,j,None,keep));
+        assert forall |j:int| 0<=j<p.len() implies #[trigger] respects(p,t,j,q,policy(m,c,q)) by {
+            assert(respects(p,t,j,q,keep));
             if let Fact::Publish(_,Datum::Value(v))=p[j] {
                 if let Some(o)=crate::member::identity(v) {
                     if ids(m,Node::Object(o)).len()==0 {
@@ -490,10 +524,9 @@ proof fn reflects(p:Row,t:&TypeTable,m:Posts,b:Seq<bool>,i:Slot)
                 }
             }
         }
-        assert(allowed(p,t,m,c,p.len() as int,None));
+        assert(allowed(p,t,m,c,p.len() as int,q));
         assert(crate::dependencies::subset(c,b));
-        assert(policy(m,c)(Node::Slot(i)));
-        assert(policy(m,b)(Node::Slot(i)));
+        if ids(m,x).len()>0 {assert(policy(m,c,q)(x));assert(policy(m,b,q)(x));}
     }
 }
 proof fn unwritten(p:Row,t:&TypeTable,m:Posts,o:Object)
@@ -512,12 +545,15 @@ proof fn unwritten(p:Row,t:&TypeTable,m:Posts,o:Object)
     }
 }
 impl Checks {
+    pub(super) closed spec fn lifetimes(self,x:Index,t:&TypeTable)->bool {
+        vertices(x@,x.positions@) && maximal(x@,t,x.positions@,self.kept@,Query::Escape)
+    }
     pub(super) closed spec fn clean(self,x:Index,t:&TypeTable,k:usize,changed:List)->bool {
         crate::dependencies::complement(self.kept@,changed) &&
-        vertices(x@,x.positions@) && maximal(x@,t,x.positions@,self.kept@,Some(k))
+        vertices(x@,x.positions@) && maximal(x@,t,x.positions@,self.kept@,Query::Changed(k))
     }
     pub(super) closed spec fn current(self,x:Index,t:&TypeTable)->bool {
-        self.exact(x@,t) && vertices(x@,x.positions@) && maximal(x@,t,x.positions@,self.kept@,None)
+        self.exact(x@,t) && vertices(x@,x.positions@) && maximal(x@,t,x.positions@,self.kept@,Query::Layout)
     }
     pub(super) closed spec fn exact(self,log:Row,t:&TypeTable)->bool {
         hash_map_inv(&self.known) && forall |o:Object| self.known@.contains_key(#[trigger] o.writers()) ==> {

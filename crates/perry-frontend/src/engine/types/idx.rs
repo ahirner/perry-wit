@@ -50,19 +50,13 @@ impl<I: MintIdx, T: Eq + Hash> Interned<I, T> {
 
 impl TemplateId {
     pub(crate) const INIT: Self = Self(0);
-    pub(crate) fn uncaptured(self) -> FuncIdentity {
-        FuncIdentity {
-            template: self,
-            capture_owner: CaptureOwner::None,
-        }
-    }
 }
 
 mod form;
 mod kind;
 mod observe;
 pub(crate) use form::{ScalarEquality, scalar_equality};
-pub(crate) use kind::{CaptureOwner, FuncIdentity, INITIAL_KINDS, ObjectProp, TyKind};
+pub(crate) use kind::{FuncIdentity, INITIAL_KINDS, ObjectProp, TyKind};
 
 impl Ty {
     pub(crate) fn integer_value(domain: perry_contract::types::Integer) -> Self {

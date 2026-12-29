@@ -11,7 +11,7 @@ mod forms {
     use vstd::prelude::*;
     include!("../crates/perry-frontend/src/engine/types/idx/kind.rs");
 }
-pub(crate) use forms::{TyKind,ObjectProp,CaptureOwner,FuncIdentity};
+pub(crate) use forms::{TyKind,ObjectProp,FuncIdentity};
 use vstd::prelude::*;
 use std::marker::PhantomData;
 

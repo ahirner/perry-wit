@@ -9,6 +9,7 @@ mod aggregates;
 mod append;
 mod attrs;
 mod calls;
+pub mod capture;
 mod characters;
 mod collections;
 mod constants;

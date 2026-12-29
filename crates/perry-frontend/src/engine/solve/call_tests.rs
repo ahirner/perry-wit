@@ -35,9 +35,9 @@ fn recursive_set_includes_each_back_edge_once() {
         let program = [Summary::default(), code];
         let ctx = Context::new();
         let types = TypeTable::new(&ctx);
-        let mut layouts = crate::engine::layout::Layouts::new(&ctx, &types, &[]);
+        let mut layouts = crate::engine::layout::Layouts::new(&ctx, &types);
         let kernel::Closure::Specialized(plans) = graph
-            .close(&program, &types, &[], |layout| layouts.resolve(layout))
+            .close(&program, &types, |layout| layouts.resolve(layout))
             .unwrap()
             .unwrap()
         else {

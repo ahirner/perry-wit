@@ -73,6 +73,13 @@ impl Use {
                 let object = value.identity()?;
                 match key {
                     Key::Fixed(k) => (object, part, k, port),
+                    Key::Capture(id) => {
+                        return Some(Site(Access {
+                            object,
+                            property: Selector::Capture(id),
+                            port,
+                        }));
+                    }
                     Key::Computed(i) => return Some(Consume(i, Self::Name(object, part, port))),
                 }
             }

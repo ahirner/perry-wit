@@ -2,7 +2,7 @@ use super::{
     HashMap, Idx, Reader, Slot,
     agenda::{Agenda, Dispatch},
     fact::{Datum, Fact},
-    index::{Evidence, Index},
+    index::{Evidence, Index, Query},
     property::{Provenance, Value},
     root::{Addressing, Conversion, FramePlan, RegisterPlan},
 };
@@ -127,14 +127,13 @@ impl Transfer {
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(d.types),d.ready(),forall |s| render.requires((s,)),
         ensures match out {
-            Ok(v)=>old(self).handoff(*final(self),d,free@,layouts(render),v@) && v@.len()==d.frames.items@.len(),
+            Ok(v)=>old(self).handoff(*final(self),d,layouts(render),v@) && v@.len()==d.frames.items@.len(),
             Err(e)=>exists |x| render.ensures((x,),Err(e)),
         }
     ))]
     pub(super) fn plan<E, F: FnMut(Carrier<Storage>) -> Result<TypeHandle, E>>(
         &mut self,
         d: &Dispatch<'_>,
-        free: &[bool],
         mut render: F,
     ) -> Result<Vec<FramePlan>, E> {
         proof_decl! { let ghost lay=layouts(render); let ghost f=render; }
@@ -142,10 +141,11 @@ impl Transfer {
         if d.frames.items.len() > self.observing {
             self.observing = d.frames.items.len();
         }
-        let mut checks = self.index.check(t, None).0;
+        let mut checks = self.index.check(t, Query::Layout).0;
+        let mut lifetimes: Option<super::index::Checks> = None;
         let mut plans = Vec::with_capacity(d.frames.items.len());
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            checks.current(self.index,t),render==f,old(self).handoff(*self,d,free@,lay,plans@),plans@.len()==i
+            checks.current(self.index,t),lifetimes matches Some(l) ==> l.lifetimes(self.index,t),render==f,old(self).handoff(*self,d,lay,plans@),plans@.len()==i
         ))]
         for i in 0..d.frames.items.len() {
             let owner = InstanceId(i as u32);
@@ -153,8 +153,8 @@ impl Transfer {
             let requests = &summary.requests;
             let mut registers = Vec::with_capacity(requests.len());
             #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-                checks.current(self.index,t),render==f,old(self).handoff(*self,d,free@,lay,plans@),
-                old(self).planned(owner,requests@.take(j as int),t,free@,lay,registers@),registers@.len()==j
+                checks.current(self.index,t),lifetimes matches Some(l) ==> l.lifetimes(self.index,t),render==f,old(self).handoff(*self,d,lay,plans@),
+                old(self).planned(owner,requests@.take(j as int),t,lay,registers@),registers@.len()==j
             ))]
             for j in 0..requests.len() {
                 let at = owner.local(j as u32);
@@ -164,14 +164,14 @@ impl Transfer {
                 } else {
                     Need::Guest(req)
                 };
-                let (_, decision, _kept) = self.index.select(at, t, need, free, &mut checks);
+                let (_, decision, _kept) = self.index.select(at, t, need, &mut checks);
                 proof_decl! {
                     assert(self.covers_writes(at,t,decision.storage.present));
                 }
                 let addressing = Addressing::for_storage(&decision.storage);
                 let site = Site::at(render(decision.storage)?, decision.access);
                 let plan = RegisterPlan { site, addressing };
-                proof_decl! { assert(chooses(self.index@,at,t,need,free@,lay,site,Some(addressing),_kept)); }
+                proof_decl! { assert(chooses(self.index@,at,t,need,lay,site,Some(addressing),_kept)); }
                 registers.push(plan);
             }
             let contract = summary.contract;
@@ -181,12 +181,12 @@ impl Transfer {
                 None => Need::Store,
             };
 
-            let (value, result, kept) = self.index.select(slot, t, need, free, &mut checks);
+            let (value, result, kept) = self.index.select(slot, t, need, &mut checks);
             proof_decl! {
                 assert(self.covers_writes(slot,t,result.storage.present));
             }
             let result = Site::at(render(result.storage)?, result.access);
-            proof_decl! { assert(chooses(self.index@,slot,t,need,free@,lay,result,None,kept)); }
+            proof_decl! { assert(chooses(self.index@,slot,t,need,lay,result,None,kept)); }
             let boundary = match contract {
                 None => None,
                 Some(c) => {
@@ -210,13 +210,32 @@ impl Transfer {
                     ))
                 }
             };
+            let mut captures = Vec::with_capacity(summary.bindings.len());
+            if !summary.bindings.is_empty() && lifetimes.is_none() {
+                lifetimes = Some(self.index.check(t, Query::Escape).0);
+            }
+            #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+                captures@.len()==j,
+                forall |k:int| 0<=k<j ==> summary.bindings@[k].selects(self.index@,t,owner,summary.exposure,#[trigger] captures@[k])
+            ))]
+            for j in 0..summary.bindings.len() {
+                let plan = summary.bindings[j].select(
+                    owner,
+                    summary.exposure,
+                    &self.index,
+                    lifetimes.as_ref().unwrap(),
+                    t,
+                );
+                captures.push(plan);
+            }
             plans.push(FramePlan {
                 owner,
+                captures,
                 registers,
                 result: result.command(slot, perry_mir::site::Action::Cast, true),
                 boundary,
             });
-            proof_decl! {assert(old(self).delivered(i as int,d,free@,lay,plans@[i as int]));}
+            proof_decl! {assert(old(self).delivered(i as int,d,lay,plans@[i as int]));}
         }
         Ok(plans)
     }

@@ -43,8 +43,8 @@ mod tests {
         let without_undef = table.exclude_absences(u3, Absence::Undefined);
         assert_eq!(without_undef, u1);
 
-        let f1 = table.func(TemplateId(1).uncaptured());
-        let f2 = table.func(TemplateId(2).uncaptured());
+        let f1 = table.func(super::types::FuncIdentity::Static(TemplateId(1)));
+        let f2 = table.func(super::types::FuncIdentity::Static(TemplateId(2)));
         assert_ne!(f1, f2);
         let nullable_fn = table.union(&[f1, Ty::NULL]);
         let mixed = table.union(&[f1, Ty::STRING]);
@@ -52,9 +52,9 @@ mod tests {
         let function_set = |ty| {
             matches!(
                 table
-                    .decide(table.alternatives(&ty), Need::Store, &[])
+                    .decide(table.alternatives(&ty), Need::Store)
                     .storage.present,
-                Storage::Composite(body) if matches!(*body, Body::Functions(_))
+                Storage::Composite(body) if matches!(*body, Body::Functions{..})
             )
         };
         assert!(function_set(nullable_fn));

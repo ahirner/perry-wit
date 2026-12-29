@@ -37,6 +37,7 @@ pub(crate) fn repr(ctx: &Context, ty: TypeHandle) -> Result<Repr> {
     let ty = perry_mir::present_type(ctx, ty);
     let deref = ty.deref(ctx);
     if is_reference_type(ctx, ty)
+        || deref.is::<perry_mir::EnvironmentType>()
         || deref.is::<ByteInputType>()
         || deref.is::<TransferType>()
         || deref.is::<SlotType>()

@@ -48,7 +48,6 @@ pub(super) enum Selector {
     Fulfilled,
     Rejected,
     Capture(LocalIdx),
-    Binding(LocalIdx),
     This,
     BoundTarget,
     Prefix,

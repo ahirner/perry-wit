@@ -4,7 +4,7 @@ impl Member {
     pub(super) open spec fn resolves(self,b:InstanceId,r:Reference) -> bool {
         let x=match self.port { Port::Read(x)|Port::Write(x)=>x };
         &&& r.base==b.at(self.base) && r.receiver==b.at(self.receiver) && r.part==self.part
-        &&& r.key==match self.key { Key::Fixed(p)=>Key::Fixed(p), Key::Computed(i)=>Key::Computed(b.at(i)) }
+        &&& r.key==match self.key { Key::Fixed(p)=>Key::Fixed(p), Key::Capture(x)=>Key::Capture(x), Key::Computed(i)=>Key::Computed(b.at(i)) }
         &&& (r.port is Read <==> self.port is Read) && r.port.slot()==b.at(x)
         &&& r.owner()==b.at(if self.port is Write {self.receiver} else {self.base})
     }

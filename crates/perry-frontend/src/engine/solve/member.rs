@@ -14,6 +14,7 @@ pub(super) type Reference = Member<Slot>;
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(super) enum Key<I = Slot> {
     Fixed(Property),
+    Capture(super::LocalIdx),
     Computed(I),
 }
 
@@ -54,6 +55,7 @@ impl Member {
             receiver: frame.local(self.receiver),
             key: match self.key {
                 Key::Fixed(k) => Key::Fixed(k),
+                Key::Capture(id) => Key::Capture(id),
                 Key::Computed(i) => Key::Computed(frame.local(i)),
             },
             part: self.part,

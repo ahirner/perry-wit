@@ -40,8 +40,23 @@ pub(super) enum Node {
     Object(Object),
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Query {
+    Layout,
+    Changed(usize),
+    Escape,
+}
+
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Node {
+    #[cfg_attr(verus_keep_ghost,verus_spec(returns exposed(self)))]
+    fn exposed(self) -> bool {
+        match self {
+            Self::Object(o) => matches!(o, Object::Exposed),
+            Self::Slot(i) => u32::MAX - 4 <= i.0.1 && i.0.1 <= u32::MAX - 2,
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_verify(dual_spec),verus_spec(returns self.bucket()))]
     fn bucket(self) -> Bucket {
         match self {
@@ -298,11 +313,11 @@ impl Index {
         if frames == 0 || start == n {
             return;
         }
-        let (_checks, changed) = self.check(t, Some(start));
+        let (_checks, changed) = self.check(t, Query::Changed(start));
         proof_decl! {
             let ghost p=self@;
             let ghost m=self.positions@;
-            let ghost clean=policy(m,_checks.kept@);
+            let ghost clean=policy(m,_checks.kept@,Query::Changed(start));
             assert(unchanged(p,t,start as int,clean));
         }
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
@@ -334,12 +349,17 @@ impl Index {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),
-        ensures final(self).valid(t),old(self)@==final(self)@,since is Some ==> old(self).probes()==final(self).probes(),
+        ensures final(self).valid(t),old(self)@==final(self)@,forall |c:Checks| #[trigger] c.current(*old(self),t) ==> c.current(*final(self),t),
+            !(query is Layout) ==> old(self).probes()==final(self).probes(),
            out.1@.len()<=old(self)@.len(),
-           match since {None=>out.0.current(*final(self),t),
-            Some(k)=>out.0.clean(*final(self),t,k,out.1@) && final(self).reads().len()==old(self).reads().len()+old(self)@.len()}
+           !(query is Layout) ==> final(self).reads().len()==old(self).reads().len()+old(self)@.len(),
+           match query {
+              Query::Layout=>out.0.current(*final(self),t),
+              Query::Changed(k)=>out.0.clean(*final(self),t,k,out.1@),
+              Query::Escape=>out.0.lifetimes(*final(self),t)
+           }
     ))]
-    pub(super) fn check(&mut self, t: &TypeTable, since: Option<usize>) -> (Checks, Vec<usize>) {
+    pub(super) fn check(&mut self, t: &TypeTable, query: Query) -> (Checks, Vec<usize>) {
         let n = self.entries.len();
         let mut graph = Dependencies::new(n);
         let mut checks = Checks {
@@ -354,21 +374,22 @@ impl Index {
         }
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             self@==p,self.positions@==m,self.valid(t),checks.exact(p,t),
-            since is Some ==> self.probes()==old(self).probes(),since is Some ==> self.reads().len()==old(self).reads().len()+i,
+            !(query is Layout) ==> self.probes()==old(self).probes(),!(query is Layout) ==> self.reads().len()==old(self).reads().len()+i,
             graph.valid(),graph.size()==n,graph.links()<=i,
-            forall |b:Seq<bool>| #[trigger] graph.admits(b) <==> allowed(p,t,m,b,i as int,since)
+            forall |b:Seq<bool>| #[trigger] graph.admits(b) <==> allowed(p,t,m,b,i as int,query)
         ))]
         for i in 0..n {
             let f = self.entries.read(i);
-            let fresh = match since {
-                Some(k) => i >= k,
-                None => false,
-            };
             let Some((source, edge)) = f.relation() else {
                 continue;
             };
             proof_decl! {assert(ids(m,source).len()>0);}
             let at = lookup(&self.positions, source.bucket())[0];
+            let fresh = match query {
+                Query::Changed(k) => i >= k,
+                Query::Layout => false,
+                Query::Escape => source.exposed(),
+            };
             if fresh {
                 graph.constrain(at, false);
             }
@@ -381,11 +402,15 @@ impl Index {
             let Some(&next) = lookup(&self.positions, target.bucket()).first() else {
                 continue;
             };
+            if matches!(query, Query::Escape) {
+                graph.require(next, at);
+                continue;
+            }
             graph.require(at, next);
             if let (Node::Object(o), Fact::Publish(_, Datum::Value(v))) = (target, f) {
-                let permit = match since {
-                    Some(_) => !fresh,
-                    None => match t.kind(v.ty).aggregate() {
+                let permit = match query {
+                    Query::Changed(_) | Query::Escape => !fresh,
+                    Query::Layout => match t.kind(v.ty).aggregate() {
                         Some(layout) => {
                             self.entries
                                 .compatible(&self.positions, o, t, layout, &mut checks)
@@ -400,14 +425,28 @@ impl Index {
         let (kept, changed) = graph.greatest();
         checks.kept = kept;
         proof_decl! {
-            assert forall |b:Seq<bool>| #[trigger] allowed(p,t,m,b,p.len() as int,since)
+            assert forall |b:Seq<bool>| #[trigger] allowed(p,t,m,b,p.len() as int,query)
                 implies crate::dependencies::subset(b,checks.kept@) by { assert(rules.admits(b)); }
         }
         (checks, changed)
     }
 
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(_t),checks.lifetimes(*self,_t),
+        ensures out==local(self@,o,_t)))]
+    pub(super) fn confined(&self, o: Object, checks: &Checks, _t: &TypeTable) -> bool {
+        proof_decl! {
+            let ghost x=Node::Object(o);
+            unwritten(self@,_t,self.positions@,o);
+            reflects(self@,_t,self.positions@,checks.kept@,Query::Escape,x);
+            trace(self@,_t,Query::Escape,x);
+        }
+        let xs = lookup(&self.positions, o.writers());
+        !xs.is_empty() && checks.kept[xs[0]]
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),old(checks).current(*old(self),t),
-        ensures final(self).valid(t),old(self)@==final(self)@,final(checks).current(*final(self),t),out==evidence(published(old(self)@,slot))))]
+        ensures final(self).valid(t),old(self)@==final(self)@,final(checks).current(*final(self),t),
+            forall |c:Checks| #[trigger] c.lifetimes(*old(self),t) ==> c.lifetimes(*final(self),t),out==evidence(published(old(self)@,slot))))]
     pub(super) fn elements(&mut self, slot: Slot, t: &TypeTable, checks: &mut Checks) -> Evidence {
         self.entries
             .gather(&self.positions, slot, t, &mut checks.arms)
@@ -425,22 +464,22 @@ impl Index {
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),old(checks).current(*old(self),t),
         ensures final(self).valid(t),old(self)@==final(self)@,final(checks).current(*final(self),t),
-            out.0==evidence(published(old(self)@,slot)),selection(old(self)@,slot,t,need,free@,out.1,out.2),
+            forall |c:Checks| #[trigger] c.lifetimes(*old(self),t) ==> c.lifetimes(*final(self),t),
+            out.0==evidence(published(old(self)@,slot)),selection(old(self)@,slot,t,need,out.1,out.2),
     ))]
     pub(super) fn select(
         &mut self,
         slot: Slot,
         t: &TypeTable,
         need: Need,
-        free: &[bool],
         checks: &mut Checks,
     ) -> (Evidence, Decision, bool) {
         let value = self
             .entries
             .gather(&self.positions, slot, t, &mut checks.arms)
             .0;
-        let mut d = t.decide(&checks.arms, need, free);
-        proof_decl! { let ghost base=d;let ghost arms=checks.arms@;assert(t.decided(arms,need,free@,d)); }
+        let mut d = t.decide(&checks.arms, need);
+        proof_decl! { let ghost base=d;let ghost arms=checks.arms@;assert(t.decided(arms,need,d)); }
         if let Evidence::One(v) = value {
             if let Some(Object::Local(id)) = v.identity() {
                 if let Some(body) = self.entries.project(
@@ -457,7 +496,7 @@ impl Index {
         proof_decl! {assert(proposal(self@,slot,t,base,d));}
         let kept = match &d.storage.present {
             Storage::Fixed(_) | Storage::Composite(_) => {
-                proof_decl! { reflects(self@,t,self.positions@,checks.kept@,slot); }
+                proof_decl! { reflects(self@,t,self.positions@,checks.kept@,Query::Layout,Node::Slot(slot)); }
                 let xs = lookup(&self.positions, (slot.0, 0));
                 let reachable = xs.is_empty() || checks.kept[xs[0]];
                 reachable
@@ -468,7 +507,7 @@ impl Index {
             }
             _ => true,
         };
-        proof_decl! { trace(self@,t,slot); assert(kept==retains(self@,slot,t,d.storage.present)); }
+        proof_decl! { trace(self@,t,Query::Layout,Node::Slot(slot)); assert(kept==retains(self@,slot,t,d.storage.present)); }
         if !kept {
             d = t.generalize(need, d);
         }
@@ -477,7 +516,7 @@ impl Index {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).valid(t),old(checks).current(*old(self),t),
-        ensures final(self).valid(t),final(checks).current(*final(self),t),old(self)@==final(self)@,out==safe(old(self)@,slot,t,Storage::Fixed(layout))))]
+        ensures final(self).positions==old(self).positions,final(self).valid(t),final(checks).current(*final(self),t),old(self)@==final(self)@,out==safe(old(self)@,slot,t,Storage::Fixed(layout))))]
     fn supports(
         &mut self,
         slot: Slot,

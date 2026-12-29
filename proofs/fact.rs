@@ -27,6 +27,7 @@ pub(super) open spec fn delivery(u:Use,d:Datum,f:Fact) -> bool {
         (Use::Select(key,p,port),Datum::Value(v)) =>
             identity(v) matches Some(o) && f==match key {
                 Key::Fixed(n) => Fact::Site(Access{object:o,property:Selector::Member(p,n),port}),
+                Key::Capture(id) => Fact::Site(Access{object:o,property:Selector::Capture(id),port}),
                 Key::Computed(i) => Fact::Consume(i,Use::Name(o,p,port)),
             },
         (Use::Name(o,p,port),Datum::Value(v)) =>

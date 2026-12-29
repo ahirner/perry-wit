@@ -1,6 +1,7 @@
 //! Solve directed HIR effects before materializing typed MIR sites and WIT roots.
 mod agenda;
 mod arguments;
+mod bindings;
 mod body;
 mod dependencies;
 mod entries;
@@ -88,23 +89,15 @@ pub(crate) fn analyze<'r>(
 
 impl<'h> Program<'h, '_> {
     fn close(&self, graph: &mut Kernel) -> Result<kernel::Closure> {
-        let free = &self.index.capture_free;
-        let mut layouts = super::layout::Layouts::new(self.ctx, self.types, free);
+        let mut layouts = super::layout::Layouts::new(self.ctx, self.types);
         graph
-            .close(&self.code, self.types, free, |layout| {
-                layouts.resolve(layout)
-            })?
+            .close(&self.code, self.types, |layout| layouts.resolve(layout))?
             .ok_or_else(|| Diagnostic::internal("invalid direct call graph"))
     }
 
     fn enter(&mut self, graph: &mut Kernel, template: TemplateId) -> Result<InstanceId> {
-        while let Some(view) = self.index.pending(self.code.len()) {
-            self.code.push(input::summarize(
-                self.ctx,
-                self.types,
-                &mut self.index,
-                view,
-            )?);
+        while let Some(body) = self.index.next(self.ctx, self.types, self.code.len())? {
+            self.code.push(body);
         }
         Ok(graph.frames.allocate(template))
     }

@@ -19,10 +19,13 @@ pub(super) enum Effect {
 
 #[derive(Default)]
 pub(super) struct Summary {
+    pub(super) bindings: Vec<super::bindings::Binding>,
+    pub(super) exposure: super::bindings::Exposure,
     pub(super) contract: Option<super::root::Contract>,
     pub(super) requests: Vec<Ty>,
     pub(super) parameters: Vec<Register>,
     pub(super) rest: Option<Register>,
+    #[cfg(test)]
     pub(super) locals: HashMap<LocalId, Register>,
     pub(super) effects: Vec<Effect>,
     pub(super) calls: Vec<Call>,

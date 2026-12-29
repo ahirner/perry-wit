@@ -368,3 +368,70 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
     graph.data(&types, inner, key, member::Port::Write(number));
     assert!(graph.wave().is_empty());
 }
+
+#[test]
+fn captured_bindings_follow_observers_across_calls_and_iterations() {
+    use perry_mir::capture::{Mode, Scope};
+    let text = r#"
+    function pair(exported:boolean) {
+        let n=1;
+        const inc=()=>++n, read=()=>n;
+        if(exported) return {inc,read};
+        inc(); return read();
+    }
+    function local() { let n=1; const inc=()=>++n, read=()=>n; inc(); return read(); }
+    function later() { let n=1; const read=()=>n; n=4; return read; }
+    function ref() { const p={n:0}; return ()=>{p.n=2;return p.n;}; }
+    function loop() {
+        const a:(()=>number)[]=[];
+        for (let i=0;i<5;i++) {
+            const inc=()=>++i, read=()=>i;
+            a.push(read); inc(); if(i===3)continue;
+        }
+        return a;
+    }
+    function early() { const read=()=>x; let x=2; return read; }
+    function child() { let n=0; return ()=>()=>n++; }
+    function given() { let n=0; const f=()=>++n; throw {f}; }
+    pair(true);local();later();ref();loop();early();child();given();
+    "#;
+    let files = Default::default();
+    let input =
+        perry_input::prepare(text, "bindings.ts", &files, &Default::default(), None).unwrap();
+    let ctx = Context::new();
+    let mut types = TypeTable::new(&ctx);
+    let mut program = Program::new(&ctx, &input.source.bodies, &mut types);
+    let mut graph = Kernel::default();
+    program.enter(&mut graph, TemplateId::INIT).unwrap();
+    let kernel::Closure::Specialized(frames) = program.close(&mut graph).unwrap() else {
+        panic!()
+    };
+    let find = |name: &str| {
+        let i = graph
+            .frames
+            .items
+            .iter()
+            .position(|&id| program.index.view(id).name == name)
+            .unwrap();
+        let body = &program.code[graph.frames.items[i].index()];
+        assert_eq!(frames[i].captures.len(), 1, "{name}");
+        let c = frames[i].captures[0];
+        let b = &body.bindings[0];
+        assert_eq!(c.slot, b.slot);
+        (c, b)
+    };
+    let (pair, bindings) = find("pair");
+    assert!(bindings.observers[0].uses.writes);
+    assert!(bindings.observers[1].uses.reads && !bindings.observers[1].uses.writes);
+    assert_eq!(pair.mode, Mode::OnEscape);
+    assert_eq!(find("local").0.mode, Mode::Frame);
+    assert!(matches!(find("later").0.mode, Mode::Owner(_)));
+    assert_eq!(find("ref").0.mode, Mode::Snapshot);
+    let (counter, _) = find("loop");
+    assert_eq!(counter.scope, Scope::Iteration);
+    assert_eq!(counter.mode, Mode::Shared);
+    assert!(!find("early").1.initialized);
+    assert_ne!(find("early").0.mode, Mode::Snapshot);
+    assert_eq!(find("child").0.mode, Mode::Shared);
+    assert!(matches!(find("given").0.mode, Mode::Owner(_)));
+}

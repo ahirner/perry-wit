@@ -29,7 +29,7 @@ impl Kernel {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires old(self).ready(code@,types),forall |s| render.requires((s,)),
         ensures match out {
-            Ok(c)=>old(self).completed(*final(self),code,types,free@,super::transfer::layouts(render),c),
+            Ok(c)=>old(self).completed(*final(self),code,types,super::transfer::layouts(render),c),
             Err(e)=>exists |x| render.ensures((x,),Err(e)),
         }
     ))]
@@ -37,7 +37,6 @@ impl Kernel {
         &mut self,
         code: &[Summary],
         types: &TypeTable,
-        free: &[bool],
         render: F,
     ) -> Result<Option<Closure>, E> {
         match self.frames.expand(code) {
@@ -54,10 +53,10 @@ impl Kernel {
         proof_decl! {let ghost batch=self.agenda;}
         self.rows.finish(&mut self.agenda, types);
         proof_decl! { let ghost closed=self.rows; }
-        let plans = self.rows.plan(&dispatch, free, render)?;
+        let plans = self.rows.plan(&dispatch, render)?;
         let out = Some(Closure::Specialized(plans));
         proof_decl! {
-            assert(old(self).run(*self,code,types,batch,closed,free@,super::transfer::layouts(render),out)) by {reveal(Kernel::run);}
+            assert(old(self).run(*self,code,types,batch,closed,super::transfer::layouts(render),out)) by {reveal(Kernel::run);}
         }
         Ok(out)
     }

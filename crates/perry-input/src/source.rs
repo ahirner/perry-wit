@@ -24,8 +24,8 @@ pub enum ClassHome {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ClassId(pub(crate) u32);
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum Binding {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Binding {
     PerIteration,
     Element,
 }

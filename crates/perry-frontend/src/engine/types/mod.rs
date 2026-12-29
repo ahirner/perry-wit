@@ -350,13 +350,12 @@ impl TypeTable {
 #[test]
 fn scalar_bounds_preserve_bits_and_context() {
     use perry_mir::domain::Values;
-    let free = &[];
     let ctx = Context::new();
     let mut types = TypeTable::new(&ctx);
     let yes = types.boolean_literal(true);
     let no = types.boolean_literal(false);
     assert!(matches!(
-        types.decide(&[yes], Need::Store, free).storage,
+        types.decide(&[yes], Need::Store).storage,
         perry_mir::Carrier {
             present: Storage::Typed(h),
             absent: None
@@ -367,7 +366,7 @@ fn scalar_bounds_preserve_bits_and_context() {
     assert_eq!(types.union(&[no, yes, no]), alternatives);
     assert_ne!(types.values(yes), types.values(Ty::BOOLEAN));
     assert_eq!(
-        types.decide(&[yes], Need::Guest(Ty::BOOLEAN), free).access,
+        types.decide(&[yes], Need::Guest(Ty::BOOLEAN)).access,
         Access::Direct
     );
     assert!(!types.covers(yes, &[no]));
@@ -417,10 +416,7 @@ fn scalar_bounds_preserve_bits_and_context() {
         let integer = types.union(&[Ty::INT32, value]);
         assert_eq!(types.values(integer), types.values(bound));
         let fits = bound == Ty::INT32;
-        let Storage::Typed(handle) = types
-            .decide(&[one, value], Need::Store, free)
-            .storage
-            .present
+        let Storage::Typed(handle) = types.decide(&[one, value], Need::Store).storage.present
         else {
             panic!()
         };
@@ -432,7 +428,7 @@ fn scalar_bounds_preserve_bits_and_context() {
         }
         assert_eq!(types.covers(Ty::INT32, &[value]), fits);
         assert_ne!(types.values(bound), types.values(value));
-        let access = |ty| types.decide(&[value], Need::Guest(ty), free).access;
+        let access = |ty| types.decide(&[value], Need::Guest(ty)).access;
         assert_eq!(
             access(Ty::INT32),
             if fits {
@@ -443,7 +439,7 @@ fn scalar_bounds_preserve_bits_and_context() {
         );
         assert_eq!(access(Ty::NUMBER), Access::Direct);
         assert_eq!(
-            types.decide(&[value], Need::Wit(Ty::INT32), free).access,
+            types.decide(&[value], Need::Wit(Ty::INT32)).access,
             Access::Validate(Ty::INT32)
         );
     }
@@ -463,13 +459,11 @@ fn scalar_bounds_preserve_bits_and_context() {
     assert_eq!(widened, Values::UNKNOWN);
     assert_ne!(b.extend(a, false), Values::UNKNOWN);
     assert!(!widened.is_subset_of(a));
-    assert!(
-        matches!(types.decide(&[Ty::OPEN], Need::Guest(child), free),
-        Decision {storage:perry_mir::Carrier{present:Storage::Typed(h),..}, access:Access::Guard(t)} if t==child && h==perry_mir::SignatureType::Json.canonical(&ctx))
-    );
+    assert!(matches!(types.decide(&[Ty::OPEN], Need::Guest(child)),
+        Decision {storage:perry_mir::Carrier{present:Storage::Typed(h),..}, access:Access::Guard(t)} if t==child && h==perry_mir::SignatureType::Json.canonical(&ctx)));
     let pair = types.union(&[one, yes]);
     assert_eq!(
-        types.decide(&[no], Need::Guest(pair), free).access,
+        types.decide(&[no], Need::Guest(pair)).access,
         Access::Guard(pair)
     );
     let members = types.union(&[child, parent]);
@@ -543,11 +537,10 @@ fn closed_results_require_a_discriminant_and_total_payloads() {
             ty: Type::Id(result),
         },
     );
-    let free = &[];
     let perry_mir::Carrier {
         present: Storage::Composite(body),
         absent: None,
-    } = t.decide(t.alternatives(&ty), Need::Store, free).storage
+    } = t.decide(t.alternatives(&ty), Need::Store).storage
     else {
         panic!()
     };
@@ -555,9 +548,9 @@ fn closed_results_require_a_discriminant_and_total_payloads() {
     assert!(cases.contains(&(Label::Status(false), Some(Ty::STRING))));
     assert!(cases.contains(&(Label::Status(true), Some(Ty::NUMBER))));
 
-    let mut layout = crate::engine::layout::Layouts::new(&ctx, &t, free);
+    let mut layout = crate::engine::layout::Layouts::new(&ctx, &t);
     let result = layout
-        .resolve(t.decide(t.alternatives(&ty), Need::Store, free).storage)
+        .resolve(t.decide(t.alternatives(&ty), Need::Store).storage)
         .unwrap();
     let branches = perry_mir::variant_layout(&ctx, result).unwrap();
     assert_eq!(
@@ -585,7 +578,7 @@ fn closed_results_require_a_discriminant_and_total_payloads() {
     for fields in [[ok, optional], [broad, value], [ok, error], [err, value]] {
         let row = t.object(&fields, None);
         assert!(matches!(
-            t.decide(&[row, failure], Need::Store, free).storage,
+            t.decide(&[row, failure], Need::Store).storage,
             perry_mir::Carrier{present:Storage::Composite(body),absent:None} if matches!(&*body, Body::Values(c,_) if c.is_empty())
         ));
     }
@@ -602,11 +595,11 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
     let right = types.object(&[label, id], None);
     let more = types.object(&[label, extra], None);
     let joined = types.union(&[left, more, Ty::INT32, Ty::NUMBER]);
-    let mut layout = crate::engine::layout::Layouts::new(&ctx, &types, &[]);
+    let mut layout = crate::engine::layout::Layouts::new(&ctx, &types);
     let combined = layout
         .resolve(
             types
-                .decide(types.alternatives(&joined), Need::Store, &[])
+                .decide(types.alternatives(&joined), Need::Store)
                 .storage,
         )
         .unwrap();
@@ -638,7 +631,7 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
             present: Storage::Composite(body),
             absent: None,
         } = types
-            .decide(types.alternatives(&joined), Need::Store, &[])
+            .decide(types.alternatives(&joined), Need::Store)
             .storage
         else {
             panic!("expected closed record storage")

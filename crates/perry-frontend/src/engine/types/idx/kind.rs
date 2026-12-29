@@ -1,18 +1,13 @@
-use super::{InstanceId, NameId, PropertiesId, TemplateId, Ty, TypeListId};
+use super::{NameId, PropertiesId, TemplateId, Ty, TypeListId};
 use crate::TypeName;
 use perry_input::ClassId;
 use perry_mir::{Primitive, RegexShape};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub(crate) enum CaptureOwner {
-    None,
-    Instance(InstanceId),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub(crate) struct FuncIdentity {
-    pub(crate) template: TemplateId,
-    pub(crate) capture_owner: CaptureOwner,
+pub(crate) enum FuncIdentity {
+    Static(TemplateId),
+    Fresh(TemplateId),
+    Capturing(TemplateId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

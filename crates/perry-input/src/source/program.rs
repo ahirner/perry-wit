@@ -10,8 +10,6 @@ pub(crate) struct ModuleDeclarations {
     pub(crate) imports: Vec<Import>,
     pub(crate) interfaces: Vec<Interface>,
     pub(crate) type_aliases: Vec<TypeAlias>,
-    /// Indexed by `LocalId`. Perry records source spans for authored declarations only.
-    pub(crate) locals: Vec<Option<LocalDeclaration>>,
     /// Indexed by `FuncId`. Anonymous closures have no name, and neither does one that no
     /// binding, property or default names, whose display name Perry takes from an enclosing
     /// binding.
@@ -26,10 +24,6 @@ pub(crate) struct ModuleDeclarations {
 }
 
 impl ModuleDeclarations {
-    pub(crate) fn local(&self, id: LocalId) -> Option<&LocalDeclaration> {
-        self.locals.get(id as usize)?.as_ref()
-    }
-
     pub(crate) fn closure_name(&self, id: FuncId) -> &str {
         self.closure_names
             .get(id as usize)
@@ -162,13 +156,13 @@ impl<'s> SourceModule<'s> {
                 imports: module.imports,
                 interfaces: module.interfaces,
                 type_aliases: module.type_aliases,
-                locals,
                 closure_names: dense(closure_names),
                 method_offsets: analysis.methods,
                 class_names: dense(class_names),
                 has_top_level_await: module.has_top_level_await,
             },
             bodies: Bodies {
+                locals,
                 dispose_aliases,
                 init: module.init,
                 functions: module.functions,
@@ -179,8 +173,16 @@ impl<'s> SourceModule<'s> {
 }
 
 pub struct Bodies {
+    /// Indexed by `LocalId`. Perry records source spans for authored declarations only.
+    pub(crate) locals: Vec<Option<LocalDeclaration>>,
     pub(crate) dispose_aliases: Vec<LocalId>,
     pub init: Vec<Stmt>,
     pub functions: Vec<Function>,
     pub classes: Vec<Class>,
+}
+
+impl Bodies {
+    pub fn iteration(&self, id: LocalId) -> Option<Binding> {
+        self.locals.get(id as usize)?.as_ref()?.iteration
+    }
 }

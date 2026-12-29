@@ -90,6 +90,16 @@ A template requires every callee. Allocation excludes that template from reuse. 
 
 For an extension of a planned history, use the same dependencies with changed slots, new writes and newly constrained objects as seeds. Outside the reverse closure, the publications and writers agree before and after the batch. Intersecting a valid layout policy with this unchanged region carries it into the other history in either direction. A change to any candidate’s permissions must therefore reach its reader.
 
+## Captures and lifetime
+
+A binding is identified by its declaring activation, its lexical slot and the generation of its scope. Each entry into a loop body and each per-iteration `let` creates a new generation. A captured reference preserves the identity of its object. Assigning a field changes the heap. Assigning the binding changes the value all its observers read. A binding can be uninitialized, distinct from an initialized `undefined`.
+
+A closure contains the bindings it observes. On the closed facts, a published object is contained in its slot and a written value is contained in its receiver. Outside observers, returns, throws and retaining operations expose their contents. An observer can outlive its frame if a path leads to it from an exposure. Reverse the layout requirements and apply the same greatest-permission law to find observers proved local. Incomplete information cannot justify a local lifetime. Retaining calls and suspension must expose the values they may retain.
+
+An initialized binding with no possible rebinding can be copied into an observer. Other observers need one writable location per dynamic binding. Frame storage requires all observers to be local. Storage inside one escaping owner requires a unique observer instance. Otherwise observers share an environment, with one field per binding. A mutable capture flag alone proves neither a write nor a lifetime.
+
+A physical store represents a logical store when every live binding has a live location containing the same initialization state and value, all observers agree on it, and distinct live bindings occupy distinct locations. Reads, initialization and assignment must preserve this relation with the same result or exception. Moving a binding requires copying its state and redirecting every observer before any can use its old location. Promotion on an exposing branch requires evidence of no earlier exposure and a common handle. Without that evidence allocate the persistent location at creation.
+
 ## Representation independence
 
 A source heap H maps an object and property name to a value when the property exists. MIR memory M stores a presence marker and a value at a pointer and field offset. Distinct live identities need distinct pointers. Within each layout, distinct fields need distinct offsets. Omitted and present-undefined fields read alike and have different membership.

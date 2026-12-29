@@ -72,29 +72,31 @@ impl Transfer {
 }
 spec fn request(x:Ty)->Need {if x==Ty::OPEN {Need::Store} else {Need::Guest(x)}}
 spec fn requirement(x:Option<crate::root::Contract>)->Need {match x {Some(w)=>Need::Wit(w.result),None=>Need::Store}}
-spec fn chooses(log:History,i:Slot,t:&TypeTable,need:Need,free:Seq<bool>,lay:Lay,out:Site,a:Option<Addressing>,kept:bool)->bool {
-    exists |d:crate::types::Decision| #[trigger] crate::index::selection(log,i,t,need,free,d,kept) &&
+spec fn chooses(log:History,i:Slot,t:&TypeTable,need:Need,lay:Lay,out:Site,a:Option<Addressing>,kept:bool)->bool {
+    exists |d:crate::types::Decision| #[trigger] crate::index::selection(log,i,t,need,d,kept) &&
         out.access==d.access && lay(d.storage,out.storage) && out.simulates() &&
         (a matches Some(view) ==> view==crate::root::addressing(d.storage))
 }
 impl Transfer {
     spec fn unique(self,i:Slot,y:Ty)->bool { crate::index::evidence(crate::index::published(self.index@,i)) matches Evidence::One(x) && x.ty==y }
-    spec fn planned(self,o:InstanceId,s:Seq<Ty>,t:&TypeTable,free:Seq<bool>,lay:Lay,v:Seq<RegisterPlan>)->bool {
+    spec fn planned(self,o:InstanceId,s:Seq<Ty>,t:&TypeTable,lay:Lay,v:Seq<RegisterPlan>)->bool {
         s.len()==v.len() && forall |i:int| 0<=i<s.len() ==> {
             let candidate= #[trigger] v[i];
             let n=request(s[i]);
             let at=o.at(i as u32);
-            (exists |k:bool| #[trigger] chooses(self.index@,at,t,n,free,lay,candidate.site,Some(candidate.addressing),k))
+            (exists |k:bool| #[trigger] chooses(self.index@,at,t,n,lay,candidate.site,Some(candidate.addressing),k))
         }
     }
-    spec fn delivered(self,i:int,d:&Dispatch,free:Seq<bool>,lay:Lay,out:FramePlan)->bool {
+    spec fn delivered(self,i:int,d:&Dispatch,lay:Lay,out:FramePlan)->bool {
         let c=d.summary(i).contract;
         let t=d.types;
         let at=Slot((i as u32,(u32::MAX-2) as u32));
         let el=Slot((i as u32,(u32::MAX-5) as u32));
         let n=requirement(c);
-        out.owner==InstanceId(i as u32) && self.planned(out.owner,d.summary(i).requests@,t,free,lay,out.registers@) && (exists |k:bool,v:Site| {
-            &&& #[trigger] chooses(self.index@,at,t,n,free,lay,v,None,k)
+        &&& out.captures@.len()==d.summary(i).bindings@.len()
+        &&& forall |j:int| 0<=j<out.captures@.len() ==> d.summary(i).bindings@[j].selects(self.index@,t,out.owner,d.summary(i).exposure,#[trigger] out.captures@[j])
+        &&& out.owner==InstanceId(i as u32) && self.planned(out.owner,d.summary(i).requests@,t,lay,out.registers@) && (exists |k:bool,v:Site| {
+            &&& #[trigger] chooses(self.index@,at,t,n,lay,v,None,k)
             &&& out.result==v.command(at,Action::Cast,true)
             &&& out.result.operation==Operation::Alias(at)
             &&& match c {
@@ -106,13 +108,13 @@ impl Transfer {
             },
         }})
     }
-    pub(super) closed spec fn handoff(self,z:Self,d:&Dispatch,free:Seq<bool>,lay:Lay,out:Seq<FramePlan>)->bool {
+    pub(super) closed spec fn handoff(self,z:Self,d:&Dispatch,lay:Lay,out:Seq<FramePlan>)->bool {
         &&& self.index@==z.index@ && z.valid(d.types) && z.ready==self.ready
         &&& z.readers==self.readers && z.observing>=self.observing && z.observing>=d.frames.items@.len()
         &&& forall |i:Slot,r:Reader| #[trigger] self.listens(i,r) ==> z.listens(i,r)
         &&& forall |s:Slot| s.0.0<d.frames.items@.len() && s.0.1!=u32::MAX ==>
             #[trigger] z.listens(s,Reader::Body(InstanceId(s.0.0)))
-        &&& forall |i:int| 0<=i<out.len() ==> self.delivered(i,d,free,lay,#[trigger] out[i])
+        &&& forall |i:int| 0<=i<out.len() ==> self.delivered(i,d,lay,#[trigger] out[i])
     }
 }
 }
