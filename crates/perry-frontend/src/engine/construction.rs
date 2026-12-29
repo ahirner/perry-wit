@@ -134,6 +134,12 @@ fn enqueue(b: &Body, m: &Recipes, work: &mut Vec<(Child, bool)>) {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(returns readable(t,ty)))]
+fn absence_payload(t: &TypeTable, ty: TypeHandle) -> TypeHandle {
+    let r = t.registers();
+    if ty == r.integer { r.number } else { ty }
+}
+
 pub(super) enum Constructor {
     List(TypeHandle),
     Promise(TypeHandle),
@@ -177,9 +183,7 @@ impl Product<'_> {
             let (name, e, optional) = self.field(t, i);
             let mut ty = b.resolve(t, m, e, depth)?;
             if optional {
-                ty = b
-                    .raw
-                    .put(t, Constructor::Optional(ty, perry_mir::Absence::Undefined))?;
+                ty = b.finish(t, ty, Some(perry_mir::Absence::Undefined))?;
             }
             fields.push((t.name_str(name).to_owned(), ty));
         }
@@ -207,7 +211,7 @@ impl Shape<'_> {
     ) -> Result<TypeHandle, I::Error> {
         let c = match self {
             Self::Known(h) => return Ok(h),
-            Self::List(e) => Constructor::List(b.resolve(t, m, e, depth)?),
+            Self::List(e) => Constructor::List(absence_payload(t, b.resolve(t, m, e, depth)?)),
             Self::Promise(ty) => Constructor::Promise(b.resolve(t, m, Edge::Type(ty), depth)?),
             Self::Object(row) => return row.build(t, m, id, b, depth),
             Self::Callable(env) => Constructor::Callable(env),
@@ -402,7 +406,9 @@ impl<I: Interner> Pool<I> {
         absence: Option<perry_mir::Absence>,
     ) -> Result<TypeHandle, I::Error> {
         match absence {
-            Some(a) => self.raw.put(t, Constructor::Optional(h, a)),
+            Some(a) => self
+                .raw
+                .put(t, Constructor::Optional(absence_payload(t, h), a)),
             None => Ok(h),
         }
     }
