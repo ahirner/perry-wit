@@ -176,17 +176,16 @@ impl Index {
             let ghost accept=|b:Fact|a.candidate(t,b);
             assert(p.take(0) =~=Seq::<Fact>::empty());
             reveal(Seq::filter);
-            let ghost mut out=Seq::<Fact>::empty();
             let ghost mut pos=0int;
         }
         emit(q, a, a, t);
         let (mut i, mut j) = (0, 0);
         #[cfg_attr(verus_keep_ghost,verus_spec(
             invariant 0<=pos<=p.len(),cursor(x@,i as int,pos),cursor(y@,j as int,pos),
-                out==p.take(pos).filter(accept),
-                out.len()==i+j,image(t,a,facts(out),old(q)@,q@),q.size()==old(q).size()+deliveries(out,a,t),
+                partners(p.take(pos),a,t).len()==i+j,image(t,a,facts(p.take(pos)),old(q)@,q@),
+                q.size()==old(q).size()+deliveries(p.take(pos),a,t)<=old(q).size()+unary(a)+i+j,
                 self.entries@.items == p.push(a),self.entries@.offers==old(self).entries@.offers+1,
-                self.entries@.reads == old(self).entries@.reads + out,
+                self.entries@.reads == old(self).entries@.reads + partners(p.take(pos),a,t),
             decreases x.len()-i + (y.len()-j),
         ))]
         while i < x.len() || j < y.len() {
@@ -201,27 +200,21 @@ impl Index {
                 k
             };
             proof_decl! {
-                gap(p,accept,x@,y@,u,v,pos,at as int);
+                gap(p,t,a,x@,y@,u,v,pos,at as int,old(q)@,q@);
                 assert(accept(p[at as int]));
-                pos=at+1;
                 let ghost prev=q@;
             }
             let b = self.entries.read(at);
             emit(q, a, b, t);
             proof_decl! {
-                let ghost seen=out;out=out.push(b);
-                assert forall |c:Facts| #[trigger] q@.subset_of(c) <==> (old(q)@<=c && covers(t,a,facts(out),c))
-                    by {assert(prev.subset_of(c) <==> (old(q)@<=c && covers(t,a,facts(seen),c)));}
+                p.lemma_take_succ_push(at as int);
+                assert forall |c:Facts| #[trigger] q@.subset_of(c) <==> (old(q)@<=c && crate::fact::covers(t,a,facts(p.take(at+1)),c))
+                    by {assert(prev.subset_of(c) <==> (old(q)@<=c && crate::fact::covers(t,a,facts(p.take(at as int)),c)));}
+                pos=at+1;
             }
         }
         proof_decl! {
-            gap(p,accept,x@,y@,i as int,j as int,pos,p.len() as int);
-            p.lemma_filter_len(accept);
-            assert(accept =~= (|b:Fact|matching(t,false)(a,b)));
-            filtered(p,t,a);
-            assert forall |c:Facts| #[trigger] q@.subset_of(c) <==> (old(q)@<=c && covers(t,a,facts(p),c))
-                by { assert(covers(t,a,facts(p),c)==covers(t,a,facts(out),c)); }
-
+            gap(p,t,a,x@,y@,i as int,j as int,pos,p.len() as int,old(q)@,q@);
         }
         append(&mut self.positions, (g, side), n);
         proof_decl! { let ghost mid=self.positions@; }
@@ -331,7 +324,7 @@ impl Index {
                     let Datum::Value(v) = d else { continue };
                     if let Some(o) = v.identity() {
                         if let Some(&j) = lookup(&self.positions, o.writers()).first() {
-                            proof_decl! {assert(ids(m,Node::Object(o))[0]==j);assert(ids(m,Node::Slot(slot)).len()>0);}
+                            proof_decl! {unwritten(p,t,m,o);assert(ids(m,Node::Object(o))[0]==j);assert(ids(m,Node::Slot(slot)).len()>0);}
                             graph.require(lookup(&self.positions, (slot.0, 0))[0], j);
                             let permit = match since {
                                 Some(_) => !fresh,

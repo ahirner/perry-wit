@@ -1,7 +1,7 @@
 use vstd::std_specs::hash::hash_map_inv;
 verus! {
 use crate::ordered;
-use crate::fact::{fires,interaction,image,covers,transition,Facts,facts};
+use crate::fact::{fires,interaction,image,transition,Facts,facts};
 broadcast use {crate::unions::flattening,vstd::seq_lib::lemma_seq_contains_after_push,Seq::<_>::lemma_index_contains,Seq::<_>::lemma_take_succ_push,Seq::<_>::lemma_filter_push,Seq::<_>::lemma_take_len};
 pub(super) open spec fn rescan(start:nat,n:nat,frames:usize,reads:int)->bool {
     if frames>0 && start<n { n<=reads<=2*n } else {reads==0}
@@ -13,11 +13,7 @@ pub(super) open spec fn matching(t:&TypeTable,emit:bool)->crate::law::Match<Fact
 #[verifier::opaque]
 pub(super) closed spec fn once(p:Row,t:&TypeTable,start:int)->bool {
     forall |i:int,j:int,k:int,emit:bool| #![trigger crate::law::owner(p,start,k,matching(t,emit),p[j],p[i])] 0<=i<=j<p.len() ==> {
-        let x=p[j];
-        let y=p[i];
-        let m=matching(t,emit);
-        (crate::law::owner(p,start,k,m,x,y)) ==
-            (k==j && (if emit {fires(t,y,x)} else {y.candidate(t,x)}) && j>=start)
+        crate::law::owner(p,start,k,matching(t,emit),p[j],p[i]) == (k==j && matching(t,emit)(p[i],p[j]) && j>=start)
     }
 }
 pub(super) proof fn owned(z:Index,t:&TypeTable,start:int)
@@ -31,8 +27,6 @@ pub(super) proof fn owned(z:Index,t:&TypeTable,start:int)
         (crate::law::owner(p,start,k,m,p[j],p[i])) == (k==j && m(p[i],p[j]) && j>=start)
     } by {
         crate::law::arrival(p,start,k,matching(t,emit),i,j);
-        if p.take(start).contains(p[j]) { let n=p.take(start).index_of(p[j]); }
-        if j<start {assert(p.take(start)[j]==p[j]);assert(p.take(start)[i]==p[i]);}
         assert forall |f:Fact| #![trigger interaction(t,p[i],p[j],f)] #![trigger interaction(t,p[j],p[i],f)] interaction(t,p[i],p[j],f)==interaction(t,p[j],p[i],f) by {}
     }
 }
@@ -41,30 +35,6 @@ pub(super) open spec fn partners(p:Row,a:Fact,t:&TypeTable)->Row {
 }
 pub(super) open spec fn deliveries(p:Row,a:Fact,t:&TypeTable)->nat {
     crate::law::row(p,a,matching(t,true)).len()+unary(a)
-}
-proof fn filtered(p:Row,t:&TypeTable,a:Fact)
-    requires !p.contains(a)
-    ensures ({
-        let out=partners(p,a,t);
-        &&& deliveries(p,a,t)==deliveries(out,a,t)<=out.len()+unary(a)
-        &&& forall |z:Facts| #[trigger] covers(t,a,facts(out),z) <==> covers(t,a,facts(p),z)
-    })
-    decreases p.len()
-{
-    if p.len()==0 { reveal(Seq::filter); } else {
-        let v=p.drop_last();
-        let b=p.last();
-        assert(v.push(b) =~= p);
-        filtered(v,t,a);
-        let x=partners(v,a,t);
-        if fires(t,a,b) {
-            let f=choose |f:Fact|interaction(t,a,b,f);
-            a.covers(b,t,f);
-        }
-        assert(partners(p,a,t)==if a.candidate(t,b){x.push(b)} else {x});
-        assert forall |z:Facts| #[trigger] covers(t,a,facts(partners(p,a,t)),z) <==> covers(t,a,facts(p),z)
-            by {assert(covers(t,a,facts(x),z)==covers(t,a,facts(v),z));}
-    }
 }
 spec fn adds(t:&TypeTable,a:Fact,b:Fact,q:Facts,r:Facts)->bool {
     crate::law::generated(q,r,|c:Facts|forall |f:Fact| #[trigger] interaction(t,a,b,f) ==> c.contains(f))
@@ -154,27 +124,30 @@ pub(super) open spec fn arm(f:Fact)->Ty {
 /// A slot can only keep native references to objects whose entire write graph is consistent.
 pub(super) enum Node { Slot(Slot), Object(Object) }
 type Policy=spec_fn(Node)->bool;
-spec fn intrinsic(t:&TypeTable,x:Ty)->Option<Aggregate> {
-    use crate::TyKind::*;
-    match t.form(x) {
-        Array(y)=>Some(Aggregate::Array(y)),
-        Tuple(r)=>Some(Aggregate::Tuple(r)),
-        Object{props,index:None}=>Some(Aggregate::Record(props)),
-        _=>None,
-    }
-}
-spec fn respects(p:Row,t:&TypeTable,f:Fact,keep:Policy)->bool {
-    match f {
-        Fact::Publish(i,Datum::Value(v))=>crate::member::identity(v) matches Some(o) ==> {
-            &&& keep(Node::Slot(i)) ==> keep(Node::Object(o))
-            &&& keep(Node::Object(o)) ==> (intrinsic(t,v.ty) matches Some(s) ==> permits(p,o,t,s))
+/// Each posting owns at most one edge. Freshness excludes its owner and
+/// a newly constrained object. Layout checks exclude only incompatible objects.
+spec fn respects(p:Row,t:&TypeTable,k:int,since:Option<usize>,v:Policy)->bool {
+    let fresh=since matches Some(j) && k>=j;
+    match p[k] {
+        Fact::Publish(i,d)=>{
+            &&& fresh ==> !v(Node::Slot(i))
+            &&& d matches Datum::Value(x) ==> (crate::member::identity(x) matches Some(o) ==> {
+                &&& v(Node::Slot(i)) ==> v(Node::Object(o))
+                &&& v(Node::Object(o)) ==> match since {
+                    Some(_)=>fresh ==> !written(p,o),
+                    None=>t.form(x.ty).aggregate() matches Some(s) ==> permits(p,o,t,s),
+                }
+            })
         },
-        Fact::Site(w)=>w.port is Write && keep(Node::Object(w.object)) ==> keep(Node::Slot(w.at())),
+        Fact::Site(w)=>w.port is Write && v(Node::Object(w.object)) ==> !fresh && v(Node::Slot(w.at())),
         _=>true,
     }
 }
+spec fn written(p:Row,o:Object)->bool {
+    exists |w:Access| #[trigger] p.contains(Fact::Site(w)) && w.port is Write && w.object==o
+}
 spec fn coherent(p:Row,t:&TypeTable,keep:Policy)->bool {
-    forall |i:int| 0<=i<p.len() ==> respects(p,t,#[trigger] p[i],keep)
+    forall |i:int| #![trigger p[i]] #![trigger respects(p,t,i,None,keep)] 0<=i<p.len() ==> respects(p,t,i,None,keep)
 }
 pub(super) closed spec fn reachable(p:Row,i:Slot,t:&TypeTable)->bool {
     exists |keep:Policy| #[trigger] coherent(p,t,keep) && keep(Node::Slot(i))
@@ -185,7 +158,7 @@ pub(super) closed spec fn reasons(p:Row,t:&TypeTable)->crate::law::Rule<Node> {
         Fact::Publish(i,Datum::Value(v))=>crate::member::identity(v) matches Some(o) && (
             (x==Node::Slot(i) && y==Some(Node::Object(o))) ||
             (x==Node::Object(o) && y is None &&
-               (intrinsic(t,v.ty) matches Some(s) && !permits(p,o,t,s)))),
+               (t.form(v.ty).aggregate() matches Some(s) && !permits(p,o,t,s)))),
         Fact::Site(w)=>w.port is Write && x==Node::Object(w.object) && y==Some(Node::Slot(w.at())),
         _=>false,
     }
@@ -198,7 +171,7 @@ proof fn trace(p:Row,t:&TypeTable,i:Slot)
     let r=reasons(p,t);
     assert forall |m:Policy| #![trigger coherent(p,t,m)] #![trigger stable(r,m)] coherent(p,t,m) <==> stable(r,m) by {
         if stable(r,m) {
-            assert forall |k:int| 0<=k<p.len() implies respects(p,t,#[trigger] p[k],m) by {
+            assert forall |k:int| 0<=k<p.len() implies #[trigger] respects(p,t,k,None,m) by {
                 match p[k] {
                     Fact::Publish(j,Datum::Value(v))=>if let Some(o)=crate::member::identity(v) {
                         assert(r(Node::Slot(j),Some(Node::Object(o))));
@@ -211,10 +184,7 @@ proof fn trace(p:Row,t:&TypeTable,i:Slot)
                 }
             }
         }
-        if coherent(p,t,m) {
-            assert forall |x:Node,y:Option<Node>| #[trigger] r(x,y) && m(x)
-                implies (y matches Some(z) && m(z)) by {}
-        }
+
     }
     obstruction(r,Node::Slot(i));
     assert(survives(r,Node::Slot(i))==reachable(p,i,t));
@@ -299,23 +269,8 @@ proof fn partition(p:Row,m:Posts,t:&TypeTable)
         }
     }
 }
-/// In a quiet region, publications, writes and their sources are unchanged.
-/// A new reference outside the region can add a constraint on an existing object.
-spec fn quiet(p:Row,t:&TypeTable,k:int,j:int,m:Policy)->bool {
-    match p[j] {
-        Fact::Publish(i,d) => {
-            &&& m(Node::Slot(i)) ==> j<k
-            &&& d matches Datum::Value(v) ==> (crate::member::identity(v) matches Some(o) ==> {
-                &&& m(Node::Slot(i)) ==> m(Node::Object(o))
-                &&& j>=k && m(Node::Object(o)) ==> (intrinsic(t,v.ty) matches Some(s) ==> permits(p,o,t,s))
-            })
-        },
-        Fact::Site(w)=>w.port is Write && m(Node::Object(w.object)) ==> j<k && m(Node::Slot(w.at())),
-        _=>true,
-    }
-}
 spec fn unchanged(p:Row,t:&TypeTable,k:int,m:Policy)->bool {
-    0<=k<=p.len() && forall |j:int| 0<=j<p.len() ==> #[trigger] quiet(p,t,k,j,m)
+    0<=k<=p.len()<=usize::MAX && forall |j:int| #![trigger p[j]] #![trigger respects(p,t,j,Some(k as usize),m)] 0<=j<p.len() ==> respects(p,t,j,Some(k as usize),m)
 }
 proof fn same_row(p:Row,t:&TypeTable,k:int,m:Policy,i:Slot,j:int)
     requires unchanged(p,t,k,m),m(Node::Slot(i)), k<=j<=p.len()
@@ -323,7 +278,7 @@ proof fn same_row(p:Row,t:&TypeTable,k:int,m:Policy,i:Slot,j:int)
     decreases j
 {
     if k<j {
-        assert(quiet(p,t,k,j-1,m));
+        assert(respects(p,t,j-1,Some(k as usize),m));
         p.lemma_take_succ_push(j-1);
         same_row(p,t,k,m,i,j-1);
     }
@@ -346,7 +301,7 @@ proof fn stable_locations(p:Row,t:&TypeTable,k:int,m:Policy)
             let j=q.index_of(Fact::Site(w)); assert(p[j]==Fact::Site(w));
         }
         if p.contains(Fact::Site(w)) {
-            let j=p.index_of(Fact::Site(w)); assert(quiet(p,t,k,j,m));
+            let j=p.index_of(Fact::Site(w)); assert(respects(p,t,j,Some(k as usize),m));
             assert(q[j]==Fact::Site(w));
         }
     }
@@ -363,18 +318,19 @@ proof fn unchanged_choice(p:Row,t:&TypeTable,k:int,m:Policy,i:Slot)
 {
     stable_locations(p,t,k,m);
     let q=p.take(k);
+    assert forall |o:Object,s:Aggregate| !written(p,o) implies #[trigger] permits(p,o,t,s) by {}
     let forward=reachable(q,i,t);
     let a=if forward {q} else {p};
     let b=if forward {p} else {q};
     if reachable(a,i,t) {
         let v=choose |v:Policy| coherent(a,t,v) && v(Node::Slot(i));
         let c=|x:Node| m(x) && v(x);
-        assert forall |j:int| 0<=j<b.len() implies respects(b,t,#[trigger] b[j],c) by {
-            assert(quiet(p,t,k,j,m));
-            if j<a.len(){assert(respects(a,t,a[j],v));}
+        assert forall |j:int| 0<=j<b.len() implies #[trigger] respects(b,t,j,None,c) by {
+            assert(respects(p,t,j,Some(k as usize),m));
+            if j<a.len(){assert(respects(a,t,j,None,v));}
             if let Fact::Publish(_,Datum::Value(x))=b[j] {
                 if let Some(o)=crate::member::identity(x) {
-                    if let Some(s)=intrinsic(t,x.ty) {
+                    if let Some(s)=t.form(x.ty).aggregate() {
                         if m(Node::Object(o)) {assert(permits(p,o,t,s)==permits(q,o,t,s));}
                     }
                 }
@@ -390,18 +346,13 @@ proof fn unchanged_choice(p:Row,t:&TypeTable,k:int,m:Policy,i:Slot)
                 let f=Fact::Publish(i,Datum::Value(v));
                 p.lemma_filter_contains_rev(|x:Fact| x matches Fact::Publish(j,_) && j==i,f);
                 let j=p.index_of(f);
-                assert(quiet(p,t,k,j,m));
+                assert(respects(p,t,j,Some(k as usize),m));
             }
         }
     }
 }
 spec fn allowed(p:Row,t:&TypeTable,m:Posts,b:Seq<bool>,n:int,since:Option<usize>)->bool {
-    let v=policy(m,b);
-    b.len()==p.len() && forall |i:int| 0<=i<n ==> match since {
-        Some(k)=>quiet(p,t,k as int,i,v) && (p[i] matches Fact::Publish(_,Datum::Value(x))
-            ==> (crate::member::identity(x) matches Some(o) ==> i<k || ids(m,Node::Object(o)).len()==0 || !v(Node::Object(o)))),
-        None=>respects(p,t,#[trigger] p[i],v),
-    }
+    b.len()==p.len() && forall |i:int| #![trigger p[i]] #![trigger respects(p,t,i,since,policy(m,b))] 0<=i<n ==> respects(p,t,i,since,policy(m,b))
 }
 spec fn maximal(p:Row,t:&TypeTable,m:Posts,b:Seq<bool>,since:Option<usize>)->bool {
     allowed(p,t,m,b,p.len() as int,since) && forall |c:Seq<bool>| #[trigger] allowed(p,t,m,c,p.len() as int,since) ==> crate::dependencies::subset(c,b)
@@ -418,8 +369,8 @@ proof fn reflects(p:Row,t:&TypeTable,m:Posts,b:Seq<bool>,i:Slot)
     if reachable(p,i,t) {
         let keep=choose |keep:Policy| coherent(p,t,keep) && keep(Node::Slot(i));
         let c=p.map_values(|f:Fact| owner(f) matches Some(n) ==> keep(n));
-        assert forall |j:int| 0<=j<p.len() implies respects(p,t,#[trigger] p[j],policy(m,c)) by {
-            assert(respects(p,t,p[j],keep));
+        assert forall |j:int| 0<=j<p.len() implies #[trigger] respects(p,t,j,None,policy(m,c)) by {
+            assert(respects(p,t,j,None,keep));
             if let Fact::Publish(_,Datum::Value(v))=p[j] {
                 if let Some(o)=crate::member::identity(v) {
                     if ids(m,Node::Object(o)).len()==0 {
@@ -435,9 +386,15 @@ proof fn reflects(p:Row,t:&TypeTable,m:Posts,b:Seq<bool>,i:Slot)
     }
 }
 proof fn unwritten(p:Row,t:&TypeTable,m:Posts,o:Object)
-    requires vertices(p,m),ids(m,Node::Object(o)).len()==0
-    ensures forall |s:Aggregate| #[trigger] permits(p,o,t,s)
+    requires vertices(p,m)
+    ensures written(p,o)==(ids(m,Node::Object(o)).len()!=0), !written(p,o) ==> (forall |s:Aggregate| #[trigger] permits(p,o,t,s))
 {
+    if ids(m,Node::Object(o)).len()!=0 {
+        let j=ids(m,Node::Object(o))[0] as int;
+        assert(owner(p[j])==Some(Node::Object(o)));
+        assert(p.contains(p[j]));assert(written(p,o));
+        return;
+    }
     assert forall |w:Access| #[trigger] p.contains(Fact::Site(w)) && w.port is Write && w.object==o implies false by {
         let k=p.index_of(Fact::Site(w));
         assert(owner(p[k])==Some(Node::Object(o)));
@@ -506,20 +463,26 @@ spec fn cursor(x:List,i:int,n:int)->bool {
     0<=i<=x.len() && (i>0 ==> x[i-1]<n) && (i<x.len() ==> n<=x[i])
 }
 
-proof fn gap(p:Row,accept:spec_fn(Fact)->bool,x:List,y:List,i:int,j:int,lo:int,hi:int)
-    requires selected(p,accept,x,y),0<=lo<=hi<=p.len(),
+proof fn gap(p:Row,t:&TypeTable,a:Fact,x:List,y:List,i:int,j:int,lo:int,hi:int,q:Facts,r:Facts)
+    requires image(t,a,facts(p.take(lo)),q,r),!p.contains(a),selected(p,|b:Fact|a.candidate(t,b),x,y),0<=lo<=hi<=p.len(),
         cursor(x,i,lo),cursor(y,j,lo),cursor(x,i,hi),cursor(y,j,hi)
-    ensures p.take(hi).filter(accept)==p.take(lo).filter(accept)
+    ensures partners(p.take(hi),a,t)==partners(p.take(lo),a,t),
+        deliveries(p.take(hi),a,t)==deliveries(p.take(lo),a,t),
+        image(t,a,facts(p.take(hi)),q,r)
     decreases hi
 {
     if hi>lo {
-        gap(p,accept,x,y,i,j,lo,hi-1);
+        gap(p,t,a,x,y,i,j,lo,hi-1,q,r);
         let k=(hi-1) as usize;
         if x.contains(k) {let h=x.index_of(k);assert(false);}
         if y.contains(k) {let h=y.index_of(k);assert(false);}
-        assert(!accept(p[hi-1]));
+        let b=p[hi-1];
+        assert(!a.candidate(t,b));
+        if fires(t,a,b) {a.covers(b,t,choose |z:Fact|interaction(t,a,b,z));}
         p.lemma_take_succ_push(hi-1);
-        p.take(hi-1).lemma_filter_push(p[hi-1],accept);
+        assert forall |z:Facts| #[trigger] r.subset_of(z) <==> (q<=z && crate::fact::covers(t,a,facts(p.take(hi)),z))
+            by {assert(r.subset_of(z) <==> (q<=z && crate::fact::covers(t,a,facts(p.take(hi-1)),z)));}
+
     }
 }
 impl Fact {

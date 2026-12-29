@@ -139,8 +139,8 @@ pub open spec fn owner<T>(p:Seq<T>,start:int,k:int,m:Match<T>,x:T,y:T)->bool {
 }
 pub proof fn arrival<T>(p:Seq<T>,start:int,k:int,m:Match<T>,i:int,j:int)
     requires p.no_duplicates(), 0<=start<=p.len(), 0<=i<=j<p.len()
-    ensures owner(p,start,k,m,p[j],p[i]) ==
-        (k==j && m(p[j],p[i]) && !(p.take(start).contains(p[i]) && p.take(start).contains(p[j])))
+    ensures owner(p,start,k,m,p[j],p[i]) == (k==j && m(p[j],p[i]) && j>=start),
+        (j>=start)==!(p.take(start).contains(p[i]) && p.take(start).contains(p[j]))
 {
     if p.take(start).contains(p[j]) {
         let n=p.take(start).index_of(p[j]);
