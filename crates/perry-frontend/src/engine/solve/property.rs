@@ -14,6 +14,8 @@ pub(in crate::engine) enum Property {
     Element,
     Index,
     Any,
+    /// The keys or the values of a collection, which no property names.
+    Entry(u32),
 }
 
 /// How a write changes an object under a key.
@@ -163,6 +165,8 @@ impl Property {
     pub(super) fn overlaps(self, other: Self, types: &TypeTable) -> bool {
         use Property::*;
         match (self, other) {
+            (Entry(slot), Entry(other)) => slot == other,
+            (Entry(_), _) | (_, Entry(_)) => false,
             (Any, _)
             | (_, Any)
             | (Argument(_), _)
@@ -186,6 +190,7 @@ impl Property {
         let position = match self {
             Self::Field(name) => perry_mir::array_index(types.bytes(name)),
             Self::Item(position) => Some(position),
+            Self::Entry(_) => return 0,
             _ => None,
         };
         match position {
@@ -197,7 +202,7 @@ impl Property {
     fn names_item(self, types: &TypeTable) -> bool {
         match self {
             Self::Field(name) => perry_mir::array_index(types.bytes(name)).is_some(),
-            Self::Symbol(_) | Self::AnySymbol => false,
+            Self::Symbol(_) | Self::AnySymbol | Self::Entry(_) => false,
             _ => true,
         }
     }

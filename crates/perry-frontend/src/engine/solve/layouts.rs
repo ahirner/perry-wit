@@ -324,7 +324,7 @@ impl<'h> Solver<'h, '_> {
         stored
     }
 
-    fn write_slot(&mut self, object: Ty, position: usize, value: Ty) -> Option<Ty> {
+    pub(super) fn write_slot(&mut self, object: Ty, position: usize, value: Ty) -> Option<Ty> {
         self.types.object_of(object)?;
         let layout = self.types.layout(object)?;
         let slot = self.types.children(layout).nth(position)?;

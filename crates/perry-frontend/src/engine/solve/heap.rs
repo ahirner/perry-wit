@@ -370,6 +370,11 @@ impl<'h> Solver<'h, '_> {
             _ => return,
         };
         if change == Change::Value {
+            if let (Property::Entry(slot), Some(Layout::Collection { .. })) =
+                (key, self.types.layout(object))
+            {
+                self.write_slot(object, slot as usize, value);
+            }
             if key.overlaps(Property::Element, self.types) {
                 self.push_element(object, value);
             }
@@ -872,6 +877,12 @@ impl<'h> Solver<'h, '_> {
             }
             JsonSetPrototype | JsonReflectSetPrototype => {
                 self.edit(owner, site, target, (Change::Prototype, Property::Any), None);
+            }
+            NewCollectionEntry => {
+                for (slot, value) in (0..).zip(args.take(2)) {
+                    let stored = Some((value, self.operand(value)));
+                    self.edit(owner, site, target, (Change::Value, Property::Entry(slot)), stored);
+                }
             }
             JsonPropertyWrite => {
                 if let (Some(key), value) = (args.next(), args.next()) {
