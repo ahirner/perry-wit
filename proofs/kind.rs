@@ -12,10 +12,10 @@ impl TyKind {
             BooleanLiteral(_) => at(Class::Scalar(Primitive::Boolean)),
             Literal(_) => at(Class::Scalar(Primitive::String)),
             NumberLiteral(n) => at(Class::Scalar(if crate::domain::exact_i32(n) {Primitive::Int32} else {Primitive::Number})),
-            Object{..} => at(Class::Record),
+            Fixed(Aggregate::Record(_))|Indexed{..} => at(Class::Record),
             Func(_)|ClassConstructor(_)|Signature{..} => at(Class::Callable),
             Promise(..) => at(Class::Promise),
-            Array(_)|Tuple(_) => at(Class::List),
+            Fixed(Aggregate::Array(_)|Aggregate::Tuple(_)) => at(Class::List),
             _ => at(Class::Other),
         }
     }

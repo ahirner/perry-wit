@@ -176,7 +176,7 @@ These are checks on the named operations. The last column names the contract exp
 | `Dispatch::submit` | Watch the wrong return row or omit its element read | Root decisions |
 | `Log::gather` | Retain alternatives from the previous result or collapse two identities into one | Root decisions |
 | `Index::check` | Reverse an edge, skip a child or rule out an unrelated alias | Reachable writes |
-| `Index::supports` | Skip a write, accept an unrestricted key for a fixed array or reuse the verdict for a different object or layout | Mutable storage |
+| `Log::project`, `Index::supports` | Skip a conflicting write, reject every fixed layout or reuse a verdict for another object or layout | Mutable storage |
 | `Index::invalidate` | Ignore a late write, skip the object owner, notify the wrong frame or count the whole history as new | Plan invalidation |
 | `Cell::include` | Keep the first or last disagreement, or drop a repeated alias | Nested storage |
 | `Index::check`, `Index::select`, `Projection::child` | Omit a child, detach the table or use the parent identity | Nested storage |

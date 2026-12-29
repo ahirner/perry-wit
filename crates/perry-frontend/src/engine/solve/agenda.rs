@@ -7,6 +7,7 @@ use super::{
     property::{Part, Property, Provenance, Value},
     specialize::Frames,
 };
+use crate::engine::types::Aggregate;
 use crate::engine::{
     relation::OriginId,
     relation::{Flow, Place, Register, UNDEFINED},
@@ -221,7 +222,7 @@ impl Dispatch<'_> {
             let body = &self.code[template.index()];
             proof_decl! { let ghost prev=q@; }
             body.instantiate(owner, q);
-            if matches!(body.contract, Some(c) if matches!(self.types.kind(c.result),TyKind::Array(_)))
+            if matches!(body.contract, Some(c) if matches!(self.types.kind(c.result),TyKind::Fixed(Aggregate::Array(_))))
             {
                 q.push(Fact::Consume(
                     owner.resolve(Place::Result),

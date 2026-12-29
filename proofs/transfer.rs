@@ -85,7 +85,7 @@ impl Transfer {
             None=>out.boundary is None,
             Some(w)=>out.boundary matches Some((p,mode)) && {
                 &&& p==w.params && out.result.route==Route::Validate(w.result)
-                &&& (mode is Identity)==(k && self.unique(at,w.result) && (t.form(w.result) matches TyKind::Array(y) ==>
+                &&& (mode is Identity)==(k && self.unique(at,w.result) && (t.form(w.result) matches TyKind::Fixed(Aggregate::Array(y)) ==>
                     self.unique(el,y) && (crate::index::evidence(crate::index::published(self.index@,at)) matches Evidence::One(x) && x.origin is Object)))
             },
         }})

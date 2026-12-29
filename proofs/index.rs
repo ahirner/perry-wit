@@ -150,7 +150,7 @@ spec fn active(p:Row,x:Node)->bool {
 }
 spec fn conflict(p:Row,t:&TypeTable,f:Fact)->bool {
     f matches Fact::Publish(_,Datum::Value(v)) && (crate::member::identity(v) matches Some(o) &&
-        (t.form(v.ty).aggregate() matches Some(s) && !permits(p,o,t,s)))
+        (t.form(v.ty) matches TyKind::Fixed(s) && !permits(p,o,t,s)))
 }
 use crate::law::{Rule,Keep,stable,survives,obstruction};
 spec fn obligations(p:Row,t:&TypeTable,k:int,q:Query,ok:Rule<Node>)->bool {
@@ -189,13 +189,13 @@ pub(super) closed spec fn reasons(p:Row,t:&TypeTable,q:Query)->crate::law::Rule<
         !obligations(p,t,k,q,|a:Node,b:Option<Node>| x!=a || y!=b)
 }
 pub(super) closed spec fn local(p:Row,o:Object,t:&TypeTable,returns:bool)->bool {
-    active(p,Node::Object(o)) && !crate::law::blocked(reasons(p,t,Query::Escape(returns)),Node::Object(o))
+    active(p,Node::Object(o)) && feasible(p,t,Query::Escape(returns),Node::Object(o))
 }
 pub(super) open spec fn lifetime(p:Row,o:Object,t:&TypeTable)->(bool,bool) {
     (local(p,o,t,true),local(p,o,t,false))
 }
-proof fn trace(p:Row,t:&TypeTable,q:Query,x:Node)
-    ensures feasible(p,t,q,x) == !crate::law::blocked(reasons(p,t,q),x)
+broadcast proof fn trace(p:Row,t:&TypeTable,q:Query,x:Node)
+    ensures #[trigger] feasible(p,t,q,x) == !crate::law::blocked(reasons(p,t,q),x)
 {
     reveal(reasons);
     let r=reasons(p,t,q);
@@ -235,8 +235,10 @@ spec fn complete(t:&TypeTable,k:TyKind,xs:Writes)->bool {
 }
 impl Initial {
     spec fn accumulated(self,t:&TypeTable,k:TyKind,xs:Writes)->bool {
-        &&& xs.all(|a:Write|plain(t,k,a))
+        &&& !(self is Fixed) ==> xs.all(|a:Write|plain(t,k,a))
         &&& match self {
+            Initial::Fixed(shape,names)=>k==TyKind::Fixed(shape) && (shape matches Aggregate::Record(p) ==> names.ready(t.data.props(p))) &&
+                xs.all(|a:Write|fits(t,shape,a.0,values(t,a.1))),
             Initial::List(v)=>k is ListLiteral && v.valid() && v@==terms(t,xs,None),
             Initial::Record(r)=>k is RecordLiteral && r.valid() && forall |n| #[trigger] r.has(n)==initializes(t,k,Some(n)) && r.values(n)==terms(t,xs,Some(n)),
         }
@@ -396,23 +398,24 @@ pub(super) open spec fn chooses(p:Row,i:Slot,t:&TypeTable,n:Need,lay:Lay,v:Regis
         connected(p,i,t,d.storage.present,kept) &&
         v.addressing.exact(t,d.storage)
 }
-spec fn listed(p:Row,t:&TypeTable,m:&Recipes,c:Child)->bool {
-    let k=t.form(c.ty);
-    let xs=writes(p,Object::Local(c.origin));
-    let i=c.address();
-    &&& (m@.contains_key(i) && m@[i] is Some)==complete(t,k,xs)
-    &&& m@.contains_key(i) ==> (m@[i] matches Some(b) ==>
+spec fn listed(p:Row,t:&TypeTable,m:&Recipes,o:Object,ty:Ty)->bool {
+    let k=t.form(ty);
+    let xs=writes(p,o);
+    let i=o.address(ty);
+    &&& (m@.contains_key(i) && (m@[i] matches Some(Checked::Fixed))) == (k matches TyKind::Fixed(a) && permits(p,o,t,a))
+    &&& (m@.contains_key(i) && (m@[i] matches Some(Checked::Projected(_)))) == complete(t,k,xs)
+    &&& m@.contains_key(i) ==> (m@[i] matches Some(Checked::Projected(b)) ==>
         projected(t,k,xs,Storage::Composite(b,None)) && recoverable(t,k,xs,Storage::Composite(b,None)))
 }
 spec fn catalog(p:Row,t:&TypeTable,m:&Recipes,len:int)->bool {
     &&& hash_map_inv(m)
-    &&& forall |j:int| 0<=j<len ==> (#[trigger] p[j] matches Fact::Publish(_,Datum::Value(Value{ty,origin:Provenance::Object(origin)}))
-        ==> listed(p,t,m,Child{ty,origin}))
-    &&& forall |c:Child| #[trigger] m@.contains_key(c.address()) ==> listed(p,t,m,c)
+    &&& forall |j:int| 0<=j<len ==> (#[trigger] p[j] matches Fact::Publish(_,Datum::Value(v))
+        ==> (crate::member::identity(v) matches Some(o) ==> listed(p,t,m,o,v.ty)))
+    &&& forall |o:Object,ty:Ty| #[trigger] m@.contains_key(o.address(ty)) ==> listed(p,t,m,o,ty)
 }
 spec fn linked(p:Row,t:&TypeTable,s:Storage,c:Child)->bool {
     s matches Storage::Composite(b,Some(a)) && a.root==c && catalog(p,t,&a.recipes,p.len() as int) &&
-        a.recipes@.contains_key(c.address()) && a.recipes@[c.address()]==Some(b)
+        a.recipes@.contains_key(c.address()) && (a.recipes@[c.address()] matches Some(Checked::Projected(r)) && r==b)
 }
 pub(super) open spec fn safe(log:Row,i:Slot,t:&TypeTable,storage:Storage)->bool {
     storage matches Storage::Fixed(s) ==> published(log,i).all(|a:Fact| valid_origin(log,a,t,s))
@@ -475,7 +478,7 @@ proof fn partition(p:Row,m:Posts,t:&TypeTable)
     }
 }
 spec fn unchanged(p:Row,t:&TypeTable,k:int,m:Policy)->bool {
-    0<=k<=p.len()<=usize::MAX && forall |j:int| #![trigger p[j]] #![trigger respects(p,t,j,Query::Changed(k as usize),m)] 0<=j<p.len() ==> respects(p,t,j,Query::Changed(k as usize),m)
+    0<=k<=p.len()<=usize::MAX && coherent(p,t,Query::Changed(k as usize),m)
 }
 proof fn has_source(p:Row,i:int)
     requires 0<=i<p.len()
@@ -520,38 +523,35 @@ proof fn stable_locations(p:Row,t:&TypeTable,k:int,m:Policy)
         }
     }
 }
-proof fn steady(p:Row,t:&TypeTable,k:int,m:Policy,goal:Node,query:Query)
-    requires unchanged(p,t,k,m), m(goal),!(query is Changed), query is Escape ==> active(p,goal)
-    ensures feasible(p,t,query,goal)==feasible(p.take(k),t,query,goal),
-        crate::law::blocked(reasons(p,t,query),goal)==crate::law::blocked(reasons(p.take(k),t,query),goal),
-        feasible(p,t,query,goal)==!crate::law::blocked(reasons(p,t,query),goal)
+/// Any feasible policy transfers across an update on the unchanged component.
+proof fn steady(p:Row,t:&TypeTable,k:int,m:Policy,q:Query)
+    requires unchanged(p,t,k,m), !(q is Changed)
+    ensures forall |x:Node| m(x) && (q is Escape ==> active(p,x)) ==>
+        #[trigger] feasible(p,t,q,x)==feasible(p.take(k),t,q,x)
 {
-    trace(p,t,query,goal);
-    trace(p.take(k),t,query,goal);
     stable_locations(p,t,k,m);
-    let q=p.take(k);
-    let forward=feasible(q,t,query,goal);
-    let a=if forward {q} else {p};
-    let b=if forward {p} else {q};
-    if feasible(a,t,query,goal) {
-        let v=choose |v:Policy| coherent(a,t,query,v) && v(goal);
-        let c=|x:Node| m(x) && v(x) && (query is Escape ==> active(p,x));
-        assert forall |j:int| 0<=j<b.len() implies #[trigger] respects(b,t,j,query,c) by {
-            assert(respects(p,t,j,Query::Changed(k as usize),m));
-            if j<a.len(){assert(respects(a,t,j,query,v));}
-            has_source(p,j);
-            if let Fact::Publish(_,Datum::Value(x))=b[j] {
-                if let Some(o)=crate::member::identity(x) {
-                    if let Some(s)=t.form(x.ty).aggregate() {
-                        let y=Node::Object(o);
-                        if m(y) {
-                            assert(permits(p,o,t,s)==permits(q,o,t,s));
+    let r=p.take(k);
+    assert forall |x:Node| m(x) && (q is Escape ==> active(p,x)) implies
+        #[trigger] feasible(p,t,q,x)==feasible(r,t,q,x) by {
+        let a=if feasible(r,t,q,x) {r} else {p};
+        let b=if feasible(r,t,q,x) {p} else {r};
+        if feasible(a,t,q,x) {
+            let v=choose |v:Policy| coherent(a,t,q,v) && v(x);
+            let u=|y:Node| m(y) && v(y) && (q is Escape ==> active(p,y));
+            assert forall |j:int| 0<=j<b.len() implies #[trigger] respects(b,t,j,q,u) by {
+                assert(respects(p,t,j,Query::Changed(k as usize),m));
+                if j<a.len(){assert(respects(a,t,j,q,v));}
+                has_source(p,j);
+                if let Fact::Publish(_,Datum::Value(x))=b[j] {
+                    if let Some(o)=crate::member::identity(x) {
+                        if let TyKind::Fixed(s)=t.form(x.ty) {
+                            assert(m(Node::Object(o)) ==> permits(p,o,t,s)==permits(r,o,t,s));
                         }
                     }
                 }
             }
+            assert(coherent(b,t,q,u));assert(feasible(b,t,q,x));
         }
-        assert(coherent(b,t,query,c));assert(feasible(b,t,query,goal));
     }
 }
 pub(super) open spec fn invalidates(q:Row,p:Row,t:&TypeTable,frames:usize,ready:ISet<Reader>)->bool {
@@ -572,7 +572,8 @@ proof fn unchanged_choice(p:Row,t:&TypeTable,k:int,m:Policy,i:Slot)
     let q=p.take(k);
     let x=Node::Slot(i);
     stable_locations(p,t,k,m);
-    steady(p,t,k,m,x,Query::Layout);
+    broadcast use trace;
+    steady(p,t,k,m,Query::Layout);
     assert(reachable(p,i,t)==reachable(q,i,t));
     let xs=published(p,i);
     assert forall |j:int| 0<=j<xs.len() implies (dependency(#[trigger] xs[j]) matches Some(y) ==> m(y)) by {
@@ -591,14 +592,6 @@ proof fn unchanged_choice(p:Row,t:&TypeTable,k:int,m:Policy,i:Slot)
     assert forall |d:Decision,c:Decision| #![trigger proposal(p,i,t,d,c)] #![trigger proposal(q,i,t,d,c)] proposal(q,i,t,d,c)==proposal(p,i,t,d,c) by {}
     assert forall |s:Storage| #[trigger] precise(q,i,t,s)==precise(p,i,t,s) by {}
     assert forall |n:Need,d:Decision,b:bool| #[trigger] selection(q,i,t,n,d,b)==selection(p,i,t,n,d,b) by {}
-}
-proof fn steady_lifetime(p:Row,t:&TypeTable,k:int,m:Policy,o:Object,returns:bool)
-    requires unchanged(p,t,k,m),m(Node::Object(o))
-    ensures local(p,o,t,returns)==local(p.take(k),o,t,returns)
-{
-    let x=Node::Object(o);
-    stable_locations(p,t,k,m);
-    if active(p,x) {steady(p,t,k,m,x,Query::Escape(returns));}
 }
 spec fn allowed(p:Row,t:&TypeTable,m:Posts,b:Seq<bool>,n:int,q:Query)->bool {
     b.len()==p.len() && forall |i:int| #![trigger p[i]] #![trigger respects(p,t,i,q,policy(m,b,q))] 0<=i<n ==> respects(p,t,i,q,policy(m,b,q))
@@ -644,13 +637,7 @@ impl Checks {
         self.solves(x,t,Query::Changed(k))
     }
     pub(super) closed spec fn current(self,x:Index,t:&TypeTable)->bool {
-        self.exact(x@,t) && self.solves(x,t,Query::Layout) && catalog(x@,t,&self.recipes,x@.len() as int)
-    }
-    pub(super) closed spec fn exact(self,log:Row,t:&TypeTable)->bool {
-        crate::root::current(&self.fields,t) && hash_map_inv(&self.known) && forall |o:Object| self.known@.contains_key(#[trigger] o.writers()) ==> {
-            let (shape,ok)=self.known@[o.writers()];
-            ok == permits(log,o,t,shape)
-        }
+        crate::root::current(&self.fields,t) && self.solves(x,t,Query::Layout) && catalog(x@,t,&self.recipes,x@.len() as int)
     }
 }
 pub(super) open spec fn alternatives(log:Row,i:Slot,t:&TypeTable)->Set<Ty> {

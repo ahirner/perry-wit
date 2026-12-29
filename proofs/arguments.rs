@@ -8,9 +8,9 @@ type Child=(Ty,Option<Property>,bool);
 spec fn children(t:&TypeTable,x:Ty)->Seq<Child> {
     match t.form(x) {
         TyKind::Union(s)=>t.members(s).map_values(|v:Ty|(v,None,false)),
-        TyKind::Array(e)=>seq![(e,Some(Property::Element),false)],
-        TyKind::Tuple(s)=>t.members(s).map(|j:int,v:Ty|(v,Some(Property::Item(j as u32)),false)),
-        TyKind::Object{props,..}=>t.data.props(props).map_values(|f:crate::ObjectProp|(f.ty,Some(Property::Field(f.name)),f.optional)),
+        TyKind::Fixed(Aggregate::Array(e))=>seq![(e,Some(Property::Element),false)],
+        TyKind::Fixed(Aggregate::Tuple(s))=>t.members(s).map(|j:int,v:Ty|(v,Some(Property::Item(j as u32)),false)),
+        TyKind::Fixed(Aggregate::Record(props))|TyKind::Indexed{props,..}=>t.data.props(props).map_values(|f:crate::ObjectProp|(f.ty,Some(Property::Field(f.name)),f.optional)),
         _=>seq![],
     }
 }
@@ -34,7 +34,7 @@ spec fn expansion(t:&TypeTable,p:Seq<Ty>,n:nat)->Tree decreases n {
         let k=t.form(x);
         let kids=children(t,x);
         let e=if k is Union {prev}
-            else if k is Array || k is Tuple || k is Object || k is WitCarrier || k is Promise {prev.push(Effect::Allocate(id,x))}
+            else if k is Fixed || k is Indexed || k is WitCarrier || k is Promise {prev.push(Effect::Allocate(id,x))}
             else {prev.push(Effect::Literal(id,Value{ty:x,origin:if k is Dynamic || k is Open {Provenance::Open} else {Provenance::Scalar}}))};
         descend((xs,e),id,kids,kids.len())
     }

@@ -8,7 +8,7 @@ mod records;
 pub(crate) use records::{Cell, Child, Columns, Record};
 mod representation;
 pub(crate) use choice::{
-    Access, Aggregate, Body, Decision, Need, Projection, Recipes, Site, Storage,
+    Access, Body, Checked, Decision, Need, Projection, Recipes, Site, Storage,
 };
 pub(crate) use representation::Label;
 mod unions;
@@ -106,7 +106,7 @@ impl TypeTable {
         self.intern_kind(TyKind::Regex(shape))
     }
     pub(crate) fn array(&mut self, element: Ty) -> Ty {
-        self.intern_kind(TyKind::Array(element))
+        self.intern_kind(TyKind::Fixed(Aggregate::Array(element)))
     }
     pub(crate) fn list_literal(&mut self) -> Ty {
         self.intern_kind(TyKind::ListLiteral)
@@ -143,7 +143,7 @@ impl TypeTable {
 
     pub(crate) fn tuple(&mut self, items: &[Ty]) -> Ty {
         let span = self.type_list(items);
-        self.intern_kind(TyKind::Tuple(span))
+        self.intern_kind(TyKind::Fixed(Aggregate::Tuple(span)))
     }
     pub(crate) fn generic(&mut self, base: TypeName, args: &[Ty]) -> Ty {
         let args = self.type_list(args);
@@ -161,7 +161,7 @@ impl TypeTable {
 
     pub(crate) fn closed_record(&self, ty: Ty) -> Option<PropertiesId> {
         match self.kind(ty) {
-            TyKind::Object { props, index: None } => Some(props),
+            TyKind::Fixed(Aggregate::Record(props)) => Some(props),
             _ => None,
         }
     }
@@ -171,12 +171,15 @@ impl TypeTable {
     }
 
     pub(crate) fn record_type(&mut self, props: PropertiesId) -> Ty {
-        self.intern_kind(TyKind::Object { props, index: None })
+        self.intern_kind(TyKind::Fixed(Aggregate::Record(props)))
     }
 
     pub(crate) fn object(&mut self, props: &[ObjectProp], index: Option<Ty>) -> Ty {
         let props = self.intern_properties(props);
-        self.intern_kind(TyKind::Object { props, index })
+        self.intern_kind(match index {
+            Some(index) => TyKind::Indexed { props, index },
+            None => TyKind::Fixed(Aggregate::Record(props)),
+        })
     }
 }
 
@@ -677,16 +680,16 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
 
     let a = types.object(&[id, label], Some(Ty::INT32));
     let b = types.object(&[extra, id], Some(Ty::DYNAMIC));
-    let TyKind::Object {
+    let TyKind::Indexed {
         props: left,
-        index: Some(a_index),
+        index: a_index,
     } = types.kind(a)
     else {
         panic!()
     };
-    let TyKind::Object {
+    let TyKind::Indexed {
         props: right,
-        index: Some(b_index),
+        index: b_index,
     } = types.kind(b)
     else {
         panic!()

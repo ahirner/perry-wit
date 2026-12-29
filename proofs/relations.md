@@ -175,7 +175,7 @@ For a fresh record, the allocation supplies the ordered keys. For a list, all el
 
 Each nonempty column also records the intersection of its writers’ identity claims. A source contributes a singleton only if it publishes exactly one object with one type. Otherwise it contributes the empty set. A column with no writes supplies no child. This distinguishes repeated aliases from two calls that allocate objects with the same keys.
 
-The builder follows these identities in one closed table. It reserves a record handle when a cycle refers back to that record. A back edge to a list under construction uses the general element representation. The traversal and the pliron constructors remain outside the verified lookup.
+One traversal of the writers either validates a fixed layout or collects the columns of a fresh one. The closed table records the result by object and type, including rejections. An alias requesting a different layout must check that layout against the writers. It reserves a record handle when a cycle refers back to that record. A back edge to a list under construction uses the general element representation. The traversal and the pliron constructors remain outside the verified lookup.
 
 Every alias goes through selection. The layout builder interns the present part by allocation and type, then applies the requested absence. Each register still checks its own permission and keeps its own access policy. In particular a returned alias can require WIT validation even if a local access was direct. Reuse ends with the closed batch.
 

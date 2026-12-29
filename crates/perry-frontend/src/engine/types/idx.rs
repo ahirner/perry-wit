@@ -56,7 +56,7 @@ mod form;
 mod kind;
 mod observe;
 pub(crate) use form::{ScalarEquality, scalar_equality};
-pub(crate) use kind::{FuncIdentity, INITIAL_KINDS, ObjectProp, TyKind};
+pub(crate) use kind::{Aggregate, FuncIdentity, INITIAL_KINDS, ObjectProp, TyKind};
 
 impl Ty {
     pub(crate) fn integer_value(domain: perry_contract::types::Integer) -> Self {

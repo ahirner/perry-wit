@@ -1,4 +1,4 @@
-use super::{Ty, TyKind};
+use super::{Aggregate, Ty, TyKind};
 
 use perry_mir::{
     Absence, Primitive,
@@ -45,9 +45,9 @@ impl TyKind {
                         }
                     }
                     Literal(_) => Class::Scalar(Primitive::String),
-                    Object { .. } => Class::Record,
+                    Fixed(Aggregate::Record(_)) | Indexed { .. } => Class::Record,
                     Promise(..) => Class::Promise,
-                    Array(_) | Tuple(_) => Class::List,
+                    Fixed(Aggregate::Array(_) | Aggregate::Tuple(_)) => Class::List,
                     Signature { .. } | Func(_) | ClassConstructor(_) => Class::Callable,
                     _ => Class::Other,
                 };

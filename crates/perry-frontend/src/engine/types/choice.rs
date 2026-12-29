@@ -1,5 +1,5 @@
 use super::{
-    FuncIdentity, PropertiesId, Record, Ty, TyKind, TypeListId, TypeTable, representation::Branch,
+    Aggregate, FuncIdentity, PropertiesId, Record, Ty, TyKind, TypeTable, representation::Branch,
 };
 use crate::engine::{HashMap, types::Child};
 use perry_mir::{Primitive, domain::Class, site};
@@ -7,27 +7,6 @@ use std::rc::Rc;
 pub(crate) type Decision = site::Decision<Ty, perry_mir::Carrier<Storage>>;
 pub(crate) type Site = site::Decision<Ty>;
 pub(crate) type Access = site::Access<Ty>;
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
-pub(crate) enum Aggregate {
-    Record(PropertiesId),
-    Tuple(TypeListId),
-    Array(Ty),
-}
-
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl TyKind {
-    #[cfg_attr(verus_keep_ghost,verus_verify(dual_spec,open),verus_spec(returns self.aggregate()))]
-    pub(crate) fn aggregate(self) -> Option<Aggregate> {
-        match self {
-            Self::Object { props, index: None } => Some(Aggregate::Record(props)),
-            Self::Tuple(items) => Some(Aggregate::Tuple(items)),
-            Self::Array(item) => Some(Aggregate::Array(item)),
-            _ => None,
-        }
-    }
-}
-
 pub(crate) enum Storage {
     Typed(pliron::r#type::TypeHandle),
     Fixed(Aggregate),
@@ -35,7 +14,12 @@ pub(crate) enum Storage {
     Composite(Rc<Body>, Option<Projection>),
 }
 
-pub(crate) type Recipes = HashMap<((u32, u32), u32), Option<Rc<Body>>>;
+pub(crate) enum Checked {
+    Fixed,
+    Projected(Rc<Body>),
+}
+
+pub(crate) type Recipes = HashMap<((u32, u32), u64), Option<Checked>>;
 
 pub(crate) struct Projection {
     pub(crate) root: Child,
@@ -45,8 +29,8 @@ pub(crate) struct Projection {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Child {
     #[cfg_attr(verus_keep_ghost,verus_verify(dual_spec,open),verus_spec(returns self.address()))]
-    pub(crate) fn address(self) -> ((u32, u32), u32) {
-        (self.origin.0, self.ty.0)
+    pub(crate) fn address(self) -> ((u32, u32), u64) {
+        (self.origin.0, self.ty.0 as u64)
     }
 }
 
@@ -55,12 +39,12 @@ impl Projection {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires vstd::std_specs::hash::hash_map_inv(&*self.recipes),
         ensures forall |c:Child| (out matches Some((id,_)) && id==c) <==>
             (!cell@.1.contains(None) && #[trigger] cell@.1.contains(Some(c)) && self.recipes@.contains_key(c.address()) &&
-             self.recipes@[c.address()] is Some),
-            out matches Some((id,b)) ==> (self.recipes@[id.address()] matches Some(r) && *r==*b)))]
+             (self.recipes@[c.address()] matches Some(Checked::Projected(_)))),
+            out matches Some((id,b)) ==> (self.recipes@[id.address()] matches Some(Checked::Projected(r)) && *r==*b)))]
     pub(crate) fn child(&self, cell: &super::Cell) -> Option<(Child, &Body)> {
         let c = cell.child()?;
         proof_decl! { assert(cell@.1.contains(Some(c))); assert(!cell@.1.contains(None)); }
-        let Some(body) = self.recipes.get(&c.address())? else {
+        let Some(Checked::Projected(body)) = self.recipes.get(&c.address())? else {
             return None;
         };
         Some((c, body))
@@ -126,10 +110,8 @@ impl TypeTable {
                     TyKind::WitCarrier(h) => Storage::Typed(h),
                     TyKind::Regex(_) => Storage::Typed(types.regex),
                     TyKind::BoxedReason => Storage::Typed(types.exception),
-                    kind => match kind.aggregate() {
-                        Some(shape) => Storage::Fixed(shape),
-                        None => Storage::Typed(types.dynamic),
-                    },
+                    TyKind::Fixed(shape) => Storage::Fixed(shape),
+                    _ => Storage::Typed(types.dynamic),
                 },
                 _ => Storage::Typed(types.dynamic),
             },
@@ -172,7 +154,7 @@ impl TypeTable {
                 continue;
             }
             match (payload, kind) {
-                (Class::Tagged | Class::Record, TyKind::Object { props, index: None }) => {
+                (Class::Tagged | Class::Record, TyKind::Fixed(Aggregate::Record(props))) => {
                     if !records.contains(&props) {
                         records.push(props);
                     }

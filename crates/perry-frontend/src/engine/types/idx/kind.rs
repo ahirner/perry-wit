@@ -11,6 +11,14 @@ pub(crate) enum FuncIdentity {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub(crate) enum Aggregate {
+    Record(PropertiesId),
+    Tuple(TypeListId),
+    Array(Ty),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum TyKind {
     Bottom,
     Open,
@@ -34,22 +42,21 @@ pub(crate) enum TyKind {
         is_generator: bool,
     },
     TypeVar(TypeName),
-    Array(Ty),
+    Fixed(Aggregate),
     ListLiteral,
     RecordLiteral(PropertiesId),
     /// An unknown thrown value whose exception owner already holds its boxed representation.
     BoxedReason,
     /// Fulfillment value and rejection reason.
     Promise(Ty, Ty),
-    Tuple(TypeListId),
     Union(TypeListId),
     Generic {
         base: TypeName,
         args: TypeListId,
     },
-    Object {
+    Indexed {
         props: PropertiesId,
-        index: Option<Ty>,
+        index: Ty,
     },
     Func(FuncIdentity),
     ClassConstructor(ClassId),
@@ -93,5 +100,5 @@ builtins! {
     SYMBOL => TyKind::Symbol,
     TIMER => TyKind::Timer,
     BOXED_REASON => TyKind::BoxedReason,
-    DYNAMIC_ARRAY => TyKind::Array(Ty::DYNAMIC),
+    DYNAMIC_ARRAY => TyKind::Fixed(Aggregate::Array(Ty::DYNAMIC)),
 }

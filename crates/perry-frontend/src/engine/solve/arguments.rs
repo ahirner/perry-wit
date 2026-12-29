@@ -5,6 +5,7 @@ use super::{
     property::{Property, Provenance, Value},
     root::Contract,
 };
+use crate::engine::types::Aggregate;
 use crate::engine::{
     relation::{LOCAL_LIMIT, Place, Register},
     types::TyKind,
@@ -50,9 +51,8 @@ impl Summary {
             let kind = t.kind(ty);
             match kind {
                 TyKind::Union(_) => {}
-                TyKind::Object { .. }
-                | TyKind::Array(_)
-                | TyKind::Tuple(_)
+                TyKind::Fixed(_)
+                | TyKind::Indexed { .. }
                 | TyKind::Promise(..)
                 | TyKind::WitCarrier(_) => self.effects.push(Effect::Allocate(reg, ty)),
                 TyKind::Open | TyKind::Dynamic => self.effects.push(Effect::Literal(
@@ -65,9 +65,11 @@ impl Summary {
                 _ => self.effects.push(Effect::Literal(reg, Value::scalar(ty))),
             }
             let n = match kind {
-                TyKind::Union(s) | TyKind::Tuple(s) => t.ty_slice(s).len(),
-                TyKind::Array(_) => 1,
-                TyKind::Object { props, .. } => t.object_slice(props).len(),
+                TyKind::Union(s) | TyKind::Fixed(Aggregate::Tuple(s)) => t.ty_slice(s).len(),
+                TyKind::Fixed(Aggregate::Array(_)) => 1,
+                TyKind::Fixed(Aggregate::Record(props)) | TyKind::Indexed { props, .. } => {
+                    t.object_slice(props).len()
+                }
                 _ => 0,
             };
             if n >= LOCAL_LIMIT as usize - inputs.len() {
@@ -85,12 +87,14 @@ impl Summary {
             for j in 0..n {
                 let child = inputs.len() as Register;
                 let (ty, key, optional) = match kind {
-                    TyKind::Object { props, .. } => {
+                    TyKind::Fixed(Aggregate::Record(props)) | TyKind::Indexed { props, .. } => {
                         let f = t.object_slice(props)[j];
                         (f.ty, Some(Property::Field(f.name)), f.optional)
                     }
-                    TyKind::Array(x) => (x, Some(Property::Element), false),
-                    TyKind::Tuple(s) => (t.ty_slice(s)[j], Some(Property::Item(j as u32)), false),
+                    TyKind::Fixed(Aggregate::Array(x)) => (x, Some(Property::Element), false),
+                    TyKind::Fixed(Aggregate::Tuple(s)) => {
+                        (t.ty_slice(s)[j], Some(Property::Item(j as u32)), false)
+                    }
                     TyKind::Union(s) => (t.ty_slice(s)[j], None, false),
                     _ => unreachable!(),
                 };

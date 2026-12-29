@@ -28,7 +28,7 @@ impl TypeTable {
         &&& k is Tagged || k is Callable || k is Record
         &&& forall |t| #[trigger] s.contains(t) ==> match self.form(t) {
             TyKind::Null|TyKind::Void|TyKind::Bottom|TyKind::Never=>true,
-            TyKind::Object{index:None,..}=> k !is Callable,
+            TyKind::Fixed(Aggregate::Record(_))=> k !is Callable,
             kind=>if k is Tagged { self.tag(t).is_some() } else { k is Callable && kind is Func },
         }
     }
@@ -38,12 +38,12 @@ impl TypeTable {
         &&& k !is Tagged ==> c.len()==0
         &&& k !is Callable ==> f.len()==0
         &&& k is Callable ==> r.len()==0
-        &&& forall |p| #[trigger] r.contains(p) ==> forms.contains(TyKind::Object{props:p,index:None})
+        &&& forall |p| #[trigger] r.contains(p) ==> forms.contains(TyKind::Fixed(Aggregate::Record(p)))
         &&& forall |p| #[trigger] f.contains(p) ==> forms.contains(TyKind::Func(p))
         &&& forall |p| #[trigger] c.contains(p) ==> s.map_values(|t:Ty|self.tag(t)).contains(Some(p))
         &&& forall |t:Ty| #[trigger] s.contains(t) ==> match (k,self.form(t)) {
             (_,TyKind::Null|TyKind::Void|TyKind::Bottom|TyKind::Never)=>true,
-            (Class::Record|Class::Tagged,TyKind::Object{props:p,index:None})=>r.contains(p),
+            (Class::Record|Class::Tagged,TyKind::Fixed(Aggregate::Record(p)))=>r.contains(p),
             (Class::Callable,TyKind::Func(id))=>f.contains(id),
             (Class::Tagged,_)=> self.tag(t) matches Some(pair) && c.contains(pair),
             _=>false,
@@ -80,9 +80,7 @@ impl TypeTable {
             let m=self.registers;
             let stored=out.storage.present;
             match self.form(Ty(r.unwrap())) {
-                TyKind::Object{props,index:None}=>stored==Storage::Fixed(Aggregate::Record(props)),
-                TyKind::Tuple(items)=>stored==Storage::Fixed(Aggregate::Tuple(items)),
-                TyKind::Array(item)=>stored==Storage::Fixed(Aggregate::Array(item)),
+                TyKind::Fixed(shape)=>stored==Storage::Fixed(shape),
                 TyKind::Promise(t,e)=>stored==Storage::Promise(t,e),
                 TyKind::WitCarrier(h)=>stored==Storage::Typed(h),
                 TyKind::Regex(_)=>stored==Storage::Typed(m.regex),

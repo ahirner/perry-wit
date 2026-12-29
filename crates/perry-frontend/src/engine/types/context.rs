@@ -1,5 +1,6 @@
 use super::{HashMap, Idx, NameId, ObjectProp, PropertiesId, Ty, TyKind, TypeTable};
 use crate::engine::postings::Offsets;
+use crate::engine::types::Aggregate;
 
 pub(crate) enum Filter<'a> {
     Any,
@@ -97,7 +98,7 @@ impl TypeTable {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.fits(arm,writes@)))]
     fn fits_literal(&self, arm: Ty, writes: &[(NameId, Ty)]) -> bool {
-        let TyKind::Object { props, index: None } = self.kind(arm) else {
+        let TyKind::Fixed(Aggregate::Record(props)) = self.kind(arm) else {
             return false;
         };
         let mut fields = Fields::new();
@@ -124,7 +125,7 @@ impl TypeTable {
         writes: &[(NameId, Ty)],
     ) -> Option<PropertiesId> {
         let options = match self.kind(target) {
-            TyKind::Object { props, index: None } => return Some(props),
+            TyKind::Fixed(Aggregate::Record(props)) => return Some(props),
             TyKind::Union(span) => self.ty_slice(span),
             _ => return None,
         };
@@ -144,7 +145,7 @@ impl TypeTable {
         let i = selected?;
         proof_decl! { assert(self.sole(options@,writes@,i as int)); }
         match self.kind(options[i]) {
-            TyKind::Object { props, .. } => Some(props),
+            TyKind::Fixed(Aggregate::Record(props)) | TyKind::Indexed { props, .. } => Some(props),
             _ => unreachable!(),
         }
     }

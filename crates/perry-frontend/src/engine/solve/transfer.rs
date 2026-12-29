@@ -6,6 +6,7 @@ use super::{
     property::{Provenance, Value},
     root::{Conversion, FramePlan},
 };
+use crate::engine::types::Aggregate;
 
 use super::InstanceId;
 use crate::engine::relation::Place;
@@ -181,12 +182,14 @@ impl Transfer {
                 None => None,
                 Some(c) => {
                     let same = match (t.kind(c.result), value) {
-                        (TyKind::Array(element), Evidence::One(v)) if v.ty == c.result => {
+                        (TyKind::Fixed(Aggregate::Array(element)), Evidence::One(v))
+                            if v.ty == c.result =>
+                        {
                             let elements = self.index.elements(owner.elements(), t);
                             matches!(v.origin, Provenance::Object(_))
                                 && matches!(elements,Evidence::One(e) if e.ty==element)
                         }
-                        (TyKind::Array(_), _) => false,
+                        (TyKind::Fixed(Aggregate::Array(_)), _) => false,
                         (_, Evidence::One(v)) => v.ty == c.result,
                         _ => false,
                     };

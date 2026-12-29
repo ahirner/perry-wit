@@ -182,7 +182,7 @@ impl<'a> Dispatch<'a> {
         forall |j:int| 0<=j<n ==> (#[trigger] self.at(i,j)).connects(self.at(i,j).length(),z)
     }
     spec fn requested(self,i:int,z:Facts)->bool {
-        (self.summary(i).contract matches Some(c) && self.types.form(c.result) is Array) ==>
+        (self.summary(i).contract matches Some(c) && (self.types.form(c.result) matches TyKind::Fixed(Aggregate::Array(_)))) ==>
             z.contains(Fact::Consume(Slot((i as u32,(u32::MAX-2) as u32)),Use::Select(Key::Fixed(Property::Element),
                 Part::Data,Port::Read(Slot((i as u32,(u32::MAX-5) as u32))))))
     }

@@ -32,7 +32,7 @@ impl TypeTable {
         exists |f:ObjectProp| #[trigger] self.data.props(p).contains(f) && f.name==w.0 && Filter::Literal(w.1).accepts(&self,f.ty)
     }
     spec fn fits(self,t:Ty,w:Written)->bool {
-        self.form(t) matches TyKind::Object{props:p,index:None} &&
+        self.form(t) matches TyKind::Fixed(Aggregate::Record(p)) &&
         forall |i:int| 0<=i<w.len() ==> self.permits(p,#[trigger] w[i])
     }
     spec fn sole(self,s:Seq<Ty>,w:Written,i:int)->bool {
@@ -41,11 +41,11 @@ impl TypeTable {
     }
     pub(crate) closed spec fn selects(self,t:Ty,w:Written,out:Option<PropertiesId>)->bool {
         match self.form(t) {
-            TyKind::Object{props:p,index:None}=>out==Some(p),
+            TyKind::Fixed(Aggregate::Record(p))=>out==Some(p),
             TyKind::Union(a)=>{
                 let s=self.members(a);
                 &&& out is Some <==> exists |i:int| #[trigger] self.sole(s,w,i)
-                &&& forall |i:int| #[trigger] self.sole(s,w,i) ==> self.form(s[i])==(TyKind::Object{props:out.unwrap(),index:None})
+                &&& forall |i:int| #[trigger] self.sole(s,w,i) ==> self.form(s[i])==(TyKind::Fixed(Aggregate::Record(out.unwrap())))
             },
             _=>out is None,
         }

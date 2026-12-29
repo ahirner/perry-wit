@@ -10,6 +10,7 @@ use super::{
     *,
 };
 use crate::engine::relation::OriginId;
+use crate::engine::types::Aggregate;
 use crate::engine::types::TyKind;
 use perry_hir::ir::Stmt;
 use std::collections::BTreeSet;
@@ -916,7 +917,7 @@ console.log(result);
         s.locals["result"]
             .iter()
             .any(|v| matches!(v.origin, Provenance::Object(_))
-                && matches!(s.types.kind(v.ty), TyKind::Array(_)))
+                && matches!(s.types.kind(v.ty), TyKind::Fixed(Aggregate::Array(_))))
     );
 }
 
