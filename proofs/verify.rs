@@ -40,6 +40,7 @@ checked!(relation, "../crates/perry-frontend/src/engine/relation.rs", "relations
 use adapters::*;
 use relation::{Slot,OriginId};
 use records::Record;
+use carrier::Carrier;
 mod types { pub(crate) use crate::{adapters::*,carrier::Carrier,TyKind,choice::{Need,Decision,Storage,Access},unions::extend as extend_types}; }
 use vstd::prelude::verus;
 verus! {

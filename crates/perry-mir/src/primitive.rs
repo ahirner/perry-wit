@@ -7,3 +7,14 @@ pub enum Primitive {
     String,
     BigInt,
 }
+
+#[derive(Clone, Copy)]
+pub struct RegisterTypes {
+    pub boolean: pliron::r#type::TypeHandle,
+    pub integer: pliron::r#type::TypeHandle,
+    pub number: pliron::r#type::TypeHandle,
+    pub string: pliron::r#type::TypeHandle,
+    pub bigint: pliron::r#type::TypeHandle,
+    pub dynamic: pliron::r#type::TypeHandle,
+    pub never: pliron::r#type::TypeHandle,
+}

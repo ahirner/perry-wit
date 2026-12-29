@@ -35,7 +35,8 @@ impl Kernel {
     }
 
     pub(super) fn flush(&mut self) {
-        self.finish(&TypeTable::new());
+        thread_local! { static TYPES:TypeTable=TypeTable::fixture(); }
+        TYPES.with(|types| self.finish(types));
     }
 
     pub(super) fn members(&mut self, id: InstanceId, summary: &body::Summary, t: &TypeTable) {

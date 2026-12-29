@@ -8,8 +8,7 @@ pub(crate) type Access = domain::Access<Ty>;
 pub(crate) type Storage = domain::Storage<Ty, Body>;
 
 pub(crate) enum Body {
-    Record(Record),
-    Values(Vec<Primitive>, Option<PropertiesId>),
+    Values(Vec<Primitive>, Record),
     Cases(Vec<Branch>),
     Functions(Vec<FuncIdentity>),
 }
@@ -26,20 +25,31 @@ impl TypeTable {
     pub(crate) fn decide(&self, arms: &[Ty], need: Need, free: &[bool]) -> Decision {
         let seen = self.enclose(arms);
         let read = seen.read();
-        let storage = match read.present {
-            None => Storage::Empty(read.absent),
+        let types = self.registers;
+        let present = match read.present {
+            None => Storage::Typed(types.never),
             Some(b) => match (b.class, b.refinement) {
-                (Class::Scalar(p), _) => Storage::Scalar(p, read.absent),
-                (Class::Open | Class::Dynamic, _) => Storage::General,
+                (Class::Scalar(p), _) => Storage::Typed(match p {
+                    Primitive::Boolean => types.boolean,
+                    Primitive::String => types.string,
+                    Primitive::BigInt => types.bigint,
+                    Primitive::Int32 => types.integer,
+                    Primitive::Number => types.number,
+                }),
+                (Class::Open | Class::Dynamic, _) => Storage::Typed(types.dynamic),
                 (Class::Callable | Class::Tagged, _) | (Class::Record, None) => {
                     match self.combined(b.class, arms, free) {
-                        Some(body) => Storage::Composite(Box::new(body), read.absent),
-                        None => Storage::General,
+                        Some(body) => Storage::Composite(Box::new(body)),
+                        None => Storage::Typed(types.dynamic),
                     }
                 }
-                (_, Some(i)) => Storage::One(Ty::from_refinement(i), read.absent),
-                _ => Storage::General,
+                (_, Some(i)) => Storage::One(Ty::from_refinement(i)),
+                _ => Storage::Typed(types.dynamic),
             },
+        };
+        let storage = perry_mir::Carrier {
+            present,
+            absent: read.absent,
         };
         let access = match need {
             Need::Wit(t) => Access::Validate(t),
@@ -96,26 +106,16 @@ impl TypeTable {
                 _ => return None,
             }
         }
+        proof_decl! { assert(self.collected(payload,arms@,records@,cases@,functions@)); }
         match payload {
             Class::Callable => Some(Body::Functions(functions)),
-            Class::Tagged => match records.len() {
-                0 => Some(Body::Values(cases, None)),
-                1 => {
-                    proof_decl! { assert(records@ =~= seq![records@[0]]); }
-                    Some(Body::Values(cases, Some(records[0])))
+            Class::Tagged | Class::Record => {
+                if payload == Class::Record {
+                    if let Some(tags) = self.disjoint_cases(&records, free) {
+                        return Some(Body::Cases(tags));
+                    }
                 }
-                _ => {
-                    proof_decl! { assert(records@.contains(records@[0]) && records@.contains(records@[1])); }
-                    None
-                }
-            },
-            Class::Record => {
-                proof_decl! { assert(self.collected(payload,arms@,records@,seq![],seq![])); }
-                if let Some(tags) = self.disjoint_cases(&records, free) {
-                    Some(Body::Cases(tags))
-                } else {
-                    Some(Body::Record(self.merge_records(&records)))
-                }
+                Some(Body::Values(cases, self.merge_records(&records)))
             }
             _ => None,
         }

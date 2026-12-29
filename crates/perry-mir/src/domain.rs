@@ -18,11 +18,9 @@ pub enum Class {
 }
 
 pub enum Storage<T, Group> {
-    Empty(Option<Absence>),
-    Scalar(Primitive, Option<Absence>),
-    One(T, Option<Absence>),
-    Composite(Box<Group>, Option<Absence>),
-    General,
+    Typed(pliron::r#type::TypeHandle),
+    One(T),
+    Composite(Box<Group>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -34,7 +32,7 @@ pub enum Access<T> {
 }
 
 pub struct Decision<T, Group> {
-    pub storage: Storage<T, Group>,
+    pub storage: crate::Carrier<Storage<T, Group>>,
     pub access: Access<T>,
 }
 

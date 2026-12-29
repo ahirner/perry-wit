@@ -19,8 +19,8 @@ use pliron::context::Context;
 use std::collections::HashMap;
 pub(crate) use unions::extend as extend_types;
 
-#[derive(Default)]
 pub(crate) struct TypeTable {
+    registers: perry_mir::RegisterTypes,
     entries: Interned<Ty, TyKind>,
     members: Interned<TypeListId, Box<[Ty]>>,
     properties: Interned<PropertiesId, Box<[ObjectProp]>>,
@@ -54,8 +54,22 @@ impl Ty {
 }
 
 impl TypeTable {
-    pub(crate) fn new() -> Self {
-        let mut table = Self::default();
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Self {
+        thread_local! { static CTX:Context=Context::new(); }
+        CTX.with(Self::new)
+    }
+
+    pub(crate) fn new(ctx: &Context) -> Self {
+        let mut table = Self {
+            registers: perry_mir::RegisterTypes::new(ctx),
+            entries: Interned::default(),
+            members: Interned::default(),
+            properties: Interned::default(),
+            names: Interned::default(),
+            scratch: Vec::new(),
+            wit_shapes: HashMap::new(),
+        };
         for kind in INITIAL_KINDS {
             table.intern_kind(kind);
         }
@@ -328,12 +342,16 @@ impl TypeTable {
 fn scalar_bounds_preserve_bits_and_context() {
     use perry_mir::domain::Values;
     let free = &[];
-    let mut types = TypeTable::new();
+    let ctx = Context::new();
+    let mut types = TypeTable::new(&ctx);
     let yes = types.boolean_literal(true);
     let no = types.boolean_literal(false);
     assert!(matches!(
         types.decide(&[yes], Need::Store, free).storage,
-        Storage::Scalar(perry_mir::Primitive::Boolean, None)
+        perry_mir::Carrier {
+            present: Storage::Typed(h),
+            absent: None
+        } if h==perry_mir::SignatureType::Bool.canonical(&ctx)
     ));
     let alternatives = types.union(&[yes, no]);
     assert_eq!(types.values(alternatives), types.values(Ty::BOOLEAN));
@@ -390,6 +408,19 @@ fn scalar_bounds_preserve_bits_and_context() {
         let integer = types.union(&[Ty::INT32, value]);
         assert_eq!(types.values(integer), types.values(bound));
         let fits = bound == Ty::INT32;
+        let Storage::Typed(handle) = types
+            .decide(&[one, value], Need::Store, free)
+            .storage
+            .present
+        else {
+            panic!()
+        };
+        if fits {
+            let integer = perry_mir::integer_domain(&ctx, handle).unwrap();
+            assert!(integer.signed() && integer.bits() == 32);
+        } else {
+            assert_eq!(handle, perry_mir::SignatureType::Number.canonical(&ctx));
+        }
         assert_eq!(types.covers(Ty::INT32, &[value]), fits);
         assert_ne!(types.values(bound), types.values(value));
         let access = |ty| types.decide(&[value], Need::Guest(ty), free).access;
@@ -425,7 +456,7 @@ fn scalar_bounds_preserve_bits_and_context() {
     assert!(!widened.is_subset_of(a));
     assert!(
         matches!(types.decide(&[Ty::OPEN], Need::Guest(child), free),
-        Decision {storage:Storage::General, access:Access::Guard(t)} if t==child)
+        Decision {storage:perry_mir::Carrier{present:Storage::Typed(h),..}, access:Access::Guard(t)} if t==child && h==perry_mir::SignatureType::Json.canonical(&ctx))
     );
     let pair = types.union(&[one, yes]);
     assert_eq!(
@@ -439,7 +470,7 @@ fn scalar_bounds_preserve_bits_and_context() {
 
 #[test]
 fn unmatched_parameters_never_consume_a_result() {
-    let mut types = TypeTable::new();
+    let mut types = TypeTable::fixture();
     let mut signature = |params: &[Ty], result| {
         let params = params
             .iter()
@@ -494,16 +525,20 @@ fn closed_results_require_a_discriminant_and_total_payloads() {
         .iter()
         .find(|(_, d)| matches!(d.kind, TypeDefKind::Result(_)))
         .unwrap();
-    let mut t = TypeTable::new();
+    let ctx = Context::new();
+    let mut t = TypeTable::new(&ctx);
     let ty = t.wit_type(
-        &Context::new(),
+        &ctx,
         perry_input::wit::WitValue {
             resolve: &resolve,
             ty: Type::Id(result),
         },
     );
     let free = &[];
-    let Storage::Composite(body, None) = t.decide(t.alternatives(&ty), Need::Store, free).storage
+    let perry_mir::Carrier {
+        present: Storage::Composite(body),
+        absent: None,
+    } = t.decide(t.alternatives(&ty), Need::Store, free).storage
     else {
         panic!()
     };
@@ -524,28 +559,50 @@ fn closed_results_require_a_discriminant_and_total_payloads() {
         let row = t.object(&fields, None);
         assert!(matches!(
             t.decide(&[row, failure], Need::Store, free).storage,
-            Storage::Composite(body, None) if matches!(*body, Body::Record(_))
+            perry_mir::Carrier{present:Storage::Composite(body),absent:None} if matches!(&*body, Body::Values(c,_) if c.is_empty())
         ));
     }
 }
 
 #[test]
 fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
-    let mut types = TypeTable::new();
+    let mut types = TypeTable::fixture();
     let id = types.property("id", Ty::NUMBER, false);
     let label = types.property("label", Ty::STRING, true);
     let extra = types.property("extra", Ty::BOOLEAN, false);
     let left = types.object(&[id, label], None);
     let right = types.object(&[label, id], None);
+    let more = types.object(&[label, extra], None);
+    let joined = types.union(&[left, more, Ty::INT32, Ty::NUMBER]);
+    let Storage::Composite(body) = types
+        .decide(types.alternatives(&joined), Need::Store, &[])
+        .storage
+        .present
+    else {
+        panic!()
+    };
+    let Body::Values(tags, row) = *body else {
+        panic!()
+    };
+    assert_eq!(tags, [perry_mir::Primitive::Number]);
+    assert_eq!(row.rows, 2);
+    assert_eq!(row.fields.len(), 3);
+    assert!((0..3).all(|i| row.optional(i)));
     let merged = |types: &mut TypeTable, a, b| {
         let joined = types.union(&[a, b]);
-        let Storage::Composite(body, None) = types
+        let perry_mir::Carrier {
+            present: Storage::Composite(body),
+            absent: None,
+        } = types
             .decide(types.alternatives(&joined), Need::Store, &[])
             .storage
         else {
             panic!("expected closed record storage")
         };
-        let Body::Record(plan) = *body else { panic!() };
+        let Body::Values(cases, plan) = *body else {
+            panic!()
+        };
+        assert!(cases.is_empty());
         let fields = plan
             .fields
             .iter()

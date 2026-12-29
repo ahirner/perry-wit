@@ -5,7 +5,7 @@ pub(crate) type PropertiesId = u32;
 pub(crate) type RegexShape = u32;
 #[vstd::prelude::verus_verify]
 mod primitive { use vstd::prelude::*; include!("../crates/perry-mir/src/primitive.rs"); }
-pub use primitive::Primitive;
+pub use primitive::{Primitive,RegisterTypes};
 #[vstd::prelude::verus_verify]
 mod forms {
     use vstd::prelude::*;
@@ -80,7 +80,7 @@ verus! {
 
 #[verifier::external_body]
 pub struct TypeData;
-pub struct TypeTable { pub scratch:Vec<Ty>, pub data:TypeData }
+pub struct TypeTable { pub registers:RegisterTypes,pub scratch:Vec<Ty>, pub data:TypeData }
 impl TypeData {
     pub(crate) uninterp spec fn props(self,id:PropertiesId) -> Seq<ObjectProp>;
     pub(crate) uninterp spec fn form(self, ty:Ty) -> TyKind;

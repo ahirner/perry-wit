@@ -3,7 +3,8 @@ use crate::{Absence, join::Monotone};
 use perry_abi::layout::{descriptor::Absent, numeric::Integer};
 use pliron::builtin::types::{IntegerType, Signedness};
 mod carrier;
-pub(crate) use carrier::{Carrier, payload_layouts};
+pub use carrier::Carrier;
+pub(crate) use carrier::payload_layouts;
 use pliron::{
     builtin::attributes::StringAttr,
     combine::{Parser, between, optional, token},

@@ -42,7 +42,7 @@ fn inspect(source: &str) -> Inspection {
     let source = perry_input::prepare(source, "origins.ts", &files, &world, None)
         .unwrap()
         .source;
-    let mut types = TypeTable::new();
+    let mut types = TypeTable::new(&ctx);
     let mut program = Program::new(&ctx, &source.bodies, &mut types);
     let mut graph = Kernel::default();
     let owner = program.enter(&mut graph, TemplateId::INIT).unwrap();
@@ -234,7 +234,7 @@ fn a_missing_member_wakes_the_reader_and_changes_the_current_lookup() {
 #[test]
 fn a_late_inspection_slot_cannot_detach_an_earlier_alias() {
     let mut g = Kernel::default();
-    let mut types = TypeTable::new();
+    let mut types = TypeTable::fixture();
     let child = Object::Local(g.object());
     let [a, b, pair, chain, slot] = [(); 5].map(|_| g.slot());
     g.edge(a, pair);
@@ -270,7 +270,7 @@ fn a_late_inspection_slot_cannot_detach_an_earlier_alias() {
 #[test]
 fn accessor_connections_follow_growth_on_the_same_call_edge() {
     let mut g = Kernel::default();
-    let mut types = TypeTable::new();
+    let mut types = TypeTable::fixture();
     let [prior, other, added, actuals, receiver] = [(); 5].map(|_| g.slot());
     let name = Property::Field(types.intern_name("existing"));
     g.describe(prior, Data, Property::Any);
@@ -298,7 +298,7 @@ fn accessor_connections_follow_growth_on_the_same_call_edge() {
 fn descriptor_derivations_survive_late_consumers_cycles_and_evictions() {
     for count in [8, 16, 32] {
         let mut g = Kernel::default();
-        let mut types = TypeTable::new();
+        let mut types = TypeTable::fixture();
         let [source, early, late] = [(); 3].map(|_| g.slot());
         g.edge(source, early);
         let mut keys = Vec::new();
@@ -1036,7 +1036,7 @@ console.log(text, num, before, after)
 fn named_field_layout_only_visits_applicable_slots() {
     for width in [8, 16, 32, 64, 128, 256] {
         for mixed in [false, true] {
-            let mut types = TypeTable::new();
+            let mut types = TypeTable::fixture();
             let mut g = Kernel::default();
             let base = g.object();
             let fields: Vec<_> = (0..3 * width)
@@ -1124,7 +1124,7 @@ fn named_field_layout_only_visits_applicable_slots() {
 
 #[test]
 fn matching_deletions_keep_their_place_among_computed_writes() {
-    let mut types = TypeTable::new();
+    let mut types = TypeTable::fixture();
     let [x, y] = ["x", "y"].map(|name| Property::Field(types.intern_name(name)));
     let value = Member(Data, x);
     let unknown = Member(Data, Property::Any);

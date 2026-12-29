@@ -34,7 +34,7 @@ fn recursive_set_includes_each_back_edge_once() {
         let id = graph.frames.allocate(template);
         let program = [Summary::default(), code];
         let kernel::Closure::Specialized(plans) =
-            graph.close(&program, &TypeTable::new(), &[]).unwrap()
+            graph.close(&program, &TypeTable::fixture(), &[]).unwrap()
         else {
             panic!()
         };
@@ -83,7 +83,7 @@ fn allocation_transfers_follow_new_slots_actuals_and_subscriptions() {
         parameters: vec![0, 1],
         ..Default::default()
     };
-    let types = TypeTable::new();
+    let types = TypeTable::fixture();
     let id = graph.frames.allocate(TemplateId::INIT);
     let object = graph.object();
     let base = id.local(code.parameters[0]);

@@ -11,6 +11,20 @@ use pliron::{
     r#type::{TypeHandle, Typed},
 };
 
+impl crate::RegisterTypes {
+    pub fn new(ctx: &Context) -> Self {
+        Self {
+            boolean: Ty::Bool.canonical(ctx),
+            integer: crate::integer_type(ctx, perry_abi::layout::numeric::Integer::I32).into(),
+            number: Ty::Number.canonical(ctx),
+            string: Ty::String.canonical(ctx),
+            bigint: Ty::BigInt.canonical(ctx),
+            dynamic: Ty::Json.canonical(ctx),
+            never: crate::NeverType::get(ctx).into(),
+        }
+    }
+}
+
 pub(super) trait ResultType: Copy {
     fn get(self, ctx: &Context) -> TypeHandle;
     fn matches(self, ctx: &Context, ty: TypeHandle) -> bool;

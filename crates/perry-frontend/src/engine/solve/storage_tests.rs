@@ -3,7 +3,7 @@ use super::{index::Evidence, tests::owner, *};
 #[test]
 fn incompatible_array_alternatives_leave_storage_unchanged() {
     let mut graph = Kernel::default();
-    let mut types = TypeTable::new();
+    let mut types = TypeTable::fixture();
     let [list, tuple, other] = [(); 3].map(|_| graph.object());
     let numbers = graph.element(list);
     let positional = graph.element(tuple);
@@ -34,7 +34,7 @@ fn incompatible_array_alternatives_leave_storage_unchanged() {
 #[test]
 fn merging_equal_layouts_resubscribes_readers_of_the_retired_location() {
     let mut graph = Kernel::default();
-    let types = TypeTable::new();
+    let types = TypeTable::fixture();
     let [earlier, left, right] = [(); 3].map(|_| graph.slot());
     graph.add(left, Value::scalar(Ty::NUMBER));
     assert_eq!(graph.read(right, owner(), &types), Evidence::Pending);
@@ -59,7 +59,7 @@ fn merging_equal_layouts_resubscribes_readers_of_the_retired_location() {
 
 #[test]
 fn nested_array_joins_reach_a_fixed_point_in_one_pass() {
-    let mut types = TypeTable::new();
+    let mut types = TypeTable::fixture();
     let mut graph = Kernel::default();
     let nested = types.array(Ty::NUMBER);
     let item = types.array(nested);
@@ -120,7 +120,7 @@ fn list_validation_uses_the_returned_alias_after_wrapper_writes() {
         let input =
             perry_input::prepare(&src, "lists.ts", &files, &wit, Some((&resolve, world))).unwrap();
         let ctx = Context::new();
-        let mut types = TypeTable::new();
+        let mut types = TypeTable::new(&ctx);
         let list = types.array(Ty::NUMBER);
         let mut program = Program::new(&ctx, &input.source.bodies, &mut types);
         let mut graph = Kernel::default();
@@ -137,7 +137,9 @@ fn list_validation_uses_the_returned_alias_after_wrapper_writes() {
         assert_eq!(results.len(), graph.frames.items.len());
         let out = &results[1];
         assert_eq!(out.result.access, Access::Validate(list));
-        assert!(matches!(out.result.storage,Storage::One(t,None) if t==list));
+        assert!(
+            matches!(out.result.storage,perry_mir::Carrier{present:Storage::One(t),absent:None} if t==list)
+        );
         assert_eq!(
             matches!(out.boundary, Some((_, Conversion::Identity))),
             direct,
@@ -176,7 +178,7 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
     let input =
         perry_input::prepare(src, "entries.ts", &files, &wit, Some((&resolve, world))).unwrap();
     let ctx = Context::new();
-    let mut types = TypeTable::new();
+    let mut types = TypeTable::new(&ctx);
     let mut program = Program::new(&ctx, &input.source.bodies, &mut types);
     let mut graph = Kernel::default();
     let roots = program
@@ -210,12 +212,17 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
         .unwrap();
     let argument = &results[declared].registers[0];
     assert_eq!(argument.access, Access::Guard(Ty::NUMBER));
-    assert!(matches!(argument.storage,Storage::One(t,None) if t==types.ty_slice(*params)[0]));
+    assert!(
+        matches!(argument.storage,perry_mir::Carrier{present:Storage::One(t),absent:None} if t==types.ty_slice(*params)[0])
+    );
     let read = &results[2];
     let optional = types.union(&[Ty::NULL, Ty::STRING]);
     assert_eq!(read.result.access, Access::Validate(optional));
     assert!(matches!(
         read.result.storage,
-        Storage::Scalar(perry_mir::Primitive::String, Some(crate::Absence::Null))
+        perry_mir::Carrier {
+            present: Storage::Typed(h),
+            absent: Some(crate::Absence::Null)
+        } if h==perry_mir::SignatureType::String.canonical(&ctx)
     ));
 }

@@ -15,7 +15,7 @@ mod tests {
     #[test]
     fn type_table_canonical_unions_and_joins() {
         let ctx = Context::new();
-        let mut table = TypeTable::new();
+        let mut table = TypeTable::new(&ctx);
 
         let u1 = table.union(&[Ty::STRING, Ty::NUMBER]);
         let u2 = table.union(&[Ty::NUMBER, Ty::STRING, Ty::NUMBER]);
@@ -52,8 +52,8 @@ mod tests {
             matches!(
                 table
                     .decide(table.alternatives(&ty), Need::Store, &[])
-                    .storage,
-                Storage::Composite(body, _) if matches!(*body, Body::Functions(_))
+                    .storage.present,
+                Storage::Composite(body) if matches!(*body, Body::Functions(_))
             )
         };
         assert!(function_set(nullable_fn));

@@ -95,7 +95,7 @@ thread_local! { static PAIRS: std::cell::Cell<usize> = const { std::cell::Cell::
 #[test]
 fn literal_comparison_stops_at_the_decisive_pair() {
     let ctx = Context::new();
-    let mut types = TypeTable::new();
+    let mut types = TypeTable::new(&ctx);
     let [a, b, c, d] = ["a", "b", "c", "d"].map(|s| types.literal(&ctx, s));
     let left = types.union(&[a, b]);
     let right = types.union(&[c, d]);

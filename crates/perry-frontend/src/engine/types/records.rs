@@ -22,7 +22,7 @@ pub(crate) struct Column {
 
 pub(crate) struct Record {
     pub(crate) fields: Vec<Column>,
-    rows: usize,
+    pub(crate) rows: usize,
 }
 
 impl Record {

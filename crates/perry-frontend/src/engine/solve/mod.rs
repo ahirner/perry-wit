@@ -73,7 +73,7 @@ pub(crate) fn analyze<'r>(
     witnesses: Vec<SourceWitness<'r>>,
 ) -> Result<crate::LoweredProgram<'r>> {
     let resources = source.resources;
-    let mut types = TypeTable::new();
+    let mut types = TypeTable::new(ctx);
     let mut program = Program::new(ctx, &source.bodies, &mut types);
     let mut graph = Kernel::default();
     let roots = program.seed(&mut graph, witnesses, resources)?;

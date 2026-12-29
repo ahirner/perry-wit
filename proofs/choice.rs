@@ -9,19 +9,19 @@ impl TypeTable {
         }
     }
     spec fn supported(&self,k:Class,s:Seq<Ty>)->bool {
-        let forms=s.map_values(|t:Ty|self.form(t));
         &&& k is Tagged || k is Callable || k is Record
         &&& forall |t| #[trigger] s.contains(t) ==> match self.form(t) {
             TyKind::Null|TyKind::Void|TyKind::Bottom|TyKind::Never=>true,
             TyKind::Object{index:None,..}=> k !is Callable,
             kind=>if k is Tagged { self.tag(t).is_some() } else { k is Callable && kind is Func },
         }
-        &&& k is Tagged ==> forall |p,q| #[trigger] forms.contains(TyKind::Object{props:p,index:None})
-            && #[trigger] forms.contains(TyKind::Object{props:q,index:None}) ==> p==q
     }
     spec fn collected(&self,k:Class,s:Seq<Ty>,r:Seq<PropertiesId>,c:Seq<Primitive>,f:Seq<FuncIdentity>)->bool {
         let forms=s.map_values(|t:Ty|self.form(t));
         &&& c.no_duplicates() && r.no_duplicates()
+        &&& k !is Tagged ==> c.len()==0
+        &&& k !is Callable ==> f.len()==0
+        &&& k is Callable ==> r.len()==0
         &&& forall |p| #[trigger] r.contains(p) ==> forms.contains(TyKind::Object{props:p,index:None})
         &&& forall |p| #[trigger] f.contains(p) ==> forms.contains(TyKind::Func(p))
         &&& forall |p| #[trigger] c.contains(p) ==> s.map_values(|t:Ty|self.tag(t)).contains(Some(p))
@@ -34,16 +34,14 @@ impl TypeTable {
         }
     }
     spec fn combination(&self,k:Class,s:Seq<Ty>,free:Seq<bool>,body:Body)->bool {
-        match body {
-            Body::Values(c,r)=>k is Tagged && self.collected(k,s,match r {Some(p)=>seq![p],None=>seq![]},c@,seq![]),
-            Body::Functions(f)=>k is Callable && self.collected(k,s,seq![],seq![],f@),
-            _=> k is Record && exists |r:Seq<PropertiesId>| #[trigger] self.collected(k,s,r,seq![],seq![]) &&
-                match body {
-                    Body::Record(v)=>self.product(r,v) && !self.distinct_tags(r,free),
-                    Body::Cases(c)=>c@.len()==r.len() && self.distinct_arms(r,c@,free),
-                    _=>false,
-                }
-        }
+        exists |r:Seq<PropertiesId>,c:Seq<Primitive>,f:Seq<FuncIdentity>|
+            #[trigger] self.collected(k,s,r,c,f) && match body {
+                Body::Functions(v)=>k is Callable && f==v@,
+                Body::Values(a,v)=>c==a@ && self.product(r,v) &&
+                    (k is Tagged || (k is Record && !self.distinct_tags(r,free))),
+                Body::Cases(a)=> k is Record &&
+                    a@.len()==r.len() && self.distinct_arms(r,a@,free),
+            }
     }
     pub(crate) open spec fn matches_set(self,a:Set<Ty>,need:Need,free:Seq<bool>,out:Decision)->bool {
         exists |s:Seq<Ty>| s.to_set()==a && #[trigger] self.decided(s,need,free,out)
@@ -56,18 +54,24 @@ impl TypeTable {
         let c=b.class;
         let r=b.refinement;
         let single=c !is Scalar && c !is Dynamic && c !is Open && c !is Callable && c !is Tagged && r.is_some();
-        let represents=|a:Option<crate::Absence>|v.present.is_some() && v.reads(Values{present:v.present,absent:a,missing:false});
         &&& self.envelope(s,v)
         &&& (out.access is Pending)==(v==Values::EMPTY && need !is Wit)
         &&& (out.access is Validate)==(need is Wit) && (need matches Need::Wit(t) ==> out.access==Access::Validate(t))
         &&& (out.access is Guard)==(need matches Need::Guest(t) && v!=Values::EMPTY && !self.accepts(t,s))
         &&& (out.access matches Access::Guard(t) ==> need==Need::Guest(t))
-        &&& match out.storage {
-            Storage::Empty(a)=>v.present.is_none() && v.reads(Values{present:None,absent:a,missing:false}),
-            Storage::General=>v.present.is_some() && c !is Scalar && !single && !self.supported(c,s),
-            Storage::Scalar(p,a)=>represents(a) && c==Class::Scalar(p),
-            Storage::One(t,a)=>represents(a) && single && r==Some(t.0),
-            Storage::Composite(body,a)=>represents(a) && !single && self.combination(c,s,free,*body)
+        &&& v.reads(Values{present:v.present,absent:out.storage.absent,missing:false})
+        &&& match out.storage.present {
+            Storage::Typed(h)=>{
+                let m=self.registers;
+                if v.present is None {h==m.never} else if let Class::Scalar(p)=c {
+                    h==match p {
+                        Primitive::Boolean=>m.boolean,Primitive::String=>m.string,Primitive::BigInt=>m.bigint,
+                        Primitive::Int32=>m.integer,Primitive::Number=>m.number,
+                    }
+                } else {!single && !self.supported(c,s) && h==m.dynamic}
+            },
+            Storage::One(t)=>v.present.is_some() && single && r==Some(t.0),
+            Storage::Composite(body)=>v.present.is_some() && !single && self.combination(c,s,free,*body)
         }
     }
 }

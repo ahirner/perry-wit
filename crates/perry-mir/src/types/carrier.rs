@@ -5,7 +5,7 @@ use std::{
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) struct Carrier<T> {
+pub struct Carrier<T> {
     pub present: T,
     pub absent: Option<Absence>,
 }
