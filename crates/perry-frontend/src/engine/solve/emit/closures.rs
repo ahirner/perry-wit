@@ -122,12 +122,12 @@ impl Closures {
         regs: &mut Registers,
         plan: &FramePlan,
         summary: &Summary,
-        template: TemplateId,
+        receiver: Option<(OriginId, TemplateId)>,
     ) -> Result<()> {
         if summary.environment.is_empty() {
             return Ok(());
         }
-        let origin = plan.receiver.ok_or_else(mismatch)?;
+        let (origin, template) = receiver.ok_or_else(mismatch)?;
         let schema = self.0.get(&origin).ok_or_else(mismatch)?;
         if schema.template != template
             || summary.parameters.first() != Some(&0)

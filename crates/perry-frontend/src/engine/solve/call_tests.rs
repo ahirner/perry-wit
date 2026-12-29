@@ -24,11 +24,10 @@ fn recursive_set_includes_each_back_edge_once() {
         };
         let template = TemplateId(1);
         let site = Call {
-            callee: template,
+            callee: Some(template),
             inputs: Inputs {
                 arguments: vec![0],
                 spread: None,
-                receiver: None,
                 result: 1,
             },
         };
@@ -39,11 +38,11 @@ fn recursive_set_includes_each_back_edge_once() {
         let ctx = Context::new();
         let types = TypeTable::new(&ctx);
         let layouts = crate::engine::layout::Layouts::new(&ctx);
-        let kernel::Closure::Specialized(plans) =
-            graph.inspect(&program, &types, layouts).unwrap().unwrap()
-        else {
-            panic!()
-        };
+        let image = graph
+            .close(&program, &types, &order(&program), layouts)
+            .unwrap()
+            .unwrap();
+        let plans = &image.plans;
         assert!(
             plans[0]
                 .registers
@@ -51,8 +50,8 @@ fn recursive_set_includes_each_back_edge_once() {
                 .all(|d| d.site.access == crate::engine::types::Access::Pending)
         );
         assert!(graph.wave().is_empty());
-        assert_eq!(graph.frames.targets.as_slice().len(), 1);
-        assert_eq!(graph.frames.targets[0].id, id);
+        assert_eq!(graph.frames.targets.len(), 1);
+        assert_eq!(graph.frames.targets[&(id.0, 0)], id);
         let code = &program[template.index()];
         let source = id.local(code.parameters[0]);
         let result = id.resolve(Place::Result);

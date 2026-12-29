@@ -119,7 +119,7 @@ pub(super) closed spec fn connected(a:Summary,b:Summary,l:Vars,c:Summary,d:Summa
     &&& c.effects@==a.effects@.push(Effect::Allocate(at,ty))
     &&& d==(Summary{links:d.links,environment:d.environment,..b})
     &&& d.environment@==b.environment@+keys.map_values(|k:LocalId|crate::body::Capture{outer:l[k].binding.slot,inner:n[k].binding.slot})
-    &&& c.links@==a.links@+keys.map_values(|k:LocalId|Link{address:Address::Captured(at,LocalIdx(k)),local:l[k].binding.slot,read:n[k].binding.uses.writes,write:true})
+    &&& c.links@==a.links@+keys.map_values(|k:LocalId|Link{address:Address::Enclose(at,LocalIdx(k),l[k].imported),local:l[k].binding.slot,read:n[k].binding.uses.writes,write:true})
     &&& d.links@==b.links@+keys.map_values(|k:LocalId|{
         let v=n[k].binding;
         Link{address:Address::Captured(b.parameters@[0],LocalIdx(k)),local:v.slot,read:v.uses.reads || v.uses.passes,write:v.uses.writes}
@@ -132,7 +132,7 @@ spec fn registered(x:Local,y:Local,n:Vars,keys:Keys,k:LocalId,allocation:u32,rep
         let uses=n[k].binding.uses;
         let obs=Observer{allocation,uses};
         let events=keys.filter(|i|i==k).map_values(|_|if x.imported {Event::Forward(uses)}else{Event::Observe(obs,repeat)});
-        &&& x.imported==y.imported && x.target==y.target && x.binding.slot==y.binding.slot && x.binding.scope==y.binding.scope
+        &&& x.imported==y.imported && x.binding.slot==y.binding.slot && x.binding.scope==y.binding.scope
         &&& forall |h| #[trigger] x.binding.records(h) ==> y.binding.records(h+events)
     }
 }

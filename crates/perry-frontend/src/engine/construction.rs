@@ -160,7 +160,7 @@ pub(super) trait Interner: Semantics {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out matches Ok(h) ==> Self::reserved(t,id,h)))]
     fn reserve(&mut self, t: &TypeTable, id: Child) -> Result<TypeHandle, Self::Error>;
-    fn invalid(&self) -> Self::Error;
+    fn invalid() -> Self::Error;
 }
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Product<'_> {
@@ -313,7 +313,7 @@ impl<I: Interner> Pool<I> {
         slots: usize,
     ) -> Result<Signature, I::Error> {
         if params.len() > slots {
-            return Err(self.raw.invalid());
+            return Err(I::invalid());
         }
         let params = self.handles(t, m, params, u32::MAX as u64 + 1)?;
         let result = self.resolve(t, m, Edge::Type(result), u32::MAX as u64 + 1)?;
@@ -345,19 +345,19 @@ impl<I: Interner> Pool<I> {
             Edge::Alternatives(xs) => xs,
             Edge::Allocation(id) => {
                 let Some(Some(Checked::Projected(b))) = m.get(&id.address()) else {
-                    return Err(self.raw.invalid());
+                    return Err(I::invalid());
                 };
                 let h = match self.local.get(&id.address()) {
                     Some(Visit::Done(h)) | Some(Visit::Forward(h)) => *h,
                     Some(Visit::Active) if matches!(&**b, Body::List(_)) => t.dynamic(),
-                    _ => return Err(self.raw.invalid()),
+                    _ => return Err(I::invalid()),
                 };
                 proof_decl! {I::link(t,id,m,h);}
                 return Ok(h);
             }
         };
         if depth == 0 {
-            return Err(self.raw.invalid());
+            return Err(I::invalid());
         }
         let d = t.decide(terms, Need::Store);
         let s = Shape::of(&d.storage.present);
@@ -442,7 +442,7 @@ impl<I: Interner> Pool<I> {
             proof_decl! { assert(stack =~= work@.push((id,finish))); }
             let k = id.address();
             let Some(Some(Checked::Projected(b))) = m.get(&k) else {
-                return Err(self.raw.invalid());
+                return Err(I::invalid());
             };
             let node = Shape::body(b, Some(m));
             if finish {
@@ -464,7 +464,7 @@ impl<I: Interner> Pool<I> {
                             let h = self.raw.reserve(t, id)?;
                             self.local.insert(k, Visit::Forward(h));
                         }
-                        _ => return Err(self.raw.invalid()),
+                        _ => return Err(I::invalid()),
                     }
                 }
             } else {
@@ -488,7 +488,7 @@ impl<I: Interner> Pool<I> {
         }
         match self.local.get(&root.address()) {
             Some(Visit::Done(h)) => Ok(*h),
-            _ => Err(self.raw.invalid()),
+            _ => Err(I::invalid()),
         }
     }
 }

@@ -1,17 +1,16 @@
 use super::{
     Idx, InstanceId, Slot,
     arithmetic::{Apply, Binary as Pair, Expression},
-    body::{Address, Call, Effect, Inputs, Link, Summary},
+    body::{Address, Effect, Inputs, Link, Summary},
     fact::{Datum, Fact, Use},
+    instances::Frames,
     member::{Key, Port},
     property::{Part, Property, Provenance, Value},
-    specialize::Frames,
 };
-use crate::engine::types::Aggregate;
 use crate::engine::{
     relation::OriginId,
-    relation::{Flow, Place, Register, UNDEFINED},
-    types::{Ty, TyKind, TypeTable},
+    relation::{Place, Register, UNDEFINED},
+    types::{Ty, TypeTable},
 };
 use std::collections::VecDeque;
 
@@ -111,13 +110,13 @@ impl Effect {
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires i<u32::MAX,ensures
         forall |f:Fact| #[trigger] self.primary(b,i as int,f) <==> out==Some(f),
-        out is None <==> self is Control || self is Invoke || self is CheckBinding || self is Callback,
+        out is None <==> self is Control || self is Invoke || self is CheckBinding,
         self matches Effect::Compute(e,r) ==> evaluates(out.unwrap(),b,e,r),
         self matches Effect::Counter(_,limit,r) ==> bounded(out.unwrap(),b,limit,r)
     ))]
     fn instantiate(self, b: InstanceId, i: usize) -> Option<Fact> {
         Some(match self {
-            Self::Control(_) | Self::Invoke(_) | Self::CheckBinding(_) | Self::Callback(_) => {
+            Self::Control(_) | Self::Invoke(_) | Self::CheckBinding(_) => {
                 return None;
             }
             Self::Callable(x, y) => Fact::Consume(b.local(x), Use::Callable(b.local(y))),
@@ -125,10 +124,9 @@ impl Effect {
                 proof_decl! {evaluate(b,e,out);}
                 Fact::calculate(b, e, out)
             }
-            Self::Advance(_, prior, next) => {
-                Fact::Consume(b.local(prior), Use::Copy(b.local(next)))
+            Self::Advance(_, x, y) | Self::Gather(_, x, y) => {
+                Fact::Consume(b.local(x), Use::Copy(b.local(y)))
             }
-            Self::Gather(_, input, tail) => Fact::Consume(b.local(input), Use::Copy(b.local(tail))),
             Self::Counter(_, k, r) => {
                 proof_decl! {propagate_index(b,k,r);}
                 Fact::Consume(b.local(k.1), Use::Unary(Apply::Counter(k.0), b.local(r)))
@@ -162,13 +160,6 @@ impl Default for Agenda {
 }
 
 impl Agenda {
-    #[cfg_attr(verus_keep_ghost,verus_spec(ensures
-        final(self).size()==old(self).size()+1,
-        generated(old(self)@,final(self)@,|z:Facts|z.contains(Fact::Consume(edge.source,Use::Copy(edge.target))))))]
-    fn copy(&mut self, edge: Flow<Slot>) {
-        self.push(Fact::Consume(edge.source, Use::Copy(edge.target)));
-    }
-
     #[cfg_attr(verus_keep_ghost, verus_spec(ensures
         final(self)@ == old(self)@.insert(f), final(self).pending@==old(self).pending@.push(f),
         generated(old(self)@,final(self)@,|z:Facts|z.contains(f))))]
@@ -190,29 +181,51 @@ impl Agenda {
 }
 
 impl Link {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==self.edge(owner,read)))]
-    fn bind(self, owner: InstanceId, read: bool) -> Fact {
-        let reg = owner.local(self.local);
-        match self.address {
-            Address::Module(id) => {
-                let home = Slot::module(id);
-                if read {
-                    Fact::Consume(home, Use::Copy(reg))
-                } else {
-                    Fact::Consume(reg, Use::Copy(home))
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires self.local<LOCAL_LIMIT,returns self.location(owner)))]
+    pub(super) fn cell(self, owner: InstanceId) -> Slot {
+        owner.binding(self.local)
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires self.local<LOCAL_LIMIT,
+        ensures generated(old(q)@,final(q)@,|z:Facts|self.path(owner,z)),
+        final(q).size()==old(q).size()+self.path_len()))]
+    fn connect(self, owner: InstanceId, q: &mut Agenda) {
+        let cell = self.cell(owner);
+        let (r, key, port) = match self.address {
+            Address::Module(_) => return,
+            Address::Captured(r, key) => (r, key, Port::Read(cell)),
+            Address::Enclose(r, key, forward) => {
+                if !forward {
+                    q.push(Fact::Publish(
+                        cell,
+                        Datum::Value(Value::dynamic(Provenance::Object(OriginId(cell.0)))),
+                    ));
                 }
+                (r, key, Port::Write(cell))
             }
-            Address::Captured(env, id) => {
-                let port = if read {
-                    Port::Read(reg)
-                } else {
-                    Port::Write(reg)
-                };
-                Fact::Consume(
-                    owner.local(env),
-                    Use::Select(Key::Capture(id), Part::Data, port),
-                )
-            }
+        };
+        q.push(Fact::Consume(
+            owner.local(r),
+            Use::Select(Key::Capture(key), Part::Data, port),
+        ));
+    }
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.local<LOCAL_LIMIT,ensures out==self.edge(owner,world,read)))]
+    fn bind(self, owner: InstanceId, world: OriginId, read: bool) -> Fact {
+        let reg = owner.local(self.local);
+        let port = if read {
+            Port::Read(reg)
+        } else {
+            Port::Write(reg)
+        };
+        match self.address {
+            Address::Module(id) => Fact::Site(super::member::Access {
+                object: super::member::Object::Local(world),
+                property: super::property::Selector::Capture(super::LocalIdx(id)),
+                port,
+            }),
+            Address::Captured(_, id) | Address::Enclose(_, id, _) => Fact::Consume(
+                self.cell(owner),
+                Use::Select(Key::Capture(id), Part::Data, port),
+            ),
         }
     }
 }
@@ -220,10 +233,10 @@ impl Link {
 impl Summary {
     #[cfg_attr(verus_keep_ghost, verus_spec(requires self.defined(), ensures
         final(q).size()==old(q).size()+self.seeds(self.effects@.len())+self.edges(self.links@.len()),
-        generated(old(q)@,final(q)@,|z:Facts|self.instantiated(owner,self.effects@.len(),z) && self.linked(owner,self.links@.len(),z)),
+        generated(old(q)@,final(q)@,|z:Facts|self.instantiated(owner,self.effects@.len(),z) && self.linked(owner,world,self.links@.len(),z)),
         forall |t:&TypeTable,z:Facts| final(q)@<=z && #[trigger] closed(t,z) ==> self.observes(owner,self.effects@.len(),z,t)
     ))]
-    pub(super) fn instantiate(&self, owner: InstanceId, q: &mut Agenda) {
+    pub(super) fn instantiate(&self, owner: InstanceId, world: OriginId, q: &mut Agenda) {
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             q.size()==old(q).size()+self.seeds(i as nat),generated(old(q)@,q@,|z:Facts|self.instantiated(owner,i as nat,z))
         ))]
@@ -245,16 +258,17 @@ impl Summary {
         }
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             q.size()==old(q).size()+self.seeds(self.effects@.len())+self.edges(i as nat),
-            generated(old(q)@,q@,|z:Facts|self.instantiated(owner,self.effects@.len(),z) && self.linked(owner,i as nat,z))
+            generated(old(q)@,q@,|z:Facts|self.instantiated(owner,self.effects@.len(),z) && self.linked(owner,world,i as nat,z))
         ))]
         for i in 0..self.links.len() {
             proof_decl! {broadcast use {Seq::<_>::lemma_take_succ_push,Seq::<_>::lemma_filter_push};}
             let link = self.links[i];
+            link.connect(owner, q);
             if link.read {
-                q.push(link.bind(owner, true));
+                q.push(link.bind(owner, world, true));
             }
             if link.write {
-                q.push(link.bind(owner, false));
+                q.push(link.bind(owner, world, false));
             }
         }
         proof_decl! {
@@ -269,7 +283,6 @@ pub(super) struct Invocation<'a> {
     pub(super) caller: InstanceId,
     pub(super) site: &'a Inputs,
     pub(super) template: super::TemplateId,
-    pub(super) target: InstanceId,
     pub(super) body: &'a Summary,
 }
 
@@ -280,6 +293,7 @@ pub(super) enum Actual {
     Spread(Register, usize),
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Invocation<'_> {
     #[cfg_attr(verus_keep_ghost,verus_spec(returns self.pending()))]
     pub(super) fn returns_promise(&self) -> bool {
@@ -310,53 +324,50 @@ impl Invocation<'_> {
         (param, actual)
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(ensures if repeated {
-        generated(old(q)@,final(q)@,|z:Facts|self.returns_to(z)) && final(q).size()==old(q).size()+1
-    } else {self.bound(*old(q),*final(q),self.length())}))]
-    pub(super) fn bind(&self, q: &mut Agenda, repeated: bool) {
-        use Place::*;
-        let src = self.caller;
-        let dst = self.target;
-        let call = self.site;
-        let pending = self.returns_promise();
-        if pending {
-            q.push(Fact::Publish(
-                src.local(call.result),
-                Datum::Value(Value::dynamic(Provenance::Open)),
-            ));
-        } else {
-            q.copy(dst.compose(Result, src, Local(call.result)));
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out@==self.exits(),final(args)@==self.inputs(self.length()),
+        final(q)@==self.promise(old(q)@)))]
+    pub(super) fn bind(&self, args: &mut Vec<(Register, Slot)>, q: &mut Agenda) -> [Slot; 3] {
+        let c = self.caller;
+        let s = self.site;
+        args.clear();
+        if let (Some(tail), Some(rest)) = (s.spread, self.body.rest) {
+            args.push((rest, c.local(tail)));
         }
-        if repeated {
-            return;
-        }
-        if pending {
-            q.copy(dst.compose(Result, src, Outside));
-            q.copy(dst.compose(Exception, src, Outside));
-        } else {
-            q.copy(dst.compose(Exception, src, Exception));
-        }
-        q.copy(dst.compose(Outside, src, Outside));
-        let receiver = match call.receiver {
-            Some(k) => Local(k),
-            None => Undefined,
-        };
-        q.copy(src.compose(receiver, dst, Receiver));
-        if let (Some(tail), Some(rest)) = (call.spread, self.body.rest) {
-            q.copy(src.compose(Local(tail), dst, Local(rest)));
-        }
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.bound(*old(q),*q,i as nat)))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant args@==self.inputs(i as nat)))]
         for i in 0..self.arity() {
-            let (formal, actual) = self.argument(i);
-            let input = match actual {
-                Actual::Value(r) => Local(r),
-                _ => Undefined,
+            proof_decl! {reveal_with_fuel(Invocation::inputs,2);}
+            let (r, arg) = self.argument(i);
+            let slot = match arg {
+                Actual::Value(k) => c.local(k),
+                _ => UNDEFINED,
             };
-            q.copy(src.compose(input, dst, Local(formal)));
-            if let Actual::Spread(seq, _) = actual {
-                q.copy(src.compose(Local(seq), dst, Local(formal)));
+            args.push((r, slot));
+            if let Actual::Spread(k, _) = arg {
+                args.push((r, c.local(k)));
             }
         }
+        let result = c.local(s.result);
+        let outside = c.resolve(Place::Outside);
+        if self.returns_promise() {
+            q.push(Fact::Publish(
+                result,
+                Datum::Value(Value::dynamic(Provenance::Open)),
+            ));
+            [outside; 3]
+        } else {
+            [result, c.resolve(Place::Exception), outside]
+        }
+    }
+}
+
+impl InstanceId {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out@==self.ports()))]
+    pub(super) fn outputs(self) -> [(Register, Slot); 3] {
+        [
+            (0, self.resolve(Place::Result)),
+            (1, self.resolve(Place::Exception)),
+            (2, self.resolve(Place::Outside)),
+        ]
     }
 }
 
@@ -368,94 +379,25 @@ pub(super) struct Dispatch<'a> {
 }
 
 impl<'a> Dispatch<'a> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires self.frames.known(self.code@),caller.0<self.frames.items@.len(),
-        j<self.summary(caller.0 as int).callbacks@.len(),target.0<self.frames.items@.len(),
-        returns self.via(caller.0 as int,j as int,target)))]
-    pub(super) fn callback(
-        &self,
-        caller: InstanceId,
-        j: usize,
-        target: InstanceId,
-    ) -> Invocation<'a> {
-        let owner = self.frames.items[caller.index()];
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self.ready(),self.resolved(),self.frames.valid_site(self.code@,owner.0 as int,j as int),
+        ensures out.1==self.at(owner.0 as int,j as int),out.0==self.frames.targets@[(owner.0,j)],out.0.0<self.frames.items@.len(),self.frames.active@[out.0.0 as int]))]
+    pub(super) fn invoke(&self, owner: InstanceId, j: usize) -> (InstanceId, Invocation<'a>) {
+        let target = *self
+            .frames
+            .targets
+            .get(&(owner.0, j))
+            .expect("resolved call");
+        let body = &self.code[self.frames.items[owner.index()].index()];
         let template = self.frames.items[target.index()];
-        Invocation {
-            adapter: self.code[owner.index()].adapter,
-            caller,
-            site: &self.code[owner.index()].callbacks[j],
-            template,
+        (
             target,
-            body: &self.code[template.index()],
-        }
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self.ready(),self.frames.valid_site(self.code@,owner.0 as int,j as int),
-        first==self.frames.offset(self.code@,owner.0 as int),*site==self.summary(owner.0 as int).calls@[j as int],
-        ensures out==self.at(owner.0 as int,j as int),out.target.0<self.frames.items@.len()))]
-    pub(super) fn invoke(
-        &self,
-        owner: InstanceId,
-        first: usize,
-        j: usize,
-        site: &'a Call,
-    ) -> Invocation<'a> {
-        proof_decl! {
-            let ghost (m,b)=choose |m:Seq<bool>,b| #[trigger] self.frames.expanded(self.code@,m,b,self.frames.items@.len() as int,0) && crate::sharing::justified(self.code@,m);
-            assert(self.frames.routes(self.code@,m,b,owner.0 as int,j as int));
-        }
-        let target = self.frames.targets[first + j].id;
-        Invocation {
-            adapter: self.code[self.frames.items[owner.index()].index()].adapter,
-            caller: owner,
-            site: &site.inputs,
-            template: site.callee,
-            target,
-            body: &self.code[site.callee.index()],
-        }
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires self.ready(),begin<=self.frames.items@.len(),first==self.frames.offset(self.code@,begin as int),ensures self.submitted(*old(q),*final(q),begin as int)))]
-    pub(super) fn submit(&self, q: &mut Agenda, begin: usize, mut first: usize) {
-        q.push(Fact::Publish(
-            UNDEFINED,
-            Datum::Value(Value::scalar(Ty::VOID)),
-        ));
-        proof_decl! { let ghost start=q@; self.frames.isolate(self.code@); }
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.batch(start,q@,begin as int,i as nat),first==self.frames.offset(self.code@,i as int)))]
-        for i in begin..self.frames.items.len() {
-            let owner = InstanceId(i as u32);
-            let template = self.frames.items[i];
-            let body = &self.code[template.index()];
-            proof_decl! { let ghost prev=q@; }
-            body.instantiate(owner, q);
-            if matches!(body.contract, Some(c) if matches!(self.types.kind(c.result),TyKind::Fixed(Aggregate::Array(_))))
-            {
-                q.push(Fact::Consume(
-                    owner.resolve(Place::Result),
-                    Use::Select(
-                        Key::Fixed(Property::Element),
-                        Part::Data,
-                        Port::Read(owner.elements()),
-                    ),
-                ));
-            }
-            #[cfg_attr(verus_keep_ghost,verus_spec(invariant generated(prev,q@,|z:Facts|self.includes(i as int,j as nat,z))))]
-            for j in 0..body.calls.len() {
-                let call = self.invoke(owner, first, j, &body.calls[j]);
-                let route = self.frames.targets[first + j].route;
-                proof_decl! {
-                    if let super::specialize::Route::Repeat(at) = route {
-                        let ghost (m,b)=choose |m:Seq<bool>,b| #[trigger] self.frames.expanded(self.code@,m,b,self.frames.items@.len() as int,0) && crate::sharing::justified(self.code@,m);
-                        assert(self.frames.routes(self.code@,m,b,i as int,j as int));
-                        let ghost previous=self.at(i as int,at as int);
-                        assert forall |z:Facts| #[trigger] self.includes(i as int,j as nat,z)
-                            implies call.bundle(call.length(),z) by {assert(previous.connects(previous.length(),z));}
-                    }
-                }
-                call.bind(q, matches!(route, super::specialize::Route::Repeat(_)));
-            }
-            proof_decl! { self.frames.next(self.code@,i as int); }
-            first += body.calls.len();
-        }
+            Invocation {
+                adapter: body.adapter,
+                caller: owner,
+                site: &body.calls[j].inputs,
+                template,
+                body: &self.code[template.index()],
+            },
+        )
     }
 }

@@ -81,15 +81,30 @@ impl Branch {
 impl FramePlan {
     pub(super) open spec fn aligned(self,d:&Dispatch)->bool {
         let i=self.owner.0 as int;
-        &&& i<d.frames.items@.len() && self.first==d.frames.offset(d.code@,i)
+        &&& i<d.frames.items@.len() && d.frames.active@[i]
         &&& d.summary(i).requests@.len()==self.registers@.len()
         &&& forall |j:int| 0<=j<self.registers@.len() ==> (#[trigger] self.registers@[j]).addressing.valid()
     }
 }
+
+use crate::transfer::Bodies;
+impl Bodies {
+    pub(super) open spec fn has(self,id:InstanceId)->bool {
+        id.0 < self.positions@.len() && self.positions@[id.0 as int]<self.plans@.len()
+    }
+    pub(super) open spec fn chosen(self,id:InstanceId)->FramePlan {
+        self.plans@[self.positions@[id.0 as int] as int]
+    }
+}
 impl Dispatch<'_> {
-    pub(super) open spec fn planned(self,xs:Seq<FramePlan>)->bool {
-        xs.len()==self.frames.items@.len() && forall |i:int| 0<=i<xs.len() ==>
-            (#[trigger] xs[i]).owner.0==i && xs[i].aligned(&self)
+    pub(super) open spec fn planned(self,xs:Bodies)->bool {
+        &&& xs.positions@.len()==self.frames.items@.len()
+        &&& forall |i:int| 0<=i<xs.plans@.len() ==> {
+            let b=#[trigger] xs.plans@[i];
+            b.aligned(&self) && xs.positions@[b.owner.0 as int]==i
+        }
+        &&& forall |id:InstanceId| #![trigger xs.has(id)] #![trigger xs.chosen(id)] id.0<self.frames.items@.len() && self.frames.active@[id.0 as int] ==>
+            xs.has(id) && self.frames.items@[xs.chosen(id).owner.0 as int]==self.frames.items@[id.0 as int]
     }
 }
 pub(super) trait Observation: Sized { spec fn term(self)->Term; }
@@ -116,7 +131,7 @@ impl Applied<'_> {
     pub(super) closed spec fn delivers(self,term:Term)->bool {
         let a=self.call.body.asynchronous;
         forall |outcome:Result<crate::conversion::Source,u64>|
-            #[trigger] term.observe(self.call.target,self.callee.result.storage,a,outcome)==
+            #[trigger] term.observe(self.callee.owner,self.callee.result.storage,a,outcome)==
             if self.call.pending() {Arrival::Promise(outcome)} else {Arrival::Ready(outcome)}
     }
 
@@ -134,7 +149,7 @@ impl Applied<'_> {
     }
 
     pub(super) closed spec fn valid(self)->bool {
-        &&& self.caller.owner==self.call.caller && self.callee.owner==self.call.target
+        &&& self.caller.owner==self.call.caller
         &&& self.call.site.defined(self.caller.registers@.len()) && self.call.body.defined()
         &&& self.call.body.requests@.len()==self.callee.registers@.len()
     }
@@ -148,12 +163,22 @@ impl Applied<'_> {
     }
 }
 impl<'a> Instructions<'a> {
-    pub(super) closed spec fn starts(self,d:&Dispatch,xs:&[FramePlan],owner:InstanceId)->bool {
-        self.pc==0 && self.dispatch==*d && self.plans==xs && *self.plan==xs@[owner.0 as int] && *self.source==d.summary(owner.0 as int)
+    pub(super) closed spec fn opens(self,out:Option<(OriginId,crate::TemplateId)>)->bool {
+        let f=*self.dispatch.frames;
+        let x=self.plan.receiver;
+        let home=match x {Some(o) if o.0.0==u32::MAX=>if o.0.1<f.origins@.len(){Some(f.origins@[o.0.1 as int])}else{None},_=>x};
+        match home {
+            Some(OriginId((i,pc))) if self.plans.has(InstanceId(i))=>
+                out==Some((OriginId((self.plans.chosen(InstanceId(i)).owner.0,pc)), f.items@[self.plan.owner.0 as int])),
+            _=>out is None,
+        }
+    }
+    pub(super) closed spec fn starts(self,d:&Dispatch,xs:&Bodies,owner:InstanceId)->bool {
+        self.pc==0 && self.dispatch==*d && self.plans==xs && *self.plan==xs.chosen(owner) && *self.source==d.summary(owner.0 as int)
     }
     pub(super) closed spec fn valid(self)->bool {
-        self.dispatch.ready() && self.dispatch.resolved() && self.dispatch.planned(self.plans@) && self.plan.owner.0<self.plans@.len() &&
-        *self.plan==self.plans@[self.plan.owner.0 as int] && self.pc<=self.source.effects@.len() &&
+        self.dispatch.ready() && self.dispatch.resolved() && self.dispatch.planned(*self.plans) && self.plans.has(self.plan.owner) &&
+        *self.plan==self.plans.chosen(self.plan.owner) && self.plan.aligned(&self.dispatch) && self.pc<=self.source.effects@.len() &&
         *self.source==self.dispatch.summary(self.plan.owner.0 as int)
     }
     pub(super) closed spec fn advances<L:Layouts>(self,z:Self,l:L,out:Option<(u32,Instruction<'a>)>)->bool {
@@ -163,13 +188,15 @@ impl<'a> Instructions<'a> {
             Some((i,op))=>i==self.pc && z.pc==i+1 && match op {
                 Effect::Access(q)=>self.source.effects@[i as int] matches Effect::Access(m) && self.plan.addresses(self.dispatch.types,m,q),
                 Effect::Invoke(call)=> (match self.source.effects@[i as int] {
-                    Effect::Invoke(j)=>call.call==self.dispatch.at(self.plan.owner.0 as int,j as int),
-                    Effect::Callback(j)=>call.call==self.dispatch.via(self.plan.owner.0 as int,j as int,self.dispatch.frames.callbacks@[(self.plan.owner.0,j)]),
+                    Effect::Invoke(j)=>{
+                        let request=self.dispatch.at(self.plan.owner.0 as int,j as int);
+                        let chosen=self.plans.chosen(self.dispatch.frames.targets@[(self.plan.owner.0,j)]);
+                        *call.callee==chosen && call.call==request
+                    },
                     _=>false,
                 }) && call.valid() && call.caller==self.plan && call.call.adapter==self.source.adapter &&
-                    call.types==self.dispatch.types && *call.callee==self.plans@[call.call.target.0 as int],
+                    call.types==self.dispatch.types,
                 Effect::Callable(x,y)=>self.source.effects@[i as int]==Effect::Callable(x,y),
-                Effect::Callback(_)=>false,
                 Effect::CheckBinding(r)=>self.source.effects@[i as int]==Effect::CheckBinding(r),
                 Effect::Control(b)=>self.source.effects@[i as int]==Effect::Control(b),
                 Effect::Gather(p,x,y)=>self.source.effects@[i as int]==Effect::Gather(p,x,y),

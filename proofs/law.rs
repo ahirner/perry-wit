@@ -208,4 +208,20 @@ pub broadcast proof fn extend<T>(s:Seq<T>, x:T, p:spec_fn(T)->bool)
         if i<s.len() {assert(p(s[i]));}
     }
 }
+
+pub open spec fn agrees<O,V>(x:spec_fn(O)->V,y:spec_fn(O)->V,allowed:ISet<O>)->bool {
+    forall |o:O| allowed.contains(o) ==> #[trigger] x(o)==#[trigger] y(o)
+}
+
+/// An operation can forget any observations that its continuations cannot ask for.
+pub proof fn restrict<O,P,V>(x:spec_fn(O)->V,y:spec_fn(O)->V,a:ISet<O>,b:ISet<P>,ask:spec_fn(P)->O)
+    requires agrees(x,y,a), forall |p:P| b.contains(p) ==> a.contains(#[trigger] ask(p))
+    ensures agrees(|p:P|x(ask(p)),|p:P|y(ask(p)),b)
+{}
+pub proof fn suffix<A,V>(x:spec_fn(Seq<A>)->V,y:spec_fn(Seq<A>)->V,a:A)
+    requires x==y
+    ensures x(seq![])==y(seq![]), forall |w:Seq<A>| #[trigger] x(seq![a]+w)==#[trigger] y(seq![a]+w)
+{
+    restrict(x,y,ISet::full(),ISet::full(),|s:Seq<A>|seq![a]+s);
+}
 }

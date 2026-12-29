@@ -48,9 +48,7 @@ impl Addressing {
         ))]
         for i in 0..props.len() {
             let k = props[i].name.index() as u32;
-            if !props[i].optional || !names.contains_key(&k) {
-                names.insert(k, !props[i].optional);
-            }
+            *names.entry(k).or_insert(false) |= !props[i].optional;
         }
         let set = Rc::new(names);
         dirs.insert(key, set.clone());
@@ -143,7 +141,6 @@ pub(super) enum Conversion {
 pub(super) struct FramePlan {
     pub(super) receiver: Option<crate::engine::relation::OriginId>,
     pub(super) owner: InstanceId,
-    pub(super) first: usize,
     pub(super) registers: Vec<RegisterPlan>,
     pub(super) captures: Vec<perry_mir::capture::Capture>,
     pub(super) result: Instruction<Ty, Slot, ()>,

@@ -19,25 +19,18 @@ impl Node {
             None=>if self.data is Object {arm} else {None},
         }}
     }
-    pub open spec fn accepts(self,arm:Option<Arm>)->bool {
-        if self.optional && self.absent() {true} else {match self.shape {
-            Shape::Atom(k)=>match self.data {Data::Atom(t,_) => k==t,_=>false},
-            Shape::Record=>self.data==Data::Object,
-            Shape::List|Shape::Tuple=>self.data==Data::Array(self.width),
-            Shape::Variant=>self.selected(arm).is_some(),
-            Shape::Unsupported=>false,
+    pub open spec fn observe(self,arm:Option<Arm>)->Option<Cell> {
+        if self.optional && self.absent() {Some(Cell::None)} else {match self.shape {
+            Shape::Atom(k)=>match self.data {Data::Atom(t,x) if t==k=>Some(Cell::Bits(x)),_=>None},
+            Shape::Record if self.data==Data::Object=>Some(Cell::Record),
+            Shape::List if self.data==Data::Array(self.width)=>Some(Cell::List),
+            Shape::Tuple if self.data==Data::Array(self.width)=>Some(Cell::Tuple),
+            Shape::Variant=>match self.selected(arm) {Some(a)=>Some(Cell::Case(a)),None=>None},
+            _=>None,
         }}
     }
-    pub open spec fn reads(self,arm:Option<Arm>,h:Cell)->bool {
-        match h {
-            Cell::None=>self.absent() && self.optional,
-            Cell::Bits(x)=>match self.shape {Shape::Atom(k)=>self.data==Data::Atom(k,x),_=>false},
-            Cell::Record=>self.data==Data::Object && self.shape is Record,
-            Cell::Tuple=>self.shape is Tuple && self.data==Data::Array(self.width),
-            Cell::List=>self.shape is List && self.data==Data::Array(self.width),
-            Cell::Case(a)=>self.shape is Variant && self.selected(arm)==Some(a),
-        }
-    }
+    pub open spec fn accepts(self,arm:Option<Arm>)->bool { self.observe(arm).is_some() }
+    pub open spec fn reads(self,arm:Option<Arm>,h:Cell)->bool { self.observe(arm)==Some(h) }
 }
 impl Key {
     pub open spec fn position(self)->u32 {

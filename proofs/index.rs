@@ -53,8 +53,8 @@ impl Access {
     spec fn class(self,t:&TypeTable)->Option<Selector> {
         use Property::*;
         let key=match self.property {
-            Selector::Member(_,k) | Selector::Own(_,k) | Selector::Has(k)
-            | Selector::Absent(k) | Selector::Reconfigured(k) => Some(k),
+            Selector::Member(_,k) | Selector::Has(k)
+            | Selector::Absent(k) => Some(k),
             _=>None,
         };
         match key {
@@ -115,13 +115,15 @@ pub(super) open spec fn arm(f:Fact)->Ty {
     match f { Fact::Publish(_,Datum::Value(v))=>v.ty, _=>Ty::NEVER }
 }
 impl Evidence {
-    pub(super) open spec fn primitive(self,t:&TypeTable)->bool {
-        self matches Evidence::One(Value{ty,origin:Provenance::Scalar|Provenance::Key(_)}) &&
-            matches!(t.form(ty),TyKind::BooleanLiteral(_)|TyKind::NumberLiteral(_)|TyKind::Literal(_)|TyKind::Scalar(_)|TyKind::Void|TyKind::Null)
-    }
-    pub(super) open spec fn names(self,t:&TypeTable,k:crate::TemplateId)->bool {
+    pub(super) open spec fn callable(self,t:&TypeTable)->Option<crate::TemplateId> {
         use crate::FuncIdentity::*;
-        self matches Evidence::One(v) && (t.form(v.ty)==TyKind::Func(Capturing(k)) || t.form(v.ty)==TyKind::Func(Fresh(k)))
+        match self {
+            Evidence::One(v)=>match t.form(v.ty) {
+                TyKind::Func(Capturing(k)|Fresh(k))=>Some(k),
+                _=>None,
+            },
+            _=>None,
+        }
     }
 }
 pub(super) open spec fn evidence(v:Row)->Evidence {
@@ -132,7 +134,7 @@ pub(super) open spec fn evidence(v:Row)->Evidence {
 /// A slot can only keep native references to objects whose entire write graph is consistent.
 type Policy=Keep<Node>;
 /// Publication and mutation create the two directions of the same ownership graph.
-spec fn dependency(f:Fact)->Option<Node> {
+pub(super) closed spec fn dependency(f:Fact)->Option<Node> {
     match f {
         Fact::Publish(_,Datum::Value(v))=>match crate::member::identity(v) {Some(o)=>Some(Node::Object(o)),None=>None},
         Fact::Site(w) if w.port is Write=>Some(Node::Slot(w.at())),
@@ -142,7 +144,7 @@ spec fn dependency(f:Fact)->Option<Node> {
 spec fn visible(n:Node,returns:bool)->bool {
     use crate::relation::Place;
     match n {
-        Node::Object(o)=>o is Exposed,
+        Node::Object(o)=>o is Exposed || (o matches Object::Local(a) && a.0.1==u32::MAX),
         Node::Slot(i)=>{
             let env=InstanceId(i.0.0).env();
             (i.0.0<u32::MAX && i==Slot::module(i.0.0)) || returns && i==env(Place::Result) || i==env(Place::Exception) || i==env(Place::Outside)
@@ -404,9 +406,9 @@ spec fn linked(p:Row,t:&TypeTable,s:Storage,c:Child)->bool {
 pub(super) open spec fn safe(log:Row,i:Slot,t:&TypeTable,storage:Storage)->bool {
     storage matches Storage::Fixed(s) ==> published(log,i).all(|a:Fact| valid_origin(log,a,t,s))
 }
-pub(super) broadcast proof fn unrelated(p:Row,a:Fact,i:Slot)
-    requires !(a matches Fact::Publish(k,_) && k==i)
-    ensures #[trigger] published(p.push(a),i)==published(p,i)
+pub(super) broadcast proof fn unrelated(p:Row,a:Fact,i:Node)
+    requires owner(a)!=Some(i)
+    ensures #[trigger] history(p.push(a),i)==history(p,i)
 {}
 pub(super) open spec fn published(log:Row,i:Slot)->Row {
     history(log,Node::Slot(i))
@@ -428,7 +430,7 @@ pub(super) open spec fn fits(t:&TypeTable,shape:Aggregate,selector:Selector,valu
 pub(super) closed spec fn permits(log:Row,o:Object,t:&TypeTable,shape:Aggregate)->bool {
     writes(log,o).all(|w:Write| fits(t,shape,w.0,values(t,w.1)))
 }
-spec fn owner(f:Fact)->Option<Node> {
+pub(super) open spec fn owner(f:Fact)->Option<Node> {
     match f {
         Fact::Publish(i,_)=>Some(Node::Slot(i)),
         Fact::Site(w) if w.port is Write=>Some(Node::Object(w.object)),
@@ -532,6 +534,7 @@ impl Index {
         &&& forall |c:Checks,t:&TypeTable| #[trigger] c.current(self,t) ==> c.current(y,t)
         &&& forall |c:Lifetimes,t:&TypeTable| #[trigger] c.valid(self,t) ==> c.valid(y,t)
     }
+    pub(super) proof fn finite(self,t:&TypeTable) requires self.valid(t) ensures self@.len()<=usize::MAX {reveal(indexed);}
     pub(super) closed spec fn valid(self,t:&TypeTable)->bool {
         crate::root::current(&self.fields,t) && self@.no_duplicates() && hash_map_inv(&self.positions) && indexed(self@,self.positions@,t)
     }
@@ -610,4 +613,10 @@ impl Fact {
         }
     }
 }
+}
+
+verus! {
+pub(super) broadcast proof fn distinct(x:Node,y:Node)
+    ensures #[trigger] x.bucket()==#[trigger] y.bucket() ==> x==y
+{}
 }

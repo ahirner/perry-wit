@@ -2,14 +2,13 @@ use super::{HashMap, LocalId, TemplateId, Ty, Value, member::Member};
 use crate::engine::relation::{Place, Register};
 
 pub(super) struct Call {
-    pub(super) callee: TemplateId,
+    pub(super) callee: Option<TemplateId>,
     pub(super) inputs: Inputs,
 }
 
 pub(super) struct Inputs {
     pub(super) arguments: Vec<Register>,
     pub(super) spread: Option<Register>,
-    pub(super) receiver: Option<Register>,
     pub(super) result: Register,
 }
 
@@ -19,7 +18,6 @@ pub(super) enum Effect<M = Member, C = usize, D = Place, E = super::arithmetic::
     Control(Branch),
     CheckBinding(Register),
     Invoke(C),
-    Callback(usize),
     Callable(Register, Register),
     Copy(Register, D),
     Counter(Register, Limit, Register),
@@ -65,6 +63,7 @@ pub(super) enum Branch {
 pub(super) enum Address {
     Module(LocalId),
     Captured(Register, super::LocalIdx),
+    Enclose(Register, super::LocalIdx, bool),
 }
 
 #[derive(Clone, Copy)]
@@ -97,5 +96,4 @@ pub(super) struct Summary {
     pub(super) locals: HashMap<LocalId, Register>,
     pub(super) effects: Vec<Effect>,
     pub(super) calls: Vec<Call>,
-    pub(super) callbacks: Vec<Inputs>,
 }

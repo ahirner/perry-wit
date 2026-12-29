@@ -47,7 +47,7 @@ impl<'a> Layouts<'a> {
 impl Interner for Layouts<'_> {
     type Error = Diagnostic;
 
-    fn invalid(&self) -> Diagnostic {
+    fn invalid() -> Diagnostic {
         Diagnostic::internal("inconsistent layout dependencies")
     }
 

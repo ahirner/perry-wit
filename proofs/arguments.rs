@@ -51,7 +51,7 @@ impl Summary {
             let (xs,es)=expansion(t,p,r as nat);
             &&& r<LOCAL_LIMIT && xs.len()==r && p.len()<=r && self.requests@==xs.push(Ty::OPEN)
             &&& self.calls@.len()==1 && self.calls@[0].inputs.arguments@==positions(p.len(),p.len())
-            &&& self.calls@[0]==(Call{callee,inputs:Inputs{spread:None,receiver:None,result:r,..self.calls@[0].inputs}})
+            &&& self.calls@[0]==(Call{callee:Some(callee),inputs:Inputs{spread:None,result:r,..self.calls@[0].inputs}})
             &&& self.effects@==es.push(Effect::Invoke(0)).push(Effect::Copy(r,Place::Result))
         } else {
             exists |i:nat| i<=LOCAL_LIMIT && {

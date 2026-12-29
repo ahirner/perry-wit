@@ -46,7 +46,9 @@ fn merging_equal_layouts_resubscribes_readers_of_the_retired_location() {
     assert_eq!(graph.wave(), [Reader(owner(), 0)]);
     assert!(graph.values(right).contains(&Value::scalar(Ty::VOID)));
     let callback = Reader(InstanceId(0), 1);
-    graph.rows.subscribe(right, callback, &types);
+    graph
+        .rows
+        .subscribe(index::Node::Slot(right), callback, &types);
     graph.add(earlier, Value::scalar(Ty::STRING));
     graph.edge(earlier, left);
     let wave = graph.wave();
@@ -127,11 +129,10 @@ fn list_validation_uses_the_returned_alias_after_wrapper_writes() {
         let roots = program
             .seed(&mut graph.frames, input.exports, input.source.resources)
             .unwrap();
-        let kernel::Closure::Specialized(results) = program.inspect(&mut graph).unwrap() else {
-            panic!()
-        };
+        let image = program.inspect(&mut graph).unwrap().unwrap();
+        let results = &image.plans;
         assert_eq!(roots.len(), 1);
-        assert_eq!(results.len(), graph.frames.items.len());
+        assert_eq!(results.len(), 5);
         let out = &results[1];
         assert_eq!(out.result.route, Route::Validate(list));
         let (wire, _) = out.boundary.as_ref().unwrap();
@@ -259,9 +260,8 @@ fn literal_storage_follows_the_writes_on_each_returned_object() {
     let roots = program
         .seed(&mut graph.frames, input.exports, input.source.resources)
         .unwrap();
-    let kernel::Closure::Specialized(frames) = program.inspect(&mut graph).unwrap() else {
-        panic!()
-    };
+    let image = program.inspect(&mut graph).unwrap().unwrap();
+    let frames = &image.plans;
     assert_eq!(roots.len(), 13);
     let direct = frames[1].result.storage;
     let maybe = frames[13].result.storage;
@@ -360,9 +360,8 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
     let roots = program
         .seed(&mut graph.frames, input.exports, input.source.resources)
         .unwrap();
-    let kernel::Closure::Specialized(results) = program.inspect(&mut graph).unwrap() else {
-        panic!()
-    };
+    let image = program.inspect(&mut graph).unwrap().unwrap();
+    let results = &image.plans;
     assert_eq!(roots.len(), 6);
     assert!(matches!(
         results[6].boundary,
@@ -404,11 +403,10 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
         panic!()
     };
     assert_eq!(record.result.route, Route::Validate(ty));
-    let declared = graph
-        .frames
-        .items
+    let declared = results
         .iter()
-        .position(|&id| {
+        .position(|f| {
+            let id = graph.frames.items[f.owner.index()];
             program
                 .index
                 .pending(id.index())
@@ -439,14 +437,14 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
         types: program.types,
         code: &program.code,
     };
-    let mut stream = issue::Instructions::new(dispatch, &results, results[declared].owner);
+    let mut stream = issue::Instructions::new(dispatch, &image, results[declared].owner);
     let mut calls = Vec::new();
     let mut reads = Vec::new();
     while let Some((_, op)) = stream.next(&ctx) {
         match op {
             body::Effect::Access(m) => reads.push(m),
             body::Effect::Invoke(invocation) => {
-                let (call, target) = (invocation.call.site, invocation.call.target);
+                let (call, target) = (invocation.call.site, invocation.callee.owner);
                 assert_eq!(graph.frames.items[target.index()], invocation.call.template);
                 calls.push((
                     program.index.view(invocation.call.template).name,
@@ -515,7 +513,8 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
         .rows
         .plan(&dispatch, crate::engine::layout::Layouts::new(&ctx))
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .plans;
     assert!(matches!(
         updated[envelope.index()].boundary,
         Some((_, Conversion::Adapt))
@@ -607,28 +606,23 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
     let mut program = Program::new(&ctx, &input.source.bodies, &mut types);
     let mut graph = Kernel::default();
     program.enter(&mut graph.frames, TemplateId::INIT).unwrap();
-    let kernel::Closure::Specialized(frames) = program.inspect(&mut graph).unwrap() else {
-        panic!()
-    };
+    let image = program.inspect(&mut graph).unwrap().unwrap();
+    let frames = &image.plans;
     let find = |name: &str| {
-        let i = graph
-            .frames
-            .items
+        let i = frames
             .iter()
-            .position(|&id| program.index.view(id).name == name)
+            .position(|f| program.index.view(graph.frames.items[f.owner.index()]).name == name)
             .unwrap();
-        let body = &program.code[graph.frames.items[i].index()];
+        let body = &program.code[graph.frames.items[frames[i].owner.index()].index()];
         assert_eq!(frames[i].captures.len(), 1, "{name}");
         let c = frames[i].captures[0];
         let b = &body.bindings[0];
         assert_eq!(c.slot, b.slot);
         (c, b)
     };
-    let index = graph
-        .frames
-        .items
+    let index = frames
         .iter()
-        .position(|&id| program.index.view(id).name == "two")
+        .position(|f| program.index.view(graph.frames.items[f.owner.index()]).name == "two")
         .unwrap();
     let [i, j] = frames[index].captures.as_slice() else {
         panic!("both loop bindings must be visible")
@@ -672,7 +666,7 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
             .find(|f| program.index.view(graph.frames.items[f.owner.index()]).name == name)
             .unwrap()
     };
-    let mut steps = issue::Instructions::new(dispatch, &frames, frame("loop").owner);
+    let mut steps = issue::Instructions::new(dispatch, &image, frame("loop").owner);
     let mut order = Vec::new();
     while let Some((_, instruction)) = steps.next(&ctx) {
         use body::{Branch, Effect};
@@ -682,7 +676,7 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
             }
             Effect::Control(Branch::Continue(_)) => order.push("continue"),
             Effect::Invoke(invocation) => {
-                let target = invocation.call.target;
+                let target = invocation.callee.owner;
                 assert_eq!(graph.frames.items[target.index()], invocation.call.template);
                 order.push("increment");
             }
@@ -691,7 +685,7 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
         }
     }
     assert_eq!(order, ["carry", "increment", "continue", "carry", "step"]);
-    let mut steps = issue::Instructions::new(dispatch, &frames, frame("two").owner);
+    let mut steps = issue::Instructions::new(dispatch, &image, frame("two").owner);
     let mut carried = Vec::new();
     while let Some((_, op)) = steps.next(&ctx) {
         let body::Effect::Control(branch) = op else {
@@ -715,14 +709,12 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
     let property = property::Selector::Member(property::Part::Data, property::Property::Any);
     let mut changed = Vec::new();
     for name in ["local", "pair"] {
-        let i = graph
-            .frames
-            .items
+        let i = frames
             .iter()
-            .position(|&id| program.index.view(id).name == name)
+            .position(|f| program.index.view(graph.frames.items[f.owner.index()]).name == name)
             .unwrap();
         let owner = frames[i].owner;
-        let summary = &program.code[graph.frames.items[i].index()];
+        let summary = &program.code[graph.frames.items[owner.index()].index()];
         let observer = summary.bindings[0].observers[1];
         let body::Effect::Allocate(read, _) = summary.effects[observer.allocation as usize] else {
             panic!()
@@ -740,7 +732,7 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
         code: &program.code,
     };
     let layouts = crate::engine::layout::Layouts::new(&ctx);
-    let updated = graph.rows.plan(&dispatch, layouts).unwrap().unwrap();
+    let updated = graph.rows.plan(&dispatch, layouts).unwrap().unwrap().plans;
     for (i, (a, b)) in frames.iter().zip(&updated).enumerate() {
         if changed.contains(&i) {
             assert_eq!(b.captures[0].mode, Mode::Shared);
@@ -776,11 +768,11 @@ fn recursive_records_share_forward_handles_only_with_their_own_aliases() {
     code.effects.push(body::Effect::Copy(b, Place::Result));
     let mut k = Kernel::default();
     k.frames.allocate(TemplateId::INIT);
-    let kernel::Closure::Specialized(frames) =
-        k.inspect(&[code], &t, Layouts::new(&ctx)).unwrap().unwrap()
-    else {
-        panic!()
-    };
+    let image = k
+        .close(&[code], &t, &[(0, false)], Layouts::new(&ctx))
+        .unwrap()
+        .unwrap();
+    let frames = &image.plans;
     let ty = |i: u32| frames[0].registers[i as usize].site.storage;
     let field = |i| {
         typed::<RecordType>(&ctx, ty(i))
@@ -834,9 +826,8 @@ fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
     let mut program = Program::new(&ctx, &input.source.bodies, &mut types);
     let mut graph = Kernel::default();
     program.enter(&mut graph.frames, TemplateId::INIT).unwrap();
-    let kernel::Closure::Specialized(frames) = program.inspect(&mut graph).unwrap() else {
-        panic!()
-    };
+    let image = program.inspect(&mut graph).unwrap().unwrap();
+    let frames = &image.plans;
     let dispatch = agenda::Dispatch {
         frames: &graph.frames,
         types: program.types,
@@ -846,7 +837,7 @@ fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
         .iter()
         .find(|f| program.index.view(graph.frames.items[f.owner.index()]).name == "supply")
         .unwrap();
-    let mut args = issue::Instructions::new(dispatch, &frames, source.owner);
+    let mut args = issue::Instructions::new(dispatch, &image, source.owner);
     let mut group = vec![];
     let mut calls = 0;
     while let Some((_, op)) = args.next(&ctx) {
@@ -883,14 +874,12 @@ fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
     }
     assert_eq!(calls, 1);
     let returned = |name: &str| {
-        let i = graph
-            .frames
-            .items
+        let i = frames
             .iter()
-            .position(|&id| program.index.view(id).name == name)
+            .position(|f| program.index.view(graph.frames.items[f.owner.index()]).name == name)
             .unwrap();
         let frame = &frames[i];
-        let mut steps = issue::Instructions::new(dispatch, &frames, frame.owner);
+        let mut steps = issue::Instructions::new(dispatch, &image, frame.owner);
         let mut returned = Vec::new();
         while let Some((_, instruction)) = steps.next(&ctx) {
             if let body::Effect::Copy(r, assignment) = instruction

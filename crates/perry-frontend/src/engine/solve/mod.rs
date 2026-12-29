@@ -10,16 +10,16 @@ mod entries;
 mod fact;
 mod index;
 mod input;
+mod instances;
 mod issue;
 mod kernel;
 mod lexical;
 mod log;
 mod member;
+mod packet;
 mod projection;
 mod property;
 mod root;
-mod sharing;
-mod specialize;
 mod transfer;
 
 #[cfg(test)]
@@ -35,7 +35,7 @@ use super::HashMap;
 use super::relation::{InstanceId, Slot};
 use super::types::{Idx, LocalIdx, TemplateId, Ty, TypeTable};
 use input::ModuleIndex;
-#[cfg(test)]
+use instances::Frames;
 use kernel::Kernel;
 use perry_hir::types::LocalId;
 use perry_input::{Bodies, ClassId, SourceModule, SourceWitness};
@@ -43,7 +43,6 @@ use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::context::Context;
 use property::{Provenance, Value};
 use root::{Contract, FramePlan};
-use specialize::Frames;
 use transfer::Reader;
 
 struct Program<'h, 'a> {
@@ -76,12 +75,15 @@ pub(crate) fn analyze<'r>(
     let mut graph = Frames::default();
     let roots = program.seed(&mut graph, witnesses, resources)?;
     let layouts = super::layout::Layouts::new(program.ctx);
-    let (frames, outcome) = kernel::seal(graph, &program.code, program.types, layouts)?
-        .ok_or_else(|| Diagnostic::internal("invalid direct call graph"))?;
-    let plans = match outcome {
-        kernel::Closure::Guarded => unimplemented!("emit widened recursive components"),
-        kernel::Closure::Specialized(plans) => plans,
+    let mut kernel = Kernel {
+        frames: graph,
+        ..Default::default()
     };
+    let plans = kernel
+        .close(&program.code, program.types, &order(&program.code), layouts)?
+        .ok_or_else(|| Diagnostic::internal("call requires a unique callable target"))?;
+    let frames = kernel.frames;
+    drop(kernel.rows);
     let Program { index, code, .. } = program;
     let dispatch = agenda::Dispatch {
         frames: &frames,
@@ -93,11 +95,9 @@ pub(crate) fn analyze<'r>(
 
 impl<'h> Program<'h, '_> {
     #[cfg(test)]
-    fn inspect(&self, graph: &mut Kernel) -> Result<kernel::Closure> {
+    fn inspect(&self, graph: &mut Kernel) -> Result<Option<transfer::Bodies>> {
         let layouts = super::layout::Layouts::new(self.ctx);
-        graph
-            .inspect(&self.code, self.types, layouts)?
-            .ok_or_else(|| Diagnostic::internal("invalid direct call graph"))
+        graph.close(&self.code, self.types, &order(&self.code), layouts)
     }
 
     fn enter(&mut self, graph: &mut Frames, template: TemplateId) -> Result<InstanceId> {
@@ -106,4 +106,35 @@ impl<'h> Program<'h, '_> {
         }
         Ok(graph.allocate(template))
     }
+}
+
+fn order(code: &[body::Summary]) -> Vec<(usize, bool)> {
+    let calls: Vec<Vec<_>> = code
+        .iter()
+        .map(|b| {
+            b.calls
+                .iter()
+                .filter_map(|c| c.callee.map(|t| t.index()))
+                .collect()
+        })
+        .collect();
+    let mut groups = vec![(0, false); code.len()];
+    for (i, c) in pliron_control::graph::components(&calls)
+        .into_iter()
+        .rev()
+        .enumerate()
+    {
+        let external = c.nodes.iter().any(|&k| {
+            code[k].calls.iter().any(|c| c.callee.is_none())
+                || code[k]
+                    .links
+                    .iter()
+                    .any(|l| matches!(l.address, body::Address::Module(_)))
+                || calls[k].iter().any(|&j| groups[j].1)
+        });
+        for k in c.nodes {
+            groups[k] = (i, external);
+        }
+    }
+    groups
 }

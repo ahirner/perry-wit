@@ -19,7 +19,7 @@ use pliron::{builtin::op_interfaces::SymbolOpInterface, context::Context, op::Op
 struct CallSite<'a> {
     block: Block,
     ctx: &'a mut Context,
-    functions: &'a Symbols,
+    functions: &'a Symbols<'a>,
     args: Vec<pliron::value::Value>,
 }
 
@@ -99,7 +99,7 @@ fn invoke(
 pub(super) fn body(
     ctx: &mut Context,
     dispatch: Dispatch<'_>,
-    plans: &[FramePlan],
+    plans: &super::super::transfer::Bodies,
     plan: &FramePlan,
     functions: &Symbols,
     closures: &mut super::closures::Closures,
@@ -128,15 +128,8 @@ pub(super) fn body(
             checked(ctx, param, plan.registers[r as usize].site.storage)?,
         );
     }
-    closures.open(
-        block,
-        ctx,
-        &mut regs,
-        plan,
-        summary,
-        dispatch.frames.items[plan.owner.index()],
-    )?;
     let mut steps = Instructions::new(dispatch, plans, plan.owner);
+    closures.open(block, ctx, &mut regs, plan, summary, steps.receiver())?;
     let mut executing = !adapter;
     while let Some((pc, instruction)) = steps.next(ctx) {
         regs.enter(
@@ -245,7 +238,6 @@ pub(super) fn body(
                 };
                 regs.store(r, checked(ctx, v, plan.registers[r as usize].site.storage)?);
             }
-            Effect::Callback(_) => unreachable!(),
             Effect::CheckBinding(r) => regs.check(block, ctx, r)?,
             Effect::Control(..) => unreachable!(),
             Effect::Advance(op, r, dst) => {

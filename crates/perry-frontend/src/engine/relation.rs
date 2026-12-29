@@ -7,11 +7,9 @@ pub(crate) type Register = u32;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Place {
     Local(Register),
-    Receiver,
     Result,
     Exception,
     Outside,
-    Undefined,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -37,9 +35,15 @@ impl Slot {
 }
 
 pub(crate) const UNDEFINED: Slot = Slot((u32::MAX, u32::MAX));
-pub(crate) const LOCAL_LIMIT: Register = u32::MAX - 5;
+// Register, captured location and storage projection use disjoint quarters.
+pub(crate) const LOCAL_LIMIT: Register = 0x4000_0000;
 
 impl InstanceId {
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires r<LOCAL_LIMIT,returns self.at((LOCAL_LIMIT+r) as u32)))]
+    pub(crate) fn binding(self, r: Register) -> Slot {
+        self.local(LOCAL_LIMIT + r)
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_verify(dual_spec,open),verus_spec(returns self.index()))]
     pub(crate) fn index(self) -> usize {
         self.0 as usize
@@ -59,11 +63,9 @@ impl InstanceId {
     pub(crate) fn resolve(self, place: Place) -> Slot {
         let n = match place {
             Place::Local(i) => return self.local(i),
-            Place::Receiver => 1,
             Place::Result => 2,
             Place::Exception => 3,
             Place::Outside => 4,
-            Place::Undefined => return UNDEFINED,
         };
         Slot((self.0, u32::MAX - n))
     }

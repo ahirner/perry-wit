@@ -26,7 +26,8 @@ impl Kernel {
     }
 
     pub(super) fn read(&mut self, slot: Slot, owner: InstanceId, t: &TypeTable) -> index::Evidence {
-        self.rows.subscribe(slot, Reader(owner, 0), t);
+        self.rows
+            .subscribe(index::Node::Slot(slot), Reader(owner, 0), t);
         self.rows.lookup(slot, t)
     }
 
@@ -40,7 +41,7 @@ impl Kernel {
     }
 
     pub(super) fn members(&mut self, id: InstanceId, summary: &body::Summary, t: &TypeTable) {
-        summary.instantiate(id, &mut self.agenda);
+        summary.instantiate(id, OriginId((0, u32::MAX)), &mut self.agenda);
         self.finish(t);
     }
 

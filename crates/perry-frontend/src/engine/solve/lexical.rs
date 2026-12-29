@@ -1,6 +1,6 @@
 use super::body::Effect;
 use super::{
-    HashMap, LocalId, LocalIdx, TemplateId, Ty,
+    HashMap, LocalId, LocalIdx, Ty,
     bindings::{Binding, Event, Observer},
     body::{Address, Link, Summary},
 };
@@ -13,7 +13,6 @@ use std::collections::hash_map::Entry;
 
 pub(super) struct Local {
     pub(super) binding: Binding,
-    pub(super) target: Option<TemplateId>,
     pub(super) imported: bool,
     pub(super) width: Option<perry_contract::types::Integer>,
     pub(super) version: Option<(usize, usize, Register)>,
@@ -102,7 +101,7 @@ impl Local {
         ensures hash_map_inv(final(vars)),final(vars)@==old(vars)@.insert(id,*final(out)),
         *final(body)==(Summary{requests:final(body).requests,..*old(body)}),
         if old(vars)@.contains_key(id) {*out==old(vars)@[id] && final(body).requests==old(body).requests}
-        else {out.binding.slot==old(body).requests@.len() && out.binding.records(seq![]) && !out.imported && out.width is None && out.target is None && out.version is None &&
+        else {out.binding.slot==old(body).requests@.len() && out.binding.records(seq![]) && !out.imported && out.width is None && out.version is None &&
             final(body).requests@==old(body).requests@.push(Ty::OPEN)}
     ))]
     pub(super) fn resolve<'a>(
@@ -114,7 +113,6 @@ impl Local {
             Entry::Occupied(slot) => slot.into_mut(),
             Entry::Vacant(slot) => slot.insert(Self {
                 binding: Binding::new(body.register()),
-                target: None,
                 imported: false,
                 width: None,
                 version: None,
@@ -261,7 +259,7 @@ pub(super) fn enclose(
             inner: var.slot,
         });
         owner.links.push(Link {
-            address: Address::Captured(at, LocalIdx(id)),
+            address: Address::Enclose(at, LocalIdx(id), local.imported),
             local: local.binding.slot,
             read: uses.writes,
             write: true,

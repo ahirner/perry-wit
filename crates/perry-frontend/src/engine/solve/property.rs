@@ -29,31 +29,13 @@ pub(super) enum Property {
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Selector {
     Member(Part, Property),
-    Reentry,
-    Own(Part, Property),
-    Enumerated(Part, Property),
     Prototype,
-    Integrity,
     /// A deletion needs absence storage on fixed fields. Arrays track holes separately.
     Absent(Property),
-    /// A descriptor definition (`Object.defineProperty` / `Reflect.defineProperty`) can install
-    /// non-default attributes or accessors that fixed record or array layouts cannot represent.
-    Reconfigured(Property),
     Has(Property),
     Holes,
-    Accessor,
-    Iterated,
-    Sent,
-    Step,
-    CollectionKey,
-    CollectionValue,
-    WeakTarget,
     Fulfilled,
-    Rejected,
     Capture(LocalIdx),
-    This,
-    BoundTarget,
-    Prefix,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -112,15 +94,12 @@ impl Selector {
     pub(super) fn overlaps(self, other: Self, types: &TypeTable) -> bool {
         use Selector::*;
         match (self, other) {
-            (Enumerated(..), Member(..) | Reentry) | (Member(Data, _) | Own(Data, _), Reentry) => {
-                true
-            }
             (Has(_), Prototype) => true,
             (Has(a), Member(_, b) | Absent(b)) => a.overlaps(b, types),
             (Holes, Absent(k)) => k.overlaps(Property::Element, types),
             (Has(_) | Holes, _) => false,
-            (Member(x, a) | Own(x, a), Member(y, b)) => x == y && a.overlaps(b, types),
-            (Member(Data, a) | Own(Data, a), Absent(b)) => a.overlaps(b, types),
+            (Member(x, a), Member(y, b)) => x == y && a.overlaps(b, types),
+            (Member(Data, a), Absent(b)) => a.overlaps(b, types),
             (Absent(key), Member(Data, Property::Field(name))) => {
                 key.overlaps(Property::Field(name), types)
             }

@@ -22,7 +22,7 @@ use crate::engine::types::{
 use perry_mir::Carrier;
 use std::rc::Rc;
 
-type Bucket = ((u32, u32), u64);
+pub(super) type Bucket = ((u32, u32), u64);
 pub(super) struct Lifetimes {
     confined: Vec<bool>,
     deferred: Vec<bool>,
@@ -77,7 +77,9 @@ impl Node {
     #[cfg_attr(verus_keep_ghost,verus_spec(returns visible(self,returns)))]
     fn exposed(self, returns: bool) -> bool {
         match self {
-            Self::Object(o) => matches!(o, Object::Exposed),
+            Self::Object(o) => {
+                matches!(o, Object::Exposed) || matches!(o,Object::Local(id) if id.0.1==u32::MAX)
+            }
             Self::Slot(i) => {
                 i.0.1 == u32::MAX && i.0.0 != u32::MAX
                     || (u32::MAX - 4 <= i.0.1 && i.0.1 <= u32::MAX - if returns { 2 } else { 3 })
@@ -86,7 +88,7 @@ impl Node {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_verify(dual_spec),verus_spec(returns self.bucket()))]
-    fn bucket(self) -> Bucket {
+    pub(super) fn bucket(self) -> Bucket {
         match self {
             Self::Slot(i) => (i.0, 0),
             Self::Object(o) => o.writers(),
@@ -111,26 +113,7 @@ pub(super) enum Evidence {
 }
 
 impl Evidence {
-    #[cfg_attr(verus_keep_ghost,verus_spec(returns self.primitive(t)))]
-    pub(super) fn scalar(self, t: &TypeTable) -> bool {
-        match self {
-            Self::One(Value {
-                ty,
-                origin: Provenance::Scalar | Provenance::Key(_),
-            }) => matches!(
-                t.kind(ty),
-                TyKind::BooleanLiteral(_)
-                    | TyKind::NumberLiteral(_)
-                    | TyKind::Literal(_)
-                    | TyKind::Scalar(_)
-                    | TyKind::Void
-                    | TyKind::Null
-            ),
-            _ => false,
-        }
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures forall |k| out==Some(k) <==> #[trigger] self.names(t,k)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==self.callable(t)))]
     pub(super) fn template(self, t: &TypeTable) -> Option<super::TemplateId> {
         use crate::engine::types::FuncIdentity;
         let Self::One(v) = self else { return None };
@@ -164,7 +147,7 @@ impl Fact {
         None=>owner(self).is_none(),
         Some((x,y))=>owner(self)==Some(x) && dependency(self)==y,
     }))]
-    fn relation(self) -> Option<(Node, Option<Node>)> {
+    pub(super) fn relation(self) -> Option<(Node, Option<Node>)> {
         match self {
             Self::Publish(slot, d) => {
                 let target = match d {
@@ -208,11 +191,7 @@ impl Fact {
         };
         let key = match a.property {
             Selector::Capture(id) => return CAPTURE + STRIDE * id.0 as u64,
-            Selector::Member(_, key)
-            | Selector::Own(_, key)
-            | Selector::Has(key)
-            | Selector::Absent(key)
-            | Selector::Reconfigured(key) => key,
+            Selector::Member(_, key) | Selector::Has(key) | Selector::Absent(key) => key,
             _ => return COMPUTED,
         };
         match key {
@@ -352,6 +331,25 @@ impl Index {
         }
         proof_decl! { old(self).update(*self,a,mid,t); }
         Some(i + j)
+    }
+
+    /// Terminal storage columns have no semantic readers.
+    #[cfg_attr(verus_keep_ghost,verus_spec(requires old(self).valid(_t),home.0.1>=crate::engine::relation::LOCAL_LIMIT,
+        ensures final(self).valid(_t),final(self)@==if old(self)@.contains(Fact::Publish(home,d)){
+            old(self)@
+        }else{old(self)@.push(Fact::Publish(home,d))},
+        forall |i:Slot| i.0.1<crate::engine::relation::LOCAL_LIMIT ==> #[trigger] published(final(self)@,i)==published(old(self)@,i)))]
+    pub(super) fn project(&mut self, home: Slot, d: Datum, _t: &TypeTable) {
+        let n = self.entries.len();
+        let fact = Fact::Publish(home, d);
+        if self.entries.insert(fact) {
+            append(&mut self.positions, (home.0, 0), n);
+            proof_decl! {
+                old(self).update(*self,fact,self.positions@,_t);
+                assert forall |i:Slot| i.0.1<crate::engine::relation::LOCAL_LIMIT implies #[trigger] published(self@,i)==published(old(self)@,i)
+                    by {unrelated(old(self)@,fact,Node::Slot(i));}
+            }
+        }
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),
@@ -633,6 +631,24 @@ impl Index {
             }
         }
         true
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).valid(_t),
+        ensures old(self).same(*final(self)),final(self).reads().len()==old(self).reads().len()+out.is_some() as int,
+            *final(cursor)==*old(cursor)+out.is_some() as int,
+            out matches Some(f) ==> owner(f)==Some(n),
+            out==(if *old(cursor)<history(old(self)@,n).len() {Some(history(old(self)@,n)[*old(cursor) as int])} else {None})))]
+    pub(super) fn next(&mut self, n: Node, cursor: &mut usize, _t: &TypeTable) -> Option<Fact> {
+        let v = postings(&self.positions, n);
+        let i = *cursor;
+        proof_decl! {assert(v@.map_values(|k:usize|old(self)@[k as int])==history(old(self)@,n));}
+        if i >= v.len() {
+            return None;
+        }
+        let at = v[i];
+        *cursor += 1;
+        proof_decl! {self@.lemma_filter_pred(|f:Fact|owner(f)==Some(n),i as int);}
+        Some(self.entries.read(at))
     }
     #[cfg(test)]
     pub(super) fn column(&self, i: Slot, side: u64) -> impl Iterator<Item = Fact> + '_ {

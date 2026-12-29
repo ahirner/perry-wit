@@ -6,7 +6,7 @@ use super::{
 };
 
 use super::arithmetic::Expression;
-use crate::engine::relation::{InstanceId, Place, Register};
+use crate::engine::relation::{InstanceId, OriginId, Place, Register};
 use crate::engine::types::{FuncIdentity, PropertiesId, TyKind};
 use perry_hir::ir::{BinaryOp, CompareOp, UnaryOp};
 use perry_mir::capture::{self, Capture, Edge};
@@ -71,7 +71,7 @@ pub(super) struct Argument {
 impl Applied<'_> {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.delivers(out.term())))]
     pub(super) fn receive<W: CallWriter>(&self, mut writer: W) -> W::Value {
-        let target = self.call.target;
+        let target = self.callee.owner;
         let ty = self.callee.result.storage;
         if !self.call.body.asynchronous {
             return writer.call(target, ty);
@@ -229,7 +229,7 @@ impl Branch {
 
 pub(super) struct Instructions<'a> {
     dispatch: Dispatch<'a>,
-    plans: &'a [FramePlan],
+    plans: &'a super::transfer::Bodies,
     plan: &'a FramePlan,
     source: &'a Summary,
     pc: usize,
@@ -237,10 +237,14 @@ pub(super) struct Instructions<'a> {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<'a> Instructions<'a> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires dispatch.ready(),dispatch.resolved(),dispatch.planned(plans@), owner.0<plans@.len(),
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires dispatch.ready(),dispatch.resolved(),dispatch.planned(*plans), owner.0<dispatch.frames.items@.len(),dispatch.frames.active@[owner.0 as int],
         ensures out.starts(&dispatch,plans,owner),out.valid()))]
-    pub(super) fn new(dispatch: Dispatch<'a>, plans: &'a [FramePlan], owner: InstanceId) -> Self {
-        let plan = &plans[owner.index()];
+    pub(super) fn new(
+        dispatch: Dispatch<'a>,
+        plans: &'a super::transfer::Bodies,
+        owner: InstanceId,
+    ) -> Self {
+        let plan = plans.body(owner);
         let template = dispatch.frames.items[plan.owner.index()];
         let source = &dispatch.code[template.index()];
         Self {
@@ -252,6 +256,18 @@ impl<'a> Instructions<'a> {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),ensures self.opens(out)))]
+    pub(super) fn receiver(&self) -> Option<(OriginId, super::TemplateId)> {
+        let f = self.dispatch.frames;
+        let (owner, pc) = self.plan.receiver?.original(&f.origins)?.0;
+        let i = *self.plans.positions.get(owner as usize)?;
+        let body = self.plans.plans.get(i)?;
+        Some((
+            OriginId((body.owner.0, pc)),
+            f.items[self.plan.owner.index()],
+        ))
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(),ensures
         final(self).valid(),old(self).advances(*final(self),*layouts,out)))]
     pub(super) fn next(&mut self, layouts: &impl Layouts) -> Option<(u32, Instruction<'a>)> {
@@ -260,20 +276,9 @@ impl<'a> Instructions<'a> {
         self.pc += 1;
         let op = match e {
             Effect::Callable(x, y) => Effect::Callable(x, y),
-            Effect::Invoke(j) | Effect::Callback(j) => {
-                let call = if matches!(e, Effect::Callback(_)) {
-                    let target = *self
-                        .dispatch
-                        .frames
-                        .callbacks
-                        .get(&(self.plan.owner.0, j))
-                        .expect("resolved callback");
-                    self.dispatch.callback(self.plan.owner, j, target)
-                } else {
-                    self.dispatch
-                        .invoke(self.plan.owner, self.plan.first, j, &self.source.calls[j])
-                };
-                let callee = &self.plans[call.target.index()];
+            Effect::Invoke(j) => {
+                let (id, call) = self.dispatch.invoke(self.plan.owner, j);
+                let callee = self.plans.body(id);
                 Effect::Invoke(Applied {
                     call,
                     caller: self.plan,
@@ -304,9 +309,7 @@ impl<'a> Instructions<'a> {
                             t.dynamic
                         }
                     }
-                    Place::Receiver | Place::Outside | Place::Undefined => {
-                        self.dispatch.types.dynamic()
-                    }
+                    Place::Outside => self.dispatch.types.dynamic(),
                 };
                 let movement = Movement { source, target };
                 let packing = movement.packing(layouts, self.dispatch.types.registers());

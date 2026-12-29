@@ -28,7 +28,7 @@ fn objects(values: &[Value]) -> Objects {
 }
 
 struct Inspection {
-    status: kernel::Closure,
+    status: Option<transfer::Bodies>,
     graph: Kernel,
     types: TypeTable,
     locals: HashMap<String, Vec<Value>>,
@@ -505,7 +505,7 @@ console.log(x, y, l, r, left, right, global);
     s.expect(&["x", "first", "nestedLeft"], &["a"]);
     s.expect(&["y", "second", "right", "nestedRight"], &["b"]);
     let (l, r) = (s.ids("l"), s.ids("r"));
-    assert_eq!((l.len(), r.len()), (2, 2));
+    assert_eq!((l.len(), r.len()), (1, 1));
     assert!(l.is_disjoint(&r));
     s.expect(&["left", "global"], &["a", "b"]);
 }
@@ -1228,10 +1228,8 @@ fn repeated_calls_preserve_each_binding_without_expanding_the_call_tree() {
         let s = inspect(&source);
         s.expect(&["left"], &["a"]);
         s.expect(&["right"], &["b"]);
-        let sites = 2 * (depth + 1);
-        assert!(s.graph.frames.items.len() <= 1 + (1 + sites) * sites);
-        assert!(matches!(s.status, kernel::Closure::Specialized(_)));
-        assert_eq!(s.graph.frames.items.len(), 1 + sites);
+        assert_eq!(s.status.unwrap().plans.len(), depth + 2);
+        assert!(s.graph.frames.items.len() <= 1 + 2 * (depth + 1));
     }
     let s = inspect(
         r#"
@@ -1288,14 +1286,15 @@ fn repeated_calls_preserve_each_binding_without_expanding_the_call_tree() {
     );
 
     let s = inspect("function rec(x: number[]): number[] { return rec([1]); } const y=rec([2]);");
-    assert!(matches!(s.status, kernel::Closure::Specialized(_)));
+    assert!(s.status.is_some());
     assert!(s.graph.agenda.pending.is_empty());
     assert!(s.graph.rows.offers > 0);
     assert!(
         s.locals["y"].is_empty(),
         "a cycle cannot invent a return value"
     );
-    assert_eq!(s.graph.frames.items.len(), 3);
+    assert_eq!(s.graph.frames.items.len(), 2);
+    assert_eq!(s.graph.frames.targets[&(1, 0)], InstanceId(1));
     for depth in [1, 8, 32, 128] {
         let mut source = String::from("function f0(x:number){return x+1;}\n");
         for i in 1..=depth {
@@ -1304,10 +1303,32 @@ fn repeated_calls_preserve_each_binding_without_expanding_the_call_tree() {
         }
         source.push_str(&format!("const result=f{depth}(1);"));
         let s = inspect(&source);
-        assert!(matches!(s.status, kernel::Closure::Specialized(_)));
+        assert!(s.status.is_some());
         assert_eq!(s.graph.frames.items.len(), depth + 2);
         assert_eq!(s.graph.frames.targets.len(), 2 * depth + 1);
         assert_eq!(s.locals["result"], [Value::scalar(Ty::NUMBER)]);
+    }
+    let chain = |n, extra| {
+        let mut src = String::from("type R={x:number}; function f0(a:R){return a;}\n");
+        for i in 1..=n {
+            let f = i - 1;
+            src.push_str(&format!(
+                "function f{i}(a:R){{return {{x:f{f}({{x:a.x+1}}).x+f{f}({{x:a.x+2}}).x}};}}\n"
+            ));
+        }
+        if extra {
+            src.push_str("function spare(x:string){return x;} spare('a');\n");
+        }
+        src.push_str(&format!("const result=f{n}({{x:1}}).x;"));
+        let mut s = inspect(&src);
+        assert_eq!(s.ty("result"), Ty::NUMBER);
+        assert_eq!(s.status.unwrap().plans.len(), n + 2 + usize::from(extra));
+        s.graph.frames.items.len() - usize::from(extra)
+    };
+    for n in [8, 32, 128] {
+        let count = chain(n, false);
+        assert_eq!(count, chain(n, true));
+        assert!(count <= 4 * (n + 1), "{count} applications at depth {n}");
     }
 }
 

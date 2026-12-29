@@ -9,11 +9,9 @@ impl InstanceId {
     pub(crate) open spec fn env(self)->Env<Slot> {
         |p:Place| match p {
             Place::Local(i)=>self.at(i),
-            Place::Receiver=>self.at((u32::MAX-1) as u32),
             Place::Result=>self.at((u32::MAX-2) as u32),
             Place::Exception=>self.at((u32::MAX-3) as u32),
             Place::Outside=>self.at((u32::MAX-4) as u32),
-            Place::Undefined=>UNDEFINED,
         }
     }
 }

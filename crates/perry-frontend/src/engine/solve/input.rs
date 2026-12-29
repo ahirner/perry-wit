@@ -101,7 +101,6 @@ struct Input<'a, 'h> {
     index: &'a mut ModuleIndex<'h>,
     body: Summary,
     locals: HashMap<LocalId, Local>,
-    closures: HashMap<Register, TemplateId>,
     loops: usize,
     returns: Option<Integer>,
 }
@@ -114,7 +113,6 @@ impl<'a, 'h> Input<'a, 'h> {
             index,
             body: Summary::default(),
             locals: HashMap::default(),
-            closures: HashMap::default(),
             loops: 0,
             returns: None,
         }
@@ -151,12 +149,8 @@ impl<'a, 'h> Input<'a, 'h> {
             } else {
                 self.body.parameters.push(at);
             }
-            let v = if let Some(w) = self.index.source.integer(&p.ty) {
-                local.width = Some(w);
-                self.body.compute(Expression::Narrow(w, at))
-            } else {
-                at
-            };
+            local.width = self.index.source.integer(&p.ty);
+            let v = narrow(&mut self.body, local.width, at);
             local.store(&mut self.body, v);
         }
         if !self.block(view.body)? {
@@ -201,7 +195,6 @@ impl<'a, 'h> Input<'a, 'h> {
             ty,
             self.loops > 0,
         );
-        self.closures.insert(at, template);
         let summary = child.finish();
         self.index.closures.insert(template, summary);
         Ok(at)
@@ -221,12 +214,12 @@ impl<'a, 'h> Input<'a, 'h> {
                 labels += 1;
                 statement = body;
             }
+            let mut terminal = false;
             match statement {
                 Stmt::Let {
                     id,
                     ty,
                     init,
-                    mutable,
                     lexical,
                     ..
                 } => {
@@ -241,17 +234,14 @@ impl<'a, 'h> Input<'a, 'h> {
                     let target = self.types.intern_hir(self.ctx, ty, true);
                     local.width = self.index.source.integer(ty);
                     self.body.requests[slot as usize] = target;
+                    let width = local.width;
                     let value = match init {
-                        Some(e) => self.expecting(e, target, None)?,
+                        Some(e) => {
+                            let reg = self.expecting(e, target, None)?;
+                            narrow(&mut self.body, width, reg)
+                        }
                         None => self.body.constant(Ty::VOID, Provenance::Scalar),
                     };
-                    let value = match self.local(*id).width {
-                        Some(w) if init.is_some() => {
-                            self.body.compute(Expression::Narrow(w, value))
-                        }
-                        _ => value,
-                    };
-                    let known = self.closures.get(&value).copied();
                     let repeated = self.loops > 0 && !*lexical;
                     let local = Local::resolve(&mut self.locals, &mut self.body, *id);
                     local.binding.record(Event::Declare {
@@ -264,9 +254,6 @@ impl<'a, 'h> Input<'a, 'h> {
                             initialize: Some(self.body.effects.len()),
                         };
                     }
-                    if !mutable {
-                        local.target = known;
-                    }
                     local.store(&mut self.body, value);
                 }
                 Stmt::Expr(e) => {
@@ -274,25 +261,16 @@ impl<'a, 'h> Input<'a, 'h> {
                 }
                 Stmt::Return(value, _) => {
                     let source = self.optional(value.as_ref())?;
-                    let source = match self.returns {
-                        Some(w) => self.body.compute(Expression::Narrow(w, source)),
-                        None => source,
-                    };
+                    let source = narrow(&mut self.body, self.returns, source);
                     self.body.effects.push(Effect::Copy(source, Place::Result));
-                    for _ in 0..labels {
-                        self.body.boundary(Branch::End);
-                    }
-                    return Ok(true);
+                    terminal = true;
                 }
                 Stmt::Throw(value) => {
                     let source = self.expr(value)?;
                     self.body
                         .effects
                         .push(Effect::Copy(source, Place::Exception));
-                    for _ in 0..labels {
-                        self.body.boundary(Branch::End);
-                    }
-                    return Ok(true);
+                    terminal = true;
                 }
                 Stmt::If {
                     condition,
@@ -305,9 +283,7 @@ impl<'a, 'h> Input<'a, 'h> {
                     self.body.boundary(Branch::Else);
                     let b = self.block(else_branch.as_deref().unwrap_or_default())?;
                     self.body.boundary(Branch::End);
-                    if a && b && labels == 0 {
-                        return Ok(true);
-                    }
+                    terminal = a && b && labels == 0;
                 }
                 Stmt::For {
                     init,
@@ -336,22 +312,16 @@ impl<'a, 'h> Input<'a, 'h> {
                     )?;
                 }
                 Stmt::Continue | Stmt::Break | Stmt::LabeledBreak(_) | Stmt::LabeledContinue(_) => {
-                    let name = match statement {
-                        Stmt::LabeledBreak(label) | Stmt::LabeledContinue(label) => {
-                            Some(self.types.intern_name(label))
+                    let edge = match statement {
+                        Stmt::LabeledBreak(s) => Branch::Break(Some(self.types.intern_name(s))),
+                        Stmt::LabeledContinue(s) => {
+                            Branch::Continue(Some(self.types.intern_name(s)))
                         }
-                        _ => None,
+                        Stmt::Break => Branch::Break(None),
+                        _ => Branch::Continue(None),
                     };
-                    self.body.boundary(
-                        if matches!(statement, Stmt::Continue | Stmt::LabeledContinue(_)) {
-                            Branch::Continue(name)
-                        } else {
-                            Branch::Break(name)
-                        },
-                    );
-                    if labels == 0 {
-                        return Ok(true);
-                    }
+                    self.body.boundary(edge);
+                    terminal = labels == 0;
                 }
                 Stmt::PreallocateBoxes(_)
                 | Stmt::PreallocateTdzBoxes(_)
@@ -360,6 +330,9 @@ impl<'a, 'h> Input<'a, 'h> {
             }
             for _ in 0..labels {
                 self.body.boundary(Branch::End);
+            }
+            if terminal {
+                return Ok(true);
             }
         }
         Ok(false)
@@ -390,14 +363,7 @@ impl<'a, 'h> Input<'a, 'h> {
             self.body.boundary(Branch::Test(at));
             if let Some((id, limit)) = bound {
                 counter = Some((id, limit, self.body.effects.len()));
-                project_local(
-                    &mut self.locals,
-                    &mut self.body,
-                    self.index.source.declarations(),
-                    &Expr::LocalGet(id),
-                    None,
-                    None,
-                );
+                self.access(&Expr::LocalGet(id), None, None);
             }
         }
         self.block(body)?;
@@ -424,6 +390,22 @@ impl<'a, 'h> Input<'a, 'h> {
         }
     }
 
+    fn access(
+        &mut self,
+        e: &Expr,
+        rhs: Option<Register>,
+        head: Option<Register>,
+    ) -> Option<Register> {
+        project_local(
+            &mut self.locals,
+            &mut self.body,
+            self.index.source.declarations(),
+            e,
+            rhs,
+            head,
+        )
+    }
+
     fn expr(&mut self, e: &'h Expr) -> Result<Register> {
         self.expecting(e, Ty::OPEN, None)
     }
@@ -444,21 +426,12 @@ impl<'a, 'h> Input<'a, 'h> {
                     }
                     _ => self.expr(value)?,
                 };
-                Some(match self.local(*id).width {
-                    Some(w) => self.body.compute(Expression::Narrow(w, v)),
-                    None => v,
-                })
+                let width = self.local(*id).width;
+                Some(narrow(&mut self.body, width, v))
             }
             _ => None,
         };
-        let reg = if let Some(reg) = project_local(
-            &mut self.locals,
-            &mut self.body,
-            self.index.source.declarations(),
-            e,
-            rhs,
-            head,
-        ) {
+        let reg = if let Some(reg) = self.access(e, rhs, head) {
             reg
         } else if let Some(reference) = perry_input::Reference::bind(e, |child| self.expr(child))? {
             self.body.project(reference, self.types)
@@ -474,9 +447,9 @@ impl<'a, 'h> Input<'a, 'h> {
         Ok(reg)
     }
 
-    fn elements(&mut self, e: &'h Expr) -> Result<Register> {
-        let list = self.expr(e)?;
-        Ok(self.body.iterate(list))
+    fn argument(&mut self, e: &'h Expr, spread: bool) -> Result<Register> {
+        let v = self.expr(e)?;
+        Ok(if spread { self.body.iterate(v) } else { v })
     }
 
     fn append(&mut self, list: Register, args: &[(Register, bool)]) -> Register {
@@ -501,74 +474,60 @@ impl<'a, 'h> Input<'a, 'h> {
         callee: &'h Expr,
         args: impl ExactSizeIterator<Item = (&'h Expr, bool)>,
     ) -> Result<Register> {
+        use Expression::{Binary, Inspect, Print, Run};
+        use perry_hir::ir::BinaryOp::Add;
         use perry_input::Method;
-        if let Some(method) = perry_input::method(callee) {
-            return match method {
-                Method::Text(f, obj) => {
-                    let r = self.expr(obj)?;
-                    let mut params = [None; 2];
-                    for (i, (arg, spread)) in args.enumerate() {
-                        if spread {
-                            unimplemented!("variadic text operation")
-                        }
-                        let x = self.expr(arg)?;
-                        if let Some(slot) = params.get_mut(i) {
-                            *slot = Some(x);
-                        }
+        match perry_input::method(callee) {
+            Some(Method::Text(f, obj)) => {
+                let r = self.expr(obj)?;
+                let mut params = [None; 2];
+                for (i, (arg, spread)) in args.enumerate() {
+                    if spread {
+                        unimplemented!("variadic text operation")
                     }
-                    Ok(self
-                        .body
-                        .compute(Expression::Run(f, r, params[0], params[1])))
+                    let v = self.expr(arg)?;
+                    if let Some(slot) = params.get_mut(i) {
+                        *slot = Some(v);
+                    }
                 }
-                Method::Print(stream) => {
-                    let mut inputs = Vec::with_capacity(args.len());
-                    for (e, spread) in args {
-                        if spread {
-                            unimplemented!("variadic console output")
-                        }
-                        inputs.push(self.expr(e)?);
+                return Ok(self.body.compute(Run(f, r, params[0], params[1])));
+            }
+            Some(Method::Print(stream)) => {
+                let mut values = Vec::with_capacity(args.len());
+                for (e, spread) in args {
+                    if spread {
+                        unimplemented!("variadic console output")
                     }
-                    let message = if let Some((&head, tail)) = inputs.split_first() {
-                        let mut text = self.body.compute(Expression::Inspect(head));
-                        if !tail.is_empty() {
-                            let space = self
-                                .body
-                                .constant(self.types.literal(self.ctx, " "), Provenance::Scalar);
-                            for &next in tail {
-                                text = self.body.compute(Expression::Binary(
-                                    perry_hir::ir::BinaryOp::Add,
-                                    text,
-                                    space,
-                                ));
-                                let part = self.body.compute(Expression::Inspect(next));
-                                text = self.body.compute(Expression::Binary(
-                                    perry_hir::ir::BinaryOp::Add,
-                                    text,
-                                    part,
-                                ));
-                            }
+                    values.push(self.expr(e)?);
+                }
+                let message = match values.split_first() {
+                    None => self
+                        .body
+                        .constant(self.types.literal(self.ctx, ""), Provenance::Scalar),
+                    Some((&x, [])) => self.body.compute(Inspect(x)),
+                    Some((&x, tail)) => {
+                        let mut text = self.body.compute(Inspect(x));
+                        let space = self
+                            .body
+                            .constant(self.types.literal(self.ctx, " "), Provenance::Scalar);
+                        for &v in tail {
+                            text = self.body.compute(Binary(Add, text, space));
+                            let part = self.body.compute(Inspect(v));
+                            text = self.body.compute(Binary(Add, text, part));
                         }
                         text
-                    } else {
-                        self.body
-                            .constant(self.types.literal(self.ctx, ""), Provenance::Scalar)
-                    };
-                    Ok(self.body.compute(Expression::Print(stream, message)))
-                }
-                Method::Push(object) => {
-                    let list = self.expr(object)?;
-                    let mut values = Vec::with_capacity(args.len());
-                    for (e, spread) in args {
-                        let x = if spread {
-                            self.elements(e)?
-                        } else {
-                            self.expr(e)?
-                        };
-                        values.push((x, spread));
                     }
-                    Ok(self.append(list, &values))
-                }
-            };
+                };
+                return Ok(self.body.compute(Print(stream, message)));
+            }
+            Some(Method::Push(e)) => {
+                let list = self.expr(e)?;
+                let values = args
+                    .map(|(x, s)| Ok((self.argument(x, s)?, s)))
+                    .collect::<Result<Vec<_>>>()?;
+                return Ok(self.append(list, &values));
+            }
+            None => {}
         }
         let mut arguments = Vec::with_capacity(args.len() + 1);
         let callee = match callee {
@@ -577,11 +536,6 @@ impl<'a, 'h> Input<'a, 'h> {
                     .template_of_func(*id)
                     .ok_or_else(|| Diagnostic::internal("missing call template"))?,
             ),
-            Expr::LocalGet(id) if self.local(*id).target.is_some() => {
-                let dest = self.local(*id).target.unwrap();
-                arguments.push(self.expr(callee)?);
-                Some(dest)
-            }
             _ => {
                 arguments.push(self.expr(callee)?);
                 None
@@ -589,15 +543,11 @@ impl<'a, 'h> Input<'a, 'h> {
         };
         let mut spread = None;
         for (expr, expand) in args {
-            let at = if expand {
-                self.elements(expr)?
-            } else {
-                self.expr(expr)?
-            };
+            let at = self.argument(expr, expand)?;
             self.body.argument(&mut arguments, &mut spread, at, expand);
         }
         Ok(match callee {
-            Some(target) => self.body.call(target, arguments, spread),
+            Some(target) => self.body.call(Some(target), arguments, spread),
             None => self.body.callback(arguments, spread),
         })
     }
@@ -644,7 +594,9 @@ impl<'a, 'h> Input<'a, 'h> {
     }
 
     fn operand(&mut self, e: &'h Expr, target: Ty) -> Result<Register> {
-        let ty = match e {
+        use perry_input::Routine::*;
+        let run = |op, x| Expression::Run(op, x, None, None);
+        let op = match e {
             Expr::Closure {
                 params,
                 body,
@@ -716,7 +668,7 @@ impl<'a, 'h> Input<'a, 'h> {
                         ArrayElement::Hole => None,
                         ArrayElement::Spread(e) => {
                             fixed = false;
-                            Some(self.elements(e)?)
+                            Some(self.argument(e, true)?)
                         }
                     };
                     let key = if fixed {
@@ -737,21 +689,11 @@ impl<'a, 'h> Input<'a, 'h> {
                 array_id,
                 source: value,
             } => {
-                let object = project_local(
-                    &mut self.locals,
-                    &mut self.body,
-                    self.index.source.declarations(),
-                    &Expr::LocalGet(*array_id),
-                    None,
-                    None,
-                )
-                .expect("array binding");
+                let object = self
+                    .access(&Expr::LocalGet(*array_id), None, None)
+                    .expect("array binding");
                 let spread = matches!(e, Expr::ArrayPushSpread { .. });
-                let value = if spread {
-                    self.elements(value)?
-                } else {
-                    self.expr(value)?
-                };
+                let value = self.argument(value, spread)?;
                 return Ok(self.append(object, &[(value, spread)]));
             }
             Expr::Conditional {
@@ -804,94 +746,76 @@ impl<'a, 'h> Input<'a, 'h> {
                     }
                     return self.expecting(last, target, None);
                 }
-                Ty::VOID
+                return self.literal(e);
             }
             Expr::Compare {
                 op, left, right, ..
-            } => {
-                let x = self.expr(left)?;
-                let y = self.expr(right)?;
-                return Ok(self.body.compute(Expression::Compare(*op, x, y)));
-            }
+            } => Expression::Compare(*op, self.expr(left)?, self.expr(right)?),
             Expr::Binary {
                 op, left, right, ..
-            } => {
-                let x = self.expr(left)?;
-                let y = self.expr(right)?;
-                return Ok(self.body.compute(Expression::Binary(*op, x, y)));
-            }
-            Expr::Unary { op, operand } => {
-                let x = self.expr(operand)?;
-                return Ok(self.body.compute(Expression::Unary(*op, x)));
-            }
-            Expr::NumberCoerce(x)
-            | Expr::BooleanCoerce(x)
-            | Expr::StringCoerce(x)
-            | Expr::TemplateStringCoerce(x)
-            | Expr::BigIntCoerce(x)
-            | Expr::TypeOf(x)
-            | Expr::ParseFloat(x)
-            | Expr::StringFromCharCode(x)
-            | Expr::StringFromCodePoint(x) => {
-                use perry_input::Routine::*;
-                let operation = match e {
-                    Expr::NumberCoerce(_) => Number,
-                    Expr::BooleanCoerce(_) => Boolean,
-                    Expr::StringCoerce(_) => String,
-                    Expr::TemplateStringCoerce(_) => Template,
-                    Expr::BigIntCoerce(_) => BigInt,
-                    Expr::TypeOf(_) => TypeOf,
-                    Expr::ParseFloat(_) => ParseFloat,
-                    Expr::StringFromCharCode(_) => FromCharCode,
-                    _ => FromCodePoint,
-                };
-                let x = self.expr(x)?;
-                return Ok(self.body.compute(Expression::Run(operation, x, None, None)));
-            }
-            Expr::ParseInt { string, radix } => {
-                let x = self.expr(string)?;
-                let y = radix.as_deref().map(|e| self.expr(e)).transpose()?;
-                return Ok(self.body.compute(Expression::Run(
-                    perry_input::Routine::ParseInt,
-                    x,
-                    y,
-                    None,
-                )));
-            }
-            Expr::MathImul(left, right) => {
-                let x = self.expr(left)?;
-                let y = self.expr(right)?;
-                return Ok(self.body.compute(Expression::Imul(x, y)));
-            }
+            } => Expression::Binary(*op, self.expr(left)?, self.expr(right)?),
+            Expr::Unary { op, operand } => Expression::Unary(*op, self.expr(operand)?),
+            Expr::NumberCoerce(x) => run(Number, self.expr(x)?),
+            Expr::BooleanCoerce(x) => run(Boolean, self.expr(x)?),
+            Expr::StringCoerce(x) => run(String, self.expr(x)?),
+            Expr::TemplateStringCoerce(x) => run(Template, self.expr(x)?),
+            Expr::BigIntCoerce(x) => run(BigInt, self.expr(x)?),
+            Expr::TypeOf(x) => run(TypeOf, self.expr(x)?),
+            Expr::ParseFloat(x) => run(ParseFloat, self.expr(x)?),
+            Expr::StringFromCharCode(x) => run(FromCharCode, self.expr(x)?),
+            Expr::StringFromCodePoint(x) => run(FromCodePoint, self.expr(x)?),
+            Expr::ParseInt { string, radix } => Expression::Run(
+                ParseInt,
+                self.expr(string)?,
+                radix.as_deref().map(|x| self.expr(x)).transpose()?,
+                None,
+            ),
+            Expr::MathImul(x, y) => Expression::Imul(self.expr(x)?, self.expr(y)?),
             Expr::MathMin(args) | Expr::MathMax(args) => {
+                use perry_input::Math::{MathMax, MathMin};
                 let min = matches!(e, Expr::MathMin(_));
-                let op = if min {
-                    perry_input::Math::MathMin
-                } else {
-                    perry_input::Math::MathMax
-                };
                 if args.is_empty() {
-                    self.types.number_literal(if min {
+                    let ty = self.types.number_literal(if min {
                         f64::INFINITY
                     } else {
                         f64::NEG_INFINITY
-                    })
-                } else {
-                    let mut values = Vec::with_capacity(args.len());
-                    for arg in args {
-                        values.push(self.expr(arg)?);
-                    }
-                    let mut r = self
-                        .body
-                        .compute(Expression::Unary(perry_hir::ir::UnaryOp::Pos, values[0]));
-                    for &x in &values[1..] {
-                        r = self.body.compute(Expression::Math(op, Some(r), Some(x)));
-                    }
-                    return Ok(r);
+                    });
+                    return Ok(self.body.constant(ty, Provenance::Scalar));
                 }
+                let op = if min { MathMin } else { MathMax };
+                let v = args
+                    .iter()
+                    .map(|a| self.expr(a))
+                    .collect::<Result<Vec<_>>>()?;
+                let mut r = self
+                    .body
+                    .compute(Expression::Unary(perry_hir::ir::UnaryOp::Pos, v[0]));
+                for &x in &v[1..] {
+                    r = self.body.compute(Expression::Math(op, Some(r), Some(x)));
+                }
+                return Ok(r);
             }
-            Expr::DateNow => return Ok(self.body.compute(Expression::DateNow)),
-            Expr::Undefined => Ty::VOID,
+            Expr::DateNow => Expression::DateNow,
+            Expr::BigInt(digits) => {
+                Expression::Magnitude(crate::TypeName::new(self.ctx, digits.clone()))
+            }
+            _ => {
+                let Some((op, [x, y])) = perry_input::Math::project(e) else {
+                    return self.literal(e);
+                };
+                Expression::Math(
+                    op,
+                    x.map(|v| self.expr(v)).transpose()?,
+                    y.map(|v| self.expr(v)).transpose()?,
+                )
+            }
+        };
+        Ok(self.body.compute(op))
+    }
+
+    fn literal(&mut self, e: &Expr) -> Result<Register> {
+        let ty = match e {
+            Expr::Undefined | Expr::Sequence(_) => Ty::VOID,
             Expr::Null => Ty::NULL,
             Expr::String(name) => {
                 let key = Property::Field(self.types.intern_name(name));
@@ -911,19 +835,15 @@ impl<'a, 'h> Input<'a, 'h> {
             }
             Expr::Number(n) => self.types.number_literal(*n),
             Expr::Bool(b) => self.types.boolean_literal(*b),
-            Expr::BigInt(digits) => {
-                let key = crate::TypeName::new(self.ctx, digits.clone());
-                return Ok(self.body.compute(Expression::Magnitude(key)));
-            }
-            _ => {
-                if let Some((op, [x, y])) = perry_input::Math::project(e) {
-                    let a = x.map(|v| self.expr(v)).transpose()?;
-                    let b = y.map(|v| self.expr(v)).transpose()?;
-                    return Ok(self.body.compute(Expression::Math(op, a, b)));
-                }
-                unimplemented!("project HIR operand into a summary")
-            }
+            _ => unimplemented!("project HIR operand into a summary"),
         };
         Ok(self.body.constant(ty, Provenance::Scalar))
+    }
+}
+
+fn narrow(body: &mut Summary, width: Option<Integer>, value: Register) -> Register {
+    match width {
+        Some(w) => body.compute(Expression::Narrow(w, value)),
+        None => value,
     }
 }

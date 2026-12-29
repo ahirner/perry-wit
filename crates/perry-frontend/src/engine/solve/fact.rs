@@ -11,6 +11,7 @@ use super::{
 use crate::engine::types::{Aggregate, TyKind, TypeTable};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Datum {
     Value(Value),
     Descriptor(Part, Property),
