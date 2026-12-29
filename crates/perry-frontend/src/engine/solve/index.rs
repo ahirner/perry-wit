@@ -147,6 +147,7 @@ const TEXT: u64 = 2 * STRIDE;
 const RANGE: u64 = STRIDE * (u32::MAX as u64 + 1);
 const SYMBOL: u64 = TEXT + RANGE;
 const ITEM: u64 = SYMBOL + RANGE;
+const CAPTURE: u64 = ITEM + RANGE;
 
 impl Fact {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures match out {
@@ -196,6 +197,7 @@ impl Fact {
             return 0;
         };
         let key = match a.property {
+            Selector::Capture(id) => return CAPTURE + STRIDE * id.0 as u64,
             Selector::Member(_, key)
             | Selector::Own(_, key)
             | Selector::Has(key)

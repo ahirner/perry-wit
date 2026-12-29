@@ -111,7 +111,7 @@ Let B count initial queue entries, including duplicates. Let P sum the product o
 | Scope | Level | Bound | Boundary |
 | --- | --- | --- | --- |
 | [Frame allocation](specialize.rs) | R3 | For R roots and C input call sites, Q = (R + C)C bounds direct targets and callback registrations separately. At most R + 2Q frames can exist. A direct call compares at most two register vectors. | Counts distinct caller and site bindings. Further notifications, propagation and allocation costs are separate. |
-| [Member matching](index.rs) | R3 | New accesses read exactly ΔM entries in insertion order. A duplicate reads none. Each fresh access adds two postings and looks up at most two lists. | Text, symbol and index lists are disjoint. Canonical decimal text shares the matching index. Unresolved keys can visit the whole opposite list. The descriptor part can still rule out a flow. |
+| [Member matching](index.rs) | R3 | New accesses read exactly ΔM entries in insertion order. A duplicate reads none. Each fresh access adds two postings and looks up at most two lists. | Text, symbol, index and capture lists are disjoint. Canonical decimal text shares the matching index. Unresolved keys can visit the whole opposite list. The descriptor part can still rule out a flow. |
 | [Batch work](transfer.rs) | R3 | Each queue removal probes the insertion log once. Candidate reads total Δ(P + M). Probes total B + ΔD plus one per productive pair, at most B + Δ(P + D + M). The last arrival owns each pair, including two new facts. | The [log adapter](adapters.rs) counts insertions and indexed reads. This excludes internal hashing, allocations, notification scans and reader execution. |
 | [Plan invalidation](index.rs) | R3 | Before planning or without a fresh fact, zero extra reads. Otherwise one traversal of the new history and at most one more read per affected vertex. | The dependency worklist follows at most two links per input fact. Excludes later planning and allocator costs. |
 | [List result](index.rs) | R3 | The WIT element witness reads one log entry for a singleton row and zero for any other length. | The posting list is already indexed. Runtime validation is separate. |
@@ -180,7 +180,7 @@ These are checks on the named operations. The last column names the contract exp
 | `Transfer::register`, `Transfer::plan` | Omit a callback subscription or skip the final target check | Program closure |
 | `Instructions::next` | Use another caller’s callback target | Instruction order |
 | `Transfer::finish` | Bypass propagation | Batch closure |
-| `Index::partners` | Skip the later write, forget a wildcard or drop a consumer | Batch closure |
+| `Index::partners` | Mix unrelated capture keys, skip the later write, forget a wildcard or drop a consumer | Batch closure |
 | `Fact::interact` | Reverse a directed copy or publish an unprojected key | Descriptor closure |
 | `Index::record` | Probe a duplicate twice | Batch work |
 | `Offsets::push` | Reverse the first two positions or drop one when the list grows | Batch work |

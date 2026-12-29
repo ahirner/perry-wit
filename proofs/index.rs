@@ -71,6 +71,7 @@ impl Fact {
     spec fn key(self,t:&TypeTable)->int {
         match self {
             Self::Site(a)=>match a.class(t) {
+                Some(Selector::Capture(k))=>CAPTURE+STRIDE*k.0,
                 Some(Selector::Member(_,Property::Field(n)))=>TEXT+STRIDE*n.0,
                 Some(Selector::Member(_,Property::Item(i)))=>ITEM+STRIDE*i,
                 Some(Selector::Member(_,Property::Symbol(n)))=>SYMBOL+STRIDE*n.0,
