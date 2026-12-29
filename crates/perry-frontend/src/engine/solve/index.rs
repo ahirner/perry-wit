@@ -696,7 +696,8 @@ impl Log<Fact> {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires hash_map_inv(m),indexed(old(self)@.items,m@,t),
         ensures old(self)@.items==final(self)@.items,
             out.is_some()==complete(t,k,writes(old(self)@.items,o)),
-            out matches Some(b) ==> projected(t,k,writes(old(self)@.items,o),Storage::Composite(Box::new(b)))
+            out matches Some(b) ==> projected(t,k,writes(old(self)@.items,o),Storage::Composite(Box::new(b))) &&
+                recoverable(t,k,writes(old(self)@.items,o),Storage::Composite(Box::new(b)))
     ))]
     fn project(
         &mut self,

@@ -284,12 +284,24 @@ spec fn projected(t:&TypeTable,k:crate::TyKind,xs:Writes,s:Storage)->bool {
         _=>false,
     }
 }
+/// A column may name a child only when every contributing publication agrees.
+spec fn unanimous(xs:Writes,n:Option<crate::NameId>,v:Value)->bool {
+    &&& v.origin is Object
+    &&& xs.any(|w:Write|writes_cell(w,n))
+    &&& xs.all(|w:Write|writes_cell(w,n) ==> evidence(w.1)==Evidence::One(v))
+}
+/// The recipe must distinguish histories with different child identities.
+spec fn recoverable(t:&TypeTable,k:TyKind,xs:Writes,s:Storage)->bool {
+    forall |ys:Writes,n:Option<crate::NameId>,v:Value|
+        #[trigger] projected(t,k,ys,s) && complete(t,k,ys) && initializes(t,k,n) ==>
+        (unanimous(xs,n,v)==#[trigger] unanimous(ys,n,v))
+}
 pub(super) closed spec fn precise(p:Row,i:Slot,t:&TypeTable,s:Storage)->bool {
     evidence(published(p,i)) matches Evidence::One(v) ==> (crate::member::identity(v) matches Some(Object::Local(id)) ==> {
         let k=t.form(v.ty);
         let xs=writes(p,Object::Local(id));
         reachable(p,i,t) && complete(t,k,xs)
-        ==> projected(t,k,xs,s)
+        ==> projected(t,k,xs,s) && recoverable(t,k,xs,s)
     })
 }
 pub(super) open spec fn retains(p:Row,i:Slot,t:&TypeTable,s:Storage)->bool {
