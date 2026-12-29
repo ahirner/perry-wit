@@ -146,10 +146,21 @@ pub fn json_float(bits: u64) -> Option<u64> {
 
 impl Repr {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.stores(value, out)))]
+    #[inline]
     pub fn number_word(self, value: (u64, Option<i128>)) -> Option<u64> {
         match self {
             Self::F64 => Some(value.0),
-            _ => None,
+            Self::Integer(target) => {
+                let x = value.1?;
+                let r = target.limits();
+                if r.lower <= x && x <= r.upper {
+                    let bits = if x < 0 { x + u64::MAX as i128 + 1 } else { x };
+                    Some(bits as u64)
+                } else {
+                    None
+                }
+            }
+            Self::Ref | Self::Bool | Self::Numeric => None,
         }
     }
 

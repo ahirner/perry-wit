@@ -178,6 +178,7 @@ impl Number {
     }
 
     /// A native slot observes a double or an exact integer. Negative zero must keep its sign.
+    #[inline]
     pub fn projections(self) -> (u64, Option<i128>) {
         let bits = self.as_f64().to_bits();
         let whole = match self {

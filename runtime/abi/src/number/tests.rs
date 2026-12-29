@@ -206,3 +206,20 @@ fn parse_integer_wraps_radix_by_to_int32() {
         Number::Float(v) if v.is_nan()
     ));
 }
+
+#[test]
+fn integer_views_preserve_numeric_boundaries_and_distinguish_negative_zero() {
+    use crate::layout::{descriptor::Repr, numeric::Integer};
+    let word = |domain, n: Number| Repr::Integer(domain).number_word(n.projections());
+    assert_eq!(word(Integer::I64, Number::Unsigned(1 << 63)), None);
+    assert_eq!(
+        word(Integer::U64, Number::Unsigned(u64::MAX)),
+        Some(u64::MAX)
+    );
+    assert_eq!(word(Integer::I64, Number::Signed(i64::MIN)), Some(1 << 63));
+    assert_eq!(word(Integer::I32, Number::Float(-1.0)), Some(u64::MAX));
+    assert_eq!(word(Integer::U32, Number::Float(0.0)), Some(0));
+    for n in [-0.0, -1.0, 0.5, u64::MAX as f64, f64::INFINITY, f64::NAN] {
+        assert_eq!(word(Integer::U64, Number::Float(n)), None);
+    }
+}

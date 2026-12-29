@@ -60,6 +60,7 @@ The closed graph supplies typed instructions. The pliron writer handles direct c
 | [Payload storage](carrier.rs) | R2 | A payload with a matching slot keeps its original case index, type and slot in declaration order. | Heap analysis supplies the slot map. Alias propagation and emitted dispatch have separate obligations. |
 | [JSON field plans](record.rs) | R2 | Each source field in a successful plan maps to a target by name or tuple index. Every populated slot identifies its source and both types. | Target-only fields, conversions and recursive plans require separate checks. |
 | [JSON absence](../crates/perry-mir/src/attrs/absence.rs) | R3 | Schema admission requires every possible marker to have an allowed [serialized form](native.rs). Null survives. Undefined and omitted values yield omission in objects, null in arrays and no text at the root. | The caller supplies the position and marker sets. Codec execution and numeric conversion remain open. |
+| [Numeric stores](native.rs) | R2 | A one-word numeric slot retains the supplied double bits or accepts exactly the whole numbers in its integer range. The integer reads back with its original value under the same signed interpretation used for WIT output. | Assumes the [numeric projections](../runtime/abi/src/number.rs), descriptor, memory access and [view dispatch](../runtime/std/src/json/view.rs). |
 | [Marker decoding](native.rs) | R2 | Decoding recognizes a marker exactly when its tag or payload matches the representation’s encoding. | The encoding comes from `Absent::bits`. Memory access and generated tests remain outside the check. |
 | [Specialized helpers](implementations.rs) | R2 | Calls to a helper and to its selected variant link one function, also across entries. A second variant for the same helper or a variant of a variant fails. | The linker collects the calls. Relocation and stack bounds apply the same selection outside the check. |
 
@@ -261,6 +262,7 @@ These are checks on the named operations. The last column names the contract exp
 | `payload_layouts` | Give every payload the first case index | Payload storage |
 | `json_copy::record::project` | Match record fields by position | JSON field plans |
 | `Absent::serialized` | Write an undefined field as null | JSON absence |
+| `Repr::number_word` | Drop an integer write, truncate overflow, reject an endpoint or lose the low bit of a negative value | Numeric stores |
 | `Absent::decode` | Read a numeric marker from the payload | Marker decoding |
 
 ## Verification
