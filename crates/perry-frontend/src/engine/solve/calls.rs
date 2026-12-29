@@ -816,6 +816,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let prototype = self.index.view(arm.identity.template).function_prototype();
         self.facts.reach(Homes::instance(prototype));
         self.facts.reach(Homes::instance("Function"));
+        self.detach(arm.target);
         self.boxed.push(arm)
     }
 

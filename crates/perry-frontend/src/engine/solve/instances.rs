@@ -260,9 +260,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             {
                 self.types.connect(actual, original);
             }
-            self.instances[id].is_witness |= witness.is_some();
-            if caller.is_none() && !std::mem::replace(&mut self.instances[id].hosted, true) {
+            if witness.is_some() && !std::mem::replace(&mut self.instances[id].is_witness, true) {
                 self.enqueue(id);
+            }
+            if caller.is_none() {
+                self.detach(id);
             }
             return Ok(id);
         }
@@ -405,7 +407,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let inst_id = self.instances.push(Instance {
             activation,
             is_witness: witness.is_some(),
-            hosted: caller.is_none(),
+            detached: false,
             template,
             receiver,
             capture_owner,
@@ -425,6 +427,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.inst_sites.push(InstanceSites::default());
         self.generated_calls.register_body();
         self.effects.register();
+        if caller.is_none() {
+            self.detach(inst_id);
+        }
         self.enqueue(inst_id);
         Ok(inst_id)
     }

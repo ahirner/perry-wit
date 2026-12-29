@@ -281,9 +281,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(arm) = ci.mode.arm() {
             return Ok(arm);
         }
+        let initializer = ci.initializer;
         let target = ci
             .ctor_inst
-            .or(ci.initializer)
+            .or(initializer)
             .ok_or_else(|| perry_wit_diagnostics::internal!("missing class factory"))?;
         let arm = self.add_boxed_arm(DispatchArm {
             link: ArmLink::End,
@@ -291,6 +292,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             identity: self.instances[target].identity(),
             receiver: false,
         });
+        if let Some(initializer) = initializer {
+            self.detach(initializer);
+        }
         self.class_insts[class].mode = ClassMode::Constructor(arm);
         Ok(arm)
     }

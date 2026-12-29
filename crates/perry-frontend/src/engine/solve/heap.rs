@@ -301,7 +301,7 @@ impl<'h> Solver<'h, '_> {
                 Place::Object(object) => self.edit_object(object, edit, stored),
                 Place::Fresh => self.facts.publish(Reach::Named, edit),
                 Place::Dynamic => self.edit_any(edit, stored),
-                Place::Parameter(_) | Place::Receiver if self.runs_detached(function) => {
+                Place::Parameter(_) | Place::Receiver if self.instances[function].detached => {
                     self.edit_any(edit, stored);
                 }
                 _ => {}
@@ -309,10 +309,15 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// Whether the function can run without a call that supplies its parameters.
-    fn runs_detached(&self, function: InstanceId) -> bool {
-        let instance = &self.instances[function];
-        !self.runs_natively(function) && (instance.invocation.boxed() || instance.hosted)
+    /// The function can run from now on without a call that supplies its parameters.
+    pub(super) fn detach(&mut self, function: InstanceId) {
+        if self.runs_natively(function)
+            || std::mem::replace(&mut self.instances[function].detached, true)
+        {
+            return;
+        }
+        let writes = self.effects.writes(function).iter().map(|&write| (function, write)).collect();
+        self.publish_writes(Added { writes, ..Added::default() });
     }
 
     fn edit_any(&mut self, (change, key): Edit, stored: Stored) {

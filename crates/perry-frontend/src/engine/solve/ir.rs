@@ -62,8 +62,8 @@ impl Receiver {
 pub(crate) struct Instance {
     pub(in crate::engine) activation: LocationSpan,
     pub(crate) is_witness: bool,
-    /// Some request for this instance had no caller, as those of exports do.
-    pub(crate) hosted: bool,
+    /// It can run without a call that supplies its parameters.
+    pub(crate) detached: bool,
     pub(crate) template: TemplateId,
     pub(crate) receiver: Option<Receiver>,
     pub(crate) capture_owner: CaptureOwner,
