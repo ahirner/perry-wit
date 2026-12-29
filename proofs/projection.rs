@@ -49,6 +49,7 @@ impl Summary {
         let xs=self.effects@;
         let flag=Effect::Literal(n,Value::scalar(Ty::BOOLEAN));
         z.effects@.last() matches Effect::Access(m) && {
+            &&& r.access matches Access::Update{prefix,..} ==> (m.port matches Port::Write(written) && (prefix==(out==written)))
             &&& out==if r.access is Assign {a} else {n}
             &&& z.requests@.len()==n+(r.access !is Assign) as int+(r.access is Delete || r.access is Update) as int
             &&& z.requests@.take(n as int)=~=self.requests@

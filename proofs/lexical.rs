@@ -15,6 +15,17 @@ pub(super) closed spec fn available(keys:Keys,l:Vars,n:Vars)->bool {
     forall |k| #[trigger] keys.contains(k) ==> l.contains_key(k) && n.contains_key(k)
 }
 pub(super) closed spec fn accessed(e:&Expr,rhs:Option<Register>,head:Option<Register>,l:Vars,m:Vars,a:Summary,b:Summary,out:Option<Register>)->bool {
+    &&& snapshots(e,m,b,out)
+    &&& access(e,rhs,head,l,m,a,b,out)
+}
+spec fn snapshots(e:&Expr,m:Vars,b:Summary,out:Option<Register>)->bool {
+    match e {
+        Expr::LocalGet(i)=>out matches Some(r) && r!=m[*i].binding.slot,
+        Expr::Update{prefix,..}=>b.effects@.last() matches Effect::Copy(written,_) && (*prefix==(out==Some(written))),
+        _=>true,
+    }
+}
+spec fn access(e:&Expr,rhs:Option<Register>,head:Option<Register>,l:Vars,m:Vars,a:Summary,b:Summary,out:Option<Register>)->bool {
     match e {
         Expr::LocalGet(i)=>recorded(l,m,a,*i,Event::Read) && out==Some(m[*i].binding.slot) && a.effects==b.effects,
         Expr::LocalSet(i,_)=>recorded(l,m,a,*i,Event::Assign) && out==rhs &&
@@ -28,6 +39,16 @@ pub(super) closed spec fn accessed(e:&Expr,rhs:Option<Register>,head:Option<Regi
         _=>out is None && l==m && a==b,
     }
 }
+/// Between a store and a load with no intervening writer, all call
+/// bindings must observe the stored operand, even after the next rebind.
+proof fn read_after_write(e:&Expr,i:LocalId,v:Register,r:Option<Register>,l:Vars,m:Vars,n:Vars,a:Summary,b:Summary,c:Summary)
+    requires e matches Expr::LocalSet(k,_) && *k==i,
+        access(e,Some(v),None,l,m,a,b,Some(v)),
+        access(&Expr::LocalGet(i),None,None,m,n,b,c,r),
+        m.contains_key(i),!m[i].imported,m[i].binding.observers@.len()==0,
+        v<a.requests@.len(),v!=m[i].binding.slot,
+    ensures r==Some(v)
+{}
 spec fn recorded(l:Vars,m:Vars,a:Summary,id:LocalId,event:Event)->bool {
     let dst=m[id].binding;
     &&& m==l.insert(id,m[id])
