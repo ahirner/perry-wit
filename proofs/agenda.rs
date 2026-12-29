@@ -38,7 +38,10 @@ spec fn domain(e:Expression,x:TyKind,y:TyKind)->Datum {
     match e {
         DateNow|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)=>number,
         Compare(..)|Unary(UnaryOp::Not,_)=>Datum::Value(Value::scalar(Ty::BOOLEAN)),
-        Imul(..)=>signed,
+        Magnitude(_)=>Datum::Value(Value::scalar(Ty::BIGINT)),
+        Narrow(w,_) if w.height()==4=>Datum::Value(Value::scalar(Ty::BIGINT)),
+        Narrow(crate::Integer::U32,_)=>number,
+        Narrow(..)|Imul(..)=>signed,
         Binary(BinaryOp::Add,..) if text(x) || text(y)=>Datum::Value(Value::scalar(Ty::STRING)),
         Binary(_,_,_) if converted(x)!=converted(y)=>Datum::Value(Value::scalar(Ty::DYNAMIC)),
         Binary(BinaryOp::Add|BinaryOp::Mul|BinaryOp::Div|BinaryOp::Mod|BinaryOp::Sub|BinaryOp::Pow,..)|
@@ -49,9 +52,9 @@ spec fn domain(e:Expression,x:TyKind,y:TyKind)->Datum {
 spec fn inputs(e:Expression,b:InstanceId,z:Facts,x:Value,y:Value)->bool {
     let v=|r:Register,d:Value|z.contains(Fact::Publish(b.at(r),Datum::Value(d)));
     match e {
-        Expression::Unary(_,r)|Expression::Numeric(r)=>v(r,x),
+        Expression::Unary(_,r)|Expression::Numeric(r)|Expression::Narrow(_,r)=>v(r,x),
         Expression::Binary(_,r,s)|Expression::Imul(r,s)|Expression::Compare(_,r,s)=>v(r,x) && v(s,y),
-        Expression::DateNow=>true,
+        Expression::DateNow|Expression::Magnitude(_)=>true,
     }
 }
 spec fn outcome(b:InstanceId,t:&TypeTable,e:Expression,r:Register,x:Value,y:Value)->Fact {
@@ -83,9 +86,9 @@ impl Effect {
         match self {
             Effect::Control(_)|Effect::Invoke(_)=>true,
             Effect::Compute(e,r)=>r<n && match e {
-                Expression::Unary(_,x)|Expression::Numeric(x)=>x<n,
+                Expression::Unary(_,x)|Expression::Numeric(x)|Expression::Narrow(_,x)=>x<n,
                 Expression::Binary(_,x,y)|Expression::Imul(x,y)|Expression::Compare(_,x,y)=>x<n && y<n,
-                Expression::DateNow=>true,
+                Expression::DateNow|Expression::Magnitude(_)=>true,
             },
             Effect::Gather(_,x,y)|Effect::Advance(_,x,y)=>x<n && y<n,
             Effect::Module(id,p)=>id<u32::MAX && match p { Port::Read(r)|Port::Write(r)=>r<n },

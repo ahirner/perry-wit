@@ -11,6 +11,7 @@ use crate::engine::{
     relation::{Place, Register},
     types::{Fields, Filter, TyKind},
 };
+use perry_contract::types::Integer;
 use perry_hir::ir::{ArrayElement, CallArg, Expr, Stmt};
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::context::Context;
@@ -29,6 +30,7 @@ pub(super) struct ModuleIndex<'h> {
 pub(super) struct Definition<'h> {
     pub(super) asynchronous: bool,
     pub(super) name: &'h str,
+    width: Option<Integer>,
     params: &'h [Param],
     pub(super) body: &'h [Stmt],
 }
@@ -38,6 +40,7 @@ impl<'h> ModuleIndex<'h> {
         let init = Definition {
             asynchronous: false,
             name: "<init>",
+            width: None,
             params: &[],
             body: &hir.init,
         };
@@ -57,6 +60,7 @@ impl<'h> ModuleIndex<'h> {
             self.bodies.push(Definition {
                 asynchronous: f.is_async,
                 name: &f.name,
+                width: self.source.integer(&f.return_type),
                 params: &f.params,
                 body: &f.body,
             });
@@ -99,6 +103,7 @@ struct Input<'a, 'h> {
     locals: HashMap<LocalId, Local>,
     closures: HashMap<Register, TemplateId>,
     loops: usize,
+    returns: Option<Integer>,
 }
 
 impl<'a, 'h> Input<'a, 'h> {
@@ -111,6 +116,7 @@ impl<'a, 'h> Input<'a, 'h> {
             locals: HashMap::default(),
             closures: HashMap::default(),
             loops: 0,
+            returns: None,
         }
     }
 
@@ -124,6 +130,7 @@ impl<'a, 'h> Input<'a, 'h> {
     }
 
     fn project(&mut self, view: Definition<'h>) -> Result<()> {
+        self.returns = view.width;
         for p in view.params.iter().filter(|p| p.arguments_object.is_none()) {
             let at = self.body.register();
             let local = Local::resolve(&mut self.locals, &mut self.body, p.id);
@@ -143,7 +150,13 @@ impl<'a, 'h> Input<'a, 'h> {
             } else {
                 self.body.parameters.push(at);
             }
-            local.store(&mut self.body, at);
+            let v = if let Some(w) = self.index.source.integer(&p.ty) {
+                local.width = Some(w);
+                self.body.compute(Expression::Narrow(w, at))
+            } else {
+                at
+            };
+            local.store(&mut self.body, v);
         }
         if !self.block(view.body)? {
             let result = self.body.constant(Ty::VOID, Provenance::Scalar);
@@ -222,10 +235,17 @@ impl<'a, 'h> Input<'a, 'h> {
                         self.loops > 0,
                     );
                     let target = self.types.intern_hir(self.ctx, ty, true);
+                    local.width = self.index.source.integer(ty);
                     self.body.requests[slot as usize] = target;
                     let value = match init {
                         Some(e) => self.expecting(e, target, None)?,
                         None => self.body.constant(Ty::VOID, Provenance::Scalar),
+                    };
+                    let value = match self.local(*id).width {
+                        Some(w) if init.is_some() => {
+                            self.body.compute(Expression::Narrow(w, value))
+                        }
+                        _ => value,
                     };
                     let known = self.closures.get(&value).copied();
                     let repeated = self.loops > 0 && !*lexical;
@@ -244,6 +264,10 @@ impl<'a, 'h> Input<'a, 'h> {
                 }
                 Stmt::Return(value, _) => {
                     let source = self.optional(value.as_ref())?;
+                    let source = match self.returns {
+                        Some(w) => self.body.compute(Expression::Narrow(w, source)),
+                        None => source,
+                    };
                     self.body.effects.push(Effect::Copy(source, Place::Result));
                     for _ in 0..labels {
                         self.body.boundary(Branch::End);
@@ -373,7 +397,13 @@ impl<'a, 'h> Input<'a, 'h> {
     fn expecting(&mut self, e: &'h Expr, target: Ty, head: Option<Register>) -> Result<Register> {
         let start = self.body.requests.len();
         let rhs = match e {
-            Expr::LocalSet(_, value) => Some(self.expr(value)?),
+            Expr::LocalSet(id, value) => {
+                let v = self.expr(value)?;
+                Some(match self.local(*id).width {
+                    Some(w) => self.body.compute(Expression::Narrow(w, v)),
+                    None => v,
+                })
+            }
             _ => None,
         };
         let reg = if let Some(reg) = project_local(
@@ -506,6 +536,7 @@ impl<'a, 'h> Input<'a, 'h> {
                     Definition {
                         asynchronous: *is_async,
                         name: "<closure>",
+                        width: None,
                         params,
                         body,
                     },
@@ -691,7 +722,10 @@ impl<'a, 'h> Input<'a, 'h> {
             }
             Expr::Number(n) => self.types.number_literal(*n),
             Expr::Bool(b) => self.types.boolean_literal(*b),
-            Expr::BigInt(_) => Ty::BIGINT,
+            Expr::BigInt(digits) => {
+                let key = crate::TypeName::new(self.ctx, digits.clone());
+                return Ok(self.body.compute(Expression::Magnitude(key)));
+            }
             _ => unimplemented!("project HIR operand into a summary"),
         };
         Ok(self.body.constant(ty, Provenance::Scalar))

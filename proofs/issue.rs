@@ -12,6 +12,8 @@ impl Calculation {
                 Domain::Dynamic=>true,
                 _=>false,
             },
+            Magnitude(_)=>self.domain is BigInt,
+            Narrow(..)=>self.domain is Direct,
             Imul(..)=>self.domain is Int32,
             Unary(UnaryOp::Not,_)=>self.domain is Direct,
             DateNow|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)=>self.domain is Number,

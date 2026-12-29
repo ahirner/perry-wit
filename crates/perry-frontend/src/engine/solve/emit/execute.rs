@@ -1,6 +1,6 @@
 use super::{
-    Entry, FramePlan, Function, Idx,
-    value::{self, Block, checked, finish, pack, put},
+    Entry, FramePlan, Idx, Symbols,
+    value::{self, Block, checked, pack, put},
 };
 use crate::engine::{
     relation::{Place, Register},
@@ -11,22 +11,67 @@ use crate::engine::{
         property::Provenance,
     },
 };
-use perry_mir::{self as mir, site::Wire};
+use perry_mir::{self as mir, PlironResultExt, site::Wire};
 use perry_wit_diagnostics::{Diagnostic, Result};
-use pliron::{
-    builtin::op_interfaces::SymbolOpInterface, context::Context, op::Op, r#type::Typed,
-    value::Value,
-};
+use pliron::{builtin::op_interfaces::SymbolOpInterface, context::Context, op::Op, value::Value};
 
-struct Registers(Vec<Option<Value>>);
+#[derive(Clone, Copy)]
+enum Cell {
+    Empty,
+    Single,
+    Direct(Value),
+    Slot(Value),
+}
+
+struct Registers(Vec<Cell>);
 
 impl Registers {
-    fn read(&self, r: Register) -> Result<Value> {
-        self.0[r as usize]
-            .ok_or_else(|| Diagnostic::internal(format!("read before definition in register {r}")))
+    fn new(
+        ctx: &mut Context,
+        block: Block,
+        plan: &FramePlan,
+        summary: &crate::engine::solve::body::Summary,
+    ) -> Self {
+        let mut cells = vec![Cell::Empty; plan.registers.len()];
+        if summary.block != 0 {
+            for e in &summary.effects {
+                if let Effect::Copy(_, Place::Local(r)) = *e {
+                    let i = r as usize;
+                    cells[i] = match cells[i] {
+                        Cell::Empty => Cell::Single,
+                        Cell::Single => Cell::Slot(put(
+                            block,
+                            mir::LocalOp::new(ctx, plan.registers[i].site.storage),
+                            ctx,
+                        )),
+                        other => other,
+                    };
+                }
+            }
+        }
+        Self(cells)
+    }
+    fn read(&self, block: Block, ctx: &mut Context, r: Register) -> Result<Value> {
+        match self.0[r as usize] {
+            Cell::Direct(v) => Ok(v),
+            Cell::Slot(s) => Ok(put(block, mir::LoadOp::new(ctx, s).to_diag(ctx)?, ctx)),
+            _ => Err(Diagnostic::internal(format!(
+                "read before definition in register {r}"
+            ))),
+        }
     }
     fn store(&mut self, r: Register, v: Value) {
-        self.0[r as usize] = Some(v);
+        self.0[r as usize] = Cell::Direct(v);
+    }
+
+    fn assign(&mut self, block: Block, ctx: &mut Context, r: Register, v: Value) {
+        if let Cell::Slot(s) = self.0[r as usize] {
+            mir::StoreOp::new(ctx, s, v)
+                .get_operation()
+                .insert_at_back(block, ctx);
+        } else {
+            self.store(r, v);
+        }
     }
 }
 
@@ -35,9 +80,9 @@ fn invoke(
     ctx: &mut Context,
     regs: &mut Registers,
     call: Applied<'_>,
-    functions: &[Function],
+    functions: &Symbols,
 ) -> Result<()> {
-    let target = &functions[call.call.target.index()];
+    let target = &functions[call.call.target];
     if call.call.body.rest.is_some() {
         unimplemented!("collect remaining arguments")
     }
@@ -45,7 +90,10 @@ fn invoke(
     for i in 0..call.call.arity() {
         let a = call.argument(ctx, i);
         let x = match a.actual {
-            Actual::Value(r) => pack(block, ctx, regs.read(r)?, a.target, a.packing)?,
+            Actual::Value(r) => {
+                let v = regs.read(block, ctx, r)?;
+                pack(block, ctx, v, a.target, a.packing)?
+            }
             Actual::Omitted => value::absent(block, ctx, mir::Absent::Undefined, a.target),
             Actual::Spread(..) => unimplemented!("consume argument sequence"),
         };
@@ -69,16 +117,13 @@ pub(super) fn body(
     dispatch: Dispatch<'_>,
     plans: &[FramePlan],
     plan: &FramePlan,
-    functions: &[Function],
+    functions: &Symbols,
 ) -> Result<()> {
-    let function = &functions[plan.owner.index()];
+    let function = &functions[plan.owner];
     let summary = &dispatch.code[dispatch.frames.items[plan.owner.index()].index()];
     let block = function.op.get_entry_block(ctx);
-    let code = super::scalar::Code {
-        block,
-        types: dispatch.types.registers(),
-    };
-    let mut regs = Registers(vec![None; plan.registers.len()]);
+    let mut flow = super::flow::Flow::new(ctx, &function.op);
+    let mut regs = Registers::new(ctx, block, plan, summary);
     let adapter = matches!(function.entry, Entry::Adapter);
     let arguments = if adapter {
         &summary.calls[0].arguments
@@ -103,6 +148,16 @@ pub(super) fn body(
     let mut steps = Instructions::new(dispatch, plans, plan.owner);
     let mut executing = !adapter;
     while let Some((_, instruction)) = steps.next(ctx) {
+        if let Effect::Control(branch) = instruction {
+            flow.transfer(ctx, branch, dispatch.types.registers(), |b, c, r| {
+                regs.read(b, c, r)
+            })?;
+            continue;
+        }
+        let Some(code) = flow.code(dispatch.types.registers()) else {
+            continue;
+        };
+        let block = code.block;
         match instruction {
             Effect::Invoke(call) => {
                 executing = true;
@@ -121,10 +176,11 @@ pub(super) fn body(
                 regs.store(r, v);
             }
             Effect::Copy(r, dest) => {
-                let v = checked(ctx, regs.read(r)?, dest.movement.source)?;
+                let v = regs.read(block, ctx, r)?;
+                let v = checked(ctx, v, dest.movement.source)?;
                 let v = pack(block, ctx, v, dest.movement.target, dest.packing)?;
                 match dest.place {
-                    Place::Local(k) => regs.store(k, v),
+                    Place::Local(k) => regs.assign(block, ctx, k, v),
                     Place::Result => {
                         let reply = if plan.boundary.is_some() {
                             let c = plan
@@ -143,28 +199,28 @@ pub(super) fn body(
                         } else {
                             v
                         };
-                        finish(block, ctx, function.result.map(|_| reply));
-                        return Ok(());
+                        flow.reply(ctx, function.result.map(|_| reply))?;
                     }
                     _ => unimplemented!("nonlocal transfer"),
                 }
             }
             Effect::Module(..) => unimplemented!("module environment"),
-            Effect::Control(..) => unimplemented!("control transfer"),
+            Effect::Control(..) => unreachable!(),
             Effect::Advance(op, r, dst) => {
-                let v = code.advance(ctx, op, regs.read(r)?);
+                let v = regs.read(block, ctx, r)?;
+                let v = code.advance(ctx, op, v);
                 regs.store(
                     dst,
                     checked(ctx, v, plan.registers[dst as usize].site.storage)?,
                 );
             }
             Effect::Compute(calc, r) => {
-                let v = code.compute(ctx, calc, |_, k| regs.read(k))?;
+                let v = code.compute(ctx, calc, |ctx, k| regs.read(block, ctx, k))?;
                 regs.store(r, v);
             }
             Effect::Allocate(..) | Effect::Access(..) => unimplemented!("heap operation"),
             Effect::Gather(..) => unimplemented!("variable arguments"),
         }
     }
-    Err(Diagnostic::internal("function ended without a return"))
+    flow.close()
 }

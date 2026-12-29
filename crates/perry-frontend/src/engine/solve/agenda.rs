@@ -20,6 +20,7 @@ impl Fact {
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open), verus_spec(returns Self::calculate(b,e,dst)))]
     pub(super) fn calculate(b: InstanceId, e: Expression, dst: Register) -> Self {
         use Expression::*;
+        use perry_contract::types::Integer;
         use perry_hir::ir::{BinaryOp, UnaryOp};
         let out = b.local(dst);
         match e {
@@ -33,7 +34,11 @@ impl Fact {
             Compare(..) | Unary(UnaryOp::Not, _) => {
                 Self::Publish(out, Datum::Value(Value::scalar(Ty::BOOLEAN)))
             }
-            Imul(..) => Self::Publish(out, Datum::Value(Value::scalar(Ty::INT32))),
+            Magnitude(_) | Narrow(Integer::I64 | Integer::U64, _) => {
+                Self::Publish(out, Datum::Value(Value::scalar(Ty::BIGINT)))
+            }
+            Narrow(Integer::U32, _) => Self::Publish(out, Datum::Value(Value::scalar(Ty::NUMBER))),
+            Narrow(..) | Imul(..) => Self::Publish(out, Datum::Value(Value::scalar(Ty::INT32))),
             Binary(op, x, y) => {
                 let rule = match op {
                     BinaryOp::Add => Pair::Add,

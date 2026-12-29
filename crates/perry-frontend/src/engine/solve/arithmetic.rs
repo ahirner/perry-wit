@@ -9,9 +9,11 @@ use perry_mir::Primitive;
 pub(super) enum Expression {
     Unary(UnaryOp, Register),
     Numeric(Register),
+    Narrow(perry_contract::types::Integer, Register),
     Binary(BinaryOp, Register, Register),
     Imul(Register, Register),
     Compare(CompareOp, Register, Register),
+    Magnitude(crate::TypeName),
     DateNow,
 }
 

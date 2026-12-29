@@ -95,30 +95,54 @@ impl NumericCastOp {
     fn folded_constant(&self, ctx: &Context, operands: &[Option<AttrObj>]) -> Option<AttrObj> {
         let input = operands[0].as_ref()?;
         let target = self.get_result(ctx).get_type(ctx);
-        if target.deref(ctx).is::<crate::types::BigIntType>() {
-            return None;
-        }
-        if target.deref(ctx).is::<crate::types::NumericType>() {
-            return Some(Box::new(NumericConstant::from_scalar(ctx, input.as_ref())?));
-        }
-        use perry_abi::number::Number;
-        let number = NumericConstant::of(ctx, input.as_ref())?.number();
-        let Some(target) = crate::typed::<IntegerType>(ctx, target) else {
-            return Some(Box::new(FPDoubleAttr::from(number.as_f64())));
-        };
-        let integer = target.deref(ctx);
-        let bits = match number {
-            Number::Signed(value) => value as u64,
-            Number::Unsigned(value) => value,
-            Number::Float(_) if integer.width() <= 32 => number.to_int32() as u64,
-            Number::Float(value) if integer.is_unsigned() => value as u64,
-            Number::Float(value) => value as i64 as u64,
-        };
-        Some(Box::new(IntegerAttr::new(
-            target,
-            APInt::from_u64(bits, bw(integer.width() as usize)),
-        )))
+        Some(converted(ctx, input.as_ref(), target)?)
     }
+}
+
+/// Fold scalar casts at construction so literal limits reach the range analysis.
+pub fn cast_number(
+    ctx: &mut Context,
+    v: pliron::value::Value,
+    target: pliron::r#type::TypeHandle,
+) -> Ptr<pliron::operation::Operation> {
+    let literal = v
+        .defining_op()
+        .and_then(|op| pliron::operation::Operation::get_op::<ConstantOp>(op, ctx))
+        .and_then(|op| converted(ctx, &**op.get_attr_builtin_constant_value(ctx)?, target));
+    match literal {
+        Some(attr) => ConstantOp::new(ctx, attr).get_operation(),
+        None => NumericCastOp::new(ctx, v, target).get_operation(),
+    }
+}
+
+fn converted(
+    ctx: &Context,
+    input: &dyn pliron::attribute::Attribute,
+    target: pliron::r#type::TypeHandle,
+) -> Option<Box<dyn pliron::builtin::attr_interfaces::TypedAttrInterface>> {
+    if target.deref(ctx).is::<crate::types::BigIntType>() {
+        return None;
+    }
+    if target.deref(ctx).is::<crate::types::NumericType>() {
+        return Some(Box::new(NumericConstant::from_scalar(ctx, input)?));
+    }
+    use perry_abi::number::Number;
+    let number = NumericConstant::of(ctx, input)?.number();
+    let Some(target) = crate::typed::<IntegerType>(ctx, target) else {
+        return Some(Box::new(FPDoubleAttr::from(number.as_f64())));
+    };
+    let integer = target.deref(ctx);
+    let bits = match number {
+        Number::Signed(value) => value as u64,
+        Number::Unsigned(value) => value,
+        Number::Float(_) if integer.width() <= 32 => number.to_int32() as u64,
+        Number::Float(value) if integer.is_unsigned() => value as u64,
+        Number::Float(value) => value as i64 as u64,
+    };
+    Some(Box::new(IntegerAttr::new(
+        target,
+        APInt::from_u64(bits, bw(integer.width() as usize)),
+    )))
 }
 
 impl CompareOp {

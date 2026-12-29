@@ -4,7 +4,7 @@
 
 ## Open connections
 
-The closed graph supplies typed instructions. The pliron writer handles direct calls, scalar arithmetic, literals and assignments in straight-line code.
+The closed graph supplies typed instructions. The pliron writer handles direct calls, scalar arithmetic, assignments, conditionals and loops.
 
 | Path | Open work |
 | --- | --- |
@@ -13,7 +13,7 @@ The closed graph supplies typed instructions. The pliron writer handles direct c
 | Dynamic inputs | Supply explicit conservative observations when the HIR leaves an operand open. A missing register is an internal error. |
 | Layout selection | Cover classes and captured environments, and implement runtime guards. |
 | WIT exports | Prove type projection and the correspondence between declarations and root contracts. The driver enforces the canonical ABI. |
-| [Emission](../crates/perry-frontend/src/engine/solve/emit/mod.rs) | Complete control flow, dynamic conversions, heap operations, closures, variable arguments and guarded recursion. Pliron operation construction lies outside Verus. |
+| [Emission](../crates/perry-frontend/src/engine/solve/emit/mod.rs) | Complete exception handling, dynamic conversions, heap operations, closures, variable arguments and guarded recursion. Pliron operation construction lies outside Verus. |
 
 ## Correctness
 
@@ -43,7 +43,7 @@ The closed graph supplies typed instructions. The pliron writer handles direct c
 | [Binding operations](capture.rs) | R3 | Each mode preserves reads, assignment, initialization and promotion. Entering the matching loop or following its back edge transfers the current value to a fresh generation without changing earlier ones. A premature read or assignment raises an exception. All aliases switch together and other bindings retain their locations and values. | Requires fresh storage for the successor generation, distinct locations for different dynamic bindings, a common directory for aliases, initialized immutable snapshots and complete exposure sites. The emitter must instantiate these instructions. |
 | [Member addressing](root.rs) | R3 | Each register permits exactly the keys of its selected carrier, including through aliases that share a field directory. A record needs a declared or projected field. Tuple positions must be in range. Optional storage and mixed tags disallow direct offsets. | The layout builder supplies the handle. |
 | [Array construction](projection.rs) | R3 | For any prefix and operand values, a bound edit determines the entire suffix. A hole adds an absent position. Iteration reads the source elements. Spread visits each position, including holes as present undefined. The [instruction](root.rs) keeps the action and both slots. | The visitor supplies the source operand and calls the projector in evaluation order. The proof covers what the instruction specifies. Iterator execution and abrupt completion remain open. |
-| [Instruction order](issue.rs) | R3 | The same call binding supplies the argument positions, spread offsets and return slot for propagation and emission. Each call uses the selected frames and their own handle tables. Reading the stream advances one position, preserves operands and control transfers and selects the corresponding call target or member command. Only the matching loop head carries its bindings on entry and before the update. | Requires a well-formed summary with one marker per call in source order. The visitor places control edges. The writer reads this stream. Branch emission remains open. |
+| [Instruction order](issue.rs) | R3 | The same call binding supplies the argument positions, spread offsets and return slot for propagation and emission. Each call uses the selected frames and their own handle tables. Reading the stream advances one position, preserves operands and control transfers and selects the corresponding call target or member command. Only the matching loop head carries its bindings on entry and before the update. | Requires a well-formed summary with one marker per call in source order. The visitor places control edges. The writer constructs pliron blocks outside Verus. |
 | [Member instructions](root.rs) | R3 | A read uses its bound base. A write uses its bound receiver and value. Reflective operations keep the target and receiver. A reflective write or deletion binds its own status register. Direct reads, writes and membership tests require the same base and receiver and a key admitted by the carrier. Deletions require general access. | The emitter has yet to consume these instructions. |
 | [Array capacity](native.rs) | R2 | A request succeeds exactly when it fits a signed 32-bit offset after an 8-byte header and rounding to 1,024 bytes. Capacity covers the request and at least doubles when possible. | Slots occupy 8 or 16 bytes. The allocator supplies the memory. |
 | [Dense arrays](../runtime/abi/src/layout/native.rs) | R2 | A known length or last index plus one qualifies exactly when 16-byte slots fit. Unknown extents fail. Overwrites keep the dense prefix, appends extend it by one, and gaps or `u32::MAX` require another path. | The frontend supplies bounds. The property store supplies the prefix and handles sparse writes. |

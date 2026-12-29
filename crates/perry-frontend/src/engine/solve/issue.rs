@@ -119,6 +119,8 @@ impl FramePlan {
                     Dynamic
                 }
             }
+            Magnitude(_) => BigInt,
+            Narrow(..) => Direct,
             Imul(..) => Int32,
             DateNow | Binary(BinaryOp::UShr, ..) | Unary(UnaryOp::Pos, _) => Number,
             Unary(UnaryOp::Not, _) => Direct,

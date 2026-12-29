@@ -1,8 +1,11 @@
 use super::{Binding, ClassId, LocalFlags, Locations};
+use perry_contract::types::{INTEGERS, Integer};
+use perry_hir::{ir::ImportSpecifier, types::Type};
 use perry_hir::{
     ir::{Class, Function, Import, Interface, Module, Stmt, TypeAlias},
     types::{FuncId, LocalId},
 };
+use std::collections::HashMap;
 
 pub(crate) struct ModuleDeclarations {
     pub(crate) using_sites: std::collections::HashSet<u32>,
@@ -162,6 +165,7 @@ impl<'s> SourceModule<'s> {
                 has_top_level_await: module.has_top_level_await,
             },
             bodies: Bodies {
+                integers: HashMap::new(),
                 locals,
                 dispose_aliases,
                 init: module.init,
@@ -173,6 +177,7 @@ impl<'s> SourceModule<'s> {
 }
 
 pub struct Bodies {
+    integers: HashMap<String, Integer>,
     /// Indexed by `LocalId`. Perry records source spans for authored declarations only.
     pub(crate) locals: Vec<Option<LocalDeclaration>>,
     pub(crate) dispose_aliases: Vec<LocalId>,
@@ -181,7 +186,67 @@ pub struct Bodies {
     pub classes: Vec<Class>,
 }
 
+impl SourceModule<'_> {
+    pub(crate) fn resolve_integers(&mut self, world: &crate::wit::WorldTypes) {
+        use crate::wit::Foreign;
+        let widths = &mut self.bodies.integers;
+        for import in &self.declarations.imports {
+            let path = import.source.strip_prefix("wit:").unwrap_or(&import.source);
+            for item in &import.specifiers {
+                let ImportSpecifier::Named { local, imported } = item else {
+                    continue;
+                };
+                let width = if path == "perry:types" {
+                    INTEGERS
+                        .iter()
+                        .find(|(name, _, _)| *name == imported)
+                        .map(|&(_, _, i)| i)
+                } else if !world.foreign().is_empty()
+                    && let Some(Foreign::Type(ty)) =
+                        world.foreign().get(&format!("{path}#{imported}"))
+                {
+                    ty.integer()
+                } else {
+                    None
+                };
+                if let Some(i) = width {
+                    widths.insert(local.clone(), i);
+                }
+            }
+        }
+        if widths.is_empty() {
+            return;
+        }
+        let mut aliases: HashMap<&str, Vec<&str>> = HashMap::new();
+        for alias in &self.declarations.type_aliases {
+            if let Type::Named(name) = &alias.ty {
+                aliases.entry(name).or_default().push(&alias.name);
+            }
+        }
+        let mut next = Vec::new();
+        for (root, children) in &aliases {
+            if let Some(&i) = widths.get(*root) {
+                next.extend(children.iter().map(|name| (*name, i)));
+            }
+        }
+        while let Some((name, i)) = next.pop() {
+            if widths.insert(name.to_owned(), i).is_none()
+                && let Some(children) = aliases.remove(name)
+            {
+                next.extend(children.into_iter().map(|child| (child, i)));
+            }
+        }
+    }
+}
+
 impl Bodies {
+    pub fn integer(&self, t: &Type) -> Option<Integer> {
+        match t {
+            Type::Named(n) => self.integers.get(n).copied(),
+            _ => None,
+        }
+    }
+
     pub fn declarations(&self) -> &[Option<LocalDeclaration>] {
         &self.locals
     }

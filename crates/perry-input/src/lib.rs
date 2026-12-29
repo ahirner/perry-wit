@@ -34,7 +34,8 @@ pub fn prepare<'s, 'r>(
     world: Option<(&'r wit_parser::Resolve, wit_parser::WorldId)>,
 ) -> Result<Program<'s, 'r>> {
     let loaded = modules::load(text, file, sources, types.foreign())?;
-    let (source, exports) = hir_compat::lower(loaded, file, world)?;
+    let (mut source, exports) = hir_compat::lower(loaded, file, world)?;
+    source.resolve_integers(types);
     Ok(Program { source, exports })
 }
 

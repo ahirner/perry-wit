@@ -12,7 +12,6 @@ use pliron::{
         ops::{ConstantOp, FuncOp},
     },
     context::{Context, Ptr},
-    linked_list::ContainsLinkedList,
     op::Op,
     r#type::{TypeHandle, Typed},
     value::Value,
@@ -23,6 +22,12 @@ pub(super) type Block = Ptr<BasicBlock>;
 pub(super) fn put<O: Op + OneResultInterface>(block: Block, op: O, ctx: &mut Context) -> Value {
     op.get_operation().insert_at_back(block, ctx);
     op.get_result(ctx)
+}
+
+pub(super) fn cast(block: Block, ctx: &mut Context, v: Value, t: TypeHandle) -> Value {
+    let op = mir::cast_number(ctx, v, t);
+    op.insert_at_back(block, ctx);
+    op.deref(ctx).get_result(0)
 }
 
 pub(super) fn absent(block: Block, ctx: &mut Context, a: Absent, t: TypeHandle) -> Value {
@@ -74,7 +79,7 @@ pub(super) fn literal(
                 ctx,
             );
             if mir::integer_domain(ctx, t).is_some() {
-                put(block, mir::NumericCastOp::new(ctx, v, t), ctx)
+                cast(block, ctx, v, t)
             } else {
                 v
             }
@@ -137,9 +142,7 @@ pub(super) fn pack(
                 let p = match payload {
                     Payload::Keep => v,
                     Payload::Empty => return Err(Diagnostic::internal("unreachable payload")),
-                    Payload::Number => {
-                        put(block, mir::NumericCastOp::new(ctx, v, into.present), ctx)
-                    }
+                    Payload::Number => cast(block, ctx, v, into.present),
                     Payload::View => {
                         put(block, mir::AggregateViewOp::new(ctx, v, into.present), ctx)
                     }
@@ -153,7 +156,7 @@ pub(super) fn pack(
                         let x = if v.get_type(ctx) == payload {
                             v
                         } else {
-                            put(block, mir::NumericCastOp::new(ctx, v, payload), ctx)
+                            cast(block, ctx, v, payload)
                         };
                         put(
                             block,

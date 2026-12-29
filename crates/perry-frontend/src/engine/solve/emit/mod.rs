@@ -1,5 +1,6 @@
 //! The module owns all function symbols before any call is issued.
 mod execute;
+mod flow;
 mod scalar;
 mod value;
 
@@ -36,6 +37,18 @@ struct Function {
     op: FuncOp,
     entry: Entry,
     result: Option<TypeHandle>,
+}
+
+struct Symbols {
+    entries: Vec<Function>,
+    first: usize,
+}
+
+impl std::ops::Index<InstanceId> for Symbols {
+    type Output = Function;
+    fn index(&self, id: InstanceId) -> &Self::Output {
+        &self.entries[id.index() - self.first]
+    }
 }
 
 fn declare(
@@ -76,8 +89,10 @@ pub(super) fn module<'r>(
         })
         .peekable();
     let exported = entries.peek().is_some();
-    let mut functions = Vec::with_capacity(plans.len());
-    for plan in plans {
+    let first = usize::from(exported && index.view(super::TemplateId::INIT).body.is_empty());
+    let emitted = &plans[first..];
+    let mut functions = Vec::with_capacity(emitted.len());
+    for plan in emitted {
         let i = plan.owner.index();
         let k = d.frames.items[i].index();
         let body = &d.code[k];
@@ -156,8 +171,11 @@ pub(super) fn module<'r>(
         };
         functions.push(f);
     }
-    drop(entries);
-    for plan in plans {
+    let functions = Symbols {
+        first,
+        entries: functions,
+    };
+    for plan in emitted {
         execute::body(ctx, d, plans, plan, &functions)?;
     }
     let mut exports = Vec::with_capacity(roots.len());
@@ -177,12 +195,12 @@ pub(super) fn module<'r>(
                     value::empty_command(ctx, &f.op);
                     f.op
                 } else {
-                    functions[0].op.clone()
+                    functions[InstanceId(0)].op.clone()
                 };
                 ExportTarget::Command(op, w)
             }
             Witness::Export(decl, Target::Function(id)) => {
-                let op = functions[id.index()].op.clone();
+                let op = functions[id].op.clone();
                 let (wit, annotations, source) = match decl {
                     ExportDeclaration::Function(w, spans) => (Some(w), spans, None),
                     ExportDeclaration::Source(s) => (None, Vec::new(), Some(s)),

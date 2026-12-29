@@ -49,7 +49,7 @@ impl Code<'_> {
         if v.get_type(ctx) == t {
             v
         } else {
-            put(self.block, mir::NumericCastOp::new(ctx, v, t), ctx)
+            super::value::cast(self.block, ctx, v, t)
         }
     }
     pub(super) fn json(self, ctx: &mut Context, v: Value) -> Value {
@@ -89,6 +89,18 @@ impl Code<'_> {
         }
         let v = self.json(ctx, v);
         self.service(ctx, I::JsonDisplay, vec![v])
+    }
+    pub(super) fn nullish(self, ctx: &mut Context, v: Value) -> Value {
+        let t = v.get_type(ctx);
+        if t == self.types.dynamic {
+            let n = self.service(ctx, I::JsonIsNull, vec![v]);
+            let u = self.service(ctx, I::JsonIsUndefined, vec![v]);
+            put(self.block, mir::CompareOp::new(ctx, C::Ne, n, u), ctx)
+        } else if let Some(states) = mir::absence(ctx, t) {
+            put(self.block, mir::IsAbsentOp::new(ctx, states, v), ctx)
+        } else {
+            self.flag(ctx, false)
+        }
     }
     pub(super) fn truth(self, ctx: &mut Context, v: Value) -> Value {
         let t = v.get_type(ctx);
@@ -208,6 +220,48 @@ impl Code<'_> {
         use UnaryOp::*;
         let d = calc.domain;
         let v = match calc.expression {
+            Magnitude(key) => {
+                let magnitude = {
+                    use pliron::{
+                        builtin::{
+                            attributes::IntegerAttr,
+                            types::{IntegerType, Signedness},
+                        },
+                        utils::apint::{APInt, bw},
+                    };
+                    let text = key.get(ctx);
+                    let digits = text.trim_end_matches('n').replace('_', "");
+                    let (radix, body) = match digits.as_bytes() {
+                        [b'0', b'x' | b'X', ..] => (16, &digits[2..]),
+                        [b'0', b'b' | b'B', ..] => (2, &digits[2..]),
+                        [b'0', b'o' | b'O', ..] => (8, &digits[2..]),
+                        _ => (10, digits.as_str()),
+                    };
+                    let too_large = || {
+                        perry_wit_diagnostics::Diagnostic::unsupported("bigint literal too large")
+                    };
+                    let bits = match u64::from_str_radix(body, radix) {
+                        Ok(n) => APInt::from_u64(n, bw(64)),
+                        Err(_) => APInt::from_str(
+                            body,
+                            body.len().checked_mul(4).ok_or_else(too_large)?,
+                            radix as u8,
+                        )
+                        .map_err(|_| {
+                            perry_wit_diagnostics::Diagnostic::internal("invalid bigint magnitude")
+                        })?,
+                    };
+                    let width = u32::try_from(bits.bw()).map_err(|_| too_large())?;
+                    IntegerAttr::new(IntegerType::get(ctx, width, Signedness::Unsigned), bits)
+                };
+                put(self.block, mir::BigIntConstOp::new(ctx, magnitude), ctx)
+            }
+            Narrow(w, r) => {
+                let x = read(ctx, r)?;
+                let width = mir::integer_type(ctx, w).into();
+                let wrapped = self.cast(ctx, x, width);
+                self.cast(ctx, wrapped, calc.result)
+            }
             DateNow => self.service(ctx, I::DateNow, vec![]),
             Unary(Not, r) => {
                 let x = read(ctx, r)?;
