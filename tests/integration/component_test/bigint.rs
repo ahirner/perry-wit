@@ -149,14 +149,47 @@ export function literals() {
 
 #[test]
 fn bigint_boundary_rejects_results_outside_transport_range() -> Result<()> {
-    let mut instance = Instance::compile(
-        "package test:bigint-overflow; world boundary { export unsigned: func(value: u64) -> u64; export signed: func(value: s64) -> s64; export constant: func() -> u64; export reinterpret: func(value: s64) -> u64; }",
-        "export function unsigned(value: bigint) { return value + 1n; } export function signed(value: bigint) { return value - 1n; } export function constant() { return 18446744073709551616n; } export function reinterpret(value: bigint) { return value; }",
-    )?;
-    assert!(instance.call::<_, u64>("unsigned", (u64::MAX,)).is_err());
-    assert!(instance.call::<_, i64>("signed", (i64::MIN,)).is_err());
-    assert!(instance.call::<_, u64>("constant", ()).is_err());
-    // A bigint kept in an `i64` register is checked like one on the heap.
-    assert!(instance.call::<_, u64>("reinterpret", (-1i64,)).is_err());
+    let compile = || {
+        Instance::compile(
+            "package test:bigint-overflow; world boundary {
+             export unsigned: func(value: u64) -> u64;
+             export signed: func(value: s64) -> s64;
+             export constant: func() -> u64;
+             export to-unsigned: func(value: s64) -> u64;
+             export to-signed: func(value: u64) -> s64;
+         }",
+            "export function unsigned(value: bigint) { return value + 1n; }
+         export function signed(value: bigint) { return value - 1n; }
+         export function constant() { return 18446744073709551616n; }
+         export function toUnsigned(value: bigint) { return value; }
+         export function toSigned(value: bigint) { return value; }",
+        )
+    };
+    let mut instance = compile()?;
+    instance.check("unsigned", (u64::MAX - 1,), &u64::MAX)?;
+    instance.check("signed", (i64::MIN + 1,), &i64::MIN)?;
+    instance.check("to-unsigned", (0i64,), &0u64)?;
+    instance.check("to-signed", (i64::MAX as u64,), &i64::MAX)?;
+    for error in [
+        instance
+            .call::<_, u64>("unsigned", (u64::MAX,))
+            .unwrap_err(),
+        compile()?
+            .call::<_, i64>("signed", (i64::MIN,))
+            .unwrap_err(),
+        compile()?.call::<_, u64>("constant", ()).unwrap_err(),
+        compile()?
+            .call::<_, u64>("to-unsigned", (-1i64,))
+            .unwrap_err(),
+        compile()?
+            .call::<_, i64>("to-signed", (1u64 << 63,))
+            .unwrap_err(),
+    ] {
+        assert_eq!(
+            error.downcast_ref::<wasmtime::Trap>(),
+            Some(&wasmtime::Trap::UnreachableCodeReached),
+            "{error:#}"
+        );
+    }
     Ok(())
 }

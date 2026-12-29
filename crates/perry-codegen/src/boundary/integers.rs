@@ -1,46 +1,53 @@
-//! Exact 64-bit integer lifting and lowering across the canonical ABI boundary.
+//! Pliron instructions for the canonical integer boundary.
 use super::*;
 use crate::builder::Cursor;
 use perry_abi::layout::bigint;
 
-pub(super) fn lower_integer(
-    cursor: &mut Cursor,
-    ctx: &mut Context,
-    signed: bool,
-    mir: TypeHandle,
-    value: Value,
-) -> Result<Value> {
-    ensure_diag!(
-        mir.deref(ctx).is::<perry_mir::BigIntType>(),
-        codes::CONTRACT_MISMATCH,
-        "WIT 64-bit integers require TypeScript bigint"
-    );
-    let magnitude = cursor.load(ctx, MemKind::I64, value, bigint::MAGNITUDE);
-    let negative = cursor.load(ctx, MemKind::I32, value, bigint::NEGATIVE);
-    let invalid = if signed {
-        let max_positive = cursor.i64_const(ctx, i64::MAX as u64);
-        let max_negative = cursor.i64_const(ctx, i64::MIN as u64);
-        let limit = cursor.select(ctx, negative, max_negative, max_positive);
-        cursor.num(ctx, NumOpcode::I64GtU, vec![magnitude, limit])
-    } else {
-        negative
-    };
-    let extra_len = cursor.load(ctx, MemKind::I32, value, bigint::EXTRA_LEN);
-    let invalid = cursor.num(ctx, NumOpcode::I32Or, vec![invalid, extra_len]);
-    // An invalid canonical value cannot cross the boundary. Compiled bigint arithmetic
-    // remains outside the transport domain, so overflow is never silently truncated.
-    trap_if(cursor, ctx, invalid);
-    Ok(crate::numeric::apply_integer_sign(
-        cursor, ctx, magnitude, negative,
-    ))
-}
+pub(super) struct Writer<'a>(pub(super) &'a mut Cursor, pub(super) &'a mut Context);
 
-/// Trap when a 64-bit `raw` value crosses to the other signedness with its top bit set:
-/// that value is out of range either way, so a register-held bigint is checked like a heap one.
-pub(super) fn check_integer_signedness(cursor: &mut Cursor, ctx: &mut Context, raw: Value) {
-    let zero = cursor.i64_const(ctx, 0);
-    let outside = cursor.num(ctx, NumOpcode::I64LtS, vec![raw, zero]);
-    trap_if(cursor, ctx, outside);
+impl wide::Emit for Writer<'_> {
+    type V = Value;
+    type Result = Value;
+
+    fn load(&mut self, v: Value) -> (Value, Value, Value) {
+        let Self(c, ctx) = self;
+        (
+            c.load(ctx, MemKind::I64, v, bigint::MAGNITUDE),
+            c.load(ctx, MemKind::I32, v, bigint::NEGATIVE),
+            c.load(ctx, MemKind::I32, v, bigint::EXTRA_LEN),
+        )
+    }
+
+    fn select(&mut self, test: Value, yes: u64, no: u64) -> Value {
+        let Self(c, ctx) = self;
+        let a = c.i64_const(ctx, yes);
+        let b = c.i64_const(ctx, no);
+        c.select(ctx, test, a, b)
+    }
+
+    fn greater(&mut self, x: Value, y: Value) -> Value {
+        self.0.num(self.1, NumOpcode::I64GtU, vec![x, y])
+    }
+
+    fn high(&mut self, x: Value) -> Value {
+        let zero = self.0.i64_const(self.1, 0);
+        self.0.num(self.1, NumOpcode::I64LtS, vec![x, zero])
+    }
+
+    fn either(&mut self, x: Value, y: Value) -> Value {
+        self.0.num(self.1, NumOpcode::I32Or, vec![x, y])
+    }
+
+    fn sign(&mut self, x: Value, neg: Value) -> Value {
+        crate::numeric::apply_integer_sign(self.0, self.1, x, neg)
+    }
+
+    fn write(self, x: Value, invalid: Option<Value>) -> Value {
+        if let Some(flag) = invalid {
+            trap_if(self.0, self.1, flag);
+        }
+        x
+    }
 }
 
 /// Continue only when `condition` is false; otherwise trap.

@@ -189,30 +189,22 @@ fn lower_scalar(
     match scalar {
         Scalar::Bool => value.scalar(),
         Scalar::Integer(domain) => {
-            if matches!(repr(ctx, mir)?, Repr::Integer(_) | Repr::Numeric) {
-                if domain.bits() == 64
-                    && perry_mir::integer_domain(ctx, mir)
-                        .is_some_and(|source| source.bits() == 64 && source != domain)
-                {
-                    crate::boundary::integers::check_integer_signedness(
-                        &mut body.cursor,
-                        ctx,
-                        value.scalar()?,
-                    );
-                }
+            let source = repr(ctx, mir)?;
+            if matches!(domain, Integer::I64 | Integer::U64) {
+                let bigint = mir.deref(ctx).is::<perry_mir::BigIntType>();
+                let w = integers::Writer(&mut body.cursor, ctx);
+                return wide::lower(w, value.scalar()?, source, bigint, domain).ok_or_else(|| {
+                    diag!(
+                        codes::CONTRACT_MISMATCH,
+                        "WIT 64-bit integers require TypeScript bigint"
+                    )
+                });
+            }
+            if matches!(source, Repr::Integer(_) | Repr::Numeric) {
                 let target = perry_mir::integer_type(ctx, domain).into();
                 return crate::numeric::cast_value(body, ctx, value, mir, target)?.scalar();
             }
             let value = value.scalar()?;
-            if domain.bits() == 64 {
-                return crate::boundary::integers::lower_integer(
-                    &mut body.cursor,
-                    ctx,
-                    domain.signed(),
-                    mir,
-                    value,
-                );
-            }
             expect_number(ctx, mir, scalar)?;
             Ok(crate::numeric::int32_bits(
                 &mut body.cursor,

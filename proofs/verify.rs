@@ -84,6 +84,7 @@ checked!(requirements, "../crates/perry-mir/src/facts/requirements.rs", "require
 
 checked!(json, "../runtime/abi/src/json/tags.rs");
 use json::{Absent, ValueClass};
+checked!(wide, "../crates/perry-codegen/src/boundary/wide.rs", "wide.rs");
 checked!(native, "../runtime/abi/src/layout/native.rs", "native.rs");
 checked!(ephemeron, "../runtime/abi/src/ephemeron.rs", "ephemeron.rs");
 checked!(absence, "../crates/perry-mir/src/absence.rs", "absence.rs");

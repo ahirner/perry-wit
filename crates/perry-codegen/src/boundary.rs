@@ -51,6 +51,7 @@ pub(crate) mod parameters;
 pub(crate) mod resources;
 mod scopes;
 pub(crate) mod sums;
+mod wide;
 use crate::abi::*;
 
 use canonical::Canonical;
