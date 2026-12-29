@@ -98,6 +98,7 @@ impl<'a> Instructions<'a> {
                         _=>self.dispatch.types.registers.dynamic,
                     }
                 },
+                Effect::Counter(x,k,r)=>self.source.effects@[i as int]==Effect::Counter(x,k,r),
                 Effect::Module(k,p)=>self.source.effects@[i as int]==Effect::Module(k,p),
                 Effect::Compute(c,r)=>self.source.effects@[i as int] matches Effect::Compute(e,k) && r==k && c.agrees(*self.plan,self.dispatch.types.registers,e,k),
                 Effect::Advance(op,x,y)=>self.source.effects@[i as int]==Effect::Advance(op,x,y),

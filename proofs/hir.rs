@@ -11,8 +11,10 @@ pub enum UpdateOp { Increment, Decrement }
 pub enum CompareOp { Eq, Ne, LooseEq, LooseNe, Lt, Le, Gt, Ge }
 pub enum ArrayElement { Expr(Expr), Hole, Spread(Expr) }
 pub struct LocalDeclaration {pub kind:Option<crate::Binding>}
+pub enum Stmt { Let { id:u32,init:Option<Expr>,lexical:bool }, Other }
 #[allow(inconsistent_fields)]
 pub enum Expr {
+    Integer(i64), Compare {op:CompareOp,left:Box<Expr>,right:Box<Expr>},
     LocalGet(u32), LocalSet(u32,Box<Expr>), Update{id:u32,op:UpdateOp,prefix:bool},
     Other(usize), String(String),
     In { property:Box<Expr>, object:Box<Expr> },

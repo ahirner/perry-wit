@@ -11,6 +11,31 @@ use perry_input::{Access, MemberKey, Reference};
 use perry_mir::site::Sequence;
 
 impl Summary {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==self.test_bound(t)))]
+    pub(super) fn limit(&self, t: &TypeTable) -> Option<super::body::Limit> {
+        use super::body::{Bound, Limit};
+        let n = self.effects.len();
+        let Effect::Compute(Expression::Compare(perry_hir::ir::CompareOp::Lt, _, end), _) =
+            *self.effects.last()?
+        else {
+            return None;
+        };
+        if n >= 2 {
+            if let Effect::Access(Member {
+                base,
+                key: Key::Fixed(Property::Field(name)),
+                edit: Edit::Data(Port::Read(r)),
+                ..
+            }) = self.effects[n - 2]
+            {
+                if r == end && t.is_length(name) {
+                    return Some(Limit(Bound::Length, base));
+                }
+            }
+        }
+        Some(Limit(Bound::Value, end))
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(ensures
         final(self).block==old(self).effects@.len()+1,
         final(self).effects@==old(self).effects@.push(Effect::Control(branch)),

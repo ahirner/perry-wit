@@ -1,6 +1,19 @@
 verus! {
 use crate::{Part,InstanceId,Primitive,TyKind,fact::{Fact,Datum,Facts,Use,closed,interaction}};
 use crate::agenda::numeric;
+impl Summary {
+    pub(super) closed spec fn test_bound(self,t:&TypeTable)->Option<crate::body::Limit> {
+        use crate::body::{Bound,Limit};
+        let es=self.effects@;
+        match es.last() { Effect::Compute(Expression::Compare(crate::ir::CompareOp::Lt,_,r),_) if es.len()>0 => {
+            match es[es.len()-2] {
+                Effect::Access(Member{base,key:Key::Fixed(Property::Field(n)),edit:Edit::Data(Port::Read(dst)),..})
+                    if es.len()>1 && dst==r && t.spelling(n)==b"length"@ => Some(Limit(Bound::Length,base)),
+                _ => Some(Limit(Bound::Value,r)),
+            }
+        }, _=>None }
+    }
+}
 spec fn preserves(b:InstanceId,z:Facts,t:&TypeTable,dst:Register,out:Register)->bool {
     let at=|r:Register,d:Datum| Fact::Publish(b.at(r),d);
     &&& forall |d:Datum| #[trigger] z.contains(at(out,d)) && d is Value ==> z.contains(at(dst,d))

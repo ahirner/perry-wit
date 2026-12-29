@@ -116,6 +116,13 @@ pub(super) fn body(
                 )?;
                 regs.store(r, v);
             }
+            Effect::Counter(x, _, r) => {
+                let v = regs.read(block, ctx, x)?;
+                regs.store(
+                    r,
+                    code.adapt(ctx, v, plan.registers[r as usize].site.storage)?,
+                );
+            }
             Effect::Copy(r, dest) => {
                 let v = regs.read(block, ctx, r)?;
                 let v = checked(ctx, v, dest.movement.source)?;

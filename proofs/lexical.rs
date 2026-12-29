@@ -9,6 +9,23 @@ pub(super) closed spec fn generation(src:Seq<Option<LocalDeclaration>>,id:LocalI
     &&& (scope is Block)==(kind==Some(Kind::Element) || kind is None && nested && lexical)
     &&& if let Scope::Iteration(i)=scope {next==Some(i) && i==prior.unwrap_or(slot)} else {next==prior}
 }
+impl Local {
+    pub(super) closed spec fn induction(self,h:Register,decl:&crate::ir::Stmt,test:&Expr,step:&Expr)->bool {
+        &&& self.binding.slot==h && self.binding.scope==Scope::Iteration(h) && self.width is None
+        &&& decl matches crate::ir::Stmt::Let{id,init:Some(Expr::Integer(n)),lexical:true,..}
+            && 0<=*n<u32::MAX
+            && (test matches Expr::Compare{op:crate::ir::CompareOp::Lt,left,..} && **left==Expr::LocalGet(*id))
+            && (step matches Expr::Update{id:i,op:crate::ir::UpdateOp::Increment,..} && i==id)
+    }
+    pub(super) closed spec fn snapshot(self,b:Summary,at:usize,k:crate::body::Limit)->Seq<Effect> {
+        let v=self.binding;
+        match b.effects@[at as int] {
+            Effect::Copy(src,Place::Local(dst)) if src==v.slot && !v.uses.writes && v.observers@.len()==0 && at<b.effects@.len() =>
+                b.effects@.update(at as int,Effect::Counter(src,k,dst)),
+            _=>b.effects@,
+        }
+    }
+}
 type Vars=Map<LocalId,Local>;
 type Keys=Seq<LocalId>;
 type Declarations=Seq<Option<LocalDeclaration>>;

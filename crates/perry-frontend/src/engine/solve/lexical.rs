@@ -30,6 +30,54 @@ fn shared(src: &[Option<LocalDeclaration>], id: LocalId) -> bool {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Local {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==self.induction(head,prior,test,step)))]
+    pub(super) fn counter(
+        &self,
+        head: Register,
+        prior: &perry_hir::ir::Stmt,
+        test: &Expr,
+        step: &Expr,
+    ) -> bool {
+        use perry_hir::ir::{CompareOp, Stmt, UpdateOp};
+        let Stmt::Let {
+            id,
+            init: Some(Expr::Integer(n)),
+            lexical: true,
+            ..
+        } = prior
+        else {
+            return false;
+        };
+        let Expr::Compare {
+            op: CompareOp::Lt,
+            left,
+            ..
+        } = test
+        else {
+            return false;
+        };
+        self.binding.slot == head
+            && self.width.is_none()
+            && matches!(self.binding.scope,Scope::Iteration(i) if i==head)
+            && *n >= 0
+            && *n < u32::MAX as i64
+            && matches!(**left,Expr::LocalGet(i) if i==*id)
+            && matches!(step,Expr::Update{id:i,op:UpdateOp::Increment,..} if i==id)
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(ensures final(body).effects@==self.snapshot(*old(body),at,limit), *final(body)==(Summary{effects:final(body).effects,..*old(body)})))]
+    pub(super) fn seal(&self, body: &mut Summary, at: usize, limit: super::body::Limit) {
+        let v = &self.binding;
+        if v.uses.writes || !v.observers.is_empty() || at >= body.effects.len() {
+            return;
+        }
+        if let Effect::Copy(src, Place::Local(dst)) = body.effects[at] {
+            if src == v.slot {
+                body.effects[at] = Effect::Counter(src, limit, dst);
+            }
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(ensures
         linked(src@,id,self,*old(body),*final(body)),
         final(body).bindings@==if self.binding.observers@.len()==0 {old(body).bindings@} else {old(body).bindings@.push(self.binding)}

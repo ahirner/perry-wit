@@ -14,6 +14,7 @@ pub(super) enum Effect<M = Member, C = usize, D = Place, E = super::arithmetic::
     Control(Branch),
     Invoke(C),
     Copy(Register, D),
+    Counter(Register, Limit, Register),
     Gather(ArgumentPart, Register, Register),
     Module(LocalId, super::member::Port<Register>),
     Compute(E, Register),
@@ -21,6 +22,15 @@ pub(super) enum Effect<M = Member, C = usize, D = Place, E = super::arithmetic::
     Access(M),
     Literal(Register, Value),
     Allocate(Register, Ty),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Limit(pub Bound, pub Register);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) enum Bound {
+    Value,
+    Length,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -208,7 +208,9 @@ impl<'a, 'h> Input<'a, 'h> {
 
     fn block(&mut self, stmts: &'h [Stmt]) -> Result<bool> {
         let mut head = None;
+        let mut previous = None;
         for stmt in stmts {
+            let prior = previous.replace(stmt);
             let mut statement = stmt;
             let mut labels = 0;
             while let Stmt::Labeled { label, body } = statement {
@@ -309,7 +311,7 @@ impl<'a, 'h> Input<'a, 'h> {
                         self.block(core::slice::from_ref(s))?;
                     }
                     self.counted(
-                        head.take(),
+                        head.take().zip(prior),
                         condition.as_ref(),
                         body,
                         update.as_ref(),
@@ -357,22 +359,46 @@ impl<'a, 'h> Input<'a, 'h> {
 
     fn counted(
         &mut self,
-        head: Option<Register>,
+        header: Option<(Register, &'h Stmt)>,
         condition: Option<&'h Expr>,
         body: &'h [Stmt],
         update: Option<&'h Expr>,
         post: bool,
     ) -> Result<()> {
         self.loops += 1;
+        let head = header.map(|(slot, _)| slot);
         self.body.boundary(Branch::Loop(head));
+        let mut counter = None;
         if !post && let Some(e) = condition {
             let at = self.expr(e)?;
+            let bound = if let (Some((h, decl)), Some(step @ Expr::Update { id, .. })) =
+                (header, update)
+                && self.local(*id).counter(h, decl, e, step)
+            {
+                self.body.limit(self.types).map(|limit| (*id, limit))
+            } else {
+                None
+            };
             self.body.boundary(Branch::Test(at));
+            if let Some((id, limit)) = bound {
+                counter = Some((id, limit, self.body.effects.len()));
+                project_local(
+                    &mut self.locals,
+                    &mut self.body,
+                    self.index.source.declarations(),
+                    &Expr::LocalGet(id),
+                    None,
+                    None,
+                );
+            }
         }
         self.block(body)?;
         self.body.boundary(Branch::Advance(head));
         if let Some(e) = update {
             self.expecting(e, Ty::OPEN, head)?;
+        }
+        if let Some((id, limit, start)) = counter {
+            self.locals[&id].seal(&mut self.body, start, limit);
         }
         if post && let Some(e) = condition {
             let at = self.expr(e)?;
