@@ -269,7 +269,8 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn may_have_then(&mut self, reader: InstanceId, ty: Ty) -> Result<bool> {
-        if self.types.kind(ty).is_promise() || !self.may_be_object(ty) {
+        let kind = self.types.kind(ty);
+        if kind.is_promise() || matches!(kind, TyKind::WitCarrier(_)) || !self.may_be_object(ty) {
             return Ok(false);
         }
         if matches!(self.types.kind(ty), TyKind::Union(_)) {
@@ -286,7 +287,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return Ok(true);
         }
-        let written = self.protocol_write(reader, "then");
+        let probe = Probe::Member(Property::Field(self.types.intern_name("then")));
+        let written = self.changed(reader, ty, probe)
+            || self.facts.published(self.types, reader, Reach::Dynamic, probe);
         let field = if let Some(class) = self.types.class_of(ty) {
             let cid = self.class_insts[class].class;
             if [MemberKind::Getter, MemberKind::Method]

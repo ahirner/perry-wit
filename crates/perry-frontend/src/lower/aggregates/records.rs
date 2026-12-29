@@ -376,7 +376,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         let source_shape = perry_mir::typed::<RecordType>(ctx, source.get_type(ctx));
         for (name, ty) in fields {
             if source_shape.is_some_and(|r| r.deref(ctx).field(&name).is_none()) {
-                values.push(self.emit_value(OmittedOp::with_type(ctx, ty), ctx));
+                values.push(match absence(ctx, ty) {
+                    Some(Absence::Null) => self.absent_literal(ctx, Absent::Null, Some(ty))?,
+                    _ => self.emit_value(OmittedOp::with_type(ctx, ty), ctx),
+                });
                 continue;
             }
             let field = self.record_field(ctx, source, &name)?;

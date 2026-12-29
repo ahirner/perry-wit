@@ -61,7 +61,7 @@ use perry_hir::{
 };
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
-use property::{Change, Probe};
+use property::{Change, Probe, Reach};
 pub(super) use property::Property;
 pub(crate) use protocol::{IteratorTargets, Runtime};
 pub(crate) use runtime::GeneratedCalls;

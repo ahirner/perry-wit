@@ -265,12 +265,37 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// Whether every value of `ty` has the outer form that `host` describes.
     fn admits(&self, host: Ty, ty: Ty) -> bool {
         let types = &self.types;
+        let (arms, choices) = (types.alternatives(ty), types.alternatives(host));
+        if let ([arm], [choice]) = (arms, choices) {
+            return self.admits_arm(*choice, *arm);
+        }
+        arms.iter().all(|&arm| {
+            choices.iter().any(|&choice| {
+                arm == choice
+                    || types.widened(arm) == choice
+                    || self.names_choice(choice, arm) && self.admits_arm(choice, arm)
+            })
+        })
+    }
+
+    /// Whether the layout of `ty` tells `choice` from the other choices of a host type.
+    fn names_choice(&self, choice: Ty, ty: Ty) -> bool {
+        let types = &self.types;
+        let (TyKind::Layout(Layout::Record(own)), TyKind::Layout(Layout::Record(wanted))) =
+            (types.kind(ty), types.kind(choice))
+        else {
+            return types.pairs(ty, choice);
+        };
+        types.object_slice(wanted).iter().all(|field| {
+            types.widened(field.ty) == field.ty
+                || (types.object_slice(own).iter())
+                    .any(|own| own.name == field.name && own.ty == field.ty)
+        })
+    }
+
+    fn admits_arm(&self, host: Ty, ty: Ty) -> bool {
+        let types = &self.types;
         match (types.kind(ty), types.kind(host)) {
-            (TyKind::Union(_), TyKind::Union(_)) => types.alternatives(ty).iter().all(|&arm| {
-                (types.alternatives(host).iter())
-                    .any(|&choice| types.pairs(arm, choice) || types.widened(arm) == choice)
-            }),
-            (TyKind::Union(_), _) => false,
             (TyKind::Layout(Layout::Record(own)), TyKind::Layout(Layout::Record(wanted))) => {
                 let absent = |field: &ObjectProp| {
                     field.optional || types.may_be_absent(field.ty, Absence::Both)

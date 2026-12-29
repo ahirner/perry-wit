@@ -548,7 +548,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let decoded = self.decode_json(ctx, value, parts)?;
                 return self.boundary_fit(ctx, decoded, target, side);
             }
-            if matches!(Kind::of(ctx, target), Some(Kind::Array | Kind::Record)) {
+            if matches!(
+                Kind::of(ctx, target),
+                Some(Kind::Array | Kind::Record | Kind::Variant)
+            ) {
                 return self.decode_json(ctx, value, target);
             }
         }
@@ -585,6 +588,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             let tag = self.emit_value(perry_mir::VariantTagOp::new(ctx, value), ctx);
             let converted = self.boundary_variant(ctx, value, tag, &cases, wanted, side)?;
             return self.fit(ctx, converted, target);
+        }
+        if ty != wanted && Kind::of(ctx, wanted) == Some(Kind::Variant) {
+            let boxed = self.box_json(ctx, value)?;
+            return self.boundary_fit(ctx, boxed, target, side);
         }
         self.fit(ctx, value, target)
     }
@@ -1024,7 +1031,7 @@ fn record_projection(
         .ok()?
         .iter()
         .all(|(name, ty)| {
-            admits_undefined(ctx, *ty) || fields.iter().any(|(source, _)| source == name)
+            absence(ctx, *ty).is_some() || fields.iter().any(|(source, _)| source == name)
         })
         .then_some(dst_rec)
 }
