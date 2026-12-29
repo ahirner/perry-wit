@@ -1002,9 +1002,20 @@ function cloneValue(source: any, copies: Map<unknown, unknown>): any {
   if (cached !== undefined) return cached;
   const elements = json_typed_array_checked_length(source);
   const target: any = elements >= 0 ? json_typed_array_range(source, 0, elements, elements)
+    : source instanceof Date ? new Date(source.getTime())
+    : source instanceof Map ? new Map<any, any>()
+    : source instanceof Set ? new Set<any>()
     : Array.isArray(source) ? new Array(source.length) : {};
   copies.set(source, target);
-  if (elements >= 0) return target;
+  if (elements >= 0 || source instanceof Date) return target;
+  if (source instanceof Map) {
+    for (const [key, value] of [...source]) target.set(cloneValue(key, copies), cloneValue(value, copies));
+    return target;
+  }
+  if (source instanceof Set) {
+    for (const value of [...source]) target.add(cloneValue(value, copies));
+    return target;
+  }
   const keys = Object.keys(source);
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];
