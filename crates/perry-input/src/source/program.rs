@@ -23,7 +23,6 @@ pub(crate) struct ModuleDeclarations {
     /// Indexed by `ClassId`. Anonymous class expressions have an empty name, as one that no
     /// binding, property or default names does.
     class_names: Vec<Option<String>>,
-    pub(crate) has_top_level_await: bool,
 }
 
 impl ModuleDeclarations {
@@ -162,12 +161,12 @@ impl<'s> SourceModule<'s> {
                 closure_names: dense(closure_names),
                 method_offsets: analysis.methods,
                 class_names: dense(class_names),
-                has_top_level_await: module.has_top_level_await,
             },
             bodies: Bodies {
                 integers: HashMap::new(),
                 locals,
                 dispose_aliases,
+                has_top_level_await: module.has_top_level_await,
                 init: module.init,
                 functions: module.functions,
                 classes: module.classes,
@@ -181,6 +180,7 @@ pub struct Bodies {
     /// Indexed by `LocalId`. Perry records source spans for authored declarations only.
     pub(crate) locals: Vec<Option<LocalDeclaration>>,
     pub(crate) dispose_aliases: Vec<LocalId>,
+    pub has_top_level_await: bool,
     pub init: Vec<Stmt>,
     pub functions: Vec<Function>,
     pub classes: Vec<Class>,

@@ -11,9 +11,15 @@ mod routine;
 mod scalar;
 mod value;
 
-use super::{FramePlan, Idx, InstanceId, input::ModuleIndex, transfer::Emission};
+use super::{
+    FramePlan, Idx, InstanceId,
+    input::ModuleIndex,
+    issue::{Entry, Start},
+    transfer::Emission,
+};
 use crate::{ExportTarget, LoweredProgram, MAIN};
 use perry_input::{ExportDeclaration, Target, Witness, Witnesses};
+use perry_mir::PlironResultExt;
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{
     builtin::{
@@ -32,17 +38,9 @@ fn symbol(name: String) -> Result<Identifier> {
         .map_err(|e| Diagnostic::internal(format!("invalid MIR symbol {e:?}")))
 }
 
-#[derive(Clone, Copy)]
-enum Entry {
-    Initializer,
-    Command,
-    Adapter,
-    Guest,
-}
-
 struct Function {
     op: FuncOp,
-    entry: Entry,
+    adapter: bool,
     result: Option<TypeHandle>,
 }
 
@@ -57,27 +55,6 @@ impl std::ops::Index<InstanceId> for Symbols<'_> {
     fn index(&self, id: InstanceId) -> &Self::Output {
         &self.entries[self.positions[id.index()] - self.first]
     }
-}
-
-fn declare(
-    ctx: &mut Context,
-    module: &ModuleOp,
-    name: String,
-    entry: Entry,
-    params: Vec<TypeHandle>,
-    result: Option<TypeHandle>,
-    asynchronous: bool,
-) -> Result<Function> {
-    let signature = FunctionType::get(ctx, params, result.into_iter().collect());
-    let op = FuncOp::new(ctx, symbol(name)?, signature);
-    if asynchronous {
-        perry_mir::set_async(ctx, &op);
-    }
-    if matches!(entry, Entry::Adapter) {
-        perry_mir::set_exported(ctx, &op);
-    }
-    module.append_operation(ctx, op.get_operation(), 0);
-    Ok(Function { op, entry, result })
 }
 
 pub(super) fn module<'r>(
@@ -96,6 +73,41 @@ pub(super) fn module<'r>(
         })
         .peekable();
     let exported = entries.peek().is_some();
+    let declare = |ctx: &mut Context,
+                   name: String,
+                   entry: Entry<'_>,
+                   params: Vec<TypeHandle>|
+     -> Result<Function> {
+        let (start, result) = entry.signature(d.code, exported, perry_mir::void_type(ctx));
+        let ty = FunctionType::get(ctx, params, result.into_iter().collect());
+        let op = FuncOp::new(ctx, symbol(name)?, ty);
+        if !matches!(start, Start::Sync) {
+            perry_mir::set_async(ctx, &op);
+        }
+        let adapter = matches!(entry, Entry::Adapter(..));
+        if adapter {
+            perry_mir::set_exported(ctx, &op);
+        }
+        module.append_operation(ctx, op.get_operation(), 0);
+        if matches!(start, Start::AfterInitialization) {
+            let block = op.get_entry_block(ctx);
+            let code = scalar::Code {
+                block,
+                types: d.types.registers(),
+            };
+            let promise = code.service(ctx, perry_mir::Intrinsic::ModuleInitialize, vec![]);
+            value::put(
+                block,
+                perry_mir::AwaitOp::new(ctx, promise).to_diag(ctx)?,
+                ctx,
+            );
+        }
+        Ok(Function {
+            op,
+            adapter,
+            result,
+        })
+    };
     let first = usize::from(
         exported
             && index.view(super::TemplateId::INIT).body.is_empty()
@@ -111,23 +123,12 @@ pub(super) fn module<'r>(
             if exported {
                 declare(
                     ctx,
-                    &module,
                     perry_mir::INITIALIZER.into(),
                     Entry::Initializer,
                     vec![],
-                    None,
-                    false,
                 )?
             } else {
-                declare(
-                    ctx,
-                    &module,
-                    MAIN.into(),
-                    Entry::Command,
-                    vec![],
-                    Some(perry_mir::void_type(ctx)),
-                    true,
-                )?
+                declare(ctx, MAIN.into(), Entry::Command, vec![])?
             }
         } else if let Some((_, order, decl)) = entries.next_if(|(id, _, _)| **id == plan.owner) {
             let call = &body.calls[0];
@@ -153,30 +154,14 @@ pub(super) fn module<'r>(
                 ),
                 ExportDeclaration::Destructor(_) => unimplemented!("resource destructor"),
             };
-            declare(
-                ctx,
-                &module,
-                name,
-                Entry::Adapter,
-                params,
-                result,
-                body.asynchronous,
-            )?
+            declare(ctx, name, Entry::Adapter(body, result), params)?
         } else {
             let params = plan.registers[..body.arity as usize + usize::from(body.rest.is_some())]
                 .iter()
                 .map(|p| p.site.storage)
                 .collect();
             let name = format!("guest_{i}");
-            declare(
-                ctx,
-                &module,
-                name,
-                Entry::Guest,
-                params,
-                Some(plan.result.storage),
-                body.asynchronous,
-            )?
+            declare(ctx, name, Entry::Guest(body, plan.result.storage), params)?
         };
         functions.push(f);
     }
@@ -187,7 +172,7 @@ pub(super) fn module<'r>(
     };
     for plan in emitted {
         let f = &functions[plan.owner];
-        if matches!(f.entry, Entry::Guest) && plan.boundary.is_some() {
+        if !f.adapter && plan.boundary.is_some() {
             let declaration = index.view(plan.template);
             boundary::Boundary::new(plan, d.types).invoke(
                 ctx,
@@ -205,15 +190,7 @@ pub(super) fn module<'r>(
         exports.push(match root {
             Witness::Command(w) => {
                 let op = if exported {
-                    let f = declare(
-                        ctx,
-                        &module,
-                        MAIN.into(),
-                        Entry::Command,
-                        vec![],
-                        Some(perry_mir::void_type(ctx)),
-                        true,
-                    )?;
+                    let f = declare(ctx, MAIN.into(), Entry::Command, vec![])?;
                     value::empty_command(ctx, &f.op);
                     f.op
                 } else {

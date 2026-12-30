@@ -15,6 +15,41 @@ use perry_mir::capture::{self, Capture, Edge};
 use perry_mir::movement::{Layouts, Movement, Packing, Write};
 use pliron::r#type::TypeHandle;
 
+#[derive(Clone, Copy)]
+pub(super) enum Entry<'a> {
+    Initializer,
+    Command,
+    Adapter(&'a Summary, Option<TypeHandle>),
+    Guest(&'a Summary, TypeHandle),
+}
+
+pub(super) enum Start {
+    Sync,
+    Task,
+    AfterInitialization,
+}
+
+impl Entry<'_> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires code@.len()>0,
+        ensures self.starts(code@[0],exported,unit,out)))]
+    pub(super) fn signature(
+        self,
+        code: &[Summary],
+        exported: bool,
+        unit: TypeHandle,
+    ) -> (Start, Option<TypeHandle>) {
+        use Start::*;
+        match self {
+            Entry::Initializer => (Sync, None),
+            Entry::Command => (Task, Some(unit)),
+            Entry::Adapter(body, result) => (if body.asynchronous { Task } else { Sync }, result),
+            Entry::Guest(body, result) => {
+                (if body.asynchronous { Task } else { Sync }, Some(result))
+            }
+        }
+    }
+}
+
 pub(super) struct Assignment {
     pub(super) place: Place,
     pub(super) movement: Movement,

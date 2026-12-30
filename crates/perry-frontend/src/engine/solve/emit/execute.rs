@@ -1,5 +1,5 @@
 use super::{
-    Entry, FramePlan, Idx, Symbols,
+    FramePlan, Idx, Symbols,
     registers::Registers,
     value::{self, Block, checked, pack},
 };
@@ -174,7 +174,7 @@ pub(super) fn body(
     let mut flow = super::flow::Flow::new(ctx, &function.op);
     let mut regs = Registers::new(ctx, block, plan, summary)?;
     let mut boundary = super::boundary::Boundary::new(plan, dispatch.types);
-    let adapter = matches!(function.entry, Entry::Adapter);
+    let adapter = function.adapter;
     let count = if adapter {
         summary.calls[0].arguments.len()
     } else {

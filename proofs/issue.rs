@@ -1,5 +1,19 @@
 use crate::movement::Operand;
 verus! {
+impl Entry<'_> {
+    pub(super) closed spec fn starts(self,root:Summary,exported:bool,unit:TypeHandle,out:(Start,Option<TypeHandle>))->bool {
+        let pending=exported && root.asynchronous;
+        let (task,result)=match self {
+            Entry::Command=>(true,None),
+            Entry::Initializer=>(pending,None),
+            Entry::Guest(b,t)=>(b.asynchronous,Some(t)),
+            Entry::Adapter(b,t)=>(b.asynchronous,t),
+        };
+        &&& (out.0 !is Sync)==task
+        &&& (out.0 is AfterInitialization)==(task && pending && (self is Command || self is Adapter))
+        &&& out.1==if task && result.is_none() {Some(unit)} else {result}
+    }
+}
 impl Allocation {
     spec fn erased(self,native:bool)->(TyKind, Option<u32>, bool) {
         use crate::json::kind::*;

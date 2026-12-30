@@ -60,7 +60,7 @@ impl<'h> ModuleIndex<'h> {
     pub(super) fn new(hir: &'h super::Bodies) -> Self {
         let init = Definition {
             receiver: false,
-            asynchronous: false,
+            asynchronous: hir.has_top_level_await,
             name: "<init>",
             width: None,
             params: &[],
