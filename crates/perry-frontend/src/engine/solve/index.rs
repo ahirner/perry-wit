@@ -134,6 +134,14 @@ pub(super) enum Evidence {
     Mixed,
 }
 
+impl Fact {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==payload(t,self)))]
+    fn contributes(self, t: &TypeTable) -> bool {
+        !matches!(self,Fact::Publish(_,Datum::Value(x)) if matches!(t.kind(x.ty),
+            TyKind::Void | TyKind::Null | TyKind::Bottom | TyKind::Never))
+    }
+}
+
 impl Evidence {
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec), verus_spec(returns self.child()))]
     fn child(self) -> Option<Child> {
@@ -648,15 +656,51 @@ impl Index {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).valid(t),
-        ensures old(self).same(*final(self)),out==dispatch(published(old(self)@,slot),t,*c)))]
+        ensures old(self).same(*final(self)),out==dispatch(published(old(self)@,slot),t,*c),
+            final(self).reads().len()==old(self).reads().len()+published(old(self)@,slot).len()))]
     pub(super) fn resolve(
         &mut self,
         slot: Slot,
         t: &TypeTable,
         c: &super::body::Callee,
     ) -> Option<super::TemplateId> {
-        proof_decl! {reveal(dispatch);}
-        self.elements(slot, t).template(t, c)
+        let offsets = postings(&self.positions, Node::Slot(slot));
+        let mut pending = true;
+        let mut answer = None;
+        proof_decl! {
+            reveal(dispatch);
+            let ghost xs=published(self@,slot);
+            let ghost consider=|f:Fact|*c !is Member || payload(t,f);
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+            self.valid(t),old(self).same(*self),
+            offsets@.map_values(|i:usize|self@[i as int])==xs,
+            sorted(self@,offsets@),xs.len()==offsets@.len(),
+            pending==(xs.take(j as int).filter(consider).len()==0),
+            answer==dispatch(xs.take(j as int),t,*c),
+            self.reads().len()==old(self).reads().len()+j
+        ))]
+        for j in 0..offsets.len() {
+            let item = self.entries.read(offsets[j]);
+            if !matches!(c, super::body::Callee::Member { .. }) || item.contributes(t) {
+                let offer = match item {
+                    Fact::Publish(_, Datum::Value(v)) => Evidence::One(v).template(t, c),
+                    _ => None,
+                };
+                if pending {
+                    pending = false;
+                    answer = offer;
+                } else if answer != offer {
+                    answer = None;
+                }
+            }
+            proof_decl! {
+                let ghost row=xs.take(j as int).filter(consider);
+                let ghost f=|v:Fact|evidence(seq![v]).callable(t,*c);
+                crate::law::extend(row,item,|v:Fact|f(v)==f(row.push(item)[0]));
+            }
+        }
+        answer
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(_types),
@@ -1025,9 +1069,7 @@ impl Log<Fact> {
                 }
             };
             one = if j == 0 { sample } else { Evidence::Mixed };
-            if !matches!(sample, Evidence::One(x) if matches!(t.kind(x.ty),
-                TyKind::Void | TyKind::Null | TyKind::Bottom | TyKind::Never))
-            {
+            if item.contributes(t) {
                 content = if matches!(content, Evidence::Pending) {
                     sample
                 } else {

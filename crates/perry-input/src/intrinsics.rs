@@ -1042,16 +1042,48 @@ pub fn helper(name: &str) -> Option<Helper> {
     })
 }
 
-pub fn collection_script(
-    kind: perry_mir::iteration::CollectionKind,
-    name: &str,
-) -> Option<&'static str> {
-    use perry_mir::iteration::CollectionKind::*;
-    let home = match kind {
-        Map => MapPrototype,
-        Set => SetPrototype,
-    };
-    script_member(&[home], Name(name))
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Invocation {
+    Get,
+    Call,
+}
+
+impl Invocation {
+    pub fn collection_script(
+        self,
+        kind: perry_mir::iteration::CollectionKind,
+        name: &str,
+    ) -> Option<&'static str> {
+        use perry_mir::iteration::CollectionKind::*;
+        let home = match kind {
+            Map => MapPrototype,
+            Set => SetPrototype,
+        };
+        let key = match self {
+            Self::Call => Name(name),
+            Self::Get => Getter(name),
+        };
+        script_member(&[home], key)
+    }
+}
+pub fn collection_getter(name: &str) -> bool {
+    static NAMES: std::sync::LazyLock<Vec<&str>> = std::sync::LazyLock::new(|| {
+        let mut names = Vec::new();
+        for row in BUILTINS {
+            if let Script(_) = row.action {
+                for (home, key) in row.properties() {
+                    if matches!(home, MapPrototype | SetPrototype)
+                        && let Getter(k) | Field(k) = key
+                        && !names.contains(&k)
+                    {
+                        names.push(k);
+                    }
+                }
+            }
+        }
+        names
+    });
+    NAMES.contains(&name)
 }
 
 #[derive(Clone, Copy)]

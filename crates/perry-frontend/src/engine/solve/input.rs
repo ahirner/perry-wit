@@ -27,7 +27,7 @@ pub(super) struct ModuleIndex<'h> {
     symbols: [bool; 2],
     prepared: HashMap<TemplateId, Summary>,
     imports: HashMap<&'h str, (perry_input::wit::ImportedFunction<'h>, Option<TemplateId>)>,
-    methods: HashMap<(crate::engine::types::NameId, usize), Callee>,
+    methods: HashMap<(crate::engine::types::NameId, perry_input::Invocation, usize), Callee>,
     literals: perry_input::LiteralShapes<'h>,
     functions: HashMap<FuncId, (&'h perry_hir::ir::Function, Option<TemplateId>)>,
     bodies: Vec<Definition<'h>>,
@@ -652,7 +652,18 @@ impl<'a, 'h> Input<'a, 'h> {
         let reg = if let Some(reg) = self.access(e, rhs, head) {
             reg
         } else if let Some(reference) = perry_input::Reference::bind(e, |child| self.expr(child))? {
-            self.body.project(reference, self.types)
+            if let perry_input::Reference {
+                object,
+                key: perry_input::MemberKey::Named(name, _),
+                access: perry_input::Access::Read,
+            } = &reference
+                && perry_input::collection_getter(name)
+            {
+                let target = self.method(None, name, 1)?;
+                self.body.call(target, vec![*object], None, self.handler)
+            } else {
+                self.body.project(reference, self.types)
+            }
         } else {
             self.operand(e, target)?
         };
@@ -693,12 +704,18 @@ impl<'a, 'h> Input<'a, 'h> {
 
     fn method(
         &mut self,
-        method: perry_input::Method<'_>,
+        method: Option<perry_input::Method<'_>>,
         name: &str,
         arity: usize,
     ) -> Result<Callee> {
         let key = self.types.intern_name(name);
-        if let Some(t) = self.index.methods.get(&(key, arity)) {
+        let invocation = if method.is_some() {
+            perry_input::Invocation::Call
+        } else {
+            perry_input::Invocation::Get
+        };
+        let instance = (key, invocation, arity);
+        if let Some(t) = self.index.methods.get(&instance) {
             return Ok(t.clone());
         }
         let count =
@@ -711,13 +728,17 @@ impl<'a, 'h> Input<'a, 'h> {
         let mut own = signature();
         let f = own.register();
         own.member(0, Key::Fixed(Property::Field(key)), Port::Read(f));
-        let args = std::iter::once(f).chain(1..count).collect();
-        let result = own.callback(args, None, None);
+        let result = if method.is_some() {
+            let args = std::iter::once(f).chain(1..count).collect();
+            own.callback(args, None, None)
+        } else {
+            f
+        };
         let property = self.index.prepared_method(own, result);
         let mut builtins = Vec::new();
         use perry_mir::iteration::CollectionKind::{Map, Set};
         for kind in [Map, Set] {
-            if let Some(script) = perry_input::collection_script(kind, name) {
+            if let Some(script) = invocation.collection_script(kind, name) {
                 let ty = self.types.collection(self.ctx, kind)?;
                 builtins.push((
                     super::body::Receiver::Native(ty),
@@ -725,9 +746,11 @@ impl<'a, 'h> Input<'a, 'h> {
                 ));
             }
         }
-        if let perry_input::Method::Array(script, ..) = method {
+        if let Some(perry_input::Method::Array(script, ..)) = method {
             builtins.push((super::body::Receiver::Array, self.index.builtin(script)?));
-        } else if !matches!(method, perry_input::Method::Collection(..)) {
+        } else if let Some(method) = method
+            && !matches!(method, perry_input::Method::Collection(..))
+        {
             let mut visitor = Input::new(self.ctx, self.types, self.index);
             visitor.body = signature();
             use super::body::Receiver;
@@ -763,7 +786,7 @@ impl<'a, 'h> Input<'a, 'h> {
             builtins: std::rc::Rc::new(builtins),
             property,
         };
-        self.index.methods.insert((key, arity), target.clone());
+        self.index.methods.insert(instance, target.clone());
         Ok(target)
     }
 
@@ -936,7 +959,7 @@ impl<'a, 'h> Input<'a, 'h> {
                     let r = self.argument(arg, spread)?;
                     self.body.argument(&mut operands, &mut tail, r, spread);
                 }
-                let target = self.method(method, name, operands.len())?;
+                let target = self.method(Some(method), name, operands.len())?;
                 return Ok(self.body.call(target, operands, tail, self.handler));
             }
             Some(Method::Text(f, obj)) => {
