@@ -890,6 +890,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.facts
                 .mark(Fact::Flag(Flag::Dynamic(identity.template)));
         }
+        if kind.is_accessor() {
+            self.boxed_dispatcher();
+        }
         if let TemplateKind::Builtin(builtin) = kind {
             if let Some(name) = builtin.parent() {
                 let parent = (self.index.global_builtin(name)).ok_or_else(|| {

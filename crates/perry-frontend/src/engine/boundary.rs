@@ -60,6 +60,16 @@ impl TemplateKind {
     pub(super) fn is_class_member(self) -> bool {
         matches!(self, Self::ClassMember(..))
     }
+
+    pub(super) fn is_accessor(self) -> bool {
+        match self {
+            Self::Builtin(builtin) => {
+                builtin.key.is_getter() || matches!(builtin.key, BuiltinKey::Setter(_))
+            }
+            Self::ClassMember(_, kind) => kind != MemberKind::Method,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

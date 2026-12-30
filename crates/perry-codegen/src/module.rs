@@ -695,26 +695,9 @@ fn bind_exports(
     }
     let initialization = state
         .program_facts
-        .effects(&Identifier::new(perry_mir::INITIALIZER));
-    let initialization_escapes =
-        initialization.is_some_and(|summary| summary.effects.failure.escapes());
-    // Entry points wait for an asynchronous initializer, but not for work a synchronous one starts.
-    if matches!(state.initializer, Some(Initializer::Sync(_)))
-        && initialization.is_some_and(|summary| summary.effects.host_work)
-    {
-        return Err(Diagnostic::new(
-            codes::ASYNC_MISMATCH,
-            "top-level statements leave asynchronous work pending",
-        )
-        .with_optional_span(
-            lowered_functions
-                .get(perry_mir::INITIALIZER)
-                .and_then(|function| perry_mir::source_span(ctx, &function.mir)),
-        )
-        .with_help(
-            "Await the asynchronous work in the top-level statements, so every entry point waits for it.",
-        ));
-    }
+        .effects(&INITIALIZER)
+        .map(|summary| summary.effects)
+        .unwrap_or_default();
     let stderr = state.can_import("wasi:cli/stderr@0.3.0");
     let mut resolved = Vec::with_capacity(exports.len());
     for export in exports {
@@ -742,7 +725,8 @@ fn bind_exports(
                 "Declare this WIT export async so it can await module initialization and its error channel.",
             ));
         }
-        if !export.is_async() && effects.host_work {
+        let host_work = effects.host_work || initialization.host_work;
+        if !export.is_async() && host_work {
             return Err(diag!(
                 codes::ASYNC_MISMATCH,
                 "{} can start asynchronous host work from a synchronous export",
@@ -752,8 +736,8 @@ fn bind_exports(
             .with_help("Declare the export async and await the host operations it starts."));
         }
         if export.is_async() && export.exception_result().is_none() {
-            let escapes =
-                !export.is_command() && (initialization_escapes || effects.failure.escapes());
+            let escapes = !export.is_command()
+                && (initialization.failure.escapes() || effects.failure.escapes());
             if escapes && !stderr {
                 return Err(diag!(
                     codes::MISSING_ERROR_CHANNEL,
@@ -766,10 +750,7 @@ fn bind_exports(
                 ));
             }
             // Task completion can reject detached host work even without a suspending await.
-            state.reports_rejection |= stderr
-                && (escapes
-                    || effects.host_work
-                    || initialization.is_some_and(|summary| summary.effects.host_work));
+            state.reports_rejection |= stderr && (escapes || host_work);
         }
         resolved.push((export, lowered));
     }

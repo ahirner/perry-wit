@@ -609,8 +609,8 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// values reach, and each such static method of a class whose constructor is a dynamic
     /// value. These facts only grow, so the order in which they arrive does not matter.
     pub(super) fn activate_builtins(&mut self) -> Result<()> {
-        self.plan_property_calls()?;
         loop {
+            self.plan_property_calls()?;
             let current = self.current_activation_state();
             if current == self.activation_state {
                 break;

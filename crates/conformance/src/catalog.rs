@@ -564,9 +564,9 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
     ),
     reject(
         "ecma.module.unawaited_initialization",
-        "Explicit compiler rejection of module initialization that entry points cannot await",
+        "Explicit compiler rejection of module initialization that a synchronous export cannot await",
         "https://tc39.es/ecma262/#sec-moduleevaluation",
-        "Synchronous top-level statements of a module with exported functions that start asynchronous work without awaiting it",
+        "Synchronous top-level statements that start asynchronous work without awaiting it, in a module with a synchronous export",
         &["unawaited-async-call"],
     ),
     equiv(

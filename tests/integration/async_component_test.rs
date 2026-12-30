@@ -473,3 +473,28 @@ async fn native_events_cover_observers_chains_and_combinator_cleanup() -> Result
     assert!(store.data().table.is_empty());
     Ok(())
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn top_level_code_has_only_the_effects_of_what_it_runs() -> Result<()> {
+    let wit = "package test:effects; world api { import wasi:cli/stderr@0.3.0; export run: async func(key: string) -> string; }";
+    for member in ["kept[key]", "kept.body"] {
+        let source = format!(
+            "const value = String(JSON.parse('[1]')[0]);
+            export async function run(key: string): Promise<string> {{
+                const kept = JSON.parse('{{}}');
+                {member} = new Response(value).body;
+                return String({member}.locked) + value;
+            }}"
+        );
+        let bytes = crate::world::Compiler::Standard.component(wit, "api", "run.ts", &source)?;
+        let (mut store, instance) =
+            wasi_host::instantiate(&async_engine()?, &bytes, Host::default()).await?;
+        let run = instance.get_typed_func::<(&str,), (String,)>(&mut store, "run")?;
+        assert_eq!(
+            run.call_async(&mut store, ("body",)).await?.0,
+            "false1",
+            "{member}"
+        );
+    }
+    Ok(())
+}

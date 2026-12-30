@@ -376,7 +376,8 @@ pub(crate) fn promote_arguments(
     let functions = functions(root, ctx);
     // One asynchronous call rules out promotion for this callee.
     let mut sites: Vec<Option<Vec<(FuncOp, CallOp)>>> = vec![Some(Vec::new()); functions.len()];
-    let writes = crate::effects::may_change_fields(ctx, &functions, |from, op, id| {
+    let effects = crate::effects::prepare(ctx, &functions, |from, op, _, target| {
+        let Some(id) = target else { return };
         if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
             if let Some(row) = &mut sites[id] {
                 row.push((functions[from], call));
@@ -384,10 +385,10 @@ pub(crate) fn promote_arguments(
         } else {
             sites[id] = None;
         }
-    });
-    for ((&function, writes_fields), row) in functions.iter().zip(writes).zip(sites) {
+    })?;
+    for ((&function, effects), row) in functions.iter().zip(effects).zip(sites) {
         let Some(calls) = row else { continue };
-        if !private(ctx, &function) || is_async(ctx, &function) || writes_fields {
+        if !private(ctx, &function) || effects.may_change(crate::effects::Observed::Fields) {
             continue;
         }
         let entry = function.get_entry_block(ctx);

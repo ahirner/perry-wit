@@ -841,10 +841,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                         .any(|entry| entry.primary && entry.key == BuiltinKey::Getter(property))
                 })
         {
-            // A byte view in a union reads its getters through the dispatcher.
             self.facts.reach(Homes::of(&[Home::TypedArrayPrototype]));
             self.read_builtins_at(inst, Homes::ALL, property);
-            self.boxed_dispatcher();
             self.record_site(inst, site, SiteResolution::DynamicMember);
         }
         if let Some(class) = class {

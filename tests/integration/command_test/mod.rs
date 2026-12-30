@@ -387,14 +387,6 @@ export function double(x: number) {
         message
     };
     let pending = error(
-        "async func",
-        "import { readFile } from 'node:fs/promises'; let text = ''; async function load(): Promise<void> { text = await readFile('a.txt', 'utf8'); } load(); export async function double(x: number): Promise<number> { return x + text.length; }",
-    );
-    assert!(
-        pending.contains("top-level statements leave asynchronous work pending"),
-        "{pending}"
-    );
-    let pending = error(
         "func",
         "import { setTimeout } from 'node:timers/promises'; const factor = Number('2'); export function double(x: number) { queueMicrotask(() => { setTimeout(1); }); return x * factor; }",
     );
@@ -566,31 +558,37 @@ verify();
     assert!(!run.ok);
     assert_eq!(run.stderr, "Uncaught Error: timer\n");
 
-    let bytes = Standard.component(
-        "package test:detached; world boundary {import wasi:clocks/monotonic-clock@0.3.0;import wasi:cli/stderr@0.3.0;export run:async func()->string;}",
-        "boundary",
-        "detached.ts",
-        "import {setTimeout} from 'node:timers/promises'; export async function run():Promise<string>{setTimeout(60000);return await Promise.resolve('ready');}",
-    )?;
-    let stderr = MemoryOutput::new(8192);
-    let (mut store, instance) = wasi_host::instantiate(
-        &async_engine()?,
-        &bytes,
-        Host::new(WasiCtx::builder().stderr(stderr.clone()).build()),
-    )
-    .await?;
-    let run = instance.get_typed_func::<(), (String,)>(&mut store, "run")?;
-    let result = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        run.call_async(&mut store, ()),
-    )
-    .await?;
-    assert!(result.is_err());
-    assert_eq!(
-        String::from_utf8(stderr.contents().to_vec())?,
-        format!("Uncaught Error: {DETACHED}\n")
-    );
-    assert!(store.data().table.is_empty());
+    for body in [
+        "export async function run():Promise<string>{setTimeout(60000);return await Promise.resolve('ready');}",
+        "setTimeout(60000);export async function run():Promise<string>{return 'ready';}",
+    ] {
+        let bytes = Standard.component(
+            "package test:detached; world boundary {import wasi:clocks/monotonic-clock@0.3.0;import wasi:cli/stderr@0.3.0;export run:async func()->string;}",
+            "boundary",
+            "detached.ts",
+            &format!("import {{setTimeout}} from 'node:timers/promises';{body}"),
+        )?;
+        let stderr = MemoryOutput::new(8192);
+        let (mut store, instance) = wasi_host::instantiate(
+            &async_engine()?,
+            &bytes,
+            Host::new(WasiCtx::builder().stderr(stderr.clone()).build()),
+        )
+        .await?;
+        let run = instance.get_typed_func::<(), (String,)>(&mut store, "run")?;
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            run.call_async(&mut store, ()),
+        )
+        .await?;
+        assert!(result.is_err(), "{body}");
+        assert_eq!(
+            String::from_utf8(stderr.contents().to_vec())?,
+            format!("Uncaught Error: {DETACHED}\n"),
+            "{body}"
+        );
+        assert!(store.data().table.is_empty(), "{body}");
+    }
     Ok(())
 }
 
