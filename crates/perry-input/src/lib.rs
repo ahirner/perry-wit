@@ -1,6 +1,9 @@
 //! Load TypeScript and bind entry-module exports to world declarations.
 mod binding;
-pub use intrinsics::{ArrayVisit, Method, PromiseOperation, method};
+pub use intrinsics::{
+    ArrayVisit, GlobalMember, GlobalValue, Method, PromiseOperation, PrototypeCall, may_be_builtin,
+    method,
+};
 mod hir_compat;
 mod intrinsics;
 mod operation;
@@ -8,10 +11,10 @@ pub use operation::{Math, Routine, Stream};
 mod modules;
 mod names;
 pub use intrinsics::{
-    Helper, Invocation, VIEWS, array_method, collection_getter, external_helper,
-    global_constructor, helper, prototype_call, view_method,
+    GeneratorRequest, Helper, Invocation, VIEWS, array_method, collection_getter, external_helper,
+    global_constructor, helper, prototype_call, receiver_routine, view_method,
 };
-pub use source::constructors::{Constructor, binary_data, collection};
+pub use source::constructors::{Constructor, RegExpArguments, binary_data, collection, regexp};
 pub mod sdk;
 mod source;
 mod source_files;

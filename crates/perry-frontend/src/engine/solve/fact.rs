@@ -54,9 +54,18 @@ impl Fact {
                     return None;
                 }
                 Some(match write.property {
+                    Selector::Member(Part::Retained, _)
+                        if matches!(
+                            read.property,
+                            Selector::Member(Part::Getter | Part::Setter, _)
+                        ) =>
+                    {
+                        let object = Object::Local(crate::engine::relation::OriginId::module(0));
+                        Site(Access { object, ..read })
+                    }
                     _ if matches!(
                         write.property,
-                        Selector::Member(Part::Redefined | Part::Descriptor, _)
+                        Selector::Member(Part::Redefined | Part::Descriptor | Part::Retained, _)
                     ) && !matches!(
                         read.property,
                         Selector::Member(Part::Getter | Part::Setter, _)

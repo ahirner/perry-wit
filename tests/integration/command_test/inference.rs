@@ -317,11 +317,18 @@ const left = { n: 1 }, right = { n: 2 };
 call(get(), left, 3);
 call(update, right, 7);
 console.log(update === get(), make() === make(), left.n, right.n);
+
+function pass(f: (n: number) => void, value: number) { f(value); }
+function descend(n: number) {
+    if (n === 0) throw { n: 9 };
+    pass(descend, n - 1);
+}
+try { descend(3); } catch (e) { console.log((e as any).n); }
 "#,
     )
     .await?;
     assert!(run.ok, "{}", run.stderr);
-    assert_eq!(run.stdout, "true false 4 9\n");
+    assert_eq!(run.stdout, "true false 4 9\n9\n");
     Ok(())
 }
 
@@ -337,11 +344,42 @@ const result = apply(list, (n: number, i: number, source: number[]) => {
 });
 const custom = apply({map: (n: number) => n + 1}, 8);
 console.log(result.length, 1 in result, result[2], list.length, custom);
+
+let reads = 0;
+function receiver() { reads++; return JSON.parse("[3]"); }
+function call(x: any) { return typeof x === "function" ? x() : x; }
+const target: any = { value: 1 };
+const alias = target;
+Object.assign(alias, { value: () => 4 });
+console.log(apply(receiver(), (n: number) => n * 2)[0], reads, call(target.value), call(2));
+try { apply({map: 7}, ++reads); } catch (e) { console.log((e as Error).name, reads); }
+try { apply([], 7); } catch (e) { console.log((e as Error).name); }
+
+function first(xs: any, key: { value: number }) {
+    return xs.findIndex(function (this: typeof key, n: number) { return n === this.value; }, key);
+}
+const key = { value: 3 };
+console.log(first([2, 3], key), first(new Float64Array([3, 5]), key), first(new Uint8Array([0, 2, 3]), key));
+
+const data: any = [5];
+data.toSpliced = function (n: number) { return this[0] + n; };
+function replace() { data.toSpliced = () => 9; return 2; }
+console.log(data.toSpliced(replace()), data.toSpliced(0));
+
+const missing: any = {};
+function install() { missing.map = () => 3; return 0; }
+try { missing.map(install()); } catch (e) { console.log((e as Error).name); }
+const op: any = { factor: 3, scale(n: number) { return this.factor * n; } };
+const name = "scale";
+console.log(op.scale(2), op[name](3));
 "#,
     )
     .await?;
     assert!(run.ok, "{}", run.stderr);
-    assert_eq!(run.stdout, "3 false 6 5 9\n");
+    assert_eq!(
+        run.stdout,
+        "3 false 6 5 9\n6 1 4 2\nTypeError 2\nTypeError\n1 0 2\n7 9\nTypeError\n6 9\n"
+    );
     Ok(())
 }
 

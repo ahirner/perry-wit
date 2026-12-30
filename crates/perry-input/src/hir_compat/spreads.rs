@@ -1,4 +1,5 @@
 use super::Expr;
+use crate::intrinsics::LiteralOp;
 use perry_hir::ir::{Module, ObjectPart, Stmt};
 
 // A literal that can suspend is emitted as a call on an empty object. Once
@@ -79,11 +80,44 @@ fn statements(body: &mut [Stmt]) {
 }
 
 fn expression(expr: &mut Expr) {
+    fold_builder(expr);
     if let Expr::Closure { body, .. } = expr {
         statements(body);
     }
     perry_hir::walker::walk_expr_children_mut(expr, &mut expression);
-    fold_builder(expr);
+    let (Expr::Call { callee, args, .. } | Expr::RegionCall { callee, args }) = expr else {
+        return;
+    };
+    let Expr::ExternFuncRef { name, .. } = &**callee else {
+        return;
+    };
+    let mut fields = vec![];
+    let (object, key) = match (LiteralOp::of(name), args.as_mut_slice()) {
+        (Some(LiteralOp::Accessor), [object, key, get, set]) => {
+            for (name, slot) in [("get", get), ("set", set)] {
+                if !matches!(slot, Expr::Undefined) {
+                    fields.push((name.to_owned(), std::mem::replace(slot, Expr::Undefined)));
+                }
+            }
+            (object, key)
+        }
+        (Some(LiteralOp::Data), [object, key, value]) => {
+            fields.push((
+                "value".to_owned(),
+                std::mem::replace(value, Expr::Undefined),
+            ));
+            fields.push(("writable".to_owned(), Expr::Bool(true)));
+            (object, key)
+        }
+        _ => return,
+    };
+    fields.push(("enumerable".to_owned(), Expr::Bool(true)));
+    fields.push(("configurable".to_owned(), Expr::Bool(true)));
+    *expr = Expr::ObjectDefineProperty(
+        Box::new(std::mem::replace(object, Expr::Undefined)),
+        Box::new(std::mem::replace(key, Expr::Undefined)),
+        Box::new(Expr::Object(fields)),
+    );
 }
 
 fn fold_builder(expr: &mut Expr) {
@@ -171,29 +205,5 @@ fn fold_builder(expr: &mut Expr) {
             })
             .collect();
         *expr = Expr::ObjectSpread { parts };
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LiteralOp {
-    Key,
-    Data,
-    Accessor,
-    Spread,
-    Prototype,
-    InferName,
-}
-
-impl LiteralOp {
-    pub(crate) fn of(name: &str) -> Option<Self> {
-        Some(match name {
-            "js_to_property_key" | "js_object_literal_to_property_key" => Self::Key,
-            "js_object_literal_define" | "js_object_literal_set_computed" => Self::Data,
-            "js_object_define_accessor" => Self::Accessor,
-            "js_object_literal_spread" => Self::Spread,
-            "js_object_literal_set_prototype" => Self::Prototype,
-            "js_object_literal_infer_computed_function_name" => Self::InferName,
-            _ => return None,
-        })
     }
 }

@@ -67,7 +67,6 @@ struct Prepare<'a> {
     unresolved: SyntaxContext,
     error: Option<Diagnostic>,
     generators: bool,
-    spreads: bool,
     generator: Option<GeneratorKind>,
     /// Whether the statement list visited next is the consequent of a `switch` case, whose
     /// declarations the whole `switch` block holds.
@@ -287,14 +286,6 @@ impl VisitMut for Prepare<'_> {
         } else {
             prop.visit_mut_children_with(self);
         }
-    }
-
-    fn visit_mut_object_lit(&mut self, object: &mut ast::ObjectLit) {
-        self.spreads |= object
-            .props
-            .iter()
-            .any(|entry| matches!(entry, ast::PropOrSpread::Spread(_)));
-        object.visit_mut_children_with(self);
     }
 
     fn visit_mut_expr(&mut self, expr: &mut ast::Expr) {
@@ -554,7 +545,6 @@ pub(crate) fn lower<'s, 'r>(
         unresolved,
         error: None,
         generators: false,
-        spreads: false,
         generator: None,
         case: false,
     };
@@ -563,7 +553,6 @@ pub(crate) fn lower<'s, 'r>(
         return Err(error);
     }
     let generators = prepare.generators;
-    let spreads = prepare.spreads;
     ast.body.extend(prepare.local_types);
     if !prepare.type_names.bindings.is_empty() {
         ast.visit_mut_with(&mut prepare.type_names);
@@ -594,9 +583,7 @@ pub(crate) fn lower<'s, 'r>(
     if generators {
         perry_transform::transform_generators_without_private_frames(&mut module);
     }
-    if spreads {
-        spreads::normalize(&mut module);
-    }
+    spreads::normalize(&mut module);
     let witnesses = witnesses.in_hir(&mut module, &mut locations)?;
     for (&id, text) in &module.closure_source_text {
         if let Some((lo, hi)) = text.source_span {

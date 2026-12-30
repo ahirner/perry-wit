@@ -24,8 +24,13 @@ pub(super) struct Contexts {
 }
 
 impl Index {
-    pub(super) fn heap(&mut self, slot: Slot, t: &TypeTable) -> Option<OriginId> {
-        match self.elements(slot, t) {
+    pub(super) fn heap(&mut self, slot: Slot, t: &TypeTable, general: bool) -> Option<OriginId> {
+        let v = if general {
+            self.payload(slot, t)
+        } else {
+            self.elements(slot, t)
+        };
+        match v {
             Evidence::One(Value {
                 ty,
                 origin: Provenance::Object(id),
@@ -45,7 +50,7 @@ impl Index {
     }
 
     fn crossing(&mut self, d: &Dispatch<'_>, x: &Context, k: u32) -> Option<(OriginId, u32)> {
-        let (caller, site, _) = x.via.as_ref()?;
+        let (caller, site, registers) = x.via.as_ref()?;
         let (_, c) = d.invoke(*caller, *site);
         let (local, actual) = if k == c.body.arity {
             (x.actor.resolve(Place::Result), c.site.result)
@@ -55,8 +60,9 @@ impl Index {
             };
             (x.actor.local(k), r)
         };
-        let o = self.heap(local, d.types)?;
-        self.heap(caller.local(actual), d.types)?;
+        let general = !registers[actual as usize].kept;
+        let o = self.heap(local, d.types, general)?;
+        self.heap(caller.local(actual), d.types, general)?;
         Some((o, actual))
     }
 
@@ -95,7 +101,7 @@ impl Index {
             Some(x) => *x,
             None => local,
         };
-        if let Some(o) = self.heap(base, d.types) {
+        if let Some(o) = self.heap(base, d.types, false) {
             if let Some(s) = node.aliases.get(&o.0) {
                 return *s;
             }

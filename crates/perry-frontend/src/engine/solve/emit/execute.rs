@@ -276,6 +276,7 @@ pub(super) fn body(
             Effect::Invoke(call) => {
                 invoke(block, ctx, &mut regs, &mut flow, call, functions)?;
             }
+            Effect::Copy(_, dest) if matches!(dest.place, Place::Outside) => continue,
             Effect::Copy(r, dest) => {
                 let v = regs.read(block, ctx, r)?;
                 match deliver(block, ctx, v, &dest, code.types)? {
@@ -302,7 +303,10 @@ pub(super) fn body(
             }
             Effect::Callable(check, r, _) => {
                 let v = check.load((code, &mut *ctx, &regs))?;
-                regs.store(r, checked(ctx, v, plan.registers[r as usize].site.storage)?);
+                let target = plan.registers[r as usize].site.storage;
+                if target != code.types.never {
+                    regs.store(r, checked(ctx, v, target)?);
+                }
             }
             Effect::Resume(src, step, r) => {
                 use crate::engine::solve::body::Suspension;

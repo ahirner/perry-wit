@@ -87,14 +87,15 @@ pub(crate) fn analyze<'r>(
             "too many allocation sites in one function",
         ));
     }
-    dispatch::partition(&mut program.code)?;
+    let rejected = dispatch::partition(&mut program.code, program.types)?;
     let layouts = super::layout::Layouts::new(program.ctx);
     let mut kernel = Kernel {
         frames: graph,
+        rejected,
         ..Default::default()
     };
     let plans = kernel
-        .close(&program.code, program.types, &order(&program.code), layouts)?
+        .close(&program.code, program.types, order(&program.code), layouts)?
         .ok_or_else(|| Diagnostic::internal("call requires a unique callable target"))?;
     drop(kernel);
     let Program { index, code, .. } = program;
@@ -110,7 +111,7 @@ impl<'h> Program<'h, '_> {
     #[cfg(test)]
     fn inspect(&self, graph: &mut Kernel) -> Result<Option<transfer::Bodies>> {
         let layouts = super::layout::Layouts::new(self.ctx);
-        graph.close(&self.code, self.types, &order(&self.code), layouts)
+        graph.close(&self.code, self.types, order(&self.code), layouts)
     }
 
     fn enter(&mut self, graph: &mut Frames, template: TemplateId) -> Result<InstanceId> {
@@ -126,7 +127,12 @@ impl<'h> Program<'h, '_> {
     }
 }
 
-fn order(code: &[body::Summary]) -> Vec<usize> {
+struct CallGraph {
+    calls: Vec<Vec<usize>>,
+    groups: Vec<usize>,
+}
+
+fn order(code: &[body::Summary]) -> CallGraph {
     let calls: Vec<Vec<_>> = code
         .iter()
         .map(|b| {
@@ -151,15 +157,41 @@ fn order(code: &[body::Summary]) -> Vec<usize> {
             successors
         })
         .collect();
-    let mut groups = vec![0; code.len()];
-    for (i, c) in pliron_control::graph::components(&calls)
-        .into_iter()
-        .rev()
-        .enumerate()
-    {
-        for k in c.nodes {
-            groups[k] = i;
+    let mut graph = CallGraph {
+        calls,
+        groups: vec![0; code.len()],
+    };
+    graph.classify();
+    graph
+}
+
+impl CallGraph {
+    fn classify(&mut self) {
+        for (i, c) in pliron_control::graph::components(&self.calls)
+            .into_iter()
+            .rev()
+            .enumerate()
+        {
+            for k in c.nodes {
+                self.groups[k] = i;
+            }
         }
     }
-    groups
+}
+
+impl kernel::Recursion for CallGraph {
+    fn groups(&mut self, caller: TemplateId, callee: TemplateId, site: &body::Callee) -> &[usize] {
+        let (a, b) = (caller.index(), callee.index());
+        if matches!(site, body::Callee::Callback(..))
+            && self.groups[a] != self.groups[b]
+            && !self.calls[a].contains(&b)
+        {
+            self.calls[a].push(b);
+            // Callees precede callers. Only a new edge against that order can close a cycle.
+            if self.groups[a] < self.groups[b] {
+                self.classify();
+            }
+        }
+        &self.groups
+    }
 }

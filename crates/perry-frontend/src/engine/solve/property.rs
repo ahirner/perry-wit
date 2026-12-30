@@ -6,6 +6,8 @@ use crate::engine::types::{NameId, Ty, TypeTable};
 pub(super) enum Part {
     Data,
     Redefined,
+    Defined,
+    Retained,
     Descriptor,
     Restricted,
     Presence,
@@ -101,10 +103,11 @@ impl Selector {
             (Has(a), Member(_, b) | Absent(b)) => a.overlaps(b, types),
             (Holes, Absent(k)) => k.overlaps(Property::Element, types),
             (Has(_) | Holes, _) => false,
-            (Member(Data, a), Member(Part::Redefined, b))
-            | (Member(Data | Part::Getter | Part::Setter, a), Member(Part::Descriptor, b)) => {
-                a.overlaps(b, types)
-            }
+            (Member(Data, a), Member(Part::Redefined | Part::Defined, b))
+            | (
+                Member(Data | Part::Getter | Part::Setter, a),
+                Member(Part::Descriptor | Part::Retained, b),
+            ) => a.overlaps(b, types),
             (Member(x, a), Member(y, b)) => x == y && a.overlaps(b, types),
             (Member(Data, a), Absent(b)) => a.overlaps(b, types),
             (Absent(key), Member(Data, Property::Field(name))) => {

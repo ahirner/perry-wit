@@ -38,7 +38,7 @@ fn recursive_set_includes_each_back_edge_once() {
         let types = TypeTable::new(&ctx);
         let layouts = crate::engine::layout::Layouts::new(&ctx);
         let image = graph
-            .close(&program, &types, &order(&program), layouts)
+            .close(&program, &types, order(&program), layouts)
             .unwrap()
             .unwrap();
         let plans = &image.plans;

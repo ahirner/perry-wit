@@ -179,9 +179,14 @@ impl Code<'_> {
             Ge => C::Ge,
         };
         if matches!(domain, Domain::Dynamic) {
-            if matches!(op, Eq | Ne) {
-                let result = self.service(ctx, I::JsonStrictEqual, vec![x, y]);
-                return if op == Ne {
+            if matches!(op, Eq | Ne | LooseEq | LooseNe) {
+                let equal = if matches!(op, Eq | Ne) {
+                    I::JsonStrictEqual
+                } else {
+                    I::JsonLooseEqual
+                };
+                let result = self.service(ctx, equal, vec![x, y]);
+                return if matches!(op, Ne | LooseNe) {
                     self.invert(ctx, result)
                 } else {
                     result
@@ -314,6 +319,18 @@ impl Code<'_> {
                     Ok(self.json(ctx, item))
                 };
                 let result = match p {
+                    Define(base, key, descriptor, _) => {
+                        let target = json(ctx, base)?;
+                        let name = json(ctx, key)?;
+                        let desc = json(ctx, descriptor)?;
+                        self.effect(ctx, I::JsonDefineProperty, vec![target, name, desc]);
+                        target
+                    }
+                    Method(base, key) => {
+                        let target = json(ctx, base)?;
+                        let name = json(ctx, key)?;
+                        self.lookup(ctx, target, name)
+                    }
                     Read(base, key) => {
                         let target = json(ctx, base)?;
                         let name = json(ctx, key)?;
@@ -387,6 +404,13 @@ impl Code<'_> {
             Position => position.ok_or_else(|| {
                 perry_wit_diagnostics::Diagnostic::internal("index outside traversal")
             })?,
+            WellKnown(registry, name) => {
+                let storage = read(ctx, registry)?;
+                let text = self.text(ctx, types.name_str(name));
+                let key = self.json(ctx, text);
+                let brand = self.flag(ctx, false);
+                self.service(ctx, I::SymbolIntern, vec![storage, key, brand])
+            }
             Realm(registry, _) => {
                 let storage = read(ctx, registry)?;
                 self.service(ctx, I::JsonInstallPrototypes, vec![storage])

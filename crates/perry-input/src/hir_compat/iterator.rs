@@ -11,6 +11,8 @@ pub struct IteratorRecords(FxHashMap<LocalId, bool>);
 pub enum IteratorAction<'e> {
     RequireObject(&'e Expr),
     Select(&'e Expr),
+    Open(&'e Expr),
+    Finish(&'e Expr, &'e Expr, Option<&'e Expr>),
     Start(&'e Expr),
     Pull {
         source: &'e Expr,
@@ -104,7 +106,11 @@ impl IteratorRecords {
                 && let Expr::GetIterator(value) = &**then_expr
                 && matches!(&**value,Expr::LocalGet(id) if id==src) =>
             {
-                Select(x)
+                if self.guard(condition)? {
+                    Open(x)
+                } else {
+                    Select(x)
+                }
             }
             ("iteratorNextMethod", [x]) => Start(x),
             (
@@ -128,11 +134,9 @@ impl IteratorRecords {
                 }
             }
             ("iteratorRestAppend", [list, value]) => Append(list, value),
-            // Built-in iterators have no return method. The surrounding
-            // HIR catch still rethrows the original exception.
-            ("iteratorCloseIfNotDone", [_, _])
-            | ("iteratorCloseOnThrow", [_, _, _])
-            | ("arrayRecordClose", [_, _, _, _, _]) => Close,
+            ("iteratorCloseIfNotDone", [cursor, done]) => Finish(cursor, done, None),
+            ("iteratorCloseOnThrow", [cursor, done, reason]) => Finish(cursor, done, Some(reason)),
+            ("arrayRecordClose", [_, _, _, _, _]) => Close,
             _ => return None,
         })
     }

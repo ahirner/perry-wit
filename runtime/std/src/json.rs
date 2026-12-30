@@ -329,6 +329,12 @@ fn members(object: Json) -> impl Iterator<Item = (object::Member, Entry)> {
         .map(move |member| (member, Entry::member(object, member)))
 }
 
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_has_accessors(value: Json) -> bool {
+    matches!(tag(value), OBJECT | ARRAY | VIEW)
+        && members(properties::existing_storage(value)).any(|(_, entry)| !entry.is_data())
+}
+
 /// The own member named `name` of a property object.
 fn member_entry(object: *mut u8, name: &[u8]) -> Option<Entry> {
     properties::own(object, Name::from_bytes(name)).map(|member| Entry::member(object, member))

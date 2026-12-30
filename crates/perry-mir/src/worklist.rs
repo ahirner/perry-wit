@@ -31,10 +31,7 @@ impl<T: Eq + Hash + Copy> Worklist<T> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
         requires old(self).sound(),
-        ensures final(self).sound(), match out {
-            Some(x)=>old(self).order() =~= seq![x]+final(self).order(),
-            None=>old(self).order().len()==0 && final(self).order().len()==0,
-        },
+        ensures old(self).popped(final(self),out)
     ))]
     pub fn take(&mut self) -> Option<T> {
         let Some(job) = self.pending.pop_front() else {

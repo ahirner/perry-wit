@@ -10,6 +10,33 @@ fn handler_lookup_precedes_arguments_and_delegation_saves_only_next() -> anyhow:
 }
 
 #[test]
+fn suspended_generators_preserve_each_pending_return() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+function* values(n: number) {
+    try {
+        const sent = yield n;
+        yield n + sent;
+    } finally {
+        yield n + 3;
+    }
+}
+export function run(n: number): number {
+    const a = values(n);
+    const b = values(n + 4);
+    if (a.next(100).value !== n || b.next().value !== n + 4) return -1;
+    if (a.next(2).value !== n + 2 || b.return(6).value !== n + 7) return -2;
+    if (a.return(n + 8).value !== n + 3 || b.next().value !== 6) return -3;
+    const final = a.next();
+    if (!final.done || final.value !== n + 8) return -4;
+    return n;
+}
+"#,
+        &[("run", &[1.], 1.), ("run", &[8.], 8.)],
+    )
+}
+
+#[test]
 fn generator_callback_yields_through_its_declared_type() -> anyhow::Result<()> {
     assert_numbers(
         r#"

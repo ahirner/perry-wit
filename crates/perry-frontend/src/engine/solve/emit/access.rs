@@ -159,10 +159,28 @@ pub(super) fn execute(
         let item = read(ctx, slot)?;
         return append(code, ctx, list, item);
     }
-    if !matches!(c.route, Route::General)
-        && let Edit::Sequence(step, _) = r.edit
-    {
+    if let Edit::Sequence(step, _) = r.edit {
         match step {
+            Sequence::Hole if matches!(c.route, Route::General) => {
+                let array = code.json(ctx, base);
+                let name = code.text(ctx, "length");
+                let key = code.json(ctx, name);
+                let value = code.lookup(ctx, array, key);
+                let length = code.number(ctx, value);
+                let one = code.literal(ctx, 1.0);
+                let next = put(
+                    block,
+                    mir::BinaryOp::new(ctx, mir::BinaryKind::Add, length, one),
+                    ctx,
+                );
+                let size = code.json(ctx, next);
+                let resolve = code.flag(ctx, false);
+                code.service(
+                    ctx,
+                    mir::Intrinsic::JsonPropertyWrite,
+                    vec![array, key, size, resolve],
+                );
+            }
             Sequence::Hole => {
                 let i = put(block, mir::ArrayLenOp::new(ctx, base), ctx);
                 mir::ArrayHoleOp::new(ctx, base, i)

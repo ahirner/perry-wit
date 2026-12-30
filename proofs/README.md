@@ -33,13 +33,13 @@ The [model](relations.md) defines observation, equivalence and congruence. Each 
 
 | Path | Level | What is established | Where it stops |
 | --- | --- | --- | --- |
-| [Interactions](fact.rs), [indexed replay](index.rs) and [saturation](transfer.rs) | R3 | Starting with a closed store, `Transfer::finish` adds the least extension containing the offered facts. Every consequence is justified. The ready set includes exactly previously pending readers and readers subscribed to newly observed owners. | Each invocation is covered. The outer loop must supply every batch and revisit all pending readers. |
+| [Interactions](fact.rs), [indexed replay](index.rs) and [saturation](transfer.rs) | R3 | Starting with a closed store, `Transfer::poll` computes the least extension containing the batch. It returns the first pending reader and keeps the remaining order, or reports completion exactly when none remain. Pending readers are the prior queue plus subscribers to newly observed owners. | The driver must submit each batch and process each returned reader. |
 | [Work accounting](index.rs) | R3 | The executable traversal reads each fresh premise and the earlier candidates in posting order. Offers count seed attempts and productive pairs, including duplicates. A repeated offer adds no new premise. | This counts logical operations on indexed storage. Hash collisions, allocator costs and elapsed time are outside the model. |
 | [Permission closure](relations.md#closure-and-cost) | R0 | Reverse reachability characterizes lost permissions and finite conflict witnesses for unary requirements. | `Dependencies::greatest` and the completeness of its input dependencies still require a connected proof. |
 
 ### Open composition
 
-`Kernel::close` runs projection, saturation, call scheduling, activation and placement. `Transfer::plan` constructs the layout graph and packs the result. The local contracts above do not establish that these drivers preserve the hypotheses from one phase to the next. In particular, skipping a saturation pass in the driver or packing a different register layout can escape them. The full HIR-to-pliron refinement theorem remains open.
+`Kernel::close` runs projection, saturation, call scheduling, activation and placement. `Transfer::plan` constructs the layout graph and packs the result. The local contracts above do not establish that these drivers preserve the hypotheses from one phase to the next. A caller can still discard a returned reader or pack a different register layout. The full HIR-to-pliron refinement theorem remains open.
 
 ### Trust and counterexamples
 

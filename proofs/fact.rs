@@ -87,7 +87,10 @@ pub(super) open spec fn observes(t:&TypeTable,w:Access,r:Access,f:Fact)->bool {
     &&& w.object is Local && w.destination() is None && w.object==r.object
     &&& crate::property::sees(t,r.property,w.property)
     &&& (w.port,r.port) matches (Port::Write(x),Port::Read(y)) && f==
-        if w.property matches Selector::Member(Part::Redefined|Part::Descriptor,_) &&
+        if w.property matches Selector::Member(Part::Retained,_) &&
+            r.property matches Selector::Member(Part::Getter|Part::Setter,_) {
+            Fact::Site(Access{object:Object::Local(crate::relation::OriginId::module(0)),..r})
+        } else if w.property matches Selector::Member(Part::Redefined|Part::Descriptor|Part::Retained,_) &&
             !(r.property matches Selector::Member(Part::Getter|Part::Setter,_)) {
             Fact::Publish(y,Value::dynamic(Provenance::Open))
         } else {Fact::Consume(x,Use::Copy(y))}

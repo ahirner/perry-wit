@@ -13,24 +13,29 @@ use crate::engine::{
     types::{Ty, TypeTable},
 };
 
-impl Fact {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open), verus_spec(returns Self::calculate(b,e,dst,site)))]
-    pub(super) fn calculate(b: InstanceId, e: Expression, dst: Register, site: OriginId) -> Self {
+impl Expression {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open), verus_spec(returns self.calculate(b,dst,site)))]
+    pub(super) fn calculate(self, b: InstanceId, dst: Register, site: OriginId) -> Fact {
         use Expression::*;
         use perry_contract::types::Integer;
         use perry_hir::ir::{BinaryOp, UnaryOp};
         let out = b.local(dst);
-        match e {
-            Constant(v) => Self::Publish(out, v),
-            Counter(_, k) => Self::Consume(b.local(k.1), Use::Unary(Apply::Counter(k.0), out)),
+        match self {
+            Constant(v) => Fact::Publish(out, v),
+            Counter(_, k) => Fact::Consume(b.local(k.1), Use::Unary(Apply::Counter(k.0), out)),
             Update(_, r, _) | Unary(UnaryOp::Neg, r) => {
-                Self::Consume(b.local(r), Use::Unary(Apply::Numeric, out))
+                Fact::Consume(b.local(r), Use::Unary(Apply::Numeric, out))
             }
-            Unary(UnaryOp::BitNot, r) => Self::Consume(b.local(r), Use::Unary(Apply::Signed, out)),
+            Unary(UnaryOp::BitNot, r) => Fact::Consume(b.local(r), Use::Unary(Apply::Signed, out)),
             DateNow | Position | Math(..) | Binary(BinaryOp::UShr, ..) | Unary(UnaryOp::Pos, _) => {
-                Self::Publish(out, Value::scalar(Ty::NUMBER))
+                Fact::Publish(out, Value::scalar(Ty::NUMBER))
             }
-            Property(p) => Self::Publish(
+            Property(Resolution::Define(x, ..)) => Fact::Consume(b.local(x), Use::Copy(out)),
+            // A native fallback is eligible only once the receiver has arrived.
+            Property(Resolution::Method(x, _)) => {
+                Fact::Consume(b.local(x), Use::Unary(Apply::UnresolvedMethod, out))
+            }
+            Property(p) => Fact::Publish(
                 out,
                 Value::dynamic(if matches!(p, Resolution::Extract(..)) {
                     Provenance::Missing
@@ -38,14 +43,22 @@ impl Fact {
                     Provenance::Scalar
                 }),
             ),
-            Realm(..) => Self::Publish(out, Value::dynamic(Provenance::Object(site))),
-            Registry => Self::Publish(out, Value::dynamic(Provenance::Open)),
+            WellKnown(_, name) => Fact::Publish(
+                out,
+                Value::dynamic(Provenance::Key(super::property::Property::Symbol(name))),
+            ),
+            Realm(..) => Fact::Publish(out, Value::dynamic(Provenance::Object(site))),
+            Registry => Fact::Publish(out, Value::dynamic(Provenance::Object(site))),
             Service(_, args, Yield::View) => {
                 use super::arithmetic::Operands::*;
                 let src = match args {
-                    One([r]) | Two([r, _]) | Three([r, _, _]) | Four([r, _, _, _]) => r,
+                    One([r])
+                    | Two([r, _])
+                    | Three([r, _, _])
+                    | Four([r, _, _, _])
+                    | Seven([r, _, _, _, _, _, _]) => r,
                 };
-                Self::Consume(b.local(src), Use::Unary(Apply::View, out))
+                Fact::Consume(b.local(src), Use::Unary(Apply::View, out))
             }
             Service(_, _, Yield::Fixed(ty)) => {
                 let value = match ty {
@@ -57,19 +70,22 @@ impl Fact {
                         origin: Provenance::Open,
                     },
                 };
-                Self::Publish(out, value)
+                Fact::Publish(out, value)
             }
-            Run(op, ..) => Self::Publish(out, super::arithmetic::result_of(op, site)),
-            Inspect(_) => Self::Publish(out, Value::scalar(Ty::STRING)),
-            Print(..) => Self::Publish(out, Value::scalar(Ty::VOID)),
+            Run(perry_input::Routine::ToObject, source, ..) => {
+                Fact::Consume(b.local(source), Use::Unary(Apply::ToObject, out))
+            }
+            Run(op, ..) => Fact::Publish(out, super::arithmetic::result_of(op, site)),
+            Inspect(_) => Fact::Publish(out, Value::scalar(Ty::STRING)),
+            Print(..) => Fact::Publish(out, Value::scalar(Ty::VOID)),
             FunctionCase(..) | Compare(..) | Unary(UnaryOp::Not, _) => {
-                Self::Publish(out, Value::scalar(Ty::BOOLEAN))
+                Fact::Publish(out, Value::scalar(Ty::BOOLEAN))
             }
             Magnitude(_) | Narrow(Integer::I64 | Integer::U64, _) => {
-                Self::Publish(out, Value::scalar(Ty::BIGINT))
+                Fact::Publish(out, Value::scalar(Ty::BIGINT))
             }
-            Narrow(Integer::U32, _) => Self::Publish(out, Value::scalar(Ty::NUMBER)),
-            Narrow(..) | Imul(..) => Self::Publish(out, Value::scalar(Ty::INT32)),
+            Narrow(Integer::U32, _) => Fact::Publish(out, Value::scalar(Ty::NUMBER)),
+            Narrow(..) | Imul(..) => Fact::Publish(out, Value::scalar(Ty::INT32)),
             Binary(op, x, y) => {
                 let rule = match op {
                     BinaryOp::Add => Pair::Add,
@@ -80,13 +96,11 @@ impl Fact {
                     | BinaryOp::Shr => Pair::Signed,
                     _ => Pair::Numeric,
                 };
-                Self::Consume(b.local(x), Use::Binary(rule, b.local(y), out))
+                Fact::Consume(b.local(x), Use::Binary(rule, b.local(y), out))
             }
         }
     }
-}
 
-impl Expression {
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec), verus_spec(out=>ensures out==self.companion(b,group,r),
         self matches Self::Property(Resolution::Read(x,k)|Resolution::Write(x,k,..)) ==>
             out==Some(Fact::Consume(b.at(x),Use::Capability(0,b.at(k),
@@ -103,6 +117,15 @@ impl Expression {
                 b.local(x),
                 Use::Unary(Apply::Numeric, b.local(y)),
             )),
+            Self::Property(Resolution::Define(x, k, _, v)) => Some(Fact::Consume(
+                b.local(x),
+                Use::Select(
+                    group,
+                    Key::Computed(b.local(k)),
+                    Part::Defined,
+                    Port::Write(b.local(v)),
+                ),
+            )),
             Self::Property(Resolution::Read(x, k)) => Some(Fact::Consume(
                 b.local(x),
                 Use::Capability(0, b.local(k), Part::Getter, read),
@@ -115,10 +138,12 @@ impl Expression {
                 b.local(pair),
                 Use::Select(0, Key::Fixed(Property::Field(name)), Part::Data, read),
             )),
-            Self::Property(Resolution::Data(_, x, k)) => Some(Fact::Consume(
-                b.local(x),
-                Use::Select(0, Key::Computed(b.local(k)), Part::Data, read),
-            )),
+            Self::Property(Resolution::Method(x, k) | Resolution::Data(_, x, k)) => {
+                Some(Fact::Consume(
+                    b.local(x),
+                    Use::Select(0, Key::Computed(b.local(k)), Part::Data, read),
+                ))
+            }
             Self::Realm(_, key) => Some(Fact::Consume(
                 dst,
                 Use::Select(
@@ -134,7 +159,7 @@ impl Expression {
             )),
             Self::Run(op, x, arg, desc) => {
                 let edit = match (op, arg, desc) {
-                    (Routine::DefineMethod, Some(k), Some(d)) => {
+                    (Routine::Define | Routine::DefineMethod, Some(k), Some(d)) => {
                         Some((Key::Computed(b.local(k)), Part::Data, d))
                     }
                     (Routine::DefineData, Some(k), Some(d)) => {
@@ -264,9 +289,23 @@ impl Effect {
                 if let Some(prior) = e.companion(b, group, r) {
                     q.push(prior);
                 }
-                Fact::calculate(b, e, r, OriginId((b.0, i as u32)))
+                e.calculate(b, r, OriginId((b.0, i as u32)))
             }
-            Self::Copy(x, y) => Fact::Consume(b.local(x), Use::Copy(b.resolve(y))),
+            Self::Copy(x, y) => {
+                let output = b.resolve(y);
+                if matches!(y, Place::Outside) {
+                    let any = Key::Fixed(Property::Any);
+                    q.push(Fact::Consume(
+                        output,
+                        Use::Select(0, any, Part::Data, Port::Read(output)),
+                    ));
+                    q.push(Fact::Consume(
+                        output,
+                        Use::Select(group, any, Part::Retained, Port::Write(UNDEFINED)),
+                    ));
+                }
+                Fact::Consume(b.local(x), Use::Copy(output))
+            }
             Self::Access(m) => {
                 let r = m.bind(b);
                 let action = r.edit.action();

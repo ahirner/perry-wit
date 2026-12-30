@@ -7,6 +7,12 @@ impl<T> View for Worklist<T> {
 }
 impl<T> Worklist<T> {
     pub closed spec fn order(self)->Seq<T> { self.pending@ }
+    pub open spec fn popped(self,next:&Self,out:Option<T>)->bool {
+        next.sound() && match out {
+            Some(x)=>self.order() =~= seq![x]+next.order(),
+            None=>self.order().len()==0 && next.order().len()==0,
+        }
+    }
     pub closed spec fn sound(self) -> bool {
         self.order().no_duplicates() && self.marks@ =~= self.order().to_set()
     }

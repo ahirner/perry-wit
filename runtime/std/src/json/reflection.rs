@@ -879,6 +879,24 @@ pub(crate) extern "C" fn std_json_order_numeric(left: Json, right: Json) -> f64 
     order(left, right, |_, _| unreachable!("a BigInt operand"))
 }
 
+/// Abstract equality shares primitive conversions with relational comparisons.
+/// Objects retain identity against each other and never coerce against nullish values.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_loose_equal(left: Json, right: Json) -> bool {
+    if nullish(left).is_some() || nullish(right).is_some() {
+        return nullish(left).is_some() && nullish(right).is_some();
+    }
+    if is_object(left) && is_object(right) {
+        return identity(left) == identity(right);
+    }
+    let left = primitive(left, true);
+    let right = primitive(right, true);
+    if value_class(left) == value_class(right) {
+        return std_json_strict_equal(left, right) != 0;
+    }
+    tag(left) != SYMBOL && tag(right) != SYMBOL && std_json_order(left, right) == 0.
+}
+
 /// Strict equality preserves scalar values and identity of live cause references.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_strict_equal(left: Json, right: Json) -> u32 {

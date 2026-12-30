@@ -51,20 +51,20 @@ fn collection_kind(name: &str) -> Option<CollectionKind> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct RegExpArguments<'a> {
-    pub(crate) construct: bool,
-    pub(crate) pattern: Option<&'a Expr>,
-    pub(crate) flags: Option<&'a Expr>,
-    pub(crate) extra: &'a [Expr],
+pub struct RegExpArguments<'a> {
+    pub construct: bool,
+    pub pattern: Option<&'a Expr>,
+    pub flags: Option<&'a Expr>,
+    pub extra: &'a [Expr],
 }
 
 impl<'a> RegExpArguments<'a> {
-    pub(crate) fn operands(self) -> impl Iterator<Item = &'a Expr> {
+    pub fn operands(self) -> impl Iterator<Item = &'a Expr> {
         self.pattern.into_iter().chain(self.flags).chain(self.extra)
     }
 }
 
-pub(crate) fn regexp(expr: &Expr) -> Option<RegExpArguments<'_>> {
+pub fn regexp(expr: &Expr) -> Option<RegExpArguments<'_>> {
     let (construct, pattern, flags, extra) = match expr {
         Expr::RegExpDynamic {
             pattern,

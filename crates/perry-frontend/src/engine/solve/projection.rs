@@ -290,15 +290,35 @@ impl Summary {
     pub(super) fn callback(
         &mut self,
         receiver: Option<Register>,
-        arguments: Vec<Register>,
+        mut arguments: Vec<Register>,
         spread: Option<Register>,
         handler: Option<Register>,
     ) -> Register {
-        let mut args = arguments;
-        let at = self.register();
-        self.effects.push(Effect::Callable(args[0], at, None));
-        args[0] = at;
-        let result = self.call(Callee::Callback(receiver, None), args, spread, handler);
+        let source = arguments[0];
+        arguments[0] = self.require_callback(source);
+        self.invoke_callback(receiver, arguments, spread, handler, Some(source))
+    }
+
+    pub(super) fn require_callback(&mut self, source: Register) -> Register {
+        let function = self.register();
+        self.effects.push(Effect::Callable(source, function, None));
+        function
+    }
+
+    pub(super) fn invoke_callback(
+        &mut self,
+        receiver: Option<Register>,
+        args: Vec<Register>,
+        spread: Option<Register>,
+        handler: Option<Register>,
+        check: Option<Register>,
+    ) -> Register {
+        let result = self.call(
+            Callee::Callback(receiver, super::body::Routes { check, split: None }),
+            args,
+            spread,
+            handler,
+        );
         self.block = self.effects.len();
         result
     }

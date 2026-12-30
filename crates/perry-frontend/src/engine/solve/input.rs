@@ -1,5 +1,9 @@
 pub(super) mod accessors;
 mod classes;
+mod generators;
+mod iterators;
+mod native;
+mod primordials;
 use classes::{Classes, Scope};
 
 use super::{
@@ -30,6 +34,7 @@ pub(super) struct ModuleIndex<'h> {
     realm: bool,
     symbols: [bool; 2],
     errors: Vec<TemplateId>,
+    globals: std::collections::BTreeMap<(Option<&'h str>, &'h str), TemplateId>,
     prepared: HashMap<TemplateId, Summary>,
     imports: HashMap<&'h str, (perry_input::wit::ImportedFunction<'h>, Option<TemplateId>)>,
     methods: HashMap<(crate::engine::types::NameId, perry_input::Invocation, usize), Callee>,
@@ -79,6 +84,7 @@ impl<'h> ModuleIndex<'h> {
             realm: false,
             symbols: [false; 2],
             errors: Default::default(),
+            globals: Default::default(),
             prepared: HashMap::default(),
             imports: HashMap::default(),
             methods: HashMap::default(),
@@ -194,10 +200,7 @@ impl<'h> ModuleIndex<'h> {
         for (f, ty) in types.named_functions() {
             let at = body.fresh(ty);
             publish(body, ModuleBinding::Function(f), at)?;
-            if matches!(self.bodies[f.index()].scope, Scope::Method(_)) || self.errors.contains(&f)
-            {
-                functions.insert(f, at);
-            }
+            functions.insert(f, at);
             if let Scope::Factory(owner) = self.bodies[f.index()].scope {
                 let prototype = body.compute(Expression::Run(
                     perry_input::Routine::DefineClass,
@@ -210,6 +213,7 @@ impl<'h> ModuleIndex<'h> {
         }
         if let Some(realm) = realm {
             use perry_input::Routine::{BuiltinPrototype, DefineMethod};
+            self.install(body, types, realm, &functions);
             for id in &self.errors {
                 let kind = self.bodies[id.index()].name;
                 let name = body.scalar(types.literal(kind));
@@ -292,6 +296,20 @@ impl<'h> ModuleIndex<'h> {
     fn builtin(&mut self, name: &str) -> Result<TemplateId> {
         let id = self.script(name)?;
         self.bodies[id.index()].scope = Scope::Builtin;
+        if let Some(op) = perry_input::receiver_routine(name) {
+            self.prepared.entry(id).or_insert_with(|| {
+                let separator = (op == perry_input::Routine::Join).then_some(1);
+                let arity = 1 + u32::from(separator.is_some());
+                let mut body = Summary {
+                    arity,
+                    requests: vec![Ty::OPEN; arity as usize],
+                    ..Default::default()
+                };
+                let result = body.compute(Expression::Run(op, 0, separator, None));
+                body.effects.push(Effect::Copy(result, Place::Result));
+                body
+            });
+        }
         Ok(id)
     }
 
@@ -300,7 +318,7 @@ impl<'h> ModuleIndex<'h> {
         Some(*slot.get_or_insert_with(|| {
             let id = TemplateId(u32::try_from(self.bodies.len()).expect("template limit"));
             self.bodies.push(Definition {
-                scope: Scope::Function,
+                scope: Scope::function(&f.body, false),
                 asynchronous: f.is_async,
                 name: &f.name,
                 width: self.source.integer(&f.return_type),
@@ -350,6 +368,7 @@ struct Input<'a, 'h> {
     locals: HashMap<LocalId, Local>,
     records: perry_input::IteratorRecords,
     loops: usize,
+    iterators: Vec<(Register, Register)>,
     handler: Option<Register>,
     returns: Option<Integer>,
     scope: Scope<'h>,
@@ -365,6 +384,7 @@ impl<'a, 'h> Input<'a, 'h> {
             locals: HashMap::default(),
             records: perry_input::IteratorRecords::default(),
             loops: 0,
+            iterators: Vec::new(),
             handler: None,
             returns: None,
             scope: Scope::Function,
@@ -402,13 +422,32 @@ impl<'a, 'h> Input<'a, 'h> {
         self.returns = view.width;
         self.scope = view.scope;
         let params = view.params.iter().filter(|p| p.arguments_object.is_none());
-        self.body.receives_this = matches!(view.scope, Scope::Callback(_));
+        self.body.receives_this = matches!(view.scope, Scope::Callback(_) | Scope::IteratorNext);
         let mut next = u32::from(view.scope.has_receiver())
             + u32::from(captures.is_some_and(|xs| !xs.is_empty()));
         let rest =
             !matches!(view.scope, Scope::Constructor(..)) && params.clone().any(|p| p.is_rest);
-        self.signature(params.clone().count() + next as usize, rest);
+        let raw = view.params.iter().find(|p| p.arguments_object.is_some());
+        if let Some(args) = raw {
+            self.signature(next as usize + 1, true);
+            let local = Local::resolve(&mut self.locals, &mut self.body, args.id);
+            local.binding.record(Event::Declare {
+                value: true,
+                repeated: false,
+            });
+            let object = self.body.compute(Expression::Service(
+                perry_mir::Intrinsic::JsonArguments,
+                super::arithmetic::Operands::One([next]),
+                super::arithmetic::Yield::Fixed(Ty::DYNAMIC),
+            ));
+            local.store(&mut self.body, object);
+        } else {
+            self.signature(params.clone().count() + next as usize, rest);
+        }
         for &id in captures.unwrap_or_default() {
+            if matches!(view.scope,Scope::Resume{sent,..} if id==sent) {
+                continue;
+            }
             let var = self.local(id);
             var.binding.record(Event::Declare {
                 value: true,
@@ -416,8 +455,42 @@ impl<'a, 'h> Input<'a, 'h> {
             });
             var.imported = true;
         }
+        let offset = next;
         for p in params {
-            let at = next;
+            let at = if raw.is_some() {
+                let i = next - offset;
+                if p.is_rest {
+                    let result = self.body.fresh(self.types.list_literal());
+                    let min = self.body.scalar(self.types.number_literal(i as f64));
+                    let value = self.body.iterate(offset, perry_mir::site::Extent::Snapshot);
+                    let pos = self.body.compute(Expression::Position);
+                    let keep = self.body.compute(Expression::Compare(
+                        perry_hir::ir::CompareOp::Ge,
+                        pos,
+                        min,
+                    ));
+                    self.body.boundary(Branch::If(keep));
+                    self.body.sequence(
+                        result,
+                        Property::Element,
+                        perry_mir::site::Sequence::Append,
+                        value,
+                    );
+                    self.body.boundary(Branch::End);
+                    self.body.boundary(Branch::End);
+                    result
+                } else {
+                    let value = self.body.register();
+                    self.body.member(
+                        offset,
+                        Key::Fixed(Property::item(i as usize)),
+                        Port::Read(value),
+                    );
+                    value
+                }
+            } else {
+                next
+            };
             next += 1;
             let local = Local::resolve(&mut self.locals, &mut self.body, p.id);
             local.binding.record(Event::Declare {
@@ -433,6 +506,9 @@ impl<'a, 'h> Input<'a, 'h> {
 
     fn project(&mut self, view: Definition<'h>, captures: Option<&[LocalId]>) -> Result<()> {
         self.parameters(view, captures);
+        if let Scope::Resume { sent, .. } = view.scope {
+            self.send_generator_value(view, sent)?;
+        }
         if !self.block(view.body)? {
             let result = match self.scope {
                 Scope::Constructor(_, receiver) => receiver,
@@ -469,7 +545,13 @@ impl<'a, 'h> Input<'a, 'h> {
                 &mut self.locals,
                 &mut child.body,
                 &child.locals,
-                captures,
+                // The private ABI reserves controls even when a particular frame
+                // never observes them. Only live controls need physical storage.
+                captures.iter().copied().filter(|id| {
+                    let local = &child.locals[id];
+                    !matches!(view.scope, Scope::Resume { .. })
+                        || (local.imported && local.binding.uses != Default::default())
+                }),
                 ty,
                 self.loops > 0,
             )
@@ -526,10 +608,14 @@ impl<'a, 'h> Input<'a, 'h> {
                     };
                     let repeated = self.loops > 0 && !*lexical;
                     let local = Local::resolve(&mut self.locals, &mut self.body, *id);
-                    local.binding.record(Event::Declare {
-                        value: init.is_some(),
-                        repeated,
-                    });
+                    if local.imported {
+                        local.binding.record(Event::Assign);
+                    } else {
+                        local.binding.record(Event::Declare {
+                            value: init.is_some(),
+                            repeated,
+                        });
+                    }
                     if !local.binding.initialized {
                         local.binding.window = perry_mir::capture::Reservation {
                             enter,
@@ -543,6 +629,9 @@ impl<'a, 'h> Input<'a, 'h> {
                 }
                 Stmt::Return(value, _) => {
                     let source = match self.scope {
+                        Scope::Resume { step, .. } => {
+                            self.iteration_result(step, prior, value.as_ref())?
+                        }
                         Scope::Constructor(class, receiver) => {
                             self.constructor_result(class, receiver, value.as_ref())?
                         }
@@ -553,6 +642,7 @@ impl<'a, 'h> Input<'a, 'h> {
                     } else {
                         source
                     };
+                    self.close_on_return()?;
                     let source = narrow(&mut self.body, self.returns, source);
                     self.body.effects.push(Effect::Copy(source, Place::Result));
                     terminal = true;
@@ -696,6 +786,13 @@ impl<'a, 'h> Input<'a, 'h> {
         update: Option<&'h Expr>,
         post: bool,
     ) -> Result<()> {
+        if self.iterates_protocol()
+            && let Some(Stmt::Let { id, .. }) = init
+            && let Some(Some(decl)) = self.index.source.declarations().get(*id as usize)
+            && matches!(decl.kind, Some(perry_input::Binding::Element))
+        {
+            return self.protocol_loop(*id, body);
+        }
         self.loops += 1;
         let head = header.map(|(slot, _)| slot);
         begin_loop(
@@ -767,10 +864,29 @@ impl<'a, 'h> Input<'a, 'h> {
     }
 
     fn expecting(&mut self, e: &'h Expr, target: Ty, head: Option<Register>) -> Result<Register> {
+        Ok(self.reference(e, target, head)?.0)
+    }
+
+    fn reference(
+        &mut self,
+        e: &'h Expr,
+        target: Ty,
+        head: Option<Register>,
+    ) -> Result<(Register, Option<Register>)> {
+        let mut receiver = None;
         let start = self.body.requests.len();
+        if let Some(member) = perry_input::GlobalMember::from_hir(e) {
+            self.global(member)?;
+        }
+        if let Some(call) = perry_input::PrototypeCall::from_hir(e) {
+            return Ok((self.prototype_call(call)?, None));
+        }
         let rhs = match e {
             Expr::LocalSet(id, value) => {
                 let v = match &**value {
+                    e if let Some(active) = self.records.declare(*id, e) => {
+                        self.literal(&Expr::Bool(active))?
+                    }
                     Expr::Call { args, .. } | Expr::RegionCall { args, .. }
                         if args.len() == 3
                             && perry_hir::tdz_check::checked_binding(value) == Some(*id) =>
@@ -793,6 +909,9 @@ impl<'a, 'h> Input<'a, 'h> {
             perry_input::Reference::bind(e, |child| self.expr(child))?
         {
             use perry_input::{Access, Invocation, MemberKey};
+            if matches!(reference.access, Access::Read) {
+                receiver = Some(reference.object);
+            }
             match (&reference.key, &reference.access) {
                 (MemberKey::Named(name, _), Access::Read)
                     if perry_input::collection_getter(name)
@@ -835,7 +954,7 @@ impl<'a, 'h> Input<'a, 'h> {
         {
             self.body.requests[reg as usize] = target;
         }
-        Ok(reg)
+        Ok((reg, receiver))
     }
 
     fn arguments(
@@ -846,6 +965,7 @@ impl<'a, 'h> Input<'a, 'h> {
         let mut tail = None;
         for (expr, spread) in args {
             let item = self.expr(expr)?;
+            let item = if spread { self.spread(item)? } else { item };
             let list = if spread && tail.is_none() {
                 self.types.list_literal()
             } else {
@@ -906,8 +1026,16 @@ impl<'a, 'h> Input<'a, 'h> {
             own.member(0, Key::Fixed(Property::Field(key)), Port::Write(1));
             1
         } else {
-            let f = own.register();
-            own.member(0, Key::Fixed(Property::Field(key)), Port::Read(f));
+            let f = if invocation == perry_input::Invocation::Call
+                && self.index.accessors.may_override(name)
+            {
+                // The property test ran before the arguments, so the missing branch cannot reread it.
+                own.scalar(Ty::VOID)
+            } else {
+                let f = own.register();
+                own.member(0, Key::Fixed(Property::Field(key)), Port::Read(f));
+                f
+            };
             if invocation == perry_input::Invocation::Call {
                 let args = std::iter::once(f).chain(1..count).collect();
                 own.callback(Some(0), args, None, None)
@@ -917,12 +1045,21 @@ impl<'a, 'h> Input<'a, 'h> {
         };
         let property = self.index.prepared_method(own, result);
         let mut builtins = self.class_methods(invocation, name, count)?;
+        if invocation == perry_input::Invocation::Call && matches!(name, "call" | "apply" | "bind")
+        {
+            let mut method = Input::new(self.ctx, self.types, self.index);
+            method.body = signature();
+            let result = method.function_method(name, count);
+            let body = method.finish();
+            let id = self.index.prepared_method(body, result);
+            builtins.push((super::body::Receiver::Function, id));
+        }
         use perry_mir::iteration::CollectionKind::{Map, Set};
         for kind in [Map, Set] {
             if let Some(script) = invocation.collection_script(kind, name) {
                 let ty = self.types.collection(self.ctx, kind)?;
                 builtins.push((
-                    super::body::Receiver::Native(ty),
+                    super::body::Receiver::Branded(ty, self.types.literal(kind.name())),
                     self.index.builtin(script)?,
                 ));
             }
@@ -1010,7 +1147,25 @@ impl<'a, 'h> Input<'a, 'h> {
             };
             let visit = visitor.finish();
             let builtin = self.index.prepared_method(visit, value);
+            if matches!(
+                method,
+                perry_input::Method::Visit(
+                    perry_input::ArrayVisit::Find
+                        | perry_input::ArrayVisit::FindIndex
+                        | perry_input::ArrayVisit::Reduce
+                        | perry_input::ArrayVisit::Some,
+                    ..
+                )
+            ) {
+                builtins.push((Receiver::Typed, builtin));
+            }
             builtins.push((receiver, builtin));
+        }
+        if let Some(router) =
+            super::dispatch::guarded_member(self.types, count, &builtins, property)
+        {
+            let dispatch = self.index.prepare("<receiver>", router);
+            builtins.push((super::body::Receiver::Dynamic, dispatch));
         }
         let target = Callee::Member {
             builtins: std::rc::Rc::new(builtins),
@@ -1071,6 +1226,7 @@ impl<'a, 'h> Input<'a, 'h> {
                 .push(Effect::Copy(initial, Place::Local(r)));
             r
         };
+        let function = self.body.require_callback(callback);
         let item = self.body.iterate(list, Extent::Snapshot);
         let index = self.body.compute(Expression::Position);
         let present = !matches!(method, V::Find | V::FindIndex);
@@ -1088,11 +1244,18 @@ impl<'a, 'h> Input<'a, 'h> {
             self.body.boundary(Branch::If(flag));
         }
         let args = if matches!(method, V::Reduce) {
-            vec![callback, result, item, index, list]
+            vec![function, result, item, index, list]
         } else {
-            vec![callback, item, index, list]
+            vec![function, item, index, list]
         };
-        let value = self.body.callback(None, args, None, self.handler);
+        let receiver = if matches!(method, V::Reduce) {
+            None
+        } else {
+            seed
+        };
+        let value = self
+            .body
+            .invoke_callback(receiver, args, None, self.handler, Some(callback));
         match method {
             V::Map => self
                 .body
@@ -1183,6 +1346,13 @@ impl<'a, 'h> Input<'a, 'h> {
         {
             return self.static_call(method, args);
         }
+        if let Expr::IndexGet { object, index, .. } = callee
+            && matches!(&**index, Expr::WellKnownSymbol("iterator"))
+            && args.len() == 0
+        {
+            let source = self.expr(object)?;
+            return self.open(source);
+        }
         let method = perry_input::method(callee);
         if let Expr::PropertyGet {
             object: source,
@@ -1196,20 +1366,48 @@ impl<'a, 'h> Input<'a, 'h> {
                         | Method::Array(..)
                         | Method::Visit(..)
                         | Method::Headers(..)
-                        | Method::Text(perry_input::Routine::Slice, _)
+                        | Method::Text(
+                            perry_input::Routine::Slice
+                                | perry_input::Routine::Includes
+                                | perry_input::Routine::IndexOf,
+                            _
+                        )
                 )
-            ) || (method.is_none() && perry_input::view_method(name).is_some())
+            ) || (method.is_none()
+                && (perry_input::view_method(name).is_some()
+                    || perry_input::GeneratorRequest::from_name(name).is_some()
+                    || matches!(name.as_str(), "call" | "apply" | "bind")))
                 || self
                     .index
                     .classes
                     .has_method(perry_input::Invocation::Call, name)
                     && !matches!(method, Some(Method::Print(_))))
         {
+            let receiver = self.expr(source)?;
+            let own = self.prepare_method(receiver, name)?;
             let mut operands = Vec::with_capacity(args.len() + 1);
-            operands.push(self.expr(source)?);
+            operands.push(receiver);
             let tail = self.arguments(&mut operands, args)?;
             let target =
                 self.method(perry_input::Invocation::Call, method, name, operands.len())?;
+            if let Some((present, function)) = own {
+                let out = self.body.register();
+                self.body.boundary(Branch::If(present));
+                let args = std::iter::once(function)
+                    .chain(operands[1..].iter().copied())
+                    .collect();
+                let value = self.body.callback(Some(receiver), args, tail, self.handler);
+                self.body
+                    .effects
+                    .push(Effect::Copy(value, Place::Local(out)));
+                self.body.boundary(Branch::Else);
+                let value = self.body.call(target, operands, tail, self.handler);
+                self.body
+                    .effects
+                    .push(Effect::Copy(value, Place::Local(out)));
+                self.body.boundary(Branch::End);
+                return Ok(out);
+            }
             return Ok(self.body.call(target, operands, tail, self.handler));
         }
         match method {
@@ -1287,16 +1485,45 @@ impl<'a, 'h> Input<'a, 'h> {
                 return Err(invalid());
             };
             return Ok(match h {
-                Helper::Iterator => self.body.compute(Run(
-                    perry_input::Routine::Iterator(view.ok_or_else(invalid)?.descriptor()),
-                    a,
-                    None,
-                    None,
-                )),
+                Helper::Global(script, required) => {
+                    let target = self.index.script(script)?;
+                    let mut inputs = operands.into_iter().flatten().collect::<Vec<_>>();
+                    if let Some(required) = required {
+                        inputs.push(self.literal(&Expr::Bool(required))?);
+                    }
+                    self.body
+                        .call(Callee::Direct(target), inputs, None, self.handler)
+                }
+                Helper::Append => {
+                    self.body.sequence(
+                        a,
+                        Property::Element,
+                        perry_mir::site::Sequence::Append,
+                        b.ok_or_else(invalid)?,
+                    );
+                    self.body.scalar(Ty::VOID)
+                }
+                Helper::InferName => {
+                    use super::arithmetic::{Operands, Yield};
+                    let none = self.literal(&Expr::Integer(0))?;
+                    self.body.compute(Expression::Service(
+                        perry_mir::Intrinsic::JsonSetFunctionName,
+                        Operands::Three([b.ok_or_else(invalid)?, a, none]),
+                        Yield::Fixed(Ty::VOID),
+                    ))
+                }
+                Helper::OpenIterator => self.open(a)?,
+                Helper::Delegate(request) => {
+                    self.delegate(request, a, b.ok_or_else(invalid)?, c)?
+                }
+                Helper::CloseIterator => self.close(a, b.ok_or_else(invalid)?)?,
+                Helper::Iterator => self.cursor(a, view.ok_or_else(invalid)?.descriptor())?,
                 Helper::Snapshot => {
                     let result = self.body.fresh(self.types.list_literal());
-                    self.body
-                        .collect(result, a, perry_mir::site::Extent::Snapshot);
+                    for source in operands.into_iter().flatten() {
+                        self.body
+                            .collect(result, source, perry_mir::site::Extent::Snapshot);
+                    }
                     result
                 }
                 Helper::ObjectReceiver => a,
@@ -1305,20 +1532,26 @@ impl<'a, 'h> Input<'a, 'h> {
                     .compute(Expression::Unary(perry_hir::ir::UnaryOp::Pos, a)),
                 Helper::Operation(op) => self.body.compute(Run(op, a, b, c)),
                 Helper::Native(intrinsic) => {
+                    use perry_mir::Intrinsic;
+                    if matches!(intrinsic, Intrinsic::JsonArrayPush) {
+                        self.body.effects.push(Effect::Copy(a, Place::Outside));
+                    }
+                    if matches!(intrinsic, Intrinsic::NewCollectionEntry) {
+                        self.body
+                            .effects
+                            .push(Effect::Copy(b.ok_or_else(invalid)?, Place::Outside));
+                    }
+                    if matches!(
+                        intrinsic,
+                        Intrinsic::NewCollectionEntry | Intrinsic::SetCollectionSlot
+                    ) {
+                        self.body
+                            .effects
+                            .push(Effect::Copy(c.ok_or_else(invalid)?, Place::Outside));
+                    }
                     let args = super::arithmetic::Operands::bind(operands, intrinsic.arity())
                         .ok_or_else(invalid)?;
-                    use super::arithmetic::Yield;
-                    let result = if intrinsic == perry_mir::Intrinsic::JsonTypedArrayRange {
-                        Yield::View
-                    } else {
-                        Yield::Fixed(
-                            self.types
-                                .service(self.ctx, intrinsic)
-                                .ok_or_else(invalid)?,
-                        )
-                    };
-                    self.body
-                        .compute(Expression::Service(intrinsic, args, result))
+                    self.service(intrinsic, args)?
                 }
                 Helper::Layouts => {
                     self.body
@@ -1327,26 +1560,41 @@ impl<'a, 'h> Input<'a, 'h> {
             });
         }
         let mut arguments = Vec::with_capacity(args.len() + 1);
-        let callee = match callee {
+        let mut receiver = None;
+        let target = match callee {
             Expr::ExternFuncRef { name, .. } if self.index.imports.contains_key(name.as_str()) => {
                 self.index.import(name, self.ctx, self.types)?
             }
-            Expr::FuncRef(id) => Some(
-                self.index
+            Expr::FuncRef(id) => {
+                let template = self
+                    .index
                     .template_of_func(*id)
-                    .ok_or_else(|| Diagnostic::internal("missing call template"))?,
-            ),
+                    .ok_or_else(|| Diagnostic::internal("missing call template"))?;
+                if matches!(self.index.view(template).scope, Scope::Callback(_)) {
+                    arguments.push(self.body.scalar(Ty::VOID));
+                }
+                Some(template)
+            }
             _ => {
-                arguments.push(self.expr(callee)?);
+                let (value, base) = self.reference(callee, Ty::OPEN, None)?;
+                receiver = base;
+                arguments.push(value);
                 None
             }
         };
         let spread = self.arguments(&mut arguments, args)?;
-        Ok(match callee {
+        Ok(match target {
             Some(target) => self
                 .body
                 .call(Callee::Direct(target), arguments, spread, self.handler),
-            None => self.body.callback(None, arguments, spread, self.handler),
+            None if perry_input::may_be_builtin(callee) => {
+                arguments[0] = self.body.require_callback(arguments[0]);
+                self.body
+                    .invoke_callback(receiver, arguments, spread, self.handler, None)
+            }
+            None => self
+                .body
+                .callback(receiver, arguments, spread, self.handler),
         })
     }
 
@@ -1404,12 +1652,18 @@ impl<'a, 'h> Input<'a, 'h> {
                 }
                 ObjectPart::Computed { key, value } => {
                     let raw = self.expr(key)?;
-                    let key =
+                    let key = if matches!(&**key, Expr::WellKnownSymbol(_)) {
+                        raw
+                    } else {
                         self.body
-                            .compute(Expression::Run(Routine::PropertyKey, raw, None, None));
+                            .compute(Expression::Run(Routine::PropertyKey, raw, None, None))
+                    };
                     (Routine::Define, key, Some(self.expr(value)?))
                 }
             };
+            self.body
+                .effects
+                .push(Effect::Copy(value.unwrap_or(key), Place::Outside));
             self.body
                 .compute(Expression::Run(op, object, Some(key), value));
         }
@@ -1480,8 +1734,28 @@ impl<'a, 'h> Input<'a, 'h> {
                 Ok(v)
             }
             A::Select(value) => self.expecting(value, target, None),
+            A::Open(x) => {
+                let source = self.expr(x)?;
+                if self.iterates_protocol() {
+                    self.open(source)
+                } else {
+                    Ok(source)
+                }
+            }
+            A::Finish(cursor, done, reason) => {
+                let cursor = self.expr(cursor)?;
+                let done = self.expr(done)?;
+                let completion = self.optional(reason)?;
+                if self.iterates_protocol() {
+                    self.close_if_active(cursor, done, reason.is_some())?;
+                }
+                Ok(completion)
+            }
             A::Start(x) => {
                 let source = self.expr(x)?;
+                if self.iterates_protocol() {
+                    return Ok(self.field(source, "next"));
+                }
                 Ok(self
                     .body
                     .compute(Expression::Run(StartIterator, source, None, None)))
@@ -1495,6 +1769,19 @@ impl<'a, 'h> Input<'a, 'h> {
                 let from = self
                     .access(&Expr::LocalGet(cursor), None, None)
                     .expect("iterator cursor");
+                if self.iterates_protocol() {
+                    let (step, done) = self.next(source, from)?;
+                    if let Some(to) = write {
+                        let more = self
+                            .body
+                            .compute(Expression::Unary(perry_hir::ir::UnaryOp::Not, done));
+                        self.body.boundary(Branch::If(more));
+                        let item = self.field(step, "value");
+                        self.access(to, Some(item), None);
+                        self.body.boundary(Branch::End);
+                    }
+                    return Ok(done);
+                }
                 let done = self.body.register();
                 let yes = self.literal(&Expr::Bool(true))?;
                 let no = self.literal(&Expr::Bool(false))?;
@@ -1575,6 +1862,9 @@ impl<'a, 'h> Input<'a, 'h> {
         if let Some(op) = self.records.action(e) {
             return self.iterate(op, target);
         }
+        if let Some(re) = perry_input::regexp(e) {
+            return self.regexp(re);
+        }
         if let Some((script, args, mapper)) = perry_input::binary_data(e) {
             let target = self.index.script(script)?;
             let mut arguments = args
@@ -1640,6 +1930,17 @@ impl<'a, 'h> Input<'a, 'h> {
         }
         let run = |op, x| Expression::Run(op, x, None, None);
         let op = match e {
+            Expr::GetIterator(value) => {
+                let source = self.expr(value)?;
+                return self.open(source);
+            }
+            Expr::LinkGeneratorPrototype {
+                obj,
+                fixed_state: true,
+                is_async: false,
+                i32_controls,
+                i1_controls,
+            } => return self.generator(obj, i32_controls, i1_controls),
             Expr::ScopedTemp { id, value, body } => {
                 let v = self.expr(value)?;
                 let saved = self.locals.remove(id);
@@ -1682,16 +1983,10 @@ impl<'a, 'h> Input<'a, 'h> {
                 is_arrow,
                 ..
             } => {
-                let mut receiver = false;
-                if !*is_arrow {
-                    perry_hir::tdz_check::for_each_stmts_expr(body, &mut |e| {
-                        receiver |= matches!(e, Expr::This)
-                    });
-                }
-                let scope = if receiver {
-                    Scope::Callback(u32::from(!captures.is_empty()))
-                } else {
+                let scope = if *is_arrow {
                     Scope::Function
+                } else {
+                    Scope::function(body, !captures.is_empty())
                 };
                 return self.closure(
                     Definition {
@@ -1706,6 +2001,23 @@ impl<'a, 'h> Input<'a, 'h> {
                 );
             }
             Expr::Call { callee, args, .. } | Expr::RegionCall { callee, args } => {
+                if let [source] = args.as_slice()
+                    && matches!(
+                        perry_input::GlobalMember::from_hir(callee),
+                        Some(perry_input::GlobalMember {
+                            owner: Some("Array"),
+                            key: "from",
+                            ..
+                        })
+                    )
+                {
+                    let source = self.expr(source)?;
+                    let source = self.spread(source)?;
+                    let result = self.body.fresh(self.types.list_literal());
+                    self.body
+                        .collect(result, source, perry_mir::site::Extent::Snapshot);
+                    return Ok(result);
+                }
                 return self.call(callee, args.iter().map(|arg| (arg, false)));
             }
             Expr::CallSpread { callee, args, .. } => {
@@ -1793,6 +2105,7 @@ impl<'a, 'h> Input<'a, 'h> {
             Expr::Array(items, _) => return self.list(items),
             Expr::IteratorToArray(value) => {
                 let source = self.expr(value)?;
+                let source = self.spread(source)?;
                 let list = self.body.fresh(self.types.list_literal());
                 self.body
                     .collect(list, source, perry_mir::site::Extent::Live);
@@ -1807,7 +2120,8 @@ impl<'a, 'h> Input<'a, 'h> {
                         ArrayElement::Hole => None,
                         ArrayElement::Spread(e) => {
                             fixed = false;
-                            Some(self.expr(e)?)
+                            let source = self.expr(e)?;
+                            Some(self.spread(source)?)
                         }
                     };
                     let key = if fixed {
@@ -1923,12 +2237,16 @@ impl<'a, 'h> Input<'a, 'h> {
             Expr::JsonParse(x) | Expr::JsonParseTyped { text: x, .. } => {
                 run(JsonParse, self.expr(x)?)
             }
-            Expr::JsonStringify(x) => run(JsonStringify, self.expr(x)?),
+            Expr::JsonStringify(x) => {
+                let v = self.expr(x)?;
+                run(JsonStringify, self.observe_json(v)?)
+            }
             Expr::JsonStringifyFull(x, replacer, space)
                 if matches!(**replacer, Expr::Null | Expr::Undefined)
                     && matches!(**space, Expr::Null | Expr::Undefined) =>
             {
-                run(JsonStringify, self.expr(x)?)
+                let v = self.expr(x)?;
+                run(JsonStringify, self.observe_json(v)?)
             }
             Expr::ReflectApply {
                 func,
@@ -1976,18 +2294,12 @@ impl<'a, 'h> Input<'a, 'h> {
                 let name = self.literal(&Expr::String(ty.clone().into()))?;
                 Expression::Run(InstanceOf, v, Some(name), None)
             }
-            Expr::WellKnownSymbol(_) | Expr::SymbolFor(_) => {
-                let registered = matches!(e, Expr::SymbolFor(_));
-                self.index.symbols[usize::from(registered)] = true;
-                let registry = self.module_value(ModuleBinding::Symbols(registered))?;
-                let key = match e {
-                    Expr::SymbolFor(x) => self.expr(x)?,
-                    Expr::WellKnownSymbol(name) => {
-                        self.literal(&Expr::String(format!("Symbol.{name}").into()))?
-                    }
-                    _ => unreachable!(),
-                };
-                Expression::Run(InternSymbol(registered), registry, Some(key), None)
+            Expr::WellKnownSymbol(name) => return self.well_known(name),
+            Expr::SymbolFor(x) => {
+                self.index.symbols[1] = true;
+                let registry = self.module_value(ModuleBinding::Symbols(true))?;
+                let key = self.expr(x)?;
+                Expression::Run(InternSymbol, registry, Some(key), None)
             }
             Expr::SymbolNew(x) => run(NewSymbol, self.optional(x.as_deref())?),
             Expr::SymbolKeyFor(x) => run(SymbolKey, self.expr(x)?),
@@ -2016,9 +2328,28 @@ impl<'a, 'h> Input<'a, 'h> {
                 } else {
                     DefineData
                 };
+                let declared = match &**d {
+                    Expr::Object(fields) => fields.iter().any(|(n, _)| n == "value"),
+                    Expr::New {
+                        class_name, args, ..
+                    } => self
+                        .index
+                        .literals
+                        .fields(class_name, args.len())
+                        .is_some_and(|fs| fs.iter().any(|f| f.name == "value")),
+                    _ => false,
+                };
                 let d = self.expr(d)?;
-                self.body
-                    .compute(Expression::Run(define, obj, Some(k), Some(d)));
+                if define == DefineData && declared {
+                    let v = self.field(d, "value");
+                    self.body
+                        .compute(Expression::Property(super::arithmetic::Resolution::Define(
+                            obj, k, d, v,
+                        )));
+                } else {
+                    self.body
+                        .compute(Expression::Run(define, obj, Some(k), Some(d)));
+                }
                 return Ok(obj);
             }
             Expr::ObjectDefineProperties(x, d) | Expr::ObjectSetPrototypeOf(x, d) => {
@@ -2130,6 +2461,9 @@ impl<'a, 'h> Input<'a, 'h> {
                 Expression::Magnitude(crate::TypeName::new(self.ctx, digits.clone()))
             }
             _ => {
+                if let Some(result) = self.native(e)? {
+                    return Ok(result);
+                }
                 let Some((op, [x, y])) = perry_input::Math::project(e) else {
                     return self.literal(e);
                 };

@@ -372,21 +372,20 @@ export function getIterator<S>(source: S) {
 // Perry's step ABI uses 2 for an iterator result forwarded intact by yield*.
 export function delegateKind() { return 2; }
 
-export function delegateStep(iterator: any, method: any, value: any) {
-  return iteratorResult(Reflect.apply(method, iterator, [value]));
+export function delegateStep(method: any, iterator: any, value: any) {
+  const result = Reflect.apply(method, iterator, [value]);
+  if (!isObject(result)) throw new TypeError("Iterator result is not an object");
+  return result;
 }
 
-export function delegateReturn(iterator: any, value: any) {
-  const close = iterator.return;
-  if (close === undefined || close === null) return undefined;
-  return delegateStep(iterator, close, value);
+export function delegateReturn(method: any, iterator: any, value: any) {
+  if (method !== undefined && method !== null) throw new TypeError("Invalid iterator method");
+  return undefined;
 }
 
-export function delegateThrow(iterator: any, value: any) {
-  const fail = iterator.throw;
-  if (fail !== undefined && fail !== null) return delegateStep(iterator, fail, value);
-  closeSync(iterator);
-  throw new TypeError("Missing iterator method");
+export function delegateThrow(method: any, iterator: any, value: any) {
+  if (method === undefined || method === null) closeSyncIterator(iterator, false);
+  throw new TypeError("Missing or invalid iterator method");
 }
 
 type IteratorState = {
@@ -494,6 +493,103 @@ async function protocolStep(state: IteratorState, op: number, value: any, suppli
   const result = supplied ? Reflect.apply(method, state.source, [value]) : Reflect.apply(method, state.source, []);
   if (state.sync) return await fromSyncResult(state, result, op !== 1);
   return iteratorResult(await result);
+}
+
+export function nativeSpread(method: unknown, source: any) {
+  if (method !== undefined && method !== null) throw new TypeError("value is not iterable");
+  return source;
+}
+
+declare function openSyncIterator(source: any): any;
+declare function closeSyncIterator(state: any, abrupt: boolean): number;
+declare function requireNativeIterable(source: any): void;
+
+export function nativeOpen(method: any, source: any) {
+  const values = nativeSpread(method, source);
+  requireNativeIterable(values);
+  if (json_has_brand(values, "Array Iterator") || json_has_brand(values, "Map Iterator") ||
+      json_has_brand(values, "Set Iterator")) return values;
+  if (json_has_brand(values, "Map")) return makeIterator(values, "MapEntries");
+  if (json_has_brand(values, "Set")) return makeIterator(values, "SetValues");
+  return makeIterator(values, "ArrayValues");
+}
+
+export function protocolOpen(method: any, source: any) {
+  return requireIterator(Reflect.apply(method, source, []));
+}
+
+export function nextSyncIterator(cursor: any, next: any) {
+  const result = Reflect.apply(next, cursor, []);
+  if (!isObject(result)) throw new TypeError("Iterator result is not an object");
+  return result;
+}
+
+export function nativeClose(method: any, source: any, abrupt: boolean) {
+  if (!abrupt && method !== undefined && method !== null) throw new TypeError("Invalid iterator method");
+  return 0;
+}
+
+export function protocolClose(method: any, source: any, abrupt: boolean) {
+  if (method === undefined || method === null) return 0;
+  if (abrupt) {
+    try { Reflect.apply(method, source, []); } catch {}
+  } else {
+    const result = Reflect.apply(method, source, []);
+    if (!isObject(result)) throw new TypeError("Iterator result is not an object");
+  }
+  return 0;
+}
+
+export function iteratorSpread(method: any, source: any) {
+  const cursor = protocolOpen(method, source);
+  const next = cursor.next;
+  const out: any[] = [];
+  for (;;) {
+    const step = nextSyncIterator(cursor, next);
+    if (step.done) return out;
+    out.push(step.value);
+  }
+}
+
+export function generatorResult(kind: number, value: any) {
+  return kind === 2 ? value : { value, done: kind === 1 };
+}
+
+export function syncNext(step: any) {
+  return generatorMethods((op: number, value: any) => step(value), false);
+}
+
+export function syncGenerator(step: any) {
+  return generatorMethods(step, true);
+}
+
+function generatorMethods(step: any, abrupt: boolean) {
+  let phase = 0;
+  const invoke = (op: number, input: any) => {
+    if (phase === 1) throw new TypeError("Generator is already executing");
+    if (phase === 3 || (op !== 0 && (phase === 0 || !abrupt))) {
+      phase = 3;
+      if (op === 2) throw input;
+      return { value: op === 1 ? input : undefined, done: true };
+    }
+    const value = phase === 0 ? undefined : input;
+    phase = 1;
+    try {
+      const result = step(op, value);
+      phase = result.done ? 3 : 2;
+      return result;
+    } catch (e) {
+      phase = 3;
+      throw e;
+    }
+  };
+  const it = {
+    next: (x: any) => invoke(0, x),
+    return: (x: any) => invoke(1, x),
+    throw: (x: any) => invoke(2, x)
+  };
+  (it as any)[Symbol.iterator] = function() { return this; };
+  return it;
 }
 
 export function generatorSuspension(kind: string, value: any): any {

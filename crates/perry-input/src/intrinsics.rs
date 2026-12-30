@@ -8,10 +8,21 @@ pub(crate) enum GeneratorKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i32)]
-pub(crate) enum GeneratorRequest {
+pub enum GeneratorRequest {
     Next = 0,
     Return = 1,
     Throw = 2,
+}
+
+impl GeneratorRequest {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "next" => Some(Self::Next),
+            "return" => Some(Self::Return),
+            "throw" => Some(Self::Throw),
+            _ => None,
+        }
+    }
 }
 
 impl GeneratorKind {
@@ -384,6 +395,15 @@ macro_rules! builtins {
         };
 
         impl crate::Math {
+            pub(super) fn named(key:&str)->Option<Self>{
+                Some(match key{
+                    $($method=>Self::$op,)*
+                    "min"=>Self::MathMin,
+                    "max"=>Self::MathMax,
+                    _=>return None,
+                })
+            }
+
             pub fn project(e: &perry_hir::ir::Expr) -> Option<(Self, [Option<&perry_hir::ir::Expr>; 2])> {
                 use perry_hir::ir::Expr;
                 match e {
@@ -786,6 +806,7 @@ crate::operation::math! { builtins
     ArrayPrototype, Name("shift"), 0, Script("arrayShift");
     ArrayPrototype, Name("unshift"), 1, Script("arrayUnshift");
     ArrayPrototype, Name("splice"), 2, Script("arraySplice");
+    ArrayPrototype, Name("toSpliced"), 2, Script("arrayToSpliced");
     ArrayPrototype, Name("map"), 1, Script("arrayMap");
     ArrayPrototype, Name("filter"), 1, Script("arrayFilter");
     ArrayPrototype, Name("flatMap"), 1, Script("arrayFlatMap");
@@ -1024,24 +1045,80 @@ impl<'h> PromiseOperation<'h> {
 
 #[derive(Clone, Copy)]
 pub enum Helper {
+    OpenIterator,
+    Delegate(GeneratorRequest),
+    CloseIterator,
     ObjectReceiver,
     Number,
+    Append,
+    InferName,
     Operation(crate::Routine),
+    Global(&'static str, Option<bool>),
     Native(perry_mir::Intrinsic),
     Snapshot,
     Iterator,
     Layouts,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LiteralOp {
+    Key,
+    Data,
+    Accessor,
+    Spread,
+    Prototype,
+    InferName,
+}
+
+impl LiteralOp {
+    pub(crate) fn of(name: &str) -> Option<Self> {
+        Some(match name {
+            "js_to_property_key" | "js_object_literal_to_property_key" => Self::Key,
+            "js_object_literal_define" | "js_object_literal_set_computed" => Self::Data,
+            "js_object_define_accessor" => Self::Accessor,
+            "js_object_literal_spread" => Self::Spread,
+            "js_object_literal_set_prototype" => Self::Prototype,
+            "js_object_literal_infer_computed_function_name" => Self::InferName,
+            _ => return None,
+        })
+    }
+}
+
 pub fn external_helper(callee: &perry_hir::ir::Expr) -> Option<Helper> {
     use perry_hir::ir::Expr;
     match callee {
-        Expr::ExternFuncRef { name, .. }
-            if name.as_str() == "js_object_literal_to_property_key" =>
-        {
-            Some(Helper::Operation(crate::Routine::PropertyKey))
-        }
         Expr::ExternFuncRef { name, .. } => {
+            use crate::Routine::*;
+            match LiteralOp::of(name) {
+                Some(LiteralOp::InferName) => return Some(Helper::InferName),
+                Some(LiteralOp::Key) => return Some(Helper::Operation(PropertyKey)),
+                Some(LiteralOp::Spread) => return Some(Helper::Operation(CopyProperties)),
+                Some(LiteralOp::Prototype) => return Some(Helper::Operation(SetPrototype)),
+                _ => {}
+            }
+            match name.as_str() {
+                "js_iterator_delegate_return" => {
+                    return Some(Helper::Delegate(GeneratorRequest::Return));
+                }
+                "js_iterator_delegate_throw" => {
+                    return Some(Helper::Delegate(GeneratorRequest::Throw));
+                }
+                "js_iterator_delegate_step" => {
+                    return Some(Helper::Delegate(GeneratorRequest::Next));
+                }
+                "js_iterator_delegate_kind" => return Some(Helper::Global("delegateKind", None)),
+                "js_global_get_or_throw_unresolved" => {
+                    return Some(Helper::Global("globalBinding", Some(true)));
+                }
+                "js_global_get_optional" => {
+                    return Some(Helper::Global("globalBinding", Some(false)));
+                }
+                "js_global_assign_existing_or_throw" => {
+                    return Some(Helper::Global("assignGlobal", None));
+                }
+                "js_global_update" => return Some(Helper::Global("updateGlobal", None)),
+                _ => {}
+            }
             let op = perry_mir::Intrinsic::named(crate::names::runtime_member(name)?)?;
             Some(Helper::Native(op))
         }
@@ -1063,7 +1140,11 @@ pub fn global_constructor(ty: &str, operand: Option<&perry_hir::ir::Expr>) -> bo
 pub fn helper(name: &str) -> Option<Helper> {
     use crate::Routine::*;
     Some(match crate::names::runtime_member(name)? {
-        "sourceValues" => Helper::Snapshot,
+        "requireNativeIterable" => Helper::Operation(StartIterator),
+        "openSyncIterator" => Helper::OpenIterator,
+        "closeSyncIterator" => Helper::CloseIterator,
+        "appendArraySlot" => Helper::Append,
+        "sourceValues" | "copyArraySlots" => Helper::Snapshot,
         "elementBigInt" => Helper::Native(perry_mir::Intrinsic::JsonToElementBigInt),
         "objectThis" => Helper::ObjectReceiver,
         "toNumber" => Helper::Number,
@@ -1211,25 +1292,146 @@ pub fn method(callee: &perry_hir::ir::Expr) -> Option<Method<'_>> {
     })
 }
 
-pub fn prototype_call(callee: &perry_hir::ir::Expr) -> Option<crate::Routine> {
-    use perry_hir::ir::Expr;
-    fn get(e: &Expr) -> Option<(&Expr, &str)> {
-        match e {
-            Expr::PropertyGet {
-                object, property, ..
-            } => Some((object.as_ref(), property.as_str())),
-            _ => None,
+use perry_hir::ir::Expr;
+
+/// An unmodelled native method can be callable even without a HIR function identity.
+pub fn may_be_builtin(e: &Expr) -> bool {
+    use std::{collections::HashSet, sync::LazyLock};
+    static NAMES: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+        BUILTINS
+            .iter()
+            .flat_map(Builtin::properties)
+            .filter_map(|(_, key)| match key {
+                Name(name) | Getter(name) => Some(name),
+                _ => None,
+            })
+            .collect()
+    });
+    match named(e) {
+        Some((base, name)) => {
+            global(base)
+                || named(base).is_some_and(|(source, _)| global(source))
+                || NAMES.contains(name)
         }
+        None => matches!(
+            e,
+            Expr::IndexGet { .. }
+                | Expr::ClassRef(_)
+                | Expr::GlobalGet(_)
+                | Expr::ExternFuncRef { .. }
+        ),
     }
-    let (parent, method) = get(callee)?;
-    let (class, "prototype") = get(parent)? else {
+}
+
+fn named(e: &Expr) -> Option<(&Expr, &str)> {
+    match e {
+        Expr::PropertyGet {
+            object, property, ..
+        } => Some((object, property)),
+        Expr::IndexGet { object, index, .. } => match &**index {
+            Expr::String(key) => Some((object, key)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn global(e: &Expr) -> bool {
+    matches!(e, Expr::GlobalGet(0) | Expr::GlobalThisExpr)
+}
+
+pub enum GlobalValue {
+    Script(&'static str),
+    Math(crate::Math),
+}
+
+pub struct GlobalMember<'a> {
+    pub owner: Option<&'a str>,
+    pub key: &'a str,
+    pub value: GlobalValue,
+}
+
+impl<'a> GlobalMember<'a> {
+    pub fn from_hir(e: &'a Expr) -> Option<Self> {
+        let (source, key) = named(e)?;
+        let owner = if global(source) {
+            None
+        } else {
+            let (base, name) = named(source)?;
+            if !global(base) {
+                return None;
+            }
+            (name != "globalThis").then_some(name)
+        };
+        let value = if owner == Some("Math") {
+            GlobalValue::Math(crate::Math::named(key)?)
+        } else {
+            let homes = owner.map_or(&[Global][..], Home::statics);
+            let name = Name(key);
+            let f = homes.iter().find_map(|&home| {
+                BUILTINS.iter().find_map(|r| {
+                    if r.member(home, name) {
+                        r.call.or_else(|| r.script(home, name))
+                    } else {
+                        None
+                    }
+                })
+            })?;
+            GlobalValue::Script(f)
+        };
+        Some(Self { owner, key, value })
+    }
+}
+
+fn prototype(e: &Expr) -> Option<(&str, &str)> {
+    let (parent, method) = named(e)?;
+    let (class, "prototype") = named(parent)? else {
         return None;
     };
-    let (Expr::GlobalGet(0), name) = get(class)? else {
-        return None;
-    };
-    match (name, method) {
+    let (base, name) = named(class)?;
+    global(base).then_some((name, method))
+}
+
+pub fn receiver_routine(f: &str) -> Option<crate::Routine> {
+    match f {
+        "arrayJoin" => Some(crate::Routine::Join),
+        "objectToString" => Some(crate::Routine::ObjectString),
+        _ => None,
+    }
+}
+
+pub fn prototype_call(callee: &Expr) -> Option<crate::Routine> {
+    match prototype(callee)? {
         ("Object", "toString") => Some(crate::Routine::ObjectString),
         _ => None,
+    }
+}
+
+pub enum PrototypeCall<'a> {
+    Invoke(&'static str, &'a [Expr]),
+    Uncurry(&'static str),
+    Capture(&'a Expr),
+}
+
+impl<'a> PrototypeCall<'a> {
+    pub fn from_hir(e: &'a Expr) -> Option<Self> {
+        let (Expr::Call { callee, args, .. } | Expr::RegionCall { callee, args }) = e else {
+            return None;
+        };
+        let (parent, method) = named(callee)?;
+        let script = |e| {
+            let (name, key) = prototype(e)?;
+            script_member(Home::prototype(name), Name(key))
+        };
+        match (method, args.as_slice()) {
+            ("call", args) => Some(Self::Invoke(script(parent)?, args)),
+            ("bind", [value]) if prototype(parent) == Some(("Function", "call")) => {
+                Some(match script(value) {
+                    Some(f) => Self::Uncurry(f),
+                    None => Self::Capture(value),
+                })
+            }
+            _ => None,
+        }
     }
 }

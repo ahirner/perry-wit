@@ -31,9 +31,9 @@ impl Code<'_> {
                 self.effect(ctx, I::JsonRequireCoercible, vec![obj]);
                 return Ok(None);
             }
-            InternSymbol(registered) => {
+            InternSymbol => {
                 let key = self.json(ctx, y.ok_or_else(missing)?);
-                let brand = self.flag(ctx, registered);
+                let brand = self.flag(ctx, true);
                 self.service(ctx, I::SymbolIntern, vec![x, key, brand])
             }
             NewSymbol | SymbolKey | Description => {

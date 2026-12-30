@@ -12,16 +12,25 @@ enum Operation {
 
 #[derive(Default)]
 pub(super) struct Accessors<'h> {
+    pub(super) iterators: bool,
+    overrides: std::collections::HashSet<&'h str>,
+    dynamic_write: bool,
     keys: std::collections::HashSet<&'h str>,
     elements: std::collections::HashSet<u32>,
     any: bool,
     helpers: HashMap<Operation, TemplateId>,
+    snapshot: Option<TemplateId>,
 }
 
 pub(super) fn may_define_accessor(
     descriptor: &Expr,
     literals: &perry_input::LiteralShapes<'_>,
 ) -> bool {
+    if let Expr::Object(fields) = descriptor {
+        return fields
+            .iter()
+            .any(|(name, _)| matches!(name.as_str(), "get" | "set"));
+    }
     if let Expr::New {
         class_name, args, ..
     } = descriptor
@@ -35,6 +44,18 @@ pub(super) fn may_define_accessor(
 }
 
 impl<'h> Accessors<'h> {
+    pub(super) fn may_override(&self, name: &str) -> bool {
+        self.dynamic_write || self.overrides.contains(name)
+    }
+
+    fn write_key(&mut self, key: &'h Expr) {
+        if let Expr::String(s) = key {
+            self.overrides.insert(s);
+        } else if index_key(key).is_none() {
+            self.dynamic_write = true;
+        }
+    }
+
     fn reachable(index: &ModuleIndex<'h>) -> Self {
         use perry_hir::tdz_check::{
             for_each_class_expr, for_each_function_expr, for_each_stmts_expr,
@@ -60,6 +81,8 @@ impl<'h> Accessors<'h> {
                 continue;
             }
             let mut visit = |e: &'h Expr| match e {
+                Expr::LinkGeneratorPrototype { .. } => keys.iterators = true,
+                Expr::WellKnownSymbol(name) if *name == "iterator" => keys.iterators = true,
                 Expr::FuncRef(id) => roots.push(Root::Function(*id)),
                 Expr::ClassRef(name)
                 | Expr::New {
@@ -77,9 +100,26 @@ impl<'h> Accessors<'h> {
                 | Expr::ClassMethodHome {
                     class_name: name, ..
                 } => roots.push(Root::Class(name)),
-                Expr::ObjectDefineProperty(_, key, d)
-                    if may_define_accessor(d, &index.literals) =>
-                {
+                Expr::PropertySet { property, .. } => {
+                    keys.overrides.insert(property);
+                }
+                Expr::IndexSet { index: key, .. }
+                | Expr::PutValueSet { key, .. }
+                | Expr::ReflectSet { key, .. }
+                | Expr::ReflectDelete { key, .. } => keys.write_key(key),
+                Expr::Delete(e) => match &**e {
+                    Expr::PropertyGet { property, .. } => {
+                        keys.overrides.insert(property);
+                    }
+                    Expr::IndexGet { index, .. } => keys.write_key(index),
+                    _ => {}
+                },
+                Expr::ObjectAssign { .. } => keys.dynamic_write = true,
+                Expr::ObjectDefineProperty(_, key, d) => {
+                    keys.write_key(key);
+                    if !may_define_accessor(d, &index.literals) {
+                        return;
+                    }
                     if let Some(position) = index_key(key) {
                         keys.elements.insert(position);
                     } else if let Expr::String(s) = &**key {
@@ -141,10 +181,35 @@ fn index_key(e: &Expr) -> Option<u32> {
 }
 
 impl Input<'_, '_> {
-    fn observe_list(mut self) -> Result<Summary> {
+    pub(super) fn observe_json(&mut self, source: Register) -> Result<Register> {
+        let keys = &self.index.accessors;
+        if !keys.any && keys.elements.is_empty() && keys.keys.is_empty() {
+            return Ok(source);
+        }
+        let helper = if let Some(id) = keys.snapshot {
+            id
+        } else {
+            let body = Input::new(self.ctx, self.types, self.index).observe(true)?;
+            let id = self.index.prepare("<JSON observation>", body);
+            self.index.accessors.snapshot = Some(id);
+            id
+        };
+        Ok(self
+            .body
+            .call(Callee::Direct(helper), vec![source], None, self.handler))
+    }
+
+    fn observe(mut self, objects: bool) -> Result<Summary> {
+        use super::super::arithmetic::{Operands, Yield};
         use perry_mir::site::Sequence;
         self.signature(1, false);
         let source = 0;
+        let inspect = self.body.compute(Expression::Service(
+            perry_mir::Intrinsic::JsonHasAccessors,
+            Operands::One([source]),
+            Yield::Fixed(Ty::BOOLEAN),
+        ));
+        self.body.boundary(Branch::If(inspect));
         let valid = self
             .body
             .compute(Expression::Run(Routine::ArrayIsArray, source, None, None));
@@ -170,10 +235,53 @@ impl Input<'_, '_> {
         self.body.update(cursor, perry_hir::ir::UpdateOp::Increment);
         self.body.boundary(Branch::End);
         self.body.effects.push(Effect::Copy(out, Place::Result));
-        self.body.boundary(Branch::Else);
-        self.body.effects.push(Effect::Copy(source, Place::Result));
+        if objects {
+            self.body.boundary(Branch::Else);
+            let record = self.body.compute(Expression::Registry);
+            let keys = self
+                .body
+                .compute(Expression::Run(Routine::ObjectKeys, source, None, None));
+            let key = self.body.iterate(keys, perry_mir::site::Extent::Snapshot);
+            let field = self.accessor(source, key, Access::Read)?;
+            self.body.compute(Expression::Run(
+                Routine::Define,
+                record,
+                Some(key),
+                Some(field),
+            ));
+            self.body.boundary(Branch::End);
+            self.body.effects.push(Effect::Copy(record, Place::Result));
+        }
         self.body.boundary(Branch::End);
+        self.body.boundary(Branch::End);
+        self.body.effects.push(Effect::Copy(source, Place::Result));
         Ok(self.finish())
+    }
+
+    pub(super) fn prepare_method(
+        &mut self,
+        receiver: Register,
+        name: &str,
+    ) -> Result<Option<(Register, Register)>> {
+        if !self.index.accessors.may_override(name) {
+            return Ok(None);
+        }
+        let key = self.body.scalar(self.types.literal(name));
+        let inherit = self.literal(&Expr::Bool(false))?;
+        let present = self.service(
+            perry_mir::Intrinsic::JsonHasProperty,
+            super::super::arithmetic::Operands::Three([receiver, key, inherit]),
+        )?;
+        let function = if self
+            .index
+            .accessors
+            .observes(&MemberKey::Named(name, 0), None)
+        {
+            self.accessor(receiver, key, Access::Read)?
+        } else {
+            self.field(receiver, name)
+        };
+        Ok(Some((present, function)))
     }
 
     pub(super) fn accessor(
@@ -285,7 +393,7 @@ pub(in super::super) fn prepare(
     if !lists || !index.accessors.any && index.accessors.elements.is_empty() {
         return Ok(None);
     }
-    let body = Input::new(ctx, types, index).observe_list()?;
+    let body = Input::new(ctx, types, index).observe(false)?;
     let id = index.prepare("<list observation>", body);
     Ok(Some(id))
 }

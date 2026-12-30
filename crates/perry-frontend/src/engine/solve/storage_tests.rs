@@ -795,8 +795,9 @@ fn recursive_records_share_forward_handles_only_with_their_own_aliases() {
     code.effects.push(body::Effect::Copy(b, Place::Result));
     let mut k = Kernel::default();
     k.frames.allocate(TemplateId::INIT);
+    let program = [code];
     let image = k
-        .close(&[code], &t, &[0], Layouts::new(&ctx))
+        .close(&program, &t, order(&program), Layouts::new(&ctx))
         .unwrap()
         .unwrap();
     let frames = &image.plans;

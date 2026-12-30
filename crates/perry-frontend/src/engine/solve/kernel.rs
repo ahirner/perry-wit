@@ -16,16 +16,25 @@ pub(super) struct Kernel {
     #[cfg(test)]
     pub(super) fixture: u32,
     pub(super) frames: Frames,
+    pub(super) rejected: Option<TemplateId>,
     pub(super) agenda: Agenda,
     pub(super) rows: Transfer,
 }
 
+pub(super) trait Recursion {
+    fn groups(
+        &mut self,
+        caller: TemplateId,
+        callee: TemplateId,
+        site: &super::body::Callee,
+    ) -> &[usize];
+}
 impl Kernel {
     pub(super) fn close<I: Interner>(
         &mut self,
         code: &[Summary],
         types: &TypeTable,
-        groups: &[usize],
+        mut graph: impl Recursion,
         render: I,
     ) -> Result<Option<Bodies>, I::Error> {
         let roots = self.frames.items.len();
@@ -55,15 +64,11 @@ impl Kernel {
             });
             self.start(&code[template.index()], types, id, 0);
         }
-        self.rows.finish(&mut self.agenda, types);
-        loop {
-            let Some(site) = self.rows.ready.take() else {
-                break;
-            };
-            self.apply(code, types, &mut tables, groups, site, &mut scratch)
+        while let Some(site) = self.rows.poll(&mut self.agenda, types) {
+            self.apply(code, types, &mut tables, &mut graph, site, &mut scratch)
                 .ok_or_else(I::invalid)?;
-            self.rows.finish(&mut self.agenda, types);
         }
+        drop(graph);
         let (active, complete) = Tables::activate(&self.frames, code, roots);
         self.frames.active = active;
         self.frames.source = sources(tables.cells);
@@ -266,7 +271,7 @@ impl Kernel {
         code: &[Summary],
         types: &TypeTable,
         tables: &mut Tables,
-        groups: &[usize],
+        graph: &mut impl Recursion,
         job: Reader,
         scratch: &mut Scratch,
     ) -> Option<()> {
@@ -278,10 +283,16 @@ impl Kernel {
         let template = match &site.callee {
             super::body::Callee::Direct(id) => *id,
             target => {
-                let slot = owner.local(site.arguments[0]);
+                let source = match target {
+                    super::body::Callee::Callback(_, routes) => {
+                        routes.check.unwrap_or(site.arguments[0])
+                    }
+                    _ => site.arguments[0],
+                };
+                let slot = owner.local(source);
                 self.rows
                     .subscribe(super::index::Node::Slot(slot), job, types);
-                let resolution = self.rows.index.resolve(slot, types, target);
+                let resolution = self.rows.index.resolve(slot, types, target, self.rejected);
                 let Some(t) = resolution else {
                     self.frames.edges.link(owner, j, address, None);
                     return Some(());
@@ -289,6 +300,7 @@ impl Kernel {
                 t
             }
         };
+        let groups = graph.groups(here, template, &site.callee);
         self.respond(code, types, tables, groups, job, template, address, scratch)
     }
 

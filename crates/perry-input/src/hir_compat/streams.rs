@@ -49,7 +49,7 @@ impl super::Prepare<'_> {
                 };
                 call(acquire, vec![source.as_arg()])
             } else {
-                call("openIterator", vec![source.as_arg(), false.as_arg()])
+                call("openSyncIterator", vec![source.as_arg()])
             };
             let close = if asynchronous {
                 ast::TryStmt {
@@ -72,7 +72,7 @@ impl super::Prepare<'_> {
                 when(
                     active.clone(),
                     call(
-                        "closeIterator",
+                        "closeSyncIterator",
                         vec![state.clone().as_arg(), threw.clone().as_arg()],
                     )
                     .into_stmt(),
@@ -83,24 +83,22 @@ impl super::Prepare<'_> {
                     .into_stmt()
             };
             let mut loop_body = vec![set_active(false)];
-            let (done, value): (ast::Expr, ast::Expr) = if asynchronous {
-                let step = ident("step");
-                let next = awaited(call("nextAsyncIterator", vec![state.clone().as_arg()]));
-                loop_body.push(
-                    next.into_var_decl(ast::VarDeclKind::Const, step.clone().into())
-                        .into(),
-                );
-                (
-                    step.clone().make_member("done".into()).into(),
-                    step.make_member("value".into()).into(),
-                )
+            let step = ident("step");
+            let method = ident("next");
+            let next = if asynchronous {
+                awaited(call("nextAsyncIterator", vec![state.clone().as_arg()])).into()
             } else {
-                let step = call("stepIterator", vec![state.clone().as_arg(), 0.0.as_arg()]);
-                (
-                    step.make_eq(f64::INFINITY),
-                    call("iteratorValue", vec![state.clone().as_arg()]),
+                call(
+                    "nextSyncIterator",
+                    vec![state.clone().as_arg(), method.clone().as_arg()],
                 )
             };
+            loop_body.push(
+                next.into_var_decl(ast::VarDeclKind::Const, step.clone().into())
+                    .into(),
+            );
+            let done: ast::Expr = step.clone().make_member("done".into()).into();
+            let value: ast::Expr = step.make_member("value".into()).into();
             loop_body.extend([
                 when(done, ast::BreakStmt::default()),
                 value
@@ -128,9 +126,20 @@ impl super::Prepare<'_> {
                     .into(),
                 ]),
             };
-            vec![
+            let mut setup: Vec<ast::Stmt> = vec![
                 open.into_var_decl(ast::VarDeclKind::Const, state.clone().into())
                     .into(),
+            ];
+            if !asynchronous {
+                setup.push(
+                    state
+                        .clone()
+                        .make_member("next".into())
+                        .into_var_decl(ast::VarDeclKind::Const, method.into())
+                        .into(),
+                );
+            }
+            setup.extend([
                 false
                     .into_var_decl(ast::VarDeclKind::Let, threw.into())
                     .into(),
@@ -144,7 +153,8 @@ impl super::Prepare<'_> {
                     finalizer: Some(block(vec![close])),
                 }
                 .into(),
-            ]
+            ]);
+            setup
         } else {
             // Perry resolves the lexical scope and destructuring pattern. MIR supplies
             // the current element and owns the loop bounds, cursor, and control flow.

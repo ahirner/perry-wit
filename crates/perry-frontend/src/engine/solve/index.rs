@@ -150,6 +150,9 @@ impl Fact {
                 _ => true,
             },
             super::body::Callee::Member { .. } => self.contributes(t),
+            super::body::Callee::Callback(_, routes) if routes.check.is_some() => {
+                matches!(self,Fact::Publish(_,v) if matches!(t.kind(v.ty),TyKind::Func(_)))
+            }
             _ => true,
         }
     }
@@ -197,11 +200,19 @@ impl Fact {
                     TyKind::Literal(_) | TyKind::Scalar(perry_mir::Primitive::String) => {
                         Receiver::Text
                     }
+                    TyKind::Func(_) => Receiver::Function,
+                    TyKind::Open | TyKind::Dynamic => Receiver::Dynamic,
                     _ => Receiver::Native(v.ty),
                 };
                 let at = builtins
                     .iter()
-                    .position(|arm: &(Receiver, super::TemplateId)| -> bool { arm.0 == key });
+                    .position(|arm: &(Receiver, super::TemplateId)| -> bool {
+                        match arm.0 {
+                            Receiver::Branded(ty, _) => ty == v.ty,
+                            Receiver::Typed => t.ty_slice(t.views).contains(&v.ty),
+                            other => other == key,
+                        }
+                    });
                 return Some(match at {
                     Some(i) => builtins[i].1,
                     None => *property,
@@ -635,6 +646,7 @@ impl Index {
         slot: Slot,
         t: &TypeTable,
         c: &super::body::Callee,
+        rejected: Option<super::TemplateId>,
     ) -> Option<super::TemplateId> {
         let offsets = postings(&self.positions, Node::Slot(slot));
         use Targets::*;
@@ -645,6 +657,14 @@ impl Index {
                 targets = match (targets, item.template(t, c)) {
                     (_, None) => Unknown,
                     (Pending, Some(x)) => Single(x),
+                    (Single(x), Some(y))
+                        if x != y && matches!(c, super::body::Callee::Member { .. }) =>
+                    {
+                        match Self::refine(c, x, y) {
+                            Some(guarded) => Single(guarded),
+                            None => Unknown,
+                        }
+                    }
                     (Single(x), Some(y)) if x != y => Conflict(x, y),
                     _ => targets,
                 };
@@ -654,6 +674,8 @@ impl Index {
             Single(t) => Some(t),
             Conflict(a, b) => Self::refine(c, a, b),
             Pending if !offsets.is_empty() => match c {
+                super::body::Callee::Member { .. } => rejected,
+                super::body::Callee::Callback(_, routes) if routes.check.is_some() => rejected,
                 super::body::Callee::Override { inherited, .. } => Some(*inherited),
                 _ => None,
             },
@@ -666,9 +688,29 @@ impl Index {
         a: super::TemplateId,
         b: super::TemplateId,
     ) -> Option<super::TemplateId> {
-        let super::body::Callee::Callback(_, Some((base, n))) = c else {
+        if let super::body::Callee::Member { builtins, .. } = c {
+            use super::body::Receiver;
+            if builtins.iter().any(|&(r, t)| {
+                !matches!(
+                    r,
+                    Receiver::Array
+                        | Receiver::Text
+                        | Receiver::Typed
+                        | Receiver::Branded(..)
+                        | Receiver::Dynamic
+                ) && (t == a || t == b)
+            }) {
+                return None;
+            }
+            return builtins
+                .iter()
+                .find(|(r, _)| *r == Receiver::Dynamic)
+                .map(|p| p.1);
+        }
+        let super::body::Callee::Callback(_, routes) = c else {
             return None;
         };
+        let (base, n) = routes.split.as_ref()?;
         let bit = (a.0 ^ b.0).trailing_zeros();
         if bit >= *n || bit >= 32 {
             return None;
@@ -728,6 +770,23 @@ impl Index {
             },
             _ => Evidence::Mixed,
         }
+    }
+
+    pub(super) fn payload(&mut self, slot: Slot, t: &TypeTable) -> Evidence {
+        let v = postings(&self.positions, Node::Slot(slot));
+        let mut content = Evidence::Pending;
+        for &i in v {
+            let item = self.entries.read(i);
+            if let Fact::Publish(_, value) = item
+                && item.contributes(t)
+            {
+                if !matches!(content, Evidence::Pending) {
+                    return Evidence::Mixed;
+                }
+                content = Evidence::One(value);
+            }
+        }
+        content
     }
 
     pub(super) fn select<I: Interner>(

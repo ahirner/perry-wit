@@ -8,6 +8,8 @@ use perry_input::Invocation;
 pub(super) enum Scope<'h> {
     Function,
     Builtin,
+    Resume { sent: LocalId, step: LocalId },
+    IteratorNext,
     Callback(Register),
     Method(&'h Class),
     Constructor(&'h Class, Register),
@@ -16,6 +18,18 @@ pub(super) enum Scope<'h> {
 }
 
 impl Scope<'_> {
+    pub(super) fn function(body: &[Stmt], environment: bool) -> Self {
+        let mut receiver = false;
+        perry_hir::tdz_check::for_each_stmts_expr(body, &mut |e| {
+            receiver |= matches!(e, Expr::This)
+        });
+        if receiver {
+            Self::Callback(u32::from(environment))
+        } else {
+            Self::Function
+        }
+    }
+
     pub(super) fn receiver(self) -> Result<Register> {
         match self {
             Self::Constructor(_, r) | Self::Initializer(r) | Self::Callback(r) => Ok(r),
@@ -360,13 +374,18 @@ impl<'a, 'h> Input<'a, 'h> {
             .chain(class)
             .into_iter()
             .find_map(|owner| Some((owner, owner.constructor.as_ref()?)));
-        let n = ctor.map_or(0, |(_, c)| {
-            c.params
-                .iter()
-                .filter(|p| p.arguments_object.is_none())
-                .count()
-        });
-        let rest = ctor.is_some_and(|(_, c)| c.params.iter().any(|p| p.is_rest));
+        let raw = ctor.is_some_and(|(_, c)| c.params.iter().any(|p| p.arguments_object.is_some()));
+        let n = if raw {
+            1
+        } else {
+            ctor.map_or(0, |(_, c)| {
+                c.params
+                    .iter()
+                    .filter(|p| p.arguments_object.is_none())
+                    .count()
+            })
+        };
+        let rest = raw || ctor.is_some_and(|(_, c)| c.params.iter().any(|p| p.is_rest));
         self.signature(n, rest);
         let ty = self.instance_type(class);
         let receiver = self.body.fresh(ty);
@@ -382,15 +401,22 @@ impl<'a, 'h> Input<'a, 'h> {
             Some(prototype),
             None,
         ));
-        let args = std::iter::once(receiver).chain(0..n as u32).collect();
-        let receiver = self.initialize_instance(class, args)?;
+        let args = std::iter::once(receiver)
+            .chain(0..if raw { 0 } else { n as u32 })
+            .collect();
+        let receiver = self.initialize_instance(class, args, raw.then_some(0))?;
         self.body
             .effects
             .push(Effect::Copy(receiver, Place::Result));
         Ok(())
     }
 
-    fn initialize_instance(&mut self, class: &'h Class, args: Vec<Register>) -> Result<Register> {
+    fn initialize_instance(
+        &mut self,
+        class: &'h Class,
+        args: Vec<Register>,
+        tail: Option<Register>,
+    ) -> Result<Register> {
         let receiver = args[0];
         let chain = self.index.classes.chain(class);
         let first = chain
@@ -404,7 +430,7 @@ impl<'a, 'h> Input<'a, 'h> {
         let receiver = if let Some(ctor) = &owner.constructor {
             let target = self.index.method_template(owner, ctor);
             self.body
-                .call(Callee::Direct(target), args, None, self.handler)
+                .call(Callee::Direct(target), args, tail, self.handler)
         } else {
             receiver
         };
@@ -560,6 +586,7 @@ impl<'a, 'h> Input<'a, 'h> {
                     .chain(parent)
                     .into_iter()
                     .find_map(|owner| owner.constructor.as_ref())
+                    && !ctor.params.iter().any(|p| p.arguments_object.is_some())
                     && let Some(n) = ctor
                         .params
                         .iter()
@@ -580,7 +607,7 @@ impl<'a, 'h> Input<'a, 'h> {
                     }
                     values.push(array);
                 }
-                let receiver = self.initialize_instance(parent, values)?;
+                let receiver = self.initialize_instance(parent, values, None)?;
                 self.scope = Scope::Constructor(class, receiver);
                 self.initialize_fields(class, receiver)?;
                 Ok(receiver)

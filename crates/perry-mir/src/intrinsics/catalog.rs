@@ -244,6 +244,7 @@ macro_rules! intrinsic_catalog {
                 JsonSymbols = "std_json_symbols" [JsonSymbols = "json_symbols" (Json) -> (JsonArray), Throws, Conservative;];
                 JsonDelete = "std_json_delete" [JsonDelete = "json_delete" (Json, Json) -> (Bool), Throws, Conservative;];
                 JsonReflectDelete = "std_json_reflect_delete" [JsonReflectDelete = "json_reflect_delete" (Json, Json) -> (Bool), Throws, Conservative;];
+                JsonHasAccessors = "std_json_has_accessors" [JsonHasAccessors = "json_has_accessors" (Json) -> (Bool), Effectful, None;];
                 JsonAccessor = "std_json_accessor" [JsonAccessor = "json_accessor" (Json, Bool) -> (Json), Pure, None;];
                 NumberFormat = "number_format" (F64, I32) -> I32;
                 NumberToFixed = "number_to_fixed" [NumberToFixed = "number_to_fixed" (Number, Number) -> (String), Throws, Atomic => NumberOnly;];
@@ -466,6 +467,7 @@ macro_rules! intrinsic_catalog {
                 JsonIsInteger = "std_json_is_integer" [JsonIsInteger = "json_is_integer" (Json) -> (Bool), Pure, None;];
                 JsonOrder = "std_json_order" [JsonOrder = "json_order" (Json, Json) -> (Number), Throws, Conservative;];
                 JsonToBigInt = "std_json_to_bigint" [JsonToBigInt = "json_to_bigint" (Json) -> (BigInt), Throws, Conservative;];
+                StdJsonLooseEqual = "std_json_loose_equal" [JsonLooseEqual = "json_loose_equal" (Json, Json) -> (Bool), Throws, Conservative;];
                 StdJsonStrictEqual = "std_json_strict_equal" [JsonStrictEqual = "json_strict_equal" (Json, Json) -> (Bool), Pure, None;];
                 JsonNewError = "std_json_new_error" [JsonNewError = "json_new_error" (Json, Json, String) -> (Json), Throws, Conservative;];
                 StdJsonToException = "std_json_to_exception" [JsonToException = "json_to_exception" (Json) -> (Exception), Throws, Conservative;];

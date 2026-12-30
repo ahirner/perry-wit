@@ -209,15 +209,14 @@ pub(super) fn enclose(
     locals: &mut HashMap<LocalId, Local>,
     child: &mut Summary,
     nested: &HashMap<LocalId, Local>,
-    captures: &[LocalId],
+    captures: impl Iterator<Item = LocalId>,
     ty: Ty,
     repeated: bool,
 ) -> Register {
     let allocation = u32::try_from(owner.effects.len()).expect("effect limit");
     let at = owner.fresh(ty);
     let env = 0;
-    for i in 0..captures.len() {
-        let id = captures[i];
+    for id in captures {
         let var = &nested.get(&id).expect("declared capture").binding;
         let uses = var.uses;
         child.links.push(Link {

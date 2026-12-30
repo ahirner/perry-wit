@@ -58,11 +58,9 @@ pub(super) struct Transfer {
 impl Default for Transfer {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.initial()))]
     fn default() -> Self {
-        let index = Index::empty();
-        proof_decl! {assert(index@ =~= Seq::<Fact>::empty());}
         Self {
             readers: HashMap::default(),
-            index,
+            index: Index::empty(),
             ready: Worklist::default(),
             #[cfg(test)]
             offers: 0,
@@ -74,6 +72,18 @@ impl Default for Transfer {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Transfer {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>
+        requires old(self).start(types),
+        ensures final(q)@.len()==0,exists |z:Self|
+            #[trigger] old(self).saturated(z,*old(q),types) &&
+            z.index==final(self).index && z.readers==final(self).readers &&
+            z.ready.popped(&final(self).ready,out)
+    ))]
+    pub(super) fn poll(&mut self, q: &mut Agenda, types: &TypeTable) -> Option<Reader> {
+        self.finish(q, types);
+        self.ready.take()
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(
         requires old(self).start(types),
         ensures old(self).saturated(*final(self),*old(q),types),final(q)@.len()==0

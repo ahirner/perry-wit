@@ -53,9 +53,17 @@ impl Effect {
                     },
                     _=>seq![],
                 };
-                extend(p,e.companion(b,group,r)).push(Fact::calculate(b,e,r,id))
+                extend(p,e.companion(b,group,r)).push(e.calculate(b,r,id))
             },
-            Effect::Copy(x,y)=>seq![Consume(at(x),Use::Copy(b.address(y)))],
+            Effect::Copy(x,y)=>{
+                let out=b.address(y);
+                let any=Key::Fixed(crate::property::Property::Any);
+                let p=if y is Outside {
+                    seq![Consume(out,Use::Select(0,any,Part::Data,Port::Read(out))),
+                        Consume(out,Use::Select(group,any,Part::Retained,Port::Write(UNDEFINED)))]
+                }else{seq![]};
+                p.push(Consume(at(x),Use::Copy(out)))
+            },
             Effect::Allocate(r,ty)=>{
                 let origin=if group==0 && b.0>0 {OriginId((b.0,(crate::relation::INPUT_BASE+r) as u32))}else{id};
                 seq![Publish(at(r),Value{ty,origin:Provenance::Object(origin)})]

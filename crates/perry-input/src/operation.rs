@@ -62,7 +62,7 @@ pub enum Routine {
     Iterator(u32),
     ObjectString,
     NewSymbol,
-    InternSymbol(bool),
+    InternSymbol,
     Description,
     SymbolKey,
     RequireObject,

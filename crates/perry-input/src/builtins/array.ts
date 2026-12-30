@@ -450,6 +450,20 @@ export function arrayUnshift<T = unknown, V extends T = never>(this: T[], ...ite
   replaceRange(array, length, 0, 0, items, size);
   return size;
 }
+export function arrayToSpliced<S, D, T, V>(this: T[], start: S, deleteCount: D, ...items: V[]) {
+  const array = objectThis(this, "toSpliced");
+  const length = lengthOf(array);
+  const from = sliceBound(start, length);
+  const removed = arguments.length === 0 ? 0 : arguments.length === 1 ? length - from
+    : Math.min(Math.max(integerOf(deleteCount), 0), length - from);
+  const size = replacementLength(length, removed, items.length);
+  if (size > 4294967295) { throw new RangeError("Invalid array length"); }
+  const result = [];
+  for (let i = 0; i < from; i++) { result.push(array[i]); }
+  for (let i = 0; i < items.length; i++) { result.push(items[i]); }
+  for (let i = from + removed; i < length; i++) { result.push(array[i]); }
+  return result;
+}
 export function arraySplice<S, D, T = unknown, V extends T = never>(this: T[], start: S, deleteCount: D, ...items: V[]) {
   const array = objectThis(this, "splice");
   const length = lengthOf(array);

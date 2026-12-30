@@ -3,15 +3,25 @@ use crate::engine::relation::{Place, Register};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum Receiver {
+    Function,
     Array,
     Text,
+    Dynamic,
+    Typed,
+    Branded(Ty, Ty),
     Native(Ty),
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Routes {
+    /// Observe the original operand when the callability check can reject it.
+    pub(super) check: Option<Register>,
+    pub(super) split: Option<(TemplateId, u32)>,
+}
 #[derive(Clone, Debug)]
 pub(super) enum Callee {
     Direct(TemplateId),
-    Callback(Option<Register>, Option<(TemplateId, u32)>),
+    Callback(Option<Register>, Routes),
     Member {
         builtins: std::rc::Rc<Vec<(Receiver, TemplateId)>>,
         property: TemplateId,

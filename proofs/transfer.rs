@@ -18,7 +18,7 @@ impl Transfer {
         &&& forall |k:Bucket| self.readers@.contains_key(k) ==> (#[trigger] self.readers@[k])@.no_duplicates()
     }
     pub closed spec fn initial(self)->bool {
-        self.history()==Seq::empty() && (forall |t:&TypeTable| #[trigger] self.start(t))
+        self.history().len()==0 && (forall |t:&TypeTable| #[trigger] self.start(t))
             && self.ready@ =~= ISet::empty() && self.watchers() =~= ISet::empty()
     }
     pub(super) open spec fn heard(self,h:History,r:Reader)->bool {

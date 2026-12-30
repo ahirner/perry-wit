@@ -4,7 +4,7 @@ This is the specification for the relational compiler. The [inventory](README.md
 
 ## Observation
 
-An observation is a question at a particular use. It can ask which value a read returns, whether a property exists, whether two references denote the same allocation, or how a call completes. An execution exposes ordered effects, its normal result or exception, and the state accessible to future operations. A WIT port also observes whether its declared contract accepts the result.
+An observation is a question at a particular use. Write `observe(state, question)` for the required answer. A representation is adequate if reading its encoding answers every permitted question correctly. Two states can share an encoding only when all those answers agree. The questions include what a read returns, whether a property exists, whether two references denote the same allocation and how a call completes. The compiler can compute these answers on demand. An execution exposes ordered effects, its normal result or exception, and the state accessible to future operations. A WIT port also observes whether its declared contract accepts the result.
 
 The abstract state separates three domains.
 

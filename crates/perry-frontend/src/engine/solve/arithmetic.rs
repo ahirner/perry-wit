@@ -18,6 +18,8 @@ pub(super) enum Bound {
 
 #[derive(Clone, Copy)]
 pub(super) enum Resolution {
+    Method(Register, Register),
+    Define(Register, Register, Register, Register),
     Read(Register, Register),
     Write(Register, Register, Register, Option<Register>),
     Extract(Register, crate::engine::types::NameId, bool),
@@ -45,6 +47,7 @@ pub(super) enum Expression {
     FunctionCase(Register, u32),
     Position,
     Registry,
+    WellKnown(Register, crate::engine::types::NameId),
     Realm(Register, crate::engine::types::NameId),
     Service(perry_mir::Intrinsic, Operands, Yield),
     DateNow,
@@ -76,10 +79,12 @@ pub(super) enum Binary {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Apply {
+    UnresolvedMethod,
     Numeric,
     Signed,
     Right(Binary, Operand),
     Counter(Bound),
+    ToObject,
     View,
 }
 
@@ -102,7 +107,12 @@ impl Operand {
 impl Apply {
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open), verus_spec(returns self.result(k,input)))]
     pub(super) fn result(self, k: TyKind, input: Value) -> Value {
-        if let Self::View = self {
+        if let Self::ToObject = self {
+            Value::dynamic(match input.origin {
+                Provenance::Object(id) => Provenance::Object(id),
+                _ => Provenance::Open,
+            })
+        } else if let Self::View = self {
             Value {
                 ty: if matches!(k, TyKind::Native(_)) {
                     input.ty
@@ -111,6 +121,8 @@ impl Apply {
                 },
                 origin: Provenance::Open,
             }
+        } else if let Self::UnresolvedMethod = self {
+            Value::dynamic(Provenance::Missing)
         } else if let Self::Counter(limit) = self {
             let index = match limit {
                 Bound::Value => matches!(
@@ -170,11 +182,12 @@ pub(super) fn result_of(
         | Includes | Boolean | ArrayIsArray | IsSealed | IsFrozen | IsExtensible | SameValue
         | Enumerable => Value::scalar(Ty::BOOLEAN),
         BigInt => Value::scalar(Ty::BIGINT),
-        NewError | JsonParse | ObjectCreate | OwnNames | OwnSymbols | OwnDescriptor
-        | ObjectKeys | ForInKeys => Value::dynamic(Provenance::Object(site)),
-        NewSymbol | InternSymbol(_) | Description | SymbolKey | Iterator(_) | HeaderGet
-        | PropertyKey | GetPrototype | BuiltinPrototype | DefineClass | ConstructArray
-        | CopyKeys | ToObject => Value::dynamic(Provenance::Open),
+        Iterator(_) | NewError | JsonParse | ObjectCreate | OwnNames | OwnSymbols
+        | OwnDescriptor | ObjectKeys | ForInKeys => Value::dynamic(Provenance::Object(site)),
+        NewSymbol | InternSymbol | Description | SymbolKey | HeaderGet | PropertyKey
+        | GetPrototype | BuiltinPrototype | DefineClass | ConstructArray | CopyKeys | ToObject => {
+            Value::dynamic(Provenance::Open)
+        }
         RequireObject | HeaderSet | HeaderAppend | HeaderDelete | LinkPrototype | DefineMethod
         | Define | CopyProperties | DefineProperty | DefineData | DefineProperties
         | SetPrototype | SetIntegrity(_) => Value::scalar(Ty::VOID),
@@ -193,6 +206,7 @@ pub(super) enum Operands {
     Two([Register; 2]),
     Three([Register; 3]),
     Four([Register; 4]),
+    Seven([Register; 7]),
 }
 
 impl Operands {
@@ -212,6 +226,7 @@ impl Operands {
             Self::Two(v) => v,
             Self::Three(v) => v,
             Self::Four(v) => v,
+            Self::Seven(v) => v,
         }
     }
 }
