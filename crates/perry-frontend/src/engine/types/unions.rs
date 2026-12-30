@@ -64,16 +64,11 @@ fn flatten(types: &TypeTable, members: &[Ty], flat: &mut Vec<Ty>) {
     flat.clear();
     #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant merges(seq![], members@.take(it.index@), flat@)))]
     for &member in members {
-        extend(types, flat, member);
-    }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(requires canonical(old(members)@), ensures merges(old(members)@, seq![ty], final(members)@)))]
-fn extend(types: &TypeTable, members: &mut Vec<Ty>, ty: Ty) {
-    let arms = types.alternatives(ty);
-    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant merges(old(members)@, arms@.take(it.index@), members@)))]
-    for &arm in arms {
-        add(members, arm);
+        let arms = types.alternatives(member);
+        #[cfg_attr(verus_keep_ghost, verus_spec(at => invariant merges(members@.take(it.index@), arms@.take(at.index@), flat@)))]
+        for &arm in arms {
+            add(flat, arm);
+        }
     }
 }
 

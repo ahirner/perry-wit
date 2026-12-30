@@ -338,7 +338,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             };
             let bound_ty = if param.default.is_some()
-                && supplied.is_none_or(|ty| self.types.may_be_undefined(ty))
+                && supplied.is_none_or(|ty| self.types.may_be_absent(ty, Absence::Undefined))
             {
                 self.types.with_absences(bound_ty, Absence::Undefined)
             } else {

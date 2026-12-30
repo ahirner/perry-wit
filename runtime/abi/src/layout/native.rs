@@ -18,7 +18,7 @@ pub enum StringUnit {
 }
 
 impl StringUnit {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == held(prefix + count * width, self)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns held(prefix + count * width, self)))]
     pub fn extend(self, prefix: usize, count: u64, width: usize) -> Option<u32> {
         let total = count
             .checked_mul(width as u64)?
@@ -79,7 +79,7 @@ pub fn dense_capacity(current: u32, length: u32) -> Option<u32> {
 }
 
 /// An overwrite keeps the prefix, an append grows it once, and a gap needs a property.
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == (if index > end || index == u32::MAX { None } else if index == end { Some((end + 1) as u32) } else { Some(end) })))]
+#[cfg_attr(verus_keep_ghost, verus_spec(returns if index > end || index == u32::MAX { None } else if index == end { Some((end + 1) as u32) } else { Some(end) }))]
 pub fn length_after_write(end: u32, index: u32) -> Option<u32> {
     if index > end {
         return None;

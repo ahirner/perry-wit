@@ -19,7 +19,7 @@ impl Lookup {
 }
 
 #[inline(always)]
-#[cfg_attr(verus_keep_ghost, verus_spec(found => ensures found == if readable(value, name) { nearest(value, name, inherited) } else { Lookup::Missing }))]
+#[cfg_attr(verus_keep_ghost, verus_spec(returns if readable(value, name) { nearest(value, name, inherited) } else { Lookup::Missing }))]
 pub(super) fn lookup_holder(value: Json, name: Name, inherited: bool) -> Lookup {
     if !checked(value, Access::Read(name)) {
         return Lookup::Missing;

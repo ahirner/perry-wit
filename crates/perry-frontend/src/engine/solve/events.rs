@@ -64,7 +64,7 @@ pub(super) const KINDS: usize = 16;
 
 impl Fact {
     #[inline]
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(k => ensures k == self.key()))]
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.key()))]
     pub(super) fn key(self) -> (usize, usize) {
         match self {
             Self::Flag(Flag::Escape(id)) => (0, id.index()),

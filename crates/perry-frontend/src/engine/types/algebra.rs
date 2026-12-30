@@ -44,10 +44,10 @@ impl TypeTable {
         matches!(ty, Ty::BOTTOM | Ty::NEVER) || self.is_nullish_only(ty)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out ==> forall |v: Content| #[trigger] admits(ty, v) ==> textual(v)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out ==> forall |v: Content| #[trigger] admits(ty, v) ==> !(identified(v) || v is Symbol)))]
     pub(crate) fn converts_to_text(&self, ty: Ty) -> bool {
         self.alternatives(ty).iter().all(
-            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == !(kind_of(self.now(*ty)).refers() || kind_of(self.now(*ty)) is Symbol)))]
+            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == !(self.look(*ty).refers() || self.look(*ty) is Symbol)))]
             |ty: &Ty| -> bool {
                 let kind = self.form(*ty);
                 !kind.refers() && !matches!(kind, TyKind::Symbol)
@@ -60,28 +60,25 @@ impl TypeTable {
         matches!(self.form(ty), TyKind::At(_) | TyKind::Layout(_))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(objects) ==> named(self.now(objects)) && forall |v: Content, r: nat| #[trigger] admits(ty, v) && #[trigger] carries(v, r) ==> admits(self.now(objects), Content::Object(r))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(objects) ==> every(self.now(objects), |kind: TyKind| !kind.unnamed()) && forall |v: Content, r: nat| #[trigger] admits(ty, v) && #[trigger] carries(v, r) ==> admits(self.now(objects), Content::Object(r))))]
     pub(crate) fn receivers(&self, ty: Ty) -> Option<Ty> {
         let objects = match self.form(ty) {
             TyKind::Caught(thrown) => thrown,
             _ => ty,
         };
         let named = self.alternatives(objects).iter().all(
-            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == !kind_of(self.now(*ty)).unnamed()))]
+            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == !self.look(*ty).unnamed()))]
             |ty: &Ty| -> bool { !self.form(*ty).unnamed() },
         );
         if named { Some(objects) } else { None }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == refers(ty)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns refers(ty)))]
     pub(crate) fn may_reference(&self, ty: Ty) -> bool {
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int| 0 <= i < it.index@ ==> !kind_of(#[trigger] alternatives(self.now(ty))[i]).refers()))]
-        for &member in self.alternatives(ty) {
-            if self.form(member).refers() {
-                return true;
-            }
-        }
-        false
+        !self.alternatives(ty).iter().all(
+            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == !self.look(*ty).refers()))]
+            |ty: &Ty| -> bool { !self.form(*ty).refers() },
+        )
     }
 }
 

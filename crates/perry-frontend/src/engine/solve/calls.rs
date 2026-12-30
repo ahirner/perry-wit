@@ -1089,7 +1089,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.iteration_of(s.inst, present, expr)?.element()
                     }
                     .unwrap_or(Ty::OPEN);
-                    let element = if target.is_none_or(|ty| self.types.may_be_undefined(ty)) {
+                    let element = if target
+                        .is_none_or(|ty| self.types.may_be_absent(ty, Absence::Undefined))
+                    {
                         self.element_read(s.inst, present, element)
                     } else {
                         element

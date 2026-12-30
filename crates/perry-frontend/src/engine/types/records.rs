@@ -71,7 +71,7 @@ impl TypeTable {
         } else {
             read
         };
-        if added && self.may_be_undefined(read) {
+        if added && self.may_be_absent(read, Absence::Undefined) {
             return Read::Supplied;
         }
         Read::Field(read)

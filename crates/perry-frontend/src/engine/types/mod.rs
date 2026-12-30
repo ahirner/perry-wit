@@ -438,7 +438,7 @@ impl TypeTable {
     }
 
     pub(in crate::engine) fn declares_undefined(&self, ty: Ty) -> bool {
-        ty != Ty::OPEN && self.may_be_undefined(ty)
+        ty != Ty::OPEN && self.may_be_absent(ty, Absence::Undefined)
     }
 
     pub(crate) fn with_absences(&mut self, ty: Ty, states: impl Into<Option<Absence>>) -> Ty {

@@ -4,6 +4,7 @@ pub(crate) enum Content {
     Undefined, Null, Boolean(bool), Number(u64), BigInt(int), String(TypeName), Symbol(nat), Regex(RegexShape),
     Caught(Box<Content>), Object(nat), Other(TyKind, nat),
 }
+use Content::*;
 #[verifier::inline]
 pub(crate) open spec fn kind_of(ty: Ty) -> TyKind { form(ty) }
 pub(crate) open spec fn distinct(f: Seq<ObjectProp>) -> bool { forall |i: int, j: int| 0 <= i < j < f.len() ==> #[trigger] f[i].name != #[trigger] f[j].name }
@@ -34,16 +35,16 @@ pub(crate) open spec fn integral(kind: TyKind) -> bool {
 pub(crate) open spec fn fits(ty: Ty, v: Content) -> bool decreases v, 0nat {
     match (kind_of(ty), v) {
         (TyKind::Open | TyKind::Dynamic | TyKind::BoxedReason, _) => true,
-        (TyKind::Void, Content::Undefined) | (TyKind::Null, Content::Null) | (TyKind::Boolean, Content::Boolean(_)) | (TyKind::Number, Content::Number(_))
-        | (TyKind::BigInt, Content::BigInt(_)) | (TyKind::String, Content::String(_)) | (TyKind::Symbol, Content::Symbol(_)) => true,
-        (TyKind::NumberLiteral(a), Content::Number(b)) => a == b,
-        (TyKind::Int32, Content::Number(n)) => integral(TyKind::NumberLiteral(n)),
-        (TyKind::BooleanLiteral(a), Content::Boolean(b)) => a == b,
-        (TyKind::Literal(a), Content::String(b)) => a == b,
-        (TyKind::Regex(s), Content::Regex(r)) => r.le(s),
-        (TyKind::Caught(reason), Content::Caught(v)) => admits(reason, *v),
-        (TyKind::At(o), Content::Object(r)) => root(o) == r,
-        (TyKind::Timer | TyKind::Native(_) | TyKind::Integer(_) | TyKind::WitCarrier(_) | TyKind::Variant(_) | TyKind::Layout(_), Content::Other(kind, _)) => settled(kind_of(ty)) == kind,
+        (TyKind::Void, Undefined) | (TyKind::Null, Null) | (TyKind::Boolean, Boolean(_)) | (TyKind::Number, Number(_))
+        | (TyKind::BigInt, BigInt(_)) | (TyKind::String, String(_)) | (TyKind::Symbol, Symbol(_)) => true,
+        (TyKind::NumberLiteral(a), Number(b)) => a == b,
+        (TyKind::Int32, Number(n)) => integral(TyKind::NumberLiteral(n)),
+        (TyKind::BooleanLiteral(a), Boolean(b)) => a == b,
+        (TyKind::Literal(a), String(b)) => a == b,
+        (TyKind::Regex(s), Regex(r)) => r.le(s),
+        (TyKind::Caught(reason), Caught(v)) => admits(reason, *v),
+        (TyKind::At(o), Object(r)) => root(o) == r,
+        (TyKind::Timer | TyKind::Native(_) | TyKind::Integer(_) | TyKind::WitCarrier(_) | TyKind::Variant(_) | TyKind::Layout(_), Other(kind, _)) => settled(kind_of(ty)) == kind,
         _ => false,
     }
 }
@@ -59,10 +60,9 @@ pub(crate) open spec fn lacking(states: Option<Absence>, v: Content) -> bool { s
 pub(crate) open spec fn every(ty: Ty, p: spec_fn(TyKind) -> bool) -> bool { forall |i: int| 0 <= i < alternatives(ty).len() ==> p(kind_of(#[trigger] alternatives(ty)[i])) }
 pub(crate) open spec fn nullish(ty: Ty) -> bool { every(ty, |kind: TyKind| kind is Void || kind is Null) }
 pub(crate) open spec fn refers(ty: Ty) -> bool { !every(ty, |kind: TyKind| !kind.refers()) }
-pub(crate) open spec fn named(ty: Ty) -> bool { every(ty, |kind: TyKind| !kind.unnamed()) }
-pub(crate) open spec fn textual(v: Content) -> bool { v is Undefined || v is Null || v is Boolean || v is Number || v is BigInt || v is String }
 pub(crate) open spec fn identified(v: Content) -> bool { !textual(v) && !(v is Symbol) }
-pub(crate) open spec fn carries(v: Content, r: nat) -> bool decreases v { match v { Content::Object(o) => o == r, Content::Caught(thrown) => carries(*thrown, r), _ => false } }
+pub(crate) open spec fn textual(v: Content) -> bool { v is Undefined || v is Null || v is Boolean || v is Number || v is BigInt || v is String }
+pub(crate) open spec fn carries(v: Content, r: nat) -> bool decreases v { match v { Object(o) => o == r, Caught(thrown) => carries(*thrown, r), _ => false } }
 
 pub(crate) mod laws {
     use super::*;
@@ -82,7 +82,7 @@ pub(crate) mod laws {
     pub(crate) broadcast proof fn spread(ty: Ty, v: Content)
         ensures #![trigger held(alternatives(ty), v)] #![trigger alternatives(ty), admits(ty, v)] held(alternatives(ty), v) == admits(ty, v),
     { broadcast use member, alone; }
-    pub(crate) broadcast proof fn carried(ty: Ty, v: Content, r: nat) ensures #![trigger admits(ty, v), carries(v, r)] v matches Content::Caught(w) ==> carries(v, r) == carries(*w, r) && (kind_of(ty) matches TyKind::Caught(reason) ==> admits(ty, v) == admits(reason, *w)) { broadcast use alone; }
+    pub(crate) broadcast proof fn carried(ty: Ty, v: Content, r: nat) ensures #![trigger admits(ty, v), carries(v, r)] v matches Caught(w) ==> carries(v, r) == carries(*w, r) && (kind_of(ty) matches TyKind::Caught(reason) ==> admits(ty, v) == admits(reason, *w)) { broadcast use alone; }
     pub(crate) broadcast proof fn kept(s: Seq<Ty>, ty: Ty, v: Content) requires #[trigger] keeps(s, seq![ty]), ensures #[trigger] admits(ty, v) == held(seq![ty], v) { pushed(Seq::empty(), ty, v); }
     pub(crate) broadcast proof fn inserted(s: Seq<Ty>, i: int, ty: Ty, v: Content)
         requires 0 <= i <= s.len(),

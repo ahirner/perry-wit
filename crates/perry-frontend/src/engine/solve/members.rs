@@ -760,7 +760,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut added = false;
         for arm in self.types.alternatives(record).to_vec() {
             let probe = match self.types.read_field(arm, name, false) {
-                Read::Field(ty) if self.types.may_be_undefined(ty) => Probe::Prototype,
+                Read::Field(ty) if self.types.may_be_absent(ty, Absence::Undefined) => {
+                    Probe::Prototype
+                }
                 Read::Absent => Probe::Member(Property::Field(name)),
                 Read::Field(_) => continue,
                 read => return read,

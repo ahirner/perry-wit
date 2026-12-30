@@ -22,7 +22,7 @@ impl Declared {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == var_allowed(declared@)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(returns var_allowed(declared@)))]
 pub(super) fn admits_var(declared: &[Declared]) -> bool {
     #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int| 0 <= i < it.index@ ==> !hides(#[trigger] declared@[i])))]
     for declaration in declared {
@@ -33,7 +33,7 @@ pub(super) fn admits_var(declared: &[Declared]) -> bool {
     true
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == also_var(declared@, block)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(returns also_var(declared@, block)))]
 pub(super) fn function_is_var(declared: &[Declared], block: usize) -> bool {
     #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int| 0 <= i < it.index@ ==> !bars(#[trigger] declared@[i], block)))]
     for declaration in declared {
