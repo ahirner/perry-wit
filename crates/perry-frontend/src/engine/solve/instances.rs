@@ -207,41 +207,61 @@ impl Candidates {
 }
 
 impl Frames {
-    fn follow(&self, x: OriginId) -> Option<OriginId> {
-        let (actor, k) = x.0;
-        if actor < RETURNED {
-            let Ingress::Via(caller, site) = *self.active.0.get((actor - FORMAL) as usize)? else {
-                return None;
-            };
-            let edge = self.edges.at(caller, site)?;
-            Some(*edge.inputs.get(k as usize)?)
-        } else {
-            let site = if actor >= GLOBAL {
-                actor - GLOBAL
-            } else {
-                actor - RETURNED
-            };
-            let edge = self.edges.entries.get(site as usize)?.as_ref()?;
-            let row = self.source.get(edge.target.index())?;
-            if edge.inputs.len() >= row.len() {
-                return None;
-            }
-            let pos = (edge.inputs.len() + 1).checked_add(k as usize)?;
-            Some(*row.get(pos)?)
-        }
+    pub(super) fn original(&self, id: OriginId) -> Option<OriginId> {
+        self.resolve(id, true)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_verify, verus_spec(out=>ensures
+        out.is_none() ==> (x.object() matches Some(a) && forall |r| !self.ranked(a,r)),
+        out matches Some(y) ==> match x.object() {
+        Some(a)=>y.object() matches Some(b) && self.aliases(a,b) && y==x.on(b), None=>y==x
+    }))]
+    pub(super) fn payload(&self, x: super::Value) -> Option<super::Value> {
+        Some(match x.object() {
+            Some(o) => x.on(self.resolve(o, false)?),
+            None => x,
+        })
     }
 
     /// Checkpoints at powers of two detect cycles without a visited set.
-    pub(super) fn original(&self, id: OriginId) -> Option<OriginId> {
+    #[cfg_attr(verus_keep_ghost, verus_verify, verus_spec(out=>ensures
+        forall |r| !allocation && self.ranked(id,r) ==> out.is_some(),
+        out matches Some(y) ==> allocation || self.aliases(id,y)))]
+    fn resolve(&self, id: OriginId, allocation: bool) -> Option<OriginId> {
         let mut x = id;
         let mut checkpoint = x;
         let mut n = 0u64;
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant allocation || self.reaches(id,x),
+            forall |r| !allocation && #[trigger] self.ranked(id,r) ==>
+                0<=r(x)<=r(checkpoint) && r(x)+n<=r(id),
+            decreases u64::MAX-n))]
         while x.0.0 >= FORMAL {
             n = n.checked_add(1)?;
             if n & (n - 1) == 0 {
                 checkpoint = x;
             }
-            x = self.follow(x)?;
+            let (actor, k) = x.0;
+            x = if actor < RETURNED {
+                let Ingress::Via(caller, site) = *self.active.0.get((actor - FORMAL) as usize)?
+                else {
+                    return None;
+                };
+                let edge = self.edges.at(caller, site)?;
+                *edge.inputs.get(k as usize)?
+            } else {
+                let site = if actor >= GLOBAL {
+                    actor - GLOBAL
+                } else {
+                    actor - RETURNED
+                };
+                let edge = self.edges.entries.get(site as usize)?.as_ref()?;
+                let row = self.source.get(edge.target.index())?;
+                if edge.inputs.len() >= row.len() {
+                    return None;
+                }
+                let pos = (edge.inputs.len() + 1).checked_add(k as usize)?;
+                *row.get(pos)?
+            };
             if x == checkpoint {
                 return None;
             }

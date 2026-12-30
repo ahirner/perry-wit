@@ -36,6 +36,28 @@ impl Calls {
     }
 }
 impl Frames {
+    spec fn binds(self,x:OriginId,y:OriginId)->bool {
+        let i=x.0.0-FORMAL;
+        let j=x.0.1 as int;
+        &&& 0<=i<self.active.0@.len() && x.0.0<RETURNED
+        &&& self.active.0@[i] matches Ingress::Via(c,s) &&
+            (self.edges.read((c.0,s)) matches Some(e) && j<e.inputs@.len() && e.inputs@[j]==y)
+    }
+
+    pub(super) closed spec fn ranked(self,a:OriginId,r:spec_fn(OriginId)->int)->bool {
+        0<=r(a)<u64::MAX && forall |x:OriginId| #[trigger] r(x)>=0 && FORMAL<=x.0.0<RETURNED ==>
+            exists |y| self.binds(x,y) && 0<=r(y)<r(x)
+    }
+
+    pub(super) closed spec fn aliases(self,a:OriginId,b:OriginId)->bool {
+        (b.0.0<FORMAL || b.0.0>=RETURNED) && self.reaches(a,b)
+    }
+    spec fn reaches(self,a:OriginId,b:OriginId)->bool {
+        forall |q:ISet<OriginId>| #[trigger] q.contains(a) &&
+            (forall |x,y| #[trigger] q.contains(x) && self.binds(x,y) ==> #[trigger] q.contains(y))
+            ==> q.contains(b)
+    }
+
     pub(super) open spec fn site(self,c:Code,s:Site)->bool {
         s.0<self.items@.len() && s.1<c[self.items@[s.0 as int].0 as int].calls@.len()
     }

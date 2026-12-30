@@ -126,10 +126,7 @@ impl Kernel {
                 {
                     self.rows.index.project(
                         home,
-                        match x.object() {
-                            Some(o) => x.on(self.frames.original(o).ok_or_else(I::invalid)?),
-                            None => x,
-                        },
+                        self.frames.payload(x).ok_or_else(I::invalid)?,
                         types,
                     );
                 }

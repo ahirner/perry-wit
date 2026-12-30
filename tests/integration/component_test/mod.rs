@@ -275,6 +275,22 @@ export function run() {
 }
 
 #[test]
+fn a_capture_preserves_the_callers_returned_object() -> Result<()> {
+    let mut guest = Instance::compile(
+        "package test:captures; world boundary { export run: func() -> bool; }",
+        r#"
+function fresh() { return { n: 1 }; }
+function capture(o: any) { return () => { o.n = "x"; return o; }; }
+export function run(): boolean {
+    const x = fresh();
+    return capture(x)() === x;
+}
+"#,
+    )?;
+    guest.check("run", (), &true)
+}
+
+#[test]
 fn forwarded_closures_share_only_their_own_counter() -> Result<()> {
     let mut guest = Instance::compile(
         "package test:captures; world boundary { export run: func(seed: f64) -> f64; }",
