@@ -35,7 +35,7 @@ pub(super) enum Demand {
 }
 
 impl Demand {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.width()))]
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.requirement()))]
     pub(super) fn requirement(self) -> Option<Width> {
         match self {
             Self::Truncated(width) => Some(width),
@@ -113,7 +113,7 @@ pub(super) struct Queue {
 }
 
 impl Queue {
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).sound(), !(job is Unreached), ensures final(self).sound(), final(self).waiting() == old(self).waiting(), final(self).jobs() == with(old(self).jobs(), Some(job))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).sound(), !(job is Unreached), ensures old(self).adds(*final(self), job)))]
     pub(super) fn insert(&mut self, job: Job) {
         if self.queued.insert(job) {
             self.pending.push_back(job);
@@ -121,7 +121,7 @@ impl Queue {
     }
 
     /// Give the call at `index` of context `id` a context once nothing else is pending.
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).sound(), ensures final(self).sound(), final(self).jobs() == old(self).jobs(), final(self).waiting() == with(old(self).waiting(), Some(Job::Unreached(id, index)))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).sound(), ensures old(self).adds(*final(self), Job::Unreached(id, index))))]
     pub(super) fn wait(&mut self, id: usize, index: usize) {
         let job = Job::Unreached(id, index);
         if self.queued.insert(job) {
@@ -129,7 +129,7 @@ impl Queue {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(job => requires old(self).sound(), ensures final(self).sound(), old(self).serves(*final(self), job)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(job => requires old(self).sound(), ensures old(self).serves(*final(self), job)))]
     pub(super) fn pop(&mut self) -> Option<Job> {
         let job = match self.pending.pop_front() {
             Some(job) => job,

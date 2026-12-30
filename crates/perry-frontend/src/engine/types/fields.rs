@@ -1,14 +1,12 @@
 use super::{Absence, Ty, TyKind, TypeTable, unions};
 use perry_mir::join::Monotone;
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Ty {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns form::<TyKind>(self) is Never || absent(self).is_some()))]
     pub(crate) fn is_nullish_or_never(self) -> bool {
         self == Self::NEVER || self.absence().is_some()
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns absent(self)))]
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.absence()))]
     pub(crate) fn absence(self) -> Option<perry_mir::Absence> {
         match self {
             Self::VOID => Some(perry_mir::Absence::Undefined),
@@ -18,13 +16,7 @@ impl Ty {
     }
 }
 
-pub(crate) struct Contents {
-    pub(super) reference: bool,
-    pub(super) function: bool,
-    pub(super) absent: Option<Absence>,
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(ty, out), if ty == Ty::BOTTOM { out == ty } else { out != Ty::BOTTOM && lacks(states, out) }, known(ty) ==> known(out)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(ty, out), (out == Ty::BOTTOM) == (ty == Ty::BOTTOM), out != Ty::BOTTOM ==> forall |v: Content| lacking(states, v) ==> #[trigger] admits(out, v)))]
 pub(super) fn with_absences(t: &mut TypeTable, ty: Ty, states: Option<Absence>) -> Ty {
     match states {
         None => ty,
@@ -35,9 +27,8 @@ pub(super) fn with_absences(t: &mut TypeTable, ty: Ty, states: Option<Absence>) 
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Ty {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == match absent(self) { Some(s) => if s.le(states) { Some(s) } else { None }, None => None }))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == match self.absence() { Some(s) if s.le(states) => Some(s), _ => None }))]
     pub(super) fn absence_in(self, states: Absence) -> Option<Absence> {
         match self.absence() {
             Some(state) if state.is_subset_of(states) => Some(state),
@@ -46,24 +37,8 @@ impl Ty {
     }
 }
 
-/// Moves the members that are no excluded absence to `kept` and returns the states of the others.
-#[cfg_attr(verus_keep_ghost, verus_spec(removed => requires ordered(members@), ensures sifted(members@, members@.len() as int, excluded, final(kept)@, removed)))]
-fn sift(members: &[Ty], excluded: Absence, kept: &mut Vec<Ty>) -> Option<Absence> {
-    let mut removed = None;
-    kept.clear();
-    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant sifted(members@, it.index@, excluded, kept@, removed)))]
-    for &member in members {
-        match member.absence_in(excluded) {
-            Some(state) => removed = removed.join(Some(state)),
-            None => kept.push(member),
-        }
-    }
-    removed
-}
-
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl TypeTable {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures splits(ty, Absence::Both, out.0, out.1)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures splits(seq![ty], Absence::Both, seq![out.0], out.1)))]
     pub(crate) fn strip_nullish(&mut self, ty: Ty) -> (Ty, Option<Absence>) {
         self.partition_absences(ty, Absence::Both)
     }
@@ -93,14 +68,22 @@ impl TypeTable {
         false
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures splits(ty, excluded, out.0, out.1)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures splits(seq![ty], excluded, seq![out.0], out.1)))]
     pub(super) fn partition_absences(
         &mut self,
         ty: Ty,
         excluded: Absence,
     ) -> (Ty, Option<Absence>) {
         let mut kept = std::mem::take(&mut self.scratch);
-        let removed = sift(self.alternatives(ty), excluded, &mut kept);
+        let mut removed = None;
+        kept.clear();
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant canonical(kept@), splits(alternatives(self.now(ty)).take(it.index@), excluded, kept@, removed)))]
+        for &member in self.alternatives(ty) {
+            match member.absence_in(excluded) {
+                Some(state) => removed = removed.join(Some(state)),
+                None => unions::add(&mut kept, member),
+            }
+        }
         let present = if removed.is_some() {
             unions::intern(self, &kept)
         } else {

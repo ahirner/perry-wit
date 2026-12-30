@@ -7,34 +7,33 @@
 | Scope | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
 | [Least joins](law.rs) | R1 | A least upper bound equals one operand exactly when that operand covers the other. | Each domain supplies a partial order. |
-| [Stored projections](law.rs) | R1 | Two members of sets that contain only projected values are equal when their projections agree. | Each domain supplies its projection. |
 | [Monotone updates](../runtime/abi/src/join.rs) | R2 | `is_subset_of` tests the order. `advance` stores the least join and reports whether the value changed. | Checked instances include intervals, integers, absence, delivery phases, widths, demand and their optional forms. |
-| [Integer coverage](numeric.rs) | R2 | Coverage selects the narrowest fitting 8, 16, 32 or 64-bit integer, preferring unsigned for nonnegative intervals. It returns `None` exactly when none fits. The envelope is the largest interval that stays inside every integer range containing the input. Its ends are ends of those ranges. | MIR widens to the envelope through the checked range join. |
+| [Integer coverage](numeric.rs) | R2 | Coverage selects the narrowest fitting 8, 16, 32 or 64-bit integer, preferring unsigned for nonnegative intervals. It returns `None` exactly when none fits. The envelope contains the input. Each of its ends is open or the end of an integer range. | MIR widens to the envelope through the checked range join. |
 | [Integer joins](numeric.rs) | R2 | `exact_common` returns the least integer range containing both domains when one exists. The wrapping order places `U64` above every integer. | The caller chooses between value preservation and wrapping. |
-| [Arithmetic ranges](range.rs) | R2 | The range of a result contains the result of every pair of operands. For `+`, `-`, `×`, `/`, `<<` and `>>` on bounded operands no smaller range does. `&`, `\|` and `^` stay within every integer range that holds both operands. A divisor that can be zero or negative and a negative shift count leave the result unbounded. | One [law](law.rs) covers the arithmetic operators and shifts: an operation that is monotone in each argument takes its extremes at the corners of the operand ranges. Division, remainder and powers of two are those of `vstd`. |
-| [Range joins](range.rs) | R2 | The target of a join contains the values of both ranges. A value that cannot depend on itself keeps the least such range. Any other growing end moves to the end of an integer register or opens. | MIR states which values can depend on themselves: a parameter, a block argument, a return and a slot. |
-| [Range comparisons](range.rs) | R2 | A comparison keeps exactly the integers of a bounded value that the range of the other side allows. A side that no value has reached allows none. | A bounded value is never NaN. MIR supplies the comparisons that dominate an operation and revisits it when a side changes. |
+| [Arithmetic ranges](range.rs) | R2 | The range of a result contains the result of every pair of operands. A divisor that can be zero or negative and a negative shift count leave the result unbounded. | One [law](law.rs) covers the arithmetic operators and shifts: an operation that is monotone in each argument takes its extremes at the corners of the operand ranges. Division, remainder and powers of two are those of `vstd`. |
+| [Range joins](range.rs) | R2 | The target of a join contains the values of both ranges. If the value can depend on itself, a growing end moves to the end of an integer range or opens. | MIR states which values can depend on themselves: a parameter, a block argument, a return and a slot. |
+| [Range comparisons](range.rs) | R2 | A comparison keeps every value that the range of the other side allows. | A bounded value is never NaN. MIR supplies the comparisons that dominate an operation and revisits it when a side changes. |
 | [Rounded ranges](range.rs) | R2 | Integers within 2^53 keep their bounds. An end beyond 2^53 becomes open. | Rounding to a double moves no integer across 2^53. |
 | [Integer registers](range.rs) | R2 | For all operands in their ranges, `+`, `-`, `×`, `/`, `%`, `&`, `\|`, `^`, `<<` and `>>` on wrapped operands return the exact result, or its low bits where only those are observed. For a `number`, rounding and a lost sign of zero rule a register out. `None` means that no register holding the operands computes the operation. | Divisors are positive and shift counts nonnegative. `&` needs only its nonnegative mask in the register. MIR supplies the ranges, the preferred register and the observed bits. |
-| [Register choice](numeric.rs) | R2 | The chosen register holds the whole interval. It also covers the preferred integer whenever some register covers both. `None` means that no register holds the interval. | MIR prefers the register that the uses ask for. |
-| [Extremes](range.rs) | R2 | The range of `Math.min` and `Math.max` contains the result of every pair of arguments, and each of its ends is an end of an argument. | MIR reads an argument that can be NaN as unbounded. |
-| [Read bits](range.rs) | R2 | Operands that agree in the read bits give results that agree in the observed bits. `&` with a nonnegative mask reads no more bits than the mask has. `/`, `%`, `>>` and a shift count read every bit. | MIR follows the reads backward through a chain of `bigint` operations. |
+| [Register choice](numeric.rs) | R2 | The chosen register holds the whole interval. It also covers the preferred integer or has 64 bits. | MIR prefers the register that the uses ask for. |
+| [Extremes](range.rs) | R2 | The range of `Math.min` and `Math.max` contains the result of every pair of arguments. | MIR reads an argument that can be NaN as unbounded. |
+| [Read bits](range.rs) | R2 | Operands that agree in the read bits give results that agree in the observed bits. | MIR follows the reads backward through a chain of `bigint` operations. |
 | [Rise](range.rs) | R2 | No result exceeds its first operand by more than the rise. A sum or difference reaches it. `/`, `%`, `>>` and `&` never exceed a nonnegative operand. | MIR follows an index backward along every path to a length. The requirement tightens by the rise of each operation, and a loop must return with one that is no stronger. |
 | [Length walk](slack.rs) | R2 | A claim that an index stays below a length holds before an operation or a comparison whenever the claim it moves to holds after it. A claim that reaches the length holds exactly if it leaves no room above it. | MIR supplies the paths, the rise of each operation and the comparisons. |
 | [Object identity](form.rs) | R2 | Two types of one object are the same type. | See [Trusted contracts](#trusted-contracts). |
 | [Object layouts](joins.rs) | R2 | Two objects become one by joining their slots. Each slot holds what both objects held in that place. A field that one of them lacks can be absent, and code writes a field if it writes one of them. | The object table decides which objects become one, and passes two layouts of one kind. |
 | [Type contents](form.rs) | R1 | The kind of a type determines which values it admits. The type of an object admits that object alone. A union admits what its members admit. | See [Trusted contracts](#trusted-contracts). |
-| [Unions](unions.rs) | R2 | A union admits every value of its members and names no other object or function, in one sorted form without repetition. A union of absences and types that list their functions lists its functions as well. It becomes dynamic only if a member is, or if it has more than 256 members and one is neither a function nor an absence. | Scalars, regular expressions and thrown values of one kind merge. |
+| [Unions](unions.rs) | R2 | A union admits every value of its members and names no other object or function, in one sorted form without repetition. | Scalars, regular expressions and thrown values of one kind merge. |
 | [Type joins](joins.rs) | R2 | A join admits every value of both types without converting it, and names no object or function that neither names. A slot that becomes dynamic boxes every object and function that it held. | Termination is not proved. |
-| [Type summary](algebra.rs) | R2 | The summary of a type reports exactly whether it holds references and whether it lists functions. | |
+| [References](algebra.rs) | R2 | A type is said to hold references exactly if one of its members does. | |
 | [Named receivers](../crates/perry-frontend/src/engine/types/algebra.rs) | R2 | The type names every object that the value is or carries. | A value that can be an object without a name has none. |
 | [Observed throws](../crates/perry-frontend/src/engine/types/algebra.rs) | R2 | A throw keeps a list or a record as it is unless a dynamic reader marked it. An alternative that such a reader leaves unmarked never gets a layout that a throw keeps, whatever writes follow. | The solver supplies what each dynamic reader can receive. |
 | [Absent members](fields.rs) | R2 | Adding absences keeps every value and admits the added states. Removing them reports exactly the named states that the type admits. The rest of the type has none of them, unless it admits every value. A type that is said to have none admits none. | The caller names the states. |
 | [List items](unions.rs) | R2 | The item type of a list holds the values of each of its slots, and names no other object. | Every other type has dynamic items. |
-| [Copied fields](records.rs) | R2 | A field that a literal copies holds what the source supplies. Where the source can supply nothing, the field also holds what the literal had before, and can be absent exactly if that field could. | The solver lists the fields of the source and tells whether it can be nullish. |
-| [Named members](records.rs) | R2 | A read of a member gives what each record holds under that name, and `undefined` for a record that lacks it. It uses a slot only if a record has one. Where a prototype or a write can add the member, the slots never answer `undefined`. A write changes every slot that a read of the member uses, and no slot of another member. The one slot of a dictionary holds what each of its members holds. | The solver finds the prototypes and writes that can add a member. |
-| [Indexed items](unions.rs) | R2 | An index uses the item slot of a layout, or else the boxed form of the value. The item of a union always has a type. That of another value stays unknown only without a type or layout, or if the value is a built-in object. | The solver supplies the slot. Lowering boxes the receiver. |
-| [Union storage](storage.rs) | R2 | A union is boxed exactly when no native representation holds its members. One holds them if it is that of all their objects and, beside a scalar, that of a record or of bytes. | The caller boxes symbols, thrown values, iterators with a dynamic view and the instances of classes that reflective code reaches. |
+| [Copied fields](records.rs) | R2 | A field that a literal copies holds what the source supplies. Where the source can supply nothing, the field also holds what the literal had before, and can be absent if that field could. | The solver lists the fields of the source and tells whether it can be nullish. |
+| [Named members](records.rs) | R2 | A read of a member gives what each record holds under that name, and `undefined` for a record that lacks it. It uses a slot only if a record has one. Where a prototype or a write can add the member, the slots never answer `undefined`. A write changes every slot that a read of the member uses. The one slot of a dictionary holds what each of its members holds. | The solver finds the prototypes and writes that can add a member. |
+| [Indexed items](unions.rs) | R2 | An index uses the item slot of a layout. Without a slot, the item of a union is read from the boxed value. An item stays unknown only without a type or layout. | The solver supplies the slot. Lowering boxes the receiver. |
+| [Union storage](storage.rs) | R2 | A union that is not boxed has one representation for all its objects. Beside a scalar, it is that of a record or of bytes. | The caller boxes symbols, thrown values, iterators with a dynamic view and the instances of classes that reflective code reaches. |
 | [Arguments](arguments.rs) | R2 | Each parameter admits every argument that can reach it, before and after a spread, and `undefined` without one. The rest admits every later argument. | The inputs describe the arguments. |
 | [Slots](slots.rs) | R2 | Storing a value keeps everything that the slot admits and adds every value that passes the slot's check. A slot that holds no present value checks nothing. | Generated code performs the check. |
 | [Stored types](locations.rs) | R2 | A write changes one slot. The slot then holds what it held and the new value, names no other object, and wakes its readers if it changed. | `Facts::set` replaces a type. The solver uses it to box a slot and to type a caught value. |
@@ -52,20 +51,18 @@ Verus assumes the contracts in [the adapters](adapters.rs). [CI](../scripts/chec
 | `Table::intern_kind`, `Table::type_list`, `Table::intern_properties` | Interning returns what an entry with the given contents leads to. |
 | `unique` | Equal kinds share one type. |
 | `follows` | A type leads to one type in one step. Both admit the same values, once all merges are done. A type without slots leads to itself, an object leads to an object, and any other type leads to one that differs only in the types of its slots. A union can lead to any type. |
-| `Table::callee` | An object is one function from its creation on, or never a function. |
+| `Table::callee`, `Table::enter_write` | None: the proofs hold for any result. |
 | `Table::link` | The two types name one object from now on. |
 | `Table::peer` | The answer is one of the given members, and both types name objects. |
 | `Table::link`, `Table::settle` | The list of types to box only grows. |
 | `built_in` | The built-in types have the kinds in the constant table that production uses. |
 | `sound` | Every interned kind is sound, also those from code outside the checked modules: union members are sorted, distinct and not unions themselves, and property names are distinct. |
 | `interned` | Equal spellings share one name. |
-| `Table::intern_symbol` | The name is spelled like the text of the literal type. |
-| `Table::enter_write` | None: the proofs hold for any result. |
 | `Facts::mark` | It records the fact and changes no slot. |
 | `lowering::Value`, `lowering::FunctionBuilder`, `lowering::FunctionBuilder::view` | A view of a value under another type refers to the same object. |
 | `heap_reads::tag`, `heap_reads::nullish`, `heap_reads::checked`, `heap_reads::local`, `heap_reads::names_view_element`, `heap_reads::prototype` | Lookups change nothing on the heap. A tag tells absent values from live ones, and a prototype has a strictly lower rank than its object. |
 | `f64::from_bits`, `integer_literal` | A float literal denotes the integer that conversion reports. |
-| `BitSet`, `BitSet::default`, `BitSet::contains`, `BitSet::insert`, `BitSet::remove`, `HSet`, `HSet::default`, `HSet::insert`, `HSet::remove`, `IndexSet`, `IndexSet::insert` | Sets of indices or keys. |
+| `HSet`, `HSet::default`, `HSet::contains`, `HSet::insert`, `HSet::remove` | Sets of indices, keys or jobs. Bit sets and index sets share this contract. |
 | `<[T]>::binary_search`, `std::slice::from_ref`, `std::mem::take` | The documented behavior of the standard library. Searched keys have a total order. |
 
 The [model of types](form.rs) names an object by the location that it ends up in. Merges only move objects to that location. A description, a named type, a type parameter, a variant, a timer or a WIT carrier admits values that no other type admits.
@@ -76,7 +73,7 @@ The [model of types](form.rs) names an object by the location that it ends up in
 | --- | --- | --- | --- |
 | [Array capacity](native.rs) | R2 | A request succeeds exactly when it fits a signed 32-bit offset after an 8-byte header and rounding to 1,024 bytes. Capacity covers the request and at least doubles when possible. | Slots occupy 8 bytes. The allocator supplies the memory. |
 | [Dense arrays](../runtime/abi/src/layout/native.rs) | R2 | The dense lengths and indices are exactly those whose slots fit. Overwrites keep the dense prefix, appends extend it by one, and gaps or `u32::MAX` require another path. Every length and every index that can be written has one 32-bit word, whether its register is signed or not. | The property store supplies the prefix and handles sparse writes to dynamic arrays. |
-| [Number keys](keys.rs) | R2 | A write can name a property exactly when the range of its key contains a number that is no array index. It stays within the elements exactly when dense storage holds every index in the range. | MIR supplies the range. Generated code compares a key that can miss the elements, and the runtime looks up its property. An index beyond the longest dense array throws `RangeError`. |
+| [Number keys](keys.rs) | R2 | A write that is said to name no property has a key that is always an array index. If it is said to stay within the elements, dense storage holds every index in the range. | MIR supplies the range. Generated code compares a key that can miss the elements, and the runtime looks up its property. An index beyond the longest dense array throws `RangeError`. |
 | [String length](native.rs) | R2 | `prefix + count × width` succeeds exactly through 1,073,741,823 bytes or 536,870,888 UTF-16 units. | Callers supply the spans, repetition count and unit. |
 | [Primitive conversion](../crates/perry-mir/src/types/kinds/catalog.rs) | R2 | An operation converts its operand itself only when the kind of the operand rules out methods of the program. | MIR types supply the kind. The members of a value union are tested outside the check. |
 | [Variant selection](carrier.rs) | R2 | Selected cases must agree on the present type. The least carrier includes every required absence. Empty cases require `undefined`. | The caller supplies surviving tags, lawful equality and a finite iterator. |
@@ -86,7 +83,7 @@ The [model of types](form.rs) names an object by the location that it ends up in
 | [JSON field plans](record.rs) | R2 | Each source field in a successful plan maps to a target by name or tuple index. Every populated slot identifies its source and both types. | Target-only fields, conversions and recursive plans require separate checks. |
 | [JSON absence](../crates/perry-mir/src/attrs/absence.rs) | R3 | Schema admission requires every possible marker to have an allowed [serialized form](native.rs). Null survives. Undefined and omitted values yield omission in objects, null in arrays and no text at the root. | The caller supplies the position and marker sets. Codec execution and numeric conversion remain open. |
 | [Marker decoding](native.rs) | R2 | Decoding recognizes a marker exactly when its bits match the representation’s encoding. | The encoding comes from `Absent::bits`. Memory access and generated tests remain outside the check. |
-| [Slot words](native.rs) | R2 | Two members that share a slot word are equal, whatever bits a number arrives with, and every NaN is one number. Every member fits in a value union, whose high half names the class of each boolean and reference. Numbers are quieted exactly where their bits could mean another member. | References lie above the markers. WebAssembly arithmetic quiets NaNs. Codegen quiets numbers from the host, and the runtime quiets those from binary views. |
+| [Slot words](native.rs) | R2 | Two members that share a slot word are equal, whatever bits a number arrives with, and every NaN is one number. Every class of member fits in a value union, whose high half names the class of each boolean and reference. Numbers are quieted wherever their bits could mean another member. | References lie above the markers. WebAssembly arithmetic quiets NaNs. Codegen quiets numbers from the host, and the runtime quiets those from binary views. |
 | [Specialized helpers](implementations.rs) | R2 | Calls to a helper and to its selected variant link one function, also across entries. A second variant for the same helper or a variant of a variant fails. | The linker collects the calls. Relocation and stack bounds apply the same selection outside the check. |
 
 ### Property observations
@@ -118,7 +115,7 @@ The [model of types](form.rs) names an object by the location that it ends up in
 | [Subscriptions](subscriptions.rs) | R3 | A read registers its reader, including on an absent row, and leaves every other subscription as it is. | Rows start sorted and unique. |
 | [Notifications](subscriptions.rs) | R3 | An announcement makes the readers of the fact pending and no others. Only the reader in evaluation stays subscribed. | The solver announces each change. |
 | [Quiescence](subscriptions.rs) | R3 | After any history of reads, changes and runs, each reader that is not pending has seen every fact as it is. | The solver forgets what a reader saw before it runs the reader. |
-| [Return demand](requirements.rs) | R3 | A declared integer width keeps the demand and queue unchanged. Otherwise a request takes the least join. Only strict growth adds a result job, and an existing job stays in place. | MIR supplies the signature and current demand. Delivery to return sites lies beyond the queue. |
+| [Return demand](requirements.rs) | R3 | A declared integer width keeps the demand unchanged. Otherwise a request takes the least join, and growth queues a result job. Queued jobs stay queued. | MIR supplies the signature and current demand. Delivery to return sites lies beyond the queue. |
 | [Dependency routing](requirements.rs) | R2 | Operation revisits depend on the port, visible change, specialization and first-pass position. A change in the parameter-visible shape schedules the input argument. | [The verifier](verify.rs) models `ValueState` as two opaque facts and a demand. MIR constructs the dependencies and the before and after states. |
 
 ## Time complexity
@@ -132,12 +129,12 @@ The [model of types](form.rs) names an object by the location that it ends up in
 | Scope | Level | Live logical records | Boundary |
 | --- | --- | --- | --- |
 | [Reader lists](subscriptions.rs) | R2 | Each fact stores at most one entry per reader. | Insertion preserves an initially ordered, duplicate-free list. |
-| [MIR queue](requirements.rs) | R2 | Each pending job and each waiting call occurs once. A pop removes the first job and releases its membership. Calls that wait for an argument come after every pending job, and the queue runs dry only when none is left. | The initial membership set agrees with the queue. A call that waited gets a context. |
+| [MIR queue](requirements.rs) | R2 | Each pending job and each waiting call occurs once. A pop takes one job and releases its membership. Calls that wait for an argument come after every pending job, and the queue runs dry only when none is left. | The initial membership set agrees with the queue. A call that waited gets a context. |
 | [Weak tables](ephemeron.rs) | R2 | A full table gets room for twice its live entries, in at most eight buckets or four per live entry. | The collector clears the keys of dead entries. A table without insertions keeps its buckets. |
 
 ## Mutations
 
-A mutation puts one defect into the function that owns a decision. The last column names the guarantee above that must reject it, or the integration test for a decision outside the proofs. *Work only* and *space only* defects verify under `--cfg ignore_work` and `--cfg ignore_space`.
+A mutation puts one defect into the function that owns a decision. The last column names the guarantee above that must reject it, or the integration test for a decision outside the proofs.
 
 | Owner | Defect | Must fail |
 | --- | --- | --- |
@@ -187,14 +184,14 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Solver::request_instance` | Keep the arguments of a found instance apart from those of its parameters | `cases/text.ts` |
 | `Solver::request_instance` | Specialize for each empty list | `diagnostics_test::inference::generic_specialization_budget_is_per_function` |
 | `Ty::absence` | Name no absence | Absent members |
-| `sift` | Keep every member | Absent members |
+| `TypeTable::partition_absences` | Keep every member | Absent members |
 | `placed` | Let a slot without a present value check a dynamic value | Slots |
 | `Solver::fixes_slot` | Let `never` or `null` fix the layout of a slot | `cases/narrowing.ts` |
 | `Absence::beyond` | Admit `undefined` for every element of a tuple | Absent elements |
 | `Absence::beyond` | Admit no absence for a source without a fixed length | Absent elements |
 | `lookup_holder` | Skip a typed array that claims the key or report the receiver in its place | Runtime lookup |
+| `Queue::revisit` | Queue the operation at the first-pass cursor | Operation revisits |
 | `Queue::request` | Raise the demand without queuing its job | Return demand |
-| `Queue::revisit` | Queue the operation at the first-pass cursor | Operation revisits, work only |
 | `Queue::revisit` | Ignore a changed demand on a joined promise | Dependency routing |
 | `Queue::pop` | Leave the popped job marked as queued | MIR queue |
 | `Queue::pop` | Run dry while calls wait | MIR queue |
@@ -210,41 +207,34 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Width::join` | Keep the left width when no integer holds both | Monotone updates |
 | `Interval::coverage` | Prefer signed integers | Integer coverage |
 | `Interval::coverage` | Return the input as its envelope | Integer coverage |
-| `Interval::coverage` | Use the unsigned range as the envelope where a signed integer also fits | Integer coverage |
 | `Integer::exact_common` | Ignore the left operand’s range | Integer joins |
 | `Operator::hull` | Join two opposite corners only | Arithmetic ranges |
 | `Operator::corner` | Accept an infinite dividend of `/` | Arithmetic ranges |
 | `Operator::corner` | Accept the divisor zero | Arithmetic ranges |
 | `Operator::corner` | Truncate the quotient of `>>` toward zero | Arithmetic ranges |
 | `Operator::bits` | Keep the smaller magnitude for `^` | Arithmetic ranges |
-| `Range::below` | Ignore the limit | Range comparisons |
-| `Range::below` | Keep the values below a limit that nothing has reached | Range comparisons |
+| `Range::below` | Lower a strict limit by two | Range comparisons |
 | `Range::widen` | Keep a lower end that the next value passes | Range joins |
 | `Range::widen` | Stop between the ends of the registers | Range joins |
 | `Operator::register` | Accept a `number` beyond 2^53 | Integer registers |
 | `Operator::register` | Truncate the operands of `%` | Integer registers |
 | `Operator::register` | Ignore the operands of `%` and hold its results only | Integer registers |
-| `Operator::register` | Return no register where the operands need a wider one | Integer registers |
-| `Interval::register` | Stop before `u64` | Register choice |
 | `Interval::register` | Ignore the preferred integer | Register choice |
 | `Operator::read_bits` | Read only the low bits of the left operand of `>>` | Read bits |
 | `Operator::read_bits` | Accept a mask that can be negative | Read bits |
 | `Operator::read_bits` | Treat an operand of `\|` as a mask | Read bits |
 | `Operator::rise` | Take the largest subtrahend | Rise |
-| `Operator::rise` | Never report a fall | Rise |
 | `Operator::rise` | Accept a negative first operand of `/` | Rise |
 | `Slack::implies` | Accept a stronger claim | Length walk |
 | `Slack::before_rise` | Loosen the claim by the rise | Length walk |
 | `Slack::before_order` | Loosen a claim that is not strict | Length walk |
 | `Slack::admits_length` | Exclude the length itself | Length walk |
-| `Range::extreme` | Take the outer end of both ranges | Extremes |
 | `filled` | Leave the upper half of a word unfilled | Read bits |
 | `Operator::may_return_negative_zero` | Test the sign of the left factor only | Integer registers |
 | `Absence::refine` | Keep all states after a false loose test | Absence tests |
 | `Carrier::holder` | Ask only the marker of an optional dynamic value | Absence storage |
 | `immediate` | Join a 32-bit integer and another number as a 32-bit integer | Type joins |
 | `immediate` | Keep one boolean or string literal for both | Type joins |
-| `immediate` | Join two string literals as a string, or leave a literal next to a string | Type joins |
 | `TypeTable::join` | Keep the left type for two objects | Type joins |
 | `TypeTable::grow` | Forget to box what the slot held | Type joins |
 | `TypeTable::outgrow` | Box objects only | Type joins |
@@ -252,13 +242,12 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `TypeTable::join_items` | Keep the last item | Object layouts |
 | `TypeTable::join_each` | Join a slot with itself | Object layouts |
 | `boxed_reason` | Reduce a dynamic reason to `null` | Type joins |
-| `TypeTable::contents` | Ignore functions, or report the last member only | Type summary |
+| `TypeTable::may_reference` | Report the first member only | References |
 | `parameters` | Take the inputs after a spread for one argument each | Arguments |
 | `TypeTable::read_field` | Answer with a slot that no record has | Named members |
 | `TypeTable::read_field` | Take a slot of one record although a prototype can add the member to another | Named members |
 | `TypeTable::copied_field` | Take the copied field alone | Copied fields |
 | `reduce` | Drop a member that is one object with another without merging them | Unions |
-| `reduce` | Count functions as objects | Unions |
 | `Merged::absorb` | Drop a scalar or keep the first thrown value only | Unions |
 | `Merged::restore` | Omit the regular expressions | Unions |
 | `add` | Append without sorting | Unions |
@@ -279,8 +268,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `TyKind::storage` | Name no storage for a map, a regular expression or a timer | Union storage |
 | `TyKind::storage` | Store two tuples alike | Union storage |
 | `TyKind::storage` | Name no storage for a function, a promise, an iterator or a class instance | Union storage |
-| `reduce` | Make a promise beside another value dynamic, or 256 objects | Unions |
-| `TypeTable::shared_storage` | Keep a list beside a scalar, or box bytes beside a string | Union storage |
+| `TypeTable::shared_storage` | Keep a list beside a scalar | Union storage |
 | `with_absences` | Omit `null` when both states are added | Absent members |
 | `TypeTable::partition_absences` | Report only the last removed state | Absent members |
 | `TypeTable::join_fields` | Join a field with itself or drop a field that only the right record has | Object layouts |
@@ -288,7 +276,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `TypeTable::join_fields` | Require a field that one record lacks | Object layouts |
 | `dense_indices` | Count the longest length as an index | Dense arrays, Number keys |
 | `byte_lengths` | Admit the word of -1 | Dense arrays |
-| `largest_allocation` | Ignore the header | Array capacity |
+| `dense_lengths` | Ignore the header | Array capacity |
 | `array_index` | Accept a leading zero | Array indices |
 | `array_index` | Count `u32::MAX` as an array index | Array indices |
 | `ArrayKeys::within` | Ignore the lower end of the key range | Number keys |
@@ -303,7 +291,6 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `member_head` | Give strings the head of bigints | Slot words |
 | `FIRST_HEAD` | Start the heads at the absence markers | Slot words |
 | `Repr::marks_numbers` | Trust the numbers in optional slots | Slot words |
-| `Repr::marks_numbers` | Quiet numbers that share no slot | Slot words |
 | `FunctionLowering::lower_sum` | Encode the payload of a case that never occurs | `import_test::typed_imports_preserve_results_bytes_and_module_initialization` |
 | `heap_operation` | For a variant payload read, pair the storage slots with only the admitted payloads, in order | `component_test::variant_payloads_share_numeric_storage_across_tags` |
 | `push_input` | Discard the context type of a written property value | `component_test::named_list_callbacks_preserve_wit_record_fields` |

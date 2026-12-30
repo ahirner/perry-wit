@@ -16,7 +16,7 @@ pub enum Holder {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<T: Eq + Copy> Carrier<T> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures held(self.absent, boxed, value, out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match out { Some(Holder::Marker) => holds(self.absent, value), Some(Holder::Payload) => boxed, None => !boxed && !holds(self.absent, value) }))]
     pub(crate) fn holder(self, boxed: bool, value: Absent) -> Option<Holder> {
         match self.absent {
             Some(states) if states.admits(value) => Some(Holder::Marker),

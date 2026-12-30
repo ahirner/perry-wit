@@ -14,12 +14,9 @@ pub enum ArrayKeys {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl ArrayKeys {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires keys matches Range::Bounds(i) ==> i.lower <= i.upper,
-        ensures
-            out is Elements <==> !raises(written(keys), misses_storage()),
-            out is Numbers <==> raises(written(keys), names_a_property()),
-    ))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        out is Elements ==> all(keys, |i: int| 0 <= i && stored(i + 1)),
+        !(out is Numbers) ==> all(keys, |i: int| 0 <= i < u32::MAX)))]
     pub fn within(keys: Range) -> Self {
         let indices = Interval {
             lower: 0,

@@ -77,7 +77,7 @@ impl<I: Idx, T> IdxVec<I, T> {
 }
 
 #[cold]
-#[cfg_attr(verus_keep_ghost, verus_spec(requires n < usize::MAX, initialize.requires(()), ensures n < final(rows)@.len(), extended(old(rows)@, final(rows)@, initialize, -1)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(requires initialize.requires(()), ensures n < final(rows)@.len(), extended(old(rows)@, final(rows)@, initialize, -1)))]
 fn grow<T, F: Fn() -> T>(rows: &mut Vec<T>, n: usize, initialize: F) {
     #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant rows@.len() == old(rows)@.len() + it.index@, extended(old(rows)@, rows@, initialize, -1)))]
     for _ in rows.len()..=n {

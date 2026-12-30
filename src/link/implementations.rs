@@ -28,7 +28,7 @@ impl Implementations {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.sound(), self.implements(linked@), self.implements(old(reachable)@), btree_set_inv(linked), btree_set_inv(old(reachable)), ensures self.visited(linked@, old(reachable)@, final(reachable)@, call, out), btree_set_inv(final(reachable))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.sound(), self.implements(old(reachable)@), btree_set_inv(linked), btree_set_inv(old(reachable)), ensures self.visited(linked@, old(reachable)@, final(reachable)@, call, out), btree_set_inv(final(reachable))))]
     pub(super) fn visit(
         &self,
         call: u32,

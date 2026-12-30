@@ -1,32 +1,39 @@
-use crate::{adapters::{Kind, form, items, props}, algebra::settles, form::{Content, admits, any, alternatives, distinct, fits, gathers, holds_all, identified, joins, known, within}, records::{carries, collects_fields}};
+use crate::{adapters::{Kind, ObjectProp, PropertiesId, items, props}, form::{Content, admits, held, identified, joins, kind_of, within}, records::carries};
 verus! {
-broadcast use { crate::adapters::sound, crate::form::laws::lists, laws::later, laws::chained, laws::unchanged, laws::queued, laws::scalar };
-pub(crate) use laws::stores;
+broadcast use { crate::form::laws::lists, laws::queued };
+pub(crate) use laws::{stores, stores_all, types};
 use laws::boxed;
-/// Two layouts that one object can have.
-pub(super) open spec fn of_one_object(a: Layout, b: Layout) -> bool {
-    TyKind::Layout(a).sound() && TyKind::Layout(b).sound() && match (a, b) {
-        (Layout::Record(_) | Layout::Dictionary(_), Layout::Record(_) | Layout::Dictionary(_)) | (Layout::Promise(..), Layout::Promise(..)) => true,
-        (Layout::Collection { class: b, slots: x }, Layout::Collection { class: c, slots: y }) => b == c && items(x).len() == items(y).len(),
-        (Layout::Instance { class: a, .. }, Layout::Instance { class: b, .. }) => a == b,
-        _ => a.lists() && b.lists(),
+/// The layout without what its slots hold. Objects can become one if they agree on it.
+spec fn frame(l: Layout) -> Layout {
+    match l {
+        Layout::Array(_) | Layout::Tuple(_) => Layout::Array(Ty::NEVER),
+        Layout::Record(_) | Layout::Dictionary(_) => Layout::Dictionary(Ty::NEVER),
+        Layout::Collection { class, .. } => Layout::Collection { class, slots: TypeListId(0) },
+        Layout::Instance { class, .. } => Layout::Instance { class, fields: PropertiesId(0) },
+        Layout::Promise(..) => Layout::Promise(Ty::NEVER, Ty::NEVER),
+        _ => l,
     }
 }
-pub(super) open spec fn pairwise(list: Seq<Ty>, x: Seq<Ty>, y: Seq<Ty>, n: int) -> bool { n <= x.len() && n <= y.len() && forall |i: int| #![trigger x[i]] #![trigger y[i]] 0 <= i < n ==> stores(list, x[i], y[i]) }
-pub(super) open spec fn all_stored(list: Seq<Ty>, x: Seq<Ty>, n: int, y: Ty) -> bool { forall |i: int| 0 <= i < n ==> stores(list, #[trigger] x[i], y) }
+spec fn slots(l: Layout) -> Seq<Ty> {
+    match l {
+        Layout::Array(ty) | Layout::Dictionary(ty) | Layout::Promise(ty, _) => seq![ty],
+        Layout::Tuple(list) | Layout::Collection { slots: list, .. } => items(list),
+        Layout::Record(list) | Layout::Instance { fields: list, .. } => types(list),
+        _ => seq![],
+    }
+}
+spec fn each(list: Seq<Ty>, x: Seq<Ty>, y: Seq<Ty>) -> bool { x.len() == y.len() && forall |i: int| #![trigger x[i]] #![trigger y[i]] 0 <= i < x.len() ==> stores(list, x[i], y[i]) }
+pub(super) closed spec fn of_one_object(a: Layout, b: Layout) -> bool {
+    TyKind::Layout(a).sound() && TyKind::Layout(b).sound() && !(a is Function) && frame(a) == frame(b) && (a is Collection ==> slots(a).len() == slots(b).len())
+}
 /// Each slot of the second layout holds what the first layout has in that place.
-pub(crate) open spec fn widens(list: Seq<Ty>, a: Layout, j: Layout) -> bool {
-    match (a, j) {
-        (Layout::Array(x), Layout::Array(y)) => stores(list, x, y),
-        (Layout::Tuple(x), Layout::Array(y)) => all_stored(list, items(x), items(x).len() as int, y),
-        (Layout::Tuple(x), Layout::Tuple(y)) => pairwise(list, items(x), items(y), items(x).len() as int) && items(x).len() == items(y).len(),
-        (Layout::Collection { class: b, slots: x }, Layout::Collection { class: c, slots: y }) => b == c && pairwise(list, items(x), items(y), items(x).len() as int) && items(x).len() == items(y).len(),
-        (Layout::Promise(x, r), Layout::Promise(y, q)) => stores(list, x, y) && within(r, q),
-        (Layout::Record(x), Layout::Record(y)) => carries(list, props(x), props(y)),
-        (Layout::Record(x), Layout::Dictionary(y)) => collects_fields(list, props(x), props(x).len() as int, y),
-        (Layout::Dictionary(x), Layout::Dictionary(y)) => stores(list, x, y),
-        (Layout::Instance { class: b, fields: x }, Layout::Instance { class: c, fields: y }) => b == c && carries(list, props(x), props(y)),
-        _ => a == j,
+pub(super) closed spec fn widens(list: Seq<Ty>, a: Layout, j: Layout) -> bool {
+    frame(a) == frame(j) && match (a, j) {
+        (_, Layout::Array(y) | Layout::Dictionary(y)) => stores_all(list, slots(a), y),
+        (Layout::Record(p), Layout::Record(q)) | (Layout::Instance { fields: p, .. }, Layout::Instance { fields: q, .. }) => carries(list, props(p), props(q)),
+        (Layout::Array(_) | Layout::Dictionary(_), _) => false,
+        (Layout::Promise(_, r), Layout::Promise(_, q)) => within(r, q) && each(list, slots(a), slots(j)),
+        _ => each(list, slots(a), slots(j)),
     }
 }
 pub(crate) mod laws {
@@ -37,25 +44,8 @@ pub(crate) mod laws {
     }
     /// A slot holds what it held before, boxed if the slot became dynamic.
     pub(crate) open spec fn stores(list: Seq<Ty>, x: Ty, y: Ty) -> bool { within(x, y) && (y == Ty::DYNAMIC ==> boxed(list, x)) }
-    pub(crate) broadcast proof fn later(a: Seq<Ty>, b: Seq<Ty>, x: Ty, y: Ty)
-        requires #[trigger] a.is_prefix_of(b), #[trigger] stores(a, x, y),
-        ensures stores(b, x, y),
-    {
-        if y == Ty::DYNAMIC && x != Ty::DYNAMIC {
-            assert forall |v: Content| #[trigger] admits(x, v) && identified(v) implies exists |i: int| 0 <= i < b.len() && #[trigger] b[i] != Ty::DYNAMIC && admits(b[i], v) by {
-                let i = choose |i: int| 0 <= i < a.len() && #[trigger] a[i] != Ty::DYNAMIC && admits(a[i], v);
-            }
-        }
-    }
-    pub(crate) broadcast proof fn chained(list: Seq<Ty>, x: Ty, y: Ty, z: Ty)
-        requires #[trigger] stores(list, x, y), #[trigger] stores(list, y, z),
-        ensures stores(list, x, z),
-    {}
-    pub(crate) broadcast proof fn unchanged(list: Seq<Ty>, x: Ty) ensures #[trigger] stores(list, x, x) {}
-    pub(crate) broadcast proof fn queued(list: Seq<Ty>, x: Ty) requires x != Ty::DYNAMIC, ensures #![trigger list.push(x)] boxed(list.push(x), x) { assert(list.push(x)[list.len() as int] == x); }
-    pub(crate) broadcast proof fn scalar(list: Seq<Ty>, x: Ty)
-        requires !form::<TyKind>(x).refers(),
-        ensures #[trigger] boxed(list, x),
-    {}
+    pub(crate) open spec fn stores_all(list: Seq<Ty>, x: Seq<Ty>, y: Ty) -> bool { forall |i: int| 0 <= i < x.len() ==> stores(list, #[trigger] x[i], y) }
+    pub(crate) open spec fn types(fields: PropertiesId) -> Seq<Ty> { props(fields).map_values(|field: ObjectProp| field.ty) }
+    pub(crate) broadcast proof fn queued(list: Seq<Ty>, x: Ty) ensures #![trigger list.push(x)] boxed(list.push(x), x) { assert(list.push(x)[list.len() as int] == x); }
 }
 }

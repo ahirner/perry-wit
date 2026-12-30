@@ -45,20 +45,16 @@ pub enum Elements {
 }
 
 /// The largest allocation fits a signed pointer offset after either allocator adds metadata.
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |bytes: int| 0 <= bytes ==> (allocatable(bytes) <==> bytes <= out)))]
-fn largest_allocation() -> u32 {
-    i32::MAX as u32 / ALLOCATION_PAGE * ALLOCATION_PAGE - ALLOCATION_HEADER
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures holds_every_dense_length(out)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures dense(out, 0)))]
 pub fn dense_lengths() -> Interval {
+    let bytes = i32::MAX as u32 / ALLOCATION_PAGE * ALLOCATION_PAGE - ALLOCATION_HEADER;
     Interval {
         lower: 0,
-        upper: (largest_allocation() / SLOT) as i128,
+        upper: (bytes / SLOT) as i128,
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures holds_every_dense_index(out)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures dense(out, 1)))]
 pub fn dense_indices() -> Interval {
     Interval {
         lower: 0,
@@ -66,7 +62,7 @@ pub fn dense_indices() -> Interval {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures holds_every_byte_length(out)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.lower == 0 && out.upper == i32::MAX))]
 pub fn byte_lengths() -> Interval {
     Interval {
         lower: 0,
@@ -74,7 +70,7 @@ pub fn byte_lengths() -> Interval {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures allocates(current, length, out)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match out { Some(n) => length <= n && stored(n as int) && (stored(2 * current) ==> 2 * current <= n), None => !stored(length as int) }))]
 pub fn dense_capacity(current: u32, length: u32) -> Option<u32> {
     let limit = dense_lengths().upper as u32;
     if length > limit {
@@ -129,7 +125,6 @@ pub fn json_float(bits: u64) -> Option<u64> {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Repr {
     pub const VALUE_UNION: Self = Self::Boxed;
 

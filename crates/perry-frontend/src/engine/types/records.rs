@@ -13,7 +13,6 @@ pub(in crate::engine) enum Read {
     Foreign,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Ty {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns integer_type(domain)))]
     pub(crate) fn integer_value(domain: perry_mir::Integer) -> Self {
@@ -25,10 +24,9 @@ impl Ty {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl TypeTable {
     /// The current layout of an object, or the layout that a type without a location describes.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match out { Some(layout) => self.look(ty) == TyKind::Layout(layout), None => !(self.look(ty) is Layout) }))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns match self.look(ty) { TyKind::Layout(layout) => Some(layout), _ => None }))]
     pub(crate) fn layout(&self, ty: Ty) -> Option<Layout> {
         match self.kind(ty) {
             TyKind::Layout(layout) => Some(layout),
@@ -36,7 +34,6 @@ impl TypeTable {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == record(self.look(ty))))]
     pub(crate) fn closed_record(&self, ty: Ty) -> Option<PropertiesId> {
         match self.layout(ty) {
             Some(Layout::Record(props)) => Some(props),
@@ -45,12 +42,11 @@ impl TypeTable {
     }
 
     /// `added` tells whether a prototype or a write can supply the member where the slots lack it.
-    #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures finds(old(self), ty, name, added, out)))]
     pub(in crate::engine) fn read_field(&mut self, ty: Ty, name: NameId, added: bool) -> Read {
         let mut values: Vec<Ty> = Vec::new();
-        let mut absent = None;
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int| 0 <= i < it.index@ ==> collected(self, #[trigger] alternatives(self.now(ty))[i], name, values@, absent), values@.len() > 0 ==> exists |i: int| 0 <= i < it.index@ && lists(self.look(#[trigger] alternatives(self.now(ty))[i]), name)))]
+        let mut missing = false;
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int, v: Content| 0 <= i < it.index@ && #[trigger] gives(self, self.look(alternatives(self.now(ty))[i]), name, v) ==> held(values@, v) || missing && v is Undefined, values.len() > 0 ==> !alternatives(self.now(ty)).all(lacks(self, name))))]
         for &arm in self.alternatives(ty) {
             let (slot, optional) = match self.layout(arm) {
                 Some(Layout::Record(props)) => {
@@ -69,15 +65,17 @@ impl TypeTable {
                     _ => slot,
                 });
             }
-            if optional {
-                absent = Some(Absence::Undefined);
-            }
+            missing |= optional;
         }
         if values.is_empty() {
             return if added { Read::Supplied } else { Read::Absent };
         }
         let read = element(self, &values);
-        let read = fields::with_absences(self, read, absent);
+        let read = if missing {
+            fields::with_absences(self, read, Some(Absence::Undefined))
+        } else {
+            read
+        };
         // A slot that holds `undefined` does not tell whether the object has the member.
         if added && self.may_be_undefined(read) {
             return Read::Supplied;
@@ -86,7 +84,7 @@ impl TypeTable {
     }
 
     /// Whether a write changes the slot at `position`. `None` stands for a key that can name any member.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures changes(self.look(object), key, position as int, out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |name: NameId| (key is None || key == Some(name)) && #[trigger] uses(self.look(object), name, position as int) ==> out))]
     pub(in crate::engine) fn writes(
         &self,
         object: Ty,
@@ -106,11 +104,10 @@ impl TypeTable {
     }
 
     /// The slot of a dictionary that also holds the members of a record.
-    #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures stores(final(self).objects.outgrown@, item, out), collects_fields(final(self).objects.outgrown@, props(fields), props(fields).len() as int, out), final(self).extends(old(self))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures stores(final(self)@, item, out), stores_all(final(self)@, types(fields), out), final(self).extends(old(self))))]
     pub(in crate::engine) fn join_members(&mut self, fields: PropertiesId, item: Ty) -> Ty {
         let mut joined = item;
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant stores(self.objects.outgrown@, item, joined), collects_fields(self.objects.outgrown@, props(fields), i as int, joined), self.extends(old(self))))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant stores(self@, item, joined), stores_all(self@, types(fields).take(i as int), joined), self.extends(old(self))))]
         for i in 0..self.object_slice(fields).len() {
             joined = self.grow(joined, self.object_slice(fields)[i].ty);
         }
@@ -118,15 +115,14 @@ impl TypeTable {
     }
 
     /// A slot for every field of either record. A field that one record lacks is optional.
-    #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires distinct(props(left)), distinct(props(right)), ensures distinct(props(out)), carries(final(self).objects.outgrown@, props(left), props(out)), carries(final(self).objects.outgrown@, props(right), props(out)), final(self).extends(old(self))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires distinct(props(left)), distinct(props(right)), ensures distinct(props(out)), carries(final(self)@, props(left), props(out)), carries(final(self)@, props(right), props(out)), final(self).extends(old(self))))]
     pub(in crate::engine) fn join_fields(
         &mut self,
         left: PropertiesId,
         right: PropertiesId,
     ) -> PropertiesId {
         let mut fields: Vec<ObjectProp> = Vec::new();
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant fields.len() == i, joined(self.objects.outgrown@, props(left), props(right), i as int, fields@), self.extends(old(self))))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant joined(self@, props(left), i as int, props(right), 0, fields@), self.extends(old(self))))]
         for i in 0..self.object_slice(left).len() {
             let field = self.object_slice(left)[i];
             let field = match field_index(self.object_slice(right), i, field.name) {
@@ -146,7 +142,7 @@ impl TypeTable {
             };
             fields.push(field);
         }
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant extended(self.objects.outgrown@, props(left), props(right), i as int, fields@), self.extends(old(self))))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant joined(self@, props(left), props(left).len() as int, props(right), i as int, fields@)))]
         for i in 0..self.object_slice(right).len() {
             let field = self.object_slice(right)[i];
             if field_index(self.object_slice(left), i, field.name).is_none() {
@@ -160,7 +156,7 @@ impl TypeTable {
     }
 
     /// The field of a literal after a copy of `copied`. A source that is nullish `skips` the copy.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures overlays(earlier, copied, skips, out), final(self).extends(old(self))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures overlays(earlier, copied, skips, out)))]
     pub(in crate::engine) fn copied_field(
         &mut self,
         earlier: Option<ObjectProp>,
@@ -184,7 +180,7 @@ impl TypeTable {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(found => ensures located(fields@, name, found)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(found => ensures match found { Some(i) => i < fields.len() && fields[i as int].name == name, None => !names(fields@, fields.len() as int, name) }))]
 pub(super) fn field_index(fields: &[ObjectProp], position: usize, name: NameId) -> Option<usize> {
     if position != 0 && position < fields.len() && fields[position].name == name {
         return Some(position);

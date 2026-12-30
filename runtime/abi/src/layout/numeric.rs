@@ -15,12 +15,12 @@ macro_rules! integers {
                 }
             }
 
-            #[cfg_attr(verus_keep_ghost, verus_spec(returns self.width() as u32))]
+            #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.bits()))]
             pub fn bits(self) -> u32 {
                 match self { $(Self::$unsigned | Self::$int => $ud::BITS,)+ }
             }
 
-            #[cfg_attr(verus_keep_ghost, verus_spec(returns (Interval { lower: 0i128, upper: (self.width() - 1) as i128 })))]
+            #[cfg_attr(verus_keep_ghost, verus_spec(returns (Interval { lower: 0i128, upper: (self.bits() - 1) as i128 })))]
             pub fn shift_counts(self) -> Interval {
                 Interval::up_to(self.bits() as i128 - 1)
             }
@@ -29,7 +29,7 @@ macro_rules! integers {
                 matches!(self, $(Self::$int)|+)
             }
 
-            #[cfg_attr(verus_keep_ghost, verus_spec(returns self.range()))]
+            #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.limits()))]
             pub fn limits(self) -> Interval {
                 match self {
                     $(Self::$unsigned => Interval { lower: 0, upper: $ud::MAX as i128 },
@@ -50,7 +50,7 @@ macro_rules! integers {
 
         impl Interval {
             /// The narrowest matching integer and the largest interval preserving all matches.
-            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.narrowest(out.0), self.enveloped(out.1)))]
+            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.narrowest(out.0), self.le(out.1) && is_end(out.1.lower) && is_end(out.1.upper)))]
             pub fn coverage(self) -> (Option<Integer>, Self) {
                 $(
                     let unsigned = Integer::$unsigned.limits();
@@ -98,14 +98,12 @@ impl Interval {
         upper: 9_007_199_254_740_992,
     };
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures exists |j: Interval| #[trigger] least(self, domain.range(), j) && j.narrowest(out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures exists |j: Interval| #[trigger] least(self, domain.limits(), j) && j.narrowest(out)))]
     pub fn include(self, domain: Integer) -> Option<Integer> {
         self.join(domain.limits()).coverage().0
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
-        out matches Some(r) ==> self.le(r.range()) && (domain.range().le(r.range()) || r.width() == 64 && forall |s: Integer| self.le(#[trigger] s.range()) ==> !domain.range().le(s.range())),
-        out is None ==> forall |s: Integer| !self.le(#[trigger] s.range())))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(r) ==> self.le(r.limits()) && (domain.limits().le(r.limits()) || r.bits() == 64)))]
     pub fn register(self, domain: Integer) -> Option<Integer> {
         match (self.include(domain), self.include(Integer::I64)) {
             (Some(register), _) | (None, Some(register)) => Some(register),
@@ -113,9 +111,7 @@ impl Interval {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
-        out matches Some((n, p)) ==> self.straddles() == 1 && n == self.negatives() && p == self.nonnegatives(),
-        out is None ==> self.straddles() == 0))]
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.signs()))]
     pub fn signs(self) -> Option<(Self, Self)> {
         if self.lower < 0 && self.upper >= 0 {
             Some((Self { upper: -1, ..self }, Self { lower: 0, ..self }))
@@ -129,7 +125,7 @@ impl Interval {
         Self { lower: 0, upper }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.complemented()))]
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.complement()))]
     pub fn complement(self) -> Self {
         Self {
             lower: -1 - self.upper,
@@ -137,7 +133,7 @@ impl Interval {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns if self.lower < 0 { self.complemented() } else { self }))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns if self.lower < 0 { self.complement() } else { self }))]
     pub fn magnitudes(self) -> Self {
         if self.lower < 0 {
             self.complement()

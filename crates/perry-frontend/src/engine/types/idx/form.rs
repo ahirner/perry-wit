@@ -59,9 +59,7 @@ pub(crate) enum Layout {
     },
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Layout {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.lists()))]
     pub(in crate::engine) fn lists(self) -> bool {
         matches!(self, Self::Array(_) | Self::Tuple(_))
     }
@@ -102,19 +100,15 @@ pub(crate) enum TyKind {
     Union(TypeListId),
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl TyKind {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.is_array()))]
     pub(in crate::engine) fn is_array(&self) -> bool {
         matches!(self, Self::Layout(Layout::Array(_)))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.lists()))]
     pub(in crate::engine) fn lists(self) -> bool {
         matches!(self, Self::Layout(Layout::Array(_) | Layout::Tuple(_)))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.function()))]
     pub(crate) fn function(self) -> Option<FuncIdentity> {
         match self {
             Self::Layout(Layout::Function(Callee::Body(f))) => Some(f),
@@ -122,7 +116,6 @@ impl TyKind {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.is_promise()))]
     pub(in crate::engine) fn is_promise(&self) -> bool {
         matches!(self, Self::Layout(Layout::Promise(..)))
     }

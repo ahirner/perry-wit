@@ -6,9 +6,8 @@ pub(crate) struct SiteRows<V, K = ExprIdx> {
     rows: Vec<V>,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<V, K: Copy + Ord> SiteRows<V, K> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(row => requires self.ready(), ensures row.is_some() == self.names(site), row matches Some(row) ==> *row == self.row(site)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(row => requires self.ready(), ensures match row { Some(row) => self.table().contains_pair(site, *row), None => !self.table().contains_key(site) }))]
     pub(crate) fn get(&self, site: K) -> Option<&V> {
         match self.sites.binary_search(&site) {
             Ok(at) => self.rows.get(at),
@@ -16,7 +15,7 @@ impl<V, K: Copy + Ord> SiteRows<V, K> {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(at => requires old(self).ready(), initial.requires(()), ensures final(self).ready(), final(self).keeps(old(self)), final(self).holds(site, at)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(at => requires old(self).ready(), initial.requires(()), ensures final(self).ready(), old(self).table().submap_of(final(self).table()), at < final(self).rows@.len(), final(self).sites@[at as int] == site))]
     fn place(&mut self, site: K, initial: impl FnOnce() -> V) -> usize {
         match self.sites.binary_search(&site) {
             Ok(at) => at,
