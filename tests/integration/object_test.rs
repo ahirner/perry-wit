@@ -242,6 +242,43 @@ export function run(n: number): number {
 }
 "#,
         &[("run", &[0.], 2.), ("run", &[3.], 2.)],
+    )?;
+    assert_numbers(
+        r#"
+const pick = (first: boolean, a: any, b: any) => first ? a : b;
+const grown: any = { c: 2.5 };
+const grow = () => { grown.a = grown; };
+grow();
+export function run(first: number): number {
+    const { a = 1 } = pick(first === 1, grown, { a: 5 });
+    return a === grown ? 7 : a;
+}
+"#,
+        &[("run", &[0.], 5.), ("run", &[1.], 7.)],
+    )?;
+    assert_numbers(
+        r#"
+const inner = { b: 7, c: undefined };
+const rows = [inner, { c: inner }];
+export function run(n: number): number {
+    const read = inner.c;
+    return read === undefined ? rows.length + n : 0;
+}
+"#,
+        &[("run", &[1.], 3.)],
+    )?;
+    assert_numbers(
+        r#"
+const label = { a: 1, c: "m" };
+const holder = { a: label, c: "m" };
+const count = (...values: (boolean | string)[]) => values.filter((v) => v === "m").length;
+export function run(n: number): number {
+    const found = count(n > 0, label.c);
+    (holder as any).a = { c: n };
+    return found + (holder.a.c as any as number);
+}
+"#,
+        &[("run", &[2.5], 3.5)],
     )
 }
 

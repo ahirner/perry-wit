@@ -288,6 +288,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.emit_value(OptionalCastOp::new(ctx, value, target), ctx)
             });
         }
+        if wanted.deref(ctx).is::<NeverType>() && ty == source {
+            let undefined = self.absent_literal(ctx, Absent::Undefined, None)?;
+            let never = self.defined(ctx, undefined)?;
+            return self.fit(ctx, never, target);
+        }
         if let Some(stored) = self.stored_object(ctx, value, target) {
             return Ok(stored);
         }
@@ -335,6 +340,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             let payload =
                 self.emit_value(perry_mir::VariantPayloadOp::new(ctx, value, wanted), ctx);
             return self.fit(ctx, payload, target);
+        }
+        if let Some(shared) = crate::lower::value_unions::shared_members(ctx, ty, wanted) {
+            let value = self.fit(ctx, value, shared)?;
+            return self.fit(ctx, value, target);
         }
         if target.deref(ctx).is::<perry_mir::ByteInputType>()
             && let Some(view) = self.byte_input(ctx, value, target)?

@@ -757,12 +757,16 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn read_record(&mut self, inst: InstanceId, record: Ty, property: &str) -> Read {
         let name = self.types.intern_name(property);
-        let probe = match self.types.read_field(record, name, false) {
-            Read::Field(ty) if self.types.may_be_undefined(ty) => Probe::Prototype,
-            Read::Absent => Probe::Member(Property::Field(name)),
-            read => return read,
-        };
-        let added = self.changed(inst, record, probe);
+        let mut added = false;
+        for arm in self.types.alternatives(record).to_vec() {
+            let probe = match self.types.read_field(arm, name, false) {
+                Read::Field(ty) if self.types.may_be_undefined(ty) => Probe::Prototype,
+                Read::Absent => Probe::Member(Property::Field(name)),
+                Read::Field(_) => continue,
+                read => return read,
+            };
+            added |= self.changed(inst, arm, probe);
+        }
         self.types.read_field(record, name, added)
     }
 
