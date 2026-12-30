@@ -1,6 +1,21 @@
 use crate::node_oracle::assert_numbers;
 
 #[test]
+fn replacing_a_callback_checks_the_value_at_the_call() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+        export function run(n: number): number {
+            let next: any = () => n + 4;
+            if (n < 0) next = n;
+            try { return next(); }
+            catch (e) { return (e as Error).name === "TypeError" ? -1 : -2; }
+        }
+        "#,
+        &[("run", &[2.], 6.), ("run", &[-2.], -1.)],
+    )
+}
+
+#[test]
 fn property_edits_return_their_own_results() -> anyhow::Result<()> {
     assert_numbers(
         r#"

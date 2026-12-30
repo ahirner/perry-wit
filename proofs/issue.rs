@@ -113,7 +113,24 @@ impl<'a> Emission<'a> {
     }
 }
 pub(super) trait Observation: Sized { spec fn term(self)->Term; }
+impl Term {
+    spec fn load(self,k:crate::ValueClass)->Option<Register> decreases self {
+        match self {
+            Term::Read(x,optional)=>if optional && (k is Null || k is Undefined) {None} else {Some(x)},
+            Term::Check(inner)=>if k is Function {inner.load(k)} else {None},
+            _=>None,
+        }
+    }
+}
+impl Callable {
+    pub(super) closed spec fn guards(self,value:Term)->bool {
+        forall |k:crate::ValueClass| #[trigger] value.load(k)==
+            if k.type_of() is Function {Some(self.source)} else {None}
+    }
+}
 pub(super) enum Term {
+    Read(Register,bool),
+    Check(Box<Term>),
     Call(InstanceId,TypeHandle),
     Start(InstanceId,TypeHandle),
 }
@@ -234,7 +251,8 @@ impl<'a> Instructions<'a> {
                     &&& a.call==Invocation{caller:p.owner,site:&self.body().calls@[j as int],
                         template:k.template,body:&self.dispatch.code@[k.template.index() as int]}
                 },
-                Effect::Callable(x,y)=>source[i as int]==Effect::Callable(x,y),
+                Effect::Callable(check,y)=>source[i as int]==Effect::Callable(check.source,y) &&
+                    check.optional==self.plan.registers@[check.source as int].optional,
                 Effect::Resume(x,s,r)=>source[i as int]==Effect::Resume(x,s,r),
                 Effect::CheckBinding(r)=>source[i as int]==Effect::CheckBinding(r),
                 Effect::Control(b)=>source[i as int]==Effect::Control(b),

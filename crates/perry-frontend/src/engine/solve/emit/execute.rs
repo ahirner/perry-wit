@@ -8,7 +8,7 @@ use crate::engine::{
     solve::{
         agenda::Actual,
         body::{Branch, Effect},
-        issue::{Allocation, Applied, CallWriter, Instructions, Landing},
+        issue::{Allocation, Applied, CallWriter, FunctionReader, Instructions, Landing},
         property::Provenance,
         transfer::Emission,
     },
@@ -16,6 +16,37 @@ use crate::engine::{
 use perry_mir::{self as mir, PlironResultExt, site::Wire};
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{builtin::op_interfaces::SymbolOpInterface, context::Context, op::Op, r#type::Typed};
+
+impl FunctionReader for (super::scalar::Code<'_>, &mut Context, &Registers) {
+    type Value = Result<pliron::value::Value>;
+
+    fn read(&mut self, source: u32, optional: bool) -> Self::Value {
+        let (code, ctx, regs) = self;
+        let v = regs.read(code.block, ctx, source)?;
+        if optional {
+            Ok(value::put(
+                code.block,
+                mir::UnwrapOp::receiver(ctx, v, || None).to_diag(ctx)?,
+                ctx,
+            ))
+        } else {
+            Ok(v)
+        }
+    }
+
+    fn require(self, value: Self::Value) -> Self::Value {
+        let (code, ctx, _) = self;
+        let value = value?;
+        let callee = code.json(ctx, value);
+        let construct = code.flag(ctx, false);
+        code.service(
+            ctx,
+            mir::Intrinsic::JsonFunctionIndex,
+            vec![callee, construct],
+        );
+        Ok(value)
+    }
+}
 
 struct CallSite<'a> {
     block: Block,
@@ -294,17 +325,8 @@ pub(super) fn body(
                     }
                 }
             }
-            Effect::Callable(x, r) => {
-                let v = regs.read(block, ctx, x)?;
-                let v = if plan.registers[x as usize].optional {
-                    value::put(
-                        block,
-                        mir::UnwrapOp::receiver(ctx, v, || None).to_diag(ctx)?,
-                        ctx,
-                    )
-                } else {
-                    v
-                };
+            Effect::Callable(check, r) => {
+                let v = check.load((code, &mut *ctx, &regs))?;
                 regs.store(r, checked(ctx, v, plan.registers[r as usize].site.storage)?);
             }
             Effect::Resume(src, step, r) => {

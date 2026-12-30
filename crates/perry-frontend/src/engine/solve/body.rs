@@ -28,13 +28,19 @@ pub(super) struct Call {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Effect<M = Member, C = usize, D = Place, E = super::arithmetic::Expression, A = Ty>
-{
+pub(super) enum Effect<
+    M = Member,
+    C = usize,
+    D = Place,
+    E = super::arithmetic::Expression,
+    A = Ty,
+    F = Register,
+> {
     Control(Branch),
     CheckBinding(Register),
     Resume(Register, Suspension, Register),
     Invoke(C),
-    Callable(Register, Register),
+    Callable(F, Register),
     Copy(Register, D),
     Counter(Register, Limit, Register),
     Compute(E, Register),

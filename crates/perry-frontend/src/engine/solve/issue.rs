@@ -46,6 +46,28 @@ impl Assignment {
 #[cfg(not(verus_keep_ghost))]
 use std::marker::Sized as Observation;
 
+pub(super) trait FunctionReader {
+    type Value: Observation;
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.term()==Term::Read(source,optional)))]
+    fn read(&mut self, source: Register, optional: bool) -> Self::Value;
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.term()==Term::Check(Box::new(value.term()))))]
+    fn require(self, value: Self::Value) -> Self::Value;
+}
+
+pub(super) struct Callable {
+    source: Register,
+    optional: bool,
+}
+
+impl Callable {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.guards(out.term())))]
+    pub(super) fn load<W: FunctionReader>(self, mut writer: W) -> W::Value {
+        let value = writer.read(self.source, self.optional);
+        proof_decl! { reveal_with_fuel(Term::load, 2); }
+        value
+    }
+}
+
 pub(super) trait CallWriter {
     type Value: Observation;
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.term()==Term::Call(target,ty)))]
@@ -160,7 +182,7 @@ pub(super) enum Allocation {
 }
 
 pub(super) type Instruction<'a> =
-    Effect<MemberInstruction, Applied<'a>, Assignment, Calculation, Allocation>;
+    Effect<MemberInstruction, Applied<'a>, Assignment, Calculation, Allocation, Callable>;
 
 #[derive(Clone, Copy)]
 pub(super) enum Domain {
@@ -410,7 +432,13 @@ impl<'a> Instructions<'a> {
         let e = *source.effects.get(pc)?;
         self.pc += 1;
         let op = match e {
-            Effect::Callable(x, y) => Effect::Callable(x, y),
+            Effect::Callable(x, y) => Effect::Callable(
+                Callable {
+                    source: x,
+                    optional: self.plan.registers[x as usize].optional,
+                },
+                y,
+            ),
             Effect::Invoke(j) => {
                 let caller = self.plan.owner;
                 let id = InstanceId(self.plan.calls[j] as u32);
