@@ -35,6 +35,7 @@ pub(super) enum Selector {
     Has(Property),
     Holes,
     Fulfilled,
+    Rejected,
     Capture(LocalIdx),
 }
 

@@ -320,7 +320,7 @@ impl Invocation<'_> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out@==self.exits(),final(args)@==self.inputs(self.length()),
-        final(q)@==self.promise(old(q)@)))]
+        final(q)@==self.promise(old(q)@),self.settles(out@,final(q)@)))]
     pub(super) fn bind(&self, args: &mut Vec<(Register, Slot)>, q: &mut Agenda) -> [Slot; 3] {
         let c = self.caller;
         let s = self.site;

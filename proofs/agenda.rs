@@ -203,6 +203,15 @@ impl Call {
         } else {args}
     }
 }
+use crate::{member::{Object,Access},property::Selector};
+spec fn channel(facts:Facts,o:OriginId,p:Selector,x:Slot)->bool {
+    let edge=|port| Fact::Site(Access{object:Object::Local(o),property:p,port});
+    &&& facts.contains(edge(Port::Write(x)))
+    &&& forall |t:&TypeTable,z:Facts,y:Slot,v:Value| facts<=z && #[trigger] closed(t,z) &&
+        #[trigger] z.contains(edge(Port::Read(y))) &&
+        #[trigger] z.contains(Fact::Publish(x,Datum::Value(v)))
+        ==> z.contains(Fact::Publish(y,Datum::Value(v)))
+}
 impl Invocation<'_> {
     pub(super) open spec fn operands(self)->Seq<Register> { self.site.actuals(*self.body) }
 
@@ -235,6 +244,19 @@ impl Invocation<'_> {
                 Actual::Omitted=>prev.push((r,UNDEFINED)),
                 Actual::Spread(k,_)=>prev.push((r,UNDEFINED)).push((r,self.caller.at(k))),
             }
+        }
+    }
+    /// Saving a promise must retain both payloads for a future observer.
+    /// An alias observes the outcome through the same object.
+    pub(super) closed spec fn settles(self,ports:Seq<Slot>,facts:Facts)->bool {
+        let r=self.site.result;
+        self.pending() && r<LOCAL_LIMIT ==> {
+            let at=self.caller.at(r);
+            &&& ports.len()==3 && ports.no_duplicates()
+            &&& ports[2]==(self.caller.env())(Place::Outside)
+            &&& exists |o:OriginId,t:Ty| #[trigger] facts.contains(Fact::Publish(at,
+                Datum::Value(Value{ty:t,origin:Provenance::Object(o)}))) &&
+                channel(facts,o,Selector::Fulfilled,ports[0]) && channel(facts,o,Selector::Rejected,ports[1])
         }
     }
     pub(super) open spec fn exits(self)->Seq<Slot> {
