@@ -146,14 +146,18 @@ pub(super) enum Domain {
 #[cfg(not(verus_keep_ghost))]
 use std::marker::Sized as Trace;
 
+pub(super) enum Action<V> {
+    Operand(Domain, V),
+    Numeric(V),
+    Unit(Domain),
+    Native(BinaryKind, V, V),
+    Change(bool, V),
+}
+
 pub(super) trait ArithmeticWriter: Trace {
     type Value: Copy;
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures final(self).commands()==old(self).commands().push((Action::Operand(d,x),out))))]
-    fn operand(&mut self, x: Self::Value, d: Domain) -> Self::Value;
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures final(self).commands()==old(self).commands().push((Action::Unit(Domain::Number),out))))]
-    fn one(&mut self) -> Self::Value;
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures final(self).commands()==old(self).commands().push((Action::Native(op,x,y),out))))]
-    fn binary(&mut self, op: BinaryKind, x: Self::Value, y: Self::Value) -> Self::Value;
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures final(self).commands()==old(self).commands().push((op,out))))]
+    fn write(&mut self, op: Action<Self::Value>) -> Self::Value;
 }
 
 #[cfg_attr(verus_keep_ghost,verus_spec(out=>
@@ -165,13 +169,18 @@ pub(super) fn advance<W: ArithmeticWriter>(
     d: Domain,
     x: W::Value,
 ) -> (W::Value, W::Value) {
-    let before = w.operand(x, d);
-    let one = w.one();
+    if let Domain::Dynamic = d {
+        let before = w.write(Action::Numeric(x));
+        let next = w.write(Action::Change(matches!(op, UpdateOp::Increment), before));
+        return (before, next);
+    }
+    let before = w.write(Action::Operand(d, x));
+    let one = w.write(Action::Unit(d));
     let kind = match op {
         UpdateOp::Increment => BinaryKind::Add,
         UpdateOp::Decrement => BinaryKind::Sub,
     };
-    (before, w.binary(kind, before, one))
+    (before, w.write(Action::Native(kind, before, one)))
 }
 
 pub(super) struct Calculation {

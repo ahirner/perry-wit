@@ -556,3 +556,20 @@ export function run(n: number): number {
         &[("run", &[7.0], 25.0)],
     )
 }
+
+#[test]
+fn updates_keep_the_converted_old_value_and_mutate_the_alias() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+export function run(n: number) {
+    const obj = JSON.parse('{"x":"3"}');
+    const alias = obj;
+    const before = obj.x++;
+    let big = 2n;
+    return +((typeof before === "number" ? before * 100 : 0)
+        + alias.x * 10 + Number(--big) + n);
+}
+"#,
+        &[("run", &[0.], 341.)],
+    )
+}

@@ -3,7 +3,7 @@ use crate::engine::{
     relation::Register,
     solve::{
         arithmetic::Expression,
-        issue::{ArithmeticWriter, Calculation, Domain, advance},
+        issue::{Action, ArithmeticWriter, Calculation, Domain, advance},
     },
 };
 use perry_hir::ir::{BinaryOp, CompareOp, UnaryOp, UpdateOp};
@@ -385,17 +385,27 @@ impl Code<'_> {
 
 impl ArithmeticWriter for (Code<'_>, &mut Context) {
     type Value = Value;
-    fn operand(&mut self, x: Value, d: Domain) -> Value {
-        self.0.operand(self.1, x, d)
-    }
-    fn one(&mut self) -> Value {
-        self.0.literal(self.1, 1.)
-    }
-    fn binary(&mut self, kind: B, x: Value, one: Value) -> Value {
-        put(
-            self.0.block,
-            mir::BinaryOp::new(self.1, kind, x, one),
-            self.1,
-        )
+    fn write(&mut self, op: Action<Value>) -> Value {
+        let (code, ctx) = self;
+        match op {
+            Action::Operand(d, x) => code.operand(ctx, x, d),
+            Action::Unit(d) => {
+                let one = code.literal(ctx, 1.);
+                if matches!(d, Domain::BigInt) {
+                    code.service(ctx, I::BigIntFromNumber, vec![one])
+                } else {
+                    one
+                }
+            }
+            Action::Native(kind, x, y) => put(code.block, mir::BinaryOp::new(ctx, kind, x, y), ctx),
+            Action::Numeric(x) => {
+                let value = code.json(ctx, x);
+                code.service(ctx, I::JsonToNumeric, vec![value])
+            }
+            Action::Change(add, x) => {
+                let plus = code.flag(ctx, add);
+                code.service(ctx, I::JsonNumericStep, vec![x, plus])
+            }
+        }
     }
 }

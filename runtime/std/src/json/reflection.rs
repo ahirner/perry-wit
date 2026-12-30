@@ -707,6 +707,39 @@ pub(super) fn object_string(value: Json, check_proto: bool) -> *mut u8 {
     }
 }
 
+/// ToNumeric preserves a BigInt and converts every other operand to a Number.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_to_numeric(value: Json) -> Json {
+    let v = std_json_primitive_value(value);
+    match tag(v) {
+        BIGINT | NUMBER => v,
+        _ => json_to_number(v, true).map_or_else(null_mut, std_json_from_number),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_numeric_step(value: Json, add: bool) -> Json {
+    if let Some(big) = bigint(value) {
+        let step = Integer {
+            negative: u32::from(!add),
+            extra_len: 0,
+            magnitude: 1,
+        };
+        return scalar_node(BIGINT, integers::std_bigint_add(big, &step) as u32);
+    }
+    std_json_numeric_step_number(value, add)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_numeric_step_number(value: Json, add: bool) -> Json {
+    let Some(n) = json_number(value) else {
+        invalid_number(value);
+        return null_mut();
+    };
+    let n = n.as_f64();
+    std_json_from_number(if add { n + 1. } else { n - 1. })
+}
+
 /// The compiler supplies an integer operator only if a boxed operand can be a BigInt.
 #[inline(always)]
 fn arithmetic(

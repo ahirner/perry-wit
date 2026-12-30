@@ -454,6 +454,8 @@ macro_rules! intrinsic_catalog {
                 StdJsonBox = "std_json_box" (I64, I32, I32) -> I32;
                 NumberSameValue = "std_number_same_value" [NumberSameValue = "number_same_value" (Number, Number, Bool) -> (Bool), Pure, None;];
                 JsonSameValue = "std_json_same_value" [JsonSameValue = "json_same_value" (Json, Json, Bool) -> (Bool), Pure, None;];
+                JsonToNumeric = "std_json_to_numeric" [JsonToNumeric = "json_to_numeric" (Json) -> (Json), Throws, Conservative;];
+                JsonNumericStep = "std_json_numeric_step" [JsonNumericStep = "json_numeric_step" (Json, Bool) -> (Json), Throws, Conservative;];
                 JsonAdd = "std_json_add" [JsonAdd = "json_add" (Json, Json) -> (Json), Throws, Conservative;];
                 JsonSub = "std_json_sub" [JsonSub = "json_sub" (Json, Json) -> (Json), Throws, Conservative;];
                 JsonMul = "std_json_mul" [JsonMul = "json_mul" (Json, Json) -> (Json), Throws, Conservative;];
