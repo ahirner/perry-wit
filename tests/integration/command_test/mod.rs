@@ -437,7 +437,8 @@ await message(text('sub/../fixture.txt'));
 await mkdir('sub');
 async function readText(path: string) { return await readFile(path, { encoding: 'utf8' }); }
 console.log((await readText('./sub/../fixture.txt')).toUpperCase() === "É\0ABC");
-await writeFile('/sub/out.bin', new Uint8Array([104, 195, 169, 255]));
+const files: Record<string, any> = { out: new Uint8Array([104, 195, 169, 255]) };
+await writeFile('/sub/out.bin', files.out as Uint8Array);
 console.log(await readFile('sub/out.bin', 'utf8'), (await readFile('sub/out.bin')).byteLength);
 const info = await stat('sub');
 console.log(Object.prototype.toString.call(info), info.isDirectory(), info.isFile(), (await readdir('/sub')).length);

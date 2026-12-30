@@ -868,7 +868,15 @@ impl<'s> FunctionBuilder<'s, '_> {
         want: Kind,
         what: &str,
     ) -> Result<Value> {
-        let value = self.defined_operand(ctx, expr)?;
+        let mut value = self.defined_operand(ctx, expr)?;
+        if kind(ctx, value)? == Kind::Json {
+            let target = match want {
+                Kind::String => StringType::get(ctx).into(),
+                Kind::Bytes => BytesType::get(ctx).into(),
+                _ => bail_internal!("{what} has no dynamic conversion"),
+            };
+            value = self.fit(ctx, value, target)?;
+        }
         ensure_diag!(
             kind(ctx, value)? == want,
             codes::TYPE_MISMATCH,

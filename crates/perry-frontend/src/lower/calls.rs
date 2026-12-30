@@ -519,6 +519,22 @@ impl<'s> FunctionBuilder<'s, '_> {
                 RuntimeCall::Throw(kind, message) => {
                     Ok(Some(self.raise_error(ctx, kind, &message)))
                 }
+                RuntimeCall::AppendTextFields(headers, source) => {
+                    let headers = self.expression(ctx, headers)?;
+                    let source = self.expression(ctx, source)?;
+                    let record = perry_mir::typed::<RecordType>(ctx, source.get_type(ctx))
+                        .ok_or_else(|| internal!("text fields need a record"))?;
+                    let names: Vec<_> = (record.deref(ctx).fields().to_diag(ctx)?.iter())
+                        .map(|(name, _)| name.clone())
+                        .collect();
+                    for name in names {
+                        let value = self.record_field(ctx, source, &name)?;
+                        let name = self.string(ctx, &name);
+                        let operands = vec![headers, name, value];
+                        self.intrinsic_void(ctx, VoidIntrinsic::HeadersAppend, operands);
+                    }
+                    Ok(None)
+                }
                 RuntimeCall::MapStorage(rows) => {
                     let rows = self.defined_operand(ctx, rows)?;
                     let storage = perry_mir::typed::<ArrayType>(ctx, rows.get_type(ctx))
@@ -557,6 +573,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 RuntimeCall::Intrinsic(op, args) => self.bridged_intrinsic(ctx, op, args),
                 RuntimeCall::Is(..)
                 | RuntimeCall::CaptureFree
+                | RuntimeCall::TextFields
                 | RuntimeCall::NativeTypedArray
                 | RuntimeCall::NativeArrayIterator
                 | RuntimeCall::RepresentedAs

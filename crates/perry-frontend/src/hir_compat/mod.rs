@@ -32,7 +32,10 @@ pub(crate) use classes::{
 };
 pub(crate) use dispose::{dispose_method, is_dispose_symbol, take_dispose_aliases};
 mod locations;
-pub(crate) use calls::{is_array_insertion, is_response_json, is_source_extern, is_uint8_array};
+pub(crate) use calls::{
+    is_array_insertion, is_response_json, is_source_extern, is_uint8_array, web_constructor,
+    web_init_fields,
+};
 pub(crate) use locations::{Locations, const_tuple};
 pub(crate) use locations::{display_name, function_label, has_source_offset, strip_module_prefix};
 mod iteration;

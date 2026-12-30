@@ -505,16 +505,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 );
                 self.intrinsic(ctx, Intrinsic::AbortControllerNew, vec![])
             }
-            Expr::New {
-                class_name, args, ..
-            } if matches!(class_name.as_str(), "Headers" | "Response" | "Request")
-                && self.shapes.is_builtin(expr) =>
-            {
-                self.web_new(ctx, class_name, args)?
-            }
-            Expr::NativeMethodCall { args, .. } if hir_compat::is_response_json(expr) => {
-                self.response_json(ctx, args)?
-            }
             Expr::NativeMethodCall { args, .. } if hir_compat::is_writable_to_web(expr) => {
                 self.writable_to_web(ctx, args)?
             }

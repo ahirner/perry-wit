@@ -355,6 +355,23 @@ impl<'s> SourceCall<'s> {
                 &[][..],
                 0,
             ),
+            Expr::New {
+                class_name,
+                args,
+                byte_offset,
+                ..
+            } if let Some(function) = crate::hir_compat::web_constructor(class_name) => (
+                Callee::Constructor(function),
+                Arguments::Plain(args),
+                &[][..],
+                *byte_offset,
+            ),
+            Expr::NativeMethodCall { args, .. } if crate::hir_compat::is_response_json(site) => (
+                Callee::Builtin("responseStatic"),
+                Arguments::Plain(args),
+                &[][..],
+                0,
+            ),
             Expr::DateNew(args) => (
                 Callee::Constructor("dateNew"),
                 Arguments::Plain(args),

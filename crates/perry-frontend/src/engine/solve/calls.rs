@@ -385,6 +385,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let Some(inputs) = self.reachable_call_inputs(s, call, None)? else {
                     return Ok(Ty::NEVER);
                 };
+                self.check_web_init(s, function, call.args, byte_offset)?;
                 let template = self.index.runtime_template(function)?;
                 return self.member_call(s.inst, call.site, template, None, inputs);
             }
@@ -531,6 +532,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let copy = self.settled(self.operand(first));
                         return self.fresh_array(s.inst, expr, copy);
                     }
+                    TextFields => {
+                        let known = arg_tys.first().is_some_and(|&ty| self.text_fields(ty));
+                        return Ok(self.fold_bool(s.inst, expr, known));
+                    }
+                    AppendTextFields(..) => return Ok(Ty::VOID),
                     CaptureFree => {
                         let known = arg_tys.first().is_some_and(|&ty| {
                             matches!(
@@ -1099,6 +1105,32 @@ impl<'h, 'a> Solver<'h, 'a> {
             parameters(self.types, inputs, spread, view.fixed_params()),
             given,
         )
+    }
+
+    fn text_fields(&self, ty: Ty) -> bool {
+        self.types.closed_record(ty).is_some_and(|fields| {
+            (self.types.object_slice(fields).iter())
+                .all(|field| !field.optional && self.types.widened(field.ty) == Ty::STRING)
+        })
+    }
+
+    fn check_web_init(
+        &self,
+        s: &EvalState,
+        function: &str,
+        args: Arguments<'h>,
+        offset: u32,
+    ) -> Result<()> {
+        let supported = hir_compat::web_init_fields(function);
+        let literal = (args.plain().and_then(|args| args.get(1)))
+            .and_then(|init| self.index.expressions.object_fields(init));
+        for (name, _) in supported.and(literal).into_iter().flatten() {
+            if supported.is_some_and(|fields| !fields.contains(&name)) {
+                let error = Diagnostic::unsupported(format!("init field {name} is not supported"));
+                return Err(self.annotate_expr_error(s, error, offset));
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn check_host_arguments(

@@ -569,29 +569,6 @@ impl<'h> Solver<'h, '_> {
         Ok(None)
     }
 
-    /// Demand `ToPrimitive` when a `Response` / `Response.json` init options bag has a dynamic
-    /// or object `status` field.
-    pub(super) fn demand_response_init_hooks(
-        &mut self,
-        caller: InstanceId,
-        init_ty: Ty,
-    ) -> Result<()> {
-        let stripped = self.types.strip_nullish(init_ty).0;
-        if matches!(stripped, Ty::BOTTOM | Ty::NEVER) {
-            return Ok(());
-        }
-        let needs_hook = self.object_props_of(stripped).is_none_or(|props| {
-            props
-                .iter()
-                .find(|p| self.types.name_str(p.name) == "status")
-                .is_some_and(|p| self.may_be_object(p.ty))
-        });
-        if needs_hook {
-            self.reflective_call(caller, Runtime::ToPrimitive, None)?;
-        }
-        Ok(())
-    }
-
     /// Records that the program stores a value of type `value` in a property, a descriptor or a
     /// prototype, where a getter, a `toJSON` or a conversion method is looked up.
     pub(super) fn place(&mut self, value: Ty) -> Result<()> {

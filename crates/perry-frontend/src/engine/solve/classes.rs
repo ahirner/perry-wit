@@ -91,11 +91,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         if class_name == "ArrayBuffer" && arg_tys.iter().any(|&ty| self.may_be_object(ty)) {
             self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
         }
-        if class_name == "Response"
-            && let Some(&init_ty) = arg_tys.get(1)
-        {
-            self.demand_response_init_hooks(s.inst, init_ty)?;
-        }
         if let Some((op, _)) = builtins::hir_intrinsic(expr, true) {
             for (i, &ty) in arg_tys.iter().enumerate() {
                 if op.kind().takes_json(i) {

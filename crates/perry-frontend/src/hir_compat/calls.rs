@@ -27,6 +27,24 @@ pub(crate) fn is_uint8_array(expr: &Expr) -> Option<&Expr> {
     }
 }
 
+pub(crate) fn web_constructor(class: &str) -> Option<&'static str> {
+    Some(match class {
+        "Headers" => "headersNew",
+        "Request" => "requestNew",
+        "Response" => "responseNew",
+        _ => return None,
+    })
+}
+
+/// The fields that `function` reads from its last argument.
+pub(crate) fn web_init_fields(function: &str) -> Option<&'static [&'static str]> {
+    Some(match function {
+        "requestNew" => &["method", "headers", "body"],
+        "responseNew" | "responseStatic" => &["status", "statusText", "headers"],
+        _ => return None,
+    })
+}
+
 pub(crate) fn is_response_json(expr: &Expr) -> bool {
     matches!(expr, Expr::NativeMethodCall {
         module, class_name: Some(class), object: None, method, ..
@@ -379,6 +397,8 @@ pub(crate) enum RuntimeCall<'a> {
     MatchingArrays,
     AppendArraySlot(&'a Expr, &'a Expr),
     CopyArraySlots(&'a Expr, &'a [Expr]),
+    TextFields,
+    AppendTextFields(&'a Expr, &'a Expr),
 }
 
 /// A constant field of the private collection storage used by the runtime module.
@@ -432,6 +452,10 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
             ("matchingArrayLayouts", [_, ..]) => RuntimeCall::MatchingArrays,
             ("copyArraySlots", [first, rest @ ..]) => RuntimeCall::CopyArraySlots(first, rest),
             ("captureFree", [_]) => RuntimeCall::CaptureFree,
+            ("textFields", [_]) => RuntimeCall::TextFields,
+            ("appendTextFields", [headers, source]) => {
+                RuntimeCall::AppendTextFields(headers, source)
+            }
             ("representedAs", [_]) => RuntimeCall::RepresentedAs,
             ("instanceOf", [_, Expr::String(class)]) => RuntimeCall::Is(class),
             _ => RuntimeCall::Intrinsic(perry_mir::Intrinsic::named(member)?, args),

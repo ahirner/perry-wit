@@ -101,6 +101,23 @@ try {
 } catch (e) {
   if (e instanceof TypeError) console.log(e.message);
 }
+const loose: Record<string, any> = {
+  bytes: new Uint8Array([104, 105]),
+  text: "hé",
+  absent: null,
+  count: 5,
+  init: { status: 201, headers: { "x-count": 1 } },
+};
+for (const key of ["bytes", "text", "absent", "count"]) {
+  const response = new Response(loose[key], loose.init);
+  const request = new Request("https://example.test", { method: "POST", body: loose[key], headers: loose.init.headers });
+  console.log(key, response.status, response.headers.get("x-count"), response.headers.get("content-type"), await response.text());
+  console.log(request.headers.get("x-count"), request.headers.get("content-type"), await request.text());
+}
+function textOrBytes(text: boolean): string | Uint8Array<ArrayBuffer> { return text ? "text" : new Uint8Array([98]); }
+console.log(await new Response(textOrBytes(true)).text(), await new Response(textOrBytes(false)).text());
+console.log(crypto.getRandomValues(loose.bytes as Uint8Array<ArrayBuffer>) === loose.bytes);
+console.log(new Headers([["x-a", "1"], ["x-a", "2"]]).get("x-a"), Response.json({ a: 1 }, loose.init).status);
 
 // Object spreads over JSON values, property order, `json()` and array destructuring.
 const a = JSON.parse('{"b":1,"2":[1],"1":true,"b":3,"x":{"z":null,"10":"t"}}');

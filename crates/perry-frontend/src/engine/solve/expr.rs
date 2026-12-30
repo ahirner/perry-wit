@@ -1029,12 +1029,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(builtins::leaf_expr_type(self.ctx, self.types, expr));
                 }
                 let arg_tys = self.eval_args(s, args)?;
-                if hir_compat::is_response_json(expr) {
-                    if let Some(&init_ty) = arg_tys.get(1) {
-                        self.demand_response_init_hooks(s.inst, init_ty)?;
-                    }
-                    return Ok(self.types.native(Home::ResponsePrototype));
-                }
                 if hir_compat::is_writable_to_web(expr) {
                     return Ok(self.types.native(Home::WritableStreamPrototype));
                 }

@@ -9,6 +9,9 @@ declare function exception_message(error: unknown): string;
 declare function exception_name(error: unknown): string;
 declare function exception_stack(error: unknown): any;
 declare function fetch(url: string, method: string, headers: Headers, body: Uint8Array | undefined, text: boolean): Promise<Response>;
+declare function textFields(source: unknown): boolean;
+declare function appendTextFields(headers: Headers, source: unknown): void;
+declare function fetch_status_text(text: string): string | undefined;
 declare function headers_new(): Headers;
 declare function headers_copy(headers: Headers): Headers;
 declare function headers_append(headers: Headers, name: string, value: string): void;
@@ -34,6 +37,7 @@ declare function request_bytes(request: Request): Promise<Uint8Array>;
 declare function request_headers(request: Request): Headers;
 declare function request_json(request: Request): Promise<any>;
 declare function request_method(request: Request): string;
+declare function request_new(url: string, method: string, body: Uint8Array | undefined, text: boolean, headers: Headers): Request;
 declare function request_text(request: Request): Promise<string>;
 declare function request_url(request: Request): string;
 declare function response_body(response: Response): ReadableStream | null;
@@ -41,6 +45,8 @@ declare function response_body_used(response: Response): boolean;
 declare function response_bytes(response: Response): Promise<Uint8Array>;
 declare function response_headers(response: Response): Headers;
 declare function response_json(response: Response): Promise<any>;
+declare function response_new(body: Uint8Array | undefined, text: boolean, status: number, statusText: string | undefined, headers: Headers): Response;
+declare function response_new_stream(body: ReadableStream, status: number, statusText: string | undefined, headers: Headers): Response;
 declare function response_ok(response: Response): boolean;
 declare function response_status(response: Response): number;
 declare function response_status_text(response: Response): string;
@@ -79,22 +85,66 @@ export function urlNew<I, B>(input: I, base: B): URL {
 }
 export function urlCall(): never { throw new TypeError("Class constructor URL cannot be invoked without 'new'"); }
 export function fetchRequest<I, O>(input: I, init: O) {
-  const url = `${input}`;
-  const method = textOr(init?.method, "GET");
-  const source = init?.headers;
-  let headers: Headers;
-  if (source instanceof Headers) {
-    headers = headers_copy(source);
-  } else {
-    headers = headers_new();
-    if (source != null) {
-      for (const [key, value] of entries(source)) headers_append(headers, key, text(value, []));
-    }
-  }
   const body = init?.body;
-  if (body == null) return fetch(url, method, headers, undefined, false);
-  if (isUint8Array(body)) return fetch(url, method, headers, body, false);
-  return fetch(url, method, headers, text_encode(text(body, [])), true);
+  return fetch(`${input}`, textOr(init?.method, "GET"), headersOf(init?.headers), bodyBytes(body), isTextBody(body));
+}
+
+function headersOf<S>(source: S): Headers {
+  if (source instanceof Headers) return headers_copy(source);
+  const headers = headers_new();
+  if (source == null) return headers;
+  if (textFields(source)) {
+    appendTextFields(headers, source);
+    return headers;
+  }
+  if (Array.isArray(source) || json_has_brand(source, "Map")) {
+    for (const pair of source) {
+      if (pair.length !== 2) throw new TypeError("Each header must be a name and a value");
+      headers_append(headers, text(pair[0], []), text(pair[1], []));
+    }
+    return headers;
+  }
+  for (const [key, value] of entries(source)) headers_append(headers, key, text(value, []));
+  return headers;
+}
+function isTextBody<B>(body: B): boolean {
+  if (typeof body === "string") return true;
+  if (body == null || isUint8Array(body)) return false;
+  return !(body instanceof ArrayBuffer) && !ArrayBuffer.isView(body);
+}
+function bodyBytes<B>(body: B): Uint8Array | undefined {
+  if (typeof body === "string") return text_encode(body);
+  if (body == null) return undefined;
+  if (isUint8Array(body)) return body;
+  if (json_has_brand(body, "ReadableStream")) throw new TypeError("A request body cannot be a stream");
+  if (body instanceof URLSearchParams) throw new TypeError("URLSearchParams bodies are not supported");
+  if (body instanceof ArrayBuffer) return new Uint8Array(body);
+  if (ArrayBuffer.isView(body)) return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+  return text_encode(text(body, []));
+}
+
+function statusTextOf<T>(value: T): string | undefined {
+  return value === undefined ? "" : fetch_status_text(text(value, []));
+}
+
+export function headersNew<S>(source: S): Headers { return headersOf(source); }
+export function requestNew<I, O>(input: I, init: O): Request {
+  const body = init?.body;
+  return request_new(`${input}`, textOr(init?.method, "GET"), bodyBytes(body), isTextBody(body), headersOf(init?.headers));
+}
+export function responseNew<B, I>(body: B, init: I): Response {
+  const headers = headersOf(init?.headers);
+  const status = numberOr(init?.status, 200);
+  const statusText = statusTextOf(init?.statusText);
+  if (json_has_brand(body, "ReadableStream")) return response_new_stream(body, status, statusText, headers);
+  return response_new(bodyBytes(body), isTextBody(body), status, statusText, headers);
+}
+export function responseStatic<D, I>(data: D, init: I): Response {
+  const json = JSON.stringify(data);
+  if (json === undefined) throw new TypeError("Value is not JSON serializable");
+  const headers = headersOf(init?.headers);
+  if (!headers_has(headers, "content-type")) headers_append(headers, "content-type", "application/json");
+  return response_new(text_encode(json), false, numberOr(init?.status, 200), statusTextOf(init?.statusText), headers);
 }
 
 export function encodeUriComponent<V>(value: V): string { return encodeURIComponent(text(value, [])); }
