@@ -163,7 +163,7 @@ pub(super) fn module<'r>(
                 body.asynchronous,
             )?
         } else {
-            let params = plan.registers[..body.arity as usize]
+            let params = plan.registers[..body.arity as usize + usize::from(body.rest.is_some())]
                 .iter()
                 .map(|p| p.site.storage)
                 .collect();

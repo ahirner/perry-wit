@@ -24,6 +24,7 @@ use perry_hir::{ir::Param, types::FuncId};
 pub(super) struct ModuleIndex<'h> {
     source: &'h super::Bodies,
     realm: bool,
+    symbols: [bool; 2],
     prepared: HashMap<TemplateId, Summary>,
     imports: HashMap<&'h str, (perry_input::wit::ImportedFunction<'h>, Option<TemplateId>)>,
     methods: HashMap<(crate::engine::types::NameId, usize), Callee>,
@@ -41,11 +42,13 @@ enum Enumeration {
 enum ModuleBinding {
     Prototypes,
     Global,
+    Symbols(bool),
     Function(TemplateId),
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Definition<'h> {
+    receiver: bool,
     pub(super) asynchronous: bool,
     pub(super) name: &'h str,
     width: Option<Integer>,
@@ -56,6 +59,7 @@ pub(super) struct Definition<'h> {
 impl<'h> ModuleIndex<'h> {
     pub(super) fn new(hir: &'h super::Bodies) -> Self {
         let init = Definition {
+            receiver: false,
             asynchronous: false,
             name: "<init>",
             width: None,
@@ -65,6 +69,7 @@ impl<'h> ModuleIndex<'h> {
         Self {
             source: hir,
             realm: false,
+            symbols: [false; 2],
             prepared: HashMap::default(),
             imports: HashMap::default(),
             methods: HashMap::default(),
@@ -122,6 +127,7 @@ impl<'h> ModuleIndex<'h> {
     fn prepare(&mut self, name: &'h str, body: Summary) -> TemplateId {
         let id = TemplateId(u32::try_from(self.bodies.len()).expect("template limit"));
         self.bodies.push(Definition {
+            receiver: false,
             asynchronous: body.asynchronous,
             name,
             width: None,
@@ -137,7 +143,8 @@ impl<'h> ModuleIndex<'h> {
             + match binding {
                 ModuleBinding::Prototypes => 0,
                 ModuleBinding::Global => 1,
-                ModuleBinding::Function(id) => 2 + id.index(),
+                ModuleBinding::Symbols(reg) => 2 + usize::from(reg),
+                ModuleBinding::Function(id) => 4 + id.index(),
             };
         let id = u32::try_from(n).map_err(|_| Diagnostic::internal("too many module bindings"))?;
         Ok(Address::Module(id))
@@ -167,6 +174,12 @@ impl<'h> ModuleIndex<'h> {
             ));
             publish(body, ModuleBinding::Global, global)?;
         }
+        for registered in [false, true] {
+            if self.symbols[usize::from(registered)] {
+                let registry = body.compute(Expression::Registry);
+                publish(body, ModuleBinding::Symbols(registered), registry)?;
+            }
+        }
         for (f, ty) in types.named_functions() {
             let at = body.fresh(ty);
             publish(body, ModuleBinding::Function(f), at)?;
@@ -193,11 +206,22 @@ impl<'h> ModuleIndex<'h> {
         Ok(())
     }
 
+    fn builtin(&mut self, name: &str) -> Result<TemplateId> {
+        let id = self
+            .source
+            .script(name)
+            .and_then(|id| self.template_of_func(id))
+            .ok_or_else(|| Diagnostic::internal(format!("missing built-in {name}")))?;
+        self.bodies[id.index()].receiver = true;
+        Ok(id)
+    }
+
     pub(super) fn template_of_func(&mut self, id: FuncId) -> Option<TemplateId> {
         let (f, slot) = self.functions.get_mut(&id)?;
         Some(*slot.get_or_insert_with(|| {
             let id = TemplateId(u32::try_from(self.bodies.len()).expect("template limit"));
             self.bodies.push(Definition {
+                receiver: false,
                 asynchronous: f.is_async,
                 name: &f.name,
                 width: self.source.integer(&f.return_type),
@@ -244,6 +268,7 @@ struct Input<'a, 'h> {
     loops: usize,
     handler: Option<Register>,
     returns: Option<Integer>,
+    receiver: bool,
 }
 
 impl<'a, 'h> Input<'a, 'h> {
@@ -257,6 +282,7 @@ impl<'a, 'h> Input<'a, 'h> {
             loops: 0,
             handler: None,
             returns: None,
+            receiver: false,
         }
     }
 
@@ -272,8 +298,9 @@ impl<'a, 'h> Input<'a, 'h> {
     fn project(&mut self, view: Definition<'h>, captures: Option<&[LocalId]>) -> Result<()> {
         self.body.asynchronous = view.asynchronous;
         self.returns = view.width;
+        self.receiver = view.receiver;
         let params = view.params.iter().filter(|p| p.arguments_object.is_none());
-        let mut next = u32::from(captures.is_some_and(|xs| !xs.is_empty()));
+        let mut next = u32::from(view.receiver || captures.is_some_and(|xs| !xs.is_empty()));
         let count = params.clone().filter(|p| !p.is_rest).count() + next as usize;
         self.body.arity = u32::try_from(count).expect("too many formal arguments");
         self.body.requests.resize(count, Ty::OPEN);
@@ -285,29 +312,26 @@ impl<'a, 'h> Input<'a, 'h> {
             });
             var.imported = true;
         }
+        if params.clone().any(|p| p.is_rest) {
+            let at = self.body.register();
+            let items = self.body.register();
+            self.body.rest = Some(items);
+            self.body
+                .effects
+                .push(Effect::Allocate(at, self.types.list_literal()));
+            self.body
+                .member(at, Key::Fixed(Property::Element), Port::Write(items));
+        }
+        self.body.entry = self.body.effects.len();
         for p in params {
-            let at = if p.is_rest {
-                self.body.register()
-            } else {
-                let r = next;
-                next += 1;
-                r
-            };
+            let at = next;
+            next += 1;
             let local = Local::resolve(&mut self.locals, &mut self.body, p.id);
             local.binding.record(Event::Declare {
                 value: true,
                 repeated: false,
             });
             self.body.requests[at as usize] = self.types.intern_hir(self.ctx, &p.ty, true);
-            if p.is_rest {
-                let items = self.body.register();
-                self.body.rest = Some(items);
-                self.body
-                    .effects
-                    .push(Effect::Allocate(at, self.types.list_literal()));
-                self.body
-                    .member(at, Key::Fixed(Property::Element), Port::Write(items));
-            }
             local.width = self.index.source.integer(&p.ty);
             let v = narrow(&mut self.body, local.width, at);
             local.store(&mut self.body, v);
@@ -675,7 +699,7 @@ impl<'a, 'h> Input<'a, 'h> {
     ) -> Result<Callee> {
         let key = self.types.intern_name(name);
         if let Some(t) = self.index.methods.get(&(key, arity)) {
-            return Ok(*t);
+            return Ok(t.clone());
         }
         let count =
             u32::try_from(arity).map_err(|_| Diagnostic::internal("too many method arguments"))?;
@@ -690,41 +714,56 @@ impl<'a, 'h> Input<'a, 'h> {
         let args = std::iter::once(f).chain(1..count).collect();
         let result = own.callback(args, None, None);
         let property = self.index.prepared_method(own, result);
-        let mut visitor = Input::new(self.ctx, self.types, self.index);
-        visitor.body = signature();
-        use super::body::Receiver;
-        let (receiver, value) = match method {
-            perry_input::Method::Visit(op, ..) => {
-                let f = if count > 1 {
-                    1
-                } else {
-                    visitor.body.constant(Ty::VOID, Provenance::Scalar)
-                };
-                (
-                    Receiver::Array,
-                    visitor.visit(op, 0, f, (count > 2).then_some(2))?,
-                )
-            }
-            perry_input::Method::Headers(op, ..) => {
-                let ty = visitor.types.headers(visitor.ctx);
-                let value = visitor.body.compute(Expression::Run(
-                    op,
-                    0,
-                    (count > 1).then_some(1),
-                    (count > 2).then_some(2),
+        let mut builtins = Vec::new();
+        use perry_mir::iteration::CollectionKind::{Map, Set};
+        for kind in [Map, Set] {
+            if let Some(script) = perry_input::collection_script(kind, name) {
+                let ty = self.types.collection(self.ctx, kind)?;
+                builtins.push((
+                    super::body::Receiver::Native(ty),
+                    self.index.builtin(script)?,
                 ));
-                (Receiver::Native(ty), value)
             }
-            _ => return Err(Diagnostic::internal("method has no receiver selector")),
-        };
-        let visit = visitor.finish();
-        let builtin = self.index.prepared_method(visit, value);
+        }
+        if let perry_input::Method::Array(script, ..) = method {
+            builtins.push((super::body::Receiver::Array, self.index.builtin(script)?));
+        } else if !matches!(method, perry_input::Method::Collection(..)) {
+            let mut visitor = Input::new(self.ctx, self.types, self.index);
+            visitor.body = signature();
+            use super::body::Receiver;
+            let (receiver, value) = match method {
+                perry_input::Method::Visit(op, ..) => {
+                    let f = if count > 1 {
+                        1
+                    } else {
+                        visitor.body.constant(Ty::VOID, Provenance::Scalar)
+                    };
+                    (
+                        Receiver::Array,
+                        visitor.visit(op, 0, f, (count > 2).then_some(2))?,
+                    )
+                }
+                perry_input::Method::Headers(op, ..) => {
+                    let ty = visitor.types.headers(visitor.ctx);
+                    let value = visitor.body.compute(Expression::Run(
+                        op,
+                        0,
+                        (count > 1).then_some(1),
+                        (count > 2).then_some(2),
+                    ));
+                    (Receiver::Native(ty), value)
+                }
+                _ => return Err(Diagnostic::internal("method has no receiver selector")),
+            };
+            let visit = visitor.finish();
+            let builtin = self.index.prepared_method(visit, value);
+            builtins.push((receiver, builtin));
+        }
         let target = Callee::Member {
-            receiver,
-            builtin,
+            builtins: std::rc::Rc::new(builtins),
             property,
         };
-        self.index.methods.insert((key, arity), target);
+        self.index.methods.insert((key, arity), target.clone());
         Ok(target)
     }
 
@@ -884,7 +923,12 @@ impl<'a, 'h> Input<'a, 'h> {
         use perry_hir::ir::BinaryOp::Add;
         use perry_input::Method;
         match perry_input::method(callee) {
-            Some(method @ (Method::Visit(_, name, source) | Method::Headers(_, name, source))) => {
+            Some(
+                method @ (Method::Collection(name, source)
+                | Method::Array(_, name, source)
+                | Method::Visit(_, name, source)
+                | Method::Headers(_, name, source)),
+            ) => {
                 let mut operands = Vec::with_capacity(args.len() + 1);
                 operands.push(self.expr(source)?);
                 let mut tail = None;
@@ -953,6 +997,58 @@ impl<'a, 'h> Input<'a, 'h> {
                 return Ok(self.append(list, &values));
             }
             None => {}
+        }
+        let name = match callee {
+            Expr::FuncRef(f) => self.index.functions.get(f).map(|(f, _)| f.name.as_str()),
+            Expr::ExternFuncRef { name, .. } => Some(name.as_str()),
+            _ => None,
+        };
+        use perry_input::Helper;
+        if let Some(h) = name.and_then(perry_input::helper)
+            && (self.receiver || !matches!(h, Helper::ObjectReceiver))
+        {
+            let mut operands = [None; 4];
+            let mut view = None;
+            let invalid = || Diagnostic::internal("invalid built-in operands");
+            for (i, (x, spread)) in args.enumerate() {
+                if spread {
+                    return Err(invalid());
+                }
+                if matches!(h, Helper::Iterator)
+                    && i == 1
+                    && let Expr::String(name) = x
+                {
+                    view = perry_mir::iteration::IteratorView::from_name(name.as_str());
+                    continue;
+                }
+                *operands.get_mut(i).ok_or_else(invalid)? = Some(self.expr(x)?);
+            }
+            let [Some(a), b, c, d] = operands else {
+                return Err(invalid());
+            };
+            return Ok(match h {
+                Helper::Iterator => self.body.compute(Run(
+                    perry_input::Routine::Iterator(view.ok_or_else(invalid)?.descriptor()),
+                    a,
+                    None,
+                    None,
+                )),
+                Helper::ObjectReceiver => a,
+                Helper::Number => self
+                    .body
+                    .compute(Expression::Unary(perry_hir::ir::UnaryOp::Pos, a)),
+                Helper::Operation(op) => self.body.compute(Run(op, a, b, c)),
+                Helper::NewEntry => self.body.compute(Expression::CollectionEntry([
+                    a,
+                    b.ok_or_else(invalid)?,
+                    c.ok_or_else(invalid)?,
+                    d.ok_or_else(invalid)?,
+                ])),
+                Helper::Layouts => {
+                    self.body
+                        .compute(Run(perry_input::Routine::MatchingArrays, a, b, c))
+                }
+            });
         }
         let mut arguments = Vec::with_capacity(args.len() + 1);
         let callee = match callee {
@@ -1091,8 +1187,42 @@ impl<'a, 'h> Input<'a, 'h> {
         result
     }
 
+    fn module_value(&mut self, binding: ModuleBinding) -> Result<Register> {
+        let local = self.body.register();
+        self.body.links.push(Link {
+            address: self.index.module_slot(binding)?,
+            local,
+            read: true,
+            write: false,
+        });
+        Ok(local)
+    }
+
     fn operand(&mut self, e: &'h Expr, target: Ty) -> Result<Register> {
         use perry_input::Routine::*;
+        if let Some(x) = perry_input::required_object(e) {
+            let v = self.expr(x)?;
+            self.body
+                .compute(Expression::Run(RequireObject, v, None, None));
+            return Ok(v);
+        }
+        if let Some(c) = perry_input::collection(e)
+            && c.name == c.kind.name()
+        {
+            let ty = self.types.collection(self.ctx, c.kind)?;
+            let mut values = c.args.iter().map(|item| self.expr(item));
+            let first = values.next().transpose()?;
+            for other in values {
+                other?;
+            }
+            let r = self.body.fresh(ty);
+            if let Some(items) = first {
+                let target = self.index.builtin(c.initializer())?;
+                self.body
+                    .call(Callee::Direct(target), vec![r, items], None, self.handler);
+            }
+            return Ok(r);
+        }
         if let Some((method, receiver, callback, initial)) = perry_input::ArrayVisit::from_hir(e) {
             let list = self.expr(receiver)?;
             let callable = self.expr(callback)?;
@@ -1119,6 +1249,7 @@ impl<'a, 'h> Input<'a, 'h> {
         }
         let run = |op, x| Expression::Run(op, x, None, None);
         let op = match e {
+            Expr::This if self.receiver => return Ok(0),
             Expr::Await(inner, _) => {
                 let result = self.expr(inner)?;
                 return Ok(self.body.resume(result, Suspension::Await(self.handler)));
@@ -1130,14 +1261,7 @@ impl<'a, 'h> Input<'a, 'h> {
                     .ok_or_else(|| Diagnostic::internal("missing function reference"))?;
                 self.types
                     .func(crate::engine::types::FuncIdentity::Static(template));
-                let local = self.body.register();
-                self.body.links.push(Link {
-                    address: self.index.module_slot(ModuleBinding::Function(template))?,
-                    local,
-                    read: true,
-                    write: false,
-                });
-                return Ok(local);
+                return self.module_value(ModuleBinding::Function(template));
             }
             Expr::Closure {
                 params,
@@ -1150,6 +1274,7 @@ impl<'a, 'h> Input<'a, 'h> {
             } => {
                 return self.closure(
                     Definition {
+                        receiver: false,
                         asynchronous: *is_async,
                         name: "<closure>",
                         width: None,
@@ -1373,6 +1498,57 @@ impl<'a, 'h> Input<'a, 'h> {
             {
                 run(JsonStringify, self.expr(x)?)
             }
+            Expr::ReflectApply {
+                func,
+                this_arg,
+                args,
+            } if matches!(&**args, Expr::Array(..)) => {
+                let Expr::Array(items, _) = &**args else {
+                    unreachable!()
+                };
+                let op = perry_input::prototype_call(func);
+                let callback = if op.is_none() {
+                    Some(self.expr(func)?)
+                } else {
+                    None
+                };
+                let this = self.expr(this_arg)?;
+                let mut operands = Vec::with_capacity(items.len() + 1);
+                operands.extend(callback);
+                for arg in items {
+                    operands.push(self.expr(arg)?);
+                }
+                match op {
+                    Some(op) => run(op, this),
+                    None => return Ok(self.body.callback(operands, None, self.handler)),
+                }
+            }
+            Expr::InstanceOf {
+                expr,
+                ty,
+                ty_expr: None,
+                ..
+            } => {
+                let v = self.expr(expr)?;
+                let name = self.literal(&Expr::String(ty.clone().into()))?;
+                Expression::Run(InstanceOf, v, Some(name), None)
+            }
+            Expr::WellKnownSymbol(_) | Expr::SymbolFor(_) => {
+                let registered = matches!(e, Expr::SymbolFor(_));
+                self.index.symbols[usize::from(registered)] = true;
+                let registry = self.module_value(ModuleBinding::Symbols(registered))?;
+                let key = match e {
+                    Expr::SymbolFor(x) => self.expr(x)?,
+                    Expr::WellKnownSymbol(name) => {
+                        self.literal(&Expr::String(format!("Symbol.{name}").into()))?
+                    }
+                    _ => unreachable!(),
+                };
+                Expression::Run(InternSymbol(registered), registry, Some(key), None)
+            }
+            Expr::SymbolNew(x) => run(NewSymbol, self.optional(x.as_deref())?),
+            Expr::SymbolKeyFor(x) => run(SymbolKey, self.expr(x)?),
+            Expr::SymbolDescription(x) => run(Description, self.expr(x)?),
             Expr::ArrayIsArray(x) => run(ArrayIsArray, self.expr(x)?),
             Expr::Void(x) => {
                 self.expr(x)?;

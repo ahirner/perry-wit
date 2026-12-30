@@ -36,7 +36,7 @@ spec fn expansion(t:&TypeTable,p:Seq<Ty>,start:nat,n:nat)->Tree decreases n {
         let k=t.form(x);
         let kids=children(t,x);
         let e=if k is Union {prev}
-            else if k is Fixed || k is Indexed || k is WitCarrier || k is Promise {prev.push(Effect::Allocate(id,x))}
+            else if k is Fixed || k is Indexed || k is Native || k is Promise {prev.push(Effect::Allocate(id,x))}
             else {prev.push(Effect::Literal(id,Value{ty:x,origin:if k is Dynamic || k is Open {Provenance::Open} else {Provenance::Scalar}}))};
         descend((xs,e),id,kids,kids.len())
     }
@@ -52,7 +52,7 @@ spec fn overflow(t:&TypeTable,p:Seq<Ty>,first:nat,reserved:nat)->bool {
 }
 impl Summary {
     pub(super) open spec fn incoming(self)->Seq<Effect> {
-        self.effects@.take(if self.block<=self.effects@.len() {self.block as int} else {self.effects@.len() as int})
+        self.effects@.take(if self.entry<=self.effects@.len() {self.entry as int} else {self.effects@.len() as int})
     }
     pub(super) open spec fn blank(self)->bool {self.requests@.len()==0 && self.effects@.len()==0 && self.calls@.len()==0}
     pub(super) closed spec fn external(self,t:&TypeTable,c:Contract,wait:bool)->bool {

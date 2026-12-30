@@ -58,6 +58,19 @@ pub enum Stream {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Routine {
+    CollectionSlot,
+    SetCollectionSlot,
+    HasBrand,
+    InstanceOf,
+    Iterator(u32),
+    ObjectString,
+    NewSymbol,
+    InternSymbol(bool),
+    Description,
+    SymbolKey,
+    RequireObject,
+    RetireEntry,
+    MatchingArrays,
     Number,
     Boolean,
     String,

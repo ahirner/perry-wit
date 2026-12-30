@@ -86,7 +86,7 @@ impl TypeTable {
             match self.form(Ty(r.unwrap())) {
                 TyKind::Fixed(shape)=>stored==Storage::Fixed(shape),
                 TyKind::Promise(t,e)=>stored==Storage::Promise(t,e),
-                TyKind::WitCarrier(h)=>stored==Storage::Typed(h),
+                TyKind::Native(h)=>stored==Storage::Typed(h),
                 TyKind::Regex(_)=>stored==Storage::Typed(m.regex),
                 TyKind::BoxedReason=>stored==Storage::Typed(m.exception),
                 _=>stored==Storage::Typed(m.dynamic),

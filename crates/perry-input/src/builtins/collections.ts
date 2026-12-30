@@ -37,7 +37,7 @@ export function mapForEach<F, S>(this: unknown, callback: F, self: S): void {
   if (!json_has_brand(this, "Map")) { return incompatibleCollection(this, "Map.prototype.forEach"); }
   const visit = callable(callback);
   if (instanceOf(this, "Map")) {
-    for (const [k, v] of this) { Reflect.apply(visit, self, [v, k, this]); }
+    for (const pair of this) { Reflect.apply(visit, self, [pair[1], pair[0], this]); }
     return;
   }
   const cursor = makeIterator(this, "MapEntries");

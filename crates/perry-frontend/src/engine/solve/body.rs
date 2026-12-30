@@ -1,21 +1,20 @@
 use super::{LocalId, TemplateId, Ty, Value, member::Member};
 use crate::engine::relation::{Place, Register};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Receiver {
     Array,
     Native(Ty),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+#[cfg_attr(not(verus_keep_ghost), derive(Clone))]
+#[derive(Debug)]
 pub(super) enum Callee {
     Direct(TemplateId),
     Callback,
     Member {
-        receiver: Receiver,
-        builtin: TemplateId,
+        builtins: std::rc::Rc<Vec<(Receiver, TemplateId)>>,
         property: TemplateId,
     },
 }
@@ -113,6 +112,8 @@ pub(super) struct Summary {
     pub(super) environment: Vec<Capture>,
     pub(super) links: Vec<Link>,
     pub(super) block: usize,
+    /// Effects supplied by the caller before control reaches the body.
+    pub(super) entry: usize,
     pub(super) bindings: Vec<super::bindings::Binding>,
     pub(super) contract: Option<super::root::Contract>,
     pub(super) requests: Vec<Ty>,

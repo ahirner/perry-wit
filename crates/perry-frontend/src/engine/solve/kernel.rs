@@ -345,8 +345,8 @@ impl Kernel {
         let body = &code[here.index()];
         let c = &body.calls[j];
         let site = c;
-        let template = match c.callee {
-            super::body::Callee::Direct(id) => id,
+        let template = match &c.callee {
+            super::body::Callee::Direct(id) => *id,
             target => {
                 let slot = owner.local(site.arguments[0]);
                 self.rows

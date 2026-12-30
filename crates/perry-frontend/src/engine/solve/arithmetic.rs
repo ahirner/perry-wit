@@ -21,6 +21,7 @@ pub(super) enum Expression {
     Magnitude(crate::TypeName),
     Position,
     Registry,
+    CollectionEntry([Register; 4]),
     DateNow,
     Run(
         perry_input::Routine,
@@ -125,19 +126,20 @@ pub(super) fn result_of(op: perry_input::Routine) -> Value {
     use perry_input::Routine::*;
     match op {
         Number | CharCodeAt | IndexOf | ParseFloat | ParseInt => Value::scalar(Ty::NUMBER),
-        HeaderHas | StartsWith | EndsWith | Includes | Boolean | ArrayIsArray => {
-            Value::scalar(Ty::BOOLEAN)
-        }
+        InstanceOf | HasBrand | MatchingArrays | HeaderHas | StartsWith | EndsWith | Includes
+        | Boolean | ArrayIsArray => Value::scalar(Ty::BOOLEAN),
         BigInt => Value::scalar(Ty::BIGINT),
-        HeaderGet | PropertyKey | OwnNames | OwnSymbols | OwnDescriptor | GetPrototype
+        NewSymbol | InternSymbol(_) | Description | SymbolKey | Iterator(_) | CollectionSlot
+        | HeaderGet | PropertyKey | OwnNames | OwnSymbols | OwnDescriptor | GetPrototype
         | DefineProperty | InstallPrototypes | NewError | JsonParse | ObjectCreate | ObjectKeys
         | ForInKeys => Value::dynamic(Provenance::Open),
-        HeaderSet | HeaderAppend | HeaderDelete | Define | CopyProperties => {
-            Value::scalar(Ty::VOID)
-        }
+        RequireObject | RetireEntry | SetCollectionSlot | HeaderSet | HeaderAppend
+        | HeaderDelete | Define | CopyProperties => Value::scalar(Ty::VOID),
         Join => Value::scalar(Ty::STRING),
         JsonStringify => Value::scalar(Ty::DYNAMIC),
-        String | Template | TypeOf | Upper | Lower | Trim | TrimStart | TrimEnd | CharAt
-        | Repeat | Slice | Substring | FromCodePoint | FromCharCode => Value::scalar(Ty::STRING),
+        ObjectString | String | Template | TypeOf | Upper | Lower | Trim | TrimStart | TrimEnd
+        | CharAt | Repeat | Slice | Substring | FromCodePoint | FromCharCode => {
+            Value::scalar(Ty::STRING)
+        }
     }
 }

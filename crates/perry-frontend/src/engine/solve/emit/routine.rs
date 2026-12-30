@@ -19,7 +19,73 @@ impl Code<'_> {
             Some(val) => self.number(ctx, val),
             None => self.literal(ctx, default),
         };
+        let missing = || perry_wit_diagnostics::Diagnostic::internal("missing intrinsic argument");
         Ok(Some(match op {
+            MatchingArrays => self.flag(
+                ctx,
+                t.deref(ctx).is::<mir::ArrayType>()
+                    && y.into_iter().chain(z).all(|v| v.get_type(ctx) == t),
+            ),
+            RequireObject => {
+                let obj = self.json(ctx, x);
+                self.effect(ctx, I::JsonRequireCoercible, vec![obj]);
+                return Ok(None);
+            }
+            InternSymbol(registered) => {
+                let key = self.json(ctx, y.ok_or_else(missing)?);
+                let brand = self.flag(ctx, registered);
+                self.service(ctx, I::SymbolIntern, vec![x, key, brand])
+            }
+            NewSymbol | SymbolKey | Description => {
+                let obj = self.json(ctx, x);
+                let operation = match op {
+                    NewSymbol => I::SymbolNew,
+                    SymbolKey => I::SymbolKeyFor,
+                    _ => I::SymbolDescription,
+                };
+                let result = self.service(ctx, operation, vec![obj]);
+                self.json(ctx, result)
+            }
+            ObjectString => {
+                let receiver = self.json(ctx, x);
+                self.service(ctx, I::JsonObjectToString, vec![receiver])
+            }
+            Iterator(id) => {
+                let receiver = self.json(ctx, x);
+                let kind = put(
+                    self.block,
+                    mir::integer_constant(ctx, 32, u64::from(id)),
+                    ctx,
+                );
+                self.service(ctx, I::JsonIterNew, vec![receiver, kind])
+            }
+            HasBrand | InstanceOf => {
+                let receiver = self.json(ctx, x);
+                let name = self.display(ctx, y.ok_or_else(missing)?);
+                self.service(
+                    ctx,
+                    if matches!(op, HasBrand) {
+                        I::JsonHasBrand
+                    } else {
+                        I::JsonInstanceOf
+                    },
+                    vec![receiver, name],
+                )
+            }
+            CollectionSlot | SetCollectionSlot | RetireEntry => {
+                let receiver = self.json(ctx, x);
+                if matches!(op, RetireEntry) {
+                    self.effect(ctx, I::RetireCollectionEntry, vec![receiver]);
+                    return Ok(None);
+                }
+                let index = numeric(ctx, y, 0.0);
+                if matches!(op, SetCollectionSlot) {
+                    let value = self.json(ctx, z.ok_or_else(missing)?);
+                    self.effect(ctx, I::SetCollectionSlot, vec![receiver, index, value]);
+                    return Ok(None);
+                }
+                self.service(ctx, I::CollectionSlot, vec![receiver, index])
+            }
             HeaderGet | HeaderHas | HeaderSet | HeaderAppend | HeaderDelete => {
                 let text = |ctx: &mut Context, v: Option<Value>| match v {
                     Some(v) => self.display(ctx, v),

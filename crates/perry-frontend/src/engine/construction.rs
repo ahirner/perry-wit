@@ -148,67 +148,65 @@ impl Product<'_> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Body {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(b).valid(t,m),
-        id is Some ==> (forall |i:int,k:Child| #[trigger] needs(*self,m,i,k) ==> available(old(b).local@,m,k)),
-        ensures out is Ok ==> old(b).stable(*final(b),t,m),out matches Ok(h) ==> built::<I>(t,*self,if id is Some{Some(m)}else{None},id,h) &&
-            (self matches Body::Values(ts,_) && ts@.len()==0 ==> old(b).binds(id,h)),decreases depth,5int))]
-    fn build<I: Interner>(
-        &self,
-        t: &TypeTable,
-        m: &Recipes,
-        id: Option<Child>,
-        b: &mut Pool<I>,
-        depth: u64,
-    ) -> Result<TypeHandle, I::Error> {
-        let links = if id.is_some() { Some(m) } else { None };
-        let c = match self {
-            Self::List(c) | Self::Promise(c) => {
-                let edge = Edge::of(c, links);
-                proof_decl! {assert(edge matches Edge::Allocation(k) ==> needs(*self,m,0,k));}
-                let h = b.resolve(t, m, edge, depth)?;
-                if matches!(self, Self::List(_)) {
-                    Constructor::List(absence_payload(t, h))
-                } else {
-                    Constructor::Promise(h)
-                }
+#[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(b).valid(t,m),
+    id is Some ==> (forall |i:int,k:Child| #[trigger] needs(*body,m,i,k) ==> available(old(b).local@,m,k)),
+    ensures out is Ok ==> old(b).stable(*final(b),t,m),out matches Ok(h) ==> built::<I>(t,*body,if id is Some{Some(m)}else{None},id,h) &&
+        (body matches Body::Values(ts,_) && ts@.len()==0 ==> old(b).binds(id,h)),decreases depth,5int))]
+fn assemble<I: Interner>(
+    body: &Body,
+    t: &TypeTable,
+    m: &Recipes,
+    id: Option<Child>,
+    b: &mut Pool<I>,
+    depth: u64,
+) -> Result<TypeHandle, I::Error> {
+    let links = if id.is_some() { Some(m) } else { None };
+    let c = match body {
+        Body::List(c) | Body::Promise(c) => {
+            let edge = Edge::of(c, links);
+            proof_decl! {assert(edge matches Edge::Allocation(k) ==> needs(*body,m,0,k));}
+            let h = b.resolve(t, m, edge, depth)?;
+            if matches!(body, Body::List(_)) {
+                Constructor::List(absence_payload(t, h))
+            } else {
+                Constructor::Promise(h)
             }
-            Self::Cases(cases) => {
-                let mut variants = Vec::with_capacity(cases.len());
-                #[cfg_attr(verus_keep_ghost,verus_spec(invariant old(b).stable(*b,t,m),variants@.len()==i,branches::<I>(t,cases@,variants@)))]
-                for i in 0..cases.len() {
-                    let (name, payload) = cases[i];
-                    let ty = match payload {
-                        Some(x) => Some(b.resolve(t, m, Edge::Type(x), depth)?),
-                        None => None,
-                    };
-                    variants.push((name, ty));
-                }
-                Constructor::Cases(variants)
+        }
+        Body::Cases(cases) => {
+            let mut variants = Vec::with_capacity(cases.len());
+            #[cfg_attr(verus_keep_ghost,verus_spec(invariant old(b).stable(*b,t,m),variants@.len()==i,branches::<I>(t,cases@,variants@)))]
+            for i in 0..cases.len() {
+                let (name, payload) = cases[i];
+                let ty = match payload {
+                    Some(x) => Some(b.resolve(t, m, Edge::Type(x), depth)?),
+                    None => None,
+                };
+                variants.push((name, ty));
             }
-            Self::Values(tags, row) => {
-                let fields = Product::Joined(row, links);
-                proof_decl! {
-                    assert forall |i:int,k:Child| 0<=i<row.width() && #[trigger] follows(row.fields@[i].profile(),Some(m),k)
-                       && id is Some implies available(b.local@,m,k) by {assert(needs(*self,m,i,k));}
-                    assert(fields.supplied(b.local@,m));
-                }
-                if tags.is_empty() {
-                    return fields.build(t, m, id, b, depth);
-                }
-                let mut variants = Vec::with_capacity(tags.len());
-                #[cfg_attr(verus_keep_ghost,verus_spec(invariant old(b).stable(*b,t,m),variants@.len()==i,tags_match(t,tags@,variants@,i as int)))]
-                for i in 0..tags.len() {
-                    variants.push(t.primitive(tags[i]));
-                }
-                if row.rows > 0 {
-                    variants.push(fields.build(t, m, None, b, depth)?);
-                }
-                Constructor::Values(variants)
+            Constructor::Cases(variants)
+        }
+        Body::Values(tags, row) => {
+            let fields = Product::Joined(row, links);
+            proof_decl! {
+                assert forall |i:int,k:Child| 0<=i<row.width() && #[trigger] follows(row.fields@[i].profile(),Some(m),k)
+                   && id is Some implies available(b.local@,m,k) by {assert(needs(*body,m,i,k));}
+                assert(fields.supplied(b.local@,m));
             }
-        };
-        b.raw.put(t, c)
-    }
+            if tags.is_empty() {
+                return fields.build(t, m, id, b, depth);
+            }
+            let mut variants = Vec::with_capacity(tags.len());
+            #[cfg_attr(verus_keep_ghost,verus_spec(invariant old(b).stable(*b,t,m),variants@.len()==i,tags_match(t,tags@,variants@,i as int)))]
+            for i in 0..tags.len() {
+                variants.push(t.primitive(tags[i]));
+            }
+            if row.rows > 0 {
+                variants.push(fields.build(t, m, None, b, depth)?);
+            }
+            Constructor::Values(variants)
+        }
+    };
+    b.raw.put(t, c)
 }
 
 type Address = ((u32, u32), u64);
@@ -372,7 +370,7 @@ impl<I: Interner> Pool<I> {
                 let x = self.resolve(t, m, Edge::Type(*value), depth)?;
                 self.raw.put(t, Constructor::Promise(x))?
             }
-            Storage::Composite(body, _) => body.build(t, m, None, self, depth)?,
+            Storage::Composite(body, _) => assemble(body, t, m, None, self, depth)?,
         };
         if let Some(k) = key {
             self.known.insert(k, h);
@@ -433,7 +431,7 @@ impl<I: Interner> Pool<I> {
             };
             if finish {
                 proof_decl! {assert(stack[stack.len()-1]==(id,true));}
-                let h = b.build(t, m, Some(id), self, u32::MAX as u64 + 1)?;
+                let h = assemble(b, t, m, Some(id), self, u32::MAX as u64 + 1)?;
                 self.local.insert(k, Visit::Done(h));
             } else if let Some(status) = self.local.get(&k) {
                 if matches!(status, Visit::Active) {

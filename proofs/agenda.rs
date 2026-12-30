@@ -35,6 +35,7 @@ spec fn domain(e:Expression,x:TyKind,y:TyKind)->Datum {
     match e {
         DateNow|Position|Math(..)|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)=>number,
         Registry=>Datum::Value(Value::dynamic(Provenance::Open)),
+        CollectionEntry(..)=>Datum::Value(Value::dynamic(Provenance::Open)),
         Run(op,..)=>Datum::Value(crate::arithmetic::result_of(op)),
         Inspect(_)=>Datum::Value(Value::scalar(Ty::STRING)),
         Print(..)=>Datum::Value(Value::scalar(Ty::VOID)),
@@ -55,7 +56,7 @@ spec fn inputs(e:Expression,b:InstanceId,z:Facts,x:Value,y:Value)->bool {
     match e {
         Expression::Inspect(r)|Expression::Print(_,r)|Expression::Unary(_,r)|Expression::Update(_,r,_)|Expression::Narrow(_,r)=>v(r,x),
         Expression::Binary(_,r,s)|Expression::Imul(r,s)|Expression::Compare(_,r,s)=>v(r,x) && v(s,y),
-        Expression::Run(..)=>true,
+        Expression::Run(..)|Expression::CollectionEntry(..)=>true,
         Expression::Math(_,a,b)=>(a matches Some(r) ==> v(r,x)) && (b matches Some(s) ==> v(s,y)),
         Expression::DateNow|Expression::Registry|Expression::Position|Expression::Magnitude(_)=>true,
     }
@@ -133,6 +134,7 @@ impl Effect {
             Effect::Compute(e,r)=>r<n && match e {
                 Expression::Inspect(x)|Expression::Print(_,x)|Expression::Unary(_,x)|Expression::Narrow(_,x)=>x<n,
                 Expression::Update(_,x,y)|Expression::Binary(_,x,y)|Expression::Imul(x,y)|Expression::Compare(_,x,y)=>x<n && y<n,
+                Expression::CollectionEntry(v)=>forall |j:int| 0<=j<4 ==> #[trigger] v[j]<n,
                 Expression::Run(_,r,x,y)=>r<n && (x matches Some(i) ==> i<n) && (y matches Some(i) ==> i<n),
                 Expression::Math(_,a,b)=>(a matches Some(r) ==> r<n) && (b matches Some(s) ==> s<n),
                 Expression::DateNow|Expression::Registry|Expression::Position|Expression::Magnitude(_)=>true,

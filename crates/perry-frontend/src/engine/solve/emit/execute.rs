@@ -54,10 +54,10 @@ fn invoke(
     functions: &Symbols,
 ) -> Result<()> {
     flow.check_handler(call.call.site.handler)?;
-    if call.call.body.rest.is_some() {
-        unimplemented!("collect remaining arguments")
-    }
-    let mut args = Vec::with_capacity(call.call.arity());
+    let fixed = call.call.body.arity as usize;
+    let rest = call.call.body.rest;
+    let mut args = Vec::with_capacity(fixed + usize::from(rest.is_some()));
+    let mut items = Vec::with_capacity(call.call.arity() - fixed);
     for i in 0..call.call.arity() {
         let a = call.argument(ctx, i);
         let x = match a.actual {
@@ -68,7 +68,19 @@ fn invoke(
             Actual::Omitted => value::absent(block, ctx, mir::Absent::Undefined, a.target),
             Actual::Spread(..) => unimplemented!("consume argument sequence"),
         };
-        args.push(x);
+        if i < fixed {
+            args.push(x);
+        } else {
+            items.push(x);
+        }
+    }
+    if rest.is_some() {
+        let code = super::scalar::Code {
+            block,
+            types: call.types.registers(),
+        };
+        let storage = call.callee.registers[fixed].site.storage;
+        args.push(super::access::list(code, ctx, storage, items)?);
     }
     let result = call.receive(CallSite {
         block,
@@ -109,7 +121,7 @@ pub(super) fn body(
     let count = if adapter {
         summary.calls[0].arguments.len()
     } else {
-        summary.arity as usize
+        summary.arity as usize + usize::from(summary.rest.is_some())
     };
     for i in 0..count {
         let r = if adapter {
@@ -130,7 +142,7 @@ pub(super) fn body(
     }
     let mut steps = Instructions::new(dispatch, plan.owner);
     super::closures::open(block, ctx, &mut regs, plan, summary, &steps)?;
-    if adapter {
+    if adapter || summary.rest.is_some() {
         boundary.prepare(block, ctx, steps.inputs(), |ctx, r| {
             regs.read(block, ctx, r)
         })?;
@@ -360,10 +372,33 @@ pub(super) fn body(
                         function,
                     )?,
                     Allocation::Array => super::access::allocate(code, ctx, t)?,
-                    Allocation::Witness(crate::engine::types::TyKind::WitCarrier(h))
+                    Allocation::Witness(crate::engine::types::TyKind::Native(h))
                         if h == mir::HeadersType::get(ctx).into() =>
                     {
                         let v = code.service(ctx, mir::Intrinsic::HeadersNew, vec![]);
+                        code.adapt(ctx, v, t)?
+                    }
+                    Allocation::Witness(crate::engine::types::TyKind::Native(h)) => {
+                        let record = mir::typed::<mir::RecordType>(ctx, h)
+                            .filter(|ty| {
+                                matches!(
+                                    ty.deref(ctx).kind(),
+                                    mir::RecordKind::Iterable(
+                                        mir::iteration::IterableRecord::Collection(_)
+                                    )
+                                )
+                            })
+                            .ok_or_else(|| {
+                                Diagnostic::unsupported("unsupported native allocation")
+                            })?;
+                        let entries = record.deref(ctx).fields().to_diag(ctx)?[0].1;
+                        let empty = super::access::allocate(code, ctx, entries)?;
+                        let zero = code.literal(ctx, 0.0);
+                        let v = value::put(
+                            code.block,
+                            mir::AllocOp::new(ctx, record, vec![empty, zero, zero, zero]),
+                            ctx,
+                        );
                         code.adapt(ctx, v, t)?
                     }
                     Allocation::Witness(kind) => {

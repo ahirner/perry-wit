@@ -258,6 +258,13 @@ impl SourceModule<'_> {
 }
 
 impl Bodies {
+    pub fn script(&self, name: &str) -> Option<FuncId> {
+        self.functions
+            .iter()
+            .find(|f| crate::source::runtime_member(&f.name) == Some(name))
+            .map(|f| f.id)
+    }
+
     pub fn integer(&self, t: &Type) -> Option<Integer> {
         match t {
             Type::Named(n) => self.integers.get(n).copied(),

@@ -43,3 +43,8 @@ impl FreshNames {
         }
     }
 }
+
+/// The source name of a binding in the flattened runtime module.
+pub(crate) fn runtime_member(name: &str) -> Option<&str> {
+    name.strip_prefix(MODULE_PREFIX)?.strip_prefix("0_")
+}

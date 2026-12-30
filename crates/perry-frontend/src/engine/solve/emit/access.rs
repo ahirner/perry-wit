@@ -27,12 +27,32 @@ use pliron::{
 };
 
 pub(super) fn allocate(code: Code<'_>, ctx: &mut Context, t: TypeHandle) -> Result<Value> {
+    list(code, ctx, t, Vec::new())
+}
+
+pub(super) fn list(
+    code: Code<'_>,
+    ctx: &mut Context,
+    t: TypeHandle,
+    mut items: Vec<Value>,
+) -> Result<Value> {
     let out = if t == code.types.dynamic {
         let empty = put(code.block, mir::ArrayNewOp::new(ctx, t, vec![]), ctx);
-        code.service(ctx, mir::Intrinsic::JsonArrayConstruct, vec![empty])
+        let result = code.service(ctx, mir::Intrinsic::JsonArrayConstruct, vec![empty]);
+        if !items.is_empty() {
+            for x in &mut items {
+                *x = code.json(ctx, *x);
+            }
+            let values = put(code.block, mir::ArrayNewOp::new(ctx, t, items), ctx);
+            code.service(ctx, mir::Intrinsic::JsonArrayPush, vec![result, values]);
+        }
+        result
     } else {
         let ty = element(ctx, t)?;
-        put(code.block, mir::ArrayNewOp::new(ctx, ty, vec![]), ctx)
+        for x in &mut items {
+            *x = code.adapt(ctx, *x, ty)?;
+        }
+        put(code.block, mir::ArrayNewOp::new(ctx, ty, items), ctx)
     };
     checked(ctx, out, t)
 }

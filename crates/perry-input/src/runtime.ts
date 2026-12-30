@@ -1172,8 +1172,9 @@ function checkFrom<F>(map: F): void {
 /** Node's TypeError for a call of `value`, which is not a function. */
 function notFunction<T>(value: T): TypeError {
   const kind = typeof value;
-  const display = kind === "string" ? '"' + value + '"' : text(value, []);
-  return new TypeError(kind + (isObject(value) || kind === "symbol" ? "" : " " + display) + " is not a function");
+  if (isObject(value) || kind === "symbol") { return new TypeError(kind + " is not a function"); }
+  const display = kind === "string" ? '"' + value + '"' : String(value);
+  return new TypeError(kind + " " + display + " is not a function");
 }
 
 /**

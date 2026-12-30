@@ -6,6 +6,8 @@ mod intrinsics;
 mod operation;
 pub use operation::{Math, Routine, Stream};
 mod modules;
+pub use intrinsics::{Helper, collection_script, helper, prototype_call, required_object};
+pub use source::constructors::{Constructor, collection};
 pub mod sdk;
 mod source;
 mod source_files;

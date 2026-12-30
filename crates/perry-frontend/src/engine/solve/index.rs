@@ -147,33 +147,39 @@ impl Evidence {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==self.callable(t,c)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==self.callable(t,*c)))]
     pub(super) fn template(
         self,
         t: &TypeTable,
-        c: super::body::Callee,
+        c: &super::body::Callee,
     ) -> Option<super::TemplateId> {
         use super::body::Callee;
         use crate::engine::types::FuncIdentity;
         let Self::One(v) = self else { return None };
         let kind = t.kind(v.ty);
         match c {
-            Callee::Direct(t) => return Some(t),
-            Callee::Member {
-                receiver,
-                builtin,
-                property,
-            } => {
+            Callee::Direct(t) => return Some(*t),
+            Callee::Member { builtins, property } => {
                 use super::body::Receiver;
-                let matches = match receiver {
-                    Receiver::Array => matches!(
-                        kind,
-                        TyKind::ListLiteral
-                            | TyKind::Fixed(Aggregate::Array(_) | Aggregate::Tuple(_))
-                    ),
-                    Receiver::Native(ty) => v.ty == ty,
+                let key = match kind {
+                    TyKind::ListLiteral
+                    | TyKind::Fixed(Aggregate::Array(_) | Aggregate::Tuple(_)) => Receiver::Array,
+                    _ => Receiver::Native(v.ty),
                 };
-                return Some(if matches { builtin } else { property });
+                let at = builtins.iter().position(
+                    #[cfg_attr(verus_keep_ghost, verus_spec(yes=>ensures yes==(arm.0==key)))]
+                    |arm: &(Receiver, super::TemplateId)| -> bool { arm.0 == key },
+                );
+                proof_decl! {
+                    let ghost keys=builtins@.map_values(|p:(Receiver,super::TemplateId)| p.0);
+                    keys.index_of_first_ensures(key);
+                    if let Some(i)=at {assert(keys[i as int]==key);}
+                    assert(match at {Some(i)=>keys.index_of_first(key)==Some(i as int),None=>keys.index_of_first(key)==None});
+                }
+                return Some(match at {
+                    Some(i) => builtins[i].1,
+                    None => *property,
+                });
             }
             Callee::Callback => {}
         }

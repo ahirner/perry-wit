@@ -107,8 +107,19 @@ impl TypeTable {
     pub(crate) fn array(&mut self, element: Ty) -> Ty {
         self.intern_kind(TyKind::Fixed(Aggregate::Array(element)))
     }
+    pub(crate) fn collection(
+        &mut self,
+        ctx: &Context,
+        kind: perry_mir::iteration::CollectionKind,
+    ) -> perry_wit_diagnostics::Result<Ty> {
+        let handle = perry_mir::collection_type(ctx, kind, self.registers()).map_err(|error| {
+            perry_wit_diagnostics::Diagnostic::internal_from("invalid collection layout", &error)
+        })?;
+        Ok(self.intern_kind(TyKind::Native(handle.into())))
+    }
+
     pub(crate) fn headers(&mut self, ctx: &pliron::context::Context) -> Ty {
-        self.intern_kind(TyKind::WitCarrier(perry_mir::HeadersType::get(ctx).into()))
+        self.intern_kind(TyKind::Native(perry_mir::HeadersType::get(ctx).into()))
     }
     pub(crate) fn list_literal(&mut self) -> Ty {
         self.intern_kind(TyKind::ListLiteral)

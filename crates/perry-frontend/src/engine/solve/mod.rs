@@ -126,17 +126,18 @@ fn order(code: &[body::Summary]) -> Vec<usize> {
     let calls: Vec<Vec<_>> = code
         .iter()
         .map(|b| {
-            b.calls
-                .iter()
-                .flat_map(|c| match c.callee {
-                    body::Callee::Direct(t) => [Some(t.index()), None],
-                    body::Callee::Member {
-                        builtin, property, ..
-                    } => [Some(builtin.index()), Some(property.index())],
-                    body::Callee::Callback => [None, None],
-                })
-                .flatten()
-                .collect()
+            let mut successors = Vec::new();
+            for c in &b.calls {
+                match &c.callee {
+                    body::Callee::Direct(t) => successors.push(t.index()),
+                    body::Callee::Member { builtins, property } => {
+                        successors.extend(builtins.iter().map(|(_, t)| t.index()));
+                        successors.push(property.index());
+                    }
+                    body::Callee::Callback => {}
+                }
+            }
+            successors
         })
         .collect();
     let mut groups = vec![0; code.len()];

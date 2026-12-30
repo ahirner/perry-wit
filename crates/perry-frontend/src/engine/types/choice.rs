@@ -120,7 +120,7 @@ impl TypeTable {
                 },
                 (_, Some(i)) => match self.kind(Ty::from_refinement(i)) {
                     TyKind::Promise(value, reason) => Storage::Promise(value, reason),
-                    TyKind::WitCarrier(h) => Storage::Typed(h),
+                    TyKind::Native(h) => Storage::Typed(h),
                     TyKind::Regex(_) => Storage::Typed(types.regex),
                     TyKind::BoxedReason => Storage::Typed(types.exception),
                     TyKind::Fixed(shape) => Storage::Fixed(shape),

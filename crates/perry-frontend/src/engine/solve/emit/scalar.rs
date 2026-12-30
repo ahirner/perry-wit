@@ -277,6 +277,16 @@ impl Code<'_> {
                 let wrapped = self.cast(ctx, x, width);
                 self.cast(ctx, wrapped, calc.result)
             }
+            CollectionEntry([receiver, key, val, seq]) => {
+                let mut inputs = Vec::with_capacity(4);
+                for i in [receiver, key, val] {
+                    let v = read(ctx, i)?;
+                    inputs.push(self.json(ctx, v));
+                }
+                let n = read(ctx, seq)?;
+                inputs.push(self.number(ctx, n));
+                self.service(ctx, I::NewCollectionEntry, inputs)
+            }
             Run(op, r, a, b) => {
                 let x = read(ctx, r)?;
                 let y = a.map(|i| read(ctx, i)).transpose()?;

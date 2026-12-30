@@ -1016,7 +1016,48 @@ impl<'h> PromiseOperation<'h> {
 }
 
 #[derive(Clone, Copy)]
+pub enum Helper {
+    ObjectReceiver,
+    Number,
+    Operation(crate::Routine),
+    NewEntry,
+    Iterator,
+    Layouts,
+}
+
+pub fn helper(name: &str) -> Option<Helper> {
+    use crate::Routine::*;
+    Some(match crate::source::runtime_member(name)? {
+        "objectThis" => Helper::ObjectReceiver,
+        "toNumber" => Helper::Number,
+        "matchingArrayLayouts" => Helper::Layouts,
+        "collection_slot" => Helper::Operation(CollectionSlot),
+        "set_collection_slot" => Helper::Operation(SetCollectionSlot),
+        "json_has_brand" => Helper::Operation(HasBrand),
+        "instanceOf" => Helper::Operation(InstanceOf),
+        "makeIterator" => Helper::Iterator,
+        "new_collection_entry" => Helper::NewEntry,
+        "retire_collection_entry" => Helper::Operation(RetireEntry),
+        _ => return None,
+    })
+}
+
+pub fn collection_script(
+    kind: perry_mir::iteration::CollectionKind,
+    name: &str,
+) -> Option<&'static str> {
+    use perry_mir::iteration::CollectionKind::*;
+    let home = match kind {
+        Map => MapPrototype,
+        Set => SetPrototype,
+    };
+    script_member(&[home], Name(name))
+}
+
+#[derive(Clone, Copy)]
 pub enum Method<'h> {
+    Collection(&'h str, &'h perry_hir::ir::Expr),
+    Array(&'static str, &'h str, &'h perry_hir::ir::Expr),
     Headers(crate::Routine, &'h str, &'h perry_hir::ir::Expr),
     Visit(ArrayVisit, &'h str, &'h perry_hir::ir::Expr),
     Text(crate::Routine, &'h perry_hir::ir::Expr),
@@ -1063,6 +1104,9 @@ pub fn method(callee: &perry_hir::ir::Expr) -> Option<Method<'_>> {
             if let Some(method) = headers {
                 return Some(Method::Headers(method, key, obj));
             }
+            if matches!(key, "add" | "clear") {
+                return Some(Method::Collection(key, obj));
+            }
             Method::Text(
                 match key {
                     "join" => Join,
@@ -1080,11 +1124,50 @@ pub fn method(callee: &perry_hir::ir::Expr) -> Option<Method<'_>> {
                     "repeat" => Repeat,
                     "slice" => Slice,
                     "substring" => Substring,
-                    _ => return None,
+                    _ => {
+                        return script_member(&[ArrayPrototype], Name(key))
+                            .map(|script| Method::Array(script, key, obj));
+                    }
                 },
                 obj,
             )
         }
         _ => return None,
     })
+}
+
+pub fn prototype_call(callee: &perry_hir::ir::Expr) -> Option<crate::Routine> {
+    use perry_hir::ir::Expr;
+    fn get(e: &Expr) -> Option<(&Expr, &str)> {
+        match e {
+            Expr::PropertyGet {
+                object, property, ..
+            } => Some((object.as_ref(), property.as_str())),
+            _ => None,
+        }
+    }
+    let (parent, method) = get(callee)?;
+    let (class, "prototype") = get(parent)? else {
+        return None;
+    };
+    let (Expr::GlobalGet(0), name) = get(class)? else {
+        return None;
+    };
+    match (name, method) {
+        ("Object", "toString") => Some(crate::Routine::ObjectString),
+        _ => None,
+    }
+}
+
+pub fn required_object(e: &perry_hir::ir::Expr) -> Option<&perry_hir::ir::Expr> {
+    match e {
+        perry_hir::ir::Expr::NativeMethodCall {
+            module,
+            object: None,
+            method,
+            args,
+            ..
+        } if module == "__perry_runtime" && method == "requireObjectCoercible" => args.first(),
+        _ => None,
+    }
 }

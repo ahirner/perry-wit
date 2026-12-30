@@ -31,6 +31,9 @@ impl Fact {
                 Self::Publish(out, Datum::Value(Value::scalar(Ty::NUMBER)))
             }
             Registry => Self::Publish(out, Datum::Value(Value::dynamic(Provenance::Open))),
+            CollectionEntry(..) => {
+                Self::Publish(out, Datum::Value(Value::dynamic(Provenance::Open)))
+            }
             Run(op, ..) => Self::Publish(out, Datum::Value(super::arithmetic::result_of(op))),
             Inspect(_) => Self::Publish(out, Datum::Value(Value::scalar(Ty::STRING))),
             Print(..) => Self::Publish(out, Datum::Value(Value::scalar(Ty::VOID))),

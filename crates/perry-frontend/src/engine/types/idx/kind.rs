@@ -34,7 +34,7 @@ pub(crate) enum TyKind {
     Named(TypeName),
     Literal(TypeName),
     Regex(RegexShape),
-    WitCarrier(pliron::r#type::TypeHandle),
+    Native(pliron::r#type::TypeHandle),
     Signature {
         params: PropertiesId,
         result: Ty,

@@ -179,7 +179,9 @@ impl FramePlan {
                 }
             }
             Magnitude(_) => BigInt,
-            Registry | Narrow(..) | Inspect(_) | Print(..) | Run(..) => Direct,
+            CollectionEntry(..) | Registry | Narrow(..) | Inspect(_) | Print(..) | Run(..) => {
+                Direct
+            }
             Imul(..) => Int32,
             DateNow | Position | Math(..) | Binary(BinaryOp::UShr, ..) | Unary(UnaryOp::Pos, _) => {
                 Number
@@ -262,7 +264,7 @@ impl<'a> Instructions<'a> {
             return &[];
         }
         let source = self.summary();
-        let n = source.block.min(source.effects.len());
+        let n = source.entry.min(source.effects.len());
         self.pc = n;
         source.effects.split_at(n).0
     }

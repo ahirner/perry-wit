@@ -163,12 +163,6 @@ pub(crate) fn embedded(path: &Path) -> Option<&'static str> {
         .map(|(_, text)| *text)
 }
 
-/// The source name of a binding in the flattened runtime module.
-pub(crate) fn runtime_member(name: &str) -> Option<&str> {
-    name.strip_prefix(crate::source::MODULE_PREFIX)?
-        .strip_prefix("0_")
-}
-
 /// The `node:` specifier of a built-in module, imported with or without the scheme.
 fn builtin(name: &str) -> Option<&'static str> {
     BUILTINS

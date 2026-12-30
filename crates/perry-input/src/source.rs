@@ -7,7 +7,9 @@ mod names;
 mod parser;
 mod program;
 
-pub(crate) use names::{FreshNames, MODULE_PREFIX, is_reserved_binding, module_binding_name};
+pub(crate) use names::{
+    FreshNames, MODULE_PREFIX, is_reserved_binding, module_binding_name, runtime_member,
+};
 pub(crate) use parser::parse;
 use perry_parser::swc_ecma_ast as ast;
 use perry_wit_diagnostics::{Diagnostic, Result, codes, unsupported};

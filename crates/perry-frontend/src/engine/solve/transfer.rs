@@ -152,181 +152,179 @@ impl Transfer {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Index {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires d.ready(),d.resolved(),
-        old(work).valid(),derived::<I>(old(self)@,d,old(work).nodes@),i<old(work).nodes@.len(),
-        old(self).valid(d.types),old(checks).current(*old(self),d.types),old(render).sealed(d.types,old(checks).book()),
-        *old(lifetimes) matches Some(l) ==> l.valid(*old(self),d.types),
-        ensures out matches Ok(p) ==> {
-            let w=final(work).nodes@;
-            &&& final(work).valid() && old(work).nodes@.is_prefix_of(w) && derived::<I>(old(self)@,d,w)
-            &&& Observations(old(self)@).arranges::<I>(d,w,i as int,p)
-            &&& old(self).same(*final(self)) && final(checks).current(*final(self),d.types)
-            &&& final(render).sealed(d.types,final(checks).book())
-            &&& *final(lifetimes) matches Some(l) ==> l.valid(*final(self),d.types)
-        }
-    ))]
-    fn frame<I: Interner>(
-        &mut self,
-        d: &Dispatch<'_>,
-        work: &mut Contexts,
-        i: usize,
-        checks: &mut super::index::Checks,
-        lifetimes: &mut Option<super::index::Lifetimes>,
-        render: &mut crate::engine::construction::Pool<I>,
-    ) -> Result<FramePlan, I::Error> {
-        let id = InstanceId(i as u32);
-        let node = &work.nodes[i];
-        let owner = node.actor;
-        proof_decl! {let ghost obs=Observations(old(self)@);let ghost x=*node;}
-        let t = d.types;
-        let summary = &d.code[d.frames.items[owner.index()].index()];
-        let original = owner.resolve(Place::Result);
-        let requests = &summary.requests;
-        let contract = summary.contract;
-        let params: &[Ty] = match contract {
-            Some(c) => t.ty_slice(c.params),
-            None => &[],
-        };
-        let mut registers = Vec::with_capacity(requests.len());
-        let mut receiver = None;
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-                checks.current(*self,t),render.sealed(t,checks.book()),*lifetimes matches Some(l) ==> l.valid(*self,t),old(self).same(*self),
-                forall |k:int| 0<=k<j && k<summary.arity ==> (#[trigger] node.key(old(self)@,d).1[k] matches Some(h) ==> registers@[k].site.storage==h),
-                receiver == obs.receiver(d,*node,j as int),
-                obs.planned::<I>(d,*node,params@,requests@.take(j as int),t,registers@),registers@.len()==j
-            ))]
-        for j in 0..requests.len() {
-            let local = owner.local(j as u32);
-            let prior = if j < summary.arity as usize {
-                self.demand(d, node, j as u32)
-            } else {
-                None
-            };
-            let at = match prior {
-                Some(x) => x.source,
-                None => self.projected(d, node, local),
-            };
-            let req = requests[j];
-            let need = if j < params.len() {
-                Need::Wit(params[j])
-            } else if req == Ty::OPEN {
-                Need::Store
-            } else {
-                Need::Guest(req)
-            };
-            let (observed, plan) = self.select(at, t, need, prior, checks, render)?;
-            if j == 0 {
-                if let Evidence::One(Value {
-                    origin: Provenance::Object(id),
-                    ..
-                }) = observed
-                {
-                    receiver = Some(id);
-                }
-            }
-            proof_decl! {
-                assert(at==node.at(old(self)@,d,j as u32));
-                assert(need==request(params@,j as int,req));
-            }
-            registers.push(plan);
-        }
-        let demand = if summary.asynchronous {
-            None
-        } else {
-            self.demand(d, node, summary.arity)
-        };
-        let slot = match demand {
-            Some(x) => x.source,
-            None => self.projected(d, node, original),
-        };
-        let need = match contract {
-            Some(c) => Need::Wit(c.result),
-            None => Need::Store,
-        };
-
-        let (value, plan) = self.select(slot, t, need, demand, checks, render)?;
-        proof_decl! {let ghost offered=plan;}
-        let kept = plan.kept;
-        let result = plan.site;
-        let boundary = match contract {
-            None => None,
-            Some(c) => {
-                let same = match (t.kind(c.result), value) {
-                    (TyKind::Fixed(Aggregate::Array(element)), Evidence::One(v))
-                        if v.ty == c.result =>
-                    {
-                        let elements = self.elements(owner.elements(), t);
-                        matches!(v.origin, Provenance::Object(_))
-                            && matches!(elements,Evidence::One(e) if e.ty==element)
-                    }
-                    (TyKind::Fixed(Aggregate::Array(_)), _) => false,
-                    (_, Evidence::One(v)) => v.ty == c.result,
-                    _ => false,
-                };
-                Some((
-                    render.signature(t, checks.recipes(), params, c.result, registers.len())?,
-                    if kept && same {
-                        Conversion::Identity
-                    } else {
-                        Conversion::Adapt
-                    },
-                ))
-            }
-        };
-        let mut captures = Vec::with_capacity(summary.bindings.len());
-        if !summary.bindings.is_empty() && lifetimes.is_none() {
-            *lifetimes = Some(self.lifetimes(t));
-        }
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-                captures@.len()==j,
-                forall |k:int| 0<=k<j ==> summary.bindings@[k].selects(self@,t,owner,#[trigger] captures@[k])
-            ))]
-        for j in 0..summary.bindings.len() {
-            let plan = self.capture(&summary.bindings[j], owner, lifetimes.as_ref().unwrap(), t);
-            captures.push(plan);
-        }
-        let registers = std::rc::Rc::new(registers);
-        let mut calls = Vec::with_capacity(summary.calls.len());
-        proof_decl! {
-            assert forall |a:RegisterPlan| #[trigger] registers@.contains(a) implies a.authorized::<I>(old(self)@,t) by {
-                let k=registers@.index_of(a);
-                assert(chooses::<I>(old(self)@,a.source,t,request(params@,k,requests@[k]),a,a.kept));
-            }
-        }
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant
-            work.valid(),derived::<I>(old(self)@,d,work.nodes@),
-            old(work).nodes@.is_prefix_of(work.nodes@),calls@.len()==j,
-            checks.current(*self,t),*lifetimes matches Some(l) ==> l.valid(*self,t),
-            old(self).same(*self),obs.routes(d,work.nodes@,owner,registers@,calls@)
-        ))]
-        for j in 0..summary.calls.len() {
-            let out = work
-                .require::<I>(d, self, &registers, i, j)
-                .ok_or_else(I::invalid)?;
-            calls.push(out.index());
-        }
-        let plan = FramePlan {
-            template: d.frames.items[owner.index()],
-            calls,
-            receiver,
-            owner: id,
-            captures,
-            registers,
-            result: result.command(id.resolve(Place::Result), true),
-            boundary,
-        };
-        proof_decl! {
-            assert(d.fits(x.key(old(self)@,d),plan.layout()));
-            assert(obs.planned::<I>(d,x,inputs(contract,t),requests@,t,plan.registers@));
-            assert(obs.receiver(d,x,plan.registers@.len() as int)==receiver);
-            assert(chooses::<I>(old(self)@,slot,t,requirement(contract),offered,kept));
-            assert(obs.result_at::<I>(d,x,plan,offered));
-            assert(obs.delivered::<I>(d,x,plan));
-            assert(obs.arranges::<I>(d,work.nodes@,i as int,plan));
-        }
-        Ok(plan)
+#[cfg_attr(verus_keep_ghost, verus_spec(out=>requires d.ready(),d.resolved(),
+    old(work).valid(),derived::<I>(old(index)@,d,old(work).nodes@),i<old(work).nodes@.len(),
+    old(index).valid(d.types),old(checks).current(*old(index),d.types),old(render).sealed(d.types,old(checks).book()),
+    *old(lifetimes) matches Some(l) ==> l.valid(*old(index),d.types),
+    ensures out matches Ok(p) ==> {
+        let w=final(work).nodes@;
+        &&& final(work).valid() && old(work).nodes@.is_prefix_of(w) && derived::<I>(old(index)@,d,w)
+        &&& Observations(old(index)@).arranges::<I>(d,w,i as int,p)
+        &&& old(index).same(*final(index)) && final(checks).current(*final(index),d.types)
+        &&& final(render).sealed(d.types,final(checks).book())
+        &&& *final(lifetimes) matches Some(l) ==> l.valid(*final(index),d.types)
     }
+))]
+fn frame<I: Interner>(
+    index: &mut Index,
+    d: &Dispatch<'_>,
+    work: &mut Contexts,
+    i: usize,
+    checks: &mut super::index::Checks,
+    lifetimes: &mut Option<super::index::Lifetimes>,
+    render: &mut crate::engine::construction::Pool<I>,
+) -> Result<FramePlan, I::Error> {
+    let id = InstanceId(i as u32);
+    let node = &work.nodes[i];
+    let owner = node.actor;
+    proof_decl! {let ghost obs=Observations(old(index)@);let ghost x=*node;}
+    let t = d.types;
+    let summary = &d.code[d.frames.items[owner.index()].index()];
+    let original = owner.resolve(Place::Result);
+    let requests = &summary.requests;
+    let contract = summary.contract;
+    let params: &[Ty] = match contract {
+        Some(c) => t.ty_slice(c.params),
+        None => &[],
+    };
+    let mut registers = Vec::with_capacity(requests.len());
+    let mut receiver = None;
+    #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+            checks.current(*index,t),render.sealed(t,checks.book()),*lifetimes matches Some(l) ==> l.valid(*index,t),old(index).same(*index),
+            forall |k:int| 0<=k<j && k<summary.arity ==> (#[trigger] node.key(old(index)@,d).1[k] matches Some(h) ==> registers@[k].site.storage==h),
+            receiver == obs.receiver(d,*node,j as int),
+            obs.planned::<I>(d,*node,params@,requests@.take(j as int),t,registers@),registers@.len()==j
+        ))]
+    for j in 0..requests.len() {
+        let local = owner.local(j as u32);
+        let prior = if j < summary.arity as usize {
+            index.demand(d, node, j as u32)
+        } else {
+            None
+        };
+        let at = match prior {
+            Some(x) => x.source,
+            None => index.projected(d, node, local),
+        };
+        let req = requests[j];
+        let need = if j < params.len() {
+            Need::Wit(params[j])
+        } else if req == Ty::OPEN {
+            Need::Store
+        } else {
+            Need::Guest(req)
+        };
+        let (observed, plan) = index.select(at, t, need, prior, checks, render)?;
+        if j == 0 {
+            if let Evidence::One(Value {
+                origin: Provenance::Object(id),
+                ..
+            }) = observed
+            {
+                receiver = Some(id);
+            }
+        }
+        proof_decl! {
+            assert(at==node.at(old(index)@,d,j as u32));
+            assert(need==request(params@,j as int,req));
+        }
+        registers.push(plan);
+    }
+    let demand = if summary.asynchronous {
+        None
+    } else {
+        index.demand(d, node, summary.arity)
+    };
+    let slot = match demand {
+        Some(x) => x.source,
+        None => index.projected(d, node, original),
+    };
+    let need = match contract {
+        Some(c) => Need::Wit(c.result),
+        None => Need::Store,
+    };
+
+    let (value, plan) = index.select(slot, t, need, demand, checks, render)?;
+    proof_decl! {let ghost offered=plan;}
+    let kept = plan.kept;
+    let result = plan.site;
+    let boundary = match contract {
+        None => None,
+        Some(c) => {
+            let same = match (t.kind(c.result), value) {
+                (TyKind::Fixed(Aggregate::Array(element)), Evidence::One(v))
+                    if v.ty == c.result =>
+                {
+                    let elements = index.elements(owner.elements(), t);
+                    matches!(v.origin, Provenance::Object(_))
+                        && matches!(elements,Evidence::One(e) if e.ty==element)
+                }
+                (TyKind::Fixed(Aggregate::Array(_)), _) => false,
+                (_, Evidence::One(v)) => v.ty == c.result,
+                _ => false,
+            };
+            Some((
+                render.signature(t, checks.recipes(), params, c.result, registers.len())?,
+                if kept && same {
+                    Conversion::Identity
+                } else {
+                    Conversion::Adapt
+                },
+            ))
+        }
+    };
+    let mut captures = Vec::with_capacity(summary.bindings.len());
+    if !summary.bindings.is_empty() && lifetimes.is_none() {
+        *lifetimes = Some(index.lifetimes(t));
+    }
+    #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+            captures@.len()==j,
+            forall |k:int| 0<=k<j ==> summary.bindings@[k].selects(index@,t,owner,#[trigger] captures@[k])
+        ))]
+    for j in 0..summary.bindings.len() {
+        let plan = index.capture(&summary.bindings[j], owner, lifetimes.as_ref().unwrap(), t);
+        captures.push(plan);
+    }
+    let registers = std::rc::Rc::new(registers);
+    let mut calls = Vec::with_capacity(summary.calls.len());
+    proof_decl! {
+        assert forall |a:RegisterPlan| #[trigger] registers@.contains(a) implies a.authorized::<I>(old(index)@,t) by {
+            let k=registers@.index_of(a);
+            assert(chooses::<I>(old(index)@,a.source,t,request(params@,k,requests@[k]),a,a.kept));
+        }
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+        work.valid(),derived::<I>(old(index)@,d,work.nodes@),
+        old(work).nodes@.is_prefix_of(work.nodes@),calls@.len()==j,
+        checks.current(*index,t),*lifetimes matches Some(l) ==> l.valid(*index,t),
+        old(index).same(*index),obs.routes(d,work.nodes@,owner,registers@,calls@)
+    ))]
+    for j in 0..summary.calls.len() {
+        let out = work
+            .require::<I>(d, index, &registers, i, j)
+            .ok_or_else(I::invalid)?;
+        calls.push(out.index());
+    }
+    let plan = FramePlan {
+        template: d.frames.items[owner.index()],
+        calls,
+        receiver,
+        owner: id,
+        captures,
+        registers,
+        result: result.command(id.resolve(Place::Result), true),
+        boundary,
+    };
+    proof_decl! {
+        assert(d.fits(x.key(old(index)@,d),plan.layout()));
+        assert(obs.planned::<I>(d,x,inputs(contract,t),requests@,t,plan.registers@));
+        assert(obs.receiver(d,x,plan.registers@.len() as int)==receiver);
+        assert(chooses::<I>(old(index)@,slot,t,requirement(contract),offered,kept));
+        assert(obs.result_at::<I>(d,x,plan,offered));
+        assert(obs.delivered::<I>(d,x,plan));
+        assert(obs.arranges::<I>(d,work.nodes@,i as int,plan));
+    }
+    Ok(plan)
 }
 
 impl Transfer {
@@ -369,9 +367,15 @@ impl Transfer {
             decreases u32::MAX-i))]
         while i < work.nodes.len() {
             proof_decl! {let ghost before=work.nodes@;}
-            let plan =
-                self.index
-                    .frame::<I>(d, &mut work, i, &mut checks, &mut lifetimes, &mut render)?;
+            let plan = frame::<I>(
+                &mut self.index,
+                d,
+                &mut work,
+                i,
+                &mut checks,
+                &mut lifetimes,
+                &mut render,
+            )?;
             plans.push(plan);
             proof_decl! {
                 assert forall |u:int| 0<=u<roots implies (#[trigger] work.nodes@[u]).actor==InstanceId(u as u32) && work.nodes@[u].initial()

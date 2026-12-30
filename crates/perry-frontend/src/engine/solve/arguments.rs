@@ -87,8 +87,8 @@ impl Summary {
     #[cfg_attr(verus_keep_ghost, verus_spec(ok=>requires old(self).blank(),first<=inputs@.len(),first<LOCAL_LIMIT,
         ensures ok ==> {
             let n=final(self).requests@.len();
-            &&& *final(self)==(Summary{requests:final(self).requests,effects:final(self).effects,block:final(self).block,..*old(self)})
-            &&& final(self).block==final(self).effects@.len()
+            &&& *final(self)==(Summary{requests:final(self).requests,effects:final(self).effects,entry:final(self).entry,..*old(self)})
+            &&& final(self).entry==final(self).effects@.len()
             &&& inputs@.len()<=n<LOCAL_LIMIT && (final(self).requests@,final(self).effects@)==expansion(t,inputs@,first as nat,n)
         }, !ok ==> overflow(t,inputs@,first as nat,0)))]
     fn expand(&mut self, t: &TypeTable, mut inputs: Vec<Ty>, first: usize) -> bool {
@@ -112,7 +112,7 @@ impl Summary {
                 TyKind::Fixed(_)
                 | TyKind::Indexed { .. }
                 | TyKind::Promise(..)
-                | TyKind::WitCarrier(_) => self.effects.push(Effect::Allocate(reg, ty)),
+                | TyKind::Native(_) => self.effects.push(Effect::Allocate(reg, ty)),
                 TyKind::Open | TyKind::Dynamic => self.effects.push(Effect::Literal(
                     reg,
                     Value {
@@ -172,7 +172,7 @@ impl Summary {
         if i >= LOCAL_LIMIT as usize {
             return false;
         }
-        self.block = self.effects.len();
+        self.entry = self.effects.len();
         self.requests = inputs;
         true
     }

@@ -108,12 +108,13 @@ impl Evidence {
                     TyKind::Func(Capturing(f)|Fresh(f)|Static(f))=>Some(f),
                     _=>None,
                 },
-                Callee::Member{receiver,builtin,property} => {
-                    let applicable = match receiver {
-                        crate::body::Receiver::Array => k is ListLiteral || k matches TyKind::Fixed(Aggregate::Array(_)|Aggregate::Tuple(_)),
-                        crate::body::Receiver::Native(ty) => v.ty == ty,
-                    };
-                    Some(if applicable {builtin} else {property})
+                Callee::Member{builtins,property} => {
+                    let key=if k is ListLiteral || k matches TyKind::Fixed(Aggregate::Array(_)|Aggregate::Tuple(_)) {
+                        crate::body::Receiver::Array
+                    } else {crate::body::Receiver::Native(v.ty)};
+                    let arms=builtins@;
+                    let selectors=arms.map_values(|p:(crate::body::Receiver,crate::TemplateId)| p.0);
+                    Some(match selectors.index_of_first(key) {Some(i)=>arms[i].1,None=>property})
                 },
             }
         } else {None}

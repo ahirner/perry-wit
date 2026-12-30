@@ -59,7 +59,7 @@ impl Calculation {
                 &&& self.domain is Direct || self.domain is Number || self.domain is Dynamic
             },
             Magnitude(_)=>self.domain is BigInt,
-            Registry|Narrow(..)|Inspect(_)|Print(..)|Run(..)=>self.domain is Direct,
+            CollectionEntry(..)|Registry|Narrow(..)|Inspect(_)|Print(..)|Run(..)=>self.domain is Direct,
             Imul(..)=>self.domain is Int32,
             Unary(UnaryOp::Not,_)=>self.domain is Direct,
             DateNow|Position|Math(..)|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)=>self.domain is Number,
@@ -100,19 +100,6 @@ impl Bodies {
     }
 }
 impl<'a> Emission<'a> {
-    pub(super) open spec fn node(self,i:int)->FramePlan {
-        self.frames.chosen(InstanceId(i as u32))
-    }
-    pub(super) open spec fn summary(self,i:int)->Summary {
-        self.code@[self.node(i).template.0 as int]
-    }
-    pub(super) open spec fn target(self,i:int,j:int)->InstanceId {
-        InstanceId(self.node(i).calls@[j] as u32)
-    }
-    pub(super) open spec fn at(self,i:int,j:int)->Invocation<'a> {
-        let k=self.target(i,j).0 as int;
-        Invocation{caller:InstanceId(i as u32),site:&self.summary(i).calls@[j],template:self.node(k).template,body:&self.summary(k)}
-    }
     pub(super) open spec fn ready(self)->bool {
         let v=*self.frames;
         &&& v.positions@.len()<=u32::MAX && vstd::std_specs::hash::hash_map_inv(&v.groups)
@@ -211,7 +198,7 @@ impl<'a> Instructions<'a> {
     }
     pub(super) closed spec fn valid(self)->bool {
         self.dispatch.ready() && self.dispatch.frames.has(self.plan.owner) &&
-        *self.plan==self.dispatch.frames.chosen(self.plan.owner) && self.plan.aligned(&self.dispatch) && self.pc<=self.body().effects@.len()
+        *self.plan==self.dispatch.frames.chosen(self.plan.owner) && self.pc<=self.body().effects@.len()
     }
     pub(super) closed spec fn advances<L:Layouts>(self,z:Self,l:L,out:Option<(u32,Instruction<'a>)>)->bool {
         let source=self.body().effects@;
@@ -220,15 +207,13 @@ impl<'a> Instructions<'a> {
             None=>self.pc==self.body().effects@.len() && z.pc==self.pc,
             Some((i,op))=>i==self.pc && z.pc==i+1 && match op {
                 Effect::Access(q)=>source[i as int] matches Effect::Access(m) && self.plan.addresses(self.dispatch.types,m,q),
-                Effect::Invoke(call)=> (match source[i as int] {
-                    Effect::Invoke(j)=>{
-                        let request=self.dispatch.at(self.plan.owner.0 as int,j as int);
-                        let chosen=self.dispatch.frames.chosen(self.dispatch.target(self.plan.owner.0 as int,j as int));
-                        *call.callee==chosen && call.call==request
-                    },
-                    _=>false,
-                }) && call.valid() && call.caller==self.plan &&
-                    call.types==self.dispatch.types,
+                Effect::Invoke(a)=>source[i as int] matches Effect::Invoke(j) && {
+                    let p=self.plan;
+                    let k=self.dispatch.frames.chosen(InstanceId(p.calls@[j as int] as u32));
+                    &&& *a.callee==k && a.caller==p && a.types==self.dispatch.types && a.valid()
+                    &&& a.call==Invocation{caller:p.owner,site:&self.body().calls@[j as int],
+                        template:k.template,body:&self.dispatch.code@[k.template.index() as int]}
+                },
                 Effect::Callable(x,y)=>source[i as int]==Effect::Callable(x,y),
                 Effect::Resume(x,s,r)=>source[i as int]==Effect::Resume(x,s,r),
                 Effect::CheckBinding(r)=>source[i as int]==Effect::CheckBinding(r),

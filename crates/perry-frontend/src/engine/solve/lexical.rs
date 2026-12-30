@@ -30,20 +30,17 @@ pub(super) fn begin_loop(
         id, init: Some(_), ..
     }) = init
     {
-        if let Some(Some(decl)) = src.get(*id as usize) {
-            if matches!(decl.kind, Some(Kind::Element)) {
-                if let Entry::Occupied(slot) = vars.entry(*id) {
-                    let local = slot.into_mut();
-                    local.binding.slot =
-                        body.iterate(local.binding.slot, Sequence::Each(Extent::Live));
-                    body.block = body.effects.len();
-                    local.version = None;
-                    proof_decl! {
-                        assert(old(vars)@[*id].binding.slot<old(body).requests@.len());
-                        assert(old(body).enters(*body,src@,init,old(vars)@,vars@,head));
-                    }
-                    return;
+        if matches!(declaration(src, *id), Some(Kind::Element)) {
+            if let Entry::Occupied(slot) = vars.entry(*id) {
+                let local = slot.into_mut();
+                local.binding.slot = body.iterate(local.binding.slot, Sequence::Each(Extent::Live));
+                body.block = body.effects.len();
+                local.version = None;
+                proof_decl! {
+                    assert(old(vars)@[*id].binding.slot<old(body).requests@.len());
+                    assert(old(body).enters(*body,src@,init,old(vars)@,vars@,head));
                 }
+                return;
             }
         }
     }
@@ -58,11 +55,11 @@ pub(super) struct Local {
     pub(super) version: Option<(usize, usize, Register)>,
 }
 
-#[cfg_attr(verus_keep_ghost,verus_spec(r=>ensures r==module(src@,id)))]
-fn shared(src: &[Option<LocalDeclaration>], id: LocalId) -> bool {
+#[cfg_attr(verus_keep_ghost,verus_spec(r=>ensures r==kind(src@,id)))]
+fn declaration(src: &[Option<LocalDeclaration>], id: LocalId) -> Option<Kind> {
     match src.get(id as usize) {
-        Some(Some(d)) => matches!(d.kind, Some(Kind::Module)),
-        _ => false,
+        Some(Some(d)) => d.kind,
+        _ => None,
     }
 }
 
@@ -123,7 +120,7 @@ impl Local {
     pub(super) fn finish(self, body: &mut Summary, src: &[Option<LocalDeclaration>], id: LocalId) {
         #[cfg(test)]
         body.locals.insert(id, self.binding.slot);
-        if shared(src, id) {
+        if matches!(declaration(src, id), Some(Kind::Module)) {
             let b = &self.binding;
             body.links.push(Link {
                 address: Address::Module(id),
@@ -183,11 +180,7 @@ impl Local {
         nested: bool,
     ) -> Register {
         let slot = self.binding.slot;
-        let kind = match src.get(id as usize) {
-            Some(Some(info)) => info.kind,
-            _ => None,
-        };
-        self.binding.scope = match kind {
+        self.binding.scope = match declaration(src, id) {
             Some(Kind::PerIteration) => Scope::Iteration(*head.get_or_insert(slot)),
             Some(Kind::Element) => Scope::Block,
             None if nested && lexical => Scope::Block,
@@ -200,8 +193,7 @@ impl Local {
 #[cfg_attr(verus_keep_ghost,verus_spec(out=>
     requires hash_map_inv(old(vars)),old(body).requests@.len()<=LOCAL_LIMIT-3,e is LocalSet ==> rhs is Some,
         e matches Expr::LocalGet(i) ==> (old(vars)@.contains_key(*i) ==> old(vars)@[*i].binding.slot < old(body).requests@.len()),
-    ensures refresh(src@,e,old(vars)@,*old(body),*final(body),out),
-        hash_map_inv(final(vars)),accessed(src@,e,rhs,head,old(vars)@,final(vars)@,*old(body),*final(body),out)
+    ensures hash_map_inv(final(vars)),accessed(src@,e,rhs,head,old(vars)@,final(vars)@,*old(body),*final(body),out)
 ))]
 pub(super) fn project_local(
     vars: &mut HashMap<LocalId, Local>,
@@ -219,7 +211,10 @@ pub(super) fn project_local(
     };
     let local = Local::resolve(vars, body, id);
     let at = local.binding.record(access);
-    proof_decl! { assert(seq![access] =~= Seq::<Event>::empty().push(access)); }
+    proof_decl! {
+        assert(seq![access] =~= Seq::<Event>::empty().push(access));
+        assert forall |h:Seq<Event>| #[trigger] h.push(access) =~= h+seq![access] by {}
+    }
     match e {
         Expr::LocalSet(..) => {
             let value = rhs.expect("assignment operand");
@@ -236,7 +231,8 @@ pub(super) fn project_local(
                 Some((block, call, value))
                     if !local.imported
                         && local.binding.observers.is_empty()
-                        && (!shared(src, id) || call == body.calls.len())
+                        && (!matches!(declaration(src, id), Some(Kind::Module))
+                            || call == body.calls.len())
                         && block == body.block
                         && value != at =>
                 {

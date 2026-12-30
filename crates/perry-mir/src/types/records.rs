@@ -49,3 +49,29 @@ impl RecordLayouts {
         Ok(record)
     }
 }
+
+pub fn collection_type(
+    ctx: &Context,
+    kind: crate::iteration::CollectionKind,
+    types: &crate::RegisterTypes,
+) -> Result<TypedHandle<RecordType>> {
+    use crate::iteration::{CollectionKind, IterableRecord};
+    let row = |role: &str, shape, fields: &[TypeHandle]| {
+        let name = Identifier::try_from(format!("perry_{}_{role}", kind.name()))?;
+        let fields = fields
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| (format!("_{i}"), t))
+            .collect::<Vec<_>>();
+        RecordType::get_kind(ctx, name, Some(fields.into()), shape)
+    };
+    let entry = [types.dynamic, types.dynamic, types.boolean, types.number];
+    let offset = usize::from(kind == CollectionKind::Set);
+    let value = row("entry", RecordKind::Tuple, &entry[offset..])?;
+    let entries = super::ArrayType::get(ctx, value.into()).into();
+    row(
+        "storage",
+        RecordKind::Iterable(IterableRecord::Collection(kind)),
+        &[entries, types.number, types.number, types.number],
+    )
+}

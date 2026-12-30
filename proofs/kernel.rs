@@ -154,7 +154,7 @@ spec fn usable(c:Code)->bool {
     defined(c) && forall |i:int,j:int| 0<=i<c.len() && 0<=j<c[i].calls@.len() ==>
         (match (#[trigger] c[i].calls@[j]).callee {
             crate::body::Callee::Direct(id) => id.0<c.len(),
-            crate::body::Callee::Member{builtin,property,..} => builtin.0<c.len() && property.0<c.len(),
+            crate::body::Callee::Member{builtins,property} => property.0<c.len() && (forall |r:int| 0<=r<builtins@.len() ==> (#[trigger] builtins@[r]).1.0<c.len()),
             crate::body::Callee::Callback => true,
         })
 }

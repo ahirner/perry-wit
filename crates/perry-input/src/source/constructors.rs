@@ -30,11 +30,20 @@ pub(crate) fn arguments(expr: &Expr) -> Result<(&[Expr], &[Expr])> {
 
 pub(crate) use perry_mir::iteration::CollectionKind;
 
-pub(crate) struct Constructor<'a> {
-    pub(crate) kind: CollectionKind,
-    pub(crate) name: &'a str,
-    pub(crate) types: &'a [Type],
-    pub(crate) args: &'a [Expr],
+pub struct Constructor<'a> {
+    pub kind: CollectionKind,
+    pub name: &'a str,
+    pub types: &'a [Type],
+    pub args: &'a [Expr],
+}
+
+impl Constructor<'_> {
+    pub fn initializer(&self) -> &'static str {
+        match self.kind {
+            CollectionKind::Map => "initializeMap",
+            CollectionKind::Set => "initializeSet",
+        }
+    }
 }
 
 fn collection_kind(name: &str) -> Option<CollectionKind> {
@@ -83,7 +92,7 @@ pub(crate) fn regexp(expr: &Expr) -> Option<RegExpArguments<'_>> {
     })
 }
 
-pub(crate) fn collection(expr: &Expr) -> Option<Constructor<'_>> {
+pub fn collection(expr: &Expr) -> Option<Constructor<'_>> {
     let Expr::Call {
         args, type_args, ..
     } = expr

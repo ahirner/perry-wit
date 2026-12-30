@@ -871,7 +871,7 @@ function builtin() { return new Set<string>(); }
         let (lowered, _) = lower(loaded, "shadow.ts", None).unwrap();
         let functions = lowered.bodies.functions.iter();
         for function in
-            functions.filter(|function| !modules::runtime_member(&function.name).is_some())
+            functions.filter(|function| crate::source::runtime_member(&function.name).is_none())
         {
             let Stmt::Return(Some(expr), _) = &function.body[0] else {
                 panic!("expected constructor return");

@@ -167,8 +167,7 @@ pub trait Control: Write {
 impl Payload {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires v.image().ty==from || v.image().bits is Bypass,
         ensures out.1==!(self is Empty),
-            out.0.image()==if v.image().bits is Bypass || self is Empty { v.image() }
-                else { Image{ty:if self is Keep {from} else {into},bits:self.converted(from,v.image().bits)} }))]
+            out.0.image()==self.compiled(v.image(),from,into)))]
     fn present<W: Write>(
         self,
         w: &mut W,
@@ -196,7 +195,7 @@ impl Payload {
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires v.image().ty==source,
         !(v.image().bits is Bypass || v.image().bits is Fault),
-        ensures out.image()==(Step::Map{states,source,target,payload:self}).perform(v.image())))]
+        ensures out.image()==(Image{code:self.compiled(v.image(),source,into).code,..(Step::Map{states,source,target,payload:self}).perform(v.image())})))]
     pub fn emit_optional<W: Control>(
         self,
         mut w: W,
@@ -207,6 +206,8 @@ impl Payload {
         target: TypeHandle,
     ) -> W::Value {
         use crate::Absent::*;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! { reveal_with_fuel(Step::perform,3); }
         if states.admits(Undefined) {
             v = w.guard(v, Undefined, Undefined, target);
             v = w.guard(v, Omitted, Omitted, target);
@@ -224,7 +225,7 @@ impl Packing {
         ensures out matches Some(x) && self.recovers(v.image(),target,x.image())))]
     pub fn write<W: Write>(self, mut w: W, v: W::Value, target: TypeHandle) -> Option<W::Value> {
         #[cfg(verus_keep_ghost)]
-        proof! { reveal_with_fuel(Bits::read,3); }
+        proof_decl! { reveal_with_fuel(Bits::read,3); reveal_with_fuel(Step::perform,3); }
         if let Self::Open(_, number) = self {
             return Some(w.apply(Step::Open(target, number), v));
         }
@@ -317,7 +318,7 @@ impl<T, V> Crossing<T, V> {
         writer.decode(graph, self.target, Decoder::Wire)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures self.delivers(*layouts,*types,Some(out))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures self.delivers(*layouts,*types,out)))]
     pub fn transport(&self, layouts: &impl Layouts, types: &RegisterTypes) -> Transport {
         let edge = Movement {
             source: self.source,

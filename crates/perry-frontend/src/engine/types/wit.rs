@@ -35,15 +35,15 @@ impl TypeTable {
             Contract::ErrorContext => Ty::OPEN,
             Contract::Resource { id, .. } => {
                 let id = canonical_type(value.resolve, id);
-                self.intern_kind(TyKind::WitCarrier(
+                self.intern_kind(TyKind::Native(
                     perry_mir::ResourceType::get(ctx, id.index() as u32).into(),
                 ))
             }
             Contract::Bytes => {
-                self.intern_kind(TyKind::WitCarrier(perry_mir::BytesType::get(ctx).into()))
+                self.intern_kind(TyKind::Native(perry_mir::BytesType::get(ctx).into()))
             }
             Contract::ByteStream => {
-                self.intern_kind(TyKind::WitCarrier(perry_mir::ReadableType::get(ctx).into()))
+                self.intern_kind(TyKind::Native(perry_mir::ReadableType::get(ctx).into()))
             }
             Contract::Future(item) => {
                 let reason = self.named(ctx, "Error");
